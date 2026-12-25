@@ -67,6 +67,8 @@ struct MemberConnects {
   groups : host_connects::GroupBridge
   relay_read_pool : RelayReadPool
   token : Int64
+  // Its asker's keyed write, where the store keeps it (write_receipts.pion).
+  receipt : Option[host_mesh::WriteReceipt]
 }
 
 fn MemberConnects::is_cancelled(self : MemberConnects) -> Bool {
@@ -76,6 +78,12 @@ fn MemberConnects::is_cancelled(self : MemberConnects) -> Bool {
 fn MemberConnects::told(self : MemberConnects, status : Int, body : base_codec::Json, overview : String, changed : Bool, reconnect : String, clear_binding : String = "") -> Unit {
   let done = ConnectsDone::{token:self.token,status:status,body:base_codec::json_stringify(body),overview:overview,changed:changed,reconnect:reconnect,clear_binding:clear_binding}
   if self.box.send(Request::ConnectsDone(done)) { wake() }
+}
+
+// Told that what it asked may have been done or not, with what to look at first; nothing more is answered.
+fn MemberConnects::unknown(self : MemberConnects, words : host_upkeep::Words, key : String) -> Refusal {
+  self.told(409,outcome_unknown_json(words,key),"",false,"")
+  refusal(0,"")
 }
 
 fn MemberConnects::refused(self : MemberConnects, r : Refusal) -> Unit { self.told(r.status,station_ops::refusal_json(r.words,r.code),"",false,"") }
@@ -166,7 +174,7 @@ fn profile_checks_from_db(db : sql_db::Db) -> Map[String,base_codec::Json] {
 
 fn profile_checks_from_data(data : String) -> Map[String,base_codec::Json] {
   if data == "" { return Map::new() }
-  match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+  match sql_db::Db::attach_brief(data + "/stillfail.db", wait_ms=2000) {
     Ok(db) => {
       let out = profile_checks_from_db(db)
       // (a connection for this read alone: nothing kept of it would be asked again)
@@ -308,6 +316,10 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
   if (call.method == "PUT" || call.method == "DELETE") && n == 3 && parts[0] == "me" && parts[1] == "slack" {
     match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     let user = seg(parts[2])
+    // (an email, or a name marks are put by under, is no platform's user: bound, it would be told as the viewer's)
+    if call.method == "PUT" && (user.contains("@") || user.starts_with(PARKED) || user.starts_with(readops_core::UNCLAIMED)) {
+      return Some(said_error(400,"not a platform user: " + user))
+    }
     let res = if call.method == "PUT" {
       db.run("INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",[base_codec::json_str(viewer.email),base_codec::json_str(user),sql_db::int64_to_json(clock_now_ms(w))])
     } else {
@@ -360,7 +372,7 @@ fn ConnectsDoor::on_pool(self : ConnectsDoor, db : sql_db::Db, pending : Pending
   self.next = self.next + 1L
   self.asks.set(self.next,(asker,call,reserved))
   let cancel = match asker { ByMember(a) => Some(a.cancel); ByStation(_) => None }
-  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,cancel:cancel,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,token:self.next}
+  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,cancel:cancel,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,token:self.next,receipt:match asker { ByMember(a) => a.write_receipt(); ByStation(_) => None }}
   if self.pool.submit(ConnectsAsked(job)) { return None }
   if reserved { match asker { ByMember(a) => { let _ = pending.finish_reserved(a.token()) }; _ => () } }
   let _ = self.asks.remove(self.next)
@@ -421,6 +433,12 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
       Err(r) => ConnectsDone::{..done,status:r.status,body:station_ops::refusal_body(r.words,r.code),overview:""}
     }
     _ => done
+  }
+  match kept {
+    Some((ByMember(ask),_,_)) => if let Some(r) = ask.write_receipt() {
+      match r.settle(db,clock_now_ms(w),done.status,done.body) { Ok(_) => (); Err(e) => io_eprintln(w,"a member's keyed write is not kept: " + e) }
+    }
+    _ => ()
   }
   if done.clear_binding != "" {
     let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(done.clear_binding)])
@@ -741,5 +759,5 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
   let none = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
-  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:"",idempotency_key:""},data:self.data,stop:self.stop,cancel:None,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,token:0L}
+  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:"",idempotency_key:""},data:self.data,stop:self.stop,cancel:None,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),relay_read_pool:self.relay_read_pool,token:0L,receipt:None}
 }

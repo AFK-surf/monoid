@@ -702,6 +702,47 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
   ]) }
 }
 
+/// Parse an epoch-seconds timestamp string (e.g. `"1798178718.953005"`) into milliseconds when it looks like a
+/// real Unix epoch (`>= 1000000000` seconds). Non-epoch ids like `"1.2"` or `"ts9"` return `None`.
+fn parse_epoch_ts_ms(ts : String) -> Option[Int64] {
+  let n = ts.length()
+  if n == 0 { return None }
+  let mut i = 0
+  let mut secs = 0L
+  let mut digits = 0
+  while i < n {
+    let b = ts.code_unit_at(i)
+    if b >= 48 && b <= 57 {
+      if digits >= 12 { return None }
+      secs = secs * 10L + (b - 48).to_int64()
+      digits += 1
+      i += 1
+    } else {
+      break
+    }
+  }
+  if secs < 1000000000L { return None }
+  let mut ms = 0L
+  if i < n {
+    if ts.code_unit_at(i) != 46 { return None }
+    i += 1
+    let mut scale = 100L
+    let mut frac_digits = 0
+    while i < n {
+      let b = ts.code_unit_at(i)
+      if b < 48 || b > 57 { return None }
+      if scale >= 1L {
+        ms = ms + (b - 48).to_int64() * scale
+        scale = scale / 10L
+      }
+      frac_digits += 1
+      i += 1
+    }
+    if frac_digits == 0 { return None }
+  }
+  Some(secs * 1000L + ms)
+}
+
 /// `waiting`: while it waits on work it started, since when, for how long at most, and for what in words.
 fn agent_wait(raw : session_state::RawSession, lang : String) -> base_codec::Json {
   if session_state::is_session_watching(raw) || !session_state::is_session_waiting(raw) {
@@ -711,7 +752,7 @@ fn agent_wait(raw : session_state::RawSession, lang : String) -> base_codec::Jso
     Some(t) => t
     None => return base_codec::json_null()
   }
-  let since = match ca_i64(turn, "endedAt") {
+  let ended_at = match ca_i64(turn, "endedAt") {
     Some(x) => x
     None => return base_codec::json_null()
   }
@@ -719,7 +760,27 @@ fn agent_wait(raw : session_state::RawSession, lang : String) -> base_codec::Jso
     Some(w) => i18n::tr(lang, "core-views.present.waiting_for", args=[("what", w)])
     None => i18n::tr(lang, "core-views.present.waiting")
   }
-  ca_obj([("since", since), ("seconds", ca_opt(ca_i64(turn, "waitSeconds"))), ("text", base_codec::json_str(text))])
+  let detail = match ca_str(turn, "detail") { Some(d) => d; None => "" }
+  let indeterminate = ca_str(turn, "outcome") == Some("failed") &&
+  ca_str(turn, "declared") == Some("waiting") &&
+  (detail.starts_with("borrow_not_lent:") || detail.starts_with("network:") || detail.starts_with("overloaded:") || detail == "overloaded")
+  let since = if indeterminate {
+    let about_ms = match base_codec::json_get(turn, "about") {
+      Some(about) => match ca_str(about, "ts") {
+        Some(ts) => parse_epoch_ts_ms(ts)
+        None => None
+      }
+      None => None
+    }
+    match (about_ms, ended_at) {
+      (Some(a), base_codec::Json::Num(e, _)) if a < e.to_int64() => base_codec::json_int64(a)
+      _ => ended_at
+    }
+  } else {
+    ended_at
+  }
+  let seconds = if indeterminate { base_codec::json_null() } else { ca_opt(ca_i64(turn, "waitSeconds")) }
+  ca_obj([("since", since), ("seconds", seconds), ("text", base_codec::json_str(text))])
 }
 
 /// A chat's agent as its page reads it (`ChatAgent`), its session shaped as `Session` with its `lastTurn` cut to a
@@ -842,6 +903,10 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
   match ca_bool(raw_json, "stationAuto") {
     Some(b) => out.push(("stationAuto", base_codec::json_bool(b)))
     None => ()
+  }
+  match base_codec::json_get(raw_json, "handoffStage") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("handoffStage", base_codec::Json::Obj(fs)))
+    _ => ()
   }
   ShownChatAgent::{ json: ca_obj(out) }
 }

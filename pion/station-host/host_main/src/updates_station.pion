@@ -127,6 +127,35 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   Ok(())
 }
 
+fn log_delta_report(w : World, report : station_cli::DeltaReport) -> Unit {
+  let from_json = match report.from {
+    Some(v) => base_codec::json_int64(v)
+    None => base_codec::json_null()
+  }
+  if report.used {
+    host_upkeep::station_log_info(w, "updates", "the release made from a delta", [
+      ("from", from_json),
+      ("delta", base_codec::json_int64(report.delta_bytes)),
+      ("archive", base_codec::json_int64(report.archive_bytes)),
+      ("ms", base_codec::json_int64(report.ms)),
+      ("downloadMs", base_codec::json_int64(report.download_ms)),
+      ("applyMs", base_codec::json_int64(report.apply_ms)),
+    ])
+  } else {
+    let fields = [
+      ("from", from_json),
+      ("reason", base_codec::json_str(report.reason)),
+      ("why", base_codec::json_str(report.why)),
+      ("ms", base_codec::json_int64(report.ms)),
+    ]
+    if report.reason == "none" {
+      host_upkeep::station_log_info(w, "updates", "delta not used, falling back to full download", fields)
+    } else {
+      host_upkeep::station_log_warn(w, "updates", "delta not used, falling back to full download", fields)
+    }
+  }
+}
+
 // The station's installer of the latest release planned (release.ts `planUpdate`), handed what a delta made of the
 // release this one runs (`takeDelta`), and started apart from the station.
 fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64, works : Works, door : host_upkeep::UpdatesDoor) -> Result[StartedUpdate, host_upkeep::Said] {
@@ -141,8 +170,10 @@ fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app 
   }
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   works.put(door, Work::Planned(at))
-  let handed = station_cli::take_delta(plan, app, ports, deadline_ms=Some(clock_now_ms(w) + 90000L))
+  let delta = station_cli::take_delta_with_report(plan, app, ports, deadline_ms=Some(clock_now_ms(w) + 90000L), native_io=true)
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
+  log_delta_report(w, delta)
+  let handed = delta.env
   let given : Array[(String, String)] = [("STILLFAIL_DATA", data)]
   for kv in plan.env { given.push(kv) }
   for kv in handed { given.push(kv) }
@@ -191,12 +222,6 @@ fn back_in_order(
     Ok(from) => Ok(StartedUpdate::{ version: version, from: from, at: at })
     Err(e) => Err(said("station.updates.backNotDownloaded", [("version", version), ("why", e)]))
   }
-}
-
-fn default_win_task(data : String) -> String { host_upkeep::default_win_task(data) }
-
-fn windows_update_script(run_dir : String, given : Array[(String, String)], task : String) -> String {
-  host_upkeep::windows_update_script(run_dir, given, task)
 }
 
 fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String], to~ : Option[String] = None, run~ : Option[Int64] = None) -> base_codec::Json {

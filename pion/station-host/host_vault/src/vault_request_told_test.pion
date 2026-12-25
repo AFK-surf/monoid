@@ -62,6 +62,8 @@ fn told_one(door : VaultDoor, id : String, label : String) -> (String, String) {
 }
 
 let TO_VAULT : String = "{\"workspace\":\"w\",\"vault\":\"v1\"}"
+// (once she came with her account, her devices are told by it: plain_accounts.pion)
+let TO_SUB_A : String = "{\"workspace\":\"w\",\"subs\":[\"sub_a\"]}"
 let TO_ALICE : String = "{\"workspace\":\"w\",\"email\":\"alice@example.com\"}"
 
 test "vault-request goes to whom tells(r) says, never to the workspace whole" {
@@ -72,10 +74,12 @@ test "vault-request goes to whom tells(r) says, never to the workspace whole" {
   let owner = ("owner", s("alice@example.com"))
   debug_assert(j([("vault", s("v1")), owner]) == TO_VAULT, "a locked use: its vault's members, its owner aside")
   debug_assert(j([("vault", s("plain")), owner]) == TO_ALICE, "the plain library: its owner")
-  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner]) == TO_ALICE, "a save: its owner")
+  let sub = ("ownerSub", s("sub_a"))
+  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a save: its account")
+  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner]) == "none", "one that says an email alone (a station's from before): whoever has the email now may be another")
   debug_assert(j([("vault", s("v1")), ("save", base_codec::json_bool(false))]) == TO_VAULT, "save false is no save")
-  debug_assert(j([("vault", s("")), ("browse", base_codec::json_obj([])), owner]) == TO_ALICE, "a browse: its owner")
-  debug_assert(j([("vault", s("v1")), ("cross", base_codec::json_obj([])), owner]) == TO_ALICE, "a cross-workspace use: its owner")
+  debug_assert(j([("vault", s("")), ("browse", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a browse: its account")
+  debug_assert(j([("vault", s("v1")), ("cross", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a cross-workspace use: its account")
   debug_assert(j([("vault", s("plain"))]) == "none" && j([("vault", s("plain")), ("owner", s(""))]) == "none", "no owner: nobody")
   debug_assert(j([("vault", s(""))]) == "none" && j([]) == "none", "no vault: nobody")
 }
@@ -136,7 +140,7 @@ test "requests let go as the list is read, or as their chat ends, are told and t
   let (code, listed) = door.route_with(db, m, "GET", "/requests", [], "", 1000000000L, "w", fn() -> Bool { true }, no_lock, prepare_pending_fn=Some(prepared))
   debug_assert(code == 200 && !listed.contains("r_old"), "a request past its day is not listed: " + code.to_string() + " " + listed)
   let (s1, to1) = told_one(door, "r_old", "expired as read")
-  debug_assert(s1 == "expired" && to1 == TO_ALICE, "expired as read, told its owner: " + s1 + " " + to1)
+  debug_assert(s1 == "expired" && to1 == TO_SUB_A, "expired as read, told its owner: " + s1 + " " + to1)
   debug_assert(door.actor.take_card_outbox_dirty() && !door.actor.take_card_outbox_dirty(), "its outcome worker woken, once")
   told_seed(db, "r_end", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int64(4000000000L))])
   let _ = door.actor.end_session("s1")
@@ -151,6 +155,7 @@ test "requests let go as the list is read, or as their chat ends, are told and t
 test "a browse asked, a request withdrawn and one expired are each told" (w : World) {
   let path = told_path("life")
   let db = told_db(path)
+  let _ = told_ok(db.exec("INSERT INTO session_creators(session_key,email_lower,sub) VALUES('s1','alice@example.com','sub_a')"), "whose chat it is")
   let door = told_door(path)
   let caller = Caller::{ token: "t1", workspace: "w" }
   let asked = match door.browse_with(caller, "w", base_codec::json_obj([("reason", base_codec::json_str("need it"))]), fn() -> Int64 { 1000000L }) {
@@ -158,7 +163,7 @@ test "a browse asked, a request withdrawn and one expired are each told" (w : Wo
     Err(e) => panic("browse: " + e)
   }
   let (s1, to1) = told_one(door, asked.request, "browse")
-  debug_assert(s1 == "pending" && to1 == TO_ALICE, "a browse asked: its owner: " + s1 + " " + to1)
+  debug_assert(s1 == "pending" && to1 == TO_SUB_A, "a browse asked: its account: " + s1 + " " + to1)
   told_seed(db, "r_c", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
   debug_assert(door.cancel_request(w, caller, "w", "r_c").is_ok(), "withdrawn")
   let (s2, to2) = told_one(door, "r_c", "cancel")
@@ -181,7 +186,7 @@ test "a plain request denied by its owner's app is told to its owner" {
   let (code, _) = door.route_with(db, m, "POST", "/plain/denials", [], "{\"request\":\"r_p\"}", 1001000L, "w", fn() -> Bool { true }, no_lock)
   debug_assert(code == 200, "denied: " + code.to_string())
   let (status, to) = told_one(door, "r_p", "deny")
-  debug_assert(status == "denied" && to == TO_ALICE, "denied, to its owner: " + status + " " + to)
+  debug_assert(status == "denied" && to == TO_SUB_A, "denied, to its owner: " + status + " " + to)
   let (again, _) = door.route_with(db, m, "POST", "/plain/denials", [], "{\"request\":\"r_p\"}", 1001000L, "w", fn() -> Bool { true }, no_lock)
   debug_assert(again != 200 && door.actor.take_browser_changes().length() == 0, "a refusal tells nothing")
   db.close()
@@ -252,5 +257,30 @@ test "ending a session uses the caller's connection for grants, listings and pen
   debug_assert(db.first("SELECT 1 FROM vault_grants WHERE session='s1'", []) is Ok(None), "grant deleted")
   debug_assert(db.first("SELECT 1 FROM vault_cross_listings WHERE session='s1'", []) is Ok(None), "listing deleted")
   debug_assert(db.first("SELECT 1 FROM vault_requests WHERE id='r_end' AND status='expired'", []) is Ok(Some(_)), "request expired")
+  db.close()
+}
+
+test "a request whose card was never posted holds no secret or box here, whatever the store says; one that stands keeps them" (w : World) {
+  let path = told_path("uncarded")
+  let db = told_db(path)
+  let door = told_door(path)
+  let stage = fn(id : String) -> Unit {
+    told_seed(db, id, [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+    unsaved_put(Some(door.actor.unsaved), "w", id, "{\"value\":\"sk-" + id + "\"}")
+    door.actor.held.with_lock(fn(entries) { entries.set(held_key("w", id), Held::Pending("box-" + id, 4000000000L)) })
+  }
+  let kept = fn(id : String) -> (Bool, Bool) {
+    let boxed = door.actor.held.with_lock(fn(entries) { let boxed = entries.contains(held_key("w", id)); boxed })
+    (unsaved_get(Some(door.actor.unsaved), "w", id).is_some(), boxed)
+  }
+  stage("r_gone")
+  stage("r_stands")
+  let _ = told_ok(db.exec("CREATE TRIGGER no_withdrawal BEFORE UPDATE ON vault_requests BEGIN SELECT RAISE(ABORT,'disk full'); END;"), "a store that takes no change")
+  let caller = Caller::{ token: "t1", workspace: "w" }
+  for id in ["r_gone", "r_stands"] { debug_assert(door.cancel_request(w, caller, "w", id).is_err(), "not withdrawn") }
+  debug_assert(kept("r_gone") == (true, true), "a withdrawal that failed lets go of nothing: its card may stand")
+  door.forget_unsaved("w", " r_gone ")
+  debug_assert(kept("r_gone") == (false, false), "let go of")
+  debug_assert(kept("r_stands") == (true, true), "the other's kept")
   db.close()
 }

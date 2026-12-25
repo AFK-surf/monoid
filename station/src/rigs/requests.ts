@@ -21,7 +21,7 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { starterOf } from "../sessions/starter.ts";
 import type { PartCards } from "../sessions/system-cards.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
-import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+import { STILLFAIL_SURFACE, type SessionThread, isSessionLiveHere } from "../store/store.ts";
 
 type PostedCard = { thread: number; ts: string | null };
 
@@ -159,7 +159,7 @@ export class RigRequests {
     this.#d = d;
     d.db.exec(SCHEMA);
     d.hub.store.subscribe((c) => {
-      if ((c.type === "sessionRemoved" || c.type === "session") && typeof c.key === "string" && this.#gone(c.key)) {
+      if ((c.type === "sessionRemoved" || c.type === "session" || c.type === "moved") && typeof c.key === "string" && this.#gone(c.key)) {
         for (const r of this.#bySession(c.key)) {
           if (r.targetStation === undefined) this.#end(r, endedWhy("archived"), true, false);
         }
@@ -241,8 +241,7 @@ export class RigRequests {
   }
 
   #gone(session: string): boolean {
-    const row = this.#d.hub.store.getSession(session);
-    return row === null || row.archivedAt != null;
+    return !isSessionLiveHere(this.#d.hub.store, session);
   }
 
   #save(r: RigRequest) {
@@ -382,8 +381,14 @@ export class RigRequests {
     if (JSON.stringify([input.signed, input.chain ?? null]).length > SIGNED_MAX) throw new Refused("not a rig's grant");
     const existing = this.get(input.id);
     if (existing !== null) {
+      if (existing.ws === input.ws && existing.rig === input.rig && existing.session === "" && existing.status === "ended") {
+        throw new Refused("the grant was already revoked");
+      }
       if (existing.ws !== input.ws || existing.session !== input.session || existing.rig !== input.rig) {
         throw new Refused("grant id belongs to another request");
+      }
+      if (existing.status === "ended" || existing.status === "denied") {
+        throw new Refused("the grant was already released");
       }
       if (existing.status === "granted" && existing.delivered !== true) {
         await this.deliver(existing);
@@ -414,8 +419,9 @@ export class RigRequests {
   #appCardThread(session: string, decider: string | undefined): SessionThread | null {
     const hub = this.#d.hub;
     if (!hub.internal) return null;
+    if (this.#gone(session)) return null;
     const row = hub.store.getSession(session);
-    if (row === null || row.archivedAt != null) return null;
+    if (row === null) return null;
     const creator = row.createdBy || decider?.trim().toLowerCase() || "";
     const home = ensureConversationChat(hub as unknown as Hub, session, creator, null);
     if (home.hiddenAt != null || hub.store.manuallyArchived?.(home.id)) return null;
@@ -613,6 +619,42 @@ export class RigRequests {
     if (r === null || r.session !== session || (r.targetStation ?? "") !== wantStation || !this.#live(r)) return null;
     this.#end(r, endedWhy("released"), tell, false);
     return r;
+  }
+
+  /// Record a released tombstone when `rig.delegate.release` arrives before `rig.delegate.grant` so a delayed
+  /// grant adoption for the same request id is permanently refused (surviving restarts).
+  recordReleasedTombstone(ws: string, session: string, rig: string, id: string): boolean {
+    if (ws === "" || session === "" || rig === "" || id === "") return false;
+    if (this.get(id) !== null) return false;
+    const r: RigRequest = {
+      id, ws, session, chat: session, rig, rigName: rig, owner: "", ownerEmail: "",
+      reason: "", timeout: TIMEOUT_DEFAULT, at: this.#secs(), status: "ended",
+      why: endedWhy("released"), title: "", by: "", delivered: false,
+    };
+    this.#save(r);
+    return true;
+  }
+
+  /// Apply a verified `rig.revoke.carry` from another full station in `ws`: ends any matching live local request
+  /// without re-emitting release/cloud-revoke callbacks, or records a revoked tombstone when no local record exists
+  /// yet so a delayed `rig.delegate.grant` adoption for the same request id is permanently refused.
+  revokeFromCarry(ws: string, rig: string, id: string): { ended: boolean; tombstone: boolean } {
+    if (ws === "" || rig === "" || id === "") return { ended: false, tombstone: false };
+    const existing = this.get(id);
+    if (existing !== null) {
+      if (existing.ws === ws && existing.rig === rig && (existing.status === "pending" || existing.status === "granted")) {
+        this.#end(existing, endedWhy("revoked"), false, true, null);
+        return { ended: true, tombstone: false };
+      }
+      return { ended: false, tombstone: false };
+    }
+    const r: RigRequest = {
+      id, ws, session: "", chat: "", rig, rigName: rig, owner: "", ownerEmail: "",
+      reason: "", timeout: TIMEOUT_DEFAULT, at: this.#secs(), status: "ended",
+      why: endedWhy("revoked"), title: "", by: "", delivered: false,
+    };
+    this.#save(r);
+    return { ended: false, tombstone: true };
   }
 
   /// All open requests of `session` for `rig` (or all rigs when `rig === null`) scoped to `targetStation`.

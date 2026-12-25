@@ -19,15 +19,15 @@ test "profile_http_request binds local source_ip=127.0.0.1 and fails closed unde
   let stop = host_runtime::CancelToken::new()
 
   scope(w, fn(s) {
-    spawn(s, fn(w2 : World) -> Unit {
-      let cfd = tcp_accept(w2, lfd)
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd)
       if cfd >= 0 {
         let _ = hits.fetch_add(1)
-        let _ = tcp_read(w2, cfd, 4096)
+        let _ = tcp_read(w, cfd, 4096)
         let body = "{\"ok\":true}"
         let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
-        let _ = tcp_write(w2, cfd, resp)
-        let _ = tcp_close(w2, cfd)
+        let _ = tcp_write(w, cfd, resp)
+        let _ = tcp_close(w, cfd)
       }
     })
 

@@ -160,7 +160,7 @@ test "a note is a quote in the chat's draft from the moment it is made; closed a
 }
 
 ///|
-test "清除标注 takes this file's notes out of the draft, other quotes left in it" {
+test "清除标注 takes a PDF's notes out of the draft, other quotes left in it" {
   let (t, v, x, y, w, h) = pdf_marks_tester(w=1280.0)
   let src = collections::opt_unwrap(preview_src.v)
   let draft = sfbase::writing(src, "ws1/st1:s-c1")

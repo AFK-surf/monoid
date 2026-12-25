@@ -1,0 +1,124 @@
+// `chat.send.late`: how long a send that did not go at once took to reach its station after all. `chat.send.e2e` ends
+// where the send first fails (its station away, no answer), so the time until the outbox sent it again is said here: one
+// span a send at most, from that first failure to where the send settled, a child of its `chat.send.e2e` where that was
+// still open. Held in memory alone: one still waiting as the app ends is never said. It says times, counts and words of
+// this core's own (`SendFailure::word`), never the message, its key or chat, or what a station said.
+import "base_codec"
+
+// Sends waiting at once that are followed; more are not.
+let LATE_SENDS_MOST : Int = 64
+
+struct LateSend {
+  span : ClientSpan
+  station : String
+  /// From when it was asked to its first failure; none where that is not known.
+  after : Option[Int64]
+  /// Whether its station counted as reached as it failed: one failed so is waiting for no link to come up.
+  up : Bool
+  began : Int64
+  mut again : Option[Int64]
+  mut tries : Int
+  mut by_person : Bool
+}
+
+/// What waits under one key: the send followed, or several asked with it, none of which is told until the outbox holds
+/// that key no more (`late_release`).
+enum LateSends { One(LateSend); Shared }
+
+/// A send failed in a way its outbox tries again by itself: followed from now, unless it is already.
+fn ClientReports::late_begin(self : ClientReports, key : String, st : String, why : SendFailure, up : Bool, asked : Option[Int64], parent : Option[String]) -> Unit {
+  if self.consent() == Some(false) || self.late_sends.contains(key) || self.late_sends.length() >= LATE_SENDS_MOST { return }
+  let now = self.clock.now()
+  let span = self.start_span("chat.send.late", 1, parent~)
+  span.put("stillfail.first_failure", base_codec::json_str(why.word()))
+  let after = match asked { Some(at) if at > 0L && at <= now => Some(now - at); _ => None }
+  self.late_sends.set(key, LateSends::One(LateSend::{ span, station: st, after, up, began: now, again: None, tries: 0, by_person: false }))
+}
+
+/// Several messages of the outbox have `key` (a page may say one key in two chats): none is told, as what settles one
+/// could be taken for another.
+fn ClientReports::late_shared(self : ClientReports, key : String) -> Unit {
+  if self.consent() == Some(false) || (!self.late_sends.contains(key) && self.late_sends.length() >= LATE_SENDS_MOST) { return }
+  self.late_sends.set(key, LateSends::Shared)
+}
+
+fn ClientReports::late_again(self : ClientReports, key : String) -> Unit {
+  match self.late_sends.get(key) {
+    Some(LateSends::One(l)) => {
+      l.tries += 1
+      if l.again.is_none() { l.again = Some(self.clock.now()) }
+    }
+    _ => ()
+  }
+}
+
+/// Where a send followed settled: `delivered` (its station answered it), `settled` (its entry came some other way),
+/// `refused` or `discarded`; "" where it is only let go of (its database or station gone), which says nothing.
+fn ClientReports::late_end(self : ClientReports, key : String, outcome : String) -> Unit {
+  let l = match self.late_sends.get(key) {
+    Some(LateSends::One(l)) => l
+    _ => return
+  }
+  self.late_sends.remove(key)
+  if outcome == "" { return }
+  let span = l.span
+  span.put("stillfail.station", base_codec::json_str(send_station_id(l.station)))
+  span.put("stillfail.outcome", base_codec::json_str(outcome))
+  span.put("stillfail.station_up", base_codec::json_bool(l.up))
+  match l.after { Some(ms) => span.put("stillfail.failed_after_ms", base_codec::json_int64(ms)); None => () }
+  match l.again { Some(at) => span.put("stillfail.resend_ms", base_codec::json_int64(if at > l.began { at - l.began } else { 0L })); None => () }
+  span.put("stillfail.tries", base_codec::json_int(l.tries))
+  if l.by_person { span.put("stillfail.by_person", base_codec::json_bool(true)) }
+  self.end_span(span)
+}
+
+/// Whether more than one message held here has `key` (`message_keys`).
+fn LocalOutbox::late_key_shared(self : LocalOutbox, key : String) -> Bool { self.message_keys.get(key).unwrap_or(0) > 1 }
+
+/// The last message held here with `key` is let go of (`count_key`).
+fn LocalOutbox::late_release(self : LocalOutbox, key : String) -> Unit {
+  match self.send_reports {
+    Some(r) => if r.late_sends.get(key) is Some(LateSends::Shared) { r.late_sends.remove(key) }
+    None => ()
+  }
+}
+
+/// The send `key` failed for `why` and goes again by itself. Called before its `chat.send.e2e` ends (`send_failed`).
+fn LocalOutbox::late_failed(self : LocalOutbox, st : String, thread : Option[Int], session : Option[String], key : String, why : SendFailure, asked : Option[Int64]) -> Unit {
+  let r = match self.send_reports { Some(r) => r; None => return }
+  if self.late_key_shared(key) { r.late_shared(key); return }
+  let parent = match r.send_at(st, thread, session, key) {
+    Some(id) => match r.sends.get(id) { Some(t) if t.span.generation == r.generation => Some(t.span.header().1); _ => None }
+    None => None
+  }
+  r.late_begin(key, st, why, self.transport_for(st).is_some() && !(self.station_down)(st), asked, parent)
+}
+
+/// A send whose chat was moved while it was on its way failed: still in its outbox there, it goes again by itself.
+fn LocalOutbox::late_failed_moved(self : LocalOutbox, st : String, thread : Int, key : String, why : SendFailure) -> Unit {
+  match self.message_slot(st, thread, key) {
+    Some(slot) if slot.value.state == "sending" && slot.value.seq.is_none() => self.late_failed(st, Some(thread), None, key, why, Some(slot.value.created_at))
+    _ => ()
+  }
+}
+
+fn LocalOutbox::late_again(self : LocalOutbox, key : String) -> Unit {
+  match self.send_reports { Some(r) => r.late_again(key); None => () }
+}
+
+fn LocalOutbox::late_end(self : LocalOutbox, key : String, outcome : String) -> Unit {
+  match self.send_reports { Some(r) => r.late_end(key, outcome); None => () }
+}
+
+/// Every message waiting for `op`'s chat to be made: it goes nowhere by itself any more (`late_end`).
+fn LocalOutbox::late_end_pending(self : LocalOutbox, op : PendingChatOp, outcome : String) -> Unit {
+  for m in op.queue { self.late_end(j_str(m, "idem", fallback=j_str(m, "id")), outcome) }
+}
+
+/// The person had it sent again (`chat.retry`).
+fn LocalOutbox::late_by_person(self : LocalOutbox, key : String) -> Unit {
+  match self.send_reports {
+    Some(r) => match r.late_sends.get(key) { Some(LateSends::One(l)) => l.by_person = true; _ => () }
+    None => ()
+  }
+}

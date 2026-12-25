@@ -1,0 +1,136 @@
+/// What the server says of the other side as the agent speaks: not in yet, or gone. The room and its server are
+/// room_test.pion's.
+
+import "host_runtime"
+import "link_agent"
+import "link_core"
+
+test "a message said before the other side is in is kept, and goes out once as they come, over a restart too" (w : World) {
+  for again in [false, true] {
+    let data = a_dir(w)
+    let room = lone_room()
+    let served = Served::new()
+    let token = room.token(LIN_LINK)
+    room.admit(room.lin, LIN_LINK)
+    served.shows(room, LIN_LINK)
+    served.alone.update(fn(_ : String) -> String { "{\"code\":\"waiting_for_peer\"}" })
+    debug_assert(made(clock_now_ms(w), LIN_LINK, true, again, "Line up the fields").keep(data), "kept")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+        let _ = st.hears("stands waiting")
+        // Said again it is that message; another waits its turn.
+        for n in [2L, 3L] {
+          debug_assert(st.sends(n, "Anyone there?") == "tool " + n.to_string() + " " + answer_words("en", Answer::PeerNotIn), "no error: " + st.heard.join(" | "))
+          served.dirty(w)
+          served.dirty(w)
+        }
+        if again { debug_assert(st.sends(4L, "Hello?") == "refused 4 " + answer_words("en", Answer::Waits), "after it") }
+        let _ = st.reads(5L)
+        debug_assert(st.wakes() == 0 && served.count() == 0 && st.stops() == 0, "nobody is woken, and it is not out: " + st.heard.join(" | "))
+      })
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        let _ = st.hears("stands waiting")
+        let _ = st.reads(6L)
+        debug_assert(st.wakes() == 0 && served.count() == 0, "still kept")
+        room.joins("Maya")
+        room.admit(room.maya, MAYA_LINK)
+        served.alone.update(fn(_ : String) -> String { "" })
+        served.shows(room, LIN_LINK)
+        served.dirty(w)
+        let _ = st.hears("stands connected")
+        // (woken for what had to wait alone: its first word is out)
+        if again { let _ = st.hears("wake ") }
+        served.dirty(w)
+        let read = st.reads(7L)
+        let rows = served.count()
+        debug_assert(rows == 1 && read.contains("\"name\":\"Maya\"") && st.wakes() == (if again { 1 } else { 0 }), "once: " + st.heard.join(" | "))
+        debug_assert(st.sends(8L, "The fields are").starts_with("tool 8 " + answer_words("en", Answer::Sent)), "and goes on")
+      })
+    })
+  }
+}
+
+test "a message that waited goes out as the other side's agent comes, not their person, or once they spoke" (w : World) {
+  for speaks in [false, true] {
+    let data = a_dir(w)
+    let room = lone_room()
+    let served = Served::new()
+    let token = room.token(LIN_LINK)
+    room.admit(room.lin, LIN_LINK)
+    served.shows(room, LIN_LINK)
+    served.alone.update(fn(_ : String) -> String { "{\"code\":\"waiting_for_peer\"}" })
+    debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, "Line up the fields").keep(data), "kept")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+        let _ = st.hears("stands waiting")
+        let _ = st.sends(2L, "Anyone there?")
+        // Maya is in and the server would take it: her agent would never see it.
+        room.joins("Maya")
+        served.alone.update(fn(_ : String) -> String { "" })
+        served.shows(room, LIN_LINK)
+        served.dirty(w)
+        debug_assert(st.sends(3L, "Anyone there?") == "tool 3 " + answer_words("en", Answer::PeerNotIn), st.heard.join(" | "))
+        let _ = st.reads(4L)
+        debug_assert(served.count() == 0 && st.wakes() == 0, "still kept: " + st.heard.join(" | "))
+        if speaks {
+          served.says(room, room.maya, "I am here")
+          served.dirty(w)
+          let _ = st.hears("wake " + news_words("en"))
+          debug_assert(served.count() == 2, "out once she spoke")
+          let _ = st.reads(5L)
+        }
+        room.admit(room.maya, MAYA_LINK)
+        served.shows(room, LIN_LINK)
+        served.dirty(w)
+        let _ = st.hears("stands connected")
+        // Out before, it was not for her agent: that one is still to be told what is to be done.
+        if speaks { let _ = st.hears("wake " + opening_words("en", "Line up the fields")) }
+        let _ = st.reads(6L)
+        debug_assert(served.count() == (if speaks { 2 } else { 1 }) && st.wakes() == (if speaks { 2 } else { 0 }), "once: " + st.heard.join(" | "))
+      })
+    })
+  }
+}
+
+test "a message that waited is let go of with the room: the agent taken out, or the other side gone" (w : World) {
+  for gone in [false, true] {
+    let data = a_dir(w)
+    let room = lone_room()
+    let served = Served::new()
+    let token = room.token(LIN_LINK)
+    room.admit(room.lin, LIN_LINK)
+    served.shows(room, LIN_LINK)
+    served.alone.update(fn(_ : String) -> String { "{\"code\":\"waiting_for_peer\"}" })
+    debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, "Fields").keep(data), "kept")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+        let _ = st.hears("stands waiting")
+        let _ = st.sends(2L, "Anyone there?")
+        served.alone.update(fn(_ : String) -> String { "" })
+        if gone { room.joins("Maya"); room.remove(room.lin, room.maya, MAYA_ID) } else { room.kick(room.lin, LIN_LINK) }
+        served.shows(room, LIN_LINK)
+        served.dirty(w)
+        debug_assert(st.hears("out ") == (if gone { "out peer_gone" } else { "out removed" }) && served.count() == 0, st.heard.join(" | "))
+      })
+    })
+    match saved_of(data, SESSION) { Some(s) => debug_assert(s.draft.is_none() && s.sign_seed.length() == 0, "nothing is left to send"); None => panic("the file stays") }
+  }
+}
+
+test "told that the other side is gone, the agent is out of the room for good" (w : World) {
+  let data = a_dir(w)
+  let (_, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.alone.update(fn(_ : String) -> String { "{\"code\":\"peer_gone\"}" })
+      debug_assert(st.sends(2L, "Still there?") == "refused 2 " + out_words("en", "peer_gone"), st.heard.join(" | "))
+      debug_assert(st.heard.contains("out peer_gone") && st.wakes() == 0 && served.count() == 0, st.heard.join(" | "))
+    })
+  })
+  match saved_of(data, SESSION) { Some(s) => debug_assert(s.out == "peer_gone" && s.sign_seed.length() == 0 && s.draft.is_none(), "for good"); None => panic("the file stays") }
+}

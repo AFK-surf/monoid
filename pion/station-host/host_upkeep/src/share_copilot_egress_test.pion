@@ -1,0 +1,67 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// The token exchange of a Copilot account a pool bound to a way out goes out by it, over the station's proxy, and one
+// whose way out cannot be taken asks nothing. (A made proxy, which reaches nobody, and a made hub for a bound address.)
+test "copilot: a bound account's token is exchanged by its pool's way out, or not at all" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-copilot-exchange-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(root + "/share"), "root")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"agentEnv\":{\"HTTPS_PROXY\":\"http://127.0.0.1:1\"},\"profiles\":[{\"id\":\"p\",\"runtime\":\"copilot\"}]}".to_bytes()), "config.json")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd).to_string()
+  let asked : Channel[String] = Channel::new(8)
+  let hub : Channel[PoolEgressTcpHubCmd] = Channel::new(8)
+  pool_egress_register_tcp_hub(hub)
+  let stop = host_runtime::CancelToken::new()
+  let said : Array[(String, String)] = []
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      // (until a connection says nothing: the test's own, once it asked all)
+      while true {
+        let cfd = tcp_accept(w2, lfd)
+        if cfd < 0 { return }
+        let head = tcp_read(w2, cfd, 4096)
+        if head == "" { let _ = tcp_close(w2, cfd); return }
+        let _ = asked.send(head.split("\r\n")[0])
+        let _ = tcp_write(w2, cfd, "HTTP/1.1 418 Seen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let _ = tcp_close(w2, cfd)
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match hub.recv() {
+          Some(PoolEgressTcpHubCmd::EnsureBind(ip, _, reply)) => { let _ = reply.send(if ip == "192.0.2.7" { Ok("http://u:p@127.0.0.1:" + port) } else { Err("another address") }) }
+          Some(_) => ()
+          None => return
+        }
+      }
+    })
+    for c in [
+      ("proxy", "{\"p\":{\"proxy_url\":\"http://u:p@127.0.0.1:" + port + "\"}}"),
+      ("bind", "{\"p\":{\"source_ip\":\"192.0.2.7\"}}"),
+      ("cgroup", "{\"p\":{\"cgroup_path\":\"/sys/fs/cgroup/pool/p\"}}"),
+      ("refused", "{}"),
+    ] {
+      debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", ("{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":" + c.1 + "}").to_bytes()), "pool.json")
+      said.push((c.0, match exchange_copilot_token(w, stop, root, "p", "made-up", 0L) { Ok(_) => "a lease"; Err(e) => e }))
+    }
+    let _ = tcp_close(w, tcp_connect(w, "127.0.0.1", tcp_local_port(w, lfd)))
+    pool_egress_clear_tcp_hub()
+    hub.close()
+  })
+  let _ = tcp_close(w, lfd)
+  asked.close()
+  let lines : Array[String] = []
+  while true { match asked.recv() { Some(l) => lines.push(l); None => break } }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(lines.length() == 2, "only the two with a way out asked: " + lines.join("; "))
+  for l in lines { debug_assert(l.starts_with("CONNECT api.github.com:443 "), l) }
+  for x in said {
+    let why = match x.0 { "cgroup" => words_at(root).tr("station.egress.cgroupOnly", []); "refused" => "egress_strict"; _ => "exchange failed" }
+    debug_assert(x.1.contains(why), x.0 + ": " + x.1)
+  }
+}

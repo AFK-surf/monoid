@@ -164,6 +164,38 @@ fn vault_cloud_subs(view : Option[base_codec::Json]) -> Option[Array[String]] {
   if out.length() > 0 { Some(out) } else { None }
 }
 
+/// The roles a workspace's view gives its members, by sub: none for one it names without a role.
+fn vault_cloud_roles(view : Option[base_codec::Json]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  match view {
+    Some(v) => {
+      for m in vj_arr(base_codec::json_get(v, "members")) {
+        match (vj_field(m, "sub"), vj_field(m, "role")) {
+          (Some(s), Some(r)) => if s.length() > 0 && r.length() > 0 { out.set(s, r) }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// The role kept of a member (`memberRoles`) where a station says `said` and `had` is kept: the cloud's where its view
+/// gives one, whatever a station says; else the lower of the two. Each station says the role it saw last, so two may
+/// differ for good: the lower comes out the same whichever is read first and read again writes nothing, and no
+/// station's word alone raises a role kept (only the cloud's view does). A word that is no role is the lowest.
+fn vault_role_kept(cloud : Option[String], had : Option[String], said : String) -> String {
+  match (cloud, had) {
+    (Some(c), _) => c
+    (None, None) => said
+    (None, Some(h)) => {
+      let (a, b) = (views::role_rank(h), views::role_rank(said))
+      if a < b || (a == b && h <= said) { h } else { said }
+    }
+  }
+}
+
 /// The members of the vaults held not deleted (`activeVaultSubs`).
 fn vault_active_subs(h : VaultHeldEdit) -> Array[String] {
   let out : Array[String] = []
@@ -265,16 +297,12 @@ fn ClientCore::vault_personal_lock_on(
       _ => ()
     }
   }
-  match view {
-    Some(v) => {
-      for m in vj_arr(base_codec::json_get(v, "members")) {
-        match (vj_field(m, "sub"), vj_field(m, "role")) {
-          (Some(s), Some(r)) => if s.length() > 0 && r.length() > 0 { roles.push((s, r)) }
-          _ => ()
-        }
-      }
+  let cloud_roles = vault_cloud_roles(view)
+  for s in cloud_roles.keys() {
+    match cloud_roles.get(s) {
+      Some(r) => roles.push((s, r))
+      None => ()
     }
-    None => ()
   }
   let chains : Array[(String, Array[form::Json])] = []
   for f in h.map("memberChains") {
@@ -574,8 +602,8 @@ fn ClientCore::vault_to_change(self : ClientCore, ws : String, lock : vault::Loc
   }
 }
 
-/// The name of the station vault `id` waits on to be keyed anew, the one it lives on (`waitsOn`): its id's first
-/// characters where the workspace names none.
+/// The name of the station vault `id` waits on to be keyed anew, the one it lives on (`waitsOn`): another, by
+/// `unlisted_station_told`, where the workspace names none.
 fn ClientCore::vault_waits_on(self : ClientCore, ws : String, id : String) -> String {
   let at = self.vault_host_of(ws, id)
   let stations = match self.vault_ws_view(ws) {
@@ -590,7 +618,7 @@ fn ClientCore::vault_waits_on(self : ClientCore, ws : String, id : String) -> St
       }
     }
   }
-  if at.length() > 8 { at.slice(0, 8) } else { at }
+  present::unlisted_station_told(at, self.lang)
 }
 
 /// A vault's version signed with this app's key through the host (`sign(…, TAG.vault, signer)`): the host's signature

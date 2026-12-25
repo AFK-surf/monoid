@@ -115,13 +115,6 @@ fn is_rig_station(w : World, data : String) -> Bool {
 let EXPIRE_ARCHIVED_PAGE_SIZE : Int = 64
 let EXPIRE_ARCHIVED_MAX_WAIT_MS : Int64 = 3600000L
 
-fn archived_workspace_days_from_cfg(cfg : base_codec::Json) -> Double {
-  match base_codec::json_get(cfg, "archivedWorkspaceDays") {
-    Some(Num(d, _)) => if d > 0.0 { d } else { 0.0 }
-    _ => 7.0
-  }
-}
-
 fn next_expire_archived_at(now : Int64, due : Option[Int64]) -> Int64 {
   let cap = now + EXPIRE_ARCHIVED_MAX_WAIT_MS
   match due {
@@ -151,14 +144,12 @@ fn expire_archived_workspaces(
   cursor : ExpireArchivedCursor,
   waits : WaitPool,
 ) -> Option[Int64] {
-  expire_archived_step(Some(w), db, jobs, owner, now, cursor, waits, fn() -> Double {
-    archived_workspace_days_from_cfg(base_codec::json_obj(read_config_obj(w, data)))
-  })
+  expire_archived_step(Some(w), db, jobs, owner, now, cursor, waits, fn() -> Option[Int64] { archive_policy_age(data) })
 }
 
 fn expire_archived_step(
   world : Option[World], db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner,
-  now : Int64, cursor : ExpireArchivedCursor, waits : WaitPool, days : () -> Double,
+  now : Int64, cursor : ExpireArchivedCursor, waits : WaitPool, policy : () -> Option[Int64],
 ) -> Option[Int64] {
   for key in cmft_due(db,now,cursor) {
     if !waits.has_room() { break }
@@ -179,7 +170,8 @@ fn expire_archived_step(
       _ => ()
     }
   }
-  let age = (days() * 86400000.0).to_int64()
+  // (a policy that cannot be read empties nothing)
+  let age = match policy() { Some(v) => v; None => return None }
   if age <= 0L {
     waits.archive.with_lock(fn(p) {
       p.scan = None
@@ -310,14 +302,6 @@ fn archive_marks_handover_open() -> Bool {
     Some(b) => b.handover_open.load() != 0
     None => true
   }
-}
-
-/// Computes the sessions-actor wait delay (ms) for the auto-archive timer.
-/// Returns `-1L` while `!serving` (handover) or disabled (`auto_iv <= 0L`) so
-/// `engine.wait` never busy-spins with a `0L` deadline before serving begins.
-fn autoarchive_wait_delay_ms(serving : Bool, auto_iv : Int64, auto_next_at : Int64, now_tick : Int64) -> Int64 {
-  if !serving || auto_iv <= 0L { return -1L }
-  if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
 }
 
 /// What a pass leaves in the lists: the `count` latest conversations of each workspace, those of none being `home`'s.

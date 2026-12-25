@@ -13,7 +13,9 @@ import { type Fibers, wall } from "../ops/fibers.ts";
 import type { Store } from "../store/store.ts";
 import { type LiveStamp, StaleExport, liveStamp, openLive } from "./live-access.ts";
 import { levelLive } from "./live-publish.ts";
-import { retireFormerLive } from "./live-retire-former.ts";
+import { retireFormerLive, retireStaleLive } from "./live-retire-former.ts";
+import { deleteTargetScope, takersAt } from "./catalog-access.ts";
+import { cloudOwedThere, cloudPinnedWs } from "../store/cloud-archive.ts";
 import { liveGenerations, liveOrigins, liveRestore } from "./live-restore.ts";
 import type { StoreChange } from "../store/rows.ts";
 import { type Places, type Told, nothingTold } from "./export.ts";
@@ -26,9 +28,9 @@ import { Pace, bytesPerSecond } from "./pace.ts";
 import { type SentPurpose, RelayBudget, RelayQuota, SentMinutes, countedAsk, sentKind } from "./sent.ts";
 import { readBytes } from "../mesh/files.ts";
 import type { Traces } from "../mesh/traces.ts";
-import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, outcomeFile, readyFile } from "./restore.ts";
+import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, outcomeFile, readyFile, restoredWs } from "./restore.ts";
 import { type ReplicaPassDiag, type Runner, type WorkPassed, passDiagOf } from "./runner.ts";
-import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView } from "./backup-config.ts";
+import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView, readsWs, takesWs } from "./backup-config.ts";
 import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
 import { RetryGate, s3RetryFingerprint } from "./retry-gate.ts";
 import { CHAT_READ_TIMEOUT, type ChatCopy, type ChatReading, newestWhole, readChatSoon } from "./chat.ts";
@@ -260,6 +262,17 @@ export type CopiesDeps = {
   retireOldGensNeeded?: (ws: string, targetId: string) => number;
   clearRetireOldGens?: (ws: string, targetId: string, retiredAt: number) => void;
   chatBinary?: string;
+  /// Workspace `ws`'s conversations still only in another workspace's target (cloud-archive.ts `away`).
+  away?: (ws: string) => { left: number; short?: number } | null;
+  /// How many of other workspaces' lie only in target `id` (cloud-archive.ts `othersHeld`).
+  othersHeld?: (id: string) => number;
+  /// Every workspace this station is in, those `places` leaves out as it takes no members of them now too (cloud/state.ts
+  /// `knownWorkspaces`): only what is not among them was left. None: not known, and nothing was.
+  within?: () => readonly string[] | null;
+  /// The last of a workspace's left a target of one this station left (`clearLeft`): that target may go.
+  leftCleared?: () => void;
+  /// Since when `ws`'s chats no longer go to another workspace's target (backup-config.ts `stoppedAt`).
+  s3StoppedAt?: (ws: string) => number | null;
 };
 
 /// How many chats read from kept copies are kept as read once done (`Copies.chat`): one asked again after a timed-out
@@ -656,7 +669,8 @@ export class Copies {
     if (restored) {
       const { liveSource, ...outcome } = restored;
       if (outcome.error === null && outcome.missing === 0 && !outcome.pending) this.#liveRestoreSource = liveSource;
-      restored = outcome;
+      // (one kept by a station from before says whose it was by its Live copy alone)
+      restored = liveSource !== undefined && !outcome.workspace ? { ...outcome, workspace: liveSource.workspace } : outcome;
     }
     this.#restored = restored;
     this.#was = formerlyOf(d.data);
@@ -800,7 +814,7 @@ export class Copies {
       }
       if (signal.aborted) return;
       for (const ws of Object.keys(this.#passed?.heads ?? {})) {
-        for (const target of this.#backup().s3) {
+        for (const target of this.#s3Of(ws)) {
           if (!ready || ready.get(ws)?.has(this.#s3Sig(target))) this.#levelS3(ws, target, { now: true });
         }
       }
@@ -843,12 +857,12 @@ export class Copies {
   #ledgerAdvanced(heads: Record<string, Head>, before?: Map<string, Map<string, LiveStamp>>) {
     const { store } = this.#d;
     if (!store) return;
-    const targets = this.#backup().s3;
     const ready = new Map<string, Map<string, LiveStamp>>();
     let advanced = false;
     for (const [ws, head] of Object.entries(heads)) {
       const stamps = this.#liveStamps.get(head);
       const fresh = this.#passed?.heads[ws];
+      const targets = this.#s3Of(ws);
       if (!stamps || stamps.size !== targets.length || !fresh || fresh.gen !== head.gen || fresh.origin !== head.origin) return null;
       const row = new Map<string, LiveStamp>();
       ready.set(ws, row);
@@ -1107,7 +1121,7 @@ export class Copies {
         if (owner && this.#d.store) {
           for (const { workspace } of this.#d.places().workspaces) {
             const row = new Map<string, LiveStamp | undefined>();
-            for (const target of this.#backup().s3) {
+            for (const target of this.#s3Of(workspace)) {
               const stamp = this.#stamp(this.#d.store, target, workspace, owner);
               row.set(this.#s3Sig(target), stamp);
             }
@@ -1186,7 +1200,8 @@ export class Copies {
           if (publishableHead(head)) this.#levelAll(ws, told.removedSessions.length > 0);
           else if (this.#d.store) {
             // A restarted exporter can have a pending deletion even with a new generation.
-            for (const target of this.#backup().s3) this.#levelS3(ws, target, { now: told.removedSessions.length > 0 });
+            for (const target of this.#s3Of(ws)) this.#levelS3(ws, target, { now: told.removedSessions.length > 0 });
+            this.#retireStale(ws);
           }
         }
         if (passed.more) this.#again = true;
@@ -1259,8 +1274,9 @@ export class Copies {
         const [ws, dest] = k.split("\n");
         if (ws === undefined || dest === undefined) continue;
         if (dest.startsWith("s3:")) {
-          const target = this.#backup().s3.find((t) => t.id === dest.slice(3));
+          const target = this.#s3Of(ws).find((t) => t.id === dest.slice(3));
           if (target !== undefined) this.#levelS3(ws, target, { now: true });
+          else this.#retireStale(ws, true);
           continue;
         }
         if (!this.#targets(ws).includes(dest)) continue;
@@ -1290,11 +1306,14 @@ export class Copies {
     }
     if (this.#closed) return;
     const ins = new Set(places.workspaces.map((w) => w.workspace));
-    // (a workspace this station is not in any more: nothing of it kept here)
+    // (a workspace this station is not in any more: nothing of it kept here. One it takes no members of now, as its lock
+    // is not pinned here yet, it is in still: what others keep here stays. Which it is in not known: all stays)
+    const within = this.#d.within?.() ?? null;
+    const stay = new Set([...ins, ...(within ?? [])]);
     const keptRoot = keptDir(this.#d.data);
-    for (const root of [keptRoot, join(this.#d.data, "replica", "own")]) {
+    for (const root of within === null ? [] : [keptRoot, join(this.#d.data, "replica", "own")]) {
       for (const ws of await readdir(root).catch(() => [] as string[])) {
-        if (WORKSPACE.test(ws) && !ins.has(ws)) {
+        if (WORKSPACE.test(ws) && !stay.has(ws)) {
           await rm(join(root, ws), { recursive: true, force: true });
           if (root === keptRoot) this.kept.forget(ws);
         }
@@ -1302,8 +1321,8 @@ export class Copies {
     }
     if (this.#closed) return;
     for (const k of [...this.#keeping.keys()]) if (!ins.has(k.split("\n")[0]!)) this.#keeping.delete(k);
-    const s3Ids = new Set(this.#backup().s3.map((t) => `s3:${t.id}`));
     for (const ws of ins) {
+      const s3Ids = new Set(this.#backup().s3.filter((t) => readsWs(t, ws)).map((t) => `s3:${t.id}`));
       const peerTargets = this.#targets(ws);
       for (const k of [...this.#keeping.keys()]) {
         const [w, dest] = k.split("\n");
@@ -1324,10 +1343,16 @@ export class Copies {
     return this.#d.backup?.() ?? DEFAULT_BACKUP;
   }
 
+  /// The targets workspace `ws`'s chats go to: its own alone.
+  #s3Of(ws: string): NormalizedS3Target[] {
+    return this.#backup().s3.filter((t) => takesWs(t, ws));
+  }
+
   /// Pack transcripts only while an enabled station backup or S3 target requests them.
   #wantsTranscripts(): boolean {
     const b = this.#backup();
-    return (b.includeTranscripts === true && (b.mode !== "manual" || b.stations.length > 0)) || b.s3.some((t) => t.includeTranscripts);
+    return (b.includeTranscripts === true && (b.mode !== "manual" || b.stations.length > 0)) ||
+      this.#d.places().workspaces.some((w) => this.#s3Of(w.workspace).some((t) => t.includeTranscripts));
   }
 
   #s3Sig(t: NormalizedS3Target): string {
@@ -1391,8 +1416,8 @@ export class Copies {
       this.#retryGate.clear(k, at);
     }
     const ins = this.#d.places().workspaces.map((w) => w.workspace);
-    const s3Keys = new Set(cfg.s3.map((t) => `s3:${t.id}`));
     for (const ws of ins) {
+      const s3Keys = new Set(cfg.s3.filter((t) => readsWs(t, ws)).map((t) => `s3:${t.id}`));
       const peerTargets = this.#targets(ws);
       for (const k of [...this.#keeping.keys()]) {
         const [w, dest] = k.split("\n");
@@ -1718,7 +1743,88 @@ export class Copies {
   #levelAll(ws: string, urgent = false): void {
     if (this.#closed) return;
     for (const peer of this.#targets(ws)) this.#level(ws, peer, {});
-    for (const target of this.#backup().s3) this.#levelS3(ws, target, { now: urgent });
+    for (const target of this.#s3Of(ws)) this.#levelS3(ws, target, { now: urgent });
+    this.#retireStale(ws, urgent);
+  }
+
+  /// What `ws`'s chats left in another workspace's target from when every workspace's went to each: once something of
+  /// `ws` is deleted here, its Live copy there is let go whole (`retireStaleLive`), as no newer one takes its place. A
+  /// target it was never written to is not asked. A target of a workspace this station left goes with its keys, so all of
+  /// `ws` there goes first: its Live copy too, deleted here or not, once its archives there are gone.
+  #retireStale(ws: string, now = false): void {
+    const { store } = this.#d;
+    const here = this.#d.here();
+    if (this.#closed || !store || here === null) return;
+    const { s3 } = this.#backup();
+    for (const target of s3) {
+      const scope = deleteTargetScope(target);
+      // (its own target in the same place: that copy is the one kept up to date)
+      if (!readsWs(target, ws) || takersAt(s3, scope).includes(ws)) continue;
+      const wanted = this.#d.retireOldGensNeeded?.(ws, target.id) ?? 0;
+      const leaving = this.#leftBehind(target) && !cloudOwedThere(store.db, target.id, scope, ws);
+      if ((wanted === 0 && !leaving) || !cloudPinnedWs(store.db, scope).includes(ws)) continue;
+      const key = `${ws}\ns3:${target.id}`;
+      let k = this.#keeping.get(key);
+      if (k === undefined) this.#keeping.set(key, (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }));
+      const keeping = k;
+      if (keeping.busy) { keeping.asked = true; continue; }
+      const later = (wait: number) => {
+        keeping.again = this.#d.fibers.after(Math.max(1, wait), () => { // timer: a retry after a failure
+          keeping.again = null;
+          this.#retireStale(ws, true);
+        });
+      };
+      const at = this.#d.fibers.now();
+      if (!now) {
+        if (keeping.again !== null) continue;
+        const saved = this.#retryGate.get(key, s3RetryFingerprint(target), at);
+        if (saved !== undefined && saved.nextAtMs > at) { later(saved.nextAtMs - at); continue; }
+      }
+      keeping.again?.();
+      keeping.again = null;
+      keeping.busy = true;
+      const run = (async () => {
+        try {
+          await retireStaleLive(this.#s3Place(target).client, store, ws, here, this.#was, () => this.#backup(), this.#s3Stop.signal);
+          if (wanted > 0) this.#d.clearRetireOldGens?.(ws, target.id, wanted);
+          keeping.error = null;
+          this.#retryGate.noteSuccess(key, this.#d.fibers.now());
+          if (leaving && store.cloudForget(target.id, scope, ws)) this.#d.leftCleared?.();
+        } catch (e) {
+          if (keeping.error === null) log.warn("copies", "a workspace's old copy in another's S3 target not let go", { ws, s3: target.id, error: (e as Error).message });
+          keeping.error = (e as Error).message;
+          const failedAt = this.#d.fibers.now();
+          const next = this.#retryGate.noteFailure(key, s3RetryFingerprint(target), failedAt);
+          if (!this.#closed) later(next.nextAtMs - failedAt);
+        } finally {
+          keeping.busy = false;
+        }
+      })();
+      this.#levelling.set(key, run);
+      void run.then(() => {
+        if (this.#levelling.get(key) === run) this.#levelling.delete(key);
+        if (keeping.asked && !this.#closed) {
+          keeping.asked = false;
+          this.#retireStale(ws);
+        }
+      });
+    }
+  }
+
+  /// Whether `target` is one of a workspace this station left (it is still in another).
+  #leftBehind(target: NormalizedS3Target): boolean {
+    const within = this.#d.within?.() ?? [];
+    return within.length > 0 && target.ws !== null && !within.includes(target.ws);
+  }
+
+  /// Lets go of what other workspaces left in the targets of those this station left, theirs it is in no more too: each
+  /// target goes once nothing of others is in it (backup-config.ts `settleBackups`).
+  clearLeft(): void {
+    const { store } = this.#d;
+    if (this.#closed || !store) return;
+    const all = new Set(this.#backup().s3.flatMap((t) =>
+      this.#leftBehind(t) ? cloudPinnedWs(store.db, deleteTargetScope(t)).filter((ws) => ws !== t.ws) : []));
+    for (const ws of all) this.#retireStale(ws);
   }
 
   /// The stations that should hold this station's copies in `ws` now: in manual mode, the configured station ids in
@@ -2109,7 +2215,7 @@ export class Copies {
           const restored = k;
           restored.again = this.#d.fibers.after(saved.nextAtMs - at, () => { // timer: a retry after a failure
             restored.again = null;
-            const latest = this.#backup().s3.find((t) => t.id === target.id);
+            const latest = this.#s3Of(ws).find((t) => t.id === target.id);
             if (latest !== undefined) this.#levelS3(ws, latest, { now: true, fresh: true });
           });
           return;
@@ -2142,7 +2248,7 @@ export class Copies {
         const pending = k;
         pending.again = this.#d.fibers.after(S3_LEVEL_MIN_MS - elapsed, () => { // timer: coalesce S3 uploads
           pending.again = null;
-          const latest = this.#backup().s3.find((t) => t.id === target.id);
+          const latest = this.#s3Of(ws).find((t) => t.id === target.id);
           if (!this.#closed && latest !== undefined) this.#levelS3(ws, latest, { now: true });
         });
         return;
@@ -2297,7 +2403,7 @@ export class Copies {
           keeping.tries = next.tries;
           keeping.again = this.#d.fibers.after(Math.max(1, next.nextAtMs - at), () => { // timer: a retry after a failure
             keeping.again = null;
-            const latest = this.#backup().s3.find((t) => t.id === target.id);
+            const latest = this.#s3Of(ws).find((t) => t.id === target.id);
             if (latest !== undefined) this.#levelS3(ws, latest, { now: true, fresh: true });
           });
         }
@@ -2311,7 +2417,7 @@ export class Copies {
       if (this.#levelling.get(key) === run) this.#levelling.delete(key);
       if (keeping.asked && !this.#closed) {
         keeping.asked = false;
-        const latest = this.#backup().s3.find((t) => t.id === target.id);
+        const latest = this.#s3Of(ws).find((t) => t.id === target.id);
         const urgent = keeping.urgent === true;
         keeping.urgent = false;
         if (latest !== undefined) this.#levelS3(ws, latest, { now: urgent });
@@ -2709,8 +2815,9 @@ export class Copies {
     return found !== undefined && found.name !== "" ? found.name : peer.slice(0, 8);
   }
 
-  #s3TargetName(id: string): string {
-    const found = this.#backup().s3.find((t) => t.id === id);
+  /// (one that `ws` does not read is another workspace's: its id alone)
+  #s3TargetName(ws: string, id: string): string {
+    const found = this.#backup().s3.find((t) => t.id === id && readsWs(t, ws));
     if (found === undefined) return id;
     return found.name !== "" ? found.name : found.bucket;
   }
@@ -2759,12 +2866,18 @@ export class Copies {
     });
   }
 
-  #restoredRecord(ws: string): BackupRecord | null {
+  /// What the last restore here came to, for the workspace it was of alone.
+  #restoredIn(ws: string): Outcome | null {
     const o = this.#restored;
+    return o !== null && restoredWs(o, this.#backup().s3, this.#d.places().home) === ws ? o : null;
+  }
+
+  #restoredRecord(ws: string): BackupRecord | null {
+    const o = this.#restoredIn(ws);
     if (o === null) return null;
     const isS3 = o.from.startsWith("s3:");
     const target = isS3 ? o.from.slice(3) : o.from;
-    const targetName = isS3 ? this.#s3TargetName(target) : target !== "" ? this.#peerName(ws, target) : o.name;
+    const targetName = isS3 ? this.#s3TargetName(ws, target) : target !== "" ? this.#peerName(ws, target) : o.name;
     const reason: RestoreReason | null = o.reason === "full" ? "error" : (o.reason ?? null);
     return {
       id: `restore-${Math.trunc(o.at)}`,
@@ -2809,10 +2922,15 @@ export class Copies {
         acceptOthers: this.#peerAccepts.get(s.id) !== false,
         online: this.#online.has(s.id),
       }));
-    return buildBackupView(this.#backup(), peers, (id) => {
+    const view = buildBackupView(this.#backup(), peers, (id) => {
       const k = this.#keeping.get(`${ws}\ns3:${id}`);
       return { to: k?.to ?? 0, at: k?.at ?? null, error: k?.error ?? null, reason: k?.reason === "quota" ? "error" : k?.reason ?? null };
-    });
+    }, ws, (t) => this.#d.othersHeld?.(t.id) ?? 0);
+    const returning = this.#d.away?.(ws) ?? null;
+    if (returning !== null) view.s3Returning = returning;
+    const stopped = view.s3.length === 0 ? this.#d.s3StoppedAt?.(ws) ?? null : null;
+    if (stopped !== null) view.s3StoppedAt = stopped;
+    return view;
   }
 
   /// The copies of this station's chats in `ws`, as its settings show them: the stations that keep them and how far
@@ -2834,7 +2952,7 @@ export class Copies {
       // (the export not going: why, and since how many tries)
       stopped: this.#exportError === null ? null : { error: this.#exportError, tries: this.#exportTries, reason: /ENOSPC|disk is full|database or disk is full/i.test(this.#exportError) ? "full" : "error" },
       // (what came of the restore this station started again for: kept after the restart)
-      restored: this.#restored,
+      restored: this.#restoredIn(ws),
       empty: this.#passed?.empty ?? false,
       restoring: this.#restoring !== null && this.#restoring.workspace === ws ? this.#restoring : null,
       // (on a station with no chat of its own: the lost stations' copies it could take back, as last looked for)
@@ -2900,7 +3018,7 @@ export class Copies {
           }
         } catch {}
       }),
-      ...this.#backup().s3.map(async (target) => {
+      ...this.#backup().s3.filter((t) => readsWs(t, ws)).map(async (target) => {
         try {
           for (const o of await liveOrigins(this.#s3Place(target), ws, this.#d.store)) {
             for (const h of o.heads) add(h, { key: `s3:${target.id}`, item: { s3: target.id, name: target.name } });
@@ -2972,7 +3090,7 @@ export class Copies {
         kind: "restore",
         targetKind: "s3" in from ? "s3" : "station",
         target: "s3" in from ? from.s3 : from.station,
-        targetName: "s3" in from ? this.#s3TargetName(from.s3) : this.#peerName(ws, from.station),
+        targetName: "s3" in from ? this.#s3TargetName(ws, from.s3) : this.#peerName(ws, from.station),
         status: "error",
         chats: 0,
         messages: 0,
@@ -2993,7 +3111,7 @@ export class Copies {
     let held: Held;
     let source: Awaited<ReturnType<typeof liveRestore>> | undefined;
     if ("s3" in from) {
-      const target = this.#backup().s3.find((t) => t.id === from.s3);
+      const target = this.#backup().s3.find((t) => t.id === from.s3 && readsWs(t, ws));
       if (target === undefined) throw new Gone(`S3 target ${from.s3} is not configured`);
       const place = this.#s3Place(target);
       source = await liveRestore(place, ws, origin, gen, this.#d.store);

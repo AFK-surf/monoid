@@ -11,9 +11,6 @@ import "upkeep_release_wire"
 // signed feed, then a line for each runtime. Read off every actor (host_main's admin pool), so a feed that takes its
 // 15 s or a runtime's `--version` that hangs holds back no handover step.
 
-// How long a runtime's `--version` may take (updates.ts `readRuntime`).
-let RUNTIME_VERSION_MS : Int = 20000
-
 // A verified release feed supplies both the offer and earlier versions.
 fn station_version(w : World,data : String,app : String,source : ReleaseSource,installed_channel : String,feed : base_codec::Json) -> Result[upkeep_release_wire::StationVersion,String] {
   let latest = station_cli::verify_feed(feed,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))?

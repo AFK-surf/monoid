@@ -104,7 +104,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     }
     return Some(spec_fields([("days", day_spec)]))
   }
-  if topic_name == "chatRows" || topic_name == "archivedRows" || topic_name == "threads" || topic_name == "jobs" {
+  if topic_name == "jobs" {
     return Some(spec_items("id"))
   }
   if topic_name == "sessions" {
@@ -135,14 +135,14 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "vaultItems" {
     return Some(spec_fields([("items", spec_items("id"))]))
   }
+  if topic_name == "linkRooms" {
+    return Some(spec_fields([("items", spec_items("channel"))]))
+  }
   if topic_name == "plugins" {
     return Some(spec_fields([("plugins", spec_items("id"))]))
   }
   if topic_name == "driveTransfers" {
     return Some(spec_fields([("transfers", spec_rows())]))
-  }
-  if topic_name == "downloads" {
-    return Some(spec_fields([("downloads", spec_items("id"))]))
   }
   if topic_name == "jobLog" {
     return Some(spec_fields([("lines", spec_items("n"))]))
@@ -153,31 +153,8 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "newChat" {
     return Some(spec_fields([("stations", spec_items("station"))]))
   }
-  if topic_name == "stationMove" {
-    let mod_spec = KeyedSpec::{
-      key: ["id"],
-      item: Some(spec_fields([("items", spec_items("id"))])),
-      fields: [],
-    }
-    return Some(spec_fields([
-      ("targets", spec_items("station")),
-      ("modules", mod_spec),
-    ]))
-  }
   if topic_name == "profiles" {
     return Some(spec_fields([("items", spec_items("key"))]))
-  }
-  if topic_name == "modelCache" {
-    return Some(spec_fields([("rows", spec_items("key"))]))
-  }
-  if topic_name == "profilesOverview" {
-    return Some(spec_fields([("pools", spec_items("title"))]))
-  }
-  if topic_name == "usageWorkload" {
-    return Some(spec_fields([
-      ("buckets", spec_items("at")),
-      ("stations", spec_items("id")),
-    ]))
   }
   if topic_name == "workspaceMarks" {
     return MARKS_SPEC

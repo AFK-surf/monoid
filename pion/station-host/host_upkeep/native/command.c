@@ -362,7 +362,7 @@ static DWORD WINAPI win_pipe_reader_thread(LPVOID arg) {
 
 static char *run_command(const char *packed, int len, int argc,
                          const char *stdin_path, int cancel,
-                         int timeout, int *size, int *probe_exit) {
+                         int timeout, int *size, int *probe_exit, int probe_err) {
     if (size) *size = 0;
     if (argc < 1 || len < argc || (cancel < 0 && !probe_exit) || !packed || !size) return NULL;
     char **argv = (char **)calloc((size_t)argc + 1, sizeof(*argv));
@@ -469,7 +469,7 @@ static char *run_command(const char *packed, int len, int argc,
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput = std_in;
     si.StartupInfo.hStdOutput = out_write;
-    si.StartupInfo.hStdError = (launch.merge_err || probe_exit) ? out_write : nul_err;
+    si.StartupInfo.hStdError = (launch.merge_err || probe_err) ? out_write : nul_err;
     si.lpAttributeList = attr_ok ? attr_list : NULL;
 
     PROCESS_INFORMATION pi;
@@ -713,7 +713,7 @@ int upkeep_reap(int pid, int cancel) {
 // argv entries are NUL-terminated inside a length-delimited buffer.
 static char *run_command(const char *packed, int len, int argc,
                          const char *stdin_path, int cancel,
-                         int timeout, int *size, int *probe_exit) {
+                         int timeout, int *size, int *probe_exit, int probe_err) {
     if (size) *size = 0;
     if (argc < 1 || len < argc || (cancel < 0 && !probe_exit) || !packed || !size) return NULL;
     char **argv = calloc((size_t)argc + 1, sizeof(*argv));
@@ -757,7 +757,7 @@ static char *run_command(const char *packed, int len, int argc,
         ? posix_spawn_file_actions_adddup2(&fa, in_fd, STDIN_FILENO)
         : posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     if (posix_spawn_file_actions_adddup2(&fa, pipes[1], 1) ||
-        (probe_exit ? posix_spawn_file_actions_adddup2(&fa, pipes[1], STDERR_FILENO)
+        (probe_err ? posix_spawn_file_actions_adddup2(&fa, pipes[1], STDERR_FILENO)
                     : posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0)) ||
         stdin_action ||
         posix_spawnattr_setflags(&attr, spawn_flags)
@@ -880,7 +880,7 @@ int upkeep_child_exited_nowait(int pid) {
 char *upkeep_command_stdin(const char *packed, int len, int argc,
                            const char *stdin_path, int cancel,
                            int timeout, int *size) {
-    return run_command(packed, len, argc, stdin_path, cancel, timeout, size, NULL);
+    return run_command(packed, len, argc, stdin_path, cancel, timeout, size, NULL, 0);
 }
 
 char *upkeep_command(const char *packed, int len, int argc, int cancel,
@@ -888,10 +888,16 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     return upkeep_command_stdin(packed, len, argc, NULL, cancel, timeout, size);
 }
 
+/* As `upkeep_command`, but what it wrote is kept on a normal nonzero exit too. */
+char *upkeep_command_said(const char *packed, int len, int argc, int cancel,
+                          int timeout, int *size, int *exit_code) {
+    return run_command(packed, len, argc, NULL, cancel, timeout, size, exit_code, 0);
+}
+
 /* The deletion worker has no World or cancel subscription. Give its local Git
    query the same deadline and retain the diagnostic on a normal nonzero exit. */
 char *upkeep_git_query(const char *packed, int len, int argc, int timeout,
                        int *size, int *exit_code) {
     *exit_code = -1;
-    return run_command(packed, len, argc, NULL, -1, timeout, size, exit_code);
+    return run_command(packed, len, argc, NULL, -1, timeout, size, exit_code, 1);
 }

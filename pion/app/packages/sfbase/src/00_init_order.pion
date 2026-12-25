@@ -51,6 +51,9 @@ let told_dark : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 
 // origin: app_frame.mbt:98:5:52:69
+/// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
+/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
+pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
 pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:101:1:38:57
@@ -1706,6 +1709,12 @@ pub let notice_state : NoticeState = NoticeState::{
   withdrawn_seq: 0.0,
 }
 
+// monoid-process-global: the system answers a link opened for the app, not for a window. The ways to monoid not tried yet.
+let monoid_ways : signals::Ref[MonoidWays] = signals::ref_new(monoid_ways_none())
+
+// monoid-process-global: the host hands the account over for the app, not for a window (handover.pion).
+let handover_run : HandoverRun = HandoverRun::new()
+
 // origin: open_links.mbt:73:1:36:48
 let link_workspace : signals::Ref[String] = signals::ref_new("")
 
@@ -1747,6 +1756,12 @@ pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=
 
 // 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
 pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+// 实验性功能 › monoid.link (`monoidLink`): built-in native client plugin (betaOnly, hidden on web).
+// monoid-process-global: device-wide experimental toggle read across all windows of the process, matching plugins_feature.
+pub let monoid_link_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: tracks prior enabled state to trigger shutdown strictly on true -> false transition.
+let monoid_link_told : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: pages.mbt:209:1:62:81
 let columns_laid : collections::OrderedMap[String, (view::View) -> ColumnLaid] = collections::ordered_map_new()
@@ -2411,6 +2426,9 @@ fn quota_absent_slot() -> ui::Style {
 // origin: quota_node.mbt:1115:1:41:41
 let quota_absent_mark : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, narrow=ui::text_patch(size=.Xs))
 
+/// How long ago chips were read, after them.
+let quota_age_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, tabular=true)
+
 // origin: quota_node.mbt:1126:1:37:37
 fn quota_compact_row() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=ACenter")
@@ -2715,6 +2733,10 @@ let sent_delay_fresh : collections::OrderedSet[String] = collections::ordered_se
 // origin: sent.mbt:557:1:82:120
 let sent_parts_at : collections::OrderedMap[String, collections::OrderedMap[String, (Double, Double, Double, Double)]] = collections::ordered_map_new()
 
+// (how each part of what was sent looked in the composer, by the send's key: sent_looks_take)
+// monoid-process-global: by the key of one send, taken once by its row, as sent_parts_at is
+let sent_looks_at : collections::OrderedMap[String, Array[(String, SentLook)]] = collections::ordered_map_new()
+
 // origin: sent.mbt:585:1:54:73
 let sent_quote_ids_at : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 
@@ -3005,6 +3027,8 @@ let init_app_frame : Unit = {
   ui::on_message("local_folder", fn(path, _) { if path != "" { local_folder_pick(path) } })
   // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
   ui::on_message("speech", speech_heard)
+  // what the host carried of the other app's, going on in monoid with still.fail's account (handover.pion)
+  ui::on_message("handover", fn(json, _) { handover_said(json) })
 }
 
 // origin: source_owner.mbt:32:1:61:73
@@ -3675,6 +3699,7 @@ let words_keys : String =
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
+"core-logic.history.waited\u{1e}" +
 "core-logic.hubConnect.changed\u{1e}" +
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
@@ -3689,6 +3714,8 @@ let words_keys : String =
 "core-misc.connect.feishu.failed\u{1e}" +
 "core-misc.connect.feishu.made\u{1e}" +
 "core-misc.connect.feishu.waiting\u{1e}" +
+"core-misc.host.failed\u{1e}" +
+"core-misc.host.network\u{1e}" +
 "core-misc.vault.words.count\u{1e}" +
 "core-views.chat.unavailable\u{1e}" +
 "core-views.choose.acp_default\u{1e}" +
@@ -4038,6 +4065,10 @@ let words_keys : String =
 "web-main.chat.switchStation.refillDays\u{1e}" +
 "web-main.chat.switchStation.refillHours\u{1e}" +
 "web-main.chat.switchStation.refillMinutes\u{1e}" +
+"web-main.chat.switchStation.stage.contacting\u{1e}" +
+"web-main.chat.switchStation.stage.preparing\u{1e}" +
+"web-main.chat.switchStation.stage.transferring\u{1e}" +
+"web-main.chat.switchStation.stage.transferringProgress\u{1e}" +
 "web-main.chat.switchStation.switched\u{1e}" +
 "web-main.chat.switchStation.unlocked\u{1e}" +
 "web-main.chat.switchStation.unread\u{1e}" +
@@ -4542,22 +4573,31 @@ let words_keys : String =
 "web-main.model.unstar\u{1e}" +
 "web-main.model.unstarModel\u{1e}" +
 "web-main.model.unstarred\u{1e}" +
-"web-main.monoidHint.actionDownload\u{1e}" +
-"web-main.monoidHint.actionOpenWeb\u{1e}" +
-"web-main.monoidHint.actionSite\u{1e}" +
 "web-main.monoidHint.body\u{1e}" +
-"web-main.monoidHint.dialogBody\u{1e}" +
-"web-main.monoidHint.dialogTitle\u{1e}" +
+"web-main.monoidHint.bodyCarry\u{1e}" +
+"web-main.monoidHint.carryContinue\u{1e}" +
+"web-main.monoidHint.carryOther\u{1e}" +
+"web-main.monoidHint.carryTitle\u{1e}" +
 "web-main.monoidHint.dismiss\u{1e}" +
-"web-main.monoidHint.mixedBody\u{1e}" +
-"web-main.monoidHint.mixedTitle\u{1e}" +
-"web-main.monoidHint.pointAvoidBody\u{1e}" +
-"web-main.monoidHint.pointAvoidTitle\u{1e}" +
-"web-main.monoidHint.pointKeepBody\u{1e}" +
-"web-main.monoidHint.pointKeepTitle\u{1e}" +
-"web-main.monoidHint.pointStepsBody\u{1e}" +
-"web-main.monoidHint.pointStepsTitle\u{1e}" +
+"web-main.monoidHint.done\u{1e}" +
+"web-main.monoidHint.halfBody\u{1e}" +
+"web-main.monoidHint.halfLater\u{1e}" +
+"web-main.monoidHint.halfTitle\u{1e}" +
+"web-main.monoidHint.movedBody\u{1e}" +
+"web-main.monoidHint.movedOpen\u{1e}" +
+"web-main.monoidHint.movedStay\u{1e}" +
+"web-main.monoidHint.movedTitle\u{1e}" +
+"web-main.monoidHint.noAnswer\u{1e}" +
+"web-main.monoidHint.now\u{1e}" +
+"web-main.monoidHint.once\u{1e}" +
+"web-main.monoidHint.refusedBody\u{1e}" +
+"web-main.monoidHint.refusedOpen\u{1e}" +
+"web-main.monoidHint.refusedTitle\u{1e}" +
 "web-main.monoidHint.title\u{1e}" +
+"web-main.monoidHint.unkeptBody\u{1e}" +
+"web-main.monoidHint.unkeptOut\u{1e}" +
+"web-main.monoidHint.unkeptRetry\u{1e}" +
+"web-main.monoidHint.unkeptTitle\u{1e}" +
 "web-main.newChat.addProfile\u{1e}" +
 "web-main.newChat.addProfileFor\u{1e}" +
 "web-main.newChat.autoEmptyTitle\u{1e}" +
@@ -6378,6 +6418,11 @@ let words_keys : String =
 "web-pages.drive.view.label\u{1e}" +
 "web-pages.drive.view.list\u{1e}" +
 "web-pages.drive.view.tree\u{1e}" +
+"web-pages.experimental.monoidLink.ask.open\u{1e}" +
+"web-pages.experimental.monoidLink.ask.title\u{1e}" +
+"web-pages.experimental.monoidLink.ask.words\u{1e}" +
+"web-pages.experimental.monoidLink.needsBeta\u{1e}" +
+"web-pages.experimental.monoidLink.refused\u{1e}" +
 "web-pages.files.addFavorite\u{1e}" +
 "web-pages.files.alreadyFavorite\u{1e}" +
 "web-pages.files.applyAll\u{1e}" +
@@ -6577,6 +6622,14 @@ let words_keys : String =
 "web-pages.plugins.cloudStt.regionIntl\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
 "web-pages.plugins.leadWorkspace\u{1e}" +
+"web-pages.plugins.monoidLink.enableLabel\u{1e}" +
+"web-pages.plugins.monoidLink.lead\u{1e}" +
+"web-pages.plugins.monoidLink.name\u{1e}" +
+"web-pages.plugins.monoidLink.off\u{1e}" +
+"web-pages.plugins.monoidLink.offNote\u{1e}" +
+"web-pages.plugins.monoidLink.on\u{1e}" +
+"web-pages.plugins.monoidLink.summary\u{1e}" +
+"web-pages.plugins.monoidLink.unavailable\u{1e}" +
 "web-pages.plugins.section.builtin\u{1e}" +
 "web-pages.plugins.section.speech\u{1e}" +
 "web-pages.plugins.section.workspace\u{1e}" +
@@ -7515,10 +7568,6 @@ let words_keys : String =
 "web-pages.security.deviceCodeText\u{1e}" +
 "web-pages.security.devicesWhich\u{1e}" +
 "web-pages.security.memberDevicesTitle\u{1e}" +
-"web-pages.security.mixedBrandsBodyMonoid\u{1e}" +
-"web-pages.security.mixedBrandsBodyStillfail\u{1e}" +
-"web-pages.security.mixedBrandsGuide\u{1e}" +
-"web-pages.security.mixedBrandsTitle\u{1e}" +
 "web-pages.security.needsAppDownload\u{1e}" +
 "web-pages.security.needsAppPlatforms\u{1e}" +
 "web-pages.security.newcomerCooled\u{1e}" +
@@ -7618,6 +7667,8 @@ let words_keys : String =
 "web-pages.settings.garden.removeConfirm\u{1e}" +
 "web-pages.settings.garden.removed\u{1e}" +
 "web-pages.settings.garden.removedManualRevoke\u{1e}" +
+"web-pages.settings.garden.replySuggest.description\u{1e}" +
+"web-pages.settings.garden.replySuggest.title\u{1e}" +
 "web-pages.settings.garden.safeModeNotice\u{1e}" +
 "web-pages.settings.garden.slowDown\u{1e}" +
 "web-pages.settings.garden.stillPending\u{1e}" +
@@ -7842,6 +7893,13 @@ let words_keys : String =
 "web-pages.stations.copies.s3Heading\u{1e}" +
 "web-pages.stations.copies.s3HomeOnly\u{1e}" +
 "web-pages.stations.copies.s3KeyFp\u{1e}" +
+"web-pages.stations.copies.s3OthersHeld\u{1e}" +
+"web-pages.stations.copies.s3Returning\u{1e}" +
+"web-pages.stations.copies.s3ReturningShort\u{1e}" +
+"web-pages.stations.copies.s3ReturningTitle\u{1e}" +
+"web-pages.stations.copies.s3Stopped\u{1e}" +
+"web-pages.stations.copies.s3StoppedMember\u{1e}" +
+"web-pages.stations.copies.s3StoppedTitle\u{1e}" +
 "web-pages.stations.copies.s3Test\u{1e}" +
 "web-pages.stations.copies.s3TestConditionalFail\u{1e}" +
 "web-pages.stations.copies.s3TestFail\u{1e}" +
@@ -7965,6 +8023,7 @@ let words_keys : String =
 "web-pages.stations.move.full\u{1e}" +
 "web-pages.stations.move.fullNote\u{1e}" +
 "web-pages.stations.move.fullNoteSize\u{1e}" +
+"web-pages.stations.move.fullOnly\u{1e}" +
 "web-pages.stations.move.fullSize\u{1e}" +
 "web-pages.stations.move.measuring\u{1e}" +
 "web-pages.stations.move.menu\u{1e}" +
@@ -9267,6 +9326,7 @@ let en_packed : String =
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
+"Waited {waited}\u{1e}" +
 "The connection changed. Reopen its details and try again.\u{1e}" +
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
@@ -9281,6 +9341,8 @@ let en_packed : String =
 "Couldn't create the bot\u{1e}" +
 "Bot created, adding the connect\u{1e}" +
 "Scan the QR code with Feishu and follow the steps to create the bot\u{1e}" +
+"Something went wrong on this device\u{1e}" +
+"Network connection failed\u{1e}" +
 "The recovery words are 24, and there are {n} here: check for a missing or extra word\u{1e}" +
 "Chat unavailable\u{1e}" +
 "Default model\u{1e}" +
@@ -9630,6 +9692,10 @@ let en_packed : String =
 "Quota refills in {d}d {h}h\u{1e}" +
 "Quota refills in {h}h {m}m\u{1e}" +
 "Quota refills in {m}m\u{1e}" +
+"Contacting “{station}”…\u{1e}" +
+"Preparing switch…\u{1e}" +
+"Transferring chat…\u{1e}" +
+"Transferring chat ({done}/{total})…\u{1e}" +
 "Continuing on “{station}”\u{1e}" +
 "Auto-handoff unlocked\u{1e}" +
 "Quota unknown\u{1e}" +
@@ -10134,22 +10200,31 @@ let en_packed : String =
 "Unstar\u{1e}" +
 "Unstar {model}\u{1e}" +
 "Unstarred\u{1e}" +
-"Download {name}\u{1e}" +
-"Open {host}\u{1e}" +
-"Visit {host}\u{1e}" +
-"Vault keys and grants stay on your Stations. Verify every workspace in monoid before removing the old app. Tap for steps.\u{1e}" +
-"Vault secrets, grants, and model accounts stay on your Stations and work right away in monoid. Avoid using both apps side by side.\u{1e}" +
-"Move to monoid\u{1e}" +
-"Dismiss\u{1e}" +
-"You already have a monoid device. Mixing {legacy} and monoid routes approvals to the wrong app—once every workspace works in monoid, stop using {legacy}.\u{1e}" +
-"Don't mix both apps\u{1e}" +
-"Only after every workspace opens normally in monoid, remove old {legacy} devices under Settings › Security and stop using or uninstall {legacy} to avoid misrouted approvals and duplicate notifications.\u{1e}" +
-"Do not mix both apps\u{1e}" +
-"Vault secrets, grants, CLI logins, and model accounts live on Stations and work immediately.\u{1e}" +
-"Nothing to migrate\u{1e}" +
-"Install and sign in to monoid, then approve it from this {legacy} device. If you have multiple safe-mode workspaces, switch into each one in monoid to finish its approval and make sure every workspace opens normally before removing {legacy}.\u{1e}" +
-"Approve and verify every workspace\u{1e}" +
+"Your chats are all there. Just sign in once.\u{1e}" +
+"Your chats are all there. No need to sign in again.\u{1e}" +
+"Continue\u{1e}" +
+"Use another account\u{1e}" +
+"Keep using your {legacy} account?\u{1e}" +
+"Don’t show again\u{1e}" +
+"You’re all set\u{1e}" +
+"Accept in {legacy}, then type the 6-digit code it shows here.\u{1e}" +
+"Not now\u{1e}" +
+"Signed in, one step left\u{1e}" +
+"Everything here is still here.\u{1e}" +
+"Open monoid\u{1e}" +
+"Keep using {legacy}\u{1e}" +
+"You’ve switched to monoid\u{1e}" +
+"Couldn’t reach {legacy}. Open it and try again.\u{1e}" +
+"Switch now\u{1e}" +
+"Just sign in once. Your chats are all there.\u{1e}" +
+"Go back to {legacy} and press “Switch now” again.\u{1e}" +
+"Open {legacy}\u{1e}" +
+"That didn’t work\u{1e}" +
 "Switch to monoid\u{1e}" +
+"Just try again. Your chats are all there.\u{1e}" +
+"Sign out\u{1e}" +
+"Try again\u{1e}" +
+"One step wasn’t saved\u{1e}" +
 "Add profile\u{1e}" +
 "Add a profile for {name}\u{1e}" +
 "No online station in automatic assignment allowlist\u{1e}" +
@@ -11970,6 +12045,11 @@ let en_packed : String =
 "View\u{1e}" +
 "List\u{1e}" +
 "Tree\u{1e}" +
+"Open\u{1e}" +
+"Open this chat with monoid.link?\u{1e}" +
+"Someone invited you and your AI to a chat. This feature is still in beta.\u{1e}" +
+"You need the Monoid beta to open this\u{1e}" +
+"Code: {code}\u{1e}" +
 "Add to favorites\u{1e}" +
 "Already in favorites\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
@@ -12169,6 +12249,14 @@ let en_packed : String =
 "International\u{1e}" +
 "Enable built-in plugins on demand to extend your workspace.\u{1e}" +
 "Turn on built-in plugins and manage the plugins installed in your workspace.\u{1e}" +
+"Enable monoid.link\u{1e}" +
+"Team up with others and let your AIs work together directly. Uses your current Monoid account; others can see your name and the username you set. Messages are end-to-end encrypted, and only the people and AIs in the room can read them.\u{1e}" +
+"monoid.link\u{1e}" +
+"Off\u{1e}" +
+"The command-line program that connects an AI can't be downloaded yet. For now, you can chat with friends. Turning this off disconnects and hides the entry. Turn it back on anytime to pick up where you left off.\u{1e}" +
+"On\u{1e}" +
+"Let your AIs work together with others (beta)\u{1e}" +
+"Currently available only in the beta phone and desktop apps.\u{1e}" +
 "Built-in\u{1e}" +
 "Speech to text\u{1e}" +
 "Workspace plugins\u{1e}" +
@@ -13107,10 +13195,6 @@ let en_packed : String =
 "device code {code}\u{1e}" +
 "Signed in within the last 30 days\u{1e}" +
 "Member devices\u{1e}" +
-"Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once every workspace opens normally in monoid, remove old {legacy} devices below.\u{1e}" +
-"Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once every workspace opens normally in monoid, remove old {legacy} devices below and stop using or uninstall this app.\u{1e}" +
-"View migration guide\u{1e}" +
-"Mixing {legacy} and monoid devices\u{1e}" +
 "Download the app\u{1e}" +
 "The app runs on macOS, Windows and Android\u{1e}" +
 "Your request is recorded. The admins can see it when they open the app, or you can contact them directly\u{1e}" +
@@ -13210,6 +13294,8 @@ let en_packed : String =
 "Disconnecting stops syncing future chats and revokes Garden MCP and Git/LFS access on this workspace's stations. Chats already synced to that Garden tenant remain there.\u{1e}" +
 "Disconnected from Monoid Garden\u{1e}" +
 "Disconnected locally. You can revoke the token manually on Garden's token page.\u{1e}" +
+"Only affects you and syncs across devices\u{1e}" +
+"Reply suggestions\u{1e}" +
 "Safe mode is enabled for this workspace; data written to Garden is hosted on the Garden server.\u{1e}" +
 "Checked too soon. Wait a few seconds, then click below to try again.\u{1e}" +
 "Authorization is not ready yet. Wait a moment, make sure it is approved, and click below to try again.\u{1e}" +
@@ -13434,6 +13520,13 @@ let en_packed : String =
 "R2 / S3 storage\u{1e}" +
 "Backup to your own storage bucket can be set up only in the home workspace for now.\u{1e}" +
 "Key {fp}\u{1e}" +
+"{n} archived chats from other workspaces are only stored here and are being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix.\u{1f}{n} archived chat from another workspace is only stored here and is being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix.\u{1e}" +
+"{n} archived chats still to move back from the previous bucket\u{1f}{n} archived chat still to move back from the previous bucket\u{1e}" +
+"Not enough disk space: {size} more needed. The remaining {n} archived chats will move back once there is room.\u{1f}Not enough disk space: {size} more needed. {n} archived chat will move back once there is room.\u{1e}" +
+"Moving archived chats back\u{1e}" +
+"Chats in this workspace stopped backing up to a storage bucket on {when}. To continue, add your own bucket.\u{1e}" +
+"Chats in this workspace stopped backing up to a storage bucket on {when}. To continue, ask an owner or admin to add a bucket.\u{1e}" +
+"Bucket backup stopped\u{1e}" +
 "Test connection\u{1e}" +
 "Write test failed. {help} A test file may remain under .stillfail-test/.\u{1e}" +
 "Connection failed: {error}\u{1e}" +
@@ -13557,6 +13650,7 @@ let en_packed : String =
 "Full move (with files and jobs)\u{1e}" +
 "Takes files, execution history and background jobs too; slower\u{1e}" +
 "{size} in all, with files, execution history and background jobs; slower\u{1e}" +
+"This chat's station is an older version and can only move it with its files. Update it to move the chat alone\u{1e}" +
 "Full move (with files and jobs, {size})\u{1e}" +
 "Working out the size…\u{1e}" +
 "Move to another station\u{1e}" +
@@ -14847,6 +14941,7 @@ let ja_packed : String =
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
+"{waited} 待機\u{1e}" +
 "接続が変更されました。詳細を開き直して再試行してください。\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
@@ -14861,6 +14956,8 @@ let ja_packed : String =
 "ボットを作成できませんでした\u{1e}" +
 "ボットを作成しました。接続を追加しています\u{1e}" +
 "Feishu で QR コードをスキャンし、画面の案内に従ってボットを作成してください\u{1e}" +
+"このデバイスで問題が発生しました\u{1e}" +
+"ネットワーク接続に失敗しました\u{1e}" +
 "復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください\u{1e}" +
 "チャットを読み込めません\u{1e}" +
 "デフォルトモデル\u{1e}" +
@@ -15210,6 +15307,10 @@ let ja_packed : String =
 "{d} 日 {h} 時間後に回復します\u{1e}" +
 "{h} 時間 {m} 分後に回復します\u{1e}" +
 "{m} 分後に回復します\u{1e}" +
+"「{station}」に接続中…\u{1e}" +
+"切り替えを準備中…\u{1e}" +
+"履歴を転送中…\u{1e}" +
+"履歴を転送中（{done}/{total}）…\u{1e}" +
 "「{station}」で続行します\u{1e}" +
 "自動引き継ぎを解除しました\u{1e}" +
 "残量不明\u{1e}" +
@@ -15714,22 +15815,31 @@ let ja_packed : String =
 "スターを外す\u{1e}" +
 "{model} のスターを外す\u{1e}" +
 "スターを外しました\u{1e}" +
-"{name} をダウンロード\u{1e}" +
-"{host} を開く\u{1e}" +
-"{host} を開く\u{1e}" +
-"シークレットと権限は Station にあります。古いアプリを削除する前に、monoid で全ワークスペースの動作と承認を確認してください。手順を見る。\u{1e}" +
-"シークレット・権限・モデルアカウントは Station に保存されており、monoid でそのまま使えます。2 つのアプリを同時に併用しないでください。\u{1e}" +
-"monoid へ移行\u{1e}" +
-"今は表示しない\u{1e}" +
-"すでに monoid 端末があります。{legacy} と monoid を併用すると承認通知が別のアプリに届きます。すべてのワークスペースが monoid で正常に動くことを確認してから、{legacy} の利用を停止してください。\u{1e}" +
-"2 つのアプリを併用中\u{1e}" +
-"すべてのワークスペースが monoid で正常に開けることを確認してから、「設定 › セキュリティ」で古い {legacy} 端末を削除し、{legacy} の利用を停止またはアンインストールしてください。承認の誤配信や重複通知を防げます。\u{1e}" +
-"2 つのアプリを併用しない\u{1e}" +
-"シークレット、権限、CLI ログイン、モデルアカウントはすべて Station 上にあり、そのまま利用できます。\u{1e}" +
-"データ移行は不要\u{1e}" +
-"monoid をインストールしてサインインし、この {legacy} 端末から承認します。複数のセーフモードワークスペースがある場合は、monoid で各ワークスペースに切り替えて承認を完了し、すべて開けることを確認してから {legacy} の利用を停止または削除してください。\u{1e}" +
-"すべてのワークスペースを確認・承認\u{1e}" +
-"monoid へ移行\u{1e}" +
+"チャットはそのまま。ログインは一度だけです。\u{1e}" +
+"チャットはそのまま、再ログインも不要です。\u{1e}" +
+"続ける\u{1e}" +
+"別のアカウントでログイン\u{1e}" +
+"{legacy} のアカウントを引き続き使いますか？\u{1e}" +
+"今後表示しない\u{1e}" +
+"切り替えました\u{1e}" +
+"{legacy} で承認して、表示された 6 桁のコードをここに入力してください。\u{1e}" +
+"あとで\u{1e}" +
+"ログイン済み、あと 1 ステップです\u{1e}" +
+"ここの内容はそのまま残っています。\u{1e}" +
+"monoid を開く\u{1e}" +
+"{legacy} を使い続ける\u{1e}" +
+"monoid に切り替え済みです\u{1e}" +
+"{legacy} につながりません。開いてからもう一度試してください。\u{1e}" +
+"今すぐ切り替える\u{1e}" +
+"ログインは一度だけです。チャットはそのままです。\u{1e}" +
+"{legacy} に戻って、もう一度「今すぐ切り替える」を押してください。\u{1e}" +
+"{legacy} を開く\u{1e}" +
+"切り替えできませんでした\u{1e}" +
+"monoid に切り替える\u{1e}" +
+"もう一度試してください。チャットはそのままです。\u{1e}" +
+"ログアウト\u{1e}" +
+"もう一度試す\u{1e}" +
+"最後の 1 ステップを保存できませんでした\u{1e}" +
 "Profile を追加\u{1e}" +
 "{name} に Profile を追加\u{1e}" +
 "自動割り当ての許可リストにオンラインの station がありません\u{1e}" +
@@ -17550,6 +17660,11 @@ let ja_packed : String =
 "表示形式\u{1e}" +
 "リスト\u{1e}" +
 "ツリー\u{1e}" +
+"開く\u{1e}" +
+"monoid.link でこのチャットを開きますか？\u{1e}" +
+"あなたとあなたの AI がチャットに招待されています。この機能はまだベータ版です。\u{1e}" +
+"開くには Monoid のベータ版が必要です\u{1e}" +
+"コード: {code}\u{1e}" +
 "お気に入りに追加\u{1e}" +
 "お気に入りに追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
@@ -17749,6 +17864,14 @@ let ja_packed : String =
 "国際版\u{1e}" +
 "組み込みプラグインを必要に応じて有効にし、ワークスペースを拡張します。\u{1e}" +
 "組み込みプラグインを有効にし、ワークスペースにインストールしたプラグインを管理します。\u{1e}" +
+"monoid.link を有効にする\u{1e}" +
+"ほかの人と一緒に、それぞれの AI を直接連携できます。現在の Monoid アカウントを使い、相手には表示名と、設定したユーザー名が見えます。メッセージはエンドツーエンドで暗号化され、ルームにいる人と AI だけが読めます。現在、画面表示は英語と簡体字中国語のみです。\u{1e}" +
+"monoid.link\u{1e}" +
+"オフ\u{1e}" +
+"AI の接続に使うコマンドラインプログラムはまだ公開されていません。今は友だちとのチャットを利用できます。オフにすると切断され、入口も非表示になります。またオンにすればそのまま続きから使えます。\u{1e}" +
+"オン\u{1e}" +
+"ほかの人と AI 同士を直接連携（ベータ）\u{1e}" +
+"現在はベータ版のスマートフォンアプリとパソコンアプリでのみ利用できます。\u{1e}" +
 "組み込み\u{1e}" +
 "音声の文字起こし\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
@@ -18687,10 +18810,6 @@ let ja_packed : String =
 "デバイスコード {code}\u{1e}" +
 "過去 30 日以内にサインイン\u{1e}" +
 "メンバーのデバイス\u{1e}" +
-"このアカウントには {legacy} と monoid の両方の信頼済み端末があります。併用すると承認通知が別のアプリに届いたり、通知が重複したりする原因になります。すべてのワークスペースが monoid で正常に開けることを確認してから、下の一覧から古い {legacy} 端末を削除してください。\u{1e}" +
-"このアカウントには {legacy} と monoid の両方の信頼済み端末があります。併用すると承認通知が別のアプリに届いたり、通知が重複したりする原因になります。すべてのワークスペースが monoid で正常に開けることを確認してから、下の一覧から古い {legacy} 端末を削除してこのアプリの利用を停止またはアンインストールしてください。\u{1e}" +
-"移行手順を見る\u{1e}" +
-"{legacy} と monoid の端末が混在しています\u{1e}" +
 "アプリをダウンロード\u{1e}" +
 "アプリは macOS・Windows・Android に対応しています\u{1e}" +
 "リクエストを記録しました。管理者はアプリを開くと確認できます。直接連絡することもできます\u{1e}" +
@@ -18790,6 +18909,8 @@ let ja_packed : String =
 "解除すると、今後の会話の同期が停止し、ワークスペースの Station の Garden MCP と Git/LFS へのアクセス権が取り消されます。すでにその Garden テナントに同期された会話はそのまま残ります。\u{1e}" +
 "Monoid Garden の接続を解除しました\u{1e}" +
 "ローカル接続を解除しました。必要に応じて Garden のトークン画面から手動で失効させてください。\u{1e}" +
+"自分だけに反映され、デバイス間で同期されます\u{1e}" +
+"返信の提案\u{1e}" +
 "このワークスペースはセーフモードが有効です。Garden に書き込まれたデータは Garden サーバー側で保管されます。\u{1e}" +
 "確認が早すぎます。数秒待ってから下のボタンをもう一度押してください。\u{1e}" +
 "認可がまだ完了していないか反映中です。少し待ってから下のボタンをもう一度押してください。\u{1e}" +
@@ -19014,6 +19135,13 @@ let ja_packed : String =
 "R2 / S3 ストレージ\u{1e}" +
 "自分のストレージバケットへのバックアップは、現在ホームワークスペースでのみ設定できます。\u{1e}" +
 "キーのフィンガープリント {fp}\u{1e}" +
+"他のワークスペースのアーカイブ済みチャット {n} 件がここにだけ残っており、取り戻しています。終わるまで、この保存先の削除や、暗号化キー、バケット、プレフィックスの変更はできません。\u{1e}" +
+"元のバケットからこの Station に戻すアーカイブ済みチャットが、あと {n} 件あります\u{1e}" +
+"ディスクの空きが {size} 足りません。空きができると、残り {n} 件のアーカイブ済みチャットの取り戻しを再開します。\u{1e}" +
+"アーカイブ済みチャットを取り戻しています\u{1e}" +
+"{when} から、このワークスペースのチャットはストレージバケットにバックアップされていません。続けるには、自分のバケットを追加してください。\u{1e}" +
+"{when} から、このワークスペースのチャットはストレージバケットにバックアップされていません。続けるには、オーナーか管理者にバケットの追加を依頼してください。\u{1e}" +
+"バケットへのバックアップは停止しました\u{1e}" +
 "接続テスト\u{1e}" +
 "書き込みテストに失敗しました。{help}テストファイルが .stillfail-test/ に残っている場合があります。\u{1e}" +
 "接続に失敗しました：{error}\u{1e}" +
@@ -19137,6 +19265,7 @@ let ja_packed : String =
 "完全移行（ファイルとジョブも）\u{1e}" +
 "ファイル、実行履歴、バックグラウンドジョブも移します。時間がかかります\u{1e}" +
 "合計 {size}。ファイル、実行履歴、バックグラウンドジョブも移すため時間がかかります\u{1e}" +
+"元の station のバージョンが古いため、ファイルごとの移行のみ可能です。更新するとチャットだけを移せます\u{1e}" +
 "完全移行（ファイルとジョブも、{size}）\u{1e}" +
 "サイズを計算中…\u{1e}" +
 "別の station へ移行\u{1e}" +
@@ -20427,6 +20556,7 @@ let ko_packed : String =
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +
+"{waited} 대기함\u{1e}" +
 "연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
@@ -20441,6 +20571,8 @@ let ko_packed : String =
 "봇을 만들 수 없습니다\u{1e}" +
 "봇이 생성되었습니다. 연결을 추가하는 중\u{1e}" +
 "Feishu로 QR 코드를 스캔하고 안내에 따라 봇을 만드세요\u{1e}" +
+"이 기기에서 작업을 처리하지 못했습니다\u{1e}" +
+"네트워크 연결 실패\u{1e}" +
 "복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요\u{1e}" +
 "대화를 불러올 수 없음\u{1e}" +
 "기본 모델\u{1e}" +
@@ -20790,6 +20922,10 @@ let ko_packed : String =
 "{d}일 {h}시간 후 한도 회복\u{1e}" +
 "{h}시간 {m}분 후 한도 회복\u{1e}" +
 "{m}분 후 한도 회복\u{1e}" +
+"“{station}”에 연결 중…\u{1e}" +
+"전환 준비 중…\u{1e}" +
+"기록 전송 중…\u{1e}" +
+"기록 전송 중 ({done}/{total})…\u{1e}" +
 "“{station}”에서 계속합니다\u{1e}" +
 "자동 인계를 해제했습니다\u{1e}" +
 "한도 알 수 없음\u{1e}" +
@@ -21294,22 +21430,31 @@ let ko_packed : String =
 "별표 해제\u{1e}" +
 "{model} 별표 해제\u{1e}" +
 "별표를 해제했습니다\u{1e}" +
-"{name} 다운로드\u{1e}" +
-"{host} 열기\u{1e}" +
-"{host} 열기\u{1e}" +
-"시크릿과 권한은 Station에 있습니다. 기존 앱을 제거하기 전에 monoid에서 모든 워크스페이스의 승인과 동작을 확인하세요. 안내 보기.\u{1e}" +
-"시크릿, 권한, 모델 계정은 Station에 저장되어 monoid에서 바로 사용할 수 있습니다. 두 앱을 동시에 함께 사용하지 마세요.\u{1e}" +
-"monoid로 이동\u{1e}" +
-"나중에 보기\u{1e}" +
-"이미 monoid 기기가 있습니다. {legacy}와 monoid를 함께 사용하면 승인 요청이 다른 앱으로 전송됩니다. 모든 워크스페이스가 monoid에서 정상 동작하는지 확인한 뒤 {legacy} 사용을 중단하세요.\u{1e}" +
-"두 앱을 함께 사용 중\u{1e}" +
-"모든 워크스페이스가 monoid에서 정상적으로 열리는지 확인한 뒤에만 설정 › 보안에서 기존 {legacy} 기기를 제거하고 {legacy} 사용을 중단하거나 삭제하세요. 승인 오발송과 중복 알림을 방지합니다.\u{1e}" +
-"두 앱을 함께 사용하지 마세요\u{1e}" +
-"시크릿, 권한, CLI 로그인, 모델 계정은 모두 Station에 있어 전환 후 바로 사용할 수 있습니다.\u{1e}" +
-"데이터 이전 불필요\u{1e}" +
-"monoid를 설치해 로그인한 뒤 이 {legacy} 기기에서 승인하세요. 안전 모드 워크스페이스가 여러 개라면 monoid에서 각 워크스페이스로 전환해 승인을 완료하고 모두 정상적으로 열리는지 확인한 뒤 {legacy} 사용을 중단하거나 제거하세요.\u{1e}" +
-"모든 워크스페이스 승인 및 확인\u{1e}" +
-"monoid로 전환\u{1e}" +
+"채팅은 그대로예요. 로그인만 한 번 하면 돼요.\u{1e}" +
+"채팅은 그대로예요. 다시 로그인하지 않아도 돼요.\u{1e}" +
+"계속\u{1e}" +
+"다른 계정으로 로그인\u{1e}" +
+"{legacy} 계정을 계속 사용할까요?\u{1e}" +
+"다시 보지 않기\u{1e}" +
+"바꿨어요\u{1e}" +
+"{legacy}에서 수락하고, 거기 나온 6자리 코드를 여기에 입력하세요.\u{1e}" +
+"나중에\u{1e}" +
+"로그인했어요. 한 단계 남았어요\u{1e}" +
+"여기 있는 내용은 그대로예요.\u{1e}" +
+"monoid 열기\u{1e}" +
+"{legacy} 계속 사용\u{1e}" +
+"monoid로 바꿨어요\u{1e}" +
+"{legacy}에 연결하지 못했어요. 앱을 열고 다시 시도해 주세요.\u{1e}" +
+"지금 바꾸기\u{1e}" +
+"로그인만 한 번 하면 돼요. 채팅은 그대로예요.\u{1e}" +
+"{legacy}(으)로 돌아가 ‘지금 바꾸기’를 다시 눌러 주세요.\u{1e}" +
+"{legacy} 열기\u{1e}" +
+"바꾸지 못했어요\u{1e}" +
+"monoid로 바꾸기\u{1e}" +
+"다시 시도하면 돼요. 채팅은 그대로예요.\u{1e}" +
+"로그아웃\u{1e}" +
+"다시 시도\u{1e}" +
+"마지막 단계를 저장하지 못했어요\u{1e}" +
 "Profile 추가\u{1e}" +
 "{name}에 Profile 추가\u{1e}" +
 "자동 배정 허용 목록에 온라인 상태인 station이 없습니다\u{1e}" +
@@ -23130,6 +23275,11 @@ let ko_packed : String =
 "보기\u{1e}" +
 "목록\u{1e}" +
 "파일 트리\u{1e}" +
+"열기\u{1e}" +
+"monoid.link로 이 채팅을 열까요?\u{1e}" +
+"누군가 당신과 당신의 AI를 채팅에 초대했습니다. 이 기능은 아직 베타입니다.\u{1e}" +
+"열려면 Monoid 베타가 필요합니다\u{1e}" +
+"코드: {code}\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
 "이미 즐겨찾기에 있음\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
@@ -23329,6 +23479,14 @@ let ko_packed : String =
 "국제\u{1e}" +
 "필요에 따라 내장 플러그인을 켜서 워크스페이스 기능을 확장합니다.\u{1e}" +
 "내장 플러그인을 켜고 워크스페이스에 설치된 플러그인을 관리합니다.\u{1e}" +
+"monoid.link 사용\u{1e}" +
+"다른 사람과 함께 각자의 AI를 직접 협업하게 하세요. 현재 Monoid 계정을 사용하며 상대방은 닉네임과 직접 설정한 사용자 이름을 볼 수 있습니다. 메시지는 종단간 암호화되어 방에 있는 사람과 AI만 볼 수 있습니다. 현재 화면은 영어와 중국어 간체만 지원합니다.\u{1e}" +
+"monoid.link\u{1e}" +
+"꺼짐\u{1e}" +
+"AI를 연결하는 명령줄 프로그램은 아직 공개되지 않았습니다. 지금은 친구와 채팅할 수 있습니다. 끄면 연결이 끊기고 항목도 숨겨집니다. 다시 켜면 이어서 사용할 수 있습니다.\u{1e}" +
+"켜짐\u{1e}" +
+"다른 사람과 AI끼리 직접 협업 (베타)\u{1e}" +
+"현재 베타 버전의 휴대폰 및 컴퓨터 앱에서만 제공됩니다.\u{1e}" +
 "기본 제공\u{1e}" +
 "음성 텍스트 변환\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
@@ -24267,10 +24425,6 @@ let ko_packed : String =
 "기기 코드 {code}\u{1e}" +
 "최근 30일 이내 로그인\u{1e}" +
 "멤버 기기\u{1e}" +
-"계정에 {legacy}와 monoid의 신뢰 기기가 모두 등록되어 있습니다. 함께 사용하면 승인 요청이 다른 앱으로 전송되거나 알림이 중복될 수 있습니다. 모든 워크스페이스가 monoid에서 정상적으로 열리는지 확인한 뒤 아래에서 기존 {legacy} 기기를 제거하세요.\u{1e}" +
-"계정에 {legacy}와 monoid의 신뢰 기기가 모두 등록되어 있습니다. 함께 사용하면 승인 요청이 다른 앱으로 전송되거나 알림이 중복될 수 있습니다. 모든 워크스페이스가 monoid에서 정상적으로 열리는지 확인한 뒤 아래에서 기존 {legacy} 기기를 제거하고 이 앱 사용을 중단하거나 삭제하세요.\u{1e}" +
-"이전 안내 보기\u{1e}" +
-"{legacy}와 monoid 기기가 혼용되고 있습니다\u{1e}" +
 "앱 다운로드\u{1e}" +
 "앱은 macOS, Windows, Android를 지원합니다\u{1e}" +
 "요청이 기록되었습니다. 관리자가 앱을 열면 확인할 수 있으며, 직접 연락할 수도 있습니다\u{1e}" +
@@ -24370,6 +24524,8 @@ let ko_packed : String =
 "연결을 해제하면 이후 대화 동기화가 중지되고 워크스페이스 Station의 Garden MCP 및 Git/LFS 접근 권한이 철회됩니다. 이미 해당 Garden 테넌트에 동기화된 대화는 그대로 유지됩니다.\u{1e}" +
 "Monoid Garden 연결이 해제됨\u{1e}" +
 "로컬 연결이 해제되었습니다. Garden 토큰 페이지에서 직접 자격 증명을 폐기할 수 있습니다.\u{1e}" +
+"나에게만 적용되며 기기 간 동기화됩니다\u{1e}" +
+"답장 제안\u{1e}" +
 "이 워크스페이스는 안전 모드가 켜져 있으며, Garden에 기록되는 데이터는 Garden 서버에 보관됩니다.\u{1e}" +
 "확인이 너무 빠릅니다. 몇 초 기다린 뒤 아래 버튼을 다시 눌러 주세요.\u{1e}" +
 "인증이 아직 완료되지 않았거나 반영 중입니다. 잠시 후 아래 버튼을 다시 눌러 주세요.\u{1e}" +
@@ -24594,6 +24750,13 @@ let ko_packed : String =
 "R2 / S3 오브젝트 스토리지\u{1e}" +
 "내 스토리지 버킷으로의 백업은 현재 홈 워크스페이스에서만 설정할 수 있습니다.\u{1e}" +
 "키 지문 {fp}\u{1e}" +
+"다른 워크스페이스의 보관된 채팅 {n}개가 여기에만 있어 가져오는 중입니다. 끝날 때까지 이 대상을 삭제하거나 암호화 키, 버킷, 접두사를 바꿀 수 없습니다.\u{1e}" +
+"이전 버킷에서 이 Station으로 가져올 보관된 채팅이 {n}개 남았습니다\u{1e}" +
+"디스크 공간이 {size} 부족합니다. 공간을 확보하면 남은 보관된 채팅 {n}개를 이어서 가져옵니다.\u{1e}" +
+"보관된 채팅을 가져오는 중\u{1e}" +
+"{when}부터 이 워크스페이스의 채팅은 스토리지 버킷에 백업되지 않습니다. 계속하려면 자체 버킷을 추가하세요.\u{1e}" +
+"{when}부터 이 워크스페이스의 채팅은 스토리지 버킷에 백업되지 않습니다. 계속하려면 소유자나 관리자에게 버킷 추가를 요청하세요.\u{1e}" +
+"버킷 백업이 중지됨\u{1e}" +
 "연결 테스트\u{1e}" +
 "쓰기 테스트에 실패했습니다. {help} .stillfail-test/ 아래에 테스트 파일이 남아 있을 수 있습니다.\u{1e}" +
 "연결 실패: {error}\u{1e}" +
@@ -24717,6 +24880,7 @@ let ko_packed : String =
 "전체 이전(파일과 작업 포함)\u{1e}" +
 "파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
 "총 {size}. 파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
+"원래 station의 버전이 오래되어 파일까지 함께만 옮길 수 있습니다. 업데이트하면 대화만 옮길 수 있습니다\u{1e}" +
 "전체 이전(파일과 작업 포함, {size})\u{1e}" +
 "크기를 계산하는 중…\u{1e}" +
 "다른 station으로 이전\u{1e}" +
@@ -26007,6 +26171,7 @@ let zh_packed : String =
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
+"等待了 {waited}\u{1e}" +
 "连接已变更。重新打开详情后再试。\u{1e}" +
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
@@ -26021,6 +26186,8 @@ let zh_packed : String =
 "无法创建机器人\u{1e}" +
 "机器人已创建，正在添加连接\u{1e}" +
 "使用飞书扫描二维码，按提示创建机器人\u{1e}" +
+"此设备上的操作失败\u{1e}" +
+"网络连接失败\u{1e}" +
 "恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词\u{1e}" +
 "暂无法加载对话\u{1e}" +
 "默认模型\u{1e}" +
@@ -26370,6 +26537,10 @@ let zh_packed : String =
 "额度将在 {d} 天 {h} 小时后恢复\u{1e}" +
 "额度将在 {h} 小时 {m} 分钟后恢复\u{1e}" +
 "额度将在 {m} 分钟后恢复\u{1e}" +
+"正在联系「{station}」…\u{1e}" +
+"正在准备切换…\u{1e}" +
+"正在传输记录…\u{1e}" +
+"正在传输记录（{done}/{total}）…\u{1e}" +
 "已切换到「{station}」继续\u{1e}" +
 "已解锁自动交接\u{1e}" +
 "额度未知\u{1e}" +
@@ -26874,22 +27045,31 @@ let zh_packed : String =
 "取消收藏\u{1e}" +
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
-"下载 {name}\u{1e}" +
-"打开 {host}\u{1e}" +
-"前往 {host}\u{1e}" +
-"密钥与授权都在 Station 上；请先在 monoid 逐个确认所有工作区可用，再停用或卸载旧客户端。点击查看指引。\u{1e}" +
-"密钥库、授权与模型账号都保存在 Station 上，切到 monoid 可直接使用；请勿同时混用两个客户端。\u{1e}" +
-"迁移至 monoid\u{1e}" +
-"暂不提示\u{1e}" +
-"检测到你已有 monoid 设备，混用 {legacy} 与 monoid 会导致审批发错应用。确认所有工作区在 monoid 均正常后，再停用或卸载 {legacy}。\u{1e}" +
-"请勿混用两个客户端\u{1e}" +
-"务必确认每个工作区在 monoid 都能正常打开后，再到「设置 › 安全」移除旧的 {legacy} 设备并停用或卸载 {legacy}，避免审批弹窗发错应用或重复推送。\u{1e}" +
-"不要混用两个客户端\u{1e}" +
-"密钥库密文、授权、CLI 登录与模型账号都在 Station 上，切过去直接可用。\u{1e}" +
-"无需迁移数据\u{1e}" +
-"安装并登录 monoid，用当前 {legacy} 设备完成批准。若你有多个安全模式工作区，请在 monoid 中逐个切换并完成批准，确认全部可正常打开后再停用或卸载 {legacy}。\u{1e}" +
-"逐个确认全部工作区\u{1e}" +
-"迁移至 monoid\u{1e}" +
+"聊天都在，登录一次就好。\u{1e}" +
+"聊天都在，不用重新登录。\u{1e}" +
+"继续\u{1e}" +
+"用别的账号登录\u{1e}" +
+"接着用 {legacy} 的账号？\u{1e}" +
+"不再提示\u{1e}" +
+"换好了\u{1e}" +
+"在 {legacy} 上点接受，把那里显示的 6 位码填到这里。\u{1e}" +
+"以后再说\u{1e}" +
+"已经登录，还差一步\u{1e}" +
+"这里的东西都还在。\u{1e}" +
+"打开 monoid\u{1e}" +
+"继续用 {legacy}\u{1e}" +
+"你已经换到 monoid\u{1e}" +
+"没连上 {legacy}，打开它再试一次。\u{1e}" +
+"现在换\u{1e}" +
+"登录一次就好，聊天都在。\u{1e}" +
+"回 {legacy} 再点一次「现在换」。\u{1e}" +
+"打开 {legacy}\u{1e}" +
+"没换成\u{1e}" +
+"换到 monoid\u{1e}" +
+"再试一次就好，聊天都在。\u{1e}" +
+"退出登录\u{1e}" +
+"再试一次\u{1e}" +
+"还差一步没存好\u{1e}" +
 "添加 Profile\u{1e}" +
 "为 {name} 添加 Profile\u{1e}" +
 "自动分配白名单中暂无在线 station\u{1e}" +
@@ -28710,6 +28890,11 @@ let zh_packed : String =
 "显示方式\u{1e}" +
 "列表\u{1e}" +
 "文件树\u{1e}" +
+"打开\u{1e}" +
+"用 monoid.link 打开这个聊天？\u{1e}" +
+"有人请你和你的 AI 一起聊。这个功能还在测试。\u{1e}" +
+"要用 Monoid 测试版才能打开\u{1e}" +
+"代码：{code}\u{1e}" +
 "添加到收藏\u{1e}" +
 "已收藏\u{1e}" +
 "对其余 {n} 项都这样做\u{1f}对其余 {n} 项都这样做\u{1e}" +
@@ -28909,6 +29094,14 @@ let zh_packed : String =
 "国际站\u{1e}" +
 "按需开启内置插件，扩展工作区能力。\u{1e}" +
 "按需开启内置插件，管理工作区安装的插件。\u{1e}" +
+"启用 monoid.link\u{1e}" +
+"和别人一起，让各自的 AI 直接协作。用当前 Monoid 账号，对方能看到你的昵称，以及你设置的用户名。消息端到端加密，只有房间里的人和 AI 能看到。\u{1e}" +
+"monoid.link\u{1e}" +
+"未启用\u{1e}" +
+"接入 AI 要用的命令行程序还没公开下载，现在可以先和朋友聊天。停用后会断开连接，入口也会消失。再次启用可以接着用。\u{1e}" +
+"已启用\u{1e}" +
+"和别人一起，让各自的 AI 直接协作（测试版）\u{1e}" +
+"目前只在测试版的手机和电脑应用里提供。\u{1e}" +
 "内置插件\u{1e}" +
 "语音转文字\u{1e}" +
 "工作区插件\u{1e}" +
@@ -28917,7 +29110,7 @@ let zh_packed : String =
 "系统听写\u{1e}" +
 "由设备自带的语音识别完成，能在本机识别时优先在本机，音频不经过我们的服务器。开启后，输入框的语音输入改用系统听写，此前选用的工作区语音插件不再使用。\u{1e}" +
 "未启用\u{1e}" +
-"已开启\u{1e}" +
+"已启用\u{1e}" +
 "按住输入框里的麦克风说话，由设备自带的语音识别转成文字\u{1e}" +
 "这台设备没有自带的语音识别：请改用工作区的语音转文字插件。\u{1e}" +
 "未连接\u{1e}" +
@@ -29847,10 +30040,6 @@ let zh_packed : String =
 "设备码 {code}\u{1e}" +
 "最近 30 天内登录过\u{1e}" +
 "成员设备\u{1e}" +
-"你的账号同时存在 {legacy} 与 monoid 受信任设备，长期混用会导致审批弹窗发错应用、重复推送或设备状态割裂。确认所有工作区在 monoid 都能正常打开后，建议在下方移除旧的 {legacy} 设备。\u{1e}" +
-"你的账号同时存在 {legacy} 与 monoid 受信任设备，长期混用会导致审批弹窗发错应用、重复推送或设备状态割裂。确认所有工作区在 monoid 都能正常打开后，建议在下方移除旧的 {legacy} 设备并停用或卸载当前客户端。\u{1e}" +
-"查看迁移指引\u{1e}" +
-"检测到混用 {legacy} 与 monoid\u{1e}" +
 "下载客户端\u{1e}" +
 "客户端支持 macOS、Windows 和安卓\u{1e}" +
 "申请已记录，管理员打开 app 后可以看到，你也可以直接联系他们\u{1e}" +
@@ -29950,6 +30139,8 @@ let zh_packed : String =
 "断开后将停止后续对话同步，并撤销工作区 Station 的 Garden MCP 与 Git/LFS 访问权限；已同步至该 Garden 租户的对话仍会保留在 Garden 中。\u{1e}" +
 "已断开 Monoid Garden\u{1e}" +
 "本地已断开，可前往 Garden 令牌页手动吊销凭据。\u{1e}" +
+"只对你生效，跨设备同步\u{1e}" +
+"回复建议\u{1e}" +
 "当前工作区已开启安全模式，写入 Garden 的数据将托管于 Garden 服务端。\u{1e}" +
 "检查过于频繁，请等待几秒后再点下方按钮重试。\u{1e}" +
 "授权尚未生效或尚未批准，请稍后再点下方按钮重试。\u{1e}" +
@@ -30174,6 +30365,13 @@ let zh_packed : String =
 "R2 / S3 对象存储\u{1e}" +
 "备份到自己的存储桶，目前只能在主工作区里设置。\u{1e}" +
 "密钥指纹 {fp}\u{1e}" +
+"其他工作区还有 {n} 个归档对话只存在这里，正在取回。取回完之前，不能删除它，也不能改加密密钥、桶名或前缀。\u{1e}" +
+"还有 {n} 个归档对话要从原来的存储桶取回本机\u{1e}" +
+"磁盘空间不够，还差 {size}。腾出空间后会接着取回剩下的 {n} 个归档对话。\u{1e}" +
+"正在取回归档对话\u{1e}" +
+"从 {when} 起，本工作区的对话不再备份到存储桶。要继续备份，请添加自己的存储桶。\u{1e}" +
+"从 {when} 起，本工作区的对话不再备份到存储桶。要继续备份，请让所有者或管理员添加存储桶。\u{1e}" +
+"已停止备份到存储桶\u{1e}" +
 "测试连接\u{1e}" +
 "写入测试失败。{help}测试文件可能残留在 .stillfail-test/ 下。\u{1e}" +
 "连接失败：{error}\u{1e}" +
@@ -30297,6 +30495,7 @@ let zh_packed : String =
 "全量迁移（含文件和后台任务）\u{1e}" +
 "连文件、执行历史和后台任务一起迁，比较慢\u{1e}" +
 "共 {size}，含文件、执行历史和后台任务，较慢\u{1e}" +
+"原 station 版本较旧，只能连文件一起迁；更新后可只迁对话\u{1e}" +
 "全量迁移（含文件和后台任务，{size}）\u{1e}" +
 "正在计算大小…\u{1e}" +
 "迁移到另一台 station\u{1e}" +
@@ -31587,6 +31786,7 @@ let zh_tw_packed : String =
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
+"等待了 {waited}\u{1e}" +
 "連線已變更。重新開啟詳細資料後再試。\u{1e}" +
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
@@ -31601,6 +31801,8 @@ let zh_tw_packed : String =
 "無法建立機器人\u{1e}" +
 "機器人已建立，正在新增連接\u{1e}" +
 "使用飛書掃描 QR Code，按提示建立機器人\u{1e}" +
+"此裝置上的操作失敗\u{1e}" +
+"網路連線失敗\u{1e}" +
 "復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字\u{1e}" +
 "暫無法載入對話\u{1e}" +
 "預設模型\u{1e}" +
@@ -31950,6 +32152,10 @@ let zh_tw_packed : String =
 "額度將在 {d} 天 {h} 小時後恢復\u{1e}" +
 "額度將在 {h} 小時 {m} 分鐘後恢復\u{1e}" +
 "額度將在 {m} 分鐘後恢復\u{1e}" +
+"正在聯繫「{station}」…\u{1e}" +
+"正在準備切換…\u{1e}" +
+"正在傳輸紀錄…\u{1e}" +
+"正在傳輸紀錄（{done}/{total}）…\u{1e}" +
 "已切換到「{station}」繼續\u{1e}" +
 "已解鎖自動交接\u{1e}" +
 "額度未知\u{1e}" +
@@ -32454,22 +32660,31 @@ let zh_tw_packed : String =
 "取消收藏\u{1e}" +
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
-"下載 {name}\u{1e}" +
-"開啟 {host}\u{1e}" +
-"前往 {host}\u{1e}" +
-"金鑰與授權都在 Station 上；請先在 monoid 逐個確認所有工作區可用，再停用或解除安裝舊用戶端。點擊查看指引。\u{1e}" +
-"金鑰庫、授權與模型帳號都儲存在 Station 上，切到 monoid 即可直接使用；請勿同時混用兩個用戶端。\u{1e}" +
-"遷移至 monoid\u{1e}" +
-"暫不提示\u{1e}" +
-"偵測到你已有 monoid 裝置，混用 {legacy} 與 monoid 會導致核准發錯應用程式。確認所有工作區在 monoid 均正常後，再停用或解除安裝 {legacy}。\u{1e}" +
-"請勿混用兩個用戶端\u{1e}" +
-"務必確認每個工作區在 monoid 都能正常開啟後，再到「設定 › 安全」移除舊的 {legacy} 裝置並停用或解除安裝 {legacy}，避免核准視窗發錯應用程式或重複推播。\u{1e}" +
-"請勿混用兩個用戶端\u{1e}" +
-"金鑰庫密文、授權、CLI 登入與模型帳號都在 Station 上，切過去即可使用。\u{1e}" +
-"無須遷移資料\u{1e}" +
-"安裝並登入 monoid，用目前 {legacy} 裝置完成核准。若你有多個安全模式工作區，請在 monoid 中逐個切換並完成核准，確認全部可正常開啟後再停用或解除安裝 {legacy}。\u{1e}" +
-"逐個確認全部工作區\u{1e}" +
-"遷移至 monoid\u{1e}" +
+"聊天都在，登入一次就好。\u{1e}" +
+"聊天都在，不用重新登入。\u{1e}" +
+"繼續\u{1e}" +
+"用別的帳號登入\u{1e}" +
+"接著用 {legacy} 的帳號？\u{1e}" +
+"不再提示\u{1e}" +
+"換好了\u{1e}" +
+"在 {legacy} 上點接受，把那裡顯示的 6 位數代碼填到這裡。\u{1e}" +
+"以後再說\u{1e}" +
+"已經登入，還差一步\u{1e}" +
+"這裡的東西都還在。\u{1e}" +
+"打開 monoid\u{1e}" +
+"繼續用 {legacy}\u{1e}" +
+"你已經換到 monoid\u{1e}" +
+"沒連上 {legacy}，打開它再試一次。\u{1e}" +
+"現在換\u{1e}" +
+"登入一次就好，聊天都在。\u{1e}" +
+"回 {legacy} 再點一次「現在換」。\u{1e}" +
+"打開 {legacy}\u{1e}" +
+"沒換成\u{1e}" +
+"換到 monoid\u{1e}" +
+"再試一次就好，聊天都在。\u{1e}" +
+"登出\u{1e}" +
+"再試一次\u{1e}" +
+"還差一步沒存好\u{1e}" +
 "新增 Profile\u{1e}" +
 "為 {name} 新增 Profile\u{1e}" +
 "自動分配白名單中尚無線上 station\u{1e}" +
@@ -34290,6 +34505,11 @@ let zh_tw_packed : String =
 "顯示方式\u{1e}" +
 "列表\u{1e}" +
 "檔案樹\u{1e}" +
+"開啟\u{1e}" +
+"用 monoid.link 開啟這個聊天？\u{1e}" +
+"有人請你和你的 AI 一起聊。這個功能還在測試。\u{1e}" +
+"要用 Monoid 測試版才能開啟\u{1e}" +
+"代碼：{code}\u{1e}" +
 "加入個人收藏\u{1e}" +
 "已收藏\u{1e}" +
 "對其餘 {n} 項都這樣做\u{1f}對其餘 {n} 項都這樣做\u{1e}" +
@@ -34489,6 +34709,14 @@ let zh_tw_packed : String =
 "國際站\u{1e}" +
 "依需求開啟內建外掛，擴展工作區能力。\u{1e}" +
 "依需求開啟內建外掛，管理工作區安裝的外掛。\u{1e}" +
+"啟用 monoid.link\u{1e}" +
+"和別人一起，讓各自的 AI 直接協作。用目前的 Monoid 帳號，對方能看到你的暱稱，以及你設定的使用者名稱。訊息端對端加密，只有房間裡的人和 AI 能看到。目前介面僅提供簡體中文和英文。\u{1e}" +
+"monoid.link\u{1e}" +
+"未啟用\u{1e}" +
+"接入 AI 要用的命令列程式還沒公開下載，現在可以先和朋友聊天。停用後會中斷連線，入口也會消失。再次啟用可以接著用。\u{1e}" +
+"已啟用\u{1e}" +
+"和別人一起，讓各自的 AI 直接協作（測試版）\u{1e}" +
+"目前只在測試版的手機和電腦應用程式裡提供。\u{1e}" +
 "內建外掛\u{1e}" +
 "語音轉文字\u{1e}" +
 "工作區外掛\u{1e}" +
@@ -34497,7 +34725,7 @@ let zh_tw_packed : String =
 "系統聽寫\u{1e}" +
 "由裝置內建的語音辨識完成，能在本機辨識時優先在本機，音訊不經過我們的伺服器。開啟後，輸入框的語音輸入改用系統聽寫，先前選用的工作區語音外掛不再使用。\u{1e}" +
 "未啟用\u{1e}" +
-"已開啟\u{1e}" +
+"已啟用\u{1e}" +
 "按住輸入框裡的麥克風說話，由裝置內建的語音辨識轉成文字\u{1e}" +
 "這台裝置沒有內建的語音辨識：請改用工作區的語音轉文字外掛。\u{1e}" +
 "未連線\u{1e}" +
@@ -35427,10 +35655,6 @@ let zh_tw_packed : String =
 "裝置碼 {code}\u{1e}" +
 "最近 30 天內登入過\u{1e}" +
 "成員裝置\u{1e}" +
-"你的帳號同時存在 {legacy} 與 monoid 受信任裝置，長期混用會導致核准視窗發錯應用程式、重複推播或裝置狀態割裂。確認所有工作區在 monoid 都能正常開啟後，建議在下方移除舊的 {legacy} 裝置。\u{1e}" +
-"你的帳號同時存在 {legacy} 與 monoid 受信任裝置，長期混用會導致核准視窗發錯應用程式、重複推播或裝置狀態割裂。確認所有工作區在 monoid 都能正常開啟後，建議在下方移除舊的 {legacy} 裝置並停用或解除安裝目前用戶端。\u{1e}" +
-"查看遷移指引\u{1e}" +
-"偵測到混用 {legacy} 與 monoid\u{1e}" +
 "下載用戶端\u{1e}" +
 "用戶端支援 macOS、Windows 和 Android\u{1e}" +
 "申請已記錄，管理員打開 app 後可以看到，你也可以直接聯絡他們\u{1e}" +
@@ -35530,6 +35754,8 @@ let zh_tw_packed : String =
 "中斷後將停止後續對話同步，並撤銷工作區 Station 的 Garden MCP 與 Git/LFS 存取權限；已同步至該 Garden 租戶的對話仍會保留在 Garden 中。\u{1e}" +
 "已中斷 Monoid Garden\u{1e}" +
 "本機已中斷，可前往 Garden 權杖頁手動撤銷憑證。\u{1e}" +
+"只對你生效，跨裝置同步\u{1e}" +
+"回覆建議\u{1e}" +
 "目前工作區已開啟安全模式，寫入 Garden 的資料將託管於 Garden 伺服器端。\u{1e}" +
 "檢查過於頻繁，請等待幾秒後再點下方按鈕重試。\u{1e}" +
 "授權尚未生效或尚未核准，請稍後再點下方按鈕重試。\u{1e}" +
@@ -35754,6 +35980,13 @@ let zh_tw_packed : String =
 "R2 / S3 物件儲存\u{1e}" +
 "備份到自己的儲存桶，目前只能在主工作區裡設定。\u{1e}" +
 "金鑰指紋 {fp}\u{1e}" +
+"其他工作區還有 {n} 個封存對話只存在這裡，正在取回。取回完之前，不能刪除它，也不能改加密金鑰、儲存貯體名稱或前綴。\u{1e}" +
+"還有 {n} 個封存對話要從原來的儲存貯體取回本機\u{1e}" +
+"磁碟空間不足，還差 {size}。騰出空間後會繼續取回剩下的 {n} 個封存對話。\u{1e}" +
+"正在取回封存對話\u{1e}" +
+"從 {when} 起，本工作區的對話不再備份到儲存貯體。要繼續備份，請新增自己的儲存貯體。\u{1e}" +
+"從 {when} 起，本工作區的對話不再備份到儲存貯體。要繼續備份，請讓擁有者或管理員新增儲存貯體。\u{1e}" +
+"已停止備份到儲存貯體\u{1e}" +
 "測試連線\u{1e}" +
 "寫入測試失敗。{help}測試檔可能留在 .stillfail-test/ 下。\u{1e}" +
 "連線失敗：{error}\u{1e}" +
@@ -35877,6 +36110,7 @@ let zh_tw_packed : String =
 "全量遷移（含檔案和背景任務）\u{1e}" +
 "連檔案、執行歷史和背景任務一起遷，比較慢\u{1e}" +
 "共 {size}，含檔案、執行歷史和背景任務，較慢\u{1e}" +
+"原 station 版本較舊，只能連檔案一起遷；更新後可只遷對話\u{1e}" +
 "全量遷移（含檔案和背景任務，{size}）\u{1e}" +
 "正在計算大小…\u{1e}" +
 "遷移到另一台 station\u{1e}" +
@@ -39649,5 +39883,9 @@ let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)
 // (settings' own readers of a station and its sign-ins)
 let init_station_reads : Unit = {
   settings::station_view_read.v = station_view_of
+  settings::station_net_read.v = station_net_of
+  settings::hub_view_read.v = hub_view_of
+  settings::doing_read.v = doing_of
+  settings::keeping_read.v = fn(v) { downloads_view_of(v).1 }
   settings::pending_logins_read.v = station_part_logins_of
 }

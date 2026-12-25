@@ -31,9 +31,12 @@
         }                                                                        \
     } while (0)
 
+typedef struct sqlite3_stmt sqlite3_stmt;
+
 struct sqlite3 {
     int flags;
     int no_ckpt;
+    int qpsg;
     int busy_timeout;
     int changes;
     int autocommit;
@@ -51,6 +54,9 @@ struct sqlite3 {
     int schema_grown; // bytes its schema holds past 2 KiB
     int schema_gone; // its schema let go of, till the test says it was read again
     int schema_reads; // `SQLITE_DBSTATUS_SCHEMA_USED` asked (SQLite walks the whole schema to answer it)
+    int stmt_bytes; // what its statements hold
+    int stmt_reads; // `SQLITE_DBSTATUS_STMT_USED` asked (SQLite walks every statement kept to answer it)
+    sqlite3_stmt *beside; // a statement on it no handle of the table names
 };
 
 struct sqlite3_stmt {
@@ -65,7 +71,6 @@ struct sqlite3_stmt {
 };
 
 typedef struct sqlite3 sqlite3;
-typedef struct sqlite3_stmt sqlite3_stmt;
 
 // The connection the mock opened last.
 static sqlite3 *g_last_opened;
@@ -105,16 +110,19 @@ void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) 
 
 int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
     (void)resetFlg;
-    // (what it holds: its page cache, a schema of 2 KiB and what it grew by, no statements' worth counting)
+    // (what it holds: its page cache, a schema of 2 KiB and what it grew by, its statements as the test says)
     if (op == 2) {
         db->schema_reads++;
+    }
+    if (op == 3) {
+        db->stmt_reads++;
     }
     if (op == 9) {
         *cur = db->cache_writes;
         *hiwtr = 0;
         return db->write_status;
     }
-    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? (db->schema_gone ? 0 : 2048 + db->schema_grown) : 0;
+    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? (db->schema_gone ? 0 : 2048 + db->schema_grown) : op == 3 ? db->stmt_bytes : 0;
     *hiwtr = 0;
     return 0;
 }
@@ -286,11 +294,13 @@ int sqlite3_close_v2(sqlite3 *db) {
 
 static int config_rc, config_mismatch;
 int sqlite3_db_config(sqlite3 *db, int op, ...) {
-    if (op != 1006) return 1;
+    if (op != 1006 && op != 1007) return 1;
     va_list args;
     va_start(args, op);
-    db->no_ckpt = va_arg(args, int);
-    *va_arg(args, int *) = db->no_ckpt ^ config_mismatch;
+    int v = va_arg(args, int);
+    if (op == 1006) db->no_ckpt = v;
+    else db->qpsg = v;
+    *va_arg(args, int *) = v ^ config_mismatch;
     va_end(args);
     return config_rc;
 }
@@ -346,6 +356,15 @@ int64_t sqlite3_total_changes64(sqlite3 *db) {
 
 int sqlite3_get_autocommit(sqlite3 *db) {
     return db != NULL ? db->autocommit : 1;
+}
+
+static int g_threadsafe = 1;
+int sqlite3_threadsafe(void) {
+    return __atomic_load_n(&g_threadsafe, __ATOMIC_RELAXED);
+}
+
+sqlite3_stmt *sqlite3_next_stmt(sqlite3 *db, sqlite3_stmt *stmt) {
+    return stmt == NULL ? db->beside : NULL;
 }
 
 int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLog, int *pnCkpt) {
@@ -642,6 +661,17 @@ static void *off_owner(void *arg) {
     return NULL;
 }
 
+// An idle connection handed on: its new holder's thread uses and closes it, waiting as it asked.
+static void *next_holder(void *arg) {
+    int64_t db = *(int64_t *)arg;
+    REQUIRE(stq_take_over(db, 700) == 0);
+    REQUIRE(stq_changes(db) == 0);
+    REQUIRE(stq_close(db) == 0);
+    // (what could not be taken over is closed all the same: refused as a stale handle, no owner asked after)
+    REQUIRE(stq_take_over(db, 700) == 21 && stq_close(db) == 21);
+    return NULL;
+}
+
 static void test_owner_thread(void) {
     stq_test_on_owner_violation(owner_caught);
     int64_t db = stq_open("owner.db", 2 | 64 | 32768, 0);
@@ -662,6 +692,32 @@ static void test_owner_thread(void) {
     REQUIRE(__atomic_load_n(&g_owner_caught, __ATOMIC_RELAXED) == 4);
     REQUIRE(stq_finalize(st) == 0);
     REQUIRE(stq_close(db) == 0);
+    db = stq_open("owner.db", 2 | 64 | 32768, 0);
+    static int64_t word = 0;
+    st = stq_prepare(db, sql, (int32_t)strlen(sql), &rc);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(db > 0 && st > 0 && stq_finalize(st) == 0);
+    sqlite3_stmt *beside = NULL;
+    REQUIRE(sqlite3_prepare_v2(conn, sql, -1, &beside, NULL) == 0);
+    conn->beside = beside;
+    REQUIRE(stq_let_go(db) == 0); // (a statement still on it, whoever prepared it)
+    conn->beside = NULL;
+    REQUIRE(sqlite3_finalize(beside) == 0);
+    REQUIRE(stq_stop_on(db, &word) == 0 && stq_let_go(db) == 0 && stq_stop_on(db, NULL) == 0);
+    conn->autocommit = 0;
+    REQUIRE(stq_let_go(db) == 0);
+    conn->autocommit = 1;
+    __atomic_store_n(&g_threadsafe, 0, __ATOMIC_RELAXED);
+    REQUIRE(stq_let_go(db) == 0);
+    __atomic_store_n(&g_threadsafe, 1, __ATOMIC_RELAXED);
+    int64_t held = stq_db_memory_used();
+    int64_t next = stq_let_go(db);
+    REQUIRE(stq_db_memory_used() == held && held > 0); // (kept, its memory still counted)
+    REQUIRE(next > 0 && next != db && stq_close(db) == 21 && stq_let_go(db) == 0);
+    db = next;
+    REQUIRE(pthread_create(&other, NULL, next_holder, &db) == 0);
+    REQUIRE(pthread_join(other, NULL) == 0);
+    REQUIRE(stq_take_over(0, 0) == 21);
     REQUIRE(__atomic_load_n(&g_owner_caught, __ATOMIC_RELAXED) == 4);
     stq_test_on_owner_violation(NULL);
 }
@@ -825,6 +881,27 @@ static void test_budgets(void) {
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) >= 0);
     REQUIRE(stq_finalize(st) == 0);
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) == -1);
+    // Handed on again and again: SQLite's count of misses runs on, and each miss is told once, by the holder that had it.
+    // What the last holder's budget counted is no next one's either.
+    stq_free(stq_meter_take(1, &len));
+    for (int k = 1; k <= 5; k++) {
+        REQUIRE(stq_budget_arm(db, 100, -1, 0) == 0 && run_steps(conn, 100000) == 108 && stq_budget_disarm(db) == 1);
+        REQUIRE(stq_budget_steps(db) == 108 && stq_budget_by(db) == 1);
+        int64_t handed = stq_let_go(db);
+        REQUIRE(handed > 0 && stq_take_over(handed, 250) == 0);
+        db = handed;
+        REQUIRE(stq_budget_steps(db) == 0 && stq_budget_by(db) == 0);
+        st = stq_prepare(db, "SELECT 1", 8, &prc);
+        e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT 1", 8);
+        conn->cache_misses += 3;
+        REQUIRE(st > 0 && stq_meter_note(st, db, e2, 5, 3000 + k, 0) >= 0 && stq_finalize(st) == 0);
+    }
+    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(strstr(j, "\"calls\":5") && strstr(j, "\"misses\":15"));
+    stq_free(j);
+    st = stq_prepare(db, "SELECT 1", 8, &prc);
+    e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
+    REQUIRE(st > 0 && stq_meter_note(st, db, e2, 5, 3000, 0) >= 0 && stq_finalize(st) == 0);
     // Closed: its budget and handle gone; a stale handle arms nothing; its sums kept for the next take.
     REQUIRE(stq_close(db) == 0);
     j = (char *)stq_meter_take(1, &len);
@@ -1072,7 +1149,7 @@ static void run_whole(int64_t st, int n) {
 
 // A connection's schema is walked again only where a statement of its own may have changed it (one beginning
 // CREATE, DROP, ALTER, ATTACH, DETACH or VACUUM, after blanks and comments), or every 64th paced read for another's;
-// its cache and statements on every paced read as before.
+// its cache on every paced read as before.
 static void test_db_memory_schema(void) {
     int64_t before = stq_db_memory_used();
     int64_t db = stq_open("dbschema.db", 2 | 64 | 32768, 0);
@@ -1123,6 +1200,64 @@ static void test_db_memory_schema(void) {
     REQUIRE(stq_finalize(sel) == 0 && stq_finalize(ins) == 0 && stq_finalize(idx) == 0);
     REQUIRE(stq_close(db) == 0);
     REQUIRE(stq_db_memory_used() == before);
+}
+
+// A connection's statements are walked again only at the paced read after one was prepared or finalized. What the ones
+// kept grow by as they run, none prepared since, is read with the schema: every 64th paced read.
+static void test_db_memory_stmts(void) {
+    int64_t before = stq_db_memory_used();
+    int64_t db = stq_open("dbstmts.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    int64_t base = before + 2048;
+    REQUIRE(conn->stmt_reads == 1 && stq_db_memory_used() == base);
+    int32_t rc = 0;
+    int64_t a = stq_prepare(db, "SELECT a FROM t", -1, &rc);
+    REQUIRE(a > 0 && rc == 0);
+    conn->stmt_bytes = 1000;
+    run_whole(a, 1); // tick 0: read whole
+    REQUIRE(conn->stmt_reads == 2 && stq_db_memory_used() == base + 1000);
+    // (none prepared since: the cache read at tick 64, the statements not walked)
+    mock_fill_cache(conn, 1);
+    run_whole(a, 64);
+    REQUIRE(conn->stmt_reads == 2 && stq_db_memory_used() == base + 1000 + 4096);
+    // (another prepared: read at tick 128, once)
+    int64_t b = stq_prepare(db, "SELECT b FROM t", -1, &rc);
+    REQUIRE(b > 0 && rc == 0);
+    conn->stmt_bytes = 1700;
+    run_whole(b, 63);
+    REQUIRE(conn->stmt_reads == 2 && stq_db_memory_used() == base + 1000 + 4096);
+    run_whole(b, 1);
+    REQUIRE(conn->stmt_reads == 3 && stq_db_memory_used() == base + 1700 + 4096);
+    // (one refused marks nothing; one finalized is let go of at tick 192)
+    REQUIRE(stq_prepare(db, NULL, -1, &rc) == 0);
+    REQUIRE(stq_finalize(b) == 0);
+    conn->stmt_bytes = 1000;
+    run_whole(a, 64);
+    REQUIRE(conn->stmt_reads == 4 && stq_db_memory_used() == base + 1000 + 4096);
+    // (the one kept grown, a long value bound to it, none prepared or finalized: read by tick 64 * 64 and not before)
+    conn->stmt_bytes = 900000;
+    run_whole(a, 64 * 64 - 193);
+    REQUIRE(conn->stmt_reads == 4 && stq_db_memory_used() == base + 1000 + 4096);
+    run_whole(a, 1);
+    REQUIRE(conn->stmt_reads == 5 && stq_db_memory_used() == base + 900000 + 4096);
+    REQUIRE(stq_db_memory_highwater(0) >= base + 900000 + 4096);
+    // (grown again and a release: read at once)
+    conn->stmt_bytes = 950000;
+    REQUIRE(stq_db_release_memory(db) == 0);
+    REQUIRE(conn->stmt_reads == 6 && stq_db_memory_used() == base + 950000);
+    // (a statement outliving its connection: its slot, another's by then, is not marked)
+    REQUIRE(stq_close(db) == 0 && stq_db_memory_used() == before);
+    int64_t next = stq_open("dbstmts2.db", 2 | 64 | 32768, 0);
+    REQUIRE(next > 0);
+    conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(stq_exec(next, "SELECT 1") == 0);
+    REQUIRE(conn->stmt_reads == 2 && stq_finalize(a) == 0);
+    for (int i = 0; i < 64; i++) {
+        REQUIRE(stq_exec(next, "SELECT 1") == 0);
+    }
+    REQUIRE(conn->stmt_reads == 2);
+    REQUIRE(stq_close(next) == 0 && stq_db_memory_used() == before);
 }
 
 static void test_file_id(void) {
@@ -1192,6 +1327,7 @@ int main(void) {
     test_borrowed_columns();
     test_db_memory();
     test_db_memory_schema();
+    test_db_memory_stmts();
     test_release_memory();
     test_rest();
     test_budgets();
@@ -1774,6 +1910,22 @@ int main(void) {
         rmdir(dir);
     }
 #endif
+
+    // stq_set_qpsg: enable, disable, mismatch, error, invalid handle.
+    {
+        int64_t qh = stq_open(":memory:", 6, 0);
+        REQUIRE(qh > 0);
+        REQUIRE(stq_set_qpsg(qh, 1) == 0);
+        REQUIRE(stq_set_qpsg(qh, 0) == 0);
+        config_mismatch = 1;
+        REQUIRE(stq_set_qpsg(qh, 1) == 1);
+        config_mismatch = 0;
+        config_rc = 5;
+        REQUIRE(stq_set_qpsg(qh, 1) == 5);
+        config_rc = 0;
+        REQUIRE(stq_close(qh) == 0);
+        REQUIRE(stq_set_qpsg(qh, 1) == 21);
+    }
 
     printf("station_sqlite_test: ALL PASSED\n");
     return 0;

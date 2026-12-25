@@ -232,7 +232,9 @@ test "context cap: suffixes, coded refusals and profile defaults" (w : World) {
     Ok(out)
   }
   let switched = match change("{\"model\":\"claude-opus-5-5[1m]\"}") { Ok(v) => v; Err(e) => panic(e.message) }
-  ds_must(field(switched,"contextWarning").contains("20% (<30%)"),"model change keeps cap")
+  ds_must(prop(prop(switched,"after"),"context") is Null && prop(switched,"contextWarning") is Null,"model change clears cap")
+  let explicit = match change("{\"model\":\"claude-opus-5-5[1m]\",\"context\":200000}") { Ok(v) => v; Err(e) => panic(e.message) }
+  ds_must(field(explicit,"contextWarning").contains("20% (<30%)"),"explicit cap warns on new model")
   ds_must(db.exec("UPDATE sessions SET model=NULL WHERE key='me'").is_ok(),"use profile")
   let by_profile = match change("{\"context\":250000}") { Ok(v) => v; Err(e) => panic(e.message) }
   ds_must(field(by_profile,"contextWarning").contains("custom-model[1m]"),"profile model warning")

@@ -1222,7 +1222,7 @@ fn ClientCore::personal_carried_bodies(
 /// what it lets this phone lend for said again. Nothing
 /// where no host keeps this lock's records, or no account is mounted.
 pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], join : Bool = true) -> Unit {
-  if self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
+  if self.handover_sync_blocked || self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
     return
   }
   let fence = self.personal_fence()
@@ -1238,6 +1238,8 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
     if self.personal_unloaded(fence).is_some() {
       return
     }
+    // (let in to a lock before this run heard of it: the cloud told nobody here, so its chain is asked for)
+    if self.person_lock_entries.length() == 0 { self.personal_join_pull(fence.sub) }
     self.personal_background_plan_k(fence, at, fn(plan : Option[Array[String]]) -> Unit {
       if self.personal_fence_broken(fence).is_some() {
         return

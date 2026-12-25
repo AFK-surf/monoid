@@ -1,6 +1,7 @@
 // Turns that failed for a while only, tried again by the station itself rather than left for a person's 重试:
 // - A turn whose model service could not be reached (`reason` "network", not an ACP process ended for its silence:
-//   older stations said `stalled`, current ones say `silent`; both leave retry to a person)
+//   older stations said `stalled`, which leaves retry to a person; current ones say `silent`, retried independently
+//   up to `SILENT_RETRY_MOST` times via `TrySilentAgain` without touching `net_probes`)
 //   ends waiting (`net_retry_of`): tried again after `retry_after` (30 s doubling to 10 min, `transient_step`, shared with the Pion station host) with GO_ON_AFTER_NETWORK
 //   in the same runtime session, as a person's 重试 goes on, so nothing it was handed is handed again and no tool call
 //   it made is made again. Up to `NET_RETRY_MOST` in a row, then it is left for a person as before.
@@ -33,32 +34,36 @@ pub fn ActorsGen::net_retry_of(
   outcome : base_codec::Json,
   stop_requested : Bool,
 ) -> Option[Double] {
+  let stalled = is_opt_json_true(sessions_core::jget(outcome, "stalled"))
+  let silent = is_opt_json_true(sessions_core::jget(outcome, "silent"))
+  let is_silent = had_turn && kind == "failed" && reason == "network" && silent && !stalled
+  let tries = if is_silent { a.silent_retries } else { a.net_failures }
   let step = if had_turn && kind == "failed" {
-    transient_step(
-      reason,
-      true,
-      is_opt_json_true(sessions_core::jget(outcome, "stalled")),
-      is_opt_json_true(sessions_core::jget(outcome, "silent")),
-      stop_requested,
-      a.net_failures,
-    )
+    transient_step(reason, true, stalled, silent, stop_requested, tries)
   } else {
     TransientStep::LeaveForPerson
   }
-  let secs = match step {
-    TransientStep::TryTurnAgain(secs) => secs
+  match step {
+    TransientStep::TryTurnAgain(secs) => {
+      a.net_failures = a.net_failures + 1
+      a.net_waiting = true
+      if !self.net_probes.contains(a.runtime) {
+        self.net_probes.set(a.runtime, "")
+      }
+      Some(secs)
+    }
+    TransientStep::TrySilentAgain(secs) => {
+      a.silent_retries = a.silent_retries + 1
+      a.net_waiting = false
+      Some(secs)
+    }
     _ => {
       a.net_failures = 0
+      a.silent_retries = 0
       a.net_waiting = false
-      return None
+      None
     }
   }
-  a.net_failures = a.net_failures + 1
-  a.net_waiting = true
-  if !self.net_probes.contains(a.runtime) {
-    self.net_probes.set(a.runtime, "")
-  }
-  Some(secs)
 }
 
 /// Whether a session of `a`'s runtime (`a` too) waits on that runtime's model now: one stopped, closed, given up or
@@ -278,6 +283,7 @@ pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::Ef
     // (left for a person: no longer waiting on its model either)
     a.open_retries = 0
     a.net_failures = 0
+    a.silent_retries = 0
     a.net_waiting = false
     self.net_probe_let_go(a)
     self.cancel_open_retry(a)
@@ -286,6 +292,7 @@ pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::Ef
   if !open_retried(e) {
     a.open_retries = 0
     a.net_failures = 0
+    a.silent_retries = 0
     a.net_waiting = false
     self.net_probe_let_go(a)
     self.cancel_open_retry(a)
@@ -397,7 +404,7 @@ pub fn ActorsGen::fire_open_retry_k(self : ActorsGen, a : Actor, k : (effect::Ex
                 self.start_kept_retry_k(a, r, done)
                 return
               }
-              self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+              self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                 match ex_hp {
                   effect::Exit::Interrupted => done(effect::Exit::Interrupted)
                   effect::Exit::Failed(e) => done(effect::Exit::Failed(e))

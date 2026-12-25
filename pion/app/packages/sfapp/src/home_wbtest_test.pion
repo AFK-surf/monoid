@@ -2430,3 +2430,23 @@ test "sidebar hover: a folder set from a row's menu moves the row to its group w
   }
   sffixture::fx_projects_reset()
 }
+
+///|
+test "小屏: a workspace switched to, one with no station, its chats slow to come: the filter key never comes to go again" {
+  new_run()
+  let src = sffixture::round_trip(sffixture::fixture("home-sheet"), 400.0)
+  home_sheet_at_start.v = true
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:1700:11-1700:100@stillfail")
+  t.draw()
+  t.run_for(4000.0)
+  let key = fn() { t.query(.Button, label="筛选会话：全部") is Some(_) }
+  t.tap_text("个人")
+  let mut reading = false
+  for _ in 0..<150 {
+    t.run_for(1000.0 / 60.0)
+    if t.query(.Status, label="正在读取") is Some(_) { reading = true }
+    if reading && key() { panic("the filter key came over 个人, which has no station") }
+  }
+  if !reading { panic("its chats were never waited for: the test says nothing") }
+  if !(t.find("添加第一台 station") is Some(_)) { panic("个人's page is not the first station's") }
+}

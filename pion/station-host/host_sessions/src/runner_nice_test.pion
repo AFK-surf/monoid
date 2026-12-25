@@ -35,7 +35,11 @@ fn rnt_own(w : World, dir : String) -> Int {
   rnt_said(dir + "/own")
 }
 
-fn rnt_lower(own : Int) -> Int { if own + 10 > 19 { 19 } else { own + 10 } }
+// (a Mac's highest is 20, as where these tests are a station's job and begin at 10)
+fn rnt_lower(own : Int) -> Int {
+  let most = if station_sys::os_name() == "darwin" { 20 } else { 19 }
+  if own + 10 > most { most } else { own + 10 }
+}
 
 test "an agent's runner and a job run ten lower than the station" (w : World) {
   station_sys::set_world(w)

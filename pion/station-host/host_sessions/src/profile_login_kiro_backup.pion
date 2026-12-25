@@ -32,26 +32,6 @@ fn kiro_dec_active_locked(book : KiroDirBook, data_dir : String) -> Unit {
   if n <= 0 { let _ = book.active.remove(data_dir) } else { book.active.set(data_dir, n) }
 }
 
-fn kiro_mark_active(data_dir : String) -> Unit {
-  KIRO_DIR_STATE.with_lock(fn(book) {
-    book.active.set(data_dir, book.active.get(data_dir).unwrap_or(0) + 1)
-  })
-}
-
-fn kiro_unmark_active(data_dir : String) -> Unit {
-  KIRO_DIR_STATE.with_lock(fn(book) {
-    kiro_dec_active_locked(book, data_dir)
-  })
-}
-
-fn kiro_is_active(data_dir : String) -> Bool {
-  let active = KIRO_DIR_STATE.with_lock(fn(book) {
-    let active = book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir)
-    active
-  })
-  active
-}
-
 fn kiro_finish_aside_inner(data_dir : String, succeeded : Bool, created_mac_home : String) -> Result[Unit, String] {
   let res = kiro_finish_aside(data_dir, succeeded)
   if created_mac_home != "" {
@@ -270,6 +250,14 @@ fn kiro_method_noted(home : String) -> String {
     }
     Err(_) => "builder-id"
   }
+}
+
+// How `kiro-cli whoami --format json` says the account is signed in: its account's type (kiro.ts `kiroMethodOf`), ""
+// where it says none this station signs in by.
+fn kiro_method_in(whoami : String) -> String {
+  let j = match base_codec::json_parse(whoami.trim()) { Ok(v) => v; Err(_) => return "" }
+  let said = station_common::ascii_lower({ let t = field(j, "accountType"); if t != "" { t } else { field(prop(j, "account"), "accountType") } })
+  if said.contains("google") { "google" } else if said.contains("github") { "github" } else if said.contains("builder") { "builder-id" } else { "" }
 }
 
 fn kiro_note_account(home : String, email : String, method : String) -> Unit {

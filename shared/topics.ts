@@ -28,19 +28,14 @@ export const TOPICS = {
   host: { station: S },
   memory: { station: S },
   presets: { station: S },
-  profilePace: { station: S },
   // What of a station moves to another (`to`, its id; "" none chosen yet), the items of `module` open, `limit` of them
   // (move.ts: a page at a time as its list is scrolled, MOVE_SHOWN_MOST at most). `targetsOnly`: the stations alone, with
   // what moving chat `item` takes where one is named.
-  stationMove: { station: S, to: ["string", "def"], module: ["string", "def"], limit: ["u32", "skip"], targetsOnly: ["bool", "skipFalse"], item: ["string", "skip"] },
+  stationMove: { station: S, to: ["string", "def"], module: ["string", "def"], limit: ["u32", "skip"], targetsOnly: ["bool", "skipFalse"], item: ["string", "skip"], noSize: ["bool", "skipFalse"], handoff: ["bool", "skipFalse"] },
   net: { station: S },
   way: { station: S },
-  // A workspace's Hub link as it is sampled while its row shows (station/hub-shown.ts): the `hub` view's.
-  hubNet: { workspace: S },
-  threads: { station: S },
   thread: { station: S, thread: ["u64", "req"] },
   letters: { station: S, thread: ["u64", "req"] },
-  chatRows: { station: S },
   slackApp: { station: S, connect: S },
   jobs: { station: S },
   jobLog: { station: S, job: S, lines: ["u64", "req"] },
@@ -48,6 +43,8 @@ export const TOPICS = {
   machineLogin: { station: S, id: S },
   machineLoginScreen: { station: S, id: S },
   loginSessions: { account: S },
+  // (this device's own: a person going on in the one app with the account they have in the other)
+  handover: {},
   // (how many of its rows go out is no part of it: its window, `chats.window`, views.ts Views `chatsWindow`)
   chats: {
     scope: S,
@@ -116,7 +113,6 @@ export const TOPICS = {
   composer: { key: S },
   notify: { workspace: ["string", "skip"] },
   chatSearch: { scope: S, query: ["string", "def"], station: ["string", "skip"], exclude: ["string", "skip"], limit: ["u32", "skip"], messages: ["u32", "skip"], elsewhere: ["bool", "skipFalse"] },
-  archivedRows: { station: S },
   archive: { scope: S, q: ["string", "skip"], limit: ["u32", "skip"], project: ["string", "skip"], tag: ["string", "skip"], subchats: ["bool", "skipFalse"] },
   search: { scope: S, query: ["string", "def"], kind: ["string", "skip"], limit: ["u32", "skip"], offset: ["u32", "skip"], elsewhere: ["bool", "skip"], station: ["string", "skip"], archived: ["bool", "skip"], project: ["string", "skip"] },
   stationSearch: { station: S, q: S, kind: ["string", "skip"], limit: ["u32", "skip"], offset: ["u32", "skip"], archived: ["bool", "skipFalse"] },
@@ -145,8 +141,6 @@ export const TOPICS = {
   chatSubchats: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], q: S, places: ["bool", "skipFalse"] },
   imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"] },
   longJobs: { scope: S, every: ["bool", "skipFalse"] },
-  stationUsage: { station: S },
-  stationWorkload: { station: S, from: ["u64", "req"], to: ["u64", "req"], stepMs: ["u32", "req"] },
   stationRates: { station: S },
   usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"], autoToOwner: ["bool", "skip"] },
   usageWorkload: { scope: S, days: ["u32", "skip"], day: ["string", "skip"], station: ["string", "skip"] },
@@ -189,6 +183,8 @@ export const TOPICS = {
   lockPrompts: {},
   vaults: { workspace: S },
   passwords: { workspace: S },
+  /// Where this person's AI says each monoid.link chat it is in stands, of all the workspace's stations (cc_link_rooms.pion).
+  linkRooms: { workspace: S },
   /// A workspace's plugins installed on one of its stations (its id), a page of rows at a time (views/plugins.ts).
   plugins: { workspace: S, station: S, page: ["u32", "skip"] },
   /// One plugin installed on a station, whole (views/plugins.ts).

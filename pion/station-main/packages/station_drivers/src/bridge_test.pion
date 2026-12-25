@@ -1,3 +1,4 @@
+import "base_codec"
 import "station_common"
 // Unit tests for bridge runtime drivers (`cursor`, `copilot`, `dsh`, `pi` wire encoders,
 // SDK/token helpers, and open-error classification).
@@ -154,8 +155,6 @@ test "bridge: cursor launch spec, env scrubbing, auth key, and wire frames" {
   b2b_true(!station_common::str_contains(prompt_frame, "\"type\":\"user\""), "cursor prompt not claude")
   let steer_frame = encode_cursor_steer(4, "actually wait")
   b2b_true(station_common::str_contains(steer_frame, "\"op\":\"steer\""), "cursor steer op")
-  let cancel_frame = encode_cursor_cancel(5)
-  b2b_true(station_common::str_contains(cancel_frame, "\"op\":\"cancel\""), "cursor cancel op")
   b2b_eq_opt_str(parse_cursor_auth_key("{\"apiKey\":\"k123\"}"), Some("k123"), "parse auth key")
   b2b_eq_opt_str(parse_cursor_auth_key("{\"apiKey\":\"\"}"), None, "empty auth key")
   b2b_eq_opt_str(parse_cursor_auth_key("not json"), None, "invalid auth key json")
@@ -174,6 +173,19 @@ test "bridge: copilot launch spec, token precedence, borrowed scrubbing, and wir
   b2b_eq_str(spec.program, "/opt/node/bin/node", "copilot program")
   b2b_eq_str(spec.args[0], "/opt/stillfail/assets/agents/copilot-bridge.mjs", "copilot bridge")
   b2b_eq_bool(spec.silent_subagents_enabled, true, "copilot silent subagents")
+  // Its bridge refuses a subagent the station's own speaking tools and Slack's writes (copilot-bridge.mjs `copilotRefusal`):
+  // this is what it is given to refuse by, by the tools' bare names, so another server's tool of such a name goes on.
+  let setup = match base_codec::json_parse(spec.setup_json.unwrap_or("")) { Ok(j) => j; Err(e) => { b2b_fail("copilot setup: " + e); base_codec::json_null() } }
+  let silent = base_codec::json_get(setup, "silent").unwrap_or(base_codec::json_null())
+  b2b_eq_str(
+    base_codec::json_stringify(base_codec::json_get(silent, "tools").unwrap_or(base_codec::json_null())),
+    "[\"chat_post\",\"chat_state\",\"session_send\",\"chat_create\",\"chat_leave\",\"chat_archive\",\"chat_configure\"]",
+    "copilot silent tools",
+  )
+  let writes = base_codec::json_stringify(base_codec::json_get(silent, "slackWrites").unwrap_or(base_codec::json_null()))
+  for method in ["chat.postMessage", "chat.startStream", "chat.appendStream", "chat.stopStream", "reactions.add", "files.completeUploadExternal"] {
+    b2b_true(station_common::str_contains(writes, "\"" + method + "\""), "copilot slack write " + method)
+  }
   b2b_eq_opt_str(spec.env_var("STILLFAIL_COPILOT_TOKEN"), Some("gho_profile_tok"), "copilot token")
   b2b_eq_opt_str(spec.env_var("GH_TOKEN"), None, "GH_TOKEN scrubbed")
   b2b_eq_opt_str(spec.env_var("COPILOT_GITHUB_TOKEN"), None, "COPILOT_GITHUB_TOKEN scrubbed")
@@ -407,8 +419,6 @@ test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire fr
   let steer_frame = encode_pi_steer(2, "pivot")
   b2b_true(station_common::str_contains(steer_frame, "\"type\":\"steer\""), "pi steer type")
   b2b_true(station_common::str_contains(steer_frame, "\"message\":\"pivot\""), "pi steer message")
-  let cancel_frame = encode_pi_cancel(3)
-  b2b_true(station_common::str_contains(cancel_frame, "\"type\":\"abort\""), "pi abort")
 }
 
 test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {

@@ -48,7 +48,7 @@ import { accountRestricted } from "../agents/runtime.ts";
 import { blocked as quotaBlocked } from "../accounts/quota.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, watch } from "node:fs";
-import { lstat, mkdir, readdir, readFile, readlink, rm, stat, unlink } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { BorrowedCopilotLeases, CopilotLeases, readCopilotLease } from "./copilot.ts";
 import { copilotToken, NOT_SIGNED_IN, SCRUBBED } from "../agents/copilot.ts";
@@ -85,7 +85,7 @@ import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
-import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_APPLIED_OPS_STATE_MOST, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_PROFILE_OPS_KEPT, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, type PoolProfileOp, type ProfileMode, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
+import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_APPLIED_OPS_STATE_MOST, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_MOVE_ACCEPTS_MOST, POOL_MOVE_RESULTS_KEPT, POOL_MOVE_RESULTS_STATE_MOST, POOL_PROFILE_OPS_KEPT, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, type PoolMoveOp, type PoolMoveResult, type PoolProfileOp, type ProfileMode, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
 import { POOL_LOGIN_SLOTS, POOL_LOGINS_FILE, type PoolLoginDeps, type PoolLoginDirective, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
@@ -111,6 +111,7 @@ const KEEP_LENT_MS = 3600_000;
 /// renewed as a lend would renew it (`lendOf`, its one renewal at a time), only when near its end. A login is otherwise
 /// renewed only as it is used, and one left idle for days lapses on its pool machine.
 const POOL_KEEP_MS = 30 * 60_000;
+const POOL_KEEP_JITTER_MS = Math.floor(POOL_KEEP_MS * 0.1);
 /// The longest a sign-in lent to an account pool's target may still last as it is lent: what a lent login lasts by its
 /// provider (Claude's and the Antigravity CLI's hours, Copilot's minutes; Codex's access token days, renewed here before
 /// CODEX_LEND_MS), never a login good for a year (`claude setup-token`) that a lease taken back could not end.
@@ -118,6 +119,10 @@ const POOL_LEND_MOST_MS: Record<string, number> = { claude: 24 * 3600_000, agy: 
 const POOL_TOKEN_LOGIN = "a Claude token from claude setup-token is good for a year and is not lent to an account pool";
 const POOL_SELECTOR = "a profile lent by a selector is not lent to an account pool";
 const POOL_TOO_LONG = "a sign-in lasting longer than its provider's own is not lent to an account pool";
+const POOL_MOVE_RETRY_BASE_MS = 3_000;
+const POOL_MOVE_RETRY_MAX_MS = 20_000;
+const POOL_MOVE_PERMANENT = "permanent: ";
+const POOL_MOVING_MSG = "the login is being moved to another pool machine";
 /// A borrower goes on with the Antigravity CLI sign-in lent before while its host is away, if it lasts this long still
 /// (`agy` refuses one with under 5 minutes; a turn begun on it has the rest).
 const KEEP_AGY_MS = 10 * 60_000;
@@ -482,7 +487,7 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
     }
     if (Object.keys(both).length > 0) accountEgress = both;
   }
-  return { revision: before.revision, role, profile_mode, leases, hosts: hostsOf({ role, profile_mode, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}) };
+  return { revision: before.revision, role, profile_mode, leases, hosts: hostsOf({ role, profile_mode, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}), ...(before.move_accept_results !== undefined ? { move_accept_results: before.move_accept_results } : {}), ...(before.move_results !== undefined ? { move_results: before.move_results } : {}) };
 }
 
 class TooLarge extends Error {}
@@ -705,6 +710,10 @@ export class Sharing {
   /// this station left the pool's role, which a sign-in started across ends by.
   readonly poolLogins: PoolLogins | null;
   private poolLeftGen = 0;
+  private poolMovesInflight = new Set<string>();
+  private poolMoveRetries = new Map<string, { nextAt: number; delay: number }>();
+  private poolMoveRetryStop: (() => void) | null = null;
+  private poolMoveRunning: { run: Promise<void>; again: boolean } | null = null;
 
   constructor(deps: SharingDeps) {
     this.deps = deps;
@@ -1242,6 +1251,8 @@ export class Sharing {
     this.poolKeepStop = null;
     this.poolListRetryStop?.();
     this.poolListRetryStop = null;
+    this.poolMoveRetryStop?.();
+    this.poolMoveRetryStop = null;
     await this.poolLogins?.close();
     await this.time.close();
     await this.program.close();
@@ -2169,6 +2180,9 @@ export class Sharing {
       if (moving !== undefined) await moving;
       return this.heard(peer, id, request, workspace ?? this.deps.cloud.home());
     }
+    if (method === "share.poolTake") {
+      return this.serially(() => this.servePoolTake(peer, request, workspace ?? this.deps.cloud.home(), false));
+    }
     if (this.isConsoleOnly() && method.startsWith("share.take")) {
       throw new Error("this station's profiles are managed by Monoid Console");
     }
@@ -2279,10 +2293,12 @@ export class Sharing {
     const currentPolicyAllows = (profile: Json) =>
       !allowlistProfile(profile) || (readsModelPolicy(request) && request.policyFingerprint === policyFingerprint(profile));
     if (method === "share.slotClaim") {
+      if (typeof p.id === "string" && this.isProfileMoving(p.id)) throw new Error(POOL_MOVING_MSG);
       if (!currentPolicyAllows(p) || p.enabled === false) throw new Error(HOST_DISABLED);
       return this.handleSlotClaim(peer, id, p, request, as);
     }
     if (method === "share.copilotLease") {
+      if (typeof p.id === "string" && this.isProfileMoving(p.id)) throw new Error(POOL_MOVING_MSG);
       if (!currentPolicyAllows(p)) throw new Error(HOST_DISABLED);
       if (p.runtime !== "copilot" || p.access?.kind !== "subscription" || p.share?.borrowed || p.enabled === false || this.moving.has(id)) throw new Error("Copilot subscription unavailable");
       const login = await copilotToken({ ...p, home: this.home(p) });
@@ -2294,6 +2310,7 @@ export class Sharing {
       return as !== null ? this.poolLent("copilot", lease) : lease;
     }
     if (method === "share.lend") {
+      if (typeof p.id === "string" && this.isProfileMoving(p.id)) throw new Error(POOL_MOVING_MSG);
       if (!currentPolicyAllows(p) || p.enabled === false) throw new Error(HOST_DISABLED);
       if (this.moving.has(id)) throw new Error("the login is being moved to another station");
       if (as !== null) {
@@ -3681,7 +3698,8 @@ export class Sharing {
   /// took it, the share is undone and the login here is as it was; the login here is let go of only once the other said
   /// it has it (its files written there before it answers), so it is never on neither station. `share`: the share it
   /// moved as.
-  async moveProfile(profileId: string, to: string, lang = stationLang(), shareFirst?: (share: string) => Promise<void>): Promise<{ id: string; share?: string }> {
+  /// `shareFirst` is kept for caller compatibility only: unshared accounts are never auto-shared when moved.
+  async moveProfile(profileId: string, to: string, lang = stationLang(), _shareFirst?: (share: string) => Promise<void>): Promise<{ id: string; share?: string }> {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Said(code("station.share.moveUnknown"), lang);
@@ -3706,9 +3724,9 @@ export class Sharing {
     // (its account read while its login is here: the copy kept here is named by it after the login goes)
     const email = await this.emailOf(p);
     const me = this.me();
-    const sharing = !isObject(p.share) && shareFirst !== undefined && shareRefusal(p, this.services) === null && me !== null;
-    if (!isObject(p.share) && !sharing) return this.moveOwn(p, to, ws, credentials, t, lang);
-    const id = sharing ? newId() : (p.share.id as string);
+    const sharing = false;
+    if (!isObject(p.share)) return this.moveOwn(p, to, ws, credentials, t, lang);
+    const id = p.share.id as string;
     if (this.moving.has(id)) throw new Said(code("station.share.moving"), lang);
     // (one that follows the whitelist: the stations it makes now, said to the station it goes to with what it follows,
     // and to one from before as the list it is)
@@ -3726,14 +3744,6 @@ export class Sharing {
     let taken = false;
     let keeps = true;
     try {
-      if (sharing) {
-        await shareFirst!(id);
-        await this.deps.config.updateSoon((raw) => {
-          for (const x of raw.profiles ?? []) if (x.id === profileId) x.share = { id, allow };
-        });
-        made = true;
-        log.info("share", "a profile shared as it moves, with this station and the one it goes to only", { profile: profileId, to });
-      }
       const answer = await this.deps.ask(to, ws, { method: allowlistProfile(p) ? "share.takeModelPolicy" : "share.take", id, profileId, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email, credentials, allow, ...following, version: (was?.version ?? 0) + 1, quotaRevision: was?.quotaRevision ?? 0, resetKeys: was?.resetKeys ?? [] });
       taken = true;
       if (typeof answer?.id === "string") there = answer.id;
@@ -3778,31 +3788,29 @@ export class Sharing {
     return { id: there, share: id };
   }
 
-  /// Profile `profileId` lent to station `to` for a move's sake, this station staying its host: shared with it (with this
-  /// station and `to` alone where it is not shared; `to` added where it is shared with stations it is not among), and
-  /// `to` told so directly, answered once it has its copy (`share.borrow`); refused in words where it does not answer,
-  /// what was changed here for it undone. What it changed, for `unlend` to undo.
+  /// Whether `profileId` is already shared by this station and already permits `to` (never enabling sharing or widening
+  /// `allow` / `allowAuto`).
+  canLendTo(profileId: string, to: string): boolean {
+    const p = this.profiles().find((x) => x.id === profileId);
+    if (!p || p.machine === true || !isObject(p.share) || p.share.borrowed === true || shareRefusal(p, this.services) !== null) return false;
+    if (p.share.allowAuto === true) return this.autoAllow(p.share.allow).includes(to);
+    return !Array.isArray(p.share.allow) || p.share.allow.includes(to);
+  }
+
+  /// Profile `profileId` lent to station `to` for a move's sake, this station staying its host. Only works when the
+  /// profile is already shared and already allows `to`: never enables sharing or widens `allow` / `allowAuto`.
   async lendTo(profileId: string, to: string): Promise<{ share: string; made: boolean; widened: boolean }> {
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Error(`unknown profile ${profileId}`);
     if (isObject(p.share) && p.share.borrowed === true) throw new Error("this profile is another station's");
     const me = this.me();
     if (me === null) throw new Error("this station is in no workspace");
-    let made = false;
-    let widened = false;
-    if (!isObject(p.share)) {
-      await this.shareProfile(profileId, true, [me, to], null, "a move");
-      made = true;
-    } else if (p.share.allowAuto === true) {
-      // (one that follows the whitelist and leaves `to` out: `to` let besides, the whitelist still followed)
-      if (!this.autoAllow(p.share.allow).includes(to)) {
-        await this.shareProfile(profileId, true, [...(Array.isArray(p.share.allow) ? p.share.allow : []), to], null, "a move", true);
-        widened = true;
-      }
-    } else if (Array.isArray(p.share.allow) && !p.share.allow.includes(to)) {
-      await this.shareProfile(profileId, true, [...p.share.allow, to], null, "a move");
-      widened = true;
-    }
+    const lang = stationLang();
+    if (!isObject(p.share)) throw new Said(code("station.move.why.accountNeedsShare"), lang);
+    const permitted = p.share.allowAuto === true ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null;
+    if (permitted !== null && !permitted.includes(to)) throw new Said(code("station.move.why.accountNeedsShare"), lang);
+    const made = false;
+    const widened = false;
     const now = this.profiles().find((x) => x.id === profileId)!;
     const share = String(now.share.id);
     const allow = this.shares().get(share)?.allow ?? null;
@@ -4219,6 +4227,7 @@ export class Sharing {
   private poolRefusal(p: Json | undefined): string | null {
     if (!p) return "no such profile on this station";
     if (isObject(p.share) && p.share.borrowed === true) return "this profile is another station's";
+    if (typeof p.id === "string" && this.isProfileMoving(p.id)) return POOL_MOVING_MSG;
     if (p.access?.kind !== "subscription") return "only a subscription is lent to an account pool";
     if (isObject(p.share) && p.share.selector != null) return POOL_SELECTOR;
     if (p.runtime === "claude" && this.poolTokenLogins.has(String(p.id))) return POOL_TOKEN_LOGIN;
@@ -4419,6 +4428,8 @@ export class Sharing {
     if (this.pool.role === "pool") {
       const byId = this.profilesById();
       if (this.pool.leases.some((l) => this.leaseAllowed(l, workspace, target, byId))) return true;
+      if ((this.pool.move_ops ?? []).some((op) => op.to_station === target && op.to_workspace === workspace)) return true;
+      if ((this.pool.move_accepts ?? []).some((acc) => acc.from_station === target && acc.from_workspace === workspace)) return true;
     }
     const key = targetKey({ workspace, station: target });
     return Object.values(this.pool.owed).some((to) => to.includes(key));
@@ -4487,6 +4498,10 @@ export class Sharing {
     const method = String(request?.method ?? "");
     const ws = workspace ?? this.deps.cloud.home();
     if (ws === null) throw new Error(NOT_THERE);
+    if (method === "share.poolTake") {
+      if (!isWorkspaceId(request?.as) || request?.from !== request?.as) throw new Error("permanent: a cross-workspace pool move requires workspace as");
+      return this.serially(() => this.servePoolTake(peer, request, ws, true));
+    }
     if (POOL_HOST_TELLS.has(method)) {
       if (request?.pool !== true || typeof request?.from !== "string") throw new Error("a notice across workspaces says the pool it is of");
       return this.heardFromPool(peer, method, request, ws);
@@ -4928,7 +4943,33 @@ export class Sharing {
     const profileMode: ProfileMode = given.profile_mode ?? "standard";
     const accountEgress = given.account_egress !== undefined && Object.keys(given.account_egress).length > 0 ? structuredClone(given.account_egress) : undefined;
     const egressStrict = given.egress_strict === true;
-    const next: PoolKept = { revision: given.revision, role: given.role, profile_mode: profileMode, leases, hosts: hostsOf({ role: given.role, profile_mode: profileMode, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict ? { egress_strict: true } : {}) };
+    const moveAccepts = given.role === "pool" && given.move_accepts !== undefined && given.move_accepts.length > 0 ? structuredClone(given.move_accepts) : undefined;
+    const moveOps = given.role === "pool" && given.move_ops !== undefined && given.move_ops.length > 0 ? structuredClone(given.move_ops) : undefined;
+    const prevAcceptResults = (before.move_accept_results ?? []).slice(-POOL_MOVE_RESULTS_KEPT);
+    const prevMoveResults = (before.move_results ?? []).slice(-POOL_MOVE_RESULTS_KEPT);
+    const carriedEgress = given.role === "pool" ? this.carryPoolMoveEgress(before, moveAccepts, prevAcceptResults, profiles, accountEgress) : accountEgress;
+    const next: PoolKept = {
+      revision: given.revision,
+      role: given.role,
+      profile_mode: profileMode,
+      leases,
+      hosts: hostsOf({ role: given.role, profile_mode: profileMode, records, local, paused }, home),
+      told,
+      owed,
+      heard: before.heard,
+      records,
+      local,
+      paused,
+      owned,
+      applied_profile_ops: prevApplied,
+      ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}),
+      ...(carriedEgress !== undefined ? { account_egress: carriedEgress } : {}),
+      ...(egressStrict ? { egress_strict: true } : {}),
+      ...(moveAccepts !== undefined ? { move_accepts: moveAccepts } : {}),
+      ...(moveOps !== undefined ? { move_ops: moveOps } : {}),
+      ...(prevAcceptResults.length > 0 ? { move_accept_results: prevAcceptResults } : {}),
+      ...(prevMoveResults.length > 0 ? { move_results: prevMoveResults } : {}),
+    };
     // Kept before it is said taken: one not written stands only as far as it takes away (what both allow, its gones
     // owed), its revision not confirmed (500), so a station started again never lends what was taken back here.
     let kept = true;
@@ -4964,7 +5005,11 @@ export class Sharing {
     if (before.role === "pool" && this.pool.role !== "pool") {
       this.poolLeftGen++;
       this.poolLogins?.roleLost();
+      this.poolMoveRetries.clear();
+      this.poolMoveRetryStop?.();
+      this.poolMoveRetryStop = null;
     }
+    if (kept && this.pool.role === "pool") this.kickPoolMoves();
     const enteredConsoleOnly = before.profile_mode !== "console_only" && this.pool.profile_mode === "console_only";
     const modeChanged = before.profile_mode !== this.pool.profile_mode;
     if (kept) this.poolHostsChanged(recorded);
@@ -5026,7 +5071,7 @@ export class Sharing {
     }
   }
 
-  /// A pool station's sign-ins looked at as it becomes one and every POOL_KEEP_MS while it is, none otherwise.
+  /// A pool station's sign-ins looked at as it becomes one and every POOL_KEEP_MS (+0..10% jitter) while it is, none otherwise.
   private armPoolKeep() {
     if (this.pool.role !== "pool" || this.closed) {
       this.poolKeepStop?.();
@@ -5034,8 +5079,20 @@ export class Sharing {
       return;
     }
     if (this.poolKeepStop !== null) return;
-    // (a provider's sign-in runs out with no push of it, an external system: renewed only near its end)
-    this.poolKeepStop = this.time.every(POOL_KEEP_MS, () => this.keepPoolSignedIn()); // timer: an external system's expiry
+    const scheduleNext = () => {
+      if (this.pool.role !== "pool" || this.closed) {
+        this.poolKeepStop = null;
+        return;
+      }
+      const delay = POOL_KEEP_MS + Math.floor(Math.random() * (POOL_KEEP_JITTER_MS + 1));
+      // timer: an external system's expiry (+0..10% upward jitter aligned with Pion pool_keep_interval_ms)
+      this.poolKeepStop = this.time.after(delay, () => {
+        this.poolKeepStop = null;
+        void this.keepPoolSignedIn();
+        scheduleNext();
+      });
+    };
+    scheduleNext();
     // (and once as it becomes a pool: a station started after days off renews what ran out meanwhile)
     this.time.spawn(() => this.keepPoolSignedIn());
   }
@@ -5051,6 +5108,7 @@ export class Sharing {
       for (const p of this.profiles()) {
         if (this.closed || this.pool.role !== "pool") return;
         if (!isObject(p) || p.access?.kind !== "subscription" || (isObject(p.share) && p.share.borrowed === true)) continue;
+        if (typeof p.id === "string" && this.isProfileMoving(p.id)) continue;
         if (p.runtime !== "claude" && p.runtime !== "codex" && p.runtime !== "agy" && p.runtime !== "vibe") continue;
         if (poolKeepSkipped(p, this.deps.poolHealth?.(p.id))) continue;
         try {
@@ -5182,11 +5240,15 @@ export class Sharing {
       login_env_supported: true,
       account_egress_env_supported: true,
       cgroup_egress_supported: platform.os === "linux" && await stat("/sys/fs/cgroup/cgroup.controllers").then(() => true, () => false),
+      pool_move_supported: true,
       profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {
         browser_supported: true,
         account_ops_supported: true,
         applied_profile_ops: (this.pool.applied_profile_ops ?? []).slice(-POOL_APPLIED_OPS_STATE_MOST),
+        armed_move_accepts: (this.pool.move_accepts ?? []).slice(0, POOL_MOVE_ACCEPTS_MOST).map((a) => a.id),
+        move_accept_results: (this.pool.move_accept_results ?? []).slice(-POOL_MOVE_RESULTS_STATE_MOST),
+        move_results: (this.pool.move_results ?? []).slice(-POOL_MOVE_RESULTS_STATE_MOST),
         ...(this.poolLogins !== null ? { login_slots: POOL_LOGIN_SLOTS } : {}),
       } : {}),
       revision: this.pool.revision,
@@ -5225,6 +5287,396 @@ export class Sharing {
       ...(this.pool.account_egress !== undefined ? { account_egress: this.pool.account_egress } : {}),
       ...(this.pool.egress_strict === true ? { egress_strict: true } : {}),
     };
+  }
+
+  private isProfileMoving(pid: string): boolean {
+    if (this.pool.role !== "pool" || pid === "") return false;
+    const ops = this.pool.move_ops ?? [];
+    if (ops.length === 0) return false;
+    const done = new Set((this.pool.move_results ?? []).map((r) => r.id));
+    return ops.some((op) => op.profile_id === pid && !done.has(op.id));
+  }
+
+  private carryPoolMoveEgress(
+    before: PoolKept,
+    nextAccepts: PoolKept["move_accepts"],
+    acceptResults: PoolMoveResult[],
+    profiles: Json[],
+    accountEgress: PoolKept["account_egress"],
+  ): PoolKept["account_egress"] {
+    if (acceptResults.length === 0) return accountEgress;
+    const allAccepts = [...(before.move_accepts ?? []), ...(nextAccepts ?? [])];
+    if (allAccepts.length === 0) return accountEgress;
+    const byId = new Map(acceptResults.map((r) => [r.id, r]));
+    let out = accountEgress;
+    for (const acc of allAccepts) {
+      if (!acc.egress) continue;
+      const res = byId.get(acc.id);
+      if (res?.state !== "done") continue;
+      const pid = res.target_profile_id;
+      if (out?.[pid] !== undefined) continue;
+      const present = profiles.some((p) => isObject(p) && p.id === pid && !(isObject(p.share) && p.share.borrowed === true));
+      if (!present) continue;
+      out ??= {};
+      out[pid] = structuredClone(acc.egress);
+    }
+    return out;
+  }
+
+  private recordPoolMoveResult(key: "move_accept_results" | "move_results", entry: PoolMoveResult): void {
+    const prev = this.pool[key] ?? [];
+    const next = [...prev.filter((item) => item.id !== entry.id), entry].slice(-POOL_MOVE_RESULTS_KEPT);
+    this.pool[key] = next;
+  }
+
+  private async allocatePoolMoveId(wanted: string, fallback: string): Promise<string> {
+    const base = wanted !== "" && wanted.length <= 64 && /^[0-9A-Za-z._-]+$/.test(wanted) && !wanted.includes("..") ? wanted : fallback;
+    const existing = new Set(this.profiles().map((p) => String(p?.id ?? "")));
+    let id = base;
+    for (let n = 2; ; n++) {
+      if (!existing.has(id)) {
+        const homeExists = await lstat(join(this.deps.data, "homes", id)).then(() => true, () => false);
+        if (!homeExists) return id;
+      }
+      id = `${base}-${n}`;
+    }
+  }
+
+  private async servePoolTake(peer: string, request: Json, ws: string | null, outside: boolean): Promise<Json> {
+    if (this.pool.role !== "pool") throw new Error(`${POOL_MOVE_PERMANENT}machine is not a pool host`);
+    if (this.poolReadError !== null) throw new Error("pool state is unreadable on target");
+    const home = this.deps.cloud.home();
+    let callerWs: string | null;
+    if (outside) {
+      const asWs = typeof request?.as === "string" ? request.as : "";
+      if (!isWorkspaceId(asWs)) throw new Error(`${POOL_MOVE_PERMANENT}a cross-workspace pool move requires workspace as`);
+      if (home === null || ws !== home) throw new Error(`${POOL_MOVE_PERMANENT}move target is not in that workspace`);
+      callerWs = asWs;
+    } else {
+      callerWs = ws;
+    }
+    const moveId = typeof request?.move_id === "string" ? request.move_id : "";
+    if (!/^[0-9A-Za-z_.:-]{1,128}$/.test(moveId)) throw new Error(`${POOL_MOVE_PERMANENT}invalid move_id`);
+    const accept = (this.pool.move_accepts ?? []).find(
+      (a) => a.id === moveId && a.from_station === peer && a.from_workspace === callerWs,
+    );
+    if (!accept) throw new Error("move accept is not armed for this peer");
+    // Check idempotent replay first so refreshed tokens on the target are never overwritten.
+    const prior = (this.pool.move_accept_results ?? []).find((r) => r.id === moveId);
+    if (prior?.state === "done") {
+      if (this.profiles().some((p) => isObject(p) && p.id === prior.target_profile_id)) {
+        return { taken: true, profile_id: prior.target_profile_id };
+      }
+      throw new Error(`${POOL_MOVE_PERMANENT}target profile from completed move is no longer present`);
+    }
+    if (prior?.state === "failed") throw new Error(`${POOL_MOVE_PERMANENT}${prior.error}`);
+    const sourcePid = typeof request?.profileId === "string" ? request.profileId : "";
+    if (sourcePid === "" || sourcePid !== accept.source_profile_id) {
+      throw new Error(`${POOL_MOVE_PERMANENT}source_profile_id mismatch`);
+    }
+    const given = isObject(request?.profile) ? request.profile : null;
+    if (!given) throw new Error(`${POOL_MOVE_PERMANENT}missing profile`);
+    if (given.runtime === "acp" || given.acp !== undefined) throw new Error(`${POOL_MOVE_PERMANENT}${code("station.share.acpLocalOnly")}`);
+    if ((isObject(given.share) && given.share.borrowed === true) || given.machine === true) {
+      throw new Error(`${POOL_MOVE_PERMANENT}only an owned profile can be moved between pools`);
+    }
+    if (given.access?.kind !== "subscription") {
+      throw new Error(`${POOL_MOVE_PERMANENT}only a subscription can be moved between pools`);
+    }
+    const rt = typeof given.runtime === "string" ? given.runtime : "";
+    if (rt === "" || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(rt)) {
+      throw new Error(`${POOL_MOVE_PERMANENT}unsupported runtime`);
+    }
+    if (accept.runtime !== undefined && accept.runtime !== rt) {
+      throw new Error(`${POOL_MOVE_PERMANENT}runtime mismatch`);
+    }
+    const allowedFiles = new Set(signInFiles(given, this.services));
+    const rawCreds = isObject(request?.credentials) ? request.credentials : {};
+    const validFiles = Object.entries(rawCreds).filter(([name, data]) => allowedFiles.has(name) && typeof data === "string" && data.length > 0);
+    if (validFiles.length === 0) throw new Error(`${POOL_MOVE_PERMANENT}missing sign-in files`);
+    const incomingEmail = typeof request?.email === "string" ? request.email.trim().toLowerCase() : "";
+    if (rt !== "codex" && incomingEmail !== "") {
+      for (const p of this.profiles()) {
+        if (!isObject(p) || (isObject(p.share) && p.share.borrowed === true) || p.runtime !== rt) continue;
+        try {
+          const em = await this.emailOf(p);
+          if (typeof em === "string" && em.trim().toLowerCase() === incomingEmail) {
+            throw new Error(`${POOL_MOVE_PERMANENT}target pool already has an account for ${incomingEmail}`);
+          }
+        } catch (e) {
+          if (e instanceof Error && e.message.startsWith(POOL_MOVE_PERMANENT)) throw e;
+        }
+      }
+    }
+    if (rt === "codex" && (await this.sameAccountHere(given, request)) !== undefined) {
+      throw new Error(`${POOL_MOVE_PERMANENT}target pool already has this Codex account`);
+    }
+    if (this.pool.egress_strict === true && !accept.egress) {
+      throw new Error(`${POOL_MOVE_PERMANENT}egress_strict requires egress binding on target pool`);
+    }
+    const fallback = `moved-${moveId.slice(0, 8)}`;
+    const localId = await this.allocatePoolMoveId(sourcePid, fallback);
+    // Pre-install account_egress before writing sign-ins or config.json so no leak window exists.
+    if (accept.egress) {
+      const prevEgress = this.pool.account_egress;
+      const nextEgress = { ...(prevEgress ?? {}), [localId]: structuredClone(accept.egress) };
+      this.pool.account_egress = nextEgress;
+      try {
+        await this.poolSerial(() => this.keepPool(this.pool));
+      } catch {
+        this.pool.account_egress = prevEgress;
+        throw new Error("could not persist target egress binding");
+      }
+    }
+    const targetHome = join(this.deps.data, "homes", localId);
+    await mkdir(targetHome, { recursive: true, mode: 0o700 });
+    await this.writeSignIns(targetHome, given, rawCreds);
+    const cleaned: Json = { ...portable(given, true) };
+    delete cleaned.share;
+    delete cleaned.withheld;
+    delete cleaned.enabled;
+    delete cleaned.disabled;
+    delete cleaned.machine;
+    cleaned.id = localId;
+    cleaned.home = `homes/${localId}`;
+    cleaned.access = given.access;
+    if (rt !== "copilot" || !isObject(cleaned.env)) cleaned.env = {};
+    await this.updateOwnConfig((raw) => {
+      const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+      if (list.some((x) => isObject(x) && x.id === localId)) return;
+      list.push(cleaned);
+      raw.profiles = list;
+    });
+    this.recordPoolMoveResult("move_accept_results", { id: moveId, state: "done", target_profile_id: localId });
+    await this.writePool();
+    log.info("share", "pool account moved in", { id: localId, moveId });
+    this.deps.changed();
+    return { taken: true, profile_id: localId };
+  }
+
+  private kickPoolMoves(): void {
+    if (this.closed || this.pool.role !== "pool") return;
+    if (this.poolMoveRunning !== null) {
+      this.poolMoveRunning.again = true;
+      return;
+    }
+    const lane = { run: Promise.resolve(), again: false };
+    lane.run = (async () => {
+      do {
+        lane.again = false;
+        await this.drivePoolMovesOnce();
+      } while (lane.again && !this.closed && this.pool.role === "pool");
+      this.schedulePoolMoveRetry();
+    })().finally(() => {
+      if (this.poolMoveRunning === lane) this.poolMoveRunning = null;
+    });
+    this.poolMoveRunning = lane;
+  }
+
+  /** Wait until any active pool move pass finishes (used by tests to avoid wall-clock waits). */
+  async drainPoolMoves(): Promise<void> {
+    while (this.poolMoveRunning !== null) {
+      await this.poolMoveRunning.run;
+    }
+  }
+
+  private schedulePoolMoveRetry(): void {
+    this.poolMoveRetryStop?.();
+    this.poolMoveRetryStop = null;
+    if (this.closed || this.pool.role !== "pool") return;
+    const ops = this.pool.move_ops ?? [];
+    if (ops.length === 0) return;
+    const done = new Set((this.pool.move_results ?? []).map((r) => r.id));
+    const now = this.time.now();
+    let best = -1;
+    for (const op of ops) {
+      if (done.has(op.id) || this.poolMovesInflight.has(op.id)) continue;
+      const retry = this.poolMoveRetries.get(op.id);
+      const wait = retry === undefined ? 0 : Math.max(0, retry.nextAt - now);
+      if (best < 0 || wait < best) best = wait;
+    }
+    if (best < 0) return;
+    this.poolMoveRetryStop = this.time.after(best, () => { // timer: a retry with backoff
+      this.poolMoveRetryStop = null;
+      this.kickPoolMoves();
+    });
+  }
+
+  private async drivePoolMovesOnce(): Promise<void> {
+    if (this.closed || this.pool.role !== "pool") {
+      this.poolMoveRetries.clear();
+      return;
+    }
+    const home = this.deps.cloud.home();
+    if (this.me() === null || home === null) return;
+    const ops = this.pool.move_ops ?? [];
+    const results = new Set((this.pool.move_results ?? []).map((r) => r.id));
+    const activeIds = new Set(ops.map((o) => o.id));
+    for (const id of [...this.poolMoveRetries.keys()]) {
+      if (!activeIds.has(id) || results.has(id)) this.poolMoveRetries.delete(id);
+    }
+    const now = this.time.now();
+    const pending: Promise<void>[] = [];
+    let dirty = false;
+    for (const op of ops) {
+      if (results.has(op.id) || this.poolMovesInflight.has(op.id)) continue;
+      const retry = this.poolMoveRetries.get(op.id);
+      if (retry !== undefined && now < retry.nextAt) continue;
+      const p = this.profiles().find((x) => isObject(x) && x.id === op.profile_id);
+      const fail = (msg: string) => {
+        this.recordPoolMoveResult("move_results", { id: op.id, state: "failed", error: msg.slice(0, 300) });
+        this.poolMoveRetries.delete(op.id);
+        dirty = true;
+      };
+      if (!p) {
+        fail("no such profile on this station");
+        continue;
+      }
+      if ((isObject(p.share) && p.share.borrowed === true) || p.machine === true || p.runtime === "acp" || p.acp !== undefined || p.access?.kind !== "subscription") {
+        fail("only an owned subscription can be moved between pools");
+        continue;
+      }
+      const rt = typeof p.runtime === "string" ? p.runtime : "";
+      if (rt === "" || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(rt)) {
+        fail("unsupported runtime");
+        continue;
+      }
+      this.poolMovesInflight.add(op.id);
+      pending.push(this.executePoolMove(op, p, home));
+    }
+    if (dirty) {
+      await this.writePool();
+      this.kickPool();
+    }
+    if (pending.length > 0) await Promise.all(pending);
+  }
+
+  private bumpPoolMoveRetry(id: string): void {
+    const prev = this.poolMoveRetries.get(id)?.delay ?? 0;
+    const delay = prev <= 0 ? POOL_MOVE_RETRY_BASE_MS : Math.min(prev * 2, POOL_MOVE_RETRY_MAX_MS);
+    this.poolMoveRetries.set(id, { nextAt: this.time.now() + delay, delay });
+  }
+
+  private async removePoolMoveHome(pid: string): Promise<void> {
+    if (pid === "" || pid === "." || pid === ".." || pid.includes("/") || pid.includes("..")) return;
+    const homesDir = join(this.deps.data, "homes");
+    const target = join(homesDir, pid);
+    try {
+      const [hr, tr] = await Promise.all([realpath(homesDir), realpath(target)]);
+      if (tr === join(hr, pid)) await rm(tr, { recursive: true, force: true });
+    } catch {}
+  }
+
+  private async executePoolMove(op: PoolMoveOp, profile: Json, home: string): Promise<void> {
+    try {
+      const creds: Record<string, string> = {};
+      const dir = this.home(profile);
+      for (const name of signInFiles(profile, this.services)) {
+        const path = join(dir, name);
+        try {
+          const st = await lstat(path);
+          if (st.isSymbolicLink() || !st.isFile()) continue;
+          const bytes = await readFile(path);
+          if (bytes.length > 0) creds[name] = bytes.toString("base64");
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+          this.recordPoolMoveResult("move_results", { id: op.id, state: "failed", error: `could not read sign-in files: ${(err as Error).message}`.slice(0, 300) });
+          this.poolMoveRetries.delete(op.id);
+          await this.writePool();
+          this.kickPool();
+          return;
+        }
+      }
+      if (Object.keys(creds).length === 0) {
+        this.recordPoolMoveResult("move_results", { id: op.id, state: "failed", error: "missing sign-in files" });
+        this.poolMoveRetries.delete(op.id);
+        await this.writePool();
+        this.kickPool();
+        return;
+      }
+      let email: string | null = null;
+      try {
+        email = await this.emailOf(profile);
+      } catch {}
+      const given: Json = { ...portable(profile, true), access: profile.access };
+      const req: Json = {
+        method: "share.poolTake",
+        move_id: op.id,
+        profileId: op.profile_id,
+        profile: given,
+        email: typeof email === "string" && email !== "" ? email : null,
+        credentials: creds,
+        ...(op.to_workspace !== home ? { from: home, as: home } : {}),
+      };
+      const ans = await this.deps.ask(op.to_station, op.to_workspace, req);
+      const targetPid = typeof ans?.profile_id === "string" ? ans.profile_id : "";
+      if (ans?.taken !== true || targetPid === "") {
+        if ((this.pool.move_ops ?? []).some((x) => x.id === op.id)) this.bumpPoolMoveRetry(op.id);
+        return;
+      }
+      // Target accepted and persisted the account; remove source even if cancelled while in flight
+      // so the same subscription never remains active on both pool machines.
+      let removedShare = "";
+      try {
+        await this.updateOwnConfig((raw) => {
+          const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+          const next: Json[] = [];
+          for (const x of list) {
+            if (isObject(x) && x.id === op.profile_id && !(isObject(x.share) && x.share.borrowed === true)) {
+              if (isObject(x.share) && typeof x.share.id === "string") removedShare = x.share.id;
+            } else {
+              next.push(x);
+            }
+          }
+          raw.profiles = next;
+        });
+      } catch (err) {
+        log.warn("share", "pool account moved but source removal failed", { id: op.id, targetPid, error: (err as Error).message });
+        this.bumpPoolMoveRetry(op.id);
+        return;
+      }
+      if (removedShare !== "") {
+        const state = this.readState();
+        delete state.hosted[removedShare];
+        this.writeState(state);
+        for (const [k, slot] of [...this.hostedSlots.entries()]) {
+          if (slot.shareId === removedShare) this.hostedSlots.delete(k);
+        }
+        this.scheduleSlotExpiry();
+      }
+      await this.removePoolMoveHome(op.profile_id);
+      this.recordPoolMoveResult("move_results", { id: op.id, state: "done", target_profile_id: targetPid });
+      this.poolMoveRetries.delete(op.id);
+      await this.writePool();
+      log.info("share", "pool account moved out", { id: op.profile_id, to: op.to_station.slice(0, 8), targetPid });
+      this.deps.changed();
+      this.kickPool();
+    } catch (err) {
+      const stillArmed = (this.pool.move_ops ?? []).some((x) => x.id === op.id);
+      if (!stillArmed) {
+        this.poolMoveRetries.delete(op.id);
+        this.kickPool();
+        return;
+      }
+      const msg = (err as Error)?.message ?? String(err);
+      if (
+        err instanceof Refused &&
+        (msg.startsWith(POOL_MOVE_PERMANENT) ||
+          /unknown share request|not answered across workspaces|unsupported peer (method|request)/i.test(msg))
+      ) {
+        const clean = msg.startsWith(POOL_MOVE_PERMANENT) ? msg.slice(POOL_MOVE_PERMANENT.length) : msg;
+        this.recordPoolMoveResult("move_results", { id: op.id, state: "failed", error: clean.slice(0, 300) });
+        this.poolMoveRetries.delete(op.id);
+        await this.writePool();
+        this.kickPool();
+        log.warn("share", "pool account move permanently failed", { id: op.id, error: msg });
+      } else {
+        this.bumpPoolMoveRetry(op.id);
+        log.info("share", "pool account move will retry", { id: op.id, error: msg });
+      }
+    } finally {
+      this.poolMovesInflight.delete(op.id);
+    }
   }
 
   /// GET /pool/hosts: the pool stations workspace `as` of this station's takes leases from (both sources).

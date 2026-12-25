@@ -1,0 +1,48 @@
+// A device's older connections as it connects again (mesh/superseded.ts).
+
+import "base_codec"
+import "host_shim"
+
+/// The calls `ask_older` issued, by the connection each asks.
+fn mot_asked(p : Plane) -> Map[Int64, Int64] {
+  let out : Map[Int64, Int64] = Map::new()
+  for id in p.members.calls.keys() {
+    let call = p.members.calls[id]
+    if call.step is OlderAnswers { out.set(call.conn, id) }
+  }
+  out
+}
+
+fn mot_answer(p : Plane, id : Int64, json : String, error : String) -> Unit {
+  debug_assert(p.member_completed(None, host_shim::ShellDone::{ id, error, json, bytes: None }, 1L, 1800000000L), "a member's call")
+}
+
+test "a device connecting again: its connection that no longer answers is closed, a live one and another device's are left" {
+  let (p, _) = ctp_make_plane(FaultFs::new(), "http://127.0.0.1:1", "", -981000L)
+  p.client.store.state = None
+  let closed : Array[(Int, Int, String)] = []
+  p.gate.shell_tap = Some(fn(op : String, args : String, _bytes : Option[Bytes]) -> Unit {
+    if op == "conn.close" {
+      let j = decoded(args)
+      closed.push((le_int_field(j, "id").unwrap_or(0), le_int_field(j, "code").unwrap_or(-1), le_str_field(j, "reason").unwrap_or("")))
+    }
+  })
+  p.member_accepted(1L, "phone", secs=1800000000L)
+  p.member_accepted(2L, "laptop", secs=1800000000L)
+  debug_assert(mot_asked(p).length() == 0, "a device's first connection asks nothing")
+  p.member_accepted(3L, "phone", secs=1800000000L)
+  let first = mot_asked(p)
+  debug_assert(first.length() == 1 && first.contains(1L), "its older one is asked, no other device's")
+  // Another tab of the same phone: the first answers, and stays.
+  mot_answer(p, first[1L], "true", "")
+  debug_assert(p.members.doors.contains(1L) && closed.length() == 0, "a live client of the same key is left alone")
+  // Both killed: opened again, each is asked.
+  p.member_accepted(4L, "phone", secs=1800000000L)
+  let again = mot_asked(p)
+  debug_assert(again.length() == 2 && again.contains(1L) && again.contains(3L), "every older one is asked")
+  mot_answer(p, again[1L], "false", "")
+  debug_assert(!p.members.doors.contains(1L) && closed == [(1, 4, "gone")], "one that does not answer is closed")
+  mot_answer(p, again[3L], "null", "the shell stopped")
+  debug_assert(p.members.doors.contains(3L) && closed.length() == 1, "a question that failed closes nothing")
+  debug_assert(p.members.doors.contains(2L) && p.members.doors.contains(4L), "the rest stay")
+}

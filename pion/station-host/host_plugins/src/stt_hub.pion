@@ -257,24 +257,3 @@ pub fn PluginTools::stt_module(self : PluginTools, ws : String, policy : reg::Sa
   let (e2, wasm) = load_entry(self.data, rk, id)?
   Ok((m, e2.wasm_sha256, wasm))
 }
-
-/// The speech-to-text providers members of `ws` may begin a session of here now (id, mode), from one reckoning, no
-/// module read.
-pub fn PluginTools::stt_providers(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
-    Ok(rk) => rk
-    Err(_) => return out
-  }
-  for e in rk.registry.entries {
-    match effective_of(e) {
-      Some(m) if m.contributes.provider == Some("stt") && api_refusal(m, "provider.stt") == "" && rk.usable(e.id) is Ok(_) =>
-      match m.contributes.stt {
-        Some(st) => out.push((e.id, st.mode))
-        None => ()
-      }
-      _ => ()
-    }
-  }
-  out
-}

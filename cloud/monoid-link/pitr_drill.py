@@ -137,6 +137,10 @@ def _b64u(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
+def _b64u_decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
 def _sha256_b64u(raw: bytes) -> str:
     return _b64u(hashlib.sha256(raw).digest())
 
@@ -158,6 +162,9 @@ def _node_ed25519(payload: dict[str, Any]) -> dict[str, str]:
         "    const pubRaw = spki.subarray(spki.length - 32);"
         "    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString('utf8');"
         "    process.stdout.write(JSON.stringify({ pub_b64: pubRaw.toString('base64url'), priv_pem: privPem }));"
+        "  } else if (req.op === 'keygen_p256') {"
+        "    const ec = crypto.createECDH('prime256v1');"
+        "    process.stdout.write(JSON.stringify({ pub_b64: ec.generateKeys().toString('base64url') }));"
         "  } else if (req.op === 'sign') {"
         "    const sig = crypto.sign(null, Buffer.from(req.msg_b64, 'base64url'), req.priv_pem);"
         "    process.stdout.write(JSON.stringify({ sig_b64: sig.toString('base64url') }));"
@@ -184,6 +191,106 @@ def ed25519_keygen() -> tuple[str, str]:
 def ed25519_sign_b64u(priv_pem: str, msg: bytes) -> str:
     out = _node_ed25519({"op": "sign", "priv_pem": priv_pem, "msg_b64": _b64u(msg)})
     return out["sig_b64"]
+
+
+def cbor(value: Any) -> bytes:
+    """Core deterministic CBOR (RFC 8949, 4.2.1) of what a signed entry has: counts, bytes, text and maps with text keys."""
+
+    def head(major: int, n: int) -> bytes:
+        if n < 24:
+            return bytes([major << 5 | n])
+        size = next(k for k in (1, 2, 4, 8) if n < 1 << 8 * k)
+        return bytes([major << 5 | 24 + (1, 2, 4, 8).index(size)]) + n.to_bytes(size, "big")
+
+    if isinstance(value, int):
+        return head(0, value)
+    if isinstance(value, bytes):
+        return head(2, len(value)) + value
+    if isinstance(value, str):
+        return head(3, len(value.encode("utf-8"))) + value.encode("utf-8")
+    items = sorted((cbor(k), cbor(v)) for k, v in value.items())
+    return head(5, len(items)) + b"".join(k + v for k, v in items)
+
+
+ZERO_HASH = bytes(32)
+
+
+def signed_entry(domain: str, fields: dict[str, Any], priv_pem: str) -> dict[str, str]:
+    """`entry_b64` and `entry_hash` of an entry signed as the clients sign it: the server refuses any other."""
+    sig = ed25519_sign_b64u(priv_pem, domain.encode("ascii") + b"\0" + cbor(fields))
+    raw = cbor({**fields, "sig": _b64u_decode(sig)})
+    return {"entry_b64": _b64u(raw), "entry_hash": _sha256_b64u(raw)}
+
+
+def keychain_genesis(device_id: str, dev_priv: str, dev_pub: str) -> dict[str, Any]:
+    """The first entry of the drill account's keychain. Nobody holds the keys it names beside the device's own."""
+    now = int(time.time() * 1000)
+    fields = {
+        "created_at_ms": now,
+        "device": {
+            "added_at_ms": now,
+            "device_id": uuid.UUID(device_id).bytes,
+            "hw_presence": "os_keyring",
+            "label": "PITR drill",
+            "pk_approval_p256": _b64u_decode(_node_ed25519({"op": "keygen_p256"})["pub_b64"]),
+            "pk_device_box": secrets.token_bytes(32),
+            "pk_device_sign": _b64u_decode(dev_pub),
+            "platform": "native_linux",
+        },
+        "kind": "genesis",
+        "pk_backup_box": secrets.token_bytes(32),
+        "pk_recovery": _b64u_decode(ed25519_keygen()[1]),
+        "prev_hash": ZERO_HASH,
+        "seq": 0,
+        "signer_id": device_id,
+        "signer_kind": "device",
+    }
+    return {
+        "root_id": _sha256_b64u(b"monoid.link/person-genesis/v1\0" + cbor(fields)),
+        "seq": 0,
+        "prev_hash": _b64u(ZERO_HASH),
+        "kind": "genesis",
+        "signer_kind": "device",
+        "signer_id": device_id,
+        "device_id": device_id,
+        "pk_device_sign": dev_pub,
+        "created_at_ms": now,
+        **signed_entry("monoid.link/person-entry/v1", fields, dev_priv),
+    }
+
+
+def roster_entry(
+    *,
+    kind: str,
+    channel_id: str,
+    roster_seq: int,
+    prev_hash: str,
+    epoch_id: int,
+    device_id: str,
+    root_id: str,
+    dev_priv: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    fields = {
+        "actor_id": uuid.UUID(device_id).bytes,
+        "actor_keychain_seq": 0,
+        "actor_kind": "device",
+        "actor_root_id": _b64u_decode(root_id),
+        "channel_id": uuid.UUID(channel_id).bytes,
+        "created_at_ms": int(time.time() * 1000),
+        "epoch_id": epoch_id,
+        "kind": kind,
+        "payload": {"epoch_key_commit": secrets.token_bytes(32), **payload},
+        "prev_hash": _b64u_decode(prev_hash),
+        "roster_seq": roster_seq,
+    }
+    return {
+        "roster_seq": roster_seq,
+        "prev_hash": prev_hash,
+        "kind": kind,
+        "epoch_id": epoch_id,
+        **signed_entry("monoid.link/roster-entry/v1", fields, dev_priv),
+    }
 
 
 def sign_pop_headers(
@@ -968,46 +1075,36 @@ def run_pitr_drill(
 
     dev_priv, dev_pub = ed25519_keygen()
     device_id = str(uuid.uuid4())
-    root_id = str(uuid.uuid4())
-    st, kc = api(
-        "POST",
-        "/api/v1/me/keychain/entries",
-        bearer=session_token,
-        body_obj={
-            "root_id": root_id,
-            "seq": 0,
-            "prev_hash": "",
-            "entry_hash": _sha256_b64u(f"kc:{root_id}:0:{device_id}".encode("utf-8")),
-            "kind": "genesis",
-            "signer_kind": "device",
-            "signer_id": device_id,
-            "device_id": device_id,
-            "pk_device_sign": dev_pub,
-            "entry_b64": _b64u(secrets.token_bytes(24)),
-            "created_at_ms": int(time.time() * 1000),
-        },
-    )
+    genesis = keychain_genesis(device_id, dev_priv, dev_pub)
+    st, kc = api("POST", "/api/v1/me/keychain/entries", bearer=session_token, body_obj=genesis)
     if st != 201:
         fail(f"drill keychain init failed: HTTP {st} {kc}")
-    _ = dev_priv
+    signer = {"device_id": device_id, "root_id": genesis["root_id"], "dev_priv": dev_priv}
 
-    # 2. Create disposable test channel.
+    # 2. Create disposable test channel. Its id is in the signed entry, so it is made here.
+    cid = str(uuid.uuid4())
     st, ch = api(
         "POST",
         "/api/v1/channels",
         bearer=session_token,
         body_obj={
+            "channel_id": cid,
             "kind": "chat",
             "mode": "persistent",
             "title": f"pitr-drill-{suffix}",
-            "roster_entry": {
-                "roster_seq": 0,
-                "prev_hash": "",
-                "entry_hash": _sha256_b64u(f"ch:{suffix}:0".encode("utf-8")),
-                "kind": "channel.create",
-                "epoch_id": 1,
-                "entry_b64": _b64u(secrets.token_bytes(24)),
-            },
+            "roster_entry": roster_entry(
+                kind="channel.create",
+                channel_id=cid,
+                roster_seq=0,
+                prev_hash=_b64u(ZERO_HASH),
+                epoch_id=1,
+                payload={
+                    "channel_kind": "chat",
+                    "member_user_id": uuid.UUID(uid).bytes,
+                    "member_root_id": _b64u_decode(genesis["root_id"]),
+                },
+                **signer,
+            ),
             "epoch_boxes": [
                 {
                     "recipient_id": f"user:{uid}",
@@ -1020,7 +1117,6 @@ def run_pitr_drill(
     )
     if st != 201:
         fail(f"drill channel create failed: HTTP {st} {ch}")
-    cid = str(ch["channel_id"])
     roster_head = str(ch["roster_head"])
     roster_seq = int(ch["roster_seq"])
     current_epoch = int(ch["current_epoch"])
@@ -1045,6 +1141,7 @@ def run_pitr_drill(
     redeem_key_b64 = _b64u(redeem_raw)
     redeem_hash_b64 = _sha256_b64u(redeem_raw)
 
+    link_expires_at_ms = int(time.time() * 1000) + 3_600_000
     st, lk = api(
         "POST",
         f"/api/v1/channels/{cid}/links",
@@ -1056,7 +1153,7 @@ def run_pitr_drill(
             "pk_invite": inv_pub,
             "redeem_hash_b64": redeem_hash_b64,
             "admission_cert_b64": _b64u(secrets.token_bytes(32)),
-            "expires_at_ms": int(time.time() * 1000) + 3_600_000,
+            "expires_at_ms": link_expires_at_ms,
         },
     )
     if st != 201:
@@ -1098,14 +1195,23 @@ def run_pitr_drill(
         body_obj={
             "expected_epoch_id": current_epoch,
             "expected_roster_seq": roster_seq,
-            "roster_entry": {
-                "roster_seq": admit_seq,
-                "prev_hash": roster_head,
-                "entry_hash": _sha256_b64u(f"admit:{link_id}:{admit_seq}".encode("utf-8")),
-                "kind": "agent.admit",
-                "epoch_id": admit_epoch,
-                "entry_b64": _b64u(secrets.token_bytes(24)),
-            },
+            "roster_entry": roster_entry(
+                kind="agent.admit",
+                channel_id=cid,
+                roster_seq=admit_seq,
+                prev_hash=roster_head,
+                epoch_id=admit_epoch,
+                payload={
+                    "link_id": uuid.UUID(link_id).bytes,
+                    "pk_agent_sign": _b64u_decode(ag_pub),
+                    "pk_agent_box": _b64u_decode(ag_box_pub),
+                    "inviter_root_id": _b64u_decode(genesis["root_id"]),
+                    "anchor_seq": 0,
+                    "anchor_msg_hash": ZERO_HASH,
+                    "expires_at_ms": link_expires_at_ms,
+                },
+                **signer,
+            ),
             "epoch_boxes": [
                 {
                     "recipient_id": f"user:{uid}",

@@ -8,8 +8,9 @@
 // (the admin API refuses their writes). A refusal is `{error, code}` with the code's status (CODES).
 import { homedir } from "node:os";
 import { basename } from "node:path";
-import { type Answer, type Request, json, param, refusalFields } from "../request.ts";
+import { type Answer, type Request, Refused, json, param, refusalFields, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
+import { beginWrite, outcomeUnknown } from "../kept-writes.ts";
 import type { ConfigFile } from "../../ops/config.ts";
 import { type Lang, tr } from "../../ops/i18n.ts";
 import { code } from "../../ops/notice-code.ts";
@@ -175,11 +176,33 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
     {
       method: "POST",
       pattern: /^\/drive\/remove$/,
-      handle: answer(async (r) => {
-        const b = body(r);
-        await driveOf(whole, r).remove(text(b.root, "root"), text(b.path, "path"), anywhere(r), b.permanent === true);
-        return {};
-      }),
+      handle: async (r) => {
+        // Why it was not begun, said as it is (the drive has words for its own failures alone).
+        let unbegun: unknown = null;
+        const begin = () => {
+          try {
+            beginWrite(r);
+          } catch (e) {
+            unbegun = e;
+            throw e;
+          }
+        };
+        try {
+          const b = body(r);
+          const root = text(b.root, "root");
+          const path = text(b.path, "path");
+          const drive = driveOf(whole, r);
+          // Begun before under this key with no outcome known (api/kept-writes.ts): what it names gone, it was done. Still
+          // there, it may be what was meant or another put in its place since, so nothing is removed.
+          if (r.kept?.begunBefore) {
+            return (await drive.stillThere(root, path, anywhere(r))) ? outcomeUnknown(r.lang, "station.outcomeUnknown.driveRemove") : json(200, '{"ok":true}');
+          }
+          await drive.remove(root, path, anywhere(r), b.permanent === true, begin);
+          return json(200, "{}");
+        } catch (e) {
+          return unbegun instanceof Refused ? refusedAnswer(unbegun) : refused(e, r.lang);
+        }
+      },
     },
     {
       // A folder zipped to download: where the zip is (a root of its own, read as any file of the drive is), for a member

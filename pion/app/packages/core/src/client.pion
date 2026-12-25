@@ -53,6 +53,8 @@ pub struct Sub {
   priv mut after_keep : Option[Int]
   // (read by nothing but what reads ahead of a page: Client::reading_ahead)
   priv mut ahead : Bool
+  // (asked with the version of a value kept: one of those kept already, Client::end_subscription_of)
+  priv mut asked_kept : Bool
 }
 
 ///|
@@ -104,7 +106,7 @@ fn topic_vault(topic : codec::Json) -> Option[String] {
 ///|
 fn is_device_global_topic(name : String) -> Bool {
   match name {
-    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "link" | "connection" | "way" | "net" => true
+    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "handover" | "link" | "connection" | "way" | "net" => true
     _ => false
   }
 }
@@ -1544,6 +1546,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         masked_vault_gen: if is_masked { cur_v } else { 0 },
         after_keep: Option::None,
         ahead: self.asking_ahead,
+        asked_kept: false,
       }
       self.add_sub(s)
       self.by_key.set(look, s)
@@ -1795,7 +1798,10 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   // (its value kept as it was let go of: the version of it, for the core to answer `same` where it is that still)
   if !(self.sensitive_policy)(topic_name(s.topic), s.topic) {
     match collections::ordered_map_get_mapkey(self.kept, s.look) {
-      Some((_, v, _, _)) => m.set("have", codec::Json::String(v))
+      Some((_, v, _, _)) => {
+        s.asked_kept = true
+        m.set("have", codec::Json::String(v))
+      }
       Option::None => ()
     }
   }
@@ -1904,9 +1910,11 @@ fn Client::end_subscription_of(self : Client, s : Sub) -> Unit {
     // (its value kept: let go of once the core says what it is, Client::take. Said so whether its first value has come
     // yet or not: what the app sends is what it means to do with it, never which came first, the core's answer or its
     // leaving (a replay, a slow core). What comes before the core's word of it is applied to it as ever; none come, none
-    // kept, and it is asked again as ever)
+    // kept, and it is asked again as ever.
+    // One read ahead and never shown is not kept: it would take the place of one a person did open. It is where it was
+    // kept already, whose place is its own)
     let name = topic_name(s.topic)
-    if s.error is Option::None && !s.gen_expired && !(self.sensitive_policy)(name, s.topic) && (self.keeps)(name, s.topic) > 0 {
+    if (!s.ahead || s.asked_kept) && s.error is Option::None && !s.gen_expired && !(self.sensitive_policy)(name, s.topic) && (self.keeps)(name, s.topic) > 0 {
       s.ending = true
       self.set_keeping(s, true)
       self.drag_later_ended(s)

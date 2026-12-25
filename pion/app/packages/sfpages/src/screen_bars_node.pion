@@ -76,6 +76,14 @@ fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> U
     center_open(pg, .Node(b), "center")
   }, in_bar=in_bar)
   screen_asked(b, pg, ["center", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
+  // (how its station is reached, read once as the screen comes live and then let go of, what it said kept: in hand as
+  // the panel opens, whichever bar this is in, its 连接 line never changed by a first answer. The panel reads it on
+  // while it is open)
+  let s = pg.s
+  b.reacts(fn() { s.phase_now() == "live" }, fn(live) { if !live { s.net_told.set(Option::None) } })
+  b.reacts(fn() {
+    if s.phase_now() != "live" || s.net_told.get() is Some(_) { Option::None } else { sfbase::station_net_of(screen_net_said(s)) }
+  }, fn(told) { if told is Some(_) { s.net_told.set(told) } })
 }
 
 ///|
@@ -1809,9 +1817,12 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
 /// Bottom "new remote session" row(s) for control-center `switchSession` groups (`terminal_view_node.mbt`): when both
 /// terminal and browser are available, opens a submenu with 新建终端 / 新建浏览器 via
 /// `@sf.panel_row_opens_node` (keeping the same icon column as sibling `panel_row_node` rows); otherwise shows the
-/// single available creation row directly.
-fn remote_new_session_rows_node(parent : view::View, can_term : () -> Bool, can_browser : () -> Bool, done : () -> Unit, open_terminal : () -> Unit, open_browser : () -> Unit) -> Unit {
-  parent.show(fn() { can_term() && can_browser() }, fn(n) {
+/// single available creation row directly. `term_waits`: whether a terminal may be made is not told yet as the panel
+/// opens; its row stands in its place from the start, quiet and taking no press until `can_term`.
+fn remote_new_session_rows_node(parent : view::View, can_term : () -> Bool, term_waits : Bool, can_browser : () -> Bool, done : () -> Unit, open_terminal : () -> Unit, open_browser : () -> Unit) -> Unit {
+  let term_row = fn() { term_waits || can_term() }
+  let no_term = fn() { !can_term() }
+  parent.show(fn() { term_row() && can_browser() }, fn(n) {
     sf::panel_row_opens_node(n, fn() { sf::t("web-pages.remote.newSession") }, fn(from) {
       let beside : sf::Beside = match from {
         sf::Anchor::Node(r) => .Node(r)
@@ -1821,19 +1832,19 @@ fn remote_new_session_rows_node(parent : view::View, can_term : () -> Bool, can_
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.terminal.new"), icon="terminal", fn() {
         done()
         open_terminal()
-      })), Some(sf::menu_item_of(sf::t("web-pages.remote.newBrowser"), icon="web", fn() {
+      }, disabled_by=no_term)), Some(sf::menu_item_of(sf::t("web-pages.remote.newBrowser"), icon="web", fn() {
         done()
         open_browser()
       }))], from=beside, title=sf::t("web-pages.remote.newSession"), along=.End)
     }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-  parent.show(fn() { can_term() && !can_browser() }, fn(n) {
+  parent.show(fn() { term_row() && !can_browser() }, fn(n) {
     sf::panel_row_node(n, fn() { sf::t("web-pages.terminal.new") }, fn() {
       done()
       open_terminal()
-    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    }, icon=fn() { "plus" }, disabled=no_term, loc="src/sfpages/screen_bars_node.pion@stillfail")
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-  parent.show(fn() { !can_term() && can_browser() }, fn(n) {
+  parent.show(fn() { !term_row() && can_browser() }, fn(n) {
     sf::panel_row_node(n, fn() { sf::t("web-pages.remote.newBrowser") }, fn() {
       done()
       open_browser()

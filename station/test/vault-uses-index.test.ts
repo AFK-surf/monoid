@@ -10,6 +10,7 @@ import { PLAIN } from "../src/vault/plain.ts";
 import { initializeReboxIndex } from "../src/vault/rebox-index.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { backfillNextWorkspace, backfillUseIndex, initializeUseIndex, PLAIN_USES, USE_BACKFILL_AFTER, UseIndex, VAULT_USES } from "../src/vault/use-index.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 /// Count the JSON fields SQLite actually reads, including those it must examine and then discard. The function has the
 /// same results as json_extract for these request fields, and is deterministic so SQLite can use expression indexes.
@@ -25,7 +26,7 @@ function fixture(db = new DatabaseSync(":memory:")) {
   });
   const service = new Secrets({
     db, data: ".", now: () => 0, home: () => "w", lock: () => (permission.locked ? {} as never : null),
-    proxy: {} as never, vaults: { vault: () => ({ members: permission.members }) } as never, plain: {} as never,
+    proxy: {} as never, vaults: { vault: () => ({ members: permission.members }) } as never, plain: noPlain,
     hub: { store: { subscribe() {}, getSession() { return null; } } } as never,
   });
   const insert = db.prepare("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, ?, 's', ?, ?)");

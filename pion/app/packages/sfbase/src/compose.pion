@@ -977,7 +977,7 @@ pub fn host_picture(name : String, src : String) -> String {
 pub struct FolderPick {
   pub title : String
   pub note : String
-  pub stations : Array[StationChoice]
+  pub stations : () -> Array[StationChoice]
   pub station : String
   pub at : String
   pub action : (String) -> String

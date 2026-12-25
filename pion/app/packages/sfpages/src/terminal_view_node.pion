@@ -950,18 +950,26 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   }) { out.push(item) }; out })
   // 控制中心 panel (session-level management: station's remote sessions switcher + 新建终端, 字号, 在文件中打开, 复制链接, 新窗口, 全屏, 只看, 结束会话)
   let open_center_now = fn(from : sf::Anchor) {
+    // (opened before its station's first answer: no row may come above those already under the hand. A terminal or
+    // screen it did not know is left out this once, there as it opens again; what may be done here (新建终端, 只看,
+    // 结束会话) stands in its place from the start, quiet until the answer lets it, and stays so where it does not)
+    let at_open = screens_topic.untracked()
+    let screens_known = settings::flag(at_open.value, "known")
+    let terms_at_open = listed.untracked()
+    let terms_known = settings::flag(terms_at_open.value, "known")
+    let may_waits = terms_at_open.value is None
     sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(p, done) {
-      let terms = fn() { settings::items(listed.get().value, "terminals") }
-      let scs = fn() { settings::items(screens_topic.get().value, "screens") }
+      let terms = fn() { if terms_known { settings::items(listed.get().value, "terminals") } else { [] } }
+      let scs = fn() { if screens_known { settings::items(screens_topic.get().value, "screens") } else { [] } }
       let can_browser = fn() {
         let sr = screens_topic.get()
-        sr.is_confirmed_known() && settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")
+        at_open.is_confirmed_known() && sr.is_confirmed_known() && settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")
       }
       let other_scs = fn() { collections::arr_filter(scs(), fn(sc) { settings::text(Some(sc), "kind") != "browser" }) }
       let user_browser_ids = fn() {
         collections::arr_map(collections::arr_filter(scs(), fn(sc) { settings::flag(Some(sc), "userTab") || settings::text(Some(sc), "id").starts_with("browser:u_") }), fn(sc) { settings::text(Some(sc), "id") })
       }
-      p.show(fn() { terms().length() > 0 || may() || !other_scs().is_empty() || !user_browser_ids().is_empty() || can_browser() }, fn(sec) {
+      p.show(fn() { terms().length() > 0 || may_waits || may() || !other_scs().is_empty() || !user_browser_ids().is_empty() || can_browser() }, fn(sec) {
         sf::panel_group_node(sec, fn() { sf::t("web-pages.remote.switchSession") }, fn(g) {
           // The New row stays lit while its submenu is open. Keep adjacent hover grounds apart.
           g.gap(.Is(2.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
@@ -1027,7 +1035,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             nu.address_asked.set(nu.address_asked.untracked() + 1)
             switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: target, title: "", until_gone: false }))
           }
-          remote_new_session_rows_node(g, may, can_browser, done, fn() {
+          remote_new_session_rows_node(g, may, may_waits, can_browser, done, fn() {
             if !signals::untracked(may_act) {
               return
             }
@@ -1103,13 +1111,18 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         sf::panel_switch_row_node(g, fn() { sf::t("web-pages.terminal.fit80") }, fn() { fit80.get() }, fn(on) {
           fit80.set(on)
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
-        g.show(fn() { may() && !ended() && (types() || typing() == "") }, fn(m) {
+        let looks = fn() { may() && !ended() && (types() || typing() == "") }
+        let looks_waits = may_waits && !signals::untracked(ended)
+        g.show(fn() { looks_waits || looks() }, fn(m) {
           sf::panel_switch_row_node(m, fn() { sf::t("android-misc.screen.look") }, fn() { !types() }, fn(look_only) {
             set_control(!look_only)
-          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          }, disabled=fn() { !looks() }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         // (结束终端 the panel's last where it shows; else 复制当前目录)
-        let ends = fn() { may() && !ended() && !ending() && cur_terminal_id() != "" && !cur_terminal_id().starts_with("new") }
+        let its_own = fn() { !ended() && cur_terminal_id() != "" && !cur_terminal_id().starts_with("new") }
+        let can_end = fn() { may() && its_own() && !ending() }
+        let end_waits = may_waits && signals::untracked(its_own)
+        let ends = fn() { end_waits || can_end() }
         sf::panel_row_node(g, fn() { sf::t("web-pages.terminal.copyScreen") }, fn() {
           let txt = match kept.v {
             Some(t) => t.text()
@@ -1137,11 +1150,14 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             }
             (src.call)("terminal.end", settings::obj([("station", settings::str(at.station)), ("terminal", settings::str(id))]), failed_said(sf::t("web-pages.terminal.endWhat")))
             done()
-          }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          }, icon=fn() { "close" }, danger=true, last=fn() { true }, disabled=fn() { !can_end() }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }, from=from, along=.End, focus=false)
   }
+  // (its station's screens, kept read while the terminal is shown: in hand as 控制中心 opens, never first asked by the
+  // press and its rows pushed down once the answer comes)
+  v.reacts(fn() { screens_topic.get().value is Some(_) }, fn(_) { })
   // (what waits for 控制中心's first read, pressed: one at a time, given up as it is pressed again or the page goes)
   let center_wait : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
   v.owns(fn() {

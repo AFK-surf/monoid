@@ -308,7 +308,7 @@ test "parity(legacy-people-since-store): handover/cancel/restart resume and mid-
   lsc_rm_db(dir2, path2)
 }
 
-test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/drain and 4-lookup shared ReadIndexBuilder" (w : World) {
+test "parity(legacy-edits-store): restate_queued_card during edits_step/drain and 4-lookup shared ReadIndexBuilder" (w : World) {
   station_sys::set_world(w)
   // 1. Card restatement sees latest eligible edit throughout preparation and drain
   let dir1 = lsc_temp_dir("lsc-edits-restate")
@@ -336,9 +336,9 @@ test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/d
   lsc_must(station_store::install_legacy_edits(st1.db, prefer_native=false).is_ok(), "install_legacy_edits")
   let apply_marker = fn(marker : String, now : Int64) -> String {
     let outcome_json = "{\"state\":\"" + marker + "\"}"
-    let (outcome_id, _) = match station_store::save_card_outcome(st1.db, 1L, "post", "a", "vault", false, outcome_json, now, fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { Ok(()) }) {
-      Ok(pair) => pair
-      Err(e) => panic("save_card_outcome: " + e.message)
+    let outcome_id = match station_store::save_with_card_outcome(st1.db, 1L, "post", "a", "vault", false, outcome_json, fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { Ok(()) }) {
+      Ok(id) => id
+      Err(e) => panic("save_with_card_outcome: " + e.message)
     }
     let item = station_store::CardOutcome::{
       id: outcome_id,
@@ -349,7 +349,7 @@ test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/d
       outcome_json: outcome_json,
       close: false,
     }
-    match st1.restate_queued_card(item, now) {
+    match station_store::restate_queued_card(st1.db, item, now) {
       Ok(station_store::RestateResult::Applied(applied)) => applied.card_json
       Ok(_) => panic("expected RestateResult::Applied for " + marker)
       Err(e) => panic("restate_queued_card: " + e.message)

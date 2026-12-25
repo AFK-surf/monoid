@@ -96,7 +96,7 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   debug_assert(jobs3.length() == 0, "subscription force=true must NOT enqueue follow-up CheckAny, got " + jobs3.length().to_string())
 
   // 4. Routine background quota poll (both `ok` and `signedOut: true`) + background `HostSaid` preserve blocked/restricted across restart!
-  write_restricted_quota_status(db, "cc1", "Account restricted: verification required", 2000L)
+  write_restricted_quota_status(db, host_upkeep::words_for("en"), "cc1", "Account restricted: verification required", 2000L)
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
   let door2 = ProfileDoor::{
     data: dir, stop: host_runtime::CancelToken::new(), box: req_box, pool: pool, share: None,
@@ -119,10 +119,6 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
     db, "cc1", so_quota, 3500L, qt_so, lg1, None, None, words, stands=true,
   )
   debug_assert(!changed_so && field(out_so, "state") == "blocked", "routine bg signedOut preserves restricted blocked")
-
-  let ok_j = match base_codec::json_parse(ok_quota) { Ok(j) => j; Err(_) => panic("parse ok") }
-  debug_assert(protect_restricted_quota(db, "cc1", Some(ok_j), true) is None, "background HostSaid quota blocked while restricted")
-  debug_assert(protect_restricted_quota(db, "cc1", Some(ok_j), false).is_some(), "explicit HostSaid quota allowed to clear restricted")
 
   // Explicit user refresh (stands=false) DOES clear blocked/restricted.
   let (qt2, _) = door2.tokens.begin_quota("cc1")

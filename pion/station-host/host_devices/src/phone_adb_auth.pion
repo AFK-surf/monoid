@@ -8,7 +8,6 @@ pub let ADB_CMD_STLS : Int = 0x534c5453 // "STLS"
 pub let ADB_AUTH_TOKEN : Int = 1
 pub let ADB_AUTH_SIGNATURE : Int = 2
 pub let ADB_AUTH_RSAPUBLICKEY : Int = 3
-pub let ADB_STLS_VERSION : Int = 0x01000000
 
 fn device_env_get(w : World, name : String) -> Option[String] {
   if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }

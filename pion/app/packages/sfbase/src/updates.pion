@@ -59,6 +59,7 @@ pub fn update_reset() -> Unit {
   update.dialog = 0
   update_version.v = 0
   stale_build.set(false)
+  update_held.v = Option::None
 }
 
 ///|
@@ -351,8 +352,13 @@ fn update_file_name(v : codec::Json) -> String {
 
 ///|
 /// The newer build `v` handed to the host to be downloaded and made ready (@ui.update_fetch): `now`, the person's word,
-/// at once on any network.
+/// at once on any network. Found by itself it waits out the host's hold (`update_held`), shown as offered meanwhile; each
+/// later check asks again.
 fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
+  if !now && update_held.v is Some(held) && held(settings::number(Some(v), "versionCode").to_int()) {
+    hostapi::log("update: \{settings::text(Some(v), "versionName")} did not open here; waiting before it is fetched again")
+    return
+  }
   match update.source {
     Some(source) => {
       let file = settings::text(Some(v), "file")

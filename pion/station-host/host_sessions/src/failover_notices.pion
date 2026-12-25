@@ -44,11 +44,14 @@ let FAILURE_DETAIL_REASONS : ImmArray[String] = ["auth", "refused", "blocked", "
 // One its runtime ended (`ran`) leads with its failure's kind, else what the message says (`station_drivers::failure_of`,
 // `runtime.ts` `failureOf`); one the station failed itself (its process not opened, its files not restored) with
 // `other`, as the actor's `start_turn_handle_error` says it, but for a limit, which waits for its refill. One already
-// led by a reason is kept as it came.
+// led by a reason is kept as it came, but a limit, whose readers look for `rate_limit` (`session_refills`, a retry).
 fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) -> String {
   if fail_kind is TurnFailKind::RuntimeMissing(_) { return "other: " + msg }
   let colon = msg.index_of(":")
-  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) { return msg }
+  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) {
+    let lead = msg.slice(0, colon)
+    if !(fail_kind is TurnFailKind::RateLimit) || lead == "rate_limit" || lead == "limit" { return msg }
+  }
   let reason = if is_rate_limit_failure(fail_kind, msg) {
     "rate_limit"
   } else if !ran || (fail_kind is TurnFailKind::Other && msg == AGY_STATE_DIR_INVALID) {
@@ -85,7 +88,21 @@ fn insert_station_notice(db : sql_db::Db, key : String, said : String, notice : 
   })
 }
 
-fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
+// Whether another account alone, picked for `key`, is the choice of its first one: it had no turn, and no process of it
+// opened but one started ahead of its first message, so there is no conversation to say it in (hub.ts `notifyMoved`).
+fn first_account_pick(db : sql_db::Db, key : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(s.profile_pinned,0)=0 AND COALESCE(s.cwd,'')='' AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_key=s.key) AND (COALESCE(s.runtime_session_id,'')<>'' OR NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key=s.key))",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+// `asked`: a person chose it, which is always said.
+fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64, asked~ : Bool = false) -> Unit {
+  if !asked && first_account_pick(db, key) { return }
   let lang = failover_words(w, data)
   let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
   let code = station_ops::notice_code(
@@ -368,7 +385,7 @@ fn post_run_changed_notice(w : Option[World], db : sql_db::Db, data : String, ke
 
 // Unified post-configure finisher shared across all 5 configure channels (App member settings,
 // local Settings, MCP `chat_configure`, peer `session.configure`, and single-session connect bind sync):
-// 1. Posts `station.notice.runChanged` (before `switch_now` when stopping a live turn, else after `evict_idle`);
+// 1. Posts `station.notice.runChanged` (before `stop_for_switch_now` when stopping a live turn, else after `evict_idle`);
 // 2. Runs `try_compact_to_cap`;
 // 3. When idle after a `rate_limit` or `overloaded`/`network:` waiting failure, immediately clears expired
 //    waits and delivers pending input or resumes the session (`lifecycle.ts:475-496`, `actor_run_lifecycle.pion:3234-3270`).
@@ -407,6 +424,7 @@ fn after_session_configured_with(
     let _ = stop_for_switch_now(db, owner, key)
     told_session(owner, key)
   } else {
+    note_run_changed(owner, key, Some(eff.before.identity()))
     if context_changed || runtime_changed || acp_switch || mode_changed {
       evict_idle(owner, key)
     }
@@ -437,7 +455,7 @@ fn after_session_configured_with(
           for gk in rel_keys {
             owner.rooms.end_stopped(gk)
             if !owner.rooms.held(gk) {
-              if has_pending_delivery(db, gk, notices=Some(owner.notices)) {
+              if can_give(db, owner, gk) {
                 if gk == key { released_delivered_self = true }
                 match on_deliver { Some(f) => f(gk); None => () }
               } else {
@@ -469,14 +487,14 @@ fn after_session_configured_with(
     _ => return
   }
   if eff.before.profile != eff.after.profile {
-    for item in borrow_items(owner, BORROW_AUTO_RESUME_QUEUE) {
+    for item in borrow_items(owner, BorrowQueueKind::AutoResume) {
       if item.key == key {
         borrow_forget(owner, key)
-        if has_pending_delivery(db, key, notices=Some(owner.notices)) && on_deliver is Some(deliver) {
+        if can_give(db, owner, key) && on_deliver is Some(deliver) {
           deliver(key)
           return
         }
-        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, key)) { return }
+        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, owner, key)) { return }
         manual_resume_notice(w_opt, db, owner, key, item.turn, now_ms)
         return
       }
@@ -499,7 +517,7 @@ fn after_session_configured_with(
     station_drivers::GO_ON_AFTER_SPENT
   }
   let words = with_unread_words(words, detail.ends_with(WORDS_UNREAD))
-  if has_pending_delivery(db, key, notices=Some(owner.notices)) {
+  if can_give(db, owner, key) {
     cancel_waiting(owner, key)
     net_forget(owner, key)
     let _ = owner.failover.refill_failures.remove(key)

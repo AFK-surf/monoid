@@ -347,11 +347,6 @@ pub fn outcome_of_with(
   live_wire::completed()
 }
 
-/// dsh.ts `outcomeOf`: how a turn/end's reason ends the turn.
-pub fn outcome_of(reason : Option[js_json::JValue]) -> js_json::JValue {
-  outcome_of_with(reason, js_json::num_text)
-}
-
 fn Session::tools_lost_with(
   self : Session,
   kind : String,

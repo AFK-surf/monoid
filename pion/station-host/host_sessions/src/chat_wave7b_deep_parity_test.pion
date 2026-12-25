@@ -449,7 +449,7 @@ test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askH
   let refused = h.move_chat_group_with(
     dir, "w1", "w1", "chat:c-hist", lang, true, "", 100.0, false, moved_state, lent,
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
-    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [], deferred: false }) },
     fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
     fn(_k : String) -> Result[String, String] { Ok("") },
     fn(_ks : Array[String], _sf : String, nh : Bool) -> Result[Unit, String] { hand_calls = hand_calls + 1; saw_no_history = nh; Ok(()) },
@@ -464,7 +464,7 @@ test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askH
   let ok_without = h.move_chat_group_with(
     dir, "w1", "w1", "chat:c-hist", lang, true, "without", 100.0, false, moved_state, lent,
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
-    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [], deferred: false }) },
     fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
     fn(_k : String) -> Result[String, String] { Ok("") },
     fn(_ks : Array[String], _sf : String, nh : Bool) -> Result[Unit, String] { hand_calls = hand_calls + 1; saw_no_history = nh; Ok(()) },
@@ -479,7 +479,7 @@ test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askH
   let ok_with = h.move_chat_group_with(
     dir, "w1", "w1", "chat:c-hist", lang, true, "with", 100.0, false, moved_state, lent,
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
-    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [], deferred: false }) },
     fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
     fn(_k : String) -> Result[String, String] { Ok("") },
     fn(_ks : Array[String], _sf : String, nh : Bool) -> Result[Unit, String] { hand_calls = hand_calls + 1; saw_no_history = nh; Ok(()) },
@@ -582,7 +582,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   let grp_res = h.move_chat_group_with(
     dir, "w1", "w1", cl, lang, false, "", host_upkeep::HISTORY_ASK_BYTES, false, moved_state, lent,
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
-    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [], deferred: false }) },
     fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
     fn(_k : String) -> Result[String, String] { Ok("") },
     fn(ks : Array[String], _sf : String, _nh : Bool) -> Result[Unit, String] {
@@ -648,7 +648,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
     dir, "w1", "w1", cl, lang, false, "", host_upkeep::HISTORY_ASK_BYTES, true, Map::new(), [],
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
     fn(k : String) -> Result[host_upkeep::ChatLend, String] {
-      if k == cl { Ok(host_upkeep::ChatLend::{ names: ["acct-a"], fresh: ["share-a"], added: [] }) }
+      if k == cl { Ok(host_upkeep::ChatLend::{ names: ["acct-a"], fresh: ["share-a"], added: [], deferred: false }) }
       else { Err("share denied for gpt") }
     },
     fn(k : String, l : host_upkeep::ChatLend) -> Unit { undone.push(k + ":" + l.names.join(",")) },
@@ -671,7 +671,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   let conflict_res = h.move_chat_group_with(
     dir, "w1", "w1", cl, lang, false, "", host_upkeep::HISTORY_ASK_BYTES, false, Map::new(), [],
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
-    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [], deferred: false }) },
     fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
     fn(k : String) -> Result[String, String] { if k == cl { Ok(sf_a) } else { Ok(sf_b) } },
     fn(_ks : Array[String], _sf : String, _nh : Bool) -> Result[Unit, String] { hand_called_on_conflict = hand_called_on_conflict + 1; Ok(()) },
@@ -686,7 +686,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   let same_res = h.move_chat_group_with(
     dir, "w1", "w1", cl, lang, false, "", host_upkeep::HISTORY_ASK_BYTES, false, Map::new(), [],
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
-    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [], deferred: false }) },
     fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
     fn(_k : String) -> Result[String, String] { Ok(sf_a) },
     fn(_ks : Array[String], sf : String, _nh : Bool) -> Result[Unit, String] { saw_same_sf = sf; Ok(()) },
@@ -711,10 +711,10 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
     fn(_id : String) -> Result[Unit, String] { Ok(()) },
     fn(_c : base_codec::Json) -> Unit { () },
     fn(carried : base_codec::Json) -> Result[Unit, (String, Bool)] {
-      if field(carried, "session") == gpt { Err(("target refused job-b", true)) } else { Ok(()) }
+      if field(carried, "session") == gpt { Err(("target refused job-b", false)) } else { Ok(()) }
     },
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
-    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },
+    fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [], deferred: false }) },
     fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
     fn(ks : Array[String], _sf : String, _nh : Bool) -> Result[Unit, String] {
       let db2 = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }

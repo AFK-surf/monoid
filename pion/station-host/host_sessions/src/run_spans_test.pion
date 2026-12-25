@@ -4,6 +4,7 @@ fn spans_heard(owner : TurnOwner, engine : SessionEngine, clock : Array[Int64]) 
   let heard : Array[base_codec::Json] = []
   owner.failover.spans.bind(fn(p : base_codec::Json) -> Unit { heard.push(p) }, fn() -> Int64 { clock[0] })
   engine.hooks.spans = Some(owner.failover.spans)
+  engine.owed.spans = engine.hooks.spans
   heard
 }
 
@@ -32,6 +33,8 @@ test "a turn tells its span as it ends, with the process it opened, its tools an
   debug_assert(heard.length() == 1 && field(heard[0], "name") == "agent.open", "the process opened is told as its prompt went")
   debug_assert(span_attr(heard[0], "stillfail.kind") == "\"kick\"", "by a message")
   debug_assert(base_codec::json_stringify(prop(heard[0], "endMs")) == "1400", "from its start to then")
+  // (the driver's own word that it gave the prompt is no step of the agent's)
+  active_progress_live(db, owner, "s1", fn() -> String { "" }, "{\"type\":\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"},\"key\":\"s1\"}", 1450L)
   active_progress_live(db, owner, "s1", fn() -> String { "" }, "{\"event\":{\"kind\":\"start\",\"id\":\"a\",\"step\":\"tool\"}}", 1600L)
   active_progress_live(db, owner, "s1", fn() -> String { "" }, "{\"event\":{\"kind\":\"start\",\"id\":\"b\",\"step\":\"tool\"}}", 1700L)
   clock[0] = 2000L

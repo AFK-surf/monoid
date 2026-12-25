@@ -145,6 +145,7 @@ test "DesktopFrames nonblock_read keeps 1ms read cap and preserves partial heade
     ..desktop_pipe(stop, Helper, opts, "h264", cap_read, fn(_ : String) -> Result[Unit, String] { Ok(()) }),
     nonblock_read: true,
     made: ScreenMade::new("test"),
+    lasting: None,
     config: "{\"codec\":\"h264\"}",
   }
   let cap_res = cap_df.video(false, false, ask_picture=false)
@@ -165,6 +166,7 @@ test "DesktopFrames nonblock_read keeps 1ms read cap and preserves partial heade
     ..desktop_pipe(stop, Helper, opts, "h264", part_read, fn(_ : String) -> Result[Unit, String] { Ok(()) }),
     nonblock_read: true,
     made: ScreenMade::new("test"),
+    lasting: None,
     config: "{\"codec\":\"h264\"}",
   }
   let far_until = clock_monotonic_us() + 10000000L
@@ -185,6 +187,7 @@ test "DesktopFrames::video(first=true) waits with positive timeout even when non
     ..desktop_pipe(stop, Helper, opts, "h264", fake_read, fn(_ : String) -> Result[Unit, String] { Ok(()) }),
     nonblock_read: true,
     made: ScreenMade::new("test"),
+    lasting: None,
     config: "{\"codec\":\"h264\"}",
   }
   let res = df.video(true, true)

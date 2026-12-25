@@ -195,6 +195,7 @@ export const MovesLive = Layer.effectDiscard(
       moveProfile: (id, to) => agents.sharing.moveProfile(id, to),
       shareMoves: {
         move: (id, to, made) => agents.sharing.moveProfile(id, to, undefined, made), unshare: (share, stations) => agents.sharing.unshareMoved(share, stations),
+        canLendTo: (id, to) => agents.sharing.canLendTo(id, to),
         lend: (id, to) => agents.sharing.lendTo(id, to), unlend: (share, to, made, widened) => agents.sharing.unlend(share, to, made, widened),
       },
       sessionsIn: (ws, after, limit) => store.sessionPageOfWs(cloud.home() === ws ? null : ws, cloud.home(), after, limit),
@@ -232,9 +233,19 @@ export const MovesLive = Layer.effectDiscard(
             if (!list.includes(o)) list.push(o);
             out.set(r.session, list);
           }
+          for (const r of store.db.prepare("SELECT session, vault_owners FROM handed_over WHERE session IN (SELECT value FROM json_each(?)) AND vault_owners IS NOT NULL").all(JSON.stringify(keys)) as { session: string; vault_owners: string }[]) {
+            let parsed: unknown;
+            try { parsed = JSON.parse(r.vault_owners); } catch {}
+            if (!Array.isArray(parsed)) continue;
+            const list = out.get(r.session) ?? [];
+            for (const o of parsed) {
+              if (typeof o === "string" && o !== "" && !list.includes(o)) list.push(o);
+            }
+            if (list.length > 0) out.set(r.session, list);
+          }
           return out;
         },
-        plain: plainStore(store.db),
+        plain: plainStore(store.db, () => seenDevicesOf(cloud).accounts()),
         vaults: (() => {
           const vs = vaultStore(store.db, previous.pid === null);
           const held = {
@@ -263,25 +274,6 @@ export const MovesLive = Layer.effectDiscard(
               }
               return null;
             },
-            ownerEmail: (w: string, ownerSub: string) => {
-              const seen = seenDevicesOf(cloud).members(w).get(ownerSub);
-              if (typeof seen === "string" && seen.includes("@")) return seen.toLowerCase();
-              const at = w === cloud.home() ? null : w;
-              const lockedEmail = cloud.locked(at)?.state?.members.get(ownerSub)?.email;
-              if (typeof lockedEmail === "string" && lockedEmail.includes("@")) return lockedEmail.toLowerCase();
-              try {
-                const rows = store.db.prepare("SELECT body FROM vault_requests WHERE ws = ?").all(w) as { body: string }[];
-                for (const r of rows) {
-                  try {
-                    const jb = JSON.parse(r.body) as Record<string, unknown>;
-                    const rSub = typeof jb.sub === "string" ? jb.sub : "";
-                    const rOwner = typeof jb.owner === "string" ? jb.owner.trim().toLowerCase() : "";
-                    if (rSub === ownerSub && rOwner.includes("@")) return rOwner;
-                  } catch { /* ignore malformed row */ }
-                }
-              } catch { /* ignore missing table */ }
-              return null;
-            },
             chainsFor: (roots: string[]) => {
               const pc = personChainsOf(cloud);
               const out: Record<string, unknown[]> = {};
@@ -291,7 +283,7 @@ export const MovesLive = Layer.effectDiscard(
               }
               return out;
             },
-            applyResets: (w: string, ownerSub: string, ownerEmail: string, resets: Json[], resetChains: Record<string, unknown[]>) => {
+            applyResets: (w: string, ownerSub: string, resets: Json[], resetChains: Record<string, unknown[]>) => {
               const chainMap = new Map<string, unknown[]>();
               for (const [k, v] of Object.entries(resetChains)) {
                 if (Array.isArray(v) && v.length > 0) chainMap.set(k, v);
@@ -307,7 +299,6 @@ export const MovesLive = Layer.effectDiscard(
                 },
                 w,
                 ownerSub,
-                ownerEmail,
                 resets as VaultReset[],
                 chainMap,
                 held,

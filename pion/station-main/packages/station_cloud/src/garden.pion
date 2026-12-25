@@ -168,10 +168,6 @@ pub fn garden_gitconfig_name(workspace : String) -> String {
   crypto::sha256_hex(workspace.to_bytes()).slice(0, 32) + ".gitconfig"
 }
 
-pub fn garden_gitconfig_path(data : String, workspace : String) -> String {
-  data + "/garden/" + garden_gitconfig_name(workspace)
-}
-
 pub fn garden_gitconfig_content(origin : String, token : String) -> Option[String] {
   let clean = match valid_garden_origin(origin) { Some(o) => o; None => return None }
   if !valid_garden_token(token) { return None }

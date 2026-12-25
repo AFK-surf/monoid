@@ -36,7 +36,6 @@ export type Topic =
   | { topic: "messagePeek"; station: string; thread: number; seq: number }
   // One chat's row (active or archived) a link names, read on demand as its card shows.
   | { topic: "chatPeek"; station: string; session: string }
-  | { topic: "threads"; station: string }
   | { topic: "slackApp"; station: string; connect: string }
   // A station's background jobs still up, each with the chat it is in.
   | { topic: "jobs"; station: string }
@@ -48,6 +47,7 @@ export type Topic =
   | { topic: "machineLogin"; station: string; id: string }
   | { topic: "machineLoginScreen"; station: string; id: string }
   | { topic: "loginSessions"; account: string }
+  | { topic: "handover" }
   // Views: put together by the core from the topics above.
   | { topic: "chats"; scope: string; mine: boolean; watching?: boolean }
   // With `drive`: those with a drive, this machine's (`here`) first.
@@ -163,6 +163,8 @@ export type Topic =
   // A chat's files being downloaded to this device (client/core-ts views/downloads.ts), how far each has come.
   | { topic: "downloads" }
   | { topic: "vaultUses"; workspace: string; vault: string; item: string }
+  // Where this person's AI says each monoid.link chat it is in stands.
+  | { topic: "linkRooms"; workspace: string }
   | { topic: "vaultGrants"; workspace: string; vault?: string; item?: string };
 
 /** A chat as a page shows it (`client.focus`): by its thread, or its key before it has one; `end`: its end in view. */

@@ -2,6 +2,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "station_common"
+import "readops_core"
 import "station_store"
 import "http"
 import "sql_db"
@@ -18,6 +19,7 @@ pub enum XPage {
 }
 
 pub struct XViewer {
+  pub sub : String
   pub email : String
   pub role : String
   pub workspace : String
@@ -80,12 +82,27 @@ fn xs_slack_bare_user(raw : String) -> Option[String] {
   }
 }
 
-fn XShares::is_starter(self : XShares, created_by : Option[String], viewer_email : String) -> Bool {
-  let creator = match created_by {
+// `chat`'s starter: by the account that began it, where its email has changed or gone to another since (readops_core
+// `accounts.pion`).
+fn XShares::is_starter(self : XShares, chat : station_store::ShareChat, viewer : XViewer) -> Bool {
+  let raw = match chat.created_by {
     Some(s) if s != "" => s
     _ => return false
   }
+  let accounts = match readops_core::accounts_of(self.db) { Ok(a) => a; Err(_) => return false }
+  let viewer_email = accounts.viewer(base_codec::json_obj([("sub", base_codec::json_str(viewer.sub)), ("email", base_codec::json_str(viewer.email))]))
   if viewer_email == "" { return false }
+  // (an email is its account's alone: what `identities` says is of platform users)
+  if raw.contains("@") {
+    let at = match self.db.first("SELECT created_at FROM threads WHERE id=?1", [sql_db::int64_to_json(chat.id)]) { Ok(Some(r)) => readops_core::num(sql_db::row_val(r, "created_at")); _ => 0.0 }
+    let sub = match chat.home {
+      Some(h) => match readops_core::session_account(self.db, base_codec::json_str(h)) { Ok(s) => s; Err(_) => return false }
+      None => ""
+    }
+    let creator = accounts.name(raw, at, sub~)
+    return !creator.starts_with(readops_core::UNCLAIMED) && station_common::ascii_lower(creator) == station_common::ascii_lower(viewer_email)
+  }
+  let creator = raw
   if station_common::ascii_lower(creator) == station_common::ascii_lower(viewer_email) {
     return true
   }
@@ -141,7 +158,7 @@ fn XShares::share_page(self : XShares, viewer : XViewer, key : String, body : St
   if !stopping && (match kept { Some(k) => k.id != chat.id; None => true }) && live.is_some() {
     return Err((409, "another chat of this agent is shared: stop sharing that one first"))
   }
-  if !self.is_starter(chat.created_by, viewer.email) && !xs_manager(viewer) { return Err((403, "only the chat's starter or a workspace owner or admin may share it")) }
+  if !self.is_starter(chat, viewer) && !xs_manager(viewer) { return Err((403, "only the chat's starter or a workspace owner or admin may share it")) }
   // One workspace more (`add`): with whom else and whether to write as the station keeps this chat's share.
   match prop(i, "add") {
     Obj(_) => {
@@ -467,12 +484,30 @@ fn XShares::sent(self : XShares, session : String, grant : String, took : Bool) 
   let k = session + "\n" + grant
   let left = self.sending.get(k).unwrap_or(0) - 1
   if left > 0 { self.sending.set(k, left) } else { let _ = self.sending.remove(k) }
-  if took { self.state.keep_grant(session, grant, self.now()); self.save() }
+  if took { let _ = self.before.remove(k); self.state.keep_grant(session, grant, self.now()); self.save(); return }
+  // (another of the same grant still out, or one that was taken: it stays)
+  if left > 0 { return }
+  match self.before.get(k) {
+    Some(at) => { let _ = self.before.remove(k); self.state.grant_back(session, grant, at); self.save() }
+    None => ()
+  }
+}
+
+// A message about to go: its grant is on disk before it does, so a process that ends at any moment after leaves at most
+// a grant nobody uses, never a chat that took the message and may not answer. One refused takes back what this wrote.
+fn XShares::going(self : XShares, session : String, grant : String) -> Unit {
+  let k = session + "\n" + grant
+  let out = self.sending.get(k).unwrap_or(0)
+  self.sending.set(k, out + 1)
+  if out == 0 { self.before.set(k, self.state.grant_at(session, grant)) }
+  self.state.keep_grant(session, grant, self.now())
+  self.save()
 }
 
 // An answer taken under a grant kept when it came: that grant goes on from now (index.ts `answered`).
 fn XShares::answered_from(self : XShares, session : String, grant : String) -> Unit {
   if !self.state.replies.get(session).unwrap_or([]).contains(grant) { return }
+  let _ = self.before.remove(session + "\n" + grant)
   match self.state.answered.get(session) {
     Some(a) => a.set(grant, self.now())
     None => { let a : Kept[Int64] = Kept::new(); a.set(grant, self.now()); self.state.answered.set(session, a) }
@@ -506,17 +541,23 @@ pub fn XshareHandle::address_from(self : XshareHandle, as_ws : String, station :
 }
 
 // A session's message on its way to another workspace's chat, which lets that station answer it from then (index.ts
-// `send`): its grant is pending while it goes and kept once taken (`sent`). `grant` "": none goes with it.
-struct XshareSending { session : String; grant : String }
+// `send`): its grant is kept before it goes (`going`) and stays once taken (`sent`). `grant` "": none goes with it.
+// `unheard` (`PeerReply::unheard`): asked, but its answer never heard (a stop, too late, a connection cut). That station
+// may have taken the message, and a grant let go would refuse its answer, so it is kept, and lapses as any other
+// (`grant_kept`): only what was refused, or never went, keeps none.
+struct XshareSending { session : String; grant : String; unheard : Bool }
 
-// `address_from` of what may be such a message, its grant pending from here.
+// `address_from` of what may be such a message, its grant kept from here.
 fn XshareHandle::sending(self : XshareHandle, as_ws : String, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken) -> (base_codec::Json, String, XshareSending) {
   let (addressed, ws) = self.addressed(as_ws, station, request, stop~)
   let session = field(addressed, "session")
   let to_ws = field(addressed, "toWorkspace")
   let none = field(addressed, "method") != "session.message" || session == "" || to_ws == "" || (ws.is_none() && to_ws == as_ws)
-  let sending = XshareSending::{ session, grant: if none { "" } else { to_ws + "/" + station } }
-  if !none { let _ = self.input.send(XSending(session, sending.grant)) }
+  let sending = XshareSending::{ session, grant: if none { "" } else { to_ws + "/" + station }, unheard: false }
+  if !none {
+    let written : Channel[Bool] = Channel::new(1)
+    if self.input.send(XSending(session, sending.grant, written)) { let _ = xs_wait(written, 5000L, stop~) }
+  }
   (addressed, ws.unwrap_or(as_ws), sending)
 }
 
@@ -524,15 +565,15 @@ fn XshareHandle::sent(self : XshareHandle, sending : XshareSending, took : Bool,
   if sending.grant == "" { return }
   // (the grant on disk before the send is said to have gone: index.ts `send` awaits `keepGrant`)
   let kept : Channel[Bool] = Channel::new(1)
-  if self.input.send(XSent(sending.session, sending.grant, took, kept)) { let _ = xs_wait(kept, 5000L, stop~) }
+  if self.input.send(XSent(sending.session, sending.grant, took || sending.unheard, kept)) { let _ = xs_wait(kept, 5000L, stop~) }
 }
 
 // A request to `station` sent the way it goes (`ask`), waited for here.
 pub fn XshareHandle::send_to(self : XshareHandle, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, as_ws : String, station : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
   let (addressed, ws, sending) = self.sending(as_ws, station, request, stop~)
-  let answer = plane.ask_cancel(stop, Some(ws), station, addressed, None)
-  self.sent(sending, answer.is_ok(), stop~)
-  answer
+  let reply = plane.ask_cancel_reply(stop, Some(ws), station, addressed, None)
+  self.sent(XshareSending::{ ..sending, unheard: reply.unheard() }, reply.result.is_ok(), stop~)
+  reply.result
 }
 
 // The chats other workspaces share with workspace `as_ws`, as chat_list lists them (never waiting on the actor).
@@ -557,7 +598,7 @@ fn xshare_page_of(viewer : host_mesh::Viewer, method : String, path : String, bo
   if method != "PUT" { return None }
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
-  let who = XViewer::{ email: viewer.email, role: viewer.role, workspace: viewer.workspace, home: viewer.home }
+  let who = XViewer::{ sub: viewer.sub, email: viewer.email, role: viewer.role, workspace: viewer.workspace, home: viewer.home }
   if parts.length() >= 3 && parts[0] == "sessions" && parts[2] == "xshare" { return Some(XShareChat(who, http::url_decode(parts[1].replace("+", "%2B")), body)) }
   if parts.length() >= 2 && parts[0] == "xshare" && parts[1] == "hosts" { return Some(XTrustHost(who, body)) }
   None

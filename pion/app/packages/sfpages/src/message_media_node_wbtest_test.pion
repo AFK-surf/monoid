@@ -370,6 +370,7 @@ test "comma look: sent image border follows the flying image on every mid-flight
         led: fn(_) { },
         dy_told: fn(_) { },
         stack: Option::None,
+        looks: [],
       }
       col.show(at_once=true, fn() { show.get() }, fn(slot) {
         message_files_node(

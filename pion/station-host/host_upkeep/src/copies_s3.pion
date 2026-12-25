@@ -13,7 +13,6 @@ pub struct S3Backup {
   pending : Mutex[Array[String]]
   running : Mutex[Array[host_runtime::CancelToken]]
   status : Mutex[Map[String, station_replica::S3TargetStatus]]
-  rtts : Mutex[Map[String, Double]]
   plane : Option[host_mesh::PlaneInbox]
   wake : Channel[Bool]
   woken : AtomicInt
@@ -36,11 +35,11 @@ struct S3Keeping {
   mut reason : String
 }
 
-fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None) -> S3Backup {
+fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None) -> S3Backup {
   let h = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
     retry_gate: RetryGate::load(data, clock_now_ms(w)),
   }
   let real = real_data(data)
@@ -49,44 +48,29 @@ fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runt
     kept.clear()
     kept.push(h)
   })
-  spawn(owners, fn() -> Unit { host_mesh::owner_thread("copies_s3", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies_s3", fn() -> Unit {
     h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces, overview=overview)
     COPIES_S3_STEPS.say()
   }) })
   h
 }
 
-fn S3Backup::record_peer_rtt(self : S3Backup, peer : String, rtt_ms : Double) -> Unit {
-  if peer == "" || !(rtt_ms > 0.0) { return }
-  self.rtts.with_lock(fn(m) {
-    m.set(peer, rtt_ms)
-  })
-}
-
-fn S3Backup::forget_peer_rtt(self : S3Backup, peer : String) -> Unit {
-  self.rtts.with_lock(fn(m) {
-    let _ = m.remove(peer)
-  })
-}
-
+/// The connections' round trips (mesh/peer.ts `rtts`), never how long a request took: a busy station answers late with
+/// nothing queued at this machine's uplink. Connections direct to the local network are left out: they never cross the
+/// uplink, and enough of them would hide a queue there from the pace's median.
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
-  // Keep connection-layer (`conn:<peer>`) and app-layer `replica.hello` (`hello:<peer>`)
-  // RTT samples in separate Pace key namespaces so closing a connection never compares an
-  // app-layer RPC duration against a lower connection-layer 10-minute Pace baseline.
   let out : Array[station_replica::RttSample] = []
   match self.plane {
     Some(p) => {
-      for pair in p.sample_peer_rtts() {
-        out.push(station_replica::RttSample::{ key: "conn:" + pair.0, ms: pair.1 })
+      for pair in p.live_peer_rtts() {
+        let at = pair.0.index_of(" ")
+        let path = if at >= 0 { pair.0.slice(at + 1, pair.0.length()) } else { "" }
+        if host_mesh::is_lan_rtt_path(path) { continue }
+        out.push(station_replica::RttSample::{ key: pair.0, ms: pair.1 })
       }
     }
     None => ()
   }
-  self.rtts.with_lock(fn(m) {
-    for k in m.keys() {
-      out.push(station_replica::RttSample::{ key: "hello:" + k, ms: m[k] })
-    }
-  })
   out
 }
 
@@ -119,8 +103,9 @@ fn S3Backup::reconfigure(self : S3Backup) -> Unit {
 }
 
 // A handover's (copies.ts `#close` with `handover`) aborts at once: the next process already runs on this data
-// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for. A cold stop gives the
-// worker its last level, ten seconds at most.
+// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for: the
+// worker has the second a stop gives what it may leave (host_main loose.pion). A cold stop alone, with no next process
+// to go on, gives the worker its last level, ten seconds at most, before that second begins.
 fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
   self.closed.store(1)
   if handover {
@@ -169,7 +154,8 @@ fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> sta
 }
 
 pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, ws : String, names~ : Option[Map[String, String]] = None) -> base_codec::Json {
-  let config = station_replica::read_backup_config(read_json(w,data + "/config.json").unwrap_or(base_codec::json_null()))
+  let raw = read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
+  let config = station_replica::read_backup_config(raw, home=cloud_home_ws(w, data).unwrap_or(""))
   let empty_peers : ImmArray[CopiesPeerSnap] = []
   let peers_snap = self.overview_state.state.with_lock(fn(st) {
     match st.workspaces.get(ws) {
@@ -190,9 +176,14 @@ pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, 
   let view = self.s3.status.with_lock(fn(statuses) {
     station_replica::build_backup_view(config, peers, fn(id : String) -> station_replica::S3TargetStatus {
       statuses.get(ws + "\n" + id).unwrap_or(s3_status(0L, None, None))
-    })
+    }, ws, fn(t : station_replica::NormalizedS3Target) -> Int { others_held(data, t.id) })
   })
-  s3_settings_json(view,config.s3)
+  let own = station_replica::own_targets(config.s3, ws)
+  s3_settings_json(station_replica::BackupView::{
+    ..view,
+    s3_returning: away_of(data, ws),
+    s3_stopped_at: if own.length() == 0 { station_replica::s3_stopped_at(raw, ws) } else { None },
+  }, own)
 }
 
 fn s3_settings_json(view : station_replica::BackupView,targets : Array[station_replica::NormalizedS3Target]) -> base_codec::Json {
@@ -272,7 +263,8 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
     let head_text = if head_raw == "" { base_codec::json_null() } else {
       s3_step("parse", fn() { match base_codec::json_parse(head_raw) { Ok(j) => j; Err(_) => base_codec::json_null() } })
     }
-    let config = s3_step("config", fn() { station_replica::read_backup_config(match read_json(w,data + "/config.json") { Ok(j) => j; Err(_) => base_codec::json_null() }) })
+    let config = s3_step("config", fn() { backup_config(w, data) })
+    refresh_upload_mbps(w, data)
     let active : Map[String,Bool] = Map::new()
     again = -1L
     let stamps = jget(head_text,"stamps")
@@ -282,6 +274,20 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
         let head = match s3_step("parse", fn() { station_replica::as_head(j) }) { Some(h) if h.workspace == ws => h; _ => continue }
         for target in config.s3 {
           let slot = ws + "\n" + target.id
+          if !station_replica::takes_ws(target, ws) {
+            if !station_replica::reads_ws(target, ws) || host_runtime::cancelled(stop) { continue }
+            with_store_stop(w, stop, fn(store) {
+              let wanted = s3_step("store", fn() { stale_retire_wanted(real, ws, target, config.s3, store) })
+              if wanted == 0L { return }
+              active.set(slot, true)
+              let state = self.stale_state(w, targets, ws, target)
+              if state.again <= clock_monotonic_us() / 1000L || forced || closing {
+                let _ = s3_step("former", fn() { self.retire_stale(w, data, real, stop, ws, head.origin, target, state, wanted, config.upload_mbps, pace, store) })
+              }
+              again = earliest(again, state.again)
+            })
+            continue
+          }
           let binding = jstr(stamps,"scope\n"+slot)
           if binding != "" && binding != delete_target_scope(target) { continue }
           let retiring = jtrue(stamps,"retire\n"+slot)
@@ -312,7 +318,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
             if due >= 0L {
               again = earliest(again, due)
             } else {
-              s3_step("sync", fn() { self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace,overview=overview) })
+              s3_step("sync", fn() { self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace,overview=overview,live_mbps=Some(fn() { upload_mbps_live(data, config.upload_mbps) })) })
               host_runtime::trim_thread_if_due()
               if state.done == head_said(head) { synced.set(slot, clock_monotonic_us() / 1000L) }
               again = earliest(again, state.again)
@@ -322,12 +328,14 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       } }
       _ => ()
     }
+    let left = s3_step("former", fn() { self.clear_left(w, data, real, stop, config, targets, active, forced || closing, pace) })
+    again = earliest(again, left)
     for slot in targets.keys() {
       if active.contains(slot) { continue }
       // (a target gone from the settings: its backoff with it)
       let parts = slot.split("\n")
       let mut kept = false
-      for t in config.s3 { if t.id == parts[1] { kept = true } }
+      for t in config.s3 { if t.id == parts[1] && station_replica::reads_ws(t, parts[0]) { kept = true } }
       if !kept { s3_step("record", fn() { self.retry_gate.clear(parts[0] + "\ns3:" + parts[1], clock_now_ms(w)) }) }
       let _ = synced.remove(slot)
       let _ = targets.remove(slot)
@@ -338,6 +346,176 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
     if closing { break }
   }
   self.drained.close()
+}
+
+// The store as the clean-up of others' targets reads and writes it: its statements and waits end with the stop. None: not
+// opened, or it could not be told so.
+fn stale_store(real : String, store : CloudStoreStop) -> Option[sql_db::Db] {
+  let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return None }
+  if store.stops(db) { return Some(db) }
+  db.close()
+  None
+}
+
+// When what `ws` left in `target`, another workspace's, is to go: something of `ws` was deleted here and its Live copy
+// there is still pinned (0: nothing to do, or cut short by the stop).
+fn stale_retire_wanted(real : String, ws : String, target : station_replica::NormalizedS3Target, all : Array[station_replica::NormalizedS3Target], store : CloudStoreStop) -> Int64 {
+  // (its own target in the same place: that copy is the one kept up to date)
+  if takers_at(all, delete_target_scope(target)).contains(ws) { return 0L }
+  let db = match stale_store(real, store) { Some(d) => d; None => return 0L }
+  let wanted = station_store::retire_old_gens_needed(db, ws, target.id).unwrap_or(0L)
+  let there = wanted > 0L && station_store::cloud_pinned_ws(db, delete_target_scope(target)).unwrap_or([]).contains(ws)
+  db.close()
+  if there { wanted } else { 0L }
+}
+
+// The other workspaces whose Live copy keeps `target`, one of a workspace this station left: nothing else of theirs is
+// there any more, each with the deletion it is owed (`stale_retire_wanted`).
+fn left_there(real : String, target : station_replica::NormalizedS3Target, all : Array[station_replica::NormalizedS3Target], store : CloudStoreStop) -> Array[(String,Int64)] {
+  let out : Array[(String,Int64)] = []
+  let db = match stale_store(real, store) { Some(d) => d; None => return out }
+  let held = delete_target_scope(target)
+  let takers = takers_at(all, held)
+  for ws in station_store::cloud_pinned_ws(db, held).unwrap_or([]) {
+    // (what `ws` does not read there is refused it: never its to let go)
+    if !station_replica::reads_ws(target, ws) || takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
+    out.push((ws, station_store::retire_old_gens_needed(db, ws, target.id).unwrap_or(0L)))
+  }
+  db.close()
+  out
+}
+
+/// Lets go of what other workspaces left in the targets of those this station left, theirs it is in no more too: such a
+/// target goes with its keys, so their Live copies there go first, deleted from here or not, once their archives there are
+/// gone (copies.ts `clearLeft`). When to look again (-1: no need).
+fn S3Backup::clear_left(self : S3Backup, w : World, data : String, real : String, stop : host_runtime::CancelToken, config : station_replica::NormalizedBackupConfig,
+  targets : Map[String,S3Keeping], active : Map[String,Bool], now : Bool, pace : station_replica::Pace) -> Int64 {
+  let mut again = -1L
+  let mut cleared = false
+  let left = left_targets(data, config.s3)
+  if left.length() == 0 || host_runtime::cancelled(stop) { return again }
+  let owner = host_native::cloud_station_id(data)
+  if owner == "" { return again }
+  with_store_stop(w, stop, fn(store) {
+    for target in left {
+      if host_runtime::cancelled(stop) { return }
+      for item in left_there(real, target, config.s3, store) {
+        let (ws, wanted) = item
+        if host_runtime::cancelled(stop) { return }
+        let slot = ws + "\n" + target.id
+        let state = self.stale_state(w, targets, ws, target)
+        active.set(slot, true)
+        if state.again <= clock_monotonic_us() / 1000L || now {
+          if self.retire_stale(w, data, real, stop, ws, owner, target, state, wanted, config.upload_mbps, pace, store) && forget_left(real, target, ws, store) { cleared = true }
+        }
+        again = earliest(again, state.again)
+      }
+    }
+  })
+  // (stopping: the next process settles them as it starts)
+  if cleared && !host_runtime::cancelled(stop) { settle_backup_owners(w, data) }
+  again
+}
+
+fn forget_left(real : String, target : station_replica::NormalizedS3Target, ws : String, store : CloudStoreStop) -> Bool {
+  let db = match stale_store(real, store) { Some(d) => d; None => return false }
+  let gone = station_store::cloud_forget_there(db, target.id, delete_target_scope(target), ws).unwrap_or(false)
+  db.close()
+  gone
+}
+
+fn S3Backup::stale_state(self : S3Backup, w : World, targets : Map[String,S3Keeping], ws : String, target : station_replica::NormalizedS3Target) -> S3Keeping {
+  let identity = "stale:" + s3_retry_fingerprint(target)
+  let slot = ws + "\n" + target.id
+  match targets.get(slot) {
+    Some(s) if s.identity == identity => s
+    _ => {
+      let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
+      targets.set(slot, s)
+      s
+    }
+  }
+}
+
+/// What `ws`'s chats left in another workspace's target from when every workspace's went to each: once something of `ws`
+/// is deleted here, its Live copy there is let go whole (`retire_stale_live`), as no newer one takes its place (copies.ts
+/// `#retireStale`). Whether it is gone. Cut short by the stop, it is found again as it stands there by the next process.
+fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : String, stop : host_runtime::CancelToken, ws : String, owner : String,
+  target : station_replica::NormalizedS3Target, state : S3Keeping, wanted : Int64, mbps : Double, pace : station_replica::Pace, store : CloudStoreStop) -> Bool {
+  let gone = fn() -> Result[Unit,String] {
+    if !cas_enter(target.id) { return Err("CAS publication in progress") }
+    let made = fn() -> Result[Unit,String] {
+      let reach = self.reach(Some(w), stop, target, mbps, pace, fn() { Some(store) }, live_mbps=Some(fn() { upload_mbps_live(data, mbps) }))
+      let sink = (reach.sink)()?
+      let db = match stale_store(real, store) { Some(d) => d; None => return Err("the station's store could not be opened") }
+      let r = match retire_stale_live(db, data, reach.client, ws, owner, fn() { backup_config(w, data) },
+        is_stopping=fn() { host_runtime::cancelled(stop) }, sink=Some(sink),
+        settled=fn(f) { store.held(f).unwrap_or(Err(S3_STOPPED)) }) {
+        Ok(_) if wanted == 0L => Ok(())
+        Ok(_) => match station_store::clear_retire_old_gens(db, ws, target.id, wanted) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+        Err(e) => Err(e)
+      }
+      db.close()
+      r
+    }()
+    cas_leave(target.id)
+    made
+  }()
+  if host_runtime::cancelled(stop) { return false }
+  let key = ws + "\ns3:" + target.id
+  match gone {
+    Ok(_) => {
+      state.tries = 0
+      state.again = -1L
+      self.retry_gate.note_success(key, clock_now_ms(w))
+    }
+    Err(e) => {
+      if state.tries == 0 { io_eprintln(w, "copies: a workspace's old copy in another's S3 target " + target.id + " not let go: " + e) }
+      let at = clock_now_ms(w)
+      let (tries, next) = self.retry_gate.note_failure(key, s3_retry_fingerprint(target), at)
+      state.tries = tries
+      state.again = clock_monotonic_us() / 1000L + (if next - at > 1L { next - at } else { 1L })
+    }
+  }
+  gone.is_ok()
+}
+
+// How the worker reaches a target: its client, and its sink made as it is asked for. `store` is what cuts its cleanup
+// short, asked as that begins.
+struct S3Reach {
+  client : station_replica::S3Client
+  sink : () -> Result[station_replica::ReplicaSink,String]
+}
+
+fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::CancelToken, target : station_replica::NormalizedS3Target,
+  mbps : Double, pace : station_replica::Pace, store : () -> Option[CloudStoreStop],
+  send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
+  // `backup.uploadMbps` as it stands now (none: `mbps` as the sync began).
+  live_mbps~ : Option[() -> Double] = None) -> S3Reach {
+  let now_ms = fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } }
+  let send_fn = fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
+    match send {
+      Some(f) => f(method, url, headers, body)
+      None => match w { Some(ww) => s3_step("request", fn() { s3_send(ww, stop, method, url, headers, body) }); None => Err("no world for s3_send") }
+    }
+  }
+  let paced = s3_pace(w, stop, pace, live_mbps.unwrap_or(fn() { mbps }), fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
+  let pace_cfg = station_replica::S3Pace::{ ..paced, sleep: fn(ms : Double) -> Bool { s3_step("pace", fn() { (paced.sleep)(ms) }) } }
+  let client = station_replica::S3Client::new(
+    target,
+    now_ms,
+    send_fn,
+    pace=Some(pace_cfg),
+    abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      match send {
+        Some(f) => f(method, url, headers, body)
+        None => match w { Some(ww) => s3_sync_abort(ww, store(), method, url, headers, body); None => Err("no world for s3_send_abort") }
+      }
+    }),
+  )
+  S3Reach::{ client: client, sink: fn() {
+    station_replica::sink_for_target(target, client, now_ms, send_fn, abort_send=Some(fn() { host_runtime::cancelled(stop) }), pace=Some(pace_cfg))
+  } }
 }
 
 // The request to retire a target's old generations noted done: one statement, whole or not at all, its wait for another
@@ -360,6 +538,7 @@ fn S3Backup::sync(
   head : station_replica::Head, target : station_replica::NormalizedS3Target, state : S3Keeping,
   slot : String, mbps : Double, pace : station_replica::Pace,
   stamp : String = "", refresh : (Int64) -> Unit = fn(_) { () },
+  live_mbps~ : Option[() -> Double] = None,
   send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
   on_trace : Option[(base_codec::Json) -> Unit] = None,
   overview~ : Option[CopiesOverviewBus] = None,
@@ -369,45 +548,14 @@ fn S3Backup::sync(
   let log_err = fn(msg : String) -> Unit { match w { Some(ww) => io_eprintln(ww, msg); None => () } }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let base = station_replica::s3_known_base(target.prefix, key, head.workspace, head.origin)
-  let send_fn = fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
-    match send {
-      Some(f) => f(method, url, headers, body)
-      None => match w { Some(ww) => s3_step("request", fn() { s3_send(ww, stop, method, url, headers, body) }); None => Err("no world for s3_send") }
-    }
-  }
-  let paced = s3_pace(w, stop, pace, mbps, fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
-  let pace_cfg = station_replica::S3Pace::{ ..paced, sleep: fn(ms : Double) -> Bool { s3_step("pace", fn() { (paced.sleep)(ms) }) } }
   // (as long as the sync runs: what cuts what it does of the store, and its own cleanup, short)
   let mut stopper : Option[CloudStoreStop] = None
-  let client = station_replica::S3Client::new(
-    target,
-    now_ms,
-    send_fn,
-    pace=Some(pace_cfg),
-    abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      match send {
-        Some(f) => f(method, url, headers, body)
-        None => match w {
-          Some(ww) => s3_sync_abort(ww, stopper, method, url, headers, body)
-          None => Err("no world for s3_send_abort")
-        }
-      }
-    }),
-  )
+  let reach = self.reach(w, stop, target, mbps, pace, fn() { stopper }, send=send, live_mbps=live_mbps)
+  let client = reach.client
   let prior = state.live
   state.live = None
   let publish = fn() -> Result[Int,S3Failure] {
-    let sink = match station_replica::sink_for_target(
-      target,
-      client,
-      now_ms,
-      send_fn,
-      abort_send=Some(fn() { host_runtime::cancelled(stop) }),
-      pace=Some(pace_cfg),
-    ) {
-      Ok(s) => s
-      Err(e) => return Err(s3_failed(e))
-    }
+    let sink = match (reach.sink)() { Ok(s) => s; Err(e) => return Err(s3_failed(e)) }
     let level = S3Level::{client:client,key:key,base:base,stop:stop,sink:Some(sink)}
     match (w, stopper) {
       (Some(world), Some(store)) => return live_sync(world,real,level,head,stamp,exports,fn(to : Int64) -> Unit {

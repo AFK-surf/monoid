@@ -55,7 +55,7 @@ pub fn history_details_asks(station : String, key : String, doing? : Bool) -> Ar
     sfbase::station_rows_ask(history_station_scope(station)),
   ]
   if doing {
-    asks.push(sfbase::doing_ask())
+    asks.push(("doing", collections::ordered_map_new()))
   }
   asks
 }

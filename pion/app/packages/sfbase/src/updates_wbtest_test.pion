@@ -1,6 +1,8 @@
 // Stale-build upgrade actions (`updates.pion`): iOS opens TestFlight via `itms-beta://` and falls back to the
 // download page when the host cannot open TestFlight.
 
+import "codec"
+import "collections"
 import "hostapi"
 import "sf"
 import "ui"
@@ -59,4 +61,30 @@ test "stale_build_action sends monoid's people to monoid's page, never still.fai
   sf::set_product("")
   update_reset()
   if asked != ["itms-beta://", "https://monoid.build/download"] { panic("asked " + asked.join(",")) }
+}
+
+///|
+/// (the host's own hold, read off the updater's record, is tested beside it: `stillfail_reports_apple_test.m`)
+test "a build the host holds is not fetched by itself, is at the person's word, and the next build is" {
+  let _t = ui::Tester::new(fn(_) { }, platform=3)
+  update_reset()
+  let h = hostapi::host()
+  let orig_fetch = h.update_fetch
+  let fetched : Array[String] = []
+  h.update_fetch = fn(_url, _sha256, _size, name, now, _delta) { fetched.push(name + (if now { " asked" } else { "" })) }
+  update.source = Some(UpdateSource::{ check: fn(_version, _now, _done) { }, url: fn(file) { file } })
+  let build = fn(n : Int) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(n.to_double(), Option::None)), ("versionName", codec::Json::String("0.1.\{n}")), ("file", codec::Json::String("mac/\{n}.zip"))]))
+  }
+  update_held.v = Some(fn(n) { n == 212 })
+  update_fetch_found(build(212), false)
+  let held = fetched.join(",")
+  update_fetch_found(build(212), true)
+  update_fetch_found(build(213), false)
+  update_held.v = Some(fn(_) { false })
+  update_fetch_found(build(212), false)
+  h.update_fetch = orig_fetch
+  update_reset()
+  if held != "" { panic("fetched while held: " + held) }
+  if fetched.join(",") != "212.zip asked,213.zip,212.zip" { panic("fetched " + fetched.join(",")) }
 }

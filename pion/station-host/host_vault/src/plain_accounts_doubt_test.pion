@@ -1,0 +1,319 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// What plain_accounts.pion does where it cannot say whose a library is, and where that changes under a step already
+// begun. People and helpers as plain_accounts_test.pion's; the change in between is made by the step's own hook.
+
+let PA_OTHER : String = "i_01HXXXXXXXXXXXXXXXXXXXXXXX"
+
+fn PaWorld::seen_raw(self : PaWorld, raw : String) -> Unit {
+  pa_must(station_sys::write_file_atomic(self.dir + "/mesh/seen-devices.json", raw.to_bytes()), "seen")
+}
+
+// As `ask`, `between` run once after the step took the name of its member's library and before it reads or writes.
+fn PaWorld::ask_while(self : PaWorld, m : Member, method : String, rest : String, query : String, raw : String, between : () -> Unit) -> (Int, String) {
+  let left = [1]
+  let once = fn() -> Unit { if left[0] == 1 { left[0] = 0; between() } }
+  let answer = self.door.member_with(m, method, rest, query, raw, 1001000L, "w1", fn() -> Bool { once(); true }, fn(_ws : String) -> Option[lock::LockState] { once(); None },
+    prepare_pending_fn=Some(fn(_w : String, _l : Bool, _t : host_runtime::CancelToken) -> Result[Unit, String] { once(); Ok(()) }))
+  pa_must(left[0] == 0, "it changed in between")
+  answer
+}
+
+fn PaWorld::under(self : PaWorld, owner : String) -> Int {
+  match pa_ok(self.db.first("SELECT (SELECT count(*) FROM vault_plain WHERE owner=?1)+(SELECT count(*) FROM vault_plain_lasts WHERE owner=?1) AS n", [text(owner)]), "count") {
+    Some(r) => integer(base_codec::json_obj([("n", r.get("n").unwrap_or(base_codec::json_null()))]), "n").unwrap_or(-1L).to_int()
+    None => -1
+  }
+}
+
+test "the record of who came here damaged: a library no account has is given to nobody, for that reason, and stays so" (world : World) {
+  station_sys::set_world(world)
+  for aside in [false, true] {
+    let w = pa_world()
+    w.legacy(PA_ITEM, PA_OLD)
+    let caller = w.chat("s-mei", PA_OLD, "")
+    let corrupt = w.dir + "/mesh/seen-devices.json.corrupt"
+    if aside {
+      // (set aside and begun again with the one who comes now, as host_mesh does)
+      pa_must(station_sys::write_file_atomic(corrupt, "{broken".to_bytes()), "aside")
+      w.seen([("acct-mei", PA_OLD)])
+    } else { w.seen_raw("{broken") }
+    pa_must(!w.reads(mei()), "not to the one who comes")
+    let _ = station_sys::unlink(corrupt)
+    w.seen([("acct-mei", PA_OLD)])
+    w.settle()
+    pa_must(!w.reads(mei()) && !w.reads(lin_old()), "nor to anyone once nothing tells of it but the store")
+    pa_must(w.owner_of(PA_ITEM) != PA_OLD, "nor by a station from before")
+    let (_, list) = w.ask(mei(), "GET", "/plain", "", "")
+    pa_must(list.contains("\"held\":{\"count\":1,") && list.contains("record of which accounts used that email was damaged") && !list.contains("more than one account"), "said why: " + list)
+    let listed = pa_ok(list_plain(w.db, caller, "w1", "", 1001L), "listed")
+    pa_must(!listed.contains(PA_ITEM), "nor to a chat: " + listed)
+    w.done()
+  }
+}
+
+test "the record of who came here damaged: a chat's own record of one account still says whose a library is" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  w.legacy(PA_ITEM, PA_OLD)
+  let _ = w.chat("s1", PA_OLD, "acct-lin")
+  w.seen_raw("{broken")
+  w.settle()
+  pa_must(!w.reads(mei()) && w.reads(lin_new()), "Lin's")
+  w.done()
+}
+
+test "the record of who came here cannot be read: nothing is given or changed, and what it says counts once it can" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  w.legacy(PA_ITEM, PA_OLD)
+  let meis = w.chat("s-mei", PA_OLD, "acct-mei")
+  let seen = w.dir + "/mesh/seen-devices.json"
+  pa_must(station_sys::mkdir_p(seen), "a directory in its place")
+  for ask in [("/plain", ""), ("/plain/item", "id=" + PA_ITEM)] {
+    let (s, b) = w.ask(mei(), "GET", ask.0, ask.1, "")
+    pa_must(s == 503 && b.contains("vault_unavailable") && b.contains("try again") && !b.contains(PA_SECRET), b)
+  }
+  pa_must(!pa_ok(list_plain(w.db, meis, "w1", "", 1001L), "listed").contains(PA_ITEM), "nor to a chat of whoever has the email now")
+  pa_must(w.owner_of(PA_ITEM) == PA_OLD, "left as it was")
+  let _ = station_sys::rmdir(seen)
+  w.seen([("acct-lin", PA_OLD), ("acct-mei", "mei@example.com")])
+  let _ = pa_ok(w.db.exec("DELETE FROM session_creators"), "creators")
+  pa_must(!w.reads(mei()) && w.reads(lin_new()), "Lin's, as it says")
+  w.done()
+}
+
+test "an email an account came with before is still known by its device's row" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  w.legacy(PA_ITEM, PA_OLD)
+  w.seen_raw("[{\"workspace\":\"w1\",\"device\":\"d1\",\"sub\":\"acct-lin\",\"email\":\"" + PA_NEW + "\",\"last_seen\":10,\"emails_before\":[\"" + PA_OLD + "\"]}]")
+  w.settle()
+  pa_must(!w.reads(mei()) && w.reads(lin_new()), "Lin's")
+  w.done()
+}
+
+fn PaWorld::put(self : PaWorld, id : String, more : Array[(String, base_codec::Json)]) -> Result[String, String] {
+  let item = pa_json("{\"ws\":\"w1\",\"owner\":\"" + PA_OLD + "\"," + pa_item(id, 0).slice(1, pa_item(id, 0).length()))
+  let fields = [("ws", text("w1")), ("owner", text(PA_OLD)), ("plain", base_codec::json_arr([item]))]
+  for kv in more { fields.push(kv) }
+  move_vault_put_local(self.dir, "w1", base_codec::json_obj(fields))
+}
+
+test "a library from a station that does not say whose it is is refused before anything is written" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  w.save(mei())
+  for _i in 0..<2 {
+    match w.put(PA_OTHER, []) {
+      Ok(_) => panic("taken")
+      Err(why) => pa_must(why.contains("update that station"), why)
+    }
+  }
+  pa_must(pa_ok(w.db.first("SELECT 1 AS x FROM vault_plain WHERE id=?1", [text(PA_OTHER)]), "row").is_none(), "no item of it")
+  pa_must(station_sys::read_file_strict(w.dir + "/move/vaults.json") is Err(NotFound), "nor a word that it came")
+  w.done()
+}
+
+test "a library no account had where it comes from is settled by all this station knows" (world : World) {
+  station_sys::set_world(world)
+  let from = pa_world()
+  from.legacy(PA_OTHER, PA_OLD)
+  let said = pa_ok(moved_library_said(from.db, "w1", PA_OLD), "said")
+  pa_must(said.length() == 1 && said[0].0 == "plainNone", "it says so")
+  from.done()
+  // (who is known here with the email, and who may read it after)
+  for known in ["one", "several", "none", "damaged"] {
+    let w = pa_world()
+    if known == "one" { let _ = w.chat("s1", PA_OLD, "acct-lin") }
+    if known == "several" { w.seen([("acct-lin", PA_OLD), ("acct-mei", PA_OLD)]) }
+    if known == "damaged" { w.seen_raw("{broken") }
+    for _i in 0..<2 { let _ = pa_ok(w.put(PA_OTHER, said), known) }
+    if known == "none" { pa_must(w.owner_of(PA_OTHER) == PA_OLD, "left under its name") }
+    let by_mei = w.reads(mei(), id=PA_OTHER)
+    let by_lin = w.reads(lin_new(), id=PA_OTHER)
+    pa_must(by_mei == (known == "none") && by_lin == (known == "one"), known)
+    w.done()
+  }
+  // (the email another's here already)
+  let w = pa_world()
+  w.save(lin_old())
+  let _ = w.ask(mei(), "GET", "/plain", "", "")
+  let _ = pa_ok(w.put(PA_OTHER, said), "put")
+  pa_must(!w.reads(mei(), id=PA_OTHER) && !w.reads(lin_old(), id=PA_OTHER), "both had it: nobody's")
+  w.done()
+}
+
+test "a library that goes to another name while its member's step is under way is not written to under the old one" (world : World) {
+  station_sys::set_world(world)
+  let steps = [
+    ("PUT", "/plain", pa_item(PA_OTHER, 0)),
+    ("PUT", "/plain", pa_item(PA_ITEM, 1)),
+    ("PUT", "/plain/lasts", "{\"lasts\":\"once\",\"at\":5}"),
+    ("POST", "/plain/saves", "{\"request\":\"r-save\",\"fields\":{\"value\":\"v\"}}"),
+  ]
+  for step in steps {
+    // (who comes meanwhile: whoever was given the email, or its account with the next one)
+    for comes in [mei(), lin_new()] {
+      let w = pa_world()
+      let _ = w.chat("s1", PA_OLD, "acct-lin")
+      w.save(lin_old())
+      w.request("r-save", PA_OTHER, "\"save\":{\"item\":\"" + PA_OTHER + "\",\"kind\":\"token\",\"name\":\"N\",\"about\":\"\",\"modes\":[\"proxy\"],\"hosts\":[\"api.example.com\"],\"typed\":true},")
+      let (s, b) = w.ask_while(lin_old(), step.0, step.1, "", step.2, fn() -> Unit { let _ = w.ask(comes, "GET", "/plain", "", "") })
+      // (one that stands under its next name already is no item of this one's)
+      let gone = step.2.contains("\"version\":1")
+      pa_must(if gone { s == 404 } else { s == 409 && b.contains("try again") }, step.1 + ": " + b)
+      pa_must(w.under(PA_OLD) == 0, step.1 + ": nothing left for whoever has the old email next")
+      pa_must(!w.reads(mei()) && w.reads(lin_new()), step.1 + ": Lin's as before")
+      w.done()
+    }
+  }
+}
+
+fn pa_changed[T](r : Result[T, GrantError]) -> Bool { match r { Err(Refused(409, why)) => why == LIBRARY_CHANGED; _ => false } }
+
+test "a decision, a grant's change and its end hold the library to the account as they are written" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  let _ = w.chat("s1", PA_OLD, "acct-lin")
+  w.save(lin_old())
+  w.request("r-use", PA_ITEM, "")
+  w.request("r-new", PA_ITEM, "")
+  w.request("r-del", PA_ITEM, "\"remove\":{\"name\":\"API\"},")
+  w.request("r-name", PA_ITEM, "\"describe\":{\"name\":\"API 2\",\"about\":\"\"},")
+  let (gs, gb) = w.ask(lin_old(), "POST", "/plain/grants", "", "{\"request\":\"r-use\",\"scope\":\"hour\"}")
+  pa_must(gs == 200, gb)
+  let v = GrantViewer::{ sub: "", email: PA_OLD, lock: None, device: None }
+  let (l, _) = match w.door.actor.changed_grant_any(w.db, "w1", v, "r-use", 1001L) { Ok(x) => x; Err(_) => panic("listed") }
+  // (each asked with the name taken before Lin came with the new email, then with none known for the account)
+  pa_must(w.reads(lin_new()), "moved along")
+  let kept = fn() -> String { match pa_ok(w.db.first("SELECT body FROM vault_grants WHERE id='r-use'", []), "grant") { Some(r) => row_text(r, "body"); None => panic("no grant") } }
+  let before = kept()
+  for who in [(PA_OLD, "acct-lin"), (PA_NEW, "acct-mei"), (PA_NEW, ""), ("", "acct-lin")] {
+    let (name, sub) = who
+    pa_must(pa_changed(decide_plain(w.db, "w1", "w1", name, "r-new", Decision::Once, 1001L, fn() -> Bool { true }, sub=sub)), "granted")
+    pa_must(name == "" || pa_changed(deny_plain_any(w.db, "w1", "w1", name, "r-new", None, sub=sub)), "denied")
+    // (no name at all is refused before that)
+    pa_must(name == "" || pa_changed(approve_plain_describe(w.db, "w1", "w1", name, "r-name", 1001L, fn() -> Bool { true }, sub=sub)), "renamed")
+    pa_must(name == "" || pa_changed(approve_plain_delete(w.db, "w1", "w1", name, "r-del", 1001L, fn() -> Bool { true }, sub=sub)), "deleted")
+    pa_must(w.door.actor.amend_listed(w.db, l, "chat", 9000L, None, 1001L, name, 1001L, sub=sub) is Some(_), "amended")
+    pa_must(w.door.actor.revoke_grant_plain(w.db, "w1", name, pa_json("{\"request\":\"r-use\",\"kind\":\"grant\"}"), 1001L, sub=sub) is Err(_), "revoked")
+  }
+  pa_must(kept() == before, "the grant as it was")
+  // (whose it is comes from the row as it is, never from what was read before)
+  pa_must(w.door.actor.amend_listed(w.db, l, "hour", l.lease.exp, None, 1001L, PA_NEW, 1001L, sub="acct-lin").is_none(), "its own account's change")
+  pa_must(kept().contains("\"owner\":\"" + PA_NEW + "\"") && !kept().contains("\"owner\":\"" + PA_OLD + "\""), kept())
+  w.done()
+}
+
+test "what waits and what was used is read again where the library's name went to another account meanwhile" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  let _ = w.chat("s1", PA_OLD, "acct-lin")
+  w.save(lin_old())
+  w.request("r-lin", PA_ITEM, "")
+  let comes = fn() -> Unit {
+    let _ = w.ask(mei(), "GET", "/plain", "", "")
+    w.request("r-mei", PA_OTHER, "")
+  }
+  let (s, b) = w.ask_while(lin_old(), "GET", "/requests", "", "", comes)
+  pa_must(s == 200 && b.contains("\"r-lin\"") && !b.contains("\"r-mei\""), "Lin's alone: " + b)
+  w.done()
+  // (the way every read of it goes, the uses' and the grants' too)
+  let u = pa_world()
+  u.save(lin_old())
+  let names : Array[String] = []
+  let named = fn() -> Result[String, GrantError] { plain_library_of(u.db, u.dir, "w1", "acct-lin", PA_OLD) }
+  let once = library_read(u.db, lin_old(), named, fn(name : String) -> (Int, String) {
+    names.push(name)
+    if names.length() == 1 { let _ = u.ask(mei(), "GET", "/plain", "", "") }
+    (200, name)
+  })
+  pa_must(once.0 == 200 && names.length() == 2 && names[0] == PA_OLD && once.1 == names[1] && names[1] != PA_OLD, "again under its own name")
+  let turn = [0]
+  let never = library_read(u.db, lin_old(), named, fn(name : String) -> (Int, String) {
+    turn[0] = turn[0] + 1
+    let _ = pa_ok(u.db.run("UPDATE vault_plain_owners SET owner=?1 WHERE sub='acct-lin'", [text("moved" + turn[0].to_string() + "@account.invalid")]), "moved")
+    (200, name)
+  })
+  pa_must(never.0 == 409 && never.1.contains("try again") && turn[0] == 3, "not without end")
+  u.done()
+}
+
+test "the uses are read again where the library's name went to another account while they were read" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  w.save(lin_old())
+  let reads = w.door.actor.reads
+  let dir = w.dir
+  let answer = [(0, "")]
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let db = pa_ok(sql_db::Db::attach(dir + "/stillfail.db", wait_ms=2000), "attach")
+      for i in 0..<2 {
+        match reads.recv_timeout(20000L) {
+          Ok(Some(job)) => {
+            if i == 0 { let _ = plain_library_of(db, dir, "w1", "acct-mei", PA_OLD) }
+            deliver(job, reply(200, job.query.email))
+          }
+          _ => ()
+        }
+      }
+      db.close()
+    })
+    answer[0] = w.ask(lin_old(), "GET", "/uses", "vault=plain", "")
+    reads.stop()
+  })
+  let (s, b) = answer[0]
+  pa_must(s == 200 && b != PA_OLD && b.ends_with("@account.invalid"), "Lin's own, by the name it has now: " + b)
+  w.done()
+}
+
+test "the owners kept for chats that moved away go with the library, those of another workspace stay" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  let kept = "[\"kai@example.com\",\"" + PA_OLD + "\"]"
+  for sql in [
+    "CREATE TABLE IF NOT EXISTS station_home_ws(id INTEGER PRIMARY KEY,home TEXT NOT NULL)", "INSERT OR REPLACE INTO station_home_ws(id,home) VALUES(1,'w1')",
+    "CREATE TABLE IF NOT EXISTS handed_over(session TEXT PRIMARY KEY,station TEXT NOT NULL,ws TEXT,at INTEGER NOT NULL,vault_owners TEXT)",
+  ] { let _ = pa_ok(w.db.exec(sql), sql) }
+  for row in [("home", base_codec::json_null(), kept), ("named", text("w1"), kept), ("other", text("w2"), kept), ("broken", text("w1"), "{")] {
+    let _ = pa_ok(w.db.run("INSERT INTO handed_over(session,station,ws,at,vault_owners) VALUES(?1,'st2',?2,1,?3)", [text(row.0), row.1, text(row.2)]), row.0)
+  }
+  w.save(lin_old())
+  let _ = w.ask(mei(), "GET", "/plain", "", "")
+  let now = kept.replace(PA_OLD, w.owner_of(PA_ITEM))
+  pa_must(now != kept, "moved")
+  for row in [("home", now), ("named", now), ("other", kept), ("broken", "{")] {
+    match pa_ok(w.db.first("SELECT vault_owners AS o FROM handed_over WHERE session=?1", [text(row.0)]), row.0) {
+      Some(r) => pa_must(row_text(r, "o") == row.1, row.0 + ": " + row_text(r, "o"))
+      None => panic(row.0)
+    }
+  }
+  w.done()
+}
+
+test "a grant of an item of another library is not taken up again" {
+  let item = pa_item(PA_ITEM, 0).replace("\"version\"", "\"owner\":\"" + PA_NEW + "\",\"version\"")
+  pa_must(restore_item_allows(item, PA_NEW, PA_NEW, "", "proxy", "hour", ["api.example.com"]), "its own")
+  pa_must(!restore_item_allows(item, PA_NEW, PA_OLD, "", "proxy", "hour", ["api.example.com"]), "another's")
+}
+
+test "a grant with no owner is nobody's, a viewer whose library cannot be said among them, and a decision not taken for now says so" (world : World) {
+  station_sys::set_world(world)
+  let w = pa_world()
+  let mine = fn(owner : String, name : String) -> Bool {
+    let request = base_codec::json_obj([("owner", text(owner))])
+    let lease = Lease::{ vault: "plain", item: PA_ITEM, cross_ws: "", cross_owner: "", scope_name: "hour", session: "s1", mode: "proxy", hosts: [].to_imm(), signer: "", device: "",
+      sign_key: "", filename: "", secret: "", username: "", once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L }
+    grant_access(w.db, Listed::{ ws: "w1", id: "r1", lease, until: 9L, uses: 0, pool: false, plain: true, request, kept: base_codec::json_null() }, GrantViewer::{ sub: "acct-mei", email: name, lock: None, device: None }).0
+  }
+  pa_must(!mine("", ""), "nobody's")
+  pa_must(mine(PA_OLD, PA_OLD) && !mine(PA_OLD, PA_NEW), "its owner's alone")
+  let (s, b) = said_grant(Refused(503, SEEN_UNREAD))
+  pa_must(s == 503 && b.contains("vault_unavailable") && b.contains("try again"), b)
+  w.done()
+}

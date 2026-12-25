@@ -28,13 +28,35 @@ fn chat_move_params(station : String, session~ : String = "") -> collections::Or
 // What moving the chat takes as the core has it now (`read`, its `size`): the whole of it where `full`, else light; ""
 // where its station says none.
 fn chat_move_size(read : sfbase::TopicState, full : Bool) -> String {
-  settings::text(settings::field(read.value, "size"), if full { "full" } else { "light" })
+  match collections::opt_bind(sfbase::station_move_of(read.value), fn(v) { v.size }) {
+    Some(size) => if full { size.full } else { size.light }
+    None => ""
+  }
 }
 
 fn chat_move_size_said(read : sfbase::TopicState, full : Bool) -> String {
-  if settings::flag(settings::field(read.value, "size"), "measuring") { return sf::t("web-pages.stations.move.measuring") }
+  if sfbase::station_move_of(read.value) is Some(v) && v.size is Some(size) && size.measuring { return sf::t("web-pages.stations.move.measuring") }
   let size = chat_move_size(read, full)
   if size == "" { "" } else { sfbase::fill("web-pages.stations.move.thisSize", [("size", size)]) }
+}
+
+// Whether the chat's station is too old to move it light (`read`, its `fullOnly`): it goes whole or not at all.
+fn chat_move_full_only(read : sfbase::TopicState) -> Bool {
+  match sfbase::station_move_of(read.value) {
+    Some(v) => v.full_only
+    None => false
+  }
+}
+
+// Why the chat cannot go to `x` ("": it can): what stands in any move's way, else, where it goes light (not `full`), in
+// that one's.
+fn chat_move_why(x : core_bus::TypedMoveTarget, full : Bool) -> String {
+  if x.why != "" || full { x.why } else { x.light }
+}
+
+/// The stations its things may go to.
+fn move_targets_of(v : Option[core_bus::TypedStationMoveView]) -> ImmArray[core_bus::TypedMoveTarget] {
+  match v { Some(x) => x.targets.items; None => ImmArray::new() }
 }
 
 // `full`: whether 全量迁移 under them is ticked, of the menu these are in: unticked in each menu opened anew.
@@ -48,7 +70,7 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem, full :
     Some(e) => return [Some(sf::menu_item_of(sfbase::error_words(e), fn() { }, disabled=true))]
     Option::None => ()
   }
-  let targets = sfbase::move_targets_of(read.value)
+  let targets = move_targets_of(sfbase::station_move_of(read.value))
   if targets.length() == 0 {
     return [Some(sf::menu_item_of(sf::t("web-pages.stations.move.none"), fn() { }, disabled=true))]
   }
@@ -62,12 +84,13 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem, full :
   }
   let out : Array[Option[sf::MenuItem]] = []
   let any = collections::arr_any(targets.to_array(), fn(x) { x.why == "" })
-  let size = chat_move_size_said(read, full.get())
+  let full_only = chat_move_full_only(read)
+  let size = chat_move_size_said(read, full_only || full.get())
   if any && size != "" { out.push(Some(sf::menu_item_of(size, fn() { }, heading=true))) }
   for x in targets {
     let id = x.station
     let name = x.name
-    let why = x.why
+    let why = chat_move_why(x, full_only || full.get())
     let free = x.free
     let disabled = why != ""
     let at = ws + "/" + id
@@ -83,13 +106,18 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem, full :
       name
     }
     out.push(Some(sf::menu_item_of(label, mark=sfbase::station_choice_mark(emoji, icon, address=at, disabled=disabled), disabled=disabled, fn() {
-      chat_move_to(src, item, id, name, full=full.untracked())
+      chat_move_to(src, item, id, name, full=full_only || full.untracked())
     })))
   }
   if any {
     let whole = chat_move_size(read, true)
     let label = if whole == "" { sf::t("web-pages.stations.move.full") } else { sfbase::fill("web-pages.stations.move.fullSize", [("size", whole)]) }
     out.push(Option::None)
+    if full_only {
+      out.push(Some(sf::menu_item_of(label, fn() { }, checked=true, disabled=true)))
+      out.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.fullOnly"), fn() { }, heading=true)))
+      return out
+    }
     out.push(Some(sf::menu_item_of(label, fn() { full.set(!full.untracked()) }, checked=full.get(), stays_open=true)))
   }
   out
@@ -189,7 +217,7 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
       }
       Option::None => ()
     }
-    let targets = sfbase::move_targets_of(read.value)
+    let targets = move_targets_of(sfbase::station_move_of(read.value))
     if targets.length() > 0 {
       match from {
         sf::Beside::Node(v) if !v.alive() => return
@@ -222,16 +250,19 @@ fn chat_move_pick(src : sfbase::Source, item : sfbase::ChatItem, targets : ImmAr
     // (a station's id here, its address its workspace's and that: topics.ts #moveShown)
     let at = settings::workspace_of(item.station) + "/" + x.station
     let (emoji, icon) = sfbase::station_mark_in(marks, at)
-    all.push(sfbase::station_choice(x.station, x.name, emoji, icon, address=at, note=x.why, value=x.free, disabled=x.why != ""))
+    all.push(sfbase::station_choice(x.station, x.name, emoji, icon, address=at, note=x.why, value=x.free, disabled=x.why != "", needs_tick=x.light))
   }
   let full = signals::signal(false)
   // (its size read while the pick is open, come or measured again meanwhile)
   let read = fn() { src.topic("stationMove", chat_move_params(item.station, session=item.session)).get() }
+  let full_only = fn() { chat_move_full_only(read()) }
   let tick = if collections::arr_iter(all).any(fn(c) { !c.disabled }) {
-    Some(sf::pick_tick(sf::t("web-main.chat.moveFull"), fn() { full.get() }, fn(on) { full.set(on) }, note=fn() {
+    Some(sf::pick_tick(sf::t("web-main.chat.moveFull"), fn() { full_only() || full.get() }, fn(on) { full.set(on) }, fixed=full_only, note=fn() {
+      // (the one way it goes from there: why)
+      if full_only() { return sf::t("web-pages.stations.move.fullOnly") }
       let whole = chat_move_size(read(), true)
       if whole == "" { sf::t("web-pages.stations.move.fullNote") } else { sfbase::fill("web-pages.stations.move.fullNoteSize", [("size", whole)]) }
-    }, sum=fn() { chat_move_size_said(read(), full.get()) }))
+    }, sum=fn() { chat_move_size_said(read(), full_only() || full.get()) }))
   } else {
     Option::None
   }
@@ -243,7 +274,7 @@ fn chat_move_pick(src : sfbase::Source, item : sfbase::ChatItem, targets : ImmAr
         break
       }
     }
-    chat_move_to(src, item, id, name, full=full.untracked())
+    chat_move_to(src, item, id, name, full=signals::untracked(full_only) || full.untracked())
   }, from=from, side?=side, search=false, tick?=tick)
 }
 

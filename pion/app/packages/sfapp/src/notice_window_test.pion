@@ -822,6 +822,48 @@ test "desktop notice window return: docking the selected board card opens it as 
   }
 }
 
+test "desktop notice window return: resizing between paned and taped shells does not fly board cards across mounts" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let (t, _, r, _) = notice_board_window([])
+    let step = 1000.0 / fps
+    t.set_frame_period(step)
+    let count_in_view = fn(w : Double) -> Int {
+      let mut n = 0
+      for x in t.words() {
+        if x.0 == r.title && x.1 + x.3 > 0.0 && x.1 < w {
+          n += 1
+        }
+      }
+      n
+    }
+    let rest_paned = count_in_view(1440.0)
+    t.resize(760.0, 900.0)
+    for _ in [0, 1, 2, 3, 4, 5, 6, 7] {
+      t.run_for(step)
+      let in_view = count_in_view(760.0)
+      if in_view != 1 {
+        panic("\{fps} fps Paned->Taped: expected 1 in-view title for \{r.title}, got \{in_view}")
+      }
+    }
+    t.run_for(ui::move_most_ms)
+    if sfbase::board_pick.get() != Some(r) || !sfdesk::wide.tape.get() {
+      panic("\{fps} fps: expected board selection in taped shell after narrowing")
+    }
+    t.resize(1440.0, 900.0)
+    for _ in [0, 1, 2, 3, 4, 5, 6, 7] {
+      t.run_for(step)
+      let in_view = count_in_view(1440.0)
+      if in_view > rest_paned {
+        panic("\{fps} fps Taped->Paned: expected at most \{rest_paned} in-view titles for \{r.title}, got \{in_view}")
+      }
+    }
+    t.run_for(ui::move_most_ms)
+    if sfbase::board_pick.get() != Some(r) || sfdesk::wide.tape.get() {
+      panic("\{fps} fps: expected board selection back in paned shell after widening")
+    }
+  }
+}
+
 test "desktop notice window isolation: a cross-workspace chat holds the rows of its own stations" {
   new_run()
   let base = notice_window_on(sffixture::fixture("home"))

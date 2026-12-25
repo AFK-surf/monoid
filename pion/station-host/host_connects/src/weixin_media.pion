@@ -216,18 +216,6 @@ pub fn weixin_preflight_outbound_specs(
   Ok(out)
 }
 
-// Resolves and validates every outbound file before any text or media is sent.
-pub fn weixin_preflight_outbound_files(
-  session_workspace : String,
-  files : Array[String],
-) -> Result[Array[WeixinOutboundFile], String] {
-  let specs : Array[WeixinSendFileSpec] = []
-  for f in files {
-    specs.push(WeixinSendFileSpec::{ name: "", path: f })
-  }
-  weixin_preflight_outbound_specs(session_workspace, specs)
-}
-
 // Validates an HTTP 2xx body returned by `/ilink/bot/sendmessage`.
 // Unparseable or non-object bodies (e.g. proxy HTML error pages) are rejected as unconfirmed.
 pub fn weixin_validate_sendmessage_200(status : Int, resp_body : String) -> Result[Unit, String] {
@@ -626,25 +614,6 @@ pub fn weixin_post_outcome_for_thread(
     failed_file: "",
     error: "",
   }
-}
-
-// Sends text and optional media attachments to a WeChat thread.
-// Enforces binding match, pre-flights all local files before sending anything, and returns
-// `(last_client_id, sent_attachments_json_opt)` for history persistence.
-pub fn weixin_post_message_for_thread(
-  data : String,
-  cfg : LiveConnectConfig,
-  to_user_id : String,
-  thread_ts : String,
-  text : String,
-  files : Array[String],
-  session_workspace : String,
-  check_binding : Bool = true,
-) -> Result[(String, Option[String]), String] {
-  let specs : Array[WeixinSendFileSpec] = []
-  for f in files { specs.push(WeixinSendFileSpec::{ name: "", path: f }) }
-  let out = weixin_post_outcome_for_thread(data, cfg, to_user_id, thread_ts, text, specs, session_workspace, check_binding=check_binding)
-  if out.ok { Ok((out.last_id, out.delivered_attachments_json)) } else { Err(out.error) }
 }
 
 pub fn weixin_resolve_media_download_url(

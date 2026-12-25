@@ -443,6 +443,7 @@ fn fixture_reset() -> Unit {
   fx_sched_on.v = false
   fx_referral.v = ""
   fx_progress.v = (10.0, "require", false)
+  fx_reply_suggest.v = true
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
   fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
@@ -1359,6 +1360,17 @@ pub fn fixture_page(mode : String) -> String {
       fx.copies = Some(fixture_copies_targets_kept(fixture_copies_config()))
       fx.mba_online = m == "settings-backup-joined"
     }
+    // (another workspace's targets, from before each had an owner: this one's chats stopped going there, its archived
+    // ones on their way back, -short for want of room)
+    "settings-backup-moved" | "settings-backup-station-moved" | "settings-backup-station-moved-short" => {
+      fx.copies = Some(fixture_copies_moved(fixture_copies_config(), short=m == "settings-backup-station-moved-short"))
+      fx.mba_online = m == "settings-backup-moved"
+    }
+    // (the owner's own page of such a target: what it still keeps for the others, counted alone)
+    "settings-backup-held" | "settings-backup-station-held" => {
+      fx.copies = Some(fixture_copies_held(fixture_copies_config()))
+      fx.mba_online = m == "settings-backup-held"
+    }
     "settings-backup-restore-s3" => fx.copies = Some(fixture_copies_restore_s3())
     "settings-station-copies-config" | "settings-station-copies-s3-form" => {
       fx.copies = Some(fixture_copies_config())
@@ -1983,7 +1995,6 @@ pub fn fixture_page(mode : String) -> String {
       fx_adb.v = "lock-replaced"
     }
     "settings-workspace-legacy" => fx.lock_case = "legacy"
-    "settings-security-mixed" | "settings-security-mixed-monoid" => fx.lock_case = "mixed"
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
     // may not, a member, a device, more than six, a station of another workspace, a station updating
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
@@ -2046,13 +2057,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings" => "home"
     _ if moves && (m == "settings-station-move-section" || m == "settings-station-move-offered") => "station:ws1/st1"
     _ if moves => "move:ws1/st1"
-    "settings-backup" | "settings-backup-joined" => "backup"
+    "settings-backup" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"
     // (the workspace's plugins as a member sees them, with their registry no owner signed, with Willow away and
     // more than a page of them: sffixture's plugins_fixture.pion; one of them quarantined on Willow, as an owner, as a
     // member and with Willow away)
     "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
     "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
@@ -2094,7 +2105,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-vault-trusted" => "vault"
     "settings-vault-motion" => "vault-items"
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
-    "settings-security-first" | "settings-security-trusted" | "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-pending-approval" | "settings-security-pending-approval-partial" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
+    "settings-security-first" | "settings-security-trusted" | "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-pending-approval" | "settings-security-pending-approval-partial" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" => "security"
     m if m.starts_with("settings-security-upgrade-") => "security"
     "settings-stations-folders" | "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     m if m.starts_with("settings-scheduling") => {
@@ -3164,11 +3175,11 @@ fn fx_station(address : String) -> codec::Json {
       codec::Json::Array([])
     })); out.push(("diag", if fx.willow_away {
       if fx.willow_away_kind == "network" {
-        obj([("cause", str("network")), ("summary", str("本机网络不可用，无法连接 still.fail cloud")), ("detail", str("本机无法连接 still.fail cloud，请检查网络连接")), ("lastOnlineText", str("5 分钟前（15:42）")), ("cloudStatus", str("不可达")), ("retryText", str("已连续失败 3 次 · 下次重试 15:52:10")), ("lastNetText", str("东京中继 · 42 ms")), ("addresses", codec::Json::Array([str("192.168.1.24:41901")])), ("relayNodeText", str("云端与中继")), ("hopsSummary", str("本机无法连接云端与中继 · 未到达 Willow")), ("hops", codec::Json::Array([obj([("kind", str("local_relay")), ("status", str("error")), ("label", str("无法连接"))]), obj([("kind", str("relay_station")), ("status", str("unknown")), ("label", str("未到达"))])])), ("waysKind", str("relays")), ("ways", codec::Json::Array([obj([("name", str("东京")), ("status", str("down")), ("resultText", str("本机未连上"))]), obj([("name", str("香港")), ("status", str("down")), ("resultText", str("本机未连上"))])])), ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: network — 本机网络不可用，无法连接 still.fail cloud\nChain: This device --[error]--> 云端与中继 --[unknown]--> Willow (本机无法连接云端与中继 · 未到达 Willow)\nCloud: 不可达\nLocal relays:\n  - [down] 东京: 本机未连上\n  - [down] 香港: 本机未连上"))])
+        obj([("detail", str("本机无法连接 still.fail cloud，请检查网络连接")), ("cloudStatus", str("不可达")), ("retryText", str("已连续失败 3 次 · 下次重试 15:52:10")), ("lastNetText", str("东京中继 · 42 ms")), ("addresses", codec::Json::Array([str("192.168.1.24:41901")])), ("relayNodeText", str("云端与中继")), ("hopsSummary", str("本机无法连接云端与中继 · 未到达 Willow")), ("hops", codec::Json::Array([obj([("status", str("error"))]), obj([("status", str("unknown"))])])), ("waysKind", str("relays")), ("ways", codec::Json::Array([obj([("name", str("东京")), ("status", str("down")), ("resultText", str("本机未连上"))]), obj([("name", str("香港")), ("status", str("down")), ("resultText", str("本机未连上"))])])), ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: network — 本机网络不可用，无法连接 still.fail cloud\nChain: This device --[error]--> 云端与中继 --[unknown]--> Willow (本机无法连接云端与中继 · 未到达 Willow)\nCloud: 不可达\nLocal relays:\n  - [down] 东京: 本机未连上\n  - [down] 香港: 本机未连上"))])
       } else if fx.willow_away_kind == "relays" {
-        obj([("cause", str("unreached")), ("summary", str("本机已连上 still.fail cloud，但所有路径均无法连上这台 station")), ("detail", str("无法连接此 station：无响应")), ("lastOnlineText", str("5 分钟前（15:42）")), ("cloudStatus", str("正常")), ("retryText", str("已连续失败 5 次")), ("lastNetText", str("东京中继 · 42 ms")), ("addresses", codec::Json::Array([str("192.168.1.24:41901")])), ("relayNodeText", str("中继 7/8")), ("hopsSummary", str("本机已连上中继 · 中继无法连上 Willow")), ("hops", codec::Json::Array([obj([("kind", str("local_relay")), ("status", str("ok")), ("label", str("已连上"))]), obj([("kind", str("relay_station")), ("status", str("error")), ("label", str("无法连接"))])])), ("waysKind", str("relays")), ("ways", codec::Json::Array([obj([("name", str("圣路易斯")), ("status", str("ok")), ("resultText", str("本机已连上"))]), obj([("name", str("东京")), ("status", str("ok")), ("resultText", str("本机已连上"))]), obj([("name", str("大阪")), ("status", str("down")), ("resultText", str("本机未连上"))])])), ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: unreached\nChain: This device --[ok]--> 中继 7/8 --[error]--> Willow (本机已连上中继 · 中继无法连上 Willow)\nCloud: 正常\nLocal relays:\n  - [ok] 圣路易斯: 本机已连上\n  - [ok] 东京: 本机已连上\n  - [down] 大阪: 本机未连上"))])
+        obj([("detail", str("无法连接此 station：无响应")), ("cloudStatus", str("正常")), ("retryText", str("已连续失败 5 次")), ("lastNetText", str("东京中继 · 42 ms")), ("addresses", codec::Json::Array([str("192.168.1.24:41901")])), ("relayNodeText", str("中继 7/8")), ("hopsSummary", str("本机已连上中继 · 中继无法连上 Willow")), ("hops", codec::Json::Array([obj([("status", str("ok"))]), obj([("status", str("error"))])])), ("waysKind", str("relays")), ("ways", codec::Json::Array([obj([("name", str("圣路易斯")), ("status", str("ok")), ("resultText", str("本机已连上"))]), obj([("name", str("东京")), ("status", str("ok")), ("resultText", str("本机已连上"))]), obj([("name", str("大阪")), ("status", str("down")), ("resultText", str("本机未连上"))])])), ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: unreached\nChain: This device --[ok]--> 中继 7/8 --[error]--> Willow (本机已连上中继 · 中继无法连上 Willow)\nCloud: 正常\nLocal relays:\n  - [ok] 圣路易斯: 本机已连上\n  - [ok] 东京: 本机已连上\n  - [down] 大阪: 本机未连上"))])
       } else {
-        obj([("cause", str("unreached")), ("summary", str("本机已连上 still.fail cloud，但所有路径均无法连上这台 station")), ("detail", str("连接超时，未收到 station 响应")), ("lastOnlineText", str("5 分钟前（15:42）")), ("cloudStatus", str("正常")), ("retryText", str("已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）")), ("lastNetText", str("东京中继 · 42 ms")), ("addresses", codec::Json::Array([str("192.168.1.24:41901"), str("100.64.0.12:41901")])), ("relayNodeText", str("中继 7/8")), ("hopsSummary", str("本机已连上中继 · 中继无法连上 Willow")), ("hops", codec::Json::Array([obj([("kind", str("local_relay")), ("status", str("ok")), ("label", str("已连上"))]), obj([("kind", str("relay_station")), ("status", str("error")), ("label", str("无法连接"))])])), ("waysKind", str("attempts")), ("ways", codec::Json::Array([obj([("name", str("局域网直连")), ("status", str("timeout")), ("resultText", str("无响应（握手 · 10 秒）"))]), obj([("name", str("Tailscale")), ("status", str("error")), ("resultText", str("失败（握手 · 320ms） · connection refused"))]), obj([("name", str("东京中继")), ("status", str("timeout")), ("resultText", str("无响应（等待认证 · 10 秒）"))]), obj([("name", str("新加坡中继")), ("status", str("down")), ("resultText", str("本机未连上"))])])), ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: unreached — 本机已连上 still.fail cloud，但所有路径均无法连上这台 station\nChain: This device --[ok]--> 中继 7/8 --[error]--> Willow (本机已连上中继 · 中继无法连上 Willow)\nCloud: 正常\nLast online: 5 分钟前（15:42）\nLast route: 东京中继 · 42 ms\nAddresses: 192.168.1.24:41901, 100.64.0.12:41901\nRetry: 已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）\nDetail: 连接超时，未收到 station 响应\nRoutes:\n  - [timeout] 局域网直连: 无响应（握手 · 10 秒）\n  - [error] Tailscale: 失败（握手 · 320ms） · connection refused\n  - [timeout] 东京中继: 无响应（等待认证 · 10 秒）\n  - [down] 新加坡中继: 本机未连上"))])
+        obj([("detail", str("连接超时，未收到 station 响应")), ("cloudStatus", str("正常")), ("retryText", str("已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）")), ("lastNetText", str("东京中继 · 42 ms")), ("addresses", codec::Json::Array([str("192.168.1.24:41901"), str("100.64.0.12:41901")])), ("relayNodeText", str("中继 7/8")), ("hopsSummary", str("本机已连上中继 · 中继无法连上 Willow")), ("hops", codec::Json::Array([obj([("status", str("ok"))]), obj([("status", str("error"))])])), ("waysKind", str("attempts")), ("ways", codec::Json::Array([obj([("name", str("局域网直连")), ("status", str("timeout")), ("resultText", str("无响应（握手 · 10 秒）"))]), obj([("name", str("Tailscale")), ("status", str("error")), ("resultText", str("失败（握手 · 320ms） · connection refused"))]), obj([("name", str("东京中继")), ("status", str("timeout")), ("resultText", str("无响应（等待认证 · 10 秒）"))]), obj([("name", str("新加坡中继")), ("status", str("down")), ("resultText", str("本机未连上"))])])), ("copyText", str("Station: Willow (st1) v0.1.1288\nCause: unreached — 本机已连上 still.fail cloud，但所有路径均无法连上这台 station\nChain: This device --[ok]--> 中继 7/8 --[error]--> Willow (本机已连上中继 · 中继无法连上 Willow)\nCloud: 正常\nLast online: 5 分钟前（15:42）\nLast route: 东京中继 · 42 ms\nAddresses: 192.168.1.24:41901, 100.64.0.12:41901\nRetry: 已连续失败 5 次 · 下次重试 15:52:10（每 10 分钟）\nDetail: 连接超时，未收到 station 响应\nRoutes:\n  - [timeout] 局域网直连: 无响应（握手 · 10 秒）\n  - [error] Tailscale: 失败（握手 · 320ms） · connection refused\n  - [timeout] 东京中继: 无响应（等待认证 · 10 秒）\n  - [down] 新加坡中继: 本机未连上"))])
       }
     } else {
       codec::Json::Null
@@ -3203,9 +3214,9 @@ fn fx_station(address : String) -> codec::Json {
       })), // where its traffic leaves for the internet (Host's egressText)
       ("egressText", str("出口 美国"))])
     })); out.push(("net", if fx.willow_away {
-      obj([("path", str("东京中继")), ("via", str("relay")), ("rtt", obj([("text", str("42 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str("")), ("downTotal", str("212 MB")), ("upTotal", str("9.6 MB"))])
+      obj([("path", str("东京中继")), ("via", str("relay")), ("rtt", obj([("text", str("42 ms")), ("level", str("ok"))])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str(""))])
     } else {
-      obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("38 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("1.4 MB/s")), ("up", str("96 KB/s")), ("total", str("")), ("downTotal", str("212 MB")), ("upTotal", str("9.6 MB"))])
+      obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("38 ms")), ("level", str("ok"))])), ("down", str("1.4 MB/s")), ("up", str("96 KB/s")), ("total", str(""))])
     })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("counts", obj([("running", codec::Json::Number(2.0, Option::None))]))); joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); if fx_acp_profile.v { joined.push(("canManageAcp", codec::Json::True)) }; joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
       ("logins", if fx_colab_login.v {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))])])
@@ -3432,32 +3443,22 @@ fn fx_usage_summary() -> codec::Json {
     cells.push(codec::Json::Number(level.to_double(), Option::None))
     levels.push(level)
   }
-  // each day's date from 2025-10-05 (2026 no leap year), as the core says it under the pointer
-  let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  let date = fn(n : Int) {
-    let mut m = 9
-    let mut d = 5 + n
-    while d > lengths[m] {
-      d = d - lengths[m]
-      m = (m + 1) % 12
-    }
-    "\{m + 1}月\{d}日"
-  }
   let tips : Array[codec::Json] = []
   let week_tips : Array[codec::Json] = []
   let running_tips : Array[codec::Json] = []
-  for i, level in levels {
-    tips.push(str(if level < 0 {
-      ""
-    } else if level == 0 {
-      date(i) + " · 没有用 token"
-    } else {
-      date(i) + " · \{level * 1200} 万 token"
-    }))
+  for level in levels {
+    if level >= 0 { tips.push(str(if level == 0 { "" } else { "\{level * 1200} 万" })) }
   }
   for w in 0..<52 {
-    week_tips.push(str(date(w * 7) + "起一周 · " + (if w < 22 { "没有用 token" } else { "\{(w * 5 % 4) + 3} 千万 token" })))
-    running_tips.push(str("截至" + date(collections::cmp_minimum(w * 7 + 6, 51 * 7 + 5)) + " · 共 \{w} 亿 token"))
+    week_tips.push(str(if w < 22 { "" } else { "\{(w * 5 % 4) + 3} 千万" }))
+    running_tips.push(str("\{w} 亿"))
+  }
+  // each month's first day from 2025-10-05 (2026 no leap year)
+  let dates : Array[codec::Json] = []
+  let mut at = 0
+  for i, days in [27, 30, 31, 31, 28, 31, 30, 31, 30, 31, 31, 30] {
+    dates.push(obj([("at", codec::Json::Number(at.to_double(), Option::None)), ("day", codec::Json::Number(if i == 0 { 5.0 } else { 1.0 }, Option::None)), ("date", str("\{(i + 9) % 12 + 1}月{day}日"))]))
+    at += days
   }
   let weekly : Array[codec::Json] = []
   let cumulative : Array[codec::Json] = []
@@ -3471,7 +3472,7 @@ fn fx_usage_summary() -> codec::Json {
   }
   obj([("title", str("")), ("figures", codec::Json::Array(collections::arr_map([("累计 token", "18.3 亿"), ("归档的对话", "1,358"), ("跨设备任务", "312")], fn(f) {
     obj([("label", str(f.0)), ("value", str(f.1))])
-  }))), ("activity", obj([("title", str("Token 活跃度")), ("sub", str("近 12 个月")), ("views", codec::Json::Array([str("按天"), str("按周")])), ("weekdays", codec::Json::Array(collections::arr_map(["日", "一", "二", "三", "四", "五", "六"], str))), ("months", codec::Json::Array(collections::arr_map(months, fn(m) { obj([("week", codec::Json::Number(m.0.to_double(), Option::None)), ("label", str(m.1))]) }))), ("cells", codec::Json::Array(cells)), ("weekly", codec::Json::Array(weekly)), ("cumulative", codec::Json::Array(cumulative)), ("tips", codec::Json::Array(tips)), ("weekTips", codec::Json::Array(week_tips)), ("runningTips", codec::Json::Array(running_tips)), ("less", str("少")), ("more", str("多")), ("captions", codec::Json::Array([str(""), str("每列一周 · 最高 1.1 亿")]))])), ("stations", named("各设备的工作量", "name", [("Willow", "12.6 亿 token · 69%"), ("Maple", "4.1 亿 token · 22%"), ("Birch", "1.6 亿 token · 9%")])), ("places", named("对话来自", "name", [("still.fail", "1,212 个对话"), ("Slack", "184 个对话"), ("飞书", "34 个对话")])), ("asOf", str(""))])
+  }))), ("activity", obj([("title", str("Token 活跃度")), ("sub", str("近 12 个月")), ("views", codec::Json::Array([str("按天"), str("按周")])), ("weekdays", codec::Json::Array(collections::arr_map(["日", "一", "二", "三", "四", "五", "六"], str))), ("months", codec::Json::Array(collections::arr_map(months, fn(m) { obj([("week", codec::Json::Number(m.0.to_double(), Option::None)), ("label", str(m.1))]) }))), ("cells", codec::Json::Array(cells)), ("weekly", codec::Json::Array(weekly)), ("cumulative", codec::Json::Array(cumulative)), ("tips", codec::Json::Array(tips)), ("weekTips", codec::Json::Array(week_tips)), ("runningTips", codec::Json::Array(running_tips)), ("dates", codec::Json::Array(dates)), ("said", codec::Json::Array(collections::arr_map(["{date} · {tokens}", "{date}起一周 · {tokens}", "截至{date}累计 · {tokens}", "{n} token", "没有用 token", "暂无可用记录"], str))), ("less", str("少")), ("more", str("多")), ("captions", codec::Json::Array([str(""), str("每列一周 · 最高 1.1 亿")]))])), ("stations", named("各设备的工作量", "name", [("Willow", "12.6 亿 token · 69%"), ("Maple", "4.1 亿 token · 22%"), ("Birch", "1.6 亿 token · 9%")])), ("places", named("对话来自", "name", [("still.fail", "1,212 个对话"), ("Slack", "184 个对话"), ("飞书", "34 个对话")])), ("asOf", str(""))])
 }
 
 ///|
@@ -3887,7 +3888,11 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
       if pk > max_single_peak {
         max_single_peak = pk
       }
-      fields.push(("peak", codec::Json::Number(pk.to_double(), Option::None)))
+      fields.push(("peaks", obj(if has_host {
+        [("work", codec::Json::Number(pk.to_double(), Option::None)), ("cpu", codec::Json::Number(cpu_pk_m.to_double(), Option::None)), ("mem", codec::Json::Number(mem_pk_kib, Option::None))]
+      } else {
+        [("work", codec::Json::Number(pk.to_double(), Option::None))]
+      })))
     }
     if has_host {
       if cpu_m > max_cpu_milli {
@@ -3899,9 +3904,6 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
       cpu_sum += cpu_m.to_double()
       cpu_cnt += 1
       fields.push(("cpu", codec::Json::Number(cpu_m.to_double(), Option::None)))
-      if is_single {
-        fields.push(("cpuPeak", codec::Json::Number(cpu_pk_m.to_double(), Option::None)))
-      }
       if mem_kib > max_mem_kib {
         max_mem_kib = mem_kib
       }
@@ -3911,9 +3913,6 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
       mem_sum_kib += mem_kib
       mem_cnt += 1
       fields.push(("mem", codec::Json::Number(mem_kib, Option::None)))
-      if is_single {
-        fields.push(("memPeak", codec::Json::Number(mem_pk_kib, Option::None)))
-      }
     }
     if !is_single {
       let b64_chars = [
@@ -4451,7 +4450,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     })]),)
     // what the settings say of the workspace (the core's views/settings.ts)
     "settings" =>
-    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False })]),)
+    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v { codec::Json::True } else { codec::Json::False })]),)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
     // days, its first `limit` of them; two changes, none more)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
@@ -4512,7 +4511,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       None => None
     }
     "hub" if mode == "settings-first-station-hub" || mode == "place-first-station-hub-profiles" =>
-    Some(obj([("id", str("hub")), ("name", str("Monoid Hub")), ("online", codec::Json::True)]))
+    Some(obj([("host", str("hub.example.com")), ("online", codec::Json::True)]))
     "hub" => Some(codec::Json::Null)
     // (a workspace with no station yet: no connect on any, settings-first-station)
     "connects" if fx_no_station(mode) =>
@@ -4529,14 +4528,10 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { codec::Json::True } else { codec::Json::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || mode == "settings-connect-telegram" || mode == "settings-new-connect-telegram-pair" || mode == "settings-new-connect-telegram-pair-expired" || mode == "settings-new-connect-telegram-pair-paired" || fx_group_made.v {
       codec::Json::Array([])
     } else {
-      codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天"))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前"))])])
+      codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天")), ("tone", str("neutral")), ("time", obj([]))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前")), ("tone", str("neutral")), ("time", obj([]))])])
     }), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", fx_mode_changes())]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k2", "值班机器人", "error", "连接失败", "single-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))])])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k9", "发布助手", "online", "在线", "multi-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" })),)
     "lock" => {
-      let mixed_mode = fx.lock_case == "mixed" || mode == "home-monoid-mixed"
-      let d4_app = if mixed_mode { "monoid 桌面版" } else { "still.fail 桌面版" }
-      let hint_fields : Array[(String, codec::Json)] = if mixed_mode {
-        [("mixedBrands", codec::Json::True), ("monoidHint", str("mixed"))]
-      } else if mode == "home-monoid-hint" || mode == "home-monoid-hint-stable" || mode == "home-monoid-dialog" {
+      let hint_fields : Array[(String, codec::Json)] = if mode == "home-monoid-hint" || mode == "home-monoid-hint-stable" || mode == "home-monoid-moved" {
         [("monoidHint", str("workspace"))]
       } else {
         []
@@ -4549,7 +4544,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
         hint_fields.push(("own", obj([("standing", str("member")), ("devices", codec::Json::Array([device]))])))
       }
       Some(obj(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat([("available", codec::Json::True), // (a vault kept by its person's own devices alone is a workspace not in security mode)
-        ("locked", (if (fx.vault_own == "" && fx.lock_case != "root-off" && fx.lock_case != "again") { codec::Json::True } else { codec::Json::False })), ("notice", codec::Json::False), ("role", str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::True), ("signs", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("signers", codec::Json::Number(if fx.lock_case == "confirm" { 4.0 } else { 5.0 }, Option::None)), ("protected", codec::Json::Number(1.0, Option::None)), ("attention", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("you", codec::Json::True), ("nameText", str("林")), ("roleText", str("Owner")), ("devicesText", str(if fx.lock_case == "confirm" { "3 台受信任设备 · 1 台设备 · 1 个网页版" } else { "4 台受信任设备 · 1 个网页版" })), ("groups", codec::Json::Array([obj([("appText", str("still.fail Android")), ("devices", codec::Json::Array([obj([("id", str("d1")), ("kind", str("app")), ("label", str("still.fail Android · Pixel 9")), ("signs", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("older", codec::Json::False), ("mine", codec::Json::True), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1760000000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("Pixel 9")), ("fullText", str("Pixel 9 · still.fail Android")), ("metaText", str(if fx.lock_case == "confirm" { "此设备" } else { "此设备 · 受信任" })), ("machine", str("phone")), ("appText", str("still.fail Android")), ("noteText", str(if fx.lock_case == "confirm" { "still.fail Android" } else { "still.fail Android · 受信任" }))])]))]), obj([("appText", str(d4_app)), ("devices", codec::Json::Array([obj([("id", str("d4")), ("kind", str("app")), ("label", str(d4_app + " · 林的 MacBook Pro")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759990000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("林的 MacBook Pro")), ("fullText", str("林的 MacBook Pro · " + d4_app)), ("metaText", str("一天内使用过 · 受信任")), ("machine", str("computer")), ("appText", str(d4_app)), ("noteText", str(d4_app + " · 一天内使用过 · 受信任"))]), obj([("id", str("d6")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 示例工作站")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759700000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("示例工作站")), ("fullText", str("示例工作站 · still.fail 桌面版")), ("metaText", str("3 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 3 天前使用过 · 受信任"))])]))]), obj([("appText", str("still.fail 网页版")), ("devices", codec::Json::Array([obj([("id", str("d2")), ("kind", str("web")), ("label", str("still.fail 网页版 · Chrome · macOS")), ("signs", codec::Json::False), ("older", codec::Json::False), ("mine", codec::Json::False), ("daysLeft", codec::Json::Number(4.0, Option::None)), ("renewSoon", codec::Json::True), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759800000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("Chrome · macOS")), ("fullText", str("Chrome · macOS · still.fail 网页版")), ("metaText", str("2 天前使用过 · 剩余 4 天")), ("appText", str("still.fail 网页版")), ("noteText", str("still.fail 网页版 · 2 天前使用过")), ("leftText", str("剩余 4 天"))])]))]), obj([("appText", str("其他")), ("devices", codec::Json::Array([obj([("id", str("d5")), ("kind", str("app")), ("label", str("")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("客户端")), ("fullText", str("客户端")), ("metaText", str("超过一个月未使用 · 受信任")), ("machine", str("computer")), ("noteText", str("超过一个月未使用 · 受信任"))])]))])]))]), obj([("sub", str("u2")), ("email", str("ana@example.com")), ("name", str("Ana")), ("role", str("admin")), ("you", codec::Json::False), ("nameText", str("Ana")), ("roleText", str("管理员")), ("devicesText", str("1 台受信任设备")), ("groups", codec::Json::Array([obj([("appText", str("still.fail 桌面版")), ("devices", codec::Json::Array([obj([("id", str("d3")), ("kind", str("app")), ("label", str("still.fail 桌面版 · Ana 的 MacBook Air")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759570000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("Ana 的 MacBook Air")), ("fullText", str("Ana 的 MacBook Air · still.fail 桌面版")), ("metaText", str("5 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 5 天前使用过 · 受信任"))])]))])]))])])), ("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True), ("protected", codec::Json::True), ("icon", str("glyph:desktop"))]), obj([("id", str("st2")), ("name", str("Maple")), ("online", codec::Json::False), ("protected", codec::Json::False)])])), ("renew", codec::Json::Array([]))], fx_pending_fields()), fx_upgrade_fields()), fx_lock_case_fields()), hint_fields)),)
+        ("locked", (if (fx.vault_own == "" && fx.lock_case != "root-off" && fx.lock_case != "again") { codec::Json::True } else { codec::Json::False })), ("notice", codec::Json::False), ("role", str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::True), ("signs", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("signers", codec::Json::Number(if fx.lock_case == "confirm" { 4.0 } else { 5.0 }, Option::None)), ("protected", codec::Json::Number(1.0, Option::None)), ("attention", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("you", codec::Json::True), ("nameText", str("林")), ("roleText", str("Owner")), ("devicesText", str(if fx.lock_case == "confirm" { "3 台受信任设备 · 1 台设备 · 1 个网页版" } else { "4 台受信任设备 · 1 个网页版" })), ("groups", codec::Json::Array([obj([("appText", str("still.fail Android")), ("devices", codec::Json::Array([obj([("id", str("d1")), ("kind", str("app")), ("label", str("still.fail Android · Pixel 9")), ("signs", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("older", codec::Json::False), ("mine", codec::Json::True), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1760000000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("Pixel 9")), ("fullText", str("Pixel 9 · still.fail Android")), ("metaText", str(if fx.lock_case == "confirm" { "此设备" } else { "此设备 · 受信任" })), ("machine", str("phone")), ("appText", str("still.fail Android")), ("noteText", str(if fx.lock_case == "confirm" { "still.fail Android" } else { "still.fail Android · 受信任" }))])]))]), obj([("appText", str("still.fail 桌面版")), ("devices", codec::Json::Array([obj([("id", str("d4")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 林的 MacBook Pro")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759990000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("林的 MacBook Pro")), ("fullText", str("林的 MacBook Pro · still.fail 桌面版")), ("metaText", str("一天内使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 一天内使用过 · 受信任"))]), obj([("id", str("d6")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 示例工作站")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759700000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("示例工作站")), ("fullText", str("示例工作站 · still.fail 桌面版")), ("metaText", str("3 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 3 天前使用过 · 受信任"))])]))]), obj([("appText", str("still.fail 网页版")), ("devices", codec::Json::Array([obj([("id", str("d2")), ("kind", str("web")), ("label", str("still.fail 网页版 · Chrome · macOS")), ("signs", codec::Json::False), ("older", codec::Json::False), ("mine", codec::Json::False), ("daysLeft", codec::Json::Number(4.0, Option::None)), ("renewSoon", codec::Json::True), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759800000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("Chrome · macOS")), ("fullText", str("Chrome · macOS · still.fail 网页版")), ("metaText", str("2 天前使用过 · 剩余 4 天")), ("appText", str("still.fail 网页版")), ("noteText", str("still.fail 网页版 · 2 天前使用过")), ("leftText", str("剩余 4 天"))])]))]), obj([("appText", str("其他")), ("devices", codec::Json::Array([obj([("id", str("d5")), ("kind", str("app")), ("label", str("")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("客户端")), ("fullText", str("客户端")), ("metaText", str("超过一个月未使用 · 受信任")), ("machine", str("computer")), ("noteText", str("超过一个月未使用 · 受信任"))])]))])]))]), obj([("sub", str("u2")), ("email", str("ana@example.com")), ("name", str("Ana")), ("role", str("admin")), ("you", codec::Json::False), ("nameText", str("Ana")), ("roleText", str("管理员")), ("devicesText", str("1 台受信任设备")), ("groups", codec::Json::Array([obj([("appText", str("still.fail 桌面版")), ("devices", codec::Json::Array([obj([("id", str("d3")), ("kind", str("app")), ("label", str("still.fail 桌面版 · Ana 的 MacBook Air")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759570000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("Ana 的 MacBook Air")), ("fullText", str("Ana 的 MacBook Air · still.fail 桌面版")), ("metaText", str("5 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 5 天前使用过 · 受信任"))])]))])]))])])), ("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True), ("protected", codec::Json::True), ("icon", str("glyph:desktop"))]), obj([("id", str("st2")), ("name", str("Maple")), ("online", codec::Json::False), ("protected", codec::Json::False)])])), ("renew", codec::Json::Array([]))], fx_pending_fields()), fx_upgrade_fields()), fx_lock_case_fields()), hint_fields)),)
 
     }
     "vaults" =>
@@ -4974,6 +4969,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     })) }
     fx_changed()
     return Some(Ok(obj([])))
+  }
+  if name == "replySuggest.set" {
+    fx_reply_suggest.v = flag(p, "enabled")
+    fx_changed()
+    return Some(Ok(obj([("ok", codec::Json::True)])))
   }
   match rigs_fixture_call(name, p) {
     Some(r) => return Some(r)
@@ -6615,6 +6615,26 @@ fn fixture_copies_config() -> codec::Json {
 /// A station's copies as a joined workspace's admin is given them: its R2 / S3 targets are the home workspace's.
 fn fixture_copies_targets_kept(copies : codec::Json) -> codec::Json {
   set_field(copies, "backup", set_field(field(Some(copies), "backup").unwrap_or(obj([])), "canEditS3", codec::Json::False))
+}
+
+///|
+/// A station's copies in a workspace whose chats went to another workspace's R2 / S3 targets before: none of its own
+/// yet, twelve archived chats to come back.
+fn fixture_copies_moved(copies : codec::Json, short~ : Bool) -> codec::Json {
+  let left = codec::Json::Number(12.0, Option::None)
+  let returning = if short { obj([("left", left), ("short", codec::Json::Number(3221225472.0, Option::None))]) } else { obj([("left", left)]) }
+  let backup = set_field(field(Some(copies), "backup").unwrap_or(obj([])), "s3", codec::Json::Array([]))
+  let backup = set_field(set_field(backup, "s3Stopped", str("12月24日 18:05")), "s3Returning", returning)
+  let backup = set_field(set_field(backup, "canEditS3", codec::Json::True), "settingsSummary", str("手动互备：Cedar 和 Elm · 接收互备"))
+  set_field(set_field(copies, "line", str("已备份到 Cedar 和 Elm（1 分钟前）")), "backup", backup)
+}
+
+///|
+/// A station's copies in the workspace its R2 / S3 targets are of, twelve archived chats of others only there yet.
+fn fixture_copies_held(copies : codec::Json) -> codec::Json {
+  let backup = field(Some(copies), "backup").unwrap_or(obj([]))
+  let targets = collections::arr_map(items(Some(backup), "s3"), fn(t) { set_field(t, "othersHeld", codec::Json::Number(12.0, Option::None)) })
+  set_field(copies, "backup", set_field(set_field(backup, "s3", codec::Json::Array(targets)), "canEditS3", codec::Json::True))
 }
 
 ///|

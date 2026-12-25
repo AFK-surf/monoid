@@ -44,6 +44,7 @@ pub enum PlaneMessage {
   Watch(Reply)
   WatchRostersLatch(RosterLatch)
   WatchMemberAuthority(RosterLatch)
+  WatchSlots(RosterLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(MemberQueue,Int64)
@@ -72,6 +73,7 @@ pub enum PlaneMessage {
   PersistRigPending(String, String, String, String, String, Int64, Channel[Result[Unit, (Int, String)]])
   VerifyRigAdd(String, String, Channel[Option[Bool]])
   TakeRigAdd(String, String, String, String, Option[String], Channel[Result[Option[String], (Int, String)]])
+  VerifyRigRevoke(String, String, String, Option[String], String, String, Channel[Result[(String, Option[String]), (Bool, String)]])
   RigAddRecovery(RigAddRecoveryOp)
   ReloadCloud(Channel[Unit])
   // config.json's congestion controller changed (api/routes/network.ts): the endpoint's connections from now on take it
@@ -108,6 +110,11 @@ pub enum PlaneMessage {
   // The app here (local_member.pion): method, path, headers JSON, body, where the answer goes.
   LocalAsk(String,String,String,String,LocalReply)
   DeviceAdmitDone(Int,Int64,String)
+  // What waited for a rig (workspace, rig) was tried (rig_gate.pion).
+  RigTried(String,String,Int64)
+  // Cloud revocation mailbox WebSocket bridge (rig_revoke_plane.pion).
+  SendCloudFrame(String)
+  SetRigRevokeSink(RigRevokeSink)
   ProbeWake
 }
 
@@ -166,6 +173,10 @@ pub struct PlaneInbox {
   // The mesh directory's inbox, once it runs (mesh_dir.pion): the `relays` tool reaches it here.
   mesh_dir : Mutex[Option[MeshDirInbox]]
   peer_rtts : PeerRttBook
+  // The rigs a grant ended on that were not told yet, as the devices actor keeps them (rig_gate.pion).
+  rig_unsent : Mutex[Option[host_runtime::RigUnsent]]
+  // The move's turn these asks are of (turn_asks.pion); none out of one.
+  pub turn : Option[TurnAsks]
 }
 
 pub fn PlaneInbox::on_mesh(self : PlaneInbox) -> Bool { self.listening.load() == 1 }
@@ -240,7 +251,14 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   let _ = self.take_drop_streams()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),host_network:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),device_admit:Mutex::new(None),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::over(host_runtime::BoundedChan::new(256)) }
+
+// The inbox of a plane that starts after the station's parts, which ask it from their own start: none of them waits for
+// room before the plane runs (`run_presence` opens it). Why: the main thread starts the plane and tells it things
+// first, so more than 256 asks by then once kept the station from ever starting.
+pub fn PlaneInbox::new_unopened() -> PlaneInbox { PlaneInbox::over(host_runtime::BoundedChan::new_unopened(256)) }
+
+fn PlaneInbox::over(input : host_runtime::BoundedChan[PlaneMessage]) -> PlaneInbox { PlaneInbox::{input,gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),host_network:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),device_admit:Mutex::new(None),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new(),rig_unsent:Mutex::new(None),turn:None} }
 
 pub fn PlaneInbox::set_device_admit(self : PlaneInbox, ch : Option[host_runtime::BoundedChan[DeviceAdmitCheck]]) -> Unit {
   self.device_admit.set(ch)
@@ -431,9 +449,7 @@ pub let RIG_ASK_TIMEOUT_MS : Int64 = 5000L
 
 pub let RIG_HANDOVER_BACKOFF_MS : ImmArray[Int] = [50, 150, 300]
 
-let RIG_RETRYABLE_METHODS : ImmArray[String] = [
-  "rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added",
-]
+let RIG_RETRYABLE_METHODS : ImmArray[String] = ["rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.revoke.carry", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added"]
 
 pub fn is_rig_retryable_method(method : String) -> Bool {
   base_codec::string_in(RIG_RETRYABLE_METHODS, method)
@@ -442,32 +458,32 @@ pub fn is_rig_retryable_method(method : String) -> Bool {
 // Bounded [50, 150, 300] ms handover retry for idempotent rig reads and owner-signed statements (`station/src/rigs/module.ts` `askRig`).
 // Retries strictly on typed `PeerReply.stopping == true` (explicit handover `PeerStopped`, never ordinary timeout/dial failure/busy);
 // never retries `rig.full`, `rig.join`, or `remote.start`.
-pub fn ask_rig_with_retry(
+pub fn ask_rig_reply_with_retry(
   method : String,
   ask_once : () -> PeerReply,
   sleep_ms : (Int) -> Unit,
-) -> Result[PeerAnswer, String] {
+) -> PeerReply {
   let retryable = is_rig_retryable_method(method)
   let mut attempt = 0
   while true {
     let rep = ask_once()
     match rep.result {
-      Ok(v) => return Ok(v)
-      Err(e) => {
+      Ok(_) => return rep
+      Err(_) => {
         if !retryable || !rep.stopping || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
-          return Err(e)
+          return rep
         }
         sleep_ms(RIG_HANDOVER_BACKOFF_MS[attempt])
         attempt = attempt + 1
       }
     }
   }
-  Err("unreachable")
+  PeerReply::{ token: 0L, result: Err("unreachable"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
 }
 
-pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, timeout_ms : Int64 = 75000L) -> Result[PeerAnswer, String] {
+pub fn PlaneInbox::ask_rig_reply(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, timeout_ms : Int64 = 75000L) -> PeerReply {
   let method = match base_codec::json_get(request, "method") { Some(Str(m)) => m; _ => "" }
-  ask_rig_with_retry(
+  ask_rig_reply_with_retry(
     method,
     fn() -> PeerReply { self.ask_reply(ws, peer, request, None, allow_rig=true, timeout_ms=timeout_ms) },
     fn(ms : Int) -> Unit {
@@ -475,6 +491,10 @@ pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String
       let _ = q.recv_timeout(ms.to_int64())
     },
   )
+}
+
+pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, timeout_ms : Int64 = 75000L) -> Result[PeerAnswer, String] {
+  self.ask_rig_reply(ws, peer, request, timeout_ms=timeout_ms).result
 }
 
 // The workspace's stations as the control plane lists them (peer.ts `roster`): `{workspace, stations, current}`.
@@ -707,6 +727,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
+  self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudClosed)
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
   if phase is station_cloud::PresencePhase::Removed {
     self.client.clear_roster_grace()
@@ -813,6 +834,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           let asks = station_cloud::person_lock_asks_all(self.client.store, secs.to_double())
           for f in asks { self.queued.push(base_codec::json_stringify(f)) }
           if asks.length() > 0 { self.send_next(id) }
+          self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudOpened)
         }
         self.next=now+station_cloud::PING_MS
         self.reading=self.call("ws.next",socket_arg(id))
@@ -851,6 +873,18 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
               self.rosters_changed()
             }
           }
+          None => ()
+        }
+        match applied.rig_revoke_ack {
+          Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Ack(base_codec::json_stringify(j)))
+          None => ()
+        }
+        match applied.rig_revoke_push {
+          Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Push(base_codec::json_stringify(j)))
+          None => ()
+        }
+        match applied.rig_revoke_batch {
+          Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Batch(base_codec::json_stringify(j)))
           None => ()
         }
         match applied.person_wakeup_sub {
@@ -1024,6 +1058,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let mut stopping : Option[Channel[Bool]] = None
   // (what it keeps, told once a round for `stillfail heap`: plane_live.pion)
   let live = PlaneLive::new()
+  let waited = inbox.input.queued_extra()
+  if waited > 256 { said.push("INFO mesh: " + waited.to_string() + " asks waited for the mesh to start") }
+  inbox.input.open()
   let mut last_disk_poll_ms : Int64 = -1L
   let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   let mut last_mesh_gen : Int = -1
@@ -1058,6 +1095,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.tools_alpn_tick(now)
     p.relay_look(now); p.storms_tick(now)
     p.roster_grace_tick(now)
+    p.rtt_tick(now)
     p.tick(now,secs)
     p.hub_tick(clock_ms(),secs)
     p.rescue_tick(now,secs)
@@ -1125,6 +1163,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.members.tool_asks.clear()
   p.local_stop()
   p.net.bus.fail_all_pending("station mesh stopped"); p.pool_close_all("station stopping"); for local in p.forwards.by_local.keys() { p.shut(local) }
+  match p.mesh_ops.rig_revoke_sink { Some(sink) => sink.close(); None => () }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }

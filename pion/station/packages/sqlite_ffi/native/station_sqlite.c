@@ -4,13 +4,15 @@
 // use-after-free or double-free on `close` / `finalize`.
 //
 // A handle is looked up with no lock (`lookup_db`, `lookup_stmt`: every step, bind and column read); only what changes
-// a table takes `g_table_lock` (`stq_open`, `stq_close`, `stq_prepare`, `stq_finalize`, and `stq_table_use` reading its
-// counts). What makes that safe: a connection and its statements are used, finalized and closed only by the thread
+// a table takes `g_table_lock` (`stq_open`, `stq_close`, `stq_let_go`, `stq_take_over`, `stq_prepare`, `stq_finalize`,
+// and `stq_table_use` reading its counts). What makes that safe: a connection and its statements are used, finalized and closed only by the thread
 // holding them (sql_db's `Db`, which is not `Send` and crosses threads only by `move`), so no other thread writes the
 // slot of a live handle; and a slot's generation only grows (bumped as it is closed and again as it is taken), so a
 // handle closed by its holder, looked up again while another thread takes the slot, reads a generation not its own and
 // gets NULL, never the new pointer. The slots' fields are atomics, so those unlocked reads are no data race
 // (`station_sqlite_test.c` runs both races under TSan; `scripts/sqlite-table-lock.py` keeps the lock off the lookups).
+// An idle connection changes holder one way: `stq_let_go`, which ends its handle and gives a new one, then
+// `stq_take_over` on the next holder's thread, the new handle passed between them under a lock (sql_db's `reuse.pion`).
 // At this layer a handle is a plain integer any thread can copy, so the one holder thread is the callers' to keep: the
 // test builds (`-DSTQ_OWNER_CHECK`, every build of `station_sqlite_test.c`) note the thread that opened or prepared each
 // slot and stop any other thread looking it up.
@@ -748,6 +750,7 @@ extern int sqlite3_close_v2(sqlite3 *db);
 #ifndef STQ_USE_SF_SQLITE3
 extern int sqlite3_db_config(sqlite3 *db, int op, ...);
 #define STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE 1006
+#define STQ_SQLITE_DBCONFIG_ENABLE_QPSG 1007
 #endif
 extern int sqlite3_busy_timeout(sqlite3 *db, int ms);
 extern int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg);
@@ -778,6 +781,8 @@ extern int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int rese
 extern int sqlite3_config(int, ...);
 extern int64_t sqlite3_memory_used(void);
 extern int64_t sqlite3_memory_highwater(int resetFlag);
+extern int sqlite3_threadsafe(void);
+extern sqlite3_stmt *sqlite3_next_stmt(sqlite3 *db, sqlite3_stmt *stmt);
 extern int sqlite3_db_release_memory(sqlite3 *db);
 #endif
 extern int sqlite3_bind_parameter_count(sqlite3_stmt *stmt);
@@ -907,7 +912,9 @@ static int64_t g_dbs_used = 0, g_dbs_peak = 0, g_stmts_used = 0, g_stmts_peak = 
 // Its schema's bytes are read again only where they may have changed: SQLite counts them by walking every table,
 // index and trigger as if freeing it, which costs as much as all the statements between two reads on a store with
 // many triggers. A statement on this connection that may change its schema (`stq_sql_ddl`) marks them stale; another
-// connection's change is read at the latest every `STQ_DB_SCHEMA_EVERY`th paced read.
+// connection's change is read at the latest every `STQ_DB_SCHEMA_EVERY`th paced read. Its statements' bytes, which it
+// counts by walking every one kept, are read again so too: marked stale by one prepared or finalized, and what one
+// kept grows by as it runs (a long value bound, a plan made again) read at the latest with the schema.
 #define STQ_DB_MEM_EVERY 64u
 #define STQ_DB_SCHEMA_EVERY 64u
 static int64_t g_db_mem_bytes[STQ_MAX_DBS];
@@ -916,6 +923,8 @@ static int64_t g_db_schema_bytes[STQ_MAX_DBS];
 static uint32_t g_db_schema_stale[STQ_MAX_DBS];
 // Set while its schema was let go of and not seen read again (`stq_db_rest`).
 static uint32_t g_db_rested[STQ_MAX_DBS];
+static int64_t g_db_stmt_bytes[STQ_MAX_DBS];
+static uint32_t g_db_stmt_stale[STQ_MAX_DBS];
 static int64_t g_db_mem_peak_bytes = 0;
 
 static int64_t encode_handle(uint32_t slot, uint32_t gen) {
@@ -975,28 +984,28 @@ static sqlite3_stmt *lookup_stmt(int64_t h) {
     return STQ_LOAD(g_stmts[slot].ptr);
 }
 
-// What `db` (in `slot`, held by the calling thread) holds now, kept for `stq_db_memory_used`: its schema's bytes
-// read again where `schema` is set or they were marked stale, else as last read.
-static void stq_refresh_db_mem(int32_t slot, sqlite3 *db, int schema) {
+static int64_t stq_db_bytes(sqlite3 *db, int op) {
     int cur = 0, hi = 0;
-    if (schema || STQ_LOAD(g_db_schema_stale[slot]) != 0u) {
+    return sqlite3_db_status(db, op, &cur, &hi, 0) == 0 && cur > 0 ? cur : 0;
+}
+
+// What `db` (in `slot`, held by the calling thread) holds now, kept for `stq_db_memory_used`: its schema's and its
+// statements' bytes read again where `whole` is set or they were marked stale, else as last read.
+static void stq_refresh_db_mem(int32_t slot, sqlite3 *db, int whole) {
+    if (whole || STQ_LOAD(g_db_schema_stale[slot]) != 0u) {
         STQ_STORE(g_db_schema_stale[slot], 0u);
-        int64_t n = sqlite3_db_status(db, STQ_DBSTATUS_SCHEMA_USED, &cur, &hi, 0) == 0 && cur > 0 ? cur : 0;
-        STQ_STORE(g_db_schema_bytes[slot], n);
+        STQ_STORE(g_db_schema_bytes[slot], stq_db_bytes(db, STQ_DBSTATUS_SCHEMA_USED));
     }
-    int64_t sum = STQ_LOAD(g_db_schema_bytes[slot]);
-    static const int ops[2] = {STQ_DBSTATUS_CACHE_USED, STQ_DBSTATUS_STMT_USED};
-    for (int i = 0; i < 2; i++) {
-        if (sqlite3_db_status(db, ops[i], &cur, &hi, 0) == 0 && cur > 0) {
-            sum += cur;
-        }
+    if (whole || STQ_LOAD(g_db_stmt_stale[slot]) != 0u) {
+        STQ_STORE(g_db_stmt_stale[slot], 0u);
+        STQ_STORE(g_db_stmt_bytes[slot], stq_db_bytes(db, STQ_DBSTATUS_STMT_USED));
     }
-    STQ_STORE(g_db_mem_bytes[slot], sum);
+    STQ_STORE(g_db_mem_bytes[slot], STQ_LOAD(g_db_schema_bytes[slot]) + STQ_LOAD(g_db_stmt_bytes[slot]) + stq_db_bytes(db, STQ_DBSTATUS_CACHE_USED));
 }
 
 // A statement run on `db` (in `slot`, the calling thread's): its bytes read again on the first and every
-// `STQ_DB_MEM_EVERY`th, so a hot loop pays the walk of its statements once in that many (its schema's: above, marked
-// stale where `ddl` says the statement may have changed it).
+// `STQ_DB_MEM_EVERY`th (its schema's and statements': above, the schema's marked stale where `ddl` says the statement
+// may have changed it).
 static void stq_tick_db_mem(int32_t slot, sqlite3 *db, int ddl) {
     if (ddl) {
         STQ_STORE(g_db_schema_stale[slot], 1u);
@@ -1585,8 +1594,9 @@ int32_t stq_meter_note_exec(int64_t db_h, int32_t idx, int64_t steps, int64_t us
     return 0;
 }
 
-// A table's sums merged into the closed connections' and zeroed (the connection closing).
-static void meter_close(int32_t slot) {
+// A table's sums merged into the closed connections' and zeroed (the connection closing, or let go of: `closed` 0, where
+// SQLite counts on in the misses it said, so those seen stay seen).
+static void meter_close(int32_t slot, int closed) {
     stq_meter_t *m = __atomic_load_n(&g_meters[slot], __ATOMIC_ACQUIRE);
     if (m == NULL) {
         return;
@@ -1615,7 +1625,7 @@ static void meter_close(int32_t slot) {
     }
     entry_merge(&g_closed.other, &m->other);
     meter_restart(m);
-    m->misses_seen = 0;
+    if (closed) m->misses_seen = 0;
     stq_unlock(&m->lock);
     stq_unlock(&g_closed_lock);
 }
@@ -2200,6 +2210,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             STQ_STORE(g_db_mem_ticks[i], 0u);
             STQ_STORE(g_db_schema_stale[i], 0u);
             STQ_STORE(g_db_rested[i], 0u);
+            STQ_STORE(g_db_stmt_stale[i], 0u);
             handle = encode_handle(i, gen);
             if (++g_dbs_used > g_dbs_peak) g_dbs_peak = g_dbs_used;
             break;
@@ -2220,6 +2231,53 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         stq_refresh_db_mem(slot_of(handle), db, 1);
     }
     return handle;
+}
+
+// An idle connection let go of by its holder, for another thread to take over (`stq_take_over`) instead of a close: its
+// handle is refused from here on as a closed one's is, and what it is known by from now on is returned (0: not let go
+// of, and its holder closes it: a statement still on it, a transaction open, a budget or stop word held, or an SQLite
+// built for one thread). Its sums are told as a closed one's; what it holds of memory stays counted.
+int64_t stq_let_go(int64_t db_h) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h; // (an app's shell exports neither `sqlite3_threadsafe` nor `sqlite3_next_stmt`)
+    return 0;
+#else
+    uint32_t slot = 0, gen = 0;
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL || !decode_handle(db_h, STQ_MAX_DBS, &slot, &gen) || !sqlite3_get_autocommit(db) ||
+        g_budgets[slot].armed || g_budgets[slot].stop != NULL || sqlite3_threadsafe() == 0 ||
+        sqlite3_next_stmt(db, NULL) != NULL) {
+        return 0;
+    }
+    meter_close((int32_t)slot, 0);
+    uint32_t next = bump_gen(gen);
+    stq_lock(&g_table_lock);
+    STQ_STORE(g_dbs[slot].gen, next);
+    // (its next holder begins with no budget nor word of the last one's, as a connection just opened)
+    memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
+    stq_unlock(&g_table_lock);
+    return encode_handle(slot, next);
+#endif
+}
+
+// The calling thread is the holder from now on of a connection let go of (`stq_let_go`), its handle passed on under a
+// lock both took, waiting `busy_timeout_ms` for another's lock.
+int32_t stq_take_over(int64_t db_h, int32_t busy_timeout_ms) {
+    uint32_t slot = 0, gen = 0;
+    if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
+        return STQ_SQLITE_MISUSE;
+    }
+    int32_t ms = busy_timeout_ms > 0 ? busy_timeout_ms : 0;
+    sqlite3 *db = NULL;
+    stq_lock(&g_table_lock);
+    if (STQ_LOAD(g_dbs[slot].ptr) != NULL && STQ_LOAD(g_dbs[slot].gen) == gen) {
+        db = STQ_LOAD(g_dbs[slot].ptr);
+        STQ_OWNER_SET(g_dbs[slot]);
+        STQ_STORE(g_dbs[slot].busy_timeout_ms, ms);
+    }
+    stq_unlock(&g_table_lock);
+    // (SQLite is called with the table's lock let go of)
+    return db != NULL ? (int32_t)sqlite3_busy_timeout(db, (int)ms) : STQ_SQLITE_MISUSE;
 }
 
 // The handle tables' use (`what`: 0 connections now, 1 most at once, 2 statements now, 3 most at once): GET /status.
@@ -2260,6 +2318,22 @@ int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable) {
 #endif
 }
 
+int32_t stq_set_qpsg(int64_t db_h, int32_t enable) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    (void)enable;
+    return 1; // The app does not expose sqlite3_db_config (bundled 3.51.3).
+#else
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) return STQ_SQLITE_MISUSE;
+    int mode = enable ? 1 : 0;
+    int out = 0;
+    int rc = sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_ENABLE_QPSG, mode, &out);
+    if (rc != 0) return (int32_t)rc;
+    return out == mode ? 0 : 1; // SQLITE_ERROR
+#endif
+}
+
 int32_t stq_close(int64_t db_h) {
     uint32_t slot = 0, gen = 0;
     if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
@@ -2271,7 +2345,7 @@ int32_t stq_close(int64_t db_h) {
     if (lookup_db(db_h, NULL) == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    meter_close((int32_t)slot);
+    meter_close((int32_t)slot, 1);
     sqlite3 *db = NULL;
 #ifndef _WIN32
     int stamp_tracked = 0;
@@ -2295,6 +2369,7 @@ int32_t stq_close(int64_t db_h) {
         STQ_STORE(g_dbs[slot].busy_timeout_ms, 0);
         STQ_STORE(g_db_mem_bytes[slot], (int64_t)0);
         STQ_STORE(g_db_schema_bytes[slot], (int64_t)0);
+        STQ_STORE(g_db_stmt_bytes[slot], (int64_t)0);
         memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
         g_dbs_used--;
     }
@@ -2497,6 +2572,7 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
         }
         return 0;
     }
+    STQ_STORE(g_db_stmt_stale[slot_of(db_h)], 1u);
     if (out_rc != NULL) {
         *out_rc = 0;
     }
@@ -2509,10 +2585,12 @@ int32_t stq_finalize(int64_t stmt_h) {
         return STQ_SQLITE_MISUSE;
     }
     sqlite3_stmt *stmt = NULL;
+    int64_t db_h = 0;
     stq_lock(&g_table_lock);
     if (STQ_LOAD(g_stmts[slot].ptr) != NULL && STQ_LOAD(g_stmts[slot].gen) == gen) {
         STQ_OWNER_CHECK_AT(g_stmts[slot], stmt_h);
         stmt = STQ_LOAD(g_stmts[slot].ptr);
+        db_h = STQ_LOAD(g_stmts[slot].db);
         STQ_STORE(g_stmts[slot].gen, bump_gen(gen));
         STQ_STORE(g_stmts[slot].ptr, (sqlite3_stmt *)NULL);
         g_stmts_used--;
@@ -2520,6 +2598,10 @@ int32_t stq_finalize(int64_t stmt_h) {
     stq_unlock(&g_table_lock);
     if (stmt == NULL) {
         return STQ_SQLITE_MISUSE;
+    }
+    // (the connection it was prepared on, by its handle: one closed since, its slot another's, is not marked)
+    if (decode_handle(db_h, STQ_MAX_DBS, &slot, &gen) && STQ_LOAD(g_dbs[slot].gen) == gen) {
+        STQ_STORE(g_db_stmt_stale[slot], 1u);
     }
     return (int32_t)sqlite3_finalize(stmt);
 }

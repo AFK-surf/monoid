@@ -20,7 +20,7 @@ let HANDED_MARGIN_MS : Int64 = 3600000L
 let CLAUDE_USABLE_MARGIN_MS : Int64 = 300000L
 
 // Why a start of a local Claude login waits: its login is being read on the wait pool (`claude_login`).
-// (said only here, by `take_login`, and by what parks on it: never a failure anyone reads, `claude_handed_test`)
+// (said only here, by `take_login`, and by what parks on it: never a failure anyone reads)
 // What a read the wait pool did not make says (`ClaudeHandedJob::refuse`): nothing kept of it.
 let CLAUDE_LOGIN_UNREAD : String = "the Claude login was not read"
 
@@ -49,19 +49,6 @@ fn local_claude_login(w : World, data : String, profile : String) -> Option[(Str
     return Some((if machine { claude_machine_dir(w) } else { home_of_profile(data, p) }, machine))
   }
   None
-}
-
-// Whether a profile's own login (its file) is due a renewal before it is handed: one that renews (a refresh token)
-// lasting less than the hour. The machine's (perhaps the Keychain's) is read on the pool, so always looked at there.
-fn claude_handed_due(dir : String, machine : Bool, now : Int64) -> Bool {
-  if machine { return true }
-  let raw = match station_sys::read_file_strict(dir + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => return false }
-  let oauth = match base_codec::json_parse(raw) { Ok(j) => prop(j, "claudeAiOauth"); Err(_) => return false }
-  if field(oauth, "refreshToken") == "" || field(oauth, "accessToken") == "" { return false }
-  match prop(oauth, "expiresAt") {
-    Num(n, _) if n == n.floor() => n.to_int64() - now <= HANDED_MARGIN_MS
-    _ => false
-  }
 }
 
 // What a process of a local Claude login is started with: its token (None: none to give) and whether it is renewed as
@@ -325,7 +312,7 @@ fn kimi_waiting_core(owner : TurnOwner, profile : String, home : String, base : 
   match owner.failover.kimi_asked.get(profile) { Some(at) if now - at < KIMI_ASK_AGAIN_MS => return false; _ => () }
   match owner.failover.waits {
     Some(pool) => {
-      let job = KimiHandedJob::{ profile: profile, home: home, base: base, box: owner.box, stop: owner.stop }
+      let job = KimiHandedJob::{ data: owner.data, profile: profile, home: home, base: base, box: owner.box, stop: owner.stop }
       if !pool.submit(Job::KimiHanded(job)) { return false }
       owner.failover.kimi_asked.set(profile, now)
       owner.failover.kimi_renewing.set(profile, true)
@@ -476,7 +463,7 @@ fn Borrowing::drop_parked_of(self : Borrowing, key : String) -> Unit {
 // bound to it); a retry, compaction or resume asked is let go of, as all that is kept for a login is (none of it is
 // kept on disk).
 fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int64, release : (host_runtime::Mailbox[String]) -> Unit) -> Unit {
-  for item in borrow_items(owner, BORROW_AUTO_RESUME_QUEUE) {
+  for item in borrow_items(owner, BorrowQueueKind::AutoResume) {
     borrow_forget(owner, item.key)
     manual_resume_notice(None, db, owner, item.key, item.turn, at)
   }
@@ -487,7 +474,7 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
     if queue.get(key) is Some(info) && info.turn == "" && info.queued_auto is Some(ResumeWake(_, _, _, _, restart)) && restart != "" {
       let _ = queue.remove(key)
       owner.release_slot(key)
-      borrow_drop_resume(owner.slot_key(key))
+      owner.retries.drop_borrow_resume(key)
       manual_resume_notice(None, db, owner, key, restart, at)
     }
   }
@@ -523,6 +510,7 @@ fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String
 // stopped, from its login on; one failing (its login refused, its launch not made) ends as a launch failing ends
 // (`settle`, as runner_copies.pion `handle_runner_ready`'s).
 fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : Option[String], settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  if owner.leaving() { return }
   for key in ready_login_starts(owner, profile) {
     let st = match owner.failover.login_starts.get(key) { Some(start) => start; None => continue }
     let _ = owner.failover.login_starts.remove(key)

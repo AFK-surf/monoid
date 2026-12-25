@@ -1443,7 +1443,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       spent=fn(opt) { goes || choose_is_spent(opt, asked, runtime) }, runs=fn(opt) { !choose_cannot_run(uninstalled, false, opt) }, away~)
   } else { (borrow, base_codec::Json::Null) }
   out.push(("borrow", borrow_said))
-  if !present::cj_none(stay) { out.push(("stay", stay)) }
+  if !present::cj_none(stay) { out.push(("stay", choose_stay_said(stay, value, base_codec::json_obj(draft_fields)))) }
   out.push(("combos", choose_combo_views(used_combos)))
   if pins.length() > 0 { out.push(("pins", choose_combo_views(pins))) }
   out.push(("liked", base_codec::json_arr(liked)))

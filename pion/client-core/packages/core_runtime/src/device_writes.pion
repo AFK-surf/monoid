@@ -22,10 +22,12 @@ struct DeviceWrites {
   mut prefs_marked : Bool
   mut consent : Option[sync::ReportsConsent]
   gens : Map[String, Int]
+  /// Those told once what is held of a key is written, or that it could not be (`queue_k`).
+  told : Map[String, Array[(Result[Unit, String]) -> Unit]]
 }
 
 fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
-  let writes = DeviceWrites::{ on_conn_seq_floor_done: None, deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), prefs_marked: false, consent: None, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new() }
+  let writes = DeviceWrites::{ on_conn_seq_floor_done: None, deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), prefs_marked: false, consent: None, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new(), told: Map::new() }
   sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
     if op != "storage.set" && op != "storage.delete" { return None }
     let key = match base_codec::json_get(args, "key") {
@@ -34,7 +36,7 @@ fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
     }
     if op == "storage.delete" && !key.starts_with("credential/") && key != "login" { return None }
     match key {
-      "login" | "notify" | "device/prefs" | "device/changelog" | "device/choice" | "device/chat_ref" | "device/drive_place" | "device/verified" | "device/keys" | "device/auth" | "device/conn_seq_floor" => ()
+      "login" | "notify" | "device/prefs" | "device/changelog" | "device/choice" | "device/chat_ref" | "device/drive_place" | "device/verified" | "device/keys" | "device/auth" | "device/conn_seq_floor" | "handover/give" | "handover/take" => ()
       _ => if !(op == "storage.set" && (key.starts_with("db-damaged/") || key.starts_with("former-imported/"))) && !(op == "storage.delete" && key.starts_with("credential/")) { return None }
     }
     writes.pending.set(id, key)
@@ -56,6 +58,20 @@ fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
 // Preferences and reading positions may answer as soon as accepted. Serialize whole-table snapshots
 // for each key so that a slow write can never replace a newer one.
 fn DeviceWrites::queue(self : DeviceWrites, sh : shell::Shell, key : String, doc : base_codec::Json) -> Unit {
+  let _ = self.queue_gen(sh, key, doc)
+}
+
+/// `doc` written under `key`, `k` told once it is, or a newer one of the key in its place, or that neither could be: what
+/// failed is kept to write by nobody, its asker holding what stands.
+fn DeviceWrites::queue_k(self : DeviceWrites, sh : shell::Shell, key : String, doc : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
+  if self.closed {
+    k(Err("closed"))
+    return
+  }
+  match self.told.get(key) {
+    Some(ks) => ks.push(k)
+    None => self.told.set(key, [k])
+  }
   let _ = self.queue_gen(sh, key, doc)
 }
 
@@ -105,10 +121,13 @@ fn DeviceWrites::start(self : DeviceWrites, sh : shell::Shell, key : String) -> 
           None => ()
         }
       }
+      let told = self.told.get(key).unwrap_or([])
+      self.told.remove(key)
       match result {
-        Err(_) => if !self.closed && self.gens.get(key).unwrap_or(0) == gen { self.dirty.set(key, doc) }
+        Err(_) => if told.length() == 0 && !self.closed && self.gens.get(key).unwrap_or(0) == gen { self.dirty.set(key, doc) }
         Ok(_) => ()
       }
+      for k in told { k(result) }
     }
   })
 }

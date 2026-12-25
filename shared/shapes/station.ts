@@ -147,12 +147,18 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["uploadMbps", opt("f64"), { doc: "The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it." }],
     ["evictArchivedAfterDays", opt("f64"), { doc: "Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive." }],
     ["canCompact", opt("bool"), { doc: "Whether this viewer can request early cleanup of deleted cloud backup content in this workspace." }],
-    ["canEditS3", opt("bool"), { doc: "Whether this viewer may add, change or take out S3 targets: the station's home workspace's owners and admins. Absent from stations before it, and for others." }],
+    ["canEditS3", opt("bool"), { doc: "Whether this viewer may add, change or take out this workspace's own S3 targets: its owners and admins. False from a station that let its home workspace alone do so; absent from stations before that, and for others." }],
+    ["s3Stopped", opt("String"), { said: true, doc: "When this workspace's chats stopped going to the station's S3 targets, those being another workspace's now, as people say it (day and time). Absent where they never did, and once it has a target of its own." }],
+    ["s3Returning", opt("CopyReturning"), { doc: "This workspace's archived chats still only in another workspace's targets, being brought back to the station. Absent once none is." }],
     ["s3Version", opt("String"), { doc: "Snapshot version of the station's S3 backup targets, sent back as expectedS3Version on S3 updates. Absent from older stations." }],
     ["peers", vec("CopyPeerChoice"), { doc: "Other stations in the workspace available as backup targets." }],
     ["s3", vec("CopyS3Target"), { doc: "Configured external R2/S3 backup targets and their sync status." }],
     ["settingsSummary", "String", { doc: "Concise one-line summary of this station's current backup configuration." }],
   ], { doc: "Backup target settings and S3/R2 target states for a station." }),
+  CopyReturning: struct([
+    ["left", "i64", { client: "I54", doc: "How many archived chats are still to come back." }],
+    ["short", opt("i64"), { client: opt("I54"), doc: "The bytes the station's disk lacks for the next, where it waits for room." }],
+  ], { doc: "A workspace's archived chats on their way back from another workspace's S3 targets." }),
   CopyPeerChoice: struct([
     ["station", "String"],
     ["name", "String", { said: true }],
@@ -177,6 +183,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["reason", opt("String")],
     ["statusLine", "String"],
     ["level", "Level"],
+    ["othersHeld", opt("i64"), { client: opt("I54"), doc: "How many archived chats of other workspaces lie only in it: till they are back on the station it can be neither removed nor pointed elsewhere. Absent where none does." }],
   ], { doc: "An external R2/S3 backup target with its formatted sync status." }),
   CopyRetire: struct([
     ["steps", vec("CopyStep"), { doc: "Its steps in their order, a row each: 传文件, 暂停聊天，补传改动, {to} 接收聊天, 移账号 (where its accounts move), 移连接, 完成." }],
@@ -412,6 +419,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["folders", opt("bool"), { doc: "This station accepts personal folder pins." }],
     ["offline", opt("String"), { doc: "Each of its rows is offline, in these words (ChatItem `offline`), and not swiped away: said here once, not on\nthe rows of the `chats` list. Absent while online." }],
     ["updating", opt("bool"), { doc: "Each of its rows is gone for its update (ChatItem `updating`): its second line says `offline` unless it needs\nthe viewer. Absent otherwise." }],
+    ["late", opt("bool"), { doc: "Each of its rows is of a station not back since its update, past what one takes: its second line says `offline`\nunless it needs the viewer, marked as offline. Absent otherwise." }],
     ["reconnecting", opt("String"), { doc: "Each of its rows is marked with its link coming back, in these words (ChatItem `reconnecting`). Absent while\nlinked (and while offline)." }],
   ], { doc: "A station of the chats' list, as its rows read it (the list counts them). Its id, name, state, what it does and\nwhy it is offline (`id`, `name`, `state`, `message`, `cause`, `running`, `doing`) are the core's: the stations' rows\nsay them (StationRow)." }),
   StationTrouble: struct([
@@ -674,9 +682,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot)." }],
   ], { doc: "How this device reaches a station, without its figures: what changes seldom, for the places that name it." }),
   DiagHop: struct([
-    ["kind", "String", { doc: "local_relay | relay_station" }],
     ["status", "String", { doc: "ok | error | warn | wait | unknown" }],
-    ["label", "String", { said: true, doc: "Short segment status word." }],
   ], { doc: "One segment of the three-node connection chain (this device -> relay/cloud -> station)." }),
   DiagWay: struct([
     ["name", "String", { said: true }],
@@ -684,10 +690,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["resultText", "String", { said: true }],
   ], { doc: "One route tried when dialling a station (or this device's status to a relay when no dial attempt is recorded yet)." }),
   StationDiag: struct([
-    ["cause", "String", { doc: "network | unreached | station | lock | updating | error | silent" }],
-    ["summary", "String", { said: true }],
     ["detail", opt("String"), { said: true }],
-    ["lastOnlineText", opt("String"), { said: true }],
     ["cloudStatus", "String", { said: true }],
     ["retryText", opt("String"), { said: true }],
     ["lastNetText", opt("String"), { said: true }],
@@ -703,15 +706,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["path", "String", { doc: "直连, 北京中继 (the relay's name, or 中继 host), or 正在选路." }],
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot). Missing from a core from before." }],
     ["rtt", opt("NetFigure")],
-    ["rttHistory", vec("f64"), { doc: "Round trips over the last minute, oldest first, in milliseconds." }],
     ["down", "String", { doc: "Bytes a second now, each way: 1.4 MB/s." }],
     ["up", "String"],
     ["total", "String", { doc: "What went over it today on this device: 今天共 ↓ 212 MB · ↑ 9.6 MB (a core from before: 本次共, since it opened)." }],
-    ["downTotal", opt("String"), { doc: "The same each way: 212 MB. Missing from a core from before." }],
-    ["upTotal", opt("String")],
     ["loss", opt("NetFigure"), { doc: "Packets lost over the last minute, when some were." }],
-    ["measured", opt("NetMeasured"), { doc: "The way through each relay as last measured, once it was (natively and in the browser: the mesh). Missing from\na core from before." }],
-    ["lan", vec("String"), { default: true, doc: "Where the station said it is on its LAN (`ip:port`): the desktop app sends there to tell\nwhether macOS lets it reach them (Local Network)." }],
     ["hub", opt("bool"), { doc: "True when the primary station link goes via a Hub rather than directly over P2P (iroh)." }],
     ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
@@ -727,8 +725,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["refused", opt("HubRefused"), { doc: "Why the Hub last refused or ended a connection of this device, until it lets one in (while `online`: one that was to replace the link on a new token); none where it did not." }],
     ["routedStations", "u32", { doc: "How many of the workspace's stations the Hub reaches now." }],
     ["routedStationIds", vec("String"), { default: true, doc: "Their addresses (`<workspace>/<station>`, as the stations list names them), in order." }],
-    ["connectorsAvailable", "bool", { default: true, doc: "The Hub runs connects for this workspace." }],
-    ["connectsCount", "u32", { default: true, doc: "How many connects the Hub runs for this workspace." }],
   ], { doc: "The workspace's Monoid Hub as a row of its own on the stations list and its own page (the `hub` view): one\nlink carries every station of the workspace, so its round trip is told here once, not on each station's row." }),
   NetP2pVia: words(["direct", "relay", "choosing", "standby"]),
   StationNetP2p: struct([
@@ -738,16 +734,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["rtt", opt("NetFigure"), { doc: "Round trip on the P2P link, when known." }],
     ["loss", opt("NetFigure"), { doc: "Packets lost on the P2P link over the last minute, when some were." }],
   ], { doc: "P2P (iroh) link metrics beside a Hub connection, used by remote desktop and station detail latency display." }),
-  NetMeasured: struct([
-    ["measuring", "bool"],
-    ["relays", vec("NetRelay")],
-    ["moved", opt("String"), { doc: "The relay the connection moved to as they were measured (its name), if it did." }],
-  ], { doc: "A station's ways through each relay as last measured, and whether they are being measured again." }),
-  NetRelay: struct([
-    ["name", "String", { doc: "What still.fail calls it (北京), or its host." }],
-    ["rtt", opt("NetFigure")],
-    ["current", "bool", { doc: "The connection goes through it now." }],
-  ], { doc: "The way through one relay: its round trip, or none if it was not reached in time." }),
   NetFigure: struct([
     ["text", "String"],
     ["level", "Level"],
@@ -766,10 +752,11 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["count", "String", { said: true, doc: "Of every module's items, done of total." }],
     ["note", "String", { said: true, doc: "What stands out, the worst first (1 项失败 · 2 项已停 · 迁移中 · 聊天「…」); none where nothing does." }],
     ["allThere", "bool", { doc: "All of it there: the page offers taking the station out of the workspace in 全部迁移's place." }],
-    ["allMove", opt("MoveAll"), { doc: "Its first card's 全部迁移 and its confirmation; none with nothing left to move, no target, no right, or while a turn runs." }],
-    ["allBack", opt("MoveAll"), { doc: "Its ⋯'s 全部迁回 and its confirmation; none with nothing there or while a turn runs." }],
+    ["allMove", opt("String"), { said: true, doc: "What its first card's move of everything confirms: how many, with how many cannot move (of the items read); none with nothing left to move, no target, no right, or while a turn runs." }],
+    ["allBack", opt("String"), { said: true, doc: "What its ⋯'s move of everything back confirms: how many; none with nothing there or while a turn runs." }],
     ["modules", vec("MoveModule"), { doc: "Its modules that have items, in the order their needs make." }],
     ["nothing", "String", { said: true, doc: "Every module empty: the one line its card says then (none otherwise)." }],
+    ["fullOnly", "bool", { default: true, doc: "Its station is too old for a light move: a chat of it goes with its files or not at all." }],
     ["size", opt("MoveSize"), { doc: "What moving the chat asked (`item`) takes; none where its station does not say." }],
   ], { doc: "What of a station moves to another, module by module (the `stationMove` topic: move.ts, of the station's GET /move)." }),
   MoveSize: struct([
@@ -782,14 +769,13 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["name", "String", { said: true }],
     ["free", "String", { said: true, doc: "Its room on disk, in words (none: not said)." }],
     ["why", "String", { said: true, doc: "Why it cannot be chosen now and what makes it one, in words (offline, too old, moving off\nthere); none: it can." }],
+    ["light", opt("String"), { said: true, doc: "Why the chat asked (`item`) cannot go there light now, in words (no account there runs its model, its\nquota used up, too old to take one), only where it cannot." }],
   ]),
   MoveNow: struct([
+    ["module", "String"],
+    ["line", "String", { said: true, doc: "Its module, its label and how far it is, in a line." }],
     ["paused", opt("bool")], // The current file transfer is paused.
     ["held", opt("bool")], // The sender holds the chat for the final switch.
-    ["module", "String"],
-    ["item", "String"],
-    ["line", "String", { said: true, doc: "Its module, its label and how far it is, in a line." }],
-    ["progress", opt("MoveProgress")],
     ["stopping", "bool", { doc: "Asked to stop (`move.stop`): ends after the item under way." }],
   ]),
   MoveProgress: struct([
@@ -797,26 +783,16 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["total", "f64"],
     ["text", "String", { said: true, doc: "How far, in its unit (bytes as bytes)." }],
   ]),
-  MoveAll: struct([
-    ["n", "i64", { client: "I54" }],
-    ["title", "String", { said: true, doc: "Its confirmation's, naming the station." }],
-    ["text", "String", { said: true, doc: "Its confirmation's count, with how many cannot move (of the items read) on the same line." }],
-  ]),
   MoveModule: struct([
     ["id", "String", { doc: "accounts | connects | repos | vault | settings | chats | jobs: in this order (move.ts MODULES), one unknown after them" }],
     ["needs", vec("String"), { doc: "The modules it needs moved first, by their ids (the page names them, as it names the module by its id)." }],
-    ["done", "i64", { client: "I54" }],
-    ["total", "i64", { client: "I54" }],
     ["count", "String", { said: true, doc: "Done of total." }],
-    ["mark", "String", { doc: "moving | failed | stopped | \"\": what of it is not as it should be." }],
-    ["markText", "String", { said: true }],
     ["opens", "bool", { doc: "Its items open by themselves: something of it moving, failed or stopped." }],
     ["action", "String", { doc: "move | back | \"\": its action at its first line (迁移, 迁回); none while a turn runs." }],
     ["items", vec("MoveItem"), { doc: "Of the module asked alone (the topic's `module`), as many as its `limit`." }],
     ["more", "bool", { doc: "Its list goes on past them (a larger `limit` asks more)." }],
   ]),
   MoveItem: struct([
-    ["paused", opt("bool")], // The current file transfer is paused.
     ["id", "String"],
     ["label", "String", { said: true }],
     ["state", "String", { doc: "here | moving | there | failed | stopped | cannot" }],

@@ -160,6 +160,8 @@ fn collect_pending_rows(
   email_u16 : Array[Int],
   locked : Bool,
   now_sec : Int64,
+  library : String,
+  emails : Array[String],
 ) -> Result[(Array[String], Bool), sql_db::SqlError] {
   let run = fn(s : sql_db::Db) -> Result[(Array[String], Bool), sql_db::SqlError] {
     let idx_ok = pending_table_done(s, "SELECT done FROM vault_pending_backfill WHERE ws = ?", ws)?
@@ -188,7 +190,13 @@ fn collect_pending_rows(
       for r in rs { selected.set(row_text(r, "id"), row_text(r, "body")) }
     }
     add(s.all(PENDING_OWN_SQL, [text(ws), text(email_lc)])?)
+    if library != "" && library != email_lc { add(s.all(PENDING_OWN_SQL, [text(ws), text(library)])?) }
     add(s.all(PENDING_CROSS_OWN_SQL, [text(ws), text(email_lc)])?)
+    for e in emails {
+      if e == email_lc { continue }
+      if e != library { add(s.all(PENDING_OWN_SQL, [text(ws), text(e)])?) }
+      add(s.all(PENDING_CROSS_OWN_SQL, [text(ws), text(e)])?)
+    }
     if locked {
       add(s.all(PENDING_MEMBER_SQL, [text(ws), text(sub_str)])?)
     }
@@ -217,9 +225,8 @@ fn collect_pending_rows(
 
 fn pending_session_ended(db : sql_db::Db, has_sessions : Bool, session : String) -> Bool {
   if !has_sessions || session == "" { return false }
-  match db.first("SELECT archived_at FROM sessions WHERE key = ?", [text(session)]) {
-    Ok(Some(r)) => match r.get("archived_at") { Some(Num(_, _)) => true; _ => false }
-    Ok(None) => true
+  match station_store::session_is_live_here(db, session) {
+    Ok(live) => !live
     Err(_) => false
   }
 }
@@ -412,18 +419,27 @@ fn decides_jval(
   locked : Bool,
   cache : Map[String, Bool],
   db : sql_db::Db,
+  library_u16 : Option[Array[Int]] = None,
+  kept_for : Option[KeptFor] = None,
 ) -> Bool {
   let vault_u16 = jval_str_units(r.get("vault"))
   let is_plain = js_json::units_eq(vault_u16, js_json::utf16_units("plain"))
   let owner_only = is_plain ||
   jval_truthy(r.get("save")) ||
-  jval_truthy(r.get("describe")) ||
-  jval_truthy(r.get("remove")) ||
   jval_truthy(r.get("browse")) ||
   jval_truthy(r.get("cross"))
   if owner_only {
     let owner_u16 = jval_str_units(r.get("owner"))
-    return owner_u16.length() > 0 && email_lc_u16.length() > 0 && js_json::units_eq(u16_lower(owner_u16), email_lc_u16)
+    if !is_plain {
+      let account = jval_str_units(r.get("ownerSub"))
+      if account.length() > 0 { return js_json::units_eq(account, sub_u16) }
+      match kept_for {
+        Some(k) => return u16_is_well_formed(owner_u16) && (k.by_email)(jscase::lower(js_json::text(owner_u16)))
+        None => ()
+      }
+    }
+    let own = if is_plain { library_u16.unwrap_or(email_lc_u16) } else { email_lc_u16 }
+    return owner_u16.length() > 0 && own.length() > 0 && js_json::units_eq(u16_lower(owner_u16), own)
   }
   if !locked || !u16_is_well_formed(vault_u16) {
     return false
@@ -433,6 +449,8 @@ fn decides_jval(
   vault_contains_member_u16(db, ws, vid, sub_u16, cache)
 }
 
+// `library`: the name the viewer's plain library stands under (`plain_library_of`), whose requests they decide; none given:
+// their email.
 // Production pending request list with indexed lookup, duplicate/NUL guards,
 // overdue/archived settlement, and exact UTF-16 lone-surrogate identity matching
 // (aligned with station/src/vault/secrets.ts `pending`).
@@ -444,10 +462,13 @@ fn pending_requests_u16_checked(
   locked : Bool,
   now_sec : Int64,
   settled : Option[Array[(String, String)]] = None,
+  library : Option[String] = None,
+  kept_for : Option[KeptFor] = None,
 ) -> Result[(Array[js_json::JValue], Bool), sql_db::SqlError] {
-  let (raw_bodies, was_ready) = collect_pending_rows(db, ws, sub_u16, email_u16, locked, now_sec)?
+  let (raw_bodies, was_ready) = collect_pending_rows(db, ws, sub_u16, email_u16, locked, now_sec, library.unwrap_or(""), match kept_for { Some(k) => k.emails; None => [] })?
   let has_sessions = has_schema_table(db, "sessions")?
   let email_lc_u16 = u16_lower(email_u16)
+  let library_u16 = match library { Some(l) => Some(js_json::utf16_units(l)); None => None }
   let vault_cache : Map[String, Bool] = Map::new()
   let out : Array[js_json::JValue] = []
   for raw in raw_bodies {
@@ -473,7 +494,7 @@ fn pending_requests_u16_checked(
       }
     }
     match live_req {
-      Some(req) if decides_jval(req, ws, sub_u16, email_lc_u16, locked, vault_cache, db) => out.push(req)
+      Some(req) if decides_jval(req, ws, sub_u16, email_lc_u16, locked, vault_cache, db, library_u16=library_u16, kept_for=kept_for) => out.push(req)
       _ => ()
     }
   }
@@ -499,8 +520,10 @@ fn pending_requests_checked(
   locked : Bool,
   now_sec : Int64,
   settled : Option[Array[(String, String)]] = None,
+  library : Option[String] = None,
+  kept_for : Option[KeptFor] = None,
 ) -> Result[(Array[js_json::JValue], Bool), sql_db::SqlError] {
-  pending_requests_u16_checked(db, ws, js_json::utf16_units(m.sub), js_json::utf16_units(m.email), locked, now_sec, settled=settled)
+  pending_requests_u16_checked(db, ws, js_json::utf16_units(m.sub), js_json::utf16_units(m.email), locked, now_sec, settled=settled, library=library, kept_for=kept_for)
 }
 
 fn pending_requests(

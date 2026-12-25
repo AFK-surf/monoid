@@ -21,11 +21,12 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   portable_targets    JSON array of targets for station-host-portable matrix
 
 Modes:
-  --all       Enable every key (workflow_dispatch or git diff fallback).
-  --pr        Pull-request fast tiering: defer heavy upkeep/e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
-  --schedule  Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
-  --main      Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
-  (default)   Scope all keys to the diff (used by merge_group and non-PR branch runs).
+  --all         Enable every key (workflow_dispatch default or git diff fallback).
+  --pr          Pull-request fast tiering: defer heavy upkeep/e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
+  --queue-only  Diff-scoped queue-only suites (workflow_dispatch scope=queue-only): exact merge_group \\ pr complement.
+  --schedule    Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
+  --main        Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
+  (default)     Scope all keys to the diff (used by merge_group and non-PR branch runs).
 """
 from __future__ import annotations
 
@@ -199,6 +200,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/cross-engine-move-items.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
+    "pion/station-host/tests/e2e/cross-engine-writes-once.test.ts",
     "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
     "pion/station-host/tests/e2e/launcher-no-node.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
@@ -228,6 +230,9 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/org-oneway-ctrl-relay.test.ts",
     "pion/station-host/tests/e2e/machine-sessions.test.ts",
     "pion/station-host/tests/e2e/rows-parity-compare.test.ts",
+    "pion/station-host/tests/e2e/lock-logins-parity.test.ts",
+    "pion/station-host/tests/e2e/profiles-residual-parity.test.ts",
+    "pion/station-host/tests/r5-astra-regressions.test.mjs",
 })
 
 # The real client core against the host (tests/e2e/core-station.test.ts in station-host-token): the core's own sources,
@@ -311,6 +316,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/vault-plain.test.ts",
     "pion/station-host/tests/e2e/ways-told.test.ts",
     "pion/station-host/tests/e2e/whole-move.test.ts",
+    "pion/station-host/tests/e2e/writes-once-restart.test.ts",
     "pion/station-host/tests/e2e/xshare-caller-transport.test.ts",
     "pion/station-host/tests/e2e/xshare-workspaces.test.ts",
 })
@@ -367,6 +373,18 @@ def _is_workflow_wide(path: str) -> bool:
     )
 
 
+# The static guards' own inputs: launcher-guards-and-harness checks them on every event by LAUNCHER_INPUT (`guards` on
+# `push: main`) and no other job reads them, so they open no group on `push: main`, as plan_paths() opens none on a
+# pull request or in the merge queue. A host or harness test that read them would run on `push: main` alone: the
+# guards stay in station/test/w10-0-station-pion-guards.test.ts.
+GUARD_ONLY_EXACT: tuple[str, ...] = (
+    "scripts/check.sh",
+    "scripts/mesh-base.ts",
+    "scripts/i18n-words.ts",
+    "pion/app/scripts/check-hygiene.sh",
+    "station/test/w10-0-station-pion-guards.test.ts",
+)
+
 # Extra inputs checked on `push: main` beyond branch diff rules (dependencies, lockfiles, actions, native helpers,
 # and guard scripts). Unmapped non-doc paths also fail open to all work keys on `push: main`.
 MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
@@ -388,8 +406,8 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "pion/plugin_sdk/examples/provider_stt_stream_demo/manifest.json",
       "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"),
      ("host_unit", "host_upkeep", "host_e2e")),
-    (("scripts/check.sh", "scripts/mesh-base.ts", "scripts/i18n-words.ts"),
-     ("test_harness", "host_unit")),
+    (GUARD_ONLY_EXACT,
+     ()),
     (("scripts/gen-pion-i18n.mjs", "scripts/git-history.sh", "scripts/git-sparse-expand.sh"),
      ("main_unit",)),
     (("scripts/station-bundle.sh",),
@@ -397,14 +415,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("scripts/delta.ts", "scripts/delta-fast.c", "scripts/release-sign.ts",
       "scripts/release-included.ts", "scripts/changelog.ts"),
      ("host_e2e",)),
-    (("station/test/w10-0-station-pion-guards.test.ts",),
-     ("test_harness",)),
     (("scripts/ci-timeouts.py",),
      ("main_unit",)),
     (("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"),
      ("host_portable_x64", "host_token")),
-    (("pion/app/scripts/check-hygiene.sh",),
-     ("host_unit", "test_harness")),
     (("pion/app/native/",),
      ("host_unit", "host_token")),
     (("pion/station-host/tests/ci-tap-suites.mjs", "pion/station-host/tests/ci-tap-suites.json"),
@@ -590,7 +604,16 @@ UPKEEP_CONTRACTS = (
 LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
 
 
-def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
+def plan_paths(
+    paths: list[str],
+    force_all: bool = False,
+    pr: bool = False,
+    queue_only: bool = False,
+) -> dict[str, bool]:
+    if force_all and (pr or queue_only):
+        raise ValueError("force_all cannot be combined with pr or queue_only")
+    if pr and queue_only:
+        raise ValueError("pr and queue_only are mutually exclusive")
     if force_all:
         return {k: True for k in ALL_BOOL_KEYS}
 
@@ -837,6 +860,10 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out["host_engines"] = False
             if out["c_shims"]:
                 out["c_shims"] = False
+
+    if queue_only:
+        pr_out = plan_paths(paths, pr=True)
+        return {k: out[k] and not pr_out[k] for k in ALL_BOOL_KEYS}
 
     return out
 
@@ -1314,9 +1341,9 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/ci-time.ts",
     "scripts/crash-symbols.ts",
     "scripts/deployed-marker.py",
+    "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
-    "scripts/pion-station-uncalled.allow",
     "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
@@ -1336,7 +1363,10 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/gen-usage-cache-pion.ts",
     "scripts/git-history.test.mjs",
     "scripts/git-sparse-expand.test.mjs",
+    "scripts/host-sessions-guards.sh",
+    "scripts/host-sessions-made-with.sh",
     "scripts/github-ci-wait-test.sh",
+    "scripts/helper-tests.ts",
     "scripts/helper-version.ts",
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
@@ -1362,6 +1392,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/pion-station-words.allow",
     "scripts/pion-tui-words.allow",
     "scripts/pion-ui-words.allow",
+    "scripts/pipeline-closure.rb",
     "scripts/plan-covers.ts",
     "scripts/plan-inline-guards.sh",
     "scripts/plan-job.sh",
@@ -2360,10 +2391,12 @@ def _emit_result(res: dict[str, bool]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--all", action="store_true", help="Enable every job including c-sys-shims")
-    ap.add_argument("--pr", action="store_true", help="Pull-request fast tiering (defer heavy e2e/portable/rows-parity/c-shims unless directly touched)")
-    ap.add_argument("--main", action="store_true", help="Plan a push to main using merge_group/PR tree evidence, main baseline, and 4h CAS freshness")
-    ap.add_argument("--schedule", action="store_true", help="Daily idle skip: skip if a full-pass main run succeeded at HEAD within 5 days")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--all", action="store_true", help="Enable every job including c-sys-shims")
+    mode.add_argument("--pr", action="store_true", help="Pull-request fast tiering (defer heavy e2e/portable/rows-parity/c-shims unless directly touched)")
+    mode.add_argument("--queue-only", action="store_true", help="Diff-scoped queue-only suites (skip PR-covered unit/upkeep/harness/launcher-guards jobs)")
+    mode.add_argument("--main", action="store_true", help="Plan a push to main using merge_group/PR tree evidence, main baseline, and 4h CAS freshness")
+    mode.add_argument("--schedule", action="store_true", help="Daily idle skip: skip if a full-pass main run succeeded at HEAD within 5 days")
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin")
     args = ap.parse_args(argv)
 
@@ -2390,8 +2423,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     paths = [] if args.all else read_paths_from_stream(args.nul)
-    res = plan_paths(paths, force_all=args.all, pr=args.pr)
-    res["launcher_guards"] = args.all or res["test_harness"] or any(LAUNCHER_INPUT.match(p) for p in paths)
+    res = plan_paths(paths, force_all=args.all, pr=args.pr, queue_only=args.queue_only)
+    res["host_linux_bin_cache"] = False
+    res["launcher_guards"] = (
+        False
+        if args.queue_only
+        else (args.all or res["test_harness"] or any(LAUNCHER_INPUT.match(p) for p in paths))
+    )
     _emit_result(res)
     return 0
 

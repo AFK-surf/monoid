@@ -631,6 +631,10 @@ pub struct ApplyFrameResult {
   /// The station's membership token and when it expires (seconds), as the cloud gives it (`{ type: "membership",
   /// token, expires_at }`, cloud/src/grants.ts; Node `station/src/cloud/presence.ts:833-839`).
   pub membership_token : Option[(String, Int64)]
+  /// Rig revocation mailbox frames on the `stillfail` presence WebSocket (`rig_revoke.put.ack`, `rig_revoke`, `rig_revoke.batch`).
+  pub rig_revoke_ack : Option[base_codec::Json]
+  pub rig_revoke_push : Option[base_codec::Json]
+  pub rig_revoke_batch : Option[base_codec::Json]
 }
 
 fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
@@ -649,6 +653,9 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     person_whole: None,
     relay_token: None,
     membership_token: None,
+    rig_revoke_ack: None,
+    rig_revoke_push: None,
+    rig_revoke_batch: None,
   }
 }
 
@@ -1409,6 +1416,12 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     return ApplyFrameResult::{ ..plain_frame_res(out), relay_token: relay_token_of(body) }
   } else if typ == "membership" && provider_eq(store.provider(), Provider::Stillfail) {
     return ApplyFrameResult::{ ..plain_frame_res(out), membership_token: membership_token_of(body) }
+  } else if typ == "rig_revoke.put.ack" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{ ..plain_frame_res(out), rig_revoke_ack: Some(body) }
+  } else if typ == "rig_revoke" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{ ..plain_frame_res(out), rig_revoke_push: Some(body) }
+  } else if typ == "rig_revoke.batch" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{ ..plain_frame_res(out), rig_revoke_batch: Some(body) }
   }
   plain_frame_res(out)
 }
@@ -1548,21 +1561,6 @@ pub fn PresenceClient::lapse(self : PresenceClient, rosters_before : Int) -> Uni
   if self.store.rosters_said == rosters_before {
     self.store.reached = false
   }
-}
-
-/// Immediately transition to `PresencePhase::Removed` (e.g. after `cloud.json` hot-reload
-/// observes `removedAt`), clearing `reached` and `peers_current` and refreshing `last_presence_json`.
-pub fn PresenceClient::mark_removed(self : PresenceClient, now_secs : Int64) -> Unit {
-  self.ws_handle = None
-  self.store.reached = false
-  self.store.peers_current = false
-  self.phase = PresencePhase::Removed
-  self.last_presence_json = format_presence_json(
-    false,
-    now_secs,
-    Some("removed from its workspace; enroll it again to bring it back"),
-    conflict=false,
-  )
 }
 
 /// Handle an unexpected HTTP status during WebSocket upgrade (e.g. 404 = station removed).

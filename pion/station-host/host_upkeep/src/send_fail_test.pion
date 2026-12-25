@@ -1,0 +1,36 @@
+// A file sent again from its start (replica/sending.ts `AskAgain`): opened anew, once more and no more.
+import "base_codec"
+import "station_sys"
+
+// A sender of files none of whose failures is to be sent again (`SendFail`), of one that says only why.
+fn sent_plain(send : (base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, String]) -> ((base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, SendFail]) {
+  fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, SendFail] {
+    match send(req, f) { Ok(a) => Ok(a); Err(e) => Err(send_failed(e)) }
+  }
+}
+
+test "send-again: a file to a station without packs goes once more from its start where its connection was gone, and no more" (w : World) {
+  station_sys::set_world(w)
+  let base = sp_tmp("again")
+  let path = base + "/a.bin"
+  let hash = sp_write(path, "one two three".to_bytes())
+  let entry = PackEntry::{ hash: hash, path: path, size: 13L }
+  // `fails`: how many of its requests met the connection gone; what was read of the file by each, and the outcome.
+  let run = fn(fails : Int, again : Bool) -> (Array[String], String) {
+    let read : Array[String] = []
+    let ask = fn(req : base_codec::Json, _raw : Option[String]) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("lacking", jget(req, "hashes"))])) }
+    let ask_file = fn(_req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, SendFail] {
+      read.push(match f.pread(0L, 64L) { Ok(b) => b.to_string(); Err(rc) => "closed " + rc.to_string() })
+      let _ = f.close()
+      if read.length() <= fails { Err(SendFail::{ words: "gone " + read.length().to_string(), again: again }) } else { Ok(base_codec::json_obj([])) }
+    }
+    let end = match send_pack_batch(base, [entry], true, ask, ask_file) { Ok(took) => "took " + took.length().to_string(); Err(e) => e }
+    (read, end)
+  }
+  let whole = "one two three"
+  debug_assert(run(0, true) == ([whole], "took 1"), "sent once")
+  debug_assert(run(1, true) == ([whole, whole], "took 1"), "its file opened anew and sent whole again")
+  debug_assert(run(2, true) == ([whole, whole], "gone 2"), "no third time: why the last did not go")
+  debug_assert(run(1, false) == ([whole], "gone 1"), "a failure of another kind is not sent again")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
+}

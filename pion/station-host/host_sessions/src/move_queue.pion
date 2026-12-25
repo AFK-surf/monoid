@@ -1,0 +1,154 @@
+import "base_codec"
+import "host_http"
+import "host_shim"
+import "host_upkeep"
+
+// Chats people asked to move while another move is under way: the mover runs one turn at a time, so each waits here, in
+// the order asked, and begins as the turn before it ends. One waiting is said moving (`queued`) and may be taken out.
+
+pub struct QueuedMove {
+  data : String
+  ws : String
+  item : String
+  to : String
+  to_name : String
+  turn : MoveTurn
+  wait_done : Option[Channel[String]]
+  // What is said of it where the station stops before its turn came.
+  cut : String
+}
+
+let MOVE_QUEUE_MOST : Int = 64
+
+enum QueueTaken { Runs; Waits; Already; Full }
+
+fn queued_key(item : String) -> String { "queued:" + item }
+
+// One-chat move `q` begun now where nothing moves, else kept for its turn: 202 either way. Refused where that chat is
+// moving already, or too many wait. `keys`: every session that goes with it.
+fn MoveHandle::take_or_queue(self : MoveHandle, lang : host_upkeep::Words, q : QueuedMove, keys : Array[String]) -> host_http::Reply {
+  // (the queue's lock is always the first held: a turn ending meanwhile looks at the queue only after this)
+  let taken = self.shown.queued.with_lock(fn(xs) {
+    if self.shown.includes_session(q.item) { return QueueTaken::Already }
+    for x in xs { if x.ws == q.ws && x.item == q.item { return QueueTaken::Already } }
+    if xs.length() == 0 && self.take(q.ws) {
+      self.shown.asked(q.ws,q.to,q.to_name,keys)
+      return QueueTaken::Runs
+    }
+    if xs.length() >= MOVE_QUEUE_MOST { return QueueTaken::Full }
+    xs.push(q)
+    self.shown.asked_at(queued_key(q.item),"queued",q.ws,q.to,q.to_name,keys)
+    QueueTaken::Waits
+  })
+  match taken {
+    Runs => if !self.turns.send(q.turn) {
+      self.release_turn()
+      return move_error(503,"station is stopping")
+    }
+    // (the turn it waits for may have ended before it was kept)
+    Waits => self.start_next()
+    Already => return move_error(409,move_words(lang,"station.move.why.chatHandingAlready",[]))
+    Full => return move_error(409,move_words(lang,"station.move.why.anotherRunning",[]))
+  }
+  move_reply(202,base_codec::json_obj([("ok",base_codec::json_bool(true))]))
+}
+
+// The first chat waiting begun, where no turn is under way. Called as each turn ends.
+fn MoveHandle::start_next(self : MoveHandle) -> Unit {
+  let next = self.shown.queued.with_lock(fn(xs) {
+    if xs.length() == 0 || !self.take(xs[0].ws) { return None }
+    let q = xs.remove(0)
+    self.shown.queue_begins(queued_key(q.item),q.ws)
+    Some(q)
+  })
+  match next {
+    Some(q) => {
+      self.shown.tell()
+      if !self.turns.send(q.turn) {
+        // (the station stops: its chat stays here, and its page says so)
+        chat_failures_record(q.data,q.ws,q.item,q.to,q.cut,host_shim::wall_ms(),to_name=q.to_name)
+        self.release_turn()
+      }
+    }
+    None => ()
+  }
+}
+
+// Chat `item` of `ws` taken out of the queue: false where it waits there no more.
+fn MoveHandle::drop_queued(self : MoveHandle, ws : String, item : String) -> Bool {
+  let dropped = self.shown.queued.with_lock(fn(xs) {
+    for i in 0..<xs.length() {
+      if xs[i].ws == ws && (xs[i].item == item || self.shown.holds(queued_key(xs[i].item),item)) {
+        let q = xs.remove(i)
+        self.shown.end(queued_key(q.item))
+        return Some(q)
+      }
+    }
+    None
+  })
+  match dropped {
+    Some(q) => {
+      match q.wait_done {
+        Some(ch) => {
+          let _ = ch.send(base_codec::json_stringify(base_codec::json_obj([
+            ("done",base_codec::json_arr([])),("refused",base_codec::json_arr([])),("stopped",base_codec::json_arr([named(q.item)])),("failed",base_codec::json_null()),
+          ])))
+        }
+        None => ()
+      }
+      true
+    }
+    None => false
+  }
+}
+
+// All chats waiting in `ws` taken out of the queue: how many were dropped.
+fn MoveHandle::drop_queued_ws(self : MoveHandle, ws : String) -> Int {
+  let dropped = self.shown.queued.with_lock(fn(xs) {
+    let gone : Array[QueuedMove] = []
+    let kept : Array[QueuedMove] = []
+    for q in xs {
+      if q.ws == ws {
+        self.shown.end(queued_key(q.item))
+        gone.push(q)
+      } else {
+        kept.push(q)
+      }
+    }
+    if gone.length() > 0 {
+      xs.clear()
+      for q in kept { xs.push(q) }
+    }
+    gone.to_imm()
+  })
+  for q in dropped {
+    match q.wait_done {
+      Some(ch) => {
+        let _ = ch.send(base_codec::json_stringify(base_codec::json_obj([
+          ("done",base_codec::json_arr([])),("refused",base_codec::json_arr([])),("stopped",base_codec::json_arr([named(q.item)])),("failed",base_codec::json_null()),
+        ])))
+      }
+      None => ()
+    }
+  }
+  dropped.length()
+}
+
+// Whether `key`, as shown moving, has session `session` going with it.
+fn MovingOut::holds(self : MovingOut, key : String, session : String) -> Bool {
+  self.chats.with_lock(fn(m) { match m.get(key) { Some(c) => c.sessions.contains(session); None => false } })
+}
+
+// The chat waiting as `key` has its turn: said from now on as the one chat asked of a turn of `ws`.
+fn MovingOut::queue_begins(self : MovingOut, key : String, ws : String) -> Unit {
+  self.chats.with_lock(fn(m) {
+    match m.get(key) {
+      Some(c) => {
+        let _ = m.remove(key)
+        c.stage = "begin"
+        m.set("asked:" + ws,c)
+      }
+      None => ()
+    }
+  })
+}

@@ -67,7 +67,7 @@ test "runtime: fonts, filesTabs, drivePlace, shareIn and preset answered, told a
   sess.core.choose.touched = true
   let _ = drain_and_emit(sess)
   let preset = emitted_text()
-  rdp_must(preset.contains("\"id\":76,\"value\":{\"id\":\"p1\"") && preset.contains("\"mine\":true"), "told as the records come: " + preset)
+  rdp_must(preset.contains("\"id\":76,\"value\":{\"name\":\"Daily\"") && preset.contains("\"whose\":\"alice@example.com\""), "told as the records come: " + preset)
   // the workspace taken away: none of it said of it
   pion_rt_test_emitted_clear()
   read_me(h, sess)

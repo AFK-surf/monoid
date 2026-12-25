@@ -250,7 +250,7 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
   let mut updates = 0
   let mut rotations = 0
 
-  let call_api = fn(method : String, auth : String, params : Array[(String, String)]) -> Result[base_codec::Json, SlackFail] {
+  let call_api = fn(method : String, auth : String, params : Array[(String, String)], _r : Option[Renewal]) -> Result[base_codec::Json, SlackFail] {
     seen.push((method, auth, params))
     if method == "tooling.tokens.rotate" {
       rotations += 1
@@ -278,7 +278,7 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
   }
 
   // 1) First export rotates expiring T1 token, probes T1 (app_not_found), succeeds on T2, persists rotated T1.
-  let m1 = match export_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2") {
+  let m1 = match export_manifest_core(w, scope_id, now, load_cfg, save_tok, call_api, "me", "A2") {
     Ok(m) => m
     Err(e) => panic("export_manifest_core failed: " + slack_error(sap_en(), e))
   }
@@ -300,12 +300,12 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
 
   // 2) Second export uses cached T2 owner directly (1 call, zero extra rotations).
   let before2 = seen.length()
-  let _ = export_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2")
+  let _ = export_manifest_core(w, scope_id, now, load_cfg, save_tok, call_api, "me", "A2")
   debug_assert(seen.length() == before2 + 1 && seen[before2].1 == "fake-t2", "cached owner used in 1 call")
   debug_assert(rotations == 1, "second call did not rotate again")
 
   // 3) Double-checked rotation dedup: second caller seeing already-rotated token skips rotate.
-  match config_token_core(now, load_cfg, save_tok, call_api, "me", "T1") {
+  match config_token_core(w, now, load_cfg, save_tok, call_api, "me", "T1") {
     Ok(tok) => debug_assert(tok == "fake-t1-next", "reuses rotated token")
     Err(e) => panic("config_token_core failed: " + slack_error(sap_en(), e))
   }
@@ -313,7 +313,7 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
 
   // 4) Validate failure on cached owner T2 returns T2's `invalid_manifest` WITHOUT falling through to T1 (`app_not_found`).
   let before_val = seen.length()
-  match edit_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(_m : base_codec::Json) -> Option[base_codec::Json] { Some(jp("{}")) }) {
+  match edit_manifest_core(w, scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(_m : base_codec::Json) -> Option[base_codec::Json] { Some(jp("{}")) }) {
     Err(e) => debug_assert(slack_error(sap_zh(), e) == "manifest 无效：/display_information/name too long", "localized validate error: " + slack_error(sap_zh(), e))
     Ok(_) => panic("expected invalid_manifest error")
   }
@@ -323,22 +323,24 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
 
   // 5) Automatic (with_stop_event) + manual (name: "after") edit_manifest preserve BOTH changes.
   validate_ok = true
-  debug_assert(edit_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(m : base_codec::Json) -> Option[base_codec::Json] { with_stop_event(m) }).is_ok(), "automatic edit ok")
-  debug_assert(edit_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(m : base_codec::Json) -> Option[base_codec::Json] {
+  debug_assert(edit_manifest_core(w, scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(m : base_codec::Json) -> Option[base_codec::Json] { with_stop_event(m) }).is_ok(), "automatic edit ok")
+  debug_assert(edit_manifest_core(w, scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(m : base_codec::Json) -> Option[base_codec::Json] {
     Some(apply_slack_settings(m, jp("{\"name\":\"after\"}")))
   }).is_ok(), "manual edit ok")
   debug_assert(updates == 2, "both edits updated manifest")
   debug_assert(field(at_path(cur_manifest, ["display_information"]), "name") == "after", "manual rename preserved")
   debug_assert(string_items(at_path(cur_manifest, ["settings", "event_subscriptions", "bot_events"])).contains("agent_session_stopped"), "automatic stop event preserved")
 
-  // 6) create_app_core returns (A9, c1, fake-secret).
-  match create_app_core(now, load_cfg, save_tok, call_api, "me", "T2", slack_manifest("ember", None)) {
+  // 6) create_app_core returns (A9, c1, fake-secret), by the token it is given: one call, no other token had for it.
+  let before_make = seen.length()
+  match create_app_core(call_api, "fake-t2", slack_manifest("ember", None)) {
     Ok((aid, cid, csec)) => debug_assert(aid == "A9" && cid == "c1" && csec == "fake-secret", "create_app result")
     Err(e) => panic("create_app_core failed: " + slack_error(sap_en(), e))
   }
+  debug_assert(seen.length() == before_make + 1 && seen[before_make].0 == "apps.manifest.create" && seen[before_make].1 == "fake-t2", "one call, by that token")
 
   // 7) Missing config token / unknown team errors.
-  match export_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "stranger", "A2") {
+  match export_manifest_core(w, scope_id, now, load_cfg, save_tok, call_api, "stranger", "A2") {
     Err(e) => {
       let zh = slack_error(sap_zh(), e)
       let en = slack_error(sap_en(), e)
@@ -346,7 +348,7 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
     }
     Ok(_) => panic("stranger must fail")
   }
-  match create_app_core(now, load_cfg, save_tok, call_api, "me", "T9", jp("{}")) {
+  match config_token_core(w, now, load_cfg, save_tok, call_api, "me", "T9") {
     Err(e) => debug_assert(slack_error(sap_zh(), e) == "此 Slack 工作区没有配置 token", "unknown team error: " + slack_error(sap_zh(), e))
     Ok(_) => panic("unknown team must fail")
   }
@@ -354,6 +356,7 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
   // 8) Config save error after rotation propagates instead of silently returning Ok.
   let exp_tokens = jp("[{\"by\":\"me\",\"teamId\":\"T1\",\"accessToken\":\"old\",\"refreshToken\":\"refresh-one-shot\",\"expiresAt\":" + (now + 60000L).to_string() + "}]")
   match config_token_core(
+    w,
     now,
     fn() -> base_codec::Json { base_codec::json_obj([("slackConfigTokens", exp_tokens)]) },
     fn(_kept : base_codec::Json) -> Result[Unit, String] { Err("disk full") },
@@ -372,6 +375,7 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
   // PNG-like binary payload including NUL byte (0x00) and high byte (0x89): base64 of [0x89, 0x50, 0x4E, 0x47, 0x00, 0x01].
   let icon_url = "data:image/png;base64,iVBORwAB"
   let icon_err = set_app_icon_core(
+    w,
     sap_en(),
     "https://slack.test/api",
     now,

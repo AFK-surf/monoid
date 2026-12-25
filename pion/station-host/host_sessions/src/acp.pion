@@ -329,6 +329,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               None => ()
             }
           }
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Silent }
           return Err(acp_stalled(stall, why))
         }
         None => ()
@@ -358,7 +359,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           if asked_stop >= 0L || host_runtime::cancelled(stop) { return Err("agent stopped") }
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
-          return Err(if detail != "" { "ACP agent exited (" + detail + ")" } else { "ACP agent exited" })
+          return Err(if detail != "" { ACP_EXITED + " (" + detail + ")" } else { ACP_EXITED })
         }
         Closed => {
           if spec.runtime is Agy && o.stage < 4 {
@@ -370,7 +371,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               None => ()
             }
           }
-          return Err("ACP agent disconnected")
+          return Err(ACP_LINE_LOST)
         }
       }
     }
@@ -635,6 +636,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         state.tracker.session_id = o.session
         state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
         o.publish_id = !o.loading
+        let _ = input.report(Request::AgentOpening(input.key, if o.loading { "load" } else { "new" }))
         if o.loading && !input.report(Request::RuntimeId(input.key,input.turn,if spec.runtime is Acp { p.generic_id } else { o.session })) { finish_chunk(idx,acked); return Err("station stopped") }
         o.stage = 3
       } else if o.stage == 3 {

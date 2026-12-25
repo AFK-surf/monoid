@@ -15,16 +15,18 @@
 import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
+/// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), what is said of monoid.link chats (`typed_link_rooms.pion`), a
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
 /// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog, a connect's
 /// candidates (`typed_changelog.pion`), the connects list and a connect page (`typed_connects.pion`,
-/// `typed_connect.pion`), or a station page and its parts (`typed_station.pion`, `typed_station_parts.pion`).
+/// `typed_connect.pion`), a station page and its parts (`typed_station.pion`, `typed_station_parts.pion`), or an account
+/// handed from still.fail to monoid (`typed_handover.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
   JobLog(TypedJobLogView)
   VaultUses(TypedVaultUsesView)
+  LinkRooms(TypedLinkRoomsView)
   VaultItems(TypedVaultItemsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
@@ -44,8 +46,21 @@ pub enum TypedView {
   ConnectCandidates(TypedConnectCandidatesView)
   Connects(TypedConnectsView)
   Connect(TypedConnectView)
+  ProfilesOverview(TypedProfilesOverviewView)
+  ModelCache(TypedModelCacheView)
+  Fleet(TypedFleetView)
+  StationUpdates(TypedStationUpdates)
+  Presets(TypedPresetsView)
+  Preset(TypedPresetOne)
+  OtherPresets(TypedOtherPresetsView)
+  StationNet(TypedStationNet)
+  StationDiag(TypedStationDiag)
+  Hub(TypedHubView)
+  Doing(TypedDoingView)
+  Downloads(TypedDownloadsView)
   Station(TypedStationView)
   StationPart(TypedStationPartView)
+  Handover(TypedHandoverView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -221,6 +236,7 @@ pub struct TypedStationSaid {
   pub offline : Option[String]
   pub reconnecting : Option[String]
   pub updating : Bool
+  pub late : Bool
 }
 
 /// A chat a restart cut off (sfbase `InterruptedChat`).
@@ -340,6 +356,10 @@ fn bitems(v : Option[base_codec::Json], key : String) -> Array[base_codec::Json]
     Some(base_codec::Json::Arr(a)) => a
     _ => []
   }
+}
+
+fn bfields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  match j { base_codec::Json::Obj(fs) => fs; _ => [] }
 }
 
 fn bis_obj(v : Option[base_codec::Json]) -> Bool {
@@ -865,7 +885,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
   for st in stations {
     let sv = Some(st)
     if bfield(sv, "offline") is Some(_) || bfield(sv, "reconnecting") is Some(_) {
-      said.push(TypedStationSaid::{ station: btext(sv, "station"), offline: bopt_text(sv, "offline"), reconnecting: bopt_text(sv, "reconnecting"), updating: bflag(sv, "updating") })
+      said.push(TypedStationSaid::{ station: btext(sv, "station"), offline: bopt_text(sv, "offline"), reconnecting: bopt_text(sv, "reconnecting"), updating: bflag(sv, "updating"), late: bflag(sv, "late") })
     }
   }
   TypedChatsView::{
@@ -919,15 +939,16 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Chat(x), TypedView::Chat(y)) => typed_chat_same(x, y)
     (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => typed_vault_uses_same(x, y)
+    (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => typed_link_rooms_same(x, y)
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => typed_vault_items_same(x, y)
     (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
-    (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => typed_workload_same(x, y)
-    (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => typed_usage_recap_same(x, y)
-    (TypedView::Usage(x), TypedView::Usage(y)) => typed_usage_same(x, y)
-    (TypedView::WsRecords(x), TypedView::WsRecords(y)) => typed_ws_records_same(x, y)
+    (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
+    (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => x == y
+    (TypedView::Usage(x), TypedView::Usage(y)) => x == y
+    (TypedView::WsRecords(x), TypedView::WsRecords(y)) => x == y
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => typed_notices_same(x, y)
-    (TypedView::StationMove(x), TypedView::StationMove(y)) => typed_station_move_same(x, y)
+    (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
     (TypedView::ChatThings(x), TypedView::ChatThings(y)) => typed_chat_things_same(x, y)
     (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
     (TypedView::Archive(x), TypedView::Archive(y)) => typed_archive_same(x, y)
@@ -935,11 +956,24 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Search(x), TypedView::Search(y)) => typed_search_same(x, y)
     (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
     (TypedView::Changelog(x), TypedView::Changelog(y)) => typed_changelog_same(x, y)
-    (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => typed_connect_candidates_same(x, y)
-    (TypedView::Connects(x), TypedView::Connects(y)) => typed_connects_same(x, y)
-    (TypedView::Connect(x), TypedView::Connect(y)) => typed_connect_same(x, y)
+    (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => x == y
+    (TypedView::Connects(x), TypedView::Connects(y)) => x == y
+    (TypedView::Connect(x), TypedView::Connect(y)) => x == y
+    (TypedView::ProfilesOverview(x), TypedView::ProfilesOverview(y)) => x == y
+    (TypedView::ModelCache(x), TypedView::ModelCache(y)) => x == y
+    (TypedView::Fleet(x), TypedView::Fleet(y)) => x == y
+    (TypedView::StationUpdates(x), TypedView::StationUpdates(y)) => x == y
+    (TypedView::Presets(x), TypedView::Presets(y)) => x == y
+    (TypedView::Preset(x), TypedView::Preset(y)) => x == y
+    (TypedView::OtherPresets(x), TypedView::OtherPresets(y)) => x == y
+    (TypedView::StationNet(x), TypedView::StationNet(y)) => x == y
+    (TypedView::StationDiag(x), TypedView::StationDiag(y)) => x == y
+    (TypedView::Hub(x), TypedView::Hub(y)) => x == y
+    (TypedView::Doing(x), TypedView::Doing(y)) => x == y
+    (TypedView::Downloads(x), TypedView::Downloads(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
+    (TypedView::Handover(x), TypedView::Handover(y)) => typed_handover_same(x, y)
     _ => false
   }
 }

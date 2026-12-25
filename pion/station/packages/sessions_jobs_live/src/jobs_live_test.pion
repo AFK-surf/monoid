@@ -1632,14 +1632,84 @@ fn small_queue_why(started_ago_ms : Double) -> (Int, String) {
 }
 
 test "sessions_jobs_live: small slot is held while a small task runs briefly, freed once it outstays (FB-108 #2)" {
-  // A minute in: the next small task still waits for the slot.
-  let (p1, w1) = small_queue_why(60000.0)
+  // Seconds in: the next small task still waits for the slot.
+  let (p1, w1) = small_queue_why(5000.0)
   assert(p1 == 1)
   assert(w1 == "small")
-  // A day in (a `find ~` hung on macOS held it 29 h): the slot is free, nothing else holds the task back.
-  let (p2, w2) = small_queue_why(86400000.0)
+  // Five minutes in (a push and its CI wait marked small): the slot is free, nothing else holds the task back.
+  let (p2, w2) = small_queue_why(300000.0)
   assert(p2 == 1)
   assert(w2 == "")
+  // A day in (a `find ~` hung on macOS held it 29 h): the same.
+  let (p3, w3) = small_queue_why(86400000.0)
+  assert(p3 == 1)
+  assert(w3 == "")
+}
+
+test "sessions_jobs_live: a small task waiting behind a long one starts by the queue's own look once the slot is free" {
+  let n = FakeNode::new()
+  let jstate = JobsState::new()
+  let jctx = JobsCtx::new(n.host, n.gen, jstate, n.dispatch())
+  let t0 = 100000000.0
+  n.gen.counters.now = t0
+  // (the station's store: each task's start, none while it waits)
+  let ran : Map[String, Double] = Map::new()
+  ran.set("remote_long", t0 - 2000.0)
+  let mut made = false
+  let row = fn(id : String) -> base_codec::Json {
+    let at = ran.get(id)
+    base_codec::json_obj([
+      ("id", sessions_core::jstr(id)),
+      ("sessionKey", sessions_core::jstr("remote:" + id)),
+      ("state", sessions_core::jstr("running")),
+      ("small", sessions_core::jbool(true)),
+      ("screen", sessions_core::jbool(false)),
+      ("queued", sessions_core::jbool(at is None)),
+      ("startedAt", sessions_core::jnum(t0 - 2000.0)),
+      ("ranAt", match at { Some(v) => sessions_core::jnum(v); None => base_codec::json_null() }),
+    ])
+  }
+  let answer = fn(_actor : String, f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+    if f == "node.isDir" { return Ok(sessions_core::jbool(true)) }
+    if f == "store.jobsHeldFull" { return Ok(sessions_core::jbool(false)) }
+    if f == "node.newJob" { made = true; return Ok(row("remote_brief")) }
+    if f == "store.getJob" && !made { return Ok(base_codec::json_null()) }
+    if f == "store.getJob" { return Ok(row(sessions_core::str_of(Some(args[0])).unwrap_or(""))) }
+    if f == "store.remoteQueueJobs" { return Ok(base_codec::json_arr([row("remote_long"), row("remote_brief")])) }
+    if f == "store.now" { return Ok(sessions_core::jnum(n.gen.counters.now)) }
+    if f == "node.pressure" { return Ok(sessions_core::jstr("normal")) }
+    if f == "node.inputIdle" { return Ok(base_codec::json_null()) }
+    if f == "node.spawn" {
+      ran.set(sessions_core::str_of(Some(args[0])).unwrap_or(""), n.gen.counters.now)
+      return Ok(sessions_core::jint(900))
+    }
+    Err("unexpected: " + f)
+  }
+  jctx.handle_call(1.0, "startId", [
+    sessions_core::jstr("remote:remote_brief"),
+    sessions_core::jstr("brief"),
+    sessions_core::jstr("true"),
+    sessions_core::jstr("/tmp"),
+    base_codec::json_null(),
+    sessions_core::jbool(false),
+    sessions_core::jstr("remote_brief"),
+    sessions_core::jbool(true),
+    base_codec::json_obj([("small", sessions_core::jbool(true))]),
+    base_codec::json_null(),
+  ])
+  n.drive_rpcs(answer)
+  assert(made && !ran.contains("remote_brief"))
+  assert(jstate.why == Some("small"))
+  // Nothing else happens on the station: only the queue's timer runs. The slot is free 30 s after the long task began.
+  while n.gen.counters.now < t0 + 25000.0 {
+    let _ = n.advance_and_fire_due(LOOK_MS, Some(jctx), None)
+    n.drive_rpcs(answer)
+  }
+  assert(!ran.contains("remote_brief"))
+  let _ = n.advance_and_fire_due(LOOK_MS, Some(jctx), None)
+  n.drive_rpcs(answer)
+  assert(ran.get("remote_brief") == Some(t0 + 30000.0))
+  assert(ran.get("remote_long") == Some(t0 - 2000.0))
 }
 
 test "sessions_jobs_live: memorySeen enforces MemoryGate hysteresis before admitting ordinary tasks" {
@@ -1693,9 +1763,10 @@ fn slots_row(id : String, queued : Bool, at : Double, cpus : Int, small : Bool =
 }
 
 // What the queue picks over `line` (as `store.remoteQueueJobs` answers it) at `now`: the job it starts, or why none.
-fn slots_chosen(line : base_codec::Json, now : Double) -> (String, Int) {
+fn slots_chosen(line : base_codec::Json, now : Double, pressure : Option[String] = None) -> (String, Int) {
   let n = FakeNode::new()
   let jstate = JobsState::new()
+  jstate.pressure = pressure
   let jctx = JobsCtx::new(n.host, n.gen, jstate, n.dispatch())
   n.gen.counters.now = now
   let mut said = "-"
@@ -1741,4 +1812,43 @@ test "sessions_jobs_live: task CPU slots said beside the line: small tasks backf
   let small_running = base_codec::json_obj([("jobs", base_codec::json_arr([slots_row("s", false, now - 1000.0, 1, small=true), slots_row("big", true, now - 30000.0, 4)])), ("cpuSlots", sessions_core::jnum(4.0))])
   let (s5, _) = slots_chosen(small_running, now)
   assert(s5 == "start big")
+}
+
+test "sessions_jobs_live: under memory pressure long small tasks do not pile up" {
+  let now = 100000000.0
+  let line = fn(long : Int) -> base_codec::Json {
+    let rows = [slots_row("next", true, now - 1000.0, 1, small=true)]
+    for i in 0..<long { rows.push(slots_row("long" + i.to_string(), false, now - 60000.0 * (i + 1).to_double(), 1, small=true)) }
+    base_codec::json_arr(rows)
+  }
+  let (two, _) = slots_chosen(line(2), now, pressure=Some("high"))
+  assert(two == "start next")
+  // (three run already: the next one waits for the memory, not for the slot)
+  let (three, _) = slots_chosen(line(3), now, pressure=Some("high"))
+  assert(three == "wait memory")
+  let (eased, _) = slots_chosen(line(3), now, pressure=Some("normal"))
+  assert(eased == "start next")
+  // (about to run out: none, whatever runs)
+  let (critical, _) = slots_chosen(line(0), now, pressure=Some("critical"))
+  assert(critical == "wait memory")
+}
+
+test "sessions_jobs_live: a small task past its slot takes a task CPU slot, and holds no task back for good" {
+  let now = 100000000.0
+  let chosen = fn(rows : Array[base_codec::Json], slots : Int) -> String {
+    slots_chosen(base_codec::json_obj([("jobs", base_codec::json_arr(rows)), ("cpuSlots", sessions_core::jint(slots))]), now).0
+  }
+  let brief = slots_row("brief", false, now - 5000.0, 1, small=true)
+  let long = slots_row("long", false, now - 600000.0, 1, small=true)
+  let big = slots_row("big", true, now - 4000.0, 2)
+  let plain = slots_row("plain", true, now - 3000.0, 1)
+  assert(chosen([brief, big], 2) == "start big")
+  assert(chosen([long, big], 2) == "wait cpu_slots")
+  // (what it leaves free is still backfilled)
+  assert(chosen([long, big, plain], 2) == "start plain")
+  // (a big task that waited its time is held for: a small one past its slot is not waited for, however long it runs)
+  let due = slots_row("due", true, now - admit::BACKFILL_HOLD_MS, 2)
+  assert(chosen([long, due, plain], 2) == "start due")
+  // (what an ordinary task holds is)
+  assert(chosen([slots_row("build", false, now - 600000.0, 1), due, plain], 2) == "wait cpu_slots")
 }

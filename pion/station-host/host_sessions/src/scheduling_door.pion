@@ -19,7 +19,6 @@ let SCHED_POLICY_BODY_MOST : Int = 262144
 let SCHED_STATION_BODY_MOST : Int = 65536
 let SCHED_EVAL_BODY_MOST : Int = 524288
 let SCHED_SIMULATE_MOST : Int = 100
-let SCHED_EPOCH_END : String = "the scheduling policy's epoch is at its end: no write can follow it"
 
 fn sched_reply(status : Int, fields : Array[(String,base_codec::Json)]) -> host_http::Reply {
   reply(status,base_codec::json_stringify(base_codec::json_obj(fields)))
@@ -63,7 +62,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
 fn sched_policy_get(db : sql_db::Db, ask : SettingsAsk, shadow : SchedShadow) -> host_http::Reply {
   if !sched_member(ask.viewer) { return said(403,"the scheduling policy belongs to a workspace") }
   match sched_policy_read(db,ask.viewer.workspace) {
-    Ok(p) => sched_reply(200,sched_policy_fields(p,shadow.stats(ask.viewer.workspace,p.mark()),None))
+    Ok(p) => sched_reply(200,sched_policy_fields(p,shadow.stats(ask.viewer.workspace,p.mark()),None,sched_manager(ask.viewer)))
     Err(e) => said(500,e)
   }
 }
@@ -75,12 +74,13 @@ fn Remoting::sched_policy_route(self : Remoting, w : World, owner : TurnOwner, a
   let ws = a.viewer.workspace
   let kept = match sched_policy_read(self.db,ws) { Ok(p) if sched_member(a.viewer) && p.by_default() => p; _ => return SettingsAnswered(sched_policy_get(self.db,a,self.sched.shadow)) }
   let stats = self.sched.shadow.stats(ws,kept.mark())
+  let can_edit = sched_manager(a.viewer)
   let (here,_) = sched_here(owner.data)
   let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
   let connects = sched_default_connects(w,owner.data,cfg,ws,here)
   self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
     let listed = match rows { Ok(rs) => rs; Err(_) => [sched_here_row(here,cfg)] }
-    let r = sched_reply(200,sched_policy_fields(kept,stats,Some(sched_default_policy_of(listed,cfg,connects))))
+    let r = sched_reply(200,sched_policy_fields(kept,stats,Some(sched_default_policy_of(listed,cfg,connects)),can_edit))
     ask.answer(r.status,"application/json",r.body)
   })
   SettingsLater
@@ -124,15 +124,7 @@ fn sched_policy_put(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -
   let stale = fn(was : SchedPolicy) -> Bool {
     (match expected { Some(e) => e != was.epoch; None => false }) || (match expected_hash { Some(h) => h != was.hash; None => false })
   }
-  let kept = db.tx_err(fn(t : sql_db::Db) -> Result[(SchedPolicy,SchedPolicy),String] {
-    let was = sched_policy_read(t,ws)?
-    if stale(was) { return Ok((was,was)) }
-    // (the same policy again keeps its epoch: nothing to tell)
-    if was.hash == hash { return Ok((was,was)) }
-    if was.epoch >= 9007199254740991L { return Err(SCHED_EPOCH_END) }
-    let now = SchedPolicy::{epoch:was.epoch + 1L,hash:hash,text:text}
-    match sched_policy_keep(t,ws,now) { Ok(_) => Ok((was,now)); Err(e) => Err("cannot save the scheduling policy: " + e.message) }
-  },fn(e : sql_db::SqlError) -> String { "cannot save the scheduling policy: " + e.message })
+  let kept = db.tx_err(fn(t : sql_db::Db) -> Result[(SchedPolicy,SchedPolicy),String] { sched_policy_write_in_tx(t,ws,hash,text,stale) },fn(e : sql_db::SqlError) -> String { "cannot save the scheduling policy: " + e.message })
   match kept {
     Err(e) => (said(if e == SCHED_EPOCH_END { 409 } else { 500 },e),false)
     Ok((was,now)) => {
@@ -276,7 +268,7 @@ fn sched_eval_refused(policy : base_codec::Json, body : base_codec::Json, simula
 }
 
 // Every decision this host makes goes through one of two ways (`sched_static_gate_test`): off the sessions actor,
-// `sched_decide_with_plugins`, with the workspace's schedule plugins where they were loaded on that thread and, for a
+// `sched_decide_with_plugins` (`sched_decide_read` for many over one world), with the workspace's schedule plugins where they were loaded on that thread and, for a
 // live world alone, their live schedule signals; on the sessions actor, `sched_decide_actor_soft`, which runs no Wasm
 // and only adds the live signals it was handed (read from memory). A world a member gave is decided with no signal,
 // so the same input gives the same bytes on every end.
@@ -284,6 +276,20 @@ fn sched_eval_refused(policy : base_codec::Json, body : base_codec::Json, simula
 // One decision off the actor; the policy, the world, the time and the seed as sched_core takes them.
 fn sched_decide_with_plugins(plugins : Option[host_plugins::SchedPlugins], live : Bool, given : Array[(String,form::Json)], request : base_codec::Json) -> base_codec::Json {
   sched_decide_core(plugins,match plugins { Some(p) if live => p.soft; _ => [] },given,request)
+}
+
+// A world as `sched_decide_read` takes it for a live decision: read once, the plugins' live signals added.
+fn sched_read_world(plugins : Option[host_plugins::SchedPlugins], world : base_codec::Json) -> sched_core::ReadWorld {
+  let given = station_rules_bridge::base_to_form(world)
+  sched_core::read_world(match plugins { Some(p) if p.soft.length() > 0 => sched_soft_world(given,p.soft); _ => given })
+}
+
+// `sched_decide_with_plugins` over a policy and a world read already, for one job that asks many requests of the same
+// ones: its answer as sched_core says it.
+fn sched_decide_read(plugins : Option[host_plugins::SchedPlugins], under : sched_core::ReadPolicy, over : sched_core::ReadWorld, request : base_codec::Json, now_ms : Int64) -> form::Json {
+  let asked = station_rules_bridge::base_to_form(request)
+  let now = now_ms.to_double()
+  match plugins { Some(p) => p.decide_read(under,over,asked,now); None => sched_core::decide_read(under,over,asked,now,"",sched_core::no_hooks()) }
 }
 
 // One decision on the sessions actor: pion/sched alone, the live signals `soft` added to its world.

@@ -60,6 +60,22 @@ test("an external link is offered to the desktop app, never opened there unasked
   });
   assert.equal(invite.desktopUrl, null);
   assert.equal(invite.offerUrl, "monoid://invite#tok1");
+
+  // a monoid.link chat's link: its key stays after the "#", all the way to the app of the page's own channel
+  const join = planLinkHandoff({
+    href: "https://app.monoid.zone/join#made-up-key",
+    hostname: "app.monoid.zone",
+    pathname: "/join",
+    search: "",
+    hash: "#made-up-key",
+    beta: true,
+    initial: true,
+    webdriver: false,
+    userAgent: DESKTOP_UA,
+    linkOpens: null,
+  });
+  assert.equal(join.desktopUrl, null);
+  assert.equal(join.offerUrl, "monoid-beta://join#made-up-key");
 });
 
 test("the offer once taken, this browser hands links over at once", () => {
@@ -194,6 +210,8 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
   assert.equal(isAppLinkPath("/o/ws1/st1/s-c1"), true);
   assert.equal(isAppLinkPath("/w/ws1/s/st1/chats/c1"), true);
   assert.equal(isAppLinkPath("/invite"), true);
+  assert.equal(isAppLinkPath("/join"), true);
+  assert.equal(isAppLinkPath("/joining"), false);
   assert.equal(isAppLinkPath("/"), false);
 
   const root = planLinkHandoff({

@@ -10,6 +10,8 @@ import "js_json"
 import "station_cloud"
 import "station_sys"
 
+extern "C" fn hn_http_full_err(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_len : Ptr, body_out_len : Ptr, out_err : Ptr, out_err_cap : Int) -> Ptr
+
 let LOG_BACKOFF_MAX_MS : Int64 = 30000L
 
 enum LogWorkerCmd {
@@ -189,6 +191,11 @@ pub fn post_cloud_logs_with(
     Some(base_codec::Json::Str(s)) if s != "" => s
     _ => return LogSendResult::Retryable("cloud origin missing")
   }
+  // (the cloud checks the signature over the origin it is asked at)
+  let to = match spec.provider {
+    station_cloud::Provider::Stillfail => station_cloud::telemetry_origin(origin)
+    _ => strip_trailing_slashes(origin)
+  }
   let secret_raw = match station_sys::read_file_strict(data + "/mesh/secret.key") {
     Ok(b) => b
     Err(_) => return LogSendResult::Retryable("secret.key not found")
@@ -199,7 +206,7 @@ pub fn post_cloud_logs_with(
   }
   let ts = now_ms / 1000L
   let prefix = if tele.prefixes.length() > 0 { tele.prefixes[0] } else { "stillfail" }
-  let hdrs = match station_cloud::signed_post_headers(origin, station, prefix + "-station-telemetry-v1", body, ts, key) {
+  let hdrs = match station_cloud::signed_post_headers(to, station, prefix + "-station-telemetry-v1", body, ts, key) {
     Ok(h) => h
     Err(e) => return LogSendResult::Retryable(e)
   }
@@ -207,7 +214,7 @@ pub fn post_cloud_logs_with(
   for kv in hdrs {
     sb.write_string(kv.0 + ": " + kv.1 + "\n")
   }
-  let url = strip_trailing_slashes(origin) + logs_path
+  let url = to + logs_path
   match send(url, sb.to_string(), body) {
     Ok(status) if status >= 200 && status < 300 => LogSendResult::Sent
     Ok(status) if status >= 400 && status < 500 && status != 429 => {
@@ -233,7 +240,9 @@ fn post_cloud_logs_http_cancel(
     if wake < 0 { return Err("cannot watch log export cancellation") }
     let payload = payload_str.to_bytes()
     let out = ptr_alloc(12L)
-    let raw = hn_http_full(
+    let err_cap = 512
+    let err_buf = ptr_alloc(err_cap.to_int64())
+    let raw = hn_http_full_err(
       "POST".as_cstr(),
       url.as_cstr(),
       headers.as_cstr(),
@@ -245,18 +254,27 @@ fn post_cloud_logs_http_cancel(
       out,
       ptr_offset(out, 4L),
       ptr_offset(out, 8L),
+      err_buf,
+      err_cap,
     )
     let _ = payload.length()
     host_runtime::unsubscribe(w, stop, wake)
+    let why = if ptr_is_null(raw) { gc_read_cstr(err_buf, err_cap).trim() } else { "" }
+    ptr_free(err_buf)
     if ptr_is_null(raw) {
       ptr_free(out)
-      return Err(if host_runtime::cancelled(stop) { "shutdown budget exceeded" } else { "still.fail cloud unreachable" })
+      return Err(if host_runtime::cancelled(stop) { "shutdown budget exceeded" } else { cloud_unreachable(why) })
     }
     let status = ptr_read_i32(out, 0L)
     ptr_free(out)
     ptr_free(raw)
     Ok(status)
   })
+}
+
+// Why the control plane was not reached, the transport's own words after it (log-export.ts `describeError`).
+fn cloud_unreachable(why : String) -> String {
+  if why == "" { "still.fail cloud unreachable" } else { "still.fail cloud unreachable: " + why } // brand: a line of the log export, as Node says it
 }
 
 // A send that failed is said at most once in LOG_SAY_FAILED_MS, stamped when the send ended: one that waited out the
@@ -267,7 +285,7 @@ fn say_not_sent(h : LogExportHandle, at : Int64, err : String) -> Unit {
   if should_say { h.said_failed.set(at) }
   h.said_failed.unlock()
   if should_say {
-    host_mesh::write_stderr_raw(js_json::format_iso_ms(at) + "  WARN telemetry: the station's log not sent error=" + err + "\n")
+    host_mesh::write_stderr_raw(js_json::format_iso_ms(at) + "  WARN telemetry: the station's log not sent error=" + scrub_log_text(err, h.home) + "\n")
   }
 }
 
@@ -379,7 +397,7 @@ pub fn drain_handle_with(
     })
     if batch.length() == 0 {
       // Then what earlier processes could not send; never in a stop's own budget.
-      return mono_deadline_ms > 0L || h.resend_unsent(now_ms, send)
+      return mono_deadline_ms > 0L || h.resend_unsent(station, now_ms, send)
     }
 
     let now = now_ms()

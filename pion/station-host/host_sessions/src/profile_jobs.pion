@@ -17,8 +17,9 @@ enum ProfileWork {
   NewToken(String,String)
   // A token pasted over profile `id`'s login (its home).
   GiveToken(String,String,String)
-  // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's); the login's generation as asked.
-  Check(String,String,Bool,Int64,String,String,Bool)
+  // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's); the login's generation as asked;
+  // `background` (last Bool) skips `/api/oauth/account/settings` when Grove is already known disabled/backed-off.
+  Check(String,String,Bool,Int64,String,String,Bool,Bool)
   // Both forms carry the previous check and permission to retry decision discovery separately from recheck.
   CheckAny(String,String,Bool,Int64,String,String,Bool)
   // Person-initiated check (`POST /profiles/:id/check` with `byPerson: true`): starts/retries served model servers.
@@ -37,7 +38,8 @@ enum ProfileWork {
   // (profile_id, home, machine, login_gen). Runs off-actor on WaitPool.
   VerifyOutsideRestricted(String,String,Bool,Int64)
   // Copy `id`'s check and allowance asked of its host (or local quota refresh); ticket, logical login generation, recheck flag, restricted reason.
-  AskHost(String,Bool,Int64,Int64,Bool,String)
+  // Last: whether a Codex one's allowance is read first with the login lent here (codex_lent_quota.pion).
+  AskHost(String,Bool,Int64,Int64,Bool,String,LentRead)
   // Profile `id` shared or not: the request's body, who asked.
   Share(String,String,String)
   // A skill of the agents' shared or not: its name, the request's body.
@@ -59,7 +61,7 @@ enum ProfileWork {
   ScanRenewKimis(Int64,String)
   // Interactive HTTP/OAuth device-code login steps (Console, Kimi, Copilot, Cursor).
   LoginDeviceStart(String,Int64,String,String,host_runtime::CancelToken,Option[String])
-  LoginPoll(String,Int64,String,String,String,String,String,String,String,host_runtime::CancelToken,Option[String])
+  LoginPoll(String,Int64,String,String,String,String,String,String,String,String,host_runtime::CancelToken,Option[String])
   LoginFinish(String,Int64,String,String,String,Bool,String,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate,Option[String])
   // Short-lived Codex access token minted for a member (`POST /profiles/:id/codex-token`):
   // (profile_id, profile_json, viewer_workspace, force_refresh).
@@ -255,8 +257,8 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
         Err(e) => self.refused(500,e)
       }
     }
-    Check(id,home,then,ticket,generation,prev_check_json,rediscover_decision) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
-      let c0 = claude_subscription_check(w,self.stop,self.data,home,profile_id=id)
+    Check(id,home,then,ticket,generation,prev_check_json,rediscover_decision,background) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
+      let c0 = claude_subscription_check(w,self.stop,self.data,home,profile_id=id,skip_grove_if_known=background)
       match config_profile(w,self.data,id) {
         Some(prof) => attach_decision_to_check(w,self.stop,self.data,prof,c0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
         None => c0
@@ -303,7 +305,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
       }
       self.told(OutsideRestrictedVerified(id,login_gen,kind,reason))
     }
-    AskHost(id,as_check,ticket,login_gen,recheck,restricted) => {
+    AskHost(id,as_check,ticket,login_gen,recheck,restricted,own) => {
       // If `id` is a local (non-borrowed) hosted profile (e.g. triggered by host `share.quotaReset`), refresh its local quota.
       if !as_check && restricted == "" {
         match config_profile(w,self.data,id) {
@@ -314,6 +316,10 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
             }
             self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,p)),ticket,login_gen))
             return
+          }
+          Some(p) if !(own is LentRead::Host) && field(p,"runtime") == "codex" && field(prop(p,"access"),"kind") == "subscription" => match lent_codex_quota(w,self.stop,self.data,self.share,p,host_upkeep::config_lang(w,self.data),anew=own is LentRead::Anew) {
+            Some(q) => { self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(q),ticket,login_gen)); return }
+            None => ()
           }
           _ => ()
         }
@@ -396,9 +402,8 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
         Ok(j) => string_items(j)
         Err(_) => []
       }
-      let http_fn = interactive_http_fn(w, self.stop)
       let env_base = env_get(w, "STILLFAIL_KIMI_AUTH_API").unwrap_or("")
-      let results = run_scan_renew_kimis_with(self.data, if env_base != "" { kimi_strip_slash(env_base) } else { "" }, now_ms, skip_ids, http_fn)
+      let results = run_scan_renew_kimis_with(self.data, if env_base != "" { kimi_strip_slash(env_base) } else { "" }, now_ms, skip_ids, fn(id) { kimi_renewal_http_fn(w, self.stop, self.data, id) })
       let arr : Array[base_codec::Json] = []
       for item in results {
         arr.push(base_codec::json_obj([
@@ -412,18 +417,18 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
     LoginDeviceStart(id,run_id,provider,home,login_cancel,proxy_url) => {
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, "") {
-        Some(kind) => match run_interactive_device_start(w, login_cancel, kind, home, proxy_url=proxy_url) {
+        Some(kind) => match run_interactive_device_start(w, login_cancel, kind, self.data, home, proxy_url=proxy_url) {
           Ok((g, dev_id, auth_base)) => self.told(LoginDeviceStarted(id, run_id, Ok((g.device_code, g.user_code, g.url, g.expires_in_ms, g.interval_ms, dev_id, auth_base))))
           Err(e) => self.told(LoginDeviceStarted(id, run_id, Err(e)))
         }
         None => self.told(LoginDeviceStarted(id, run_id, Err("unknown provider " + provider)))
       }
     }
-    LoginPoll(id,run_id,provider,runtime,device_code,device_id,auth_base,cursor_uuid,cursor_verifier,login_cancel,proxy_url) => {
+    LoginPoll(id,run_id,provider,runtime,device_code,device_id,auth_base,cursor_uuid,cursor_verifier,home,login_cancel,proxy_url) => {
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, runtime) {
         Some(kind) => {
-          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, auth_base, cursor_uuid, cursor_verifier, proxy_url=proxy_url)
+          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, auth_base, cursor_uuid, cursor_verifier, self.data, home, proxy_url=proxy_url)
           self.told(LoginPolled(id, run_id, outcome))
         }
         None => self.told(LoginPolled(id, run_id, InteractivePollOutcome::Failed("unknown provider")))

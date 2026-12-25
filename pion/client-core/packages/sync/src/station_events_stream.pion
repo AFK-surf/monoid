@@ -265,6 +265,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       }
       let first = replaced.length()
       let changed_before = changed_chats.length()
+      let updates_before = self.rd.held.updates_of(self.db.id, self.station)
       match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(count) => {
@@ -323,8 +324,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
               _ => ()
             }
           }
+          if (ev_name == "overview" || ev_name == "overview-patch") && (n > 0 || updates_station_state_moved(updates_before, self.rd.held.updates_of(self.db.id, self.station))) {
+            record_overview_updates(ev_name, payload, batch_updates)
+          }
           if n > 0 {
-            record_written_overview_updates(ev_name, payload, batch_updates)
             if trace_sends && !ev_again && (ev_name == "session" || (ev_name == "thread" && (first == replaced.length() || present::cj_arr(appended, "entries").length() > 0))) {
               memory_events.push((if ev_name == "session" { "send-session" } else { "send-thread" }, appended, false))
             }
@@ -515,7 +518,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       for i in 0..<pending_events.length() {
         match pending_events[i] {
           CoreEvent::EntryAdded(_, th, entry, _) => {
-            (self.on_entry_written)(th, entry.n)
+            (self.on_entry_written)(th, entry.n, Some(entry.edits))
           }
           CoreEvent::OverviewChanged(_, cols) => {
             overview_written = true
@@ -544,7 +547,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         Some(seen) if seen[0] => (self.on_memory_event)("moves-current", base_codec::json_null())
         _ => ()
       }
-      self.tell_readings(overview_written)
+      self.tell_readings(overview_written, updates=batch_updates)
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])
       }

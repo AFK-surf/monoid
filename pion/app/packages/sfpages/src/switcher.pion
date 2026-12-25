@@ -175,6 +175,10 @@ fn finder_default_count_scope() -> FinderCountScope {
 
 struct Finder {
   tab_counts : FinderTabCounts
+  /// Each tab's most figures since the field was last empty (finder_keep_room).
+  tab_rooms : FinderTabCounts
+  /// The tab whose results, or whose reading, the list shows.
+  tab_shown : signals::Signal[String]
   mut tab_counts_scope : FinderCountScope
   recent_local : signals::Signal[collections::OrderedMap[String, Array[String]]]
   mut focus_generation : Int
@@ -207,6 +211,8 @@ struct Finder {
   mut late_generation : Int
   mut flush_batch : () -> Unit
   mut enter_ready : () -> Bool
+  // (when the filter was pressed whose reading takes the old results' place, its wait counted from then)
+  mut asked_at : Option[Double]
   mut pending_reset : Option[SearchFilterKey]
   mut pointer_lock : Bool
   mut pointer : (Double, Double)
@@ -260,6 +266,7 @@ pub fn finder_cleared() -> Unit {
   finder_release()
   finder.tab_counts_scope = finder_default_count_scope()
   finder.tab_counts.clear()
+  finder.tab_rooms.clear()
   finder.released.set(false)
   finder.archived.set(true)
   finder.only_here.set(false)
@@ -741,8 +748,8 @@ fn finder_key(line : FindLine) -> String {
 }
 
 ///|
-/// A line's height, as the list first takes it (the theme's: one line, two, a heading, quiet words; `stacked`: who,
-/// where and when under its words, two).
+/// A line's height, as the list first takes it (the theme's: one line, two, a heading, quiet words; `stacked`:
+/// finder_two's).
 fn finder_h(l : FindLine, f : sf::Found, stacked : Bool) -> Double {
   match l {
     FindLine::Head(_) | .RecentHead => f.head_h
@@ -788,25 +795,24 @@ fn FoundGrown::at(f : sf::Found, scale : Double) -> FoundGrown {
 
 ///|
 /// Whether a line says something under its first line (a message its chat, an item its line with the words, a chat the
-/// words found in it; `stacked`: who, where and when under the words of a chat or an item).
+/// words found in it, and who, where and when under the words of each at any width; `stacked`: a command's keys).
 fn finder_two(l : FindLine, stacked : Bool) -> Bool {
   match l {
     .Message(_) => true
-    FindLine::Item(it) => it.text != "" || (stacked && (it.ago != "" || (it.kind != "station" && finder.several && it.station_name != "")))
-    FindLine::Chat(ch) => ch.found is Some(_) || (stacked && (ch.outside != "" || ch.archived || ch.item.hidden == Some(true) || (finder.several && ch.item.station_name != "") || ch.item.ago != ""))
+    FindLine::Item(it) => it.text != "" || it.ago != "" || (it.kind != "station" && finder.several && it.station_name != "")
+    FindLine::Chat(ch) => ch.found is Some(_) || ch.outside != "" || ch.archived || ch.item.hidden == Some(true) || (finder.several && ch.item.station_name != "") || ch.item.ago != ""
     .Command(_, o) => stacked && o.keys != ""
     _ => false
   }
 }
 
 ///|
-/// Narrower than this, a line says who, where and when under its first line (beside where it is, where it says one):
-/// its first line all its words' (a chat's title, the words found), one line or two (as a file's row puts its size and
-/// time under its name narrower than its row_stack_below).
+/// Narrower than this, a command says its keys under its name (as a file's row puts its size and time under its name
+/// narrower than its row_stack_below). What is found says who, where and when under its words at any width.
 // moved to 00_init_order.pion: found_stack_below
 
 ///|
-/// Whether a line in a list `width` wide says who, where and when under its words.
+/// Whether a command in a list `width` wide says its keys under its name.
 pub fn found_stacked(width : Double) -> Bool {
   width < found_stack_below
 }
@@ -938,7 +944,7 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
 /// `idle_chats`. `most()`: as tall as its lines up to so much (⌘K's panel), else the room it is given. A line chosen by
 /// ↑ / ↓ (finder_combobox_node, on what holds its field) or by the pointer over it where the screen has keys, shown so,
 /// opened by Enter or a press (what the frame does as one opens the combobox's `close`: ⌘K closes; the phone's page
-/// stays under the chat). `stacked()`: who, where and when said under a line's words (its list narrow: found_stacked). `at`:
+/// stays under the chat). `stacked()`: a command's keys said under its name (its list narrow: found_stacked). `at`:
 /// where its list stands (a panel's, ⌘K's, as a side column's; the phone's search across the whole screen), its lines
 /// in and rounded so. `foot_in`: room after its last line (⌘K's panel). Each line a block of the list by its key, made
 /// only while it shows (View::scrolls_window), what it shows told it by that key (View::keyed_by). Its list the listbox
@@ -1168,6 +1174,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
     finder.lines.set(ls)
     finder.picks.set(picks)
+    finder.tab_shown.set(key.kind)
     // (the one chosen kept among them)
     let n = picks.length()
     if finder.chosen.untracked() >= n {
@@ -1216,6 +1223,17 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       None => false
     }
   }
+  // Another filter on the same words: the results it was pressed over stay whole till its own are found, never sorted
+  // through first and changed again (the actions are at hand, never waited for). Not found within later_ms, the
+  // reading is said in their place.
+  let switch_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let switch_key : signals::Ref[Option[(Int, SearchFilterKey)]] = signals::ref_new(None)
+  let switch_over = fn() {
+    (switch_cancel.v)()
+    switch_cancel.v = fn() { }
+    switch_key.v = None
+    finder.asked_at = None
+  }
   finder.flush_batch = fn() {
     if finder.released.untracked() { return }
     match batch_pending.v {
@@ -1226,6 +1244,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   finder.enter_ready = fn() {
     if finder.released.untracked() { return false }
     match batch_pending.v {
+      // The rows still shown are those the filter was changed over: Enter means the new filter's, not found yet.
+      None if previous.v is Some(shown) && shown != signals::untracked(filter) => false
       None if last_ready.v => true
       None if collections::arr_get(finder.picks.untracked(),finder.chosen.untracked()) is Some(i) && finder.lines.untracked()[i] is FindLine::Operator(_,_,_) => true
       // The deadline can pass while only the old chats are available.
@@ -1260,8 +1280,22 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   }, fn(rendered) {
     let (gen, key, ready, cmds_done, local_done, ls) = match rendered {
       Some(value) => value
-      None => { cancel(); clear_late(); return }
+      None => { cancel(); switch_over(); clear_late(); return }
     }
+    if ready || (switch_key.v is Some(held) && held != (gen, key)) { switch_over() }
+    if !ready && key.kind != "command" && switch_key.v is None && previous_gen.v == gen && !finder.lines.untracked().is_empty() &&
+    previous.v is Some(before) && before != key && before.query == key.query && key.query != "" {
+      cancel()
+      clear_late()
+      switch_key.v = Some((gen, key))
+      let asked_at = v.cause_at()
+      switch_cancel.v = v.at_moment(asked_at + sf::later_ms, fn() {
+        if finder.released.untracked() || finder.open_gen.untracked() != gen || switch_key.v != Some((gen, key)) { return }
+        finder.asked_at = Some(asked_at)
+        flush(gen, key, false, [FindLine::Wait(sf::t("common.reading"), false)])
+      }, loc="src/sfpages/switcher.pion@stillfail")
+    }
+    if switch_key.v is Some(_) { return }
     if previous_gen.v != gen || previous.v != Some(key) {
       clear_late()
       last_committed_limit.v = finder.kept_of.2
@@ -1420,7 +1454,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
         })
         None => None
       }
-    }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { (if stacked() { theme().found.two_h } else { theme().found.row_h }) + finder_apart(at) }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
+    }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { theme().found.two_h + finder_apart(at) }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
       // A new reply can rebuild unchanged lines. Compare only mounted blocks, and
       // always keep their pick index current. Activation reads the live list.
       let held = signals::computed_by(fn(_) { collections::ordered_map_get_mapkey(of_key.get(), k()) }, same=fn(a, b) {
@@ -1615,11 +1649,12 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
       }
       .Wait(_, false) => {
         sf::style_node(q, fn() { f().wait.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
-        let since = q.cause_at()
+        let since = finder.asked_at.unwrap_or(q.cause_at())
         let ready = sf::waited_past_node(q, fn() { since }, sf::later_ms)
         q.box(fn(line) {
           sf::style_node(line, fn() { ui::style(row=true, gap=.S3) }, loc="src/sfpages/switcher.pion@stillfail")
           line.alpha(.By(fn() { if ready() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          line.says(.By(fn() { Some(view::said(.Status, label=words())) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
           line.box(fn(mark) {
             sf::style_node(mark, fn() { ui::style(w=.S5, h=.S5, align=.ACenter, justify=.JCenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
             sf::spinner_node(mark, size=12.0, loc="src/sfpages/switcher.pion@stillfail") |> ignore
@@ -1644,8 +1679,9 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
 ///|
 /// A line of what was found (found_line's, as nodes) in block `b`, by the key `k()` it shows now, `first` the line it
 /// was made for and `line()` it as it is now: its mark, then what it is, or the words found in it (they bold, stroked
-/// under: @sf.found_words_node), with who, where and when at its first line's end, or under it where `stacked()`; where
-/// it is under that (its chat; an item's line with the words) where it says one. A chat its agent's maker, a message
+/// under: @sf.found_words_node), with who, where and when under it, the time at the end; a command's keys at its line's
+/// end, or under it where `stacked()`; where it is (its chat; an item's line with the words) in that line under it too,
+/// where it says one. A chat its agent's maker, a message
 /// its chat's; a station its mark; something else its kind's icon; a command its icon, its keys at its end; 查看更多 in the link's ink. Chosen (`lit(k())`, where the screen has keys: the pointer over it chooses it too),
 /// on the words' tint; an option of `combo`'s: pressed, rippled and opened as finder_combobox_node opens it.
 /// `several()`: more than one station, so where is said.
@@ -1684,16 +1720,16 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
     }
     collections::arr_filter(all, fn(p) { p != "" })
   }, loc="src/sfpages/switcher.pion@stillfail")
-  // (where the line is narrow, who, where and when under its words, its first line all theirs)
-  let under_meta = fn() { stacked() && parts.get().length() > 0 }
-  let has_under = fn() {
+  // (who, where and when under its words, its first line all theirs; a command's keys only where the line is narrow)
+  let under_meta = fn() { (stacked() || !(first is FindLine::Command(_, _))) && parts.get().length() > 0 }
+  let has_under = signals::computed(fn(_) {
     match now() {
       .Message(_) => true
       FindLine::Item(it) => it.text != ""
       FindLine::Chat(ch) => ch.found is Some(_)
       _ => false
     }
-  }
+  }, loc="src/sfpages/switcher.pion@stillfail")
   let ago = signals::computed(fn(_) {
     match now() {
       FindLine::Chat(ch) => ch.item.ago
@@ -1702,9 +1738,10 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       _ => ""
     }
   }, loc="src/sfpages/switcher.pion@stillfail")
-  // Without a subtitle, the station takes the left column and time alone stays at the trailing edge.
-  let split_time = signals::computed(fn(_) { under_meta() && ago.get() != "" && !has_under() }, loc="src/sfpages/switcher.pion@stillfail")
-  let two = signals::computed(fn(_) { under_meta() || has_under() }, loc="src/sfpages/switcher.pion@stillfail")
+  // Under the words, the time stands alone at the trailing edge and never gives way: a long title or name beside it
+  // is cut, and who and where go first. Without a subtitle, the station takes the left column.
+  let split_time = signals::computed(fn(_) { under_meta() && ago.get() != "" }, loc="src/sfpages/switcher.pion@stillfail")
+  let two = signals::computed(fn(_) { under_meta() || has_under.get() }, loc="src/sfpages/switcher.pion@stillfail")
   let label = fn() {
     match now() {
       .Broaden(_, title) | .Recent(title) => title
@@ -1870,8 +1907,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       }
     }, loc="src/sfpages/switcher.pion@stillfail")
     |> ignore
-    // its words: the first line, and under it where there is one; who, where and when at the first line's end where
-    // the line is wide enough to leave the words theirs, else at the end of the line under it
+    // its words: the first line, and under it where there is one, who, where and when
     row.box(fn(col) {
       sf::style_node(col, fn() { f().column }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
       col.min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
@@ -2017,8 +2053,8 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
           }, loc="src/sfpages/switcher.pion@stillfail")
           _ => ()
         }
-        second.show(at_once=true, under_meta, fn(meta) {
-          meta.grow(.By(fn() { if split_time.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        second.show(at_once=true, fn() { under_meta() && (!has_under.get() || parts.get().length() > (if split_time.get() { 1 } else { 0 })) }, fn(meta) {
+          meta.grow(.By(fn() { if split_time.get() && !has_under.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
           said(meta)
         }, loc="src/sfpages/switcher.pion@stillfail")
         second.show(at_once=true, fn() { split_time.get() }, fn(time) {
@@ -2365,7 +2401,18 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           let chips : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
           sf::chip_tabs_node(row, fn() { sf::t("web-main.switcher.search") }, finder_tabs(), fn() { finder.kind.get() }, fn(k) { finder_reset_page(); finder.kind.set(k); refocus() }, finder_tab_name, fn(c, k, item) {
             let pill_h = fn() { finder_band_height(true) - 12.0 }
+            let words_w = fn(badge : String) {
+              c.words_redone() |> ignore
+              let name = finder_tab_name(k)
+              2.0 * ui::Space::S2_5.px() + sf::node_words_w(if badge == "" { name } else { name + " " + badge }, sf::node_sp(c, sf::theme().t.meta), weight=500)
+            }
+            // (a count's room is kept after the pill, which stands at the tab's start as wide as its own words: neither
+            // the name nor a tab beside it moves as the count comes)
             sf::style_node(c, fn() { ui::style(h=.Fixed(finder_band_height(true)), min_w=if touch() { .S11 } else { .S0 }, justify=.JCenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+            c.width(.By(fn() {
+              let room = finder_tab_room(k)
+              if room == "" { None } else { Some(words_w(room)) }
+            }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
             c.box(fn(face) {
               sf::style_node(face, fn() { ui::style(h=.Fixed(pill_h()), px=.S2_5, justify=.JCenter) }, loc="src/sfpages/switcher.pion@stillfail")
               face.radius(.By(finder_corner), loc="src/sfpages/switcher.pion@stillfail")
@@ -2374,13 +2421,8 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
                 else if item.lit() || c.press_shown() { sf::theme().p.hover }
                 else { 0L }
               }), loc="src/sfpages/switcher.pion@stillfail").edge(.By(fn() { if item.picked() { finder_edge() } else { (0.0, 0L) } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-              let template = signals::computed_by(fn(_) { badge_width_template(finder_tab_badge(k)) }, same=fn(a, b) { a == b }, loc="src/sfpages/switcher.pion@stillfail")
-              face.lays_out_alone().width(.By(fn() {
-                c.words_redone() |> ignore
-                let name = finder_tab_name(k)
-                let badge = if k == "" { "" } else { template.get() }
-                Some(2.0 * ui::Space::S2_5.px() + sf::node_words_w(if badge == "" { name } else { name + " " + badge }, sf::node_sp(c, sf::theme().t.meta), weight=500))
-              }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+              let template = signals::computed_by(fn(_) { badge_zeros(finder_tab_badge(k)) }, same=fn(a, b) { a == b }, loc="src/sfpages/switcher.pion@stillfail")
+              face.lays_out_alone().width(.By(fn() { Some(words_w(if k == "" { "" } else { template.get() })) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
               sf::runs_node(face, fn() {
                 let name = finder_tab_name(k)
                 let badge = finder_tab_badge(k)
@@ -2396,7 +2438,8 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           let reveal = fn(k : String) {
             if collections::ordered_map_get_mapkey(chips, k) is Some(c) && c.alive() { c.tree.show_in_sight(c.id()) }
           }
-          row.reacts(fn() { finder.kind.get() }, reveal, at_start=false)
+          // (a tab pressed at the edge brought whole into sight as the list goes over to it, in the one change)
+          row.reacts(fn() { finder.tab_shown.get() }, reveal, at_start=false)
           row.at_moment(row.cause_at(), fn() { reveal(finder.kind.untracked()) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
         }, loc="src/sfpages/switcher.pion@stillfail")
       }) |> ignore
@@ -2575,22 +2618,50 @@ fn FinderTabCounts::clear(self : FinderTabCounts) -> Unit {
   self.station.set("")
 }
 
-fn finder_tab_badge(k : String) -> String {
+fn FinderTabCounts::of(self : FinderTabCounts, k : String) -> Option[signals::Signal[String]] {
   match k {
-    "chat" => finder.tab_counts.chat.get()
-    "message" => finder.tab_counts.message.get()
-    "file" => finder.tab_counts.file.get()
-    "job" => finder.tab_counts.job.get()
-    "command" => finder.tab_counts.command.get()
-    "member" => finder.tab_counts.member.get()
-    "station" => finder.tab_counts.station.get()
-    _ => ""
+    "chat" => Some(self.chat)
+    "message" => Some(self.message)
+    "file" => Some(self.file)
+    "job" => Some(self.job)
+    "command" => Some(self.command)
+    "member" => Some(self.member)
+    "station" => Some(self.station)
+    _ => None
   }
 }
 
-// Reserve room for a trailing plus while grouped results settle.
-fn badge_width_template(badge : String) -> String {
-  if badge == "" { "" } else if badge.length() <= 2 { "0+" } else if badge.length() == 3 { "00+" } else { "000+" }
+fn finder_tab_badge(k : String) -> String {
+  match finder.tab_counts.of(k) { Some(badge) => badge.get(), None => "" }
+}
+
+/// The figures tab `k` keeps room for beside its name, "" for none: two from the start, with nothing typed or found yet (a
+/// first answer finds 50 at most of a kind; the `+` after them stands in the space before the next tab), three once more
+/// was read. So a count that comes, goes or changes moves no tab beside it. The last tab has none beside it to move: it
+/// keeps room only once it has a count, for the `+` that may come after it.
+fn finder_tab_room(k : String) -> String {
+  let tabs = finder_tabs()
+  if k == "" { return "" }
+  if k == tabs[tabs.length() - 1] {
+    let own = badge_zeros(finder_tab_badge(k), plus=false)
+    return if own == "" { "" } else { own + "+" }
+  }
+  if finder.tab_rooms.of(k) is Some(room) && room.get().length() > 2 { "000" } else { "00" }
+}
+
+/// Keeps each tab's most figures since the field was last empty (finder_tab_room): more letters typed take no room away.
+fn finder_keep_room() -> Unit {
+  for k in finder_tabs() {
+    guard finder.tab_counts.of(k) is Some(badge) && finder.tab_rooms.of(k) is Some(room) else { continue }
+    let need = badge_zeros(badge.untracked(), plus=false)
+    if need.length() > room.untracked().length() { room.set(need) }
+  }
+}
+
+/// A count with a 0 for each of its figures, which are all as wide: its width stays while its figures change.
+fn badge_zeros(badge : String, plus~ : Bool = true) -> String {
+  let more = badge.ends_with("+")
+  "000000000".slice(0, badge.length() - (if more { 1 } else { 0 })) + (if more && plus { "+" } else { "" })
 }
 
 fn finder_badge(n : Int, more : Bool) -> String {
@@ -2610,8 +2681,12 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
     counts.clear()
     finder.tab_counts_scope = scope_key
   }
-  if key.query.trim() == "" { return }
+  if key.query.trim() == "" {
+    finder.tab_rooms.clear()
+    return
+  }
   counts.command.set(finder_badge(commands, false))
+  finder_keep_room()
   if finder.kept_of.1 != key { return }
   let v = match finder.kept.untracked() { Some(result) => result; None => return }
   let all = key.kind == ""
@@ -2643,6 +2718,7 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
   group("job", counts.job)
   group("member", counts.member)
   group("station", counts.station)
+  finder_keep_room()
 }
 
 fn finder_clear_filters() -> Unit {

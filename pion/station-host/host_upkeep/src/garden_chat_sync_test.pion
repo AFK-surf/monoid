@@ -556,7 +556,7 @@ test "garden_chat_sync: JSON /raw base64 adopt, 504 outbox, 404 reset, 429 pause
     gct_must_run(sdb2, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 3, 'message', 'agent', 's-a', 'after-404', 2000)", [])
     sdb2.close()
     mock.with_lock(fn(st) { st.fail_next_raw_404 = true })
-    sync.mark_thread_dirty(1L)
+    sync.mark_rows_dirty([gct_must_json("{\"type\":\"entry\",\"thread\":1}")])
     let ok_404 = gct_wait_until(w, 6000L, fn() -> Bool {
       mock.with_lock(fn(st) {
         let segs = gct_segs_of(st, "ws-a/chat/CHAT/1")
@@ -570,7 +570,7 @@ test "garden_chat_sync: JSON /raw base64 adopt, 504 outbox, 404 reset, 429 pause
     gct_must_run(sdb2b, "UPDATE threads SET cloud_evicted_at = NULL WHERE id = 5", [])
     sdb2b.close()
     mock.with_lock(fn(st) { st.reject_token = "tok1" })
-    sync.mark_thread_dirty(5L)
+    sync.mark_rows_dirty([gct_must_json("{\"type\":\"entry\",\"thread\":5}")])
     let saw_401 = gct_wait_until(w, 2000L, fn() -> Bool {
       mock.with_lock(fn(st) {
         let mut hit = false
@@ -625,7 +625,7 @@ test "garden_chat_sync: JSON /raw base64 adopt, 504 outbox, 404 reset, 429 pause
     // Disconnect stops sync cleanly.
     sync.sync_bindings("ws-a", [])
     let count_after = mock.with_lock(fn(st) { st.reqs.length() })
-    sync.mark_thread_dirty(5L)
+    sync.mark_rows_dirty([gct_must_json("{\"type\":\"entry\",\"thread\":5}")])
     sleep_ms(w, 80) // timer: confirm disconnected sync sends no further HTTP requests.
     debug_assert(mock.with_lock(fn(st) { st.reqs.length() }) == count_after, "no requests after disconnect")
 

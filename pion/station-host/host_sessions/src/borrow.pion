@@ -29,6 +29,8 @@ struct Borrowing {
   lent : Map[String,Result[String,String]]
   // When each came: one not taken within LENT_KEPT_MS is asked again (its chat went another way meanwhile).
   lent_expiry : Map[String,Int64]
+  // How long the host of each waited for the login's renewal before it lent it (none: a host from before).
+  lent_waited : Map[String,Int64]
   // The token last given a process, and when it runs out: what a terminal's process is on (claude_tui_mode.pion).
   lent_given : Map[String,(String,Int64)]
   // The loans asked again under a running app-server and not lent anew (`Ok("")` in `lent`: it goes on with its own).
@@ -68,13 +70,15 @@ struct Borrowing {
   parked : Array[(String,Parked)]
   // Local Claude logins whose read the wait pool, full, did not take: asked again each round (`read_unread`).
   unread : Map[String,(String,Bool)]
+  // What was to be started ahead of a message and waits for its login (warm_waiters.pion).
+  warm_waiters : Map[String,WarmWaiter]
 }
 
 // Fallback timeout for a capped session waiting on `share.slots` so a missed delta never wedges a turn forever.
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_waited:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new(),warm_waiters:Map::new()}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
@@ -285,14 +289,6 @@ fn Borrowing::reconcile_slots(self : Borrowing, owner : TurnOwner) -> Unit {
   self.sync_local_active(owner)
 }
 
-fn Borrowing::remote_active(self : Borrowing, w : World, data : String, profile_id : String) -> Int {
-  match self.share { Some(sh) => sh.remote_active(w, data, profile_id); None => 0 }
-}
-
-fn Borrowing::remote_cap(self : Borrowing, w : World, data : String, profile_id : String) -> Option[Int] {
-  match self.share { Some(sh) => sh.remote_cap(w, data, profile_id); None => None }
-}
-
 // The share's slots (the sessions other stations run on shared accounts, their hosts' caps, the hosts that cannot be
 // reached) read once, and whether any of it changed since last asked (account_summary.pion).
 fn Borrowing::slots_snapshot(self : Borrowing) -> Map[String,String] {
@@ -342,10 +338,22 @@ fn Borrowing::take(self : Borrowing, owner : TurnOwner, profile : String, runtim
   }
   match self.lent.get(key) {
     Some(said) => {
-      let _ = self.lent.remove(key)
-      match said { Ok(token) => self.lent_given.set(key,(token,self.lent_expiry.get(key).unwrap_or(0L))); Err(_) => () }
-      let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
-      match said { Ok(token) => Ok(if token == "" { None } else { Some(token) }); Err(e) => Err(e) }
+      match said {
+        Ok(token) => {
+          let _ = self.lent.remove(key)
+          self.lent_given.set(key,(token,self.lent_expiry.get(key).unwrap_or(0L)))
+          let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
+          Ok(if token == "" { None } else { Some(token) })
+        }
+        Err(e) => {
+          // Keep transient not-lent answers until LENT_KEPT_MS, retry due, or host recovery clears them so
+          // sibling waiters sharing (profile, ws) consume the failure instead of triggering another 30s lend.
+          if !is_transient_borrow_not_lent_error(e) {
+            let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
+          }
+          Err(e)
+        }
+      }
     }
     None => if borrowed { Err("borrowed session needs an account lease") } else { Ok(None) }
   }
@@ -363,6 +371,11 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
           let topping = self.topping.contains(r.token)
           let _ = self.topping.remove(r.token)
           if topping && r.result is Err(_) { self.unlent.set(key,true) } else { let _ = self.unlent.remove(key) }
+          let _ = self.lent_waited.remove(key)
+          match r.result {
+            Ok(a) => match prop(a.json(),"waitedMs") { Num(n,_) if n >= 0.0 => self.lent_waited.set(key,n.to_int64()); _ => () }
+            Err(_) => ()
+          }
           self.lent.set(key,match r.result {
             Ok(a) => { self.lent_expiry.set(key,json_int64_field(a.json(),"expiresAt")); Ok(field(a.json(),"token")) }
             // (it goes on with the one it has, asked again at its next turn)
@@ -553,19 +566,19 @@ fn vibe_acquire_flock(w : World, stop : host_runtime::CancelToken, lock_path : S
   None
 }
 
-fn vibe_oauth_renew(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile_id~ : String = "") -> String {
+fn vibe_oauth_renew(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile_id~ : String = "", leaving~ : RenewalStop = STATION_RENEWALS) -> String {
   let vhome = home + "/vibe/home"
   let file = vhome + "/oidc_tokens.json"
   let refresh_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.refresh.lock") {
     Some(fh) => fh
     None => return "the Mistral Vibe sign-in refresh lock is busy"
   }
-  let res = vibe_oauth_renew_locked(w, stop, data, vhome, file, profile_id=profile_id)
+  let res = renewal_through(w, "vibe", stop, fn(r : Renewal) -> String { vibe_oauth_renew_locked(w, r, data, vhome, file, profile_id=profile_id) }, leaving~)
   let _ = refresh_lock.unlock()
   res
 }
 
-fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : String, vhome : String, file : String, profile_id~ : String = "") -> String {
+fn vibe_oauth_renew_locked(w : World, r : Renewal, data : String, vhome : String, file : String, profile_id~ : String = "") -> String {
   let tokens = match vibe_read_oidc_tokens(w, file) { Some(t) => t; None => return "the Mistral Vibe sign-in has nothing to renew it with" }
   let now = clock_now_ms(w)
   let min_valid = host_upkeep::vibe_thresholds(tokens).lend_ms
@@ -579,7 +592,7 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
     return "the Mistral Vibe sign-in is missing a valid OIDC issuer or client_id"
   }
   let disc_url = issuer + "/.well-known/openid-configuration"
-  let disc_body = match profile_http_request(w, stop, data, "GET", disc_url, [("accept", "application/json")], "", 30000, profile_id=profile_id) {
+  let disc_body = match profile_http_request(w, r.token(), data, "GET", disc_url, [("accept", "application/json")], "", 30000, profile_id=profile_id) {
     Ok((st, text, _)) if st >= 200 && st < 300 => text
     Ok((st, _, _)) => return "OIDC discovery failed (" + st.to_string() + ")"
     Err(e) => return "OIDC discovery failed: " + e
@@ -589,7 +602,8 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   if token_ep == "" || !vibe_oidc_url_ok(token_ep) { return "OIDC discovery returned no valid token_endpoint" }
   let form = "grant_type=refresh_token&client_id=" + colab_form_encode_part(client_id) + "&refresh_token=" + colab_form_encode_part(refresh)
   let hdrs = [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")]
-  let (st, tok_text) = match profile_http_request(w, stop, data, "POST", token_ep, hdrs, form, 30000, profile_id=profile_id) {
+  if !r.goes_out() { return "OIDC refresh failed: the station is stopping" }
+  let (st, tok_text) = match profile_http_request(w, r.token(), data, "POST", token_ep, hdrs, form, 30000, profile_id=profile_id) {
     Ok((code, text, _)) => (code, text)
     Err(e) => return "OIDC refresh failed: " + e
   }
@@ -609,7 +623,7 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   let access = field(tok_json, "access_token")
   let expires_in = match prop(tok_json, "expires_in") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
   if access == "" || expires_in <= 0.0 { return "OIDC refresh returned no access_token or expires_in" }
-  let slot_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.lock") {
+  let slot_lock = match vibe_acquire_flock(w, r.token(), vhome + "/.oidc_tokens.json.lock") {
     Some(fh) => fh
     None => return "the Mistral Vibe sign-in slot lock is busy"
   }
@@ -718,9 +732,9 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
   }
 }
 
-// A refresh without a snapshot must not erase one that arrived in the same batch.
-fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(String, String, Bool)] {
-  let out : Array[(String, String, Bool)] = []
+// Each with whether its allowance was reset, and its host changed it (not first placed). A refresh without a snapshot erases none.
+fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(String, String, Bool, Bool)] {
+  let out : Array[(String, String, Bool, Bool)] = []
   while true {
     let next = match self.pending_status {
       Some(held) => { self.pending_status = None; Ok(Some(held)) }
@@ -735,12 +749,12 @@ fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(Strin
           self.pending_status = Some(entry)
           break
         }
-        let item = (entry.id, entry.status, entry.quota_reset)
+        let item = (entry.id, entry.status, entry.quota_reset, !entry.fresh)
         let mut found = false
         for i in 0..<out.length() {
           if out[i].0 == item.0 {
             let next_status = if item.1 != "" { item.1 } else { out[i].1 }
-            out[i] = (out[i].0, next_status, out[i].2 || item.2)
+            out[i] = (out[i].0, next_status, out[i].2 || item.2, out[i].3 || item.3)
             found = true
             break
           }

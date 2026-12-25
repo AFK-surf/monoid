@@ -14,8 +14,6 @@ import "station_drivers"
 // live steps heard as the drivers tell them (`RuntimeEvent`: a top-level text step's text kept, a tool started noted),
 // ended at its turn's end. Runs on a wait-pool thread; nothing of it reaches the sessions actor.
 
-extern "C" fn hn_http_bytes_via(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, proxy_mode : Int, proxy : Ptr, status : Ptr, received : Ptr) -> Ptr
-
 // Why an exchange did not answer (selection-intent.ts `AttemptFailure`): `retryable`, another candidate may be tried;
 // `skip`, not another of the same profile; `timeout`, the whole request's time is spent.
 struct Attempt {
@@ -107,9 +105,11 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
       let mut named = ""
       while true {
         match sessions.recv_timeout(50L) {
-          Ok(Some(LiveEvent(_,step))) => match base_codec::json_parse(step) { Ok(j) => mine.step(prop(j,"event"),stop); Err(_) => () }
           Ok(Some(RuntimeId(_,_,id))) => named = id
-          Ok(Some(_)) => ()
+          Ok(Some(req)) => match live_step_of(req) {
+            Some((_,step)) => match base_codec::json_parse(step) { Ok(j) => mine.step(prop(j,"event"),stop); Err(_) => () }
+            None => ()
+          }
           Ok(None) => break
           Err(_) => if finished.load() != 0 { break }
         }
@@ -463,6 +463,8 @@ struct Completion {
   key : String
   model : String
   headers : Array[(String,String)]
+  // (the account asked: its own proxy, or its pool's way out)
+  profile : String
 }
 
 fn complete_text_body(model : String, instructions : String, input : String, max_tokens : Int) -> String {
@@ -483,31 +485,22 @@ fn complete_text_body(model : String, instructions : String, input : String, max
 }
 
 fn complete_text(w : World, data : String, c : Completion, instructions : String, input : String, max_tokens : Int, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
-  let lines = StringBuilder()
+  let headers : Array[(String,String)] = []
   for h in c.headers {
     let (k,v) = h
     if (k + v).contains("\r") || (k + v).contains("\n") { return Err(attempt_elsewhere("api","invalid header")) }
-    lines.write_string(k + ": " + v + "\n")
+    headers.push(h)
   }
-  lines.write_string("content-type: application/json\n")
-  if c.key != "" { lines.write_string("authorization: Bearer " + c.key + "\n") }
-  let body = complete_text_body(c.model,instructions,input,max_tokens).to_bytes()
+  headers.push(("content-type","application/json"))
+  if c.key != "" { headers.push(("authorization","Bearer " + c.key)) }
   let left = ((deadline_us - clock_monotonic_us()) / 1000L).to_int()
   if left <= 0 { return Err(attempt_timeout()) }
   // (the request given up as the station stops)
   if host_runtime::cancelled(station) { return Err(attempt_timeout()) }
-  let wake = host_runtime::subscribe(station)
-  if wake < 0 { return Err(attempt_elsewhere("api","cannot watch the request")) }
-  let (mode,proxy) = host_upkeep::egress_via(agent_env_egress(disk_json(w,data + "/config.json").unwrap_or(base_codec::json_null())),c.endpoint)
-  let out = ptr_alloc(8L)
-  let raw = hn_http_bytes_via("POST".as_cstr(),c.endpoint.as_cstr(),lines.to_string().as_cstr(),bytes_data_ptr(body),body.length(),wake,left,256000,mode,proxy.as_cstr(),out,ptr_offset(out,4L))
-  let _ = body.length()
-  host_runtime::unsubscribe(w,station,wake)
-  if ptr_is_null(raw) { ptr_free(out); return Err(if host_runtime::cancelled(station) { attempt_timeout() } else { attempt_elsewhere("api","title completion failed") }) }
-  let status = ptr_read_i32(out,0L)
-  let text = bytes_from_ptr(raw,ptr_read_i32(out,4L)).to_string()
-  ptr_free(out)
-  ptr_free(raw)
+  let (status,text,_) = match profile_http_request(w,station,data,"POST",c.endpoint,headers,complete_text_body(c.model,instructions,input,max_tokens),left,profile_id=c.profile,most=256000) {
+    Ok(r) => r
+    Err(_) => return Err(if host_runtime::cancelled(station) { attempt_timeout() } else { attempt_elsewhere("api","title completion failed") })
+  }
   if status < 200 || status > 299 { return Err(attempt_elsewhere("api","title completion failed")) }
   let answer = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return Err(attempt_elsewhere("api","title completion missing")) }
   let message = match prop(answer,"choices") { Arr(xs) if xs.length() > 0 => prop(xs[0],"message"); _ => base_codec::json_null() }

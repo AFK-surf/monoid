@@ -30,6 +30,10 @@ struct ShareMesh {
   described : Array[String]
   pending_replies : Map[Int64, host_mesh::Reply]
   mut next_tok : Int64
+  // The method whose answers wait on their way back ("": none), and those waiting.
+  mut slow : String
+  slow_toks : Map[Int64, Bool]
+  late : Array[(host_mesh::Reply, Result[host_mesh::PeerAnswer, String])]
 }
 
 fn ShareMesh::new() -> ShareMesh {
@@ -42,6 +46,9 @@ fn ShareMesh::new() -> ShareMesh {
     described: [],
     pending_replies: Map::new(),
     next_tok: 100L,
+    slow: "",
+    slow_toks: Map::new(),
+    late: [],
   }
 }
 
@@ -94,7 +101,7 @@ fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles
     slots_view: slots_view,
     slot_freed: slot_freed,
     skill_watch: None,
-    watched: Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,
+    watched: Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,pool_moves_inflight:Map::new(),pool_move_retries:Map::new(),
   }
   let handle = ShareHandle::{
     input: Channel::new(16),
@@ -184,6 +191,7 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
                 match self.pending_replies.get(tok) {
                   Some(r) => {
                     let _ = self.pending_replies.remove(tok)
+                    if self.slow_toks.contains(tok) { self.late.push((r, res)); continue }
                     match res {
                       Ok(_) => r.tell(res)
                       Err(e) => r.tell_refused(e)
@@ -220,6 +228,7 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
                           self.next_tok += 1L
                           let tok = self.next_tok
                           self.pending_replies.set(tok, reply)
+                          if self.slow != "" && method == self.slow { self.slow_toks.set(tok, true) }
                           let base_req = host_mesh::PeerRequest::local(eff_ws, id, req_str, target.sharing.plane)
                           let routed = host_mesh::PeerRequest::{ ..base_req, token: tok }
                           target.sharing.serve(self.w, routed)
@@ -418,7 +427,7 @@ test "parity(share-allow-auto): restarted host probes describe on demand before 
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allowAuto, unlend restores whitelist, and explicit among drops allowAuto" (w : World) {
+test "parity(share-allow-auto): lend_to off-whitelist refuses without widening allow, and explicit among drops allowAuto" (w : World) {
   station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -431,23 +440,19 @@ test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allow
 
   let _ = a.sharing.share_profile(None, "deepseek", "{\"on\":true,\"allow\":null,\"allowAuto\":true}", "lin@example.com")
   mesh.settle([a_id, b_id, c_id])
+  let share_id = jstr(jget(sa_prof(a.data, "deepseek"), "share"), "id")
 
-  // Move-lending to off-whitelist C widens allow=[C] while keeping allowAuto=true and places copy at once.
+  // Move-lending to off-whitelist C refuses without widening allow or sending a copy.
   let lent_ch : Channel[Result[LentShare, String]] = Channel::new(1)
   a.sharing.lend_to(None, "deepseek", c_id, "w", lent_ch)
   mesh.pump()
-  let lent = match lent_ch.try_recv() { Ok(Some(Ok(l))) => l; Ok(Some(Err(e))) => panic("lend_to err: " + e); _ => panic("no lend_to reply") }
-  debug_assert(lent.widened && !lent.made, "widened existing allowAuto share")
-  let share_after_lend = jget(sa_prof(a.data, "deepseek"), "share")
-  debug_assert(jtrue(share_after_lend, "allowAuto") && json_strings(jget(share_after_lend, "allow")) == [c_id], "allow=[C], allowAuto=true")
-  debug_assert(sa_has_copy(c, lent.share), "C received copy immediately via share.borrow")
-
-  // Unlend restores allow=null, allowAuto=true and removes C's copy on settle.
-  debug_assert(a.sharing.unlend(None, lent.share, c_id, lent.made, lent.widened), "unlend ok")
-  let share_after_unlend = jget(sa_prof(a.data, "deepseek"), "share")
-  debug_assert(jtrue(share_after_unlend, "allowAuto") && (jget(share_after_unlend, "allow") is Null), "restored allow=null, allowAuto=true")
-  mesh.settle([a_id, b_id, c_id])
-  debug_assert(!sa_has_copy(c, lent.share) && sa_has_copy(b, lent.share), "C loses copy after unlend")
+  match lent_ch.try_recv() {
+    Ok(Some(Err(e))) => debug_assert(e.contains("not shared") || e.contains("未共享给目标"), "expected not shared refusal: " + e)
+    _ => panic("expected lend_to refusal for off-whitelist C")
+  }
+  let share_after = jget(sa_prof(a.data, "deepseek"), "share")
+  debug_assert(jtrue(share_after, "allowAuto") && (jget(share_after, "allow") is Null), "allow=null, allowAuto=true unchanged")
+  debug_assert(!sa_has_copy(c, share_id) && sa_has_copy(b, share_id), "C has no copy, B keeps whitelist copy")
 
   // Choosing explicitly among workspace stations drops allowAuto and starts from whitelist stations.
   let body = base_codec::json_stringify(base_codec::json_obj([
@@ -463,7 +468,7 @@ test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allow
   allowed.sort()
   debug_assert(allowed == [a_id, c_id], "explicit allow=[A, C]")
   mesh.settle([a_id, b_id, c_id])
-  debug_assert(!sa_has_copy(b, lent.share) && sa_has_copy(c, lent.share), "B loses copy, C gains copy")
+  debug_assert(!sa_has_copy(b, share_id) && sa_has_copy(c, share_id), "B loses copy, C gains copy")
   mesh.cleanup()
 }
 

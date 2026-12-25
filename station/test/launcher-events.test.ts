@@ -21,6 +21,23 @@ function heard() {
   return { said, emit: (level: "error" | "warn", message: string, fields: Record<string, unknown>) => void said.push({ level, message, fields }) };
 }
 
+/// Every event said is kept at once; each carries `event`, told apart here.
+function bare(fields: Record<string, unknown>): Record<string, unknown> {
+  const { event, ...rest } = fields;
+  assert.match(String(event), /^[0-9a-f]{16}$/);
+  return rest;
+}
+const report = (data: string, emit: (level: "error" | "warn", message: string, fields: Record<string, unknown>) => void) =>
+  reportLauncherEvents(data, async (events) => {
+    for (const e of events) emit(e.level, e.kind, bare(e.fields));
+    return true;
+  });
+const reportCrash = (data: string, emit: (fields: Record<string, unknown>) => void) =>
+  reportNodeCrash(data, async (fields) => {
+    emit(bare(fields));
+    return true;
+  });
+
 const HUNG = { at: 1795091426000, kind: "node_hung_killed", level: "error", pid: 4242, version: "0.1.1000", uptimeMs: 3600000, heartbeatTimeoutMs: 90000, healthAgeMs: 92000, rssBytes: 734003200, openFds: 812, heldMaxMs: 1200, front: "ok", presenceOnline: true, relayConflict: false };
 
 test("launcher events keep the engine and retry delay and filter unknown fields", () => {
@@ -36,29 +53,29 @@ test("pre-ready crashes keep the startup duration and reason", () => {
 test("each event is said once at its level, and the file is gone", async () => {
   const data = dataWith([JSON.stringify(HUNG), JSON.stringify({ at: 1, kind: "front_gone", level: "warn", retries: 2 })]);
   const { said, emit } = heard();
-  assert.equal(await reportLauncherEvents(data, emit), 2);
+  assert.equal(await report(data, emit), 2);
   const { level: _, ...fields } = HUNG;
   assert.deepEqual(said, [
     { level: "error", message: "node_hung_killed", fields },
     { level: "warn", message: "front_gone", fields: { at: 1, kind: "front_gone", retries: 2 } },
   ]);
   assert.deepEqual(readdirSync(join(data, "run")), [], "neither the file nor the one taken is left");
-  assert.equal(await reportLauncherEvents(data, emit), 0, "said once");
+  assert.equal(await report(data, emit), 0, "said once");
   assert.equal(said.length, 2);
 });
 
 test("no file: nothing said", async () => {
   const data = dataWith(null);
   const { said, emit } = heard();
-  assert.equal(await reportLauncherEvents(data, emit), 0);
+  assert.equal(await report(data, emit), 0);
   assert.deepEqual(said, []);
-  assert.equal(await reportLauncherEvents(join(data, "none"), emit), 0, "nor a run/ at all");
+  assert.equal(await report(join(data, "none"), emit), 0, "nor a run/ at all");
 });
 
 test("lines that are not events are passed over", async () => {
   const data = dataWith(["{\"at\":1,\"kind\":\"node_cra", "", "[1,2]", "null", "{\"at\":2}", JSON.stringify({ at: 3, kind: "handoff_failed", level: "warn", reason: "the new station exited with 1 before it was ready" })]);
   const { said, emit } = heard();
-  assert.equal(await reportLauncherEvents(data, emit), 1);
+  assert.equal(await report(data, emit), 1);
   assert.deepEqual(said, [{ level: "warn", message: "handoff_failed", fields: { at: 3, kind: "handoff_failed", reason: "the new station exited with 1 before it was ready" } }]);
   assert.equal(existsSync(join(data, "run", "launcher-events.jsonl")), false);
 });
@@ -120,18 +137,18 @@ test("a crash kept is said once by the next station, and the file is gone", asyn
   const data = dataWith(null);
   recordNodeCrash(data, { origin: "uncaughtException", error: "Error: boom\n    at x (main.js:1:1)", version: "0.1.1000", pid: 4242, at: 1795091426000 });
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), true);
+  assert.equal(await reportCrash(data, emit), true);
   assert.deepEqual(said, [{ at: 1795091426000, pid: 4242, version: "0.1.1000", origin: "uncaughtException", error: "Error: boom\n    at x (main.js:1:1)" }]);
   assert.deepEqual(readdirSync(join(data, "run")), [], "neither the file nor the one taken is left");
-  assert.equal(await reportNodeCrash(data, emit), false, "said once");
+  assert.equal(await reportCrash(data, emit), false, "said once");
   assert.equal(said.length, 1);
 });
 
 test("no crash kept: nothing said", async () => {
   const data = dataWith(null);
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), false);
-  assert.equal(await reportNodeCrash(join(data, "none"), emit), false, "nor a run/ at all");
+  assert.equal(await reportCrash(data, emit), false);
+  assert.equal(await reportCrash(join(data, "none"), emit), false, "nor a run/ at all");
   assert.deepEqual(said, []);
 });
 
@@ -139,7 +156,7 @@ test("a crash is kept where run/ is not there yet, with this process's pid", asy
   const data = join(dataWith(null), "fresh");
   recordNodeCrash(data, { origin: "fiberExit", error: "Exit.die", version: "0.1.2" });
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), true);
+  assert.equal(await reportCrash(data, emit), true);
   assert.equal(said[0]?.pid, process.pid);
   assert.equal(typeof said[0]?.at, "number");
 });
@@ -155,7 +172,7 @@ test("a long error is kept to its first 4000 characters", async () => {
   const data = dataWith(null);
   recordNodeCrash(data, { origin: "uncaughtException", error: "x".repeat(10_000), version: "0.1.4", pid: 1, at: 1 });
   const { said, emit } = crashes();
-  assert.equal(await reportNodeCrash(data, emit), true);
+  assert.equal(await reportCrash(data, emit), true);
   assert.equal((said[0]?.error as string).length, 4_000);
 });
 
@@ -164,7 +181,7 @@ test("a file that is not a crash is passed over and removed", async () => {
     const data = dataWith(null);
     writeFileSync(join(data, "run", "node-crash.json"), text);
     const { said, emit } = crashes();
-    assert.equal(await reportNodeCrash(data, emit), false, text);
+    assert.equal(await reportCrash(data, emit), false, text);
     assert.deepEqual(said, [], text);
     assert.deepEqual(readdirSync(join(data, "run")), [], text);
   }

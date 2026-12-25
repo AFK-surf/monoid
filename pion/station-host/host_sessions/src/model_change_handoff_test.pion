@@ -235,6 +235,31 @@ test "model change: strict target admission ignores both caps but rejects exhaus
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "a person's move takes the account an automatic one passes over, never one that cannot run" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("by-person")
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let cfg = sched_j("{\"scheduling\":{\"maxSessions\":1},\"profiles\":[{\"id\":\"a\",\"home\":\"homes/a\",\"runtime\":\"claude\",\"maxConcurrentSessions\":2,\"models\":[\"opus\"]}]}")
+  hs_seed_connect(db,"s","a","om1")
+  owner.active.set("s",r2_make_run("a","t",["a"]))
+  let admit = fn(by_person : Bool) -> Bool {
+    handoff_admit_local(Some(w),db,owner,cfg,Some("ws1"),1800000000000L,"claude",Some("opus"),"ws1",by_person~).is_ok()
+  }
+  // 8% of its week left, a session on it, and the station at its own cap.
+  fo_set_status(db,"a","{\"state\":\"ok\"}","{\"state\":\"ok\",\"windows\":[{\"usedPercent\":92}]}")
+  debug_assert(!admit(false) && admit(true),"nearly spent and in use")
+  owner.active.set("s2",r2_make_run("a","t2",["a"]))
+  debug_assert(!admit(false) && admit(true),"at its cap: it waits in its queue there")
+  fo_set_status(db,"a","{\"state\":\"ok\"}","{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")
+  debug_assert(!admit(true),"used up")
+  fo_set_status(db,"a","{\"state\":\"login\"}","{}")
+  debug_assert(!admit(true),"logged out")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "model change: declarative policy spills exhausted and open accounts but keeps a full one" (w : World) {
   station_sys::set_world(w)
   for state in ["full","spent","quota"] {
@@ -298,13 +323,29 @@ test "model change: active app applies the selected account without pinning or c
       debug_assert(r.status == 200 && text_column(row,"profile") == "acct-2" && int_column(row,"profile_pinned") == 0L,r.body)
     }
     // What the station asked refused it by is said with a code; any other words as they came.
-    for c in [(NO_ACCOUNT_THERE,true),(NO_SUBSCRIPTION_THERE,true),("else",false)] {
+    for c in [
+      (NO_ACCOUNT_THERE,"station.refused.chat.noAccountThere"),
+      (NO_SUBSCRIPTION_THERE,"station.refused.chat.noAccountThere"),
+      ("session is already moving","station.refused.chat.moving"),
+      ("handoff already in progress for this session","station.refused.chat.moving"),
+      ("session is currently running a turn","station.refused.chat.replying"),
+      ("session is already handed over","station.refused.chat.gone"),
+      ("archived sessions cannot be handed off","station.refused.chat.archivedStays"),
+      ("only native client chats can be switched with this action","station.refused.chat.notFromApp"),
+      ("session is pinned to a specific local profile","station.refused.chat.pinnedAccount"),
+      ("chat is pinned to a specific account; switch station directly or unpin the account first","station.refused.chat.pinnedNoAuto"),
+      ("multi-session or linked native chat cannot use zero-file handoff","station.refused.chat.linkedFull"),
+      ("cloud-archived session cannot use zero-file handoff","station.refused.chat.cloudArchived"),
+      ("mesh plane unavailable","station.refused.station.starting"),
+      ("station connect pool is full; retry shortly","station.refused.busy"),
+      ("else",""),
+    ] {
       let (error,code) = c
       let ch : Channel[host_http::Reply] = Channel::new(1)
       // (one asked while a turn ran, made as it ends, is refused in the same words)
       for pending in [HandoffReply::ManualMove(host_http::Pending::waiting(ch)),DeferredModelChange("{}","local")] {
         let r = handoff_unmoved(w,s,eng,db,owner,"chat:c-stay",pending,None,error)
-        debug_assert(r.status == 409 && r.body.contains("\"error\":\"" + error + "\"") && r.body.contains("station.refused.chat.noAccountThere") == code,r.body)
+        debug_assert(r.status == 409 && r.body.contains("\"error\":\"" + error + "\"") && (if code == "" { !r.body.contains("errorCode") } else { r.body.contains("\"" + code + "\"") }),r.body)
       }
     }
     debug_assert(station_sys::write_file_atomic(dir + "/config.json",cfg.to_bytes(),mode=384),"one account")
@@ -365,4 +406,25 @@ test "model change: repeated prepares refresh the remote route and keep capabili
   }
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "what a hand-over ends in with no answer, or is refused for, is said in the station's words" (w : World) {
+  let lang = host_upkeep::Words::{ ..host_upkeep::config_lang(w, "/nonexistent") }
+  for row in [
+    ("move stopped", "station.refused.station.stopping"),
+    ("station is stopping", "station.refused.station.stopping"),
+    ("station stopping", "station.refused.station.stopping"),
+    ("the station is busy or stopping; try again shortly", "station.refused.busy"),
+    ("station is stopping while handoff outcome is still unknown", "station.refused.station.stoppingUnsure"),
+    ("move stopped while handoff outcome is still unknown", "station.refused.station.stoppingUnsure"),
+    ("timed out waiting for zero-file handoff; outcome is still unknown", "station.refused.chat.moveUnsure"),
+    ("scheduling policy changed during model selection", "station.refused.conflict"),
+    (POLICY_UNREAD + "disk I/O error", "station.refused.failed"),
+    (NOT_LIVE_HERE + "handed:ws1)", "station.refused.chat.gone"),
+  ] {
+    let (error, key) = row
+    if unmoved_code(error) != Some(key) { panic(error + ": " + unmoved_code(error).unwrap_or("none")) }
+    let words = unmoved_words(lang, error)
+    if words.contains(error) || words.contains("{") || words == "" { panic("not in words: " + words) }
+  }
 }

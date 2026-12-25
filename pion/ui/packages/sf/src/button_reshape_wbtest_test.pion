@@ -674,3 +674,27 @@ test "button_node with wrap=true stays within a narrow container and wraps its l
   let au = t.audit()
   if !(au == []) { panic("audit faults on wrapped button: " + au.join("; ")) }
 }
+
+///|
+test "button_node with wrap=true and corner keeps concentric radius inside a 26/10 card" {
+  let t = ui::Tester::new(fn(_c) { }, w=320.0, h=220.0, loc="src/controls/button_reshape_wbtest.mbt:corner")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(card) {
+      card
+      .width(.Is(Some(160.0)), loc="src/controls/button_reshape_wbtest.mbt:corner")
+      .padding(.Is((10.0, 10.0, 10.0, 10.0)), loc="src/controls/button_reshape_wbtest.mbt:corner")
+      .radius(.Is(26.0), loc="src/controls/button_reshape_wbtest.mbt:corner")
+      .ground(.Is(0xFFFFFFFFL), loc="src/controls/button_reshape_wbtest.mbt:corner")
+      |> ignore
+      button_node(card, fn() { "Switch account" }, fn() { }, tone=.Ink, wrap=true, corner=button_height() / 2.0, loc="src/controls/button_reshape_wbtest.mbt:corner") |> ignore
+    }, loc="src/controls/button_reshape_wbtest.mbt:corner")
+    |> ignore
+  })
+  t.draw()
+  let b = t.get(.Button, label="Switch account").rect
+  if b.2 > 140.5 { panic("corner wrapped button overflowed card: w=\{dmath::format_double_shortest(b.2)}") }
+  let au = t.audit()
+  if !(au == []) { panic("corner wrapped button audit failed: " + au.join("; ")) }
+}

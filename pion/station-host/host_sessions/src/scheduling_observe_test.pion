@@ -125,7 +125,7 @@ test "station_task auto: what the station's word counts of a held task is not ta
 test "station_task auto: the queue's slots held and the tasks waiting for them, as describe says them" {
   let rows = [
     sched_j("{\"id\":\"r1\",\"queued\":false,\"small\":false,\"screen\":false,\"cpus\":2}"),
-    sched_j("{\"id\":\"r2\",\"queued\":false,\"small\":true,\"screen\":false,\"cpus\":1}"),
+    sched_j("{\"id\":\"r2\",\"queued\":false,\"small\":true,\"screen\":false,\"cpus\":1,\"startedAt\":1000,\"ranAt\":995000}"),
     sched_j("{\"id\":\"r3\",\"queued\":false,\"small\":false,\"screen\":true,\"cpus\":1}"),
     sched_j("{\"id\":\"q1\",\"queued\":true,\"small\":false,\"screen\":false,\"cpus\":4}"),
     sched_j("{\"id\":\"q2\",\"queued\":true,\"small\":true,\"screen\":false,\"cpus\":1}"),
@@ -133,8 +133,10 @@ test "station_task auto: the queue's slots held and the tasks waiting for them, 
     sched_j("{\"id\":\"r4\",\"queued\":false,\"small\":false,\"screen\":false,\"cpus\":0}"),
     sched_j("{\"id\":\"q4\",\"queued\":true,\"small\":false,\"screen\":false,\"cpus\":0}"),
   ]
-  let (busy, queued) = task_slots_held(rows)
+  let (busy, queued) = task_slots_held(rows, 1000000L)
   sched_must(busy == 3 && queued == 1, "held " + busy.to_string() + ", waiting " + queued.to_string())
+  // (the small one, once past its slot, takes one as the queue counts it)
+  sched_must(task_slots_held(rows, 1100000L) == (4, 1), "a small task past its slot is said to hold one")
   let inbox = host_mesh::PlaneInbox::new()
   inbox.set_host_scheduling(sched_j("{\"taskCpuSlots\":2,\"hasScreen\":true}"))
   sched_must(inbox.set_host_task_slots(busy, queued) && !inbox.set_host_task_slots(busy, queued), "said once")

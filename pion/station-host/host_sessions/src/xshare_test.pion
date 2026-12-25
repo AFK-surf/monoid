@@ -120,6 +120,44 @@ test "xshare: a reply grant lets that station answer for that workspace alone, f
   debug_assert(s.replies.length() == 2000 && !s.replies.has("s1") && s.replies.has("k2000"), "the oldest let go past 2000")
 }
 
+test "xshare: a message's grant is on disk before it goes, and one refused leaves the grants as they were" (w : World) {
+  station_sys::set_world(w)
+  let (dir, x, plane, box) = xs_harness("going")
+  let on_disk = fn(session : String, grant : String) -> Int64 { read_xstate(dir, host_shim::wall_ms()).grant_at(session, grant) }
+  // (a process killed from here on: the next one still takes the answer)
+  x.going("s1", "w2/st-a")
+  debug_assert(on_disk("s1", "w2/st-a") >= 0L, "on disk before the message goes")
+  x.sent("s1", "w2/st-a", false)
+  debug_assert(on_disk("s1", "w2/st-a") == -1L && !x.state.replies.has("s1") && !x.state.answered.has("s1"), "refused: nothing of it stays")
+  debug_assert(!x.can_answer("s1", "st-a", "w2"), "refused: it may not answer")
+
+  // One kept before: a refusal gives it no new six hours, and takes no other station's.
+  let before = host_shim::wall_ms() - 1000000L
+  x.state.keep_grant("s1", "w2/st-a", before)
+  x.going("s1", "w2/st-b")
+  x.going("s1", "w2/st-a")
+  debug_assert(on_disk("s1", "w2/st-a") > before, "renewed as it goes")
+  x.sent("s1", "w2/st-a", false)
+  debug_assert(on_disk("s1", "w2/st-a") == before, "refused: the time it had")
+  x.sent("s1", "w2/st-b", false)
+  debug_assert(on_disk("s1", "w2/st-b") == -1L && on_disk("s1", "w2/st-a") == before, "the other's stays")
+
+  // One taken, or answered, before another at the same time is refused: it stays.
+  x.going("s2", "w2/st-a")
+  x.going("s2", "w2/st-a")
+  x.sent("s2", "w2/st-a", true)
+  x.sent("s2", "w2/st-a", false)
+  debug_assert(on_disk("s2", "w2/st-a") >= 0L, "taken once: kept")
+  x.going("s3", "w2/st-a")
+  x.answered_from("s3", "w2/st-a")
+  x.sent("s3", "w2/st-a", false)
+  debug_assert(on_disk("s3", "w2/st-a") >= 0L, "answered: it was taken")
+  debug_assert(x.before.length() == 0 && x.sending.length() == 0, "nothing left of them")
+  x.db.close()
+  let _ = (plane, box)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
 test "xshare: a chat's link and how its host describes it are checked to be of that host and workspace" {
   debug_assert(xs_link_parts("https://app.still.fail/o/w1/st-a/chat%3Ac-1?x=1") == Some(("w1", "st-a", "chat:c-1")), "a link")
   debug_assert(xs_link_parts("https://app.still.fail/chats/k").is_none(), "not a still.fail link")
@@ -152,7 +190,7 @@ fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_ru
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(32), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(16),
+    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(16),
   }
   (dir, x, plane, box)
 }
@@ -516,7 +554,7 @@ test "organization policy blocks external share, add and trust but permits inter
   let (_, x, _, _) = xs_harness("org-xshare")
   xs_session(x.db, "chat", None, "lin@example.com")
   let _ = xs_thread(x.db, "10.0", Some("chat"), ["chat"])
-  let who = XViewer::{ email: "lin@example.com", role: "owner", workspace: "w1", home: true }
+  let who = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "w1", home: true }
   let ext = "{\"workspace\":\"external\",\"station\":\"other\",\"stations\":[{\"id\":\"other\"}]}"
   let inside = "{\"to\":[{\"workspace\":\"internal\",\"name\":\"Team\",\"stations\":[{\"id\":\"peer\",\"name\":\"Peer\"}]}]}"
   x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1", "internal"]) }

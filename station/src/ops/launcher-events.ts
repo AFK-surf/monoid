@@ -1,29 +1,33 @@
 // What the launcher did to recover while no station could say it (a Node or the front killed as hung, a crash, a
 // handover given up): pion/launcher/launcher/src/lifecycle.pion keeps each as a JSON line in
 // <data>/run/launcher-events.jsonl, and the station that comes up next says each in its log (so the log upload carries
-// it, src/ops/log-export.ts), once: it takes the file for itself first (a rename), so another process does not say them
-// again. The Pion station does the same (pion/station-main).
+// it, src/ops/log-export.ts). It takes the file by a rename (`launcher-events.<pid>.jsonl`), as the launcher may write
+// the next meanwhile, and the file goes only once what it says is kept for the cloud (`LogExport.sayKept`): one taken by
+// a process that ended before that is said by the next. Each line carries `event`, a hash of its own text, the same
+// however often it is said. The Pion station does the same (pion/station-host/host_main/src/launcher_events.pion).
 //
 // So is what ended a Node station by a fatal error (an exception nobody caught, a rejection nobody handled, the
 // station's fiber ending by itself): the launcher sees only that it exited with 1, and the log's upload (every 5 s) has
 // no time to send the error's line before the process ends. `recordNodeCrash` keeps the first in
 // <data>/run/node-crash.json as the process ends, and the next station says it once (`reportNodeCrash`).
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { readFile, rename, unlink } from "node:fs/promises";
+import { link, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Cause, Exit } from "effect";
 import { wall } from "./fibers.ts";
-import { log } from "./log.ts";
+import { type LogExport, stationLog } from "./log-export.ts";
+import type { Level, Line } from "./log.ts";
 
 export type LauncherEventLevel = "error" | "warn";
-export type LauncherEventEmit = (level: LauncherEventLevel, message: string, fields: Record<string, unknown>) => void;
+export type LauncherEvent = { level: LauncherEventLevel; kind: string; fields: Record<string, unknown> };
 
 /// The fields said of an event: the launcher's numbers and words of its own (no path, nothing a person wrote).
 const FIELDS = ["kind", "at", "pid", "version", "how", "uptimeMs", "startMs", "taken", "failures", "heartbeatTimeoutMs", "misses", "probeMs", "retries", "reason", "exitTimeoutMs", "healthAgeMs", "rssBytes", "openFds", "heldMaxMs", "front", "presenceOnline", "relayConflict", "procState", "wchan", "pcpu", "threads", "kernelStack", "mainStack", "engine", "delayMs", "pionVersion", "fallbackEngine", "fallbackPionVersion", "stalls", "step"];
 const ERRORS = new Set(["node_hung_killed", "node_crashed", "front_hung_killed", "mesh_unready_recover"]);
 
 /// One line of the file: its level, kind and fields; null for one that is not an event.
-export function launcherEventOf(line: string): { level: LauncherEventLevel; kind: string; fields: Record<string, unknown> } | null {
+export function launcherEventOf(line: string): LauncherEvent | null {
   let event: unknown;
   try {
     event = JSON.parse(line);
@@ -39,35 +43,53 @@ export function launcherEventOf(line: string): { level: LauncherEventLevel; kind
   return { level, kind: e.kind, fields };
 }
 
-const said: LauncherEventEmit = (level, message, fields) => (level === "error" ? log.error("launcher", message, fields) : log.warn("launcher", message, fields));
+/// What says two lines are of the same event.
+const eventId = (text: string) => createHash("sha256").update(text.trim()).digest("hex").slice(0, 16);
 
-/// Says each event the launcher kept (`emit`, the log by default) and removes them: how many.
-export async function reportLauncherEvents(data: string, emit: LauncherEventEmit = said): Promise<number> {
+/// Gives `say` the text of each `<stem><ext>` in run/, one taken before first. What it answers true to is removed.
+async function eachLeft(data: string, stem: string, ext: string, say: (text: string) => Promise<boolean>): Promise<void> {
   const run = join(data, "run");
-  const claimed = join(run, `launcher-events.${process.pid}.jsonl`);
+  const tell = async (name: string) => {
+    const text = await readFile(join(run, name), "utf8").catch(() => null);
+    if (text === null || !(await say(text))) return false;
+    await unlink(join(run, name)).catch(() => {});
+    return true;
+  };
+  const isTaken = (name: string) => name.startsWith(`${stem}.`) && name.endsWith(ext) && /^\d+$/.test(name.slice(stem.length + 1, -ext.length));
+  const taken = `${stem}.${process.pid}${ext}`;
+  let held = false;
+  for (const name of await readdir(run).catch(() => [])) {
+    // (whether its process still runs is not asked: said twice at worst, and written to the same file)
+    if (isTaken(name) && !(await tell(name)) && name === taken) held = true;
+  }
+  // (never over one this process's number holds already)
+  if (held) return;
   try {
-    await rename(join(run, "launcher-events.jsonl"), claimed);
+    await rename(join(run, stem + ext), join(run, taken));
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
     throw e;
   }
-  try {
-    let n = 0;
-    for (const line of (await readFile(claimed, "utf8")).split("\n")) {
-      const event = line.trim() === "" ? null : launcherEventOf(line);
-      if (event === null) continue;
-      emit(event.level, event.kind, event.fields);
-      n++;
-    }
-    return n;
-  } finally {
-    await unlink(claimed).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== "ENOENT") throw e;
-    });
-  }
+  // (kept nowhere: put back where nothing new is, so no start leaves one more)
+  if (!(await tell(taken))) await link(join(run, taken), join(run, stem + ext)).then(() => unlink(join(run, taken))).catch(() => {});
 }
 
-const CRASH_FILE = "node-crash.json";
+/// Gives `say` the events of each file the launcher left, with the file's text: true once they are kept. How many.
+export async function reportLauncherEvents(data: string, say: (events: LauncherEvent[], raw: string) => Promise<boolean>): Promise<number> {
+  let n = 0;
+  await eachLeft(data, "launcher-events", ".jsonl", async (raw) => {
+    const events: LauncherEvent[] = [];
+    for (const line of raw.split("\n")) {
+      const event = launcherEventOf(line);
+      if (event !== null) events.push({ ...event, fields: { ...event.fields, event: eventId(line) } });
+    }
+    n += events.length;
+    return events.length === 0 || say(events, raw);
+  });
+  return n;
+}
+
+const CRASH = "node-crash";
 /// The fields said of a crash: when, which process and version, how it ended (`uncaughtException`,
 /// `unhandledRejection`, `fiberExit`) and the error's own words (its stack).
 const CRASH_FIELDS = ["at", "pid", "version", "origin", "error"] as const;
@@ -87,14 +109,13 @@ export function exitWords(exit: Exit.Exit<unknown, unknown>): string {
 }
 
 export type NodeCrash = { origin: string; error: string; version: string; pid?: number; at?: number };
-export type NodeCrashEmit = (fields: Record<string, unknown>) => void;
 
 /// Keeps what ends this process for the next station to say. On the way out, so synchronous, and never throws.
 export function recordNodeCrash(data: string, crash: NodeCrash): void {
   try {
     const payload = { at: crash.at ?? wall.now(), pid: crash.pid ?? process.pid, version: crash.version, origin: crash.origin, error: crash.error.slice(0, CRASH_ERROR_MAX) };
     mkdirSync(join(data, "run"), { recursive: true }); // sync: process is exiting on fatal error
-    writeFileSync(join(data, "run", CRASH_FILE), `${JSON.stringify(payload)}\n`, { mode: 0o600 }); // sync: process is exiting on fatal error
+    writeFileSync(join(data, "run", `${CRASH}.json`), `${JSON.stringify(payload)}\n`, { mode: 0o600 }); // sync: process is exiting on fatal error
   } catch {
     // nothing more can be done on the way out
   }
@@ -116,24 +137,22 @@ export function nodeCrashOf(text: string): Record<string, unknown> | null {
   return fields;
 }
 
-/// Says the crash the station before kept (`emit`, the log by default) and removes it: whether there was one.
-export async function reportNodeCrash(data: string, emit: NodeCrashEmit = (fields) => log.error("station", "previous process ended with fatal error", fields)): Promise<boolean> {
-  const run = join(data, "run");
-  const claimed = join(run, `node-crash.${process.pid}.json`);
-  try {
-    await rename(join(run, CRASH_FILE), claimed);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw e;
-  }
-  try {
-    const fields = nodeCrashOf(await readFile(claimed, "utf8"));
-    if (fields === null) return false;
-    emit(fields);
-    return true;
-  } finally {
-    await unlink(claimed).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== "ENOENT") throw e;
-    });
-  }
+/// Gives `say` each crash left, with the file's text: true once it is kept. Whether there was one.
+export async function reportNodeCrash(data: string, say: (fields: Record<string, unknown>, raw: string) => Promise<boolean>): Promise<boolean> {
+  let any = false;
+  await eachLeft(data, CRASH, ".json", async (raw) => {
+    const fields = nodeCrashOf(raw);
+    if (fields === null) return true;
+    any = true;
+    return say({ ...fields, event: eventId(raw) }, raw);
+  });
+  return any;
+}
+
+/// As a station starts: what the launcher did while none was up, and what ended the process before.
+export async function sayWhatWasLeft(data: string, to: LogExport = stationLog): Promise<void> {
+  const line = (level: Level, at: string, message: string, fields: Line["fields"]): Line => ({ ms: wall.now(), level, at, message, fields });
+  const madeAt = (fields: Line["fields"]) => (typeof fields.at === "number" && Number.isFinite(fields.at) ? fields.at : 0);
+  await reportLauncherEvents(data, (events, raw) => to.sayKept(events.map((e) => line(e.level === "error" ? "ERROR" : "WARN", "launcher", e.kind, e.fields)), raw, madeAt(events[0]!.fields)));
+  await reportNodeCrash(data, (fields, raw) => to.sayKept([line("ERROR", "station", "previous process ended with fatal error", fields)], raw, madeAt(fields)));
 }

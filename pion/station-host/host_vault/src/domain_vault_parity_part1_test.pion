@@ -166,7 +166,7 @@ test "domain(vault-platform-starter): unknown platform starter prompt, save/brow
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   p3_ok_sql(db.exec(
     "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER);" +
-    "CREATE TABLE session_creators(session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL);" +
+    "CREATE TABLE session_creators(session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL, sub TEXT NOT NULL DEFAULT '');" +
     "CREATE TABLE threads(id INTEGER PRIMARY KEY, surface TEXT);" +
     "CREATE TABLE thread_sessions(thread INTEGER, session TEXT);" +
     "CREATE TABLE entries(thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, at INTEGER);" +
@@ -212,7 +212,7 @@ test "domain(vault-uses-index): shutdown cancellation (499) while waiting for pr
   let stop = host_runtime::CancelToken::new()
   let job_tok = host_runtime::CancelToken::new()
   let ch1 : Channel[VaultReply] = Channel::new(1)
-  let job1 = Read::{ query: UsesQuery::{ workspace: "slow", vault: "v", email: "a@x.com", limit: 10 }, cancel: job_tok, result: ReplyTo::Direct(ch1) }
+  let job1 = Read::{ query: UsesQuery::{ workspace: "slow", vault: "v", email: "a@x.com", limit: 10 }, cancel: job_tok, result: ch1 }
   // Queue job1 on unprepared workspace "slow"
   debug_assert(state.on_read(db, job1, stop) == Some("slow"), "queued slow backfill")
   // Shutdown via drain_stopped delivers 499 immediately
@@ -224,7 +224,7 @@ test "domain(vault-uses-index): shutdown cancellation (499) while waiting for pr
   let stop2 = host_runtime::CancelToken::new()
   host_runtime::cancel(stop2)
   let ch2 : Channel[VaultReply] = Channel::new(1)
-  let job2 = Read::{ query: UsesQuery::{ workspace: "slow", vault: "v", email: "a@x.com", limit: 10 }, cancel: host_runtime::CancelToken::new(), result: ReplyTo::Direct(ch2) }
+  let job2 = Read::{ query: UsesQuery::{ workspace: "slow", vault: "v", email: "a@x.com", limit: 10 }, cancel: host_runtime::CancelToken::new(), result: ch2 }
   match try_read_page_now(db, job2, stop2) {
     TryReadOutcome::Ready(r) => debug_assert(r.status == 499, "cancelled stop -> 499")
     TryReadOutcome::NeedsBackfill | TryReadOutcome::NeedsLatestThread(_) => panic("must return 499 on cancelled stop")

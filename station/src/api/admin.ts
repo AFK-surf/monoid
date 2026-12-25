@@ -34,6 +34,7 @@ import { routes as contextSettings } from "./routes/context.ts";
 import { routes as presetRoutes } from "./routes/presets.ts";
 import { routes as presetProjectRoutes } from "./routes/preset-projects.ts";
 import { routes as progressRoutes } from "./routes/progress.ts";
+import { routes as replySuggestRoutes } from "./routes/reply-suggest.ts";
 import { routes as inboxStateRoutes } from "./routes/inbox-state.ts";
 import { routes as workspaceSettingsRoutes } from "./routes/workspace-settings.ts";
 import { routes as starRoutes } from "./routes/stars.ts";
@@ -56,12 +57,17 @@ import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
 import { EVENT_HEADER, type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
+import { AccountEmails } from "../store/account-emails.ts";
+import { EVERYONE } from "../store/account-marks.ts";
+import { seenDevicesOf } from "../cloud/state.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
-import { liveClock } from "../ops/fibers.ts";
-import { readOnly } from "../mesh/credential.ts";
+import { liveClock, wall } from "../ops/fibers.ts";
+import { credentialIssued, readOnly } from "../mesh/credential.ts";
 import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
 import { tr } from "../ops/i18n.ts";
+import { log } from "../ops/log.ts";
+import { KeptWrites, type StoredWrite, keptWriteKind } from "./kept-writes.ts";
 
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
 /// dismissed), which change nothing anyone else sees.
@@ -138,6 +144,11 @@ export type AdminDeps = {
 const ONCE_KEY = "idempotency-key";
 const ONCE_KEEP_MS = 10 * 60_000;
 type Kept = { status: number; headers: Record<string, string>; body: Buffer };
+/// A message's key: who sent it, in which workspace, to which chat, under which key.
+type SentKey = { viewer: string; workspace: string; thread: number; key: string };
+/// The most bytes of kept sends one hand-over carries: they go in one request (mesh/peer.ts `MAX_MESSAGE`; host_mesh
+/// member_once.pion's, the same).
+const KEPT_SENDS_CARRY_MOST = 768 * 1024;
 /// A message's write kept under its key, as a hand-over carries it to the station its chat went to (`keptSends`):
 /// whose key, the thread there, the key, when it was kept, and its answer (the body in base64).
 export type KeptSend = { viewer: string; thread: number; key: string; at: number; status: number; headers: Record<string, string>; body: string; workspace?: string };
@@ -210,6 +221,8 @@ export class Admin {
   private tools: Tools;
   private sharedChangedTags = new WeakMap<Request, string>();
   readonly readers: Readers;
+  /// The emails each account came with here; null: no store given (tests).
+  readonly accountEmails: AccountEmails | null;
 
   readonly host: Host;
 
@@ -224,6 +237,7 @@ export class Admin {
     const config = deps.config ?? given?.config;
     const data = deps.data ?? config?.data;
     const cloud = deps.cloud ?? given?.cloud;
+    this.accountEmails = deps.store?.db === undefined ? null : new AccountEmails(deps.store.db, () => (cloud ? seenDevicesOf(cloud).accounts() : { rows: [] }), () => cloud?.home() ?? "");
     const tools: Tools = {
       read: async (r, op, args) => {
         try {
@@ -347,9 +361,18 @@ export class Admin {
     ];
   }
 
+  /// Who asks is remembered by name, as the cloud's names (`deps.names`): what chats show of people who wrote; and
+  /// their account by the email it comes with (store/account-emails.ts).
+  saw(viewer: Request["viewer"]): void {
+    if (viewer.name !== "") this.readers.names.set(viewer.email, viewer.name);
+    for (const who of this.accountEmails?.came(viewer, undefined, credentialIssued(viewer)) ?? []) {
+      if (who === EVERYONE) this.readers.accountsAt = wall.now();
+      this.deps.events?.rowsChanged(who === EVERYONE ? null : who);
+    }
+  }
+
   async handle(r: Request): Promise<Answer> {
-    // Who asks is remembered by name, as the cloud's names (`deps.names`): what chats show of people who wrote.
-    if (r.viewer.name !== "") this.readers.names.set(r.viewer.email, r.viewer.name);
+    this.saw(r.viewer);
     // Check read-only before idempotency replay so a revoked/read-only viewer never replays a previously cached write.
     if (readOnly(r.viewer) && !readOnlyMay(r) && this.deps.parts?.mayView(r) !== true) {
       const denied = codedError(403, "read-only members cannot change this station", "station.refused.readOnly");
@@ -381,6 +404,15 @@ export class Admin {
     }
     const keyPath = canonicalSendPath(r.method, r.path);
     const slotKey = `${r.viewer.email}\0${r.viewer.workspace ?? ""}\0${r.method}\0${keyPath}\0${key}`;
+    // One whose effect must not come twice is kept in the store (kept-writes.ts): what the process before kept is read first.
+    let keptWrite: StoredWrite | null = null;
+    if (keyed && this.deps.store !== undefined && r.viewer.email !== "" && keptWriteKind(r.method, r.path) !== null) {
+      const agents = this.tools.agents;
+      if (typeof this.deps.agents === "function" && agents === undefined) return runtimeCompatible(r, codedError(503, "station starting", "station.refused.station.starting"));
+      await agents?.previousGone;
+      if (!this.#keptWritesRead(this.deps.store)) return runtimeCompatible(r, codedError(503, "station starting", "station.refused.station.starting"));
+      keptWrite = this.#begun.of({ viewer: r.viewer.email, workspace: r.viewer.workspace ?? "", path: `${r.method} ${r.path}`, key: key! });
+    }
     const legacySendKey = messageSend ? `${r.viewer.email}\0\0POST\0${keyPath}\0${key}` : null;
     const projectRenameBodyHash =
       r.method === "POST" && /^\/projects\/(rename|merge)$/.test(r.path)
@@ -388,7 +420,17 @@ export class Admin {
         : undefined;
     // The receipt travels with the chat. Release only after once has kept it, including the body.
     let release: (() => void) | undefined;
-    const write = () => this.answer(r, (done) => { release = done; });
+    const asked = (as: Request) => this.answer(as, (done) => { release = done; });
+    const sent = keyed && messageSend ? { viewer: r.viewer.email, workspace: r.viewer.workspace ?? "", thread: Number(SEND_PATH.exec(keyPath)![1]), key } : null;
+    const stored = keptWrite;
+    const send = async (sent: SentKey) => {
+      const before = this.#sentBefore(sent);
+      if (before !== null) return before;
+      const answer = await asked(r);
+      if (Buffer.isBuffer(answer.body)) this.#keepSent(sent, { status: answer.status, headers: answer.headers, body: answer.body });
+      return answer;
+    };
+    const write = sent !== null ? () => send(sent) : stored === null ? () => asked(r) : () => stored.answered(r.lang, (kept) => asked({ ...r, kept }));
     let answer: Answer;
     try {
       answer = keyed ? await this.once(slotKey, write, projectRenameBodyHash, legacySendKey) : await write();
@@ -404,6 +446,53 @@ export class Admin {
     return applyS1aTag(r, projected, sharedTag);
   }
 
+  /// What the station before kept of members' keyed writes (either engine's `kept_writes`) taken up, once: those answered
+  /// among the slots, those begun and never answered in `#begun`. False where the store does not read: read again as
+  /// the next is asked, never taken for one with none.
+  #keptWritesRead(store: Store): boolean {
+    if (this.#keptWritesTaken) return true;
+    try {
+      for (const w of store.keptWritesWithin((this.deps.clock ?? liveClock).currentTimeMillisUnsafe())) {
+        const at = w.path.indexOf(" ");
+        if (at < 0) continue;
+        if (w.status === 0) { this.#begun.left(w, w.at); continue; }
+        const slotKey = `${w.viewer}\0${w.workspace}\0${w.path.slice(0, at)}\0${w.path.slice(at + 1)}\0${w.key}`;
+        const kept = json(w.status, w.body) as Kept;
+        const slot: Slot = { at: w.at, answer: Promise.resolve(kept) };
+        this.#settled.set(slot, kept);
+        this.slots.set(slotKey, slot);
+      }
+    } catch (error) {
+      log.warn("admin", "the kept writes in the store do not read: keyed writes kept there wait for them", { error: (error as Error).message });
+      return false;
+    }
+    this.#keptWritesTaken = true;
+    return true;
+  }
+  #keptWritesTaken = false;
+  readonly #begun = new KeptWrites(() => this.deps.store!, () => (this.deps.clock ?? liveClock).currentTimeMillisUnsafe());
+
+  /// The answer kept in the store with a message sent under this key, however long ago (a device offline for hours sends
+  /// again what it had no answer to): given again, nothing written. Looked for before anything is done for the message;
+  /// a store that does not read throws.
+  #sentBefore(sent: SentKey): Kept | null {
+    if (!Number.isSafeInteger(sent.thread)) return null;
+    const had = this.deps.store?.keptSend(sent.viewer, sent.workspace, sent.thread, sent.key) ?? null;
+    return had === null ? null : { status: had.status, headers: had.headers, body: Buffer.from(had.body, "base64") };
+  }
+
+  /// A message's answer (a 2xx) kept in the store for as long as its chat. The Pion station keeps it in the message's own
+  /// transaction; here it goes in right after, so a process killed between the two keeps none. One that is not kept is
+  /// said: its message is written, and its answer stays in memory for its ten minutes.
+  #keepSent(sent: SentKey, kept: Kept): void {
+    if (kept.status < 200 || kept.status >= 300 || !Number.isSafeInteger(sent.thread)) return;
+    try {
+      this.deps.store?.keepSend({ ...sent, at: (this.deps.clock ?? liveClock).currentTimeMillisUnsafe(), status: kept.status, headers: kept.headers, body: kept.body.toString("base64") });
+    } catch (error) {
+      log.warn("admin", "a sent message's key was not kept in the store", { error: (error as Error).message });
+    }
+  }
+
   /// Drops expired slots at one clock reading, then picks `legacySendKey` only while it still holds an in-flight
   /// (`at === null`) or non-expired slot; an expired empty-workspace legacy entry is removed first so it never shadows
   /// an active workspace-scoped slot across adjacent clock reads or captures new writes.
@@ -416,9 +505,11 @@ export class Admin {
 
   /// The messages written under a key to threads `threads` here (each to its id on the station it went to), as a
   /// hand-over carries them there (replica/handover.ts): asked again there under the same key, they are answered as
-  /// here and not posted again. Only what was written (a 2xx); a refusal here is no write to keep a retry from.
+  /// here and not posted again: this process's own and the store's, however long ago, the newest first and as many as one
+  /// request takes. Only what was written (a 2xx); a refusal here is no write to keep a retry from.
   keptSends(threads: ReadonlyMap<number, number>): KeptSend[] {
     const out: KeptSend[] = [];
+    for (const [thread, there] of threads) for (const s of this.deps.store?.keptSendsOf(thread) ?? []) out.push({ ...s, thread: there });
     for (const [k, slot] of this.slots) {
       if (slot.at === null) continue;
       const parts = k.split("\0");
@@ -440,7 +531,16 @@ export class Admin {
         ...(ws ? { workspace: ws } : {}),
       });
     }
-    return out;
+    const carried = new Map<string, KeptSend>();
+    let size = 0;
+    for (const s of out.sort((a, b) => b.at - a.at)) {
+      const k = `${s.viewer}\0${s.workspace ?? ""}\0${s.thread}\0${s.key}`;
+      if (carried.has(k)) continue;
+      size += Buffer.byteLength(JSON.stringify(s)) + 1;
+      if (size > KEPT_SENDS_CARRY_MOST) break;
+      carried.set(k, s);
+    }
+    return [...carried.values()];
   }
 
   /// All settled 2xx keyed message writes kept in memory for local daemon handover (`handover.json`),
@@ -473,14 +573,20 @@ export class Admin {
   }
 
   /// What another station kept of the messages of a chat it handed here (`keptSends` there), kept here as if written
-  /// here, for the rest of their time: over a refusal kept meanwhile (the chat was not shown here yet), never over a
-  /// write of this station's own.
+  /// here: over a refusal kept meanwhile (the chat was not shown here yet), never over a write of this station's own. A
+  /// chat's (`ws` given) go into the store first, for as long as the chat: a store that refuses them throws, and the
+  /// hand-over's step is asked again. One of longer ago than its ten minutes is the store's alone, its key's refusal
+  /// kept here meanwhile gone.
   keepSends(sends: readonly KeptSend[], ws?: string | null): void {
-    for (const s of sends) {
+    const written = sends.filter((s) => s.status >= 200 && s.status < 300);
+    if (ws !== undefined) this.deps.store?.keepSends(written.map((s) => ({ ...s, workspace: ws ?? s.workspace ?? "" })));
+    const now = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();
+    for (const s of written) {
       const boundWs = ws ?? s.workspace ?? "";
       const k = `${s.viewer}\0${boundWs}\0POST\0/threads/${s.thread}/messages\0${s.key}`;
       const had = this.slots.get(k);
       if (had !== undefined && (had.at === null || ((this.#settled.get(had)?.status ?? 0) >= 200 && (this.#settled.get(had)?.status ?? 0) < 300))) continue;
+      if (now - s.at >= ONCE_KEEP_MS) { this.slots.delete(k); continue; }
       const kept: Kept = { status: s.status, headers: s.headers, body: Buffer.from(s.body, "base64") };
       const slot: Slot = { at: s.at, answer: Promise.resolve(kept) };
       this.#settled.set(slot, kept);
@@ -540,6 +646,9 @@ export class Admin {
     // A previous writer may have failed while the chat began moving (or went).
     const gone = hidden();
     if (gone) return { refused: gone };
+    const sent: SentKey = { viewer: viewer.email, workspace: viewer.workspace ?? "", thread: Number(SEND_PATH.exec(keyPath)?.[1]), key };
+    const before = this.#sentBefore(sent);
+    if (before !== null) return { kept: before };
     const result = claim();
     if (result.refused) return { refused: result.refused };
     let settle: (kept: Kept | null) => void = () => {};
@@ -553,6 +662,7 @@ export class Admin {
           const kept: Kept = { status: answer.status, headers: answer.headers, body: answer.body };
           // (as `once` keeps its answers: a hand-over carries it with its chat, `keptSends`)
           this.#settled.set(slot, kept);
+          this.#keepSent(sent, kept);
           settle(kept);
         } else {
           settle(null);
@@ -782,6 +892,7 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.hub ? starRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("stars", { workspace: ws }, `stars\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? sidebarOrderRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("sidebarOrder", { workspace: ws }, `sidebarOrder\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? replySuggestRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("replySuggest", { workspace: ws }, `replySuggest\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe(), aside: (session, email) => agents.hub?.chatSeen?.({ session }, email), self: () => agents.place()?.station ?? null }) : []),
     ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),
     ...(agents.hub

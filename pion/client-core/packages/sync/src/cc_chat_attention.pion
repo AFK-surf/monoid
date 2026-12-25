@@ -123,3 +123,39 @@ fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, 
   }
   if changed { present::cj_with(v, "agents", base_codec::json_arr(agents)) } else { v }
 }
+
+fn opt_json_equal(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => protocol::json_equal(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+/// `attention_made_at` of a chat whose overview is its station's `part` with its agent's own profile (`own_profile`) put
+/// in (`overview`): compared by those, each read as kept (`overview_parts`, `chat_profiles`), so the same is the very
+/// same and no overview is walked; one kept of the overview whole (`chat_attention_again`) is kept as it is the same.
+fn ClientCore::attention_made_at_parts(
+  self : ClientCore,
+  station : String,
+  raw : base_codec::Json,
+  part : base_codec::Json,
+  own_profile : Option[base_codec::Json],
+  overview : base_codec::Json,
+  now : Int64,
+) -> Int64 {
+  let key = station + "\u{1}" + present::cj_text(raw, "key").unwrap_or("")
+  match self.attention_made.get(key) {
+    Some((AttentionOf::Parts(r0, p0, op0), at)) =>
+    if protocol::json_equal(r0, raw) && protocol::json_equal(p0, part) && opt_json_equal(op0, own_profile) { return at }
+    Some((AttentionOf::Pair(r0, o0), at)) =>
+    if protocol::json_equal(r0, raw) && protocol::json_equal(o0, overview) {
+      self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), at))
+      return at
+    }
+    Some(_) => ()
+    None => if self.attention_made.length() >= 256 { self.attention_made.clear() }
+  }
+  self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), now))
+  now
+}

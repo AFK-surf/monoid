@@ -16,8 +16,8 @@ fn history_dir(what : String) -> String {
   dir
 }
 
-fn history_of(h : CopyHistory, ws : String, limit : Int) -> Array[base_codec::Json] {
-  match h.list(ws, limit, fn(s3 : Bool, id : String) -> String { if s3 { "S3:" + id } else { "station " + id } }) { Arr(xs) => xs; _ => [] }
+fn history_of(w : World, h : CopyHistory, ws : String, limit : Int) -> Array[base_codec::Json] {
+  match h.list(w, ws, limit, fn(s3 : Bool, id : String) -> String { if s3 { "S3:" + id } else { "station " + id } }) { Arr(xs) => xs; _ => [] }
 }
 
 fn at_of(r : base_codec::Json) -> Int64 { match base_codec::json_get(r, "at") { Some(Num(d, _)) => d.to_int64(); _ => -1L } }
@@ -34,13 +34,13 @@ test "the copies' history: a sync gone well takes the place of the last gone wel
   debug_assert(h.record("w1", 3000L, "sync", "station", "peer-a", "A", true, (4, 41, 3, 2000L), "", None), "written")
   debug_assert(h.record("w1", 4000L, "sync", "s3", "r2", "Bucket", true, (4, 41, 3, 2000L), "", None), "written")
   debug_assert(h.record("w1", 5000L, "sync", "station", "peer-a", "A", true, (5, 42, 4, 3000L), "", None), "written")
-  let xs = history_of(h, "w1", 30)
+  let xs = history_of(w, h, "w1", 30)
   let ats : Array[Int64] = []
   for x in xs { ats.push(at_of(x)) }
   debug_assert(ats == [5000L, 4000L, 2000L, 1000L], "newest first; the ok at 3000 replaced by the ok at 5000, the one before the failure kept: " + base_codec::json_stringify(base_codec::json_arr(xs)))
   debug_assert(status_of(xs[2]) == "error", "the failure kept")
-  debug_assert(history_of(h, "w2", 30).length() == 0, "another workspace's none")
-  debug_assert(history_of(h, "w1", 1).length() == 1 && history_of(h, "w1", 0).length() == 1 && history_of(h, "w1", 99).length() == 4, "1 to 50")
+  debug_assert(history_of(w, h, "w2", 30).length() == 0, "another workspace's none")
+  debug_assert(history_of(w, h, "w1", 1).length() == 1 && history_of(w, h, "w1", 0).length() == 1 && history_of(w, h, "w1", 99).length() == 4, "1 to 50")
   // (the file in Node's form, read back as it is)
   let raw = station_sys::read_file_strict(dir + "/replica/history.json").unwrap_or(Bytes::new(0)).to_string()
   let file = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
@@ -50,10 +50,10 @@ test "the copies' history: a sync gone well takes the place of the last gone wel
   match first { Obj(fs) => { for kv in fs { keys.push(kv.0) } }; _ => () }
   debug_assert(keys == ["id", "at", "kind", "targetKind", "target", "targetName", "status", "chats", "messages", "batches", "bytes", "reason", "error"], "Node's keys in Node's order")
   let again = CopyHistory::load(dir)
-  debug_assert(history_of(again, "w1", 30).length() == 4, "read back after a restart")
+  debug_assert(history_of(w, again, "w1", 30).length() == 4, "read back after a restart")
   for i in 0..<60 { let _ = again.record("w1", 10000L + i.to_int64(), "sync", "station", "peer-" + i.to_string(), "P", false, (0, 0, 0, 0L), "error", Some("e")) }
-  debug_assert(history_of(again, "w1", 50).length() == 50, "50 kept")
-  debug_assert(at_of(history_of(again, "w1", 1)[0]) == 10059L, "the newest")
+  debug_assert(history_of(w, again, "w1", 50).length() == 50, "50 kept")
+  debug_assert(at_of(history_of(w, again, "w1", 1)[0]) == 10059L, "the newest")
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
@@ -63,7 +63,9 @@ test "the copies' history: what the last restore came to is among the records, a
   let rec = "{\"id\":\"9-1\",\"at\":9,\"kind\":\"sync\",\"targetKind\":\"s3\",\"target\":\"r2\",\"targetName\":\"B\",\"status\":\"ok\",\"chats\":-3,\"messages\":2.7,\"batches\":1,\"bytes\":5,\"reason\":\"nope\",\"error\":7}"
   debug_assert(station_sys::write_file_atomic(dir + "/replica/history.json", ("{\"v\":1,\"workspaces\":{\"w1\":[" + rec + ",{\"id\":\"\",\"at\":1}]}}").to_bytes()), "a history")
   debug_assert(station_sys::write_file_atomic(dir + "/replica/restored.json", "{\"origin\":\"o\",\"name\":\"Old\",\"from\":\"s3:r2\",\"at\":5,\"rows\":{\"sessions\":7,\"entries\":90},\"files\":1,\"missing\":0,\"error\":null,\"reason\":null,\"pending\":false,\"left\":0}".to_bytes()), "a restore")
-  let xs = history_of(CopyHistory::load(dir), "w1", 30)
+  // (one from before says no workspace: the home one's)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"w1\"}".to_bytes()), "cloud.json")
+  let xs = history_of(w, CopyHistory::load(dir), "w1", 30)
   debug_assert(xs.length() == 2, base_codec::json_stringify(base_codec::json_arr(xs)))
   debug_assert(base_codec::json_stringify(xs[0]) == "{\"id\":\"9-1\",\"at\":9,\"kind\":\"sync\",\"targetKind\":\"s3\",\"target\":\"r2\",\"targetName\":\"B\",\"status\":\"ok\",\"chats\":0,\"messages\":2,\"batches\":1,\"bytes\":5,\"reason\":null,\"error\":null}", "as parseBackupRecord reads it: " + base_codec::json_stringify(xs[0]))
   debug_assert(base_codec::json_stringify(xs[1]) == "{\"id\":\"restore-5\",\"at\":5,\"kind\":\"restore\",\"targetKind\":\"s3\",\"target\":\"r2\",\"targetName\":\"S3:r2\",\"status\":\"ok\",\"chats\":7,\"messages\":90,\"batches\":0,\"bytes\":0,\"reason\":null,\"error\":null}", "the restore: " + base_codec::json_stringify(xs[1]))
@@ -73,9 +75,9 @@ test "the copies' history: what the last restore came to is among the records, a
 test "the backup settings as config.json keeps them: stations auto or named, uploadMbps only where not the default" {
   let raw = parsed("{\"backup\":{\"stations\":[\"" + rep("a",64) + "\"],\"acceptOthers\":false,\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"bucket\":\"bkt\",\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rep("0",64) + "\"}],\"uploadMbps\":8}}")
   let cfg = station_replica::read_backup_config(raw)
-  debug_assert(base_codec::json_stringify(backup_raw(cfg)) == "{\"stations\":[\"" + rep("a",64) + "\"],\"acceptOthers\":false,\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"region\":\"auto\",\"bucket\":\"bkt\",\"prefix\":\"stillfail-backup\",\"forcePathStyle\":true,\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rep("0",64) + "\",\"includeTranscripts\":true}]}", base_codec::json_stringify(backup_raw(cfg)))
+  debug_assert(base_codec::json_stringify(station_replica::backup_raw(cfg)) == "{\"stations\":[\"" + rep("a",64) + "\"],\"acceptOthers\":false,\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"region\":\"auto\",\"bucket\":\"bkt\",\"prefix\":\"stillfail-backup\",\"forcePathStyle\":true,\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rep("0",64) + "\",\"includeTranscripts\":true}]}", base_codec::json_stringify(station_replica::backup_raw(cfg)))
   let auto = station_replica::read_backup_config(base_codec::json_null())
-  debug_assert(base_codec::json_stringify(backup_raw(auto)) == "{\"stations\":\"auto\",\"acceptOthers\":true,\"s3\":[]}", "the defaults")
+  debug_assert(base_codec::json_stringify(station_replica::backup_raw(auto)) == "{\"stations\":\"auto\",\"acceptOthers\":true,\"s3\":[]}", "the defaults")
 }
 
 test "stations' names: one read gives what each of them is called, as asking for one does" (w : World) {

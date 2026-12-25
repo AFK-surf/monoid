@@ -317,6 +317,15 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
       plugin_views_clear()
     }
   }
+  let ml = settings::feature_from(prefs, "monoidLink") && ui::platform() != 4
+  if ml != monoid_link_told.v {
+    let was_on = monoid_link_told.v
+    monoid_link_told.v = ml
+    monoid_link_feature.set(ml)
+    if was_on && !ml {
+      monoid_link_shutdown()
+    }
+  }
 }
 
 ///|
@@ -797,7 +806,7 @@ fn focus_window_closed(wid : Int) -> Unit {
 fn system_said(json : String) -> Unit {
   let mut short_of_memory = false
   if (match codec::parse_json(json) { Ok(x) => x, Err(_) => codec::Json::Null }) is codec::Json::Object(m) {
-    if collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
+    if collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) && !monoid_open_next() {
       toast_later(sf::t("android-misc.link.cantOpen"))
     }
     // (iOS, short of memory: what is on screen goes on; the core lets go of what it can make again, told below)
@@ -817,6 +826,8 @@ fn system_said(json : String) -> Unit {
       hostapi::SystemSaid::Over(over) => share_over.set(over)
       // Android 12+ system launch splash overlay state (true until exit callback removes it or fallback fires)
       hostapi::SystemSaid::Splash(held) => system_splash_held.set(held)
+      // back from the app a link opened: that link did not fail
+      .Shown(_) => monoid_ways.v = monoid_ways_none()
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       .NavTapped(id) => {
@@ -865,6 +876,7 @@ fn system_said(json : String) -> Unit {
           Option::None => ()
         }
         (src.call)("client.wake", codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(away, Option::None))])), answer_unread)
+        monoid_link_system_wake()
         update_check(src, false)
       }
       // 检查更新 from the menu bar (menu_bar.mbt)
@@ -879,6 +891,7 @@ fn system_said(json : String) -> Unit {
       .InstallFailed(_, error) => toast_later(sf::t("android-chat.file.installFailed", args=[("error", error)]))
       hostapi::SystemSaid::Network => {
         if on_network.v is Some(f) { f() }
+        monoid_link_system_wake()
         (src.call)(
           "client.wake",
           codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),

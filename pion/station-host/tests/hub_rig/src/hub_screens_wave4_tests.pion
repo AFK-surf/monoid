@@ -248,7 +248,7 @@ fn suite_hub_routes_live_wave4(w : World) -> Unit {
       base_codec::json_stringify(base_codec::json_obj([
         ("runtime", base_codec::json_str("claude")),
         ("profile", base_codec::json_str("cc")),
-      ])),
+      ])), ""
     ))
     rig_assert(set_rep.status == 200 && set_rep.body.contains("\"ok\":true"), "Settings 200: " + set_rep.body)
 

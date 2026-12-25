@@ -4,9 +4,10 @@
 // vault's first setup's preview, `cc_vault_tofu.pion`), never with the lock's read as a link opens (`readLockOnce`, `cc_lock_read.pion`:
 // the list grows with every device of the workspace). Asked as one account in one standing (its `authGen`): an answer
 // landing after the workspace's account or authorization moved is let go, as is one of a lock held of another root
-// than as it began. Kept beside the lock held only (`seen`, `keep_lock_seen`: no lock record is made for it), with what
-// was kept of a station that did not answer this read; what it read is its answer either way. One read at a time of
-// each workspace, account and authorization; one asked meanwhile is answered by it.
+// than as it began. Kept beside the lock held only (`seen`, `keep_lock_seen`: no lock record is made for it, and the one
+// there is written only where `seen_worth_writing` says), with what was kept of a station that did not answer this
+// read; what it read is its answer either way. One read at a time of each workspace, account and authorization; one
+// asked meanwhile is answered by it.
 
 /// The devices that came to `ws`'s stations, read now (`readSeen`); `k` with them, or None where none answered or the
 /// answer was let go.
@@ -102,7 +103,7 @@ fn ClientCore::read_seen_k(self : ClientCore, ws : String, k : (Option[Array[bas
     }
     let seen = lock_merge_seen(lists)
     let kept = self.keep_lock_seen(ws, seen)
-    // (kept, anew or already so: what is kept now is of this account, run and standing)
+    // (kept, whatever it moved: what is kept now is of this account, run and standing)
     match kept {
       SeenKept::NotKept => ()
       _ => self.lock_writes.seen_of.set(ws, (sub, epoch, gen))
@@ -181,5 +182,121 @@ fn seen_genesis_of(was : LockWas) -> Option[String] {
   match was.head {
     Some(h) => Some(h.genesis)
     None => None
+  }
+}
+
+let SEEN_DAY_SECS : Double = 86400.0
+
+/// A row's person and device: by its base key, or by the endpoint of an older client's that says none.
+fn seen_row_key(r : base_codec::Json) -> String {
+  let base = j_str(r, "base")
+  j_str(r, "sub") + (if base.length() > 0 { "\nbase\n" + base } else { "\ndevice\n" + j_str(r, "device") })
+}
+
+/// What a row says beside when its device came, its fields in one order: nor the endpoint of one with a base key, which
+/// moves each time its app starts.
+fn seen_row_said(r : base_codec::Json) -> String {
+  let based = j_str(r, "base").length() > 0
+  let fields : Array[(String, base_codec::Json)] = []
+  match r {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 != "last_seen" && f.0 != "first_seen" && !(based && f.0 == "device") && !(f.1 is base_codec::Json::Null) {
+          fields.push(f)
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(views::js_sort(fields, fn(a, b) { if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } })))
+}
+
+/// When a row says its device came last, as a page reads it (`lock_device_uses`): None, shown as never used, is no time.
+fn seen_last_at(r : base_codec::Json) -> Option[Double] {
+  match base_codec::json_get(r, "last_seen") {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => Some(n)
+    _ => None
+  }
+}
+
+/// Whether `a` and `b` say the same devices, each saying the same but for when it came, which `near` tells apart.
+fn seen_rows_alike(a : Array[base_codec::Json], b : Array[base_codec::Json], near : (Double, Double) -> Bool) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let had : Map[String, base_codec::Json] = Map::new()
+  for r in a {
+    had.set(seen_row_key(r), r)
+  }
+  // (two rows of one device, as a record from before kept them, are not what one row of it says)
+  if had.length() != a.length() {
+    return false
+  }
+  for r in b {
+    let k = seen_row_key(r)
+    let was = match had.get(k) { Some(row) => row; None => return false }
+    // (each row once: two of one device here are not two devices there)
+    had.remove(k)
+    let same_time = match (seen_last_at(was), seen_last_at(r)) {
+      (None, None) => true
+      (Some(x), Some(y)) => near(x, y)
+      _ => false
+    }
+    if !same_time || seen_row_said(was) != seen_row_said(r) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether the devices that came are to be written over what the record on disk says of them (`put`): another device,
+/// one gone, another name, or one that came a day or more from when the disk says. Pages say only how many days ago a
+/// device came, while a station stamps each device that comes anew every hour, so nothing less is worth the record,
+/// written whole each time. Compared with the disk, never with what is held: hours held one after another add up.
+fn seen_worth_writing(put : Option[base_codec::Json], next : Array[base_codec::Json]) -> Bool {
+  match put {
+    Some(base_codec::Json::Arr(rows)) => !seen_rows_alike(rows, next, fn(was, now) { (now - was).abs() < SEEN_DAY_SECS })
+    _ => true
+  }
+}
+
+/// Whether every page shows `next` as it showed `cur` (`now`: unix seconds): how many days ago each device came
+/// (`lock_device_row`), and each person's latest first.
+fn seen_shows_as(cur : Array[base_codec::Json], next : Array[base_codec::Json], now : Double) -> Bool {
+  let days = fn(at : Double) -> Double {
+    let n = ((now - at) / SEEN_DAY_SECS).floor()
+    if n < 0.0 { 0.0 } else { n }
+  }
+  seen_rows_alike(cur, next, fn(was, at) { days(was) == days(at) }) && seen_order(cur) == seen_order(next)
+}
+
+/// Each person's devices, the latest that came first, one never used last.
+fn seen_order(rows : Array[base_codec::Json]) -> Array[String] {
+  let by = views::js_sort(rows, fn(a, b) {
+    let (p, q) = (j_str(a, "sub"), j_str(b, "sub"))
+    let (x, y) = (seen_last_at(a).unwrap_or(-1.0), seen_last_at(b).unwrap_or(-1.0))
+    let (j, k) = (seen_row_key(a), seen_row_key(b))
+    if p != q {
+      if p < q { -1 } else { 1 }
+    } else if x != y {
+      if x > y { -1 } else { 1 }
+    } else if j != k {
+      if j < k { -1 } else { 1 }
+    } else {
+      0
+    }
+  })
+  let out : Array[String] = []
+  for r in by {
+    out.push(seen_row_key(r))
+  }
+  out
+}
+
+/// The record of `ws` on disk says this of the devices that came (None: nothing, or not known).
+fn LockWrites::note_seen_put(self : LockWrites, ws : String, seen : Option[base_codec::Json]) -> Unit {
+  match seen {
+    Some(j) => self.seen_put.set(ws, j)
+    None => self.seen_put.remove(ws)
   }
 }

@@ -125,11 +125,12 @@ pub fn ws_say(ws : Int64, text : String) -> Bool {
 /// A ping sent, so nothing between lets an idle socket go.
 pub fn ws_nudge(ws : Int64) -> Bool { hc_ws_write_frame(ws, 9, "".as_cstr(), 0) == 0 }
 
-/// The next text message on `ws`, waited for up to `timeout_ms`.
-pub fn ws_hear(ws : Int64, timeout_ms : Int) -> WsHeard {
+/// The next text message on `ws`, waited for up to `timeout_ms`. `wake_fd` readable ends the wait too, said as `Ended`:
+/// the socket is kept then, and whoever gave the descriptor looks at what woke it before letting go.
+pub fn ws_hear(ws : Int64, timeout_ms : Int, wake_fd~ : Int = -1) -> WsHeard {
   let op = ptr_alloc(4L)
   let len = ptr_alloc(4L)
-  let raw = hc_ws_read_frame(ws, -1, timeout_ms, op, len)
+  let raw = hc_ws_read_frame(ws, wake_fd, timeout_ms, op, len)
   let code = ptr_read_i32(op, 0L)
   let n = ptr_read_i32(len, 0L)
   ptr_free(op)
@@ -464,10 +465,11 @@ pub fn http_request_cancel_proxy(
   body : String,
   timeout_ms : Int,
   proxy_mode : HttpProxyMode,
+  most~ : Int = 16 * 1024 * 1024,
 ) -> Result[(Int, String, String), String] {
   let (mode_code, proxy_url) = match proxy_mode {
-    UseProcessDefault => return http_request_cancel(w, stop, method, url, headers, body, timeout_ms)
-    Proxy(u) => if u == "" { return http_request_cancel(w, stop, method, url, headers, body, timeout_ms) } else { (1, u) }
+    UseProcessDefault => return http_request_cancel_most(w, stop, method, url, headers, body, timeout_ms, most)
+    Proxy(u) => if u == "" { return http_request_cancel_most(w, stop, method, url, headers, body, timeout_ms, most) } else { (1, u) }
     ExplicitDirect => (2, "")
   }
   if host_runtime::cancelled(stop) {
@@ -501,7 +503,7 @@ pub fn http_request_cancel_proxy(
     body_bytes.length(),
     timeout_ms,
     cancel_fd,
-    16 * 1024 * 1024,
+    most,
     "etag".as_cstr(),
     mode_code,
     proxy_url.as_cstr(),
@@ -537,6 +539,7 @@ pub fn http_request_cancel_bound(
   timeout_ms : Int,
   local_addr : String,
   dns_server : String = "",
+  most~ : Int = 16 * 1024 * 1024,
 ) -> Result[(Int, String, String), String] {
   if local_addr == "" {
     return Err("local_addr is required for bound HTTP request")
@@ -572,7 +575,7 @@ pub fn http_request_cancel_bound(
     body_bytes.length(),
     timeout_ms,
     cancel_fd,
-    16 * 1024 * 1024,
+    most,
     "etag".as_cstr(),
     local_addr.as_cstr(),
     dns_server.as_cstr(),

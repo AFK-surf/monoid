@@ -489,9 +489,10 @@ static int hn_skip_resp_header(const char *name, size_t nlen) {
 // and forwarded response headers (no full-body buffering, no redirect following).
 // Returns: 0 streamed to fd; 401 when upstream returned 401 and `stop_on_401 != 0` (nothing written to fd);
 // 502 when upstream returned 3xx (nothing written to fd); -1 when upstream connection/open failed before headers.
+// Its proxy is said as hn_http_bytes_via's.
 int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *headers,
                              const void *body, int32_t body_len, int wake, int32_t fd,
-                             int32_t stop_on_401) {
+                             int32_t stop_on_401, int32_t proxy_mode, const char *via) {
   char *env_ca = NULL;
   if (!hn_env_ca(&env_ca)) return -1;
   url_parts u;
@@ -505,7 +506,7 @@ int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *he
   hn_put_str(&j, url, strlen(url));
   hn_puts(&j, ",\"redirect\":\"manual\"");
   put_headers(&j, headers, 0);
-  const char *proxy = env_proxy(url);
+  const char *proxy = proxy_mode == 2 ? NULL : (proxy_mode == 1 && via && *via ? via : env_proxy(url));
   if (proxy) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
   if (env_ca && *env_ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, env_ca, strlen(env_ca)); }
   hn_puts(&j, "}");

@@ -9,6 +9,7 @@
 // its latest, never the whole of its hours each time one moves.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -24,6 +25,14 @@ fn pow_must(cond : Bool, what : String) -> Unit {
 
 fn pow_address(i : Int) -> String {
   OPS_WS + "/st" + i.to_string()
+}
+
+/// Station `st`'s pace whole, as it is held.
+fn ClientCore::profile_pace_value(self : ClientCore, st : String) -> base_codec::Json {
+  if !self.station_read_open(st) {
+    return base_codec::Json::Null
+  }
+  pace_whole(self.pace_held(st))
 }
 
 /// The moment the accounts' windows are read against (the runtime's clock starts at none).
@@ -156,7 +165,7 @@ fn pow_shown(core : ClientCore) -> base_codec::Json {
 /// The topic's value now.
 fn pow_value(core : ClientCore) -> base_codec::Json {
   match core.evaluate_view_topic(0L, pow_topic()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => bgs_json(core_bus::view_text(v).1)
     _ => panic("profilesOverview work: no value")
   }
 }
@@ -504,7 +513,7 @@ test "multiple stations' pace due at once flush one per turn so app messages run
   pow_must(rt.next_timer() == Some(rt.now()), "turn 1 armed 0ms next-turn wake")
 
   // App message runs between station 1's write and station 2's write and sees the latest held pace.
-  let reply = core.handle_wire("{\"id\":99,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + pow_address(2) + "\"}}")
+  let reply = core.handle_wire("{\"id\":99,\"subscribe\":{\"topic\":\"modelCache\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
   let mut saw_sub = match reply {
     Some((json, _)) => json.contains("\"id\":99")
@@ -566,7 +575,7 @@ test "dropping a workspace releases its exclusive stations' pace buckets while k
   let _ = pow_value(core)
   let ws2_topic = protocol::Topic::{ name: "profilesOverview", params: [("scope", base_codec::json_str(ws2))] }
   let ws2_before = match core.evaluate_view_topic(0L, ws2_topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => bgs_json(core_bus::view_text(v).1)
     _ => panic("profilesOverview work: ws2 no value")
   }
   pow_must(core.profiles_overview.has_pace_station(pow_address(1)), "ws1 st1 bucket warm")
@@ -584,7 +593,7 @@ test "dropping a workspace releases its exclusive stations' pace buckets while k
 
   // Re-evaluating `ws2` reuses its retained pace buckets with zero re-parsing.
   let ws2_after = match core.evaluate_view_topic(0L, ws2_topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => bgs_json(core_bus::view_text(v).1)
     _ => panic("profilesOverview work: ws2 no value after drop")
   }
   let (_, _, _, hours1) = pow_work(core)

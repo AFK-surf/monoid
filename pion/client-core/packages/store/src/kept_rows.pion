@@ -27,10 +27,10 @@ fn kept_declarations() -> Array[KeptDecl] {
     // revision of the profiles' part they were made of and what the accounts' list reads of that part beside them
     // (`meta`), so a read that holds the rows asks none of their pages; dropped as that revision moves, a part kept
     // slim saying none of its profiles)
-    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "12", items: "station_profile"},
+    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "13", items: "station_profile"},
     // A slot write drops only its prepared row. Drop all slots if the profiles column changes or the count
     // changes or is invalid. Other station metadata affects only profile_row.
-    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "1", items: "station_profile"},
+    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "2", items: "station_profile"},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
     // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
     KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},

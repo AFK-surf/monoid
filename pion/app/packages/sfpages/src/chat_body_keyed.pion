@@ -146,6 +146,7 @@ struct ChatBodyList {
   seqs : ChatSeqs
   slices : (String) -> Int
   taken : () -> Int
+  hidden_retry_ts : () -> String
   rest_unwatched : () -> Unit
 }
 
@@ -157,8 +158,9 @@ fn ChatBodyList::has(self : ChatBodyList, k : String) -> Bool {
 
 ///|
 /// The list of rows chat_body_rows made, as `made` gives them as they change (each read of a row reads all of them).
-fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatBodyList {
+fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit, hidden_retry_ts? : () -> String) -> ChatBodyList {
   let rest = match rest { Some(v) => v, None => fn() { } }
+  let hidden_retry_ts = match hidden_retry_ts { Some(v) => v, None => fn() { "" } }
 
   let (keys_index, clear_index) = chat_keys_index_cache()
   let seqs = ChatSeqs::new(fn() { made() |> ignore }, fn(k) {
@@ -192,6 +194,7 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatB
       made() |> ignore
       0
     },
+    hidden_retry_ts: hidden_retry_ts,
     rest_unwatched: fn() {
       seqs.clear()
       clear_index()
@@ -296,7 +299,9 @@ fn chat_said_slices_raw(j : codec::Json) -> Int {
 /// was sent from here the core has not taken over yet (`still`, its row before it followed where it goes close under
 /// it), each by the key it was sent as where a row of the core's took it over (`kept`'s sent_as), then where it stands
 /// and its agents at work, then the agents what is on its way set at work (`answered`: answered_at's).
-fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool) -> (ChatBodyParts, ChatBodyParts) {
+fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool, trailing? : Option[sfbase::Message]) -> (ChatBodyParts, ChatBodyParts, String) {
+  let trailing = match trailing { Some(x) => x, None => Option::None }
+  let mut hidden_retry_ts = ""
   let over : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   let under : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   // (the list's first row has no room over it: the first over the messages, or under them where nothing is over them)
@@ -365,7 +370,13 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
       Option::None => ()
     }
     for a in chat_working_kept(v, turns) {
-      put_tail(sfbase::Entry::Working(a))
+      match trailing {
+        Some(m) if sfbase::retry_notice_hides_working(m, a) => {
+          hidden_retry_ts = m.ts
+          continue
+        }
+        _ => put_tail(sfbase::Entry::Working(a))
+      }
     }
     if !v.archived {
       match v.cache_cold {
@@ -398,7 +409,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
   for a in answered {
     put(under, sfbase::Entry::Working(a), lone())
   }
-  (over, under)
+  (over, under, hidden_retry_ts)
 }
 
 ///|
@@ -656,12 +667,18 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   let ends = signals::computed_by(fn(_) {
     let v = head()
     let (still, _) = taken.get()
-    chat_body_ends(kept, v, msgs.keys().is_empty(), still, chat_body_answered(v, msgs, still, card), turns, fn(sw) {
-      let keys = msgs.keys()
-      sfbase::switch_carried(sw, keys.length(), fn(i) { msgs.get(keys[i]) })
-    })
+    let msg_keys = msgs.keys()
+    let has_indeterminate_wait = !v.newer && v.outbox.is_empty() && still.is_empty() && !msg_keys.is_empty() && collections::arr_iter(v.agents).any(fn(a) { sfbase::at_work(a) && a.wait is Some((_, Option::None, _)) })
+    let trailing = if has_indeterminate_wait {
+      msgs.get(msg_keys[msg_keys.length() - 1])
+    } else {
+      Option::None
+    }
+    chat_body_ends(kept, v, msg_keys.is_empty(), still, chat_body_answered(v, msgs, still, card), turns, fn(sw) {
+      sfbase::switch_carried(sw, msg_keys.length(), fn(i) { msgs.get(msg_keys[i]) })
+    }, trailing=trailing)
   }, same=fn(a, b) {
-    if a.0.keys != b.0.keys || a.1.keys != b.1.keys {
+    if a.2 != b.2 || a.0.keys != b.0.keys || a.1.keys != b.1.keys {
       return false
     }
     for k in a.0.keys {
@@ -682,7 +699,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   let chunks : signals::Ref[Array[ChatKeyChunk]] = signals::ref_new([])
   let prior : signals::Ref[Option[ChatAssembly]] = signals::ref_new(None)
   let groups = signals::computed(fn(was : Option[(Array[String], collections::OrderedMap[String, Array[String]], Int, Int)]) {
-    let (over, under) = ends.get()
+    let (over, under, _) = ends.get()
     let order = msgs.keys()
     let (next_chunks, left, right) = chat_key_chunks(chunks.v, order, keys_of)
     chunks.v = next_chunks
@@ -947,6 +964,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     groups_ver: fn() { group_map_only.get().1 },
     keys_index: keys_index,
     taken: fn() { taken.get().1 },
+    hidden_retry_ts: fn() { ends.get().2 },
     row_meta: fn(k) {
       let (gm, _, _) = group_map_only.get()
       if gm.get(k) is Some(mks) && mks.length() >= 2 {
@@ -968,7 +986,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         if k.starts_with("s:") { return Some(chat_row_meta_of_sent()) }
         return Some(said)
       }
-      let (over, under) = ends.get()
+      let (over, under, _) = ends.get()
       if over.rows.get(k) is Some(r) { return Some(chat_row_meta_of_entry(r.entry)) }
       if under.rows.get(k) is Some(r) { return Some(chat_row_meta_of_entry(r.entry)) }
       keys.get() |> ignore
@@ -1060,7 +1078,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         match collections::ordered_map_get_mapkey(msg_owner, k) {
           Some(mk) => collections::ordered_map_get_mapkey(parts_of(mk).get().rows, k)
           Option::None => {
-            let (over, under) = ends.get()
+            let (over, under, _) = ends.get()
             match collections::ordered_map_get_mapkey(over.rows, k) {
               Option::Some(r) => Some(r)
               Option::None => {

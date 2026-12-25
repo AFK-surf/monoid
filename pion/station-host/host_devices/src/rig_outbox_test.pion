@@ -334,7 +334,7 @@ fn sign_test_rig_grant(
     ("exp", base_codec::json_int64(exp)),
   ])
   let msg = match rig_signed_bytes("grant", body) { Ok(b) => b; Err(e) => panic("rig_signed_bytes: " + e) }
-  let sig = match crypto::ed25519_sign(seed, msg) { Ok(b) => bytes_to_hex(b); Err(_) => panic("ed25519_sign failed") }
+  let sig = match crypto::ed25519_sign(seed, msg) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("ed25519_sign failed") }
   let sg = base_codec::json_obj([
     ("body", body),
     ("sig", base_codec::json_obj([("key", base_codec::json_str(key_id)), ("sig", base_codec::json_str(sig))])),
@@ -843,7 +843,7 @@ test "SessionArchived, RigHeard, and carry tick dispatch rig_outbox via unified 
 
   // 1. Real SessionArchived handler transitions expired-but-unsettled Granted -> Ended,
   //    persists release row to SQLite, returns without blocking on dead_bridge, and dispatches 1 async worker batch.
-  handle_session_archived_with(store, state, "s-arch", capture_dispatch)
+  handle_session_archived_with(store, state, "s-arch", t0, capture_dispatch)
   match state.reqs.get("rq_arch_1") {
     Some(r) if r.status is station_rig::RequestStatus::Ended => ()
     _ => panic("rq_arch_1 must transition to Ended immediately")

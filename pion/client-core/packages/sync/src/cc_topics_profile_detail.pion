@@ -126,7 +126,7 @@ fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String, liv
       None => ()
     }
   }
-  Some(present::present_profile(self.profile_shown(address, profile), self.lang))
+  Some(present::present_profile(self.profile_shown(address, profile), self.lang, may_set=self.forms_manages(address)))
 }
 
 /// `views.ts` `#machinesChats`: a profile as an account's page shows it: each Colab machine a chat's task holds names that

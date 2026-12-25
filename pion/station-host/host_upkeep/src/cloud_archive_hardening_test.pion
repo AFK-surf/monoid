@@ -303,7 +303,7 @@ test "cold 4K PNG serves WebP parts without reading the payload again" (w : Worl
   debug_assert(station_sys::write_file_mode(upload, png), "write the PNG")
   let cfg = rig.cloud().cfg
   let mut payload_gets = 0
-  let archive = CloudArchive::new(CloudArchiveConfig::{
+  let archive = ca_archive(CloudArchiveConfig::{
     ..cfg,
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       if method == "GET" && url.contains("/objects/") { payload_gets += 1 }
@@ -357,14 +357,15 @@ fn hr_preview_workspace(explicit : Bool) -> Unit {
   debug_assert(!station_replica::bundle_eligible(png.length()), "the PNG must use a separate object")
   debug_assert(station_sys::write_file_mode(upload, png), "write the PNG")
   let cfg = rig.cloud().cfg
-  let initial = (cfg.backup)()
+  let owner = if explicit { "second" } else { "ws" }
+  let initial = ca_backup_cfg(true, true, station_replica::default_evict_archived_after_days, "kept", owner=owner)
   let target = initial.s3[0]
   let mut backup = initial
   let mut change = ""
   let mut reads = 0
   let mut fences = 0
   let mut oldest = Bytes::new(0)
-  let archive = CloudArchive::new(CloudArchiveConfig::{
+  let archive = ca_archive(CloudArchiveConfig::{
     ..cfg,
     backup: fn() -> station_replica::NormalizedBackupConfig { backup },
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -374,7 +375,7 @@ fn hr_preview_workspace(explicit : Bool) -> Unit {
         reads += 1
         if url.ends_with("/fence.enc") {
           fences += 1
-          if change == "target" { backup = ca_backup_cfg(true, true, 15, "other") }
+          if change == "target" { backup = ca_backup_cfg(true, true, 15, "other", owner=owner) }
           if change == "delete" { cloud_deleting_begin("s1") }
           if change == "workspace" { cb_run(db, "UPDATE sessions SET ws='moved' WHERE key='s1'") }
           if change == "alias" {
@@ -466,7 +467,7 @@ test "cloud eviction checks a shared attachment bundle with one range" (w : Worl
   }
   let cfg = rig.cloud().cfg
   let reads : Array[(String, Bool)] = []
-  let cloud = CloudArchive::new(CloudArchiveConfig::{
+  let cloud = ca_archive(CloudArchiveConfig::{
     ..cfg,
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       if method == "GET" { reads.push((url, headers.get("range").is_some())) }
@@ -505,7 +506,7 @@ test "cloud eviction asks for a missing catalog root once and keeps the fence" (
   let (transcript, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let cfg = rig.cloud().cfg
   let reads : Array[String] = []
-  let cloud = CloudArchive::new(CloudArchiveConfig::{
+  let cloud = ca_archive(CloudArchiveConfig::{
     ..cfg,
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       if method == "GET" { reads.push(url) }

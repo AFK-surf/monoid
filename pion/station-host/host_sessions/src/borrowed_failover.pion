@@ -88,16 +88,6 @@ fn resume_failover(
     owner.failover.pending_borrowed_failover.set(key, launch)
     return Ok(())
   }
-  match launch.unsupported_from {
-    Some(from_label) => {
-      // (the run moved to an account that runs its model, said as any change of account is: failover_notices.pion)
-      let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
-      let said = failover_words(w, owner.data).tr("station.notice.runAccountChanged", [("was", from_label), ("now", label)])
-      let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(label))])
-      let _ = turn_notice_at(db, key, launch.turn, said, now, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w)
-    }
-    None => ()
-  }
   let res = match launch.on_start {
     Some(cb) => cb(row, launch.turn, launch.prompt, launch.tried)
     None => match (w, s) {
@@ -116,15 +106,56 @@ fn resume_failover(
         }
         None => ()
       }
+      match launch.unsupported_from {
+        Some(from_label) => {
+          // (posted only once the new runner started, so a rolled-back launch never emits a switch notice)
+          let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
+          let said = failover_words(w, owner.data).tr("station.notice.runAccountChanged", [("was", from_label), ("now", label)])
+          let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(label))])
+          let _ = turn_notice_at(db, key, launch.turn, said, now, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w)
+        }
+        None => ()
+      }
       Ok(())
     }
     Err(err) => {
-      if handle_open_failure_failover(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried, fail_kind=if failure.length() > 0 { failure[0] } else { TurnFailKind::Other }) {
+      if handle_open_failure_failover(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried, fail_kind=if failure.length() > 0 { failure[0] } else { TurnFailKind::Other }, unsupported_from=launch.unsupported_from) {
         return Ok(())
       }
       owner.release_slot(key)
       Err(err)
     }
+  }
+}
+
+// Restore `sessions.profile` to `from_profile` only when it is still `next_profile`, unpinned, and
+// unarchived (so a follow-up switch inside `handle_open_failure_failover` or a manual pin is never clobbered).
+fn restore_profile_if_unchanged(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  from_profile : String,
+  next_profile : String,
+  had_read_back : Bool,
+) -> Unit {
+  if from_profile == "" || from_profile == next_profile { return }
+  let row = match db.first(
+    "SELECT profiles FROM sessions WHERE key=?1 AND profile=?2 AND profile_pinned=0 AND archived_at IS NULL",
+    [base_codec::json_str(key), base_codec::json_str(next_profile)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let changed = match switch_session_profile(db, key, row, from_profile, from=Some(next_profile)) {
+    Ok(n) => n
+    Err(_) => 0
+  }
+  if changed == 1 {
+    if !had_read_back {
+      let _ = owner.read_back.remove(key)
+    }
+    owner.unclaim(key)
+    told_session(owner, key)
   }
 }
 
@@ -159,7 +190,7 @@ fn resume_deferred_failover(
   } else { err }
   match finish_with(w, engine, db, key, launch.turn, Some(user_err), now, ran=true, fail_kind=failure[0],
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+    data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner), owe=true) {
     Err(e) => match w { Some(world) => io_eprintln(world, e); None => () }
     _ => ()
   }
@@ -193,6 +224,7 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
 }
 
 fn settle_borrowed_failover_waiters(w : Option[World], s : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, now : Int64) -> Unit {
+  if owner.leaving() { return }
   let pending = owner.failover.pending_borrowed_failover
   // Use the claim clock even when a test supplies a separate wall clock for turns.
   let cap_now = match w { Some(world) => clock_now_ms(world); None => now }
@@ -214,7 +246,7 @@ fn settle_borrowed_failover_waiters(w : Option[World], s : Option[Scope], engine
 
 fn borrowed_cap_delay(owner : TurnOwner, now : Int64) -> Int64 {
   let mut delay = -1L
-  if owner.failover.pending_borrowed_failover.length() == 0 { return delay }
+  if owner.failover.pending_borrowed_failover.length() == 0 || owner.leaving() { return delay }
   for key in owner.borrow.slot_capped.keys() {
     if !owner.failover.pending_borrowed_failover.contains(key) { continue }
     let left = owner.borrow.slot_capped[key].at + SLOT_CAPPED_TTL_MS - now

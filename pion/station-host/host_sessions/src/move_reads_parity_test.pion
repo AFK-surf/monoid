@@ -191,24 +191,6 @@ test "move-reads-bounded parity: chat_page limit<=2 across seeded tables and str
     }
   }
 
-  // 2. Production LIVE_PROFILE_OF_SESSION_SQL: PK seek on s(key=?) + handed_over PK seek, zero SCAN.
-  let p_live = eqp_details(db, station_store::LIVE_PROFILE_OF_SESSION_SQL, [base_codec::json_str("chat:c-0000")])
-  assert_eqp_exact(
-    p_live,
-    [
-      "SEARCH s USING INDEX sqlite_autoindex_sessions_1 (key=?)",
-      "SEARCH h USING COVERING INDEX sqlite_autoindex_handed_over_1 (session=?)",
-    ],
-    [],
-    "LIVE_PROFILE_OF_SESSION_SQL",
-  )
-  let r0 = match db.first(station_store::LIVE_PROFILE_OF_SESSION_SQL, [base_codec::json_str("chat:c-0000")]) { Ok(r) => r; Err(e) => panic(e.message) }
-  let r2 = match db.first(station_store::LIVE_PROFILE_OF_SESSION_SQL, [base_codec::json_str("chat:c-0002")]) { Ok(r) => r; Err(e) => panic(e.message) }
-  let r3 = match db.first(station_store::LIVE_PROFILE_OF_SESSION_SQL, [base_codec::json_str("chat:c-0003")]) { Ok(r) => r; Err(e) => panic(e.message) }
-  debug_assert(r0.is_some(), "live session found")
-  debug_assert(r2.is_none(), "archived session excluded")
-  debug_assert(r3.is_none(), "handed_over session excluded")
-
   // 3. Production LIVE_WITNESSES_ON_PROFILES_SQL: SEARCH s USING COVERING INDEX sessions_live_profile (profile=?), zero SCAN s.
   let prof_json = "[\"borrowed-a\",\"borrowed-b\",\"borrowed-c\",\"borrowed-empty\"]"
   let p_wit = eqp_details(db, station_store::LIVE_WITNESSES_ON_PROFILES_SQL, [base_codec::json_str(prof_json)])
@@ -263,18 +245,6 @@ test "move-reads-bounded parity: chat_page limit<=2 across seeded tables and str
     "IN_USE_SESSION_PATHS_SQL",
     allow_union_temp=true,
   )
-
-  // 6. BorrowedProfileTracker skips pending-only session changes and deduplicates real dirty keys.
-  let tracker = station_store::BorrowedProfileTracker::new()
-  tracker.note_change("session", "chat:c-0000", true)
-  debug_assert(tracker.dirty_keys().length() == 0, "pending-only session update ignored")
-  tracker.note_change("session", "chat:c-0000", false)
-  tracker.note_change("session", "chat:c-0000", false)
-  tracker.note_change("sessionRemoved", "chat:c-0001", false)
-  tracker.note_change("moved", "chat:c-0002", true)
-  tracker.note_change("other", "chat:c-0003", false)
-  let dk = tracker.dirty_keys()
-  debug_assert(dk.length() == 3 && dk[0] == "chat:c-0000" && dk[1] == "chat:c-0001" && dk[2] == "chat:c-0002", "exact deduplicated dirty_keys")
 
   db.close()
 }

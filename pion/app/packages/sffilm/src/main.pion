@@ -4,6 +4,7 @@
 import "film"
 import "host"
 import "hostapi"
+import "link_ui"
 import "settings"
 import "sf"
 import "sf_assets_native"
@@ -11,6 +12,7 @@ import "sfapp"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sflink_native"
 import "sfpages"
 import "sfapp_assets_native"
 import "sfnoel"
@@ -173,7 +175,7 @@ fn main() -> Unit {
       match name {
         // (STILLFAIL_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
         // (STILLFAIL_PRODUCT=monoid: the product a film is drawn as, sf::product's when no core said one)
-        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_PRODUCT" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
+        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_PRODUCT" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_FILM_MONOID_LINK" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
         _ => ""
       }
     }
@@ -188,12 +190,15 @@ fn main() -> Unit {
     // (STILLFAIL_FILM_GRANTS: what a Mac says of the system's grants, 权限; STILLFAIL_FILM_LOCAL_STATION: of its own station)
     let film_grants = native_env("STILLFAIL_FILM_GRANTS")
     let film_station = native_env("STILLFAIL_FILM_LOCAL_STATION")
-    if film_grants != "" || film_station != "" {
+    // (STILLFAIL_FILM_HANDOVER=1: a host that hands still.fail's account over to monoid, sfbase's handover.pion)
+    let film_handover = native_env("STILLFAIL_FILM_HANDOVER")
+    if film_grants != "" || film_station != "" || film_handover != "" {
       let said = h.app_said
       h.app_said = fn(name) {
         match name {
           "permissions" if film_grants != "" => film_grants
           "local_station" if film_station != "" => film_station
+          "handover.can" if film_handover != "" => film_handover
           _ => said(name)
         }
       }
@@ -215,6 +220,11 @@ fn main() -> Unit {
     // window beside the first is not drawn here)
     // (after the source is made: making it starts the run anew)
     let src = src_fn()
+    if native_env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+      sflink_native::install_fixture(fn(is_mobile) {
+        if is_mobile { link_ui::demo_mobile_snapshot() } else { link_ui::demo_snapshot() }
+      })
+    }
     // Tester::tree omits sfapp::view. Give the fixture the frame so it can schedule its pending changes.
     (sfbase::made_frame.v)(ui::current())
     // (after src_fn()'s new_run() resets native_bars: match sfdesk::nav_frame when STILLFAIL_FILM_NAV_ABLE=1)

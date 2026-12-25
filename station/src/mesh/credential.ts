@@ -73,8 +73,20 @@ export function verifyMember(credential: string, keys: any, workspace: string, d
     sid: text("sid"),
   };
   if (revoked(admitted, revocations)) throw new Error("credential revoked");
+  noteIssued(admitted.viewer, admitted.iat);
   return admitted;
 }
+
+/// When the newest credential seen of an account with an email was issued (unix seconds): a device may hold one from
+/// before the account's email changed for as long as it lasts, so the last to come is not the newest.
+const issued = new Map<string, number>();
+const issuedKey = (who: { workspace: string; sub: string; email: string }) => `${who.workspace}\0${who.sub}\0${who.email.trim().toLowerCase()}`;
+export function noteIssued(who: { workspace: string; sub: string; email: string }, iat: number): void {
+  const key = issuedKey(who);
+  issued.set(key, Math.max(iat, issued.get(key) ?? 0));
+}
+/// 0: none seen since this process began.
+export const credentialIssued = (who: { workspace: string; sub: string; email: string }): number => issued.get(issuedKey(who)) ?? 0;
 
 /// A credential for any of the workspaces the station is in, checked as `verifyMember` does
 /// against that workspace's revocations, with that workspace's keys (`keys` a function of it: a locked workspace's are

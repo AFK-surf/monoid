@@ -20,6 +20,10 @@ import "station_sys"
 // `PEER_LIST_MS`) so `slot_waits_tick` refuses `PEER_TRANSPORT_BUSY` before the caller closes its reply queue and
 // falsely marks the peer unreachable. The plane's own syncs woken by `on_outbound_freed` (lock, ways) may take a
 // background slot freed in a tick before `slot_waits_tick` runs; the word then waits for the next one to free.
+//
+// A plugin sync (`slot_watched`) is refused at once as any other: the thread that asks also answers its workspace's
+// members, so it never waits here. Its part is woken (`PlaneInbox::watch_slots`) once the budget that refused it has
+// room again, so what it asks next is not left to a backoff made for stations that fail.
 
 // No outbound exchange holds a slot longer than its dial and answer deadlines (`CONNECT_MS` + `ANSWER_MS`) without
 // its bytes moving, so a waiting ask is due one within about this; a synchronous `PlaneInbox::ask_reply` (75 s)
@@ -34,7 +38,7 @@ let SLOT_WAITERS_MOST : Int = 256
 
 // Dial `id` and ask it `request` in workspace `wanted` (the shared one when absent). `slot_deadline` (0: none yet)
 // is when an ask taken up again from the slot queue stops waiting.
-fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false,keep_on_no_bytes : Bool=false,background : Bool=false,slot_deadline : Int64=0L,meter : Option[AskMeter]=None) -> Unit {
+fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false,keep_on_no_bytes : Bool=false,background : Bool=false,slot_deadline : Int64=0L,meter : Option[AskMeter]=None,rig_until : Int64=0L) -> Unit {
   let method = station_common::json_str_field(request,"method").unwrap_or("")
   let closing = if let Some(m) = meter { m.closing.is_some() } else { false }
   if let Some(m) = meter {
@@ -44,24 +48,40 @@ fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_co
     answer.tell_unreached(PEER_TRANSPORT_BUSY)
     return
   }
+  // (before the slot, and again once its stream opened, `rig_hold_opened`)
+  let hold = fn(ws : String,from : Int64) -> Unit {
+    self.hold_for_rig(ws,id,from,rig_until,None,fn(until : Int64,at : Int64,s : Int64) -> Unit {
+      self.ask(wanted,id,request,body,listed,answer,at,s,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background,slot_deadline=slot_deadline,meter=meter,rig_until=until)
+    },fn(why : String) -> Unit {
+      match source { Some(f) => { let _=f.close() }; None => () }
+      answer.tell_unreached(why)
+    })
+  }
+  let gated = rig_needs_grant(method)
+  if gated { if let Some(ws) = self.rig_behind(wanted,id,secs) { hold(ws,now); return } }
   // (none waits once the station is stopping: `fail_all_pending` answered those waiting already)
   let waits = !closing && (told_in_background(method) || (!background && !background_peer_method(method))) && self.inbox.stopping.load() == 0
   let deadline = if slot_deadline > 0L { slot_deadline } else { now + (if mcp_peer_method(method) { MCP_SLOT_WAIT_MS } else if listed.is_some() { LIST_MS } else { SLOT_WAIT_MS }) }
   let wait = fn() -> Unit {
-    self.wait_for_slot(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: deadline, meter: meter })
+    self.wait_for_slot(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: deadline, meter: meter, rig_until: rig_until })
+  }
+  let turned = fn() -> Unit {
+    self.net.bus.slot_turned.set(turned_key(id,true),true)
+    answer.tell_unreached(PEER_TRANSPORT_BUSY)
   }
   // (none goes before an ask of its kind already waiting for the same station)
   if waits && slot_deadline == 0L && self.net.bus.slot_waits_for(slot_lane(id,method)) { wait(); return }
-  if body.is_none() && source.is_none() && meter.is_none() && self.hub_ask(wanted,id,request,listed,answer,now,secs,background=background,wait_slot=if waits { Some(wait) } else { None }) { return }
+  if body.is_none() && source.is_none() && meter.is_none() && self.hub_ask(wanted,id,request,listed,answer,now,secs,background=background,wait_slot=if waits { Some(wait) } else if slot_watched(method) { Some(turned) } else { None }) { return }
   // (`wake` is for the hub alone: a station reached directly is awake, and never sees it)
-  match self.ask_start(wanted,id,station_mesh::hub_ask_body(request),body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background,meter=meter) {
+  match self.ask_start(wanted,id,station_mesh::hub_ask_body(request),body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background,meter=meter,rig_again=if gated { Some(hold) } else { None }) {
     Ok(_) => ()
     Err((why,unreached)) => {
       if !closing && unreached && self.net.endpoint < 0L && self.mesh_bind_eligible() && self.net.bus.wait_ms > 0L && self.inbox.stopping.load() == 0 {
-        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: now + self.net.bus.wait_ms, meter: meter })
+        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: now + self.net.bus.wait_ms, meter: meter, rig_until: rig_until })
         return
       }
       if waits && why == PEER_TRANSPORT_BUSY { wait(); return }
+      if slot_watched(method) && why == PEER_TRANSPORT_BUSY { self.net.bus.slot_turned.set(turned_key(id,false),false) }
       match source { Some(f) => { let _=f.close() }; None => () }
       if unreached { answer.tell_unreached(why) } else { deliver(answer,Err(why)) }
     }
@@ -76,6 +96,33 @@ fn mcp_peer_method(method : String) -> Bool {
 // background slot instead of being refused at once (`share.autoChats`, a station's acceptance of auto chats and its
 // scheduling's labels, host_upkeep share.pion `tell_auto`; and managed MCP catalog syncs, host_upkeep managed_mcp*.pion).
 fn told_in_background(method : String) -> Bool { method == "share.autoChats" || mcp_peer_method(method) }
+
+// A background method whose part asks again as `PlaneInbox::watch_slots` wakes it.
+fn slot_watched(method : String) -> Bool { method.starts_with("plugin.") }
+
+fn turned_key(peer : String, hub : Bool) -> String { (if hub { "h:" } else { "d:" }) + peer }
+
+/// `to` is notified once a station's background slots have room again after a `plugin.*` ask to it was refused
+/// `PEER_TRANSPORT_BUSY` for them: once however many were refused, never for a slot nobody was refused.
+pub fn PlaneInbox::watch_slots(self : PlaneInbox, to : RosterLatch) -> Bool {
+  self.input.send(PlaneMessage::WatchSlots(to))
+}
+
+// Tells the parts that watch the slots of each budget (`true`: the Hub's) that refused them and now has room.
+fn Plane::slot_turned_tick(self : Plane) -> Unit {
+  let bus = self.net.bus
+  if bus.slot_turned.length() == 0 { return }
+  let mut room = false
+  for key in bus.slot_turned.keys() {
+    let peer = key.slice(2, key.length())
+    let free = if bus.slot_turned[key] { self.hub_below_capacity(peer,"",background=true) } else { self.net.below_capacity(peer,Some(false),background=true) }
+    if free {
+      let _ = bus.slot_turned.remove(key)
+      room = true
+    }
+  }
+  if room { for l in bus.slot_watchers { l.notify() } }
+}
 
 // Asks wait in order within a lane: one station's notifications (`priority_peer_method`), which have slots kept for
 // them, and what waits for a background slot never wait behind its ordinary asks.
@@ -132,6 +179,12 @@ fn Plane::slot_may_be_free(self : Plane, ask : PendingAsk, secs : Int64) -> Bool
 // Takes up the asks waiting for a slot, in order: each lane's first that finds none keeps the rest of that lane
 // behind it; one past its deadline is refused.
 fn Plane::slot_waits_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  self.slot_waiting_tick(now,secs)
+  // (after the asks that wait for a slot took theirs)
+  self.slot_turned_tick()
+}
+
+fn Plane::slot_waiting_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   let bus = self.net.bus
   // (stations a direct dial just failed to reach: an ask waiting for one would only dial it again, so it is answered
   // with that failure, unless the Hub carries it now)
@@ -161,7 +214,7 @@ fn Plane::slot_waits_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
       continue
     }
     let before = bus.slot_waiting.length()
-    self.ask(q.wanted,q.peer,q.request,q.body,q.listed,q.answer,now,secs,source=q.source,allow_rig=q.allow_rig,keep_on_no_bytes=q.keep_on_no_bytes,background=q.background,slot_deadline=q.deadline_ms,meter=q.meter)
+    self.ask(q.wanted,q.peer,q.request,q.body,q.listed,q.answer,now,secs,source=q.source,allow_rig=q.allow_rig,keep_on_no_bytes=q.keep_on_no_bytes,background=q.background,slot_deadline=q.deadline_ms,meter=q.meter,rig_until=q.rig_until)
     if bus.slot_waiting.length() > before { blocked.set(lane,true) }
   }
 }

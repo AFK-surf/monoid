@@ -814,6 +814,7 @@ fn run_catalog_and_feed_watcher(
   if host_runtime::cancelled(stop) { return }
   let init_cloud = host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("")
   let mut last_membership = full_membership_view(w, data)
+  let mut pending_binding : Option[Bool] = None
   let mut pending_home_change = false
   let mut home_retry_at : Int64 = 0L
   let mut home_backoff_ms : Int64 = 500L
@@ -934,6 +935,7 @@ fn run_catalog_and_feed_watcher(
           let (next_back, next_left) = reconcile_joined_workspace_queues(last_membership, now_membership, pending_back, pending_left)
           pending_back = next_back
           pending_left = next_left
+          pending_binding = binding_change(last_membership, now_membership, pending_binding)
           last_membership = now_membership
           publish_garden_chat_from_state(data, garden_chat, snap_state)
           let _ = on_change.try_send(true)
@@ -953,6 +955,7 @@ fn run_catalog_and_feed_watcher(
         }
       }
     }
+    if pending_binding.is_some() { pending_binding = flush_binding_change(pending_binding, box) }
     if pending_left.length() > 0 {
       pending_left = flush_pending_workspace_left(pending_left, box)
     }

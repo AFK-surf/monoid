@@ -109,8 +109,11 @@ test("local and peer chat_create and chat_configure tell the caller about low ca
     }
     await near.call(caller, "chat_configure", { context: 200_000 });
     const switched = JSON.parse(await near.call(caller, "chat_configure", { model: "gpt-wide[1m]" }));
-    assert.equal(switched.after.context, 200_000);
-    assert.match(switched.contextWarning, /20% .*<30%.*1000000/);
+    assert.equal(switched.after.context, null);
+    assert.equal(switched.contextWarning, undefined);
+    const explicit = JSON.parse(await near.call(caller, "chat_configure", { model: "gpt-wide[1m]", context: 200_000 }));
+    assert.equal(explicit.after.context, 200_000);
+    assert.match(explicit.contextWarning, /20% .*<30%.*1000000/);
   } finally {
     learn({});
     setStationLang(lang);

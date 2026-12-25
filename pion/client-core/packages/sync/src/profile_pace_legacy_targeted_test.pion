@@ -150,7 +150,8 @@ test "a cold place reads the legacy pace of the stations it lacks alone, by key,
       if stmt.contains("json_each") { legacy_steps = s.ran_steps[k] }
     }
   }
-  plt_must(pace_reads == 2, "the pace kept read in " + pace_reads.to_string() + " statements")
+  // (what is kept packed, the bodies of those it is not, the legacy rows)
+  plt_must(pace_reads == 3, "the pace kept read in " + pace_reads.to_string() + " statements")
   plt_must(core.db.table_generation("station") == gen0, "station written while it answered")
   // (what the key read asks: the rows of stations 11 and 12 alone)
   let mut new_bytes = 0
@@ -182,7 +183,8 @@ test "a cold place reads the legacy pace of the stations it lacks alone, by key,
     plt_must(plt_has_legacy_row(core, plt_gone(k)), "gone station " + k.to_string() + "'s row deleted")
   }
   plt_must(plt_count(core, "SELECT count(*) FROM station WHERE kind = 'overview'") == overviews && overviews == n, "overviews deleted")
-  // (cold again: station 11 read of `profile_pace`, the legacy rows of station 12 alone asked, none found)
+  // (cold again: the packed texts asked, none kept yet; station 11 read of `profile_pace`, the legacy rows of station 12
+  // alone asked, none found)
   ppc_forget(core)
   let from2 = s.ran.length()
   let again = ppc_value(core, ppc_topic("profilesOverview"))
@@ -193,7 +195,7 @@ test "a cold place reads the legacy pace of the stations it lacks alone, by key,
       plt_must(!plt_is_write(s.ran[k]), "written while it answered again: " + s.ran[k])
     }
   }
-  plt_must(pace_reads2 == 2, "the pace kept read again in " + pace_reads2.to_string() + " statements")
+  plt_must(pace_reads2 == 3, "the pace kept read again in " + pace_reads2.to_string() + " statements")
   plt_must(again == first, "said again as before its migration")
   match core.profile_pace.get(pow_address(11)) {
     Some(h) => plt_must(h.lazy && !h.has_legacy && !h.write_due, "station 11 held of profile_pace")

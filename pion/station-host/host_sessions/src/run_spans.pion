@@ -34,14 +34,17 @@ struct RunSpans {
   opens : Map[String, OpenSpan]
   // session -> the runtime its last process ran (`take_across`)
   ran : Map[String, String]
+  // the messages members sent, from their coming to what was first done for them (send_spans.pion)
+  sends : SendSpans
 }
 
 fn RunSpans::new() -> RunSpans {
-  RunSpans::{ tell: None, runs: Map::new(), turn_of: Map::new(), opens: Map::new(), ran: Map::new() }
+  RunSpans::{ tell: None, runs: Map::new(), turn_of: Map::new(), opens: Map::new(), ran: Map::new(), sends: SendSpans::new() }
 }
 
 fn RunSpans::bind(self : RunSpans, tell : (base_codec::Json) -> Unit, now : () -> Int64) -> Unit {
   self.tell = Some((tell, now))
+  self.sends.tell = self.tell
 }
 
 fn RunSpans::say(self : RunSpans, name : String, from : Int64, attrs : Array[(String, base_codec::Json)], failed : Bool) -> Unit {
@@ -73,6 +76,7 @@ fn RunSpans::turn_started(self : RunSpans, key : String, turn : String, runtime 
 
 // A live step of `key`'s turn came.
 fn RunSpans::live(self : RunSpans, key : String, at : Int64) -> Unit {
+  self.sends.live(key, at)
   match self.run_of(key) { Some(r) if r.first_live_at < 0L => r.first_live_at = at; _ => () }
 }
 
@@ -86,6 +90,7 @@ fn RunSpans::run_of(self : RunSpans, key : String) -> Option[RunSpan] {
 
 // `turn` ended as the store keeps it (`endTurn`'s outcome and detail).
 fn RunSpans::turn_ended(self : RunSpans, turn : String, status : String, detail : base_codec::Json) -> Unit {
+  self.sends.turn_ended(turn, status)
   let run = match self.runs.get(turn) { Some(r) => r; None => return }
   let _ = self.runs.remove(turn)
   let _ = self.turn_of.remove(run.key)
@@ -107,6 +112,7 @@ fn RunSpans::turn_ended(self : RunSpans, turn : String, status : String, detail 
 // A process is opened for `key`: `kind` "kick" for a turn, "warm" ahead of one, "recover" for one left running.
 fn RunSpans::opening(self : RunSpans, key : String, turn : String, runtime : String, model : String, kind : String) -> Unit {
   let now = match self.tell { Some((_, now)) => now; None => return }
+  self.sends.launching(key, turn)
   // (the one before given up for this one)
   self.open_failed(key, "abort")
   let across = match self.ran.get(key) { Some(was) => was != runtime; None => false }
@@ -116,6 +122,7 @@ fn RunSpans::opening(self : RunSpans, key : String, turn : String, runtime : Str
 fn RunSpans::opened(self : RunSpans, key : String) -> Unit {
   let o = match self.opens.get(key) { Some(o) => o; None => return }
   let _ = self.opens.remove(key)
+  self.sends.process_opened(key)
   if self.ran.length() >= SPANS_RAN_MOST { self.ran.clear() }
   self.ran.set(key, o.runtime)
   let attrs = open_attrs(o)

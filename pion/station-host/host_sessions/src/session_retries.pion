@@ -1,0 +1,350 @@
+// Per-session runtime retry and wait state owned exclusively by the sessions actor (`TurnOwner.retries`).
+// Consolidates the 12 actor-thread-only maps that previously lived as process-global `Mutex[Map[String, ...]]`
+// statics in `net_retry.pion` and `borrow_retry.pion` behind `owner.slot_key(key)` prefix isolation:
+//   - `net_retry.pion`: `NET_RETRIES`, `SILENT_RETRIES`, `SILENT_WAITING`, `NET_STARTS`, `NET_PROBES`, `NET_REDELIVER`
+//   - `borrow_retry.pion`: `BORROW_RETRIES`, `BORROW_STARTS`, `BORROW_AUTO_RESUMES`, `BORROW_TRIED`,
+//     `BORROW_REDELIVER`, `BORROW_AUTO_RESUME_QUEUE`
+//
+// `MID_TURN_WAITS` (`waiting_timers.pion`) intentionally remains a separate cross-thread
+// `Mutex[Map[String, MidTurnWait]]` because runner threads mutate it via `slide_mid_turn_wait_at(input.data_slot, input.key)`
+// at `runner.pion:369`, `runner.pion:410`, and `bridge_common.pion:212` without holding `TurnOwner`.
+// `forget_session_retries(owner, key)` and `retry_handover_snapshot(owner)` compose both at a single boundary.
+
+struct NetRedeliver {
+  key : String
+  runtime : String
+  due_mono_ms : Int64
+}
+
+struct BorrowRetry {
+  key : String
+  host : String
+  cache : String
+  turn : String
+  tid : Int64
+  due_mono_ms : Int64
+  scheduled_at : Int64
+}
+
+enum RetryCountKind {
+  NetRetries
+  SilentRetries
+  NetStarts
+  BorrowRetries
+  BorrowStarts
+  BorrowAutoResumes
+}
+
+enum BorrowQueueKind {
+  Redeliver
+  AutoResume
+}
+
+struct SessionRetryState {
+  mut net_retries : Int
+  mut silent_retries : Int
+  mut silent_waiting : Bool
+  mut net_starts : Int
+  mut net_redeliver : Option[NetRedeliver]
+  mut borrow_retries : Int
+  mut borrow_starts : Int
+  mut borrow_auto_resumes : Int
+  mut borrow_tried : Array[String]
+  mut borrow_redeliver : Option[BorrowRetry]
+  mut borrow_auto_resume_queue : Option[BorrowRetry]
+}
+
+fn SessionRetryState::new() -> SessionRetryState {
+  SessionRetryState::{
+    net_retries: 0,
+    silent_retries: 0,
+    silent_waiting: false,
+    net_starts: 0,
+    net_redeliver: None,
+    borrow_retries: 0,
+    borrow_starts: 0,
+    borrow_auto_resumes: 0,
+    borrow_tried: [],
+    borrow_redeliver: None,
+    borrow_auto_resume_queue: None,
+  }
+}
+
+fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
+  self.net_retries == 0 &&
+  self.silent_retries == 0 &&
+  !self.silent_waiting &&
+  self.net_starts == 0 &&
+  self.net_redeliver.is_none() &&
+  self.borrow_retries == 0 &&
+  self.borrow_starts == 0 &&
+  self.borrow_auto_resumes == 0 &&
+  self.borrow_tried.length() == 0 &&
+  self.borrow_redeliver.is_none() &&
+  self.borrow_auto_resume_queue.is_none()
+}
+
+struct RetryHandoverSnapshot {
+  silent_retries : Map[String, Int]
+  silent_waiting : Map[String, Bool]
+  net_retries : Map[String, Int]
+  mid_waiting : Map[String, (Int64, Int64, Int64)]
+}
+
+struct SessionRetries {
+  sessions : Map[String, SessionRetryState]
+  // Runtime -> session key holding the active model-reachability probe ("" when waiting with no active probe).
+  net_probes : Map[String, String]
+}
+
+fn SessionRetries::new() -> SessionRetries {
+  SessionRetries::{
+    sessions: Map::new(),
+    net_probes: Map::new(),
+  }
+}
+
+fn SessionRetries::entry_or_new(self : SessionRetries, key : String) -> SessionRetryState {
+  match self.sessions.get(key) {
+    Some(state) => state
+    None => {
+      let state = SessionRetryState::new()
+      self.sessions.set(key, state)
+      state
+    }
+  }
+}
+
+fn SessionRetries::prune(self : SessionRetries, key : String) -> Unit {
+  match self.sessions.get(key) {
+    Some(state) if state.is_empty() => { let _ = self.sessions.remove(key) }
+    _ => ()
+  }
+}
+
+fn SessionRetries::count_of(self : SessionRetries, kind : RetryCountKind, key : String) -> Int {
+  match self.sessions.get(key) {
+    None => 0
+    Some(s) => match kind {
+      RetryCountKind::NetRetries => s.net_retries
+      RetryCountKind::SilentRetries => s.silent_retries
+      RetryCountKind::NetStarts => s.net_starts
+      RetryCountKind::BorrowRetries => s.borrow_retries
+      RetryCountKind::BorrowStarts => s.borrow_starts
+      RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes
+    }
+  }
+}
+
+fn SessionRetries::set_count(self : SessionRetries, kind : RetryCountKind, key : String, value : Int) -> Unit {
+  if value <= 0 {
+    match self.sessions.get(key) {
+      None => return
+      Some(s) => {
+        match kind {
+          RetryCountKind::NetRetries => s.net_retries = 0
+          RetryCountKind::SilentRetries => s.silent_retries = 0
+          RetryCountKind::NetStarts => s.net_starts = 0
+          RetryCountKind::BorrowRetries => s.borrow_retries = 0
+          RetryCountKind::BorrowStarts => s.borrow_starts = 0
+          RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes = 0
+        }
+        self.prune(key)
+      }
+    }
+    return
+  }
+  let s = self.entry_or_new(key)
+  match kind {
+    RetryCountKind::NetRetries => s.net_retries = value
+    RetryCountKind::SilentRetries => s.silent_retries = value
+    RetryCountKind::NetStarts => s.net_starts = value
+    RetryCountKind::BorrowRetries => s.borrow_retries = value
+    RetryCountKind::BorrowStarts => s.borrow_starts = value
+    RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes = value
+  }
+}
+
+fn SessionRetries::set_silent_waiting(self : SessionRetries, key : String, waiting : Bool) -> Unit {
+  if !waiting {
+    match self.sessions.get(key) {
+      Some(s) => {
+        s.silent_waiting = false
+        self.prune(key)
+      }
+      None => ()
+    }
+    return
+  }
+  self.entry_or_new(key).silent_waiting = true
+}
+
+fn SessionRetries::is_silent_waiting(self : SessionRetries, key : String) -> Bool {
+  match self.sessions.get(key) {
+    Some(s) => s.silent_waiting
+    None => false
+  }
+}
+
+fn SessionRetries::set_net_redeliver(self : SessionRetries, key : String, item : NetRedeliver) -> Unit {
+  self.entry_or_new(key).net_redeliver = Some(item)
+}
+
+fn SessionRetries::net_redeliver_contains(self : SessionRetries, key : String) -> Bool {
+  match self.sessions.get(key) {
+    Some(s) => s.net_redeliver.is_some()
+    None => false
+  }
+}
+
+fn SessionRetries::drop_net_redeliver(self : SessionRetries, key : String) -> Unit {
+  match self.sessions.get(key) {
+    Some(s) => {
+      s.net_redeliver = None
+      self.prune(key)
+    }
+    None => ()
+  }
+}
+
+fn SessionRetries::borrow_queue_contains(self : SessionRetries, queue : BorrowQueueKind, key : String) -> Bool {
+  match self.sessions.get(key) {
+    None => false
+    Some(s) => match queue {
+      BorrowQueueKind::Redeliver => s.borrow_redeliver.is_some()
+      BorrowQueueKind::AutoResume => s.borrow_auto_resume_queue.is_some()
+    }
+  }
+}
+
+fn SessionRetries::borrow_queue_set(self : SessionRetries, queue : BorrowQueueKind, key : String, item : BorrowRetry) -> Unit {
+  let s = self.entry_or_new(key)
+  match queue {
+    BorrowQueueKind::Redeliver => s.borrow_redeliver = Some(item)
+    BorrowQueueKind::AutoResume => s.borrow_auto_resume_queue = Some(item)
+  }
+}
+
+fn SessionRetries::borrow_queue_remove(self : SessionRetries, queue : BorrowQueueKind, key : String) -> Option[BorrowRetry] {
+  match self.sessions.get(key) {
+    None => None
+    Some(s) => {
+      let prev = match queue {
+        BorrowQueueKind::Redeliver => {
+          let p = s.borrow_redeliver
+          s.borrow_redeliver = None
+          p
+        }
+        BorrowQueueKind::AutoResume => {
+          let p = s.borrow_auto_resume_queue
+          s.borrow_auto_resume_queue = None
+          p
+        }
+      }
+      self.prune(key)
+      prev
+    }
+  }
+}
+
+fn SessionRetries::borrow_queue_items(self : SessionRetries, queue : BorrowQueueKind) -> Array[BorrowRetry] {
+  let items : Array[BorrowRetry] = []
+  for key in self.sessions.keys() {
+    let s = self.sessions[key]
+    match queue {
+      BorrowQueueKind::Redeliver => match s.borrow_redeliver { Some(item) => items.push(item); None => () }
+      BorrowQueueKind::AutoResume => match s.borrow_auto_resume_queue { Some(item) => items.push(item); None => () }
+    }
+  }
+  items
+}
+
+fn SessionRetries::clear_net_probe_holder(self : SessionRetries, key : String) -> Unit {
+  for rt in self.net_probes.keys() {
+    if self.net_probes.get(rt) == Some(key) {
+      self.net_probes.set(rt, "")
+    }
+  }
+}
+
+fn SessionRetries::drop_borrow_resume(self : SessionRetries, key : String) -> Unit {
+  match self.sessions.get(key) {
+    Some(s) => {
+      s.borrow_tried = []
+      s.borrow_auto_resumes = 0
+      self.prune(key)
+    }
+    None => ()
+  }
+}
+
+fn SessionRetries::forget_borrow(self : SessionRetries, key : String) -> Unit {
+  match self.sessions.get(key) {
+    Some(s) => {
+      s.borrow_retries = 0
+      s.borrow_starts = 0
+      s.borrow_auto_resumes = 0
+      s.borrow_tried = []
+      s.borrow_redeliver = None
+      s.borrow_auto_resume_queue = None
+      self.prune(key)
+    }
+    None => ()
+  }
+}
+
+fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
+  self.forget_borrow(key)
+  match self.sessions.get(key) {
+    Some(s) => {
+      s.net_retries = 0
+      s.silent_retries = 0
+      s.silent_waiting = false
+      s.net_starts = 0
+      s.net_redeliver = None
+      self.prune(key)
+    }
+    None => ()
+  }
+  self.clear_net_probe_holder(key)
+}
+
+// Single-shot cleanup for deleting/archiving a session: removes every retry/wait entry and releases any held probe.
+fn SessionRetries::forget_session(self : SessionRetries, key : String) -> Unit {
+  let _ = self.sessions.remove(key)
+  self.clear_net_probe_holder(key)
+}
+
+fn SessionRetries::handover_snapshot(self : SessionRetries, mid_waiting~ : Map[String, (Int64, Int64, Int64)] = Map::new()) -> RetryHandoverSnapshot {
+  let silent_retries : Map[String, Int] = Map::new()
+  let silent_waiting : Map[String, Bool] = Map::new()
+  let net_retries : Map[String, Int] = Map::new()
+  for key in self.sessions.keys() {
+    let s = self.sessions[key]
+    if s.silent_retries > 0 { silent_retries.set(key, s.silent_retries) }
+    if s.silent_waiting { silent_waiting.set(key, true) }
+    if s.net_retries > 0 { net_retries.set(key, s.net_retries) }
+  }
+  RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, mid_waiting }
+}
+
+// Terminal session cleanup spanning both actor-owned `TurnOwner.retries` and cross-thread `MID_TURN_WAITS`.
+fn forget_session_retries(owner : TurnOwner, key : String) -> Unit {
+  owner.retries.forget_session(key)
+  cancel_mid_turn_wait(owner, key)
+}
+
+// Archive cleanup: release `failed_input` only when a discarded redeliver timer was holding it
+// (leaving `given_up` and other unrelated holds untouched), then clear all retry/wait state.
+fn abandon_session_retries(owner : TurnOwner, key : String) -> Unit {
+  if owner.retries.net_redeliver_contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) {
+    clear_failed_input(owner, key)
+    owner.inbox_changed = true
+  }
+  forget_session_retries(owner, key)
+}
+
+// Single typed projection for `handover_file.pion` spanning both `TurnOwner.retries` and `MID_TURN_WAITS`.
+fn retry_handover_snapshot(owner : TurnOwner) -> RetryHandoverSnapshot {
+  owner.retries.handover_snapshot(mid_waiting=snapshot_mid_turn_waits(owner.data_slot, owner.mono_ms()))
+}

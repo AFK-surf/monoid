@@ -76,6 +76,10 @@ fn ctu_leave(w : World, bin : String, dir : String, db : sql_db::Db, owner : Tur
     host_runtime::cancel(r.stop)
     left = match r.told.recv_timeout(10000L) { Ok(Some(t)) => t; _ => panic("nothing said of it") }
     debug_assert(r.joined.recv_timeout(10000L) is Ok(Some(false)), "left running")
+    // (the next station starts once this one is gone: till the runner let go of it, one is connected to it still)
+    let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+    let pid = match host_upkeep::runner_named(station_drivers::runners_dir(dir, "/"), id) { Some((p, _)) => p; None => panic("no runner left") }
+    rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) })
   })
   left
 }

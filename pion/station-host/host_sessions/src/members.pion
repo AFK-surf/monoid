@@ -292,9 +292,15 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     let author = if ask.viewer.email != "" { ask.viewer.email } else { ask.viewer.sub }
     let ws = ask.viewer.workspace
     let events = remoting.events
+    let sends = owner.failover.spans.sends
+    let taken = sends.taken_at
+    let unprepared = fn(why : String) -> Unit {
+      sends.refused(ask, taken, 503, "prepare", "unready")
+      ask.answer(503, "application/json", said_body(why))
+    }
     let finish_post = fn(previews : String) -> Unit {
       record_owner_active(owner, author, clock_now_ms(w), ws=ws)
-      let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author, previews=previews)
+      let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author, previews=previews, taken=Some(taken))
       drain_archived(w, db, owner, remoting, passwords, connects, devices=devices)
       ask.answer(r.status, "application/json", r.body)
       if r.status == 200 {
@@ -306,11 +312,11 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     }
     let prepare = fn() -> Bool {
       if host_runtime::cancelled(ask.cancel) || host_runtime::cancelled(owner.stop) {
-        ask.answer(503, "application/json", said_body("cancelled"))
+        unprepared("cancelled")
         return true
       }
       submit_message_prep(owner, pool, db, thread_id, ask.body, ask.cancel, fn(result : Result[String, String]) -> Unit {
-        match result { Ok(files) => finish_post(files); Err(e) => ask.answer(503, "application/json", said_body(e)) }
+        match result { Ok(files) => finish_post(files); Err(e) => unprepared(e) }
       })
     }
     let missing = find_archived_message_attachments(db, owner.data, thread_id, ask.body)
@@ -318,7 +324,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       restore_archived_attachments_async(w, s, owner, missing, 0, fn(res : Result[Unit, String]) -> Unit {
         match res {
           Ok(_) => if !prepare() { finish_post("") }
-          Err(e) => ask.answer(503, "application/json", said_body(e))
+          Err(e) => unprepared(e)
         }
       })
       return None
@@ -349,10 +355,10 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, ClearAnswer::Member(ask))
     }
   }
-  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths))
+  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths,sched_set=fn(ws : String, p : SchedPolicy) -> Unit { remoting.sched_stands(ws,p,by_person=true); remoting.sched_sync(Some(ws)) }))
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None, sched_set~ : (String, SchedPolicy) -> Unit = fn(_ : String, _ : SchedPolicy) -> Unit { ()}) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -366,13 +372,17 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   if ask.method == "GET" && path == "/copies/settings" {
     if !viewer.manages() { return coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
     return match owner.copies {
-      Some(copies) => reply(200,base_codec::json_stringify(host_upkeep::backup_status(copies.s3_settings(w,owner.data,viewer.workspace), viewer.manages(), viewer.home)))
+      Some(copies) => reply(200,base_codec::json_stringify(host_upkeep::backup_status(copies.s3_settings(w,owner.data,viewer.workspace), viewer.manages())))
       None => said(404,"backup settings are not available on this station")
     }
   }
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
-    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane,creator_sub=viewer.sub,events=Some(events))
+    ("POST",2) if parts[1] == "sessions" => {
+      let made = open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane,creator_sub=viewer.sub,events=Some(events))
+      warm_for_first_message(w,s,db,owner,ask.body,made)
+      made
+    }
     ("GET",4) if key != "" && parts[3] == "transcript" => op_later(owner,ask,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
     ("GET",4) if key != "" && parts[3] == "widget-state" => {
       let fs : Array[(String,base_codec::Json)] = [("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))]
@@ -422,7 +432,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     // (begun, never waited on: hub.ts answers 202 as it starts)
     ("POST",4) if key != "" && parts[3] == "warm" => {
       if !session_here(db,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
-      match warm_now(w,s,db,owner,key) { Err(e) => io_eprintln(w,"warming " + key + " failed: " + e); Ok(_) => () }
+      warm_ahead(w,s,db,owner,key)
       reply(202,"{\"ok\":true}")
     }
     ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask),fn() -> Result[Unit,(Int,String)] { stop_session(w,db,owner,key,jobs) }) {
@@ -437,7 +447,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed_checked(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err(err) => { let (code, e) = err.to_pair(); said_refusal(code, e) } }
     ("POST", 4) if key != "" && parts[3] == "settings" => {
       let by = if viewer.email != "" { viewer.email } else { viewer.sub }
-      match settings_submit(w,s,engine,db,owner,key,ask.json(),by,MemberSettings(ask.bare())) {
+      match settings_submit(w,s,engine,db,owner,key,ask.json(),by,MemberSettings(ask.bare()),words=Some(member_words(w,owner.data,ask.headers))) {
         Some(r) => r
         None => later_reply(owner.data)
       }
@@ -448,7 +458,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events),press=Some(SchedPress::{viewer:viewer,set:sched_set}))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     // (read by the reader's own readops on the members' read lane: a timeline's end told back for its lengths)
     _ if ask.method == "GET" || (ask.method == "POST" && path.starts_with("/changed/")) => {
@@ -471,7 +481,10 @@ fn post_member_message_with_cc(
   thread : String,
   author : String,
   previews : String = "",
+  taken~ : Option[Int64] = None,
 ) -> host_http::Reply {
+  let sends = owner.failover.spans.sends
+  sends.posting(ask, taken.unwrap_or(sends.taken_at))
   let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner), lang=ask_lang(ask), viewer_ws=ask.viewer.workspace, receipt=ask.send_receipt(), previews=previews)
   if resp.status == 200 {
     match sql_db::parse_int64_strict(thread) {
@@ -495,6 +508,7 @@ fn post_member_message_with_cc(
       _ => ()
     }
   }
+  sends.answered(resp.status)
   resp
 }
 

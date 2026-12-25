@@ -1214,7 +1214,7 @@ test("a turn asked to stop whose process never stops it ends aborted, its proces
   assert.equal(keptEnd(again.options.profile.home, s2.id()).status, "cancelled");
 });
 
-test("agy waits 15 minutes and never reopens a silent turn, including across upgrades", async () => {
+test("agy waits 15 minutes and enters bounded silent retry without immediate reopen, including across upgrades", async () => {
   const { Hub } = await import("../src/sessions/hub.ts");
   const { InternalChat } = await import("../src/sessions/internal.ts");
   const { FakeChat, message, settle: hubSettle } = await import("./hub-fakes.ts");
@@ -1241,7 +1241,7 @@ test("agy waits 15 minutes and never reopens a silent turn, including across upg
   if (out1?.kind === "failed") {
     assert.equal(out1.reason, "network");
     assert.equal("stalled" in out1, false, "default agy must not set stalled: true");
-    assert.equal(out1.silent, true, "default agy stall is left to a person, never tried again by itself");
+    assert.equal(out1.silent, true, "default agy stall marks silent: true for bounded independent retry");
     assert.match(out1.message, /15 minutes/);
   }
 
@@ -1279,11 +1279,11 @@ test("agy waits 15 minutes and never reopens a silent turn, including across upg
   const out2 = ended(offLater)[0]?.outcome;
   assert.equal(out2?.kind, "failed");
   if (out2?.kind === "failed") {
-    assert.equal("stalled" in out2, false, "handed-over session must not auto-reopen");
+    assert.equal("stalled" in out2, false, "handed-over session must not set stalled: true");
     assert.match(out2.message, /15 minutes/);
   }
 
-  // 3. Hub does not auto-reopen at 4m and fails directly at 15m after a single open.
+  // 3. Hub does not auto-reopen at 4m and enters the 30 s silent retry wait at 15m after a single open.
   const hubDir = mkdtempSync(join(data, "hub-agy-default-off-"));
   const dump = join(hubDir, "dump");
   const home = join(hubDir, "homes", "ag");
@@ -1324,9 +1324,16 @@ test("agy waits 15 minutes and never reopens a silent turn, including across upg
     assert.equal(openCount, 1, "default agy must not reopen at four minutes");
     assert.equal(chat.texts().length, 0, "no failure posted at 4m");
     await hubTime.adjust(ACP_STALL_MS - (4 * 60_000));
-    await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("15 minutes")));
+    await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("恢复后自动继续")));
     await hubSettle();
-    assert.equal(openCount, 1, "default agy surfaces 15m failure directly without auto-reopen");
+    const key = store.listSessions()[0]!.key;
+    const last = store.lastTurn(key)!;
+    assert.equal(last.outcome, "failed");
+    assert.equal(last.declared, "waiting");
+    assert.equal(last.waitSeconds, 30);
+    assert.ok(last.detail?.startsWith("network:"), last.detail ?? "");
+    assert.ok(chat.texts().every((t) => !t.includes("回复即可重试")), chat.texts().join("\n"));
+    assert.equal(openCount, 1, "default agy enters 30s silent retry wait without reopening immediately");
   } finally {
     await hub.shutdown();
     await hubDriver.shutdown();
@@ -1335,7 +1342,7 @@ test("agy waits 15 minutes and never reopens a silent turn, including across upg
   }
 });
 
-test("non-agy ACP session keeps 15-minute stall timeout and omits stalled flag so it surfaces the failure notice immediately", async () => {
+test("non-agy ACP session keeps 15-minute stall timeout and sets silent without stalled flag", async () => {
   const { AcpDriver, AcpSession } = await import("../src/agents/acp.ts");
   const { driverCapabilities } = await import("../src/agents/runtime.ts");
   const time = testClock();
@@ -1380,7 +1387,7 @@ test("non-agy ACP session keeps 15-minute stall timeout and omits stalled flag s
     assert.equal(outcome.kind, "failed");
     assert.equal(outcome.reason, "network");
     assert.equal("stalled" in outcome, false, "non-agy stall must not set stalled: true");
-    assert.equal(outcome.kind === "failed" && outcome.silent, true, "left to a person, never tried again by itself");
+    assert.equal(outcome.kind === "failed" && outcome.silent, true, "marks silent: true for bounded independent retry");
     assert.match(outcome.message, /15 minutes/);
   } finally {
     await plainDriver.shutdown();

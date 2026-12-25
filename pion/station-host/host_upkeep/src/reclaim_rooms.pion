@@ -629,6 +629,8 @@ fn upkeep_files(
   keep_newest_files(w, t, data, "config.json.bak-", 3)
   remove_stale_entries(w, t, data, data + "/node", ".part-", 86400000L, now)
   remove_stale_entries(w, t, data, data + "/node", ".old-", 86400000L, now)
+  // (a clone a process ended by force was making: no clone goes on for that long, `REPO_GIT_MS`)
+  remove_stale_entries(w, t, data, data + "/repos", ".cloning-", 2L * REPO_GIT_MS.to_int64(), now)
   clean_orphan_marks(w, t, data + "/transcript-marks")
   clean_gone_board_files(w, t, data, data + "/board-files", 86400000L, now)
   let _ = clean_retiring_dir(data, stop=t)

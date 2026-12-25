@@ -161,6 +161,7 @@ enum Job {
   PeerConnectBots(PeerConnectBotsBroadcast)
   RigDelegate(RigDelegateJob)
   RigAdd(RigAddJob)
+  RigRevokeCarry(RigRevokeCarryJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
@@ -184,6 +185,7 @@ enum Job {
   SchedPlace(SchedPlaceJob)
   // Where the scheduler puts a station_task with no station named (scheduling_task.pion).
   SchedTask(SchedTaskJob)
+  SchedCompare(SchedCompareJob)
   MemberScreens(MemberScreens)
   ScreenSnapshot(ScreenSnapshot)
   ChangeScreenService(host_connects::ScreenService, host_mesh::MemberAsk, String)
@@ -194,6 +196,8 @@ enum Job {
   StationSaysOut(ConnectPostJob, Int64, PendingStationSaidTs, Option[String], Int64)
   // A platform user's email asked of the connect's own platform (starter_email.pion).
   StarterEmail(StarterEmailJob)
+  // Whose the chats kept here are on their platforms, looked for in the store (identity_looks.pion).
+  PlatformUsers(PlatformUsersJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
   // A member's share of a chat with other workspaces, or a host they take chats from (xshare_pages.pion).
@@ -261,9 +265,12 @@ enum Job {
   NoticeReport(NoticeReportJob)
   TellFixed(host_runtime::CancelToken,String,Option[host_runtime::Mailbox[Request]])
   Tier(TierJob)
+  // A runner that holds messages unread, ended off the actor (written_held.pion).
+  HeldEnd(HeldEndJob)
   JobUpkeepAsked(JobUpkeepJob)
   LocalUploadCopy(LocalUploadCopyJob)
   RemoteBackTidy(RemoteBackTidyJob)
+  SyncPatch(SyncPatchJob)
   CcSend(CcSendJob)
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
@@ -286,6 +293,8 @@ enum Job {
   ClaudeHanded(ClaudeHandedJob)
   // A Kimi sign-in's token renewed before a turn starts on it (accounts_kimi.pion).
   KimiHanded(KimiHandedJob)
+  // The directory someone named for a chat looked at before its agent starts there (launch_dir.pion).
+  LaunchDir(LaunchDirJob)
   ShareUploads(SharedUploadJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
   DeleteCascadeFiles(DeleteCascadeFilesJob)
@@ -332,24 +341,43 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
     }
     return
   }
+  let receipt = if self.action == "remove" { self.ask.write_receipt() } else { None }
+  if receipt.is_some() {
+    if self.ask.begun_before() { self.removed_before(w,viewer,stop); return }
+    if !write_begun(self.box,receipt) { self.ask.answer(503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
+  }
   let ch : Channel[host_http::Headed] = Channel::new(1)
   let data = self.data
   let box = self.box
   host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
-  match ch.try_recv() {
-    Ok(Some(h)) => {
-      let headers = h.headers.to_array()
-      let mut typed = false
-      for kv in headers { if http::ascii_lower(kv.0) == "content-type" { typed = true } }
-      if !typed { headers.push(("content-type","application/json")) }
-      self.ask.answer_headers(h.status,headers,h.body)
+  let h = match ch.try_recv() {
+    Ok(Some(h)) => h
+    _ => host_http::Headed::{ status: 500, headers: [], body: "{\"error\":\"the drive did not answer\"}" }
+  }
+  if let Some(r) = receipt {
+    // (kept before it is given: one given and not kept would be done again by a retry to the next process)
+    if self.box.send(Request::KeptWrite(r,KeptWriteStep::Answer(self.ask,h))) { wake(); return }
+  }
+  answer_headed(self.ask,h)
+}
+
+// A removal begun before under this key with no outcome known (`begun_before`): what it names gone, it was done. Still
+// there, it may be what was meant or another put in its place since, so nothing is removed.
+fn MemberDrive::removed_before(self : MemberDrive, w : World, viewer : host_connects::DriveViewer, stop : host_runtime::CancelToken) -> Unit {
+  match host_connects::drive_removal_still_there(w,self.data,viewer,self.drive,self.ask.body,stop) {
+    Err(r) => self.ask.answer(r.status,"application/json",r.body)
+    Ok(false) => self.ask.answer(200,"application/json","{\"ok\":true}")
+    Ok(true) => {
+      let words = member_words(w,self.data,self.ask.headers)
+      self.ask.answer(409,"application/json",base_codec::json_stringify(outcome_unknown_json(words,outcome_unknown_key(host_mesh::KeptWriteKind::DriveRemove))))
     }
-    _ => self.ask.answer(500,"application/json","{\"error\":\"the drive did not answer\"}")
   }
 }
 
 struct ConnectApiJob {
   stop : host_runtime::CancelToken
+  // Told of what the call posted in a thread, for its devices and other agents.
+  box : Option[host_runtime::Mailbox[Request]]
   // The mesh, for a connect the Hub or another station serves (peer_connect_api.pion).
   plane : Option[host_mesh::PlaneInbox]
   // The station serving the connect: "" this one, `station_mesh::HUB_PEER` the Hub, else a peer's id.
@@ -489,7 +517,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L,moved:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -526,6 +554,7 @@ fn WaitPool::try_submit_archive(self : WaitPool, owner : TurnOwner, now : Int64,
     stop: host_runtime::CancelToken::any(owner.stop, self.stop_tok),
     data: owner.data, box: owner.box, rooms: owner.rooms, now, age,
     inflight: self.empty_inflight, finished: self.empty_finished, progress: self.archive, on_done: self.on_empty_done,
+    coming: match owner.moves { Some(h) => Some(h.shown.coming); None => None },
   }
   if self.submit(Job::EmptyWorkspace(job)) { return true }
   self.empty_inflight.store(0)
@@ -603,16 +632,18 @@ fn WaitPool::run_worker(
       Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
+      Some(RigRevokeCarry(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
-      Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
-      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
-      Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
+      Some(Tool(call)) => if !tool_asks.answer_if_closing(call) { tool_asks.take(call,call.step(w,reads=reads)) }
+      Some(ToolAnswered(ask,got)) => if tool_asks.is_agents_closing() && is_readonly_peer_tool(ask.call.name) { ask.say_agents_closing(true) } else { tool_asks.take(ask.call,ask.next(got,reads~)) }
+      Some(ToolGathered(gather,got)) => if tool_asks.is_agents_closing() { gather.say_agents_closing(true) } else { tool_asks.take(gather.call,gather.next(got)) }
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
       Some(ConnectApi(job)) => run_connect_api_job(w, job, forwards=Some(forwards))
       Some(ConnectPost(job)) => run_connect_post_job(w, job, forwards=Some(forwards))
       Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id, forwards=Some(forwards))
       Some(StarterEmail(job)) => run_starter_email_job(w, job)
+      Some(PlatformUsers(job)) => job.run(w, reads)
       Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
       Some(MoveAsked(job)) => job.run(leaving)
       Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page, stop=leaving); ask.answer(status, "application/json", body) }
@@ -668,6 +699,7 @@ fn WaitPool::run_worker(
       Some(SchedEvaluate(job)) => job.run(w,sched_cache)
       Some(SchedPlace(job)) => job.run(w,sched_cache)
       Some(SchedTask(job)) => job.run(w,sched_cache)
+      Some(SchedCompare(job)) => job.run(w,sched_cache)
       Some(ConnectsAsked(job)) => job.run(w)
       Some(ProjectRenameAsked(job)) => job.run(w)
       Some(PeerRename(job)) => job.run(w)
@@ -698,6 +730,8 @@ fn WaitPool::run_worker(
       Some(JobUpkeepAsked(job)) => job.run()
       Some(LocalUploadCopy(job)) => job.run()
       Some(RemoteBackTidy(job)) => job.run()
+      Some(SyncPatch(job)) => job.run(w, stop_tok)
+      Some(HeldEnd(job)) => job.run()
       Some(CcSend(job)) => job.run(w)
       Some(FeishuQuotedFetch(job)) => job.run(w)
       Some(LocalFeishuWorking(job)) => job.run(w)
@@ -727,6 +761,7 @@ fn WaitPool::run_worker(
       Some(CarrySubagents(job)) => job.run()
       Some(ClaudeHanded(job)) => job.run(w)
       Some(KimiHanded(job)) => job.run(w)
+      Some(LaunchDir(job)) => job.run(w, stop_tok)
       Some(ShareUploads(job)) => job.run(stop_tok)
       Some(DeleteSessionFiles(job)) => job.run()
       Some(DeleteCascadeFiles(job)) => job.run()
@@ -857,6 +892,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RigDelegate(j) => j.req.answer(Err("station stopping"))
     RigAdd(j) => j.req.answer(Err("station stopping"))
+    RigRevokeCarry(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => {
       // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)
@@ -878,6 +914,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
     ConnectPost(j) => answer(j.rid, Err("station stopping"), j.done)
     StationSaysOut(job, _, _, _, slack_ticket_id) => if slack_ticket_id > 0L { slack_post_ticket_cancel(slack_post_key_of(job), slack_ticket_id) }
+    PlatformUsers(_) => ()
     StarterEmail(j) => remote_meta_finish_inflight(j.data, j.connect, "userEmail", j.user, j.gen, false, None)
     ConnectFetch(j) => answer(j.rid, Err("station stopping"), j.done)
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -929,6 +966,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     SchedEvaluate(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedPlace(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedTask(j) => answer(j.rid,Err("station stopping"),j.done)
+    SchedCompare(j) => answer(j.rid,Err("station stopping"),j.done)
     ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
     ProjectRenameAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PeerRename(j) => j.ask.answer(Err("station stopping"))
@@ -959,12 +997,14 @@ fn refuse_wait_job(job : Job) -> Unit {
     SessionPreview(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     NoticeReport(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     TellFixed(_, _, _) => ()
+    HeldEnd(_) => ()
     // (refused: its session goes on `medium`, let go as the station stops)
     Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets, hidden: false, held: j.held, thread: j.thread, due_mono_ms: j.due_mono_ms })) }
     JobUpkeepAsked(j) => j.refuse()
     RemoteJobsEnds(j) => j.refuse()
     LocalUploadCopy(j) => j.refuse()
     RemoteBackTidy(j) => j.refuse()
+    SyncPatch(j) => j.refuse()
     CcSend(j) => finish_cc(j.completion)
     FeishuQuotedFetch(j) => reject_feishu_quoted(j.inflight_key, j.ev.ack)
     LocalFeishuWorking(j) => cancel_feishu_work(j.feishu_ticket)
@@ -983,6 +1023,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
     KimiHanded(j) => j.refuse()
+    LaunchDir(j) => j.refuse()
     ShareUploads(j) => j.finish(said(503,"station stopping"))
     DeleteSessionFiles(j) => j.refuse()
     DeleteCascadeFiles(j) => j.refuse()

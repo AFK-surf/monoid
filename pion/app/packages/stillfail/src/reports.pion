@@ -40,6 +40,16 @@ fn reporting_allowed() -> Bool {
 }
 
 ///|
+/// A topic whose value could not be read, by its name and the field's alone (`core::on_view_unread`).
+fn report_view_unread(topic : String, field : String) -> Unit {
+  let said = topic + ": " + (if field == "" { "not read" } else { field })
+  hostapi::log("view unread: " + said)
+  if reporting_allowed() {
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("view_unread")), ("message", codec::Json::String(said))])))
+  }
+}
+
+///|
 /// Sum `HangSummary` frame bands at index >= 2 (`>= 8 ms`, exceeding a 120 Hz frame budget).
 fn hang_bands_over_8(bands : Array[Int]) -> Int {
   let mut sum = 0
@@ -487,6 +497,7 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
   }
   hang_summary_gpu_params(attrs, p.gpu)
   hang_summary_surface_part_params(attrs, p.surface_part)
+  hang_summary_jank_causes_params(attrs, p.jank_causes)
   hang_summary_rate_diag_params(attrs, p.rate_diag)
   let g = p.stages
   if !g.known() {
@@ -666,6 +677,31 @@ fn hang_summary_surface_part_params(attrs : collections::OrderedMap[String, code
     }
   }
   c("sp_ab_mask", sp.ab_mask)
+  c("sp_miss_layer_written", sp.miss_layer_written)
+  c("sp_hits_with_layer", sp.hits_with_layer)
+}
+
+///|
+/// Why the active frames counted as jank were (`active_jank`), each frame given one cause: none of it where the host
+/// does not say (every host but Android's), and a cause no frame had left out.
+fn hang_summary_jank_causes_params(attrs : collections::OrderedMap[String, codec::Json], j : hostapi::JankCauses) -> Unit {
+  if !j.known() {
+    return
+  }
+  let c = fn(k : String, v : Int) {
+    if v > 0 {
+      attrs.set(k, codec::Json::Number(v.to_double(), Option::None))
+    }
+  }
+  c("aj_never_shown", j.never_shown)
+  c("aj_rate_change", j.rate_change)
+  c("aj_cpu_late", j.cpu_late)
+  c("aj_gpu_late", j.gpu_late)
+  c("aj_skipped_beat", j.skipped_beat)
+  c("aj_system_late", j.system_late)
+  c("aj_unknown", j.unknown)
+  c("aj_host_drawn", j.host_drawn)
+  c("aj_draw_blocked", j.draw_blocked)
 }
 
 ///|
@@ -1057,8 +1093,14 @@ fn android_tell_bar_decode() -> Unit {
 /// Reads the native host's `crash_pending` bitmask once on launch and mirrors each detected failure class to Cloud
 /// Trace as a sanitized `client.error` span.
 fn report_crash_pending() -> Unit {
+  // (taken first, whatever reporting says: an update that went wrong while it was off is never told of later)
+  let update_open = host_detail("update_open")
   if !reporting_allowed() {
     return
+  }
+  // An update macOS did not open at once (the updater's `open-failures.json`): whether it opened in the end, and why not.
+  if update_open != "" {
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("update_open")), ("message", codec::Json::String(update_open))])))
   }
   let mask = host_tell("crash_pending", "", "", 0, 0)
   // (each with the host's sanitized detail where it has one: Windows' exception, module offsets and frames)
@@ -1154,6 +1196,7 @@ fn reports_start() -> Unit {
     2 => "dark"
     _ => "system"
   }) }
+  sfbase::update_held.v = Some(fn(build) { host_tell("update_open_held", "", "", build, 0) != 0 })
   sfbase::on_theme_pref.v = Some(fn(mode) { host_tell("set_theme_pref", mode, "", 0, 0) |> ignore })
   // (Comma's look as the host kept it from the last run: told before any node is made, so the first page and the
   // window's own keys are made in it, not made again as the prefs come. On by default (commaLook's `defaultOn`): 1
@@ -1285,6 +1328,8 @@ fn reports_start() -> Unit {
     hostapi::log("core failed: " + reason)
     pending_core_failed.v = Some(reason)
   })
+  // a topic's value the app could not read: its page stays as before any came
+  core::on_view_unread.v = Some(report_view_unread)
   // what the UI was asked that it could not do as asked, shown in its place by the boundary round it (UiFault)
   view::fault_told.v = Some(fn(said) {
     let category = ui_fault_category(said)

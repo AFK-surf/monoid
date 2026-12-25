@@ -106,7 +106,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
   let open_now = fn() { row_menu_up.get() == key }
   let fetching = fn() {
     match sfbase::download_of_drive(src, at.station, root, full) {
-      Some(d) if settings::flag(Some(d), "active") => Some((settings::number(Some(d), "progress") * 100.0).floor().to_int())
+      Some(d) if d.active => Some((d.progress * 100.0).floor().to_int())
       _ => None
     }
   }
@@ -306,7 +306,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
               2
             } else if first.kind == "text" || first.kind == "markdown" {
               3
-            } else if dir && sf::more_held() {
+            } else if dir && sf::more_held() && !f.in_bones() {
               4
             } else {
               0

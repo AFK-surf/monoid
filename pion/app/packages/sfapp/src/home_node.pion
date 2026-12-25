@@ -68,10 +68,9 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
       }
       match workspace() {
         Some(w) =>
-        match sfpages::monoid_hint_of(src, w.id) {
-          "mixed" => parts.push(sfpages::NodePart::{ key: "monoid-hint-mixed", make: fn(p) { sfpages::monoid_hint_card_node(p, src, tips, true) } })
-          "workspace" => parts.push(sfpages::NodePart::{ key: "monoid-hint-workspace", make: fn(p) { sfpages::monoid_hint_card_node(p, src, tips, false) } })
-          _ => ()
+        match sfpages::monoid_card_part(src, w.id, tips, on_page=true) {
+          Some(part) => parts.push(part)
+          Option::None => ()
         }
         Option::None => ()
       }

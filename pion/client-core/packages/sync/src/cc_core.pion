@@ -100,6 +100,7 @@ pub struct ClientCore {
   // the calls under way on `doing` by id, and the idempotent asks on their way each with the calls waiting on it
   // (cc_call_doing.pion)
   doing_calls : Map[Int64, CallDoing]
+  asked_calls : Map[Int64, Bool]
   coalesced_asks : Map[String, CoalescedAsk]
   coalesced_calls : Map[Int64, CoalescedSlots]
   hub_connects : HubConnectState
@@ -135,6 +136,8 @@ pub struct ClientCore {
   rigs_devices : RigsDevicesStore
   // what each station said of its workspace's plugins (`plugins`, `plugin`, cc_plugins.pion)
   plugins : PluginsStore
+  // what each station said of this person's monoid.link chats (`linkRooms`, cc_link_rooms.pion)
+  link_rooms : LinkRoomsStore
   /// the third-party password manager (`cc_passwords.pion`)
   passwords : PasswordsState
   // what each station said of its logins and their terminals (`machineLogins`, cc_machine_logins.pion)
@@ -194,10 +197,6 @@ pub struct ClientCore {
   reader_books : ReaderBooks
   /// The charts made lately and the refusals (`mermaid.chart`, `cc_calls_mermaid.pion`): the core's, of no account.
   mermaid_kept : MermaidKept
-  /// Each station's cloud as its overview said it last, and whether one moved since the `lock` topic was told
-  /// (`cc_lock_brands.pion`: its `monoidHint` reads them).
-  station_origins : Map[String, String]
-  mut lock_brands_touched : Bool
   /// How many rows of each chat list go out (`chats.window`), by the list, and its turns of being let go of
   /// (`cc_chats_window.pion`): the account's.
   chats_windows : ChatsWindows
@@ -254,6 +253,8 @@ pub struct ClientCore {
   archive_slot_token : Map[String, Int64]
   mut archive_slot_seq : Int64
   pace_write_due : Array[(String, Int64)]
+  /// Stations whose kept pace the overview read whole, left to be packed for it (`cc_pace_overview.pion`).
+  pace_ov_due : Map[String, Bool]
   /// Workspaces whose legacy pace rows of stations in `profile_pace` are swept this run (`false` while due).
   pace_legacy_swept : Map[String, Bool]
   profiles_overview : present::ProfilesOverviewMemo
@@ -307,6 +308,9 @@ pub struct ClientCore {
   mut live : Bool
   /// A silent push may read its own station before any live stream starts.
   pub mut push_only : Bool
+  /// A device handed over waits to note its person's lock: no station linked, read or synced, no lock begun, till then.
+  pub mut handover_sync_blocked : Bool
+  pub mut handover_host : Option[HandoverHost]
   pub router : protocol::Slice1Router
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
@@ -359,6 +363,8 @@ pub struct ClientCore {
   pub mut ws_records_ws_gen : Map[String, Int]
   /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
   mut progress_seq : Int64
+  /// The publication of the person's reply suggestion preference in this run (`cc_reply_suggest.pion`), from 1.
+  mut reply_suggest_seq : Int64
   /// Single deadline wakeup generation and target timestamp for snoozed inbox items (`cc_inbox_state.pion`).
   mut inbox_wake_gen : Int64
   mut inbox_wake_at : Option[Int64]
@@ -373,6 +379,7 @@ pub struct ClientCore {
   sidebar_lanes : Map[String, SidebarLane]
   folder_scopes : Map[String,Bool]
   folder_lanes : Map[String, SidebarLane]
+  board_lanes : Map[String, BoardLane]
   /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
   board_going : Map[String, Bool]
   /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
@@ -727,6 +734,7 @@ pub fn ClientCore::new(
     membership: membership,
     doing: DoingTracker::new(),
     doing_calls: Map::new(),
+    asked_calls: Map::new(),
     coalesced_asks: Map::new(),
     coalesced_calls: Map::new(),
     hub_connects: HubConnectState::new(),
@@ -752,6 +760,7 @@ pub fn ClientCore::new(
     screens: ScreensStore::new(),
     rigs_devices: RigsDevicesStore::new(),
     plugins: PluginsStore::new(),
+    link_rooms: LinkRoomsStore::new(),
     passwords: passwords_state_new(),
     machine_logins: MachineLoginsStore::new(),
     cap_revs: CapRevs::new(),
@@ -787,8 +796,6 @@ pub fn ClientCore::new(
     client_reports: reports,
     reader_books: ReaderBooks::new(),
     mermaid_kept: MermaidKept::new(),
-    station_origins: Map::new(),
-    lock_brands_touched: false,
     chats_windows: ChatsWindows::new(),
     chat_cc: [],
     profile_models: ProfileModels::new(),
@@ -825,6 +832,7 @@ pub fn ClientCore::new(
     archive_slot_token: Map::new(),
     archive_slot_seq: 0L,
     pace_write_due: [],
+    pace_ov_due: Map::new(),
     pace_legacy_swept: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profiles_yield_now: None, profiles_yielded: false,
@@ -853,6 +861,8 @@ pub fn ClientCore::new(
     marks_wanted: Map::new(),
     live: false,
     push_only: false,
+    handover_sync_blocked: false,
+    handover_host: None,
     router: router,
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),
@@ -896,6 +906,7 @@ pub fn ClientCore::new(
     ws_records_gen: 0,
     ws_records_ws_gen: Map::new(),
     progress_seq: 1L,
+    reply_suggest_seq: 1L,
     inbox_wake_gen: 0L,
     inbox_wake_at: None,
     inbox_memo: InboxMemo::new(),
@@ -906,6 +917,7 @@ pub fn ClientCore::new(
     sidebar_lanes: Map::new(),
     folder_scopes: Map::new(),
     folder_lanes: Map::new(),
+    board_lanes: Map::new(),
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,
@@ -1138,6 +1150,7 @@ pub fn ClientCore::new(
   ) -> Unit {
     core.composer_uploaded_k(st, files, true, k)
   }
+  core.local_outbox.on_sent = fn() -> Unit { core.inbox_carry_resume() }
   core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
@@ -1448,42 +1461,6 @@ fn ClientCore::chat_profile_parsed(self : ClientCore, station : String, id : Str
       parsed
     }
   }
-}
-
-fn opt_json_equal(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => protocol::json_equal(x, y)
-    (None, None) => true
-    _ => false
-  }
-}
-
-/// `attention_made_at` of a chat whose overview is its station's `part` with its agent's own profile (`own_profile`) put
-/// in (`overview`): compared by those, each read as kept (`overview_parts`, `chat_profiles`), so the same is the very
-/// same and no overview is walked; one kept of the overview whole (`chat_attention_again`) is kept as it is the same.
-fn ClientCore::attention_made_at_parts(
-  self : ClientCore,
-  station : String,
-  raw : base_codec::Json,
-  part : base_codec::Json,
-  own_profile : Option[base_codec::Json],
-  overview : base_codec::Json,
-  now : Int64,
-) -> Int64 {
-  let key = station + "\u{1}" + present::cj_text(raw, "key").unwrap_or("")
-  match self.attention_made.get(key) {
-    Some((AttentionOf::Parts(r0, p0, op0), at)) =>
-    if protocol::json_equal(r0, raw) && protocol::json_equal(p0, part) && opt_json_equal(op0, own_profile) { return at }
-    Some((AttentionOf::Pair(r0, o0), at)) =>
-    if protocol::json_equal(r0, raw) && protocol::json_equal(o0, overview) {
-      self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), at))
-      return at
-    }
-    Some(_) => ()
-    None => if self.attention_made.length() >= 256 { self.attention_made.clear() }
-  }
-  self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), now))
-  now
 }
 
 pub fn ClientCore::set_profiles_yield(self : ClientCore, f : Option[() -> Bool]) -> Unit { self.profiles_yield_now = f }

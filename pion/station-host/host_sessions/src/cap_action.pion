@@ -274,14 +274,14 @@ fn cap_action_check_landed(
     return CapActionLanded::StillPending
   }
   let srow = match db.first(
-    "SELECT profile, archived_at, profile_pinned FROM sessions WHERE key=?1",
+    "SELECT profile, archived_at, profile_pinned, ws FROM sessions WHERE key=?1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => r
     Ok(None) => return CapActionLanded::LandedStale
     Err(e) => return CapActionLanded::LandedDbErr(e.message)
   }
-  if !(sql_db::row_val(srow, "archived_at") is Null) {
+  if !(sql_db::row_val(srow, "archived_at") is Null) || handoff_ws_is_inactive(text_column(srow, "ws")) {
     return CapActionLanded::LandedStale
   }
   let row_prof = text_column(srow, "profile")
@@ -949,6 +949,10 @@ fn replay_pending_hub_inbox_actions(
         left_pending = true
         continue
       }
+    }
+    if handoff_ws_is_inactive(text_column(srow, "ws")) {
+      let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+      continue
     }
     if owner.active.contains(act.session_key) || owner.stopping.contains(act.session_key) || owner.rooms.held(act.session_key) || has_suspended_turn(owner, act.session_key) || owner.cmft.has_settling(act.session_key) {
       left_pending = true

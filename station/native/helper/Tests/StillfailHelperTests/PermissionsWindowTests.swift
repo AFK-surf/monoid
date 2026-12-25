@@ -546,6 +546,54 @@ func aGuideThePersonClosedDoesNotComeBackByItself() {
   }
 }
 
+/// When the guide is closed, by its × or as System Settings quits.
+private enum ClosedEarly: CaseIterable { case whileADialogIsUp, justAfterTheDialog, beforeTheGrantIsSeen }
+
+// The guide's steps are followed only while it is up: closed before they were shown done, they never will be.
+@MainActor
+@Test(arguments: ClosedEarly.allCases, [Grant.screenRecording, .accessibility])
+private func aGuideClosedEarlyHoldsTheWindowNoLonger(_ early: ClosedEarly, _ grant: Grant) async throws {
+  let pane = try #require(grant.pane)
+  let guide = flow(pane, on: macOS(27, 3))
+  var now = 0.0
+  guide.now = { now }
+  let looks = Looks([grant])
+  var dialog = true
+  // (as the window has them: Permissions.show)
+  looks.model.onAuthorize = { _ in guide.guideForTest() }
+  looks.model.isAnswering = { first in guide.saysSteps && (first || guide.isFinishing || dialog) }
+  looks.model.onLooked = { rows, ago in guide.grantsLooked(at: [pane: rows[0].granted], began: ago) }
+  looks.model.isGuiding = { guide.isGuiding }
+  func look() {
+    looks.model.refresh()
+    looks.answer(["capture": true, "control": true])
+  }
+
+  looks.model.authorize(grant)
+  guide.follow(windows(pane, at: 2))
+  if early != .beforeTheGrantIsSeen { look() }
+  if early != .whileADialogIsUp {
+    dialog = false
+    guide.follow(windows(.fullDiskAccess, at: 0))
+    now += GuideProgress.hold / 2
+    guide.follow(windows(.fullDiskAccess, at: 0))
+  }
+  if early != .beforeTheGrantIsSeen {
+    // Up, it holds the window.
+    look()
+    #expect(guide.isFinishing && looks.waiting.isEmpty)
+  }
+
+  guide.closePanel()
+  look()
+  look()
+  // The look that follows the beat. (Counted, not waited for: held, the window begins no beat and none would come.)
+  for _ in 0..<100 where looks.waiting.isEmpty { await Task.yield() }
+  try #require(!looks.waiting.isEmpty, "the window still waits for the guide")
+  looks.answer(["capture": true, "control": true])
+  #expect(looks.closed == 1)
+}
+
 @MainActor
 @Test
 func aWindowOpenedAnewKeepsNothingAnEarlierOneSaw() {

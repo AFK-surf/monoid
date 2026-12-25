@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "sf"
 import "signals"
@@ -96,8 +97,8 @@ fn fill_most(core : Core) -> Double {
 
 ///|
 /// What is coming so now (the `downloads` topic's `keeping`).
-fn fill_keeping(core : Core) -> Array[codec::Json] {
-  items((core.topic)("downloads", collections::ordered_map_new()).get().value, "keeping")
+fn fill_keeping(core : Core) -> ImmArray[core_bus::TypedKeeping] {
+  (keeping_read.v)((core.topic)("downloads", collections::ordered_map_new()).get().value)
 }
 
 ///|
@@ -146,7 +147,8 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
     })
     "going-head" =>
     sf::section_heading_node(b, fn() { tr("android-settings.files.fill.going") }, note=fn() {
-      let total = collections::arr_fold(fill_keeping(core), 0.0, fn(n, k) { n + number(Some(k), "size") })
+      let mut total = 0.0
+      for k in fill_keeping(core) { total += k.size.to_double() }
       fill("android-settings.files.total", [("size", size_words(total))])
     }, loc="src/sfapp/settings/kept_node.pion@stillfail")
     "stop-all" =>
@@ -166,18 +168,14 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
       let at = utf16::exact_view(k, start=6)
       let kv = fn() {
         let keeping = fill_keeping(core)
-        let mut found = None
         for i in 0..<keeping.length() {
-          if i.to_string() == at {
-            found = Some(keeping[i])
-            break
-          }
+          if i.to_string() == at { return Some(keeping[i]) }
         }
-        found
+        Option::None
       }
       // (each stopped where it shows: the transfers' list, its message's card; all of them here at once)
       chat_piece(fn() { if at == "0" { Some(0) } else { Some(1) } }, fn() { 3 }, fn(g) {
-        sf::link_row_node(g, fn() { text(kv(), "title") }, fn() { }, note=fn() { text(kv(), "statusText") }, goes=false, loc="src/sfapp/settings/kept_node.pion@stillfail")
+        sf::link_row_node(g, fn() { collections::opt_map(kv(), fn(k) { k.title }).unwrap_or("") }, fn() { }, note=fn() { collections::opt_map(kv(), fn(k) { k.status_text }).unwrap_or("") }, goes=false, loc="src/sfapp/settings/kept_node.pion@stillfail")
       })
     }
     k if k.starts_with("chat/") => {

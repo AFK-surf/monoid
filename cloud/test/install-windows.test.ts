@@ -5,7 +5,52 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
+import { crc32 } from "node:zlib";
 import { bundledWindowsInstallScript, windowsInstallScript } from "../src/install-windows.ts";
+
+function makeStoredZip(entries: { name: string; data: Buffer | string }[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const dataBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, "utf8");
+    const crc = crc32(dataBuf) >>> 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, dataBuf);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + dataBuf.length;
+  }
+  const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
 
 function findExecutable(name: string): string | undefined {
   const isWin = process.platform === "win32";
@@ -309,9 +354,11 @@ test("the installer a Windows release carries is the cloud's, its cloud the one 
   const script = windowsInstallScript("https://ember.test");
   // The release's hash, when the station gives it, checked before it is opened; its own installer handed it, once.
   assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and \(Get-FileHash -Algorithm SHA256 \$zip\)\.Hash -ne \$env:STILLFAIL_RELEASE_SHA256\) \{ Fail/);
-  assert.ok(script.indexOf("STILLFAIL_RELEASE_SHA256 -and (Get-FileHash") < script.indexOf("Expand-Archive -Path $zip"));
+  const hashIdx = script.indexOf("STILLFAIL_RELEASE_SHA256 -and (Get-FileHash");
+  assert.ok(hashIdx < script.indexOf('Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1"'));
+  assert.ok(hashIdx < script.indexOf("Expand-ZipFast $zip $tmp"));
   assert.ok(script.includes("-match '[\\\\/]stillfail-handed-[0-9a-f]+[\\\\/]stillfail\\.zip$'"));
-  assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED -and \(Test-Path -LiteralPath \$itsOwn\)\)/);
+  assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED -and \$lang -match '\\A\[A-Za-z0-9_-\]\+\\z'\) \{\s*\$itsOwn = Join-Path \$tmp 'install-handed\.ps1'\s*if \(Extract-ZipMember \$zip "stillfail\/bin\/install\.\$lang\.ps1" \$itsOwn\)/);
   // node.exe checked by its signed hash when there is one.
   assert.match(script, /if \(\$signedNode -and \(Get-FileHash -Algorithm SHA256 \(Join-Path \$part 'node\.exe'\)\)\.Hash -ne \$signedNode\) \{ Fail/);
 });
@@ -679,7 +726,7 @@ test("a Windows station updating itself asks first for its build's own archive, 
     assert.ok(script.includes('$own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"'));
     const own = script.indexOf('Download "$origin/releases/$own" $zip');
     const named = script.indexOf('Download "$origin/releases/$release" $zip');
-    assert.ok(own > 0 && own < named && named < script.indexOf("Expand-Archive -Path $zip"), "its own archive first, before anything is opened");
+    assert.ok(own > 0 && own < named && named < script.indexOf('Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1"') && named < script.indexOf("Expand-ZipFast $zip $tmp"), "its own archive first, before anything is opened");
     // Its own archive not kept (404) falls back to the channel's name; anything else fails.
     assert.ok(/Download "\$origin\/releases\/\$own" \$zip\n\s*\} catch \{\n\s*\$status = \$null\n\s*try \{ \$status = \[int\]\$_\.Exception\.Response\.StatusCode \} catch \{\}\n\s*if \(\$status -ne 404\) \{ throw \}\n\s*Download "\$origin\/releases\/\$release" \$zip/.test(script), "404 alone falls back");
   }
@@ -1288,6 +1335,29 @@ if (-not (${handoff})) { throw 'recovery rejected' }
   });
 });
 
+test("the Windows installer hands over only to a launcher that becomes the release's own; one from before is restarted", { skip: !powershell && "no PowerShell" }, async () => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const gate = /^if \((-not \$joining [^\n]*\$said\.handoff[^\n]*)\) \{$/m.exec(script)?.[1];
+    assert.ok(gate);
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+$joining = $false
+$station = 1
+$sameTask = $true
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1}' | ConvertFrom-Json
+if (${gate}) { throw 'handed over to a launcher that stays as it is' }
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1,"renew":1}' | ConvertFrom-Json
+if (-not (${gate})) { throw 'a launcher that renews itself was not handed over to' }
+$sameTask = $false
+if (${gate}) { throw 'another task' }
+$said = $null
+$sameTask = $true
+if (${gate}) { throw 'no launcher' }
+` });
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
@@ -1401,7 +1471,7 @@ test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves n
       const psFile = join(root, "cleanup.ps1");
       writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + each.join("\n") + "\n");
       const env: Record<string, string> = { STILLFAIL_DATA: decoy };
-      for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE"]) {
+      for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
         if (process.env[k]) env[k] = process.env[k]!;
       }
       const ran = await runPs(
@@ -1423,5 +1493,88 @@ test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves n
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff and reject ZipSlip entries", { skip: !powershell && "no PowerShell here" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "win-zip-fast-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const extractFn = /^function Extract-ZipMember\(.*?^\}$/ms.exec(script)?.[0];
+    const expandFn = /^function Expand-ZipFast\(.*?^\}$/ms.exec(script)?.[0];
+    assert.ok(extractFn && expandFn);
+
+    const writeZip = (name: string, entries: { name: string; data: Buffer | string }[]) => {
+      const p = join(dir, name);
+      writeFileSync(p, makeStoredZip(entries));
+      return p;
+    };
+    const goodZip = writeZip("good.zip", [
+      { name: "stillfail/bin/install.en.ps1", data: "Write-Output ok\n" },
+      { name: "stillfail/station/sentinel.bin", data: "payload" },
+      { name: "stillfail/empty/", data: "" },
+    ]);
+    const winsepZip = writeZip("winsep.zip", [{ name: "stillfail\\bin\\install.EN.ps1", data: "winsep-ok" }]);
+    const badEntries = [
+      "../escape.txt",
+      "stillfail/../../escape.txt",
+      "stillfail\\..\\..\\escape.txt",
+      "/abs-evil.txt",
+      "C:/drive-evil.txt",
+      "C:drive-rel.txt",
+      "stillfail/file.txt:ads",
+      "stillfail/null\0byte.txt",
+    ];
+    const badZips = badEntries.map((entry, idx) => ({ entry, path: writeZip(`bad-${idx}.zip`, [{ name: entry, data: "evil" }]) }));
+    const corruptCdBuf = makeStoredZip([{ name: "stillfail/ok.txt", data: "ok" }]);
+    const cdOffset = corruptCdBuf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    assert.ok(cdOffset > 0, "central directory signature present");
+    corruptCdBuf.fill(0x58, cdOffset, cdOffset + 4);
+    const corruptCdZip = join(dir, "corrupt-cd.zip");
+    writeFileSync(corruptCdZip, corruptCdBuf);
+    const dest = join(dir, "dest");
+    const single = join(dir, "single.ps1");
+    const single2 = join(dir, "single2.ps1");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          extractFn,
+          expandFn,
+          `if (-not (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/install.en.ps1' '${q(single)}')) { throw 'missing member' }`,
+          `if (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/missing.ps1' '${q(join(dir, "nope.ps1"))}') { throw 'unexpected hit' }`,
+          `if (-not (Extract-ZipMember '${q(winsepZip)}' 'stillfail/bin/install.en.ps1' '${q(single2)}')) { throw 'winsep miss' }`,
+          `Expand-ZipFast '${q(goodZip)}' '${q(dest)}'`,
+          ...badZips.map(
+            ({ entry, path }, idx) =>
+              `$bad${idx} = $false; try { Expand-ZipFast '${q(path)}' '${q(join(dir, "bad-dest"))}' } catch { $bad${idx} = $true }; if (-not $bad${idx}) { throw 'accepted ZipSlip: ${q(entry.replaceAll("\0", "\\0"))}' }`,
+          ),
+          `$corruptCd = $false; try { Expand-ZipFast '${q(corruptCdZip)}' '${q(join(dir, "corrupt-dest"))}' } catch { $corruptCd = $true }; if (-not $corruptCd) { throw 'accepted corrupt central directory' }`,
+          `$corruptCdMember = $false; try { [void](Extract-ZipMember '${q(corruptCdZip)}' 'stillfail/ok.txt' '${q(join(dir, "corrupt-single.txt"))}') } catch { $corruptCdMember = $true }; if (-not $corruptCdMember) { throw 'Extract-ZipMember accepted corrupt central directory' }`,
+          "Write-Output 'ZIP_OK'",
+        ].join("\n") +
+        "\n",
+    );
+    const env: Record<string, string> = {};
+    for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
+      if (process.env[k]) env[k] = process.env[k]!;
+    }
+    const res = await runPs(
+      powershell!,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+      { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /ZIP_OK/);
+    assert.equal(readFileSync(single, "utf8"), "Write-Output ok\n");
+    assert.equal(readFileSync(single2, "utf8"), "winsep-ok");
+    assert.equal(readFileSync(join(dest, "stillfail", "station", "sentinel.bin"), "utf8"), "payload");
+    assert.equal(existsSync(join(dest, "stillfail", "empty")), true);
+    assert.equal(existsSync(join(dir, "escape.txt")), false);
+    assert.equal(existsSync(join(dir, "bad-dest")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 });

@@ -7,15 +7,16 @@ import { test } from "node:test";
 import { backfillVaultMembers, hasInvalidVaultMembers, VAULT_MEMBERS_INVALID, vaultMembersComplete } from "../src/vault/member-index.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const normal = (id: string, member = "bob") => JSON.stringify({ ws: "w", id, seq: 0, members: [member] });
 const ambiguous = (id: string) => `{"ws":"w","id":"${id}","seq":0,"members\\u0000ignored":["bob"],"members":["alice"]}`;
 
 function world(db = new DatabaseSync(":memory:")) {
   const vaults = new VaultStore(db);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const insert = db.prepare("INSERT INTO vaults(ws,id,seq,body) VALUES('w',?,0,?)");
   const request = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
   const add = (id: string, body = normal(id)) => {
@@ -23,7 +24,7 @@ function world(db = new DatabaseSync(":memory:")) {
     request.run(`r-${id}`, JSON.stringify({ ws: "w", id: `r-${id}`, session: "s", vault: id,
       at: 0, item: "i", mode: "env", status: "pending" }));
   };
-  const pending = (sub = "alice") => secrets.pending("w", { ws: "w" } as never,
+  const pending = (sub = "alice") => secrets.pending("w", { ws: "w", members: new Map() } as never,
     { sub, email: `${sub}@example.test` }).map((r) => r.id);
   const visible = () => vaults.memberVaults("w", "alice").filter((v) => v.members.includes("alice")).map((v) => v.id);
   return { db, vaults, secrets, add, pending, visible };

@@ -293,8 +293,13 @@ fn build_overview_fields(
   let machine_arr = if console_only { [] } else { match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } } }
   let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some()), profile_logins, viewer)
   let accounts = profiles_key(viewer, mar.is_some(), console_only)
-  if let Some(b) = batch { b.table = if shows_profile_login(profile_logins, viewer) { None } else { Some(b.table_of(accounts, profiles_arr)) } }
   let (model_makers, context_caps) = batch_model_facts(data, profiles_arr, accounts, batch)
+  if let Some(b) = batch {
+    b.written.clear()
+    if !shows_profile_login(profile_logins, viewer) { b.write_shared(accounts, "profiles", base_codec::json_arr(profiles_arr)) }
+    b.write_shared(accounts, "modelMakers", model_makers)
+    b.write_shared(accounts, "contextCaps", context_caps)
+  }
   let directory = batch_directory(w, data, ws_id, field(cloud, "station"), batch)
   let active_keys = owner.active.keys()
   let warm_keys = owner.warm.keys()
@@ -411,7 +416,7 @@ fn build_overview_fields(
     overview.push(("consoleManaged", base_codec::json_bool(true)))
   }
   if let Some(copies) = owner.copies {
-    overview.push(("copies", batch_copies(w, data, copies, viewer_ws_id, manages, match viewer { Some(v) => v.home; None => false }, batch)))
+    overview.push(("copies", batch_copies(w, data, copies, viewer_ws_id, manages, batch)))
   }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its
   // workspaces' managers change it: PUT /scheduling/station)
@@ -478,8 +483,9 @@ fn overview_batch(
     catalog_index: None,
     copies: Map::new(),
     model_facts: Map::new(),
-    tables: Map::new(),
-    table: None,
+    texts: Map::new(),
+    models: Map::new(),
+    written: Map::new(),
   }
 }
 
@@ -528,7 +534,7 @@ fn publish_overview(
       NotReady | Err(_) => return false
     }
     spent.mark("own_view")
-    let payload = overview_text(ov, batch.table)
+    let payload = overview_doc(ov, batch.written).text()
     // Publish only to the local-admin SessionEvents stream so the numbered Admin
     // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
     let sent = events.try_send(host_http::Publication::{ name: "overview", data: payload })
@@ -542,11 +548,11 @@ fn publish_overview(
         let made = me.overviews.cost
         made.begin(me.clients.length())
         spent.mark("own_told")
-        me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
+        me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[OverviewDoc] {
           let from = clock_monotonic_us()
           spent.mark("told")
           let view = match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
-            Ready(mov) => { spent.mark("views"); Some(overview_text(mov, batch.table)) }
+            Ready(mov) => { spent.mark("views"); Some(overview_doc(mov, batch.written)) }
             NotReady | Err(_) => None
           }
           made.view((clock_monotonic_us() - from) / 1000L)

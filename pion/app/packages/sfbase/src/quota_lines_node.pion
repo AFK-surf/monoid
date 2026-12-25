@@ -41,6 +41,7 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[core_bus::TypedPro
       r.gap(.Is(gap), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       r.drops(.Is(1), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       chips(r, windows, 2)
+      quota_age_node(r, q)
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
     |> ignore
     // (else the account's a line, its models' own under it, each going on in lines: there only while the line is
@@ -65,6 +66,7 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[core_bus::TypedPro
       }
       part_line(0)
       part_line(1)
+      quota_age_node(r, q)
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
     |> ignore
   })

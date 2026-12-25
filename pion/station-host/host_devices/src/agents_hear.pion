@@ -1,0 +1,17 @@
+import "station_store"
+import "sqlite_ffi"
+
+// Gives card `n` of `thread`, kept as session `session`'s post, to the thread's other sessions, in the transaction or
+// right after the statement that kept it (card-place.ts `recordPostedCard`'s `shared`). A store with no chats has none.
+fn give_card_to_others(db : sqlite_ffi::Db, thread : Int64, session : String, n : Int64) -> Unit {
+  match db.prepare(station_store::AGENT_POST_GIVEN_SQL) {
+    Ok(st) => {
+      let _ = st.bind_int64(1, thread)
+      let _ = st.bind_text(2, session)
+      let _ = st.bind_int64(3, n)
+      let _ = st.step()
+      let _ = st.finalize()
+    }
+    Err(_) => ()
+  }
+}

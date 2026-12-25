@@ -15,7 +15,10 @@
 // account, the workspace or the last registry naming it.
 
 import "base_codec"
+import "core_bus"
+import "json"
 import "sql"
+import "views"
 
 /// Files read whole or from their start: the least lately read go past this.
 pub let FILES_MAX : Int64 = 536870912L
@@ -953,28 +956,18 @@ pub fn DriveKept::saved_k(self : DriveKept, id : String, at : String, size : Int
 }
 
 /// Where the file `id` was opened (KeptFrom, as its viewer said it), written down while any of it is kept.
-pub fn DriveKept::note_from(self : DriveKept, id : String, from : base_codec::Json) -> Unit {
+pub fn DriveKept::note_from(self : DriveKept, id : String, from : core_bus::TypedKeptFrom) -> Unit {
   match self.sql {
-    Some(db) => kept_run(db, KEPT_ORIGIN_PUT, [kj_str(id), kj_str(base_codec::json_stringify(from))])
+    Some(db) => kept_run(db, KEPT_ORIGIN_PUT, [kj_str(id), kj_str(json::to_string(from))])
     None => ()
   }
 }
 
 /// Where the file `id` was opened, where it is written down.
-pub fn DriveKept::from_of(self : DriveKept, id : String) -> Option[base_codec::Json] {
-  match self.sql {
-    None => None
-    Some(db) => {
-      let rows = kept_rows(db, KEPT_ORIGIN_OF, [kj_str(id)])
-      if rows.length() == 0 {
-        return None
-      }
-      match base_codec::json_parse(sql::col_text(rows[0], 0)) {
-        base_codec::JsonParseResult::Ok(j) => Some(j)
-        base_codec::JsonParseResult::Err(_) => None
-      }
-    }
-  }
+pub fn DriveKept::from_of(self : DriveKept, id : String) -> Option[core_bus::TypedKeptFrom] {
+  guard self.sql is Some(db) else { return None }
+  let rows = kept_rows(db, KEPT_ORIGIN_OF, [kj_str(id)])
+  if rows.length() == 0 { None } else { views::kept_from_read(sql::col_text(rows[0], 0)) }
 }
 
 /// The downloads written down, each as it was written: the oldest first (what this core cannot read left out).

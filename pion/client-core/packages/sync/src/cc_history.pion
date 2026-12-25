@@ -1,7 +1,7 @@
 // A station's history brought onto the device in the background, the most urgent first, 1:1 with #9918's
 // `client/core-ts/src/station/sync.ts` `#historyStart`, `#historyRest`, `#history`, `#historyReads`, `#channelRead`,
 // `#channelAnswered`, `#took`, `#historyEach` and its catching up (`#catchingFrom`, `#tally`, `#lull`, `#behind`,
-// `#caughtUp`): as a station's stream opens its threads and sessions are listed (`/threads` or `/changed/threads`, `GET /sessions`), then
+// `#caughtUp`): as a station's stream opens its threads and sessions are listed (`/threads` or `/changed/threads`, `/sessions` or `/changed/sessions`), then
 // the entries of its latest threads and those with something unread (`PRIORITY_THREADS`, the latest first, a page each
 // in turn) and the details of its sessions at work last (`PRIORITY_SESSIONS`) where none is held or its turns changed,
 // `HISTORY_BATCH` reads a request (`POST /batch`, each answer put in as its line comes), in the station's lane's
@@ -74,7 +74,7 @@ pub struct HistoryLink {
   mut batch_refused : Option[Int64]
   mut catching : Option[HistoryCatching]
   mut catching_epoch : Int
-  // the lists read as its stream opened (`/threads` or `/changed/threads`, `GET /sessions`): how many are still out, whether one came
+  // the lists read as its stream opened (`/threads` or `/changed/threads`, `/sessions` or `/changed/sessions`): how many are still out, whether one came
   mut lists_left : Int
   mut lists_came : Bool
   mut lists_turn : Int
@@ -1037,7 +1037,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     ("stillfail-no-hedge", "1"),
     ("accept", BATCH_LINES + ", application/json"),
   ]
-  let waiting = self.status_begin(st, "POST", "/batch")
+  let waiting = self.status_begin(st, "POST", "/batch", asked=false)
   // (as the answer comes: its head, each line put in, what came before a cut kept)
   let applied : Array[Int] = [0]
   let status_box : Array[Int] = [0]

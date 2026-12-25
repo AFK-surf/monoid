@@ -69,7 +69,7 @@ test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable
   let s3 = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(base, 0L),
+    status: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(base, 0L),
   }
   let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),
     s3: s3, wake: Channel::new(1), woken: AtomicInt::new(0), said: Mutex::new([]), replies: Mutex::new([]),
@@ -152,6 +152,7 @@ test "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked 
   let mut saw_te = false
   let mut saw_len = -1
   let target = station_replica::NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "t", name: "t", kind: "s3", endpoint: "http://127.0.0.1:9999", region: "auto", bucket: "bkt", broker_domain: "", broker_token: "", prefix: "p",
     force_path_style: true, access_key_id: "ak", secret_access_key: "sk", encryption_key: CP_ORIGIN, include_transcripts: true,

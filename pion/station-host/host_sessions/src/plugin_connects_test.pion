@@ -108,7 +108,7 @@ test "connect plugin (6): an external user's chat is shown and let call only its
     "device_list", "phone_send", "station_use", "station_task", "station_move", "station_rescue", "sign_in", "login", "browser",
     "computer", "permissions", "screen", "slack_api", "git_identity", "chat_create", "session_send", "search", "chat_read",
     "chat_list", "session_history", "chat_configure", "chat_archive", "workspace_limit",
-    "job_start", "job_list", "job_log", "job_stop", "skill_read",
+    "job_start", "job_list", "job_log", "job_stop", "skill_read", "scheduling_policy",
   ]
   for n in refused {
     pcx_ck(catalog.contains(n), n + " is a tool of the catalog")

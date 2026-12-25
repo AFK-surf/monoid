@@ -574,3 +574,47 @@ test "log-export: a send that fails is said as of when it ended, its batch stamp
   set_station_log(None)
   log_export_rm_tree(root)
 }
+
+// describeError (log-export.ts): a send that never reached the control plane is said with the transport's own reason.
+test "parity(log-export): a control plane that refuses connections is said with the transport's reason, scrubbed" (w : World) {
+  station_sys::set_world(w)
+  let root = log_test_dir("unreached")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/secret.key", "0123456789abcdef0123456789abcdef".to_bytes()), "write secret.key")
+  let cloud = "{\"provider\":\"stillfail\",\"station\":\"st-refused\",\"origin\":\"http://127.0.0.1:1\"}"
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud.to_bytes()), "write cloud.json")
+  match post_cloud_logs_http_cancel(w, host_runtime::CancelToken::new(), root, "{}", 1700000000000L, 5000) {
+    LogSendResult::Retryable(why) => {
+      let head = "still.fail cloud unreachable: "
+      debug_assert(why.starts_with(head) && why.length() > head.length(), "the reason after it: " + why)
+    }
+    _ => panic("a refused connection is tried again")
+  }
+  debug_assert(cloud_unreachable("") == "still.fail cloud unreachable", "no reason, none said")
+  debug_assert(scrub_log_text(cloud_unreachable("open /home/lin/ca.pem"), "/home/lin") == "still.fail cloud unreachable: open ~/ca.pem", "said without the home")
+  log_export_rm_tree(root)
+}
+
+test "log export: a station enrolled at a moved origin posts its log to monoid's cloud, signed for it" (w : World) {
+  station_sys::set_world(w)
+  let root = log_test_dir("moved-origin")
+  let seed = "0123456789abcdef0123456789abcdef".to_bytes()
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/secret.key", seed), "write secret.key")
+  let key = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k; Err(_) => panic("key") }
+  for of in [
+    ("https://app.still.fail", "https://app.monoid.build"), ("https://app.still.fail/", "https://app.monoid.build"),
+    ("https://app.monoid.build", "https://app.monoid.build"), ("http://127.0.0.1:4318/", "http://127.0.0.1:4318"),
+  ] {
+    debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", ("{\"provider\":\"stillfail\",\"station\":\"st1\",\"origin\":\"" + of.0 + "\"}").to_bytes()), "write cloud.json")
+    let mut url = ""
+    let mut headers = ""
+    let _ = post_cloud_logs_with(root, "{}", 1700000000000L, fn(u : String, h : String, _ : String) -> Result[Int, String] {
+      url = u
+      headers = h
+      Ok(200)
+    })
+    debug_assert(url == of.1 + "/v1/telemetry/logs", of.0 + " goes to " + url)
+    let signed = match station_cloud::signed_post_headers(of.1, "st1", "stillfail-station-telemetry-v1", "{}", 1700000000L, key) { Ok(xs) => xs; Err(_) => panic("sign") }
+    for kv in signed { debug_assert(headers.contains(kv.0 + ": " + kv.1 + "\n"), of.0 + ": " + kv.0) }
+  }
+  log_export_rm_tree(root)
+}

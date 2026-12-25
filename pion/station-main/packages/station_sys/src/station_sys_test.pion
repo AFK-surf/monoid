@@ -95,18 +95,6 @@ test "decode_sys_event parses fs, proc, ctrl, and signal frames" {
     _ => panic("expected ProcExit")
   }
 
-  // CtrlLine("{\"ok\":1}")
-  let line = "{\"ok\":1}".to_bytes()
-  let ctrl = Bytes::new(1 + line.length())
-  ctrl[0] = 20 as Byte
-  for i in 0..<line.length() {
-    ctrl[1 + i] = line[i]
-  }
-  match decode_sys_event(ctrl) {
-    Some(SysEvent::CtrlLine(s)) => expect(s == "{\"ok\":1}", "ctrl line")
-    _ => panic("expected CtrlLine")
-  }
-
   // Signal(12, "SIGUSR2")
   let sig = Bytes::new(5 + 7)
   sig[0] = 30 as Byte

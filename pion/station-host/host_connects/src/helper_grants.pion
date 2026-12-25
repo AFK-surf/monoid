@@ -51,15 +51,6 @@ fn DesktopHelper::invalidate_grants(self : DesktopHelper) -> Unit {
   })
 }
 
-fn DesktopHelper::grants_fresh(self : DesktopHelper, max_age_ms : Int64 = HELPER_GRANTS_FRESH_MS) -> Bool {
-  self.grants_text.with_lock(fn(text) {
-    self.grants_meta.with_lock(fn(meta) {
-      let ok = text[0] != "" && meta[2] == 0L && self.now_ms() - meta[0] >= 0L && self.now_ms() - meta[0] < max_age_ms
-      ok
-    })
-  })
-}
-
 fn DesktopHelper::grants_folders_enabled(self : DesktopHelper) -> Bool {
   let ok = self.grants_meta.with_lock(fn(meta) {
     let ok = meta[3] != 0L

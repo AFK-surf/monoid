@@ -3,6 +3,8 @@ import "host_native"
 // Kept out of `actor.pion` / `failover.pion` / `profiles_member.pion` to keep those files from growing.
 
 import "base_codec"
+import "host_upkeep"
+import "jscase"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
@@ -40,19 +42,11 @@ fn stored_is_restricted_blocked(stored : Option[base_codec::Json]) -> Bool {
   }
 }
 
-fn protect_restricted_quota(db : sql_db::Db, id : String, incoming : Option[base_codec::Json], stands : Bool) -> Option[base_codec::Json] {
-  if stands {
-    let (_, stored) = status_of(db, id)
-    if stored_is_restricted_blocked(stored) { return None }
-  }
-  incoming
-}
-
-fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64) -> Bool {
+fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64, stands_ms~ : Int64 = QUOTA_STANDS_MS) -> Bool {
   match stored {
     Some(prev) if field(prev, "state") == "ok" && !signed_out && unanswered => {
       let checked_at = match prop(prev, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
-      checked_at > 0L && now - checked_at < QUOTA_STANDS_MS
+      checked_at > 0L && now - checked_at < stands_ms
     }
     _ => false
   }
@@ -146,11 +140,20 @@ fn profile_from_config(w_opt : Option[World], data : String, id : String) -> Opt
   }
 }
 
-fn write_restricted_quota_status(db : sql_db::Db, id : String, reason : String, now_ms : Int64) -> Unit {
+// What people read of a restricted account's allowance (accounts/index.ts `blockRestricted`): in the station's
+// language, with what the provider said.
+fn restricted_detail(words : host_upkeep::Words, reason : String) -> String {
+  let mut cleaned = jscase::trim(reason)
+  if jscase::ascii_lower(cleaned).starts_with("api error:") { cleaned = cleaned.slice("api error:".length(), cleaned.length()) }
+  let said = head_chars(jscase::split_by(jscase::trim(cleaned), jscase::is_space).join(" "), 200)
+  if said == "" { words.tr("station.quota.accountRestricted", []) } else { words.tr("station.quota.accountRestrictedSaying", [("said", said)]) }
+}
+
+fn write_restricted_quota_status(db : sql_db::Db, words : host_upkeep::Words, id : String, reason : String, now_ms : Int64) -> Unit {
   let qj = base_codec::json_stringify(base_codec::json_obj([
     ("state", base_codec::json_str("blocked")),
     ("windows", base_codec::json_arr([])),
-    ("detail", base_codec::json_str(reason)),
+    ("detail", base_codec::json_str(restricted_detail(words, reason))),
     ("checkedAt", sql_db::int64_to_json(now_ms)),
     ("restricted", base_codec::json_bool(true)),
   ]))
@@ -197,6 +200,7 @@ fn wire_failover_profile_hooks(
     // (its account as its limits were marked by, resolved as `spend_profile_commit` resolves it)
     owner.failover.reset_allowance(db, id, account_key=circuit_account(w_opt, db, owner, id, ""), keep_team=true)
     profiles.team_try_signed_in(w_opt, db, owner, id)
+    profiles.forget_quota_read(db, id)
   })
   owner.failover.on_refresh_models = Some(fn(id : String) -> Unit {
     let gen = "gen:" + profiles.tokens.login_generation_of(id).to_string()
@@ -382,14 +386,25 @@ fn handle_auth_failure_ended(
   now_ms : Int64,
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
   fail_kind : TurnFailKind,
+  unsupported_from~ : Option[String] = None,
 ) -> Bool {
   let turn_kind = match db.first("SELECT kind FROM turns WHERE id=?", [base_codec::json_str(run.turn)]) { Ok(Some(r)) => text_column(r, "kind"); _ => "input" }
+  let had_read_back = owner.read_back.get(key).unwrap_or(false)
   match auth_failure_outcome(w_opt, db, owner, key, run.profile, turn_kind, error_msg, now_ms, tried=run.tried) {
-    AuthSwitched(_, row, _) => {
+    AuthSwitched(next_id, row, _) => {
       let next_tried : Array[String] = []
       for t in run.tried { next_tried.push(t) }
       if !has_name(next_tried, run.profile) { next_tried.push(run.profile) }
-      begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(row, run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
+      let from_label = match unsupported_from {
+        Some(lbl) if lbl != "" => lbl
+        _ => match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, run.profile); Err(_) => run.profile }
+      }
+      let launch = PendingFailover::{ ..failover_launch(row, run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
+      if begin_failover(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
+        return true
+      }
+      restore_profile_if_unchanged(db, owner, key, run.profile, next_id, had_read_back)
+      false
     }
     AuthAwaitCheck => {
       owner.release_slot(key)
@@ -434,11 +449,11 @@ fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
 fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, outcome : String, detail : String, now_ms : Int64) -> Unit {
   owner.release_slot(key)
   let _ = owner.nudging.remove(key)
-  let _ = db.run_outflow_session(
+  if db.run_outflow_session(
     "UPDATE turns SET ended_at=?1, outcome=?2, detail=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",
     [sql_db::int64_to_json(now_ms), base_codec::json_str(outcome), base_codec::json_str(detail), base_codec::json_str(turn), base_codec::json_str(key)],
     key,
-  )
+  ) is Err(_) { owner.failover.owed.owe_quiet(key, turn, outcome, base_codec::json_str(detail), now_ms) }
   let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)", [base_codec::json_str(key)])
   told_rows(owner, [comma_session_row(key)])
   surface_asked(db, owner, key)
@@ -532,7 +547,7 @@ fn finish_suspended_auth_turn_no_deliver(
   match finish_with(
     Some(w), engine, db, wt.key, wt.run.turn, Some(wt.error_msg), owner.wall_ms(w), ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner),
+    data=owner.data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner), owe=true,
   ) {
     Err(e) => io_eprintln(w, e)
     _ => ()
@@ -542,6 +557,7 @@ fn finish_suspended_auth_turn_no_deliver(
 }
 
 fn pop_next_auth_recheck_waiter(owner : TurnOwner, id : String, stale_only : Bool, cur_gen : Int64) -> Option[SuspendedAuthTurn] {
+  if owner.leaving() { return None }
   let xs = match owner.failover.auth_recheck_waiters.get(id) { Some(v) => v; None => return None }
   let kept : Array[SuspendedAuthTurn] = []
   let mut found : Option[SuspendedAuthTurn] = None
@@ -590,6 +606,7 @@ fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool, p
 
 fn auth_recheck_delay(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   let mut delay = -1L
+  if owner.leaving() { return delay }
   for pid in owner.failover.auth_recheck_waiters.keys() {
     for wt in owner.failover.auth_recheck_waiters[pid] {
       if wt.suspended_at_mono_ms <= 0L { continue }
@@ -650,7 +667,7 @@ fn fire_due_auth_recheck_timeouts_with(
           let _ = finish_with(
             w_opt, engine, db, wt.key, wt.run.turn, Some(wt.error_msg), now_ms, ran=true,
             comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-            data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner),
+            data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner), owe=true,
           )
           surface_asked(db, owner, wt.key)
           wake_turn_waiters(owner, wt.key)
@@ -713,11 +730,18 @@ fn settle_auth_recheck_failed_switch(
   let sub_first = can_handoff && !auth_profile_is_billed_api(w_opt, owner.data, wt.run.profile, rt)
   match select_profile_at(w_opt, db, owner, rt, model, ws, listed, next_tried, true, now_ms, only_paid=sub_first, speed=text_column(row, "speed"), refused=refused_for(owner, wt.key, now_ms)) {
     Ok(next) => {
+      let had_read_back = owner.read_back.get(wt.key).unwrap_or(false)
       let (updated, _) = match commit_account_switch_tx(db, owner, wt.key, wt.run.profile, next.id, now_ms) {
         Some(pair) => pair
         None => return false
       }
-      return begin_failover(w_opt, s_opt, engine, db, owner, wt.key, failover_launch(updated, wt.run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
+      let from_label = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, wt.run.profile); Err(_) => wt.run.profile }
+      let launch = PendingFailover::{ ..failover_launch(updated, wt.run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
+      if begin_failover(w_opt, s_opt, engine, db, owner, wt.key, launch, now_ms) {
+        return true
+      }
+      restore_profile_if_unchanged(db, owner, wt.key, wt.run.profile, next.id, had_read_back)
+      return false
     }
     Err(_) => ()
   }

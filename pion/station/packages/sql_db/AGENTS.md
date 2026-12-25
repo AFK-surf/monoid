@@ -1,6 +1,17 @@
 # Working in `pion/station/packages/sql_db` (for agents)
 
 - The one exception to single-thread ownership is a `BackupTemplate` whose raw `:memory:` handle is shared and closed across threads only under the `FRESH_SCHEMAS` lock.
+- A connection of one short job on the station's store opens with `Db::attach_brief`, not `Db::attach` (`reuse.pion`): it
+  takes over the idle one an earlier job closed, its schema read already, only while that is on the file at the path
+  before and after. One given settings, a temporary table or a stop word through its raw handle opens with `Db::attach`:
+  it would never be kept. Know it by `Db::conn_token` and never `Db::id`/`handle_id` (it is closed then), and never open
+  one that outlives its job: a kept one is closed only as another rests, the checkpoint worker looks, its file is
+  removed, made again or written whole through this package, or the process stops. No `Db` crosses a thread: each job
+  has a handle of its own.
+- `BRIEF`'s lock (`reuse.pion`) is held to put in and take out alone, a leaf: with it held never call `stq_open`,
+  `stq_close`, `stq_let_go`, `stq_take_over` or `meter_close`, nor take `g_table_lock`, `g_closed_lock` or
+  `SHARED_SCHEMA*`'s locks, and never take it holding one of those. `g_table_lock` and `g_closed_lock` are never held
+  together, nor `g_table_lock` over a call into SQLite.
 - Run a statement under a budget only through `Db::*_within` (`meter.pion`; its steps and snapshots, as every
   transaction here, in `sql_db.pion`): outside any transaction or in the step it opens, a `SELECT`/`WITH` read alone
   also inside another's. SQLite rolls a whole transaction back when a write in it is
@@ -40,7 +51,7 @@
   process while `profile_status_write_gen` stays, nothing commits to it (`profile_status_committing`, read after the
   generation) and `Db::external_unchanged` holds, on every hit with no deferral: other processes can change account
   eligibility immediately before a request. A store with no file checks `Db::table_generation` and `Db::data_version`.
-  Only `mesh_announcements`, `rig_adds`, `identities`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds
+  Only `mesh_announcements`, `rig_adds`, `identities`, `account_emails`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds
   while their process-wide write generation stays unchanged. Past 15 seconds, those caches may verify external writers via `Db::external_write_token` / `Db::external_unchanged` (`file_stamp.pion` over `stq_file_stamp`) without running `PRAGMA data_version` or invalidating on unrelated in-process `sql_db` commits, falling back to `Db::data_version` whenever the token is `None`. Audit triggers before excluding tables because a statement tracks
   only its named target.
 - Local `again=true` search reuse checks `search_threads_write_gen` / `search_threads_committing` (`entries`, `threads`,

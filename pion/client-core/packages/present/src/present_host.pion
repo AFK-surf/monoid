@@ -548,6 +548,12 @@ pub fn present_way(raw : base_codec::Json, relay_name : (String) -> Option[Strin
   if !cj_is_obj(raw) {
     return base_codec::Json::Null
   }
+  let (path, via) = way_said(raw, relay_name, lang)
+  base_codec::json_obj([("path", base_codec::json_str(path)), ("via", base_codec::json_str(via))])
+}
+
+/// `raw`'s way in words, and the same as a word to tell apart (`NetVia`).
+fn way_said(raw : base_codec::Json, relay_name : (String) -> Option[String], lang : String) -> (String, String) {
   let path_of = cj_string(raw, "path")
   let relay_host : Option[String] = match cj_string(raw, "relay") {
     Some(s) => if s.length() > 0 { Some(s) } else { None }
@@ -577,7 +583,7 @@ pub fn present_way(raw : base_codec::Json, relay_name : (String) -> Option[Strin
     Some("relay") => "relay"
     _ => "choosing"
   }
-  base_codec::json_obj([("path", base_codec::json_str(path)), ("via", base_codec::json_str(via))])
+  (path, via)
 }
 
 /// `station-os.ts` `osKindOf`: the system a host reading's `os` names; none for one still.fail draws no glyph of.

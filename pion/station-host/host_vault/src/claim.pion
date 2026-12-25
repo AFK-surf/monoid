@@ -1,6 +1,5 @@
 import "base_codec"
 import "sql_db"
-import "jscase"
 import "station_vault"
 
 fn empty_imm_strings() -> ImmArray[String] {
@@ -233,12 +232,4 @@ fn renew_plain_next(db : sql_db::Db, caller : Caller, home : String, run : RunGr
   let idle = field(timeout, "kind") == "idle" && scope_name != "once" && seconds >= 1L && seconds <= (if scope_name == "hour" { 3600L } else { 2592000L })
   let next = if idle && now + seconds > until { now + seconds } else { until }
   Ok(Some((session, until, next)))
-}
-
-pub fn revoke_plain(db : sql_db::Db, ws : String, id : String, member_email : String) -> Result[Bool, GrantError] {
-  if !valid_workspace(ws) || member_email == "" { return Err(Refused(403, "owner identity required")) }
-  match db.run("DELETE FROM vault_grants WHERE ws=? AND id=? AND json_extract(body,'$.request.owner')=? AND json_extract(body,'$.grant.vault')='plain'", [text(ws), text(id), text(jscase::lower(member_email))]) {
-    Ok(n) => Ok(n == 1)
-    Err(_) => Err(Storage)
-  }
 }

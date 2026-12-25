@@ -129,22 +129,11 @@ fn own_node_for_app(w : World, data : String, app : String) -> Option[OwnNode] {
   own_node_for(data, own_node_version_in(app), station_sys::os_name(), station_sys::arch_name(), sys_root)
 }
 
-/// Appends `dir` to `path` if not already present (case-insensitive on Windows, exact on POSIX).
-fn append_path_for_os(path : String, dir : String, os : String) -> String {
-  host_upkeep::append_path_for_os(path, dir, os)
-}
-
 /// Prepends `dir` to `path` (`platform.prependPath`), so an own-Node's npm runs on its own node first.
 fn prepend_path_for_os(path : String, dir : String, os : String) -> String {
   if dir == "" { return path }
   let sep = os_path_list_sep(os)
   if path == "" { dir } else { dir + sep + path }
-}
-
-/// `putOwnNodes` / `putOwnNodesSoon`: appends every installed `<data>/node/node-v*` bin (newest first) to `path`,
-/// behind anything already on the machine's PATH.
-fn put_own_nodes_in_path(path : String, data : String, os : String, arch : String) -> String {
-  host_upkeep::path_with_own_nodes_for(path, data, os, arch)
 }
 
 fn path_with_own_nodes(path : String, data : String) -> String {
@@ -301,7 +290,7 @@ fn fetch_unstalled(w : World, stop : host_runtime::CancelToken, dest : String, f
   let stalled = AtomicInt::new(0)
   let mut res : Result[Unit, String] = Err(DOWNLOAD_STALLED)
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_node_stall", fn() -> Unit {
+    spawn(s, fn() -> Unit {
       let mut last = -1L
       let mut since = clock_monotonic_us() / 1000L
       while !host_runtime::cancelled(until) && !host_runtime::cancelled(over) {
@@ -312,7 +301,7 @@ fn fetch_unstalled(w : World, stop : host_runtime::CancelToken, dest : String, f
         // timer: a sample of this machine (the file the download's native thread writes, which says nothing as it goes)
         sleep_ms(w, 100)
       }
-    }) })
+    })
     res = fetch(until)
     host_runtime::cancel(over)
   })

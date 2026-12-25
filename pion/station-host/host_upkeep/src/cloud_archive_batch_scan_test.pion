@@ -109,7 +109,7 @@ test "archive batch T2 settled pages skip guards" (w : World) {
     db.set_query_observer(None)
     debug_assert(guards == 0,"settled guards " + guards.to_string())
     debug_assert(pages == 5 && batches == 16 && total <= 40,"pages/batches/total " + pages.to_string() + "/" + batches.to_string() + "/" + total.to_string())
-    debug_assert(cloud.cursor.is_none() && done.sealed == 0 && done.evicted == 0,"fully settled")
+    debug_assert(cloud.evict_cursor.is_none() && done.sealed == 0 && done.evicted == 0,"fully settled")
   }
   db.close()
   ca_cleanup(rig.root)
@@ -119,7 +119,7 @@ fn scan_action(status : CloudScan, held : Bool) -> String {
   match status {
     CloudScan::Seal => "seal"
     CloudScan::Check => if held { "skip" } else { "check" }
-    CloudScan::Settled => "skip"
+    CloudScan::Settled | CloudScan::Bare => "skip"
   }
 }
 
@@ -131,9 +131,9 @@ fn scan_compare(rig : CaRig, keys : Array[String]) -> Unit {
   let now = 30L * CLOUD_DAY_MS
   for a in keys {
     for days in [0, 15] {
-      let single = cloud.scan_status(db, a, targets, now, days)
+      let single = cloud.scan_status(db, a, targets, "ws", now, days)
       for held in [false, true] {
-        let got = cloud.resolve_batched_status(db, batch[a], targets, now, days, held)
+        let got = cloud.resolve_batched_status(db, batch[a], targets, "ws", now, days, held)
         debug_assert(scan_action(single, held) == scan_action(got, held),"scan mismatch " + a)
       }
     }
@@ -157,13 +157,13 @@ test "archive batch T3 all holds on seals and checks" (w : World) {
     if mask/4 % 2 == 1 { cb_run(db,"INSERT INTO pending_cards VALUES(1,1),(2,1)") }
     if mask >= 8 { cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'other','c',1),(2,'other','c',1)") }
     for a in keys {
-      let single = cloud.scan_status(db, a, targets, now, 15)
+      let single = cloud.scan_status(db, a, targets, "ws", now, 15)
       for held in [false, true] {
         let mut guards = 0
         db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
           if sql.contains("deliveries_pending") { guards += 1 }
         }))
-        let got = cloud.resolve_batched_status(db, batch[a], targets, now, 15, held)
+        let got = cloud.resolve_batched_status(db, batch[a], targets, "ws", now, 15, held)
         db.set_query_observer(None)
         debug_assert(scan_action(single, held) == scan_action(got, held),"guard mask " + mask.to_string() + " " + a)
         debug_assert(guards == (if held && a == "s2" { 0 } else { 1 }),"guard count " + a)
@@ -200,7 +200,7 @@ test "archive batch T4 groups boundaries and legacy index" (w : World) {
     }
     debug_assert(!m["s11"].conv.wholly && m["s11"].conv.max_n["11"] == (0L, 0L) && !m["s12"].conv.wholly,"partial eviction")
     let cloud = rig.cloud()
-    debug_assert(cloud.resolve_batched_status(db, m["s10"], cloud.targets(true), 30L * CLOUD_DAY_MS, 15, false) is CloudScan::Seal,"stale partial")
+    debug_assert(cloud.resolve_batched_status(db, m["s10"], cloud.targets(true), "ws", 30L * CLOUD_DAY_MS, 15, false) is CloudScan::Seal,"stale partial")
     let rs = live_ok(catalog_sql(station_store::cloud_receipts(db,"s13")))
     debug_assert(m["s13"].receipts.length() == 64,"receipt cap")
     for i in 0..<64 { debug_assert(rs[i].target_id == m["s13"].receipts[i].target_id,"receipt order") }
@@ -220,14 +220,14 @@ test "archive batch T5 overflow falls back to individual reads" (w : World) {
   let cloud = rig.cloud(seal_most = 0)
   let now = 2L * CLOUD_DAY_MS
   rig.now_ref[0] = now
-  debug_assert(cloud.scan_status(db,"big", cloud.targets(true), now, 15) is CloudScan::Settled,"single settled")
+  debug_assert(cloud.scan_status(db,"big", cloud.targets(true), "ws", now, 15) is CloudScan::Settled,"single settled")
   let mut singles = 0
   db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
     if sql.contains("FROM sessions WHERE conv = ?1 AND") { singles += 1 }
   }))
   let done = live_ok(cloud.upkeep(db, now))
   db.set_query_observer(None)
-  debug_assert(singles == 1 && cloud.cursor.is_none() && done.sealed == 0 && done.evicted == 0,"one fallback")
+  debug_assert(singles == 1 && cloud.evict_cursor.is_none() && done.sealed == 0 && done.evicted == 0,"one fallback")
   db.close()
   ca_cleanup(rig.root)
 }
@@ -245,7 +245,7 @@ test "archive batch T6 seal budget stops guards" (w : World) {
   }))
   let done = live_ok(cloud.upkeep(db, rig.now_ref[0]))
   db.set_query_observer(None)
-  debug_assert(guards == 1 && cloud.cursor.is_none() && done.sealed == 0,"only first guard")
+  debug_assert(guards == 1 && cloud.evict_cursor.is_none() && done.sealed == 0,"only first guard")
   db.close()
   ca_cleanup(rig.root)
 }

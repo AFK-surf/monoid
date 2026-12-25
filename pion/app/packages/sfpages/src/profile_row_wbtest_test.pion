@@ -1,0 +1,232 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// What a row of an account says, of each of the three places it is read of: the workspace's `profiles`, a station's
+// `profiles` part, a station's overview (批量管理 opened on a station).
+
+///|
+fn row_test_profile(id : String, more : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"group\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"checkTone\":\"green\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":62,\"level\":\"ok\"}]}" + more + "}"
+}
+
+///|
+/// The rows of 批量管理 opened on station `ws1/st1`, up or not, with `profiles` and what its page says of each.
+fn row_test_station_rows(online : Bool, profiles : Array[String], states : String, overview~ : String) -> Array[ProfileRow] {
+  let st = row_test_station(online, profiles, states, overview~)
+  let maple = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":false}")
+  let birch = pool_test_json("{\"station\":\"ws1/st3\",\"id\":\"st3\",\"name\":\"Birch\",\"online\":true}")
+  pm_station_rows("ws1/st1", Some(sfbase::station_view_from_json(st)), Some(st), [st, maple, birch])
+}
+
+///|
+/// Station `ws1/st1` as its page has it.
+fn row_test_station(online : Bool, profiles : Array[String], states : String, overview~ : String) -> codec::Json {
+  let ids = collections::arr_map(profiles, fn(p) { "\"" + settings::text(Some(pool_test_json(p)), "id") + "\"" }).join(",")
+  let up = if online { "true" } else { "false" }
+  pool_test_json(
+    "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"joined\":true,\"online\":" + up + ",\"overview\":{\"sharing\":true" + overview + ",\"profiles\":[" + profiles.join(",") +
+    "]},\"profileGroups\":[{\"group\":\"claude\",\"title\":\"Claude\",\"profiles\":[" + ids + "]}],\"profileStates\":" + states + "}",
+  )
+}
+
+///|
+fn row_test_same(what : String, got : (String, String), want : (String, String)) -> Unit {
+  if got != want { panic(what + ": " + got.0 + " / " + got.1 + ", not " + want.0 + " / " + want.1) }
+}
+
+///|
+test "批量管理 of one station: an account that runs shows its allowance, one that cannot says why" {
+  sf::set_words(sfbase::fill)
+  let on = ",\"enabled\":true,\"serves\":true"
+  let copy = fn(host : String, more : String) { on + ",\"share\":{\"id\":\"sh\",\"role\":\"user\",\"host\":\"" + host + "\"" + more + "}" }
+  let rows = row_test_station_rows(true, [
+    row_test_profile("fine", on),
+    row_test_profile("off", ",\"enabled\":false,\"serves\":true"),
+    row_test_profile("withheld", ",\"enabled\":true,\"serves\":false"),
+    row_test_profile("signed-out", on + ",\"trouble\":{\"title\":\"登录已失效\"}"),
+    row_test_profile("lent", copy("st3", "")),
+    row_test_profile("host-away", copy("st2", "")),
+    row_test_profile("cut-off", copy("st3", ",\"reachable\":false")),
+    row_test_profile("elsewhere", ",\"enabled\":true,\"workspaces\":[\"ws2\"]"),
+  ], "{\"off\":{\"text\":\"手动停用\",\"tone\":\"neutral\",\"kind\":\"manual\"},\"withheld\":{\"text\":\"对此 workspace 停用\",\"tone\":\"neutral\",\"kind\":\"manual\"},\"signed-out\":{\"text\":\"登录已失效\",\"tone\":\"red\"},\"host-away\":{\"text\":\"Maple 离线\",\"tone\":\"red\"}}", overview="")
+  let said = [
+    ("5H 62%", "ok"), ("手动停用", "ok"), ("对此 workspace 停用", "ok"), ("登录已失效", "red"),
+    ("5H 62%", "ok"), ("Maple 离线", "red"), ("需关注", "red"), ("需关注", "red"),
+  ]
+  let runs = [true, false, false, true, true, false, false, false]
+  let chips = [true, false, false, false, true, false, false, false]
+  let manual = [false, true, true, false, false, false, false, false]
+  if rows.length() != said.length() { panic("rows: " + rows.length().to_string()) }
+  for i, r in rows {
+    row_test_same(r.id, pm_status_of(r), said[i])
+    if r.usable != runs[i] { panic(r.id + ": usable") }
+    if pm_shows_quota_chips(r) != chips[i] { panic(r.id + ": its allowance's chips") }
+    if r.manual != manual[i] { panic(r.id + ": turned off by hand") }
+  }
+  // (a trouble under a neutral check still needs a look, as the workspace's own list has it)
+  if !rows[3].look || rows[0].look || rows[1].look { panic("which need a look") }
+}
+
+///|
+test "批量管理 of a station that is away: none of its accounts reads as running" {
+  sf::set_words(sfbase::fill)
+  let rows = row_test_station_rows(false, [row_test_profile("a", ",\"enabled\":true,\"serves\":true")], "{\"a\":{\"text\":\"Willow 离线\",\"tone\":\"red\"}}", overview="")
+  row_test_same("away", pm_status_of(rows[0]), ("Willow 离线", "red"))
+  if rows[0].usable || pm_shows_quota_chips(rows[0]) { panic("an account of a station that is away runs") }
+  if rows[0].why != "offline" || rows[0].can_share { panic("why it cannot be shared: " + rows[0].why) }
+}
+
+///|
+test "批量管理 of one station says the same of each account as the station's own list" {
+  let on = ",\"enabled\":true,\"serves\":true"
+  let profiles = [
+    row_test_profile("fine", on),
+    row_test_profile("off", ",\"enabled\":false,\"serves\":true"),
+    row_test_profile("late", on + ",\"checkTone\":\"red\",\"checkText\":\"检查失败\""),
+    row_test_profile("signed-out", on + ",\"trouble\":{\"title\":\"登录已失效\"}"),
+  ]
+  // (with what the station's page says of each, and before it came)
+  for states in ["{\"off\":{\"text\":\"手动停用\",\"tone\":\"neutral\",\"kind\":\"manual\"}}", "null"] {
+    let rows = row_test_station_rows(true, profiles, states, overview="")
+    let st = pool_test_json("{\"id\":\"st1\",\"online\":true,\"joined\":true,\"profileStates\":" + states + "}")
+    let view = sfbase::station_view_from_json(st)
+    for i, r in rows {
+      let own = profile_row_of_station("ws1/st1", typed_profile_from(pool_test_json(profiles[i])), view.profile_states, Some(st), "ws1", fn(_) { false })
+      if r.usable != own.usable || r.state != own.state || r.manual != own.manual { panic(r.id + " with " + states) }
+    }
+  }
+}
+
+///|
+test "批量管理 of the made-up station shows its accounts' allowances, not each as needing a look" {
+  for size in [(1100.0, 0), (390.0, 2)] {
+    let t = setting_tester(.ProfilesManage("ws1/st1"), size.0, platform=size.1, h=844.0)
+    if t.find("需关注") is Some(_) { panic("each account needs a look at " + size.0.to_string()) }
+  }
+}
+
+///|
+test "批量管理 of one station: what is ticked stays ticked as an allowance changes and an account signs out" {
+  sf::set_words(sfbase::fill)
+  let on = ",\"enabled\":true,\"serves\":true"
+  let a = row_test_profile("ana", on)
+  let b = row_test_profile("ben", on)
+  let now = signals::signal(row_test_station(true, [a, b], "{}", overview=""))
+  let t = setting_tester(.ProfilesManage("ws1/st1"), 1100.0, platform=0, h=844.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([now.get()])) }
+        "station" => sfbase::Topic::{ ..r, value: Some(now.get()) }
+        _ => r
+      }
+    } }
+  })
+  t.click(.Checkbox, label="ana")
+  t.run_for(ui::move_most_ms)
+  if t.get(.Checkbox, label="ana").check != Some(view::Check::On) { panic("not ticked") }
+  now.set(row_test_station(true, [b, a.replace("62", "8")], "{\"ben\":{\"text\":\"需要登录\",\"tone\":\"red\"}}", overview=""))
+  t.run_for(ui::move_most_ms)
+  if t.get(.Checkbox, label="ana").check != Some(view::Check::On) || t.get(.Checkbox, label="ben").check == Some(view::Check::On) { panic("what was ticked did not stay") }
+  if t.find("需要登录") is None { panic("the account signed out does not say so") }
+}
+
+///|
+/// A row of the workspace's `profiles` with these windows of its allowance.
+fn row_test_windows(windows : String) -> ProfileRow {
+  profile_row_of(pool_test_json("{\"key\":\"k\",\"group\":\"claude\",\"usable\":true,\"profile\":{\"id\":\"p\",\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[" + windows + "]}}}"))
+}
+
+///|
+test "a window that does not say what is left is not known, never used up" {
+  sf::set_words(sfbase::fill)
+  let alone_page = fn(w : String) { Some(pool_test_json("{\"quota\":{\"state\":\"ok\",\"windows\":[" + w + "]}}")) }
+  let week = "{\"mark\":\"W\",\"left\":40,\"level\":\"ok\"}"
+  for left in ["", ",\"left\":null", ",\"left\":\"12\""] {
+    let blind = "{\"mark\":\"5H\",\"level\":\"ok\"" + left + "}"
+    let both = row_test_windows(blind + "," + week)
+    row_test_same("beside one that says", pm_status_of(both), ("W 40%", "ok"))
+    if sfbase::quota_chips_said(both.quota) != "W 40%" { panic("chips: " + sfbase::quota_chips_said(both.quota)) }
+    let alone = row_test_windows(blind)
+    row_test_same("alone", pm_status_of(alone), ("正常", "ok"))
+    if pm_shows_quota_chips(alone) || pm_row_has_issue(alone) { panic("one not known shows a chip, or as an issue") }
+    if has_quota(alone_page(blind)) || !has_quota(alone_page(week)) { panic("the account's own page") }
+    if pm_status_sort_key(alone) != (3, 101) { panic("one not known sorts among those that say") }
+  }
+  // (none left is said, and stays the most urgent)
+  let spent = row_test_windows("{\"mark\":\"5H\",\"left\":0,\"level\":\"red\"}," + week)
+  row_test_same("used up", pm_status_of(spent), ("5H 0%", "red"))
+  if pm_status_sort_key(spent) != (0, 0) { panic("one used up does not come first") }
+}
+
+///|
+test "a window's own level is its tone" {
+  sf::set_words(sfbase::fill)
+  for level in ["ok", "amber", "red"] {
+    let r = row_test_windows("{\"mark\":\"5H\",\"left\":30,\"level\":\"" + level + "\"}")
+    row_test_same("30% left", pm_status_of(r), ("5H 30%", level))
+    if sfbase::quota_level(Some(sfbase::quota_windows(r.quota)[0])) != level { panic("the chip's level") }
+  }
+}
+
+///|
+test "a workspace's row says how many stations it is shared to, and whether it may follow the whitelist" {
+  sf::set_words(sfbase::fill)
+  let row = fn(more : String) { profile_row_of(pool_test_json("{\"key\":\"k\",\"shared\":true,\"canBatchShare\":true" + more + "}")) }
+  if pm_policy_label(row(",\"shareStationCount\":3")) != sf::t("web-pages.profiles.sharing.policy.stations", args=[("n", "3")]) { panic("three stations") }
+  if pm_policy_label(row(",\"shareStationCount\":0")) != sf::t("web-pages.profiles.sharing.policy.stations", args=[("n", "0")]) { panic("none of them") }
+  if pm_policy_label(row("")) != sf::t("web-pages.profiles.sharing.policy.all") { panic("all of them") }
+  if !row(",\"batchShareAllowAuto\":true").allow_auto || row(",\"batchShareAllowAuto\":false").allow_auto || row("").allow_auto { panic("may follow the whitelist") }
+}
+
+///|
+test "a station's row says whether its share follows the whitelist, and whether one may" {
+  sf::set_words(sfbase::fill)
+  let host = fn(more : String) { row_test_profile("a", ",\"enabled\":true,\"serves\":true,\"share\":{\"id\":\"sh\",\"role\":\"host\",\"host\":\"st1\"" + more + "}") }
+  let auto_ = row_test_station_rows(true, [host(",\"allowAuto\":true,\"allow\":[\"st3\"]")], "{}", overview=",\"shareAllowAuto\":true")[0]
+  if !auto_.share_auto || !auto_.allow_auto || auto_.share_stations is Some(_) { panic("one following the whitelist") }
+  if pm_policy_label(auto_) != sf::t("web-pages.profiles.sharing.policy.whitelist") { panic(pm_policy_label(auto_)) }
+  let picked = row_test_station_rows(true, [host(",\"allowAuto\":false,\"allow\":[\"st3\"]")], "{}", overview="")[0]
+  if picked.share_auto || picked.allow_auto || picked.share_stations != Some(2) { panic("one shared to stations picked by hand") }
+}
+
+///|
+test "a machine's own login says its kind in a station's list, an account what it is for" {
+  let row = fn(machine : String) {
+    let p = typed_profile_from(pool_test_json("{\"id\":\"p\",\"machine\":" + machine + ",\"usesText\":\"对话\",\"kindText\":\"本机登录\"}"))
+    profile_row_of_station("ws1/st1", p, None, None, "ws1", fn(_) { false }).uses
+  }
+  if row("true") != "本机登录" || row("false") != "对话" { panic(row("true") + " / " + row("false")) }
+}
+
+///|
+/// Whether profile `p` of station `ws1/st1`, not running there, was turned off by hand, its state said (`state`) or not
+/// yet.
+fn row_test_manual(p : codec::Json, state : Option[codec::Json]) -> Bool {
+  let states = collections::opt_map(state, fn(st) {
+    [core_bus::TypedProfileStateEntry::{ id: settings::text(Some(p), "id"), state: typed_state_from(st).unwrap_or(no_profile_row.state) }].take_imm()
+  })
+  profile_row_of_station("ws1/st1", typed_profile_from(p), states, None, "ws1", fn(_) { false }).manual
+}
+
+///|
+test "an allowance that cannot be read shows what was last read, grey and with its age, and tells nothing of now" {
+  sf::set_words(sfbase::fill)
+  let of = fn(quota : String) { profile_row_of(pool_test_json("{\"key\":\"k\",\"usable\":true,\"profile\":{\"id\":\"k\",\"quota\":" + quota + "}}")) }
+  let old = of("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\",\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"mark\":\"5H\",\"left\":0,\"level\":\"red\",\"refillShort\":\"3h\"},{\"mark\":\"W\",\"left\":40,\"level\":\"ok\"}]}}").quota
+  if !sfbase::has_quota(old) || sfbase::quota_is_now(old) { panic("shown, but not of now") }
+  if sfbase::quota_chips_said(old) != "5h 0% W 40% · 12 分钟前" { panic("said: " + sfbase::quota_chips_said(old)) }
+  for w in sfbase::quota_windows(old) { if sfbase::quota_level(Some(w)) != "old" || sfbase::quota_is_refill(Some(w)) { panic("grey, no countdown") } }
+  let now = of("{\"state\":\"ok\",\"windows\":[{\"mark\":\"W\",\"left\":40,\"level\":\"ok\"}],\"last\":{\"ago\":\"1\",\"windows\":[{\"mark\":\"W\",\"left\":1,\"level\":\"red\"}]}}").quota
+  if sfbase::quota_age(now) != "" || sfbase::quota_chips_said(now) != "W 40%" { panic("known now: " + sfbase::quota_chips_said(now)) }
+  // (a core or a station that says no `last`: as it was)
+  let none = of("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\"}").quota
+  if sfbase::has_quota(none) || sfbase::quota_age(none) != "" { panic("nothing to show") }
+}

@@ -31,13 +31,14 @@ struct CreditStrike {
   mut last_ms : Int64
 }
 
-struct UnsupportedMark {
-  marked_at : Int64
-  model : String
-}
-
 struct FailoverState {
   turn_ends : TurnEnds
+  // The engine's own (owed_ends.pion), for an end written with no engine at hand: a suspended turn's.
+  mut owed : OwedEnds
+  // Turn input and steer acknowledgements whose store write failed (owed_acks.pion).
+  owed_acks : OwedAcks
+  // The runners not seen to be over that hold messages unread, by session (written_held.pion).
+  held_runners : Map[String, HeldRunner]
   // profile_id -> transient 402 strike state
   credit_strikes : Map[String, CreditStrike]
   // account_key (or profile_id fallback), or that and "\0" + a model group (`spent_key`: Antigravity's "gemini" / "3p",
@@ -80,6 +81,8 @@ struct FailoverState {
   strays : Map[String, Array[String]]
   // session_key -> a notice came since and was held for that alone
   held_late : Map[String, Bool]
+  // session_key -> what was said (`InputBatch::newest_said`) of which a turn given up on may have read some (held_said.pion)
+  held_said : Map[String, String]
   // session_key -> its last turn whose agent went with its words unanswered (unread_words.pion)
   words_out : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
@@ -100,6 +103,10 @@ struct FailoverState {
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
   in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
+  // The accounts' checks the pass of `deliver_pending` under way judges by (profile_status_snapshot.pion).
+  pass_status : PassStatus
+  // What waited in the store as the station began to serve, given a step at a time (catch_up.pion).
+  catch_up : CatchUp
   // Background trailing-60m booked call count per account (`accountResilience.maxCallsPerHour`).
   hourly_calls : HourlyCalls
   mut hourly_calls_seen_rev : Int64
@@ -149,6 +156,7 @@ struct FailoverState {
   pending_model_handoff : Map[String,PendingModelHandoff]
   model_probe : Map[String,(String,String)]
   handoff_in_flight : Map[String, Int64]
+  handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
   handoff_prepared : Map[String, Bool]
@@ -190,6 +198,11 @@ struct FailoverState {
   // goes on and fails on the token as it is, never a held start asking again every round).
   kimi_renewing : Map[String, Bool]
   kimi_asked : Map[String, Int64]
+  // session_key -> what is known of the directory its start waits for, and what looks at it goes by (launch_dir.pion).
+  launch_dirs : Map[String, LaunchDir]
+  // Turns to resume once the station is in their chat's workspace again (unbound.pion), by session.
+  unbound_resumes : Map[String, (String, Int64)]
+  mut launch_drive : Option[host_connects::DriveHttpState]
   // session_key -> the account its runtime session was last opened on here (actor.ts `how.profile`: what
   // `starts_afresh_for` goes by where the runtime session it is in has none recorded).
   opened_on : Map[String, String]
@@ -203,6 +216,9 @@ struct FailoverState {
 fn FailoverState::new() -> FailoverState {
   FailoverState::{
     turn_ends: TurnEnds::new(),
+    owed: OwedEnds::new(),
+    owed_acks: OwedAcks::new(),
+    held_runners: Map::new(),
     credit_strikes: Map::new(),
     spent_at: Map::new(),
     spent_until: Map::new(),
@@ -222,6 +238,7 @@ fn FailoverState::new() -> FailoverState {
     given_up: Map::new(),
     strays: Map::new(),
     held_late: Map::new(),
+    held_said: Map::new(),
     words_out: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,
@@ -232,6 +249,8 @@ fn FailoverState::new() -> FailoverState {
     sched_signals: None,
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
+    pass_status: PassStatus::{ on: false, kept: None },
+    catch_up: CatchUp::new(),
     hourly_calls: HourlyCalls::new(),
     hourly_calls_seen_rev: 0L,
     rate_cap_stops: Map::new(),
@@ -259,11 +278,15 @@ fn FailoverState::new() -> FailoverState {
     login_holds: Map::new(),
     kimi_renewing: Map::new(),
     kimi_asked: Map::new(),
+    launch_dirs: Map::new(),
+    unbound_resumes: Map::new(),
+    launch_drive: None,
     opened_on: Map::new(),
     auth_reopens: Map::new(),
     pending_model_handoff: Map::new(),
     model_probe: Map::new(),
     handoff_in_flight: Map::new(),
+    handoff_stages: Map::new(),
     handoff_cancels: Map::new(),
     handoff_active_jobs: Map::new(),
     handoff_prepared: Map::new(),
@@ -792,89 +815,6 @@ fn failover_home_ws(w : Option[World], data : String) -> Option[String] {
   }
 }
 
-// Posts `station.notice.overageCredits` once per overage window for `(session_key, account_key)`,
-// checked against persisted SQLite `entries` since `since_ms` (scoped by profile label in notice JSON)
-// so two sessions sharing an overage account each get 1 notice, switching accounts posts the new account's
-// notice, restarts dedupe via SQLite, and a new overage window after `reset_allowance` re-posts.
-fn overage_credits_notice(
-  lang : host_upkeep::Words,
-  profile_label : String,
-  unlimited : Bool,
-  balance : Option[String],
-  overage~ : Bool = false,
-) -> (base_codec::Json, String) {
-  // (an additional budget, Copilot's `overage_permitted`, bills each request past the included ones: no balance to
-  // tell: accounts.ts `overageCreditsCode`)
-  if !unlimited && overage {
-    let text = lang.tr("station.notice.overageBudget", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageBudget", args=[("profile", base_codec::json_str(profile_label))])
-    return (c, text)
-  }
-  if unlimited {
-    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
-    (c, text)
-  } else {
-    let bal = station_drivers::format_credits_decimal(balance.unwrap_or(""))
-    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
-    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
-    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
-    let c = station_ops::notice_code(
-      "station.notice.overageCredits",
-      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
-    )
-    (c, text)
-  }
-}
-
-fn maybe_post_overage_notice(
-  w : Option[World],
-  db : sql_db::Db,
-  owner : TurnOwner,
-  session_key : String,
-  profile_id : String,
-  profile_label : String,
-  quota : Option[station_drivers::ProfileQuota],
-  now_ms : Int64,
-  account_key~ : String = "",
-) -> Bool {
-  let (epoch_key, since_ms, credits) = match station_drivers::overage_window_since_ms(quota, now_ms) {
-    Some(v) => v
-    None => return false
-  }
-  let eff_acc = if account_key != "" { account_key } else { profile_id }
-  let overage_key = session_key + "\u{0000}" + eff_acc
-  if owner.failover.overage_notified.get(overage_key) == Some(epoch_key) {
-    return false
-  }
-  let lang = failover_words(w, owner.data)
-  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance, overage=credits.overage)
-  let posted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let thread = match session_notice_thread(t, session_key)? { Some(id) => id; None => return Ok(false) }
-    match t.first(
-      "SELECT 1 FROM entries WHERE thread = ?1 AND notice LIKE '%\"station.notice.overage%' AND profile = ?3 AND at >= ?2 LIMIT 1",
-      [sql_db::int64_to_json(thread), sql_db::int64_to_json(since_ms), base_codec::json_str(eff_acc)],
-    )? {
-      Some(_) => return Ok(false)
-      None => ()
-    }
-    let notice_entry = station_store::EntryNotice::{ ..station_store::EntryNotice::coded(code), profile: Some(eff_acc) }
-    let _ = station_says_in_tx(t, session_key, thread, said, now_ms, notice=Some(notice_entry))?
-    Ok(true)
-  })
-  match posted {
-    Ok(true) => {
-      owner.failover.overage_notified.set(overage_key, epoch_key)
-      true
-    }
-    Ok(false) => {
-      owner.failover.overage_notified.set(overage_key, epoch_key)
-      false
-    }
-    Err(_) => false
-  }
-}
-
 fn first_line_trimmed(s : String) -> String {
   for i in 0..<s.length() {
     if s.code_unit_at(i) == 10 {
@@ -882,14 +822,4 @@ fn first_line_trimmed(s : String) -> String {
     }
   }
   s.trim()
-}
-
-// Formats a coded failure notice (`station/src/sessions/actor.ts` `failureNoticeCoded`):
-// `model_unsupported` always formats as `station.notice.modelWhy` with the provider's first line, never auth expired.
-fn failure_notice_coded(words : host_upkeep::Words, reason : String, message : String) -> (String, base_codec::Json) {
-  // (a failure an account was left for: the model's or the account's sign-in, as a failed turn's chat is told it)
-  let kind = if reason == "auth" { TurnFailKind::Auth } else { TurnFailKind::Model }
-  let (text, entry) = failed_turn_notice_payload(if message.trim() == "" { reason } else { message }, words=Some(words), kind=kind)
-  let code = match entry.notice { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
-  (text, code)
 }

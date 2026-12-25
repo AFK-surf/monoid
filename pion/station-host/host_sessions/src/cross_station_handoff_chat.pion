@@ -14,6 +14,9 @@ import "station_sys"
 let HANDOFF_DELIVERY_PAGE : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
 let HANDOFF_LETTER_PAGE : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
 
+/// What a chat not this station's to hand over, and a policy not read, are refused in (what follows names which).
+let NOT_LIVE_HERE : String = "session is not live in workspace ("
+let POLICY_UNREAD : String = "scheduling policy unavailable: "
 let HANDOFF_CHAT_PREPARE : String = "session.handoff.chat.prepare"
 let HANDOFF_CHAT_ROWS : String = "session.handoff.chat.rows"
 let HANDOFF_CHAT_ACTIVATE : String = "session.handoff.chat.activate"
@@ -38,15 +41,14 @@ let HANDOFF_CHAT_LETTERS_FLAG : String = "sessionChatHandoffLetters"
 /// (`reason` "model_change") or refuses it: one from before would take it and drop some of them.
 let HANDOFF_CHAT_MODEL_FLAG : String = "sessionChatHandoffModel"
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
-/// (`handoff_chat_insert_row_in_tx`). Its target makes `HANDOFF_CHAT_MADE_TABLES`' rows of it from the prepare and
-/// activate requests. Every other table of the store stays where it is, each for a reason
-/// station/test/handoff-chat-tables.test.ts gives, which fails on a table none of the three names.
+/// (`handoff_chat_insert_row_in_tx`). station/test/handoff-chat-tables.test.ts names the tables whose rows its target
+/// makes of the prepare and activate requests, and those that stay where they are, each for a reason: it fails on a
+/// table none of the three names.
 let HANDOFF_CHAT_ROW_TABLES : Array[String] = [
   "entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats",
   "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "letter_deliveries", "opened_chats",
   "session_creators",
 ]
-let HANDOFF_CHAT_MADE_TABLES : Array[String] = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations"]
 
 pub struct NativeChatHandoffJob {
   pub token : Int64
@@ -222,7 +224,7 @@ fn handoff_check_native_chat_eligibility(
   }
   let ws_raw = text_column(row, "ws")
   if handoff_ws_is_inactive(ws_raw) {
-    return Err("session is not live in workspace (" + ws_raw + ")")
+    return Err(NOT_LIVE_HERE + ws_raw + ")")
   }
   let ws = if ws_raw != "" { ws_raw } else { home_ws }
   if ws == "" { return Err("session has no workspace") }
@@ -271,8 +273,16 @@ fn handoff_check_native_chat_eligibility(
   Ok(NativeChatEligible::{ row, thread_row, ws, home_thread_id: tid, origin_message_count: msg_count, agent_led })
 }
 
-/// Checks whether session `key` has a native chat home thread (used to route between Phase 1 and Phase 2).
+/// Checks whether session `key` is a native client chat (used to route between Phase 1 and Phase 2).
+/// External connect sessions (e.g. Feishu/Slack) that also hold an auxiliary `chat`/`stillfail`/`ember`
+/// thread must stay on Phase 1, so we first verify `sessions.connect` is native (or legacy empty).
 fn handoff_session_is_native_chat(db : sql_db::Db, key : String) -> Bool {
+  let row = match db.first("SELECT connect FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let conn = text_column(row, "connect")
+  if conn != "" && !session_is_native_connect(row) { return false }
   match db.first(
     "SELECT 1 FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') LIMIT 1",
     [base_codec::json_str(key)],
@@ -344,7 +354,7 @@ fn try_submit_native_chat_handoff(
   }
   let policy_json = match sched_policy_standing(db, elig.ws) {
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
-    Err(e) => return Err("scheduling policy unavailable: " + e)
+    Err(e) => return Err(POLICY_UNREAD + e)
   }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
@@ -375,6 +385,7 @@ fn try_submit_native_chat_handoff(
     let _ = owner.failover.handoff_in_flight.remove(key)
     let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
+    clear_handoff_stage(owner, key)
     return Err("station connect pool is full; retry shortly")
   }
   Ok(token)
@@ -571,6 +582,100 @@ fn handoff_chat_export_pages_ro_full(
   Ok((pages, exported_max_n, exported_max_letter_n))
 }
 
+/// Packs exported single-table chunks (`[{"table": t, "rows": [...]}]`) into multi-table `"tables"` batches for
+/// `session.handoff.chat.rows`, preserving table and row order. Filters unsupported tables before packing, merges
+/// adjacent rows of the same table into one `{"table": t, "rows": [...]}` object, and bounds each batch to at most
+/// `HANDOFF_CHAT_PAGE_LIMIT` rows and `HANDOFF_CHAT_PAGE_MAX_BYTES` serialized `"tables"` UTF-8 bytes (a single row
+/// whose wrapped batch exceeds `HANDOFF_CHAT_PAGE_MAX_BYTES` goes alone as a 1-row batch).
+fn pack_handoff_chat_row_batches(
+  pages : Array[base_codec::Json],
+  target_has_mentions~ : Bool = true,
+  target_has_opened~ : Bool = true,
+  target_has_letters~ : Bool = true,
+) -> Array[base_codec::Json] {
+  let batches : Array[base_codec::Json] = []
+  let mut batch_tables : Array[base_codec::Json] = []
+  let mut cur_table = ""
+  let mut cur_rows : Array[base_codec::Json] = []
+  let mut batch_rows = 0
+  let mut batch_bytes = 2 // "[]"
+
+  for page in pages {
+    let table = field(page, "table")
+    if !target_has_mentions && table == "thread_mentions" {
+      continue
+    }
+    if !target_has_opened && HANDOFF_CHAT_OPENED_TABLES.contains(table) {
+      continue
+    }
+    if !target_has_letters && table == "letter_deliveries" {
+      continue
+    }
+    let rows = values(prop(page, "rows"))
+    if rows.length() == 0 {
+      continue
+    }
+    let table_wrap = base_codec::json_stringify(base_codec::json_obj([
+      ("table", base_codec::json_str(table)),
+      ("rows", base_codec::json_arr([])),
+    ])).to_bytes().length()
+    for row in rows {
+      let row_bytes = base_codec::json_stringify(row).to_bytes().length()
+      let same_table = cur_rows.length() > 0 && cur_table == table
+      let add_bytes = if batch_rows == 0 {
+        table_wrap + row_bytes
+      } else if same_table {
+        1 + row_bytes
+      } else {
+        1 + table_wrap + row_bytes
+      }
+      if batch_rows > 0 && (batch_rows >= HANDOFF_CHAT_PAGE_LIMIT || batch_bytes + add_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES) {
+        if cur_rows.length() > 0 {
+          batch_tables.push(base_codec::json_obj([
+            ("table", base_codec::json_str(cur_table)),
+            ("rows", base_codec::json_arr(cur_rows)),
+          ]))
+          cur_table = ""
+          cur_rows = []
+        }
+        batches.push(base_codec::json_arr(batch_tables))
+        batch_tables = []
+        batch_rows = 0
+        batch_bytes = 2
+      }
+      if batch_rows == 0 {
+        cur_table = table
+        cur_rows = [row]
+        batch_rows = 1
+        batch_bytes = 2 + table_wrap + row_bytes
+      } else if cur_table == table {
+        cur_rows.push(row)
+        batch_rows = batch_rows + 1
+        batch_bytes = batch_bytes + 1 + row_bytes
+      } else {
+        batch_tables.push(base_codec::json_obj([
+          ("table", base_codec::json_str(cur_table)),
+          ("rows", base_codec::json_arr(cur_rows)),
+        ]))
+        cur_table = table
+        cur_rows = [row]
+        batch_rows = batch_rows + 1
+        batch_bytes = batch_bytes + 1 + table_wrap + row_bytes
+      }
+    }
+  }
+  if cur_rows.length() > 0 {
+    batch_tables.push(base_codec::json_obj([
+      ("table", base_codec::json_str(cur_table)),
+      ("rows", base_codec::json_arr(cur_rows)),
+    ]))
+  }
+  if batch_tables.length() > 0 {
+    batches.push(base_codec::json_arr(batch_tables))
+  }
+  batches
+}
+
 /// Off-actor pool execution for native chat handoff (`HandoffPoolJob::StartChat`).
 fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
   let plane = match job.plane { Some(p) => p; None => return }
@@ -614,6 +719,11 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     plugins=sched_plugins,
+    on_stage=Some(fn(stage : String, done : Int, total : Int, to_name : String) -> Unit {
+      if effective_job.box.send(Request::NativeChatHandoffStage(effective_job.token, effective_job.key, HandoffStage::{ stage, done, total, to_name })) {
+        wake()
+      }
+    }),
   )
   sched_plugins_done(w, sched_plugins)
   if effective_job.box.send(Request::NativeChatHandoffPrepared(outcome)) { wake() }
@@ -624,6 +734,7 @@ fn execute_native_chat_handoff_with(
   job : NativeChatHandoffJob,
   ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
   plugins~ : Option[host_plugins::SchedPlugins] = None,
+  on_stage~ : Option[(String, Int, Int, String) -> Unit] = None,
 ) -> NativeChatHandoffOutcome {
   let fail = fn(err : String, retain : Bool) -> NativeChatHandoffOutcome {
     NativeChatHandoffOutcome::{
@@ -674,6 +785,9 @@ fn execute_native_chat_handoff_with(
       continue
     }
     cand_names.set(c.0, c.1)
+    if c.1 != "" {
+      match on_stage { Some(cb) => cb("contacting", 0, 0, c.1); None => () }
+    }
     match ask_fn(c.0, build_connect_describe_request(job.ws)) {
       Ok(desc) => {
         // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
@@ -804,9 +918,12 @@ fn execute_native_chat_handoff_with(
     }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
-      None => match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
-        Ok(p) => { exported = Some(p); p }
-        Err(e) => return fail(e,false)
+      None => {
+        match on_stage { Some(cb) => cb("preparing", 0, 0, to_name); None => () }
+        match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
+          Ok(p) => { exported = Some(p); p }
+          Err(e) => return fail(e,false)
+        }
       }
     }
     let write_out = fn(state : String, tb : Int64, t_link : String) -> Unit {
@@ -830,6 +947,7 @@ fn execute_native_chat_handoff_with(
       ]))
     }
     write_out("preparing", 0L, "")
+    match on_stage { Some(cb) => cb("contacting", 0, 0, to_name); None => () }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)),
       ("workspace", base_codec::json_str(job.ws)),
@@ -899,26 +1017,23 @@ fn execute_native_chat_handoff_with(
         break
       }
     }
+    let batches = pack_handoff_chat_row_batches(
+      pages,
+      target_has_mentions~,
+      target_has_opened~,
+      target_has_letters~,
+    )
     let mut rows_err = ""
-    for p_idx in 0..<pages.length() {
-      let page_table = field(pages[p_idx], "table")
-      if !target_has_mentions && page_table == "thread_mentions" {
-        continue
-      }
-      if !target_has_opened && HANDOFF_CHAT_OPENED_TABLES.contains(page_table) {
-        continue
-      }
-      if !target_has_letters && page_table == "letter_deliveries" {
-        continue
-      }
+    for b_idx in 0..<batches.length() {
       let page_req = base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_CHAT_ROWS)),
         ("workspace", base_codec::json_str(job.ws)),
         ("handoffId", base_codec::json_str(handoff_id)),
         ("session", base_codec::json_str(job.key)),
-        ("page", base_codec::json_str(handoff_id + "-" + p_idx.to_string())),
-        ("tables", base_codec::json_arr([pages[p_idx]])),
+        ("page", base_codec::json_str(handoff_id + "-" + b_idx.to_string())),
+        ("tables", batches[b_idx]),
       ])
+      match on_stage { Some(cb) => cb("transferring", b_idx + 1, batches.length(), to_name); None => () }
       match ask_fn(to_id, page_req) {
         Ok(_) => ()
         Err(e) => { rows_err = e; break }

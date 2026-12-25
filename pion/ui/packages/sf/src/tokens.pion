@@ -212,7 +212,9 @@ pub struct Items {
 // moved to 00_init_order.pion: dialog_corner_ladder
 
 ///|
-/// Both independent ladders concatenated in decreasing runs for `Theme::corner_ladder` (validated per run in `corners.mbt`).
+/// Both independent ladders concatenated in decreasing runs for `Theme::corner_ladder` (validated per run in `corners.mbt`),
+/// and after them the card round a capsule button (`button_card_corner` 30 -> `button_corner` 22, 8 between them) and the
+/// board round a capsule field (`field_board_corner` 28 -> `round_field_corner` 20, 8 between them).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: theme_corner_ladder
 

@@ -190,6 +190,13 @@ pub fn side_tab_shown_at(r : sfbase::ChatRef, tab : String) -> String {
 }
 
 ///|
+/// Which model agent `tab` of chat `r`'s panel runs on (the `pick` topic's), said over its history.
+fn side_pick_ask(r : sfbase::ChatRef, tab : String) -> collections::OrderedMap[String, codec::Json] {
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("of", codec::Json::String("session:" + tab))]
+  collections::ordered_map_from_array(pairs)
+}
+
+///|
 /// What tab `tab` of chat `r`'s panel reads as it is first drawn, that its press waits for (side_front_pressed): 任务
 /// its chat's services and jobs (jobs_tab_node's `chatJobs`); an agent's history its model's pick (its head's
 /// model_triple_node) and its steps, with 详情 what they read where they are unfolded (wh_details_asks).
@@ -197,7 +204,7 @@ fn side_tab_reads(r : sfbase::ChatRef, tab : String) -> Array[(String, collectio
   match tab {
     "jobs" => [("chatJobs", sfbase::chat_params(r))]
     _ if side_history_tab(tab) =>
-    ({ let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []; out.push(("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("of", codec::Json::String("session:" + tab))]; collections::ordered_map_from_array(pairs) }))); let src : Array[(String, collections::OrderedMap[String, codec::Json])] = if signals::untracked(fn() { !history_own.shut.get() }) {
+    ({ let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []; out.push(("pick", side_pick_ask(r, tab))); let src : Array[(String, collections::OrderedMap[String, codec::Json])] = if signals::untracked(fn() { !history_own.shut.get() }) {
       wh_details_asks(r.station, tab)
     } else {
       [sfpages::history_ask(r.station, tab)]

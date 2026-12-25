@@ -248,11 +248,11 @@ pub fn ReadIndexBuilder::busy_retries(self : ReadIndexBuilder) -> Int {
 
 pub fn ReadIndexBuilder::start(
   w : World,
-  owners : Scope,
+  loose : Scope,
   db_path : String,
   parent_stop : host_runtime::CancelToken,
 ) -> ReadIndexBuilder {
-  ReadIndexBuilder::start_with_gate(w, owners, db_path, parent_stop, true)
+  ReadIndexBuilder::start_with_gate(w, loose, db_path, parent_stop, true)
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
@@ -269,7 +269,7 @@ fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
 
 pub fn ReadIndexBuilder::start_with_gate(
   w : World,
-  owners : Scope,
+  loose : Scope,
   db_path : String,
   parent_stop : host_runtime::CancelToken,
   handover_open : Bool,
@@ -277,7 +277,7 @@ pub fn ReadIndexBuilder::start_with_gate(
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
   b.started.store(1)
   b.activate()
-  spawn(owners, fn() -> Unit { host_mesh::owner_thread("read_index_builder", fn() -> Unit { b.run(w) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("read_index_builder", fn() -> Unit { b.run(w) }) })
   b
 }
 

@@ -1,0 +1,242 @@
+import "base_codec"
+import "fs"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+// A runtime npm installs, put in place whole. npm takes the version there away before the new one is written, so a stop
+// on the way left no command at all. Here npm installs into a directory of its own beside it (`Side`), the new version
+// is run once there, and only then takes the old one's place: at each moment of it the command is the old version or
+// the new. Codex' repair puts its command in place by the same steps (`updates_codex_switch.pion`). A runtime a stop left
+// without its command before this was so is found as the station starts (`half_installed`) and installed again.
+// (POSIX: on Windows npm installs as it did.)
+
+/// What a directory npm installs into is named, in the prefix' lib/node_modules (npm passes over names with a dot).
+let SIDE_NEW : String = ".stillfail-new-"
+/// What a copy or a link on its way to its place is named.
+let SIDE_PUT : String = ".stillfail-put-"
+/// How old one left behind is before it is taken away: longer than any install runs.
+let SIDE_LEFT_MS : Int64 = 3600000L
+
+/// An npm install beside the one in place: `how` installs `pkg` into `dir`, to be put into `prefix`. `command` is what is
+/// run of it (none of an SDK).
+struct Side { prefix : String; pkg : String; command : String; dir : String; how : How }
+
+fn side_modules(prefix : String) -> String { prefix + "/lib/node_modules" }
+
+fn side_hex(w : World) -> String { station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string()) }
+
+fn prefix_arg(plan : How) -> Option[String] {
+  for i in 0..<plan.args.length() { if plan.args[i] == "--prefix" && i + 1 < plan.args.length() { return Some(plan.args[i + 1]) } }
+  None
+}
+
+/// Where in `root` the link at `link` leads, as it is written (one leading nowhere too).
+fn link_into(link : String, root : String) -> Option[String] {
+  let target = station_sys::readlink(link)?
+  let parts : Array[String] = []
+  for part in station_sys::resolve_under(dirname_of(link), target).split("/") {
+    if part == ".." { let _ = parts.pop() } else if part != "" && part != "." { parts.push(part) }
+  }
+  let at = "/" + parts.join("/")
+  if at.starts_with(root + "/") { Some(at.slice(root.length() + 1, at.length())) } else { None }
+}
+
+/// Puts a link to `target` at `link` in one step, whatever was there.
+fn put_link(w : World, link : String, target : String) -> Bool {
+  let fresh = link + SIDE_PUT + side_hex(w)
+  if station_sys::symlink(target, fresh) && station_sys::rename(fresh, link) { return true }
+  let _ = station_sys::unlink(fresh)
+  false
+}
+
+/// Whether npm may put its link at `prefix`'s command `name`: nothing is there, or a link of npm's.
+fn npm_may_link(prefix : String, name : String) -> Bool {
+  let at = prefix + "/bin/" + name
+  station_sys::lstat_raw(at) is None || link_into(at, side_modules(prefix)) is Some(_)
+}
+
+/// `plan` as an install beside what is there; none where it is no npm install into a prefix it names, or cannot be made
+/// beside (npm then does it as it did, and says why it cannot).
+fn side_plan(w : World, stop : host_runtime::CancelToken, plan : How, kind : String, path : String) -> Option[Side] {
+  if station_sys::os_name() == "win32" || !is_npm_install(plan) { return None }
+  let prefix = prefix_arg(plan)?
+  let command = if kind == "cursor" || kind == "copilot" { "" } else { kind_command(kind) }
+  if !prefix.starts_with("/") || kind_package(kind) == "" || (command != "" && !npm_may_link(prefix, command)) { return None }
+  sweep_sides(w, prefix, SIDE_LEFT_MS)
+  let dir = side_modules(prefix) + "/" + SIDE_NEW + side_hex(w)
+  if !station_sys::mkdir_p(dir) { return None }
+  // (npm reads its global settings, a registry of one's own with them, from the prefix it is given: from the one before)
+  let ask = How::{ program: plan.program, args: ["config", "get", "globalconfig", "--global", "--prefix", prefix].to_imm(), node: plan.node, no_update: None }
+  let (_, config, _) = run_lines(w, stop, ask, path, [], 20000L, fn(_line : String) -> Unit { () })
+  let args : Array[String] = []
+  for i in 0..<plan.args.length() { args.push(if i > 0 && plan.args[i - 1] == "--prefix" { dir } else { plan.args[i] }) }
+  for line in config.split("\n") { if line.trim().starts_with("/") { args.push("--globalconfig"); args.push(line.trim()); break } }
+  Some(Side::{ prefix, pkg: kind_package(kind), command, dir, how: How::{ program: plan.program, args: args.to_imm(), node: plan.node, no_update: plan.no_update } })
+}
+
+/// Whether a runtime installed at `launcher` runs: it says its version.
+fn side_runs(w : World, stop : host_runtime::CancelToken, launcher : String, node : Option[OwnNode], path : String) -> Bool {
+  let ask = How::{ program: launcher, args: ["--version"].to_imm(), node, no_update: None }
+  let (ok, out, _) = run_lines(w, stop, ask, path, [], 20000L, fn(_line : String) -> Unit { () })
+  ok && host_upkeep::version_in(out) is Some(_)
+}
+
+/// Takes the directory of an install beside away, but one a command still runs from.
+fn Side::drop(self : Side) -> Unit { drop_side(self.prefix, self.dir) }
+
+fn drop_side(prefix : String, dir : String) -> Unit {
+  for name in station_sys::read_dir(prefix + "/bin").unwrap_or([]) { if link_into(prefix + "/bin/" + name, dir) is Some(_) { return } }
+  let _ = host_upkeep::remove_tree_under_root(side_modules(prefix), dir)
+}
+
+/// Whether what is at `at` last changed `age` ago or more.
+fn older_than(w : World, at : String, age : Int64) -> Bool {
+  let facts = station_sys::lstat_raw(at).unwrap_or("").split("|")
+  facts.length() > 3 && clock_now_ms(w) - sql_db::parse_int64_strict(facts[3]).unwrap_or(clock_now_ms(w)) >= age
+}
+
+/// What stops left in `prefix`, older than `age`, taken away.
+fn sweep_sides(w : World, prefix : String, age : Int64) -> Unit {
+  let old = fn(at : String) -> Bool { older_than(w, at, age) }
+  let modules = side_modules(prefix)
+  for name in station_sys::read_dir(modules).unwrap_or([]) {
+    if (name.starts_with(SIDE_NEW) || name.starts_with(SIDE_PUT)) && old(modules + "/" + name) { drop_side(prefix, modules + "/" + name) }
+  }
+  for name in station_sys::read_dir(prefix + "/bin").unwrap_or([]) {
+    let at = prefix + "/bin/" + name
+    if name.contains(SIDE_PUT) && station_sys::readlink(at) is Some(_) && old(at) { let _ = station_sys::unlink(at) }
+  }
+}
+
+/// What npm installed beside, run once, then put in the old one's place; why not, the old one left as it was.
+/// `heal`: only where the command is still missing (someone may have installed or removed it meanwhile).
+fn Side::place(self : Side, w : World, stop : host_runtime::CancelToken, data : String, kind : String, path : String, heal : Bool) -> Option[host_upkeep::Said] {
+  let fresh = self.dir + "/lib/node_modules/" + self.pkg
+  let runs = if self.command == "" { station_sys::stat_raw(fresh + "/package.json") is Some(_) } else { side_runs(w, stop, self.dir + "/bin/" + self.command, self.how.node, path) }
+  if host_runtime::cancelled(stop) || (heal && !is_half_installed(data, self.prefix, kind)) { self.drop(); return None }
+  if !runs { self.drop(); return Some(said("station.updates.newCopyFailed", [("name", kind_name(kind))])) }
+  let failed = match self.put(w, stop, path) { Ok(_) => None; Err(why) => Some(host_upkeep::Said::Text(why)) }
+  self.drop()
+  if failed is None { drop_retired(self.prefix, self.pkg) }
+  failed
+}
+
+fn Side::put(self : Side, w : World, stop : host_runtime::CancelToken, path : String) -> Result[Unit, String] {
+  let modules = side_modules(self.prefix)
+  let fresh = self.dir + "/lib/node_modules/" + self.pkg
+  let place = modules + "/" + self.pkg
+  let bin = self.prefix + "/bin/"
+  // (its commands, the one that is run first: where that link cannot be put, nothing has changed)
+  let bins : Array[(String, String)] = []
+  for name in station_sys::read_dir(self.dir + "/bin").unwrap_or([]) {
+    match link_into(self.dir + "/bin/" + name, fresh) { Some(to) if npm_may_link(self.prefix, name) => if name == self.command { bins.insert(0, (name, to)) } else { bins.push((name, to)) }; _ => () }
+  }
+  if !station_sys::mkdir_p(bin) || !station_sys::mkdir_p(dirname_of(place)) { return Err("cannot write in " + self.prefix) }
+  let link_all = fn(root : String) -> Bool {
+    for b in bins { if !put_link(w, bin + b.0, "../lib/node_modules/" + root + "/" + b.1) { return false } }
+    true
+  }
+  let done = fn() -> Result[Unit, String] {
+    if !link_all(self.pkg) { return Err("cannot link " + self.pkg + " in " + bin) }
+    // (a command the version before had)
+    for name in station_sys::read_dir(bin).unwrap_or([]) {
+      let mut kept = false
+      for b in bins { if b.0 == name { kept = true } }
+      if !kept && link_into(bin + name, place) is Some(_) { let _ = station_sys::unlink(bin + name) }
+    }
+    Ok(())
+  }
+  // The command's link leads to the same file of both versions (or there is no command to keep): the two change places in
+  // one step.
+  let same = if self.command == "" { true } else {
+    match (station_sys::lstat_raw(bin + self.command), link_into(bin + self.command, place)) {
+      (None, _) => true
+      (_, Some(to)) => bins.length() > 0 && bins[0].0 == self.command && bins[0].1 == to
+      _ => false
+    }
+  }
+  if same {
+    let put = if station_sys::lstat_raw(place) is None { station_sys::rename(fresh, place) } else { fs::rename_exchange(w, fresh, place).is_ok() }
+    if put { return done() }
+  }
+  // Else (the file has another name, or this filesystem has no such step) the command runs from beside while the new
+  // version is copied to its place. One stopped on the way goes on running from there, to the next install.
+  if !link_all(basename_of(self.dir) + "/lib/node_modules/" + self.pkg) { return Err("cannot link " + self.pkg + " in " + bin) }
+  let copy = modules + "/" + SIDE_PUT + side_hex(w)
+  let cp = How::{ program: "/bin/cp", args: ["-RPp", fresh, copy].to_imm(), node: None, no_update: None }
+  let (copied, _, _) = run_lines(w, stop, cp, path, [], RUNTIME_LIMIT_MS, fn(_line : String) -> Unit { () })
+  if copied && (station_sys::lstat_raw(place) is None || host_upkeep::remove_tree_under_root(modules, place) is Ok(_)) && station_sys::rename(copy, place) { return done() }
+  drop_side(self.prefix, copy)
+  if self.command == "" { return Err("cannot put " + self.pkg + " in " + modules) }
+  host_upkeep::station_log_warn(w, "updates", "a runtime's new version runs from beside its place", [("at", base_codec::json_str(fresh))])
+  Ok(())
+}
+
+/// What npm names the version it takes away (`.<name>-XXXXXXXX` beside it), left where it was stopped.
+fn retired_in(prefix : String, pkg : String) -> Array[String] {
+  let scope_dir = dirname_of(side_modules(prefix) + "/" + pkg)
+  let start = "." + basename_of(pkg) + "-"
+  let out : Array[String] = []
+  for name in station_sys::read_dir(scope_dir).unwrap_or([]) { if name.starts_with(start) && name.length() == start.length() + 8 { out.push(scope_dir + "/" + name) } }
+  out
+}
+
+// (npm takes them away itself as it ends; one left would look like an install stopped half way)
+fn drop_retired(prefix : String, pkg : String) -> Unit {
+  for at in retired_in(prefix, pkg) { let _ = host_upkeep::remove_tree_under_root(side_modules(prefix), at) }
+}
+
+/// Written while a runtime is removed from here: one stopped on the way is not installed again.
+fn removing_note(data : String, kind : String) -> String { data + "/runtimes/removing-" + kind }
+
+fn note_removing(data : String, kind : String, on : Bool) -> Unit {
+  if on { let _ = station_sys::mkdir_p(data + "/runtimes") && station_sys::write_file_atomic(removing_note(data, kind), Bytes::new(0)) } else { let _ = station_sys::unlink(removing_note(data, kind)) }
+}
+
+/// Whether npm was stopped half way in `prefix`: the package, or the version npm took away, is there and its command is
+/// not. A person's `npm uninstall` leaves neither; a removal from here says so (`note_removing`).
+fn is_half_installed(data : String, prefix : String, kind : String) -> Bool {
+  let pkg = kind_package(kind)
+  station_sys::stat_raw(prefix + "/bin/" + kind_command(kind)) is None && npm_may_link(prefix, kind_command(kind)) && station_sys::lstat_raw(removing_note(data, kind)) is None && (station_sys::lstat_raw(side_modules(prefix) + "/" + pkg) is Some(_) || retired_in(prefix, pkg).length() > 0)
+}
+
+/// How a runtime no `path` finds is installed again where npm was stopped installing it; none where it was not, or what is
+/// there is not this user's to change.
+fn half_installed(w : World, path : String, data : String, app : String, kind : String) -> Option[How] {
+  if station_sys::os_name() == "win32" || kind == "cursor" || kind == "copilot" || kind_package(kind) == "" { return None }
+  for bin in path.split(":") {
+    if !bin.starts_with("/") || !bin.ends_with("/bin") || bin == "/bin" { continue }
+    let prefix = dirname_of(bin)
+    if !is_half_installed(data, prefix, kind) { continue }
+    let probe = side_modules(prefix) + "/" + SIDE_NEW + side_hex(w)
+    if !station_sys::mkdir_p(probe) { continue }
+    let _ = station_sys::rmdir(probe)
+    let args = ["install", "-g", kind_package(kind) + "@latest", "--prefix", prefix]
+    return plan_how(if station_sys::is_executable(prefix + "/bin/npm") { how(prefix + "/bin/npm", args) } else { npm_install(path, own_node_for_app(w, data, app), args, kind_name(kind)) })
+  }
+  None
+}
+
+/// After a runtime was read on its worker: what stops left beside it taken away; one missing its command as the station
+/// starts (`first`), how to install it again.
+fn look_beside(w : World, logins : host_upkeep::MachineLogins, data : String, app : String, kind : String, seen : Seen, first : Bool) -> Option[How] {
+  match seen.at {
+    Some(at) => {
+      match npm_prefix_of(Found::{ on_path: at, real: station_sys::realpath(at).unwrap_or(at) }) { Some(prefix) if station_sys::os_name() != "win32" => sweep_sides(w, prefix, SIDE_LEFT_MS); _ => () }
+      None
+    }
+    None => if first && !seen.installed { half_installed(w, path_with_own_nodes(logins.command_path(w, kind_command(kind)), data), data, app, kind) } else { None }
+  }
+}
+
+/// A runtime an install stopped half way left without its command, installed again as the station starts.
+fn Updates::heal(self : Updates, w : World, s : Scope, kind : String, gen : Int, plan : How) -> Unit {
+  let item = self.items.get(kind).unwrap_or(empty_item())
+  if item.installed || item.updating is Some(_) || self.runtime_gen.get(kind).unwrap_or(0) != gen || self.items.get("station").unwrap_or(empty_item()).updating is Some(_) { return }
+  host_upkeep::station_log_warn(w, "updates", "a runtime's command is missing, its install stopped half way: installed again", [("runtime", base_codec::json_str(kind))])
+  let (gen, task_stop, prev_done, done) = self.begin_runtime_task(kind)
+  self.set(w, kind, fn(i : Item) -> Unit { i.updating = Some(clock_now_ms(w)); i.progress = None; i.percent = None; i.failed = None; i.done = None })
+  self.run_runtime(w, s, kind, gen, task_stop, prev_done, done, plan, false, heal=true)
+}

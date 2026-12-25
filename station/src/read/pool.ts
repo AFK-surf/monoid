@@ -204,7 +204,7 @@ function pagePriority(op: "entries" | "letters", params: unknown): Asked["priori
   if (!pairs.some((p) => Array.isArray(p) && (p[0] === "after" || p[0] === "from" || p[0] === "to"))) return "interactive";
   if (pairs.length < 2 || pairs.length > 3) return "bulk";
   const page = new Map<string, number>();
-  let around = false;
+  let around = false, merged = false;
   for (const pair of pairs) {
     if (!Array.isArray(pair) || pair.length !== 2) return "bulk";
     const [key, value] = pair;
@@ -212,6 +212,12 @@ function pagePriority(op: "entries" | "letters", params: unknown): Asked["priori
     if (key === "aroundTs") {
       if (op !== "entries" || around || typeof value !== "string" || value === "") return "bulk";
       around = true;
+      continue;
+    }
+    // One message with its latest edit (a link's card): one more read by key.
+    if (key === "merged") {
+      if (op !== "entries" || merged || value !== "1") return "bulk";
+      merged = true;
       continue;
     }
     if (key !== "after" && key !== "limit" && key !== "from" && key !== "to") return "bulk";
@@ -376,6 +382,9 @@ export class Readers {
   private readonly backfill: BackfillOptions;
   /// People's names as their credentials say them (the admin API's `deps.names`), given to reads that use them.
   readonly names = new Map<string, string>();
+  /// When who rows are by last changed (store/account-emails.ts; 0: not since this process began): a reader keeps
+  /// `account_emails` for a while (Pion readops_core `accounts_at`), and looks again for what it kept before then.
+  accountsAt = 0;
   /// Explicit `mbReader` binary override set by tests (`Object.assign(new Readers(...), { mbReader: mb })`).
   /// When set, `start()` ALWAYS spawns `#explicitBinary` and never auto-selects.
   #explicitOverride = false;
@@ -1419,6 +1428,7 @@ export class Readers {
       this.homes.set(asked.session, slot);
       while (this.homes.size > HOMES) this.homes.delete(this.homes.keys().next().value!);
     }
+    if (this.accountsAt > 0) asked.ask.accountsAt = this.accountsAt;
     if (!(slot.worker instanceof MbReader)) {
       asked.ask.names = [...this.names];
       asked.ask.processes = [...this.processes()];

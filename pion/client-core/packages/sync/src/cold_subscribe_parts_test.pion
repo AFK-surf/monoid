@@ -45,7 +45,7 @@ fn csp_docs() -> Array[(String, String)] {
 }
 
 fn csp_brief_rows(db : sql::Sql, ws : String) -> Array[String] {
-  for key in ["station_brief", "station_origin", "station_enforcing"] { db.row_caches.remove(key) }
+  for key in ["station_brief", "station_enforcing"] { db.row_caches.remove(key) }
   match store::station_page_documents(db, ws, "brief") {
     sql::SqlResult::Ok(rows) => {
       let out : Array[String] = []
@@ -244,7 +244,7 @@ test "a list's stations' chat parts are read in one statement and shown as each 
 
 fn csp_brief(name : String) -> views::StationBrief {
   views::StationBrief::{
-    address: LR_ST, id: LR_ST, name, emoji: None, icon: None, online: true, updating: false, offline_text: None,
+    address: LR_ST, id: LR_ST, name, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None,
     reconnecting_text: None, running: 0,
   }
 }

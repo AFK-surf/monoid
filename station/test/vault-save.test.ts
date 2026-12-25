@@ -23,6 +23,7 @@ import { MANUAL, STILLFAIL_SURFACE, Store } from "../src/store/store.ts";
 import { INTERNAL_CONNECT, InternalChat, nextTsAt } from "../src/sessions/internal.ts";
 import { isFor } from "../src/api/events.ts";
 import { withoutUseReader } from "./vault-no-reader.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
 const VAULT = "v_01HZZZZZZZZZZZZZZZZZZZZZZZ";
@@ -154,7 +155,7 @@ for (const change of ["member.remove", "device.remove", "member"] as const) test
   let ready!: () => void;
   const preparing = new Promise<void>((resolve) => { ready = resolve; });
   const secrets = { preparePending: () => preparing, pending: () => [{ id: "private" }] };
-  const route = requestRoutes({ secrets: secrets as never, plain: {} as never, lock: () => current })
+  const route = requestRoutes({ secrets: secrets as never, plain: noPlain, lock: () => current })
     .find((r) => r.method === "GET" && r.pattern.test("/vault/requests"))!;
   const answer = route.handle({ viewer: { sub: "bob", email: "bob@x.com", workspace: WS, device: w.bob.base.hex } } as never, []);
   const body = change === "member.remove" ? { sub: "bob" } : change === "device.remove" ? { id: w.bob.base.hex } : { sub: "carol", email: "carol@x.com", role: "member" };
@@ -169,7 +170,7 @@ test("a cancelled pending-request read does not settle requests after preparatio
   const preparing = new Promise<void>((resolve) => { ready = resolve; });
   let read = false;
   const secrets = { preparePending: () => preparing, pending: () => { read = true; return []; } };
-  const route = requestRoutes({ secrets: secrets as never, plain: {} as never, lock: () => null })
+  const route = requestRoutes({ secrets: secrets as never, plain: noPlain, lock: () => null })
     .find((r) => r.method === "GET" && r.pattern.test("/vault/requests"))!;
   const controller = new AbortController();
   const answer = route.handle({ viewer: { sub: "bob", email: "bob@x.com", workspace: WS }, signal: controller.signal } as never, []);
@@ -185,7 +186,7 @@ test("cancelling one pending-request read leaves another caller's preparation in
   const preparing = new Promise<void>((resolve) => { ready = resolve; });
   let reads = 0;
   const secrets = { preparePending: () => preparing, pending: () => { reads++; return []; } };
-  const route = requestRoutes({ secrets: secrets as never, plain: {} as never, lock: () => null })
+  const route = requestRoutes({ secrets: secrets as never, plain: noPlain, lock: () => null })
     .find((r) => r.method === "GET" && r.pattern.test("/vault/requests"))!;
   const controller = new AbortController(), viewer = { sub: "bob", email: "bob@x.com", workspace: WS };
   const cancelled = route.handle({ viewer, signal: controller.signal } as never, []);
@@ -202,7 +203,7 @@ test("a pending-request read retries if security mode ends while old requests ar
   let current: typeof w.state | null = w.state, ready!: () => void;
   const preparing = new Promise<void>((resolve) => { ready = resolve; });
   const secrets = { preparePending: () => preparing, pending: () => { throw new Error("must not read"); } };
-  const route = requestRoutes({ secrets: secrets as never, plain: {} as never, lock: () => current })
+  const route = requestRoutes({ secrets: secrets as never, plain: noPlain, lock: () => current })
     .find((r) => r.method === "GET" && r.pattern.test("/vault/requests"))!;
   const answer = route.handle({ viewer: { sub: "bob", email: "bob@x.com", workspace: WS, device: w.bob.base.hex } } as never, []);
   current = null;
@@ -216,7 +217,7 @@ test("a pending-request read prepares vault membership if security mode starts w
   const preparing = new Promise<void>((resolve) => { ready = resolve; });
   const scopes: boolean[] = [];
   const secrets = { preparePending: (_ws: string, members: boolean) => { scopes.push(members); return scopes.length === 1 ? preparing : Promise.resolve(); }, pending: () => [] };
-  const route = requestRoutes({ secrets: secrets as never, plain: {} as never, lock: () => current })
+  const route = requestRoutes({ secrets: secrets as never, plain: noPlain, lock: () => current })
     .find((r) => r.method === "GET" && r.pattern.test("/vault/requests"))!;
   const answer = route.handle({ viewer: { sub: "bob", email: "bob@x.com", workspace: WS, device: w.bob.base.hex } } as never, []);
   current = w.state;
@@ -1012,9 +1013,12 @@ for (const legacy of [false, true]) for (const afterExit of [false, true]) {
   });
 }
 
-test("an early device of another member with the same email receives a carried save", async () => {
+// Two members had the email at some time: the save goes to the one who started the chat, whichever the lock names first.
+for (const whose of ["alice", "bob"] as const) test(`of two members with one email, an early device of ${whose} alone, whose chat it is, receives a carried save`, async () => {
   const w = world(0, true);
   const h = harness(() => w.state);
+  h.db.exec("CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL)");
+  h.db.prepare("INSERT INTO session_creators VALUES ('s1', 'alice@x.com', ?)").run(whose);
   let exited!: () => void;
   const previousGone = new Promise<void>((resolve) => { exited = resolve; });
   try {
@@ -1022,18 +1026,21 @@ test("an early device of another member with the same email receives a carried s
     h.onPost(() => {
       h.onPost(null);
       next = h.make({ previousGone });
-      const cert = w.cert(w.bob);
-      h.vaults.putBox(cert);
-      next.boxed(w.state, cert);
+      for (const cert of [w.cert(w.alice), w.cert(w.bob)]) {
+        h.vaults.putBox(cert);
+        next.boxed(w.state, cert);
+      }
       next.carry(JSON.parse(JSON.stringify(h.secrets.carried())));
       next.reboxed();
     });
     await h.secrets.save("s1", { name: "Shared email", kind: "token", reason: "test", value: "sample", cwd: h.dir });
     exited();
     await tick();
-    const [request] = pendingOf(next, w.state, "alice@x.com");
+    const [request] = pendingOf(next, w.state, "alice@x.com", whose);
     assert.ok(request);
-    assert.deepEqual(opened(request, w.bob), { value: "sample" });
+    assert.equal(request.sealed!.length, 1);
+    assert.deepEqual(opened(request, w[whose]), { value: "sample" });
+    assert.deepEqual(pendingOf(next, w.state, "alice@x.com", whose === "alice" ? "bob" : "alice"), []);
   } finally {
     exited();
     rmSync(h.dir, { recursive: true, force: true });
@@ -1632,7 +1639,9 @@ test("a request's changes are told to whom decides it: its owner, nobody without
     // The plain library's, and a secret to keep: its owner's; without one, nobody's (not the whole workspace's).
     assert.deepEqual(told(request({ vault: PLAIN, owner: "bob@x.com" })), ["bob"]);
     assert.deepEqual(told(request({ vault: PLAIN })), []);
-    assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] }, owner: "alice@x.com" })), ["alice"]);
+    assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] }, owner: "alice@x.com", ownerSub: "alice" })), ["alice"]);
+    // (one that says an email alone, a station's from before: whoever has it now may be another)
+    assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] }, owner: "alice@x.com" })), []);
     assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] } })), []);
     // A vault's: its members as they are when it is told (again, to a stream that comes back), as written over to the
     // next process.

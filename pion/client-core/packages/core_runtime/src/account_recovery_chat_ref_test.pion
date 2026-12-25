@@ -9,7 +9,7 @@ fn arc_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("account_recovery_chat_ref_test: " + msg) }
 }
 
-test "account rebuild rescues migrated workspace_chat_ref rows and skips invalid or dead rows" {
+test "account rebuild rescues migrated workspace_chat_ref and inbox_item rows and skips invalid or dead rows" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let name = "account-w191-rec"
@@ -53,6 +53,16 @@ test "account rebuild rescues migrated workspace_chat_ref rows and skips invalid
   arc_must(db.exec("INSERT INTO workspace_chat_ref (ws, station, chat, opened_ord, freq_count, freq_at) VALUES ('" + ws + "', '" + st + "', 'dead', 0, 0, 0)") is sql::SqlResult::Ok(_), "seed dead")
   arc_must(db.exec("INSERT INTO workspace_chat_ref (ws, station, chat, opened_ord, freq_count, freq_at) VALUES ('" + ws + "', '" + st + "', 'bad-fc', 0, 10001, 50)") is sql::SqlResult::Ok(_), "seed bad fc")
   arc_must(db.exec("INSERT INTO workspace_chat_ref (ws, station, chat, opened_ord, freq_count, freq_at) VALUES ('', '" + st + "', 'bad-ws', 1, 0, 0)") is sql::SqlResult::Ok(_), "seed bad ws")
+  let kept = [
+    store::InboxItemRow::{ sub: "u-alice", kind: "kept", key: "chat:" + st + "/a\"b", json: "{\"at\":5}" },
+    store::InboxItemRow::{ sub: "u-alice", kind: "station", key: "st2", json: "{\"owed\":true}" },
+  ]
+  arc_must(store::inbox_items_write(sql::Burst::in_step(db), ws, "u-alice", kept, [], true) is sql::SqlResult::Ok(_), "seed inbox rows")
+  arc_must(store::heard_put(db, ws, st, "aa.7") is sql::SqlResult::Ok(_), "seed a position")
+  arc_must(store::put_workspace_pref(db, ws, "heard:" + ws + "/st2", "\"bb.3\"") is sql::SqlResult::Ok(_), "seed a position of before its table")
+  arc_must(store::heard_read(db, ws, st) == Some("aa.7") && store::heard_read(db, ws, ws + "/st2") == Some("bb.3"), "both stand")
+  arc_must(db.exec(store::NOTICE_ITEM_DDL) is sql::SqlResult::Ok(_), "notice rows")
+  arc_must(db.exec("INSERT INTO notice_item (ws, slot, n, json) VALUES ('ws-rec', 2, 52, '{\"id\":\"n1\",\"kind\":\"done\"}'), ('ws-rec', 3, 4, '{\"id\":\"n2\",\"kind\":\"done\"}'), ('ws-rec', 5, 5, '{')") is sql::SqlResult::Ok(_), "seed notices")
   db.close()
 
   let (rebuilt, ro) = match rebuild_account(bridge, name, "") {
@@ -70,6 +80,10 @@ test "account rebuild rescues migrated workspace_chat_ref rows and skips invalid
     sql::SqlResult::Err(e) => panic(e.message)
   }
   arc_must(frec.length() == 3 && frec.get(st + "\u{1}c1") == Some((3, 120L)) && frec.get(st + "\u{1}c3") == Some((2, 110L)) && frec.get(st + "\u{1}c4") == Some((1, 200L)), "frecency rescued")
+  match store::notice_items_kept(rebuilt, ws) {
+    sql::SqlResult::Ok(xs) => arc_must(base_codec::json_stringify(base_codec::json_arr(xs)) == "[{\"id\":\"n1\",\"kind\":\"done\"}]", "notices rescued, those not of their shape skipped")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   let total = match rebuilt.all("SELECT count(*) FROM workspace_chat_ref") {
     sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
     sql::SqlResult::Err(e) => panic(e.message)
@@ -81,6 +95,15 @@ test "account rebuild rescues migrated workspace_chat_ref rows and skips invalid
   arc_must(!valid_rescue_row(store::WS_CHAT_REF_TABLE, [base_codec::json_str("ws"), base_codec::json_str("st"), base_codec::json_str("c"), base_codec::json_int(1), base_codec::json_int(10001), base_codec::json_int(0)]), "over fc skipped")
   arc_must(!valid_rescue_row(store::WS_CHAT_REF_TABLE, [base_codec::json_str("ws"), base_codec::json_str("st"), base_codec::json_str("c"), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int64(9007199254740992L)]), "over ft skipped")
   arc_must(!valid_rescue_row(store::WS_CHAT_REF_TABLE, [base_codec::json_str("ws"), base_codec::json_str("st"), base_codec::json_str("c"), base_codec::json_int(1), base_codec::json_int(1)]), "short row skipped")
+  match store::inbox_items_read(rebuilt, ws) {
+    sql::SqlResult::Ok(rows) => {
+      arc_must(rows.length() == 2, "inbox rows rescued: " + rows.length().to_string())
+      for i, r in rows { arc_must(r.sub == kept[i].sub && r.kind == kept[i].kind && r.key == kept[i].key && base_codec::json_stringify(r.json) == kept[i].json, "the row as it was: " + r.key) }
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  arc_must(store::heard_read(rebuilt, ws, st).is_none() && store::heard_read(rebuilt, ws, ws + "/st2").is_none(), "no position kept: what was read of the stations is gone")
+  arc_must(!valid_rescue_row(store::INBOX_ITEM_TABLE, [base_codec::json_str("ws"), base_codec::json_str("u"), base_codec::json_str("kept"), base_codec::json_null(), base_codec::json_str("{}")]), "a key of no text skipped")
   rebuilt.close()
   bridge_slot[0] = None
   sh.dispose()

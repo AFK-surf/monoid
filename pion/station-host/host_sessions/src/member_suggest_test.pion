@@ -1,4 +1,6 @@
 import "base_codec"
+import "sql_db"
+import "station_store"
 
 test "a chat goes to Garden as its people's and agents' words alone, in order and whole" {
   let mut long = "长" // non-ui: a message's text
@@ -10,4 +12,16 @@ test "a chat goes to Garden as its people's and agents' words alone, in order an
   let got = suggest_chat_payload("Pairing", said)
   let want = "{\"title\":\"Pairing\",\"messages\":[{\"role\":\"person\",\"text\":\"Pair by code\"},{\"role\":\"agent\",\"text\":\"" + long + "\"}]}"
   if got != want { panic("payload: " + got.slice(0, 300)) }
+}
+
+test "reply suggestion opt-out is enforced on the station and fails open without a row or table" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  if suggest_disabled_for(db, "w1", "s1") { panic("missing table must fail open") }
+  debug_assert(db.exec(station_store::REPLY_SUGGEST_PREFS_DDL).is_ok(), "ddl")
+  if suggest_disabled_for(db, "w1", "s1") { panic("missing row defaults to enabled") }
+  debug_assert(db.run("INSERT INTO reply_suggest_prefs (ws, sub, json) VALUES (?1, ?2, ?3)", [base_codec::json_str("w1"), base_codec::json_str("s1"), base_codec::json_str("{\"enabled\":false,\"rev\":1,\"at\":1}")]).is_ok(), "insert")
+  if !suggest_disabled_for(db, "w1", "s1") { panic("disabled row must short-circuit") }
+  if suggest_disabled_for(db, "w1", "s2") { panic("another member stays enabled") }
+  if suggest_disabled_for(db, "w1", "") { panic("empty sub stays enabled") }
+  db.close()
 }

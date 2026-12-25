@@ -50,7 +50,7 @@ fn XMesh::add_node(self : XMesh, name : String, station_id : String, home : Stri
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(128), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: host_shim::wall_ms(), lapse_at: -1L, sending: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(64),
+    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: host_shim::wall_ms(), lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(64),
   }
   let node = XNode::{ id: station_id, dir: dir, x: x, online: true, trust_fail: false }
   self.nodes.set(station_id, node)
@@ -190,7 +190,7 @@ test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write
   let w2_sts = xm_stations_json([("st-p", "P"), ("st-q", "Q")])
   debug_assert(a.x.share("s1", [("w2", "Beta", w2_sts)], false, "lin@example.com", Some(th1)).is_ok(), "share s1 th1 with w2")
   // Page-level add for th2 while th1 is shared returns 409 conflict.
-  let viewer = XViewer::{ email: "lin@example.com", role: "member", workspace: "w1", home: true }
+  let viewer = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "member", workspace: "w1", home: true }
   let add_th2_body = base_codec::json_stringify(base_codec::json_obj([
     ("thread", sql_db::int64_to_json(th2)),
     ("add", base_codec::json_obj([("workspace", base_codec::json_str("w9")), ("name", base_codec::json_str("Nine")), ("stations", xm_stations_json([("st-z", "Z")]))])),
@@ -403,16 +403,17 @@ test "parity(xshare-caller): multi-ws caller isolation, missing as/toWorkspace r
   let bad_type = m.ask_outside("st-c", "st-a", "w2", base_codec::json_obj([("method", base_codec::json_str("xshare.list")), ("as", base_codec::json_int(123))]))
   debug_assert(match bad_type { Err(e) => e == "invalid caller workspace"; Ok(_) => false }, "non-string as refused")
 
-  // 3. Overlapping `sending` grants: one fails, one succeeds; in-flight not persisted until sent(took=true).
+  // 3. Overlapping `sending` grants: one fails, one succeeds; each on disk before it goes.
   xs_session(c.x.db, "s_c", None, "lin@example.com")
   let grant = "w2/st-a"
   let key = "s_c\n" + grant
-  c.x.sending.set(key, 2)
-  debug_assert(c.x.can_answer("s_c", "st-a", "w2"), "in-flight grant authorizes reply")
-  debug_assert(!c.x.state.grant_kept("s_c", grant, host_shim::wall_ms()), "in-flight grant not persisted yet")
-  // First send fails -> still 1 in flight, still authorized, still not persisted.
+  c.x.going("s_c", grant)
+  c.x.going("s_c", grant)
+  debug_assert(c.x.can_answer("s_c", "st-a", "w2") && c.x.sending.get(key) == Some(2), "in-flight grant authorizes reply")
+  debug_assert(read_xstate(c.dir, host_shim::wall_ms()).grant_kept("s_c", grant, host_shim::wall_ms()), "in-flight grant on disk")
+  // First send fails -> still 1 in flight, still authorized, still on disk.
   c.x.sent("s_c", grant, false)
-  debug_assert(c.x.can_answer("s_c", "st-a", "w2") && !c.x.state.grant_kept("s_c", grant, host_shim::wall_ms()), "failed sibling leaves active sibling")
+  debug_assert(c.x.can_answer("s_c", "st-a", "w2") && read_xstate(c.dir, host_shim::wall_ms()).grant_kept("s_c", grant, host_shim::wall_ms()), "failed sibling leaves active sibling")
   // Second send succeeds -> persisted on disk!
   c.x.sent("s_c", grant, true)
   debug_assert(c.x.state.grant_kept("s_c", grant, host_shim::wall_ms()), "succeeded send persists grant")

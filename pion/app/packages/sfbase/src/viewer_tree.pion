@@ -1869,36 +1869,7 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
 /// 查看原图 in `h`, over viewer `vw`'s stage, in the middle of its foot `foot` clear of what is there (the system's bar):
 /// the image itself read in its preview's place once it is pressed (Viewer::want_whole), never before; as far in as
 /// `shown` says the viewer is, taking no press while it goes (pv_leaving); the picture's presses its own elsewhere.
-let whole_offer_rooms : Array[(Int, Int, () -> Double)] = []
-let whole_offer_next : signals::Ref[Int] = signals::ref_new(0)
-let whole_offer_told : signals::Signal[Int] = signals::signal(0)
-
-fn viewer_offer_toast_reset() -> Unit {
-  if whole_offer_rooms.length() > 0 {
-    whole_offer_rooms.clear()
-    whole_offer_told.set(whole_offer_told.untracked() + 1)
-  }
-}
-
 pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown : () -> Double) -> Unit {
-  let tree = h.tree_id()
-  whole_offer_next.v += 1
-  let tok = whole_offer_next.v
-  whole_offer_rooms.push((tok, tree, foot))
-  whole_offer_told.set(whole_offer_told.untracked() + 1)
-  h.owns_while(fn() {
-    let kept : Array[(Int, Int, () -> Double)] = []
-    for entry in whole_offer_rooms {
-      if entry.0 != tok {
-        kept.push(entry)
-      }
-    }
-    whole_offer_rooms.clear()
-    for entry in kept {
-      whole_offer_rooms.push(entry)
-    }
-    whole_offer_told.set(whole_offer_told.untracked() + 1)
-  }) |> ignore
   h
   .over(.Is(true))
   .lines_up(.Is(Some(.Middle)))
@@ -1913,32 +1884,15 @@ pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown 
   |> ignore
   h.box(fn(g) { g.grow(.Is(1.0)) |> ignore }) |> ignore
   h.pick(fn() { vw.thumb_only.get() }, fn(slot, only) {
-    if only {
+    // Register the rendered pill/button itself so toasts clear its real box (not the full-screen overlay `h`).
+    let offer = if only {
       sf::pill_node(slot, fn() { pv("android-chat.file.image.thumbOnly") }, loc="src/sfbase/viewer_tree.pion@stillfail")
       .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfbase/viewer_tree.pion@stillfail")
-      |> ignore
     } else {
-      sf::button_node(slot, fn() { whole_words(vw.file.size) }, fn() { vw.want_whole() }) |> ignore
+      sf::button_node(slot, fn() { whole_words(vw.file.size) }, fn() { vw.want_whole() })
     }
+    toast_keeps_off(offer)
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
-}
-
-///|
-/// Bottom clearance for global toasts in view tree `tree` while any mounted `whole_offer_node` in
-/// that tree displays the bottom `查看原图` button, preventing visual overlap and pointer interception
-/// across modal viewers, maximized tabs, workspace windows, and detached windows alike.
-pub fn viewer_offer_toast_bottom(tree : Int) -> Double {
-  whole_offer_told.get() |> ignore
-  let mut best = 0.0
-  for entry in whole_offer_rooms {
-    if entry.1 == tree {
-      let room = (entry.2)() + ui::Space::px(.S6) + 52.0
-      if room > best {
-        best = room
-      }
-    }
-  }
-  best
 }
 
 ///|
@@ -2072,7 +2026,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
     watch_focus(sf::tool_node(r, fn() {
       let saving = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving }
-    }, ink, corner, fn() { vw.save_tree() }, tip=tips, progress=fn() { if downloading(dl()) { Some(settings::number(dl(), "progress")) } else { Option::None } }, loc="src/sfbase/viewer_tree.pion@stillfail"))
+    }, ink, corner, fn() { vw.save_tree() }, tip=tips, progress=fn() { match dl() { Some(d) if d.active => Some(d.progress); _ => Option::None } }, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
 }
 
@@ -2542,18 +2496,7 @@ fn film_shared(n : view::View, src : Source, vw : Viewer, sides : () -> (Double,
         // (a draft's has none: its tile in the composer shows no length; a quote's picture its own corner; how far it
         // has come, as the thumbnail says it: message_video_node's)
         if !draft {
-          let coming = fn() -> Option[Double] {
-            let dl = download_of(src, vw.station, vw.key, vw.name)
-            if settings::flag(dl, "active") {
-              Some(settings::number(dl, "progress"))
-            } else {
-              { let subject = (keeping_of(src, vw.station, vw.key, vw.name)); match subject {
-                Option::Some(_) => { let kept = subject; Some(settings::number(kept, "progress")) }
-                Option::None => Option::None
-              } }
-            }
-          }
-          sf::video_capsule_node(c, vw.file.duration, corner=corner, coming=coming, loc="src/sfbase/viewer_tree.pion@stillfail")
+          sf::video_capsule_node(c, vw.file.duration, corner=corner, coming=fn() { coming_part(src, vw.station, vw.key, vw.name) }, loc="src/sfbase/viewer_tree.pion@stillfail")
         }
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
       |> ignore
@@ -2646,7 +2589,8 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer, sides : () -> (Doubl
             vw.vzoom.natural(nw, nh, at=at)
           }
         })
-        sf::player_node(s, m, vw.player_file(), stage, copy_video?=vw.video_copy_action(src), back_label=fn() { vw.desk_back(src) }, on_back=fn() { vw.shut_tree() }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { tree_flies() }, going=fn() {
+        let on_share = if shares_out() { Some(fn() { vw.ask_share() }) } else { Option::None }
+        sf::player_node(s, m, vw.player_file(), stage, copy_video?=vw.video_copy_action(src), share?=on_share, back_label=fn() { vw.desk_back(src) }, on_back=fn() { vw.shut_tree() }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { tree_flies() }, going=fn() {
           vw.said_flying()
           vw.closing && !vw.tree_way.get()
         }, move_beside=fn() { if beside_offered(vw.file.path, vw.file.name) { Some(fn() { vw.move_beside(src) }) } else { Option::None } }, window=fn() { if vw.window_offered() { Some(fn() { vw.to_window() |> ignore }) } else { Option::None } }, named=false, loc="src/sfbase/viewer_tree.pion@stillfail")
@@ -2816,8 +2760,8 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
   // downloaded by the core: how far it has come (on by itself as this closes; called off here)
   f.show(fn() { !reading() && downloading(dl()) }, fn(r) {
     r.lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail").gap(.Is(14.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-    file_progress_node(r, fn() { (settings::number(dl(), "loaded"), Some(settings::number(dl(), "size"))) }, fn() { vw.file.size }, said=fn() {
-      Some(settings::text(dl(), "statusText"))
+    file_progress_node(r, fn() { match dl() { Some(d) => (d.loaded.to_double(), Some(d.size.to_double())); Option::None => (0.0, Some(0.0)) } }, fn() { vw.file.size }, said=fn() {
+      Some(collections::opt_map(dl(), fn(d) { d.status_text }).unwrap_or(""))
     })
     |> ignore
     sf::button_node(r, fn() { sf::t("web-main.file.cancelDownload") }, fn() {
@@ -2833,7 +2777,7 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
         words(e, fn() { said().unwrap_or("") }, fn() { sf::theme().t.ui }, 400, fn() { p().red })
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
     }
-    failed(fn() { if settings::text(dl(), "state") == "failed" { Some(settings::text(dl(), "statusText")) } else { Option::None } })
+    failed(fn() { match dl() { Some(d) if d.state == "failed" => Some(d.status_text); _ => Option::None } })
     failed(fn() { collections::opt_map(vw.error.get(), fn(e) { sf::t("web-main.preview.loadFailed", args=[("error", e)]) }) })
     // an APK on Android: 安装 first, handed to the system's installer (strong); 下载 then the quieter. As it is read for
     // one, that one at work, saying how much has come in its words; the other not pressed meanwhile

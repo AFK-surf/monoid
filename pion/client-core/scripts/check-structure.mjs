@@ -173,9 +173,10 @@
 // 22. Every topic `packages/protocol/src/protocol.pion`'s `topic_spec_fields` names (at least 20, or it was not read)
 //    that `packages/core_runtime/src/bus_out.pion` does not say typed (`router_typed_topic`, `typed_sub`: a
 //    `core_bus::TypedView` of it, made by a branch of its own in `bus_router_sub_said`, `emit_typed`, or the one their
-//    `else` makes: `R22_TYPED_VIEWS`) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
+//    `else` makes: `R22_TYPED_VIEWS`) and `core_bus`'s `is_view_topic` does not name (made as a struct) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
 //    JSON the app parses on its frame thread. An entry made typed, or one `topic_spec_fields` no longer names, fails
-//    until it goes, so a topic made typed cannot fall back to JSON unseen.
+//    until it goes, so a topic made typed cannot fall back to JSON unseen. The list holds `R22_UNTYPED_MOST` topics,
+//    exactly, so a new topic cannot go as JSON by being listed.
 //
 // 23. No production source under `packages/` (`*_test.pion` and the test driver `core_gate` aside) but
 //    `packages/store/src/keyed_cache.pion` (the primitive itself) calls `.table_generation(` (read of its code alone:
@@ -196,7 +197,8 @@
 // 25. The SQLite the apps run is the one `R25_ENGINE` says: the packages `sql_native` depends on and the C it links
 //    (tests' links aside), the bundled SQLite's version (`client/Cargo.lock` `libsqlite3-sys`) and every PRAGMA the
 //    driver sets. Row-for-row equal answers say nothing of speed, so a change of any is shown beside the engine
-//    before it (`packages/store/AGENTS.md`) before the list here is changed.
+//    before it (`packages/store/AGENTS.md`) before the list here is changed. A change of the list that also touches
+//    a file of a gate's bounds fails `engine-bounds.mjs` (`scripts/check.sh`).
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -355,24 +357,27 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates", "archivedRows",
+  "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates",
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
-  "chatRows", "chatSubchats", "chatWatch", "composer",
-  "connectFlow", "connection", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "fleet", "folder", "folders", "fonts", "host", "hub",
-  "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "chatSubchats", "chatWatch", "composer",
+  "connectFlow", "connection", "devices", "draft", "driveBrowse", "drivePlace",
+  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
+  "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memberships", "memory", "messagePeek", "modelCache", "net", "newChat", "notify", "otherPresets",
-  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "preset", "presets", "previewLoad", "profile",
-  "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles", "profilesOverview",
+  "memberships", "memory", "messagePeek", "net", "newChat", "notify",
+  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "previewLoad", "profile",
+  "profileDetail", "profileFlow", "profileModels", "profilePlaces", "profiles",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
-  "settings", "shareIn", "slackApp", "slackTokens", "stationDiag", "stationNet",
-  "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
-  "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
+  "settings", "shareIn", "slackApp", "slackTokens",
+  "stationRates", "stationResources", "stationSearch",
+  "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
+// How many those are, held exactly: a topic added there fails, and one made typed lowers it.
+const R22_UNTYPED_MOST = 95;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
+const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
 const R23_TABLE_GEN_MOST = {
   "packages/core_runtime/src/call_refresh.pion": 18,
@@ -384,7 +389,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_thread_id.pion": 3,
   "packages/store/src/detail_jobs.pion": 4,
   "packages/store/src/elsewhere_reads.pion": 4,
-  "packages/store/src/event_cursor.pion": 2,
+  "packages/store/src/event_cursor.pion": 1,
   "packages/store/src/history_reads.pion": 5,
   "packages/store/src/md.pion": 4,
   "packages/store/src/moved.pion": 3,
@@ -396,7 +401,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/session_agent_reads.pion": 2,
   "packages/store/src/station_doc_vals.pion": 5,
   "packages/store/src/station_link_previews.pion": 1,
-  "packages/store/src/station_parts.pion": 23,
+  "packages/store/src/station_parts.pion": 22,
   "packages/store/src/station_parts_project.pion": 4,
   "packages/store/src/station_parts_slim.pion": 3,
   "packages/store/src/station_usage_store.pion": 2,
@@ -425,7 +430,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_history_span.pion": 7,
   "packages/sync/src/cc_inbox_handled.pion": 1,
   "packages/sync/src/cc_inbox_marks.pion": 3,
-  "packages/sync/src/cc_inbox_memo.pion": 4,
+  "packages/sync/src/cc_inbox_memo.pion": 3,
   "packages/sync/src/cc_job_chats.pion": 2,
   "packages/sync/src/cc_linked_meta.pion": 6,
   "packages/sync/src/cc_list_marks.pion": 8,
@@ -433,7 +438,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_pc_accounts.pion": 3,
   "packages/sync/src/cc_pc_settle.pion": 3,
   "packages/sync/src/cc_peek_readers.pion": 1,
-  "packages/sync/src/cc_profile_pace.pion": 13,
+  "packages/sync/src/cc_profile_pace.pion": 2,
   "packages/sync/src/cc_read_asked.pion": 3,
   "packages/sync/src/cc_said_mine.pion": 2,
   "packages/sync/src/cc_station_contact.pion": 1,
@@ -3005,13 +3010,15 @@ function fnNames(text, fn) {
 const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", "jobLog"], ["typed_sub", "emit_typed", "chats"]];
 
 /// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `busText` (`router_typed_topic`, `typed_sub`)
-/// says typed nowhere and `allowed` does not name (which only falls: a topic made typed passes).
-function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPICS) {
+/// says typed nowhere, `viewText` (`is_view_topic`) makes as no struct and `allowed` does not name (which only falls: a
+/// topic made typed passes).
+function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPICS, viewText = "fn is_view_topic() {}") {
   const known = fnNames(protocolText, "topic_spec_fields");
   if (known === null) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` not found`];
   if (known.size < 20) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` names ${known.size} topics, fewer than 20: read it again`];
   // (a topic said typed is typed only where the function making its view names it too, or is the one its `else` makes)
-  const typed = new Set();
+  const typed = fnNames(viewText, "is_view_topic");
+  if (typed === null) return [`rule 22: ${VIEW_PIPE_SRC}: \`is_view_topic\` not found`];
   for (const [fn, view, rest] of R22_TYPED_VIEWS) {
     const names = fnNames(busText, fn);
     if (names === null) return [`rule 22: ${BUS_OUT_SRC}: \`${fn}\` not found`];
@@ -3025,6 +3032,13 @@ function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPI
     ...[...allowed].filter((t) => typed.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which ${BUS_OUT_SRC} sends typed: delete its entry, so it cannot fall back to JSON unseen`),
     ...[...allowed].filter((t) => !typed.has(t) && !known.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which \`topic_spec_fields\` (${PROTOCOL_SRC}) no longer names: delete its entry`),
   ];
+}
+
+/// Rule 22: `untyped` holds `most` topics, no more (a topic listed to go as JSON) and no fewer (`most` then falls too).
+function checkUntypedMost(untyped = R22_UNTYPED_TOPICS, most = R22_UNTYPED_MOST) {
+  if (untyped.size > most) return [`rule 22: R22_UNTYPED_TOPICS names ${untyped.size} topics, more than the ${most} of R22_UNTYPED_MOST, which only falls: a new topic goes typed, by a core_bus::TypedView of its own`];
+  if (untyped.size < most) return [`rule 22: R22_UNTYPED_TOPICS names ${untyped.size} topics, fewer than the ${most} of R22_UNTYPED_MOST: lower it to ${untyped.size}`];
+  return [];
 }
 
 /// Rule 22: the topics `protocolText` knows and how many of them `R22_UNTYPED_TOPICS` leaves typed, for the summary.
@@ -3118,7 +3132,7 @@ function engineOf(manifest, driver, lock) {
 function checkEngine(manifest, driver, lock, known = R25_ENGINE) {
   const now = engineOf(manifest, driver, lock);
   return Object.keys(known).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(known[k])).map((k) =>
-    `rule 25: the apps' SQLite is not the one R25_ENGINE says (\`${k}\`: ${JSON.stringify(now[k])}, not ${JSON.stringify(known[k])}): a change of engine, driver or pragma passes sql_native's real_size_test.pion with its bounds as they are, raises no step or page ceiling in the same pull request, and shows there client-db-real-shapes' table of the two engines (packages/store/AGENTS.md); then say the new one in R25_ENGINE (alone, where the SQLite and how it runs are the same as before)`);
+    `rule 25: the apps' SQLite is not the one R25_ENGINE says (\`${k}\`: ${JSON.stringify(now[k])}, not ${JSON.stringify(known[k])}): a change of engine, driver or pragma passes sql_native's real_size_test.pion with its bounds as they are, touches no file of a gate's bounds in the same pull request (engine-bounds.mjs), and shows there client-db-real-shapes' table of the two engines (packages/store/AGENTS.md); then say the new one in R25_ENGINE (alone, where the SQLite and how it runs are the same as before)`);
 }
 
 function sqlWordAt(s, i, word) {
@@ -3978,6 +3992,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: typed or listed passes");
     const counts = busTopicCounts(proto(known), allowed);
     assert(counts.known === 22 && counts.typed === 4 && counts.untyped === 18, "rule 22: the summary counts the known topics typed and untyped");
+    assert(checkUntypedMost(allowed, 18).length === 0, "rule 22: a list of as many topics as said passes");
+    assert(checkUntypedMost(new Set([...allowed, "fresh"]), 18)[0]?.includes("only falls"), "rule 22: a topic added to the list fails");
+    assert(checkUntypedMost(new Set(known.slice(5)), 18)[0]?.includes("lower it to 17"), "rule 22: a list shorter than said fails until the count falls");
     const added = checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
     assert(added.length === 1 && added[0].includes("`fresh`") && added[0].includes("TypedView"), "rule 22: a topic added untyped fails");
     assert(checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
@@ -4101,7 +4118,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   {
     const read = cachedReader(root);
     const files = productionSources();
-    assert(checkInsertOrReplace(files, read).length === 0 && checkWideWithoutRowid(files, read).length === 0 && checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC)).length === 0, "rules 20-22: the sources as they stand pass");
+    assert(checkInsertOrReplace(files, read).length === 0 && checkWideWithoutRowid(files, read).length === 0 && checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC), undefined, read(VIEW_PIPE_SRC)).length === 0, "rules 20-22: the sources as they stand pass");
     const ops = "packages/store/src/ops.pion";
     // (a table no file may write so: whatever ops.pion holds today, and however much of it is cleaned up later)
     const more = (rel) => rel === ops ? read(rel) + '\nlet EXTRA : String = "INSERT OR REPLACE INTO __probe_table__ (k) VALUES (?)"\n' : read(rel);
@@ -4125,7 +4142,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);
       assert(untyped !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of the bus fails`);
     }
-    const stale = checkUntypedBusTopics(read(PROTOCOL_SRC), bus, new Set([...R22_UNTYPED_TOPICS, typedNow[0], "__gone__"]));
+    const stale = checkUntypedBusTopics(read(PROTOCOL_SRC), bus, new Set([...R22_UNTYPED_TOPICS, typedNow[0], "__gone__"]), read(VIEW_PIPE_SRC));
+    assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus).join().includes("`usageWorkload`"), "rule 22: a topic made as a struct taken out of is_view_topic fails");
+    assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus, undefined, "fn other() {}")[0].includes("`is_view_topic` not found"), "rule 22: no is_view_topic fails");
     assert(stale.length === 2 && stale.some((e) => e.includes(`\`${typedNow[0]}\``) && e.includes("sends typed")) && stale.some((e) => e.includes("`__gone__`") && e.includes("no longer names")), "rule 22: a typed or gone topic listed fails");
     assert(checkTableGeneration(files, read).length === 0, "rule 23: the sources as they stand pass");
     const genMore = (rel) => rel === ops ? read(rel) + '\nfn __probe_gen__(db : Sql) -> Int { db.table_generation("meta") }\n' : read(rel);
@@ -4214,7 +4233,8 @@ if (process.argv.includes("--self-test")) {
     ...checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)),
     ...checkInsertOrReplace(files, read),
     ...checkWideWithoutRowid(files, read),
-    ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC)),
+    ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC), undefined, read(VIEW_PIPE_SRC)),
+    ...checkUntypedMost(),
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),

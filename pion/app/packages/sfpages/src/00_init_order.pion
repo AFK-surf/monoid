@@ -745,8 +745,6 @@ let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
-let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
-
 // origin: changelog_node.mbt:17:1:28:28
 let changelog_page : Int = 30
 
@@ -958,7 +956,7 @@ let proj_mark_ring : Double = 1.25
 pub let waiting_breath_low : Double = 0.35
 
 // origin: chat_page_node.mbt:394:1:51:51
-let sample_messages : Array[(Bool, Array[Int])] = [(true, [14]), (false, [70, 36]), (true, [22]), (false, [110, 48, 24]), (true, [9]), (false, [56])]
+let sample_messages : Array[(Bool, Array[Int])] = [(true, [10]), (false, [39]), (true, [13]), (false, [41, 14]), (true, [8]), (false, [36])]
 
 // origin: chat_project_node.mbt:41:1:38:38
 let proj_tag_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false, w=.Cut)
@@ -1166,14 +1164,22 @@ let row_calls : Array[String] = ["chat.pin", "chat.rename", "chat.archive"]
 // origin: chat_row.mbt:107:1:35:47
 let row_held : signals::Ref[(Int, Bool)] = signals::ref_new((0, false))
 
-// origin: chat_row.mbt:110:1:45:64
-let row_primed : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
+/// How long a finger stays on a chat's row before its chat is read ahead of being opened: long enough that most
+/// fingers going on to scroll have moved, short of most taps' length. Not tap_indication_ms: what shows pressed is later.
+let chat_ahead_ms : Double = 40.0
+
+/// How far (points, each way) a finger may have moved by then and be a tap still: a scroll's is on its way.
+let chat_ahead_still : Double = 3.0
+
+/// Lets go of what the last press of a chat's row reads ahead or is about to, where it did not open its chat.
+// monoid-process-global: one read ahead at a time in the whole app, whichever list or window the finger is on
+let chat_ahead_now : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: chat_row.mbt:163:1:34:34
-let sample_titles : Array[Int] = [7, 10, 6, 12, 8, 9, 5, 11]
+let sample_titles : Array[Int] = [10, 12, 11, 9, 13, 10, 8, 11]
 
 // origin: chat_row.mbt:167:1:33:33
-let sample_lines : Array[Int] = [14, 11, 16, 9, 13, 15, 10, 12]
+let sample_lines : Array[Int] = [7, 8, 6, 7, 9, 6, 6, 7]
 
 // origin: chat_row.mbt:171:1:31:31
 let row_lift_inset : Double = 0.045
@@ -1614,6 +1620,10 @@ let composer_sent_holds : ui::WindowSlot[collections::OrderedMap[String, () -> U
 
 // origin: composer_node.mbt:3584:1:53:72
 let composer_sent_parts : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+
+// (how each tile and card of composer_sent_parts looks now, asked as it is sent: by the same key, let go with its node)
+// monoid-process-global: kept only while its file's row is made, by its composer's key as composer_sent_parts is
+let composer_sent_looks : collections::OrderedMap[String, () -> sfbase::SentLook] = collections::ordered_map_new()
 
 // origin: composer_node.mbt:4128:1:96:115
 let composer_nodes : ui::WindowSlot[collections::OrderedMap[String, (view::View, view::View, motion::NodeWay, motion::NodeWay)]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
@@ -3630,6 +3640,10 @@ let fp_v8_adv_summary : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle
 // origin: history_steps_node.mbt:30:1:32:32
 let steps_foot_room : Double = 40.0
 
+/// Told by what the history's list holds as it begins to open or shut, how much taller (or shorter) it still makes the
+/// list, and whether it is still on its way.
+let steps_unfolds_lent : view::Lent[(Double, () -> Bool) -> Unit] = view::Lent::new()
+
 // origin: history_steps_node.mbt:465:1:30:30
 let steps_hour_ms : Double = 3_600_000.0
 
@@ -4654,9 +4668,22 @@ fn job_last_foot() -> ui::Style {
 }
 
 fn job_last_press() -> ui::Style {
-  // (round as the card it stands in its corners of, as far in as it is: its foot's 6, its start's 14 less 8)
+  // (round as the card it stands in its corners of, as far in as it is: its foot's 6, its start's 14 less 8; its
+  // chevron on its words' first line, its last line of output under both)
   style_kept("job_last_press", fn() {
-    ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
+    ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
+  })
+}
+
+/// Across a panel's foot: nothing under it, its ground from the hairline to the foot and out past the panel's padding (16)
+/// to its sides, what it says where it is in a sheet (12 under the hairline, 14 over the foot).
+fn job_last_foot_across() -> ui::Style {
+  css_kept("w=Full")
+}
+
+fn job_last_press_across() -> ui::Style {
+  style_kept("job_last_press_across", fn() {
+    ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S2, pt=.S3, pb=.S3_5, px=.S4).then(sf::outset_start(16.0)).then(sf::outset_end(16.0))
   })
 }
 
@@ -5688,7 +5715,7 @@ let sent_words_part : String = "words"
 let sent_part_flight : view::Flight = sent_flight(0.0)
 
 // origin: message_words_node.mbt:1048:1:32:32
-let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: "", led: fn(_) { }, dy_told: fn(_) { }, stack: Option::None }
+let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: "", led: fn(_) { }, dy_told: fn(_) { }, stack: Option::None, looks: [] }
 
 // origin: message_words_node.mbt:1173:1:64:83
 let sent_in_field : collections::OrderedMap[String, Array[(Double, view::View)]] = collections::ordered_map_new()
@@ -5705,10 +5732,15 @@ fn ring_room_style() -> ui::Style {
 let working_cells_made : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: model_triple.mbt:28:1:23:23
-let triple : Triple = Triple::{ open: "", open_gens: Map::new(), unsaved: Map::new(), going: Map::new(), shown: 0, accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
+let triple : Triple = Triple::{ open: Map::new(), open_gens: Map::new(), edits: Map::new(), edits_made: 0, asked: Map::new(), asks_made: 0, unsaved: Map::new(), going: Map::new(), accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
 
 // origin: model_triple.mbt:106:1:34:34
 let triple_ahead : TripleAhead = TripleAhead::{ lease: Option::None, of: "", wait: Option::None }
+
+// (a window beside the first closed with the panel open: let go of as it is)
+let init_triple_window_closed : Unit = {
+  ui::when_window_closed(triple_window_closed)
+}
 
 // origin: model_triple.mbt:199:1:30:30
 fn triple_end() -> ui::Style {
@@ -5751,6 +5783,9 @@ let triple_drop_runtime : Int = 5
 
 // origin: model_triple.mbt:3340:1:31:31
 let triple_drop_speed : Int = 6
+
+/// How tall a model's control is (triple_style's h=S7).
+let cd_control_tall : Double = 28.0
 
 // origin: model_triple.mbt:3347:1:32:32
 fn triple_style() -> ui::Style {
@@ -6576,6 +6611,10 @@ fn restart_card_foot() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=ACenter")
 }
 
+fn monoid_card_foot() -> ui::Style {
+  css_kept("row w=Full pt=S1_5 gap=S3 align=ACenter")
+}
+
 // A chat cut off's card's acts in Comma's look: in from the card's corner as far as makes their corners its own less that.
 fn restart_card_foot_in() -> ui::Style {
   css_kept("px=S2_5 pb=S2_5")
@@ -7069,6 +7108,10 @@ let pl_logo : Double = 18.0
 
 // origin: profiles_list.mbt:1622:1:28:28
 let pl_dot_side : Double = 6.0
+
+// (what stands at the end of an account's first line, by key: its chips' age, its state's dot)
+let pl_end_age : Int = 0
+let pl_end_dot : Int = 1
 
 // origin: profiles_list.mbt:1626:1:26:26
 let pl_drop_plan : Int = 1
@@ -18395,6 +18438,8 @@ pub let finder_late_fall : Double = 6.0
 // origin: switcher.mbt:105:1:23:23
 let finder : Finder = Finder::{
   tab_counts: finder_tab_counts(),
+  tab_rooms: finder_tab_counts(),
+  tab_shown: signals::signal("", same=fn(a, b) { a == b }),
   tab_counts_scope: finder_default_count_scope(),
   recent_local: signals::signal(collections::ordered_map_new(), same=fn(_, _) { false }),
   focus_field: fn() { },
@@ -18427,6 +18472,7 @@ let finder : Finder = Finder::{
   late_generation: 0,
   flush_batch: fn() { },
   enter_ready: fn() { true },
+  asked_at: Option::None,
   open_gen: signals::signal(0),
   pending_reset: Option::None,
   pointer_lock: false,

@@ -164,7 +164,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
         Option::None => ()
       }
       // (those offered here alone, no line where one is not: message_files's file_options)
-      for x in [beside_option(here, a, signals::untracked(at)), download_option(src, here, a, owner_of(here, a))] {
+      for x in [beside_option(here, a, signals::untracked(at)), download_option(src, here, a, owner_of(here, a)), share_option(src, here, a, owner_of(here, a))] {
         if x is Some(_) {
           items.push(x)
         }
@@ -261,7 +261,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
     let a = a()
     sfbase::download_of(src, (place.station)(), owner_of(place.here(), a), stored_name(a.path))
   }
-  let loading = fn() { settings::flag(downloading(), "active") }
+  let loading = fn() { sfbase::downloading(downloading()) }
   // what is on its way: its download (1), its picture asked of its station (2), nothing (0)
   let which = fn() {
     if loading() {
@@ -276,9 +276,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
   let how_far = fn() -> Option[(Double, Option[Double])] {
     match which() {
       1 => {
-        let d = downloading()
-        let total = settings::number(d, "size")
-        Some((settings::number(d, "loaded"), if total > 0.0 { Some(total) } else { Option::None }))
+        collections::opt_map(downloading(), fn(d) { (d.loaded.to_double(), if d.size > 0L { Some(d.size.to_double()) } else { Option::None }) })
       }
       2 => src.images.coming_told(id())
       _ => Option::None

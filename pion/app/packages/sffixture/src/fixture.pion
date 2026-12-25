@@ -61,7 +61,10 @@ pub struct Fixture {
   pub sidebars : collections::OrderedMap[String, codec::Json]
   pub mut share_look : String
   pub mut monoid_hint_dismissed : Bool
-  pub mut monoid_mixed_dismissed : Bool
+  /// Going on in monoid with still.fail's account (handover_fixture.pion), seen to be over.
+  pub mut handover_seen : Bool
+  /// Its device's code asked for (lock-monoid-half).
+  pub mut handover_asked : Bool
   pub mut christmas_recap_seen : Bool
   pub mut snowball_best : Double
   pub hidden_workspaces : collections::OrderedMap[String, codec::Json]
@@ -1240,9 +1243,12 @@ pub fn fixture_chats(f : Fixture, params : collections::OrderedMap[String, codec
   } else {
     (days, 0)
   }
-  let chats : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", if scope_ == "ws1" { stations } else { codec::Json::Array([]) }), ("days", codec::Json::Array(days)), ("leading", codec::Json::String("agents")), ("note", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if empty { codec::Json::True } else { codec::Json::False }))]))), (// the stations at a glance (Station's place in the bar): Willow online, Maple not (the web's demo: its one, online)
+  let chats : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", if scope_ == "ws1" { stations } else if scope_ == "ws2" && fixture_ws2_has_station(f.mode) { codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws2/st9"))]))]) } else { codec::Json::Array([]) }), ("days", codec::Json::Array(days)), ("leading", codec::Json::String("agents")), ("note", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if empty { codec::Json::True } else { codec::Json::False }))]))), (// the stations at a glance (Station's place in the bar): Willow online, Maple not (the web's demo: its one, online)
     "glyph", if scope_ == "ws1" && f.mode != "webdemo" {
       codec::Json::Object(collections::ordered_map_from_array([("online", if rich { codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None) }), ("dim", if rich { codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None) }), ("failing", if rich { codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None) }), ("working", if rich { codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None) }), ("connecting", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("1 台在线")), ("running", codec::Json::Number(running.to_double(), Option::None)), ("now", codec::Json::String("\{running} 个 agent 正在运行")), ("unit", codec::Json::String("个 agent 正在运行"))]))
+    } else if scope_ == "ws2" && !fixture_ws2_has_station(f.mode) {
+      // (个人 has no station: what the core says of none, as `workspaces` counts it and its page asks for the first)
+      codec::Json::Object(collections::ordered_map_from_array([("online", codec::Json::Number(0.0, Option::None)), ("dim", codec::Json::Number(0.0, Option::None)), ("failing", codec::Json::Number(0.0, Option::None)), ("working", codec::Json::Number(0.0, Option::None)), ("connecting", codec::Json::Number(0.0, Option::None)), ("label", codec::Json::String("暂无 agent 在运行"))]))
     } else {
       codec::Json::Object(collections::ordered_map_from_array([("online", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("dim", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("failing", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("working", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("connecting", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("1 台在线"))]))
   })]))
@@ -1354,6 +1360,13 @@ pub fn fixture_topic(f : Fixture, name : String, params : collections::OrderedMa
 /// draft's for a draft's topic (fixture_topic).
 // kept across runs: let go as a fixture is made (fixture)
 // moved to 00_init_order.pion: fixture_answers
+
+///|
+/// Whether 个人 (ws2) has a station in `mode`: none but where a screen is about one there. `workspaces`' count of it and
+/// what `chats` says of its stations are one roster in the core, so both are made of this.
+fn fixture_ws2_has_station(mode : String) -> Bool {
+  fixture_triage_mode(mode) || mode == "settings-first-station"
+}
 
 ///|
 fn fixture_triage_mode(mode : String) -> Bool {
@@ -1742,8 +1755,11 @@ pub fn fixture_link_preview(url : String) -> codec::Json {
 pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let account : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林"))]))
   let value : Option[codec::Json] = match name {
+    "handover" => Some(handover_topic(f))
+    "lock" if f.handover_asked => settings::fixture_topic("lock-code", name, params)
     "accounts" =>
     match f.mode {
+      "monoid-carry" | "monoid-refused" => Some(codec::Json::Array([]))
       "signin" => Some(codec::Json::Array([]))
       "home-accounts" => Some(codec::Json::Array([account, codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u2")), ("email", codec::Json::String("lin@work.example")), ("name", codec::Json::String("林"))]))]))
       _ => Some(codec::Json::Array([account]))
@@ -1840,16 +1856,16 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     f.mode == "chat-browser-tab" ||
     f.mode == "chat-browser-agent-driving" ||
     f.mode.starts_with("screen-") {
-      codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
+      codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
     } else {
-      codec::Json::Array([codec::Json::Object(fix_ui_config_into(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(if settings::fx_no_station(f.mode) { 0.0 } else { 2.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
+      codec::Json::Array([codec::Json::Object(fix_ui_config_into(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(if settings::fx_no_station(f.mode) { 0.0 } else { 2.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(if fixture_ws2_has_station(f.mode) { 1.0 } else { 0.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
     }), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))]))
     "prefs" => {
       let lf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       { let it = collections::ordered_map_iter_lazy(f.filters); while true { match (it.next)() { Some((k, v)) => {
         lf.set(k, codec::Json::String(v))
       }, None => break } } }
-      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("groupCollapsed", fx_group_collapsed_json()), ("listDisplay", fx_list_display_json()), ("folderSort", fx_folder_sort_json(fx_folder_sort)), ("folderStatusOrder", fx_folder_sort_json(fx_folder_status_order)), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("haptics", codec::Json::String(f.haptics)), ("swipeArchive", if f.swipe_archive == "" { codec::Json::Null } else { codec::Json::String(f.swipe_archive) }), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("monoidMixedDismissed", (if f.monoid_mixed_dismissed { codec::Json::True } else { codec::Json::False })), ("christmasRecapSeen", (if f.christmas_recap_seen { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("workspacePinned", f.workspace_pinned), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("webPartitions", codec::Json::Object(f.web_partitions.copy())), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("groupCollapsed", fx_group_collapsed_json()), ("listDisplay", fx_list_display_json()), ("folderSort", fx_folder_sort_json(fx_folder_sort)), ("folderStatusOrder", fx_folder_sort_json(fx_folder_status_order)), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("haptics", codec::Json::String(f.haptics)), ("swipeArchive", if f.swipe_archive == "" { codec::Json::Null } else { codec::Json::String(f.swipe_archive) }), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("christmasRecapSeen", (if f.christmas_recap_seen { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("workspacePinned", f.workspace_pinned), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("webPartitions", codec::Json::Object(f.web_partitions.copy())), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
         "testChannel", (if f.test_channel { codec::Json::True } else { codec::Json::False })), ("experimental", fixture_experimental_json(f.experimental)), ("features", fixture_features_json(f.test_channel, f.experimental)), ("experimentalItems", fixture_experimental_items_json(f.test_channel, f.experimental)), ("keymap", fixture_keymap(f.keys, send_key=f.send_key)), (// the rail as the core says it (rail.ts railView), none kept: its default
         "railView", match fixture_kept("railView", codec::Json::Object(collections::ordered_map_new()), Option::None) {
           // (home-foot: no bell in the rail, what it would list in the sidebar's foot)
@@ -1883,9 +1899,6 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       if f.mode == "settings-about-traced" {
         o.set("traced", codec::Json::True)
         o.set("productName", codec::Json::String("monoid"))
-      }
-      if f.mode == "settings-security-mixed-monoid" {
-        o.set("product", codec::Json::String("monoid"))
       }
       // the drive's ways, the files' page's tabs and favourites (browse_fixture.mbt)
       fix_browse_prefs_into(o)
@@ -2614,6 +2627,9 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   if fix_speech_plugins() {
     on.set("plugins", true)
   }
+  if ui::env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+    on.set("monoidLink", true)
+  }
   on
 }
 
@@ -2870,7 +2886,8 @@ fn made_fixture(mode : String) -> Fixture {
     rails: collections::ordered_map_new(),
     cpu_dial: "",
     monoid_hint_dismissed: false,
-    monoid_mixed_dismissed: false,
+    handover_seen: false,
+    handover_asked: false,
     // (seen but where a run asks for the recap: it opens over any other mode's page else)
     snowball_best: 0.0,
     christmas_recap_seen: { let recap = ui::env("STILLFAIL_RECAP"); recap == "" || recap == "seen" },
@@ -3355,6 +3372,9 @@ pub fn fixture(mode : String) -> sfbase::Source {
           ]))))
         }
         "session.handoff" => {
+          if f.mode == "chat-stuck-switching" {
+            return
+          }
           done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
         }
         "session.unlockAuto" => {
@@ -3544,6 +3564,8 @@ pub fn fixture(mode : String) -> sfbase::Source {
           f.changed()
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
+        "handover.offer" | "handover.receive" | "handover.continue" | "handover.confirmed" => handover_call(f, name, params, done)
+        "lock.pair" if f.mode == "lock-monoid-half" => handover_call(f, name, params, done)
         "prefs.set" => {
           fix_speech_prefs_set(params)
           for key in fixture_comma_keys {
@@ -3591,11 +3613,6 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "monoidHintDismissed") {
             Some(codec::Json::True) => f.monoid_hint_dismissed = true
             Some(codec::Json::False) | Some(codec::Json::Null) => f.monoid_hint_dismissed = false
-            _ => ()
-          }
-          match settings::field(Some(params), "monoidMixedDismissed") {
-            Some(codec::Json::True) => f.monoid_mixed_dismissed = true
-            Some(codec::Json::False) | Some(codec::Json::Null) => f.monoid_mixed_dismissed = false
             _ => ()
           }
           match settings::field(Some(params), "christmasRecapSeen") {

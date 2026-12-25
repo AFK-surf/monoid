@@ -55,7 +55,10 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   let given = base_codec::json_get(parsed,"attachments").unwrap_or(base_codec::json_null())
   let files = match message_attachments(db,data,thread,given, previews=previews) {
     Ok(f) => f
-    Err(e) => return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
+    Err(e) => {
+      if e.code != -1 { note_send_failed(owner, "attachments", send_store_error(e)) }
+      return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
+    }
   }
   let raw_quotes = base_codec::json_get(parsed,"quotes").unwrap_or(base_codec::json_null())
   let (quotes_json, quotes_count) = match parse_message_quotes(w, data, raw_quotes) {
@@ -66,12 +69,13 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   let answered_card : Option[Int64] = match check_quoted_card_option(w, data, lang, db, thread, text, files.is_some(), raw_quotes) {
     Ok(QuotedCardCheck::Allow(ans)) => ans
     Ok(QuotedCardCheck::Conflict(rep)) => return rep
-    Ok(QuotedCardCheck::NeedPrep(_)) => return said(503, "card lookup is not ready")
-    Err(e) => return said(500, e.message)
+    Ok(QuotedCardCheck::NeedPrep(_)) => { note_send_failed(owner, "card", "unready"); return said(503, "card lookup is not ready") }
+    Err(e) => { note_send_failed(owner, "card", send_store_error(e)); return said(500, e.message) }
   }
   let client = sanitize_client_header(base_codec::json_get(parsed, "client").unwrap_or(base_codec::json_null()))
   let at = clock_now_ms(w)
   let mentioned_viewers : Array[String] = []
+  let store_from = match owner { Some(o) => o.failover.spans.sends.now(); None => 0L }
   let result = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Option[base_codec::Json], String, Array[String]),sql_db::SqlError] {
     let tid = sql_db::int64_to_json(thread)
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
@@ -91,6 +95,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     }
     Ok((n, read_n, said, targets))
   })
+  match owner { Some(o) => o.failover.spans.sends.stored(store_from); None => () }
   match result {
     Ok((n, read_n, said, targets)) => {
       // (kept before anything is told: what the store keeps, the same answer at the same time)
@@ -102,6 +107,8 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       }
       match owner {
         Some(o) => {
+          // (a thread's command is done, never given to an agent)
+          o.failover.spans.sends.kept(thread, n, if thread_command(text) is Some(_) { [] } else { targets })
           match o.mcp {
             Some(m) => m.prune_ended_in_thread(w, db, o.data, Some(thread.to_int()))
             None => ()
@@ -112,15 +119,18 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       }
       answered
     }
-    Err(e) => message_refused(host_upkeep::config_lang(w, data), e)
+    Err(e) => { note_send_failed(owner, "store", send_store_error(e)); message_refused(host_upkeep::config_lang(w, data), e) }
   }
 }
 
-/// The 400 of a message's attachments (hub.ts `attachments`): a path outside the chat's uploads is `station.files.notUploaded`,
-/// in the asker's words; any other cause is the store's own words, with no code.
-fn attachment_refused(words : host_upkeep::Words, e : String) -> host_http::Reply {
-  if e == NOT_UPLOADED_WORDS { return said_coded(words, 400, "station.files.notUploaded") }
-  said(400, e)
+/// The refusal of a message's attachments (hub.ts `attachments`): a path outside the chat's uploads is
+/// `station.files.notUploaded`, in the asker's words, any other refusal its own words with no code, both 400; a store or a
+/// disk that failed is 500, as the message's own write (`message_refused`): not kept under its key, so sending it again
+/// tries again.
+fn attachment_refused(words : host_upkeep::Words, e : sql_db::SqlError) -> host_http::Reply {
+  if e.code != -1 { return said(500, e.message) }
+  if e.message == NOT_UPLOADED_WORDS { return said_coded(words, 400, "station.files.notUploaded") }
+  said(400, e.message)
 }
 
 /// What `uploads.pion` says of a path outside the chat's uploads (hub.ts `attachments`: `station.files.notUploaded`).

@@ -197,9 +197,9 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   let mut connects_count = 0
   match connects {
     Some(cv) => {
-      connects_count = cv.items.length()
-      for x in cv.items {
-        if x.connect is Some(c) && c.presence == "error" {
+      connects_count = cv.items.items.length()
+      for x in cv.items.items {
+        if x.connect.presence == "error" {
           failing += 1
         }
       }
@@ -620,8 +620,14 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
   match row.key {
     "me" =>
     [("devices", sf::t("web-pages.settings.account.sessions"), .Me, "登录设备 会话 session device"), ("sign-out", sf::t("android-settings.me.signOutOnly"), .Me, "登出 切换账号 logout sign out"), ("delete-account", sf::t("android-settings.me.delete"), .Me, "删除账号 销户 delete account")]
-    "workspace" =>
-    [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("members", sf::t("android-settings.members.title"), .Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
+    "workspace" => {
+      let a = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("members", sf::t("android-settings.members.title"), .Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
+      if settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != "" {
+        // non-ui: settings search keywords
+        a.push(("replySuggest", sf::t("web-pages.settings.garden.replySuggest.title"), .Workspace, "回复建议 推荐回复 下一步 建议 reply suggest suggestion garden"))
+      }
+      a
+    }
     "security" => {
       let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
       if settings::flag(lock, "locked") {
@@ -679,11 +685,10 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let a : Array[(String, String, settings::Route, String)] = []
       match sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value) {
         Some(cv) => {
-          for x in cv.items {
-            if x.connect is Some(c) {
-              if x.station != "" && c.id != "" && c.name != "" {
-                a.push(("cn/" + x.station + "/" + c.id, c.name, .Connect(x.station, c.id), c.kind + " 连接 机器人 connect bot"))
-              }
+          for x in cv.items.items {
+            let c = x.connect
+            if x.station != "" && c.id != "" && c.name != "" {
+              a.push(("cn/" + x.station + "/" + c.id, c.name, .Connect(x.station, c.id), c.kind + " 连接 机器人 connect bot"))
             }
           }
         }
@@ -1114,8 +1119,8 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
 
 ///|
 /// A row of the sidebar's list (settings_side_rows_node's) by its `key` in `parent`, as row_of has it now: its mark, its
-/// words, how things stand at its end (a red dot before it where something there needs a look; left out where the row
-/// has not the room: its words whole till then, cut only where they alone have not); the pointer's ground on it, the
+/// words, how things stand at its end (a red dot before it where something there needs a look; left out but for the dot
+/// where the row has not the room: its words whole till then, cut only where they alone have not); the pointer's ground on it, the
 /// selected one's while `lights` says it is the one lit; the room of another under it while one is. Pressed, its page;
 /// read out a link named by its words.
 fn settings_side_row_node(parent : view::View, core : settings::Core, here : () -> settings::Here, key : String, row_of : (String) -> Option[(SettingsRow, Bool)], lights : (SettingsRow) -> Bool, open : (settings::Route) -> Unit, at : sf::ListAt) -> Unit {
@@ -1184,24 +1189,37 @@ fn settings_side_row_node(parent : view::View, core : settings::Core, here : () 
       })
       None => ()
     }
-    r.box(fn(w) {
+    let valued = fn() { said(fn(x) { x.value })() != "" }
+    let dotted = fn() { valued() && collections::opt_map(row(), settings_row_marked).unwrap_or(false) }
+    let titled = r.box(fn(w) {
       sf::style_node(w, fn() { settings_side_words() }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
       sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     }, loc="src/sfpages/settings_list.pion@stillfail")
-    |> ignore
-    r.show(fn() { said(fn(x) { x.value })() != "" }, fn(e) {
+    // (its red dot stands by itself: it stays where the words after it leave, so what needs a look is still said. The two
+    // one list, not a `show` each: a row with neither, most of them, makes nothing more for it)
+    r.each(fn() { if dotted() { ["dot", "said by it"] } else if valued() { ["said"] } else { [] } }, fn(k) { k }, fn(e, k) {
+      let key = signals::untracked(fn() { k.get() })
+      if key == "dot" {
+        e
+        .width(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
+        .height(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/settings_list.pion@stillfail")
+        .radius(.Is(1.0e6), loc="src/sfpages/settings_list.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.red }), loc="src/sfpages/settings_list.pion@stillfail")
+        |> ignore
+        return
+      }
+      // (what its title needs whole is what the row's fit keeps for it: else this stayed, and the title was cut to
+      // nothing. Said as there is an end, not of every row: it has the title measured once more)
+      titled.keeps_held(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       // (what the row holds itself leaves where it has not the room: what is at its end, before its title is cut)
       e.drops(.Is(1), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      // (nearer its dot than the row's parts are to each other)
+      if key == "said by it" {
+        e.margin(.Is((settings_side_dot_near, 0.0, 0.0, 0.0)), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      }
       e.box(fn(end) {
         sf::style_node(end, fn() { settings_side_end() }, loc="src/sfpages/settings_list.pion@stillfail")
-        end.show(fn() { collections::opt_map(row(), settings_row_marked).unwrap_or(false) }, fn(d) {
-          d
-          .width(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
-          .height(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
-          .radius(.Is(1.0e6), loc="src/sfpages/settings_list.pion@stillfail")
-          .ground(.By(fn() { sf::theme().p.red }), loc="src/sfpages/settings_list.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/settings_list.pion@stillfail")
         sf::words_node(end, said(fn(x) { x.value }), fn() { sf::theme().chat_list.last.then(settings_side_said) }, loc="src/sfpages/settings_list.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/settings_list.pion@stillfail")
@@ -1217,6 +1235,10 @@ fn settings_side_row_node(parent : view::View, core : settings::Core, here : () 
 fn settings_row_marked(r : SettingsRow) -> Bool {
   r.dot || r.bad
 }
+
+///|
+/// How much nearer a row's words at its end stand to their red dot (6) than the row's parts to each other (8).
+let settings_side_dot_near : Double = -2.0
 
 ///|
 /// The account's face's and the workspace's mark's side in the sidebar's list.

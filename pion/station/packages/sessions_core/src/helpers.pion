@@ -84,19 +84,9 @@ pub fn js_text_with(v : base_codec::Json, fmt_num : (Double) -> String) -> Strin
   js_json::stringify_with_num(js_json::jval_from_json(v), fmt_num)
 }
 
-/// JSON.stringify of `v` (keys in JS order, numbers and strings as JavaScript writes them; `remote_files.mbt:39`).
-pub fn js_text(v : base_codec::Json) -> String {
-  js_json::stringify(js_json::jval_from_json(v))
-}
-
 /// SHA-256 of compact JSON with custom number formatter (for pure-Pion unit tests).
 pub fn rhash_with(v : base_codec::Json, fmt_num : (Double) -> String) -> String {
   transcript_io::sha256_utf8_hex(js_text_with(v, fmt_num))
-}
-
-/// `remote.ts` `hash`: SHA-256 of the value as compact JS JSON, lowercase hex (`remote_files.mbt:45`).
-pub fn rhash(v : base_codec::Json) -> String {
-  transcript_io::sha256_utf8_hex(js_text(v))
 }
 
 /// Node `path.join` for separator `sep` (`remote_files.mbt:52`).

@@ -34,7 +34,7 @@ pub enum XshareMsg {
   XPageLater(XPage, host_http::Pending)
   // A session's message to another workspace's chat begun (pending: its answers taken from memory), and ended (its
   // grant kept, on disk, once that station took it, then told): session, `<workspace>/<station>`, taken.
-  XSending(String, String)
+  XSending(String, String, Channel[Bool])
   XSent(String, String, Bool, Channel[Bool])
   // An answer under a reply grant kept when it came was taken: session, `<as>/<station>`.
   XAnswered(String, String)
@@ -145,8 +145,6 @@ enum XAsk {
   XList(String, Int)
   // `xshare.roster` told a host, the hash told.
   XRoster(String, String)
-  // A request another station asked meanwhile, answered by what it asked of others.
-  XAfter(XThen)
 }
 
 // What a vouch asked of the workspace's other stations goes on to: a host's list in a round, a host's notice.
@@ -196,6 +194,8 @@ struct XShares {
   mut lapse_at : Int64
   // Reply grants of sends in flight, `<session>\n<grant>` → how many (index.ts `pending`).
   sending : Map[String, Int]
+  // (of each of those, the time its grant was kept at before it: `going`; -1: it was not)
+  before : Map[String, Int64]
   // What chat_list lists (`XshareHandle.listed`), and whether it is to be made again.
   listed_now : Mutex[Map[String, String]]
   mut dirty : Bool
@@ -227,7 +227,7 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
         let x = XShares::{
           w: Some(w), data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: read_world(w, data, plane),
           asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-          listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), listed_now: h.listed, dirty: true, jobs: jobs,
+          listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: h.listed, dirty: true, jobs: jobs,
         }
         x.run(h)
         jobs.close()
@@ -282,7 +282,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
       Ok(Some(XStore(rows))) => self.store_said(rows)
       Ok(Some(XPageAsk(page, done))) => { let _ = done.send(self.page(page)) }
       Ok(Some(XPageLater(page, done))) => { let (status, body) = self.page(page); let _ = done.send(host_http::Reply::{ status: status, body: body }) }
-      Ok(Some(XSending(session, grant))) => { let k = session + "\n" + grant; self.sending.set(k, self.sending.get(k).unwrap_or(0) + 1); self.sync_reach() }
+      Ok(Some(XSending(session, grant, done))) => { self.going(session, grant); self.sync_reach(); let _ = done.send(true) }
       Ok(Some(XSent(session, grant, took, done))) => { self.sent(session, grant, took); self.sync_reach(); let _ = done.send(true) }
       Ok(Some(XAnswered(session, grant))) => { self.answered_from(session, grant); self.sync_reach() }
       Ok(Some(XAddress(station, request, done))) => { let _ = done.send(self.address(station, request)) }
@@ -295,7 +295,6 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
   }
   for token in self.asks.keys() {
     match self.asks.get(token) {
-      Some(XAfter(XNotice(req, _, _))) => xs_refuse(req, "station stopping")
       Some(XTrusts(id)) => match self.trusts.get(id) { Some(t) => match t.then { XNotice(req, _, _) => { let _ = self.trusts.remove(id); xs_refuse(req, "station stopping") }; _ => () }; None => () }
       _ => ()
     }
@@ -599,7 +598,6 @@ fn XShares::trusted(self : XShares, then : XThen, host : Option[Host], unavailab
 fn XShares::answered(self : XShares, a : XAsk, r : host_mesh::PeerReply) -> Unit {
   match a {
     XTrusts(id) => self.trust_heard(id, r)
-    XAfter(_) => ()
     XTell(chat, key, version, stale) => {
       match self.state.hosted.get(chat) {
         Some(hosted) => match r.result {

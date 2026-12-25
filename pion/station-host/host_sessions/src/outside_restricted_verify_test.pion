@@ -61,7 +61,7 @@ fn orv_drain_jobs(pool : WaitPool) -> Array[ProfileJob] {
   out
 }
 
-test "probe_output_restricted: detects error frames, prioritizes over rate_limit_event, checks failed stderr, and ignores normal replies" (_w : World) {
+test "probe_line_restricted: detects error frames, goes before a rate_limit_event, and ignores normal replies" (_w : World) {
   let portal_frame = "{\"type\":\"result\",\"is_error\":true,\"result\":\"API Error: Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal.\"}"
   debug_assert(
     probe_line_restricted(portal_frame) == Some("Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal."),
@@ -76,29 +76,12 @@ test "probe_output_restricted: detects error frames, prioritizes over rate_limit
 
   // Coexisting rate_limit_event + restricted result frame: restriction takes priority.
   let rl_frame = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\"}}"
-  let combined = rl_frame + "\n" + portal_frame
   debug_assert(probe_line_told(rl_frame).is_some(), "rate_limit_event parsed")
-  debug_assert(
-    probe_output_restricted(combined, "", false) == Some("Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal."),
-    "restricted detected alongside rate_limit_event",
-  )
-
-  // Non-zero exit stderr fallback vs exit-0 ignore.
-  debug_assert(
-    probe_output_restricted("", "Error: Your account is on hold pending verification", true) == Some("Error: Your account is on hold pending verification"),
-    "failed stderr detected",
-  )
-  debug_assert(
-    probe_output_restricted("", "Error: Your account is on hold pending verification", false).is_none(),
-    "exit-0 ignores stderr",
-  )
-
   // Normal exit-0 reply / assistant frame containing sensitive words must NEVER false-positive.
   let normal_reply = "{\"type\":\"result\",\"is_error\":false,\"result\":\"The Anthropic Verification Portal says organization has been disabled.\"}"
   let assistant_reply = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Your account can't receive replies from Claude right now.\"}]}}"
-  let normal_out = assistant_reply + "\n" + normal_reply
-  debug_assert(probe_output_restricted(normal_out, "", false).is_none(), "exit-0 normal reply never false-positives")
-  debug_assert(probe_output_restricted(normal_out, "", true).is_none(), "is_error:false and assistant frames excluded even on failed exit")
+  debug_assert(probe_line_restricted(normal_reply).is_none(), "exit-0 normal reply never false-positives")
+  debug_assert(probe_line_restricted(assistant_reply).is_none(), "assistant frames excluded")
 
   // Unified 5-step priority on timeout/killed (`classify_probe_outcome`):
   let told_info = probe_line_told(rl_frame)
@@ -249,7 +232,7 @@ test "outside restricted verify: forged report does not block, 10m cooldown bloc
   let (_, q_blk) = status_of(db, "pool-cc")
   debug_assert(stored_is_restricted_blocked(q_blk), "DB marked blocked+restricted")
   match q_blk {
-    Some(q) => debug_assert(field(q, "detail") == "HOST_DIRECT_PORTAL_ERROR" && field(q, "state") == "blocked", "detail comes solely from host probe")
+    Some(q) => debug_assert(field(q, "detail").ends_with("HOST_DIRECT_PORTAL_ERROR") && field(q, "state") == "blocked", "detail comes solely from host probe")
     None => panic("expected blocked quota in DB")
   }
   match ssr_take_answer(plane4a) {

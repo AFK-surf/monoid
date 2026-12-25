@@ -66,7 +66,8 @@ fn full_membership_view(w : World, data : String) -> FullMembershipView {
 }
 
 // Compute pending `WorkspaceBack` / `WorkspaceLeft` deltas aligned with Node `agents.ts:1144-1155`:
-// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`.
+// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`:
+//   `WorkspaceBinding` tells of all of them at once (unbound.pion).
 // - When a previously joined workspace `W2` is promoted to the new home workspace (`curr.home == W2`),
 //   exclude `W2` from `left` so active turns in the new home are never suspended.
 fn reconcile_joined_workspace_queues(
@@ -266,6 +267,11 @@ fn suspend_workspace_actors_in_actor(
 ) -> Result[Array[String], String] {
   let candidates = collect_live_session_candidates(owner)
   let matched = filter_live_keys_in_workspaces(db, candidates, [ws], home_ws)?
+  suspend_sessions(owner, matched)
+  Ok(matched)
+}
+
+fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
   let matched_set : Map[String, Bool] = Map::new()
   for key in matched { matched_set.set(key, true) }
   for key in matched {
@@ -284,13 +290,9 @@ fn suspend_workspace_actors_in_actor(
     if matched_set.contains(owner.left[id].key) { left_ids.push(id) }
   }
   for id in left_ids {
-    if owner.data == "" {
-      owner.left_drop(id)
-    } else if end_left_runner_hard(station_drivers::runners_dir(owner.data, "/"), id).is_ok() {
-      owner.left_drop(id)
-    }
+    // (one that does not end, or holds messages, is kept as it was: `trim_left_runners`)
+    if owner.data == "" { owner.left_drop(id) } else { let _ = owner.end_left_one(id) }
   }
-  Ok(matched)
 }
 
 // Handles `Ended` for a turn suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace` / `mb-actor.ts` `suspend`):
@@ -360,16 +362,12 @@ fn downgrade_disk_runner_keys(
   let parts : Array[String] = []
   let mut has_disk = false
   let names = read_runners_dir_strict(runners)?
-  for name in names {
-    if name.ends_with(".json") {
-      let id = name.slice(0, name.length() - 5)
-      if warm_kind_of_id(id).is_some() {
-        has_disk = true
-        match runner_key_part_of(id) {
-          Some(p) => parts.push(p)
-          None => ()
-        }
-      }
+  for id in host_upkeep::runner_ids(runners, names) {
+    if warm_kind_of_id(id).is_none() { continue }
+    has_disk = true
+    match runner_key_part_of(id) {
+      Some(p) if !parts.contains(p) => parts.push(p)
+      _ => ()
     }
   }
   for id in owner.left.keys() {

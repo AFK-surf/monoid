@@ -93,7 +93,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "folder.create" | "folder.update" | "folder.delete" | "folder.reorder" | "folders.decideOrganize" | "folders.organizeApply" | "folders.organizeUndo" |
     "profile.flow.submit" | "profile.codexToken" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
-    "profile.resetQuota" | "profile.retryLimit" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
+    "profile.resetQuota" | "profile.retryLimit" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" | "replySuggest.set" |
     "inbox.clearRead" | "inbox.dismiss" | "inbox.keep" | "inbox.snooze" | "wsRecords.batch" |
     "rig.add" | "rig.checkUpdates" | "rig.decide" | "rig.revoke" | "rig.setAutoUpdate" | "rig.setDht" | "rig.setMode" | "rig.setOpen" | "rig.update" |
     "rig.vouch" | "scheduling.setPolicy" | "scheduling.setStation" | "screen.back" | "screen.biometrics" | "screen.chrome" | "screen.close" |
@@ -126,6 +126,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |
     "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
     "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
+    "auth.identityToken" | "linkRoom.ask" |
     "newChat.place" | "password.lock" | "password.signinFill" | "proposal.resolve" | "session.warm" |
     "signin.fill" | "station.pairEnd" | "station.upload" | "vault.open" | "widget.setState" => Some(CallDoingPolicy::Silent)
     _ => None
@@ -175,7 +176,8 @@ fn doing_ends_quietly(code : String) -> Bool {
 pub fn ClientCore::begin_call_doing(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Unit {
   match call_doing_policy(name, params) {
     CallDoingPolicy::TrackInFlight => self.doing_track(id, name, params)
-    _ => ()
+    CallDoingPolicy::OptimisticFailOnly => self.asked_calls.set(id, true)
+    CallDoingPolicy::Silent => if call_asked_unshown(name) { self.asked_calls.set(id, true) }
   }
 }
 
@@ -266,11 +268,17 @@ pub fn ClientCore::finish_call_doing(self : ClientCore, ev : protocol::CoreEvent
     protocol::CoreEvent::Err(id, e) | protocol::CoreEvent::CodedErr(id, e, _, _) => (id, Some(e))
     _ => return
   }
+  let asked = self.asked_calls.contains(id)
+  if asked { self.asked_calls.remove(id) }
   let c = match self.doing_calls.get(id) {
     Some(c) => c
-    None => return
+    None => {
+      if asked { self.inbox_carry_resume() }
+      return
+    }
   }
   self.doing_calls.remove(id)
+  self.inbox_carry_resume()
   if c.epoch != self.account_epoch {
     return
   }
@@ -309,9 +317,14 @@ fn ClientCore::doing_fail_brief(self : ClientCore, name : String, params : base_
 /// Call `id` stopped (`call_cancel`): its row let go of at once; one waiting on an ask on its way answered
 /// `cancelled` and taken off it alone (true then).
 fn ClientCore::cancel_call_doing(self : ClientCore, id : Int64) -> Bool {
+  if self.asked_calls.contains(id) {
+    self.asked_calls.remove(id)
+    self.inbox_carry_resume()
+  }
   match self.doing_calls.get(id) {
     Some(c) => {
       self.doing_calls.remove(id)
+      self.inbox_carry_resume()
       if c.epoch == self.account_epoch {
         self.doing.end(c.entry)
         self.push_topic_changes("doing")
@@ -325,6 +338,7 @@ fn ClientCore::cancel_call_doing(self : ClientCore, id : Int64) -> Bool {
 /// The account let go of: no row of its calls, and no ask on its way, kept (its timers end by its epoch).
 fn ClientCore::call_doing_let_go(self : ClientCore) -> Unit {
   self.doing_calls.clear()
+  self.asked_calls.clear()
   self.coalesced_asks.clear()
   self.coalesced_calls.clear()
 }
@@ -465,6 +479,8 @@ fn ClientCore::coalesce_settle(self : ClientCore, key : String, run : CoalescedA
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e), coalesced=true)
     }
   }
+  // (its calls left `doing_calls` as they joined it: what gave way to it goes on now)
+  self.inbox_carry_resume()
 }
 
 // Only an id waiting on multiple asks needs the original map's key order to break the tie.
@@ -508,6 +524,7 @@ fn ClientCore::coalesce_cancel(self : ClientCore, id : Int64) -> Bool {
       _ => ()
     }
   }
+  self.inbox_carry_resume()
   self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }), coalesced=true)
   true
 }

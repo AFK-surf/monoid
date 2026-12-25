@@ -1,0 +1,161 @@
+// A workspace's inbox record (the core's `inboxState`, sync's cc_inbox_state.pion), a row for each thing it holds: a
+// key dismissed, snoozed or kept, an actor of the kept chats' context, a station's flags, and what is of the record
+// itself. Made as a workspace's record is first written, never as the database opens (no schema version). A record kept
+// before as one document (`workspace_pref(ws, "inboxState")`) is moved in by its first write, in that write's
+// transaction, and let go of; till then, and where an older app wrote one since, a reader reads both (a read writes
+// nothing). A write touches the rows that moved alone, never the record's whole.
+
+import "base_codec"
+import "shell"
+import "sql"
+
+pub let INBOX_ITEM_TABLE : String = "inbox_item"
+
+/// The document the record was kept in before.
+pub let INBOX_FORMER_PREF : String = "inboxState"
+
+pub let INBOX_ITEM_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_item (ws TEXT NOT NULL, sub TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub, kind, key))"
+
+pub let INBOX_ITEM_MADE : String = "SELECT 1 FROM pragma_table_info('inbox_item') LIMIT 1"
+
+pub let INBOX_ITEMS_OF_WS : String = "SELECT sub, kind, key, json FROM inbox_item WHERE ws = ?"
+
+pub let INBOX_ITEM_DROP : String = "DELETE FROM inbox_item WHERE ws = ? AND sub = ? AND kind = ? AND key = ?"
+
+pub let INBOX_ITEMS_DROP_WS : String = "DELETE FROM inbox_item WHERE ws = ?"
+
+// `sql_pref_many` (`?1` the keys, `?2` the workspace) and `sql_pref_many_workspaces`, their parameters numbered.
+let PREF_MANY_NUMBERED : String = "SELECT m.key, m.json FROM json_each(?1) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = ?2 AND m.key = k.value"
+let PREF_MANY_WORKSPACES_NUMBERED : String = "SELECT w.key, m.key, m.json FROM json_each(?1) AS w CROSS JOIN json_each(w.value) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = w.key AND m.key = k.value"
+
+/// `sql_pref_many` and the workspace's inbox rows, as one more row of its own name:
+/// each row's own JSON put in as it stands, so the whole is parsed once (`json` would fail every key on one malformed).
+pub let PREF_MANY_WITH_INBOX : String = PREF_MANY_NUMBERED + " UNION ALL SELECT 'inbox_item', '['||coalesce(group_concat('['||json_quote(i.sub)||','||json_quote(i.kind)||','||json_quote(i.key)||','||i.json||']'), '')||']' FROM inbox_item AS i WHERE i.ws = ?2"
+
+/// `sql_pref_many_workspaces` and the inbox rows of each workspace whose keys name the inbox's, a row a workspace.
+pub let PREF_MANY_WORKSPACES_WITH_INBOX : String = PREF_MANY_WORKSPACES_NUMBERED + " UNION ALL SELECT w.key, 'inbox_item', (SELECT '['||coalesce(group_concat('['||json_quote(i.sub)||','||json_quote(i.kind)||','||json_quote(i.key)||','||i.json||']'), '')||']' FROM inbox_item AS i WHERE i.ws = w.key) FROM json_each(?1) AS w CROSS JOIN json_each(w.value) AS k WHERE k.value = 'inboxState'"
+
+/// Rows put over what is kept of them, one the same writing nothing (`?3` a JSON array of `[kind, key, json]`).
+pub let INBOX_ITEMS_PUT : String = "INSERT INTO inbox_item (ws, sub, kind, key, json) SELECT ?1, ?2, json_extract(r.value, '$[0]'), json_extract(r.value, '$[1]'), json_extract(r.value, '$[2]') FROM json_each(?3) AS r WHERE true ON CONFLICT(ws, sub, kind, key) DO UPDATE SET json = excluded.json WHERE inbox_item.json IS NOT excluded.json"
+
+/// One thing of a person's inbox record (`kind`, `key`) as kept.
+pub struct InboxItemRow {
+  pub sub : String
+  pub kind : String
+  pub key : String
+  pub json : String
+}
+
+/// A row as read, its JSON parsed.
+pub struct InboxItemRead {
+  pub sub : String
+  pub kind : String
+  pub key : String
+  pub json : base_codec::Json
+}
+
+/// Whether the table stands: asked of SQLite till it is seen with no transaction open (one that made it may yet be rolled
+/// back), known from then on.
+pub fn inbox_items_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if db.verified_tables.contains(INBOX_ITEM_TABLE) { return sql::SqlResult::Ok(true) }
+  match db.all(INBOX_ITEM_MADE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if !rows.is_empty() && db.confirmed_autocommit() { db.verified_tables.set(INBOX_ITEM_TABLE, true) }
+      sql::SqlResult::Ok(!rows.is_empty())
+    }
+  }
+}
+
+/// Every row of `ws` by its key, whoever's: none where the table was not made (writing nothing).
+pub fn inbox_items_read(db : sql::Sql, ws : String) -> sql::SqlResult[Array[InboxItemRead]] {
+  if inbox_preload_take(db, ws) is Some(rows) { return sql::SqlResult::Ok(rows) }
+  match inbox_items_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok([])
+    sql::SqlResult::Ok(true) => ()
+  }
+  let rows = match rows_typed(db, INBOX_ITEMS_OF_WS, [sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> InboxItemRow {
+    InboxItemRow::{ sub: r.col_text(0), kind: r.col_text(1), key: r.col_text(2), json: r.col_text(3) }
+  }) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let out : Array[InboxItemRead] = []
+  for r in rows {
+    match base_codec::json_parse(r.json) {
+      base_codec::JsonParseResult::Ok(json) => out.push(InboxItemRead::{ sub: r.sub, kind: r.kind, key: r.key, json })
+      base_codec::JsonParseResult::Err(_) => return sql::SqlResult::Err(shell::ShellError::{ message: "inbox_item: " + r.kind + " is not JSON" })
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// `puts` written over what `sub` keeps in `ws` and `drops` (kind, key) let go of, in `b`'s transaction, the table made
+/// where it is not. `whole`: `puts` is the record entire, so what else is kept of the workspace goes first, the former
+/// document with it.
+pub fn inbox_items_write(b : sql::Burst, ws : String, sub : String, puts : Array[InboxItemRow], drops : Array[(String, String)], whole : Bool) -> sql::SqlResult[Unit] {
+  match inbox_items_made(b.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => ()
+    sql::SqlResult::Ok(false) => if b.exec_table(INBOX_ITEM_TABLE, INBOX_ITEM_DDL) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  if whole {
+    if b.run_typed(INBOX_ITEMS_DROP_WS, [sql::SqlParam::Text(ws)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if delete_workspace_pref_in_burst(b, ws, INBOX_FORMER_PREF) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  for d in drops {
+    if b.run_typed(INBOX_ITEM_DROP, [sql::SqlParam::Text(ws), sql::SqlParam::Text(sub), sql::SqlParam::Text(d.0), sql::SqlParam::Text(d.1)]) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+  }
+  if puts.length() == 0 { return sql::SqlResult::Ok(()) }
+  let rows : Array[base_codec::Json] = []
+  for r in puts { rows.push(base_codec::json_arr([base_codec::json_str(r.kind), base_codec::json_str(r.key), base_codec::json_str(r.json)])) }
+  let said = base_codec::json_stringify(base_codec::json_arr(rows))
+  match b.run_typed(INBOX_ITEMS_PUT, [sql::SqlParam::Text(ws), sql::SqlParam::Text(sub), sql::SqlParam::Text(said)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      if n > 0 { for r in puts { note_inbox_item_write(b.db, ws, sub, r) } }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+// The rows a preload read beside the prefs, by workspace, handed to the first reader of each while nothing wrote the
+// table since: a hand-off alone (what is kept of the record is its reader's).
+let INBOX_PRELOADED : String = "inbox_item_preloaded"
+
+/// Whether a preload of `keys` reads the inbox's rows too: where it asks the inbox's and the table is known to stand.
+fn inbox_preload_wanted(db : sql::Sql, keys : Array[String]) -> Bool {
+  db.verified_tables.contains(INBOX_ITEM_TABLE) && keys.contains(INBOX_FORMER_PREF)
+}
+
+/// The rows' generation as a preload begins (`inbox_preload_put`).
+fn inbox_preload_gen(db : sql::Sql) -> Int64 {
+  row_cache_lookup_opt_str(db, INBOX_PRELOADED, INBOX_ITEM_TABLE, "").0
+}
+
+fn inbox_preload_put(db : sql::Sql, gen : Int64, ws : String, raw : String) -> Unit {
+  row_cache_put_opt_str_read(db, INBOX_PRELOADED, INBOX_ITEM_TABLE, gen, ws, Some(raw))
+}
+
+fn inbox_preload_take(db : sql::Sql, ws : String) -> Option[Array[InboxItemRead]] {
+  guard row_cache_lookup_opt_str(db, INBOX_PRELOADED, INBOX_ITEM_TABLE, ws).1 is Some((_, Some(raw))) else { return None }
+  if db.row_caches.get(INBOX_PRELOADED) is Some((_, map)) { map.remove(ws) }
+  inbox_preload_rows(raw)
+}
+
+fn inbox_preload_rows(raw : String) -> Option[Array[InboxItemRead]] {
+  guard base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(rows)) else { return None }
+  let out : Array[InboxItemRead] = []
+  for r in rows {
+    guard r is base_codec::Json::Arr(c) && c.length() == 4 else { return None }
+    match (c[0], c[1], c[2], c[3]) {
+      (base_codec::Json::Str(sub), base_codec::Json::Str(kind), base_codec::Json::Str(key), json) =>
+      out.push(InboxItemRead::{ sub, kind, key, json })
+      _ => return None
+    }
+  }
+  Some(out)
+}

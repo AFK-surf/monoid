@@ -5,7 +5,7 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -273,9 +273,16 @@ test("blackbox HTTP: a subscription sign-in relays its link, code and result; Cl
     writeFileSync(join(path, cmd), fakeSignIn(approval));
     chmodSync(join(path, cmd), 0o755);
   }
-  const station = await launch(a.data, a.app, { PATH: path, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", HOME: fresh("home") });
+  // Anthropic's list of models, by which a pasted token is checked: it takes any.
+  const anthropic = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "claude-opus-5-5" }] }));
+  });
+  await new Promise<void>((r) => anthropic.listen(0, "127.0.0.1", r));
+  const station = await launch(a.data, a.app, { PATH: path, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", HOME: fresh("home"), STILLFAIL_ANTHROPIC_API: `http://127.0.0.1:${(anthropic.address() as AddressInfo).port}` });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const viewerEp = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -292,7 +299,7 @@ test("blackbox HTTP: a subscription sign-in relays its link, code and result; Cl
     const job = async (profile: string) => (await ask("GET", `/profiles/${profile}/login`)).json?.job;
     const wait = (profile: string, state: string) => given(`${profile} ${state}`, async () => { const j = await job(profile); return j?.state === state ? j : null; }, station.err);
     const code = (profile: string, c: string, lang = "zh") => ask("POST", `/profiles/${profile}/login-code`, { code: c }, lang);
-    const words = { zh: JSON.parse(readFileSync("client/i18n/catalog/zh/station.json", "utf8")), en: JSON.parse(readFileSync("client/i18n/catalog/en/station.json", "utf8")) };
+    const words = { zh: JSON.parse(readFileSync(new URL("../../../../client/i18n/catalog/zh/station.json", import.meta.url), "utf8")), en: JSON.parse(readFileSync(new URL("../../../../client/i18n/catalog/en/station.json", import.meta.url), "utf8")) };
 
     // 1. Claude: its link relayed; a code checked before it goes in, in the asker's words, the sign-in still waiting.
     assert.equal((await ask("POST", "/profiles/sub/login", {})).status, 200);
@@ -337,6 +344,13 @@ test("blackbox HTTP: a subscription sign-in relays its link, code and result; Cl
     assert.equal((await ask("POST", "/profiles/cxs/login", {})).status, 200);
     const device = await wait("cxs", "needs_approval");
     assert.deepEqual([device.url, device.userCode], ["https://auth.openai.com/codex/device", "ABCD-12345"]);
+    // Who may only read is told of no sign-in under way (its link and code sign an account in), and starts none.
+    const viewer = await openAdminConn(viewerEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", viewerEp.id(), "viewer", { sub: "u-v", email: "v@example.com" }));
+    assert.ok(viewer.helloReply.ok);
+    const seen = await adminRaw(viewer.conn, "GET", "/profiles/cxs/login", {});
+    assert.deepEqual([seen.status, JSON.parse(seen.body.toString("utf8"))], [200, { job: null }]);
+    assert.equal((await adminRaw(viewer.conn, "POST", "/profiles/cxs/login", { "content-type": "application/json", "content-length": "2" }, Buffer.from("{}"))).status, 403);
+    assert.equal((await job("cxs")).state, "needs_approval", "the owner's goes on");
     writeFileSync(approval, "yes");
     await wait("cxs", "done");
     // A finished sign-in let go of: none is there.
@@ -357,8 +371,22 @@ test("blackbox HTTP: a subscription sign-in relays its link, code and result; Cl
     const none = await ask("POST", "/profiles/grk/login", {});
     const noneJob = none.json?.job?.state === "failed" ? none.json.job : await wait("grk", "failed");
     assert.ok(noneJob.error.startsWith(words.zh["station.login.cannotRun"].split("{error}")[0]), noneJob.error);
+
+    // 6. A new account made of a pasted token in place of the sign-in under way: that sign-in and its home are gone.
+    const begun = await ask("POST", "/logins", { runtime: "claude" });
+    assert.equal(begun.status, 200, begun.text);
+    const beganIn = join(a.data, "homes", begun.json.id);
+    assert.ok(existsSync(beganIn), "the sign-in under way has a home");
+    const pasted = await ask("POST", "/profiles/claude-token", { token: "sk-ant-oat01-ABCDEFGH1234567890_pastedtoken", login: begun.json.id });
+    assert.equal(pasted.status, 200, pasted.text);
+    assert.ok(pasted.json.id && pasted.json.id !== begun.json.id, pasted.text);
+    await given("its home taken away", () => !existsSync(beganIn), station.err);
+    assert.equal((await ask("DELETE", `/logins/${encodeURIComponent(begun.json.id)}`)).status, 404, "no sign-in under way");
   } finally {
+    await viewerEp.close();
     await ep.close();
     await station.stop();
+    anthropic.closeAllConnections();
+    await new Promise<void>((r) => anthropic.close(() => r()));
   }
 });

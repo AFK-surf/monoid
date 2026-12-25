@@ -22,10 +22,10 @@ struct VideoCopy {
   result : (VideoCopyResult) -> Unit
   owner : VideoCopyWindow
   mut live : Bool
-  mut download : Option[(String, Double)]
+  mut download : Option[(String, Int64)]
   mut seen : Bool
   mut starting : Bool
-  mut previous : Option[codec::Json]
+  mut previous : Option[core_bus::TypedDownload]
   mut early : Option[String]
   cancelled : Array[String]
 }
@@ -97,30 +97,29 @@ fn VideoCopy::write(self : VideoCopy, path : String) -> Unit {
   }, expected_gen=self.gen)
 }
 
-fn download_stamp(d : Option[codec::Json]) -> (String, Double) {
-  (settings::text(d, "id"), settings::number(d, "startedAt"))
+fn download_stamp(d : core_bus::TypedDownload) -> (String, Int64) {
+  (d.id, d.started_at)
 }
 
-fn video_download_key(d : Option[codec::Json]) -> String {
-  saved_key_chat(settings::text(d, "station"), settings::text(d, "key"), settings::text(d, "name"))
+fn video_download_key(d : core_bus::TypedDownload) -> String {
+  saved_key_chat(d.station, d.key.unwrap_or(""), d.name)
 }
 
 // A topic may arrive before the reply to start. Follow the first fresh row
 // for this attachment, then require the reply to confirm that exact instance.
-fn video_copy_check(listed : Array[codec::Json]) -> Unit {
+fn video_copy_check(listed : ImmArray[core_bus::TypedDownload]) -> Unit {
   guard downloads.copy is Some(c) else { return }
   guard (c.starting || c.download is Some(_)) && c.early is None else { return }
-  for row in listed {
-    let d = Some(row)
+  for d in listed {
     if video_download_key(d) != c.key {
       continue
     }
-    if c.previous is Some(old) && physical_equal(old, row) {
+    if c.previous == Some(d) {
       return
     }
     c.previous = None
     let stamp = download_stamp(d)
-    if settings::text(d, "state") == "failed" || (c.download is Some(was) && was != stamp) {
+    if d.state == "failed" || (c.download is Some(was) && was != stamp) {
       c.finish(.Failed)
     } else {
       c.seen = true
@@ -133,7 +132,7 @@ fn video_copy_check(listed : Array[codec::Json]) -> Unit {
   }
 }
 
-fn video_copy_saved(stamp : (String, Double), at : String) -> Unit {
+fn video_copy_saved(stamp : (String, Int64), at : String) -> Unit {
   guard downloads.copy is Some(c) && c.download == Some(stamp) else { return }
   if c.starting && at != "" {
     c.early = Some(at)
@@ -200,8 +199,8 @@ pub fn copy_video(src : Source, station : String, key : String, name : String, f
     }
     toast_to(owner.toast, sf::t("web-main.preview.copyVideoWait"))
     let current = download_of(src, station, key, name)
-    if settings::flag(current, "active") && settings::text(current, "state") != "waiting" {
-      if c.cancelled.contains(settings::text(current, "id")) {
+    if current is Some(current) && current.active && current.state != "waiting" {
+      if c.cancelled.contains(current.id) {
         video_copy_clear()
         return
       }
@@ -213,17 +212,21 @@ pub fn copy_video(src : Source, station : String, key : String, name : String, f
     c.previous = current
     download_start(src, station, key, name, file.size, from=from, answer=fn(r) {
       guard c.live else { return }
-      let d = match r {
-        Ok(v) => settings::field(Some(v), "download")
+      c.starting = false
+      let answered : Option[core_bus::TypedDownload] = match r {
+        Ok(v) => part_of(settings::field(Some(v), "download"))
         Err(_) => None
       }
+      guard answered is Some(d) else {
+        c.finish(.Failed)
+        return
+      }
       let stamp = download_stamp(d)
-      c.starting = false
       if c.cancelled.contains(stamp.0) {
         video_copy_clear()
         return
       }
-      if stamp.0 == "" || settings::text(d, "state") == "failed" || video_download_key(d) != saved_key || (c.download is Some(was) && was != stamp) {
+      if stamp.0 == "" || d.state == "failed" || video_download_key(d) != saved_key || (c.download is Some(was) && was != stamp) {
         c.finish(.Failed)
         return
       }

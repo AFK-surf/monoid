@@ -1,0 +1,38 @@
+import "codec"
+import "collections"
+import "core_bus"
+
+test "an account handed over reads the same typed and as JSON, including what is not said" {
+  let texts = [
+    "{\"give\":{\"step\":\"signed\",\"going\":true,\"id\":\"r1\",\"account\":\"u1\",\"email\":\"lin@example.com\",\"exp\":1796000000,\"end\":\"signed\",\"intent\":\"{}\"},\"take\":null,\"shut\":false,\"said\":\"\"}",
+    "{\"give\":{\"step\":\"moved\",\"going\":false,\"id\":\"r1\",\"account\":\"u1\",\"email\":\"\",\"exp\":1796000000,\"end\":null,\"intent\":null},\"take\":{\"step\":\"joined\",\"going\":true,\"id\":\"r2\",\"account\":\"u2\",\"email\":\"mei@example.com\",\"end\":\"fallback\",\"standing\":\"outside\"},\"shut\":true,\"said\":\"join\"}",
+    "{\"give\":{},\"take\":{\"step\":3,\"going\":1,\"exp\":\"x\",\"end\":false}}",
+    "{\"give\":[],\"take\":\"x\"}",
+    "{}",
+  ]
+  let was = chats_typed_lookup.v
+  let mut sides = 0
+  for text in texts {
+    let snap = core_bus::typed_handover_from_base(tt_base(text))
+    let head = codec::Json::String("view of a handover")
+    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Handover(snap)) } else { Option::None } }
+    let typed = handover_view_of(Some(head))
+    let plain = handover_view_of(Some(tt_codec(text)))
+    chats_typed_lookup.v = was
+    guard typed is Some(a) && plain is Some(b) else { panic("not read: " + text) }
+    if !physical_equal(a, snap) || a != b { panic("read otherwise: " + text) }
+    if b.give is Some(_) { sides += 1 }
+    if b.take is Some(_) { sides += 1 }
+  }
+  if sides != 5 { panic("sides: " + sides.to_string()) }
+  // (nothing said yet is not the same as neither side)
+  if handover_view_of(Option::None) is Some(_) { panic("missing value") }
+}
+
+test "what is said of an account handed over is never kept in last_said" {
+  let none : collections::OrderedMap[String, codec::Json] = ordered_none()
+  let params = codec::Json::Object(none)
+  for policy in [true, false] {
+    if !topic_policy_sensitive("handover", params) || topic_policy_lasting_by("handover", params, policy) || topic_policy_keep_by("handover", params, true, policy) != 0 || topic_policy_show_kept_by("handover", params, true, policy) { panic("kept") }
+  }
+}

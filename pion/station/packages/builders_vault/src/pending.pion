@@ -407,7 +407,7 @@ fn row_is_done(r : Map[String, base_codec::Json]) -> Bool {
 }
 
 /// At most `limit` vaults' members, invalid bodies and audits (`backfillVaultMembers`).
-fn backfill_vault_members(db : sql_db::Db, ws : base_codec::Json, limit : Int = 32) -> Result[Bool, VaultError] {
+pub fn backfill_vault_members(db : sql_db::Db, ws : base_codec::Json, limit : Int = 32) -> Result[Bool, VaultError] {
   tx_bool(db, fn(tx_db : sql_db::Db) -> Result[Bool, VaultError] {
     let tables = [
       "vault_member_backfill",

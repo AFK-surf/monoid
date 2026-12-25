@@ -469,13 +469,15 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   checkSpeed(runtime, speed, supportsUltrafast, lang);
   const switchedAcp = runtime === "acp" && row.runtime === "acp" && typeof profile === "string" && profile !== row.profile;
   const movedRuntime = typeof profile === "string" && (runtime !== row.runtime || switchedAcp);
-  const recapped = change.context !== undefined && change.context !== row.context;
+  const modelChanged = model !== row.model;
+  const nextContext = change.context !== undefined ? change.context : (movedRuntime || modelChanged ? null : row.context);
+  const recapped = nextContext !== row.context;
   // Its runtime compacts on its own only some calls into a new process: what it holds over a lower most is compacted
   // once this turn is over, not sent whole again first.
-  const over = !movedRuntime && typeof change.context === "number" && (usageNow(hub.store, key)?.contextTokens ?? 0) > change.context;
+  const over = !movedRuntime && typeof nextContext === "number" && (usageNow(hub.store, key)?.contextTokens ?? 0) > nextContext;
   if (movedRuntime) {
     if (row.runtimeSessionId) hub.store.ranIn(key, row.runtimeSessionId, row.profile);
-    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, change.context ?? null, profiles ?? null, switchedAcp);
+    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, nextContext, profiles ?? null, switchedAcp);
     if (!switchedAcp) hub.store.setSessionContextBefore(key, null);
   } else {
     const leftPool = profiles !== undefined && profiles !== null && profiles.length > 1 && !profiles.includes(row.profile);
@@ -483,7 +485,7 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
     if (model !== row.model || effort !== row.effort) hub.store.setSessionModel(key, model, effort);
     if (change.fast !== undefined) hub.store.setSessionFast(key, change.fast);
     if (recapped) {
-      hub.store.setSessionContext(key, change.context ?? null);
+      hub.store.setSessionContext(key, nextContext);
       hub.store.setSessionContextBefore(key, over ? (row.contextBefore ?? row.context ?? 0) : null);
     }
     if (change.speed !== undefined || (change.fast === undefined && (row.speed ?? null) !== speed)) hub.store.setSessionSpeed(key, speed);
@@ -958,11 +960,12 @@ export async function runArchiveUpkeepIfDue(
   } catch (error) {
     log.warn("hub", "letting go of Antigravity conversations no session names failed", { error: (error as Error).message });
   }
-  // Members' keyed messages a Pion station kept in the store past their ten minutes (store.ts \`dropKeptSendsPast\`).
+  // Members' keyed writes past their ten minutes (store.ts \`dropKeptWritesPast\`); a message's key stays as long as its
+  // chat.
   try {
-    hub.store.dropKeptSendsPast(now);
+    hub.store.dropKeptWritesPast(now);
   } catch (error) {
-    log.warn("hub", "letting go of kept sends past their time failed", { error: (error as Error).message });
+    log.warn("hub", "letting go of kept writes past their time failed", { error: (error as Error).message });
   }
   // Archived conversations sealed into their cloud archive, and those archived long enough let go of the disk
   // (replica/cloud-archive.ts), each round bounded.

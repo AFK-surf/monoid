@@ -6,6 +6,7 @@
 // TypeScript core makes, in the same order of operations; letters' case folded in ASCII.
 
 import "base_codec"
+import "core_bus"
 import "views"
 
 let OV_HOUR_MS : Double = 3600000.0
@@ -112,11 +113,11 @@ pub fn ov_math_round(v : Double) -> Double {
   if v - f >= 0.5 { f + 1.0 } else { f }
 }
 
-/// `round(v, places)`: to so many places, never -0.
+/// `round(v, places)`: to so many places, never -0, and 0 for what is no number.
 pub fn ov_round(v : Double, places : Int) -> Double {
   let f = if places == 1 { 10.0 } else { 100.0 }
   let r = ov_math_round(v * f) / f
-  if r == 0.0 { 0.0 } else { r }
+  if r == 0.0 || !r.is_finite() { 0.0 } else { r }
 }
 
 /// A number as JSON says it (a whole one as an integer, never -0).
@@ -197,7 +198,7 @@ fn ov_scope_of_label(label : String) -> String {
   }
 }
 
-/// `normScope`: a window's scope as one name whoever said it.
+/// `normScope`: a window's scope as one name whoever said it (kept packed: `PACE_PACK_HEAD` moves with what it says).
 pub fn ov_norm_scope(sco : String, label : String) -> String {
   if sco == "" {
     return ov_scope_of_label(label)
@@ -1214,7 +1215,7 @@ fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = 
 
 // ── how fast their models wrote ──
 
-/// `speedPool`: the pool a model's speed counts in, by its name.
+/// `speedPool`: the pool a model's speed counts in, by its name (kept packed: `PACE_PACK_HEAD` moves with what it says).
 pub fn ov_speed_pool(model : String) -> Option[String] {
   let raw = ov_lower(model.trim())
   let heads = raw.split("[")
@@ -1314,7 +1315,8 @@ fn ov_sliding(took : OvTook, ends : Array[Double], width : Int) -> Array[Double]
       }
       at += 1.0
     }
-    out.push(if ms > 0.0 { ov_round(output / ms * 1000.0, 1) } else { -1.0 })
+    let speed = output / ms * 1000.0
+    out.push(if ms > 0.0 && speed.is_finite() { ov_round(speed, 1) } else { -1.0 })
   }
   out
 }
@@ -1328,7 +1330,7 @@ fn ov_span(n : Int, last : Double, step : Double) -> Array[Double] {
 }
 
 /// `speedOf`: a pool's speed, none where nothing was timed.
-pub fn ov_speed_of(speeds : Array[(String, OvTook, OvTook)], title : String, now : Double) -> Option[base_codec::Json] {
+pub fn ov_speed_of(speeds : Array[(String, OvTook, OvTook)], title : String, now : Double) -> Option[core_bus::TypedPoolSpeed] {
   let mut took : Option[(OvTook, OvTook)] = None
   for p in speeds {
     if p.0 == title {
@@ -1352,14 +1354,7 @@ pub fn ov_speed_of(speeds : Array[(String, OvTook, OvTook)], title : String, now
   if !any {
     return None
   }
-  let arr = fn(xs : Array[Double]) -> base_codec::Json {
-    let out : Array[base_codec::Json] = []
-    for v in xs {
-      out.push(ov_json_num(v))
-    }
-    base_codec::json_arr(out)
-  }
-  Some(base_codec::json_obj([("quarters", arr(qs)), ("hours", arr(hs)), ("days", arr(ds))]))
+  Some(core_bus::TypedPoolSpeed::{ quarters: core_bus::Rows::of(qs), hours: core_bus::Rows::of(hs), days: core_bus::Rows::of(ds) })
 }
 
 /// A pool's past: each account's window used `k` hours back, and its gate's where reset with it.

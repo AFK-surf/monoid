@@ -279,7 +279,7 @@ fn ClientCore::station_read_reply_k(
   // (waited on until it is answered: what is brought after everything else yields to it)
   let method = if held.is_some() { "POST" } else { "GET" }
   let payload = match held { Some(body) => body; None => Bytes::new(0) }
-  let waiting = self.status_begin(st, method, path)
+  let waiting = self.status_begin(st, method, path, asked=wake || read_parent.is_some())
   let base_headers = [("accept", "application/json")]
   if held.is_some() {
     base_headers.push(("content-type", "application/json"))
@@ -467,10 +467,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
     let scope_ws = topic_scope(self, topic)
     return scope_ws.length() == 0 || scope_ws == ws
   }
-  if topic.name == "profilePace" {
-    return resource_key == "chats:" + topic_text(topic, "station")
-  }
-  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
+  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" || topic.name == "linkRooms" {
     return topic_text(topic, "workspace") == ws
   }
   // (its stations' use, billing/fleet, and long-running work followed again as the workspace or any of its stations is confirmed)
@@ -495,9 +492,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
   if topic.name == "profiles" { self.view_refresh.cancel_profile_rows_eviction(self.profiles_scope(topic)) }
-  if topic.name == "profilePace" {
-    self.profile_pace_shown(topic)
-  } else if topic.name == "profilesOverview" || topic.name == "modelCache" {
+  if topic.name == "profilesOverview" || topic.name == "modelCache" {
     // (every station of it read after the page's answer, in a turn of its own, where the page still shows it: never
     // before the answer it waits on)
     let key = protocol::topic_key(topic)
@@ -527,6 +522,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.drive_transfers_shown(topic)
   } else if topic.name == "rigs" || topic.name == "devices" {
     self.rigs_devices_shown(topic)
+  } else if topic.name == "linkRooms" {
+    self.link_rooms_shown(topic)
   } else if is_plugin_topic(topic) {
     self.plugins_shown(topic)
   } else if views::owed_read_of(topic.name) == Some("machineLogins") {
@@ -629,6 +626,8 @@ fn ClientCore::station_stream_opened(
   // (its inbox owed from now where its stream went on from a cursor a run before kept, till a carry settles)
   if restored { self.inbox_mark_needed(st) }
   self.downloads_station_back(st)
+  // (an app from before the notice kept that overview, and none new may come)
+  self.notice_backup_stopped(st)
   if resumed { self.archive_tune(st) } else { self.archive_changed(st, reconnect=true) }
   self.fill_station_back(st)
   // (and what a station from before answered of where a new chat goes asked of it again: cc_choose_place.pion)
@@ -668,6 +667,7 @@ fn ClientCore::station_stream_opened(
   // (foreground & shown-only stream reads NEVER wait on `reconnect_bg_slots`)
   self.usage_stream_opened(st, resumed)
   self.workloads_stream_opened(st, resumed)
+  self.link_rooms_stream_opened(st)
   self.recaps_stream_opened(st)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
@@ -840,12 +840,18 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   if !resumed || self.progress_owed_to(st) {
     self.progress_carry(st)
   }
+  if !resumed || self.reply_suggest_owed_to(st) {
+    self.reply_suggest_carry(st)
+  }
   // (and its inbox where its stream went on from a cursor a run before kept: an event it told then may have been
   // passed as heard before it was taken)
   if !resumed || restored || self.inbox_owed_to(st) {
     self.inbox_carry(st, unread=!resumed || restored, over=true)
   }
-  if !resumed || self.board_owed_to(st) {
+  // (one still out over the stream before may never be answered: this one takes its place)
+  let board_out = self.board_lanes.get(st) is Some(lane) && lane.busy
+  self.board_lanes.remove(st)
+  if !resumed || board_out || self.board_owed_to(st) {
     self.board_carry(st)
   }
   // (what it holds of the vault read again: `vault.ts` `install`'s `read`; followed by the person's own lock read
@@ -967,6 +973,8 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     }
   } else if name == "screens" || name == "terminals" {
     self.station_memory_said(name, st, data)
+  } else if name == "link_rooms" {
+    self.link_rooms_moved(st)
   } else if name == "rigs" || name == "devices" {
     self.rigs_devices_heard(name, st, data)
   } else if name == "machine-logins" || name == "login-screen" {
@@ -1044,6 +1052,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (its person's progress choice changed: `views/progress.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.progress_carry(st)
+    }
+  } else if name == "replySuggest" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.reply_suggest_carry(st)
     }
   } else if name == "inboxState" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {

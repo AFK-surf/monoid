@@ -183,7 +183,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
         match (coded_refusal, code) {
           (Some(send), Some(c)) => match j_str(c, "key") {
             "station.refused.copies.cleanupPending" => send(err, c, if token == "" { None } else { Some(token) })
-            "station.refused.copies.archiveHeld" => send(err, c, None)
+            "station.refused.copies.archiveHeld" | "station.refused.copies.archiveHeldOthers" | "station.refused.copies.heldUnreachable" => send(err, c, None)
             _ => k(Err(err))
           }
           _ => k(Err(err))
@@ -743,7 +743,8 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       // (its speed as carried alone, never this station's own beside a carried `fast`)
       speed = present::model_speed_of(present::cj_get(c, "speed"))
       profile = present::cj_text(c, "profile")
-      profiles = None
+      // (several only where a preset's own are carried: `choose_place_bound`)
+      profiles = match present::cj_get(c, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(present::ch_strings(xs)); _ => None }
     }
     None => ()
   }
@@ -1232,6 +1233,11 @@ fn inline_overview_of(parsed : base_codec::Json) -> Option[base_codec::Json] {
       None
     }
   }
+}
+
+/// Whether `create` was refused because no account of the station has a model to run.
+fn choose_is_no_model(e : protocol::CoreError, lang : String) -> Bool {
+  e.message == i18n::tr(lang, "core-logic.choose.error.enable_models") || e.message == i18n::tr(lang, "core-logic.choose.error.unavailable_profiles")
 }
 
 fn choose_bound_model_error(name : String, pm : base_codec::Json, lang : String) -> protocol::CoreError {

@@ -41,14 +41,6 @@ pub fn str_replace_char(s : String, old_b : Int, new_s : String) -> String {
   sb.to_string()
 }
 
-pub fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
-}
-
 /// Whether `bytes` are valid UTF-8 with no NUL (matching Buffer UTF-8 round-trip).
 pub fn is_text(bytes : Bytes) -> Bool {
   let n = bytes.length()

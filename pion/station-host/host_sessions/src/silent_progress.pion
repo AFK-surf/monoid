@@ -128,12 +128,17 @@ fn active_progress_step_hint(payload : String) -> Bool {
   payload.contains("\"end\"") || (payload.contains("\"start\"") && payload.contains("\"tool\""))
 }
 
+// Whether a live step says only that the model is asked. A runtime's driver says it as it gives the prompt, before the
+// agent has it: no first step of what the agent does. Read without parsing, as `active_progress_step_hint`: a text or an
+// input that says these words has its quotes escaped.
+fn asks_model(payload : String) -> Bool { payload.contains("\"kind\":\"phase\",\"phase\":\"requesting\"") }
+
 // Tracks open tool calls for an active turn and steers a progress reminder once all open tool calls finish
 // when the starter enabled `duringTurn` and the silence interval has elapsed. `home` reads the station's home
 // workspace from disk, so it is asked only once every cheaper guard has passed.
 fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home : () -> String, payload : String, now_wall : Int64) -> Unit {
   let run = match owner.active.get(key) { Some(r) => r; None => return }
-  owner.failover.spans.live(key, now_wall)
+  if !asks_model(payload) { owner.failover.spans.live(key, now_wall) }
   if !active_progress_step_hint(payload) { return }
   let parsed = match base_codec::json_parse(payload) { Ok(j) => j; Err(_) => return }
   let ev = prop(parsed,"event")

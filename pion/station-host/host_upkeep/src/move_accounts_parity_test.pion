@@ -20,21 +20,24 @@ test "move-accounts parity: account_items matrix (third-station host, unanswered
   let st_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let name_of = fn(id : String) -> String { if id == st_b { "beta" } else if id == st_c { "gamma" } else { id } }
 
-  let p_own_shareable = ma_j("{\"id\":\"cc-own\",\"name\":\"Claude Own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc-own\"}")
+  let p_own_unshared = ma_j("{\"id\":\"cc-own\",\"name\":\"Claude Own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc-own\"}")
+  let p_own_shared = ma_j("{\"id\":\"cc-shared\",\"name\":\"Claude Shared\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc-shared\",\"share\":{\"id\":\"sh-own\",\"allow\":[\"" + st_a + "\",\"" + st_b + "\"]}}")
   let p_kimi = ma_j("{\"id\":\"km-1\",\"name\":\"Kimi\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"login\":true},\"home\":\"homes/km-1\"}")
   let p_from_b = ma_j("{\"id\":\"from-b\",\"name\":\"Hosted On B\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-b\",\"borrowed\":true,\"host\":\"" + st_b + "\"}}")
   let p_from_c_both = ma_j("{\"id\":\"c-both\",\"name\":\"C Both\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-c1\",\"borrowed\":true,\"host\":\"" + st_c + "\"}}")
   let p_from_c_only = ma_j("{\"id\":\"c-only\",\"name\":\"C Only\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-c2\",\"borrowed\":true,\"host\":\"" + st_c + "\"}}")
   let p_shared_all = ma_j("{\"id\":\"sh-all\",\"name\":\"Shared All\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-all-id\"}}")
   let p_machine = ma_j("{\"id\":\"mach\",\"name\":\"Machine\",\"runtime\":\"claude\",\"machine\":true}")
-  let profiles = [p_own_shareable, p_kimi, p_from_b, p_from_c_both, p_from_c_only, p_shared_all, p_machine]
+  let profiles = [p_own_unshared, p_kimi, p_from_b, p_from_c_both, p_from_c_only, p_shared_all, p_machine]
 
-  // 1) account_lendable & account_usable_here across all profile classes.
-  debug_assert(account_lendable(p_own_shareable), "own claude subscription is lendable")
+  // 1) account_lendable & account_usable_here across all profile classes (moves never auto-share).
+  debug_assert(!account_lendable(p_own_unshared), "unshared claude subscription is NOT lendable")
+  debug_assert(account_lendable(p_own_shared), "already-shared claude subscription is lendable")
   debug_assert(!account_lendable(p_kimi), "kimi cannot be shared/lent")
   debug_assert(!account_lendable(p_from_b), "borrowed profile is not lendable")
   debug_assert(!account_lendable(p_machine), "machine profile is not lendable")
-  debug_assert(account_usable_here(p_own_shareable, st_a, share_moves=true), "shareable own login stays usable here")
+  debug_assert(!account_usable_here(p_own_unshared, st_a, share_moves=true), "unshared own login does NOT stay usable here")
+  debug_assert(account_usable_here(p_own_shared, st_a, share_moves=true), "already-shared login allowing here stays usable here")
   debug_assert(!account_usable_here(p_kimi, st_a, share_moves=true), "non-shareable login is NOT usable here after move")
   debug_assert(!account_usable_here(p_machine, st_a, share_moves=true), "machine login not movable/usable")
 
@@ -101,7 +104,7 @@ test "move-accounts parity: account_items matrix (third-station host, unanswered
   debug_assert(needs.contains("repos repo-1"), "non-account need preserved")
 }
 
-test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, unlend restoration, and borrow receiver guards" (w : World) {
+test "move-accounts parity: lend_to refuses unshared and non-allowed targets without mutating config, succeeds when already allowed, and borrow receiver guards" (w : World) {
   station_sys::set_world(w)
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -128,31 +131,32 @@ test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, u
     copilot_exchanger: CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() },
     borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(),
     local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0),
-    skill_watch: None, watched: Map::new(), sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,
+    skill_watch: None, watched: Map::new(), sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,pool_moves_inflight:Map::new(),pool_move_retries:Map::new(),
   }
 
-  // 1) lend_to on unshared cc1 -> makes share [st_a, st_b]; share.borrow failure rolls it back completely via borrow_answered -> unlend!
+  // 1) lend_to on unshared cc1 -> REFUSED without creating any share!
   let rep1 : Channel[Result[LentShare, String]] = Channel::new(1)
   sh.lend_to(None, "cc1", st_b, "ws1", rep1)
-  let p1_mid = match profile_by_id_disk(dir, "cc1") { Some(p) => p; None => panic("cc1 missing") }
-  let made_share = jstr(jget(p1_mid, "share"), "id")
-  debug_assert(made_share != "", "lend_to created share on cc1")
-  // Simulate share.borrow failing -> borrow_answered undoes the share!
-  sh.borrow_answered(None, made_share, st_b, base_codec::json_int(1), true, false, rep1, Err("peer refused borrow"))
-  debug_assert(match rep1.try_recv() { Ok(Some(Err(e))) => e.contains("refused"); _ => false }, "borrow error returned")
-  let p1_after = match profile_by_id_disk(dir, "cc1") { Some(p) => p; None => panic("cc1 missing after rollback") }
-  debug_assert(jstr(jget(p1_after, "share"), "id") == "", "failed share.borrow rolled back share completely")
+  debug_assert(match rep1.try_recv() { Ok(Some(Err(e))) => e.contains("not shared") || e.contains("未共享给目标"); _ => false }, "lend_to refuses unshared cc1")
+  let p1_after = match profile_by_id_disk(dir, "cc1") { Some(p) => p; None => panic("cc1 missing") }
+  debug_assert(jstr(jget(p1_after, "share"), "id") == "", "cc1 remains unshared")
 
-  // 2) lend_to on cc2 (shared with [st_a, st_c]) -> widens to [st_a, st_c, st_b]; unlend removes ONLY st_b, preserving [st_a, st_c]!
+  // 2) lend_to on cc2 (shared with [st_a, st_c]) for st_b -> REFUSED without widening allow!
   let rep2 : Channel[Result[LentShare, String]] = Channel::new(1)
   sh.lend_to(None, "cc2", st_b, "ws1", rep2)
-  let p2_mid = match profile_by_id_disk(dir, "cc2") { Some(p) => p; None => panic("cc2 missing") }
-  let allow_mid = json_strings(jget(jget(p2_mid, "share"), "allow"))
-  debug_assert(allow_mid.contains(st_b) && allow_mid.contains(st_c), "lend_to widened allow to include st_b")
-  debug_assert(sh.unlend(None, "sh-existing", st_b, false, true), "unlend succeeded")
-  let p2_after = match profile_by_id_disk(dir, "cc2") { Some(p) => p; None => panic("cc2 missing after unlend") }
+  debug_assert(match rep2.try_recv() { Ok(Some(Err(e))) => e.contains("not shared") || e.contains("未共享给目标"); _ => false }, "lend_to refuses non-allowed target st_b")
+  let p2_after = match profile_by_id_disk(dir, "cc2") { Some(p) => p; None => panic("cc2 missing") }
   let allow_after = json_strings(jget(jget(p2_after, "share"), "allow"))
-  debug_assert(!allow_after.contains(st_b) && allow_after.contains(st_c) && allow_after.contains(st_a), "unlend removed only st_b and restored [st_a, st_c]")
+  debug_assert(!allow_after.contains(st_b) && allow_after.contains(st_c) && allow_after.contains(st_a), "cc2 allow stayed [st_a, st_c]")
+
+  // 2b) lend_to on cc2 for already-allowed st_c succeeds with made=false, widened=false (no config change on borrow failure).
+  let rep2b : Channel[Result[LentShare, String]] = Channel::new(1)
+  sh.lend_to(None, "cc2", st_c, "ws1", rep2b)
+  sh.borrow_answered(None, "sh-existing", st_c, base_codec::json_int(1), false, false, rep2b, Err("peer refused borrow"))
+  debug_assert(match rep2b.try_recv() { Ok(Some(Err(e))) => e.contains("refused"); _ => false }, "borrow error returned")
+  let p2_after_err = match profile_by_id_disk(dir, "cc2") { Some(p) => p; None => panic("cc2 missing after borrow err") }
+  let allow_after_err = json_strings(jget(jget(p2_after_err, "share"), "allow"))
+  debug_assert(allow_after_err.contains(st_c) && allow_after_err.contains(st_a) && !allow_after_err.contains(st_b), "allow intact after borrow error")
 
   // 3) Sharing::borrow receiver guards: bad share id, own share, not in allow list.
   let peer_req = host_mesh::PeerRequest::{ token: 1L, peer: st_b, workspace: "ws1", request: "{}", raw: None, spool: None, outside: false, hub_inbox_scope: None, hub_inbox_required: false, allow_rig: false, bootstrap_peer: false, inbound_controller: false, inbox: plane, cancelled: AtomicInt::new(0) }

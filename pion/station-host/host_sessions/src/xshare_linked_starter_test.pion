@@ -52,10 +52,10 @@ test "fb248: xshare page authorizes linked Feishu/Slack identities and case-inse
     "seed identities",
   )
 
-  let lin_member = XViewer::{ email: "lin@example.com", role: "member", workspace: "w1", home: true }
-  let lin_upper = XViewer::{ email: "Lin@Example.com", role: "member", workspace: "w1", home: true }
-  let bob_member = XViewer::{ email: "bob@example.com", role: "member", workspace: "w1", home: true }
-  let bob_admin = XViewer::{ email: "bob@example.com", role: "admin", workspace: "w1", home: true }
+  let lin_member = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "member", workspace: "w1", home: true }
+  let lin_upper = XViewer::{ sub: "acct-lin", email: "Lin@Example.com", role: "member", workspace: "w1", home: true }
+  let bob_member = XViewer::{ sub: "acct-bob", email: "bob@example.com", role: "member", workspace: "w1", home: true }
+  let bob_admin = XViewer::{ sub: "acct-bob", email: "bob@example.com", role: "admin", workspace: "w1", home: true }
 
   // 1. Linked Feishu starter (regular member, exact & mixed-case email) -> 200.
   let (st1, body1) = x.page(XPage::XShareChat(lin_member, "fs1:oc_1:om_1", xsls_share_body(th_feishu)))
@@ -84,5 +84,52 @@ test "fb248: xshare page authorizes linked Feishu/Slack identities and case-inse
   let (st7, body7) = x.page(XPage::XShareChat(bob_admin, "fs1:oc_1:om_1", xsls_share_body(th_feishu)))
   debug_assert(st7 == 200 && body7.contains("\"w2\""), "admin still allowed: " + st7.to_string() + " " + body7)
 
+  x.db.close()
+}
+
+test "the starter whose email changed may share the chat still, the account their email went to may not" (w : World) {
+  station_sys::set_world(w)
+  let (_, x, _, _) = xs_harness("xshare-email-changed")
+  xs_session(x.db, "c_lin", None, "lin@example.com")
+  let th = xsls_thread(x.db, "chat", "CHAT", "lin.1", "c_lin", "lin@example.com")
+  debug_assert(
+    x.db.run("UPDATE threads SET created_at=3600000 WHERE id=?1", [sql_db::int64_to_json(th)]).is_ok() && x.db.run(
+      "INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat) VALUES('w1','acct-lin','lin@example.com',3600000,7200000,1),('w1','acct-lin','lin.new@example.com',18000000,21600000,2),('w1','acct-mei','lin@example.com',36000000,39600000,3)",
+      [],
+    ).is_ok(),
+    "seed accounts",
+  )
+  let mei = XViewer::{ sub: "acct-mei", email: "lin@example.com", role: "member", workspace: "w1", home: true }
+  let lin = XViewer::{ sub: "acct-lin", email: "Lin.New@example.com", role: "member", workspace: "w1", home: true }
+  let (st1, body1) = x.page(XPage::XShareChat(mei, "c_lin", xsls_share_body(th)))
+  debug_assert(st1 == 403 && body1.contains("station.refused.share.starterOnly"), "the next to have the email refused: " + st1.to_string() + " " + body1)
+  let (st2, body2) = x.page(XPage::XShareChat(lin, "c_lin", xsls_share_body(th)))
+  debug_assert(st2 == 200 && body2.contains("\"w2\""), "the starter allowed: " + st2.to_string() + " " + body2)
+  x.db.close()
+}
+
+test "who had the email the starter had is not the starter while the starter has no other known, nor by a name bound as a platform user's" (w : World) {
+  station_sys::set_world(w)
+  let (_, x, _, _) = xs_harness("xshare-email-taken")
+  xs_session(x.db, "c_lin", None, "lin@example.com")
+  let th = xsls_thread(x.db, "chat", "CHAT", "lin.1", "c_lin", "lin@example.com")
+  let run = fn(sql : String) -> Unit { debug_assert(x.db.run(sql, []).is_ok(), sql) }
+  run("UPDATE threads SET created_at=3600000")
+  run("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat) VALUES('w1','acct-lin','lin@example.com',3600000,7200000,1)")
+  let page = fn(sub : String) -> Int {
+    let (st, _) = x.page(XPage::XShareChat(XViewer::{ sub, email: "lin@example.com", role: "member", workspace: "w1", home: true }, "c_lin", xsls_share_body(th)))
+    st
+  }
+  let said = fn(what : String, should : Array[Int]) -> Unit {
+    let (mei, lin) = (page("acct-mei"), page("acct-lin"))
+    debug_assert(mei == should[0] && lin == should[1], what + ": " + mei.to_string() + " " + lin.to_string())
+  }
+  said("the next to have it is not kept yet", [403, 200])
+  run("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat) VALUES('w1','acct-mei','lin@example.com',36000000,39600000,3)")
+  said("and is kept", [403, 403])
+  run("INSERT INTO identities(viewer,slack_user,at) VALUES('lin@example.com','unclaimed:lin@example.com',1),('lin@example.com','lin@example.com',2)")
+  said("with the name bound to the email", [403, 403])
+  run("UPDATE threads SET created_at=20000000")
+  said("and a chat begun when neither had it", [403, 403])
   x.db.close()
 }

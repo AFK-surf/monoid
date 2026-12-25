@@ -48,6 +48,9 @@ struct StationOpeningTrace {
 fn ClientReports::begin_station_trace(r : ClientReports, st : String, reconnect : Bool) -> ClientSpan {
   let connect = r.start_span(if reconnect { "station.reconnect" } else { "station.connect" }, 1)
   connect.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  if reconnect {
+    r.put_down(st, connect)
+  }
   r.cancel_station_read(st)
   let trace = StationOpeningTrace::{ connect: Some(connect), read: None, read_epoch: None, pending: Map::new() }
   r.station_traces.set(st, trace)
@@ -92,7 +95,7 @@ fn ClientReports::begin_station_read(r : ClientReports, st : String) -> Unit {
   let read = r.start_span("station.read", 1, parent=parent)
   read.put("stillfail.station", base_codec::json_str(send_station_id(st)))
   trace.read = Some(read)
-  for route in ["/overview", "/threads", "/threads?archived=0&page=", "/changed/threads?archived=0", "/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
+  for route in ["/overview", "/threads", "/threads?archived=0&page=", "/changed/threads?archived=0", "/sessions", "/changed/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
     trace.pending.set(route, true)
   }
 }

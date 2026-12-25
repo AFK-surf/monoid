@@ -10,6 +10,8 @@ struct UserBrowserTab { id : String; url : String; title : String; target : Stri
 
 pub struct UserBrowserScreens {
   tabs : Mutex[Map[String,UserBrowserTab]]
+  /// The tabs' ids in the order they were opened (a map's keys have none). Taken inside `tabs`.
+  order : Mutex[Array[String]]
   pub available : Bool
 }
 
@@ -38,6 +40,7 @@ fn tab_string(row : base_codec::Json, key : String) -> String { station_common::
 
 fn UserBrowserScreens::load(data : String, available : Bool) -> UserBrowserScreens {
   let records : Map[String,UserBrowserTab] = Map::new()
+  let order : Array[String] = []
   if let Ok(raw) = station_sys::read_file_under_nofollow_capped(data,USER_TABS_PATH,16777216L) {
     if let Ok(doc) = base_codec::json_parse(raw.to_string()) {
       if let Some(Arr(rows)) = base_codec::json_get(doc,"tabs") {
@@ -46,13 +49,22 @@ fn UserBrowserScreens::load(data : String, available : Bool) -> UserBrowserScree
           let raw = tab_string(row,"url")
           let url = if raw == BLANK_PAGE { Some(raw) } else { match valid_http_url(raw) { Some(at) => Some(at.href()); None => None } }
           if valid_user_tab(id) && !records.contains(id) {
-            if let Some(url) = url { records.set(id,UserBrowserTab::{id,url,title:tab_string(row,"title"),target:"",popup:false}) }
+            if let Some(url) = url {
+              records.set(id,UserBrowserTab::{id,url,title:tab_string(row,"title"),target:"",popup:false})
+              order.push(id)
+            }
           }
         }
       }
     }
   }
-  UserBrowserScreens::{tabs:Mutex::new(records),available}
+  UserBrowserScreens::{tabs:Mutex::new(records),order:Mutex::new(order),available}
+}
+
+/// Whether `screen` is a person's own tab, which no agent sees or drives.
+pub fn UserBrowserScreens::owns(self : UserBrowserScreens, screen : String) -> Bool {
+  let kind = "browser:"
+  screen.starts_with(kind) && self.get(screen.slice(kind.length(),screen.length())).is_some()
 }
 
 fn UserBrowserScreens::get(self : UserBrowserScreens, id : String) -> Option[UserBrowserTab] {
@@ -60,7 +72,28 @@ fn UserBrowserScreens::get(self : UserBrowserScreens, id : String) -> Option[Use
 }
 
 fn UserBrowserScreens::put(self : UserBrowserScreens, tab : UserBrowserTab) -> Unit {
-  self.tabs.with_lock(fn(rows) { rows.set(tab.id,tab) })
+  self.tabs.with_lock(fn(rows) {
+    if !rows.contains(tab.id) {
+      self.order.with_lock(fn(order) {
+        // Those closed since go too, or one opened again would stand where it stood before.
+        let kept : Array[String] = []
+        for id in order { if id != tab.id && rows.contains(id) { kept.push(id) } }
+        kept.push(tab.id)
+        order.clear()
+        for id in kept { order.push(id) }
+      })
+    }
+    rows.set(tab.id,tab)
+  })
+}
+
+/// The ids of the tabs still open, in the order they were opened.
+fn UserBrowserScreens::in_order(self : UserBrowserScreens, rows : Map[String,UserBrowserTab]) -> Array[String] {
+  let open : Array[String] = []
+  self.order.with_lock(fn(order) {
+    for id in order { if rows.contains(id) { open.push(id) } }
+  })
+  open
 }
 
 fn UserBrowserScreens::sleep_all_changed(self : UserBrowserScreens) -> Bool {
@@ -75,14 +108,10 @@ fn UserBrowserScreens::sleep_all_changed(self : UserBrowserScreens) -> Bool {
   changed
 }
 
-fn UserBrowserScreens::sleep_all(self : UserBrowserScreens) -> Unit {
-  let _ = self.sleep_all_changed()
-}
-
 fn UserBrowserScreens::save(self : UserBrowserScreens, data : String) -> Result[Unit,String] {
   let rows : Array[base_codec::Json] = []
   self.tabs.with_lock(fn(records) {
-    for id in records.keys() {
+    for id in self.in_order(records) {
       let tab = records[id]
       if tab.popup { continue }
       let fields = [input_word("id",id),input_word("title",tab.title),input_word("url",tab.url)]
@@ -100,7 +129,7 @@ fn UserBrowserScreens::save(self : UserBrowserScreens, data : String) -> Result[
 pub fn UserBrowserScreens::listed(self : UserBrowserScreens, views : ScreenViews) -> Array[base_codec::Json] {
   let rows : Array[base_codec::Json] = []
   self.tabs.with_lock(fn(records) {
-    for id in records.keys() {
+    for id in self.in_order(records) {
       let tab = records[id]
       let screen = "browser:"+id
       let title = public_browser_title(tab.title,tab.url)

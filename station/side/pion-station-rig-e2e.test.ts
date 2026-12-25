@@ -622,9 +622,10 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   const installedPionFront = join(app, "station", "stillfail-pion");
   copyFileSync(pionFrontBin, installedPionFront);
   chmodSync(installedPionFront, 0o755);
+  const nodeMain = process.env.STILLFAIL_ENGINE_MAIN || join(root, "station/src/main.ts");
   writeFileSync(
     join(app, "station", "main.js"),
-    `import ${JSON.stringify(pathToFileURL(join(root, "station/src/main.ts")).href)};\n`,
+    `import ${JSON.stringify(pathToFileURL(nodeMain).href)};\n`,
   );
   writeFileSync(join(app, "BUILD"), "9900\n");
 

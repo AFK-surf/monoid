@@ -1,0 +1,52 @@
+import "base_codec"
+
+/// Where one monoid.link chat stands, as this person's own AI says.
+#derive(Eq)
+pub struct TypedLinkRoom {
+  pub channel : String
+  pub waiting : ImmArray[String]
+  pub done : ImmArray[String]
+  pub open : ImmArray[String]
+  pub at : Int64
+  pub up_to : Int64
+  /// Where their AI's session is, and which; both "" where none is to open.
+  pub station : String
+  pub session : String
+}
+
+#derive(Eq)
+pub struct TypedLinkRoomsView {
+  pub items : ImmArray[TypedLinkRoom]
+  pub head : BusJson
+}
+
+pub fn typed_link_rooms_from_base(j : base_codec::Json) -> TypedLinkRoomsView {
+  let rows = bitems(Some(j), "items")
+  let items : Array[TypedLinkRoom] = Array::with_capacity(rows.length())
+  for row in rows {
+    let r = Some(row)
+    let texts = fn(key : String) -> ImmArray[String] {
+      let out : Array[String] = []
+      for x in bitems(r, key) {
+        match x {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => ()
+        }
+      }
+      out.take_imm()
+    }
+    items.push(TypedLinkRoom::{
+      channel: btext(r, "channel"),
+      waiting: texts("waiting"),
+      done: texts("done"),
+      open: texts("open"),
+      at: bnumber(r, "at").to_int64(),
+      up_to: bnumber(r, "upTo").to_int64(),
+      station: btext(r, "station"),
+      session: btext(r, "session"),
+    })
+  }
+  TypedLinkRoomsView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
+}
+
+pub fn typed_link_rooms_same(a : TypedLinkRoomsView, b : TypedLinkRoomsView) -> Bool { a == b }

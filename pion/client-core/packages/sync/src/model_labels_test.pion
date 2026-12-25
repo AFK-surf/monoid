@@ -45,7 +45,9 @@ test "Qoder chat, list and profile use the session account without changing the 
   let peek = ch_topic(core, 13, "{\"topic\":\"chatPeek\",\"station\":\"ws/a\",\"session\":\"parent-1\"}")
   let mark = ch_topic(core, 14, "{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"sub-0\"}")
   co_must(cj_string(one, "summary") == Some("Qwen4-Max Extra high"), "picked preset summary")
-  co_must(base_codec::json_stringify(present::cj_at(one, "model")) == base_codec::json_stringify(s), "the editable preset keeps its model")
+  for k in ["model", "runtime", "effort", "fast", "tui", "speed", "context", "profile", "profiles"] {
+    co_must(base_codec::json_stringify(present::cj_at(present::cj_at(one, "model"), k)) == base_codec::json_stringify(present::cj_at(s, k)), "the editable preset keeps its model's " + k)
+  }
   co_must(text(row) == text(listed[0]) && text(peek) == text(listed[1]), "whole row and link preview follow their own accounts")
   co_must(cj_string(present::cj_at(present::cj_arr(mark, "agents")[0], "maker"), "id") == Some("kimi"), "Kimi row mark")
 

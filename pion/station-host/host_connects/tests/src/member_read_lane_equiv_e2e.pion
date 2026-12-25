@@ -18,7 +18,10 @@ import "station_sys"
 // drained and told, the asker's activity told the workspace), and the same change to every table of the store.
 // Times and generated ids are read as one (`eqv_norm`): the two stations run at different moments.
 
-let EQV_WAIT_MS : Int64 = 3000L
+let EQV_WAIT_MS : Int64 = 5000L
+
+// The longest a station's first count of its usage may take: a bound to fail at, never waited out.
+let EQV_COUNT_MS : Int64 = 30000L
 
 // Tables only a builder's or upkeep fiber's own thread writes, whenever it runs (`usage_counter`, Garden sync
 // home/turn metadata), and the transcripts' lengths the actor writes as the store lets it (put off while another
@@ -336,6 +339,7 @@ fn eqv_kind(m : host_mesh::PlaneMessage, tok : Int64, data : String) -> String {
     host_mesh::PlaneMessage::Watch(_) => "watch"
     host_mesh::PlaneMessage::WatchRostersLatch(_) => "watch"
     host_mesh::PlaneMessage::WatchMemberAuthority(_) => "watch"
+    host_mesh::PlaneMessage::WatchSlots(_) => "watch"
     host_mesh::PlaneMessage::WatchSaid(_) => "watch"
     host_mesh::PlaneMessage::Own(what) => "own " + eqv_clean(what, data)
     host_mesh::PlaneMessage::Fanout(a, b, _, _) => "fanout " + a + " " + eqv_clean(b, data)
@@ -363,7 +367,7 @@ fn eqv_gate_sqls() -> Array[String] {
 // route of these globs may run other reads there, no other may (`*` a part; `zz-none` the case's action no route has,
 // answered by the actor's `thread_named`).
 fn eqv_actor_reads() -> Array[String] {
-  ["/status", "/preset-projects", "/progress", "/inbox-state", "/scheduling/replay-samples", "/sessions/*/skills", "/workspace-settings", "/threads/*/zz-none"]
+  ["/status", "/preset-projects", "/progress", "/reply-suggest", "/inbox-state", "/scheduling/replay-samples", "/sessions/*/skills", "/workspace-settings", "/threads/*/zz-none"]
 }
 
 fn eqv_glob(glob : String, path : String) -> Bool {
@@ -418,6 +422,47 @@ fn eqv_actor_prints(data : String) -> String {
     Some(l) => match base_codec::json_get(l.status_json(), "actorReadPrints") { Some(j) => base_codec::json_stringify(j); None => "" }
     None => ""
   }
+}
+
+// Waits until the station's first count of its usage since it started is over: `GET /usage` says `reading` until then,
+// and its counter's own thread ends it at any moment after the start, so two stations asked before it may answer
+// otherwise. Asked again as each answer comes, before anything the accounts hold.
+fn eqv_usage_counted(mq : host_mesh::MemberQueue, mq_wid : Int64, plane : host_mesh::PlaneInbox) -> Result[Unit, String] {
+  let deadline = clock_monotonic_us() + EQV_COUNT_MS * 1000L
+  let mut tok = 1000L
+  while clock_monotonic_us() < deadline {
+    tok += 1L
+    let _ = mq.put(host_mesh::MemberNote::Asked(host_mesh::MemberAsk::new(mrl_viewer(), "GET", "/usage", "{}", "", tok, plane)))
+    w7b_wake_mesh(mq_wid)
+    let answer_by = clock_monotonic_us() + EQV_WAIT_MS * 1000L
+    let mut answered = false
+    while !answered && clock_monotonic_us() < answer_by {
+      match plane.input.recv_timeout(200L) {
+        Ok(Some(host_mesh::PlaneMessage::Told(t, status, _, body))) if t == tok => {
+          answered = true
+          match base_codec::json_parse(body) {
+            Ok(j) if status == 200 => match base_codec::json_get(j, "reading") {
+              Some(Bool(false)) => return Ok(())
+              Some(Bool(true)) => {
+                // Back off before asking again so the read lane and usage counter are not spun dry.
+                let pause_by = clock_monotonic_us() + 50L * 1000L
+                while clock_monotonic_us() < pause_by && clock_monotonic_us() < deadline {
+                  let left_ms = (pause_by - clock_monotonic_us()) / 1000L
+                  if left_ms <= 0L { break }
+                  let _ = plane.input.recv_timeout(if left_ms < 50L { left_ms } else { 50L })
+                }
+              }
+              _ => return Err("GET /usage says no `reading`: " + body)
+            }
+            _ => return Err("GET /usage: " + status.to_string() + " " + body)
+          }
+        }
+        _ => ()
+      }
+    }
+    if !answered { return Err("GET /usage: no answer") }
+  }
+  Err("the first count of the usage is not over")
 }
 
 // One station's account of the asks, a line each.
@@ -480,6 +525,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err(name + ": missing MemberQueue") }
       let viewer = mrl_viewer()
+      if let Err(e) = eqv_usage_counted(mq, mq_wid, plane) { return Err(name + ": " + e) }
       let chk = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
       let lines : Array[String] = []
       let mut tok = 9000L
@@ -536,7 +582,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
               }
               let k = eqv_event_ids(eqv_unhandled(kind))
               // (the plane asked for rosters or registered startup watches (Watch, WatchRostersLatch,
-              // WatchMemberAuthority, WatchSaid) at its own time: no ask's doing)
+              // WatchMemberAuthority, WatchSlots, WatchSaid) at its own time: no ask's doing)
               if k != "roster" && k != "rosters" && k != "watch" { seen.push(k) }
               if k.starts_with("told ") || k.starts_with("more true") { done = true }
               if k.starts_with("streamed ") && path == "/events" { done = true }

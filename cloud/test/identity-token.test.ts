@@ -414,6 +414,14 @@ test("POST /v1/auth/identity-token mints scoped JWT for first-party sessions and
     const claims = await verifyIdentityJwt(h, body.identity_token as string, nonce, "lin");
     assert.equal(claims.name, "Name of lin");
 
+    // The same request again (its first answer lost on the way) is answered as well, and leaves no session behind.
+    const sessions = await sessionCount(h, tokens);
+    const again = await h.as(tokens)("POST", "/v1/auth/identity-token", { audience: "monoid.link", nonce });
+    assert.equal(again.status, 200);
+    const second = await verifyIdentityJwt(h, ((await again.json()) as IdentityResponse).identity_token, nonce, "lin");
+    assert.notEqual(second.jti, claims.jti);
+    assert.equal(await sessionCount(h, tokens), sessions);
+
     // Non-allowlisted audience and invalid nonces rejected with 400.
     for (const bad of [
       { audience: "evil.example", nonce },

@@ -1,17 +1,18 @@
 # host_sessions
 
-- Every decision of pion/sched this package makes goes through `sched_decide_with_plugins` or
-  `sched_decide_actor_soft` (scheduling_door.pion), and `scheduling_signals_test.pion` refuses any other
-  `sched_core::decide_json`. Off the sessions actor (a wait pool's or `connect_pool`'s thread) the workspace's schedule
-  plugins are loaded on that thread for the decision alone (`sched_plugins_load`, once for every ask of one placement)
-  and let go after it (`sched_plugins_done`). On the sessions actor (`account_route_sched.pion`,
-  `session_admit_sched.pion`) no plugin runs, however well compiled: one spending its fuel would stall the actor. There
-  the plugins' schedule signals alone are read, from memory.
+- Every decision of pion/sched goes through `sched_decide_with_plugins`, `sched_decide_read` or `sched_decide_actor_soft`
+  (scheduling_door.pion; `host_static_guards` refuses others). Off the sessions actor (a wait pool's or
+  `connect_pool`'s thread) the workspace's schedule plugins are loaded on it for the decision alone
+  (`sched_plugins_load`, once a placement) and let go after (`sched_plugins_done`). On the sessions actor
+  (`account_route_sched.pion`, `session_admit_sched.pion`) no plugin runs (its fuel would stall the actor): only the
+  plugins' schedule signals are read, from memory.
 - A world a member gave (`/scheduling/explain` or `/simulate` with `world`) is decided with no schedule signal, so the
-  same input gives the same bytes on every end; only a world of the stations as they are now reads them.
+  same input gives the same bytes everywhere; only a live world reads them.
 - With no policy kept, or one kept off (`SchedPolicy::by_default`), `GET /scheduling/policy` and a live
-  `/scheduling/explain` or `/simulate` say the default the stations compile to now (scheduling_default.pion): it is
-  shown and explained, never kept, synced or enforced, so what places chats and picks accounts stays as it was.
+  `/scheduling/explain` or `/simulate` say the default compiled now (scheduling_default.pion): shown and explained, never kept,
+  synced or enforced.
+- An agent changes no policy: `scheduling_policy` keeps a proposal, written only as an owner or admin confirms its card,
+  judged at the press, in the transaction closing the card (`scheduling_proposals.pion`). Nothing else closes it.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
 - Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
@@ -109,13 +110,13 @@
   each: nothing but `usage_totals` tells of one recorded and not said, and no later pass names it. So a stop begins no
   other session's, and the first pass of a process, or the one after a failed pass or save, says those left
   (`unsaved_sessions`).
-- `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
-  holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
-- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
-  `message`, host_mesh `member_once_store.pion`): a keep that fails rolls the message back. The actor reads the table
-  before any member is served (`OnceBook::recover`) and takes no message's key while it cannot; Node's
-  `<data>/run/kept-sends.json` is written once as it hands over, before handover.json, never as a message is kept: a file
-  written later would be taken up again by the next process after it removed the first.
+- `sqlite_ffi` looks handles up with no lock: only the thread holding its `sql_db::Db` uses and closes a connection and
+  its statements (head of `station_sqlite.c`). Only `attach_brief` hands one to another thread.
+- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction, as long as its chat, never
+  let go by time (host_mesh `member_once_store.pion`): a device offline for days sends it again. Its key is looked for
+  there first; a failed read is a 503, a failed keep rolls it back. Node's `kept-sends.json` is written once as
+  it hands over, before handover.json, or it would be taken up again. Writes done elsewhere (`kept_writes`,
+  `write_receipts.pion`) are kept as begun first, ten minutes: no answer is unknown, never redone. No credential there.
 - A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).
 - The station's own words in a chat (a turn that failed or was cut off, an account changed or spent, a stop) are written
   through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
@@ -144,8 +145,8 @@
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
 - A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
-  turn, never a second way. A full move (files, jobs, needs) is only what someone chose. `POST /move` that says no
-  `files` stays full, as apps from before mean it. What light cannot carry (a job running, linked chats) is refused
-  with the full move offered, and nothing ever turns a light move into a full one by itself.
+  turn. A `POST /move` with no `files` is full for older apps. What light cannot carry is refused with the full move
+  offered, never turned into one. Auto-move caps never refuse it (it queues there), nor another move (`move_queue.pion`);
+  a stop naming a chat stops no other.
 - Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
   it serves. Why: a stop that hung on one said only `scope_join`.

@@ -91,11 +91,15 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     ReachShrunk => p.peer_exchanges_check(clock_now_ms(w)/1000L)
     ReachSaid => p.reach_heard(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
     Forward(request,to) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+    RigTried(ws,rig,asked) => p.rig_tried(ws,rig,asked,now,secs)
+    SendCloudFrame(frame) => p.handle_send_cloud_frame(frame,now,secs)
+    SetRigRevokeSink(ch) => p.handle_set_rig_revoke_sink(ch)
     DeviceAdmitDone(local,handle,why) => p.forward_device_admitted(local,handle,why,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
     Roster(ws,to) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
     Watch(to) => p.watchers.push(to)
     WatchRostersLatch(l) => p.roster_latches.push(l)
     WatchMemberAuthority(l) => p.members.authority.push(l)
+    WatchSlots(l) => p.net.bus.slot_watchers.push(l)
     WatchSaid(ch) => p.said_watchers.push(ch)
     Rosters(to) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
     Members(queue,wake) => p.install_members(queue,wake)
@@ -133,6 +137,9 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     }
     TakeRigAdd(ws, rig_id, rig_owner, signed_json, pin_json, reply) => {
       p.handle_take_rig_add(store, ws, rig_id, rig_owner, signed_json, pin_json, clock_now_ms(w) / 1000L, reply)
+    }
+    VerifyRigRevoke(ws, rig_id, signed_json, chain_json, heard_person, req_chain_genesis, reply) => {
+      p.handle_verify_rig_revoke(store, ws, rig_id, signed_json, chain_json, heard_person, req_chain_genesis, clock_now_ms(w) / 1000L, reply)
     }
     RigAddRecovery(op) => p.handle_rig_add_recovery(store, op, clock_now_ms(w) / 1000L)
     NetworkChanged => p.apply_congestion()
@@ -181,6 +188,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
               completion: None, once: None,
               cancel: host_runtime::CancelToken::new(),
               gone: AtomicInt::new(0),
+              came: MemberCame::now("local"),
             }
             if queue.put(MemberNote::Asked(ask)) {
               if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }

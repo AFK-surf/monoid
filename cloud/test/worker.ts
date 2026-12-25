@@ -323,6 +323,16 @@ export class LoginAttempt extends ProductionLoginAttempt {
   constructor(ctx: DurableObjectState, env: Env & { TEST_MAIL?: string }) {
     super(ctx, withTestMail(isolatedEnv(env)));
   }
+  /** The attempt as it is kept; put back as it was (an object ended before it wrote what it did), or gone (its alarm). */
+  stored() {
+    return this.ctx.storage.kv.get<object>("attempt");
+  }
+  put(attempt: object) {
+    this.ctx.storage.kv.put("attempt", attempt);
+  }
+  forget() {
+    this.ctx.storage.kv.delete("attempt");
+  }
 }
 
 /** Once a socket's close has been handled (since the last time this said so), on whichever object held it. */
@@ -1354,6 +1364,10 @@ export class Station extends ProductionStation {
       const { member: _m, memberWant: _w, ...rest } = ws.deserializeAttachment() as { member?: unknown; memberWant?: unknown };
       ws.serializeAttachment(rest);
     }
+  }
+  /** Batch-calls the real `rigRevokePut` in one DO RPC so cap tests do not pay 512 serial Miniflare RPC roundtrips. */
+  seedRigRevokes(entries: Parameters<ProductionStation["rigRevokePut"]>[0][]) {
+    return entries.map((e) => this.rigRevokePut(e));
   }
 }
 

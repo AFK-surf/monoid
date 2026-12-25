@@ -199,11 +199,14 @@ fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String)
   guard item.may_move && item.station == r.station && item.session == r.session && item.offline is None && item.moving is None else { return None }
   let targets = src.topic("stationMove", chat_move_params(r.station)).get()
   guard !targets.kept() && targets.error is None else { return None }
+  guard sfbase::station_move_of(targets.value) is Some(shown) else { return None }
   let ws = settings::workspace_of(r.station)
-  for target in sfbase::move_targets_of(targets.value) {
+  for target in shown.targets.items {
     let id = target.station
     if id != "" && ws + "/" + id == address {
-      return Some((item, id, target.why))
+      // (one press moves a chat light alone: from a station too old for that, why instead)
+      let why = if target.why == "" && shown.full_only { sf::t("web-pages.stations.move.fullOnly") } else { target.why }
+      return Some((item, id, why))
     }
   }
   None

@@ -159,6 +159,7 @@ const SAID = [
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/sessions.ts", sessionRoutes, [
     String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
+    String.raw`method: "POST", pattern: /^\/changed\/sessions$/, handle: (r) => changed(read, r, "sessions", sessionsOf(r), "key")`,
     // (`?archived=0`: the live chats' threads alone, what the core lists first)
     '...(param(r, "archived") === "0" ? { archived: false } : {}),',
   ]],
@@ -246,6 +247,23 @@ const SAID = [
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
   ["cloud/src/index.ts", indexTs, ['if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);', 'if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);']],
+  // A sign-in another app of the person's approves: what the cloud reads and answers, and what the core sends and goes
+  // by. (Held by both sources alone: the core does it on still.fail's and monoid's own clouds only, never a loopback.)
+  ["cloud/src/index.ts", indexTs, ['body.handover === true', '(path === "/v1/auth/device/approve" || path === "/v1/auth/device/approve/revoke") && request.method === "POST"', "if (!validSecret(body.id) || !validSecret(body.code_challenge))", 'const claims = token ? await verifyToken(env, token, "refresh") : null;']],
+  ["cloud/src/login.ts", loginTs, ["...(handover ? { handover } : {}),", 'reply({ error: "login_gone" }, 410)', 'reply({ error: "not_approver" }, 403)', 'reply({ error: "already_used" }, 409)', 'reply({ error: "login_cancelled" }, 409)', "reply({ approved: true, expires_at: attempt.expires })", "reply({ revoked: true })", "reply({ pending: true }, 202)"]],
+  ["pion/client-core/packages/sync/src/cloud_handover.pion", read("pion/client-core/packages/sync/src/cloud_handover.pion"), [
+    '"/v1/auth/device", None, [\n    ("id", base_codec::json_str(id)),\n    ("code_challenge", base_codec::json_str(challenge)),\n    ("name", base_codec::json_str(name)),\n    ("handover", base_codec::json_bool(true)),',
+    '"/v1/auth/device/token", None, [("id", base_codec::json_str(id)), ("code_verifier", base_codec::json_str(verifier))]',
+    '"/v1/auth/device/cancel", None, [("id", base_codec::json_str(id)), ("code_verifier", base_codec::json_str(verifier))]',
+    'if revoke { "/v1/auth/device/approve/revoke" } else { "/v1/auth/device/approve" }',
+    'path, Some(refresh), [("id", base_codec::json_str(id)), ("code_challenge", base_codec::json_str(challenge))]',
+    'if revoke { "revoked" } else { "approved" }',
+    'j_opt_int64(j, "expires_at")',
+    '(403, "not_approver")',
+    '(409, "already_used")',
+    '(409, "login_cancelled")',
+    "resp.status == 202",
+  ]],
   ["cloud/src/account.ts", accountTs, ['if (all && (!session || session.refreshHash !== hash)) return denied();', 'return reply({ revoked: true, scope: all ? "account" : "session" });', 'await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");', 'if (!session || !data) return outcome(denied(), "no_session"', "if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401), "reused"', "session.retry = {"]],
   ["cloud/src/password.ts", passwordTs, [
     'a && typeof a.email === "string" && a.email.includes("@") && typeof a.password === "string" && a.password.length >= 12 && (a.name === undefined || typeof a.name === "string")',
@@ -499,6 +517,8 @@ class Loopback {
     // (a station a tidy's moves are asked of: thread -> the folder it was put in and whether locked; off for every other
     // test)
     this.projectChats = null;
+    this.linkRooms = [];
+    this.linkAsks = []; // what was asked for a monoid.link chat's AI: [path, body]
     // (a station keeping folders, its PROJECTS.jsonl: `features` says "projects"; off for every other test)
     this.projectFolders = null;
     this.projectsOld = false;
@@ -990,6 +1010,17 @@ class Loopback {
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
     if (method === "GET" && p === "/sidebar-order") return this.#json(res, 200, { orders: {} }, headers);
     if (method === "GET" && p === "/ws-records") return this.#json(res, 200, { rev: 0, viewer: "", rows: [] }, headers);
+    if (method === "GET" && p === "/link/rooms") return this.#json(res, 200, { ok: true, rooms: this.linkRooms }, headers);
+    // (an AI for a monoid.link chat: host_sessions' `link_routes`, what each has to say)
+    if (method === "POST" && (p === "/link/rooms" || p === "/link/rooms/enter" || p === "/link/rooms/cancel")) {
+      const body = JSON.parse(raw);
+      const fine = /^[0-9A-Za-z-]{8,64}$/.test(body.request) && (p.endsWith("/cancel") || (p.endsWith("/enter") ? typeof body.token === "string" && body.token !== ""
+        : ["inviter", "guest"].includes(body.role) && typeof body.task === "string" && typeof body.inviterName === "string" && typeof body.session?.runtime === "string"));
+      if (!fine || !req.headers["idempotency-key"]) return this.#refuse(res, `POST ${p}: not what a station takes`, 400, "bad_request");
+      this.linkAsks.push([p, body]);
+      if (p.endsWith("/enter")) return this.#json(res, 410, { error: "the invite is used", errorCode: { key: "station.refused.link.invite" } }, headers);
+      return this.#json(res, 200, { ok: true, request: body.request }, headers);
+    }
     if (method === "POST" && p === "/copies/compact") {
       if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
       return this.#json(res, 202, { accepted: true }, headers);
@@ -1090,20 +1121,21 @@ class Loopback {
       }
     }
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
-    if (this.history && method === "POST" && p === "/changed/threads") {
+    if (this.history && method === "POST" && (p === "/changed/threads" || p === "/changed/sessions")) {
+      const list = p === "/changed/threads" ? "threads" : "sessions";
       const read = async (_request, _op, { held, id }) => {
-        const order = this.history.threads.map(row => row[id]);
-        const rows = this.history.threads.filter(row => held[row[id]] !== rowDigest(row));
+        const order = this.history[list].map(row => row[id]);
+        const rows = this.history[list].filter(row => held[row[id]] !== rowDigest(row));
         return stationJson(200, JSON.stringify({ order, rows }));
       };
       const request = { method, path: p, headers: req.headers, body: Buffer.from(raw), query: [], lang: "en" };
-      changed(read, request, "threads", {}, "id").then(answer => {
+      changed(read, request, list, {}, list === "threads" ? "id" : "key").then(answer => {
         res.writeHead(answer.status, { ...headers, ...answer.headers });
         res.end(answer.body);
       }, err => res.destroy(err));
       return;
     }
-    if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, [], headers);
+    if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, this.history.sessions, headers);
     if (this.history && method === "POST" && p === "/batch") {
       const { gets } = JSON.parse(raw);
       const reply = this.history.answer(gets, req.headers);
@@ -1158,6 +1190,12 @@ class Loopback {
     }
     // what may be said next (pion/station-host member_suggest.pion)
     if (method === "POST" && p === "/threads/1/suggest") return this.#json(res, 200, { items: ["Go ahead"] }, headers);
+    if (method === "GET" && p === "/suggest/preference") return this.#json(res, 200, { available: true, enabled: true }, headers);
+    if (method === "PUT" && p === "/suggest/preference") {
+      const body = JSON.parse(raw);
+      if (typeof body.enabled !== "boolean") return this.#refuse(res, `PUT /suggest/preference: ${raw}`, 400, "bad_request");
+      return this.#json(res, 200, { available: true, enabled: body.enabled }, headers);
+    }
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
       try {
@@ -2091,6 +2129,100 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
   }
 });
 
+test("live contract: where a monoid.link chat stands is read as it shows, and again as the station tells of a change", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  const status = (waiting, upTo) => ({ waiting: [waiting], done: [], open: [], at: 1700000000000 + upTo, upTo });
+  // (one not entered has no channel yet, one its AI said nothing of has no status)
+  station.linkRooms = [
+    { session: "s-1", request: "req-0001", channel: "c-1", status: status("要不要留旧数据", 3) },
+    { room: "r-2", channel: "", status: status("不该出现", 1) },
+    { room: "r-3", channel: "c-3" },
+  ];
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-link-rooms-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "link rooms" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    core.send({ id: 9, subscribe: { topic: "workspace", workspace: WS } });
+    await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.name === "Contract Workspace", "the workspace");
+    assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
+    // (shown once the core has its stream open, as its first `/station-marks` read says: a read begun before is read
+    // again as the stream opens, and may still be out as the change below is told)
+    await station.heard((e) => e.method === "GET" && e.path === "/station-marks");
+    const asked = () => station.seen.filter((e) => e.method === "GET" && e.path === "/link/rooms").length;
+    assert.equal(asked(), 0, "nothing shows them: not read");
+    core.send({ id: 10, subscribe: { topic: "linkRooms", workspace: WS } });
+    const first = await core.waitFor((m) => m.id === 10 && m.value?.items?.length > 0, "the chats as first read");
+    assert.deepEqual(first.value.items, [{ channel: "c-1", ...status("要不要留旧数据", 3), station: `${WS}/${STATION_ID}`, session: "s-1" }]);
+    const before = asked();
+    station.linkRooms[0].status = status("哪天切过去", 5);
+    station.pushSse("link_rooms", {}, "rc.0");
+    await core.waitFor((m) => m.id === 10 && JSON.stringify(m).includes("哪天切过去"), "the chats read again");
+    assert.equal(asked(), before + 1, "read once for one change");
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: an AI for a monoid.link chat is asked of the station a new chat goes to, and what it says comes back as it is", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.projectFolders = {}; // (its overview and its account said whole: one that is not is of a station too old)
+  station.stationProfiles = [{
+    id: "p1", name: "Work", email: "lin@example.com", runtime: "claude", runtimes: ["claude"], models: ["claude-opus-5-5"], access: { kind: "subscription", key: "" },
+    home: "/h/1", homeExists: true, env: [], usedBy: [], loginCommand: "claude", check: { state: "ok", detail: "", checkedAt: 1700000000000 },
+  }];
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-link-ask-"));
+  signedIn(dataDir, station);
+  let core = new Core(dataDir, "");
+  const state = { step: "keep the roster" };
+  try {
+    // (the workspace and its station kept from before, so the station attached is the workspace's by its name)
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dataDir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dataDir, station.origin);
+    onAbort(t, core, station, state);
+    state.step = "link ask";
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    core.send({ id: 9, subscribe: { topic: "workspace", workspace: WS } });
+    await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.stations?.length === 1, "the workspace's stations");
+    assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
+    core.send({ id: 10, subscribe: { topic: "newChat", scope: WS } });
+    await core.waitFor((m) => m.id === 10 && JSON.stringify(viewOf(core, 10) ?? null).includes("claude-opus-5-5"), "what a new chat can run on");
+    const ask = (id, action, more) => core.call(id, "linkRoom.ask", { workspace: WS, action, request: "req-0001", ...more });
+    const made = await ask(3, "prepare", { role: "guest", task: "Plan the trip", inviterName: "Lin", again: false });
+    assert.deepEqual(made.ok, { status: 200, body: { ok: true, request: "req-0001" }, ai: "Claude Code" }, JSON.stringify(made));
+    const entered = await ask(4, "enter", { token: "invite-1" });
+    assert.equal(entered.ok?.status, 410);
+    assert.equal(entered.ok.body.errorCode.key, "station.refused.link.invite");
+    assert.equal((await ask(5, "cancel", {})).ok?.status, 200);
+    assert.deepEqual(station.linkAsks.map(([p]) => p), ["/link/rooms", "/link/rooms/enter", "/link/rooms/cancel"]);
+    assert.equal(station.linkAsks[0][1].session.model, "claude-opus-5-5");
+    assert.ok(!JSON.stringify(core.messages).includes("invite-1"), "the invite is said by nobody again");
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 const WS_COMPANY = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
 
 /// What subscription `id` holds now, its whole values and the plain changes said after them (`set`, `append`, `remove`)
@@ -2288,7 +2420,7 @@ function readAccountDb(dir, read) {
   try { return read(db); } finally { db.close(); }
 }
 
-test("live contract: POST /changed/threads sends the held digests and applies only the changed rows after missed events", { timeout: 20_000 }, async t => {
+test("live contract: POST /changed/threads and /changed/sessions send the held digests and apply only the changed rows after missed events", { timeout: 20_000 }, async t => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-threads-"));
@@ -2306,10 +2438,14 @@ test("live contract: POST /changed/threads sends the held digests and applies on
       db.close();
     }
     const first = [1, 2, 3].map(id => ({ id, title: `讨论 ${id}`, last: 1, sortAt: 1700000000000 + id }));
+    const agents = ["a", "b", "c"].map((key, i) => ({ key, title: `会话 ${key}`, runtime: "claude", lastActiveAt: 1700000000000 + i }));
     station.history = {
       threads: first,
+      sessions: agents,
       answer(gets) {
         const answers = gets.map(get => {
+          const key = /^\/sessions\/([a-d])\?turns=0&jobs=now$/.exec(get)?.[1];
+          if (key) return { status: 200, body: { key, turns: [], threads: [] } };
           const thread = Number(/^\/threads\/(\d+)\/entries/.exec(get)?.[1]);
           assert.ok(thread > 0, get);
           return { status: 200, body: { last: 1, entries: [{ thread, n: 1, kind: "message", text: "Hello" }] } };
@@ -2329,7 +2465,11 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
     assert.equal(initial.url.search, "?archived=0&page=", "the live chats' threads first, a page at a time");
     await station.heard(e => e.path === "/batch");
-    state.step = "read changed threads after a gap";
+    const ofSessions = e => e.path === "/sessions" || e.path === "/changed/sessions";
+    const firstSessions = await station.heard(ofSessions);
+    assert.equal(`${firstSessions.method} ${firstSessions.path}`, "GET /sessions");
+    state.step = "read changed threads and sessions after a gap";
+    station.history.sessions = [{ key: "d", title: "New", runtime: "claude" }, { ...agents[1], title: "Updated" }, agents[0]];
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
     station.pushSse("missed", {});
     const ask = await station.heard(e => list(e) && e !== initial);
@@ -2339,12 +2479,22 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     assert.equal(ask.headers["content-type"], "application/json");
     assert.equal(ask.headers["idempotency-key"], undefined);
     assert.deepEqual(JSON.parse(ask.raw), { held: Object.fromEntries(first.map(row => [row.id, rowDigest(row)])) });
+    const askSessions = await station.heard(e => ofSessions(e) && e !== firstSessions);
+    assert.equal(`${askSessions.method} ${askSessions.path}${askSessions.url.search}`, "POST /changed/sessions");
+    assert.equal(askSessions.headers[STATION.readsHeader], "1");
+    assert.equal(askSessions.headers["content-type"], "application/json");
+    assert.equal(askSessions.headers["idempotency-key"], undefined);
+    assert.deepEqual(JSON.parse(askSessions.raw), { held: Object.fromEntries(agents.map(row => [row.key, rowDigest(row)])) });
     // Only the committed delta can start a history read for thread 4.
     state.step = "the new thread is listed";
     await station.heard(e => e.path === "/batch" && JSON.parse(e.raw).gets.some(g => g.startsWith("/threads/4/entries")));
     core.proc.stdin.end();
     await core.exited;
     assert.deepEqual(station.seen.filter(list), [initial, ask]);
+    assert.deepEqual(station.seen.filter(ofSessions), [firstSessions, askSessions]);
+    assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT key, listed, summary FROM session WHERE station=? ORDER BY listed DESC, ord, key")
+      .all(ok.station).map(row => [row.key, row.listed, JSON.parse(row.summary).title])),
+      [["d", 1, "New"], ["b", 1, "Updated"], ["a", 1, "会话 a"], ["c", 0, "会话 c"]]);
     assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT id, listed, json FROM thread WHERE station=? ORDER BY id")
       .all(ok.station).map(row => [row.id, row.listed, JSON.parse(row.json).title])),
       [[1, 1, "讨论 1"], [2, 1, "Updated"], [3, 0, "讨论 3"], [4, 1, "New"]]);

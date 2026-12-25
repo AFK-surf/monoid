@@ -1,0 +1,55 @@
+[package]
+name = "sflink_native"
+version = "0.1.0"
+
+[dependencies]
+codec = { workspace = true }
+collections = { workspace = true }
+core_bus = { workspace = true }
+hostapi = { workspace = true }
+link_core = { workspace = true }
+link_keystore = { workspace = true }
+link_runtime = { workspace = true }
+link_transport = { workspace = true }
+link_ui = { workspace = true }
+settings = { path = "../settings" }
+sf = { workspace = true }
+sfbase = { path = "../sfbase" }
+sfpages = { path = "../sfpages" }
+signals = { workspace = true }
+ui = { workspace = true }
+view = { workspace = true }
+
+[dev-dependencies]
+sf_assets_native = { workspace = true }
+sfapp = { path = "../sfapp" }
+sfapp_assets_native = { path = "../sfapp_assets_native" }
+sffixture = { path = "../sffixture" }
+
+[targets]
+"src/native.pion" = ["macos", "linux", "windows", "ios", "android"]
+"src/stub.pion" = ["wasm"]
+
+[link.macos]
+c_sources = ["native/sflink_data_dir.c"]
+cc_flags = ["-O2"]
+libs = ["pthread"]
+
+[link.ios]
+c_sources = ["native/sflink_data_dir.c"]
+cc_flags = ["-O2"]
+libs = ["pthread"]
+
+[link.linux]
+c_sources = ["native/sflink_data_dir.c"]
+cc_flags = ["-O2"]
+libs = ["pthread"]
+
+[link.android]
+c_sources = ["native/sflink_data_dir.c"]
+cc_flags = ["-O2", "-fPIC"]
+
+[link.windows]
+c_sources = ["native/sflink_data_dir.c"]
+cc_flags = ["-O2", "-D_CRT_SECURE_NO_WARNINGS"]
+libs = ["kernel32"]

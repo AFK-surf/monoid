@@ -5,6 +5,7 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
@@ -91,9 +92,14 @@ fn handoff_chat_commit_source_db_deltas(
       Ok(None) => ()
     }
     let ws_col = sql_db::row_val(srow, "ws")
+    let vault_owners = match station_store::session_vault_owners_json(t, key) {
+      Ok(Some(v)) => base_codec::json_str(v)
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e.message)
+    }
     match t.run(
-      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",
-      [base_codec::json_str(key), base_codec::json_str(to), ws_col, sql_db::int64_to_json(thread_a), sql_db::int64_to_json(thread_b), sql_db::int64_to_json(now_ms)],
+      "INSERT INTO handed_over(session, station, ws, thread, there, at, vault_owners) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6, vault_owners=COALESCE(?7, handed_over.vault_owners)",
+      [base_codec::json_str(key), base_codec::json_str(to), ws_col, sql_db::int64_to_json(thread_a), sql_db::int64_to_json(thread_b), sql_db::int64_to_json(now_ms), vault_owners],
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -178,6 +184,31 @@ fn handoff_chat_emit_moved_event(
   ])
 }
 
+/// Actor handler for `Request::NativeChatHandoffStage`. Ignores stale tokens so an older attempt
+/// never overwrites the live stage or pushes spurious `session` events.
+fn handle_native_chat_handoff_stage(owner : TurnOwner, key : String, token : Int64, st : HandoffStage) -> Unit {
+  if owner.failover.handoff_in_flight.get(key) != Some(token) { return }
+  owner.failover.handoff_stages.set(key, st)
+  publish_handoff_stage(owner.data, key, st)
+  told_rows(owner, [comma_session_row(key)])
+}
+
+/// Clears a live handoff stage and emits one `session` event when a stage was actually present.
+/// When `token` is given, refuses to wipe a newer in-flight token's stage.
+fn clear_handoff_stage(owner : TurnOwner, key : String, token~ : Option[Int64] = None) -> Unit {
+  match token {
+    Some(t) => match owner.failover.handoff_in_flight.get(key) {
+      Some(live) if live != t => return
+      _ => ()
+    }
+    None => ()
+  }
+  let had = owner.failover.handoff_stages.contains(key)
+  let _ = owner.failover.handoff_stages.remove(key)
+  clear_handoff_stage_for(owner.data, key)
+  if had { told_rows(owner, [comma_session_row(key)]) }
+}
+
 /// Sessions-actor handler for `Request::NativeChatHandoffPrepared` (Fence 2 commit + Phase 3 activate submit).
 fn handle_native_chat_handoff_prepared(
   w : World,
@@ -192,6 +223,7 @@ fn handle_native_chat_handoff_prepared(
   if owner.failover.handoff_in_flight.get(outcome.key) != Some(outcome.token) {
     if owner.failover.handoff_in_flight.get(outcome.key).is_none() {
       let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+      clear_handoff_stage(owner, outcome.key)
     }
     handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
     match outcome.pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
@@ -209,6 +241,7 @@ fn handle_native_chat_handoff_prepared(
   let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
   let fail_cleanup = fn(err : String, retain : Bool) -> Unit {
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
     if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
     handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
     match outcome.pending_reply {
@@ -239,7 +272,7 @@ fn handle_native_chat_handoff_prepared(
             Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
             ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
             data=data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live,
-            fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner),
+            fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner), owe=true,
           )
           if !retain {
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
@@ -288,9 +321,9 @@ fn handle_native_chat_handoff_prepared(
       return
     }
   }
+  link_left(owner, outcome.key, "moved", now_ms)
   if outcome.turn != "" {
-    engine.app.gen().counters.now = now_ms.to_double()
-    if engine.end_turn(outcome.turn, "aborted", base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }
+    engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str("other: handed_off"), now_ms)
   }
   let out_file = handoff_out_path(data, outcome.key)
   let de_json = base_codec::json_stringify(base_codec::json_arr(delta_entries))
@@ -323,10 +356,28 @@ fn handle_native_chat_handoff_prepared(
     None => ()
   }
   // The source CAS is the commit point. Activation after it is recoverable,
-  // including when the pool is full. Only a manual move waits for that phase.
+  // including when the pool is full. Keep stage at `activating` across the
+  // post-Fence-2 409 window until ActivateDone(ok=true) or recovery clears it.
+  // Member UI handoffs return 202 immediately; ManualMove waits for activation.
+  let prev_total = match owner.failover.handoff_stages.get(outcome.key) {
+    Some(prev) => prev.total
+    None => 0
+  }
+  handle_native_chat_handoff_stage(owner, outcome.key, outcome.token, HandoffStage::{ stage: "activating", done: prev_total, total: prev_total, to_name: outcome.to_name })
+  let activating_body = fn() -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)), ("activating", base_codec::json_bool(true)),
+      ("station", base_codec::json_str(outcome.to)), ("session", base_codec::json_str(outcome.key)),
+      ("link", base_codec::json_str(outcome.target_link)),
+      ("handoffId", base_codec::json_str(outcome.handoff_id)),
+    ]))
+  }
   let manual : Option[HandoffWaiter] = match outcome.pending_reply {
     Some(ManualMove(p)) => Some(HandoffWaiter::Http(p))
-    Some(MemberHandoff(a)) => Some(HandoffWaiter::Member(a))
+    Some(MemberHandoff(a)) => {
+      a.answer(202, "application/json", activating_body())
+      None
+    }
     Some(done) => {
       let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.key,outcome.target_link,outcome.handoff_id))
       None
@@ -336,13 +387,7 @@ fn handle_native_chat_handoff_prepared(
   let send_activating_202 = fn() -> Unit {
     match manual {
       Some(done) => {
-        let body = base_codec::json_stringify(base_codec::json_obj([
-          ("ok", base_codec::json_bool(true)), ("activating", base_codec::json_bool(true)),
-          ("station", base_codec::json_str(outcome.to)), ("session", base_codec::json_str(outcome.key)),
-          ("link", base_codec::json_str(outcome.target_link)),
-          ("handoffId", base_codec::json_str(outcome.handoff_id)),
-        ]))
-        let _ = done.send(reply(202, body))
+        let _ = done.send(reply(202, activating_body()))
       }
       None => ()
     }
@@ -415,10 +460,13 @@ fn handle_native_chat_activate_done(
   ok : Bool,
   pending_reply : Option[HandoffWaiter],
   token : Int64,
+  passwords~ : Option[host_passwords::PasswordsService] = None,
+  devices~ : Option[host_devices::DevicesService] = None,
 ) -> Unit {
   if owner.failover.handoff_in_flight.get(key) != Some(token) {
     if owner.failover.handoff_in_flight.get(key).is_none() {
       let _ = owner.failover.handoff_active_jobs.remove(key)
+      clear_handoff_stage(owner, key)
     }
     handoff_batch_finished(Some(w), db, owner, key, token=Some(token))
     match pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
@@ -430,10 +478,12 @@ fn handle_native_chat_activate_done(
     None => ""
   }
   if ok {
+    clear_handoff_stage(owner, key, token=Some(token))
     let now_ms = owner.wall_ms(w)
     let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
     abandon_waiting(owner, key)
     detach_warm_for_retry(owner, key)
+    revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
     handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
     told_rows(owner, [comma_session_row(key)])
     let _ = station_sys::unlink(handoff_out_path(data, key))

@@ -70,3 +70,15 @@ test "same or unknown boot keeps following a recent update" (w : World) {
     close_follow_fixture(u)
   }
 }
+
+test "FOLLOW_LOOK_MS polls active updates at 200ms" (w : World) {
+  debug_assert(FOLLOW_LOOK_MS == 200L, "FOLLOW_LOOK_MS")
+  let u = follow_fixture(w, Some("boot-same"), None)
+  u.follow_started(w, current_boot_id=Some("boot-same"))
+  let before = clock_now_ms(w)
+  u.look_follow(w)
+  let after = clock_now_ms(w)
+  debug_assert(u.following is Some(_), "still following")
+  debug_assert(u.follow_at >= before + 200L && u.follow_at <= after + 200L, "follow_at scheduled at now + 200ms")
+  close_follow_fixture(u)
+}

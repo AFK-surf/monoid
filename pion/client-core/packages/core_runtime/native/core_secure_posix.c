@@ -1460,6 +1460,10 @@ static cs_job *job_for(cs_op op, int64_t id, const char *name, const char *key, 
 void pion_core_secure_get(int64_t id, const char *key, int64_t key_len, int32_t user, const char *reason, int64_t reason_len) {
   (void)reason;
   (void)reason_len;
+  if (user == CS_USER_STRICT) {
+    pion_core_secure_strict_can(id);
+    return;
+  }
   cs_job *j = job_for(CS_GET, id, "secure.get", key, key_len);
   if (!j) return;
   j->user = user != 0;
@@ -1476,6 +1480,10 @@ void pion_core_secure_get_many(int64_t id, const char *keys, int64_t keys_len, i
     return;
   }
   free(split);
+  if (user == CS_USER_STRICT) {
+    pion_core_secure_strict_can(id);
+    return;
+  }
   cs_job *j = job_for(CS_GET_MANY, id, "secure.getMany", NULL, 0);
   if (!j) return;
   size_t n = keys && keys_len > 0 ? (size_t)keys_len : 0;
@@ -1530,6 +1538,15 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
   const char *no = refused();
   cs_answer(cs_now_gen(), id, no ? NULL : "{}", no, NULL, 0, 0);
 }
+
+// (nothing here asks the person)
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) {
+  (void)reason;
+  (void)reason_len;
+  pion_core_secure_strict_can(id);
+}
+
+void pion_core_secure_strict_can(int64_t id) { cs_answer(cs_now_gen(), id, NULL, "no_device_lock", NULL, 0, 0); }
 
 // kept.read, listen.* and picked.* (core_app_calls.h): linux_core.c's, a saved file read on the core's thread.
 #include "core_app_calls.h"

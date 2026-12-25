@@ -122,15 +122,18 @@ test "parity(store): version guards, threads/entries/edits/reads, autoincrement,
   }
 
   // Reads move forward only.
-  stp_assert(store.set_read("ann@x", t1, 5L, 1010L).is_ok(), "set_read 5")
-  stp_assert(store.set_read("ann@x", t1, 2L, 1020L).is_ok(), "set_read 2 (regression ignored)")
+  let marks = open_member_events(scratch("store-core-reads"), db, None)
+  for n in [5, 2] {
+    let said = put_read_mark(db, marks, "ann@x", "w1", sql_db::int64_to_json(t1), base_codec::json_obj([("n", base_codec::json_int(n))]), base_codec::json_int(1010))
+    stp_assert(said.status == 200 && said.body.to_string().contains("5"), "read mark " + n.to_string() + " kept at 5")
+  }
   match db.first("SELECT n FROM reads WHERE viewer='ann@x' AND thread=?1", [sql_db::int64_to_json(t1)]) {
     Ok(Some(r)) => stp_assert(int_column(r, "n") == 5L, "reads move forward only")
     _ => panic("missing read row")
   }
 
   // Default hidden unhides automatically when a card is posted (default_hidden_asked trigger).
-  stp_assert(store.set_default_hidden(t1, true) is Ok(true), "set_default_hidden true")
+  stp_assert(db.run("UPDATE threads SET default_hidden=1 WHERE id=?1", [sql_db::int64_to_json(t1)]) is Ok(1), "hidden by default")
   let _ = store.insert_message(stp_msg(t1, "c.1", "agent", "s1", "Choose", 1030L, card=Some("{\"type\":\"options\",\"options\":[{\"label\":\"Go\"}]}")))
   match db.first("SELECT default_hidden FROM threads WHERE id=?1", [sql_db::int64_to_json(t1)]) {
     Ok(Some(r)) => stp_assert(int_column(r, "default_hidden") == 0L, "default_hidden_asked trigger cleared default_hidden")
@@ -260,10 +263,10 @@ test "parity(store): triggers (session_first recursive OFF/ON, pending_cards vs 
   }
 
   // Mute, keep, pin, and dismiss_card CRUD.
-  stp_assert(store.set_chat_muted("ann@x", t1, true).is_ok(), "mute")
+  stp_assert(db.run("INSERT INTO muted_chats(viewer,thread) VALUES('ann@x',?1)", [sql_db::int64_to_json(t1)]).is_ok(), "mute")
   stp_assert(store.set_chat_kept("ann@x", t1, true).is_ok(), "keep")
   stp_assert(store.set_pin("ann@x", "s1", true, 1050L).is_ok(), "pin")
-  stp_assert(store.dismiss_card("ann@x", t1, n_opt, 1051L).is_ok(), "dismiss_card")
+  stp_assert(db.run("INSERT INTO dismissed(viewer,thread,n,at) VALUES('ann@x',?1,?2,1051)", [sql_db::int64_to_json(t1), sql_db::int64_to_json(n_opt)]).is_ok(), "dismiss_card")
   stp_assert(db.first("SELECT 1 FROM muted_chats WHERE viewer='ann@x' AND thread=?1", [sql_db::int64_to_json(t1)]) is Ok(Some(_)), "muted row exists")
   stp_assert(db.first("SELECT 1 FROM kept_chats WHERE viewer='ann@x' AND thread=?1", [sql_db::int64_to_json(t1)]) is Ok(Some(_)), "kept row exists")
   stp_assert(db.first("SELECT 1 FROM pins WHERE viewer='ann@x' AND session='s1'", []) is Ok(Some(_)), "pin row exists")

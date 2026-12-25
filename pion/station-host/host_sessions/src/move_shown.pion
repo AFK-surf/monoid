@@ -63,7 +63,10 @@ struct ShowBroadcastState {
 pub struct MovingOut {
   // Lock chats first whenever both locks are needed.
   show_state : Mutex[ShowBroadcastState]
-  // By hand-over id, or `asked:<ws>` for the one chat a turn of that workspace was asked to move.
+  // One-chat moves waiting for their turn (move_queue.pion). Its lock is taken before any other here.
+  queued : Mutex[Array[QueuedMove]]
+  // By hand-over id, `asked:<ws>` for the one chat a turn of that workspace was asked to move, or `queued:<item>` for
+  // one waiting for its turn.
   chats : Mutex[Map[String,MovingChat]]
   // Nonzero while a MoveShown is pending. Reset before the actor reads the snapshot.
   told : AtomicInt
@@ -72,11 +75,13 @@ pub struct MovingOut {
   // Count under the chats lock. The actor can skip the lock when no chat has a deadline.
   pending : AtomicInt
   actor : Option[host_runtime::Mailbox[Request]]
+  // The hand-overs coming in here (`HandIns.in_index`).
+  coming : Mutex[host_upkeep::HandInIndex]
 }
 
 fn MovingOut::new(actor : Option[host_runtime::Mailbox[Request]] = None) -> MovingOut {
   let state = ShowBroadcastState::{next_seq:0L,in_publish:false,seen_in_publish:Map::new(),missed:[],replay:[]}
-  MovingOut::{show_state:Mutex::new(state),released:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor}
+  MovingOut::{queued:Mutex::new([]),show_state:Mutex::new(state),released:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor,coming:Mutex::new(host_upkeep::HandInIndex::new())}
 }
 
 fn MovingOut::start_show(self : MovingOut, c : MovingChat) -> Unit {
@@ -208,8 +213,13 @@ fn MovingOut::put(self : MovingOut, id : String, c : MovingChat) -> Unit {
 
 // A turn of `ws` accepted to move one chat (`sessions`, all that go with it) to station `to`.
 fn MovingOut::asked(self : MovingOut, ws : String, to : String, to_name : String, sessions : Array[String]) -> Unit {
+  self.asked_at("asked:" + ws,"begin",ws,to,to_name,sessions)
+}
+
+// As `asked`, kept by `key` and said at `stage` (one waiting for its turn: move_queue.pion).
+fn MovingOut::asked_at(self : MovingOut, key : String, stage : String, ws : String, to : String, to_name : String, sessions : Array[String]) -> Unit {
   if sessions.length() == 0 { return }
-  self.put("asked:" + ws,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:true,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:false,show_seq:0L,show_sent:false,stage:"begin",done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
+  self.put(key,MovingChat::{sessions:sessions,ws:ws,to:to,to_name:to_name,asked:true,switching:false,paused:false,paused_by:"",wake:Channel::new(1),held:false,show_seq:0L,show_sent:false,stage:stage,done:0L,total:0L,pending:false,told_ms:clock_monotonic_us() / 1000L})
 }
 
 // Hand-over `id` begun: it stands for the chat asked of its workspace where that has a session of its (never said back
@@ -397,7 +407,7 @@ fn MovingOut::chats_json(self : MovingOut, ws : String, stopping : Bool) -> Arra
         fields.push(("progress",base_codec::json_obj([("done",base_codec::json_int64(c.done)),("total",base_codec::json_int64(c.total)),("unit",base_codec::json_str("bytes"))])))
       }
       // (asked to stop: what has not gone yet stays here; one gone is shown there whatever)
-      if stopping && c.stage != "show" { fields.push(("stopping",base_codec::json_bool(true))) }
+      if stopping && c.stage != "show" && c.stage != "queued" { fields.push(("stopping",base_codec::json_bool(true))) }
       out.push(base_codec::json_obj(fields))
     }
     self.show_state.with_lock(fn(st) {
@@ -434,11 +444,16 @@ fn visible_move_group(db : sql_db::Db, home : String, ws : String, key : String)
   keys
 }
 
-fn MovingOut::prepare(self : MovingOut, data : String, home : String, ws : String, key : String, to : String, name : String) -> Unit {
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(db) => db; Err(_) => return }
+// Chat `key` and every session that goes with it; none where it cannot be read or is not to be moved.
+fn movable_group(data : String, home : String, ws : String, key : String) -> Array[String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(db) => db; Err(_) => return [] }
   let keys = visible_move_group(db,home,ws,key)
   db.close()
-  self.asked(ws,to,name,keys)
+  keys
+}
+
+fn MovingOut::prepare(self : MovingOut, data : String, home : String, ws : String, key : String, to : String, name : String) -> Unit {
+  self.asked(ws,to,name,movable_group(data,home,ws,key))
 }
 
 // Those of a single-chat move that failed or was refused lately (`<data>/move/chat-failures.json`), for those who
@@ -471,10 +486,6 @@ fn filter_failed_chats(candidates : Array[(Array[String], base_codec::Json)], mo
     out.push(pair.1)
   }
   out
-}
-
-fn failed_chats_json(db : sql_db::Db, data : String, home : String, ws : String, moving : Map[String,Bool]) -> Array[base_codec::Json] {
-  filter_failed_chats(failed_chats_candidates(db,data,home,ws),moving)
 }
 
 // The overview's `move` for a viewer (`None`: this station's own, of its home workspace): whether it takes moves, the

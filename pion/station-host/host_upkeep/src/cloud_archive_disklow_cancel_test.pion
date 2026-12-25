@@ -89,7 +89,7 @@ test "cancelled S3 requests and stopping log info instead of warn and still issu
   let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
   let infos : Array[String] = []
   let warns : Array[String] = []
-  let cancel_cloud = CloudArchive::new(CloudArchiveConfig::{
+  let cancel_cloud = ca_archive(CloudArchiveConfig::{
     ..rig.cloud().cfg,
     send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       Err("S3 request cancelled")
@@ -105,7 +105,7 @@ test "cancelled S3 requests and stopping log info instead of warn and still issu
 
   let offline_infos : Array[String] = []
   let offline_warns : Array[String] = []
-  let offline_cloud = CloudArchive::new(CloudArchiveConfig::{
+  let offline_cloud = ca_archive(CloudArchiveConfig::{
     ..rig.cloud().cfg,
     send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       Err("S3 request failed")
@@ -120,7 +120,7 @@ test "cancelled S3 requests and stopping log info instead of warn and still issu
   // 3. CloudArchive::client_of wires abort_send so cancelled multipart uploads still issue AbortMultipartUpload.
   let aborted : Array[String] = []
   let mut cancelled_part = false
-  let mp_cloud = CloudArchive::new(CloudArchiveConfig::{
+  let mp_cloud = ca_archive(CloudArchiveConfig::{
     ..rig.cloud().cfg,
     send: fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       if cancelled_part { return Err("S3 request cancelled") }

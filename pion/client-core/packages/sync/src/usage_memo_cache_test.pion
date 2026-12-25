@@ -82,16 +82,16 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
   umc_must(present::cj_string(present::cj_arr(v0, "tiles")[0], "value") == Some("$12.00"), "cold usage cost $12.00")
   umc_must(usage_sql_reads[0] >= 1, "cold usage must read station doc from SQLite, got " + usage_sql_reads[0].to_string())
   let vkey = CH_WS + "\u{0}" + protocol::topic_key(topic)
-  let core_view0 = match core.usage_memo.view_cache.get(vkey) { Some(k) => k.core.view; None => panic("view_cache not warmed") }
+  let core_view0 = match core.usage_memo.view_cache.get(vkey) { Some(k) => k.view; None => panic("view_cache not warmed") }
   let doc_rev0 = match core.usage_memo.docs.get(st_addr) { Some(d) => d.rev; None => panic("usage_memo.docs not warmed") }
 
   // 2) Quota-only overview write via upsert_station_doc(kind="overview") preserves station_usage_gen -> usage doc cache hit (same rev) & view_cache hit!
   let _ = store::upsert_station_doc(core.db, st_addr, "overview", mk_ov(65), confirmed=Some(now))
-  let v1 = core.usage_topic_value(topic, false)
+  let v1 = uv_said(core.usage_topic_value(topic, false))
   let doc_rev1 = match core.usage_memo.docs.get(st_addr) { Some(d) => d.rev; None => panic("usage_memo.docs evicted on overview write") }
   umc_must(doc_rev1 == doc_rev0, "overview write must preserve station_usage_gen and reuse cached usage doc")
-  let core_view1 = match core.usage_memo.view_cache.get(vkey) { Some(k) => k.core.view; None => panic("view_cache evicted unexpectedly") }
-  umc_must(physical_equal(core_view0, core_view1), "quota-only overview update must reuse usage_view_core pointer")
+  let core_view1 = match core.usage_memo.view_cache.get(vkey) { Some(k) => k.view; None => panic("view_cache evicted unexpectedly") }
+  umc_must(physical_equal(core_view0, core_view1), "quota-only overview update must reuse the kept view")
   umc_must(present::cj_string(present::cj_arr(v1, "tiles")[0], "value") == Some("$12.00"), "cost preserved across quota update")
 
   // 2b) StationContact::queue (`memory\nlastSeen` via run_soon) must preserve station_usage_gen, station_brief, and station_overview_gen_sync.
@@ -102,7 +102,7 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
   let _ = core.db.flush_soon()
   let ov_gen1 = store::station_overview_gen_sync(core.db)
   umc_must(ov_gen1 == ov_gen0, "contact lastSeen write must preserve station_overview_gen_sync")
-  let v1b = core.usage_topic_value(topic, false)
+  let v1b = uv_said(core.usage_topic_value(topic, false))
   let doc_rev1b = match core.usage_memo.docs.get(st_addr) { Some(d) => d.rev; None => panic("usage_memo.docs evicted on contact write") }
   umc_must(doc_rev1b == doc_rev1 && usage_sql_reads[0] == 0, "contact lastSeen write must preserve station_usage_gen with 0 SQLite usage reads")
   umc_must(present::cj_string(present::cj_arr(v1b, "tiles")[0], "value") == Some("$12.00"), "cost preserved across contact write")
@@ -115,7 +115,7 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
   // 3) Live ClientCore write_held_station_usage_json updates usage_memo.docs in-place AND preserves profile_rows_memo/brief -> 0 SQLite station_doc reads!
   usage_sql_reads[0] = 0
   let _ = core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 35.0, 5))
-  let v2 = core.usage_topic_value(topic, false)
+  let v2 = uv_said(core.usage_topic_value(topic, false))
   let doc_rev2 = match core.usage_memo.docs.get(st_addr) { Some(d) => d.rev; None => panic("usage_memo.docs missing after live write") }
   umc_must(doc_rev2 > doc_rev1, "live usage write must advance cached usage doc rev in-place")
   umc_must(usage_sql_reads[0] == 0, "in-place live write must incur 0 station_doc SQLite reads, got " + usage_sql_reads[0].to_string())
@@ -127,7 +127,7 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
   let _ = core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 999.0, 99))
   sim.fail_sql_contains = ""
   let held_after_fail = core.read_held_station_usage_json(st_addr)
-  let v2b = core.usage_topic_value(topic, false)
+  let v2b = uv_said(core.usage_topic_value(topic, false))
   umc_must(usage_sql_reads[0] >= 1, "failed write must fail-open and re-read persisted DB doc")
   umc_must(present::cj_num(present::cj_arr(held_after_fail, "rows")[0], "cost") == Some(35.0), "read_held_station_usage_json must stay at persisted $35.00 after failed write")
   umc_must(present::cj_string(present::cj_arr(v2b, "tiles")[0], "value") == Some("$35.00"), "usage view must stay at persisted $35.00 after failed write")
@@ -135,7 +135,7 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
   // 4) External raw store::upsert_station_doc(kind="usage") bypasses ClientCore -> fail-open cache miss reads fresh DB value!
   usage_sql_reads[0] = 0
   let _ = store::upsert_station_doc(core.db, st_addr, "usage", base_codec::json_stringify(umc_usage_doc(today, 88.0, 9)), confirmed=Some(now))
-  let v3 = core.usage_topic_value(topic, false)
+  let v3 = uv_said(core.usage_topic_value(topic, false))
   let doc_rev3 = match core.usage_memo.docs.get(st_addr) { Some(d) => d.rev; None => panic("usage_memo.docs missing after external write") }
   umc_must(doc_rev3 > doc_rev2, "external raw usage write must invalidate and reload usage doc")
   umc_must(usage_sql_reads[0] >= 1, "external raw usage write must fail-open and re-read SQLite, got " + usage_sql_reads[0].to_string())

@@ -543,6 +543,8 @@ test("a viewer says a Slack user is them, or not: each for themselves", async ()
     assert.deepEqual(t.store.slackIdentities("owner@example.com"), ["U42"]);
     assert.deepEqual((await t.ask("DELETE", "/me/slack/U7", undefined, dev))[1].slackUsers, []);
     assert.equal((await t.ask("PUT", "/me/slack/U7/more"))[0], 404);
+    // An email, or a name marks are put by under, is no platform's user.
+    for (const no of ["lin@example.test", "unclaimed:lin", "account:acct-lin"]) assert.equal((await t.ask("PUT", `/me/slack/${encodeURIComponent(no)}`))[0], 400, no);
   } finally {
     await t.close();
   }
@@ -592,6 +594,40 @@ test("configuration tokens are added by their refresh token, with whose they are
     assert.equal(t.saved().slackConfigTokens.length, 1);
     assert.deepEqual((await t.ask("DELETE", "/slack/config-tokens/T5"))[1].slackTeams, []);
     assert.deepEqual(t.saved().slackConfigTokens, []);
+  } finally {
+    await t.close();
+  }
+});
+
+test("a configuration token rotated is written before anything else is asked; what fails after leaves it added", async () => {
+  const t = await rig();
+  try {
+    let atOwner: Json = null;
+    t.fake.answer("tooling.tokens.rotate", { ok: true, token: "xoxe.xoxp-1-access", refresh_token: "xoxe-1-next", exp: 2_000_000_000, team_id: "T5" });
+    t.fake.answer("auth.test", () => { atOwner ??= t.saved().slackConfigTokens; return { __status: 500 }; });
+    const [status, added] = await t.ask("POST", "/slack/config-tokens", { refreshToken: "xoxe-1-good" });
+    assert.deepEqual([status, added.teamId], [200, "T5"], JSON.stringify(added));
+    assert.deepEqual(atOwner?.map((x: Json) => [x.refreshToken, x.teamId]), [["xoxe-1-next", "T5"]], "kept as its owner was asked");
+    // No answer of Slack's to the rotation: the token may be spent.
+    t.fake.answer("tooling.tokens.rotate", { __status: 502 });
+    const [unknown, said] = await t.ask("POST", "/slack/config-tokens", { refreshToken: "xoxe-1-other" });
+    assert.deepEqual([unknown, said.code, said.errorCode.key], [409, "outcome_unknown", "station.outcomeUnknown.slackToken"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("a Slack app that may have been made is said so; one Slack refused is refused", async () => {
+  const t = await rig({ tokens: [configToken("T1", "Acme", "owner@example.com")] });
+  try {
+    const make = () => t.ask("POST", "/slack/apps", { team: "T1", settings: { name: "Helper" } });
+    t.fake.answer("apps.manifest.create", { __status: 503 });
+    const [status, said] = await make();
+    assert.deepEqual([status, said.code, said.errorCode.key], [409, "outcome_unknown", "station.outcomeUnknown.slackApp"]);
+    t.fake.answer("apps.manifest.create", { ok: false, error: "invalid_manifest" });
+    assert.equal((await make())[0], 400);
+    t.fake.answer("apps.manifest.create", { ok: true, app_id: "A9", credentials: { client_id: "1.2", client_secret: "s" } });
+    assert.deepEqual([(await make())[0], t.saved().slackApps.map((a: Json) => a.appId)], [200, ["A9"]]);
   } finally {
     await t.close();
   }

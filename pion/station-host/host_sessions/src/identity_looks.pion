@@ -1,0 +1,109 @@
+// Looks for the platforms' users (Slack, Feishu) whom the chats kept here name and no member is bound to yet: as the
+// station begins to serve, and as each member first asks (auto_identity.pion binds them). Nearly always there is none,
+// and reading for it from a cold disk held the sessions actor for seconds, so a job of the wait pool reads the store and
+// only what it found comes back (`Request::PlatformUsersFound`). The actor judges each anew before it binds one: what
+// was bound, let go or opted out of meanwhile stands. One job runs at a time; what is asked while it does, or while the
+// pool is full, is kept and goes together in the next.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+import "station_store"
+
+struct IdentityLooks {
+  // By workspace, the members who asked; "" is the station's own look, at every workspace.
+  asked : Map[String, Array[MemberLooked]]
+  mut asking : Bool
+}
+
+// A member as they asked: who, and when they had last been taken out of the workspace by then. Nothing else may tell yet
+// that they are of it (their device's row not written, no event stream open), and they may be taken out while the job looks.
+pub struct MemberLooked {
+  pub sub : String
+  pub email : String
+  pub revoked_at : Int64
+}
+
+pub struct FoundPlatformUsers {
+  pub ws : String
+  pub members : ImmArray[MemberLooked]
+  pub users : ImmArray[HistoricalPlatformUser]
+}
+
+struct PlatformUsersJob {
+  data : String
+  asked : ImmArray[(String, ImmArray[MemberLooked])]
+  box : host_runtime::Mailbox[Request]
+}
+
+fn IdentityLooks::new() -> IdentityLooks { IdentityLooks::{ asked: Map::new(), asking: false } }
+
+fn IdentityLooks::ask(self : IdentityLooks, ws : String, member : Option[MemberLooked]) -> Unit {
+  let members = self.asked.get(ws).unwrap_or([])
+  match member { Some(m) => members.push(m); None => () }
+  self.asked.set(ws, members)
+}
+
+/// The emails of the members who asked and were not taken out of the workspace since.
+fn FoundPlatformUsers::still_members(self : FoundPlatformUsers, w : World, data : String, now_ms : Int64) -> Array[String] {
+  let out : Array[String] = []
+  for m in self.members { if member_revoked_at(w, data, self.ws, m.sub, now_ms) <= m.revoked_at { out.push(m.email) } }
+  out
+}
+
+/// Hands the pool what was asked since, unless its last job is not answered yet. Returns whether it took one.
+fn IdentityLooks::pump(self : IdentityLooks, pool : WaitPool, data : String, box : host_runtime::Mailbox[Request]) -> Bool {
+  if self.asking || self.asked.length() == 0 { return false }
+  let asked : Array[(String, ImmArray[MemberLooked])] = []
+  for ws in self.asked.keys() { asked.push((ws, self.asked[ws].to_imm())) }
+  if !pool.submit(Job::PlatformUsers(PlatformUsersJob::{ data, asked: asked.to_imm(), box })) {
+    let _ = pool.arm_wake_on_free()
+    return false
+  }
+  self.asked.clear()
+  self.asking = true
+  true
+}
+
+/// On the pool: answered always, unless the station stops.
+fn PlatformUsersJob::run(self : PlatformUsersJob, w : World, reads : Option[IndexStop]) -> Unit {
+  let found : Array[FoundPlatformUsers] = []
+  match stopped_store_open(self.data, 5000, reads) {
+    Ok(db) => {
+      let home = home_workspace(w, self.data).unwrap_or("")
+      for ask in self.asked {
+        let users : Array[HistoricalPlatformUser] = []
+        for u in collect_historical_platform_users(w, db, self.data, home, filter_ws=optional(ask.0)) {
+          if !platform_user_bound(db, u.user, remote_meta_cache_get(u.connect, "userEmail", u.user).unwrap_or("")) { users.push(u) }
+        }
+        if users.length() > 0 { found.push(FoundPlatformUsers::{ ws: ask.0, members: ask.1, users: users.to_imm() }) }
+      }
+      db.close()
+    }
+    Err(e) => if !index_stop_said(reads) { io_eprintln(w, "platform users not looked for: " + e) }
+  }
+  if index_stop_said(reads) { return }
+  if self.box.send(Request::PlatformUsersFound(found.to_imm())) { wake() }
+}
+
+// Whether platform user `user` is bound: to `email` where it is known, else to anyone. A store that cannot say is no yes.
+fn platform_user_bound(db : sql_db::Db, user : String, email : String) -> Bool {
+  let e = station_common::ascii_lower(email.trim())
+  let row = if e == "" {
+    db.first("SELECT 1 FROM identities WHERE slack_user=?1 LIMIT 1", [base_codec::json_str(user)])
+  } else {
+    db.first("SELECT 1 FROM identities WHERE lower(viewer)=?1 AND slack_user=?2 LIMIT 1", [base_codec::json_str(e), base_codec::json_str(user)])
+  }
+  row is Ok(Some(_))
+}
+
+/// Whether a platform said `email` is a user's of its who is not bound to it, and may be: from memory, but for a row
+/// each such user, so it costs a member's first ask nothing.
+fn platform_email_unbound(db : sql_db::Db, data : String, email : String) -> Bool {
+  let e = station_common::ascii_lower(email.trim())
+  for user in station_store::platform_users_of(e) {
+    if !platform_user_bound(db, user, e) && !identity_refused(db, data, e, user) { return true }
+  }
+  false
+}

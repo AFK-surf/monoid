@@ -48,7 +48,8 @@ pub enum Command {
   Entries(String)
   CloseCard(String,String)
   SetTitle(String,String)
-  Settings(String,String)
+  // Its session, what is asked, and the language it was asked in (`stillfail-lang`; "": none said).
+  Settings(String,String,String)
   JobNotify(String,String)
   JobReport(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
@@ -86,6 +87,8 @@ pub enum ReconcileHomeOutcome {
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
   LeaseArchive(String, Int64, String, String, Channel[Option[ImmArray[String]]])
+  // The same of the room a chat left as it moved away, with the days it is kept and what was found of it (moved_rooms.pion).
+  LeaseMoved(String, Int64, String, String, Int64, MovedLook, Channel[MovedNext])
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving
@@ -99,6 +102,7 @@ pub enum Request {
   // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
   ConnectRouteChosen(String, String, String, String, String, Int)
   CrossStationHandoffDone(CrossStationHandoffOutcome)
+  NativeChatHandoffStage(Int64, String, HandoffStage)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
   HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
   CancelHandoff(String)
@@ -116,13 +120,15 @@ pub enum Request {
   // A start's Kimi sign-in made current on the wait pool, by profile (claude_handed.pion `kimi_waiting`; accounts_kimi.pion
   // `KimiHandedJob`): what waited on it goes on and reads the file as it is now.
   KimiHanded(String)
+  // The directory of a session's start looked at (launch_dir.pion): the session, its account, and why no agent may start
+  // there ("" where one may).
+  LaunchDirLooked(String, String, String)
   CommitShared(SharedCommit)
   ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)
   CascadeDeleteStep(Int64)
   CascadeCommitShared(CascadeSharedCommit)
   CascadeDeleteDone(Int64, host_http::Reply)
-  PostProgress(String, String, Bool)
   // (key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
@@ -143,7 +149,6 @@ pub enum Request {
   RunnerReady(String, String, Option[String])
   // A thread's command for a session, taken as delivered (thread_command.pion): its session, the command, and the
   // message saying it (thread, n).
-  ThreadCommandAsked(String, ThreadCommand, Int64, Int64)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   // Reconcile persisted station_home_ws & session ws ownership: (curr_home, move_from, move_kind, reply)
@@ -167,6 +172,8 @@ pub enum Request {
   StationNotice(String,String)
   // Tool calls that went to the background were answered (message_first.pion).
   CallsBack
+  // What the thread of a session's monoid.link room says (link_rooms.pion).
+  LinkSaid(String, host_link::RoomWord)
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
@@ -177,6 +184,8 @@ pub enum Request {
   // A platform user's verified email was resolved off-actor (`starter_email.pion` / `remote_meta.pion`):
   // auto-bind `(viewer_email, slack_user)` in `identities` if they are a current workspace member and not opted out.
   PlatformIdentityResolved(PlatformIdentityResolved)
+  // The platforms' users the chats kept here name whom no member is bound to yet, as `IdentityLooks` asked (identity_looks.pion).
+  PlatformUsersFound(ImmArray[FoundPlatformUsers])
   // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
   // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
   TracePayload(String)
@@ -192,6 +201,8 @@ pub enum Request {
   WorkspaceBack(String)
   // Station left joined workspace `ws` (hub.ts `leftWorkspace`): suspend its live actors and timers without scanning history.
   WorkspaceLeft(String)
+  // The station is in a workspace again, or in none now (unbound.pion).
+  WorkspaceBinding(Bool)
   // Background `workspace_activity` backfill finished: retry any workspaces waiting on it.
   WorkspaceActivityReady
   // Background `session_up_jobs` backfill finished (or failed) for a manually archived session: (key, archived_at, stopped_ids_csv).
@@ -204,8 +215,12 @@ pub enum Request {
   TranscriptLengthRead(String, Int64, Int64)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
+  // A runner that holds a session's messages unread asked to end (written_held.pion): (session, runner, whether it is over).
+  HeldEnded(String, String, Bool)
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
   TaskPlaced(TaskPlaced)
+  // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
+  SchedCompared(SchedCompared)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
   // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in
@@ -262,6 +277,8 @@ pub enum Request {
   LetterWent(String)
   // The process of this session answered as it opened (run_spans.pion).
   AgentOpened(String)
+  // The process of this session went on to another step of its opening (`OpeningStep`, run_spans.pion).
+  AgentOpening(String, String)
   // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
   // them up, as it does after any request it takes.
   StoreChanged
@@ -273,7 +290,11 @@ pub enum Request {
   RelayClaim(RelayClaimReq)
   RelayRelease(String,String,String)
   RelayCommitTarget(RelayCommitTargetReq)
+  // (post_said.pion)
+  PostSaid(PostSaid)
   RelayOriginPosted(RelayOriginPostedReq)
+  // A keyed write done outside the store, kept as begun or answered (write_receipts.pion).
+  KeptWrite(host_mesh::WriteReceipt,KeptWriteStep)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])
@@ -296,6 +317,8 @@ pub enum Request {
   TimelineEnd(String, Int64)
   SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
+  // Pieces of one text of a live step put together while they waited (live_line.pion).
+  LiveText(String, LiveText)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)
   // Ephemeral live SSE event (no replay log entry, no id; e.g., billed-fallback).
@@ -593,7 +616,7 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     match xshare {
       Some(x) => {
         // (the station's own door is its owner's, of its home workspace: api/routes/xshare.ts)
-        let own = XViewer::{ email: "", role: "owner", workspace: "", home: true }
+        let own = XViewer::{ sub: "", email: "", role: "owner", workspace: "", home: true }
         routes.pattern("PUT","/admin-api/sessions/:key/xshare",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
           let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
           host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
@@ -626,7 +649,8 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     }))
     routes.pattern("POST","/admin-api/sessions/:key/settings",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Settings(key,json::stringify(body)), done) })
+      let lang = req.head.header("stillfail-lang").unwrap_or("")
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Settings(key,json::stringify(body),lang), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/archive",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))

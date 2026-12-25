@@ -46,4 +46,42 @@ bash "$w" "@$(( $(date +%s) - 1 ))" touch "$t/ran" 2>/dev/null
 # (a command that ends in time leaves nothing of the limit's running)
 bash "$w" 37 true
 ! pgrep -fx "sleep 37" > /dev/null || fail "its sleep left running"
+
+# (Windows Git Bash mode: never touches mkfifo, which can deadlock in MSYS2/Cygwin fhandler_fifo)
+mkdir -p "$t/winbin"
+cat > "$t/winbin/mkfifo" <<EOF
+#!/bin/sh
+: > "$t/mkfifo_called"
+exit 1
+EOF
+chmod +x "$t/winbin/mkfifo"
+out=$(PATH="$t/winbin:$PATH" WITH_TIMEOUT_WIN=1 bash "$w" 5 sh -c 'echo win-ok' 2>"$t/win.err") || fail "win fast path: exit $?"
+[ "$out" = win-ok ] || fail "win fast path output: '$out'"
+[ ! -s "$t/win.err" ] || fail "win fast path stderr: $(cat "$t/win.err")"
+[ ! -e "$t/mkfifo_called" ] || fail "win mode must not call mkfifo"
+WITH_TIMEOUT_WIN=1 bash "$w" 38 true || fail "win fast true: exit $?"
+! pgrep -fx "sleep 38" > /dev/null || fail "win mode left sleep 38 running"
+
+# (Windows Git Bash mode: stops the process tree via taskkill /T then /F /T with MSYS_NO_PATHCONV=1)
+cat > "$t/winbin/taskkill" <<EOF
+#!/bin/sh
+printf 'MSYS_NO_PATHCONV=%s %s\n' "\${MSYS_NO_PATHCONV:-}" "\$*" >> "$t/taskkill.log"
+exit 0
+EOF
+chmod +x "$t/winbin/taskkill"
+t0=$(date +%s)
+err=$(WITH_TIMEOUT_WIN=1 TASKKILL_BIN="$t/winbin/taskkill" bash "$w" 1 sh -c "sleep 30 & echo \$! > '$t/wchild'; sleep 30" 2>&1)
+code=$?
+took=$(( $(date +%s) - t0 ))
+[ $code = 124 ] || fail "win timeout: exit $code, not 124"
+[ $took -ge 1 ] && [ $took -le 12 ] || fail "win timeout took $took s"
+case "$err" in
+  *"with-timeout.sh: sh still running after 1 s: stopped"*) ;;
+  *) fail "win timeout stderr missing stop line: $err" ;;
+esac
+grep -qE '^MSYS_NO_PATHCONV=1 /T /PID [0-9]+$' "$t/taskkill.log" || fail "missing soft taskkill: $(cat "$t/taskkill.log" 2>/dev/null)"
+grep -qE '^MSYS_NO_PATHCONV=1 /F /T /PID [0-9]+$' "$t/taskkill.log" || fail "missing force taskkill: $(cat "$t/taskkill.log" 2>/dev/null)"
+wp=$(cat "$t/wchild")
+! kill -0 "$wp" 2>/dev/null || fail "win child ($wp) still running"
+
 echo "with-timeout-test: ok"

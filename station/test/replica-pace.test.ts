@@ -88,13 +88,14 @@ test("pace: under its ceiling it gives way by the delay the line queues, and com
   let rate = 0;
   for (let i = 0; i < 100; i++) rate = pace.rate(ceiling, (at += ADJUST_MS));
   assert.equal(rate, ceiling, "no delay: up to the ceiling, never past it");
-  // One connection's round trip grows past its base by more than the target (its uplink queued): down each time.
-  rtts = [{ key: "keeper", ms: 40 + TARGET_MS + 200 }, { key: "other", ms: 120 }];
+  // Both connections' round trips grow past their bases by more than the target (this machine's uplink queued): down
+  // each time.
+  rtts = [{ key: "keeper", ms: 40 + TARGET_MS + 200 }, { key: "other", ms: 120 + TARGET_MS + 200 }];
   assert.equal(pace.rate(ceiling, (at += ADJUST_MS)), ceiling * DOWN);
   for (let i = 0; i < 100; i++) rate = pace.rate(ceiling, (at += ADJUST_MS));
   assert.equal(rate, FLOOR, "it keeps going, at its floor");
   // Half the target over: it climbs at half the step.
-  rtts = [{ key: "keeper", ms: 40 + TARGET_MS / 2 }, { key: "other", ms: 120 }];
+  rtts = [{ key: "keeper", ms: 40 + TARGET_MS / 2 }, { key: "other", ms: 120 + TARGET_MS / 2 }];
   assert.equal(pace.rate(ceiling, (at += ADJUST_MS)), FLOOR + (ceiling * UP) / 2);
   // A smaller ceiling holds it at once.
   assert.equal(pace.rate(10_000, at), 10_000);
@@ -116,6 +117,33 @@ test("pace: a connection's base is its least round trip of the last BASE_MS, and
   assert.equal(alone.rate(500, 0), 500, "no other station connected: the ceiling, as before");
 });
 
+test("pace: it goes by the lower median of the connections' delays, so one far peer queuing alone holds nothing back", () => {
+  const ceiling = 1_000_000;
+  const raised = TARGET_MS + 200;
+  /// A pace brought to its ceiling over `n` connections at their bases, then given `up` of them raised by `raised`.
+  const after = (n: number, up: number) => {
+    let at = 0;
+    let rtts = Array.from({ length: n }, (_, i) => ({ key: `c${i}`, ms: 40 + i }));
+    const pace = new Pace({ now: () => at, sleep: async () => {}, rate: () => ceiling, rtts: () => rtts });
+    let rate = 0;
+    for (let i = 0; i < 100; i++) rate = pace.rate(ceiling, (at += ADJUST_MS));
+    assert.equal(rate, ceiling);
+    rtts = rtts.map((r, i) => (i < up ? { key: r.key, ms: r.ms + raised } : r));
+    return { delay: pace.delay(at), rate: pace.rate(ceiling, (at += ADJUST_MS)) };
+  };
+  // One of two, and four of nine, queuing on their own paths: no delay said, the ceiling kept.
+  assert.deepEqual(after(2, 1), { delay: 0, rate: ceiling });
+  assert.deepEqual(after(9, 4), { delay: 0, rate: ceiling });
+  // Two of two, five of nine and nine of nine (this machine's uplink): down by DOWN at once.
+  assert.deepEqual(after(2, 2), { delay: raised, rate: ceiling * DOWN });
+  assert.deepEqual(after(9, 5), { delay: raised, rate: ceiling * DOWN });
+  assert.deepEqual(after(9, 9), { delay: raised, rate: ceiling * DOWN });
+  // None told: the ceiling.
+  const none = new Pace({ now: () => 0, sleep: async () => {}, rate: () => ceiling, rtts: () => [] });
+  assert.equal(none.delay(0), null);
+  assert.equal(none.rate(ceiling, 0), ceiling);
+});
+
 test("backup.uploadMbps: default, checked, kept", () => {
   assert.equal(bytesPerSecond(8), 1_000_000);
   assert.equal(bytesPerSecond(0), 0);
@@ -129,11 +157,11 @@ test("backup.uploadMbps: default, checked, kept", () => {
   checkBackupConfig({ uploadMbps: 20 });
 
   // A change of other settings keeps the rate; a change of the rate is kept; the default is not written out.
-  const kept = applyBackupUpdate({ backup: { uploadMbps: 20 } }, { acceptOthers: false }).backup;
+  const kept = applyBackupUpdate({ backup: { uploadMbps: 20 } }, { acceptOthers: false }, "ws", "ws").backup;
   assert.equal(kept.uploadMbps, 20);
-  assert.equal(applyBackupUpdate({}, { uploadMbps: 0 }).backup.uploadMbps, 0);
-  assert.equal(applyBackupUpdate({}, { acceptOthers: true }).backup.uploadMbps, undefined);
-  assert.throws(() => applyBackupUpdate({}, { uploadMbps: -3 }));
+  assert.equal(applyBackupUpdate({}, { uploadMbps: 0 }, "ws", "ws").backup.uploadMbps, 0);
+  assert.equal(applyBackupUpdate({}, { acceptOthers: true }, "ws", "ws").backup.uploadMbps, undefined);
+  assert.throws(() => applyBackupUpdate({}, { uploadMbps: -3 }, "ws", "ws"));
 });
 
 test("pace: an S3 PUT goes paced, whole, with its length and not chunked", async () => {

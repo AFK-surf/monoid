@@ -1907,8 +1907,8 @@ test "a chat after closing the switcher reads station changes made in the gap" {
       client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Cedar"))]))]))])))
       t.frame()
       t.key(ui::key_escape)
-      // The switcher closes immediately; inspect its first frame after Escape.
-      t.frame()
+      // The switcher reads the stations until it has closed: its closing is over before the chat is opened.
+      t.run_for(ui::move_most_ms)
       if !(client.peek_topic("stations", params=params) is Option::None) { panic("assertion failed at core_signal_wbtest.mbt:1928: the switcher's reader was not released before the chat's reader: \{repr_array(collections::arr_map(sent, fn(x) { utf16::debug_quote(x) }))}") }
       // The server changes after unsubscribe. A late message from the old wire id must not become the new value.
       client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Outdated"))]))]))])))

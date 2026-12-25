@@ -274,20 +274,20 @@ test "manual_fold: an account its provider refused and then turned off by hand k
 test "manual_fold: before a station's page comes, its own words say which were turned off by hand, withheld ones too" {
   let off = pmf_json("{\"id\":\"a\",\"enabled\":false,\"checkTone\":\"neutral\",\"checkText\":\"手动停用\"}")
   let withheld = pmf_json("{\"id\":\"b\",\"enabled\":true,\"serves\":false,\"checkTone\":\"green\"}")
-  if !pl_station_manual(typed_profile_from(off), Option::None, false) { panic("turned off by hand") }
-  if !pl_station_manual(typed_profile_from(withheld), Option::None, false) { panic("withheld here") }
+  if !row_test_manual(off, None) { panic("turned off by hand") }
+  if !row_test_manual(withheld, None) { panic("withheld here") }
   // (a copy turned off where it is lent from, by a station saying hostOff or by one from before saying no pausable)
   let copy_new = pmf_json("{\"id\":\"d\",\"enabled\":false,\"checkTone\":\"amber\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"hostOff\":true}}")
   let copy_old = pmf_json("{\"id\":\"e\",\"enabled\":false,\"checkTone\":\"neutral\",\"checkText\":\"已停用\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\"}}")
   let paused = pmf_json("{\"id\":\"f\",\"enabled\":false,\"checkTone\":\"neutral\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"pausable\":true}}")
-  if pl_station_manual(typed_profile_from(copy_new), Option::None, false) { panic("a copy its host turned off (hostOff) folded") }
-  if pl_station_manual(typed_profile_from(copy_old), Option::None, false) { panic("a copy its host turned off (no pausable) folded") }
-  if !pl_station_manual(typed_profile_from(paused), Option::None, false) { panic("a copy paused here") }
+  if row_test_manual(copy_new, None) { panic("a copy its host turned off (hostOff) folded") }
+  if row_test_manual(copy_old, None) { panic("a copy its host turned off (no pausable) folded") }
+  if !row_test_manual(paused, None) { panic("a copy paused here") }
   // (the station's page's kind stands; one saying none is read of the profile)
   let manual_state = pmf_json("{\"text\":\"手动停用\",\"tone\":\"neutral\",\"kind\":\"manual\"}")
   let bare_state = pmf_json("{\"text\":\"已停用\",\"tone\":\"neutral\"}")
-  if !pl_station_manual(typed_profile_from(off), Some(typed_state_from(manual_state)), false) { panic("its kind said manual") }
-  if pl_station_manual(typed_profile_from(copy_old), Some(typed_state_from(bare_state)), false) { panic("no kind: a copy from before folded") }
+  if !row_test_manual(off, Some(manual_state)) { panic("its kind said manual") }
+  if row_test_manual(copy_old, Some(bare_state)) { panic("no kind: a copy from before folded") }
 }
 
 ///|

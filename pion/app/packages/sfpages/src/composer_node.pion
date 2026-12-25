@@ -1252,13 +1252,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       _ => false
     }
   }
+  // (a chat's gone as its field takes the cursor: a capsule opens to a box then, its hint never carried along. A new
+  // chat's, whose cursor is in it from the first, says what to write till something is written, and nothing on its way out)
   let hint_away = fn() {
-    (!status_hint() && (focused() || composer_field_parked(w.field))) || (own is Some(_) && sf::presenting())
+    match own {
+      Some(m) => (m.away)() || sf::presenting()
+      None => !status_hint() && (focused() || composer_field_parked(w.field))
+    }
   }
   // (and while anything is written in it; kept a box a moment after the cursor left it, while it holds no quote and no
   // file, to be let go to a capsule)
   let has_extras = fn() { w.files.get().length() > 0 || w.quotes.get().length() > 0 }
-  let hint_hidden = fn() { hint_away() || w.text.get() != "" || w.field.composing() || (!status_hint() && held() && !has_extras()) }
+  let hint_hidden = fn() { hint_away() || w.text.get() != "" || w.field.composing() || (own is Option::None && !status_hint() && held() && !has_extras()) }
   let narrow_fresh = over_in is Some(_) && from_at is Option::None
   let hint_in = motion::NodeWay::new(if from_at is Some(_) || narrow_fresh || signals::untracked(fn() { hint_hidden() }) {
     0.0
@@ -1847,6 +1852,35 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         Option::None => false
       }
     })
+    // (a press on it that nothing it holds takes, its padding round its words' row too, is its field's, the cursor put in
+    // it, and never the messages' under it (a drag from its edge picked their words); one on what waits to go over that
+    // row is that one's. Taken by what lies under all it holds, not the box itself: what is drawn small in it (send)
+    // reaches from round it as far as its press's room holds (reach.mbt's `cut` is only by what holds it). A press on
+    // that backdrop is the field's own (@ui.field_backdrop): a tap its caret and its menu to paste, a long press its
+    // 粘贴, the secondary button its editing menu.)
+    // (with what stands between ＋ and send (a station choice, as tall as a row's press room, past the row's foot):
+    // the box's own, under all it holds, as nothing it holds overlaps it; none while it is locked)
+    if spec.tools is Option::None {
+      box.box(fn(under) {
+        under
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+        .takes(fn(w, h, _) {
+          let dy = morph_dy(under)
+          if dy <= 0.0 {
+            [(0.0, 0.0, w, h)]
+          } else if dy < h {
+            [(0.0, dy, w, h - dy)]
+          } else {
+            []
+          }
+        })
+        |> ignore
+        ui::field_backdrop(under, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
+      }, loc="src/sfpages/composer_node.pion@stillfail")
+      |> ignore
+    } else {
+      ui::field_backdrop(box, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
+    }
     // (what waits to go over its words: its quotes, its files)
     composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, fn() { shape_state.quiet_depth > 0 }, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)
@@ -1892,35 +1926,6 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       .alpha(.By(fn() { if sfbase::speech_holds(w.key) { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
       .in_use(.By(fn() { !sfbase::speech_holds(w.key) }))
       |> ignore
-      // (a press on its words' row beside its field is its field's, the cursor put in it; one on what waits to go over
-      // it is that one's, as the old composer's cards took theirs, never the field's. Taken by what lies under the row,
-      // not the row itself: what is drawn small on it (send) reached from round it as far as its press's room holds,
-      // over the row's own, as the old composer's (reach.mbt's `cut` is only by what holds it). A press on that backdrop
-      // is the field's own (@ui.field_backdrop): a tap its caret and its menu to paste, a long press its 粘贴, the
-      // secondary button its editing menu.)
-      // (with what stands between ＋ and send (a station choice, as tall as a row's press room, past the row's foot):
-      // the box's own, under all it holds, as nothing it holds overlaps it; none while it is locked)
-      if spec.tools is Option::None {
-        line.box(fn(under) {
-          under
-          .over(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
-          .takes(fn(w, h, _) {
-            let dy = morph_dy(under)
-            if dy <= 0.0 {
-              [(0.0, 0.0, w, h)]
-            } else if dy < h {
-              [(0.0, dy, w, h - dy)]
-            } else {
-              []
-            }
-          })
-          |> ignore
-          ui::field_backdrop(under, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
-        }, loc="src/sfpages/composer_node.pion@stillfail")
-        |> ignore
-      } else {
-        ui::field_backdrop(box, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
-      }
       let line_gap = 1.0
       line
       .row(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
@@ -2010,11 +2015,14 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           shape_state.field_mounted = m
         }, on_focus_wait_done=fn() {
           guard foot.alive() else { return }
-          if !w.field.focused() {
+          let landed = w.field.focused()
+          if !landed {
             shape_state.quiet_focus_pending = false
-            // Invar clears pending_focus_field via a plain Ref without bumping hand.focus_id;
-            // bump focus_wait_rev so pre-mount layout/hint/multiline readers re-evaluate as unfocused.
-            shape_state.focus_wait_rev.set(shape_state.focus_wait_rev.untracked() + 1)
+          }
+          // Invar clears pending_focus_field via a plain Ref without bumping hand.focus_id; bump focus_wait_rev so what
+          // read it meanwhile reads it again: unfocused, or (made after the field, before the cursor landed) focused.
+          shape_state.focus_wait_rev.set(shape_state.focus_wait_rev.untracked() + 1)
+          if !landed {
             if !signals::untracked(multiline) {
               (stop_shape_ways.v)()
               morph.put(0.0, loc="src/sfpages/composer_node.pion@stillfail")
@@ -3473,7 +3481,9 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         }
         let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) }, retries=fn() { settings::flag(v(), "retryable") }, corner=inner)
         sf::tip_node(tips, tile, fn() { if settings::text(v(), "error") != "" { settings::text(v(), "error") } else { name() } }) |> ignore
-        composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id, tile)
+        composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id, tile, look=fn() {
+          sfbase::SentLook::{ corner: inner(), from_start: file_kind(name()) != "video" && tile_start_crop(picture()) is Some(_), mark: "", inside: [] }
+        })
         // (the end of the preview's flight that stays, by the viewer's id of what it opens: drawn nowhere while the
         // viewer shows it, its picture flown from here and back here, View::shared's `stays`, as a message's
         // thumbnail is (message_media_node))
@@ -3500,6 +3510,8 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         // (as wide as a file's card, or the composer where it is narrower)
         at.width(.By(fn() { Some(sf::dmin(sf::file_card_w, stand.at(stand.composer_w))) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
         let card : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+        // (its mark, its name and what it says under it, the last made of each: where they stand in it as it is sent)
+        let inside : Array[(sf::FileCardPart, view::View)] = []
         let as_ = fn() { waiting_as(v()) }
         let ref_ = fn() { settings::field(v(), "ref") }
         let error = fn() { settings::text(v(), "error") }
@@ -3556,9 +3568,27 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             WaitingAs::Pasted => waiting_meta(v())
             .AnyFile => name()
           }
-        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(station_at(), id, name(), "", v()) is Some(_))) }, loc="src/sfpages/composer_node.pion@stillfail"),)
+        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(station_at(), id, name(), "", v()) is Some(_))) }, part_made=fn(part, made) {
+          match collections::arr_search_by(inside, fn(p) { p.0 == part }) {
+            Some(i) => inside[i] = (part, made)
+            Option::None => inside.push((part, made))
+          }
+        }, loc="src/sfpages/composer_node.pion@stillfail"),)
         match card.v {
-          Some(c) => composer_sent_parts_kept(composer_node_key(c, w.key) + "\u{1}" + id, c)
+          Some(c) =>
+          composer_sent_parts_kept(composer_node_key(c, w.key) + "\u{1}" + id, c, look=fn() {
+            let (cx, cy, _, _) = c.rect()
+            sfbase::SentLook::{
+              corner: inner(),
+              from_start: false,
+              mark: if settings::field(ref_(), "dir") is Some(codec::Json::True) { "folder" } else { sf::file_mark(name()) },
+              inside: collections::arr_filter_map(inside, fn(p) {
+                guard p.1.alive() else { return Option::None }
+                let (x, y, pw, ph) = p.1.rect()
+                Some((p.0, (x - cx, y - cy, pw, ph)))
+              }),
+            }
+          })
           Option::None => ()
         }
       }, remove, loc="src/sfpages/composer_node.pion@stillfail")
@@ -3835,13 +3865,20 @@ fn sent_quote_id(card_key : String, sent : Int) -> String {
 // moved to 00_init_order.pion: composer_sent_parts
 
 ///|
-/// Node `v` kept as `key`'s among composer_sent_parts while it is made.
-fn composer_sent_parts_kept(key : String, v : view::View) -> Unit {
+/// Node `v` kept as `key`'s among composer_sent_parts while it is made; `look`: how it looks, asked as it is sent.
+fn composer_sent_parts_kept(key : String, v : view::View, look? : () -> sfbase::SentLook) -> Unit {
   composer_sent_parts.set(key, v)
+  match look {
+    Some(f) => composer_sent_looks.set(key, f)
+    Option::None => ()
+  }
   v.owns(fn() {
     match collections::ordered_map_get_mapkey(composer_sent_parts, key) {
       // (the same node of the same tree alone: a node of another window's tree may carry the same id)
-      Some(k) if k.tree_id() == v.tree_id() && k.id() == v.id() => composer_sent_parts.remove(key)
+      Some(k) if k.tree_id() == v.tree_id() && k.id() == v.id() => {
+        composer_sent_parts.remove(key)
+        composer_sent_looks.remove(key)
+      }
       _ => ()
     }
   })
@@ -3955,6 +3992,14 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
     // (each of its files from its tile there, as the old composer's: its picture's or its card's, by what its row keys
     // it by (flying_key); each quote's own picture from its square in its card)
     let parts : Array[(String, (Double, Double, Double, Double))] = []
+    // (and, in Comma's look, how each looked there: its row's sets out just as it was)
+    let looks : Array[(String, sfbase::SentLook)] = []
+    let look_noted = fn(key : String, id : String) {
+      match collections::ordered_map_get_mapkey(composer_sent_looks, box_key + "\u{1}" + id) {
+        Some(f) if comma => looks.push((key, signals::untracked(f)))
+        _ => ()
+      }
+    }
     let going_now = signals::untracked(fn() { going_files(w) })
     let going = collections::arr_map(going_now, fn(f) { settings::text(Some(f), "id") })
     for f in signals::untracked(fn() { w.files.get() }) {
@@ -3963,7 +4008,10 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
       let pictured = waiting_picture(src, w, v) is Some(_)
       let key = flying_key(v, going.contains(id), pictured)
       match composer_sent_part_at(box_key + "\u{1}" + id, keep_bottom=!pictured) {
-        Some(at) if key != "" => parts.push((key, at))
+        Some(at) if key != "" => {
+          parts.push((key, at))
+          look_noted(key, id)
+        }
         _ => ()
       }
     }
@@ -3979,7 +4027,11 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
           continue
         }
         match composer_sent_part_at(box_key + "\u{1}" + settings::text(v, "id"), keep_bottom=true) {
-          Some(at) => parts.push(("up:" + up_i.to_string() + "\u{1}" + name, at))
+          Some(at) => {
+            let key = "up:" + up_i.to_string() + "\u{1}" + name
+            parts.push((key, at))
+            look_noted(key, settings::text(v, "id"))
+          }
           Option::None => ()
         }
         up_i = up_i + 1
@@ -4003,7 +4055,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
         _ => ()
       }
     }
-    Some(sfbase::SentFrom::{ words: words, words_room: words_room, quote_ids: quote_ids, parts: parts, delay: 0.0 })
+    Some(sfbase::SentFrom::{ words: words, words_room: words_room, quote_ids: quote_ids, parts: parts, delay: 0.0, looks: looks })
   }
 }
 

@@ -1,0 +1,121 @@
+// Whom an identity (`auth.identityToken`) can be asked of, with this device's own space (`local_space.pion`) among the
+// accounts as the app reads them: alone, beside one signed in, beside two, after a sign-in and after a start.
+
+import "base_codec"
+import "sync"
+
+let IDA_URL : String = "https://cloud.example/v1/auth/identity-token"
+
+/// The accounts as subscription `id` was last told them, in their order.
+fn ida_subs(id : Int) -> String {
+  let subs : Array[String] = []
+  match emitted_view(id.to_int64()) {
+    base_codec::Json::Arr(rows) => { for row in rows { subs.push(opt_str_param(row, "sub").unwrap_or("?")) } }
+    other => panic("no accounts: " + base_codec::json_stringify(other))
+  }
+  subs.join(",")
+}
+
+fn ida_ask(h : Harness, sess : RuntimeSession, id : Int, sub : String) -> Unit {
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"auth.identityToken\",\"params\":{\"account\":\"" + sub + "\",\"audience\":\"monoid.link\",\"nonce\":\"nonce-1\"}}")
+}
+
+/// Asked of this device's own space: refused in the same turn, with no request to the cloud.
+fn ida_refused(h : Harness, sess : RuntimeSession, id : Int) -> Unit {
+  ida_ask(h, sess, id, "local")
+  sl_must(emitted("\"id\":" + id.to_string() + ",\"error\":{\"code\":\"signed_out\"") == 1, "refused at once: " + emitted_text())
+  sl_must(h.fetches_of(IDA_URL) == 0, "the cloud is not asked")
+}
+
+/// Asked of an account signed in: the cloud is asked with its own token, and its answer told.
+fn ida_given(h : Harness, sess : RuntimeSession, id : Int, sub : String, access : String) -> Unit {
+  ida_ask(h, sess, id, sub)
+  match rls_take_as(h, IDA_URL, access) {
+    Some(c) => h.reply(c, 200, "{\"identity_token\":\"id-" + sub + "\",\"audience\":\"monoid.link\"}")
+    None => panic("the cloud is not asked as " + sub + ": " + emitted_text())
+  }
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  sl_must(emitted("id-" + sub) == 1, "told: " + emitted_text())
+}
+
+fn ida_space(h : Harness, sess : RuntimeSession, id : Int) -> Unit {
+  h.own_docs.set(encode_account_db_name("local"), Map::new())
+  h.own_workspaces.set(encode_account_db_name("local"), Map::new())
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"local.open\",\"params\":{}}")
+  sl_stage(h, "local")
+  let _ = drain_and_emit(sess)
+  sl_must(emitted("\"id\":" + id.to_string() + ",\"ok\":{\"open\":true}") == 1, "this device's own space is open: " + emitted_text())
+}
+
+fn ida_reports(h : Harness, sess : RuntimeSession) -> Unit {
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+}
+
+test "an identity asked of this device's own space alone is refused at once, unasked and unreported; of who signs in there, given" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  runtime_switch_to_unauth_memory_db(sess)
+  sync_mem_accounts_from_list(sess, [], Map::new())
+  set_accounts_file("[]")
+  ida_reports(h, sess)
+  ida_space(h, sess, 21)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":22,\"subscribe\":{\"topic\":\"accounts\"}}")
+  sl_must(ida_subs(22) == "local", "it is told as an account: " + ida_subs(22))
+  ida_refused(h, sess, 23)
+  // (it has no token to report with either)
+  ct_pass(h, sess, 3000)
+  ct_pass(h, sess, 3000)
+  sl_must(h.fetches_of(CT_EXPORT) == 0, "nothing of it is reported")
+  // signed in from there
+  sl_own_dbs(h, [sl_account("b")])
+  ac_complete(h, sess, 24, "st-b", ac_token_b())
+  ac_stage_b(h)
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-b1", 200, "{\"user\":{\"name\":\"Bob\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  sl_must(emitted("\"id\":24,\"ok\"") == 1, "signed in: " + emitted_text())
+  // (the space held no chat: let go of, the account's own slot the first now)
+  let sess = match current_session() { Some(s) => s; None => panic("no session") }
+  sl_must(!sess.stopped && sess.core.db_account_sub == Some("u-b"), "who signed in is the first")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":25,\"subscribe\":{\"topic\":\"accounts\"}}")
+  sl_must(ida_subs(25).starts_with("u-b"), "who signed in is told first: " + ida_subs(25))
+  ida_given(h, sess, 26, "u-b", "acc-b1")
+}
+
+test "an identity is given of each account signed in beside this device's own space, wherever it stands among them" {
+  for tags in [["first"], ["first", "second"]] {
+    let h = Harness::new()
+    let accounts : Array[AccountInfo] = []
+    for tag in tags { accounts.push(sl_account(tag)) }
+    // (as a start leaves it: the accounts of the file, then the space kept beside them)
+    let sess = sl_session(h, accounts[0], accounts)
+    wire_device_choice(sess.core, StorageRead::Found(base_codec::json_obj([("localSpace", base_codec::json_bool(true))])), fn(_) { Ok(()) })
+    ida_reports(h, sess)
+    if accounts.length() > 1 { let _ = sl_open(h, sess, accounts[1].sub) }
+    ida_space(h, sess, 31)
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":32,\"subscribe\":{\"topic\":\"accounts\"}}")
+    let want : Array[String] = []
+    for a in accounts { want.push(a.sub) }
+    want.push("local")
+    sl_must(ida_subs(32) == want.join(","), "the space is told last: " + ida_subs(32))
+    for i in 0..<accounts.length() { ida_given(h, sess, 33 + i, accounts[i].sub, accounts[i].access) }
+    ida_refused(h, sess, 36)
+    // the space first: no order the core tells, held all the same
+    let list = [stored_of(local_account())]
+    let sids : Map[String, String] = Map::new()
+    sids.set("local", "local")
+    for a in accounts {
+      list.push(stored_of(a))
+      sids.set(a.sub, a.session)
+    }
+    sync_mem_accounts_from_list(sess, list, sids)
+    for i in 0..<accounts.length() { ida_given(h, sess, 37 + i, accounts[i].sub, accounts[i].access) }
+    ida_refused(h, sess, 40)
+  }
+}

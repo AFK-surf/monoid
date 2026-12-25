@@ -36,11 +36,11 @@ pub struct PlatformIdentityResolved {
   pub email : String
 }
 
-struct HistoricalPlatformUser {
-  ws : String
-  connect : String
-  kind : String
-  user : String
+pub struct HistoricalPlatformUser {
+  pub ws : String
+  pub connect : String
+  pub kind : String
+  pub user : String
 }
 
 fn identity_optout_path(data : String) -> String {
@@ -66,6 +66,7 @@ fn valid_member_email(raw : String) -> String {
 fn valid_platform_user_id(raw : String) -> String {
   let u = raw.trim()
   if u == "" || u.contains("@") || u == "local" || u == "system:auto" { return "" }
+  if u.starts_with(PARKED) || u.starts_with(readops_core::UNCLAIMED) { return "" }
   if u.starts_with("plugin:") || u.starts_with("channel:") { return "" }
   u
 }
@@ -153,6 +154,25 @@ fn identity_optout_has(data : String, viewer_email : String, slack_user : String
   }
 }
 
+// The other emails of the account that has `email` now (`account_emails`), and whether another account had it before.
+fn account_other_emails(db : sql_db::Db, email : String) -> Result[(Array[String], Bool), sql_db::SqlError] {
+  let pairs = account_pairs(db)?
+  let sub = pairs.holder(email)
+  let out : Array[String] = []
+  if sub != "" { for p in pairs.all { if p.sub == sub && p.email != email { out.push(p.email) } } }
+  Ok((out, pairs.of(email).length() > 1))
+}
+
+/// Whether platform user `user` is not to be bound to `email` by itself: the person refused it, with this email or one
+/// their account had before; or the email was another account's, and the platform user is bound to someone already, so
+/// the platform may still name the one who had it.
+fn identity_refused(db : sql_db::Db, data : String, email : String, user : String) -> Bool {
+  if identity_optout_has(data, email, user) { return true }
+  let (others, shared) = match account_other_emails(db, email) { Ok(o) => o; Err(_) => return true }
+  for e in others { if identity_optout_has(data, e, user) { return true } }
+  shared && !(db.first("SELECT 1 FROM identities WHERE slack_user=?1 LIMIT 1", [base_codec::json_str(user)]) is Ok(None))
+}
+
 fn identity_optout_add(data : String, viewer_email : String, slack_user : String) -> Result[Unit, String] {
   let viewer = station_common::ascii_lower(viewer_email.trim())
   let user = slack_user.trim()
@@ -218,6 +238,22 @@ fn read_seen_member_rows(data : String, ws : String, files : station_cloud::Clou
   out
 }
 
+// When each person was last taken out of workspace `ws`; none where this station is of no such workspace now.
+fn member_revocations(store : station_cloud::CloudStore, ws : String, now_secs : Double) -> Option[Map[String, Int64]] {
+  let out : Map[String, Int64] = Map::new()
+  if store.state.is_none() { return Some(out) }
+  for r in store.membership(ws, now_secs)?.revocations {
+    if r.kind == "sub" && r.id != "" && r.at > out.get(r.id).unwrap_or(-1L) { out.set(r.id, r.at) }
+  }
+  Some(out)
+}
+
+// When member `sub` was last taken out of `ws`, by what this station knows now; -1 for never.
+fn member_revoked_at(w : World, data : String, ws : String, sub : String, now_ms : Int64) -> Int64 {
+  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
+  member_revocations(store, ws, (now_ms / 1000L).to_double()).unwrap_or(Map::new()).get(sub).unwrap_or(-1L)
+}
+
 // Current valid member emails of workspace `ws` on this station, keyed by lower-cased email with
 // the original canonical casing preserved as value.
 // When `ws` has an active workspace lock, `LockState.members` is the sole authoritative roster
@@ -261,21 +297,7 @@ fn workspace_member_emails_with(
     }
     None => ()
   }
-  let revoked_sub_at : Map[String, Int64] = Map::new()
-  match store.state {
-    Some(_) => match store.membership(ws, now_secs) {
-      Some(m) => {
-        for r in m.revocations {
-          if r.kind == "sub" && r.id != "" {
-            let prev = revoked_sub_at.get(r.id).unwrap_or(-1L)
-            if r.at > prev { revoked_sub_at.set(r.id, r.at) }
-          }
-        }
-      }
-      None => return out
-    }
-    None => ()
-  }
+  let revoked_sub_at = match member_revocations(store, ws, now_secs) { Some(m) => m; None => return out }
   for sub in seen.keys() {
     let (email, seen_ms) = seen[sub]
     match revoked_sub_at.get(sub) {
@@ -334,7 +356,7 @@ fn auto_bind_platform_identity_with(
     Some(e) => e
     None => return None
   }
-  if identity_optout_has(data, norm_email, norm_user) { return None }
+  if identity_refused(db, data, norm_email, norm_user) { return None }
   match db.first("SELECT 1 FROM identities WHERE lower(viewer) = ?1 AND slack_user = ?2 LIMIT 1", [base_codec::json_str(norm_email), base_codec::json_str(norm_user)]) {
     Ok(Some(_)) => return None
     Ok(None) => ()
@@ -378,6 +400,22 @@ fn auto_bind_platform_identity_silent(
   auto_bind_platform_identity_with(db, data, eff_ws, user, email, host_native::cloud_files(w), now_ms, live)
 }
 
+// Which chats are `email`'s changed: its devices read the list again.
+// `email` alone, or `EVERYONE`: who rows are by changed, so the shared list is read again whole.
+fn tell_chats_changed(events : MemberEvents, email : String) -> Unit {
+  if email == EVERYONE {
+    events.tell("chat-changed", base_codec::json_obj([]), base_codec::json_obj([]), Some("accounts"))
+    events.queue_shared_dirty([], [], true)
+    return
+  }
+  events.tell(
+    "chat-changed",
+    base_codec::json_obj([]),
+    base_codec::json_obj([("email", base_codec::json_str(email))]),
+    Some("identities:" + station_common::ascii_lower(email)),
+  )
+}
+
 // Actor-side handler for a resolved platform user email: binds in `identities` and pushes live overview +
 // chat-changed notifications so connected clients immediately see the chats under "My Chats".
 fn auto_bind_platform_identity(
@@ -395,12 +433,7 @@ fn auto_bind_platform_identity(
   match auto_bind_platform_identity_silent(w, db, data, events, ws, user, email, now_ms, extra_live_emails=extra_live_emails) {
     Some(bound_email) => {
       publish()
-      events.tell(
-        "chat-changed",
-        base_codec::json_obj([]),
-        base_codec::json_obj([("email", base_codec::json_str(bound_email))]),
-        Some("identities:" + station_common::ascii_lower(bound_email)),
-      )
+      tell_chats_changed(events, bound_email)
       true
     }
     None => false
@@ -630,6 +663,22 @@ fn backfill_platform_identities(
 ) -> Int {
   let home_ws = home_workspace(w, data).unwrap_or("")
   let candidates = collect_historical_platform_users(w, db, data, home_ws, filter_ws=filter_ws)
+  bind_platform_users(w, db, data, owner, events, now_ms, publish, candidates.to_imm(), extra_live_emails~)
+}
+
+// Binds each of `candidates` whose email is known, and asks the email of the others. Each is judged by what the store,
+// the roster and the opt-outs say now, whenever they were found.
+fn bind_platform_users(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  events : MemberEvents,
+  now_ms : Int64,
+  publish : () -> Unit,
+  candidates : ImmArray[HistoricalPlatformUser],
+  extra_live_emails~ : Array[String] = [],
+) -> Int {
   let mut queued_or_bound = 0
   let bound_emails : Array[String] = []
   let bound_seen : Map[String, Bool] = Map::new()
@@ -665,12 +714,7 @@ fn backfill_platform_identities(
   if bound_emails.length() > 0 {
     publish()
     for em in bound_emails {
-      events.tell(
-        "chat-changed",
-        base_codec::json_obj([]),
-        base_codec::json_obj([("email", base_codec::json_str(em))]),
-        Some("identities:" + station_common::ascii_lower(em)),
-      )
+      tell_chats_changed(events, em)
     }
   }
   queued_or_bound

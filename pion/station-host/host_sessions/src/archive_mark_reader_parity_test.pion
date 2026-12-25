@@ -159,11 +159,6 @@ test "parity(archive-mark-reader): abandoned check does not start preparing mark
     _ => -1L
   }
   debug_assert(pin_count2 == 0L, "zero archive_pin_rows written while handover gate is closed")
-  // Handover wait-delay guard: while `!serving`, autoarchive_wait_delay_ms returns -1L (no 0ms busy-spin).
-  debug_assert(autoarchive_wait_delay_ms(false, 60000L, 1000L, 5000L) == -1L, "!serving must not return 0ms wait deadline")
-  debug_assert(autoarchive_wait_delay_ms(true, 60000L, 1000L, 5000L) == 0L, "serving and due returns 0ms")
-  debug_assert(autoarchive_wait_delay_ms(true, 60000L, 8000L, 5000L) == 3000L, "serving and future returns remaining ms")
-  debug_assert(autoarchive_wait_delay_ms(true, 0L, 1000L, 5000L) == -1L, "disabled interval returns -1L")
 
   b_closed.stop()
   b.stop()

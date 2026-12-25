@@ -83,31 +83,25 @@ test "warm station pages match cold SQL including nested values and explicit nul
   s.dispose()
 }
 
-test "station updates read links once and lock brands read only origin" {
+test "station updates read links once" {
   let rt = effect::Runtime::new()
   let (core, s) = pcs_open(rt, 3)
   for i in 1..<4 {
-    let doc = "{\"software\":{\"updatable\":true,\"newer\":true,\"version\":\"1\",\"latest\":\"2\"},\"mesh\":{\"origin\":\"site\"}}"
+    let doc = "{\"software\":{\"updatable\":true,\"newer\":true,\"version\":\"1\",\"latest\":\"2\"}}"
     let _ = store::upsert_station_doc(core.db, pcs_address(i), "overview", doc)
   }
   let _ = store::upsert_station_doc(core.db, DL_ST, "link", "{\"state\":\"offline\"}")
-  let start = s.ran.length()
-  pcs_must(core.station_origin(DL_ST) == Some("site"), "projected origin")
-  pcs_must(pcs_asked(s, start, s.ran.length(), "SELECT s.address,CASE WHEN p.origin_rev IS NOT NULL THEN") == 1, "light column")
   let before = s.ran.length()
   let v = match views::project_station_updates(core.db, OPS_WS, 1L) {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  match base_codec::json_get(v, "items") {
-    Some(base_codec::Json::Arr(items)) => pcs_must(items.length() == 2, "offline station omitted: " + base_codec::json_stringify(v))
-    _ => panic("missing updates")
-  }
+  pcs_must(v.items.items.length() == 2, "offline station omitted: " + v.items.items.length().to_string())
   let after = s.ran.length()
   pcs_must(pcs_asked(s, before, after, store::sql_station_doc_by_ws_kind()) == 1, "one workspace query")
   let _ = views::project_station_updates(core.db, OPS_WS, 1L, is_online=Some(fn(_st : String) -> Bool { false }))
   pcs_must(pcs_asked(s, after, s.ran.length(), store::sql_station_doc_by_ws_kind()) == 0, "all offline skips link query")
-  pcs_must(pcs_asked(s, start, s.ran.length(), store::sql_station_doc_one()) == 0, "no per-station documents")
+  pcs_must(pcs_asked(s, before, s.ran.length(), store::sql_station_doc_one()) == 0, "no per-station documents")
   s.dispose()
 }
 
@@ -145,54 +139,6 @@ test "failure to clear an unrelated patch mark rolls back the overview too" {
   pcs_must(core.events.apply_sse_batch([event]) is sql::SqlResult::Err(_), "delete refused")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "no new dirty row")
   pcs_must(pcs_int(core, "SELECT count(*) FROM station WHERE kind='overview' AND json_extract(json,'$.name')='Desk'") == 0, "overview rolled back")
-  s.dispose()
-}
-
-test "lock brands share the brief read and track origin changes, missing parts and rollback" {
-  let rt = effect::Runtime::new()
-  let (core, s) = pcs_open(rt, 5)
-  let monoid = "https://app.monoid.build"
-  let mesh = fn(origin : String, state : String) -> base_codec::Json {
-    base_codec::json_obj([("origin", base_codec::json_str(origin)), ("state", base_codec::json_str(state))])
-  }
-  let hint = fn() -> Bool {
-    let view = core.brands_in_lock_view(OPS_WS, base_codec::json_obj([]))
-    base_codec::json_get(view, "monoidHint") is Some(base_codec::Json::Str("workspace"))
-  }
-  let raw = fn(origin : String) -> Unit {
-    let doc = base_codec::json_stringify(base_codec::json_obj([("mesh", mesh(origin, "on"))]))
-    pcs_must(core.db.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", params=[
-      base_codec::json_str(doc), base_codec::json_str(DL_ST),
-    ]) is sql::SqlResult::Ok(1), "external write")
-  }
-  raw(monoid)
-  let cold = s.ran.length()
-  let _ = page_text(core, "brief")
-  pcs_must(s.ran.length() == cold + 1, "one cold read")
-  let warm = s.ran.length()
-  pcs_must(core.station_origin(DL_ST) == Some(monoid) && hint(), "workspace hint from the projected origin")
-  pcs_must(core.station_origin(pcs_address(5)).is_none() && hint(), "absent origin is cached too")
-  pcs_must(s.ran.length() == warm, "station origins and the brand view run no warm SQL")
-  or_patch(core, [("mesh", mesh(monoid, "removed"))])
-  let removed = s.ran.length()
-  pcs_must(core.station_origin(DL_ST).is_none() && !hint() && s.ran.length() == removed, "removed in place")
-  or_patch(core, [("mesh", mesh("https://app.still.fail", "on"))])
-  let moved = s.ran.length()
-  pcs_must(core.station_origin(DL_ST) == Some("https://app.still.fail") && !hint() && s.ran.length() == moved, "changed in place")
-  let _ = core.db.exec("BEGIN IMMEDIATE")
-  raw(monoid)
-  pcs_must(hint(), "external write replaces the warm value")
-  let _ = core.db.exec("ROLLBACK")
-  pcs_must(!hint(), "rollback discards the uncommitted origin")
-  raw(monoid)
-  let _ = core.db.run("DELETE FROM station_part WHERE address=?", params=[base_codec::json_str(DL_ST)])
-  let missing = s.ran.length()
-  pcs_must(hint() && s.ran.length() == missing + 2 && s.ran[missing + 1].contains("FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value"), "only missing origins need a second read")
-  core.db.set_read_only(true)
-  pcs_must(core.station_origin(DL_ST) == Some(monoid), "read-only document fallback")
-  core.db.set_read_only(false)
-  core.db.verified_tables.remove("station_part")
-  pcs_must(core.station_origin(DL_ST) == Some(monoid), "legacy document fallback")
   s.dispose()
 }
 

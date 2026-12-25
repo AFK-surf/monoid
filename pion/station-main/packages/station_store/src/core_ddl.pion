@@ -1,8 +1,12 @@
 // Core SQLite table and index DDL extracted from `schema.pion`.
 
 // A member's keyed message's answer, kept with the message (host_mesh member_once_store.pion), read by both stations as
-// they take a station up: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
-pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);"
+// they take a station up and before they write a keyed message, gone with its thread: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);CREATE INDEX IF NOT EXISTS kept_sends_thread ON kept_sends(thread, at);"
+
+// Members' keyed writes done once across processes (host_mesh member_writes_store.pion), written and read by both
+// stations: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_WRITES_DDL : String = "CREATE TABLE IF NOT EXISTS kept_writes (viewer TEXT NOT NULL, workspace TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, path, key));CREATE INDEX IF NOT EXISTS kept_writes_at ON kept_writes(at);"
 
 // Accounts whose allowance a turn ran into (host_sessions `failover_state.pion`, station `accounts.ts`), by account and
 // model group (`scope`, '' the whole account), kept across restarts and handovers; read by `until_at`.
@@ -13,7 +17,24 @@ pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (
 // station `api/routes/inbox-state.ts`), carried across devices and kept across restarts/handovers.
 pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
+// The emails each account came with here (host_sessions `account_emails.pion`, station `store/account-emails.ts`), kept
+// though the account's email changes. `first_at`, `last_at`: when seen with it, unix ms; 0: before the station kept when.
+pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails (ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, cred_iat INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, shown TEXT NOT NULL DEFAULT '', PRIMARY KEY (ws, sub, email)) WITHOUT ROWID;"
+
+/// The table where there is none, else the columns one made before them lacks.
+pub fn ensure_account_emails(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "account_emails")? { return db.exec(ACCOUNT_EMAILS_DDL) }
+  for column in ["cred_iat INTEGER NOT NULL DEFAULT 0", "settled INTEGER NOT NULL DEFAULT 0", "shown TEXT NOT NULL DEFAULT ''"] {
+    if !db.has_column("account_emails", column.slice(0, column.index_of(" ")))? { let _ = db.exec("ALTER TABLE account_emails ADD COLUMN " + column)? }
+  }
+  Ok(())
+}
+
 pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
+// Per-person reply suggestion preference (host_sessions `member_settings.pion`, station `api/routes/reply-suggest.ts`),
+// carried across devices and workspaces as progress_prefs is.
+pub let REPLY_SUGGEST_PREFS_DDL : String = "CREATE TABLE IF NOT EXISTS reply_suggest_prefs (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
 // Per-session compaction timestamp ring (bounded 20-entry ascending JSON array of epoch-ms);
 // kept in a side table so `sessions` row width and scan cost stay unchanged for uncompacted sessions.
@@ -215,6 +236,7 @@ pub fn core_schema_ddl() -> String {
   "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
   ");" +
   KEPT_SENDS_DDL +
+  KEPT_WRITES_DDL +
   "CREATE TABLE IF NOT EXISTS closed_cards (" +
   "  thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n)" +
   ");" +
@@ -285,7 +307,9 @@ pub fn core_schema_ddl() -> String {
   "  ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
   ");" +
   "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
+  REPLY_SUGGEST_PREFS_DDL +
   INBOX_STATE_DDL +
+  ACCOUNT_EMAILS_DDL +
   SIDEBAR_ORDERS_DDL +
   "CREATE TABLE IF NOT EXISTS workspace_settings (" +
   "  ws TEXT PRIMARY KEY, json TEXT NOT NULL" +
@@ -318,7 +342,7 @@ pub fn core_schema_ddl() -> String {
   "  ws TEXT NOT NULL, sub TEXT NOT NULL, drafts TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS handed_over (" +
-  "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL" +
+  "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT" +
   ");" +
   "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
   "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +

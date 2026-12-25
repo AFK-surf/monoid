@@ -2,7 +2,8 @@
 // first owner gave: a test that takes it (`host_native::acquire_shell`, or an engine `attach` takes, `clear_engine`
 // too) and does not give it back leaves every later test of its batch that asks for another directory failing
 // (`acquire_shell`, `cannot start the installed search shell`). Each test gives back what it took: this reads the
-// station host's tests for any that does not, and runs the hand-over between directories once.
+// station host's tests for any that does not. A test's own helper that takes the shell or gives it back
+// (`srg_helpers`) counts as the call it makes; a method (`wd.close()`) is not followed.
 
 fn srg_is_word(c : Int) -> Bool {
   (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
@@ -49,10 +50,56 @@ fn srg_engine_of(line : String) -> Option[String] {
   None
 }
 
-fn srg_block_leaks(file_name : String, title : String, lines : Array[String], out : Array[String]) -> Unit {
+// A top-level function or test: the file it is in, its first line and its lines without comments.
+struct SrgBlock { file_name : String, title : String, lines : Array[String] }
+
+fn srg_blocks(file_name : String, text : String, out : Array[SrgBlock]) -> Unit {
+  let mut block : Array[String] = []
+  for raw in text.split("\n") {
+    let line = srg_code_of(raw)
+    if line.starts_with("test ") || line.starts_with("fn ") || line.starts_with("pub fn ") {
+      block = []
+      out.push(SrgBlock::{ file_name, title: line, lines: block })
+    }
+    block.push(line)
+  }
+}
+
+// How often `text` takes the shell and gives it back, itself or through a helper of `helpers` other than `own`.
+fn srg_took_gave(text : String, helpers : Map[String, Bool], own : String) -> (Int, Int) {
+  let mut took = srg_calls(text, "host_native::acquire_shell(")
+  let mut gave = srg_calls(text, "host_native::release_shell(")
+  for name in helpers.keys() {
+    if name == own { continue }
+    let n = srg_calls(text, name + "(")
+    if helpers.get(name) == Some(true) { took += n } else { gave += n }
+  }
+  (took, gave)
+}
+
+// The plain functions of `blocks` that leave the shell taken (true) or give back what their caller took (false),
+// through each other too: looked at again until none is added.
+fn srg_helpers(blocks : Array[SrgBlock]) -> Map[String, Bool] {
+  let helpers : Map[String, Bool] = Map::new()
+  let mut more = true
+  while more {
+    more = false
+    for b in blocks {
+      let at = b.title.index_of("fn ")
+      let end = b.title.index_of("(")
+      if b.title.starts_with("test ") || at < 0 || end < at { continue }
+      let name = b.title.slice(at + 3, end)
+      if name.index_of("::") >= 0 || helpers.get(name).is_some() { continue }
+      let (took, gave) = srg_took_gave(b.lines.join("\n"), helpers, name)
+      if took > gave { helpers.set(name, true); more = true } else if took == 0 && gave > 0 { helpers.set(name, false); more = true }
+    }
+  }
+  helpers
+}
+
+fn srg_block_leaks(file_name : String, title : String, lines : Array[String], helpers : Map[String, Bool], out : Array[String]) -> Unit {
   let text = lines.join("\n")
-  let took = srg_calls(text, "host_native::acquire_shell(")
-  let gave = srg_calls(text, "host_native::release_shell(")
+  let (took, gave) = srg_took_gave(text, helpers, "")
   if took > gave {
     out.push(file_name + ": " + title + ": acquire_shell " + took.to_string() + " > release_shell " + gave.to_string())
   }
@@ -76,25 +123,23 @@ fn srg_block_leaks(file_name : String, title : String, lines : Array[String], ou
   }
 }
 
-// Every top-level test of `text` taking the process shell (or an engine owning it) more often than it gives it back.
-fn find_shell_leaks_in_source(file_name : String, text : String) -> Array[String] {
+// Every test of `blocks` (a package's, its helpers with it) taking the process shell, or an engine owning it, more often
+// than it gives it back.
+fn srg_leaks(blocks : Array[SrgBlock]) -> Array[String] {
   let out : Array[String] = []
-  let mut title = ""
-  let mut block : Array[String] = []
-  let mut open = false
-  for raw in text.split("\n") {
-    let line = srg_code_of(raw)
-    let top = line.starts_with("test \"") || line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("test ")
-    if top {
-      if open { srg_block_leaks(file_name, title, block, out) }
-      open = line.starts_with("test \"")
-      block = []
-      title = if line.length() > 72 { line.slice(0, 72) } else { line }
-    }
-    if open { block.push(line) }
+  let helpers = srg_helpers(blocks)
+  for b in blocks {
+    if !b.title.starts_with("test \"") { continue }
+    let title = if b.title.length() > 72 { b.title.slice(0, 72) } else { b.title }
+    srg_block_leaks(b.file_name, title, b.lines, helpers, out)
   }
-  if open { srg_block_leaks(file_name, title, block, out) }
   out
+}
+
+fn find_shell_leaks_in_source(file_name : String, text : String) -> Array[String] {
+  let blocks : Array[SrgBlock] = []
+  srg_blocks(file_name, text, blocks)
+  srg_leaks(blocks)
 }
 
 // Samples built here, not written in a test, so the guard's own file has none of what it looks for.
@@ -128,19 +173,35 @@ test "shell guard: a test taking the shell or an engine and not giving it back i
   debug_assert(find_shell_leaks_in_source("g", url).length() == 0, "a URL's // is no comment")
 }
 
+test "shell guard: a helper that takes the shell or gives it back counts where it is called" {
+  let helpers = [
+    "fn take(dir : String) -> Unit {", "  " + srg_acq(), "}", "fn open(dir : String) -> Unit { take(dir) }",
+    "fn give() -> Unit { " + srg_rel() + " }", "fn done(dir : String) -> Unit {", "  give()", "}",
+    "fn whole(dir : String) -> Unit {", "  take(dir)", "  give()", "}", "",
+  ].join("\n")
+  let leaks = fn(body : Array[String]) -> Int { find_shell_leaks_in_source("h", helpers + srg_sample(body)).length() }
+  debug_assert(leaks(["open(dir)", "h.close()"]) == 1, "taken by a helper's helper, never given back")
+  debug_assert(leaks(["open(dir)", "done(dir)"]) == 0, "given back by a helper's helper")
+  debug_assert(leaks(["open(dir)", srg_rel()]) == 0, "given back by the test")
+  debug_assert(leaks(["whole(dir)"]) == 0, "a helper that gives back what it took")
+  debug_assert(leaks(["reopen(dir)"]) == 0, "a longer name is another function")
+}
+
 test "shell guard: every station host test gives back the process shell and the engines it takes" (w : World) {
   let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
   let leaks : Array[String] = []
   let mut files = 0
   for pkg in ["host_sessions", "host_upkeep", "host_mesh", "host_main", "host_connects"] {
     let src = root + "/pion/station-host/" + pkg + "/src"
+    let blocks : Array[SrgBlock] = []
     let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
     for name in names {
       if !name.ends_with("_test.pion") { continue }
       let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
       files = files + 1
-      for l in find_shell_leaks_in_source(pkg + "/" + name, text) { leaks.push(l) }
+      srg_blocks(pkg + "/" + name, text, blocks)
     }
+    for l in srg_leaks(blocks) { leaks.push(l) }
   }
   debug_assert(files > 0, "no tests read")
   debug_assert(leaks.length() == 0, "tests keeping the process shell:\n" + leaks.join("\n"))

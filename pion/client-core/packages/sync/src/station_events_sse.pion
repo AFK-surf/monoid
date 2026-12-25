@@ -769,27 +769,6 @@ fn overview_changed(station : String) -> CoreEvent {
   CoreEvent::OverlayApplied(station, "overview", "overview")
 }
 
-fn record_written_overview_updates(
-  ev_name : String,
-  payload : base_codec::Json,
-  batch_updates : Array[base_codec::Json],
-) -> Unit {
-  if ev_name == "overview" {
-    match base_codec::json_get(payload, "updates") {
-      Some(u) => if u is base_codec::Json::Arr(_) { batch_updates.push(u) }
-      None => ()
-    }
-  } else if ev_name == "overview-patch" {
-    match base_codec::json_get(payload, "set") {
-      Some(set) => match base_codec::json_get(set, "updates") {
-        Some(u) => if u is base_codec::Json::Arr(_) { batch_updates.push(u) }
-        None => ()
-      }
-      None => ()
-    }
-  }
-}
-
 fn StationEvents::overview_sync_scope(self : StationEvents) -> String {
   "v1\u{0}" + self.viewer_email + "\u{0}" + present::supported_runtimes_header() + "\u{0}1"
 }
@@ -803,7 +782,7 @@ fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String,
   "v2\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
 }
 
-fn StationEvents::write_overview(
+fn StationEvents::write_overview_as(
   self : StationEvents,
   b : sql::Burst,
   value : base_codec::Json,
@@ -875,7 +854,7 @@ fn StationEvents::write_overview(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
-      let mode = if edited.is_some() { "P" } else if overview_tag.is_some() { "T" } else if self.last_page_fields.is_none() { "W0" } else { "W" }
+      let mode = if edited.is_some() { if self.rd.whole_from == "" { "P" } else { self.rd.whole_from } } else if overview_tag.is_some() { "T" } else if self.last_page_fields.is_none() { "W0" } else { "W" }
       self.rd.held.sync_db(b.db.id)
       if !b.db.write_stats {
         ()
@@ -1054,6 +1033,7 @@ fn StationEvents::write_overview(
         if chats_before != chats_after { changed.push("chatsPart") }
       }
       changed.push("fit")
+      if copies_stopped_at(base_codec::json_get(value, "copies")) > 0L { changed.push("backupStopped") }
       events.push(CoreEvent::OverviewChanged(self.station, changed))
       sql::SqlResult::Ok(n)
     }
@@ -1142,6 +1122,8 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
         if !edits.contains(r.0) { next.push(r) }
       }
       for m in moved { next.push(m) }
+      // (a read of the overview out now may say it as it was before: `fetch_overview_k`)
+      if updates_station_state_moved(readings_key(readings, "updates"), readings_key(next, "updates")) { self.woke.overview_dirty_gen += 1 }
       self.rd.held.put(self.db.id, self.station, next)
       self.rd.told = 2
       return sql::SqlResult::Ok(0)
@@ -1168,7 +1150,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   }
   let wrote = self.write_overview(b, base_codec::json_obj(next), events, edited=Some(edits), prev_fields=Some(fields))
   match wrote {
-    sql::SqlResult::Ok(_) => self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), next))
+    sql::SqlResult::Ok(_) => self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), overview_fields_settled(next)))
     sql::SqlResult::Err(_) => self.rd.let_go_kept()
   }
   wrote
@@ -1217,14 +1199,8 @@ fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[Str
 
 fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int, force_whole : Bool = false) -> Unit {
   let want_scope = self.overview_sync_scope()
-  let held_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed && self.has_overview_doc() {
-    match self.read_sync_tag("overview") {
-      Some((etag, tag_scope)) if tag_scope == want_scope => Some(etag)
-      _ => None
-    }
-  } else {
-    None
-  }
+  let asked_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed && self.has_overview_doc() { self.overview_tag_asked() } else { None }
+  let held_tag = match asked_tag { Some((etag, _)) => Some(etag); None => None }
   let start_dirty = self.woke.overview_dirty_gen
   let start_inline = self.woke.overview_kept_inline
   let hdrs : Array[(String, String)] = [("accept", "application/json")]
@@ -1243,16 +1219,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         read.profile_edits.length() > 0 ||
         read.profile_patch_failed ||
         !self.has_overview_doc() ||
-        match self.read_sync_tag("overview") {
-          Some((cur_etag, cur_scope)) => {
-            let etag_mismatch = match held_tag {
-              Some(ht) => cur_etag != ht
-              None => true
-            }
-            etag_mismatch || cur_scope != want_scope
-          }
-          None => true
-        }
+        self.overview_tag_asked() != asked_tag
         if concurrent {
           let needs = self.needs_overview_confirmation
           if read.whole.is_some() && needs(self.station, read.seq) {
@@ -1280,6 +1247,9 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         }
         self.overview_fetch = None
         self.overview_refused = None
+        // (by the tag kept, the row says all of it; by the one held, the row and what is held over it do)
+        if asked_tag is Some((_, false)) { self.overview_unchanged() }
+        self.rd.held.heard_whole(self.db.id, self.station)
         self.overview_answered(read.seq)
         self.read_overview_unread()
       }
@@ -1382,13 +1352,16 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
   }) {
     sql::SqlResult::Ok(n) => {
       self.woke.overview_commit_gen += 1
+      self.rd.held.heard_whole(self.db.id, self.station)
       match applied {
         Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
         _ => ()
       }
       let was_refused = self.overview_refused.is_some()
       self.readings_batch_ended(true)
-      self.tell_readings(n > 0 || was_refused)
+      // (told once: with the overview written or read again after a refusal, else as held alone)
+      let updates = if n > 0 || self.rd.told_updates { overview_updates_told(fs) } else { [] }
+      self.tell_readings(n > 0 || was_refused, updates~)
       self.overview_refused = None
       if was_refused {
         self.burst_overview_delta = None
@@ -1411,16 +1384,8 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
       }
       if was_refused { self.outbox.tell(overview_changed(self.station)) }
       if n > 0 || was_refused {
-        let batch_updates : Array[base_codec::Json] = if n > 0 {
-          match base_codec::json_obj_get(fs, "updates") {
-            Some(u) => if u is base_codec::Json::Arr(_) { [u] } else { [] }
-            None => []
-          }
-        } else {
-          []
-        }
         let cb = self.on_overview_written
-        cb(self.station, changed, batch_updates)
+        cb(self.station, changed, updates)
       }
       self.burst_overview_delta = None
       match applied {

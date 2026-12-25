@@ -109,6 +109,10 @@ test("blackbox HTTP: /slack/{create-app-url,people,config-tokens,apps,verify} & 
     assert.equal(delMe.status, 200, delMe.text);
     const putJoined = await ask(joinedOwner, "PUT", "/me/slack/U888", {});
     assert.equal(putJoined.status, 200, putJoined.text);
+    // An email, or a name marks are put by under, is no platform's user.
+    for (const no of ["lin@example.test", "unclaimed:lin", "account:acct-lin"]) {
+      assert.equal((await ask(homeOwner, "PUT", `/me/slack/${encodeURIComponent(no)}`, {})).status, 400, no);
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

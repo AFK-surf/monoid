@@ -124,6 +124,8 @@ struct StatusWait {
   what : String
   since : Int64
   mut bytes : Int64
+  /// Whether a person waits on it, not the core's own reading (`cc_person_waits.pion`).
+  asked : Bool
 }
 
 /// The waits of the account mounted and the device's count (`status.ts` `Status`).
@@ -169,7 +171,14 @@ pub fn status_station_what(lang : String, method_name : String, path : String) -
       parts.push(raw[i])
     }
   }
-  let get = ascii_lower(method_name) == "get"
+  // (what changed of a list is a read of that list, though it posts what is held)
+  let changes = parts.length() == 2 && parts[0] == "changed"
+  if changes {
+    let list = if parts[1] == "shared" { "chats" } else { parts[1] }
+    parts.clear()
+    parts.push(list)
+  }
+  let get = changes || ascii_lower(method_name) == "get"
   let a = if parts.length() > 0 { parts[0] } else { "" }
   let b = if parts.length() > 1 { parts[1] } else { "" }
   let c = if parts.length() > 2 { parts[2] } else { "" }
@@ -233,7 +242,7 @@ fn ascii_upper_status(s : String) -> String {
 /// A request to still.fail cloud starts (`cloud.ts` `#status.begin(CLOUD, cloudWhat(...))`): waited on, at the cloud
 /// as the product is named now, until it ends (`status_end`).
 pub fn ClientCore::status_cloud_begin(self : ClientCore, method_name : String, path : String) -> StatusWaiting {
-  self.status_begin("", method_name, path, what=Some(status_cloud_what(self.lang, method_name, path)), place=Some(self.brand_name_now() + " cloud"))
+  self.status_begin("", method_name, path, what=Some(status_cloud_what(self.lang, method_name, path)), place=Some(self.brand_name_now() + " cloud"), asked=false)
 }
 
 /// A request to still.fail cloud ended, `n` bytes of answer (`waiting.received`, `waiting.end`).
@@ -454,7 +463,7 @@ pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, no
 
 /// A request to station `st` starts (`begin`, never `connecting`): counted until it ends; said as `what` says, else
 /// as its method and path say.
-fn ClientCore::status_begin(self : ClientCore, st : String, method_name : String, path : String, what : Option[String] = None, place : Option[String] = None) -> StatusWaiting {
+fn ClientCore::status_begin(self : ClientCore, st : String, method_name : String, path : String, what : Option[String] = None, place : Option[String] = None, asked : Bool = true) -> StatusWaiting {
   let s = self.status
   s.next += 1
   let id = s.next
@@ -463,7 +472,7 @@ fn ClientCore::status_begin(self : ClientCore, st : String, method_name : String
     None => status_station_what(self.lang, method_name, path)
   }
   let workspace = if st.length() == 0 { "" } else { self.membership.station_workspace(st, fallback_ws=self.workspace) }
-  let w = StatusWait::{ id, workspace, place: place.unwrap_or(self.station_display_name(st)), what: said, since: self.rt.now(), bytes: 0L }
+  let w = StatusWait::{ id, workspace, place: place.unwrap_or(self.station_display_name(st)), what: said, since: self.rt.now(), bytes: 0L, asked }
   s.waits.push(w)
   s.waited.begin()
   // (what reads the waits looks again when the first of them is slow: this one's moment, when it is the first)
@@ -510,6 +519,7 @@ fn ClientCore::status_end(self : ClientCore, w : StatusWaiting, n : Int64) -> Un
       if now - f.since >= STATUS_SLOW_MS || (first && s.waits.length() > 0) {
         self.status_changed()
       }
+      if f.asked { self.inbox_carry_resume() }
     }
     None => ()
   }

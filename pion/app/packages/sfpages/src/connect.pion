@@ -19,42 +19,9 @@ import "view"
 // of the window's tree in every frame (page_node); what has no node part yet (the tokens' fields, the model's picker,
 // the Slack app's form: shared with the old views of the new connect's dialog and a new chat) hosted as its old view.
 
-fn empty_typed_connect_view() -> core_bus::TypedConnectView {
-  core_bus::TypedConnectView::{
-    station: "",
-    station_name: "",
-    connect: Option::None,
-    hub_hosted: Option::None,
-    lease_held: Option::None,
-    revision: Option::None,
-    fingerprint: Option::None,
-    allowlist: Option::None,
-    auto_station: Option::None,
-    hub_connectors_available: Option::None,
-    hub_can_manage: Option::None,
-    hub_can_resume: Option::None,
-    offline: Option::None,
-    origin: Option::None,
-    directory_id: Option::None,
-    epoch: Option::None,
-    can_takeover: Option::None,
-    targets: Option::None,
-    runtime_changes: false,
-    telegram_pairing: Option::None,
-    telegram_pairing_qr: Option::None,
-    auto: Option::None,
-    default_visibility: Option::None,
-    sessions: [].take_imm(),
-    bound: Option::None,
-    running: 0L,
-    changes: [].take_imm(),
-    head: core_bus::BusJson::Null,
-  }
-}
-
 fn cd_cv_of(item : Option[core_bus::TypedConnectView]) -> Option[core_bus::TypedConnect] {
   match item {
-    Some(v) => v.connect
+    Some(v) => Some(v.connect)
     Option::None => Option::None
   }
 }
@@ -98,11 +65,19 @@ fn cd_auto_run_of(item : Option[core_bus::TypedConnectView], worker : Bool) -> O
   }
 }
 
+/// The model a run's `tier` ("high", "medium", else the low one) is on, "" where none is said.
+fn cd_tier_value(run : Option[core_bus::TypedConnectAutoRun], tier : String) -> String {
+  match run {
+    Some(r) if r.tiers is Some(t) => (match tier { "high" => t.high; "medium" => t.medium; _ => t.low }).unwrap_or("")
+    _ => ""
+  }
+}
+
 fn cd_auto_models_count(item : Option[core_bus::TypedConnectView]) -> Int {
   match item {
     Some(v) =>
     match v.auto {
-      Some(a) => a.models.length()
+      Some(a) => a.models.items.length()
       Option::None => 0
     }
     Option::None => 0
@@ -114,7 +89,7 @@ fn cd_first_auto_model(item : Option[core_bus::TypedConnectView]) -> Option[Stri
     Some(v) =>
     match v.auto {
       Some(a) => {
-        for m in a.models {
+        for m in a.models.items {
           if m.id != "" {
             return Some(m.id)
           }
@@ -125,89 +100,6 @@ fn cd_first_auto_model(item : Option[core_bus::TypedConnectView]) -> Option[Stri
     }
     Option::None => Option::None
   }
-}
-
-fn cd_tier_value(run : Option[core_bus::TypedConnectAutoRun], tier : String) -> String {
-  match run {
-    Some(r) => {
-      for t in r.tiers {
-        if t.key == tier {
-          return t.value
-        }
-      }
-      ""
-    }
-    Option::None => ""
-  }
-}
-
-fn cd_stamp_ago(entries : ImmArray[core_bus::TypedConnectStampEntry], key : String) -> String {
-  for e in entries {
-    if e.key == key {
-      return e.stamp.ago
-    }
-  }
-  ""
-}
-
-fn cd_pairing_json(p : Option[core_bus::TypedTelegramPairing]) -> Option[codec::Json] {
-  match p {
-    Some(v) =>
-    Some(settings::obj([
-      ("connect", settings::str(v.connect)),
-      ("code", settings::str(v.code)),
-      ("link", settings::str(v.link)),
-      ("expiresAt", codec::Json::Number(v.expires_at.to_double(), Option::None)),
-    ]))
-    Option::None => Option::None
-  }
-}
-
-fn cd_qr_json(q : Option[core_bus::TypedQrCode]) -> Option[codec::Json] {
-  match q {
-    Some(v) => {
-      let rows : Array[codec::Json] = Array::with_capacity(v.rows.length())
-      for r in v.rows {
-        rows.push(settings::str(r))
-      }
-      Some(settings::obj([
-        ("size", codec::Json::Number(v.size.to_double(), Option::None)),
-        ("rows", codec::Json::Array(rows)),
-      ]))
-    }
-    Option::None => Option::None
-  }
-}
-
-fn cd_tg_users_json(users : ImmArray[core_bus::TypedTelegramUser]) -> Array[codec::Json] {
-  let out : Array[codec::Json] = Array::with_capacity(users.length())
-  for u in users {
-    let fields = [("id", settings::str(u.id)), ("name", settings::str(u.name))]
-    match u.by {
-      Some(by) => fields.push(("by", settings::str(by)))
-      Option::None => ()
-    }
-    out.push(settings::obj(fields))
-  }
-  out
-}
-
-fn cd_tg_user_ids(users : ImmArray[core_bus::TypedTelegramUser]) -> Array[String] {
-  let out : Array[String] = Array::with_capacity(users.length())
-  for u in users {
-    out.push(u.id)
-  }
-  out
-}
-
-fn cd_tg_paired_name(users : ImmArray[core_bus::TypedTelegramUser], before : Array[String]) -> String {
-  let mut name = ""
-  for u in users {
-    if !before.contains(u.id) {
-      name = u.name
-    }
-  }
-  name
 }
 
 ///|
@@ -229,13 +121,8 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
   }
   // (that connect alone, whole: its page's own ask; none while its station's overview is read, null where it is gone)
   let read = fn() { settings::connect_read(core, here(), station, id) }
-  let view_now = signals::computed(fn(_) { sfbase::connect_view_of(read().value) }, same=sfbase::opt_connect_same, loc="src/sfpages/connect.pion@stillfail")
-  let found = fn() -> Option[core_bus::TypedConnectView] {
-    match read().value {
-      Some(codec::Json::Object(_)) => view_now.get()
-      _ => Option::None
-    }
-  }
+  let view_now = signals::computed(fn(_) { sfbase::connect_view_of(read().value) }, same=sfbase::same_held, loc="src/sfpages/connect.pion@stillfail")
+  let found = fn() -> Option[core_bus::TypedConnectView] { view_now.get() }
   let error = fn() {
     match read().error {
       Some(e) => settings::error_text(e)
@@ -245,18 +132,10 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
   let back = fn() { sf::t("web-pages.settings.nav.connects") }
   // (what it is now: read the first time, or what could not be; gone; found)
   let state = fn() {
-    match read().value {
-      Option::None => if error() != "" { CdFailed } else { CdReading }
-      Some(codec::Json::Object(_)) => {
-        let cur = view_now.get()
-        // (its station down: what the stations up know of it, its page made again as the station comes or goes)
-        if station != "hub" && !cd_view_flag(cur, fn(x) { x.hub_hosted == Some(true) }) && cd_view_flag(cur, fn(x) { x.offline == Some(true) }) {
-          CdOffline
-        } else {
-          CdFound
-        }
-      }
-      Some(_) => CdGone
+    match view_now.get() {
+      // (its station down: what the stations up know of it, its page made again as the station comes or goes)
+      Some(cur) => if station != "hub" && cur.hub_hosted != Some(true) && cur.offline == Some(true) { CdOffline } else { CdFound }
+      Option::None => if read().value is Some(_) { CdGone } else if error() != "" { CdFailed } else { CdReading }
     }
   }
   v.pick(state, fn(p, st) {
@@ -330,24 +209,8 @@ enum CdState {
 ///|
 /// A connect made up, for its page while the connects are read (in its bones).
 fn cd_sample() -> core_bus::TypedConnectView {
-  core_bus::TypedConnectView::{
-    ..empty_typed_connect_view(),
-    station: "sample",
-    station_name: sf::sample_words(4),
-    connect: Some(core_bus::TypedConnect::{
-      ..empty_typed_connect(),
-      id: "sample",
-      name: sf::sample_words(8),
-      kind: "slack",
-      connection: Some(core_bus::TypedConnectState::{
-        state: "connected",
-        bot_user_id: Option::None,
-        last_error: Option::None,
-        workspace: Option::None,
-        error: Option::None,
-      }),
-    }),
-  }
+  let state = core_bus::TypedConnectState::{ state: "connected", last_error: Option::None, workspace: Option::None, error: Option::None }
+  core_bus::TypedConnectView::of("sample", sf::sample_words(4), core_bus::TypedConnect::{ ..core_bus::TypedConnect::none(), id: "sample", name: sf::sample_words(8), kind: "slack", connection: Some(state) })
 }
 
 ///|
@@ -653,7 +516,14 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       g.show(fn() { cd_view_flag(item(), fn(v) { v.auto is Some(_) }) }, fn(a) {
         cd_auto_switch_node(a, core, station, id, item, false)
       }, loc="src/sfpages/connect.pion:cd_run_node:auto")
-      g.show(fn() { auto_on(false) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, false) }, loc="src/sfpages/connect.pion:cd_run_node:tiers")
+      // (each tier's model read while the run may be switched to them, so that they come with their models)
+      let tiers = cd_auto_tiers_held(src, station, id, false)
+      g.reacts(fn() {
+        if cd_auto_models_count(item()) > 0 {
+          for t in tiers { t.get() |> ignore }
+        }
+      }, fn(_) { })
+      g.show(fn() { auto_on(false) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, false, tiers) }, loc="src/sfpages/connect.pion:cd_run_node:tiers")
       // its model: picked here, or none its station runs for its runtime (to the station's profiles); its tiers' in
       // its place while its run is chosen by complexity
       g.show(fn() { !auto_on(false) }, fn(g) { g.pick(runs_none, fn(p, none) {
@@ -676,7 +546,13 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       let own = fn() { cd_cv_flag(cv(), fn(c) { c.worker_bind_on == Some(true) }) }
       let comma_auto = fn() { cd_cv_str(cv(), fn(c) { c.kind }) == "comma" && cd_view_flag(item(), fn(v) { v.auto is Some(_) }) && has_worker_bind() }
       g.show(comma_auto, fn(a) { cd_auto_switch_node(a, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerAuto")
-      g.show(fn() { comma_auto() && auto_on(true) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerTiers")
+      let worker_tiers = cd_auto_tiers_held(src, station, id, true)
+      g.reacts(fn() {
+        if comma_auto() && cd_auto_models_count(item()) > 0 {
+          for t in worker_tiers { t.get() |> ignore }
+        }
+      }, fn(_) { })
+      g.show(fn() { comma_auto() && auto_on(true) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, true, worker_tiers) }, loc="src/sfpages/connect.pion:cd_run_node:workerTiers")
       g.show(fn() { !auto_on(true) && has_worker_bind() && (!runs_none() || own()) }, fn(w) {
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
           e.gap(.Is(4.0), loc="src/sfpages/connect.pion@stillfail") |> ignore
@@ -858,9 +734,34 @@ fn cd_visibility_node(b : view::View, core : settings::Core, station : String, i
 }
 
 ///|
+/// An automatic run's tiers, the most demanding first.
+fn cd_auto_tiers() -> Array[String] {
+  ["high", "medium", "low"]
+}
+
+///|
+/// The `pick` of tier `tier` of connect `id`'s automatic run (its Workers' where `worker`).
+fn cd_auto_tier_of(id : String, tier : String, worker : Bool) -> String {
+  (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier
+}
+
+///|
+/// What each of cd_auto_tiers() runs, held as model_triple_node reads it.
+fn cd_auto_tiers_held(src : sfbase::Source, station : String, id : String, worker : Bool) -> Array[signals::Computed[Option[codec::Json]]] {
+  collections::arr_map(cd_auto_tiers(), fn(tier) { triple_pick_held(src, station, cd_auto_tier_of(id, tier, worker)) })
+}
+
+///|
+/// The room at a row's end its model's control stands in, as tall as the control before its model is read: the rows
+/// under it stay where they are as it comes.
+fn cd_control_room(e : view::View) -> Unit {
+  e.min_height(.By(fn() { Some(sf::node_sp(e, cd_control_tall)) }), loc="src/sfpages/connect.pion@stillfail") |> ignore
+}
+
+///|
 /// An automatic run's decision model, picked among those its station verified, and its three tiers' models, each the
 /// model control a connect's own is (`connect-tier:<id>:<tier>`, its Workers' `connect-worker-tier:`).
-fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[core_bus::TypedConnectView], worker : Bool) -> Unit {
+fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[core_bus::TypedConnectView], worker : Bool, held : Array[signals::Computed[Option[codec::Json]]]) -> Unit {
   let run = fn() { cd_auto_run_of(item(), worker) }
   let key = if worker { "workerBind" } else { "bind" }
   // (none verified now: the one it runs on said, nothing to open)
@@ -876,7 +777,7 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
       Some(v) =>
       match v.auto {
         Some(a) => {
-          for m in a.models {
+          for m in a.models.items {
             let model = m.id
             items.push(Some(sf::menu_item_of(m.name, chosen=model == now, fn() {
               if model != now { cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), done=sf::t("web-pages.connect.autoDecisionSaved")) }
@@ -889,10 +790,11 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
     }
     sf::menu(items, from=.Node(k), along=.End)
   }, value=decision_name, loc="src/sfpages/connect.pion:cd_auto_tiers_node:decision") }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:some")
-  for tier in ["high", "medium", "low"] {
+  for i, tier in cd_auto_tiers() {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {
-      model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
+      cd_control_room(e)
+      model_triple_node(e, src, station, cd_auto_tier_of(id, tier, worker), held=held[i], saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
     }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
   }
 }
@@ -947,12 +849,7 @@ fn cd_weixin_node(b : view::View, src : sfbase::Source, core : settings::Core, h
 /// and `qr`: the code its viewer holds and its link as a QR code, as the connect's page says them now.
 fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[core_bus::TypedConnect], pairing : () -> Option[core_bus::TypedTelegramPairing], qr : () -> Option[core_bus::TypedQrCode], offline : () -> Bool) -> Unit {
   let tg = fn() { match cv() { Some(c) => c.telegram; Option::None => Option::None } }
-  let users = fn() -> ImmArray[core_bus::TypedTelegramUser] {
-    match tg() {
-      Some(t) => t.users
-      Option::None => [].take_imm()
-    }
-  }
+  let users = fn() -> ImmArray[core_bus::TypedTelegramUser] { match tg() { Some(t) => t.users.items; Option::None => ImmArray::new() } }
   let id = signals::untracked(fn() { cd_cv_str(cv(), fn(c) { c.id }) })
   sf::section_node(b, fn() { sf::t("web-pages.connect.telegram.section") }, fn(sec) {
     sf::group_node(sec, fn(g) {
@@ -995,6 +892,14 @@ fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv 
 }
 
 ///|
+/// The code a `telegram.pair` answer holds, none where it holds none: its own fields alone, the station's whole overview
+/// beside them left as it is.
+fn cd_pairing_of(answer : Option[codec::Json]) -> Option[core_bus::TypedTelegramPairing] {
+  let code = settings::text(answer, "code")
+  if code == "" { return Option::None }
+  Some(core_bus::TypedTelegramPairing::{ connect: settings::text(answer, "connect"), code, link: settings::text(answer, "link"), expires_at: settings::number(answer, "expiresAt").to_int64() })
+}
+
 /// A new pairing code for a Telegram connect (`telegram.pair`), shown in a dialog as the connect's page says it now
 /// (`pairing`, its link as the QR code `qr`, as the wizard's step shows it; `users` those paired with the connect now):
 /// what the station tells the page, so a code made anew, let go of or used on another device changes the dialog as it
@@ -1021,14 +926,14 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
     (core.call)("telegram.pair", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), fn(r) {
       match r {
         Ok(answer) => {
-          let decoded = sfbase::telegram_pairing_from_json(Some(answer))
-          let decoded_qr = sfbase::qr_code_from_json(settings::field(Some(answer), "qr"))
+          let decoded = cd_pairing_of(Some(answer))
+          let decoded_qr : Option[core_bus::TypedQrCode] = sfbase::part_of(settings::field(Some(answer), "qr"))
           let want = match decoded { Some(p) => p.code; Option::None => "" }
           let live = live_code()
           // (the page already shows it, or a later one: nothing is waited for)
           let here = live != "" && (live == want || live != before)
           prior_code.set(live)
-          open_ids.set(cd_tg_user_ids(signals::untracked(users)))
+          open_ids.set(telegram_user_ids(signals::untracked(users)))
           fallback.set(if here { Option::None } else { decoded })
           fallback_qr.set(if here { Option::None } else { decoded_qr })
           if !here {
@@ -1044,15 +949,11 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
   }
   // (the page not caught up with the answer's code: the answer's is the latest code known, so it is drawn, never the
   // older code the page held, also while the station is away)
-  let shown = fn() -> Option[codec::Json] {
-    cd_pairing_json(if !caught_up.get() { fallback.get() } else if offline() { held.get() } else { pairing() })
-  }
-  let shown_qr = fn() -> Option[codec::Json] {
-    cd_qr_json(if !caught_up.get() { fallback_qr.get() } else if offline() { held_qr.get() } else { qr() })
-  }
+  let shown = fn() { if !caught_up.get() { fallback.get() } else if offline() { held.get() } else { pairing() } }
+  let shown_qr = fn() { if !caught_up.get() { fallback_qr.get() } else if offline() { held_qr.get() } else { qr() } }
   ask(fn() {
     open_dialog_nodes(sf::t("web-pages.connect.telegram.pair"), fn(v, _) {
-      v.reacts(at_start=true, fn() { (match pairing() { Some(p) => p.code; Option::None => "" }) + "|" + cd_tg_user_ids(users()).join(",") + "|" + (if offline() { "away" } else { "here" }) }, fn(_) {
+      v.reacts(at_start=true, fn() { (match pairing() { Some(p) => p.code; Option::None => "" }) + "|" + telegram_user_ids(users()).join(",") + "|" + (if offline() { "away" } else { "here" }) }, fn(_) {
         let live = live_code()
         let away = signals::untracked(offline)
         if !signals::untracked(fn() { caught_up.get() }) {
@@ -1061,7 +962,7 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
           // (a page that held a code when the answer came and holds none now, its station there, says it let go of: the
           // answer's code too, which is not waited for; a page that held none is still waiting for it)
           // (an account paired since the code was drawn, its station there: an away station's page lists no users)
-          let paired = !away && cd_tg_paired_name(signals::untracked(users), signals::untracked(fn() { open_ids.get() })) != ""
+          let paired = !away && telegram_paired_name(signals::untracked(users), signals::untracked(fn() { open_ids.get() })) != ""
           let let_go = live == "" && !away && prior != ""
           if (live != "" && (live == want || live != prior)) || paired || let_go {
             caught_up.set(true)
@@ -1081,7 +982,7 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
           }
         }
       })
-      telegram_pairing_node(v, core, shown, shown_qr, fn() { cd_tg_users_json(users()) }, lost=true)
+      telegram_pairing_node(v, core, shown, shown_qr, users, lost=true)
     }, fn(v, shut) {
       sf::button_node(v, fn() { sf::t("web-pages.connect.telegram.newCode") }, fn() { ask(fn() { }) }, tone=.Ghost, icon="refresh", busy=fn() { settings::is_doing(core, ["telegram.pair"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail") |> ignore
       sf::button_node(v, fn() { sf::t("common.done") }, shut, tone=.Primary, loc="src/sfpages/connect.pion@stillfail") |> ignore
@@ -1131,7 +1032,7 @@ fn cd_group_node(b : view::View, core : settings::Core, station : String, cv : (
         match g() {
           Some(gr) => {
             let out : Array[String] = []
-            for rl in gr.relays { out.push(rl) }
+            for rl in gr.relays.items { out.push(rl) }
             out.join("\n")
           }
           Option::None => ""
@@ -1187,7 +1088,7 @@ fn cd_sessions_node(b : view::View, core : settings::Core, station : String, ite
   let sessions = fn() -> Array[core_bus::TypedConnectSession] {
     let out : Array[core_bus::TypedConnectSession] = []
     match item() {
-      Some(v) => { for s in v.sessions { out.push(s) } }
+      Some(v) => { for s in v.sessions.items { out.push(s) } }
       Option::None => ()
     }
     out
@@ -1241,7 +1142,7 @@ fn cd_session_row_node(r : view::View, core : settings::Core, station : String, 
       Some(now) => (core.open_chat)(station, now.key, now.title_text)
       Option::None => ()
     }
-  }, value=fn() { match s() { Some(sv) => cd_stamp_ago(sv.time, "lastActiveAt"); Option::None => "" } }, title_cut=true, value_cut=true, tail=fn(e) {
+  }, value=fn() { match s() { Some(sv) => match sv.time.last_active_at { Some(at) => at.ago; Option::None => "" }; Option::None => "" } }, title_cut=true, value_cut=true, tail=fn(e) {
     // (its check or its wait before its words, and its tone: the pill made again as they change)
     let icon = fn() {
       match s() {
@@ -1360,7 +1261,7 @@ fn cd_starts_on_stations(cv : Option[core_bus::TypedConnect], station : String) 
     Some(c) => {
       match c.starts_on_stations {
         Some(list) => {
-          for s in list {
+          for s in list.items {
             let id = cd_station_id(s)
             if id != "" && !out.contains(id) {
               out.push(id)
@@ -1644,15 +1545,10 @@ fn cd_token_dialog(core : settings::Core, station : String, cv : Option[core_bus
 /// makes them.
 fn mode_choices_node(parent : view::View, words : () -> Option[core_bus::TypedModeWords], now : () -> (String, Bool, Bool), set : ((String, Bool, Bool)) -> Unit) -> Unit {
   let ways = fn() {
-    let w = words()
-    let (ml, md) = match w { Some(mw) => match mw.multi { Some(x) => (x.label, x.description); Option::None => ("", "") }; Option::None => ("", "") }
-    let (tl, td) = match w { Some(mw) => match mw.threads { Some(x) => (x.label, x.description); Option::None => ("", "") }; Option::None => ("", "") }
-    let (sl, sd) = match w { Some(mw) => match mw.single { Some(x) => (x.label, x.description); Option::None => ("", "") }; Option::None => ("", "") }
-    let out = [("multi-session", ml, md)]
-    if tl != "" {
-      out.push(("threads", tl, td))
-    }
-    out.push(("single-session", sl, sd))
+    guard words() is Some(w) else { return [("multi-session", "", ""), ("single-session", "", "")] }
+    let out = [("multi-session", w.multi.label, w.multi.description)]
+    if w.threads is Some(x) { out.push(("threads", x.label, x.description)) }
+    out.push(("single-session", w.single.label, w.single.description))
     out
   }
   sf::choices_node(parent, fn() {
@@ -1716,7 +1612,7 @@ fn mode_change_dialog(item : Option[core_bus::TypedConnectView], save : (String,
     let (mode, mention, threads) = next.get()
     match item {
       Some(v) => {
-        for ch in v.changes {
+        for ch in v.changes.items {
           if ch.mode == mode && (ch.threads == Some(true)) == threads && (mode == "multi-session" || ch.require_mention == mention) {
             return Some(ch)
           }
@@ -1729,7 +1625,7 @@ fn mode_change_dialog(item : Option[core_bus::TypedConnectView], save : (String,
   let effects = fn() -> Array[String] {
     let out : Array[String] = []
     match change() {
-      Some(ch) => { for e in ch.effects { out.push(e) } }
+      Some(ch) => { for e in ch.effects.items { out.push(e) } }
       Option::None => ()
     }
     out
@@ -1784,7 +1680,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
     let out = [("new", sf::t("web-pages.connect.newSession"), sf::t("web-pages.connect.newSessionLead"))]
     // (the sessions it could go into: asked ahead by its page while 更换 shows (cd_run_node), here as it opens)
     let asked = settings::connect_candidates_asked(here, station, id)
-    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or([].take_imm()) {
+    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value) {
       let named = if s.current { s.title_text + " · " + sf::t("web-pages.connect.current") } else { s.title_text }
       out.push((s.key, named, s.description))
     }

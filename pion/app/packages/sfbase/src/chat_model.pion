@@ -71,6 +71,12 @@ pub fn attachment_of(a : codec::Json) -> Attachment {
 }
 
 ///|
+/// A file kept with where it was opened (`downloads`' `from`), as its message had it.
+pub fn attachment_kept(f : core_bus::TypedKeptFile) -> Attachment {
+  Attachment::{ name: f.name, path: f.path, size: f.size.to_double(), width: f.width.to_double(), height: f.height.to_double(), thumbhash: f.thumbhash, owner: f.owner, upload: f.upload, duration: f.duration.to_double(), frames: f.frames, held: f.held }
+}
+
+///|
 /// A passage quoted with a message (Quote).
 
 #derive(Eq)
@@ -579,6 +585,7 @@ pub struct Message {
   pub notice_continue_session : String
   pub notice_reassign_session : String
   pub notice_detail : String
+  pub notice_icon : String
   pub notice_count : Int
   pub notice_last_seq : Double
   pub notice_opened_chat : Bool
@@ -909,6 +916,7 @@ pub fn message_of(m : codec::Json) -> Message {
     notice_continue_session: settings::text(settings::field(s, "notice"), "continueSession"),
     notice_reassign_session: settings::text(settings::field(s, "notice"), "reassignSession"),
     notice_detail: settings::text(settings::field(s, "notice"), "detail"),
+    notice_icon: settings::text(settings::field(s, "notice"), "icon"),
     notice_count: match opt_number(settings::field(s, "notice"), "count") {
       Some(n) if n >= 2.0 => n.to_int()
       _ => 1
@@ -1245,6 +1253,30 @@ fn chat_switch_station_of(v : Option[codec::Json]) -> Option[ChatSwitchStation] 
 
 ///|
 #derive(Eq)
+pub struct ChatHandoffStage {
+  pub stage : String
+  pub done : Int
+  pub total : Int
+  pub to_name : String
+}
+
+///|
+fn chat_handoff_stage_of(v : Option[codec::Json]) -> Option[ChatHandoffStage] {
+  guard v is Some(codec::Json::Object(_)) else { return Option::None }
+  let stage = settings::text(v, "stage")
+  if stage == "" {
+    return Option::None
+  }
+  Some(ChatHandoffStage::{
+    stage,
+    done: settings::number(v, "done").to_int(),
+    total: settings::number(v, "total").to_int(),
+    to_name: settings::text(v, "toName"),
+  })
+}
+
+///|
+#derive(Eq)
 pub struct ChatView {
   pub title : String
   /// The thread belongs to a different station from the one the page opened on.
@@ -1278,6 +1310,7 @@ pub struct ChatView {
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub switch_station : Option[ChatSwitchStation]
+  pub handoff_stage : Option[ChatHandoffStage]
   /// When the quota it is stuck on is given again.
   pub refills_at : Option[Double]
   pub cache_cold : Option[(String, String, String, Bool)]
@@ -1447,6 +1480,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       _ => Option::None
     },
     switch_station: chat_switch_station_of(settings::field(s, "switchStation")),
+    handoff_stage: chat_handoff_stage_of(settings::field(s, "handoffStage")),
     refills_at: opt_number(s, "refillsAt"),
     cache_cold: match settings::field(s, "cacheCold") {
       cold if (match cold { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(cold, "session"), settings::text(cold, "status"), settings::text(cold, "detail"), settings::flag(cold, "afresh")))

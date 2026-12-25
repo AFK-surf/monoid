@@ -59,7 +59,7 @@ fn tool_json(raw : String) -> base_codec::Json {
 }
 
 // What the agent is told of `got`. A chat read whose attachments are still to be fetched asks for them on this thread.
-fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Result[String,String] {
+fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], reads~ : Option[IndexStop] = None) -> Result[String,String] {
   match self.answer {
     AnswerText => text_from_peer(got?)
     AnswerArchive(station) => match got {
@@ -69,7 +69,7 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
     AnswerTags => Ok(base_codec::json_stringify(tag_result(got?.json())))
     AnswerList(args) => remote_chat_list_text(got?,tool_json(args))
     AnswerSkill(named) => skill_told(named, match got { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
-    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?)
+    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?,reads~)
     AnswerLeader(mode) => {
       let answer = got?
       remember_peer_leader(self.call,self.station,mode,answer.json())?
@@ -85,10 +85,10 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
 }
 
 // The tool's next step, of its answer `got`; `stopping`: nothing more is asked.
-fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false) -> ToolStep {
+fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false, reads~ : Option[IndexStop] = None) -> ToolStep {
   match (self.answer, got) {
     (AnswerOpened(opening), Ok(a)) => opening.next(self.call,self.plane,a.json(),stopping)
-    _ => ToolSaid(self.told(got))
+    _ => ToolSaid(self.told(got,reads~))
   }
 }
 
@@ -109,7 +109,16 @@ fn ToolAsk::for_worker(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String
 
 // Asked and waited for on the calling thread: where no `ToolAsks` runs.
 fn ToolAsk::wait(self : ToolAsk) -> ToolStep {
-  self.next(self.plane.ask_cancel(self.call.stop,self.ws,self.station,tool_json(self.request),None))
+  let r = self.plane.ask_cancel_reply(self.call.stop,self.ws,self.station,tool_json(self.request),None)
+  self.unheard(r.unheard()).next(r.result)
+}
+
+// As it went out: `lost`, with no answer heard, so its station may have done what was asked.
+fn ToolAsk::unheard(self : ToolAsk, lost : Bool) -> ToolAsk {
+  match self.answer {
+    AnswerSent(to,key,sending) if lost => ToolAsk::{..self,answer:AnswerSent(to,key,XshareSending::{..sending,unheard:true})}
+    _ => self
+  }
 }
 
 fn ToolAsk::say(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
@@ -129,9 +138,33 @@ fn cancelled_token() -> host_runtime::CancelToken {
   stop
 }
 
+fn ToolAsk::say_agents_closing(self : ToolAsk, sent : Bool) -> Unit {
+  match tool_ask_restarts(self.call.name, tool_json(self.call.args), self.station, sent) {
+    Some(restarted) => {
+      match self.answer {
+        AnswerSent(_, _, sending) => {
+          let s = if sent { XshareSending::{ ..sending, unheard: true } } else { sending }
+          match self.call.xshare { Some(x) => x.sent(s, false, stop=cancelled_token()); None => () }
+        }
+        _ => ()
+      }
+      answer(self.call.id, Ok(base_codec::json_stringify(restarted)), self.call.done)
+    }
+    None => if sent { self.unheard(true).say_stopping(Err(READ_STOPPED)) } else { self.say_stopping(Err(READ_STOPPED)) }
+  }
+}
+
+fn ToolGather::say_agents_closing(self : ToolGather, sent : Bool) -> Unit {
+  match tool_ask_restarts(self.call.name, tool_json(self.call.args), "", sent) {
+    Some(restarted) => answer(self.call.id, Ok(base_codec::json_stringify(restarted)), self.call.done)
+    None => answer(self.call.id, Err(READ_STOPPED), self.call.done)
+  }
+}
+
 struct ToolAsksHeld {
   mut open : Bool
   mut closed : Bool
+  mut agents_closing : Bool
   mut next : Int64
   asks : Map[Int64,ToolAsk]
   gathers : Array[GatherHeld]
@@ -143,7 +176,7 @@ struct ToolAsks {
 }
 
 fn ToolAsks::new() -> ToolAsks {
-  ToolAsks::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(ToolAsksHeld::{open:false,closed:false,next:0L,asks:Map::new(),gathers:[]})}
+  ToolAsks::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(ToolAsksHeld::{open:false,closed:false,agents_closing:false,next:0L,asks:Map::new(),gathers:[]})}
 }
 
 fn ToolAsks::waiting(self : ToolAsks) -> Int { self.held.with_lock(fn(h) { h.asks.length()+h.gathers.length() }) }
@@ -186,6 +219,23 @@ fn ToolAsks::close(self : ToolAsks) -> Unit {
   self.replies.close()
 }
 
+fn ToolAsks::close_agents(self : ToolAsks) -> Unit {
+  self.held.with_lock(fn(h) { h.open = false; h.closed = true; h.agents_closing = true })
+  self.replies.close()
+}
+
+fn ToolAsks::is_agents_closing(self : ToolAsks) -> Bool {
+  self.held.with_lock(fn(h) { h.agents_closing })
+}
+
+fn ToolAsks::answer_if_closing(self : ToolAsks, call : StationTool) -> Bool {
+  if !self.is_agents_closing() { return false }
+  match tool_ask_restarts(call.name, tool_json(call.args), "", false) {
+    Some(restarted) => { answer(call.id, Ok(base_codec::json_stringify(restarted)), call.done); true }
+    None => false
+  }
+}
+
 // What a tool came to on a worker: said, or kept until it is answered. Closed, nothing more is asked of anyone; never
 // opened, it is waited for on this thread.
 fn ToolAsks::take(self : ToolAsks, call : StationTool, step : ToolStep) -> Unit {
@@ -195,8 +245,10 @@ fn ToolAsks::take(self : ToolAsks, call : StationTool, step : ToolStep) -> Unit 
     ToolGathers(gather) => self.gather(gather)
   }
   if kept { return }
-  let closed = self.held.with_lock(fn(h) { h.closed })
+  let (closed, agents_closing) = self.held.with_lock(fn(h) { (h.closed, h.agents_closing) })
   match step {
+    ToolAsked(ask) if agents_closing => ask.say_agents_closing(false)
+    ToolGathers(gather) if agents_closing => gather.say_agents_closing(false)
     ToolAsked(ask) if closed => ask.say_stopping(Err(READ_STOPPED))
     ToolGathers(_) if closed => answer(call.id,Err(READ_STOPPED),call.done)
     _ => answer(call.id,step.settled(),call.done)
@@ -236,18 +288,23 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
       Ok(None) => break
       Err(_) => ()
       Ok(Some(r)) => {
-        let ask = self.held.with_lock(fn(h) {
+        let (ask, agents_closing) = self.held.with_lock(fn(h) {
           let a = h.asks.get(r.token)
           let _ = h.asks.remove(r.token)
           if a.is_none() { for g in h.gathers { if g.take(r) { break } } }
-          a
+          (a, h.agents_closing)
         })
         match ask {
           None => ()
           // (its caller went: nobody to tell, nothing more to fetch)
-          Some(ask) => if ask.keeps() || !ask.call.done.is_gone() {
-            if !ask.for_worker(r.result) { ask.say(r.result) }
-            else if !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say_stopping(r.result) }
+          Some(asked) => if asked.keeps() || !asked.call.done.is_gone() {
+            if agents_closing {
+              asked.say_agents_closing(true)
+            } else {
+              let ask = asked.unheard(r.unheard())
+              if !ask.for_worker(r.result) { ask.say(r.result) }
+              else if !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say_stopping(r.result) }
+            }
           }
         }
       }
@@ -255,18 +312,25 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
     for due in self.gathered(gather_now()) {
       let (gather,got) = due
       if gather.call.done.is_gone() { continue }
-      if !pool.submit(Job::ToolGathered(gather,got),again=true) { answer(gather.call.id,Err(READ_STOPPED),gather.call.done) }
+      if self.is_agents_closing() { gather.say_agents_closing(true) }
+      else if !pool.submit(Job::ToolGathered(gather,got),again=true) { answer(gather.call.id,Err(READ_STOPPED),gather.call.done) }
     }
   }
-  let (left,gathers) = self.held.with_lock(fn(h) {
+  let (left,gathers,agents_closing) = self.held.with_lock(fn(h) {
     let left : Array[ToolAsk] = []
     for k in h.asks.keys() { left.push(h.asks[k]) }
     h.asks.clear()
     let gathers : Array[ToolGather] = []
     for g in h.gathers { gathers.push(g.gather) }
     h.gathers.clear()
-    (left.to_imm(),gathers.to_imm())
+    (left.to_imm(),gathers.to_imm(),h.agents_closing)
   })
-  for ask in left { ask.say_stopping(Err(READ_STOPPED)) }
-  for g in gathers { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
+  for ask in left {
+    if agents_closing { ask.say_agents_closing(true) }
+    else { ask.unheard(true).say_stopping(Err(READ_STOPPED)) }
+  }
+  for g in gathers {
+    if agents_closing { g.say_agents_closing(true) }
+    else { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
+  }
 }

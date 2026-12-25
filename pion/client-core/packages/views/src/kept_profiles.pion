@@ -257,12 +257,16 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
     "coalesce(json_array_length(" + profiled + ",'$.profiles'),0)=0"
   }
   let whole = "r.address IS NULL AND " + none
+  // (the overview's JSON, read by its key only where the brief or kept row did not settle it: keeping `s.json` off
+  // the outer `station AS s` lets every SQLite version cover `s` from `station_kind_addr_confirmed` with zero table
+  // lookups on warm rows)
+  let of_overview = fn(expr : String) -> String { "(SELECT " + expr + " FROM station sj WHERE sj.address=s.address AND sj.kind='overview')" }
   // (its part: none where its brief is kept, made of the brief and the meta (that kept, else as it is kept: the same
   // text either way, so a part read as its rows are made and read after says the same); the overview whole for a
   // station of no accounts kept or said, for the roster's merge; else of the overview)
   "SELECT s.address,s.confirmed,CASE " + (if briefed { "WHEN b.brief_rev IS NOT NULL AND r.meta IS NOT NULL THEN NULL " } else { "" }) +
-  "WHEN " + whole + " THEN s.json " +
-  (if briefed { "WHEN b.brief_rev IS NOT NULL THEN NULL " } else { "" }) + "ELSE " + part_of("s.json") + " END," +
+  "WHEN " + whole + " THEN " + of_overview("sj.json") + " " +
+  (if briefed { "WHEN b.brief_rev IS NOT NULL THEN NULL " } else { "" }) + "ELSE " + of_overview(part_of("sj.json")) + " END," +
   (if rows { "r.rows" } else { "r.address" }) + ",CASE WHEN r.meta IS NULL THEN " + profiled + " END," +
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
   (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,NULL" }) +

@@ -1,0 +1,156 @@
+// A runner whose start ran out of time before it made any file, and whose end the station could not see, with the real
+// `stillfail-runner`: only the station's word that it did not see its end tells of it. It is counted all the same: no
+// downgrade is written while it runs, and the sweep ends it, or sees that it is over.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "proc"
+import "station_drivers"
+import "station_sys"
+
+// It stands before it reads the `<id>.json` of one before, detached, and holds more sockets than are looked through, so
+// that it is not known whether a station is connected to it, until the gate is opened: then it holds none.
+let RU_FULL_C : String = "#define _GNU_SOURCE\n#include <fcntl.h>\n#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/socket.h>\n#include <unistd.h>\nstatic void full(const char *p) {\n  const char *g = getenv(\"SF_TEST_GATE_READ\");\n  size_t n = strlen(p);\n  if (!g || n < 5 || strcmp(p + n - 5, \".json\")) return;\n  char at[4096], made[4096];\n  int fds[300];\n  for (int i = 0; i < 300; i++) if ((fds[i] = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) _exit(1);\n  snprintf(made, sizeof made, \"%s.made\", g);\n  snprintf(at, sizeof at, \"%s.at\", g);\n  dprintf(openat(AT_FDCWD, made, O_CREAT | O_WRONLY | O_TRUNC, 0600), \"%d\\n\", getpid());\n  renameat(AT_FDCWD, made, AT_FDCWD, at);\n  openat(AT_FDCWD, g, O_RDONLY);\n  for (int i = 0; i < 300; i++) close(fds[i]);\n  snprintf(at, sizeof at, \"%s.known\", g);\n  openat(AT_FDCWD, at, O_CREAT | O_WRONLY, 0600);\n  for (;;) pause();\n}\n#define OPEN(name) int name(const char *p, int flags, ...) { va_list a; va_start(a, flags); int mode = flags & O_CREAT ? va_arg(a, int) : 0; va_end(a); if ((flags & O_ACCMODE) == O_RDONLY) full(p); return openat(AT_FDCWD, p, flags, mode); }\nOPEN(open)\nOPEN(open64)\n"
+
+// None on macOS too: there all of a runner's sockets are looked through.
+fn ru_new(w : World, tag : String) -> Option[Stuck] {
+  if station_sys::os_name() == "darwin" { return None }
+  let s = match rs_new(w, tag) { Some(s) => s; None => return None }
+  debug_assert(station_sys::write_file_mode(s.gate + ".c", RU_FULL_C.to_bytes(), 384, false), "write it")
+  debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["cc", "-shared", "-fPIC", "-o", s.gate + ".so", s.gate + ".c"], 60000).is_ok(), "cc")
+  Some(s)
+}
+
+// One started that did not get ready, its launcher gone, nor was seen to end: its pid.
+fn Stuck::unended(self : Stuck, w : World) -> Int {
+  for f in [".at", ".known"] { let _ = station_sys::unlink(self.gate + f) }
+  let (argv, options) = self.launch(true, at="SF_TEST_GATE_READ")
+  let child = match proc::child_spawn(w, argv, options) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  rs_wait("it stands", fn() -> Bool { rs_there(self.gate + ".at") })
+  let launcher = proc::child_pid(child)
+  let _ = station_sys::proc_kill(launcher, station_sys::SIG_KILL, false)
+  rs_wait("the launcher's end", fn() -> Bool { host_proc_is_live(launcher) != 1 })
+  let ended = host_upkeep::end_unready_runner(w, child, self.runners, self.id)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  let said = match station_sys::read_file_strict(self.gate + ".at") { Ok(b) => b.to_string().trim(); Err(_) => panic("it does not stand") }
+  let pid = match base_codec::json_parse(said) { Ok(Num(n, _)) if n > 1.0 => n.to_int(); _ => panic("its pid: " + said) }
+  let as_meant = ended.is_err() && rs_lives(pid) && host_upkeep::runner_unended(self.runners, self.id)
+  if !as_meant && rs_lives(pid) { let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false) }
+  debug_assert(as_meant, "it did not get ready, and its end was not seen")
+  pid
+}
+
+// Whether a station is connected to it can be told from now on.
+fn Stuck::known(self : Stuck, w : World) -> Unit {
+  self.open_gate(w)
+  rs_wait("it holds no socket", fn() -> Bool { rs_there(self.gate + ".known") })
+}
+
+fn Stuck::over(self : Stuck, pid : Int) -> Unit {
+  if rs_lives(pid) { let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false) }
+  rs_wait("its end", fn() -> Bool { self.running() == 0 })
+}
+
+// The sweep ends it, or sees that it is over. One sweep waits for nothing: what it ended the next sees to be over, and
+// where it meets a runner that cannot be read just then (another test's, exiting) it leaves this one to the next.
+fn Stuck::swept(self : Stuck, procs : StatusProcesses) -> Unit {
+  rs_wait("the sweep says it is over", fn() -> Bool { self.sweep(procs) == [self.id] })
+}
+
+fn ru_procs(owner : TurnOwner) -> StatusProcesses {
+  let procs = StatusProcesses::new()
+  procs.mark_taken_up()
+  procs.sync_runners(owner)
+  procs
+}
+
+test "no downgrade is written while a runner that left no file, and whose end was not seen, may run: the sweep ends it" (w : World) {
+  let s = match ru_new(w, "stuck-nofile") { Some(s) => s; None => return }
+  let downgrades = s.downgrades()
+  let wrong : Array[String] = []
+  for mode in [("left", true), ("left", false), ("warm", true), ("none", true), ("none", false)] {
+    let (before, rig_only) = mode
+    let what = (if rig_only { "the whole station" } else { "a workspace of it" }) + ", one before it: " + before
+    let owner = mbw_make_owner(s.data)
+    let link = if before == "none" { None } else { Some(s.ready(w)) }
+    match link { Some(l) => rs_later_than(w, l.pid); None => () }
+    let runner = s.unended(w)
+    match link {
+      Some(l) if before == "left" => {
+        rs_leave(w, l)
+        owner.keep_left(s.id, 0L)
+      }
+      // (as its thread, told to stop, ends it over its socket)
+      Some(l) => {
+        let warm = we_mk_runner(s.id, 0L)
+        if !l.close(w) { wrong.push(what + ", the one before did not end") }
+        rs_wait("its files", fn() -> Bool { s.files().length() == 0 })
+        let _ = warm.joined.send(true)
+        owner.warm_put("stuck-nofile", warm)
+      }
+      None => ()
+    }
+    for time in ["first", "second"] {
+      if downgrades(owner, rig_only) { wrong.push(what + ", written the " + time + " time") }
+      rs_wait("no file of any", fn() -> Bool { s.files().length() == 0 })
+    }
+    if s.sweep(ru_procs(owner)) != [] || !rs_lives(runner) || !host_upkeep::runner_unended(s.runners, s.id) { wrong.push(what + ", swept though not known to be over") }
+    s.known(w)
+    s.swept(ru_procs(owner))
+    if rs_lives(runner) || host_upkeep::runner_unended(s.runners, s.id) { wrong.push(what + ", said to be over by the sweep though it is not") }
+    s.over(runner)
+    if !downgrades(owner, rig_only) { wrong.push(what + ", refused once it was over") }
+    // (what a sweep that failed leaves is not the next one's)
+    let _ = host_upkeep::runner_end_seen(s.runners, s.id)
+  }
+  debug_assert(wrong == [], "not as it is: " + wrong.join("; "))
+  s.end()
+}
+
+test "a runner that left no file and went by itself is seen to be over by the sweep, and its codex id is used again" (w : World) {
+  let s = match ru_new(w, "stuck-went") { Some(s) => s; None => return }
+  let base = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "stuck-went")
+  let s = Stuck::{ ..s, id: base }
+  let wrong : Array[String] = []
+  for there in [true, false] {
+    let what = if there { "" } else { ", their directory gone" }
+    let runner = s.unended(w)
+    if codex_runner_for(s.runners, "stuck-went", 7L) != base + ".7" { wrong.push("its id was used while it ran" + what) }
+    s.over(runner)
+    if !there { rl_rm_tree(s.runners) }
+    let owner = mbw_make_owner(s.data)
+    owner.keep_left(base, 0L)
+    if s.sweep(ru_procs(owner)) != [] { wrong.push("one of this station's was swept" + what) }
+    owner.left_drop(base)
+    s.swept(ru_procs(owner))
+    if host_upkeep::runner_unended(s.runners, base) { wrong.push("the sweep passed over it" + what) }
+    if codex_runner_for(s.runners, "stuck-went", 7L) != base { wrong.push("its id is not used again" + what) }
+    let _ = host_upkeep::runner_end_seen(s.runners, base)
+  }
+  debug_assert(wrong == [], wrong.join("; "))
+  s.end()
+}
+
+test "an agent's group is over once nothing runs in it, reaped or not" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let child = match proc::child_spawn(w, ["/bin/sh", "-c", "sleep 300 & echo x; exec sleep 300"], proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true }) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  let pid = proc::child_pid(child)
+  debug_assert(proc::child_read_stdout_timeout(w, child, 1, 10000) is Ok(Data(_)), "both run")
+  let before = host_upkeep::runner_group_over(pid, 0)
+  // (its leader alone gone: what it left beside itself runs on)
+  let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
+  rs_wait("its leader is over", fn() -> Bool { !rs_lives(pid) })
+  let beside = host_upkeep::runner_group_over(pid, 0)
+  let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, true)
+  let over = host_upkeep::runner_group_over(pid, 10000)
+  let unreaped = station_sys::proc_kill(pid, station_sys::SIG_PROBE, false) == 0
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  debug_assert(!before, "both run")
+  debug_assert(!beside, "one runs beside the leader that is over")
+  debug_assert(over && unreaped, "over, though its leader was not reaped")
+}

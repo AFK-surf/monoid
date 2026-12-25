@@ -33,7 +33,7 @@ test "overview told: the wall's clock set back holds nothing, with nobody asking
   let left = ev.delay(events_now() - 3600000L)
   debug_assert(left > 0L && left <= 10000L, "waits its rest alone: " + left.to_string())
   // (told once, and a session's change since: ten seconds after that telling, by a clock nobody sets)
-  ev.tell_member_overviews(fn(_ : host_mesh::Viewer) -> Option[String] { None })
+  ev.tell_member_texts(fn(_ : host_mesh::Viewer) -> Option[String] { None })
   let now = overview_now()
   debug_assert(ev.overviews.told_at > 0L && ev.overviews.told_at <= now, "told by the monotonic clock")
   for soon in [true, false] {

@@ -114,7 +114,7 @@ fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud :
   let row = sender?
   let there = target?
   let ask = match peer_message_ask(plane,call.stop,there,call.session,peer_sender_book(row,call.session,cloud,ws),text_column(row,"workspace"),args,false) { Ok(a) => a; Err(e) => return Err(asked_unheard(e)) }
-  let (asked,where,grant) = match call.xshare { Some(x) => x.sending(ws,there.station,ask,stop=call.stop); None => (ask,ws,XshareSending::{session:"",grant:""}) }
+  let (asked,where,grant) = match call.xshare { Some(x) => x.sending(ws,there.station,ask,stop=call.stop); None => (ask,ws,XshareSending::{session:"",grant:"",unheard:false}) }
   if host_runtime::cancelled(call.stop) {
     match call.xshare { Some(x) => x.sent(grant,false,stop=call.stop); None => () }
     return Err(asked_unheard(READ_STOPPED))

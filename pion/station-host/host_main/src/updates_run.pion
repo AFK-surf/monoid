@@ -12,14 +12,13 @@ import "station_sys"
 // one at a time, what its workers came to applied as it comes, its timers (the next reading, an update followed, a
 // retry due, how an update went shown a while) the wait between.
 
-/// Starts the updates in `s` (a release out, as the plane tells it, read at once).
 /// Starts the updates in `s` (a release out, as the plane tells it, read at once); what is given back is closed as the
-/// station stops.
-fn start_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> host_mesh::PlaneSaidLatch {
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates", fn() -> Unit { run_updates(w, s, data, app, door, stop, logins, station_only=station_only) }) })
+/// station stops. What loses nothing by it runs in `loose`, which a stop may leave.
+fn start_updates(w : World, s : Scope, loose : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> host_mesh::PlaneSaidLatch {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates", fn() -> Unit { run_updates(w, s, loose, data, app, door, stop, logins, station_only=station_only) }) })
   let latch = host_mesh::PlaneSaidLatch::new()
   let _ = plane.watch_said(latch)
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_releases", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("updates_releases", fn() -> Unit {
     while true {
       match latch.next() { Some(said) => if said.release { door.release_out() }; None => break }
     }
@@ -40,15 +39,19 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     kinds.push("qodercn")
   }
   for k in kinds { items.set(k, empty_item()) }
+  let known = read_updates_known(w, data)
+  // (it reads no runtime, so what was known of them would never be read again)
+  if station_only { known.runtimes.clear() }
   if !station_only {
     remove_own_node_links(station_sys::env_homedir(), data, station_sys::os_name())
   }
   let u = Updates::{
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
-    override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
+    override_meta: read_override(w, app), items: items, known, held_asks: [], kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,
+    loose: None,
     node_install_lock: Mutex::new(0),
     runtime_gen: Map::new(),
     runtime_cancels: Map::new(),
@@ -82,12 +85,15 @@ fn station_common_channel(cfg : base_codec::Json) -> Option[String] {
   match base_codec::json_get(cfg, "updateChannel") { Some(Str(c)) if c == "stable" || c == "beta" => Some(c); _ => None }
 }
 
-fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> Unit {
+fn run_updates(w : World, s : Scope, loose : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> Unit {
   let u = Updates::new(w, data, app, door, stop, logins, station_only=station_only)
+  u.loose = Some(loose)
   u.last_setting = u.setting(w)
-  u.changed(w)
-  let _ = u.reconcile_override_wait(w)
+  if !station_only { u.drop_codex_repairs_left(s) }
+  // (an update that restarted the station taken up first: shown at once as still going on, never as over in between)
   u.follow_started(w)
+  let _ = u.reconcile_override_wait(w)
+  u.changed(w)
   u.next_look = clock_now_ms(w)
   u.arm_until(w)
   while true {
@@ -111,9 +117,18 @@ fn run_updates(w : World, s : Scope, data : String, app : String, door : host_up
     if let Some(tok) = u.runtime_cancels.get(k) { host_runtime::cancel(tok) }
   }
   u.runtime_cancels.clear()
+  u.refuse_held()
   for c in u.waiters { let _ = c.send(Err((503, "station stopping", None))) }
   for c in u.waiters_again { let _ = c.send(Err((503, "station stopping", None))) }
   match u.planning { Some(c) => { let _ = c.send(Err((503, "station stopping", None))) }; None => () }
+}
+
+/// What repairs of Codex the process before was ended in left here, taken away beside the rest.
+fn Updates::drop_codex_repairs_left(self : Updates, s : Scope) -> Unit {
+  let data = self.data
+  let left = codex_repairs_left(data).to_imm()
+  if left.length() == 0 { return }
+  spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_repairs_left", fn() -> Unit { for prefix in left { drop_codex_repair(data, prefix) } }) })
 }
 
 fn Updates::next_due(self : Updates) -> Int64 {
@@ -253,14 +268,20 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   let kinds : Array[(String, Int)] = []
   if runtimes { for k in self.kinds { if k != "station" { kinds.push((k, self.runtime_gen.get(k).unwrap_or(0))) } } }
   let stop = self.stop
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_check", fn() -> Unit {
+  let first = self.checked_at is None
+  spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_check", fn() -> Unit {
     let kinds_here = move kinds
+    sweep_npm_builds(w, station_sys::tmpdir(), SIDE_LEFT_MS)
     scope(w, fn(inner : Scope) -> Unit {
       if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants_included)) }) }
       if runtimes { spawn(inner, fn() -> Unit { works.put(door, Work::MarRead(probe_mar(w, stop, app))) }) }
       for entry in kinds_here {
         let (kind, gen) = entry
-        spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, gen, read_runtime(w, stop, logins, data, app, kind))) })
+        spawn(inner, fn() -> Unit {
+          let seen = read_runtime(w, stop, logins, data, app, kind)
+          works.put(door, Work::RuntimeRead(kind, gen, seen))
+          match look_beside(w, logins, data, app, kind, seen, first) { Some(plan) => works.put(door, Work::HalfInstalled(kind, gen, plan)); None => () }
+        })
       }
     })
     works.put(door, Work::Checked)
@@ -324,6 +345,8 @@ fn Updates::apply_station_read(self : Updates, w : World, seen : StationSeen) ->
   self.latest_release = release
   self.latest_included = included
   self.apply_read("station", read)
+  // (what was last known of the release stays shown where the feed did not answer, or an update followed left it unread)
+  if !(seen.feed is Failed) && self.items.get("station").unwrap_or(empty_item()).channel is Some(_) { self.known.release = None }
 }
 
 /// What a worker came to, applied.
@@ -339,7 +362,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         let works = self.works
         let wants = match self.auto_when(w) { Some(x) => needs_included(x.wait); None => false }
         let stop = self.stop
-        spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_station_read", fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants)) }) })
+        spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_station_read", fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants)) }) })
         return
       }
       self.apply_station_read(w, seen)
@@ -354,6 +377,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       item.installed = version is Some(_)
       item.version = version
       self.items.set("mar", item)
+      self.known.read("mar")
       if !self.checking { self.changed(w) }
     }
     RuntimeRead(kind, gen, seen) => {
@@ -366,12 +390,15 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       }
     }
     Checked => {
+      let read_runtimes = self.checking_runtimes
       let again = self.end_check(clock_now_ms(w))
+      if read_runtimes { self.known.runtimes.clear() }
       self.changed(w)
       self.resume_auto(w)
       self.auto_update(w, s, "a newer release out")
       for r in self.waiters { let _ = r.send(Ok(())) }
       self.waiters.clear()
+      if read_runtimes { self.take_held(w, s) }
       self.schedule(w)
       match again {
         Some(runtimes) => {
@@ -397,6 +424,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         _ => ()
       }
     }
+    HalfInstalled(kind, gen, plan) => self.heal(w, s, kind, gen, plan)
     Repaired(gen, backup) => self.repaired = Some((gen, backup))
     OldCodexRead(gen, seen) => self.old_codex_read(w, s, gen, seen)
     RuntimeEnded(kind, gen, failed, read, removal, cancelled) => self.runtime_ended(w, s, kind, gen, failed, read, removal, cancelled)
@@ -431,6 +459,7 @@ fn Updates::apply_runtime_read(self : Updates, kind : String, gen : Int, read : 
 /// `applyRead`: one updating keeps what it was until done (but one not yet read is read).
 fn Updates::apply_read(self : Updates, kind : String, read : Item) -> Unit {
   let item = match self.items.get(kind) { Some(i) => i; None => return }
+  self.known.read(kind)
   if item.updating is None {
     read.failed = item.failed
     read.done = item.done

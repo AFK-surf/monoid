@@ -1016,6 +1016,12 @@ while True:
     request: "req-dev-only-2", title: "Device Only Peer 2", by: "lin@example.com",
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devId,
   });
+  // Initial non-short grant so `k-exp-1` can start and write `kept.txt` before the 3s fixed grant hot-reloads over it.
+  const gTaskSetup = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short-task", chat: "CHAT/s-short-task",
+    request: "req-short-task-setup", title: "Short Task Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
+  });
   const writeRigGrants = async (extraScoped = {}) => {
     const tmp = join(rigDir, "rig/grants.json.tmp");
     await writeFile(tmp, JSON.stringify({
@@ -1036,6 +1042,7 @@ while True:
           "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
           "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
           "req-dev-only-2": { signed: gDevOnlyPeer2, usedAt: (nowSecs - 60) * 1000 },
+          ...(extraScoped["req-short-task-1"] ? {} : { "req-short-task-setup": { signed: gTaskSetup, usedAt: (nowSecs - 60) * 1000 } }),
           ...extraScoped,
         },
       },
@@ -1333,8 +1340,27 @@ while True:
       const rigDesc = await peerRpc({ method: "rig.describe" });
       assert.doesNotMatch(String(rigDesc.error || ""), /missing session/i, `rig.* must bypass session gate: ${JSON.stringify(rigDesc)}`);
 
-      // Issue BOTH 3s fixed grants (1c device stream + R8 task) in one atomic hot-reload and overlap them with
-      // R8 SIGTERM->SIGKILL escalation so the three independent wall-clock waits run concurrently.
+      // Start `k-exp-1` under `gTaskSetup` and wait for its one-shot TCP signal after `printf` creates `kept.txt`,
+      // before arming the 3s fixed grants: a running task's files are not given out, and a job runs at lower priority
+      // than the station, so a busy machine could otherwise expire the 3s grant before `printf` runs.
+      const readySrv = createNetServer();
+      await new Promise((resolve) => readySrv.listen(0, "127.0.0.1", resolve));
+      const readyPort = readySrv.address().port;
+      const written = once(readySrv, "connection").then(([sock]) => { sock.destroy(); });
+      try {
+        const signalCmd = `${JSON.stringify(process.execPath)} -e "require('node:net').connect(${readyPort},'127.0.0.1',function(){this.end()})"`;
+        const prepExp = await peerRpc({ method: "task.prepare", session: "s-short-task", key: "k-exp-1", spec: { name: "exp", command: `printf KEPT-OUTPUT > kept.txt && ${signalCmd} && sleep 30`, small: true } });
+        assert.equal(prepExp.error, undefined, `task.prepare exp failed: ${JSON.stringify(prepExp)}`);
+        const startExp = await peerRpc({ method: "task.start", session: "s-short-task", key: "k-exp-1" });
+        assert.equal(startExp.error, undefined, `task.start exp failed: ${JSON.stringify(startExp)}`);
+        await written;
+      } finally {
+        readySrv.close();
+      }
+
+      // Issue BOTH 3s fixed grants (1c device stream + R8 task, replacing `req-short-task-setup`) in one atomic
+      // hot-reload and overlap them with R8 SIGTERM->SIGKILL escalation so the three independent wall-clock waits run
+      // concurrently.
       const shortNowMs = Date.now();
       const shortNow = Math.ceil(shortNowMs / 1000);
       const gShort = owner.signRig("grant", {
@@ -1355,7 +1381,7 @@ while True:
         const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
         const grants = doc.rigs[0]?.grants ?? [];
         assert.ok(grants.some((g) => g.session === "s-short"), "short-TTL grant hot-reloaded");
-        assert.ok(grants.some((g) => g.session === "s-short-task"), "short-TTL task grant hot-reloaded");
+        assert.ok(grants.some((g) => g.session === "s-short-task" && g.request === "req-short-task-1"), "short-TTL task grant hot-reloaded");
       }, 5000);
 
       // 1c: Open short-TTL fixed device stream while valid.
@@ -1367,16 +1393,11 @@ while True:
       const shortGot = await shortStream.read();
       assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
 
-      // R8: Start SIGTERM-ignoring task + short-TTL task concurrently with shortStream expiry.
+      // R8: Start SIGTERM-ignoring task concurrently with shortStream and k-exp-1 expiry.
       const prepSig = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-sig-1", spec: { name: "sig", command: "trap '' TERM; sleep 30", small: true } });
       assert.equal(prepSig.error, undefined, `task.prepare sig failed: ${JSON.stringify(prepSig)}`);
       const startSig = await peerRpc({ method: "task.start", session: "s-adb", key: "k-sig-1" });
       assert.equal(startSig.error, undefined, `task.start sig failed: ${JSON.stringify(startSig)}`);
-
-      const prepExp = await peerRpc({ method: "task.prepare", session: "s-short-task", key: "k-exp-1", spec: { name: "exp", command: "printf KEPT-OUTPUT > kept.txt; sleep 30", small: true } });
-      assert.equal(prepExp.error, undefined, `task.prepare exp failed: ${JSON.stringify(prepExp)}`);
-      const startExp = await peerRpc({ method: "task.start", session: "s-short-task", key: "k-exp-1" });
-      assert.equal(startExp.error, undefined, `task.start exp failed: ${JSON.stringify(startExp)}`);
 
       await Promise.all([
         (async () => {
@@ -2776,7 +2797,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
       // 9. P1 #4: After `lock-pending.json` is pinned, `ws-r11` is in bootstrap mode: non-bootstrap RPCs are rejected
       //    and untrusted outer `rig.added` is refused (`require_person_trust=true` + `set_verify_add`)!
       const nonBootstrap = await askRig({ method: "task.list", session: "s-chunk" });
-      assert.match(String(nonBootstrap.error || ""), /peer not admitted/i, `non-bootstrap RPC must be refused while lock pending: ${JSON.stringify(nonBootstrap)}`);
+      assert.match(String(nonBootstrap.error || ""), /this machine has not been given the workspace's lock yet/i, `non-bootstrap RPC must be refused with NOT_GIVEN while lock pending: ${JSON.stringify(nonBootstrap)}`);
       const strangerAdd = stranger.signRig("add", { v: 1, sub: "user-stranger", ws: "ws-r11", rig: rigId, at: nowSecs + 5 });
       const badAddRes = await askRig({ method: "rig.added", signed: strangerAdd, chain: stranger.chain });
       assert.ok(badAddRes.error, `untrusted stranger rig.added must be refused: ${JSON.stringify(badAddRes)}`);

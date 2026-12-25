@@ -472,7 +472,7 @@ fn perf_phys_core(ps : PhysSql, ws : String, station : String) -> Result[sync::C
 fn perf_cold_read(name : String, core : sync::ClientCore, ws : String, station : String, chats : Int) -> Result[Int, String] {
   let db = core.db
   if name == "chats" {
-    let brief = views::StationBrief::{ address: station, id: "st-cold", name: "Cold", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+    let brief = views::StationBrief::{ address: station, id: "st-cold", name: "Cold", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
     // (as the core reads it: its own memo, the rows it made kept beside their records after, `chat_row`)
     let shown = match views::project_chats(db, ws, [brief], 100000L, core.rows_memo, core.viewer_marks, window_limit=50, lang="en") {
       sql::SqlResult::Ok(v) => base_codec::json_stringify(v)

@@ -46,7 +46,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       icon: if one_chosen { "" } else { x.icon },
       mark: Option::None,
       danger: false,
-      disabled: x.disabled,
+      disabled: x.off(tick),
       disabled_by: Option::None,
       stays_open: false,
       chosen: if one_chosen { Some(x.key == chosen) } else { Option::None },
@@ -67,7 +67,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
         items.insert(0, Some(menu_item_of(collections::arr_filter([title, sum()], fn(s) { s != "" }).join(" · "), fn() { }, heading=true)))
       }
       items.push(Option::None)
-      items.push(Some(menu_item_of(k.label, fn() { (k.turn)(!signals::untracked(k.on)) }, checked=on, stays_open=true)))
+      items.push(Some(menu_item_of(k.label, fn() { (k.turn)(!signals::untracked(k.on)) }, checked=on, stays_open=true, disabled=(k.fixed)())))
     }
     Option::None => ()
   }
@@ -86,7 +86,7 @@ fn pick_menu_extras(choices : Array[Choice], tick~ : Option[PickTick] = Option::
     }
     if i < 0 { return menu_no_extra }
     match collections::arr_get(choices, i) {
-      Some(x) => MenuExtra::{ note: x.note, note_by: Option::None, value: x.value, mark: x.mark, end: Option::None }
+      Some(x) => MenuExtra::{ note: x.note, note_by: if x.needs_tick != "" { Some(fn() { x.noted(tick) }) } else { Option::None }, value: x.value, mark: x.marked(tick), end: Option::None }
       Option::None => menu_no_extra
     }
   }

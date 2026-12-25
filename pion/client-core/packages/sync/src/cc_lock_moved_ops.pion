@@ -66,6 +66,19 @@ fn public_origin(norm : String) -> Option[String] {
   }
 }
 
+/// Whether an account of the cloud at `giver` (still.fail's own origin) is the one a monoid at `taker` signs in to: the
+/// stable pair, the beta pair, or one of those four on both ends. Self-hosted clouds and crossed pairs are not.
+pub fn handover_clouds_match(giver : String, taker : String) -> Bool {
+  let taker = trim_slashes(taker)
+  match trim_slashes(giver) {
+    "https://app.still.fail" => taker == "https://app.still.fail" || taker == MONOID_ORIGIN
+    "https://app.youdid.wtf" => taker == "https://app.youdid.wtf" || taker == "https://app.monoid.zone"
+    "https://app.monoid.build" => taker == MONOID_ORIGIN
+    "https://app.monoid.zone" => taker == "https://app.monoid.zone"
+    _ => false
+  }
+}
+
 /// `legacyLockOrigin`: the first public origin pinned, where it is still still.fail's.
 fn legacy_lock_origin(origins : Array[String]) -> Option[String] {
   for i in 0..<origins.length() {
@@ -139,7 +152,7 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
     return
   }
   if name.length() == 0 {
-    name = if station.length() > 8 { station.slice(0, 8) } else { station }
+    name = present::unlisted_station_told(station, self.lang)
   }
   let named = match self.moved_force(ws) {
     Some((f, _)) => f.state.stations.get(station).is_some()

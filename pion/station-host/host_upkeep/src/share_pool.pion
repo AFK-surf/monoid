@@ -4,6 +4,7 @@ import "host_mesh"
 import "jscase"
 import "sql_db"
 import "station_common"
+import "url"
 
 // An account pool across workspaces, this station its pool (station/src/share/pool.ts, share/index.ts
 // `putPoolConfig`, `poolState`, `handleOutside`'s `askedAsPool`, `tellPoolOnce`): the leases the machine's agent puts on
@@ -295,6 +296,27 @@ pub fn pool_egress_clear_tcp_hub() -> Unit {
   let _ = POOL_EGRESS_TCP_HUB_CH.lock()
   POOL_EGRESS_TCP_HUB_CH.set(None)
   POOL_EGRESS_TCP_HUB_CH.unlock()
+}
+
+fn pool_egress_host_matches(raw_host : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  let mut h = jscase::ascii_lower(raw_host)
+  if h.starts_with("[") && h.ends_with("]") && h.length() >= 2 { h = h.slice(1, h.length() - 1) }
+  if h.ends_with(".") && h.length() >= 1 { h = h.slice(0, h.length() - 1) }
+  if h == "" { return false }
+  for pat in hosts {
+    if h == pat || h.ends_with("." + pat) { return true }
+  }
+  false
+}
+
+/// Whether `raw_url` is of one of the hosts a pool egress binding names (none named: all).
+pub fn pool_egress_url_matches_hosts(raw_url : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  match url::Url::parse(raw_url) {
+    Ok(u) => pool_egress_host_matches(u.hostname(), hosts)
+    Err(_) => false
+  }
 }
 
 fn pool_egress_ensure_bind_proxy(source_ip : String, hosts : Array[String]) -> Result[String, String] {
@@ -747,7 +769,7 @@ fn Sharing::keep_station_labels(self : Sharing, w : Option[World], labels : base
 pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   let body = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err("the pool config is not JSON") }
   match body { Obj(_) => (); _ => return Err("the pool config is a JSON object") }
-  pool_only(body, ["revision", "role", "station_labels", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict"], "pool config")?
+  pool_only(body, ["revision", "role", "station_labels", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict", "move_accepts", "move_ops"], "pool config")?
   let has_login = !(jget(body, "login") is Null)
   let has_logins = !(jget(body, "logins") is Null)
   if has_login && has_logins { return Err("give login or logins, not both") }
@@ -955,84 +977,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
       for kv in entries {
         let (pid, raw) = kv
         if !pool_is_id(pid, true) { return Err("account_egress: key must be a profile id") }
-        match raw { Obj(_) => (); _ => return Err("account_egress: entry must be an object") }
-        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path", "launch_socket", "timezone"], "account_egress")?
-        let efields : Array[(String, base_codec::Json)] = []
-        let mut has_proxy = false
-        match jget(raw, "proxy_url") {
-          Null => ()
-          Str(u) if pool_is_proxy_url(u) => {
-            efields.push(("proxy_url", base_codec::json_str(u)))
-            has_proxy = true
-          }
-          _ => return Err("account_egress: proxy_url must be a valid private/loopback http:// proxy URL with port")
-        }
-        let mut src_ip = ""
-        match jget(raw, "source_ip") {
-          Null => ()
-          Str(ip) if pool_is_ip_literal(ip) => {
-            src_ip = ip
-            efields.push(("source_ip", base_codec::json_str(ip)))
-          }
-          _ => return Err("account_egress: source_ip must be a valid IPv4 or IPv6 literal")
-        }
-        let mut has_cgroup = false
-        match jget(raw, "cgroup_path") {
-          Null => ()
-          Str(cg) if pool_is_cgroup_path(cg) => {
-            efields.push(("cgroup_path", base_codec::json_str(cg)))
-            has_cgroup = true
-          }
-          _ => return Err("account_egress: cgroup_path must be a valid /sys/fs/cgroup/ path")
-        }
-        match jget(raw, "launch_socket") {
-          Null => ()
-          Str(sock) if pool_is_launch_socket(sock) => efields.push(("launch_socket", base_codec::json_str(sock)))
-          _ => return Err("account_egress: launch_socket must be a valid absolute Unix socket path")
-        }
-        if !has_proxy && src_ip == "" {
-          return Err("account_egress: entry must specify proxy_url or source_ip")
-        }
-        match jget(raw, "dns_server") {
-          Null => ()
-          Str(dns) if pool_is_ip_literal(dns) => {
-            if src_ip == "" {
-              return Err("account_egress: dns_server requires source_ip")
-            }
-            if src_ip.contains(":") != dns.contains(":") {
-              return Err("account_egress: source_ip and dns_server must use the same IP family")
-            }
-            efields.push(("dns_server", base_codec::json_str(dns)))
-          }
-          _ => return Err("account_egress: dns_server must be a valid IPv4 or IPv6 literal")
-        }
-        match jget(raw, "hosts") {
-          Null => ()
-          Arr(items) => {
-            if items.length() > POOL_ACCOUNT_EGRESS_HOSTS_MOST {
-              return Err("account_egress: hosts must have at most " + POOL_ACCOUNT_EGRESS_HOSTS_MOST.to_string() + " entries")
-            }
-            let kept_hosts : Array[String] = []
-            for item in items {
-              match item {
-                Str(h) if pool_is_egress_host(h) => {
-                  if !kept_hosts.contains(h) { kept_hosts.push(h) }
-                }
-                _ => return Err("account_egress: hosts entries must be lowercase DNS hostnames")
-              }
-            }
-            if kept_hosts.length() > 0 {
-              efields.push(("hosts", station_common::json_str_arr(kept_hosts)))
-            }
-          }
-          _ => return Err("account_egress: hosts must be an array of hostnames")
-        }
-        match jget(raw, "timezone") {
-          Null => ()
-          Str(tz) if pool_is_timezone(tz) => efields.push(("timezone", base_codec::json_str(tz)))
-          _ => return Err("account_egress: timezone must be a valid IANA timezone identifier")
-        }
-        parsed_egress.push((pid, base_codec::json_obj(efields)))
+        parsed_egress.push((pid, parse_pool_egress_entry(raw, "account_egress")?))
       }
       if parsed_egress.length() > 0 {
         out.push(("account_egress", base_codec::json_obj(parsed_egress)))
@@ -1040,7 +985,98 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
     }
     _ => return Err("account_egress must be a JSON object")
   }
+  match jget(body, "move_accepts") {
+    Null => ()
+    raw => {
+      let accepts = parse_pool_move_accepts(raw, role)?
+      if accepts.length() > 0 { out.push(("move_accepts", base_codec::json_arr(accepts))) }
+    }
+  }
+  match jget(body, "move_ops") {
+    Null => ()
+    raw => {
+      let mops = parse_pool_move_ops(raw, role)?
+      if mops.length() > 0 { out.push(("move_ops", base_codec::json_arr(mops))) }
+    }
+  }
   Ok(base_codec::json_obj(out))
+}
+
+fn parse_pool_egress_entry(raw : base_codec::Json, what : String) -> Result[base_codec::Json, String] {
+  match raw { Obj(_) => (); _ => return Err(what + ": entry must be an object") }
+  pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path", "launch_socket", "timezone"], what)?
+  let efields : Array[(String, base_codec::Json)] = []
+  let mut has_proxy = false
+  match jget(raw, "proxy_url") {
+    Null => ()
+    Str(u) if pool_is_proxy_url(u) => {
+      efields.push(("proxy_url", base_codec::json_str(u)))
+      has_proxy = true
+    }
+    _ => return Err(what + ": proxy_url must be a valid private/loopback http:// proxy URL with port")
+  }
+  let mut src_ip = ""
+  match jget(raw, "source_ip") {
+    Null => ()
+    Str(ip) if pool_is_ip_literal(ip) => {
+      src_ip = ip
+      efields.push(("source_ip", base_codec::json_str(ip)))
+    }
+    _ => return Err(what + ": source_ip must be a valid IPv4 or IPv6 literal")
+  }
+  match jget(raw, "cgroup_path") {
+    Null => ()
+    Str(cg) if pool_is_cgroup_path(cg) => efields.push(("cgroup_path", base_codec::json_str(cg)))
+    _ => return Err(what + ": cgroup_path must be a valid /sys/fs/cgroup/ path")
+  }
+  match jget(raw, "launch_socket") {
+    Null => ()
+    Str(sock) if pool_is_launch_socket(sock) => efields.push(("launch_socket", base_codec::json_str(sock)))
+    _ => return Err(what + ": launch_socket must be a valid absolute Unix socket path")
+  }
+  if !has_proxy && src_ip == "" {
+    return Err(what + ": entry must specify proxy_url or source_ip")
+  }
+  match jget(raw, "dns_server") {
+    Null => ()
+    Str(dns) if pool_is_ip_literal(dns) => {
+      if src_ip == "" {
+        return Err(what + ": dns_server requires source_ip")
+      }
+      if src_ip.contains(":") != dns.contains(":") {
+        return Err(what + ": source_ip and dns_server must use the same IP family")
+      }
+      efields.push(("dns_server", base_codec::json_str(dns)))
+    }
+    _ => return Err(what + ": dns_server must be a valid IPv4 or IPv6 literal")
+  }
+  match jget(raw, "hosts") {
+    Null => ()
+    Arr(items) => {
+      if items.length() > POOL_ACCOUNT_EGRESS_HOSTS_MOST {
+        return Err(what + ": hosts must have at most " + POOL_ACCOUNT_EGRESS_HOSTS_MOST.to_string() + " entries")
+      }
+      let kept_hosts : Array[String] = []
+      for item in items {
+        match item {
+          Str(h) if pool_is_egress_host(h) => {
+            if !kept_hosts.contains(h) { kept_hosts.push(h) }
+          }
+          _ => return Err(what + ": hosts entries must be lowercase DNS hostnames")
+        }
+      }
+      if kept_hosts.length() > 0 {
+        efields.push(("hosts", station_common::json_str_arr(kept_hosts)))
+      }
+    }
+    _ => return Err(what + ": hosts must be an array of hostnames")
+  }
+  match jget(raw, "timezone") {
+    Null => ()
+    Str(tz) if pool_is_timezone(tz) => efields.push(("timezone", base_codec::json_str(tz)))
+    _ => return Err(what + ": timezone must be a valid IANA timezone identifier")
+  }
+  Ok(base_codec::json_obj(efields))
 }
 
 fn pool_hosts_parsed(hosts_in : Array[base_codec::Json], what : String) -> Result[Array[base_codec::Json], String] {
@@ -1232,7 +1268,10 @@ fn slot_profile(s : Sharing, index : Option[SlotConfigIndex], id : String) -> Op
 fn Sharing::pool_allows(self : Sharing, id : String, ws : String, station : String, index~ : Option[SlotConfigIndex] = None) -> Bool {
   match slot_lease(self, index, id) {
     None => false
-    Some(l) => self.pool_lends(l, ws, station) && pool_refusal(self.data, slot_profile(self, index, jstr(l, "profile_id"))).is_none()
+    Some(l) => {
+      let pid = jstr(l, "profile_id")
+      !self.is_profile_moving_now(pid) && self.pool_lends(l, ws, station) && pool_refusal(self.data, slot_profile(self, index, pid)).is_none()
+    }
   }
 }
 
@@ -1266,6 +1305,7 @@ fn Sharing::pool_reach(self : Sharing) -> Unit {
   for kv in obj_fields(jget(self.pool, "owed")) {
     for key in json_strings(kv.1) { match pool_target_of(key) { Some((ws, st)) => pairs.push((st, ws)); None => () } }
   }
+  self.pool_move_add_reach(pairs)
   self.plane.reach_pool(pairs)
   self.pool_said_role()
   self.publish_pool_egress()
@@ -1403,6 +1443,25 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   if jtrue(given, "egress_strict") {
     base_codec::json_obj_set(obj_fields(next), "egress_strict", base_codec::json_bool(true))
   }
+  let given_accepts = if role == "pool" { pool_array(given, "move_accepts") } else { [] }
+  let given_mops = if role == "pool" { pool_array(given, "move_ops") } else { [] }
+  if given_accepts.length() > 0 {
+    base_codec::json_obj_set(obj_fields(next), "move_accepts", base_codec::json_arr(given_accepts))
+  }
+  if given_mops.length() > 0 {
+    base_codec::json_obj_set(obj_fields(next), "move_ops", base_codec::json_arr(given_mops))
+  }
+  let prev_accept_results = pool_move_results_tail(pool_array(self.pool, "move_accept_results"), POOL_MOVE_RESULTS_KEPT)
+  let prev_move_results = pool_move_results_tail(pool_array(self.pool, "move_results"), POOL_MOVE_RESULTS_KEPT)
+  if prev_accept_results.length() > 0 {
+    base_codec::json_obj_set(obj_fields(next), "move_accept_results", base_codec::json_arr(prev_accept_results))
+  }
+  if prev_move_results.length() > 0 {
+    base_codec::json_obj_set(obj_fields(next), "move_results", base_codec::json_arr(prev_move_results))
+  }
+  if role == "pool" {
+    self.pool_move_carry_egress(next, given_accepts, profiles)
+  }
   pool_keep_legacy(next, pool_legacy_of(self.pool, home))
   // (a target taken off, named or of a whole workspace: owed a `gone`, refused from now, its slots let go)
   for old in before {
@@ -1469,6 +1528,7 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
       if settled.length() > 0 { self.record_applied_profile_ops(w, settled) }
     }
   }
+  self.pool_sync_moving_locks()
   self.pool_reach()
   let entered_console_only = !before_console_only && self.pool_console_only()
   if kept {
@@ -1644,7 +1704,7 @@ fn Sharing::pool_slot_peers(self : Sharing, id : String, index~ : Option[SlotCon
   let lease = match slot_lease(self, index, id) { Some(l) => l; None => return out }
   let told = obj_fields(jget(jget(self.pool, "told"), id))
   let counted = match self.slots.counted.get(id) { Some(m) => m; None => Map::new() }
-  let lendable = pool_refusal(self.data, slot_profile(self, index, jstr(lease, "profile_id"))).is_none()
+  let lendable = !self.is_profile_moving_now(jstr(lease, "profile_id")) && pool_refusal(self.data, slot_profile(self, index, jstr(lease, "profile_id"))).is_none()
   for t in pool_concrete(self.pool, lease) {
     let (ws, st) = t
     let heard = base_codec::json_obj_get(told, pool_target_key(ws, st)).is_some() || counted.contains(st)
@@ -1681,7 +1741,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
       let mut lease : Option[base_codec::Json] = None
       for l in self.pool_leases() { if jstr(l, "profile_id") == pid { lease = Some(l) } }
       let share = match lease { Some(l) => jstr(l, "share_id"); None => jstr(jget(p, "share"), "id") }
-      let refusal = pool_refusal(self.data, Some(p))
+      let refusal = if self.is_profile_moving_now(pid) { Some("the login is being moved to another pool machine") } else { pool_refusal(self.data, Some(p)) }
       let named : Array[base_codec::Json] = []
       let zone : Array[base_codec::Json] = []
       match (lease, refusal) {
@@ -1762,7 +1822,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let home = if self.rosters.removed { "" } else { self.rosters.home }
   let origin = self.rosters.origin
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("pool_move_supported", base_codec::json_bool(true)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),
@@ -1784,6 +1844,14 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
     base_codec::json_obj_set(obj_fields(out), "account_ops_supported", base_codec::json_bool(true))
     base_codec::json_obj_set(obj_fields(out), "applied_profile_ops", station_common::json_str_arr(pool_applied_ops_tail(self.pool_applied_ops_merged(), POOL_APPLIED_OPS_STATE_MOST)))
     base_codec::json_obj_set(obj_fields(out), "login_slots", base_codec::json_int(POOL_LOGIN_SLOTS))
+    let armed_accepts : Array[String] = []
+    for acc in pool_array(self.pool, "move_accepts") {
+      let aid = jstr(acc, "id")
+      if aid != "" && armed_accepts.length() < POOL_MOVE_ACCEPTS_MOST { armed_accepts.push(aid) }
+    }
+    base_codec::json_obj_set(obj_fields(out), "armed_move_accepts", station_common::json_str_arr(armed_accepts))
+    base_codec::json_obj_set(obj_fields(out), "move_accept_results", base_codec::json_arr(pool_move_results_tail(pool_array(self.pool, "move_accept_results"), POOL_MOVE_RESULTS_STATE_MOST)))
+    base_codec::json_obj_set(obj_fields(out), "move_results", base_codec::json_arr(pool_move_results_tail(pool_array(self.pool, "move_results"), POOL_MOVE_RESULTS_STATE_MOST)))
   }
   let name = jscase::trim(self.rosters.home_name)
   if home != "" && name != "" { base_codec::json_obj_set(obj_fields(out), "workspace_name", base_codec::json_str(station_common::truncate_utf16(name, 200))) }
@@ -1878,7 +1946,8 @@ fn Sharing::tell_pool(self : Sharing, w : Option[World], own : Map[String, base_
   let told = pool_section(self.pool, "told")
   for l in self.pool_leases() {
     let id = jstr(l, "share_id")
-    if pool_refusal(self.data, profile_by_id_disk(self.data, jstr(l, "profile_id"))).is_none() { continue }
+    let pid = jstr(l, "profile_id")
+    if !self.is_profile_moving_now(pid) && pool_refusal(self.data, profile_by_id_disk(self.data, pid)).is_none() { continue }
     match base_codec::json_obj_get(told, id) { Some(Obj(f)) => { for k in keys_of(f) { pool_owe(self.pool, id, k) } }; _ => () }
     remove_key(told, id)
   }
@@ -1898,7 +1967,8 @@ fn Sharing::tell_pool(self : Sharing, w : Option[World], own : Map[String, base_
   }
   for l in self.pool_leases() {
     let id = jstr(l, "share_id")
-    if !own.contains(id) || pool_refusal(self.data, profile_by_id_disk(self.data, jstr(l, "profile_id"))).is_some() { continue }
+    let pid = jstr(l, "profile_id")
+    if !own.contains(id) || self.is_profile_moving_now(pid) || pool_refusal(self.data, profile_by_id_disk(self.data, pid)).is_some() { continue }
     let hosted = match self.state.hosted.get(id) { Some(h) => h; None => continue }
     let version = version_of(hosted)
     let name = jstr(base_codec::json_obj(hosted), "name")
@@ -1934,13 +2004,34 @@ fn Sharing::pool_told(self : Sharing, w : Option[World], id : String, key : Stri
     (Err(e), _) => { self.pending = true; sh_log(w, "share: an account pool's target could not be told of its lease: " + id + ": " + e); return }
   }
   self.save_pool(w)
+  self.pool_sync_moving_locks()
   self.pool_reach()
 }
 
 // How often a pool station looks at its own sign-ins while nothing asks for them (index.ts POOL_KEEP_MS), and again
-// soon where the sessions actor that renews them is not there yet.
+// soon where the sessions actor that renews them is not there yet. Up to +10% jitter avoids synchronized ticks.
 let POOL_KEEP_MS : Int64 = 1800000L
+let POOL_KEEP_JITTER_MS : Int64 = 180000L
 let POOL_KEEP_SOON_MS : Int64 = 60000L
+
+fn upkeep_rand_unit() -> Double {
+  match station_sys::random_bytes(4) {
+    Ok(b) if b.length() == 4 => {
+      let b0 = (b[0].to_int() & 255).to_int64()
+      let b1 = (b[1].to_int() & 255).to_int64()
+      let b2 = (b[2].to_int() & 255).to_int64()
+      let b3 = (b[3].to_int() & 255).to_int64()
+      let v = (b0 << 24L) | (b1 << 16L) | (b2 << 8L) | b3
+      v.to_double() / 4294967296.0
+    }
+    _ => 0.5
+  }
+}
+
+fn pool_keep_interval_ms(unit~ : Double = upkeep_rand_unit()) -> Int64 {
+  let clamped = if unit < 0.0 { 0.0 } else if unit > 1.0 { 1.0 } else { unit }
+  POOL_KEEP_MS + (clamped * POOL_KEEP_JITTER_MS.to_double()).to_int64()
+}
 
 // How long until the pool's sign-ins are looked at (-1: never, this station is no pool).
 fn Sharing::pool_keep_delay(self : Sharing, now : Int64) -> Int64 {
@@ -1994,14 +2085,14 @@ fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Uni
   if self.pool_role() != "pool" { self.lending.keep_at = -1L; return }
   if self.lending.keep_at > now { return }
   if self.sessions.is_none() { self.lending.keep_at = now + POOL_KEEP_SOON_MS; return }
-  self.lending.keep_at = now + POOL_KEEP_MS
+  self.lending.keep_at = now + pool_keep_interval_ms()
   let mut db : Option[sql_db::Db] = None
   let mut db_tried = false
   for p in config_profiles_disk(self.data) {
     if borrowed_profile(p) || !subscription(p) { continue }
     if jtrue(p, "disabled") || jget(p, "enabled") is Bool(false) { continue }
     let id = jstr(p, "id")
-    if id == "" { continue }
+    if id == "" || self.is_profile_moving_now(id) { continue }
     let rt = jstr(p, "runtime")
     if rt != "claude" && rt != "codex" && rt != "agy" { continue }
     if !db_tried {

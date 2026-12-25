@@ -503,9 +503,9 @@ let cloud_app_hosts : Array[String] = ["app.still.fail", "app.youdid.wtf", "embe
 
 ///|
 /// Whether `path` (before `?` and `#`) is an app route that `web/src/app/core.ts` hands back to the desktop app on
-/// initial load (`/o/…`, `/w/…`, `/invite`).
+/// initial load (`/o/…`, `/w/…`, `/invite`, `/join`).
 fn is_app_link_path(path : String) -> Bool {
-  path.starts_with("/o/") || path.starts_with("/w/") || path == "/invite"
+  path.starts_with("/o/") || path.starts_with("/w/") || path == "/invite" || path == "/join"
 }
 
 ///|
@@ -566,7 +566,7 @@ fn with_stay_in_web(rest : String) -> String {
 }
 
 ///|
-/// The URL handed to the system browser for `href`: for this cloud's own app routes (`/o/…`, `/w/…`, `/invite`),
+/// The URL handed to the system browser for `href`: for this cloud's own app routes (`/o/…`, `/w/…`, `/invite`, `/join`),
 /// rewrites shared cloud hosts to `browser_link_origin()` so beta and product users stay on their own web origin (for
 /// example `app.youdid.wtf` instead of `app.still.fail`), and adds `web=1` so the web page does not bounce back into
 /// the desktop app. Other links (external sites, marketing/download pages, other clouds) stay unchanged.
@@ -736,6 +736,8 @@ fn web_authority_parts(authority : String) -> (String, String) {
 pub struct WebSession {
   pub at : WebPageAt
   pub view : ui::NativeView
+  /// The address it was last sent to: where it is only till its first page is there (web_url_of).
+  asked : signals::Signal[String]
   pub field : ui::Field
   leave_held : signals::Ref[Bool]
   /// How large its page is drawn (web_zoom_steps'), 1 as it is.
@@ -800,7 +802,8 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
       }
       web_last_urls.remove(at.id)
       web_owners.set(at.id, at.owner)
-      let s = WebSession::{ at: at, view: view, field: ui::Field::new(), leave_held: signals::ref_new(false), zoom: signals::signal(1.0), hover: hover, find_open: signals::signal(false), find_field: ui::Field::new() }
+      let asked : signals::Signal[String] = signals::signal(start, same=fn(a, b) { a == b })
+      let s = WebSession::{ at: at, view: view, asked: asked, field: ui::Field::new(), leave_held: signals::ref_new(false), zoom: signals::signal(1.0), hover: hover, find_open: signals::signal(false), find_field: ui::Field::new() }
       web_sessions.set(at.id, s)
       web_used(at.id)
       web_sessions_trim()
@@ -808,6 +811,29 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
       Some(s)
     }
   }
+}
+
+///|
+/// Where page `s` is, followed: the address of the page there (its host's own word), or, before its first page is
+/// there (its host says "" till then), the one it was sent to. Never the one it was sent to over a page that is there:
+/// that page still runs, and what it asks to leave by is asked in its name (web_leave). Everything that shows, copies,
+/// opens or looks for a page's address reads this, never its view's.
+pub fn web_url_of(s : WebSession) -> String {
+  let (url, _, _, _, _) = s.view.page_at()
+  if url != "" { url } else { s.asked.get() }
+}
+
+///|
+/// web_url_of as it is now, not followed.
+pub fn web_url_now(s : WebSession) -> String {
+  signals::untracked(fn() { web_url_of(s) })
+}
+
+///|
+/// Whether page `s` is a safe one, followed: a page that is there, came over https and loaded. Never by the address it
+/// was only sent to.
+pub fn web_secure(s : WebSession) -> Bool {
+  s.view.page_error() == "" && utf16::to_lower(s.view.page_at().0).starts_with("https://")
 }
 
 ///|
@@ -866,7 +892,7 @@ fn web_leave(at : WebPageAt, url : String, gesture : Bool) -> Unit {
   guard web_sessions.get(at.id) is Some(s) && !s.leave_held.v else { return }
   // (where it is drawn: a window of its own, else the app's; drawn nowhere, its ask dropped)
   guard web_window_of(at) is Some(wid) else { return }
-  let here = signals::untracked(fn() { s.view.page_at().0 })
+  let here = web_url_now(s)
   ui::as_window(wid, fn() {
     // (one ask at a time in that window)
     if sf::presenting() {
@@ -908,6 +934,7 @@ pub fn web_page_went(at : WebPageAt, url : String) -> Unit {
   match web_sessions.get(at.id) {
     Some(s) => {
       s.leave_held.v = false
+      s.asked.set(url)
       s.view.load(url)
     }
     Option::None => ()
@@ -1048,8 +1075,7 @@ fn web_open_tab(at : WebPageAt, url : String, gesture : Bool) -> Unit {
 pub fn web_page_title(at : WebPageAt) -> String {
   let (url, title) = match web_session_of(at) {
     Some(s) => {
-      let (u, _, _, _, t) = s.view.page_at()
-      (u, t)
+      (web_url_of(s), s.view.page_at().4)
     }
     Option::None => (at.url, "")
   }
@@ -1216,7 +1242,7 @@ pub fn web_page_held_at(url : String, owner? : String) -> Option[WebPageAt] {
   let key = web_url_key(url)
   for s in web_sessions.values() {
     // (a side tab's page is its chat's alone: never a page of the stack too)
-    if s.at.owner == owner && !web_tabs_holding.contains(s.at.id) && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key {
+    if s.at.owner == owner && !web_tabs_holding.contains(s.at.id) && web_url_key(web_url_now(s)) == key {
       return Some(s.at)
     }
   }
@@ -1233,7 +1259,7 @@ fn web_from_chat(url : String, tap : WebTap, r : ChatRef, from_window? : Int) ->
   for s in web_sessions.values() {
     if s.at.owner == tap.owner && s.at.epoch == tap.epoch && web_chats.get(s.at.id) is Some(chat) &&
     chat.station == r.station && chat.session == r.session &&
-    web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key &&
+    web_url_key(web_url_now(s)) == key &&
     window_showing(.WebPage(s.at)) is Some(wid) && ui::window_front_here(wid) {
       return true
     }
@@ -1611,7 +1637,7 @@ fn web_sessions_trim() -> Unit {
     let id = idle[i]
     match web_sessions.get(id) {
       Some(s) => {
-        web_last_urls.set(id, signals::untracked(fn() { s.view.page_at().0 }))
+        web_last_urls.set(id, web_url_now(s))
         web_sessions.remove(id)
         web_order_drop(id)
         s.view.close()
@@ -1766,9 +1792,8 @@ pub fn web_quote_words(title : String, url : String) -> String {
 /// Page `s` put in chat `r`'s draft (引用到对话: web_quote_words, after what is written there, its field focused:
 /// draft_give's Followed), said so. Nothing of the page is read but its address and title, as the person sees them.
 pub fn web_quote(s : WebSession, r : ChatRef) -> Unit {
-  let (url, _, _, _, title) = signals::untracked(fn() { s.view.page_at() })
-  let at = if url == "" { s.at.url } else { url }
-  draft_give(r.station + ":" + r.session, .Followed(web_quote_words(title, at)))
+  let title = signals::untracked(fn() { s.view.page_at().4 })
+  draft_give(r.station + ":" + r.session, .Followed(web_quote_words(title, web_url_now(s))))
   toast_later(sf::t("web-pages.webPage.quoted"))
 }
 
@@ -1776,7 +1801,7 @@ pub fn web_quote(s : WebSession, r : ChatRef) -> Unit {
 /// Where page `id` is now, where it is held.
 pub fn web_held_url(id : String) -> Option[String] {
   match web_sessions.get(id) {
-    Some(s) => Some(signals::untracked(fn() { s.view.page_at().0 }))
+    Some(s) => Some(web_url_now(s))
     Option::None => Option::None
   }
 }
@@ -1786,7 +1811,7 @@ pub fn web_held_url(id : String) -> Option[String] {
 pub fn web_held_url_followed(id : String) -> Option[String] {
   web_sessions_told.get() |> ignore
   match web_sessions.get(id) {
-    Some(s) => Some(s.view.page_at().0)
+    Some(s) => Some(web_url_of(s))
     Option::None => Option::None
   }
 }
@@ -1861,7 +1886,7 @@ pub fn web_tab_window_at(url : String, owner : String, chat : String) -> Option[
   let key = web_url_key(url)
   for s in web_sessions.values() {
     match web_tab_windows.get(s.at.id) {
-      Some((wid, c)) if c == chat && s.at.owner == owner && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key => {
+      Some((wid, c)) if c == chat && s.at.owner == owner && web_url_key(web_url_now(s)) == key => {
         // (that tab in front among its window's, as the window comes to the front)
         match web_tab_window_fronts.get(s.at.id) {
           Some(f) => f()

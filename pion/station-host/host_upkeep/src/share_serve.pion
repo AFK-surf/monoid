@@ -14,6 +14,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
   let id = jstr(request,"id")
   // (an account pool's notice to this consumer, or a consumer's ask of this pool station: share_pool.pion)
   if req.outside {
+    if method == "share.poolTake" {
+      match self.serve_pool_take(w,req,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
+      return
+    }
     if method == "share.changed" || method == "share.slots" || method == "share.copilotInvalidate" {
       self.heard_from_pool(w,req,method,id,request)
       return
@@ -29,6 +33,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.changed" {
+    if self.said_while_moving(id,req) { return }
     match self.heard(w,req.peer,req.workspace,id,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     return
   }
@@ -54,6 +59,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
   }
   if method == "share.slotRenew" {
     answer_json(req,self.handle_slot_renew(sh_now(w),req.peer,request))
+    return
+  }
+  if method == "share.poolTake" {
+    match self.serve_pool_take(w,req,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     return
   }
   if method == "share.take" || method == TAKE_SELECTOR || method == "share.takeModelPolicy" || method == "share.takeSelectorModelPolicy" {
@@ -99,6 +108,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     Err(e) => { req.answer(Err(e)); return }
   }
   let version = match self.state.hosted.get(id) { Some(h) => version_of(h); None => base_codec::json_int(0) }
+  if ["share.slotClaim", "share.lend", "share.copilotLease"].contains(method) && self.is_profile_moving_now(jstr(p, "id")) {
+    req.answer(Err("the login is being moved to another pool machine"))
+    return
+  }
   if ["share.slotClaim", "share.lend", "share.copilotLease"].contains(method) && !policy_allows_request(p, request) {
     req.answer(Err(HOST_DISABLED))
     return

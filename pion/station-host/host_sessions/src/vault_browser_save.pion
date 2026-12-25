@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "host_vault"
 import "station_common"
@@ -56,6 +57,7 @@ fn capture_elsewhere_on(
   command : String,
   kind : String,
   ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  from_path~ : Bool = false,
 ) -> Result[String, String] {
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done = host_mesh::ReplyQueue::new(1)
@@ -111,17 +113,24 @@ fn capture_elsewhere_on(
   }
   let code_opt : Option[Int] = match base_codec::json_get(got, "code") { Some(Num(n, _)) if n.to_int().to_double() == n => Some(n.to_int()); _ => None }
   let sig = field(got, "signal")
+  if too_long {
+    return Err((if from_path { "The file is" } else { "The command printed" }) + " more than 64 KB: that is not one secret; nothing was kept.")
+  }
   if timed_out || code_opt != Some(0) {
     let end = if timed_out { "it ran too long" } else { match code_opt { Some(c) => "exit code " + c.to_string(); None => "ended by " + sig } }
+    let what = if from_path { "The file could not be read (" + end + "); nothing was kept." } else { "The command did not print the secret (" + end + "); nothing was kept." }
     let tail = if err_str.length() > 2000 { err_str.slice(err_str.length() - 2000, err_str.length()) } else { err_str }
-    return Err("The command did not print the secret (" + end + "); nothing was kept. What it said on stderr:\n" + tail)
-  }
-  if too_long {
-    return Err("The command printed more than 64 KB: that is not one secret; nothing was kept.")
+    return Err(what + " What it said on stderr:\n" + tail)
   }
   let value = if kind == "file" {
     let raw_b64 = field(got, "raw")
-    if raw_b64 == "" { return Err(peer_name + " cannot read a file as its bytes yet: update it.") }
+    if raw_b64 == "" {
+      // Distinguish older peer omitting `raw` from a 0-byte file (`raw: ""` present).
+      match base_codec::json_get(got, "raw") {
+        Some(Str(_)) => return Err("The secret is empty; nothing was kept.")
+        _ => return Err(peer_name + " cannot read a file as its bytes yet: update it.")
+      }
+    }
     raw_b64
   } else {
     out_str
@@ -130,49 +139,105 @@ fn capture_elsewhere_on(
   Ok(value)
 }
 
+fn format_local_capture(got : host_vault::Captured, kind : String, from_path : Bool) -> Result[String, String] {
+  if got.too_long {
+    return Err((if from_path { "The file is" } else { "The command printed" }) + " more than 64 KB: that is not one secret; nothing was kept.")
+  }
+  if got.timed_out || got.code != Some(0) {
+    let end = if got.timed_out {
+      "it ran too long"
+    } else {
+      match got.code {
+        Some(c) => "exit code " + c.to_string()
+        None => if got.signal != "" { "ended by " + got.signal } else { "failed" }
+      }
+    }
+    let what = if from_path {
+      "The file could not be read (" + end + "); nothing was kept."
+    } else {
+      "The command did not print the secret (" + end + "); nothing was kept."
+    }
+    let tail = if got.err.length() > 2000 { got.err.slice(got.err.length() - 2000, got.err.length()) } else { got.err }
+    return Err(what + " What it said on stderr:\n" + tail)
+  }
+  let value = if kind == "file" { got.raw } else { got.out }
+  if value == "" { return Err("The secret is empty; nothing was kept.") }
+  Ok(value)
+}
+
+fn copy_json_fields(args : base_codec::Json) -> Result[Array[(String, base_codec::Json)], String] {
+  match args {
+    Obj(fs) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for kv in fs { copy.push(kv) }
+      Ok(copy)
+    }
+    _ => Err("invalid save request")
+  }
+}
+
 fn save_secret_non_browser(
   away : Mutex[Map[String, Away]],
   stopped : AtomicInt,
   session : String,
   ws : String,
-  kind : String,
+  _kind : String,
   args : base_codec::Json,
   resolve_peer : (String) -> Result[Option[(String, String)], String],
   remote_ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
-  do_save : (base_codec::Json) -> Result[host_vault::MutationCard, String],
+  do_save : (base_codec::Json, Option[host_vault::CapturedSave]) -> Result[host_vault::MutationCard, String],
+  local_capture~ : (String, String, Bool) -> Result[String, String] = fn(_, _, _) { Err("local secret capture unavailable") },
+  prepare_capture~ : (Bool) -> Result[Unit, String] = fn(_) { Ok(()) },
+  require_about~ : Bool = false,
 ) -> Result[host_vault::MutationCard, String] {
-  if base_codec::json_get(args, "browser").is_some() {
-    return Err("browser says where a sign-in is read from: give kind browser")
-  }
+  let (_, src_cmd, src_from_path, _) = host_vault::validate_save_source(args)?
   let given_station = field(args, "station").trim()
-  if given_station != "" {
-    let command = field(args, "command").trim()
-    if command == "" { return Err("give command to read the secret on that station") }
-    let peer_opt = resolve_peer(given_station)?
+  let peer_opt = if given_station != "" {
+    let resolved = resolve_peer(given_station)?
+    if resolved.is_some() && src_cmd == "" {
+      return Err("station says where command runs: give command (or path)")
+    }
+    resolved
+  } else {
+    None
+  }
+  let v = host_vault::validate_save_args_str(args, require_about=require_about)?
+  let effective_cmd = v.command
+  if effective_cmd != "" {
+    prepare_capture(peer_opt.is_none())?
     match peer_opt {
       Some((peer_id, peer_name)) => {
-        let captured = capture_elsewhere_on(away, stopped, ws, session, peer_id, peer_name, command, kind, remote_ask)?
-        let fields = match args {
-          Obj(fs) => {
-            let copy : Array[(String, base_codec::Json)] = []
-            for kv in fs { copy.push(kv) }
-            copy
-          }
-          _ => return Err("invalid save request")
-        }
+        let captured = capture_elsewhere_on(away, stopped, ws, session, peer_id, peer_name, effective_cmd, v.kind, remote_ask, from_path=src_from_path)?
+        // (one with the secret written in it: hidden there, for the request, its card and the audit say it)
+        let shown = host_vault::command_said(effective_cmd, v.kind, captured)
+        let fields = copy_json_fields(args)?
         base_codec::json_obj_set(fields, "value", base_codec::json_str(captured))
+        base_codec::json_obj_set(fields, "command", base_codec::json_str(shown))
+        if v.filename != "" { base_codec::json_obj_set(fields, "filename", base_codec::json_str(v.filename)) }
         base_codec::json_obj_set(fields, "runOn", base_codec::json_obj([("id", base_codec::json_str(peer_id)), ("name", base_codec::json_str(peer_name))]))
-        return do_save(base_codec::json_obj(fields))
+        let cap = host_vault::CapturedSave::{ secret: captured, command: shown, filename: v.filename, run_on: Some((peer_id, peer_name)) }
+        return do_save(base_codec::json_obj(fields), Some(cap))
       }
-      None => ()
+      None => {
+        let captured = local_capture(effective_cmd, v.kind, src_from_path)?
+        let shown = host_vault::command_said(effective_cmd, v.kind, captured)
+        let fields = copy_json_fields(args)?
+        base_codec::json_obj_set(fields, "value", base_codec::json_str(captured))
+        base_codec::json_obj_set(fields, "command", base_codec::json_str(shown))
+        if v.filename != "" { base_codec::json_obj_set(fields, "filename", base_codec::json_str(v.filename)) }
+        let cap = host_vault::CapturedSave::{ secret: captured, command: shown, filename: v.filename, run_on: None }
+        return do_save(base_codec::json_obj(fields), Some(cap))
+      }
     }
   }
-  do_save(args)
+  do_save(args, None)
 }
 
 fn VaultRuns::save_secret(self : VaultRuns, w : World, session : String, caller : host_vault::Caller, home : String, args : base_codec::Json, connected : Option[host_connects::BrowserVault]) -> Result[host_vault::MutationCard,String] {
   let kind = station_common::ascii_lower(field(args,"kind").trim())
   if kind != "browser" {
+    let mut expected_owner = ""
+    let mut local_cwd = ""
     return save_secret_non_browser(
       self.away,
       self.stopped,
@@ -188,7 +253,30 @@ fn VaultRuns::save_secret(self : VaultRuns, w : World, session : String, caller 
           Err(e) => Err(e)
         }
       },
-      fn(final_args : base_codec::Json) -> Result[host_vault::MutationCard, String] { self.door.save(w, caller, home, final_args, said=vault_card_said(w, self.door.data)) },
+      fn(final_args : base_codec::Json, captured : Option[host_vault::CapturedSave]) -> Result[host_vault::MutationCard, String] {
+        self.door.save(w, caller, home, final_args, expected_owner=expected_owner, said=vault_card_said(w, self.door.data), captured=captured)
+      },
+      local_capture=fn(cmd : String, k : String, from_path : Bool) -> Result[String, String] {
+        if self.stopped.load() != 0 || host_runtime::cancelled(self.door.stop) {
+          return Err("the station is stopping: run it again once it is back")
+        }
+        let req_stop = host_runtime::CancelToken::new()
+        let stop_id = self.begin_run_stop(session, req_stop)
+        let hold = host_runtime::UpdateHold::acquire()
+        let got = host_vault::capture_command(w, cmd, local_cwd, station_environment(), VAULT_CAPTURE_MS, req_stop, active=fn() {
+          self.stopped.load() == 0 && !host_runtime::cancelled(self.door.stop)
+        })
+        hold.release()
+        self.end_run_stop(session, stop_id)
+        format_local_capture(got, k, from_path)
+      },
+      prepare_capture=fn(want_cwd : Bool) -> Result[Unit, String] {
+        let (owner, cwd) = self.door.prepare_save(w, caller, home, field(args, "person"), want_cwd)?
+        expected_owner = owner
+        local_cwd = cwd
+        Ok(())
+      },
+      require_about=true,
     )
   }
   for key in ["value","command","path","station","oauth"] {

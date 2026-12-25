@@ -314,3 +314,108 @@ test "inbox delta: a stream opened again takes the place of a carry never answer
   dc_settle(rt, core, stations)
   dc_same(core, stations)
 }
+
+test "inbox delta: a whole state gives way to what the person asked, for a while at most; a change of a few bytes goes" {
+  let rt = effect::Runtime::new()
+  let old = DeltaStation::new("st1", old=true)
+  let new = DeltaStation::new("st2")
+  let stations = [old, new]
+  let core = dc_core(rt, stations)
+  dc_dismiss(core, "fail:x@1")
+  dc_settle(rt, core, stations)
+  dc_clear(stations)
+  let none = base_codec::json_obj([])
+  core.begin_call_doing(70L, "session.stop", none)
+  dc_dismiss(core, "fail:x@2")
+  dc_settle(rt, core, stations)
+  bp_must(old.asked() == "" && new.asked() == "PATCH", "gives way: " + old.asked() + " / " + new.asked())
+  // (two on their way: the last answered lets it go)
+  core.begin_call_doing(71L, "session.stop", none)
+  core.finish_call_doing(protocol::CoreEvent::Ok(70L, none, None))
+  dc_settle(rt, core, stations)
+  bp_must(old.asked() == "", "one is on its way still: " + old.asked())
+  core.finish_call_doing(protocol::CoreEvent::Ok(71L, none, None))
+  dc_settle(rt, core, stations)
+  // (its event says no digest, so it is read once more after the write)
+  bp_must(old.asked().starts_with("GET PUT"), "goes on: " + old.asked())
+  dc_same(core, stations)
+  // (one never answered holds it back INBOX_YIELD_MS, the read and the write after it alike)
+  dc_clear(stations)
+  core.begin_call_doing(72L, "session.stop", none)
+  dc_dismiss(core, "fail:x@3")
+  rt.advance(INBOX_YIELD_MS - 1)
+  dc_settle(rt, core, stations)
+  bp_must(old.asked() == "", "not yet: " + old.asked())
+  rt.advance(1)
+  dc_settle(rt, core, stations)
+  bp_must(old.asked().starts_with("GET PUT"), "no longer: " + old.asked())
+  // (its event's own read gives way too, till that call ends)
+  core.finish_call_doing(protocol::CoreEvent::Ok(72L, none, None))
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+}
+
+test "inbox delta: a whole state gives way to whatever a person waits on, shown under way or not, and to nothing the core reads by itself" {
+  let rt = effect::Runtime::new()
+  let old = DeltaStation::new("st1", old=true)
+  let new = DeltaStation::new("st2")
+  let stations = [old, new]
+  let core = dc_core(rt, stations)
+  dc_dismiss(core, "fail:x@0")
+  dc_settle(rt, core, stations)
+  let none = base_codec::json_obj([])
+  let mut n = 0
+  let moved = fn() -> Unit {
+    n += 1
+    dc_clear(stations)
+    dc_dismiss(core, "fail:x@" + n.to_string())
+    dc_settle(rt, core, stations)
+    bp_must(new.asked() == "PATCH", "a change of a few bytes goes: " + new.asked())
+  }
+  let held = fn(what : String, end : () -> Unit) -> Unit {
+    moved()
+    bp_must(old.asked() == "", what + " gives way: " + old.asked())
+    end()
+    dc_settle(rt, core, stations)
+    bp_must(old.asked().starts_with("GET PUT") && !core.person_waits(), what + " ended, goes on: " + old.asked())
+    dc_same(core, stations)
+  }
+  // (one shown at once by its own engine, one `doing` says nothing of; answered, then let go of unanswered)
+  let mut id = 80L
+  for name in ["profile.put", "connect.hubAdmin", "newChat.create"] {
+    id += 1L
+    let at = id
+    core.begin_call_doing(at, name, none)
+    held(name, fn() { core.finish_call_doing(protocol::CoreEvent::Ok(at, none, None)) })
+    core.begin_call_doing(at, name, none)
+    held(name + " cancelled", fn() { let _ = core.cancel_call_doing(at) })
+  }
+  let read = core.status_begin(OPS_WS + "/st2", "GET", "/files")
+  held("a page's read", fn() { core.status_end(read, 0L) })
+  // (what waits on another device, and the core's own reading)
+  core.begin_call_doing(98L, "session.warm", none)
+  let own = core.status_begin(OPS_WS + "/st2", "GET", "/usage", asked=false)
+  moved()
+  bp_must(old.asked().starts_with("GET PUT"), "held back by nothing: " + old.asked())
+  core.status_end(own, 0L)
+}
+
+test "inbox delta: a chat's change on its way from the outbox is waited on till its station answers" {
+  for status in [200, 403] {
+    let rt = effect::Runtime::new()
+    let (core, _sim, st, station) = b6e1a_cc_rig(rt, "inbox-yields-" + status.to_string())
+    let _ = core.set_db_account_sub("s1")
+    core.inbox_carries.yielding.clear()
+    bp_must(!core.person_waits(), "nothing asked")
+    let _ = b6e1a_cc_wire(core, "{\"id\":2,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"pinned\":true}}")
+    let _ = rt.run_ready()
+    bp_must(st.count("PUT", "/sessions/k1/pin") == 1 && core.person_waits(), "on its way")
+    let went = [false]
+    core.inbox_carries.yielding.push(fn() { went[0] = true })
+    core.inbox_carry_resume()
+    bp_must(!went[0], "not yet")
+    st.answer("PUT", "/sessions/k1/pin", status, "{}")
+    let _ = rt.run_ready()
+    bp_must(went[0] && !core.person_waits(), "goes on once answered " + status.to_string())
+  }
+}

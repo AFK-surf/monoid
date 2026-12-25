@@ -5,9 +5,9 @@ import "js_json"
 import "station_drivers"
 
 // An Antigravity CLI subscription's sign-in lent (share/index.ts `lendAgyHere`, agents/agy.ts `agyRenew`,
-// `agyLentFile`): its host lends the access token it has while it lasts AGY_LEND_MS; one closer to its end is renewed
-// first by `agy` itself (it holds the OAuth client Google renews it for), a lend waiting LEND_BOUND_MS at most for that
-// while it still lasts AGY_MIN_MS, then lent as it is, the renewal going on behind. The refresh token stays here. A
+// `agyLentFile`): its host lends the access token it has while it lasts AGY_MIN_MS, one with less than AGY_LEND_MS
+// renewed behind by `agy` itself (it holds the OAuth client Google renews it for); one closer to its end is renewed
+// first, a lend waiting LEND_MOST_MS at most for that. The refresh token stays here. A
 // borrower asks again as a process opens with 40 minutes left (station_drivers AGY_LENT_RENEW_MS), so what is lent
 // lasts longer than that.
 
@@ -140,42 +140,50 @@ pub fn agy_renew(
   let file = agy_token_file(home)
   let had = read_json(w,file)?
   if jstr(jget(had,"token"),"refresh_token") == "" { return Err("no refresh token") }
+  // (an account whose way out is its cgroup goes through no proxy, whatever the station's variables name)
+  let mut in_cgroup = false
   let egress_proxy : Option[String] = if data != "" && (profile_id != "" || share_id != "") {
     match pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
       PoolEgressRoute::EgressDefault => None
       PoolEgressRoute::EgressRefused(why) => return Err(why)
       PoolEgressRoute::EgressProxy(upstream_url, hosts) => Some(pool_egress_ensure_upstream_proxy(upstream_url, hosts)?)
       PoolEgressRoute::EgressBind(source_ip, _, hosts) => Some(pool_egress_ensure_bind_proxy(source_ip, hosts)?)
-      PoolEgressRoute::EgressCgroup(_) => None
+      PoolEgressRoute::EgressCgroup(_) => { in_cgroup = true; None }
     }
   } else { None }
+  let own_proxy = profile_proxy_at(data, profile_id)
   let dir = home + "/agy/renewing"
   let gemini = dir + "/.gemini"
   let marked = gemini + "/antigravity-cli/antigravity-oauth-token"
   let _ = remove_tree_under_root(home,dir)
-  let done = agy_renew_in(w,t,had,file,dir,gemini,marked,egress_proxy)
+  let done = agy_renew_in(w,t,had,file,dir,gemini,marked,egress_proxy,data=data,own_proxy=own_proxy,no_proxy=in_cgroup)
   let _ = remove_tree_under_root(home,dir)
   done
 }
 
-fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String, egress_proxy : Option[String]) -> Result[Unit,String] {
+fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String, egress_proxy : Option[String], data~ : String = "", own_proxy~ : Array[(String, String)] = [], no_proxy~ : Bool = false) -> Result[Unit,String] {
   if !fs_mkdir_p(w,gemini + "/antigravity-cli") { return Err("cannot make " + gemini) }
   write_private(marked,base_codec::json_stringify(agy_marked(had)))?
   let args : Array[String] = ["env"]
   for name in AGY_SCRUBBED { args.push("-u"); args.push(name) }
+  if no_proxy {
+    for name in ["HTTPS_PROXY","https_proxy","HTTP_PROXY","http_proxy","ALL_PROXY","all_proxy"] { args.push("-u"); args.push(name) }
+  }
   match egress_proxy {
     Some(proxy_url) => {
       args.push("-u"); args.push("ALL_PROXY")
       args.push("-u"); args.push("all_proxy")
       args.push("HTTPS_PROXY=" + proxy_url)
       args.push("https_proxy=" + proxy_url)
+      args.push("HTTP_PROXY=" + proxy_url)
+      args.push("http_proxy=" + proxy_url)
       args.push("NO_PROXY=127.0.0.1,localhost,::1")
       args.push("no_proxy=127.0.0.1,localhost,::1")
     }
     None => ()
   }
   for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE,"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
-  let ran = command(w,t,args,AGY_RENEW_MS)
+  let ran = account_command(w,t,data,args,AGY_RENEW_MS,own_proxy=own_proxy)
   let fresh = match ran { Ok(_) => read_json(w,marked)?; Err(_) => base_codec::json_null() }
   if ran.is_err() || agy_expiry(fresh) <= clock_now_ms(w) {
     // (`agy models` says "Please sign in" alike for a refresh token Google refused and for a network it could not
@@ -273,22 +281,20 @@ fn Sharing::lend_agy(self : Sharing, w : Option[World], req : host_mesh::PeerReq
   let (_,expires) = agy_auth(w,home)
   let id = jstr(p,"id")
   self.note_lent_active(id,"agy",expires,now)
-  if expires - now >= AGY_LEND_MS { self.lend_agy_now(w,req,home,now); return }
+  if expires - now >= AGY_MIN_MS { self.lend_agy_now(w,req,home,now); return }
   if !self.renew_agy_once(w,id,home) { self.lend_agy_now(w,req,home,now); return }
-  let bounded = expires - now >= AGY_MIN_MS
-  self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"agy",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
+  self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"agy",rejected:"",began:now,deadline:now + LEND_MOST_MS,bounded:false})
 }
 
-// What is lent of the sign-in as it is now. `since`: when the lend was asked, for one that lasted AGY_MIN_MS then and
-// waited for its renewal LEND_BOUND_MS at most; else now.
-fn Sharing::lend_agy_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64) -> Unit {
+// What is lent of the sign-in as it is now, where it lasts AGY_MIN_MS from `since`.
+fn Sharing::lend_agy_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64, waited~ : Int64 = 0L) -> Unit {
   let _ = self
   let (auth,expires) = agy_auth(w,home)
   if expires - since < AGY_MIN_MS || expires <= sh_now(w) { req.answer(Err("the Antigravity CLI sign-in here runs out soon and cannot be renewed now")); return }
-  if !req.outside { answer_json(req,agy_lent(auth,expires)); return }
+  if !req.outside { answer_lent(req,agy_lent(auth,expires),waited); return }
   // (to a pool's target: what is named alone, within its provider's own)
   if !pool_lent_ok("agy",expires,sh_now(w)) { req.answer(Err(POOL_TOO_LONG)); return }
-  answer_json(req,agy_pool_lent(auth,expires))
+  answer_lent(req,agy_pool_lent(auth,expires),waited)
 }
 
 // A borrower's copy given what its host lent: the sign-in file, and the account's email beside it.

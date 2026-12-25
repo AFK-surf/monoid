@@ -450,6 +450,7 @@ _UI_CHECK_APP_TEST_PACKAGES = frozenset({
     "sfreplay",
     "sfdesk",
     "sf_smoke",
+    "sfkept",
 })
 
 # Leaf or specialized `pion/app/packages/<pkg>/` directories whose full consumer set is narrower than the whole app
@@ -1089,9 +1090,9 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
     "scripts/deployed-marker.py",
+    "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
-    "scripts/pion-station-uncalled.allow",
     "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
@@ -1112,6 +1113,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/git-history.sh",
     "scripts/git-history.test.mjs",
     "scripts/github-ci-wait-test.sh",
+    "scripts/host-sessions-guards.sh",
+    "scripts/host-sessions-made-with.sh",
     "scripts/i18n-words.ts",
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
@@ -1461,6 +1464,7 @@ MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/base/packages/wire/",
         "pion/rules/",
         "pion/station/packages/sqlite_ffi/",
+        "pion/client-core/packages/core_bus/",
         "pion/client-core/packages/store/",
         "pion/client-core/packages/protocol/",
     }),
@@ -2368,6 +2372,11 @@ def main(argv: list[str] | None = None) -> int:
     res = plan_paths(paths, force_all=args.all, event=args.event)
     for k in ALL_KEYS:
         print(f"{k}={'true' if res[k] else 'false'}")
+    if args.event == "pull_request":
+        # The queue's own ui_suites, for pion-app-realsize alone: its tables hold what each page reads, makes and binds,
+        # so nearly any change to a page can turn it red, and one found in the queue takes the pull request out of it.
+        due = plan_paths(paths, force_all=args.all, event="merge_group")["ui_suites"]
+        print(f"ui_realsize={'true' if due else 'false'}")
     return 0
 
 

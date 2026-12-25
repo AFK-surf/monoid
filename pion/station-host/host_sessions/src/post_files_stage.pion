@@ -369,8 +369,8 @@ fn try_stage_post_files(
   if field(args, "withdraw") != "" { return None }
   let send = if send_id != "" { send_id } else { field(args, "send") }
   match owner.active.get(session) {
-    Some(run) => match resolve_post_thread_id(db, session, field(args, "to").trim()) {
-      Some(tid) if run.has_unread_in(tid) => return None
+    Some(_) => match resolve_post_thread_id(db, session, field(args, "to").trim()) {
+      Some(tid) if unseen_in(db, owner, session, tid, ANY_ENTRY).any() => return None
       _ => ()
     }
     _ => ()

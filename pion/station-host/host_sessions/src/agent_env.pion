@@ -1,6 +1,7 @@
 import "base_codec"
 import "fs"
 import "host_native"
+import "host_upkeep"
 import "js_json"
 import "jscase"
 import "station_sys"
@@ -12,27 +13,10 @@ import "url"
 let AGENT_ENV_MOST_VARS : Int = 64
 let AGENT_ENV_MOST_VALUE : Int = 4096
 
-// A name a shell takes (`ENV_NAME`: `^[A-Za-z_][A-Za-z0-9_]*$`).
-fn env_name_ok(name : String) -> Bool {
-  let b = name.to_bytes()
-  if b.length() == 0 { return false }
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 255
-    let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-    if !alpha && !(i > 0 && c >= 48 && c <= 57) { return false }
-  }
-  true
-}
+// (host_upkeep's: what it starts itself is given them too)
+fn env_name_ok(name : String) -> Bool { host_upkeep::env_name_ok(name) }
 
-// config.json's `agentEnv`, those of a name a shell takes and a string value (`agentEnv`), in its order.
-fn agent_env_of(cfg : base_codec::Json) -> Array[(String,String)] {
-  let out : Array[(String,String)] = []
-  match base_codec::json_get(cfg,"agentEnv") {
-    Some(Obj(pairs)) => { for kv in pairs { match kv.1 { Str(v) if env_name_ok(kv.0) => out.push((kv.0,v)); _ => () } } }
-    _ => ()
-  }
-  out
-}
+fn agent_env_of(cfg : base_codec::Json) -> Array[(String,String)] { host_upkeep::agent_env_vars(cfg) }
 
 fn env_lookup(env : Array[(String,String)], key : String) -> Option[String] {
   for kv in env { if kv.0 == key { return Some(kv.1) } }
@@ -181,45 +165,20 @@ fn env_either(env : Array[(String, String)], upper : String, lower : String) -> 
   }
 }
 
-// The proxy agentEnv names for a station's own request on a profile's behalf (`ops/agent-env.ts` `profileFetch`):
-// uppercase `HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` before lowercase, read from config.json at each request.
-pub fn agent_env_egress(cfg : base_codec::Json) -> host_upkeep::EgressProxy {
-  let env = agent_env_of(cfg)
-  let p = env_either(env, "HTTPS_PROXY", "https_proxy")
-  host_upkeep::EgressProxy::{
-    proxy: if p != "" { p } else { env_either(env, "ALL_PROXY", "all_proxy") },
-    no_proxy: env_either(env, "NO_PROXY", "no_proxy"),
-  }
-}
+// Where a station's own request on no account's behalf goes out (`ops/agent-env.ts` `profileFetch`), by config.json as it
+// stands: as its agents' programs do.
+pub fn agent_env_egress(cfg : base_codec::Json) -> host_upkeep::EgressProxy { host_upkeep::account_egress(cfg, base_codec::json_null()) }
 
-fn profile_proxy_mode_for_url(w : World, data : String, url : String) -> host_connects::HttpProxyMode {
-  if data == "" { return host_connects::HttpProxyMode::UseProcessDefault }
+// `entry`: the profile asked for, whose own variables' proxy goes over agentEnv's as it does for the programs started
+// for it (host_upkeep `account_env_over`, the one place either is layered).
+fn profile_proxy_mode_for_url(w : World, data : String, url : String, entry~ : base_codec::Json = base_codec::json_null()) -> Result[host_connects::HttpProxyMode, String] {
+  if data == "" { return Ok(host_connects::HttpProxyMode::UseProcessDefault) }
   let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
-  match host_upkeep::egress_via(agent_env_egress(cfg), url) {
+  Ok(match host_upkeep::account_request_via(data, cfg, entry, url)? {
     (1, proxy) => host_connects::HttpProxyMode::Proxy(proxy)
     (2, _) => host_connects::HttpProxyMode::ExplicitDirect
     _ => host_connects::HttpProxyMode::UseProcessDefault
-  }
-}
-
-fn pool_egress_host_matches(raw_host : String, hosts : Array[String]) -> Bool {
-  if hosts.length() == 0 { return true }
-  let mut h = jscase::ascii_lower(raw_host)
-  if h.starts_with("[") && h.ends_with("]") && h.length() >= 2 { h = h.slice(1, h.length() - 1) }
-  if h.ends_with(".") && h.length() >= 1 { h = h.slice(0, h.length() - 1) }
-  if h == "" { return false }
-  for pat in hosts {
-    if h == pat || h.ends_with("." + pat) { return true }
-  }
-  false
-}
-
-fn pool_egress_url_matches_hosts(raw_url : String, hosts : Array[String]) -> Bool {
-  if hosts.length() == 0 { return true }
-  match url::Url::parse(raw_url) {
-    Ok(u) => pool_egress_host_matches(u.hostname(), hosts)
-    Err(_) => false
-  }
+  })
 }
 
 fn no_proxy_covers_any_host(raw_entry : String, hosts : Array[String]) -> Bool {
@@ -272,20 +231,6 @@ pub fn pool_egress_apply_proxy_env(env : Array[(String, String)], proxy_url : St
   let merged = kept.join(",")
   env_put(env, "NO_PROXY", merged)
   env_put(env, "no_proxy", merged)
-}
-
-/// Injects a dedicated login-CLI loopback TCP proxy URL into `env`:
-/// sets `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (and lowercase variants) and resets `NO_PROXY`/`no_proxy`
-/// to `localhost,127.0.0.1,::1` so host residue cannot bypass the login proxy.
-pub fn pool_login_apply_proxy_env(env : Array[(String, String)], local_proxy_url : String) -> Unit {
-  env_put(env, "HTTPS_PROXY", local_proxy_url)
-  env_put(env, "https_proxy", local_proxy_url)
-  env_put(env, "HTTP_PROXY", local_proxy_url)
-  env_put(env, "http_proxy", local_proxy_url)
-  env_put(env, "ALL_PROXY", local_proxy_url)
-  env_put(env, "all_proxy", local_proxy_url)
-  env_put(env, "NO_PROXY", "localhost,127.0.0.1,::1")
-  env_put(env, "no_proxy", "localhost,127.0.0.1,::1")
 }
 
 let POOL_CGROUP_ENV_KEY : String = "STILLFAIL_POOL_CGROUP_PATH"
@@ -448,7 +393,7 @@ fn pool_cgroup_wrap_argv(program : String, args : Array[String], cgroup_path : S
 /// `<cgroup_path>/cgroup.procs` writability (fail-closed), strips all 8 proxy env vars, and wraps `argv`.
 /// Every CLI of an account's checks starts through here, so a `claude` or `codex` only a desktop app brings is named by
 /// its path here once (desktop_launch.pion): an account whose sessions run on it would else check as failed.
-fn pool_cgroup_prepare_spawn(
+pub fn pool_cgroup_prepare_spawn(
   w : World,
   argv : Array[String],
   env_set : Map[String, String],
@@ -716,6 +661,8 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      // (one the station's variables name for http:// would be another way out than the account's)
+      for name in ["HTTP_PROXY", "http_proxy"] { env_map.set(name, proxy_url) }
       if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       Ok(())
     }
@@ -734,39 +681,9 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      // (one the station's variables name for http:// would be another way out than the account's)
+      for name in ["HTTP_PROXY", "http_proxy"] { env_map.set(name, proxy_url) }
       if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
-      Ok(())
-    }
-  }
-}
-
-/// Applies pool egress proxy routing (plus optional slot `TZ`) to an `Array[(String, String)]` child env (e.g. `copilot_sdk_models_with`).
-fn apply_pool_egress_to_env_pairs(
-  w : Option[World],
-  data : String,
-  profile_id : String,
-  share_id : String,
-  env_pairs : Array[(String, String)],
-  pool_borrowed~ : Option[Bool] = None,
-) -> Result[Unit, String] {
-  if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
-  let tz = host_upkeep::pool_egress_timezone_for(w, data, profile_id, share_id=share_id)
-  match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
-    host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => {
-      pool_egress_apply_tz_pairs(env_pairs, tz)
-      Ok(())
-    }
-    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
-    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
-      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
-      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
-      pool_egress_apply_tz_pairs(env_pairs, tz)
-      Ok(())
-    }
-    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
-      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
-      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
-      pool_egress_apply_tz_pairs(env_pairs, tz)
       Ok(())
     }
   }
@@ -783,6 +700,7 @@ pub fn profile_http_request(
   timeout_ms : Int,
   profile_id~ : String = "",
   proxy_url~ : Option[String] = None,
+  most~ : Int = 16 * 1024 * 1024,
 ) -> Result[(Int, String, String), String] {
   if let Some(u) = proxy_url {
     if !host_upkeep::pool_is_proxy_url(u) {
@@ -797,10 +715,11 @@ pub fn profile_http_request(
       body,
       timeout_ms,
       host_connects::HttpProxyMode::Proxy(u),
+      most~,
     )
   }
+  let raw_profile = if data != "" && profile_id != "" { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
   if data != "" && profile_id != "" {
-    let raw_profile = profile_entry_json(w, data, profile_id)
     let share_id = field(prop(raw_profile, "share"), "id")
     let pool_borrowed = match raw_profile {
       Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
@@ -808,7 +727,7 @@ pub fn profile_http_request(
     }
     match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
       host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
-        if pool_egress_url_matches_hosts(url, hosts) {
+        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
           return host_connects::http_request_cancel_proxy(
             w,
             stop,
@@ -818,11 +737,12 @@ pub fn profile_http_request(
             body,
             timeout_ms,
             host_connects::HttpProxyMode::Proxy(upstream_url),
+            most~,
           )
         }
       }
       host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
-        if pool_egress_url_matches_hosts(url, hosts) {
+        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
           return host_connects::http_request_cancel_bound(
             w,
             stop,
@@ -833,11 +753,13 @@ pub fn profile_http_request(
             timeout_ms,
             source_ip,
             dns_opt.unwrap_or(""),
+            most~,
           )
         }
       }
       host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
-      host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => ()
+      host_upkeep::PoolEgressRoute::EgressCgroup(_) => return Err(host_upkeep::egress_cgroup_refusal(data))
+      host_upkeep::PoolEgressRoute::EgressDefault => ()
     }
   }
   host_connects::http_request_cancel_proxy(
@@ -848,6 +770,23 @@ pub fn profile_http_request(
     headers,
     body,
     timeout_ms,
-    profile_proxy_mode_for_url(w, data, url),
+    profile_proxy_mode_for_url(w, data, url, entry=raw_profile)?,
+    most~,
   )
+}
+
+/// `profile_http_request` as the account logic takes its transport: (method, url, headers, body) -> (status, body).
+fn account_http(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile_id : String,
+  timeout_ms : Int,
+  proxy_url~ : Option[String] = None,
+  most~ : Int = 16 * 1024 * 1024,
+) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
+  fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
+    let (st, text, _) = profile_http_request(w, stop, data, method, url, hdrs, body, timeout_ms, profile_id=profile_id, proxy_url=proxy_url, most~)?
+    Ok((st, text))
+  }
 }

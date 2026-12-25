@@ -402,7 +402,7 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #endif
 
 #if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
-/* The voice input's calls (stillfail_speech_{apple.m,android.c}, speech_calls_utf8.h's SF_SPEECH_CALLS_ALONE): handed
+/* The voice input's calls (stillfail_speech_{apple.m,android.c}, with the app's others there): handed
  * to the host from here, which also keeps their object in a statically linked app (nothing else names it there, and
  * an archive member is taken only for a name still wanted). */
 extern void stillfail_speech_calls_use(void);
@@ -471,6 +471,16 @@ typedef void (*pion_skydive_post_fn)(
 extern void pion_skydive_set_data_dir(const char *dir);
 extern void pion_skydive_set_post_fn(pion_skydive_post_fn fn);
 #endif
+#if defined(STILLFAIL_WITH_SFLINK)
+typedef void (*pion_sflink_post_fn)(
+    const char *channel,
+    const char *json,
+    size_t len,
+    const uint8_t *bytes,
+    size_t blen);
+extern void pion_sflink_set_data_dir(const char *dir);
+extern void pion_sflink_set_post_fn(pion_sflink_post_fn fn);
+#endif
 
 void pion_stillfail_host_attach(void) {
 #if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
@@ -510,6 +520,10 @@ void pion_stillfail_host_attach(void) {
 #if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
     pion_skydive_set_data_dir(stillfail_host_data_dir());
     pion_skydive_set_post_fn(mb_post);
+#endif
+#if defined(STILLFAIL_WITH_SFLINK)
+    pion_sflink_set_data_dir(stillfail_host_data_dir());
+    pion_sflink_set_post_fn(mb_post);
 #endif
 #if defined(__ANDROID__)
     g_pion_core_api_engine.start = stillfail_host_android_core_start;

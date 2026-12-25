@@ -127,7 +127,7 @@ test "overview: a patch refreshes profile pace only when it sets or deletes prof
   let core = ops_core(rt, sim, st)
   dt_put_workspace(core)
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: "{\"profiles\":[{\"id\":\"p1\"}],\"counts\":{\"running\":0}}" }])
-  let _ = sr_sub(core, 1, "profilePace", sr_station_more())
+  let _ = sr_sub(core, 1, "profilesOverview", "\"scope\":\"" + OPS_WS + "\"")
   let _ = rt.run_ready()
   sr_answer(st, "GET /profiles/pace", 200, "{\"rev\":\"p1\",\"nowAt\":0,\"profiles\":{}}")
   let _ = rt.run_ready()

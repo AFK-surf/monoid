@@ -18,8 +18,6 @@ pub let ASKED_DURING_SQL : String = "SELECT max(n) AS n FROM entries WHERE threa
 
 pub let LEGACY_ASKED_DURING_SQL : String = "SELECT MAX(n) AS n FROM (\n  SELECT e.n FROM legacy_agent_meta m CROSS JOIN entries e\n    WHERE m.id=1 AND m.scanned=0 AND e.thread=?1 AND e.kind='message' AND e.author_kind='agent' AND e.at>=?2 AND e.at<=?3\n  UNION ALL\n  SELECT s.n FROM legacy_agent_meta m CROSS JOIN legacy_agent_build s\n    WHERE m.id=1 AND m.scanned=1 AND s.thread=?1 AND s.at>=?2 AND s.at<=?3\n      AND NOT EXISTS (SELECT 1 FROM legacy_agent_dirty d WHERE d.thread=s.thread AND d.n=s.n)\n  UNION ALL\n  SELECT e.n FROM legacy_agent_meta m CROSS JOIN legacy_agent_times t\n    CROSS JOIN entries e ON e.thread=t.thread AND e.n=t.n\n    WHERE m.id=1 AND m.scanned=1 AND t.thread=?1 AND t.at>=?2 AND t.at<=?3\n      AND e.kind='message' AND e.author_kind='agent' AND e.at=t.at\n)"
 
-pub let CLOSED_CARDS_INDEXED_SQL : String = "SELECT thread,n,viewer,at,rowid AS ordering\n  FROM closed_cards INDEXED BY closed_cards_thread_at WHERE thread=? AND at>=?"
-
 pub let LEGACY_CLOSED_CARDS_SQL : String = "SELECT c.thread,c.n,c.viewer,c.at,c.rowid AS ordering\n  FROM legacy_closed_cards k INDEXED BY legacy_closed_by_time CROSS JOIN closed_cards c ON c.rowid=k.source_rowid\n  WHERE k.thread=? AND k.at>=? AND c.thread=k.thread AND c.n=k.n AND c.at=k.at"
 
 pub let CLOSED_CHAT_SAMPLE_SQL : String = "SELECT * FROM (SELECT c.thread,CASE WHEN c.at>=?2 THEN c.n END AS n,\n  CASE WHEN c.at>=?2 THEN c.viewer END AS viewer,CASE WHEN c.at>=?2 THEN c.at END AS at,\n  CASE WHEN c.at>=?2 THEN c.rowid END AS ordering FROM closed_cards c\n  WHERE c.thread=?1 ORDER BY c.n LIMIT 65) ORDER BY at,ordering"

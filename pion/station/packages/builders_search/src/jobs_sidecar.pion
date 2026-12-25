@@ -568,7 +568,7 @@ pub fn check_jobs_anchor(
 // ── Incremental & cold-staged builder (`JobsSidecarIndexBuilder`) ──
 
 struct JobsColdStage {
-  conn_token : Int
+  conn_token : Int64
   base_meta : JobsSidecarMeta
   mut pending_main_sv : Option[String]
   mut has_last_rowid : Bool
@@ -582,7 +582,7 @@ struct JobsColdStage {
   mut staged_adds : Int
 }
 
-fn JobsColdStage::new(conn_token : Int, base_meta : JobsSidecarMeta) -> JobsColdStage {
+fn JobsColdStage::new(conn_token : Int64, base_meta : JobsSidecarMeta) -> JobsColdStage {
   JobsColdStage::{
     conn_token,
     base_meta,
@@ -600,7 +600,7 @@ fn JobsColdStage::new(conn_token : Int, base_meta : JobsSidecarMeta) -> JobsCold
 }
 
 pub struct JobsSidecarIndexBuilder {
-  mut verified_conn_token : Option[Int]
+  mut verified_conn_token : Option[Int64]
   mut stage : Option[JobsColdStage]
   pub mut verify_count : Int
   pub mut verify_ms : Int64
@@ -643,7 +643,7 @@ pub fn JobsSidecarIndexBuilder::discard_stage(self : JobsSidecarIndexBuilder) ->
 fn JobsSidecarIndexBuilder::try_reuse_verified(
   self : JobsSidecarIndexBuilder,
   sidecar_db : sql_db::Db,
-  conn_token : Int,
+  conn_token : Int64,
 ) -> Bool {
   match sidecar_db.opened_file_id() {
     Some(fid) if fid != "" && !is_sidecar_suspect(sidecar_db.path(), fid) && (
@@ -1701,27 +1701,4 @@ pub fn with_jobs_sidecar_candidates[T](
     }
     Err(reason) => f(JobsSidecarLookup::Fallback(reason))
   }
-}
-
-pub fn query_jobs_sidecar_candidates(
-  main_db : sql_db::Db,
-  sidecar_db : sql_db::Db,
-  words : Array[String],
-  end_rowid : Int64,
-  read_epoch : (sql_db::Db) -> Result[Int64, String],
-  expected_main_file_id~ : Option[String] = None,
-  delta_cap~ : Int = JOBS_SIDECAR_DELTA_CAP,
-  candidate_cap~ : Int = JOBS_SIDECAR_CANDIDATE_CAP,
-) -> JobsSidecarLookup {
-  with_jobs_sidecar_candidates(
-    main_db,
-    sidecar_db,
-    words,
-    end_rowid,
-    read_epoch,
-    fn(r : JobsSidecarLookup) -> JobsSidecarLookup { r },
-    expected_main_file_id~,
-    delta_cap~,
-    candidate_cap~,
-  )
 }

@@ -19,6 +19,7 @@ struct KeptState {
   network_floors : form::OrderedMap[form::OrderedMap[Int64]]
   device_settings_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
   device_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
+  mut rev_seq : Int64
 }
 
 fn empty_kept() -> KeptState {
@@ -38,6 +39,7 @@ fn empty_kept() -> KeptState {
     network_floors: form::OrderedMap::new(),
     device_settings_floors: form::OrderedMap::new(),
     device_floors: form::OrderedMap::new(),
+    rev_seq: 0L,
   }
 }
 
@@ -330,6 +332,7 @@ fn serialize_kept(k : KeptState) -> String {
     ("networkFloors", om2_to_json(k.network_floors, num_fn, true)),
     ("deviceSettingsFloors", om3_i64_to_json(k.device_settings_floors)),
     ("deviceFloors", om3_i64_to_json(k.device_floors)),
+    ("revSeq", form::Json::Num(k.rev_seq.to_double())),
   ]))
 }
 
@@ -709,327 +712,12 @@ fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, Stri
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  Ok(out)
-}
-
-fn infer_person_for_key(
-  chains : form::OrderedMap[Array[form::Json]],
-  owner : String,
-  sig_key : String,
-  hint_person : Option[String],
-  lc : lock::Crypto,
-) -> Option[String] {
-  match hint_person {
-    Some(hp) => match chains.get(hp) {
-      Some(xs) if xs.length() > 0 => match lock::fold_person(xs, owner, lc) {
-        Ok(p) if !p.retired && p.devices.contains(sig_key) => return Some(hp)
-        _ => ()
-      }
-      _ => ()
-    }
+  match form::json_obj_get(root, "revSeq") {
     None => ()
-  }
-  let items = chains.entries()
-  let mut found : Option[String] = None
-  for i in 0..<items.length() {
-    let (pk, xs) = items[i]
-    if xs.length() > 0 {
-      match lock::fold_person(xs, owner, lc) {
-        Ok(p) if !p.retired && p.devices.contains(sig_key) => match found {
-          None => found = Some(pk)
-          Some(prev) => if prev != pk { return None }
-        }
-        _ => ()
-      }
-    }
-  }
-  found
-}
-
-fn union_keys(a : Array[String], b : Array[String]) -> Array[String] {
-  let seen : Map[String, Bool] = Map::new()
-  let out : Array[String] = []
-  for i in 0..<a.length() {
-    if !seen.contains(a[i]) { seen.set(a[i], true); out.push(a[i]) }
-  }
-  for i in 0..<b.length() {
-    if !seen.contains(b[i]) { seen.set(b[i], true); out.push(b[i]) }
-  }
-  out
-}
-
-fn merge_settings_pair(
-  chains : form::OrderedMap[Array[form::Json]],
-  lc : lock::Crypto,
-  can_hint : Option[String],
-  leg_hint : Option[String],
-  cv : Option[(Signed[SettingsBody], form::Json)],
-  lv : Option[(Signed[SettingsBody], form::Json)],
-  on_floor : (String, Int64) -> Unit,
-  on_conflict : () -> Unit,
-) -> Option[(Signed[SettingsBody], form::Json)] {
-  match (cv, lv) {
-    (Some(cs), Some(ls)) => {
-      let cp = infer_person_for_key(chains, cs.0.body.sub, cs.0.sig.key, can_hint, lc)
-      let lp = infer_person_for_key(chains, ls.0.body.sub, ls.0.sig.key, leg_hint, lc)
-      match cp { Some(p1) => on_floor(p1, cs.0.body.seq); None => () }
-      match lp { Some(p2) => on_floor(p2, ls.0.body.seq); None => () }
-      match (cp, lp) {
-        (Some(p1), Some(p2)) if p1 == p2 && cs.0.body.sub == ls.0.body.sub => {
-          if cs.0.body.seq > ls.0.body.seq { Some(cs) }
-          else if ls.0.body.seq > cs.0.body.seq { Some(ls) }
-          else if !cs.0.body.open { Some(cs) }
-          else if !ls.0.body.open { Some(ls) }
-          else { Some(cs) }
-        }
-        _ => { on_conflict(); None }
-      }
-    }
-    (Some(cs), None) => {
-      match infer_person_for_key(chains, cs.0.body.sub, cs.0.sig.key, can_hint, lc) {
-        Some(p1) => on_floor(p1, cs.0.body.seq)
-        None => ()
-      }
-      if !cs.0.body.open { Some(cs) } else { None }
-    }
-    (None, Some(ls)) => {
-      match infer_person_for_key(chains, ls.0.body.sub, ls.0.sig.key, leg_hint, lc) {
-        Some(p2) => on_floor(p2, ls.0.body.seq)
-        None => ()
-      }
-      if !ls.0.body.open { Some(ls) } else { None }
-    }
-    (None, None) => None
-  }
-}
-
-fn merge_om2_i64(
-  src : form::OrderedMap[form::OrderedMap[Int64]],
-  record : (String, String, Int64) -> Unit,
-) -> Unit {
-  let ws_items = src.entries()
-  for wi in 0..<ws_items.length() {
-    let ws = ws_items[wi].0
-    let rs = ws_items[wi].1.entries()
-    for ri in 0..<rs.length() { record(ws, rs[ri].0, rs[ri].1) }
-  }
-}
-
-fn merge_om3_i64(
-  src : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]],
-  record : (String, String, String, Int64) -> Unit,
-) -> Unit {
-  let ws_items = src.entries()
-  for wi in 0..<ws_items.length() {
-    let ws = ws_items[wi].0
-    let ps = ws_items[wi].1.entries()
-    for pi in 0..<ps.length() {
-      let p = ps[pi].0
-      let ds = ps[pi].1.entries()
-      for di in 0..<ds.length() { record(ws, p, ds[di].0, ds[di].1) }
-    }
-  }
-}
-
-fn merge_kept_states(can : KeptState, leg : KeptState, lc : lock::Crypto) -> Result[KeptState, String] {
-  let out = empty_kept()
-  let c_chains = can.chains.entries()
-  for i in 0..<c_chains.length() { out.chains.set(c_chains[i].0, c_chains[i].1) }
-  let l_chains = leg.chains.entries()
-  for i in 0..<l_chains.length() {
-    let (pk, xs) = l_chains[i]
-    match out.chains.get(pk) {
-      Some(prev) if xs.length() <= prev.length() => ()
-      _ => out.chains.set(pk, xs)
-    }
-  }
-  let rg_c = can.revoked_global.entries()
-  for i in 0..<rg_c.length() { out.revoked_global.set(rg_c[i].0, rg_c[i].1) }
-  let rg_l = leg.revoked_global.entries()
-  for i in 0..<rg_l.length() { om_set_max(out.revoked_global, rg_l[i].0, rg_l[i].1) }
-  merge_om2_i64(can.revoked_by_ws, fn(ws, req, exp) { om_set_max(get_or_make_rev_bucket(out, ws), req, exp) })
-  merge_om2_i64(leg.revoked_by_ws, fn(ws, req, exp) { om_set_max(get_or_make_rev_bucket(out, ws), req, exp) })
-  merge_om2_i64(can.released_by_ws, fn(ws, req, exp) { om_set_max(get_or_make_rel_bucket(out, ws), req, exp) })
-  merge_om2_i64(leg.released_by_ws, fn(ws, req, exp) { om_set_max(get_or_make_rel_bucket(out, ws), req, exp) })
-  merge_om2_i64(can.settings_floors, fn(ws, p, s) { record_settings_floor(out, ws, p, s) })
-  merge_om2_i64(leg.settings_floors, fn(ws, p, s) { record_settings_floor(out, ws, p, s) })
-  merge_om2_i64(can.software_floors, fn(ws, p, s) { record_software_floor(out, ws, p, s) })
-  merge_om2_i64(leg.software_floors, fn(ws, p, s) { record_software_floor(out, ws, p, s) })
-  merge_om2_i64(can.network_floors, fn(ws, p, s) { record_network_floor(out, ws, p, s) })
-  merge_om2_i64(leg.network_floors, fn(ws, p, s) { record_network_floor(out, ws, p, s) })
-  merge_om3_i64(can.device_settings_floors, fn(ws, p, d, s) { record_device_settings_floor(out, ws, p, d, s) })
-  merge_om3_i64(leg.device_settings_floors, fn(ws, p, d, s) { record_device_settings_floor(out, ws, p, d, s) })
-  merge_om3_i64(can.device_floors, fn(ws, p, d, a) { record_device_floor(out, ws, p, d, a) })
-  merge_om3_i64(leg.device_floors, fn(ws, p, d, a) { record_device_floor(out, ws, p, d, a) })
-
-  let can_gw = can.grants.entries()
-  for i in 0..<can_gw.length() {
-    let (ws, can_bucket) = can_gw[i]
-    match leg.grants.get(ws) {
-      Some(leg_bucket) => {
-        let c_gs = can_bucket.entries()
-        for gi in 0..<c_gs.length() {
-          let (req, c_live) = c_gs[gi]
-          let ended = out.revoked_global.contains(req)
-          || om2_get(out.revoked_by_ws, ws, req) is Some(_)
-          || om2_get(out.released_by_ws, ws, req) is Some(_)
-          if !ended {
-            match leg_bucket.get(req) {
-              Some(l_live) if c_live.signed.sig.key == l_live.signed.sig.key
-              && form::json_stringify(c_live.raw_json) == form::json_stringify(l_live.raw_json) => {
-                let keep_used = if c_live.used_at_ms > l_live.used_at_ms { c_live.used_at_ms } else { l_live.used_at_ms }
-                get_or_make_grant_bucket(out, ws).set(
-                  req,
-                  LiveGrant::{ signed: c_live.signed, raw_json: c_live.raw_json, used_at_ms: keep_used },
-                )
-              }
-              _ => ()
-            }
-          }
-        }
-      }
-      None => ()
-    }
-  }
-
-  let ws_person_conflict : Map[String, Bool] = Map::new()
-  let all_s_ws = union_keys(can.settings.keys(), leg.settings.keys())
-  for i in 0..<all_s_ws.length() {
-    let ws = all_s_ws[i]
-    match merge_settings_pair(
-      out.chains, lc, can.ws_persons.get(ws), leg.ws_persons.get(ws),
-      can.settings.get(ws), leg.settings.get(ws),
-      fn(p, seq) { record_settings_floor(out, ws, p, seq) },
-      fn() { ws_person_conflict.set(ws, true) },
-    ) {
-      Some(chosen) => out.settings.set(ws, chosen)
-      None => ()
-    }
-  }
-
-  let can_dw = can.devices.entries()
-  for i in 0..<can_dw.length() {
-    let (ws, can_bucket) = can_dw[i]
-    match leg.devices.get(ws) {
-      Some(leg_bucket) => {
-        let dst : form::OrderedMap[(Signed[DeviceBody], form::Json)] = form::OrderedMap::new()
-        let c_ds = can_bucket.entries()
-        for di in 0..<c_ds.length() {
-          let (did, c_entry) = c_ds[di]
-          match leg_bucket.get(did) {
-            Some(l_entry) if c_entry.0.sig.key == l_entry.0.sig.key
-            && form::json_stringify(c_entry.1) == form::json_stringify(l_entry.1) => dst.set(did, c_entry)
-            _ => ()
-          }
-        }
-        if dst.length() > 0 { out.devices.set(ws, dst) }
-      }
-      None => ()
-    }
-  }
-
-  let ds_ws_list = union_keys(can.device_settings.keys(), leg.device_settings.keys())
-  for i in 0..<ds_ws_list.length() {
-    let ws = ds_ws_list[i]
-    let c_map = can.device_settings.get(ws)
-    let l_map = leg.device_settings.get(ws)
-    let dev_ids = union_keys(
-      match c_map { Some(m) => m.keys(); None => [] },
-      match l_map { Some(m) => m.keys(); None => [] },
-    )
-    let dst : form::OrderedMap[(Signed[SettingsBody], form::Json)] = form::OrderedMap::new()
-    for di in 0..<dev_ids.length() {
-      let did = dev_ids[di]
-      let cv = match c_map { Some(m) => m.get(did); None => None }
-      let lv = match l_map { Some(m) => m.get(did); None => None }
-      match merge_settings_pair(
-        out.chains, lc, can.ws_persons.get(ws), leg.ws_persons.get(ws), cv, lv,
-        fn(p, seq) { record_device_settings_floor(out, ws, p, did, seq) },
-        fn() { ws_person_conflict.set(ws, true) },
-      ) {
-        Some(chosen) => dst.set(did, chosen)
-        None => ()
-      }
-    }
-    if dst.length() > 0 { out.device_settings.set(ws, dst) }
-  }
-
-  let can_adds = can.adds.entries()
-  for i in 0..<can_adds.length() {
-    let (ws, ca) = can_adds[i]
-    match leg.adds.get(ws) {
-      Some(la) if form::json_stringify(ca.1) == form::json_stringify(la.1) => out.adds.set(ws, ca)
-      _ => ()
-    }
-  }
-  let cwp = can.ws_persons.entries()
-  for i in 0..<cwp.length() {
-    let (ws, cp) = cwp[i]
-    if !ws_person_conflict.contains(ws) && leg.ws_persons.get(ws) == Some(cp) {
-      out.ws_persons.set(ws, cp)
+    Some(rv) => match parse_safe_int(rv, true) {
+      Some(n) => out.rev_seq = n
+      None => return Err("corrupt rig grants field `revSeq`: expected non-negative integer")
     }
   }
   Ok(out)
-}
-
-pub enum RigGrantsReadOutcome {
-  Missing
-  Loaded(Bytes)
-  IoErr(String)
-}
-
-pub struct RigGrantsStore {
-  pub canonical_path : String
-  pub legacy_path : String
-  pub read_fn : (String) -> RigGrantsReadOutcome
-  pub write_fn : (String, Bytes) -> Result[Unit, String]
-  pub remove_fn : (String) -> Result[Unit, String]
-  pub mtime_fn : (String) -> Option[Int64]
-}
-
-pub fn RigGrantsStore::load_and_migrate(
-  self : RigGrantsStore,
-  migrate : Bool,
-  lc : lock::Crypto,
-) -> Result[Option[String], String] {
-  let write_and_drop_legacy = fn(payload : Bytes, what : String) -> Result[Unit, String] {
-    if !migrate { return Ok(()) }
-    match (self.write_fn)(self.canonical_path, payload) {
-      Err(e) => Err("failed to write " + what + " canonical rig grants: " + e)
-      Ok(_) => match (self.remove_fn)(self.legacy_path) {
-        Ok(_) => Ok(())
-        Err(e) => Err("failed to remove " + what + " legacy rig grants: " + e)
-      }
-    }
-  }
-  match ((self.read_fn)(self.canonical_path), (self.read_fn)(self.legacy_path)) {
-    (RigGrantsReadOutcome::IoErr(msg), _) => Err("canonical rig grants read error: " + msg)
-    (_, RigGrantsReadOutcome::IoErr(msg)) => Err("legacy rig grants read error: " + msg)
-    (RigGrantsReadOutcome::Missing, RigGrantsReadOutcome::Missing) => Ok(None)
-    (RigGrantsReadOutcome::Loaded(cb), RigGrantsReadOutcome::Missing) => {
-      let s = cb.to_string()
-      match parse_kept_strict(s, lc) { Ok(_) => Ok(Some(s)); Err(e) => Err("canonical " + e) }
-    }
-    (RigGrantsReadOutcome::Missing, RigGrantsReadOutcome::Loaded(lb)) => {
-      let s = lb.to_string()
-      match parse_kept_strict(s, lc) {
-        Err(e) => Err("legacy " + e)
-        Ok(_) => match write_and_drop_legacy(lb, "migrated") { Ok(_) => Ok(Some(s)); Err(e) => Err(e) }
-      }
-    }
-    (RigGrantsReadOutcome::Loaded(cb), RigGrantsReadOutcome::Loaded(lb)) => {
-      let can_kept = match parse_kept_strict(cb.to_string(), lc) { Ok(k) => k; Err(e) => return Err("canonical " + e) }
-      let leg_kept = match parse_kept_strict(lb.to_string(), lc) { Ok(k) => k; Err(e) => return Err("legacy " + e) }
-      match merge_kept_states(can_kept, leg_kept, lc) {
-        Err(e) => Err(e)
-        Ok(merged) => {
-          let merged_text = serialize_kept(merged)
-          match write_and_drop_legacy(merged_text.to_bytes(), "merged") {
-            Ok(_) => Ok(Some(merged_text))
-            Err(e) => Err(e)
-          }
-        }
-      }
-    }
-  }
 }

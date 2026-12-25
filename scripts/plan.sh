@@ -93,6 +93,22 @@ linux_plan() {
   check_linux_bounded=$bounded
 }
 
+# Whether the change to .github/ reaches check-station or check-station-pr: an action they or the jobs they need use
+# (test/station-ci-plan.test.ts holds this list to the jobs), or what pipeline.yml says of those jobs, its two commits
+# compared. When they cannot be, it does. Their checkout leaves out every other file there but pion-station-main.yml,
+# which a test reads and its own workflow checks.
+station_ci() {
+  if has '^\.github/actions/(natives|node|pion-cas|setup|setup-native-linux)/'; then return 0; fi
+  if ! has '^\.github/workflows/pipeline\.yml$'; then return 1; fi
+  # (main itself runs neither job)
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ -n "${PLAN_SOURCE:-}" ]; then return 0; fi
+  if ! [[ ${range:-} =~ ^([0-9a-f]{40})\.\.([0-9a-f]{40})$ ]]; then return 0; fi
+  local dir=${_plan_check_sh%/*} verdict
+  # (the base's file is fetched here when the checkout left it out)
+  verdict=$(bash "$dir/with-timeout.sh" 20 ruby --disable-gems "$dir/pipeline-closure.rb" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}") || return 0
+  [ "$verdict" != same ]
+}
+
 decide() {
   # The agents' rules (AGENTS.md, CLAUDE.md) are built into nothing, and kept true by small changes of their own: one
   # deploys and releases nothing (the TypeScript core's AGENTS.md alone once put out the web, the admin and three apps'
@@ -147,7 +163,7 @@ decide() {
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
-  if has '^(pion/rules/js/|shared/(lock|lock-form|log-keep|picture-relay|plain|release-keys|revocations|pq-sig|rules-runtime|whitespace)\.ts$|client/(i18n/(catalog/[^/]+/(common|cloud)\.json|brand\.ts)$|limits\.ts$))'; then api=true; fi
+  if has '^(pion/rules/js/|shared/(lock|lock-form|log-keep|picture-relay|plain|release-keys|revocations|rig-form|pq-sig|rules-runtime|whitespace)\.ts$|client/(i18n/(catalog/[^/]+/(common|cloud)\.json|brand\.ts)$|limits\.ts$))'; then api=true; fi
   # deploy.py --dry-run (pipeline.yml's bundle) bundles neither pion/app nor pion/ui: skip it for pure-Pion changes,
   # and defer non-cloud/deploy.sh changes to merge_group on pull_request.
   bundle=false
@@ -197,7 +213,7 @@ decide() {
   # The app's Windows shell, prebuilt: fetched and its tests run (windows-natives), for a change to what it is made of.
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi
-  # Standalone workflows and actions that never affect launcher-windows, check-station, or check-mac.
+  # Standalone workflows and actions that never affect launcher-windows or check-mac.
   local standalone_wf='^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|release-link-cli\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)'
   # The screen's tests on Windows (launcher-windows: the screen's service pipe and view), for a change to the screen
   # or to CI's own files.
@@ -205,12 +221,14 @@ decide() {
   if has '^station/native/screen/' || has_but '^\.github/' "$standalone_wf"; then launcher_windows=true; fi
   # The station's tests (check-station: scripts/check.sh's station-tests, in slices on Linux runners): for a change to
   # what they read, as check.sh says it (its station_paths, read from there: said once), to the check itself, or to
-  # CI's own files (which make every check run whole: pipeline.yml).
+  # what CI runs them with (station_ci).
   station_tests=false
   station_tests_pr=false
   station_paths=$_plan_station_paths
   station_paths_but=$_plan_station_paths_but
-  if has_but "$station_paths" "$station_paths_but" || has '^scripts/check\.sh$' || has_but '^\.github/' "$standalone_wf"; then station_tests=true; fi
+  local station_ci_changed=false
+  if station_ci; then station_ci_changed=true; fi
+  if [ "$station_ci_changed" = true ] || has_but "$station_paths" "$station_paths_but" || has '^scripts/check\.sh$'; then station_tests=true; fi
   # The Pion core's scale gate (pipeline.yml's pion-scale-gate, a branch's alone: on main its corpus is made by
   # scale-corpus.yml): for a change to the Pion core or what it is built on, to the gate's own files and the rig its
   # corpus is made by (test/scale, by the Pion core alone), or to how it runs.
@@ -224,6 +242,9 @@ decide() {
   # host tests; `check` runs them on Linux): only when one of them or CI's own files changed.
   check_mac=false
   if has '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh)|ios-bundle\.sh)$|pion/app/native/(apple_product|push_lang)\.h$|pion/app/ios/|client/i18n/(push-notice-vectors\.json|brand\.ts)$|web/src/push-notice\.ts$|shared/plain\.ts$|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac|browser_mac)(_test)?\.m$|pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$|pion/client-core/packages/core_abi/native/(core_pion|core_watch_test)\.c$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
+  # The Helper's own Swift tests (helper-tests), where it, what it is built of, what runs them or their job changed.
+  helper_tests=false
+  if has '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/|scripts/helper-tests\.ts$|\.github/workflows/pipeline\.yml$)'; then helper_tests=true; fi
   # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
   # (all 6 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
   local rust_all=false
@@ -308,7 +329,7 @@ decide() {
   # Linux also tests changes to the host even when the PR skips all Mac jobs.
   # Split macOS station-host into 3 independent shards (unit, sessions, build) and exclude external unit tests/docs.
   local station_host_all=false
-  if [ "${range:-}" = all ] || has '^(client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/(native\.ts|station-host-macos-cleanup\.sh)$|\.github/workflows/pipeline\.yml$|\.github/actions/pion-cas/|pion/station-host/pion\.(toml|lock)$)' || has_but '^(pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/(packages/|pion\.(toml|lock)$)|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/|^pion/station/packages/smoke/)' || has_but '^pion/station-host/host_[^/]+/' '(^pion/station-host/host_main/|_test\.(pion|c)$|/(tests|integration)/|/README\.md$)'; then station_host_all=true; fi
+  if [ "${range:-}" = all ] || has '^(client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/(native\.ts|station-host-macos-cleanup\.sh|host-sessions-(guards|made-with)\.sh)$|\.github/workflows/pipeline\.yml$|\.github/actions/pion-cas/|pion/station-host/pion\.(toml|lock)$)' || has_but '^(pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/station/(TOOLCHAIN$|pion\.toml$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/(packages/|pion\.(toml|lock)$)|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/|^pion/station/packages/smoke/)' || has_but '^pion/station-host/host_[^/]+/' '(^pion/station-host/host_main/|_test\.(pion|c)$|/(tests|integration)/|/README\.md$)'; then station_host_all=true; fi
   station_host_macos_unit=$station_host_all
   station_host_macos_sessions=$station_host_all
   station_host_macos_build=$station_host_all
@@ -340,6 +361,7 @@ decide() {
     station_host_macos_sessions=false
     station_host_macos_build=false
     check_mac=false
+    helper_tests=false
     mac_build_macos=false
     release_smoke=false
     windows_natives=false
@@ -348,7 +370,7 @@ decide() {
     station_win_arm64_tests=false
     win_installer_test=false
     if [ "$station_tests" = true ]; then
-      if has '^(scripts/(check\.sh|station-slice\.sh|scale-gate\.ts)|station/test/(run-files|setup-env)\.mjs)$' || has_but '^\.github/' "$standalone_wf"; then
+      if has '^(scripts/(check\.sh|station-slice\.sh|scale-gate\.ts)|station/test/(run-files|setup-env)\.mjs)$' || [ "$station_ci_changed" = true ]; then
         station_tests=true
         station_tests_pr=false
       else
@@ -371,7 +393,7 @@ decide() {
         pion_scale=false
       fi
     fi
-  elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+  elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
     station_host_macos=false
     station_host_macos_unit=false
     station_host_macos_sessions=false
@@ -402,6 +424,7 @@ print() {
     echo "pion_scale=$pion_scale"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
+    echo "helper_tests=$helper_tests"
     echo "check_base=$check_base"
     echo "check_base_g3=$check_base_g3"
     echo "check_linux=$check_linux"

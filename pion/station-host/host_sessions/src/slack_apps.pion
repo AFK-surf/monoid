@@ -140,8 +140,9 @@ fn slack_429_wait_step(tries : Int, head : String, wait_fn : (Int) -> Bool) -> R
   Ok(true)
 }
 
-// A call as Slack answers it (its status and JSON), 429s waited out using `Retry-After` (web.ts `send`).
-fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[(Int,base_codec::Json),String] {
+// A call as Slack answers it (its status and JSON), 429s waited out using `Retry-After` (web.ts `send`): not once
+// `again` ended.
+fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None, again~ : Option[host_runtime::CancelToken] = None, now_us~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[(Int,base_codec::Json),String] {
   let parts : Array[String] = []
   for p in params { parts.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
   let headers : Array[(String,String)] = [("Content-Type","application/x-www-form-urlencoded")]
@@ -153,7 +154,7 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
   while true {
     match eff_cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
     let req_timeout = if deadline_us > 0L {
-      let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+      let rem = (deadline_us - now_us() + 999L) / 1000L
       if rem <= 0L { return Err("slack " + method + ": timed out") }
       if rem > 30000L { 30000 } else { rem.to_int() }
     } else {
@@ -171,15 +172,15 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
       if deadline_us > 0L {
         if tries < SLACK_TRIES {
           let wait_ms = slack_retry_after_ms(head)
-          if !slack_429_deadline_ok(wait_ms, clock_monotonic_us(), deadline_us) {
+          if !slack_429_deadline_ok(wait_ms, now_us(), deadline_us) {
             return Err("slack " + method + ": rate limited past deadline")
           }
-          if !slack_sleep_cancellable(w, eff_cancel, wait_ms) { return Err("HTTP request cancelled") }
+          if !slack_sleep_cancellable(w, eff_cancel, wait_ms, cancel=again) { return Err("HTTP request cancelled") }
           tries = tries + 1
           continue
         }
       } else {
-        let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, eff_cancel, ms) })?
+        let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, eff_cancel, ms, cancel=again) })?
         if should_retry { tries = tries + 1; continue }
       }
     }
@@ -189,8 +190,8 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
 }
 
 // A call of the app API (`app`): its answer, or Slack's code and details.
-fn slack_app(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,SlackFail] {
-  let (status,data) = match slack_send(w,method,token,params,stop=stop) { Ok(r) => r; Err(e) => return Err(Unreached(e)) }
+fn slack_app(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, again~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,SlackFail] {
+  let (status,data) = match slack_send(w,method,token,params,stop=stop,again~) { Ok(r) => r; Err(e) => return Err(Unreached(e)) }
   if prop(data,"ok") is Bool(true) { return Ok(data) }
   let code = match prop(data,"error") { Str(e) => e; Null => "HTTP " + status.to_string(); other => base_codec::json_stringify(other) }
   Err(Said(method,code,prop(data,"errors")))
@@ -205,6 +206,18 @@ fn slack_web(w : World, method : String, token : String, params : Array[(String,
 }
 
 fn jtext(v : base_codec::Json) -> String { match v { Str(s) => s; Null => ""; other => base_codec::json_stringify(other) } }
+
+// Whether what was asked may have been done all the same: no answer, or a failure of Slack's own rather than a refusal.
+fn slack_outcome_unknown(e : SlackFail) -> Bool {
+  match e {
+    Unreached(_) => true
+    Words(_) => false
+    Said(_,code,_) => code.starts_with("HTTP 5") || match code {
+      "internal_error" | "fatal_error" | "service_unavailable" | "request_timeout" => true
+      _ => false
+    }
+  }
+}
 
 // Slack's codes in words people can act on; others as they are (`slackError`).
 fn slack_error(words : host_upkeep::Words, e : SlackFail) -> String {
@@ -478,17 +491,6 @@ fn upsert_token(tokens : base_codec::Json, token : base_codec::Json) -> base_cod
   base_codec::json_arr(out)
 }
 
-// A refresh token's next pair (`rotateConfigToken`): access, refresh, its end (ms) and its workspace.
-fn rotate_config_token_with(refresh : String, call_api : (String,String,Array[(String,String)]) -> Result[base_codec::Json,SlackFail]) -> Result[(String,String,Int64,String),SlackFail] {
-  let data = call_api("tooling.tokens.rotate","",[("refresh_token",refresh.trim())])?
-  let exp = match prop(data,"exp") { Num(n,_) if n >= 0.0 && n < 9007199254740991.0 && n == n.floor() => n.to_int64(); _ => 0L }
-  Ok((jtext(prop(data,"token")),jtext(prop(data,"refresh_token")),exp * 1000L,jtext(prop(data,"team_id"))))
-}
-
-fn rotate_config_token(w : World, refresh : String) -> Result[(String,String,Int64,String),SlackFail] {
-  rotate_config_token_with(refresh,fn(m : String, tok : String, ps : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] { slack_app(w,m,tok,ps) })
-}
-
 // Whose a configuration token is, and where, as Slack shows them (`ownerOfConfigToken`); None if Slack will not say.
 fn owner_of_config_token(w : World, access : String) -> base_codec::Json {
   let auth = match slack_app(w,"auth.test",access,[]) { Ok(a) => a; Err(_) => return base_codec::json_null() }
@@ -510,12 +512,14 @@ fn owner_of_config_token(w : World, access : String) -> base_codec::Json {
 // pair it rotated to kept in config.json at once (its refresh token works once, serialized under `SLACK_ROTATE_LOCK`).
 // Save errors are propagated rather than swallowed so a consumed refresh token is never silently lost.
 fn config_token_core(
+  w : World,
   now_ms : Int64,
   load_cfg : () -> base_codec::Json,
   save_token : (base_codec::Json) -> Result[Unit,String],
-  call_api : (String,String,Array[(String,String)]) -> Result[base_codec::Json,SlackFail],
+  call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
   by : String,
   team : String,
+  leaving~ : RenewalStop = STATION_RENEWALS,
 ) -> Result[String,SlackFail] {
   let current = fn() -> Option[base_codec::Json] {
     for t in config_tokens(load_cfg()) { if field(t,"by") == by && field(t,"teamId") == team { return Some(t) } }
@@ -533,15 +537,16 @@ fn config_token_core(
     SLACK_ROTATE_LOCK.unlock()
     return Ok(field(recheck,"accessToken"))
   }
-  let res = match rotate_config_token_with(field(recheck,"refreshToken"),call_api) {
-    Ok((access,refresh,expires,team_id)) => {
-      let kept_fields : Array[(String,base_codec::Json)] = [("accessToken",base_codec::json_str(access)),("refreshToken",base_codec::json_str(refresh)),("expiresAt",base_codec::json_num(expires.to_double())),("teamId",base_codec::json_str(team_id)),("by",base_codec::json_str(by))]
-      if !(prop(recheck,"owner") is Null) { kept_fields.push(("owner",prop(recheck,"owner"))) }
-      match save_token(base_codec::json_obj(kept_fields)) {
-        Ok(_) => Ok(access)
-        Err(se) => Err(Unreached("failed to save rotated Slack config token: " + se))
-      }
+  let keep = fn(access : String, refresh : String, expires : Int64, team_id : String) -> Result[String,SlackFail] {
+    let kept_fields : Array[(String,base_codec::Json)] = [("accessToken",base_codec::json_str(access)),("refreshToken",base_codec::json_str(refresh)),("expiresAt",base_codec::json_num(expires.to_double())),("teamId",base_codec::json_str(team_id)),("by",base_codec::json_str(by))]
+    if !(prop(recheck,"owner") is Null) { kept_fields.push(("owner",prop(recheck,"owner"))) }
+    match save_token(base_codec::json_obj(kept_fields)) {
+      Ok(_) => Ok(access)
+      Err(se) => Err(Unreached("failed to save rotated Slack config token: " + se))
     }
+  }
+  let res = match rotate_config_token(w,field(recheck,"refreshToken"),call_api,keep,leaving~) {
+    Ok(kept) => kept
     Err(e) => match current() { Some(t) if fresh(t) => Ok(field(t,"accessToken")); _ => Err(e) }
   }
   SLACK_ROTATE_LOCK.unlock()
@@ -561,11 +566,12 @@ fn save_config_token(w : World, data : String, kept : base_codec::Json) -> Resul
 // A call about an app with `by`'s token that owns it: when a cached owner exists, calls only that
 // owner (falling back only if Slack says `app_not_found`, never overwriting real errors like `invalid_manifest`).
 fn for_app_core(
+  w : World,
   scope_key : String,
   now_ms : Int64,
   load_cfg : () -> base_codec::Json,
   save_token : (base_codec::Json) -> Result[Unit,String],
-  call_api : (String,String,Array[(String,String)]) -> Result[base_codec::Json,SlackFail],
+  call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
   by : String,
   method : String,
   params : Array[(String,String)],
@@ -591,8 +597,8 @@ fn for_app_core(
       let mut has_tid = false
       for t in tokens { if field(t,"teamId") == tid { has_tid = true } }
       if has_tid {
-        match config_token_core(now_ms,load_cfg,save_token,call_api,by,tid) {
-          Ok(access) => match call_api(method,access,params) {
+        match config_token_core(w,now_ms,load_cfg,save_token,call_api,by,tid) {
+          Ok(access) => match call_api(method,access,params,None) {
             Ok(d) => return Ok(d)
             Err(Said(_,"app_not_found",_)) => {
               SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
@@ -611,8 +617,8 @@ fn for_app_core(
   for t in tokens {
     let tid = field(t,"teamId")
     if cached_team == Some(tid) { continue }
-    match config_token_core(now_ms,load_cfg,save_token,call_api,by,tid) {
-      Ok(access) => match call_api(method,access,params) {
+    match config_token_core(w,now_ms,load_cfg,save_token,call_api,by,tid) {
+      Ok(access) => match call_api(method,access,params,None) {
         Ok(d) => {
           if app_id != "" {
             SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
@@ -631,11 +637,12 @@ fn for_app_core(
 
 fn for_app(w : World, data : String, by : String, method : String, params : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] {
   for_app_core(
+    w,
     data,
     clock_now_ms(w),
     fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w,data)) },
     fn(kept : base_codec::Json) -> Result[Unit,String] { save_config_token(w,data,kept) },
-    fn(m : String, tok : String, ps : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] { slack_app(w,m,tok,ps) },
+    slack_app_api(w),
     by,
     method,
     params,
@@ -643,15 +650,16 @@ fn for_app(w : World, data : String, by : String, method : String, params : Arra
 }
 
 fn export_manifest_core(
+  w : World,
   scope_key : String,
   now_ms : Int64,
   load_cfg : () -> base_codec::Json,
   save_token : (base_codec::Json) -> Result[Unit,String],
-  call_api : (String,String,Array[(String,String)]) -> Result[base_codec::Json,SlackFail],
+  call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
   by : String,
   app : String,
 ) -> Result[base_codec::Json,SlackFail] {
-  Ok(prop(for_app_core(scope_key,now_ms,load_cfg,save_token,call_api,by,"apps.manifest.export",[("app_id",app)])?,"manifest"))
+  Ok(prop(for_app_core(w,scope_key,now_ms,load_cfg,save_token,call_api,by,"apps.manifest.export",[("app_id",app)])?,"manifest"))
 }
 
 fn export_manifest(w : World, data : String, by : String, app : String) -> Result[base_codec::Json,SlackFail] {
@@ -661,25 +669,26 @@ fn export_manifest(w : World, data : String, by : String, app : String) -> Resul
 // A manifest read and changed (`editManifest`; None from `edit` leaves it): serialized under `SLACK_EDIT_LOCK` so
 // concurrent automatic and manual edits preserve both changes.
 fn edit_manifest_core(
+  w : World,
   scope_key : String,
   now_ms : Int64,
   load_cfg : () -> base_codec::Json,
   save_token : (base_codec::Json) -> Result[Unit,String],
-  call_api : (String,String,Array[(String,String)]) -> Result[base_codec::Json,SlackFail],
+  call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
   by : String,
   app : String,
   edit : (base_codec::Json) -> Option[base_codec::Json],
 ) -> Result[Bool,SlackFail] {
   let _ = SLACK_EDIT_LOCK.lock()
-  let res = match export_manifest_core(scope_key,now_ms,load_cfg,save_token,call_api,by,app) {
+  let res = match export_manifest_core(w,scope_key,now_ms,load_cfg,save_token,call_api,by,app) {
     Err(e) => Err(e)
     Ok(cur) => match edit(cur) {
       None => Ok(false)
       Some(next) => {
         let params = [("app_id",app),("manifest",base_codec::json_stringify(next))]
-        match for_app_core(scope_key,now_ms,load_cfg,save_token,call_api,by,"apps.manifest.validate",params) {
+        match for_app_core(w,scope_key,now_ms,load_cfg,save_token,call_api,by,"apps.manifest.validate",params) {
           Err(e) => Err(e)
-          Ok(_) => match for_app_core(scope_key,now_ms,load_cfg,save_token,call_api,by,"apps.manifest.update",params) {
+          Ok(_) => match for_app_core(w,scope_key,now_ms,load_cfg,save_token,call_api,by,"apps.manifest.update",params) {
             Err(e) => Err(e)
             Ok(upd) => Ok(prop(upd,"permissions_updated") is Bool(true))
           }
@@ -693,43 +702,45 @@ fn edit_manifest_core(
 
 fn edit_manifest(w : World, data : String, by : String, app : String, edit : (base_codec::Json) -> Option[base_codec::Json]) -> Result[Bool,SlackFail] {
   edit_manifest_core(
+    w,
     data,
     clock_now_ms(w),
     fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w,data)) },
     fn(kept : base_codec::Json) -> Result[Unit,String] { save_config_token(w,data,kept) },
-    fn(m : String, tok : String, ps : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] { slack_app(w,m,tok,ps) },
+    slack_app_api(w),
     by,
     app,
     edit,
   )
 }
 
-// An app made in `by`'s workspace `team`: its id and OAuth credentials (given only now).
+// An app made in the workspace whose configuration `token` it is: its id and OAuth credentials (given only now).
 fn create_app_core(
-  now_ms : Int64,
-  load_cfg : () -> base_codec::Json,
-  save_token : (base_codec::Json) -> Result[Unit,String],
-  call_api : (String,String,Array[(String,String)]) -> Result[base_codec::Json,SlackFail],
-  by : String,
-  team : String,
+  call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
+  token : String,
   manifest : base_codec::Json,
 ) -> Result[(String,String,String),SlackFail] {
-  let token = config_token_core(now_ms,load_cfg,save_token,call_api,by,team)?
-  let made = call_api("apps.manifest.create",token,[("manifest",base_codec::json_stringify(manifest))])?
+  let made = call_api("apps.manifest.create",token,[("manifest",base_codec::json_stringify(manifest))],None)?
   let _ = shape_of_slack(made)
   Ok((jtext(prop(made,"app_id")),jtext(at_path(made,["credentials","client_id"])),jtext(at_path(made,["credentials","client_secret"]))))
 }
 
-fn create_app(w : World, data : String, by : String, team : String, manifest : base_codec::Json) -> Result[(String,String,String),SlackFail] {
-  let made = create_app_core(
+// A working access token of `by`'s workspace `team` (`config_token_core`).
+fn config_token(w : World, data : String, by : String, team : String) -> Result[String,SlackFail] {
+  config_token_core(
+    w,
     clock_now_ms(w),
     fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w,data)) },
     fn(kept : base_codec::Json) -> Result[Unit,String] { save_config_token(w,data,kept) },
-    fn(m : String, tok : String, ps : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] { slack_app(w,m,tok,ps) },
+    slack_app_api(w),
     by,
     team,
-    manifest,
   )
+}
+
+// An app made in `by`'s workspace `team` by its `token` (`config_token`, had before: only the app is asked for here).
+fn create_app_with_token(w : World, data : String, by : String, team : String, token : String, manifest : base_codec::Json) -> Result[(String,String,String),SlackFail] {
+  let made = create_app_core(slack_app_api(w),token,manifest)
   // (apps.ts `createApp`: the app is of the workspace it was made in, asked there first by `for_app`)
   match made {
     Ok((app_id,_,_)) if app_id != "" => {
@@ -760,12 +771,13 @@ fn build_slack_icon_multipart(app : String, file_name : String, mime : String, b
 }
 
 fn set_app_icon_core(
+  w : World,
   words : host_upkeep::Words,
   base_url : String,
   now_ms : Int64,
   load_cfg : () -> base_codec::Json,
   save_token : (base_codec::Json) -> Result[Unit,String],
-  call_api : (String,String,Array[(String,String)]) -> Result[base_codec::Json,SlackFail],
+  call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
   post_multipart : (String, Array[(String, String)], Bytes) -> Result[(Int, String), String],
   by : String,
   app : String,
@@ -795,7 +807,7 @@ fn set_app_icon_core(
   let mut done = false
   for t in config_tokens(load_cfg()) {
     if field(t,"by") != by || done { continue }
-    match config_token_core(now_ms,load_cfg,save_token,call_api,by,field(t,"teamId")) {
+    match config_token_core(w,now_ms,load_cfg,save_token,call_api,by,field(t,"teamId")) {
       Ok(access) => match tried(access) { Ok(_) => done = true; Err(e) => last = e }
       Err(e) => last = e
     }
@@ -807,12 +819,13 @@ fn set_app_icon_core(
 // An app's icon set from an image's data URL: what went wrong, in words, or None (`setIcon`).
 fn set_app_icon(w : World, data : String, words : host_upkeep::Words, by : String, app : String, icon : String) -> Option[String] {
   set_app_icon_core(
+    w,
     words,
     host_connects::slack_base_url(w),
     clock_now_ms(w),
     fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w,data)) },
     fn(kept : base_codec::Json) -> Result[Unit,String] { save_config_token(w,data,kept) },
-    fn(m : String, tok : String, ps : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] { slack_app(w,m,tok,ps) },
+    slack_app_api(w),
     fn(url : String, headers : Array[(String, String)], body : Bytes) -> Result[(Int, String), String] {
       match host_connects::http_request_bytes_hdr("POST", url, headers, body, 60000, 1048576, "") {
         Ok((st, resp_bytes, _)) => Ok((st, resp_bytes.to_string()))

@@ -30,7 +30,7 @@ fn pcs_health(h : station_drivers::ProfileHealth) -> String {
     None => "none"
   }
   let quota = match h.quota {
-    Some(q) => q.state + "|" + q.windows.length().to_string() + "|" + q.scoped.length().to_string() + "|" + q.resets.length().to_string() + "|" + pcs_opt_str(q.detail) + "|" + q.checked_at.to_string()
+    Some(q) => q.state + "|" + q.windows.length().to_string() + "|" + q.scoped.length().to_string() + "|" + pcs_opt_str(q.detail) + "|" + q.checked_at.to_string()
     None => "none"
   }
   check + "/" + quota + "/" + h.spent.to_string() + "/" + h.host_unreachable.to_string()
@@ -116,7 +116,7 @@ fn pcs_session(db : sql_db::Db, key : String) -> Unit {
 }
 
 fn pcs_kept_profiles(db : sql_db::Db) -> Int {
-  let id = db.id()
+  let id = db.conn_token()
   let mut n = -1
   PROFILE_STATUS_KEPT.with_lock(fn(book) { n = match book.kept.get(id) { Some(e) => e.by_profile.length(); None => 0 } })
   n

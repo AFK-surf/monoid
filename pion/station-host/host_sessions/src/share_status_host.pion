@@ -74,7 +74,7 @@ fn cloud_json_for(w_opt : Option[World], data : String) -> Option[base_codec::Js
   }
 }
 
-fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> String {
+fn borrowed_host_label(w_opt : Option[World], data : String, id : String) -> String {
   let prof = match profile_from_config(w_opt, data, id) { Some(p) => p; None => return "" }
   let share = prop(prof, "share")
   let explicit = field(share, "hostName")
@@ -97,7 +97,13 @@ fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> Stri
     }
     None => ()
   }
-  host_id
+  ""
+}
+
+fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> String {
+  let label = borrowed_host_label(w_opt, data, id)
+  if label != "" { return label }
+  match profile_from_config(w_opt, data, id) { Some(p) => field(prop(p, "share"), "host"); None => "" }
 }
 
 fn ProfileDoor::on_ask_host_dropped(self : ProfileDoor, req : PendingHostAsk) -> Unit {
@@ -105,6 +111,7 @@ fn ProfileDoor::on_ask_host_dropped(self : ProfileDoor, req : PendingHostAsk) ->
   let _ = br.lent_gate.rechecking_borrowed.remove(req.id)
   let _ = br.recheck_prior.remove(req.req_id)
   let _ = br.lent_gate.allow_unrestrict.remove(req.req_id)
+  br.orders.forget(req.req_id)
   if br.lent_gate.restricted_asks.contains(req.req_id) {
     let _ = br.lent_gate.restricted_asks.remove(req.req_id)
     let prof_opt = profile_from_config(None, self.data, req.id)
@@ -149,7 +156,7 @@ fn ProfileDoor::handle_host_status_ask(
   if restricted != "" && station_drivers::account_restricted(restricted) {
     let was_restricted = stored_is_restricted_blocked(stored_q)
     if !was_restricted {
-      write_restricted_quota_status(db, profile_id, restricted, now_ms)
+      write_restricted_quota_status(db, failover_words_for(w_opt, self.data), profile_id, restricted, now_ms)
       let prof_opt = profile_from_config(w_opt, self.data, profile_id)
       self.notify_restricted_once(w_opt, profile_id, prof_opt, now_ms)
       self.status_moved(profile_id)
@@ -216,12 +223,15 @@ fn ProfileDoor::handle_host_status_ask(
       None => ()
     }
   }
-  if has_cached && now_ms - asked_at < QUOTA_EVERY_MS {
+  let prof_opt = profile_from_config(w_opt, self.data, profile_id)
+  let is_claude = match prof_opt { Some(p) => local_claude_subscription(p); None => false }
+  let min_fresh = if is_claude { CLAUDE_QUOTA_MIN_MS } else { QUOTA_EVERY_MS }
+  let claude_held = is_claude && (self.tokens.quota_backed_off(profile_id, now_ms) || self.tokens.claude_due.get(profile_id).unwrap_or(0L) > now_ms)
+  if has_cached && (claude_held || now_ms - asked_at < min_fresh) {
     answer_peer_status(req, status_payload_from_db(db, profile_id))
     return false
   }
   if !gate.in_flight_quota.contains(profile_id) {
-    let prof_opt = profile_from_config(w_opt, self.data, profile_id)
     match prof_opt {
       Some(p) if !is_borrowed(p) => {
         // P1-9: Claude setup-token profiles use `token_quota` probe (never `QuotaAny`, which would write `unsupported`).
@@ -316,7 +326,7 @@ fn ProfileDoor::block_local_restricted(
   self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   let was_restricted = stored_is_restricted_blocked(stored_q)
-  write_restricted_quota_status(db, id, reason, now_ms)
+  write_restricted_quota_status(db, failover_words_for(w_opt, self.data), id, reason, now_ms)
   if !was_restricted {
     self.notify_restricted_once(w_opt, id, Some(prof), now_ms)
     self.status_moved(id)
@@ -499,14 +509,14 @@ fn ProfileDoor::recheck_borrowed(self : ProfileDoor, w_opt : Option[World], host
 // Called when a borrowed copy is placed anew after its host bumped share version (`share.changed` / `status_moved`).
 // Clears any local restricted block before asking the host so host recovery restores the borrower (P1-4),
 // while routine background `round()` polling still protects local restriction against older hosts.
-fn ProfileDoor::shared_changed(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
+fn ProfileDoor::shared_changed(self : ProfileDoor, db : sql_db::Db, id : String, changed~ : Bool = true) -> Bool {
   self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   if stored_is_restricted_blocked(stored_q) {
     let _ = db.run_profile_status_profile("UPDATE profile_status SET quota_json=NULL WHERE profile=?1", [base_codec::json_str(id)], id)
     self.login_cooldown.clear(id)
   }
-  self.submit_ask_host_limited(id, false, None, allow_unrestrict=true)
+  self.submit_ask_host_limited(id, false, None, allow_unrestrict=true, changed~)
 }
 
 fn ProfileDoor::round_borrow_failed(self : ProfileDoor) -> Bool {
@@ -554,6 +564,37 @@ fn ProfileDoor::drain_share_events_at(
       host_upkeep::ShareEvent::PoolConfigured(ops) => {
         let words = match w_opt { Some(w) => host_upkeep::config_lang(w, self.data); None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
         self.pool_configured(words, owner.borrow.share_events, ops, w_opt=w_opt, db_opt=Some(db), owner_opt=Some(owner))
+        changed = true
+      }
+      host_upkeep::ShareEvent::PoolProfileAdded(pid) => {
+        self.login_cooldown.clear(pid)
+        match profile_from_config(w_opt, self.data, pid) {
+          Some(next_prof) => {
+            match w_opt {
+              Some(w) => {
+                if is_local_claude_setup_token(w, self.data, next_prof) {
+                  let _ = self.token_quota(w, db, owner, pid, false, None)
+                } else {
+                  let _ = self.submit_quota(pid, next_prof, None)
+                }
+              }
+              None => {
+                let _ = self.submit_quota(pid, next_prof, None)
+              }
+            }
+            let (prev_check, _) = status_of(db, pid)
+            let _ = self.submit_check_any(pid, base_codec::json_stringify(next_prof), false, "", prev_check_opt_json(prev_check), from="pool_move:added")
+            changed = true
+          }
+          None => ()
+        }
+      }
+      host_upkeep::ShareEvent::PoolProfileRemoved(pid) => {
+        fail_auth_recheck_for_profile(db, owner, pid, "Profile " + pid + " moved to another pool machine", now_ms)
+        match w_opt {
+          Some(w) => retire_withdrawn_profiles_from_disk(w, db, owner)
+          None => ()
+        }
         changed = true
       }
     }
@@ -617,7 +658,7 @@ fn ProfileDoor::handle_restricted_report(
   self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   let was_restricted = stored_is_restricted_blocked(stored_q)
-  write_restricted_quota_status(db, id, reason, now_ms)
+  write_restricted_quota_status(db, failover_words_for(w_opt, self.data), id, reason, now_ms)
   let prof_opt = profile_from_config(w_opt, self.data, id)
   let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
   if !borrowed {
@@ -662,7 +703,7 @@ fn ProfileDoor::apply_restricted_host_said(
     }
   }
   // Older host ignored `restricted` (answered `ok`) or unreachable: keep local block and alert managers here.
-  write_restricted_quota_status(db, id, reason, now_ms)
+  write_restricted_quota_status(db, failover_words_for(w_opt, self.data), id, reason, now_ms)
   let prof_opt = profile_from_config(w_opt, self.data, id)
   self.notify_restricted_once(w_opt, id, prof_opt, now_ms)
   true
@@ -673,7 +714,7 @@ fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
     Obj(fs) => {
       let clean : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" { clean.push(kv) }
+        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" && kv.0 != "loginAnew" && kv.0 != "retryAfterMs" { clean.push(kv) }
       }
       base_codec::json_obj(clean)
     }
@@ -748,19 +789,18 @@ fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db
   if placed.length() == 0 { return }
   self.publish_placed = true
   let now = clock_now_ms(w)
-  let refresh : Array[String] = []
+  let refresh : Array[(String, Bool)] = []
   for item in placed {
-    if !profiles.apply_placed_status(db, item.0, item.1, now) { refresh.push(item.0) }
+    let kept = profiles.apply_placed_status(db, item.0, item.1, now)
+    if !kept { refresh.push((item.0, item.3)) }
+    let o = match owner { Some(o) => o; None => continue }
+    // (none for a copy first placed, Node `profileAdded`; a Codex one whose host is asked first: once it answered)
+    if item.3 && (kept || !codex_copy(profiles.data, item.0)) { profiles.shared_login_changed(w, db, o, item.0) }
     if item.2 {
-      match owner {
-        Some(o) => {
-          let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
-          o.failover.reset_allowance(db, item.0, account_key=acc_key)
-          let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
-        }
-        None => ()
-      }
+      let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
+      o.failover.reset_allowance(db, item.0, account_key=acc_key)
+      let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
     }
   }
-  for id in refresh { let _ = profiles.shared_changed(db, id) }
+  for one in refresh { let _ = profiles.shared_changed(db, one.0, changed=one.1) }
 }

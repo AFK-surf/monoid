@@ -21,6 +21,20 @@ fn MovingOut::includes_session(self : MovingOut, key : String) -> Bool {
   found
 }
 
+// Whether `key` goes with the turn under way of `ws`: not one waiting for its turn, nor one already gone whose show is
+// still owed.
+fn MovingOut::in_turn(self : MovingOut, ws : String, key : String) -> Bool {
+  self.chats.with_lock(fn(m) {
+    for id in m.keys() {
+      match m.get(id) {
+        Some(c) if c.ws == ws && c.stage != "queued" && c.stage != "show" && c.sessions.contains(key) => return true
+        _ => ()
+      }
+    }
+    false
+  })
+}
+
 fn station_moving_here(owner : TurnOwner, key : String) -> Bool {
   match owner.moves { Some(h) => h.shown.includes_session(key); None => false }
 }
@@ -28,6 +42,15 @@ fn station_moving_here(owner : TurnOwner, key : String) -> Bool {
 fn moving_here(owner : TurnOwner, key : String) -> Bool {
   if owner.failover.handoff_in_flight.contains(key) { return true }
   station_moving_here(owner, key)
+}
+
+// Whether chat `key` is being handed here, its files put in its room before its row says so.
+fn coming_here(owner : TurnOwner, key : String) -> Bool {
+  is_coming_in(match owner.moves { Some(h) => Some(h.shown.coming); None => None }, key)
+}
+
+fn is_coming_in(coming : Option[Mutex[host_upkeep::HandInIndex]], key : String) -> Bool {
+  match coming { Some(m) => m.with_lock(fn(idx) { let on = idx.is_coming(key); on }); None => false }
 }
 
 fn session_action(method : String, action : String) -> Bool {
@@ -101,13 +124,28 @@ fn write_targets(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk,
   Ok(targets)
 }
 
-fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
+fn admit_member_write(w : World, db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
   let path = path_of(raw)
   let ask = match owner.once.take(raw, path, project=Some(once_compat_project)) { Some(a) => a; None => return None }
   if ask.method == "GET" || ask.method == "HEAD" { return Some(ask) }
+  if let Some(r) = outcome_unknown_before(w, owner.data, ask, path) {
+    ask.answer(r.status, "application/json", r.body)
+    return None
+  }
+  let unread = fn(e : sql_db::SqlError) -> Unit {
+    let sends = owner.failover.spans.sends
+    sends.refused(ask, sends.taken_at, 503, "admit", send_store_error(e))
+    ask.answer(503,"application/json",said_body(e.message),no_cache=true)
+  }
+  // (a message in the store under its key is answered as it was first, before its files, cards or chat are looked at)
+  match ask.sent_before(db, once_compat_project) {
+    Ok(true) => return None
+    Ok(false) => ()
+    Err(e) => { unread(e); return None }
+  }
   let targets = match write_targets(db,owner,ask,path) {
     Ok(ks) => ks
-    Err(e) => { ask.answer(503,"application/json",said_body(e.message),no_cache=true); return None }
+    Err(e) => { unread(e); return None }
   }
   if targets.length() == 0 { return Some(ask) }
   let keys : Array[String] = []

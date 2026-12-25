@@ -198,6 +198,8 @@ pub struct Actor {
   pub mut overloads : Int
   /// Turns in a row that could not reach the model service, each tried again by itself (`net_retry_of`).
   pub mut net_failures : Int
+  /// Turns in a row ended by the station for silence, each tried again independently (`net_retry_of`).
+  pub mut silent_retries : Int
   /// It waits to try such a turn again: woken sooner once another turn on its runtime reached its model.
   pub mut net_waiting : Bool
   /// GO_ON_AFTER_NETWORK's words, once asked: a turn of them tries again one that could not reach its model, about
@@ -293,6 +295,10 @@ pub struct Actor {
   // one a notice that comes is held too, `held_late`, after it one starts a turn as ever)
   pub mut strays : Array[Int]
   pub mut held_late : Bool
+  // (whether some of what is held was given into that turn, which did not say whether it read it: a notice then starts a
+  // turn alone, what was said staying held, that turn over or not, until a person says more or presses 重试. As
+  // host_sessions held_said.pion.)
+  pub mut held_read : Bool
   pub mut paused_cap : Bool
   pub mut force_session_cap : Bool
   pub mut cap_wait_notified : Bool
@@ -372,15 +378,6 @@ pub fn Actors::new_with_store_provider(
     current: ActorsGen::new_with_store(host, gen, sep, handlers, sdb),
     store_db_provider: store_db_provider,
   }
-}
-
-pub fn Actors::new(
-  host : sessions_core::SessionHost,
-  gen : sessions_core::HubGen,
-  sep : String,
-  handlers : ActorRunHandlers,
-) -> Actors {
-  Actors::new_with_store_provider(host, gen, sep, handlers, default_sql_store_db)
 }
 
 pub fn Actors::has_stubs(self : Actors) -> Bool {
@@ -802,6 +799,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         asked_to_name: [],
         overloads: 0,
         net_failures: 0,
+        silent_retries: 0,
         net_waiting: false,
         net_words: "",
         open_retries: 0,
@@ -877,6 +875,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         held_handed: None,
         strays: [],
         held_late: false,
+        held_read: false,
         paused_cap: false,
         force_session_cap: false,
         cap_wait_notified: false,

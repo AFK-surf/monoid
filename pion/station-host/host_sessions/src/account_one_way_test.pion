@@ -1,0 +1,211 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+// What the station does itself for an account goes out as the account's programs do, or not at all: Copilot's check, a
+// host `NO_PROXY` names, an account bound to a cgroup, a proxy the shell cannot use, and what an allowance no provider
+// answered says. (Made proxies and providers, which reach nobody.)
+
+let AOW_PROXIES : Array[String] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"]
+
+// `run` with `env` as the only proxy settings, and whatever else it names, of the station's process.
+fn aow_env(env : Array[(String, String)], run : () -> Unit) -> Unit {
+  for name in AOW_PROXIES { let _ = unsetenv(name.as_cstr()) }
+  for kv in env { let _ = setenv(kv.0.as_cstr(), kv.1.as_cstr(), 1) }
+  run()
+  for kv in env { let _ = unsetenv(kv.0.as_cstr()) }
+}
+
+fn aow_words(root : String, key : String) -> String { host_upkeep::words_at(root).tr(key, []) }
+
+// The environment Copilot's check gives its bridge for profile `id` of `root`, none where it starts none.
+fn aow_bridge(w : World, root : String, id : String) -> Option[Array[String]] {
+  let sdk = root + "/runtimes/copilot/node_modules/@microsoft/copilot-sdk"
+  for dir in [sdk, root + "/assets", root + "/homes/" + id + "/copilot"] { let _ = station_sys::mkdir_p(dir) }
+  let _ = station_sys::write_file_atomic(sdk + "/package.json", "{}".to_bytes())
+  let _ = station_sys::unlink(root + "/said")
+  let bridge = "#!/bin/sh\nread -r req\nenv > '" + root + "/said'\necho '{\"models\":[{\"id\":\"m\",\"capabilities\":{\"type\":\"chat\"}}]}'\n"
+  debug_assert(station_sys::write_file_mode(root + "/assets/copilot-bridge.mjs", bridge.to_bytes(), 493, false), "the bridge")
+  let _ = setenv("STILLFAIL_NODE".as_cstr(), "/bin/sh".as_cstr(), 1)
+  let _ = setenv("STILLFAIL_COPILOT_API_URL".as_cstr(), "http://127.0.0.1:1".as_cstr(), 1)
+  let _ = check_profile_full(w, host_runtime::CancelToken::new(), root, profile_entry_json(w, root, id), false, assets=root + "/assets")
+  for name in ["STILLFAIL_NODE", "STILLFAIL_COPILOT_API_URL"] { let _ = unsetenv(name.as_cstr()) }
+  match station_sys::read_file_strict(root + "/said") { Ok(b) => Some(b.to_string().split("\n")); Err(_) => None }
+}
+
+fn aow_copilot(id : String, own : String) -> String {
+  "{\"id\":\"" + id + "\",\"runtime\":\"copilot\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"env\"},\"env\":{\"COPILOT_GITHUB_TOKEN\":\"gho_made_up\"" + own + "}}"
+}
+
+test "Copilot's check gives its bridge the account's own proxy alone, over agentEnv's" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = ace_root("{\"agentEnv\":{\"HTTPS_PROXY\":\"http://agent.example:1\",\"OWNERS_VAR\":\"yes\",\"GH_TOKEN\":\"theirs\"},\"profiles\":[" + aow_copilot("plain", "") + "," + aow_copilot("own", ",\"https_proxy\":\"http://own.example:2\"") + "]}")
+  aow_env([("https_proxy", "http://station.example:3")], fn() -> Unit {
+    let plain = match aow_bridge(w, root, "plain") { Some(ls) => ls; None => panic("never started") }
+    debug_assert(plain.contains("HTTPS_PROXY=http://agent.example:1") && plain.contains("OWNERS_VAR=yes"), "agentEnv's")
+    let own = match aow_bridge(w, root, "own") { Some(ls) => ls; None => panic("never started") }
+    debug_assert(own.contains("https_proxy=http://own.example:2") && own.contains("NO_PROXY=localhost,127.0.0.1,::1"), "its own")
+    for line in own { debug_assert(!line.starts_with("HTTPS_PROXY="), "another's beside its own: " + line) }
+    for lines in [plain, own] {
+      for line in lines {
+        debug_assert(!line.contains("station.example"), "the station's: " + line)
+        debug_assert(!line.starts_with("GH_TOKEN=") && !line.starts_with("COPILOT_GITHUB_TOKEN="), "a login: " + line.split("=")[0])
+      }
+    }
+  })
+  ace_gone(root)
+}
+
+test "Copilot's check goes by its pool's way out alone, http too, or is not started" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let agent = "\"HTTPS_PROXY\":\"http://agent.example:1\",\"HTTP_PROXY\":\"http://agent.example:1\",\"http_proxy\":\"http://agent.example:1\",\"ALL_PROXY\":\"http://agent.example:1\""
+  let root = ace_root(
+    "{\"agentEnv\":{" + agent + "},\"profiles\":[" + aow_copilot("bound", "") + "," + aow_copilot("socket", "") + "," + aow_copilot("unbound", "") + "]}",
+    pool="{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"bound\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:18091\"},\"socket\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:18091\",\"launch_socket\":\"/run/stillfail/none.sock\"}}}\n",
+  )
+  aow_env([], fn() -> Unit {
+    host_connects::with_pool_egress_tcp_hub(w, fn() -> Unit {
+      let lines = match aow_bridge(w, root, "bound") { Some(ls) => ls; None => panic("never started") }
+      let mut named = 0
+      for line in lines {
+        debug_assert(!line.contains(".example:") && !line.contains("pw1"), "another's, or the slot's password: " + line)
+        for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] { if line.starts_with(name + "=") { named += 1; debug_assert(line.contains("@127.0.0.1:"), line) } }
+      }
+      debug_assert(named == 4, "https and http, in both cases: " + named.to_string())
+      // (a launch socket that is not there: its programs start by it or not at all)
+      if station_sys::os_name() == "linux" { debug_assert(aow_bridge(w, root, "socket").is_none(), "started past its launch socket") }
+    })
+    debug_assert(aow_bridge(w, root, "unbound").is_none(), "refused, so not started")
+  })
+  ace_gone(root)
+}
+
+// Whether a request to `host` for account "p" goes past every proxy, as the station's and as its programs' `NO_PROXY`
+// say; and that the two say the same.
+fn aow_direct(w : World, root : String, host : String) -> Bool {
+  let mode = match host_upkeep::account_egress_via(w, root, "p", "https://" + host + "/v1") { Ok(v) => v.0; Err(e) => panic(e) }
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  debug_assert(account_child_env(w, root, "p", set, unset) is Ok(_), "a program's")
+  let theirs = fn(names : Array[String]) -> String {
+    for name in names {
+      let v = match set.get(name) { Some(v) => Some(v); None => if unset.contains(name) { None } else { station_sys::env_get(name) } }
+      if let Some(x) = v { if x != "" { return x } }
+    }
+    ""
+  }
+  let direct = theirs(["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) == "" || host_upkeep::no_proxy_matches(theirs(["NO_PROXY", "no_proxy"]), host, "443")
+  debug_assert((mode == 2) == direct, host + ": a program " + (if direct { "goes straight" } else { "takes the proxy" }) + ", the station's own request " + mode.to_string())
+  direct
+}
+
+test "a request of the station's own goes straight to the hosts its account's programs do" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{}")
+  let with_agent = fn(agent : String) -> Unit { let _ = station_sys::write_file_atomic(root + "/config.json", ("{\"agentEnv\":{" + agent + "},\"profiles\":[{\"id\":\"p\",\"runtime\":\"claude\"}]}").to_bytes()) }
+  aow_env([("NO_PROXY", "inner.example,.corp.example")], fn() -> Unit {
+    with_agent("\"HTTPS_PROXY\":\"http://agent.example:1\"")
+    debug_assert(aow_direct(w, root, "inner.example") && aow_direct(w, root, "a.corp.example") && aow_direct(w, root, "a.inner.example"), "the process's NO_PROXY with agentEnv's proxy")
+    debug_assert(!aow_direct(w, root, "api.example") && !aow_direct(w, root, "notinner.example"), "the rest by the proxy")
+  })
+  aow_env([("https_proxy", "http://station.example:3")], fn() -> Unit {
+    with_agent("\"NO_PROXY\":\"inner.example\"")
+    debug_assert(aow_direct(w, root, "inner.example"), "agentEnv's NO_PROXY with the process's proxy")
+    debug_assert(!aow_direct(w, root, "api.example"), "the rest by the proxy")
+    with_agent("\"HTTPS_PROXY\":\"\"")
+    debug_assert(aow_direct(w, root, "api.example"), "agentEnv takes the process's proxy away")
+  })
+  ace_gone(root)
+}
+
+test "an account bound to a cgroup alone asks nothing of the station's own, and says why" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = ace_root("{}", pool="{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p\":{\"cgroup_path\":\"/sys/fs/cgroup/pool/p\"}}}\n")
+  let _ = station_sys::mkdir_p(root + "/homes/p/copilot")
+  let _ = station_sys::write_file_atomic(root + "/homes/p/copilot/github-token", "gho_made_up".to_bytes())
+  let why = aow_words(root, "station.egress.cgroupOnly")
+  aow_env([("STILLFAIL_COPILOT_USER_URL", "https://quota.invalid/user")], fn() -> Unit {
+    // (one listener is the proxy and the provider both: neither way hears a word)
+    let asked = adp_asked(w, fn(port) {
+      let here = "http://127.0.0.1:" + port.to_string()
+      let _ = station_sys::write_file_atomic(root + "/config.json", ("{\"agentEnv\":{\"HTTPS_PROXY\":\"" + here + "\"},\"profiles\":[{\"id\":\"p\",\"runtime\":\"copilot\",\"home\":\"homes/p\",\"access\":{\"kind\":\"subscription\"}}]}").to_bytes())
+      for url in ["https://provider.invalid/x", here + "/x"] {
+        match profile_http_request(w, host_runtime::CancelToken::new(), root, "GET", url, [], "", 3000, profile_id="p") {
+          Ok(r) => panic("asked: " + r.0.to_string())
+          Err(e) => debug_assert(e == why, url + ": " + e)
+        }
+        match host_upkeep::account_egress_via(w, root, "p", url) { Ok(_) => panic("a way out"); Err(e) => debug_assert(e == why, "the copy's: " + e) }
+      }
+      let q = check_quota_full(w, host_runtime::CancelToken::new(), root, profile_entry_json(w, root, "p"))
+      debug_assert(field(q, "detail") == why && !(prop(q, "unreachable") is Bool(true)), "its allowance: " + base_codec::json_stringify(q))
+    })
+    debug_assert(asked.length() == 0, "asked all the same: " + asked.join("; "))
+  })
+  ace_gone(root)
+}
+
+test "a socks proxy is said in words, whoever named it, and nothing goes past it" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let socks = "socks5://lin:pass-word@127.0.0.1:1"
+  let profile = "\"profiles\":[{\"id\":\"p\",\"runtime\":\"copilot\",\"home\":\"homes/p\",\"access\":{\"kind\":\"env\"}},{\"id\":\"q\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"zai-coding-cn\",\"key\":\"sk-made-up\"}}]"
+  let root = ace_root("{}")
+  let why = aow_words(root, "station.egress.socksProxy")
+  let glm = ("STILLFAIL_GLM_QUOTA_URL", "https://quota.invalid/limit")
+  for named in [("{\"agentEnv\":{\"ALL_PROXY\":\"" + socks + "\"}," + profile + "}", [glm]), ("{" + profile + "}", [glm, ("https_proxy", socks)])] {
+    let _ = station_sys::write_file_atomic(root + "/config.json", named.0.to_bytes())
+    aow_env(named.1, fn() -> Unit {
+      match profile_http_request(w, host_runtime::CancelToken::new(), root, "GET", "https://provider.invalid/x", [], "", 3000, profile_id="p") { Ok(_) => panic("asked"); Err(e) => debug_assert(e == why, e) }
+      let q = check_quota_full(w, host_runtime::CancelToken::new(), root, profile_entry_json(w, root, "q"))
+      debug_assert(field(q, "detail") == why && prop(q, "unreachable") is Bool(true), "its allowance: " + base_codec::json_stringify(q))
+    })
+  }
+  ace_gone(root)
+}
+
+// Whether an allowance says its provider was not reached, in both ways the apps and the station read.
+fn aow_unreached(q : base_codec::Json) -> Bool { prop(q, "unreachable") is Bool(true) && prop(q, "unanswered") is Bool(true) }
+
+test "every allowance whose provider was not reached says so, and one that answered does not" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  let stop = host_runtime::CancelToken::new()
+  let secs = (clock_now_ms(w) / 1000L - 60L).to_string()
+  let of = fn(id : String, runtime : String, access : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"home\":\"homes/" + id + "\",\"access\":{" + access + "}}" }
+  let root = ace_root(
+    "{\"profiles\":[" + of("minimax", "claude", "\"kind\":\"api-provider\",\"provider\":\"minimax-cn\",\"key\":\"sk-cp-made-up\"") + "," +
+    of("glm", "claude", "\"kind\":\"api-provider\",\"provider\":\"zai-coding-cn\",\"key\":\"sk-made-up\"") + "," + of("vibe", "vibe", "\"kind\":\"subscription\"") + "]}",
+  )
+  let _ = station_sys::mkdir_p(root + "/homes/vibe/vibe/home")
+  let inner = "{\"version\":1,\"issuer\":\"http://127.0.0.1:1\",\"client_id\":\"cid\",\"access_token\":\"acc\",\"refresh_token\":\"ref\",\"id_token\":\"id\",\"expires_at\":" + secs + ",\"id_token_expires_at\":" + secs + "}"
+  let file = base_codec::json_obj([("version", base_codec::json_int(1)), ("entries", base_codec::json_obj([("cli-oidc:v1:tokens", base_codec::json_str(inner))]))])
+  let _ = station_sys::write_file_atomic(root + "/homes/vibe/vibe/home/oidc_tokens.json", base_codec::json_stringify(file).to_bytes())
+  aow_env([("STILLFAIL_MINIMAX_QUOTA_URL", "http://127.0.0.1:1/x"), ("STILLFAIL_GLM_QUOTA_URL", "http://127.0.0.1:1/x")], fn() -> Unit {
+    let silent : Array[String] = []
+    for id in ["minimax", "glm", "vibe"] {
+      let q = check_quota_full(w, stop, root, profile_entry_json(w, root, id))
+      if !aow_unreached(q) { silent.push(id + " " + base_codec::json_stringify(q)) }
+    }
+    let renewed = claude_quota_renew_err(RenewFailed("the Claude login could not be renewed"), words, 0L)
+    if !aow_unreached(renewed) || !(prop(renewed, "recheck") is Bool(true)) { silent.push("claude " + base_codec::json_stringify(renewed)) }
+    let home = root + "/homes/colab"
+    let auth = fn(expiry : String) -> Unit { let _ = write_colab_auth(home, ColabAuth::{ token: "at", refresh_token: "rt", token_uri: "https://colab.invalid/token", client_id: "c", client_secret: "s", scopes: [], expiry: Some(expiry), email: None }) }
+    for expiry in ["2000-01-01T00:00:00Z", "2999-01-01T00:00:00Z"] {
+      auth(expiry)
+      let q = colab_quota_ask(home, default_colab_urls(), words, clock_now_ms(w), fn(_, _, _, _) { Err("no connection") })
+      if !aow_unreached(q) { silent.push("colab " + expiry + " " + base_codec::json_stringify(q)) }
+    }
+    debug_assert(silent.length() == 0, "not said unreached: " + silent.join("; "))
+    let answered = colab_quota_ask(home, default_colab_urls(), words, clock_now_ms(w), fn(_, _, _, _) { Ok((500, "no")) })
+    let refused = claude_quota_renew_err(RenewFailed("the Claude login's renewal was unavailable (503)"), words, 0L)
+    for q in [answered, refused] { debug_assert(!(prop(q, "unreachable") is Bool(true)), "answered: " + base_codec::json_stringify(q)) }
+  })
+  ace_gone(root)
+}

@@ -67,7 +67,7 @@ fn settle_runner_reports(owner : TurnOwner, box : host_runtime::Mailbox[Request]
   while true {
     // Take everything already queued, then check the reports and deadline
     // even if new arrivals filled every slot again.
-    for _ in 0..<box.capacity { match box.receive() { Some(req) => receive(req); None => break } }
+    for _ in 0..<box.most_waiting() { match box.receive() { Some(req) => receive(req); None => break } }
     for k in pending.keys() {
       let account = owner.accounts[k]
       match account.handed.try_recv() {
@@ -109,7 +109,7 @@ fn settle_runner_reports(owner : TurnOwner, box : host_runtime::Mailbox[Request]
     }
   }
   // An end sent before the last worker reported belongs to this process.
-  for _ in 0..<box.capacity { match box.receive() { Some(req) => receive(req); None => break } }
+  for _ in 0..<box.most_waiting() { match box.receive() { Some(req) => receive(req); None => break } }
   // (`late`: the sessions whose runner told nothing in time, and how many shared Codex app-servers)
   if waiting.length() + pending.length() > 0 && clock_monotonic_us() / 1000L >= until { late(waiting.keys(), pending.length()) }
   for key in waiting.keys() { if !stopping_warm.contains(key) { left.set(key, true) } }

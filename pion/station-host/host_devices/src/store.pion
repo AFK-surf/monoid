@@ -33,6 +33,8 @@ pub struct DevicesStore {
   pub mut station_id : String
   pub mut rig_host_bridge : Option[Channel[RigHostOp]]
   mut external_card_outbox : Bool
+  mut rig_unsent : host_runtime::RigUnsent
+  mut rig_outbox_peers : Mutex[Map[String, Bool]]
   pub titles : PhoneTitleTracker
   // The station's words, read where they are said (the actor sets it); none reads as the default language.
   pub mut words : Option[() -> host_upkeep::Words]
@@ -103,7 +105,7 @@ pub fn DevicesStore::open(path : String, home_workspace : String, station_id : S
     Ok(d) => d
     Err(e) => return Err(sql_err(e))
   }
-  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None, external_card_outbox: false, titles: PhoneTitleTracker::new(), words: None }
+  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None, external_card_outbox: false, rig_unsent: host_runtime::RigUnsent::new(), rig_outbox_peers: Mutex::new(Map::new()), titles: PhoneTitleTracker::new(), words: None }
   match store.init_schema() {
     Ok(_) => Ok(store)
     Err(e) => {
@@ -116,6 +118,27 @@ pub fn DevicesStore::open(path : String, home_workspace : String, station_id : S
 pub fn DevicesStore::close(self : DevicesStore) -> Unit {
   let _ = self.db.close()
 }
+
+let DEVICES_DDL : String =
+"CREATE TABLE IF NOT EXISTS adb_requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS adb_requests_by_owner ON adb_requests (owner, status);" +
+"CREATE INDEX IF NOT EXISTS adb_requests_by_session ON adb_requests (session, status);" +
+"CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS devices_by_ws ON devices (ws);" +
+"CREATE TABLE IF NOT EXISTS adb_revokes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, exp INTEGER NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS adb_revokes_by_owner ON adb_revokes (owner, exp);" +
+"CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS rig_requests_by_session ON rig_requests (session, status);" +
+"CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);" +
+"CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+"CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER);" +
+"CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);" +
+"CREATE TABLE IF NOT EXISTS rig_person_chains (genesis TEXT PRIMARY KEY, owner TEXT NOT NULL, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+"CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);"
+
+/// Every table this package keeps in the station's store, for one made whole before its actors open it: a table made
+/// later has each connection already open read the whole schema again.
+pub fn store_ddl() -> String { DEVICES_DDL + RIG_OUTBOX_DDL }
 
 fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   self.exec_raw("PRAGMA synchronous = NORMAL;")?
@@ -144,23 +167,8 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   }
   if !schema_ready {
     self.exec_raw("PRAGMA journal_mode = WAL;")?
-    let ddl = "CREATE TABLE IF NOT EXISTS adb_requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS adb_requests_by_owner ON adb_requests (owner, status);" +
-    "CREATE INDEX IF NOT EXISTS adb_requests_by_session ON adb_requests (session, status);" +
-    "CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS devices_by_ws ON devices (ws);" +
-    "CREATE TABLE IF NOT EXISTS adb_revokes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, exp INTEGER NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS adb_revokes_by_owner ON adb_revokes (owner, exp);" +
-    "CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS rig_requests_by_session ON rig_requests (session, status);" +
-    "CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);" +
-    "CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
-    "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER);" +
-    "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);" +
-    "CREATE TABLE IF NOT EXISTS rig_person_chains (genesis TEXT PRIMARY KEY, owner TEXT NOT NULL, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
-    "CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);"
     self.with_immediate_tx(fn() -> Result[Unit, String] {
-      self.exec_raw(ddl)
+      self.exec_raw(DEVICES_DDL)
     })?
   }
   if card_outbox_needs_widening_ddl(card_outbox_sql) {
@@ -246,6 +254,38 @@ pub fn DevicesStore::get_session_info(self : DevicesStore, session_key : String)
   let archived_at = if stmt.column_type(2) == sqlite_ffi::COL_NULL { None } else { Some(stmt.column_int64(2)) }
   let _ = stmt.finalize()
   Ok(Some(SessionInfo::{ key: session_key, workspace_dir: workspace_dir, ws: ws, archived_at: archived_at }))
+}
+
+pub fn SessionInfo::is_live_here(self : SessionInfo) -> Bool {
+  station_store::session_row_live_here(self.archived_at.is_some(), self.ws)
+}
+
+pub fn DevicesStore::is_session_handed_over(self : DevicesStore, session_key : String) -> Result[Bool, String] {
+  let stmt = match self.db.prepare("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1") {
+    Ok(s) => s
+    Err(e) => {
+      let msg = sql_err(e)
+      if msg.contains("no such table") { return Ok(false) }
+      return Err(msg)
+    }
+  }
+  let _ = stmt.bind_text(1, session_key)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc == sqlite_ffi::SQLITE_ROW {
+    Ok(true)
+  } else if rc == sqlite_ffi::SQLITE_DONE {
+    Ok(false)
+  } else {
+    Err("is_session_handed_over step failed: " + self.db.errmsg())
+  }
+}
+
+pub fn DevicesStore::session_is_live_here(self : DevicesStore, session_key : String) -> Result[Bool, String] {
+  match self.get_session_info(session_key)? {
+    Some(si) if si.is_live_here() => Ok(!self.is_session_handed_over(session_key)?)
+    _ => Ok(false)
+  }
 }
 
 // Uses the real stillfail.db schema columns `jobs(session_key, pgid)`. Strictly fail-closed.
@@ -453,38 +493,6 @@ pub fn DevicesStore::decide_phone_request_atomic(
   })
 }
 
-pub fn DevicesStore::revoke_phone_request_atomic(
-  self : DevicesStore,
-  req : grant_proto::PhoneRequestRecord,
-  revoke_exp : Int64,
-  revoke_body : Option[String],
-) -> Result[Unit, String] {
-  self.with_immediate_tx(fn() -> Result[Unit, String] {
-    save_phone_request_in_tx(self.db, req)?
-    match revoke_body {
-      Some(body) => {
-        let stmt = match self.db.prepare(
-          "INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)",
-        ) {
-          Ok(s) => s
-          Err(e) => return Err(sql_err(e))
-        }
-        let _ = stmt.bind_text(1, req.owner + " " + req.id)
-        let _ = stmt.bind_text(2, req.owner)
-        let _ = stmt.bind_int64(3, revoke_exp)
-        let _ = stmt.bind_text(4, body)
-        let rc = stmt.step()
-        let _ = stmt.finalize()
-        if rc != sqlite_ffi::SQLITE_DONE {
-          return Err("insert adb_revokes failed: " + self.db.errmsg())
-        }
-      }
-      None => ()
-    }
-    Ok(())
-  })
-}
-
 // Fail-closed: any SQLite error OR JSON decode error returns Err.
 pub fn DevicesStore::get_phone_request(self : DevicesStore, id : String) -> Result[Option[grant_proto::PhoneRequestRecord], String] {
   let stmt = match self.db.prepare("SELECT body FROM adb_requests WHERE id = ?1") {
@@ -586,20 +594,6 @@ pub fn DevicesStore::load_live_phone_grants_for_session(
   }
   let _ = stmt.finalize()
   Ok(out)
-}
-
-pub fn DevicesStore::is_card_closed(self : DevicesStore, thread : Int64, n : Int64) -> Result[Bool, String] {
-  let stmt = match self.db.prepare("SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = stmt.bind_int64(1, thread)
-  let _ = stmt.bind_int64(2, n)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc == sqlite_ffi::SQLITE_ROW { return Ok(true) }
-  if rc == sqlite_ffi::SQLITE_DONE { return Ok(false) }
-  Err("is_card_closed failed: " + self.db.errmsg())
 }
 
 pub fn use_status_to_sql(st : rig_use_proto::UseStatus) -> String {

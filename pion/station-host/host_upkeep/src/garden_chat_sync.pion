@@ -102,7 +102,7 @@ fn gc_has_watermarks(s : GardenCursorState) -> Bool {
 
 pub fn GardenChatSync::start_with_debounce(
   w : World,
-  s : Scope,
+  loose : Scope,
   data : String,
   stop : host_runtime::CancelToken,
   debounce_ms : Int64,
@@ -129,18 +129,18 @@ pub fn GardenChatSync::start_with_debounce(
     debounce_ms: if debounce_ms < 0L { 0L } else { debounce_ms },
     memory: memory,
   }
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("garden_chat_sync", fn() -> Unit { sync.run(w) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("garden_chat_sync", fn() -> Unit { sync.run(w) }) })
   sync
 }
 
 pub fn GardenChatSync::start(
   w : World,
-  s : Scope,
+  loose : Scope,
   data : String,
   stop : host_runtime::CancelToken,
   memory : Option[MemoryWatch] = None,
 ) -> GardenChatSync {
-  GardenChatSync::start_with_debounce(w, s, data, stop, GARDEN_CHAT_SYNC_DEBOUNCE_MS, memory=memory)
+  GardenChatSync::start_with_debounce(w, loose, data, stop, GARDEN_CHAT_SYNC_DEBOUNCE_MS, memory=memory)
 }
 
 pub fn GardenChatSync::stop(self : GardenChatSync) -> Unit {
@@ -212,18 +212,6 @@ pub fn GardenChatSync::sync_bindings(
   })
   for ct in to_cancel { host_runtime::cancel(ct) }
   let _ = self.wake.try_send(1)
-}
-
-pub fn GardenChatSync::mark_thread_dirty(self : GardenChatSync, thread_id : Int64) -> Unit {
-  if self.stopped.load() != 0 || thread_id <= 0L { return }
-  let now = clock_monotonic_us() / 1000L
-  let should_wake = self.state.with_lock(fn(st) {
-    if st.bindings.length() == 0 { return false }
-    st.dirty_threads.set(thread_id, true)
-    if st.dirty_since_ms == 0L { st.dirty_since_ms = now }
-    true
-  })
-  if should_wake { let _ = self.wake.try_send(1) }
 }
 
 pub fn GardenChatSync::mark_session_dirty(self : GardenChatSync, session_key : String) -> Unit {

@@ -114,6 +114,9 @@ struct LockWrites {
   // the account, its run and the authGen the `seen` kept of each workspace was read under (`readSeen`): what another
   // standing kept is never merged into a read of this one
   seen_of : Map[String, (String, Int64, Int)]
+  // what each workspace's lock record on disk says of the devices that came, as it was last read or written: what is
+  // held may be newer (`seen_worth_writing`). None known: the next change is written
+  seen_put : Map[String, base_codec::Json]
   // the one try at a time of each person's own lock for them (`ownLockFor`'s `owning`: asked again meanwhile, once
   // more after) and the tries done, by what they were of (`ownTried`)
   owning : Map[String, Bool]
@@ -183,6 +186,7 @@ fn LockWrites::new() -> LockWrites {
     silent: Map::new(),
     seen_reads: Map::new(),
     seen_of: Map::new(),
+    seen_put: Map::new(),
     owning: Map::new(),
     own_tried: Map::new(),
     newcomer_requests: Map::new(),
@@ -220,6 +224,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   // (the reads of the devices that came under the account before end with it: their answers given to nobody, kept nowhere)
   self.seen_reads.clear()
   self.seen_of.clear()
+  self.seen_put.clear()
   self.reads.clear()
   self.said_read.clear()
   self.echo.posts.clear()
@@ -1175,7 +1180,7 @@ fn ClientCore::lock_station_name(self : ClientCore, ws : String, id : String) ->
       return listed[i].name
     }
   }
-  if id.length() > 8 { id.slice(0, 8) } else { id }
+  present::unlisted_station_told(id, self.lang)
 }
 
 /// The transport of station `id` of `ws` where one is mounted.

@@ -307,8 +307,16 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
         Ok(_) => true
         Err(e) => { io_eprintln(w, "relay opening fold (group) fell back to reply: " + e); false }
       }
+    } else if job.is_slack && station_connects::split_for_slack(whole, 3500).length() != 1 {
+      // (what does not go into one message is a reply)
+      false
     } else if job.is_slack {
       let blocks = station_connects::slack_markdown_blocks(whole)
+      // (where the thread stands, said under it, stays)
+      match slack_edited_mine(job.stands, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), pending.ts, whole) {
+        Some(line) => blocks.push(line)
+        None => ()
+      }
       match host_connects::slack_edit_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, pending.ts, whole, blocks=Some(base_codec::json_arr(blocks)), stop=None) {
         Ok(ok) => ok
         Err(e) => { io_eprintln(w, "relay opening fold (slack) fell back to reply: " + e); false }
@@ -350,7 +358,7 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
           Some(n) => n
           None => return Err(reject("opening message not found"))
         }
-        connect_post_record_turn_state_in_tx(t, job, parsed_args, job.existing_tid, orig_n, pending.ts, job.to, false, require_pending_card=require_pending_card)
+        connect_post_record_turn_state_in_tx(t, job, parsed_args, job.existing_tid, orig_n, pending.ts, job.to + " (added to the station's first message there, ts " + pending.ts + ")", false, require_pending_card=require_pending_card)
       })
       wdb.close()
       match tx_out {

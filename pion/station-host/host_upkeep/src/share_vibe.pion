@@ -9,7 +9,6 @@ import "host_mesh"
 pub let VIBE_DEFAULT_TTL_MS : Int64 = 900000L
 let VIBE_MIN_TTL_MS : Int64 = 120000L
 let VIBE_MAX_TTL_MS : Int64 = 3600000L
-pub let VIBE_LIVE_RENEW_LEAD_MS : Int64 = 180000L
 let VIBE_OIDC_ENTRY : String = "cli-oidc:v1:tokens"
 let VIBE_LENT_KEYS : Array[String] = [
   "version", "issuer", "client_id", "audience", "subject", "access_token",
@@ -134,7 +133,7 @@ fn Sharing::lend_vibe(self : Sharing, w : Option[World], req : host_mesh::PeerRe
   })
 }
 
-fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64) -> Unit {
+fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64, waited~ : Int64 = 0L) -> Unit {
   let _ = self
   let (tokens, expires) = vibe_auth(w, home)
   let th = vibe_thresholds(tokens)
@@ -144,7 +143,7 @@ fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::Pe
     return
   }
   if req.outside && !pool_lent_ok("vibe", expires, now) { req.answer(Err(POOL_TOO_LONG)); return }
-  answer_json(req, vibe_lent(tokens, expires))
+  answer_lent(req, vibe_lent(tokens, expires), waited)
 }
 
 fn vibe_lent_here(w : Option[World], home : String, got : base_codec::Json) -> Result[Unit, String] {

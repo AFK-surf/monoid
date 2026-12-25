@@ -174,29 +174,6 @@ pub fn notice_kept(text : String, code : String) -> Option[String] {
   Some(base_codec::json_stringify(built))
 }
 
-pub struct ChatListFilter {
-  pub model : Option[String]
-  pub created_by : Option[String]
-  pub archived : Option[Bool]
-  pub project : Option[String]
-  pub offset : Int
-}
-
-pub fn ChatListFilter::empty() -> ChatListFilter {
-  ChatListFilter::{
-    model: None,
-    created_by: None,
-    archived: None,
-    project: None,
-    offset: 0,
-  }
-}
-
-pub struct RecentChatIds {
-  pub ids : Array[Int64]
-  pub total : Int
-}
-
 /// Open or create the station SQLite database, applying all PRAGMAs and forward-tolerant migrations.
 pub fn Store::open(
   path : String,
@@ -254,32 +231,12 @@ pub fn efforts_used_by_db(
   Ok(out)
 }
 
-pub fn Store::efforts_used_by(
-  self : Store,
-  created_by : String,
-  runtime : String,
-  model : Option[String],
-  since : Int64,
-) -> Result[Array[EffortCount], sql_db::SqlError] {
-  efforts_used_by_db(self.db, self.efforts_index, created_by, runtime, model, since)
-}
-
 pub fn Store::close(self : Store) -> Unit {
   self.db.close()
 }
 
 pub fn Store::tx[T](
   self : Store,
-  f : (sql_db::Db) -> Result[T, sql_db::SqlError],
-) -> Result[T, sql_db::SqlError] {
-  self.db.tx(f)
-}
-
-/// Run a write transaction relying on SQLite's configured `busy_timeout`
-/// (no zero-backoff tight CPU spin loop).
-pub fn Store::tx_retry_busy[T](
-  self : Store,
-  _max_retries : Int,
   f : (sql_db::Db) -> Result[T, sql_db::SqlError],
 ) -> Result[T, sql_db::SqlError] {
   self.db.tx(f)
@@ -453,18 +410,6 @@ fn mark_active_in_tx(t : sql_db::Db, session : String, now : Int64) -> Result[Un
   Ok(())
 }
 
-pub fn Store::set_session_running(self : Store, key : String, running : Bool) -> Result[Bool, sql_db::SqlError] {
-  with_write_tx(self.db, "st_set_running", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
-      "UPDATE sessions SET running = ?1 WHERE key = ?2",
-      [base_codec::json_int(if running { 1 } else { 0 }), base_codec::json_str(key)],
-    ) {
-      Ok(n) => Ok(n > 0)
-      Err(e) => Err(e)
-    }
-  })
-}
-
 fn delete_tables_for_arg(
   t : sql_db::Db,
   stmts : Array[(String, String)],
@@ -507,6 +452,7 @@ fn delete_orphan_thread_in_tx(t : sql_db::Db, tid : Int64, attachments : Option[
     ("open_proposals", "DELETE FROM open_proposals WHERE thread = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE thread = ?1"),
     ("card_choices", "DELETE FROM card_choices WHERE thread = ?1"),
+    ("kept_sends", "DELETE FROM kept_sends WHERE thread = ?1"),
   ]
   match delete_thread_viewer_marks_in_tx(t, tid_j) {
     Ok(_) => ()
@@ -870,32 +816,6 @@ pub fn Store::update_thread_metadata(
   })
 }
 
-/// Message `ts` values in `thread_id` before entry `before_n` that `session_key` has not yet been delivered.
-pub fn Store::pending_before(
-  self : Store,
-  session_key : String,
-  thread_id : Int64,
-  before_n : Int64,
-) -> Result[Array[String], sql_db::SqlError] {
-  match self.db.all(
-    "SELECT m.ts FROM deliveries d INDEXED BY deliveries_pending" +
-    " JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message'" +
-    " JOIN threads t ON t.id = d.thread" +
-    " JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session" +
-    " WHERE d.session = ?1 AND d.delivered_at IS NULL AND d.thread = ?2 AND d.n < ?3 ORDER BY d.rowid",
-    [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(before_n)],
-  ) {
-    Ok(rows) => {
-      let out : Array[String] = []
-      for i in 0..<rows.length() {
-        out.push(row_str(rows[i], "ts"))
-      }
-      Ok(out)
-    }
-    Err(e) => Err(e)
-  }
-}
-
 /// Withdraw one exact card posted by `agent` at `(thread_id, ts)` by inserting into `closed_cards`.
 /// SQLite triggers remove it from `pending_cards` / `pending_system_cards`.
 /// Returns `Ok(Some(n))` with the closed entry number when found, or `Ok(None)` if no matching card exists.
@@ -925,53 +845,6 @@ pub fn Store::withdraw_card(
       Err(e) => Err(e)
     }
   })
-}
-
-/// Whether `thread_id` was archived by hand (1:1 with Node `store.ts:2510` `manuallyArchived`).
-pub fn Store::thread_manually_archived(
-  self : Store,
-  thread_id : Int64,
-) -> Result[Bool, sql_db::SqlError] {
-  let row = match self.db.first(
-    "SELECT hidden_at, hidden_by FROM threads WHERE id = ?1 LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok(false)
-    Err(e) => return Err(e)
-  }
-  let has_hidden = row_i64_opt(row, "hidden_at").is_some()
-  let has_live_session = match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_at IS NULL LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e)
-  }
-  let has_any_session = match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions WHERE thread = ?1 LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e)
-  }
-  let out_of_lists = has_hidden || (has_any_session && !has_live_session)
-  if !out_of_lists {
-    return Ok(false)
-  }
-  if row_str_opt(row, "hidden_by") == Some("manual") {
-    return Ok(true)
-  }
-  match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_by = 'manual' LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
 }
 
 // ── Entries & Deliveries ──

@@ -36,7 +36,7 @@ test "$failed" = 0
   ["Runner", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts`],
   ["Remote paths", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts`],
   ["Job CLI", String.raw`cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test test/job-cli.test.ts`],
-  ["Installer diagnostics", String.raw`node --test --test-name-pattern='the Windows installer reports the new process' cloud/test/install-windows.test.ts`],
+  ["Installer diagnostics", String.raw`node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast' cloud/test/install-windows.test.ts`],
   ["Reader", String.raw`out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
 echo "$out"
 echo "$out" | grep -q 'modes:'

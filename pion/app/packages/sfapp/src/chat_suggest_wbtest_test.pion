@@ -99,3 +99,20 @@ test "nothing is asked while a chat waits on a decision, nor drawn where nothing
   suggest_check(!suggest_seen(none.t, "先看草图"), "offered where nothing was suggested")
   none.t.dispose()
 }
+
+///|
+test "what may be said next stops immediately when replySuggest in settings is turned off and resumes when on" {
+  let run = suggest_run("chat-suggest", cr_screens[0])
+  let t = run.t
+  suggest_check(suggest_seen(t, "先看草图"), "not shown while enabled")
+  suggest_check(run.count("chat.suggest") == 1, "expected 1 chat.suggest")
+  let base = (sfbase::made().fixture)("chat-suggest")
+  (base.call)("replySuggest.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("enabled", codec::Json::False)])), fn(_) { })
+  t.run_for(1000.0)
+  suggest_check(!suggest_seen(t, "先看草图"), "still shown after replySuggest turned off")
+  suggest_check(run.count("chat.suggest") == 1, "asked again while turned off")
+  (base.call)("replySuggest.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("enabled", codec::Json::True)])), fn(_) { })
+  t.run_for(1000.0)
+  suggest_check(suggest_seen(t, "先看草图"), "not restored after replySuggest turned on")
+  t.dispose()
+}

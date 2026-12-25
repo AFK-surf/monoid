@@ -214,9 +214,9 @@ test "empty feishu connect: pack_chat_connects_described, end-to-end HandOut->Ha
         ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
       }
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   match move_res {
@@ -508,9 +508,9 @@ test "empty feishu connect: zero-membership letter thread workspace visibility a
         ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
       }
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   efc_check(move_res.is_ok(), "hand_over ws-1 -> B failed")
@@ -663,9 +663,9 @@ test "empty feishu connect: orphan-author letters fail closed and positive reuse
         ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
       }
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   efc_check(move_res.is_ok(), "hand_over r7 failed")

@@ -18,9 +18,11 @@ let REQUEST_MARK_SEQ : AtomicInt = AtomicInt::new(0)
 
 // 1:1 with Node `secrets.ts` `tells(r)`:
 // - Non-plain, non-save, and without `browse`/`cross` fields: `{workspace, vault}` when vault != "", else None.
-// - Otherwise (plain, save, browse, or cross): `{workspace, email: owner}` when owner is present, else None.
+// - Otherwise (save, browse, or cross) `{workspace, subs}` as the request says its account (`ownerSub`), None where it
+//   does not: whoever has the email it was asked under now may be another person. The plain library's go to its
+//   account, read from `db`.
 // Never falls back to broadcasting `{workspace}` to all workspace members.
-fn vault_request_target(ws : String, body : base_codec::Json) -> Option[base_codec::Json] {
+fn vault_request_target(ws : String, body : base_codec::Json, db : Option[sql_db::Db] = None) -> Option[base_codec::Json] {
   let vault_id = field(body, "vault")
   if vault_id != "plain" && !is_truthy_json(body, "save") && !has_json_field(body, "browse") && !has_json_field(body, "cross") {
     if vault_id == "" {
@@ -28,8 +30,10 @@ fn vault_request_target(ws : String, body : base_codec::Json) -> Option[base_cod
     }
     return Some(base_codec::json_obj([("workspace", text(ws)), ("vault", text(vault_id))]))
   }
+  let account = field(body, "ownerSub")
+  if vault_id != "plain" { return if account == "" { None } else { Some(base_codec::json_obj([("workspace", text(ws)), ("subs", strings([account]))])) } }
   match base_codec::json_get(body, "owner") {
-    Some(Str(owner)) if owner != "" => Some(base_codec::json_obj([("workspace", text(ws)), ("email", text(owner))]))
+    Some(Str(owner)) if owner != "" => Some(plain_told_to(db, ws, owner))
     _ => None
   }
 }
@@ -131,7 +135,7 @@ fn VaultActor::take_request_changes(self : VaultActor, out : Array[VaultTold], g
       }
       done.push((ws + "\x00" + id, seq))
       let body = match base_codec::json_parse(raw) { Ok(b) => b; Err(_) => continue }
-      match vault_request_target(ws, body) {
+      match vault_request_target(ws, body, db=db) {
         Some(to) => out.push(VaultTold::{ name: "vault-request", data: body, to: to, key: "vault-request\x00" + id })
         None => ()
       }

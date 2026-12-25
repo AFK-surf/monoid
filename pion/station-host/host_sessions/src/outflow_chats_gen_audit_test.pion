@@ -40,6 +40,7 @@ fn oga_full_store(dir : String) -> sql_db::Db {
   ddl("inbox", db.exec(station_store::INBOX_STATE_DDL))
   ddl("sidebar", db.exec(station_store::SIDEBAR_ORDERS_DDL))
   ddl("kept sends", db.exec(station_store::KEPT_SENDS_DDL))
+  ddl("kept writes", db.exec(station_store::KEPT_WRITES_DDL))
   ddl("read back", db.exec(station_store::SESSION_READ_BACK_DDL))
   ddl("signin asks", db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)"))
   ddl("moved in", db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID"))

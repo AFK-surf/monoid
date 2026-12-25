@@ -18,13 +18,27 @@ struct HandoffParkedRun {
 /// nor kept to listed accounts, a routed connect's, or a native chat its opener left to automatic assignment or to
 /// several stations (`session_stations.pion`): one opened on one station stays there.
 fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
+  // (one in a monoid.link room would be out of it there: only its person moves it)
+  if owner.link.inside(text_column(row, "key")) { return false }
   let conn = text_column(row, "connect")
   if owner.failover.handoff_pool.is_none() || pinned || parse_session_profiles(row).length() > 0 { return false }
   let ws = {
     let w = text_column(row, "ws")
     if w != "" { w } else { failover_home_ws(None, owner.data).unwrap_or("") }
   }
-  if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here) { return true }
+  let has_hub = match owner.failover.handoff_plane { Some(p) => p.has_hub_connectors(); None => false }
+  let surf = if has_hub && conn != "" && !session_is_native_connect(row) {
+    match db.first(
+      "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') ORDER BY m.rowid DESC LIMIT 1",
+      [base_codec::json_str(text_column(row, "key"))],
+    ) {
+      Ok(Some(r)) => text_column(r, "surface")
+      _ => ""
+    }
+  } else {
+    ""
+  }
+  if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here, has_hub_connectors=has_hub, surface=surf) { return true }
   session_is_native_connect(row) && session_stations_allow_auto(session_stations_read(db, text_column(row, "key")))
 }
 
@@ -164,11 +178,18 @@ fn auth_paid_fallback(
     Ok(p) => p
     Err(_) => return false
   }
+  let had_read_back = owner.read_back.get(key).unwrap_or(false)
   let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next.id, now_ms) {
     Some(pair) => pair
     None => return false
   }
-  begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
+  let from_label = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, run.profile); Err(_) => run.profile }
+  let launch = PendingFailover::{ ..failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
+  if begin_failover(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
+    return true
+  }
+  restore_profile_if_unchanged(db, owner, key, run.profile, next.id, had_read_back)
+  false
 }
 
 /// A failed auth handoff that asked for subscriptions alone: a turn a person stopped meanwhile ends as stopped;

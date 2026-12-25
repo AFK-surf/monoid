@@ -25,8 +25,9 @@ let STATION_LIMIT_MS : Int64 = 1200000L
 let STATION_MOST_MS : Int64 = 21600000L
 let DONE_SHOWN_MS : Int64 = 600000L
 // How often an update under way is looked at: its installer is another program writing run/update.* (Node watches
-// run/ and looks every 5 s besides; here the look is the watch).
-let FOLLOW_LOOK_MS : Int64 = 1000L
+// run/ and looks every 5 s besides; here the look is the watch). 200 ms keeps post-handoff detection fast while
+// idle stations pay nothing (only scheduled while `self.following is Some(_)`).
+let FOLLOW_LOOK_MS : Int64 = 200L
 let STATION_RETRY_MS : Int64 = 60000L
 let UPDATE_BACKOFF_FILE : String = "/run/update-backoff.json"
 let UPDATE_BACKOFF_1_MS : Int64 = 300000L
@@ -135,6 +136,8 @@ enum Work {
   // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
   // whether it was a removal, and whether it was cancelled by POST /updates/cancel.
   RuntimeEnded(String, Int, Option[host_upkeep::Said], Option[Seen], Bool, Bool)
+  // A runtime an install stopped half way left without its command (kind, task generation), and how to install it again.
+  HalfInstalled(String, Int, How)
   // Codex was put in place of an incomplete one by the repair of this generation, the one before kept there.
   Repaired(Int, String)
   // Codex read again for turns refused as too old (`old_codex_read`), under this generation.
@@ -164,6 +167,8 @@ fn Works::take(self : Works) -> Array[Work] {
 
 /// The actor's state.
 struct Updates {
+  // Where what loses nothing if ended runs, which a stop may leave (loose.pion); none in a test, which joins it with the rest.
+  mut loose : Option[Scope]
   logins : host_upkeep::MachineLogins
   data : String
   app : String
@@ -178,6 +183,10 @@ struct Updates {
   installed : String
   mut override_meta : Option[station_cli::OverrideMeta]
   items : Map[String, Item]
+  // What the process before read, shown until this one has read it (updates_known.pion).
+  known : UpdatesKnown
+  // What was asked of a runtime not read yet, until it is (`held_until_read`).
+  held_asks : Array[host_upkeep::UpdatesAsk]
   kinds : Array[String]
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
@@ -233,6 +242,8 @@ struct Updates {
   mut repaired : Option[(Int, String)]
   old_codex : OldCodexWaits
 }
+
+fn Updates::reads_in(self : Updates, s : Scope) -> Scope { self.loose.unwrap_or(s) }
 
 fn kind_name(kind : String) -> String {
   if kind == "station" { return "Station" }
@@ -382,7 +393,12 @@ fn Updates::progress_of(self : Updates, step : Option[String]) -> Option[host_up
 }
 
 /// What changed shown (the overview told once, `UpdatesDoor::show`).
-fn Updates::changed(self : Updates, w : World) -> Unit { self.door.show(self.lines(w)) }
+fn Updates::changed(self : Updates, w : World) -> Unit {
+  let read = self.lines(w)
+  let shown = self.shown_lines(w, read)
+  self.keep_known(shown)
+  self.door.show(read, shown=Some(shown))
+}
 
 fn Updates::set(self : Updates, w : World, kind : String, f : (Item) -> Unit) -> Unit {
   match self.items.get(kind) { Some(i) => f(i); None => () }

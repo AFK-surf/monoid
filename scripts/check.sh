@@ -451,7 +451,7 @@ plan_covers_ran=0
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -477,17 +477,20 @@ delegate=false
 if [ "$mode" = plan-linux ] || [ -n "${STILLFAIL_NO_PREP:-}" ]; then
   if [ "${STILLFAIL_CHECK_BASE_RUNS:-}" = true ]; then delegate=true; fi
 fi
+sleeps_base=""
+case "$mode" in
+  commit) sleeps_base="--base $against" ;;
+  push|full) sleeps_base="--base ${range%%..*}" ;;
+esac
+sleeps_main='^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
-  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'; then
+  if touches "$sleeps_main"; then
     # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
-    case "$mode" in
-      commit) sleeps_base="--base $against" ;;
-      push|full) sleeps_base="--base ${range%%..*}" ;;
-      *) sleeps_base="" ;;
-    esac
-    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
+    sleeps_filter=""
+    if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" = 1 ]; then sleeps_filter="--without-pion-unit"; fi
+    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base $sleeps_filter
   fi
   if touches '^(station/src|cloud/src)/|^scripts/timers\.ts$'; then
     # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
@@ -569,6 +572,13 @@ if part ts; then
   fi
   # (what reads code by TypeScript's parser: parser_gates, check-base's too)
   parser_gates
+  # Pion unit tests (*_test.pion) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
+  # whenever the full test-sleeps.ts gate above did not already cover them (plan, or check-base's sparse checkout).
+  if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 ] &&
+    touches '^pion/.+_test\.pion$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
+    { [ "$delegate" = true ] || ! touches "$sleeps_main"; }; then
+    step --inline "the tests' real waits only fall (pion unit tests)" node scripts/test-sleeps.ts --only-pion-unit $sleeps_base
+  fi
   # The share card's looks' files as the core fetches them, each its size and hash (scripts/share-looks.ts).
   if touches '^web/public/share-looks/|^scripts/share-looks\.ts$|^pion/client-core/packages/present/src/fonts_files\.pion$'; then
     step "the share card's looks' files" sh -c 'node scripts/share-looks.ts --self-test && node scripts/share-looks.ts --check'
@@ -586,6 +596,30 @@ if part ts; then
   step --inline "AGENTS.md paths and sizes" node scripts/agents-paths.ts
   if [ $tests_ran = 0 ] && touches '^scripts/agents-paths\.ts$|^test/agents-paths\.test\.ts$'; then
     step "AGENTS.md check's own test" node --test test/agents-paths.test.ts
+  fi
+  # Every test file has something that runs it, or a reason beside its name. Any change may take its runner away.
+  step --inline "every test file has a runner" node scripts/orphan-tests.ts
+  if [ $tests_ran = 0 ] && touches '^scripts/orphan-tests\.ts$|^test/orphan-tests\.test\.ts$'; then
+    step --inline "every test file has a runner: the check's own test" node --test test/orphan-tests.test.ts
+  fi
+  # Tests of a script or of sources read as text: Node or Python stdlib alone, no package install.
+  if touches '^pion/station-host/tests/run-node-http-blackbox(\.test)?\.mjs$|^pion/station-host/tests/e2e/blackbox-http-|^pion/station-host/e2e/blackbox-suites\.json$'; then
+    step --inline "the Pion station's black-box runner's own test" node --test pion/station-host/tests/run-node-http-blackbox.test.mjs
+  fi
+  if touches '^pion/station-host/(host_connects/src/chrome_screen_mic_hook\.pion|tests/browser_mic\.test\.mjs)$'; then
+    step --inline "the browser microphone's page hook" node --test pion/station-host/tests/browser_mic.test.mjs
+  fi
+  if touches '^client/i18n/catalog/.*/station\.refused\.json$|^pion/client-core/(packages/i18n/src/catalog_gen|test/refusal-matcher-fragments\.test\.mjs$)|^scripts/gen-pion-i18n\.mjs$'; then
+    step --inline "a station refusal's words are taken by no other matcher" node --test pion/client-core/test/refusal-matcher-fragments.test.mjs
+  fi
+  if touches '^station/src/api/routes/changed\.ts$|^pion/client-core/(packages/sync/src/sync_scheduler\.pion|test/parity-b6c1-sync\.test\.mjs)$'; then
+    step --inline "what the core asks of a station's changed rows" node --test pion/client-core/test/parity-b6c1-sync.test.mjs
+  fi
+  if touches '^pion/app/scripts/(bench-android\.sh|test_bench_android\.py)$'; then
+    step --inline "Android bench script's own test" python3 pion/app/scripts/test_bench_android.py
+  fi
+  if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
+    step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
@@ -612,6 +646,7 @@ if part ts; then
   # The Helper a person's programs share is replaced only by a newer version (scripts/helper-version.ts).
   if [ -n "${range:-}" ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/|^scripts/native\.ts$'; then step --inline "still.fail Helper: a change raises its version" node scripts/helper-version.ts "$range"; fi
   if [ $tests_ran = 0 ] && touches '^scripts/(helper-version|native)\.ts$|^test/helper-version\.test\.ts$|^station/native/helper/Info\.plist$'; then step --inline "still.fail Helper version guard test" node --test test/helper-version.test.ts; fi
+  if [ $tests_ran = 0 ] && touches '^scripts/helper-tests\.ts$|^test/helper-tests\.test\.ts$'; then step --inline "still.fail Helper tests' reader test" node --test test/helper-tests.test.ts; fi
   # The features not yet everyone's are one registry, the core's and the app's alike, each read where it decides and
   # none read once gone (shared/features.ts): any change may add or leave a branch on one.
   step --inline "features: one registry, no dead switch or branch left" node scripts/features-check.ts
@@ -699,6 +734,9 @@ if part ts; then
   # The Pion station's closed loop (G3) a merge check where what it runs changed, and pionc's CAS kept job by job.
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main|macos-pion-cache)\.yml$|^\.github/actions/pion-cas/'; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/((check|plan|with-timeout)\.sh|pipeline-closure\.rb)$|^test/station-ci-plan\.test\.ts$|^\.github/(workflows/pipeline\.yml$|actions/(natives|node|pion-cas|setup|setup-native-linux)/)'; then
+    step "CI: which changes to CI run the station's tests" node --test test/station-ci-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^pion/station-host/tests/ci-tap-suites\.(json|mjs)$|^test/pion-station-main-suites\.test\.ts$|^\.github/workflows/pion-station-main\.yml$'; then
     step "CI: Pion station test suites" node --test test/pion-station-main-suites.test.ts
@@ -1005,6 +1043,24 @@ if part ts; then
     # shellcheck disable=SC2086
     step --inline "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
   fi
+  # The apps' SQLite and the bounds that would show another one slower never move in one change (check-structure.mjs's
+  # rule 25 says which SQLite the apps run).
+  if touches '^pion/client-core/scripts/(check-structure|engine-bounds)\.mjs$'; then
+    case "$mode" in
+      commit) engine_base="--base $against --staged" ;;
+      push|full)
+        case "$range" in
+          *..*) engine_base="--base ${range%%..*} --tip ${range##*..}" ;;
+          *) engine_base="--base $range" ;;
+        esac
+        ;;
+      all) if git rev-parse -q --verify origin/main > /dev/null; then engine_base="--base origin/main"; else engine_base=""; fi ;;
+      *) engine_base="" ;;
+    esac
+    step --inline "client core: the engine-bounds check's own test" node pion/client-core/scripts/engine-bounds.mjs --self-test
+    # shellcheck disable=SC2086
+    [ -z "$engine_base" ] || step --inline "client core: no bound moved beside another SQLite" node pion/client-core/scripts/engine-bounds.mjs $engine_base
+  fi
   # The retired MoonBit compat package and transpiler names stay gone from every Pion workspace, not only those whose
   # own workflow runs pion/app/scripts/check-hygiene.sh (a pion/wasm_vm change once brought them back unseen). Git
   # quotes a non-ASCII path (core.quotePath), so the path may start with `"`.
@@ -1033,6 +1089,9 @@ if part ts; then
   # pion/client-core/scripts/gen-pion-shapes.mjs).
   if touches '^shared/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/present/src/shapes_gen\.pion$'; then
     step "pion client core shapes generated from the shared schema" node pion/client-core/scripts/gen-pion-shapes.mjs --check
+  fi
+  if [ $tests_ran = 0 ] && touches '^pion/client-core/scripts/gen-pion-shapes\.mjs$|^test/gen-pion-shapes\.test\.ts$'; then
+    step "pion client core shapes: what fails and how two additions merge" node --test test/gen-pion-shapes.test.ts
   fi
   # A push's words said on a device, tested by the client core from the vectors the web's worker is held to too.
   if touches '^client/i18n/push-notice-vectors\.json$|^pion/client-core/scripts/gen-push-vectors\.mjs$|^pion/client-core/packages/views/src/push_notice_vectors_test\.pion$'; then
@@ -1301,6 +1360,16 @@ if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHEC
   if [ $tests_ran = 0 ]; then
     step --inline "Pion station gaps test" node --test test/pion-station-gaps.test.ts
   fi
+fi
+
+# Host-only changes can skip check-linux and never run 8-shard check-station. Run the two refusal-code guards inline
+# (pure Node, no natives or node_modules) whenever non-test Pion/Node station sources, station refusal catalogs, or
+# the guard files themselves change.
+refusal_guard_paths='^pion/(station|station-main|station-host)/.*\.pion$|^station/src/.*\.ts$|^client/i18n/catalog/[^/]+/station(\.refused)?\.json$|^station/test/(refusal-codes\.test\.ts|pion-refusal-calls\.test\.ts|refusal-fixtures\.ts|fixtures/refusal-routes\.json)$|^scripts/check\.sh$'
+refusal_guard_but='_test\.pion$|_codec_gen\.pion$|(^|/)(i18n_catalog|catalog_gen[^/]*)\.pion$|^pion/(station|station-main|station-host)/(.*/)?(tests|integration|scripts)/|^station/src/.*\.test\.ts$'
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+   touches_but "$refusal_guard_paths" "$refusal_guard_but"; then
+  step --inline "station: refusal codes and Pion refusal calls" node --test --test-timeout=60000 station/test/refusal-codes.test.ts station/test/pion-refusal-calls.test.ts
 fi
 
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not

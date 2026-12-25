@@ -652,6 +652,8 @@ fn refuse_rig_plane_msg(msg : PlaneMessage) -> Unit {
     VerifyRigAdd(_, _, reply) => { let _ = reply.send(Some(false)) }
     TakeRigAdd(_, _, _, _, _, reply) => { let _ = reply.send(Err((503, "plane actor stopped"))) }
     RigAddRecovery(op) => refuse_rig_add_recovery(op)
+    SetRigRevokeSink(sink) => sink.close()
+    VerifyRigRevoke(_, _, _, _, _, _, reply) => { let _ = reply.send(Err((true, "station mesh stopped"))) }
     _ => ()
   }
 }

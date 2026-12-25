@@ -729,17 +729,6 @@ pub fn hub_inbox_record_rejection_seqs(
   })
 }
 
-/// Persists a deterministic refusal receipt and clears any pending row for `key.seq`.
-pub fn hub_inbox_record_rejection(
-  db : sql_db::Db,
-  key : HubInboxScope,
-  detail : String,
-  at : Int64,
-) -> Result[HubInboxTxResult, sql_db::SqlError] {
-  let (res, _) = hub_inbox_record_rejection_seqs(db, key, detail, at)?
-  Ok(res)
-}
-
 pub let HUB_INBOX_PRUNE_STALE_PENDING_SQL : String =
 "DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND (" +
 "  seq <= COALESCE((SELECT last_inbox_seq FROM hub_inbox_cursor WHERE hub_id = ?1 AND station_id = ?2), 0)" +
@@ -781,18 +770,6 @@ pub fn hub_inbox_prune_stale_pending(
     )?
     Ok(deleted)
   })
-}
-
-/// Records an unresolved transient failure for `key.seq` WITHOUT writing a receipt.
-/// Delegates to `hub_inbox_record_transient_if_unreceipted` so already-ACKed or already-receipted
-/// messages never re-create orphan `hub_inbox_pending` rows.
-pub fn hub_inbox_record_transient(
-  db : sql_db::Db,
-  key : HubInboxScope,
-  reason : String,
-  at : Int64,
-) -> Result[Bool, sql_db::SqlError] {
-  hub_inbox_record_transient_if_unreceipted(db, key, reason, at)
 }
 
 /// Loads all unresolved pending sequence numbers for `(hub_id, station_id)`.
@@ -890,26 +867,6 @@ pub fn hub_inbox_load_pending_ws_entries(
     let seq = row_i64(rows[i], "seq", 0L)
     if seq > 0L {
       out.push((seq, row_str(rows[i], "workspace_id", ""), row_str(rows[i], "msg_id", "")))
-    }
-  }
-  Ok(out)
-}
-
-/// Loads all unresolved pending `(seq, msg_id)` entries for `(hub_id, station_id)`.
-pub fn hub_inbox_load_pending_entries(
-  db : sql_db::Db,
-  hub_id : String,
-  station_id : String,
-) -> Result[Array[(Int64, String)], sql_db::SqlError] {
-  let rows = db.all(
-    "SELECT seq, msg_id FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 ORDER BY seq ASC",
-    [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
-  )?
-  let out : Array[(Int64, String)] = []
-  for i in 0..<rows.length() {
-    let seq = row_i64(rows[i], "seq", 0L)
-    if seq > 0L {
-      out.push((seq, row_str(rows[i], "msg_id", "")))
     }
   }
   Ok(out)

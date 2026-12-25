@@ -37,7 +37,7 @@ import "view"
 /// (compact_button_height), a finger's as ever; a Ghost one's words quiet till the hand is on it.
 /// The node.
 
-pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, loc~ : String = "") -> view::View {
+pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
   let tone = match tone { Some(v) => v, None => Tone::Plain }
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -49,7 +49,7 @@ pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit
   let wrap = match wrap { Some(v) => v, None => false }
   let compact = match compact { Some(v) => v, None => false }
 
-  button_by(loc=loc, parent, label, fn(_) { press() }, tone, busy, disabled, across, icon, card_words, default_on=default_on, on_night=on_night, done=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact)
+  button_by(loc=loc, parent, label, fn(_) { press() }, tone, busy, disabled, across, icon, card_words, default_on=default_on, on_night=on_night, done=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner)
 }
 
 ///|
@@ -66,7 +66,7 @@ pub fn button_opens_node(parent : view::View, label : () -> String, open : (view
 ///|
 /// button_node's button, `press` given the button itself as it is pressed.
 
-fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, loc~ : String = "") -> view::View {
+fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
   // (a stage in Comma's look is Comma's dialog, not the night: stage_comma_node)
   let on_night = match on_night { Some(x) => x && !comma_look_now(), None => false }
   let done = match done { Some(x) => x, None => fn() { false } }
@@ -91,7 +91,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
   let height = if in_back_bar {
     nav_pill_h()
   } else if wrap && !comma_look_set.untracked() {
-    2.0 * row_corner
+    match corner { Some(r) => 2.0 * r, None => 2.0 * row_corner }
   } else if compact {
     signals::untracked(compact_button_height)
   } else {
@@ -260,7 +260,8 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
     if !chrome {
-      v.radius(.Is(if comma_made { comma_corner } else if wrap { row_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui") |> ignore
+      let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
+      v.radius(.Is(if comma_made { comma_corner } else { own_r }), loc="src/controls/button_node.pion@ui") |> ignore
     }
     if glass_pill {
       glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore

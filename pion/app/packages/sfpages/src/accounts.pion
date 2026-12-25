@@ -462,7 +462,7 @@ fn plain_key(p : Option[codec::Json]) -> Bool {
 /// Whether its allowance has anything to show: windows, credits, or resets.
 fn has_quota(p : Option[codec::Json]) -> Bool {
   let q = settings::field(p, "quota")
-  (settings::text(q, "state") == "ok" && settings::items(q, "windows").length() > 0) || settings::text(q, "creditsText") != "" || settings::items(q, "resets").length() > 0
+  sfbase::has_quota(sfbase::profile_quota_of(q)) || settings::text(q, "creditsText") != "" || settings::items(q, "resets").length() > 0
 }
 
 ///|
@@ -2090,8 +2090,10 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
   // (each worked out once for each change of the account, what reads it woken only where it comes out otherwise)
   let quota_now = signals::computed(fn(_) { settings::field(p(), "quota") }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
   let quota = fn() { quota_now.get() }
-  let windows_now = signals::computed(fn(_) { settings::items(quota(), "windows") }, same=jsons_same, loc="src/sfpages/accounts.pion@stillfail")
+  let windows_now = signals::computed(fn(_) { sfbase::quota_windows(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let windows = fn() { windows_now.get() }
+  let age_now = signals::computed(fn(_) { sfbase::quota_age(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let age = fn() { age_now.get() }
   let credits_now = signals::computed(fn(_) { settings::text(quota(), "creditsText") }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let credits = fn() { credits_now.get() }
   let credits_note_now = signals::computed(fn(_) { if windows().length() == 0 { settings::opt_text(quota(), "detail").unwrap_or("") } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2132,6 +2134,17 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
     sf::group_node(sec, fn(g) {
       // (a show round it, not a pick of nothing: a structure's box that made nothing still takes a list's gap, the
       // card's first row 2 lower than its padding where no allowance is shown)
+      // What was last read of one that cannot be read now: its dials grey, how long ago under them.
+      g.show(at_once=true, fn() { age() != "" }, fn(x) {
+        sf::block_node(x, fn(bl) {
+          sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.pion@stillfail")
+          bl.box(fn(r) {
+            sf::style_node(r, fn() { pq_read_room() }, loc="src/sfpages/accounts.pion@stillfail")
+            sf::words_node(r, age, fn() { pq_read_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/accounts.pion@stillfail")
+      }, loc="src/sfpages/accounts.pion@stillfail")
       g.show(at_once=true, fn() { what() >= 0 }, fn(s) {
         s.pick(at_once=true, what, fn(x, w) {
           if w == 0 {

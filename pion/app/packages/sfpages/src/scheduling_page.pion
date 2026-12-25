@@ -263,11 +263,8 @@ pub fn scheduling_offered(stations : Array[codec::Json]) -> Bool {
 fn sched_connect_name_of(cv : Option[core_bus::TypedConnectsView], id : String) -> String {
   match cv {
     Some(view) => {
-      for row in view.items {
-        match row.connect {
-          Some(c) if c.id == id => return if c.name != "" { c.name } else { id }
-          _ => ()
-        }
+      for row in view.items.items {
+        if row.connect.id == id { return if row.connect.name != "" { row.connect.name } else { id } }
       }
       id
     }
@@ -431,7 +428,7 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
   let read = fn() { sched_of(here().workspace) }
   let connects_now = signals::computed(fn(_) {
     sfbase::connects_view_of((core.topic)("connects", collections::ordered_map_from_array([("scope", settings::str(here().workspace)), ("mine", codec::Json::False)])).get().value)
-  }, same=sfbase::opt_connects_same, loc="src/sfpages/scheduling_page.pion@stillfail")
+  }, same=sfbase::same_held, loc="src/sfpages/scheduling_page.pion@stillfail")
   let connects = fn() { connects_now.get() }
   let mode = fn() { sched_mode(read()) }
   let policy = fn() { sched_shown_policy(read()) }
@@ -587,6 +584,13 @@ fn sched_off_node(g : view::View, core : settings::Core, here : () -> settings::
 }
 
 ///|
+/// Whether the station the policy was read of takes a change from this person: one from before says nothing of it, and
+/// is asked.
+fn sched_can_edit(read : Option[codec::Json]) -> Bool {
+  match settings::field(read, "canEdit") { Some(codec::Json::False) => false; _ => true }
+}
+
+///|
 /// What turning the policy off comes to: in force, work goes back to the default; on trial, only the comparing ends.
 fn sched_off_note(mode : String) -> String {
   if mode == "shadow" { sf::t("web-pages.stations.scheduling.off.noteShadow") } else { sf::t("web-pages.stations.scheduling.off.note") }
@@ -726,7 +730,8 @@ fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings
         sched_now_node(n, core, here, got, on_retry)
       }, loc="src/sfpages/scheduling_page.pion@stillfail")
     }, loc="src/sfpages/scheduling_page.pion@stillfail")
-    g.show(fn() { (mode() == "enforce" || mode() == "shadow") && settings::manages(core, here()) == Some(true) }, fn(o) {
+    // (the station read says whether it would take it: one that says no would only refuse the press)
+    g.show(fn() { (mode() == "enforce" || mode() == "shadow") && settings::manages(core, here()) == Some(true) && sched_can_edit(sched.v.value.get()) }, fn(o) {
       sched_off_node(o, core, here, mode)
     }, loc="src/sfpages/scheduling_page.pion@stillfail")
   }, loc="src/sfpages/scheduling_page.pion@stillfail")

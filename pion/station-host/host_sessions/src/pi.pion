@@ -218,9 +218,9 @@ fn pi_exchange_on(
       BridgeRead::BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)
         if !p.opened {
-          return Err(bridge_open_failed(spec, input, stderr_tail.format("Pi disconnected before get_state reply", redact)))
+          return Err(bridge_open_failed(spec, input, stderr_tail.format("Pi" + LOST_STATE_ASKED, redact)))
         }
-        return Err(stderr_tail.format("Pi disconnected before the turn ended", redact))
+        return Err(stderr_tail.format("Pi" + LOST_AT_WORK, redact))
       }
       BridgeRead::BridgeNothing => ()
     }

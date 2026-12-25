@@ -1,5 +1,6 @@
 import "host_native"
 import "base_codec"
+import "builders_replica"
 import "host_connects"
 import "host_http"
 import "host_mesh"
@@ -10,16 +11,7 @@ import "station_mesh"
 import "station_store"
 import "station_sys"
 
-fn sanitize_path_segment(s : String) -> String {
-  let sb = StringBuilder()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
-    sb.write_byte((if ok { c } else { 95 }) as Byte)
-  }
-  let out = sb.to_string()
-  if out == "" || out == "." || out == ".." { "s" } else { out }
-}
+fn sanitize_path_segment(s : String) -> String { builders_replica::room_segment(s) }
 
 fn config_json_from_snapshot(data : String) -> base_codec::Json {
   match host_native::config_snapshot(data) {
@@ -421,6 +413,12 @@ fn handle_connect_inbound_in_db(
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~) }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
+  // (what a bot of this station posted is its agent's, kept and given to its thread as it was posted: the platform's
+  // copy of it, seen through another connect, is no message of its own, hub.ts `ownBotConnectIds`)
+  if is_own_bot(own_bots, ev.author) {
+    if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
+    return Ok(false)
+  }
   let ev = if !ev.from_bot && (ev.kind == "slack" || ev.kind == "feishu") && is_known_remote_bot(data, target_ws_str, ev.kind, ev.author) {
     host_connects::ConnectInboundEvent::{ ..ev, from_bot: true }
   } else {
@@ -1088,7 +1086,9 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
   }
   let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
   let now = clock_now_ms(w)
-  let _ = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let told : Array[base_codec::Json] = []
+  let kept = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    told.clear()
     let (existing_opt, create_surf) = find_workspace_thread_in_tx(
       t,
       resolved_surf,
@@ -1124,11 +1124,13 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
         proposal: None,
         at: now,
       }
-      let _ = station_store::insert_message_in_tx(t, msg)?
+      let (n, fresh) = station_store::insert_agent_message_in_tx(t, msg)?
+      if fresh { told.push(agent_post_change(msg, n)) }
     }
     Ok(())
   })
   wdb.close()
+  if kept.is_ok() { rows_to_actor(job.box, told) }
 }
 
 fn wx_session_failed_outcome(error : String) -> host_connects::WeixinSendOutcome {
@@ -1245,6 +1247,7 @@ fn persist_weixin_partial_outbound(
   match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
     Err(_) => 0L
     Ok(wdb) => {
+      let told : Array[base_codec::Json] = []
       let tx_res = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
         let msg = station_store::NewMessage::{
           thread: job.existing_tid,
@@ -1262,14 +1265,16 @@ fn persist_weixin_partial_outbound(
           proposal: None,
           at: now,
         }
-        let _ = station_store::insert_message_in_tx(t, msg)?
+        let (n, _) = station_store::insert_agent_message_in_tx(t, msg)?
+        told.clear()
+        told.push(agent_post_change(msg, n))
         bump_turn_progress_seq_in_tx(t, job.turn_id)
       })
       wdb.close()
       match tx_res {
         Ok(seq) => {
           // (what reached the platform, kept: its thread told to members' streams)
-          rows_to_actor(Some(job.box), [comma_thread_row(sql_db::int64_to_json(job.existing_tid))])
+          rows_to_actor(Some(job.box), told)
           seq
         }
         Err(_) => 0L
@@ -1417,7 +1422,16 @@ fn connect_post_answer(job : ConnectPostJob, body : base_codec::Json, committed_
         body
       } else { text_result(success,false) }
     }
-    None => body
+    None => match committed_opt {
+      // (what its agent had not read is the actor's to say, after it took in what the post recorded)
+      Some(c) if c.tid > 0L && c.n > 0L => {
+        notify_connect_post_committed(job, c, done_rep=None)
+        let said = PostSaid::{ session: job.session, tid: c.tid, n: c.n, rid: job.rid, text: c.text, done: job.done }
+        if job.box.send(Request::PostSaid(said)) { wake() } else { answer(job.rid, Ok(c.text), job.done) }
+        return
+      }
+      _ => body
+    }
   }
   let rpc = RpcResult::{
     jsonrpc: "2.0",
@@ -1499,6 +1513,8 @@ fn try_post_connect_async(
   on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
   held_id~ : String = "",
   active_turn_id~ : String = "",
+  // (run_changed.pion `posts_as`)
+  run_as~ : Option[String] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1567,11 +1583,7 @@ fn try_post_connect_async(
   let session_runtime = text_column(sess_row, "runtime")
   let session_model = text_column(sess_row, "model")
   let session_workspace = text_column(sess_row, "workspace")
-  let identity = base_codec::json_stringify(base_codec::json_obj([
-    ("model", sql_db::row_val(sess_row, "model")),
-    ("effort", sql_db::row_val(sess_row, "effort")),
-    ("runtime", sql_db::row_val(sess_row, "runtime")),
-  ]))
+  let identity = run_as.unwrap_or(run_identity(sql_db::row_val(sess_row, "model"), sql_db::row_val(sess_row, "effort"), sql_db::row_val(sess_row, "runtime")))
   let card_raw : Option[String] = match prop(args, "card") {
     Null => None
     v => match validate_and_serialize_card(v) {

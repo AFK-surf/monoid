@@ -1,5 +1,5 @@
 import "base_codec"
-import "crypto"
+import "builders_replica"
 import "sql_db"
 import "station_connects"
 import "host_runtime"
@@ -85,7 +85,7 @@ fn cmft_session_row(db : sql_db::Db, chat_key : String) -> Option[Map[String, ba
 
 /// `cmftSessionWorkspaceDir`: a dispatch's session's room, by a digest of its key.
 fn cmft_room(data : String, chat_key : String) -> String {
-  data + "/sessions/channel/c-" + crypto::sha256_hex(chat_key.to_bytes()).slice(0, 24) + "/workspace"
+  builders_replica::cmft_room_dir(data, chat_key) + "/workspace"
 }
 
 fn cmft_profiles_json(ps : Option[Array[String]]) -> base_codec::Json {
@@ -99,12 +99,14 @@ fn opt_json(v : Option[String]) -> base_codec::Json { match v { Some(s) => base_
 fn cmft_set_runtime(db : sql_db::Db, key : String, row : Map[String, base_codec::Json], p : CmftPick, effort : Option[String], now : Int64) -> Result[Unit, String] {
   let k = base_codec::json_str(key)
   let moved = p.runtime != text_column(row, "runtime")
+  let keep_ctx = !moved && p.model == optional(text_column(row, "model"))
+  let next_ctx = if keep_ctx { row_whole(row, "context") } else { None }
   let rsid = text_column(row, "runtime_session_id")
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if moved && rsid != "" { let _ = station_store::ran_in(t, key, rsid, optional(text_column(row, "profile")), now)? }
-    // (its Fast and context cap as they were, its speed and TUI let go of: cmft.ts `setSessionRuntime`)
-    let _ = station_store::set_session_runtime(t, key, p.runtime, p.profile, p.pinned, p.model, effort, row_flag(row, "fast"), row_whole(row, "context"), profiles=Some(p.profiles))?
-    if moved { let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1", [k])? }
+    // (its Fast as it was; context cap kept only when runtime and model stay the same, speed and TUI let go of: cmft.ts `setSessionRuntime`)
+    let _ = station_store::set_session_runtime(t, key, p.runtime, p.profile, p.pinned, p.model, effort, row_flag(row, "fast"), next_ctx, profiles=Some(p.profiles))?
+    if !keep_ctx { let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1", [k])? }
     Ok(())
   })
   match res { Ok(_) => Ok(()); Err(e) => Err(e.message) }
@@ -155,7 +157,11 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
       Err(_) => (false, true)
     }
   } else if next_model != cur_model || next_effort != cur_effort {
-    let _ = db.run_opened_view_session("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3", [opt_json(next_model), opt_json(next_effort), base_codec::json_str(key)], key, false)
+    if next_model != cur_model {
+      let _ = db.run_opened_view_session("UPDATE sessions SET model=?1,effort=?2,context=NULL,context_before=NULL WHERE key=?3", [opt_json(next_model), opt_json(next_effort), base_codec::json_str(key)], key, false)
+    } else {
+      let _ = db.run_opened_view_session("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3", [opt_json(next_model), opt_json(next_effort), base_codec::json_str(key)], key, false)
+    }
     (true, true)
   } else {
     (false, true)

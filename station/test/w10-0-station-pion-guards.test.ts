@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -373,9 +373,12 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   putIn(baseDir, "scripts/agents-paths.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/features-check.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/front-generation.ts", "process.exit(0);\n");
+  putIn(baseDir, "scripts/orphan-tests.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
   putIn(baseDir, "scripts/pion-station-gaps.ts", "process.exit(0);\n");
   putIn(baseDir, "test/pion-station-gaps.test.ts", "");
+  putIn(baseDir, "station/test/refusal-codes.test.ts", "");
+  putIn(baseDir, "station/test/pion-refusal-calls.test.ts", "");
   putIn(baseDir, "pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
 
   const gitBase = (...args: string[]) => execFileSync("git", args, { cwd: baseDir, encoding: "utf8" });
@@ -433,130 +436,99 @@ pub fn local_only() -> Unit {
 }
 `;
 
-  type GuardCase = {
-    rel?: string;
-    code: string;
-    verify: (res: { status: number; stdout: string; stderr: string }) => void;
-  };
-  const cases: GuardCase[] = [
-    {
-      code: cleanCode,
-      verify: (res) => assert.equal(res.status, 0, `expected clean code/comments/triggers/prose/multiline-loopback to pass:\n${res.stdout}\n${res.stderr}`),
-    },
-    // 1. Real effect::sleep_k without timer: fails; marked with `// timer:` on preceding or same line passes.
-    {
-      code: "pub fn poll() -> Unit {\n  effect::sleep_k(rt, 5000, k)\n}\n",
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "unmarked effect::sleep_k must fail check.sh");
-        assert.match(res.stdout + res.stderr, /no polling timers without timer:/);
-      },
-    },
-    {
-      code: "pub fn poll() -> Unit {\n  // timer: heartbeat\n  effect::sleep_k(rt, 5000, k)\n}\n",
-      verify: (res) => assert.equal(res.status, 0, `preceding-line timer: should pass:\n${res.stdout}\n${res.stderr}`),
-    },
+  // Each case: the code staged as a source of station_cli, and what check.sh says of it (null: passes).
+  const cases: [string, RegExp | null][] = [
+    [cleanCode, null],
+    // 1. Real effect::sleep_k without timer: fails; marked with `// timer:` on the preceding line passes.
+    ["pub fn poll() -> Unit {\n  effect::sleep_k(rt, 5000, k)\n}\n", /no polling timers without timer:/],
+    ["pub fn poll() -> Unit {\n  // timer: heartbeat\n  effect::sleep_k(rt, 5000, k)\n}\n", null],
     // 2. proc.run fails; unmarked shell_call_wait fails; marked sync: passes.
-    {
-      code: 'pub fn run_it() -> String { "proc.run" }\n',
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "proc.run must fail check.sh");
-        assert.match(res.stdout + res.stderr, /no proc\.run on main loop/);
-      },
-    },
-    {
-      code: 'pub fn blocking() -> Unit { shell_call_wait("fs.meta", "{}") }\n',
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "unmarked shell_call_wait must fail check.sh");
-        assert.match(res.stdout + res.stderr, /no unmarked blocking shell sync calls/);
-      },
-    },
-    {
-      code: 'pub fn blocking() -> Unit {\n  // sync: startup\n  shell_call_wait("fs.meta", "{}")\n}\n',
-      verify: (res) => assert.equal(res.status, 0, `marked sync should pass:\n${res.stdout}\n${res.stderr}`),
-    },
+    ['pub fn run_it() -> String { "proc.run" }\n', /no proc\.run on main loop/],
+    ['pub fn blocking() -> Unit { shell_call_wait("fs.meta", "{}") }\n', /no unmarked blocking shell sync calls/],
+    ['pub fn blocking() -> Unit {\n  // sync: startup\n  shell_call_wait("fs.meta", "{}")\n}\n', null],
     // 3. Raw SQLite transaction SQL (case-insensitive full statement) fails.
-    ...(['"BEGIN IMMEDIATE"', '"begin immediate"', '"END"', '"END TRANSACTION"', '"SAVEPOINT sp1"'] as const).map((tx): GuardCase => ({
-      code: `pub fn bad_tx() -> String { ${tx} }\n`,
-      verify: (res) => {
-        assert.notEqual(res.status, 0, `raw SQL ${tx} must fail check.sh`);
-        assert.match(res.stdout + res.stderr, /no raw SQLite transaction SQL/);
-      },
-    })),
-    // 4. Non-local listener with incidental `opts.path` OR `0.0.0.0` alongside `127.0.0.1` MUST be rejected!
-    {
-      code: "pub fn serve() -> Unit { tcp_listen(cfg.host, cfg.port, opts.path) }\n",
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "tcp_listen(cfg.host, cfg.port, opts.path) must fail check.sh");
-        assert.match(res.stdout + res.stderr, /listeners on this machine only/);
-      },
-    },
-    {
-      code: 'pub fn serve() -> Unit { tcp_listen(host_of("0.0.0.0", "127.0.0.1")) }\n',
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "tcp_listen containing 0.0.0.0 alongside 127.0.0.1 must fail check.sh");
-        assert.match(res.stdout + res.stderr, /listeners on this machine only/);
-      },
-    },
-    {
-      code: 'pub fn serve() -> Unit {\n  shell_call(\n    "tcp.listen",\n    "{ \\"host\\": \\"0.0.0.0\\" }"\n  )\n}\n',
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "multi-line tcp.listen with explicit host 0.0.0.0 must fail check.sh");
-        assert.match(res.stdout + res.stderr, /listeners on this machine only/);
-      },
-    },
-    {
-      code: "pub fn probe() -> Unit {\n  // listen: comments must NOT bypass local-only bind\n  udp_bind(cfg.addr, 0)\n}\n",
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "dynamic udp_bind(cfg.addr, 0) must fail even with a comment");
-        assert.match(res.stdout + res.stderr, /listeners on this machine only/);
-      },
-    },
-    {
-      code: 'pub fn tunnel() -> String { "cloudflared" }\n',
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "tunnel name must fail check.sh");
-        assert.match(res.stdout + res.stderr, /no tunnel into a station/);
-      },
-    },
-    // The retired-MoonBit gate runs for a change anywhere under pion/, a file Git names quoted (a non-ASCII path under
-    // core.quotePath) too: cli.pion stays at the base, so the quoted path is the only change under pion/.
-    {
-      rel: "pion/bench/检验.pion",
-      code: "// __mbt_v_3\n",
-      verify: (res) => {
-        assert.notEqual(res.status, 0, "a __mbt_ name in pion/bench/检验.pion must fail check.sh");
-        assert.match(res.stdout + res.stderr, /no mbt_compat or mbt2pion names anywhere under pion\/ \S* ?FAILED/);
-      },
-    },
+    ...['"BEGIN IMMEDIATE"', '"begin immediate"', '"END"', '"END TRANSACTION"', '"SAVEPOINT sp1"'].map(
+      (tx): [string, RegExp] => [`pub fn bad_tx() -> String { ${tx} }\n`, /no raw SQLite transaction SQL/],
+    ),
+    // 4. Non-local listener with incidental `opts.path` OR `0.0.0.0` alongside `127.0.0.1` MUST be rejected, a
+    //    comment never bypasses it.
+    ...[
+      "pub fn serve() -> Unit { tcp_listen(cfg.host, cfg.port, opts.path) }\n",
+      'pub fn serve() -> Unit { tcp_listen(host_of("0.0.0.0", "127.0.0.1")) }\n',
+      'pub fn serve() -> Unit {\n  shell_call(\n    "tcp.listen",\n    "{ \\"host\\": \\"0.0.0.0\\" }"\n  )\n}\n',
+      "pub fn probe() -> Unit {\n  // listen: comments must NOT bypass local-only bind\n  udp_bind(cfg.addr, 0)\n}\n",
+    ].map((code): [string, RegExp] => [code, /listeners on this machine only/]),
+    ['pub fn tunnel() -> String { "cloudflared" }\n', /no tunnel into a station/],
   ];
 
-  const workers = Math.max(1, Math.min(4, availableParallelism(), cases.length));
-  const checkEnv = { ...process.env, STILLFAIL_CHECK_PART: "ts" };
-  let nextIdx = 0;
-  await Promise.all(
-    Array.from({ length: workers }, async (_, w) => {
-      const wDir = join(dir, `w-${w}`);
-      cpSync(baseDir, wDir, { recursive: true });
-      while (true) {
-        const idx = nextIdx++;
-        if (idx >= cases.length) break;
-        const c = cases[idx]!;
-        const rel = c.rel ?? "pion/station-main/packages/station_cli/src/cli.pion";
-        if (c.rel) {
-          putIn(wDir, "pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
-          await runCmd(wDir, "git", ["add", "pion/station-main/packages/station_cli/src/cli.pion"]);
-        }
-        putIn(wDir, rel, c.code);
-        const addRes = await runCmd(wDir, "git", ["add", rel]);
-        assert.equal(addRes.status, 0, `git add ${rel} failed: ${addRes.stderr}`);
-        const res = await runCmd(wDir, "sh", ["scripts/check.sh", "commit"], checkEnv);
-        c.verify(res);
-        if (c.rel) {
-          await runCmd(wDir, "git", ["rm", "-qf", rel]);
-        }
-      }
-    }),
-  );
+  // Two copies of the base, checked at once. In the first, every allowed case is staged as a file of its own (must
+  // exit 0), then every refused case beside them (must exit non-zero, naming each refused file on its own line and no
+  // allowed one): 2 `sh scripts/check.sh commit` passes instead of one a case, each of which cold-starts some Node
+  // checks. In the second, only a file Git names quoted (a non-ASCII path under core.quotePath) changes under pion/
+  // (cli.pion stays at the base): the retired-MoonBit gate must still run and refuse it.
+  // (GITHUB_ACTIONS off: check.sh then says each violation as `path:line: …`, never as a workflow annotation.)
+  const checkEnv = {
+    ...process.env,
+    STILLFAIL_CHECK_PART: "ts",
+    NODE_COMPILE_CACHE: join(dir, "node-compile-cache"),
+    GITHUB_ACTIONS: "false",
+    GITHUB_STEP_SUMMARY: "",
+  };
+  mkdirSync(checkEnv.NODE_COMPILE_CACHE, { recursive: true });
+  const lane = (name: string) => {
+    const wDir = join(dir, name);
+    cpSync(baseDir, wDir, { recursive: true });
+    const stage = async (rel: string, code: string) => {
+      putIn(wDir, rel, code);
+      const addRes = await runCmd(wDir, "git", ["add", rel]);
+      assert.equal(addRes.status, 0, `git add ${rel} failed: ${addRes.stderr}`);
+    };
+    const check = () => runCmd(wDir, "sh", ["scripts/check.sh", "commit"], checkEnv);
+    return { stage, check };
+  };
+  const src = "pion/station-main/packages/station_cli/src";
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  const batches = async () => {
+    const r = lane("batches");
+    const allowed = cases.filter(([, refused]) => refused === null);
+    for (const [i, [code]] of allowed.entries()) await r.stage(i === 0 ? `${src}/cli.pion` : `${src}/allowed_${i}.pion`, code);
+    const cleanRes = await r.check();
+    assert.equal(cleanRes.status, 0, `expected clean code/comments/triggers/prose/multiline-loopback/marked cases to pass:\n${cleanRes.stdout}\n${cleanRes.stderr}`);
+
+    const refusedCases = cases.filter((c): c is [string, RegExp] => c[1] !== null);
+    const negFiles: { file: string; refused: RegExp }[] = [];
+    for (const [i, [code, refused]] of refusedCases.entries()) {
+      const file = `${src}/neg_${i}.pion`;
+      await r.stage(file, code);
+      negFiles.push({ file, refused });
+    }
+    const negRes = await r.check();
+    assert.notEqual(negRes.status, 0, "the refused cases must fail check.sh");
+    const out = negRes.stdout + negRes.stderr;
+    const lines = out.split(/\r?\n/);
+    for (const { file, refused } of negFiles) {
+      const hit = new RegExp(`(?:^|\\s)${escapeRe(file)}:\\d+:.*${refused.source}`);
+      assert.ok(lines.some((line) => hit.test(line)), `expected a violation for ${file} matching ${refused}\n${out}`);
+    }
+    const negViolations = lines.filter((line) => new RegExp(`^\\s*${escapeRe(src)}/neg_\\d+\\.pion:\\d+:`).test(line));
+    assert.equal(
+      negViolations.length,
+      negFiles.length,
+      `expected exactly ${negFiles.length} violations (one per refused file), got ${negViolations.length}:\n${negViolations.join("\n")}`,
+    );
+    assert.doesNotMatch(out, new RegExp(`${escapeRe(src)}/(?:cli|allowed_\\d+)\\.pion:\\d+:`), "no allowed case may be reported");
+  };
+
+  const quotedPath = async () => {
+    const r = lane("quoted");
+    await r.stage("pion/bench/检验.pion", "// __mbt_v_3\n");
+    const res = await r.check();
+    assert.notEqual(res.status, 0, "a __mbt_ name in pion/bench/检验.pion must fail check.sh");
+    assert.match(res.stdout + res.stderr, /no mbt_compat or mbt2pion names anywhere under pion\/ \S* ?FAILED/);
+  };
+
+  await Promise.all([batches(), quotedPath()]);
 });
 
 test("scripts/mesh-base.ts enforces Pion mesh_{wire,door,accept} isolation when present", (t) => {

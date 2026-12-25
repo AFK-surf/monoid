@@ -349,9 +349,9 @@ pub fn panel_popover_note_node(parent : view::View, words : () -> String, loc~ :
 /// holds, at its foot (in a drawer, panel_row_last_node's: its ground's foot corners concentric with the drawer's).
 /// `note_cut`: its label kept whole and its note taking the room left, at the row's end, cut short on one line where
 /// it has not the room (a value of any length beside a fixed name). `busy`: what it set going is on its way, a ring at
-/// its end meanwhile.
+/// its end meanwhile. While `disabled()`, at 55% and taking no press, in its place.
 
-pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, words_in? : Double, loc~ : String = "") -> Unit {
+pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, disabled? : () -> Bool, words_in? : Double, loc~ : String = "") -> Unit {
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let end = match end { Some(v) => v, None => "" }
@@ -363,7 +363,7 @@ pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> U
     None => None
   }
 
-  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut, made?=made, words_in?=words_in)
+  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut, made?=made, words_in?=words_in, disabled?=disabled)
 }
 
 ///|
@@ -395,13 +395,21 @@ pub fn panel_row_hover_color(_parent : view::View) -> () -> Int64 {
 /// A pressable panel row whose caller lays out its contents. The row owns its button semantics
 /// and draws the hover ink over its ground, including over pointer-only children such as quota
 /// chips. A list with a separate keyboard selection supplies its own rule for the highlight.
+/// While `disabled()`, at 55% and taking no press.
 
-pub fn panel_content_row_node(parent : view::View, label : () -> String, press : (view::View) -> Unit, content : (view::View) -> Unit, highlighted? : (view::View) -> Bool, loc~ : String = "") -> Unit {
+pub fn panel_content_row_node(parent : view::View, label : () -> String, press : (view::View) -> Unit, content : (view::View) -> Unit, highlighted? : (view::View) -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
   let highlighted = match highlighted { Some(v) => v, None => lit_in_node }
+  let off = match disabled { Some(v) => v, None => fn() { false } }
 
   let color = panel_row_hover_color(parent)
-  headless::button(made_for=loc, parent, label, press, fn(row, _) {
-    hover_ground_node(row, lit=Some(fn() { highlighted(row) }), color=color)
+  headless::button(made_for=loc, parent, label, press, disabled?=disabled, fn(row, _) {
+    hover_ground_node(row, on=fn() { !off() }, lit=Some(fn() { highlighted(row) }), color=color)
+    if disabled is Some(_) {
+      // (select_node's: lit, or gone quiet, where it stands)
+      let off_w = motion::NodeWay::new(if signals::untracked(off) { select_disabled_alpha } else { 1.0 })
+      row.reacts(off, at_start=false, fn(o) { off_w.go_ms(row, if o { select_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/panel_parts_node.pion@ui") })
+      row.alpha(.By(fn() { off_w.shown(row) }), loc="src/controls/panel_parts_node.pion@ui") |> ignore
+    }
     content(row)
   }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
@@ -414,7 +422,7 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
 /// as it is made. `last`: the last of what its panel holds (panel_row_node's).
 
 /// `words_in`: its words that far in from its column (a panel whose rows stand on a line of their own).
-fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, words_in? : Double, loc~ : String = "") -> Unit {
+fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, words_in? : Double, disabled? : () -> Bool, loc~ : String = "") -> Unit {
   let plain = match plain { Some(v) => v, None => false }
   let note_cut = match note_cut { Some(v) => v, None => false }
   let last = match last { Some(v) => v, None => fn() { false } }
@@ -635,7 +643,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     // The filter's roving highlight follows pointer moves or the keyboard selection.
     let hand = if point is Some(_) { lit_node(r) && !hovered_node(r) } else { lit_node(r) }
     hand || (lit() && pointer_rests())
-  })
+  }, disabled?=disabled)
 }
 
 ///|
@@ -677,7 +685,7 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
       .ink(.By(fn() {
         if chosen() {
           if in_overlay && t().dark {
-            ui::tree_theme().color(.Over(.AccentText, .A(.Fg, .O10)))
+            ui::tree_theme().color(.Over(.AccentText, .A(.Fg, .O40)))
           } else {
             t().p.accent_text
           }

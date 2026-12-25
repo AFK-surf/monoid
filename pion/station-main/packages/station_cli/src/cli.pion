@@ -38,6 +38,8 @@ pub struct CliHttpRequest {
   pub redirect : String
   // The most of an answer's body taken (None: what the port takes at most).
   pub max_bytes : Option[Int64]
+  // Whether a failure says why, for a person to read; else `<url>: network error`, which older cores read.
+  pub say_why : Bool
 }
 
 pub struct CliHttpResponse {
@@ -290,28 +292,6 @@ pub fn format_iso_utc(secs : Int64) -> String {
   ":" +
   pad2(second) +
   ".000Z"
-}
-
-fn pad3(n : Int) -> String {
-  if n < 10 {
-    "00" + n.to_string()
-  } else if n < 100 {
-    "0" + n.to_string()
-  } else {
-    n.to_string()
-  }
-}
-
-/// Format Unix milliseconds as ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SS.mmmZ`, matching `new Date(ms).toISOString()`).
-pub fn format_iso_utc_ms(ms : Int64) -> String {
-  let mut secs = ms / 1000L
-  let mut frac = ms % 1000L
-  if frac < 0L {
-    frac = frac + 1000L
-    secs = secs - 1L
-  }
-  let base = format_iso_utc(secs)
-  station_ops::ops_slice_str(base, 0, 20) + pad3(frac.to_int()) + "Z"
 }
 
 /// Format Unix seconds as `YYYY-MM-DD HH:MMZ` (matching `admin-cli.ts` `fmtTime`).

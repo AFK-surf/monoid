@@ -78,7 +78,7 @@ const RESETTABLE_API_BINDINGS = [
   "GRANT_SIGNING_JWK", "RELAY_URL", "STATUS_PAGES", "STATUS_REPO_ID",
   "CI_NATIVE_R2_ACCOUNT_ID", "CI_NATIVE_R2_SIGNER",
   "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT",
-  "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY",
+  "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY", "APNS_KEY_MORE",
   "GUESTS", "FORWARD_SECRET", "FORWARD_TO", "MOVING", "REVIEW_ACCOUNTS", "LOGIN_LIMIT_TIMES",
   "TEST_MAIL", "GCP_TELEMETRY",
 ] as const;
@@ -235,6 +235,8 @@ export async function harness(
     /** FCM_SERVICE_ACCOUNT_MORE: the other product's projects' accounts. */
     fcmMore?: string;
     apns?: string;
+    /** APNS_KEY_MORE: the other product's apps' keys. */
+    apnsMore?: string;
     /** "real": the machine's time instead of NOW_MS (dev.ts, which real stations sign in to). */
     clock?: "real";
     /** The grant key (its private JWK, kid "test-grant"): one made now unless given (dev.ts's RESUME keeps it). */
@@ -373,6 +375,7 @@ export async function harness(
         ...(options.fcm ? { FCM_SERVICE_ACCOUNT: options.fcm } : {}),
         ...(options.fcmMore ? { FCM_SERVICE_ACCOUNT_MORE: options.fcmMore } : {}),
         ...(options.apns ? { APNS_KEY: options.apns } : {}),
+        ...(options.apnsMore ? { APNS_KEY_MORE: options.apnsMore } : {}),
         ...(options.guests ? { GUESTS: JSON.stringify(options.guests) } : {}),
         ...(options.forwardSecret ? { FORWARD_SECRET: options.forwardSecret } : {}),
         ...(options.forwardTo ? { FORWARD_TO: options.forwardTo } : {}),
@@ -600,6 +603,7 @@ export async function harness(
     options.telemetry !== "real" &&
     !options.fcm &&
     !options.fcmMore &&
+    !options.apnsMore &&
     !options.statusRepoId,
   );
 
@@ -716,7 +720,7 @@ export async function harness(
   const fetchWorker = async (name: string, url: string, init?: RequestInit) => ((await mf.getWorker(name)) as unknown as { fetch(url: string, init?: RequestInit): Promise<Response> }).fetch(url, init);
   /** One of the API's Durable Objects, by its binding and name, with the test hooks test/worker.ts gives it. */
   // deno-lint-ignore no-explicit-any
-  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD" | "ORG_AUDIT" | "PAIRINGS", name: string): Promise<any> => {
+  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD" | "ORG_AUDIT" | "PAIRINGS" | "LOGINS", name: string): Promise<any> => {
     const namespace: any = await mf.getDurableObjectNamespace(binding, "api");
     return namespace.get(namespace.idFromName(name));
   };

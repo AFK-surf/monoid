@@ -1,0 +1,109 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+
+// A login's renewal and the station's stop. A refresh token is good once: from the moment its request goes out, an
+// answer not kept means the person has to sign in again. So a stop never cuts a renewal under way: what waits for its
+// answer, for a lock on the login's file or for the Keychain goes on until the new login is kept, for at most
+// `RENEWAL_STOP_MOST_MS` from when the station's stop began. That is under the 20 s in which the whole stop has to end
+// (host_main shutdown_watch.pion), or the process would be ended with the answer unread. A request's own limit (30 s)
+// is longer than that. No renewal begins once the stop began.
+let RENEWAL_STOP_MOST_MS : Int64 = 15000L
+
+// Whether the station's stop began, and when (monotonic, in microseconds). One for the process, as its stop is
+// (`STATION_RENEWALS`, told by host_main before the actors and pools are told to stop); a test gives its own.
+struct RenewalStop {
+  began : host_runtime::CancelToken
+  at_us : Mutex[Int64]
+}
+
+fn RenewalStop::new() -> RenewalStop { RenewalStop::{ began: host_runtime::CancelToken::new(), at_us: Mutex::new(0L) } }
+
+fn RenewalStop::begin(self : RenewalStop, at_us : Int64) -> Unit {
+  if host_runtime::cancelled(self.began) { return }
+  let _ = self.at_us.lock()
+  self.at_us.set(at_us)
+  self.at_us.unlock()
+  host_runtime::cancel(self.began)
+}
+
+// How long a renewal under way still has.
+fn RenewalStop::left_ms(self : RenewalStop, now_us : Int64) -> Int64 {
+  let at = self.at_us.lock()
+  self.at_us.unlock()
+  let left = RENEWAL_STOP_MOST_MS - (now_us - at) / 1000L
+  if left < 0L { 0L } else { left }
+}
+
+let STATION_RENEWALS : RenewalStop = RenewalStop::new()
+
+/// The station's stop began at `began_us`: no renewal of a login begins from now on.
+pub fn renewals_leave(began_us : Int64) -> Unit { STATION_RENEWALS.begin(began_us) }
+
+// One renewal: `token` is what each of its waits takes. Until its request goes out that ends with whoever asked for it
+// and with the station's stop; after it (`goes_out`) only with the time a stop leaves it.
+struct Renewal {
+  before : host_runtime::CancelToken
+  hold : host_runtime::CancelToken
+  // When its request went out (monotonic, in microseconds; 0: it did not).
+  out_us : Mutex[Int64]
+}
+
+fn Renewal::out_at(self : Renewal) -> Int64 {
+  let at = self.out_us.lock()
+  self.out_us.unlock()
+  at
+}
+
+fn Renewal::token(self : Renewal) -> host_runtime::CancelToken { if self.out_at() == 0L { self.before } else { self.hold } }
+
+// Said right before its request is sent: whether it may be.
+fn Renewal::goes_out(self : Renewal) -> Bool {
+  if host_runtime::cancelled(self.before) { return false }
+  self.went_out()
+  true
+}
+
+fn Renewal::went_out(self : Renewal) -> Unit {
+  let _ = self.out_us.lock()
+  self.out_us.set(clock_monotonic_us())
+  self.out_us.unlock()
+}
+
+// `run`, a renewal of a login of `runtime` that `stop` ends only while its request has not gone out.
+fn renewal_through[T](
+  w : World,
+  runtime : String,
+  stop : host_runtime::CancelToken,
+  run : (Renewal) -> T,
+  leaving~ : RenewalStop = STATION_RENEWALS,
+  given_up~ : (World, String, Int64) -> Unit = renewal_given_up,
+) -> T {
+  let r = Renewal::{ before: host_runtime::CancelToken::any(stop, leaving.began), hold: host_runtime::CancelToken::new(), out_us: Mutex::new(0L) }
+  let over = host_runtime::CancelToken::new()
+  let late = AtomicInt::new(0)
+  let ended : Channel[Unit] = Channel::new(1)
+  let got : Array[T] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      if host_runtime::wait_for_done(w, over, leaving.began) { return }
+      match ended.recv_timeout(leaving.left_ms(clock_monotonic_us())) { Ok(_) => return; Err(_) => () }
+      late.store(1)
+      host_runtime::cancel(r.hold)
+    })
+    got.push(run(r))
+    let _ = ended.send(())
+    host_runtime::cancel(over)
+  })
+  let out = r.out_at()
+  if late.load() == 1 && out > 0L { given_up(w, runtime, (clock_monotonic_us() - out) / 1000L) }
+  got[0]
+}
+
+// (never whose login it is, nor anything of it)
+fn renewal_given_up(w : World, runtime : String, waited_ms : Int64) -> Unit {
+  host_upkeep::station_log_warn(w, "accounts", "a login's renewal was given up as the station stops: it may need a new sign-in", [
+    ("runtime", base_codec::json_str(runtime)),
+    ("waitedMs", base_codec::json_int64(waited_ms)),
+  ])
+}

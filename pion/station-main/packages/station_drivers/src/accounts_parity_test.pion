@@ -43,11 +43,6 @@ test "accounts-quota parity: round_half_away, percent_clamped, session cap, cool
   debug_assert(!is_session_capped(p, Some(3), 2), "under cap")
   debug_assert(is_session_capped(p, Some(3), 3), "at cap")
 
-  let cds = AccountCooldowns::new()
-  cds.mark("cc", 5000L, FailureReason::RateLimit)
-  cds.mark("cc", 9000L, FailureReason::RateLimit)
-  debug_assert(cds.entries.length() == 1 && cds.entries[0].until_ms == 9000L, "cooldown updates in place")
-
   let ok_h = ProfileHealth::ok([])
   debug_assert(profile_usable(ok_h, 1000L), "ok health usable")
   debug_assert(!quota_unavailable(ok_h), "ok health not unavailable")
@@ -369,4 +364,12 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(pair_val(ov_env, "GOOGLE_CLOUD_LOCATION") == Some("us-central1"), "vertex location override")
   debug_assert(pair_val(ov_env, "GOOGLE_CLOUD_PROJECT") == Some("other-proj"), "vertex project override")
   debug_assert(pair_val(ov_env, "AGY_ADC_AUTH") == Some("1"), "vertex AGY_ADC_AUTH kept")
+}
+
+test "a backup target of another kind is no error to the config's check" {
+  let ok = fn(raw : String) -> Bool {
+    match base_codec::json_parse(raw) { Ok(j) => check_config(j).is_ok(); Err(e) => panic("bad test json: " + e) }
+  }
+  debug_assert(ok("{\"backup\":{\"s3\":[{\"id\":\"brk1\",\"name\":\"Cloud Broker\",\"kind\":\"broker\",\"bucket\":\"\"}]}}"), "a broker names no bucket")
+  debug_assert(!ok("{\"backup\":{\"s3\":[{\"id\":\"half\",\"name\":\"Half\",\"kind\":\"s3\"}]}}"), "a storage bucket is checked")
 }

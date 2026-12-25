@@ -16,6 +16,7 @@ host_mesh = { path = "../host_mesh" }
 base_codec = { path = "../../base/packages/base_codec" }
 wire = { path = "../../base/packages/wire" }
 js_json = { path = "../../station/packages/js_json" }
+host_shim = { path = "../../station/packages/host_shim" }
 station_common = { path = "../../station-main/packages/station_common" }
 station_connects = { path = "../../station-main/packages/station_connects" }
 station_ops = { path = "../../station-main/packages/station_ops" }
@@ -23,12 +24,8 @@ station_drivers = { path = "../../station-main/packages/station_drivers" }
 sql_db = { path = "../../station/packages/sql_db" }
 connects_proto = { path = "proto/connects_proto" }
 group_proto = { path = "proto/group_proto" }
-comma_proto = { path = "proto/comma_proto" }
 browser_proto = { path = "proto/browser_proto" }
 signin_proto = { path = "proto/signin_proto" }
-drive_io_proto = { path = "proto/drive_io_proto" }
-drive_transfer_proto = { path = "proto/drive_transfer_proto" }
-screens_proto = { path = "proto/screens_proto" }
 terminals_proto = { path = "proto/terminals_proto" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
@@ -43,7 +40,7 @@ proc = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c
 
 [link.linux]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
-libs = ["pthread", "util"]
+libs = ["pthread"]
 
 [link.macos]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]

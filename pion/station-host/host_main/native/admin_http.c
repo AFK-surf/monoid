@@ -14,6 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 // One request; `headers` are "name: value" lines; the body taken whole up to `most` bytes, its header lines into
 // `*head` (`*head_len`). NULL when it failed (`*code` 0) or `code` is NULL and the status is not 2xx.
@@ -54,10 +58,6 @@ void *host_cli_http(const char *url, const char *bearer, const char *body, int32
                     -1, 16 * 1024 * 1024, len, code, NULL, NULL);
   free(headers);
   return p;
-}
-
-void *host_admin_http(const char *url, const char *bearer, const char *body, int32_t *len) {
-  return host_cli_http(url, bearer, body, len, NULL);
 }
 
 // station_cli's requests (the update command): its method, headers, body, timeout, redirects, proxy and CA as it asks;
@@ -397,21 +397,6 @@ int host_fd_shutdown_write(int fd) {
   return shutdown(fd, SHUT_WR) == 0 ? 0 : -errno;
 }
 
-int host_unix_connect_err(const char *path) {
-  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (fd < 0) return -errno;
-  struct sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  size_t len = strlen(path);
-  if (len >= sizeof(addr.sun_path)) { close(fd); return -EINVAL; }
-  memcpy(addr.sun_path, path, len + 1);
-  int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
-  int err = rc == 0 ? 0 : -errno;
-  close(fd);
-  return err;
-}
-
 // Non-blocking, cancel-aware TCP connect to any host:port.
 // Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
 int host_tcp_connect_host(const char *host, int port, int cancel_fd, int timeout_ms) {
@@ -697,32 +682,6 @@ int host_fd_shutdown_write(int fd) {
   return WSAGetLastError() == WSAENOTCONN ? -ENOTCONN : -EIO;
 }
 
-static int admin_wsa_errno(int e) {
-  switch (e) {
-    case WSAECONNREFUSED: return ECONNREFUSED;
-    case WSAEACCES: return EACCES;
-    case WSAEINVAL: case WSAEFAULT: return EINVAL;
-    case WSAETIMEDOUT: return ETIMEDOUT;
-    case WSAEADDRNOTAVAIL: case WSAENETUNREACH: case WSAEHOSTUNREACH: return ENOENT;
-    default: return EIO;
-  }
-}
-
-int host_unix_connect_err(const char *path) {
-  if (!admin_wsa()) return -EIO;
-  SOCKET s = WSASocketW(AF_UNIX, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-  if (s == INVALID_SOCKET) return -admin_wsa_errno(WSAGetLastError());
-  struct sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  size_t len = strlen(path);
-  if (len >= sizeof(addr.sun_path)) { closesocket(s); return -EINVAL; }
-  memcpy(addr.sun_path, path, len + 1);
-  int err = connect(s, (struct sockaddr *)&addr, (int)sizeof(addr)) == 0 ? 0 : -admin_wsa_errno(WSAGetLastError());
-  closesocket(s);
-  return err;
-}
-
 // Non-blocking, cancel-aware TCP connect to any host:port.
 // Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
 int host_tcp_connect_host(const char *host, int port, int cancel_fd, int timeout_ms) {
@@ -863,4 +822,22 @@ int32_t host_boot_id(char *out, int32_t cap) {
   n = snprintf(out, cap, "uptime:%lld", (long long)time(NULL) - (long long)(GetTickCount64() / 1000));
 #endif
   return n > 0 && n < cap ? n : 0;
+}
+
+// `name` out of this process's environment, for the shell too.
+int host_forget_env(const char *name) {
+#ifdef _WIN32
+  return _putenv_s(name, "");
+#else
+  return unsetenv(name);
+#endif
+}
+
+// What this process says is written as it is, on Windows too, where the C library would end each line with CR LF.
+int host_say_as_written(void) {
+#ifdef _WIN32
+  return _setmode(_fileno(stdout), _O_BINARY) == -1 || _setmode(_fileno(stderr), _O_BINARY) == -1 ? -1 : 0;
+#else
+  return 0;
+#endif
 }

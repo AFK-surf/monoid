@@ -42,10 +42,9 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
     } else {
       Some(settings::Route::Scheduling)
     }
-    Option::Some(.Hub) =>
-    match settings::hub_of(sfbase::settings_core(src, w), w.id).value {
-      Some(codec::Json::Object(_)) | Option::None => Some(settings::Route::Hub)
-      _ => Option::None
+    Option::Some(.Hub) => {
+      let hub = settings::hub_of(sfbase::settings_core(src, w), w.id).value
+      if hub is Option::None || sfbase::hub_view_of(hub) is Some(_) { Some(settings::Route::Hub) } else { Option::None }
     }
     Option::Some(.Station(a)) => {
       let mut has_station = false
@@ -161,11 +160,11 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
     }
     "profiles" => {
       let list : (String, collections::OrderedMap[String, codec::Json]) = ("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))
+      let overview_ask = ("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))
       // (the overview, picked or by default, asked beside the list, never after its answer: whatever the list says
       // but none, the overview is the page, and none listed shows no page whatever the overview says)
       match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
         Option::Some(.ProfilesOverview) | Option::Some(.Profiles("")) | Option::None => {
-          let overview_ask = ("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))
           return sfbase::OpenReads::{ asks: [list, overview_ask], then: Option::None }
         }
         _ => ()
@@ -174,7 +173,7 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
         let all = settings::items(read(list), "items")
         let routes = collections::arr_map(all, fn(e) { profile_route(Some(e)) })
         // (none listed: no page; the overview, by default and where nothing listed is picked, with its pools)
-        let overview : sfbase::OpenReads = sfbase::OpenReads::{ asks: [("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))], then: Option::None }
+        let overview : sfbase::OpenReads = sfbase::OpenReads::{ asks: [overview_ask], then: Option::None }
         if all.length() == 0 {
           return Option::None
         }

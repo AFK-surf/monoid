@@ -612,11 +612,13 @@ fn typed_prune(most : Int) -> Unit {
   typed_heads.extend(rest)
 }
 
-/// Whether typed view `view` is of a sensitive topic (`vaultUses`, `vaultItems`, `stationPart` `machineLogins`/`logins`):
+/// Whether typed view `view` is of a sensitive topic (`linkRooms`, `vaultUses`, `vaultItems`, `stationPart` `machineLogins`/`logins`,
+/// `handover`):
 /// never kept past what holds it.
 fn typed_view_sensitive(view : core_bus::TypedView) -> Bool {
   match view {
-    core_bus::TypedView::VaultUses(_) | core_bus::TypedView::VaultItems(_) => true
+    core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::VaultItems(_) => true
+    core_bus::TypedView::Handover(_) => true
     core_bus::TypedView::StationPart(sp) => core_bus::typed_station_part_is_sensitive(sp)
     _ => false
   }
@@ -804,20 +806,15 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
         core_bus::TypedView::Chats(snap) => (bus_json_sized(snap.head, n), None)
         // (a job's output: its lines found by it, sfbase's job_output_of)
         core_bus::TypedView::JobLog(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::Handover(_) => (view_mark(), None)
+        core_bus::TypedView::LinkRooms(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::VaultUses(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::VaultItems(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Drive(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::UsageWorkload(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::UsageRecap(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::Usage(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::Connects(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::Connect(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::Fleet(_) | core_bus::TypedView::StationUpdates(_) | core_bus::TypedView::Presets(_) | core_bus::TypedView::Preset(_) | core_bus::TypedView::OtherPresets(_) | core_bus::TypedView::StationNet(_) | core_bus::TypedView::StationDiag(_) | core_bus::TypedView::Hub(_) | core_bus::TypedView::Doing(_) | core_bus::TypedView::Downloads(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) => (view_mark(), None)
         core_bus::TypedView::Station(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::StationPart(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::WsRecords(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::StationRecords(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Notices(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::StationMove(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::ChatThings(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Search(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::ChatSearch(snap) => (bus_json_sized(snap.head, n), None)
@@ -827,7 +824,6 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
         core_bus::TypedView::History(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Archive(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Changelog(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::ConnectCandidates(snap) => (bus_json_sized(snap.head, n), None)
         // (a chat's messages read into JSON only as they show: what they would have been counted, as the core says)
         core_bus::TypedView::Chat(snap) => {
           let h = chat_head_sized(frame, id, snap.head, n)

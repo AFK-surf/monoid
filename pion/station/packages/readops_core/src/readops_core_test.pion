@@ -285,11 +285,10 @@ test "readops_core: join_path Windows drive check uses UTF-16 code unit position
   assert(join_path("\\", "C:\\base", "😀:/x") == "C:\\base\\😀:/x")
 }
 
-test "readops_core: row_to_json and row_to_json_cols have deterministic column order" {
+test "readops_core: row_to_json_cols keeps the column order asked for" {
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("signature", base_codec::json_str("sig"))
   row.set("body", base_codec::json_str("b"))
-  assert(base_codec::json_stringify(row_to_json(row)) == "{\"body\":\"b\",\"signature\":\"sig\"}")
   assert(
     base_codec::json_stringify(row_to_json_cols(row, ["signature", "body"])) ==
     "{\"signature\":\"sig\",\"body\":\"b\"}",
@@ -484,41 +483,6 @@ test "readops_core: streaming digest_with matches canonical_with + cyrb53 across
   assert(key_text_with(base_codec::json_num(-0.0), test_fmt_num) == "0")
   assert(key_text_with(base_codec::json_num(9007199254740991.0), test_fmt_num) == "9007199254740991")
   assert(key_text_with(base_codec::json_num(1.5), test_fmt_num) == "1.5")
-}
-
-test "readops_core: to_message_row matches to_message" {
-  let m : Map[String, base_codec::Json] = Map::new()
-  m.set("thread", base_codec::json_int(7))
-  m.set("n", base_codec::json_int(42))
-  m.set("ts", base_codec::json_null())
-  m.set("author_kind", base_codec::json_str("agent"))
-  m.set("author", base_codec::json_str("chat:c-1"))
-  m.set("text", base_codec::json_str("hello"))
-  m.set("attachments", base_codec::json_null())
-  m.set("quotes", base_codec::json_null())
-  m.set("declared", base_codec::json_str("all_done"))
-  m.set("client", base_codec::json_str("cli-1"))
-  m.set("agent_identity", base_codec::json_str("{\"runtime\":\"claude\"}"))
-  m.set("created_at", base_codec::json_int(1000))
-  m.set("edited_at", base_codec::json_null())
-  m.set("letter", base_codec::json_null())
-  let row : Array[base_codec::Json] = [
-    base_codec::json_int(7),
-    base_codec::json_int(42),
-    base_codec::json_null(),
-    base_codec::json_str("agent"),
-    base_codec::json_str("chat:c-1"),
-    base_codec::json_str("hello"),
-    base_codec::json_null(),
-    base_codec::json_null(),
-    base_codec::json_str("all_done"),
-    base_codec::json_str("cli-1"),
-    base_codec::json_str("{\"runtime\":\"claude\"}"),
-    base_codec::json_int(1000),
-    base_codec::json_null(),
-    base_codec::json_null(),
-  ]
-  assert(base_codec::json_stringify(to_message_row(row)) == base_codec::json_stringify(to_message(m)))
 }
 
 test "readops_core: parse_gitdir_file, is_hex_oid, and loose_origin_up_to_date invariants" {

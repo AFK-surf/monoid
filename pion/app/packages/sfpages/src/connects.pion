@@ -17,46 +17,6 @@ import "view"
 // 连接). Adding is the new connect's dialog (new_connect.mbt); menus and asking first, the presenters. Made once as
 // nodes of the window's tree in every frame (page_node), what it shows bound to what the core says.
 
-fn empty_typed_connect() -> core_bus::TypedConnect {
-  core_bus::TypedConnect::{
-    id: "",
-    name: "",
-    team: Option::None,
-    bot_image: Option::None,
-    enabled: false,
-    kind: "",
-    mode: "",
-    require_mention: false,
-    bind: Option::None,
-    worker_bind_on: Option::None,
-    slack: Option::None,
-    feishu: Option::None,
-    weixin: Option::None,
-    telegram: Option::None,
-    group: Option::None,
-    connection: Option::None,
-    created_by: Option::None,
-    sessions: 0L,
-    session: Option::None,
-    starts_on: Option::None,
-    starts_on_stations: Option::None,
-    starts_on_auto: Option::None,
-    moves: Option::None,
-    hub_transfer_pending: Option::None,
-    status_text: "",
-    presence: "",
-    mode_text: "",
-    mode_short: "",
-    runtime_text: "",
-    run_text: "",
-    model_name: Option::None,
-    mode_words: Option::None,
-    mode_label: "",
-    mode_sentence: "",
-    place_text: "",
-  }
-}
-
 fn connect_rows_same(a : Array[core_bus::TypedConnectRow], b : Array[core_bus::TypedConnectRow]) -> Bool {
   if physical_equal(a, b) {
     return true
@@ -70,14 +30,6 @@ fn connect_rows_same(a : Array[core_bus::TypedConnectRow], b : Array[core_bus::T
     }
   }
   true
-}
-
-fn opt_connect_item_same(a : Option[core_bus::TypedConnect], b : Option[core_bus::TypedConnect]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
-    (Option::None, Option::None) => true
-    _ => false
-  }
 }
 
 fn waiting_apps_same(a : Array[(core_bus::TypedMadeSlackApp, codec::Json)], b : Array[(core_bus::TypedMadeSlackApp, codec::Json)]) -> Bool {
@@ -95,11 +47,11 @@ fn waiting_apps_same(a : Array[(core_bus::TypedMadeSlackApp, codec::Json)], b : 
   true
 }
 
-fn connect_wait_note(w : Option[core_bus::TypedConnectWait]) -> sf::WaitNote {
+fn connect_wait_note(w : Option[core_bus::TypedUsageWait]) -> sf::WaitNote {
   match w {
     Some(wait) => {
-      let failing : Array[String] = Array::with_capacity(wait.failing.length())
-      for f in wait.failing {
+      let failing : Array[String] = Array::with_capacity(wait.failing.items.length())
+      for f in wait.failing.items {
         failing.push(f.text)
       }
       sf::WaitNote::{ reading: wait.reading, text: "", failing: failing }
@@ -174,13 +126,13 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
     }
   }, same=jsons_same, loc="src/sfpages/connects.pion@stillfail")
   let stations = fn() { stations_now.get() }
-  let view_now = signals::computed(fn(_) { sfbase::connects_view_of(topic().value) }, same=sfbase::opt_connects_same, loc="src/sfpages/connects.pion@stillfail")
+  let view_now = signals::computed(fn(_) { sfbase::connects_view_of(topic().value) }, same=sfbase::same_held, loc="src/sfpages/connects.pion@stillfail")
   let view = fn() { view_now.get() }
   let shown_now = signals::computed(fn(_) {
     match view() {
       Some(cv) => {
         let out : Array[core_bus::TypedConnectRow] = []
-        for x in cv.items {
+        for x in cv.items.items {
           if only == "" || x.station == only {
             out.push(x)
           }
@@ -217,16 +169,15 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
     match view() {
       Some(cv) => {
         let out : Array[(core_bus::TypedMadeSlackApp, codec::Json)] = []
-        for x in cv.slack_apps {
+        for x in cv.slack_apps.items {
           if only != "" && x.station != only {
             continue
           }
-          guard x.app is Some(app) else { continue }
           let s = match station_of(x.station) {
             Some(s) => s
             Option::None => codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(x.station)), ("name", codec::Json::String(x.station_name))]; collections::ordered_map_from_array(pairs) }))
           }
-          out.push((app, s))
+          out.push((x.app, s))
         }
         out
       }
@@ -265,7 +216,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   let targets = fn() { targets_now.get() }
   let failing = fn() {
     match wait() {
-      Some(w) => w.failing.length() > 0
+      Some(w) => w.failing.items.length() > 0
       Option::None => false
     }
   }
@@ -443,10 +394,7 @@ fn connects_list_rows(shown : Array[core_bus::TypedConnectRow]) -> Array[(String
       }
     }
     let rows = out[at].1
-    let id = match x.connect {
-      Some(c) => c.id
-      Option::None => ""
-    }
+    let id = x.connect.id
     rows.push((if id != "" { id } else { "#" + rows.length().to_string() }, x))
   }
   out
@@ -458,7 +406,7 @@ fn connects_list_rows(shown : Array[core_bus::TypedConnectRow]) -> Array[(String
 struct ConnectPlace {
   address : String
   station_name : String
-  connect : Option[core_bus::TypedConnect]
+  connect : core_bus::TypedConnectBrief
   /// Its station is down: the connect as the stations up know it (the core's `offline`).
   offline : Bool
   piece : sf::CardPiece
@@ -474,7 +422,7 @@ impl Eq for ConnectPlace {
     a.piece == b.piece &&
     a.offline == b.offline &&
     a.prev_key == b.prev_key &&
-    opt_connect_item_same(a.connect, b.connect)
+    a.connect == b.connect
   }
 }
 
@@ -529,7 +477,7 @@ fn connects_row_block(b : view::View, core : settings::Core, only : String, plac
   let piece = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.piece }).unwrap_or(sf::CardPiece::CardWhole) }, loc="src/sfpages/connects.pion@stillfail")
   let prev_key = signals::computed(fn(_) { collections::opt_bind(held.get(), fn(p) { p.prev_key }) }, loc="src/sfpages/connects.pion@stillfail")
   let name = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.station_name }).unwrap_or("") }, loc="src/sfpages/connects.pion@stillfail")
-  let cv = signals::computed(fn(_) { collections::opt_bind(held.get(), fn(p) { p.connect }) }, same=opt_connect_item_same, loc="src/sfpages/connects.pion@stillfail")
+  let cv = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.connect }) }, same=fn(a, b) { a == b }, loc="src/sfpages/connects.pion@stillfail")
   let down = signals::computed(fn(_) { collections::opt_map(held.get(), fn(p) { p.offline }).unwrap_or(false) })
   // (as tall as its block, its piece of the card in it as tall: card_piece_node)
   b.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -545,14 +493,14 @@ fn connects_row_block(b : view::View, core : settings::Core, only : String, plac
 fn connects_sample_node(v : view::View, core : settings::Core, only : String, count : Int, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let name = sf::sample_words(4)
   let shown = collections::arr_map(collections::array_slice_clamp([8, 6, 10], 0, count), fn(n) {
-    core_bus::TypedConnect::{
-      ..empty_typed_connect(),
+    core_bus::TypedConnectBrief::of(core_bus::TypedConnect::{
+      ..core_bus::TypedConnect::none(),
       id: "sample" + n.to_string(),
       name: sf::sample_words(n),
       mode_short: sf::sample_words(3),
       mode_text: sf::sample_words(4),
       runtime_text: sf::sample_words(3),
-    }
+    })
   })
   let n = shown.length()
   v.each(fn() { collections::arr_makei(n, fn(i) { i }) }, fn(i) { i }, fn(row, i) {
@@ -601,11 +549,11 @@ fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core,
 ///   workspace, and right-aligned compact status (error/busy/offline text + dot, or online session count + green dot).
 /// - Line 2 (flush left under icon, no `·`): Slot 1 station mark + name (when `only == ""`), Slot 2 runtime + bound
 ///   model as separate nodes, Slot 3 wide owner (`row_end_facts_node`) + quiet modeShort (full modeText in `says`/`tips`).
-fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[codec::Json], cv : () -> Option[core_bus::TypedConnect], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
+fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[codec::Json], cv : () -> Option[core_bus::TypedConnectBrief], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
   let sample = match sample { Some(v) => v, None => false }
   let key = match key { Some(v) => v, None => "" }
 
-  let said = fn(of : (core_bus::TypedConnect) -> String) {
+  let said = fn(of : (core_bus::TypedConnectBrief) -> String) {
     let now = signals::computed(fn(_) {
       match cv() {
         Some(c) => of(c)
@@ -617,16 +565,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
   let id = said(fn(c) { c.id })
   let name = said(fn(c) { c.name })
   let runtime_text = said(fn(c) { c.runtime_text })
-  let model_text = said(fn(c) {
-    match c.bind {
-      Some(b) =>
-      match b.model {
-        Some(m) => c.model_name.unwrap_or(m)
-        Option::None => ""
-      }
-      Option::None => ""
-    }
-  })
+  let model_text = said(fn(c) { c.model_name.unwrap_or("") })
   let mode_text = said(fn(c) { c.mode_text })
   let mode_short = said(fn(c) { if c.mode_short != "" { c.mode_short } else { c.mode_text } })
   let kind = said(fn(c) { c.kind })

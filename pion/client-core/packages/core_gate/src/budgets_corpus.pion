@@ -1,6 +1,7 @@
 // The real-size fixture interns repeated subtrees. Walk the declared schema
 // independently from the values so absent collections cannot pass unnoticed.
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "views"
@@ -99,6 +100,8 @@ fn ba_change_limit(name : String) -> Int {
     "notices/card" => 16
     "longJobs/job" => 16
     "resources/sample" => 8
+    // (made whole each time, as the views `core_bus::is_view_topic` names are)
+    "profilesOverview/down" => 8
     "connects mine/down" => 8
     _ => 4
   }
@@ -411,6 +414,8 @@ fn budget_decoration(g : Budgets, world : World) -> Result[Unit, String] {
   ba_same_keys(ba_keys(first),ba_keys(asked),"first")?
   for f in fields(first) {
     let name = f.0
+    // (made as a struct, never put to a shape: its shape is held by `sync`'s and `present`'s own tests)
+    if core_bus::is_view_topic(j_s(ba_get(asked,name),"topic")) { continue }
     let ty = j_get(j_get(c,"types"),name)
     let once = ba_output(name,ty,ba_restore(j_get(c,"shapes"),ty,values[ba_int(f.1)]))?
     ba_shape(c,name,once)?
@@ -435,7 +440,7 @@ fn budget_decoration(g : Budgets, world : World) -> Result[Unit, String] {
   for span in ["d7","h6"] {
     let v = present::model_caches(addresses,fn(st : String) -> base_codec::Json { pace.get(st).unwrap_or(base_codec::Json::Null) },BA_NOW,span,"zh")
     let ty = js("ModelCacheView")
-    let once = ba_output(span,ty,v)?
+    let once = ba_output(span,ty,decoded(core_bus::view_text(core_bus::TypedView::ModelCache(v)).1)?)?
     let rows = ba_arr(once,"rows")
     ensure(rows.length() == 12 && j_i(once,"hidden") == 14-rows.length(),span)?
     let mut trends = 0

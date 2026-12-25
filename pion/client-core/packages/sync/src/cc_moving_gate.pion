@@ -168,7 +168,7 @@ fn ClientCore::moving_asked_shown(self : ClientCore, station : String, part : ba
     None => ()
   }
   let listed = named(asked.to)
-  let to = if listed != "" && listed != asked.to { listed } else if asked.to.length() > 12 { asked.to.slice(0, 12) } else { asked.to }
+  let to = if listed != "" && listed != asked.to { listed } else { present::unlisted_station_told(asked.to, lang) }
   Some(views::moving_asked(to, check == "offline", lang, checking=check == "checking"))
 }
 
@@ -319,6 +319,11 @@ fn ClientCore::light_move_gate(self : ClientCore, id : Int64, name : String, par
   if name != "move.start" || cj_string(params, "files") != Some("without") { return None }
   match self.choose_overview(cj_string(params, "station").unwrap_or("")) {
     Some(ov) if store::station_has_capability(ov, "lightMove") => None
+    // (never read, so its version is not known: it was never reached, which is what is said)
+    None => {
+      let st = cj_string(params, "station").unwrap_or("")
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]) }))
+    }
     _ => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "light_move_unknown", message: i18n::tr(self.lang, "core-logic.looks.moving.lightUnknown", []) }))
   }
 }

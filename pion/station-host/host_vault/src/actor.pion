@@ -30,6 +30,9 @@ pub struct VaultHandover {
   reset_gens : Mutex[Map[String, Int64]]
   // Optional fresh snapshot of kept `person-chains.json` for Rule 0 succession descendant checks (P0-B, Send-safe).
   chains_json : Mutex[Array[String]]
+  // Certificates kept whose waiting saves could not be sealed to them (the store busy), and what wakes their retry.
+  reboxes : Mutex[Map[String, ReboxLater]]
+  rebox_wake : Channel[Bool]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> VaultHandover {
@@ -54,6 +57,8 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
     pool: Mutex::new(Map::new()),
     reset_gens: Mutex::new(Map::new()),
     chains_json: Mutex::new([""]),
+    reboxes: Mutex::new(Map::new()),
+    rebox_wake: Channel::new(1),
   }
 }
 
@@ -92,7 +97,7 @@ pub fn VaultActor::uses(self : VaultActor, q : UsesQuery, token : host_runtime::
   }
   let result : Channel[VaultReply] = Channel::new(1)
   if !self.reads.send(Read::{
-    query: q, cancel: token, result: ReplyTo::Direct(result)
+    query: q, cancel: token, result: result
   }) {
     return reply(499, "vault stopped")
   }
@@ -109,7 +114,7 @@ fn VaultActor::prepare_pending(self : VaultActor, ws : String, locked : Bool) ->
   let _ = self.reads.send(Read::{
     query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
     cancel: self.stop,
-    result: ReplyTo::Direct(Channel::new(1)),
+    result: Channel::new(1),
   })
 }
 
@@ -124,7 +129,7 @@ fn VaultActor::prepare_pending_wait(self : VaultActor, ws : String, locked : Boo
   if !self.reads.send(Read::{
     query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
     cancel: token,
-    result: ReplyTo::Direct(ch),
+    result: ch,
   }) {
     return Err("cancelled")
   }
@@ -150,7 +155,7 @@ fn VaultActor::flush_pending_start(self : VaultActor) -> Unit {
   let _ = self.reads.send(Read::{
     query: UsesQuery::{ workspace: "", email: "", vault: "__record_start__", limit: 0 },
     cancel: self.stop,
-    result: ReplyTo::Direct(Channel::new(1)),
+    result: Channel::new(1),
   })
 }
 
@@ -176,6 +181,11 @@ fn VaultHandover::try_legacy_copy(self : VaultHandover, db : sql_db::Db, retire 
   Ok(())
 }
 
+// The station's data directory, whose `stillfail.db` is `path`.
+fn data_of(path : String) -> String {
+  if path.ends_with("/stillfail.db") { path.slice(0, path.length() - 13) } else { "" }
+}
+
 fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, queue : Channel[String], done_box : host_runtime::Mailbox[PrepareDone], ready : Channel[Bool]) -> Unit {
   let db = match if sql_db::file_id_of(path).is_some() { sql_db::Db::attach(path, wait_ms=2000) } else { sql_db::Db::create(path, wait_ms=2000) } {
     Ok(db) => db
@@ -190,6 +200,8 @@ fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, 
     // Hot startup may overlap the previous host's WAL writer. Probe after
     // readiness and retry a busy upgrade on the next preparation request.
     let _ = handover.try_legacy_copy(db, previous_gone)
+    let data = data_of(path)
+    let mut named = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { settle_plain_names(db, data) }).is_ok()
     let mut checked_triggers = match has_legacy_lookup_triggers(db) {
       Ok(false) => true
       Ok(true) => db.tx(upgrade_lookup_triggers).is_ok()
@@ -211,6 +223,7 @@ fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, 
         continue
       }
       if handover.legacy_copied.load() == 0 { let _ = handover.try_legacy_copy(db, previous_gone) }
+      if !named { named = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { settle_plain_names(db, data) }).is_ok() }
       if handover.has_pending_start() { let _ = handover.flush_pending_start(db) }
       if !checked_triggers {
         match db.tx(upgrade_lookup_triggers) {
@@ -557,10 +570,11 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
             browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0),
             handover,
           }
-          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })
+          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop); actor.retry_reboxes(w) })
           started.store(1)
           run(actor)
           actor.wake_previous_waiters(false)
+          handover.rebox_wake.close()
         }
         host_runtime::cancel(stop)
       })

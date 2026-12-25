@@ -18,14 +18,21 @@ fn contrast_wrong(at : String, faults : Array[String]) -> Option[String] {
 }
 
 ///|
-test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme" {
+/// Each `corners_parts`-th screen from `part` (corners_check), in the dark theme: one test for all was 81 s of one core.
+fn contrast_dark_check(part : Int) -> Unit {
+  if part < 0 || part >= corners_parts {
+    panic("contrast_dark_check: part \{part} of \{corners_parts}")
+  }
   let wrong : Array[String] = []
   for win in corner_windows {
     // (a Windows window's colours are a Mac's: its corners are what differ)
     if win.0.ends_with("-win") {
       continue
     }
-    for mode in corner_modes {
+    for i, mode in corner_modes {
+      if (i % corners_parts) != part {
+        continue
+      }
       match contrast_wrong("\{win.0}-dark \{mode}", screen_in(mode, win, "zh", dark=true, loc="src/sfapp/contrast_wbtest.mbt:29:53-29:90@stillfail").contrast_faults()) {
         Some(w) => wrong.push(w)
         Option::None => ()
@@ -35,4 +42,84 @@ test "contrast: every screen in every window draws its words, icons and what has
   if wrong.length() > 0 {
     panic("abort: fail at contrast_wbtest.mbt:36: " + wrong.join("\n"))
   }
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 1 of 16" {
+  contrast_dark_check(0)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 2 of 16" {
+  contrast_dark_check(1)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 3 of 16" {
+  contrast_dark_check(2)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 4 of 16" {
+  contrast_dark_check(3)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 5 of 16" {
+  contrast_dark_check(4)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 6 of 16" {
+  contrast_dark_check(5)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 7 of 16" {
+  contrast_dark_check(6)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 8 of 16" {
+  contrast_dark_check(7)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 9 of 16" {
+  contrast_dark_check(8)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 10 of 16" {
+  contrast_dark_check(9)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 11 of 16" {
+  contrast_dark_check(10)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 12 of 16" {
+  contrast_dark_check(11)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 13 of 16" {
+  contrast_dark_check(12)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 14 of 16" {
+  contrast_dark_check(13)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 15 of 16" {
+  contrast_dark_check(14)
+}
+
+///|
+test "contrast: every screen in every window draws its words, icons and what has nothing in it to be read and seen, in the dark theme, part 16 of 16" {
+  contrast_dark_check(15)
 }

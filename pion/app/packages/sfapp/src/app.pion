@@ -635,7 +635,7 @@ fn view_in(c : ui::Ctx, src : sfbase::Source) -> Unit {
     state if (match state { AppIs::Starting | AppIs::Failed => true, _ => false }) => splash_said(src, state)
     // (signed out, or signed in at the landing: the ways in's nodes, entry_tree.mbt)
     // (signed out, or signed in at the landing: the ways in's nodes, entry_tree.mbt)
-    .SignedOut => entry_said()
+    .SignedOut | .Carrying => entry_said()
     .SignedIn if shell_is(src, c.window_size().0) is ShellIs::Landing => entry_said()
     // (signed in, its workspaces still read or failing to be: the splash's nodes)
     // (signed in, its workspaces still read or failing to be: the splash's nodes)
@@ -740,6 +740,7 @@ fn shell_over(c : ui::Ctx, src : sfbase::Source, shell : ShellIs) -> Unit {
 enum AppIs {
   Failed
   SignedOut
+  Carrying
   SignedIn
   Starting
 }
@@ -756,6 +757,8 @@ fn stack_by_finger() -> Bool {
 fn app_is(src : sfbase::Source) -> AppIs {
   match (src.topic("accounts", collections::ordered_map_new()).get().value, (src.fatal)()) {
     (_, Some(_)) => AppIs::Failed
+    // (come from still.fail with its account: before the sign-in page, and before this device's own space)
+    _ if !(sfbase::handover_page(src) is .Hidden) => AppIs::Carrying
     // (nobody signed in: this device's own space opens, where there may be one: sfbase's local_space)
     (Some(Array(list)), _) if list.length() == 0 => if sfbase::local_space_waits() { AppIs::Starting } else { .SignedOut }
     (Some(Array(_)), _) => .SignedIn
@@ -790,7 +793,7 @@ fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
   }
   match app_is(src) {
     AppIs::Failed | AppIs::Starting => sfbase::Shown::Starting
-    .SignedOut => sfbase::Shown::SignIn
+    .SignedOut | .Carrying => sfbase::Shown::SignIn
     .SignedIn =>
     match shell_is(src, width) {
       .Stacked | .Taped | .Paned => sfbase::Shown::Shows(sfbase::app.nav.top())
@@ -1073,6 +1076,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (a browser's tab: the workspace it kept in view from the start, before anything reads the workspace in view;
     // sfbase's tab_workspace_begin)
     sfbase::tab_workspace_begin()
+    // (before anything opens a link: whose failure Android says late)
+    sfbase::monoid_ways_watch()
+    sfbase::handover_begin()
   }
   // (how it looks and what it is set in, told first of all, before any page of nodes is made: app_looks_told; its shell
   // as its own width lays it out, each window's)
@@ -1171,6 +1177,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   host_reacts(root, wid, fn() { sfpages::local_new_account(src) }, fn(account) { sfpages::local_new_account_made(src, account) })
   host_reacts(root, wid, fn() { sfbase::local_join_due(src) }, fn(due) { if due is Some(d) { sfbase::local_join(src, d) } })
   host_reacts(root, wid, fn() { (ui::window_focused_id() >= 0 && sfbase::local_join_reach(src), sfbase::local_join_doing()) }, fn(now) { sfbase::local_join_again(now.0, now.1) })
+  // (each says nothing in the other product, or where this version or its host cannot)
+  host_reacts(root, wid, fn() { sfbase::handover_looks(src) }, sfbase::handover_look)
+  host_reacts(root, wid, fn() { sfbase::handover_finished(src) }, fn(id) { sfbase::handover_finish(src, id) })
+  host_reacts(root, wid, fn() { sfbase::handover_gives(src) }, sfbase::handover_gives_tell)
+  host_reacts(root, wid, fn() { sfbase::handover_moved(src) }, fn(id) { sfbase::handover_moved_step(src, id) })
+  host_reacts(root, wid, sfbase::handover_heard, fn(_) { sfbase::handover_take_heard(src) })
   if sfbase::activity_supported() {
     host_reacts(root, wid, fn() {
       match app_is(src) {
@@ -1255,6 +1267,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       settings::feature_from(p, "cmdQuote"),
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
+      settings::feature_from(p, "monoidLink"),
       (settings::feature_from(p, "agentClickModel"), cm, p is Some(_) && !settings::flag(p, "newcomer")),
     )
   }, fn(_) {
@@ -1276,6 +1289,22 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
+  // (the built-in monoid.link switch turned off: its page left in each window's own stack)
+  root.reacts(fn() { sfbase::monoid_link_feature.get() }, fn(on) { if !on { sfbase::monoid_link_pages_left() } })
+  // (forward Monoid account switches or sign-out ONLY while monoid.link is enabled)
+  let link_as : signals::Ref[String] = signals::ref_new("")
+  host_reacts(root, wid, fn() {
+    if sfbase::monoid_link_available() {
+      sfbase::monoid_link_account_snapshot(src, was=link_as.v)
+    } else {
+      ("", "", "")
+    }
+  }, fn(snap) {
+    link_as.v = snap.0
+    if sfbase::monoid_link_available() {
+      sfbase::monoid_link_account_changed(snap.0, snap.1, snap.2)
+    }
+  })
   // (the window's keys as the core's prefs keep them on this device, changed as they are: settings' keymap.mbt;
   // capture this window's id at tree build time so recording in another window never blanks this window's keymap)
   let tree_wid = ui::current_window_id()
@@ -1379,7 +1408,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       if ws == "" {
         return false
       }
-      if first_shown.get() || (match app_is(src) { .SignedOut | AppIs::Failed => true, _ => false }) || landing_now(src) {
+      if first_shown.get() || (match app_is(src) { .SignedOut | .Carrying | AppIs::Failed => true, _ => false }) || landing_now(src) {
         return true
       }
       match sfbase::workspace_in_view(src).0 {
@@ -1534,7 +1563,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
   }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
   // what a write said, over all of it, in every state and shell (sfbase's toasts_node)
-  sfbase::toasts_node(root, fn() { toast_bottom_now(root, src) }) |> ignore
+  let toast_tall = signals::signal(0.0)
+  sfbase::toasts_node(root, fn() { toast_bottom_now(root, src, toast_tall.get()) }, tall=toast_tall) |> ignore
   // what a finger hides as it drags a field's caret or what is picked, shown larger over all of it, signed in or not
   // (the library's loupe_node: a switch's knob held's glass)
   sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
@@ -1621,6 +1651,14 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         sfbase::note_list_query_pref("", "", "")
         sfbase::kept_left_invalidate_global()
         signed_out_tree(v, src)
+      }
+      // still.fail's account to go on with: a page of its own, nothing of the app kept or let go of for it
+      .Carrying => {
+        first_page_timing.v = Option::None
+        first_was_hidden.set(false)
+        launch_intro_spend()
+        first_shown_at.v = -1.0
+        entry_tree(v, fn(body) { sfpages::carry_account_node(body, src) |> ignore })
       }
       .SignedIn => {
         // where the app is, put in the history's entry now as the stack or the workspace in view changes, at that
@@ -2028,7 +2066,8 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       }
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
     // (at the notification center's end no composer is under it: at the window's foot, clear of what the page offers)
-    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src) } }) |> ignore
+    let toast_tall = signals::signal(0.0)
+    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src, toast_tall.get()) } }, tall=toast_tall) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
@@ -2163,6 +2202,14 @@ pub fn go_place(at : Double, place : String, sets : Array[Array[String]], cur : 
 /// there (`kept`: sfbase's nav_root_kept), or let go and made anew (not `kept`: what a test compares a page kept with,
 /// bar_places_kept_test.mbt).
 pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur : Int, kept : Bool) -> Unit {
+  // (the built-in plugin's page takes the whole window, the bar gone with it: opened over the place shown, as a page is,
+  // so that the way back is under it and the swipe from the edge draws it off; at the root nothing would follow)
+  if place == "monoid-link" {
+    if sfbase::app.nav.top() != .Place(place) {
+      sfbase::open_page(.Place(place))
+    }
+    return
+  }
   let from = match place_of(sfbase::app.nav.top()) {
     Some(p) => p
     Option::None => ""
@@ -2239,8 +2286,9 @@ fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Co
 ///|
 /// How far over what the system's bars leave of the window's foot the toast is, for the window's tree's (toast's,
 /// followed): the wide frame's 24; the narrow one's over the bar's room, but for a settings page pushed with nothing at
-/// its foot (no bar, toolbar or composer there: a chat's, a new chat's or a web page's keep theirs), 24 too.
-fn toast_bottom_now(v : view::View, src : sfbase::Source) -> Double {
+/// its foot (no bar, toolbar or composer there: a chat's, a new chat's or a web page's keep theirs), 24 too. A toast
+/// `tall` high.
+fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> Double {
   let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
   // (over the system's bars at the window's foot: the toaster keeps clear of them itself, View::clear)
   let foot_free = if wide {
@@ -2259,12 +2307,11 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source) -> Double {
   } else {
     bar_room_for(v.window_w())
   }
-  let offer = sfbase::viewer_offer_toast_bottom(v.tree_id())
-  if offer > base {
-    offer
-  } else {
-    base
-  }
+  // (over a card or bottom offer it would lie on with something to press, without pushing its top into the top safe area)
+  let (top_safe, _, foot_safe, _) = v.clear()
+  let foot = v.window_h() - foot_safe
+  let top_min = dmath::max(top_safe + ui::Space::px(.S2), 0.0)
+  foot - sfbase::toast_over_cards(v.tree_id(), foot - base, tall, top_min)
 }
 
 ///|
@@ -3491,7 +3538,7 @@ fn root_splash_node(root : view::View, src : sfbase::Source) -> Unit {
     match app_is(src) {
       AppIs::Starting => RootSplashMode::SplashStarting
       AppIs::Failed => RootSplashMode::SplashFailed
-      .SignedOut => RootSplashMode::SplashOff
+      .SignedOut | .Carrying => RootSplashMode::SplashOff
       .SignedIn => {
         if ui::windows_here() && workspace_held_now(src, 0) is Some(_) {
           return RootSplashMode::SplashOff

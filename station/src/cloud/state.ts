@@ -17,6 +17,7 @@ import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
 import { PersonChains, isRetiredChain, subOf as personSubOf } from "../mesh/person-chains.ts";
+import type { RigWait } from "../mesh/rig-gate.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
 import { type VaultsHeld, lockOffSafeRoots, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
@@ -743,6 +744,20 @@ export class Cloud {
   toolCalls: ((request: unknown) => Promise<unknown>) | null = null;
   /// Runs an allowlisted org_rpc request that came over the presence socket (accounts/org-rpc.ts), while the mesh is up.
   orgRpcCalls: ((frame: { method: string; params?: unknown; actor?: unknown }) => Promise<{ status: number; body: unknown }>) | null = null;
+  /// Sends a JSON frame over the active still.fail cloud presence socket while open; null when disconnected or non-stillfail.
+  presenceSend: ((frame: unknown) => boolean) | null = null;
+  /// Station-A sender hook for `rig_revoke.put` / `rig_revoke.put.ack` over the still.fail presence socket.
+  rigRevokeSender: {
+    onOpen: (send: (frame: unknown) => boolean) => void;
+    onClose: () => void;
+    onAck: (frame: any) => void;
+  } | null = null;
+  /// Rig-side receiver hook for `rig_revoke.sync`, `rig_revoke`, and `rig_revoke.batch` over the still.fail presence socket.
+  rigRevokeReceiver: {
+    onOpen: (send: (frame: unknown) => boolean) => void;
+    onClose: () => void;
+    onFrame: (frame: any, send: (frame: unknown) => boolean) => void;
+  } | null = null;
   /// The workspace's lock, once pinned (null: none, the control plane is trusted as before). Its state null: lock.json
   /// is broken, nobody is admitted.
   lock: KeptLock | null;
@@ -769,6 +784,9 @@ export class Cloud {
   /// Which of a locked workspace's rigs its person signed for (rigs/adds.ts sets it): until then none of them is
   /// taken, the control plane's word counting for nothing there.
   rigVouched: (workspace: string, rig: Rig) => boolean = () => false;
+  /// What a rig of `workspace` must have before anything under a grant goes to it (rigs/module.ts sets it): null when
+  /// nothing waits for it, else resolved once it got there, rejected with why nothing may be sent.
+  rigFirst: (workspace: string, rig: string, wait: RigWait) => Promise<void> | null = () => null;
   /// The plane's chain of a workspace this station joined and pins no lock of (`leftOut` "unpinned"), where that chain
   /// moved: what this station may come to keep once the state the logs and bodies make names it (mesh/moved-pin.ts),
   /// never by the plane's word alone (cloud/presence.ts `takeFromPlane`). By workspace; let go once pinned.
@@ -1966,6 +1984,20 @@ export class Cloud {
   isRigOnly(): boolean {
     const all = this.memberships();
     return all.length > 0 && all.every((m) => m.rig !== undefined);
+  }
+
+  /// Every workspace this station is in as a full station, its home one first, those it takes no members of now too
+  /// (`leftOut`), as cloud.json says; none once removed. Whether it left one goes by this, never by `fullMemberships`.
+  joinedWorkspaces(): string[] {
+    const home = this.home();
+    if (home === null) return [];
+    return [...new Set([home, ...(this.state?.joined ?? []).flatMap((j) => (j.rig === undefined ? [j.workspace] : []))])];
+  }
+
+  /// The same, null while it is not known: no cloud.json, none that can be reached, or one that names no workspace (one
+  /// that does not read leaves the state as it was, `reload`). Nothing kept of a workspace is let go of by that.
+  knownWorkspaces(): string[] | null {
+    return this.state === null || (!this.state.workspace && !this.removed()) ? null : this.joinedWorkspaces();
   }
 
   /// The full (non-rig) workspaces this station is in.

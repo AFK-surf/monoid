@@ -9,18 +9,8 @@ fn wp_used_windows(ws : Array[base_codec::Json], scoped : Array[base_codec::Json
   let all = ws.copy()
   for w in scoped { all.push(w) }
   let marks = views::window_marks_for(all, lang)
-  let order : Array[Int] = []
-  for i in 0..<all.length() {
-    order.push(i)
-    let mut j = i
-    while j > 0 && marks[order[j - 1]].1 > marks[i].1 {
-      order[j] = order[j - 1]
-      j -= 1
-    }
-    order[j] = i
-  }
   let out : Array[base_codec::Json] = Array::with_capacity(all.length())
-  for i in order {
+  for i in views::window_order(marks) {
     let w = all[i]
     let (left, level) = pt_left_level(cj_num(w, "usedPercent").unwrap_or(0.0))
     let fields : Array[(String, base_codec::Json)] = Array::with_capacity(8)
@@ -100,6 +90,13 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
       _ => wp_plain_windows(present_times(windows, c))
     }
     fields.push(("windows", value))
+  }
+  // (what was last read of one that cannot be read now: said of now as the row is read, `quota_row_last_said`)
+  let last = cj_at(q, "last")
+  if cj_is_obj(last) {
+    let kept = wp_picked(last, ["checkedAt"])
+    kept.push(("windows", wp_used_windows(cj_arr(last, "windows"), cj_arr(last, "scoped"), c.lang)))
+    fields.push(("last", base_codec::json_obj(kept)))
   }
   base_codec::json_obj(fields)
 }

@@ -947,7 +947,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     return make_station_op(params, "POST", "/move/resume", Some(base_codec::json_obj([])), OpEffect::Move)
   }
   if op == "move.stop" {
-    return make_station_op(params, "POST", "/move/stop", Some(base_codec::json_obj([])), OpEffect::Move)
+    return make_station_op(params, "POST", "/move/stop", Some(p_pick(params, ["item"])), OpEffect::Move)
   }
   if op == "station.restart" {
     return make_station_op(params, "POST", "/station/restart", None, OpEffect::Overview)
@@ -1040,7 +1040,7 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
   if op.starts_with("chat.") || op.starts_with("chats.") {
     return ops_chat_request(op, params)
   }
-  if op.starts_with("org.") || op.starts_with("workspace.") || op.starts_with("invitation.") || op.starts_with("loginSession.") || op.starts_with("account.") {
+  if op.starts_with("org.") || op.starts_with("workspace.") || op.starts_with("invitation.") || op.starts_with("loginSession.") || op.starts_with("account.") || op == "auth.identityToken" {
     return ops_cloud_request(op, params)
   }
   if op.starts_with("preset.") || op.starts_with("file.") || op.starts_with("link.") || op.starts_with("widget.") ||

@@ -225,7 +225,7 @@ test "pc index to profiles window keeps external pool account online, handles re
   ppa_must(!ppa_bool(borrow_row1, "usable") && ppa_bool(borrow_row1, "look"), "normal borrow with missing host must remain offline")
   let borrow_state = present::cj_at(borrow_row1, "state")
   ppa_must(ppa_text(borrow_state, "tone") == "red", "normal borrow offline tone must be red")
-  ppa_must(ppa_text(borrow_state, "text").contains("misshost"), "normal borrow offline names missing host prefix")
+  ppa_must(ppa_text(borrow_state, "text").contains("另一台 station") && !ppa_text(borrow_state, "text").contains("misshost"), "normal borrow offline says another station, never its id")
 
   // 2) Pool account transitions to reachable=false: truly offline, names poolName (not short host id), attention increments.
   let pool_down = ppa_sub_profile("p-pool", "Pool Claude", "lin@example.com", Some(ppa_pool_share("sh-pool-1", pool_host, "AFK Pool", false)))

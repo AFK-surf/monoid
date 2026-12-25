@@ -137,6 +137,7 @@ fn OchCore::frames(self : OchCore, id : Int) -> Int {
 fn OchCore::value(self : OchCore, topic : protocol::Topic) -> base_codec::Json {
   match self.core.evaluate_view_topic(99L, topic) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => bgs_json(core_bus::view_text(v).1)
     _ => panic("overview counts held: no value of " + topic.name)
   }
 }
@@ -409,13 +410,13 @@ test "overview counts held: the fleet counts running agents of the chats' rows, 
   let o = och_open("acct-och-fleet")
   let fleet = och_topic("fleet", [("scope", CH_WS)])
   let before = match o.core.evaluate_view_topic(98L, fleet) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(base_codec::json_get(v, "chats").unwrap_or(base_codec::Json::Null))
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Fleet(v))) => v.chats.to_string()
     _ => "none"
   }
   och_patch(o.core, [("counts", och_counts(3, 7, 0))])
   o.turns()
   let after = match o.core.evaluate_view_topic(98L, fleet) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(base_codec::json_get(v, "chats").unwrap_or(base_codec::Json::Null))
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Fleet(v))) => v.chats.to_string()
     _ => "none"
   }
   och_must(before == after, "the fleet's running chats as they were: " + before + " then " + after)

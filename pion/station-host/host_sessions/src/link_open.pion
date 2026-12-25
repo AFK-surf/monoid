@@ -1,0 +1,297 @@
+/// A session opened for a monoid.link room (`/link/rooms`): made ready before the person's link is used, entered with
+/// the invite their app gives, or cancelled. An existing session is never put in a room: there is no way to ask it.
+
+import "base_codec"
+import "crypto"
+import "host_http"
+import "host_link"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+/// How long an opening waits for its accounts to be checked again, and how many are.
+let LINK_CHECK_MS : Int64 = 75000L
+let LINK_CHECKS_MOST : Int = 4
+let LINK_WAITERS_MOST : Int = 8
+
+struct LinkChecking {
+  asks : Array[host_mesh::MemberAsk]
+  // The accounts not heard of yet.
+  left : Map[String, Bool]
+  due : Int64
+}
+
+/// What `open_local` is asked beside an ordinary chat's opening: the account must be one that runs now, or once others
+/// make room, and the room's file is kept before the chat is.
+struct LinkOpening {
+  key : String
+  // The accounts were checked again for this opening already.
+  checked : Bool
+  mut queued : Bool
+  // The accounts to check again before this can be said.
+  recheck : Array[String]
+  keep : () -> Bool
+}
+
+/// `name`: the AI an account's reason is about.
+fn link_refused(what : String, name~ : String = "") -> host_http::Reply {
+  let (status, key, text) = match what {
+    "none" => (404, "station.refused.link.none", "nothing is prepared under this request")
+    "over" => (409, "station.refused.link.over", "this chat is no longer connected to its room")
+    "entered" => (409, "station.refused.link.entered", "the room was entered already")
+    "invite" => (410, "station.refused.link.invite", "this invite cannot be used; make another")
+    "network" => (502, "station.refused.link.network", "the room's server was not reached; try again with the same invite")
+    "login" => (400, "station.refused.link.login", "no account that runs this is signed in")
+    "quota" => (400, "station.refused.link.quota", "every account that runs this is out of quota")
+    "check" => (400, "station.refused.link.check", "no account that runs this passes its check")
+    "program" => (400, "station.refused.link.program", "the program that runs this is not installed on this station")
+    _ => (503, "station.refused.link.busy", "the station is busy; try again shortly")
+  }
+  coded(status, text, key, args=if name == "" { [] } else { [("name", base_codec::json_str(name))] })
+}
+
+fn link_person(v : host_mesh::Viewer) -> String { if v.email != "" { v.email } else { v.sub } }
+
+fn LinkRooms::find(self : LinkRooms, ws : String, person : String, request : String) -> Option[LinkRoom] {
+  for key in self.rooms.keys() {
+    let r = self.rooms[key]
+    if r.request == request && r.person == person && r.workspace == ws { return Some(r) }
+  }
+  None
+}
+
+/// The chat `room`'s session is, and its title now.
+fn link_thread(db : sql_db::Db, key : String) -> (Int64, String) {
+  match db.first("SELECT id,title FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => (int_column(r, "id"), text_column(r, "title"))
+    _ => (0L, "")
+  }
+}
+
+fn link_room_reply(db : sql_db::Db, room : LinkRoom) -> host_http::Reply {
+  let (id, title) = link_thread(db, room.session)
+  reply(200, base_codec::json_stringify(base_codec::json_obj([
+    ("request", base_codec::json_str(room.request)),
+    ("session", base_codec::json_str(room.session)),
+    ("thread", base_codec::json_obj([("id", sql_db::int64_to_json(id))])),
+    ("title", base_codec::json_str(title)),
+    ("state", base_codec::json_str(host_link::standing_word(room.stands))),
+    ("queued", base_codec::json_bool(room.queued)),
+  ])))
+}
+
+fn link_list(db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer) -> host_http::Reply {
+  let person = link_person(viewer)
+  let out : Array[base_codec::Json] = []
+  for key in owner.link.rooms.keys() {
+    let r = owner.link.rooms[key]
+    if r.workspace != viewer.workspace || !session_seen(db, viewer, key, here=true) { continue }
+    let (id, _) = link_thread(db, key)
+    let f = [
+      ("session", base_codec::json_str(key)),
+      ("thread", base_codec::json_obj([("id", sql_db::int64_to_json(id))])),
+      ("role", base_codec::json_str(if r.inviter { "inviter" } else { "guest" })),
+      ("task", base_codec::json_str(r.task)),
+      ("state", base_codec::json_str(host_link::standing_word(r.stands))),
+      ("reason", base_codec::json_str(host_link::standing_reason(r.stands))),
+      ("at", sql_db::int64_to_json(r.at)),
+      ("channel", base_codec::json_str(r.channel)),
+    ]
+    // (what its agent tells its person is told to nobody else, a colleague who sees the chat neither)
+    if r.person == person {
+      f.push(("request", base_codec::json_str(r.request)))
+      match r.status { Some(s) => match s.to_json() { Some(j) => f.push(("status", j)); None => () }; None => () }
+    }
+    out.push(base_codec::json_obj(f))
+  }
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("rooms", base_codec::json_arr(out))])))
+}
+
+fn link_request_ok(s : String) -> Bool {
+  if s.length() < 8 || s.length() > 64 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45) { return false }
+  }
+  true
+}
+
+/// `POST /link/rooms`. None: answered once its accounts were checked again. `open` opens the chat (`open_local` with this
+/// opening); `check` asks for a profile to be checked again, false where it cannot be asked now.
+fn link_prepare(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, checked : Bool, now_ms : Int64, open : (host_mesh::MemberAsk, String, LinkOpening) -> host_http::Reply, check : (String) -> Bool) -> Option[host_http::Reply] {
+  let body = ask.json()
+  let ws = ask.viewer.workspace
+  let person = link_person(ask.viewer)
+  let request = field(body, "request").trim()
+  if !link_request_ok(request) { return Some(said(400, "invalid request")) }
+  let inviter = match field(body, "role") { "inviter" => true; "guest" => false; _ => return Some(said(400, "invalid role")) }
+  // (what the room's own card and log take: a name left out is no empty one)
+  let task = field(body, "task")
+  if !host_link::task_ok(task) { return Some(said(400, "invalid task")) }
+  let inviter_name = match prop(body, "inviterName") {
+    Str(s) if host_link::name_ok(s) => s
+    _ => return Some(said(400, "invalid inviterName"))
+  }
+  let session = match prop(body, "session") { Obj(fs) => fs; _ => return Some(said(400, "invalid session")) }
+  match owner.link.find(ws, person, request) {
+    Some(r) => return Some(if r.out().is_some() { link_refused("over") } else { link_room_reply(db, r) })
+    None => ()
+  }
+  let place = ws + "\u{0}" + person + "\u{0}" + request
+  match owner.link.checking.get(place) {
+    Some(c) => {
+      if c.asks.length() >= LINK_WAITERS_MOST { return Some(link_refused("busy")) }
+      c.asks.push(ask)
+      return None
+    }
+    None => ()
+  }
+  if owner.link.start.is_none() || owner.link.live() >= LINK_ROOMS_MOST { return Some(link_refused("busy")) }
+  let lang = ask_lang(ask)
+  let title = host_link::title_words(lang, inviter, inviter_name, task)
+  let runtime = field(prop(body, "session"), "runtime").trim()
+  // (its own number each time: a chat deleted as never used is another than the one made after it)
+  let client_key = match station_sys::random_hex(8) { Ok(s) => "link:" + request + ":" + s; Err(_) => return Some(link_refused("busy")) }
+  let fields : Array[(String, base_codec::Json)] = [("title", base_codec::json_str(title)), ("clientKey", base_codec::json_str(client_key))]
+  for f in session { if f.0 != "title" && f.0 != "clientKey" && f.0 != "cwd" { fields.push(f) } }
+  let key = "chat:" + client_key_id(Some(ws), person, client_key)
+  let saved = match link_new_saved(key, request, person, ws, lang, task, inviter_name, title, inviter, prop(body, "again") is Bool(true), runtime_title_of(runtime), now_ms) {
+    Some(s) => s
+    None => return Some(link_refused("busy"))
+  }
+  let opening = LinkOpening::{ key, checked, queued: false, recheck: [], keep: fn() -> Bool { saved.keep(owner.data) } }
+  let r = open(ask, base_codec::json_stringify(base_codec::json_obj(fields)), opening)
+  if r.status != 200 {
+    host_link::forget_saved(owner.data, key)
+    if opening.recheck.length() == 0 { return Some(r) }
+    let left : Map[String, Bool] = Map::new()
+    for id in opening.recheck { if left.length() < LINK_CHECKS_MOST && check(id) { left.set(id, true) } }
+    if left.length() == 0 { return Some(link_refused("busy")) }
+    owner.link.checking.set(place, LinkChecking::{ asks: [ask], left, due: owner.mono_ms() + LINK_CHECK_MS })
+    return None
+  }
+  let room = link_room_of(saved, host_link::Standing::Prepared, now_ms, opening.queued)
+  owner.link.rooms.set(key, room)
+  let _ = owner.link.open_line(room, owner.stop)
+  told_link(owner, room)
+  Some(link_room_reply(db, room))
+}
+
+fn link_new_saved(key : String, request : String, person : String, ws : String, lang : String, task : String, inviter_name : String, title : String, inviter : Bool, again : Bool, label : String, now_ms : Int64) -> Option[host_link::Saved] {
+  let random = fn(n : Int) -> Option[Bytes] { match station_sys::random_bytes(n) { Ok(b) if b.length() == n => Some(b); _ => None } }
+  let (sign_seed, box_secret, id) = match (random(32), random(32), random(16)) { (Some(a), Some(b), Some(c)) => (a, b, c); _ => return None }
+  Some(host_link::Saved::new(
+    session=key, request~, person~, workspace=ws, lang~, task~, inviter_name~, title~, inviter~, again~, label~, now_ms~,
+    agent_id=host_link::uuid_of(id), sign_seed~, box_secret~,
+  ))
+}
+
+/// The account a room's chat begins on, judged now where an ordinary chat's first turn would say it cannot run. One
+/// full of sessions is no reason: the first turn waits its turn. One whose check failed is checked again first.
+fn link_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : Option[String], runtime : String, model : Option[String], wanted : Array[String], now_ms : Int64, opening : LinkOpening, uncapped : () -> Result[station_drivers::Profile, String]) -> Result[station_drivers::Profile, host_http::Reply] {
+  let ai = runtime_title_of(runtime)
+  match uncapped() { Ok(p) => { opening.queued = true; return Ok(p) }; Err(_) => () }
+  let snap = ProfileStatusSnapshot::load(db)
+  let entries = match prop(cfg, "profiles") { Arr(v) => v; _ => [] }
+  let mut login = false
+  let mut quota = false
+  let mut failed = false
+  let console_only = effective_console_only(owner.borrow.share, owner.data)
+  for entry in entries {
+    let id = field(entry, "id")
+    if id == "" || (wanted.length() > 0 && !wanted.contains(id)) { continue }
+    let prof = match parse_profile_config(cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
+    if !profile_allowed_in(entry, prof, ws, home, console_only=console_only) || !copy_serves(entry, ws, home) { continue }
+    if !station_drivers::profile_serves_model(snap.live_catalog(prof), model) { continue }
+    match snap.status(id).check {
+      Some(c) if c.state == "login" => { login = true; continue }
+      Some(c) if c.state == "failed" => { failed = true; opening.recheck.push(id); continue }
+      _ => ()
+    }
+    let eff_model = match model { Some(m) => Some(m); None => prof.model }
+    if quota_is_blocked_for(snap.health_at(id, Some(owner), now_ms, account_key=snap.resolve_account_key(prof), model=eff_model), eff_model) { quota = true }
+  }
+  if failed && !opening.checked { return Err(link_refused("busy")) }
+  opening.recheck.clear()
+  Err(if quota { link_refused("quota", name=ai) } else if login { link_refused("login", name=ai) } else if failed { link_refused("check", name=ai) } else { said(400, "no account can run this now") })
+}
+
+/// Whether the program `prof` runs on is on this station, looked for as its first turn would.
+fn link_program_here(w : World, data : String, runtime : String, prof : station_drivers::Profile) -> Bool {
+  let name = match runtime {
+    "cursor" => return find_cursor_sdk(w, data).is_some()
+    "copilot" => return find_copilot_sdk(w, data).is_some()
+    "claude" | "codex" | "dsh" | "devin" | "grok" | "hermes" | "agy" | "pi" | "fx" => runtime
+    "kiro" => "kiro-cli"
+    "vibe" => "vibe-acp"
+    "acp" => match prof.acp { Some(a) if !a.command.starts_with("~") => a.command; _ => return true }
+    // (one the station brings itself)
+    _ => return true
+  }
+  let os = station_sys::os_name()
+  let path = host_upkeep::path_with_own_nodes_for(session_env_get(w, "PATH").unwrap_or(""), data, os, station_sys::arch_name())
+  host_upkeep::program_on_path_for_os(path, name, os) || ((runtime == "claude" || runtime == "codex") && host_upkeep::resolve_desktop_cli(w, runtime).is_some())
+}
+
+/// `POST /link/rooms/enter`. None: answered once the room's server did.
+fn link_enter(owner : TurnOwner, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  let body = ask.json()
+  let room = match owner.link.find(ask.viewer.workspace, link_person(ask.viewer), field(body, "request").trim()) { Some(r) => r; None => return Some(link_refused("none")) }
+  if room.out().is_some() { return Some(link_refused("over")) }
+  let token = field(body, "token").trim()
+  if token == "" || token.length() > 8192 { return Some(link_refused("invite")) }
+  let line = match room.line { Some(l) => l; None => return Some(link_refused("busy")) }
+  let serial = owner.link.next_serial()
+  owner.link.enters.set(serial, (room.session, ask))
+  if line.ask(host_link::RoomAsk::Enter(serial, token)) { return None }
+  let _ = owner.link.enters.remove(serial)
+  Some(link_refused("busy"))
+}
+
+/// `POST /link/rooms/cancel`.
+fn link_cancel(owner : TurnOwner, ask : host_mesh::MemberAsk, now_ms : Int64, delete : (LinkRoom) -> Bool) -> host_http::Reply {
+  let ws = ask.viewer.workspace
+  let person = link_person(ask.viewer)
+  let request = field(ask.json(), "request").trim()
+  let gone = reply(200, "{\"cancelled\":true}")
+  let place = ws + "\u{0}" + person + "\u{0}" + request
+  match owner.link.checking.get(place) {
+    Some(c) => { let _ = owner.link.checking.remove(place); link_answer(c.asks, link_refused("over")) }
+    None => ()
+  }
+  let room = match owner.link.find(ws, person, request) { Some(r) => r; None => return gone }
+  if room.out().is_some() { return gone }
+  if !(room.stands is Prepared) { return link_refused("entered") }
+  for id in owner.link.enters.keys() { if owner.link.enters[id].0 == room.session { return link_refused("busy") } }
+  // (one its person wrote in meanwhile stays a chat of theirs)
+  if !delete(room) { link_out(owner, room, "expired", now_ms) }
+  gone
+}
+
+fn link_answer(asks : Array[host_mesh::MemberAsk], r : host_http::Reply) -> Unit {
+  for a in asks { a.answer(r.status, "application/json", r.body) }
+}
+
+/// The openings waiting for profile `id`, or past their time (`id` ""), go on: `prepare` asked again, checked.
+fn link_checked(owner : TurnOwner, id : String, now_mono_ms : Int64, prepare : (host_mesh::MemberAsk) -> Option[host_http::Reply]) -> Unit {
+  for place in owner.link.checking.keys() {
+    let c = match owner.link.checking.get(place) { Some(c) => c; None => continue }
+    if id != "" && c.left.contains(id) { let _ = c.left.remove(id) }
+    if c.left.length() > 0 && c.due > now_mono_ms { continue }
+    let _ = owner.link.checking.remove(place)
+    match prepare(c.asks[0]) { Some(r) => link_answer(c.asks, r); None => () }
+  }
+}
+
+/// Milliseconds to the earliest opening's deadline, -1 for none.
+fn link_check_delay(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
+  let mut best = -1L
+  for place in owner.link.checking.keys() {
+    let left = owner.link.checking[place].due - now_mono_ms
+    let d = if left > 0L { left } else { 0L }
+    if best < 0L || d < best { best = d }
+  }
+  best
+}

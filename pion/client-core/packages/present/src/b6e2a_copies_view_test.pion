@@ -135,6 +135,15 @@ test "B6e-2a copies: S3-only, mixed, failed, unconfigured and restore offers" {
       panic("canEditS3 of " + raw)
     }
   }
+  // What a workspace is told of the targets that are another's now, and their owner of what still lies in them.
+  let moved = cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"s3StoppedAt\":480000,\"s3Returning\":{\"left\":3,\"short\":4096},\"s3\":[" + target + ",\"othersHeld\":2}]}}"), "backup")
+  if cj_string(moved, "s3Stopped") != Some("1月1日 00:08") || cj_num(cj_at(moved, "s3Returning"), "left") != Some(3.0) || cj_num(cj_at(moved, "s3Returning"), "short") != Some(4096.0) || cj_num(cj_arr(moved, "s3")[0], "othersHeld") != Some(2.0) {
+    panic("a stopped backup: " + base_codec::json_stringify(moved))
+  }
+  let settled = cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"s3StoppedAt\":null,\"s3Returning\":{\"left\":0},\"s3\":[" + target + ",\"othersHeld\":0}]}}"), "backup")
+  if !cj_get(settled, "s3Stopped").is_none() || !cj_get(settled, "s3Returning").is_none() || !cj_get(cj_arr(settled, "s3")[0], "othersHeld").is_none() {
+    panic("nothing stopped: " + base_codec::json_stringify(settled))
+  }
   if !cj_get(backup, "canEditS3").is_none() { panic("no canEditS3 from a station before it") }
   let failed = b6e2a_copies(settings + target + ",\"error\":\"AccessDenied\",\"reason\":\"error\"}]}}")
   b6e2a_copies_field(cj_arr(cj_at(failed, "backup"), "s3")[0], "statusLine", "同步失败")
@@ -195,7 +204,7 @@ test "B6e-2a copies: tier and route describe only current replicas and old stati
   b6e2a_copies_field(rows[1], "tier", "chat")
   b6e2a_copies_field(rows[0], "line", "跨网直连轻量聊天备份，1 分钟前已备份到最新")
   b6e2a_copies_field(rows[1], "line", "中继保底轻量聊天备份，1 分钟前已备份到最新")
-  if !pcp_str(light, "line").starts_with("聊天已轻量备份到 d 和 r（1 分钟前）") { panic("light summary") }
+  if !pcp_str(light, "line").starts_with("聊天已轻量备份到 另一台 station (d) 和 另一台 station (r)（1 分钟前）") { panic("light summary") }
   let backup = cj_at(light, "backup")
   let target = cj_arr(backup, "s3")[0]
   if !cj_false(backup, "includeAttachments") || !cj_true(backup, "includeTranscripts") || !cj_false(target, "includeAttachments") || !cj_false(target, "includeTranscripts") { panic("backup content") }
@@ -206,8 +215,19 @@ test "B6e-2a copies: tier and route describe only current replicas and old stati
     let lan = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"a\",\"path\":\"lan\",\"tier\":\"full\",\"at\":540000,\"to\":7}],\"backup\":{\"includeAttachments\":" + choice.0 + ",\"includeTranscripts\":" + choice.1 + "}}")
     b6e2a_copies_field(cj_arr(lan, "keepers")[0], "line", choice.2 + "，1 分钟前已备份到最新")
   }
-  b6e2a_copies_field(full, "line", "已备份到 a · 1 分钟前")
+  b6e2a_copies_field(full, "line", "已备份到 另一台 station (a) · 1 分钟前")
   let old = b6e2a_copies("{\"to\":7," + peers + ",\"backup\":{\"s3\":[{\"id\":\"s\",\"to\":7,\"at\":540000}]}}")
   let b = cj_at(old, "backup")
   if !pcp_str(old, "line").starts_with("已备份到") || cj_get(b, "includeAttachments").is_some() || cj_get(b, "includeTranscripts").is_some() || !cj_true(cj_arr(b, "s3")[0], "includeAttachments") { panic("old defaults") }
+}
+
+test "copies: a station with no name is another station, told from others by the start of its id, never the id alone" {
+  let got = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"c0ffee1200aa\",\"to\":7,\"at\":540000}],\"backup\":{\"mode\":\"manual\",\"stations\":[\"c0ffee1200aa\",\"badcafe77001\"],\"peers\":[{\"station\":\"c0ffee1200aa\"},{\"station\":\"b1\",\"name\":\"Cedar\"}]}}")
+  let backup = cj_at(got, "backup")
+  let peers = cj_arr(backup, "peers")
+  b6e2a_copies_field(peers[0], "name", "另一台 station (c0ffee)")
+  b6e2a_copies_field(peers[1], "name", "Cedar")
+  b6e2a_copies_field(cj_arr(got, "keepers")[0], "name", "另一台 station (c0ffee)")
+  let text = base_codec::json_stringify(cj_at(backup, "settingsSummary"))
+  if !text.contains("另一台 station (c0ffee)") || !text.contains("另一台 station (badcaf)") { panic("each told apart: " + text) }
 }

@@ -2,6 +2,7 @@
 // and decoupled account allowance / metadata signature helpers (`usage.ts`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "usage_summary"
@@ -226,8 +227,14 @@ struct UsageItem {
   mut sub : Option[String]
   plan : Option[String]
   deleted : Bool
-  mut extra : Array[(String, base_codec::Json)]
+  chat : Option[core_bus::TypedUsageChat]
+  mut top_model : Option[String]
+  mut billing : Option[String]
   sum : UsageSum
+}
+
+fn UsageItem::of(key : String, title : String, sub : Option[String], plan : Option[String] = None, chat : Option[core_bus::TypedUsageChat] = None, deleted : Bool = false) -> UsageItem {
+  UsageItem::{ key, title, sub, plan, deleted, chat, top_model: None, billing: None, sum: uv_new_sum() }
 }
 
 fn uv_item_label(it : UsageItem) -> String {
@@ -330,27 +337,21 @@ fn uv_item_share(it : UsageItem, total : UsageSum, by_cost : Bool) -> Double {
   }
 }
 
-fn uv_format_item(it : UsageItem, total : UsageSum, by_cost : Bool, lang : String) -> base_codec::Json {
+fn uv_format_item(it : UsageItem, total : UsageSum, by_cost : Bool, lang : String) -> core_bus::TypedUsageItem {
   let share = uv_item_share(it, total, by_cost)
-  let calls_t = usage_count_in(lang, it.sum.calls)
-  let tok_t = usage_count_in(lang, uv_sum_tokens(it.sum))
-  let fields : Array[(String, base_codec::Json)] = [
-    ("key", base_codec::json_str(it.key)),
-    ("title", base_codec::json_str(it.title)),
-    ("sub", match it.sub { Some(sb) => base_codec::json_str(sb); None => base_codec::Json::Null }),
-    ("cost", pt_num(it.sum.cost())),
-    ("costText", base_codec::json_str(uv_sum_cost_text(it.sum, lang))),
-    ("share", pt_num(share)),
-    ("shareText", base_codec::json_str(uv_percent(share, 1.0))),
-    ("calls", pt_num(it.sum.calls)),
-    ("callsText", base_codec::json_str(calls_t)),
-    ("tokensText", base_codec::json_str(tok_t)),
-    ("detail", base_codec::json_str(i18n::tr(lang, "core-views.usage.detail", [("n", calls_t), ("tokens", tok_t)]))),
-  ]
-  for ex in it.extra {
-    fields.push(ex)
+  core_bus::TypedUsageItem::{
+    key: it.key,
+    title: it.title,
+    sub: it.sub,
+    cost_text: uv_sum_cost_text(it.sum, lang),
+    share,
+    share_text: uv_percent(share, 1.0),
+    tokens_text: usage_count_in(lang, uv_sum_tokens(it.sum)),
+    chat: it.chat,
+    top_model: it.top_model,
+    billing: it.billing,
+    deleted: it.deleted,
   }
-  base_codec::json_obj(fields)
 }
 
 fn uv_build_list(
@@ -361,7 +362,7 @@ fn uv_build_list(
   show_all : Bool,
   lang : String,
   extra_count : Int = 0,
-) -> base_codec::Json {
+) -> core_bus::TypedUsageList {
   uv_sort_items(listed, uv_cmp_usage_item)
   let by_cost = total.cost() > 0.0
   let total_count = listed.length() + extra_count
@@ -371,82 +372,29 @@ fn uv_build_list(
   } else {
     listed.length()
   }
-  let shown_items : Array[base_codec::Json] = []
+  let shown_items : Array[core_bus::TypedUsageItem] = []
   for i in 0..<lim {
     shown_items.push(uv_format_item(listed[i], total, by_cost, lang))
   }
-  let parts : Array[base_codec::Json] = []
+  // (its first few and the rest, 其他: the page asks only which)
+  let parts : Array[core_bus::TypedUsagePart] = []
   if total_count > 1 {
     let first_len = if total_count > USAGE_PARTS + 1 { USAGE_PARTS } else { total_count }
-    let mut top_nanos = 0.0
-    let mut top_calls = 0.0
-    let mut fi = 0
-    while fi < first_len && fi < listed.length() {
-      let it = listed[fi]
-      top_nanos += it.sum.cost_nanos
-      top_calls += it.sum.calls
-      let sh = uv_item_share(it, total, by_cost)
-      parts.push(base_codec::json_obj([
-        ("key", base_codec::json_str(it.key)),
-        ("title", base_codec::json_str(it.title)),
-        ("cost", pt_num(it.sum.cost())),
-        ("costText", base_codec::json_str(uv_sum_cost_text(it.sum, lang))),
-        ("share", pt_num(sh)),
-        ("shareText", base_codec::json_str(uv_percent(sh, 1.0))),
-      ]))
-      fi += 1
+    for i in 0..<first_len {
+      if i < listed.length() { parts.push(core_bus::TypedUsagePart::{ key: listed[i].key }) }
     }
-    if total_count > first_len {
-      // (costs added in whole nano-dollars, as `UsageSum` adds them)
-      let mut r_nanos = 0.0
-      let mut r_share = 0.0
-      if extra_count > 0 {
-        let diff_c = total.cost_nanos - top_nanos
-        r_nanos = if diff_c > 0.0 { diff_c } else { 0.0 }
-        r_share = if by_cost {
-          if total.cost() > 0.0 { r_nanos / 1.0e9 / total.cost() } else { 0.0 }
-        } else if total.calls > 0.0 {
-          let diff_k = total.calls - top_calls
-          if diff_k > 0.0 { diff_k / total.calls } else { 0.0 }
-        } else {
-          0.0
-        }
-      } else {
-        for i in first_len..<listed.length() {
-          let it = listed[i]
-          r_nanos += it.sum.cost_nanos
-          r_share += uv_item_share(it, total, by_cost)
-        }
-      }
-      let r_cost = r_nanos / 1.0e9
-      parts.push(base_codec::json_obj([
-        ("key", base_codec::json_str("")),
-        ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.others"))),
-        ("cost", pt_num(r_cost)),
-        ("costText", base_codec::json_str(usage_money(r_cost))),
-        ("share", pt_num(r_share)),
-        ("shareText", base_codec::json_str(uv_percent(r_share, 1.0))),
-      ]))
-    }
+    if total_count > first_len { parts.push(core_bus::TypedUsagePart::{ key: "" }) }
   }
-  let lf : Array[(String, base_codec::Json)] = [
-    ("key", base_codec::json_str(lkey)),
-    ("title", base_codec::json_str(ltitle)),
-    ("items", base_codec::json_arr(shown_items)),
-  ]
-  if truncated {
-    lf.push(("total", base_codec::json_int(total_count)))
+  core_bus::TypedUsageList::{
+    key: lkey,
+    title: ltitle,
+    items: core_bus::Rows::of(shown_items),
+    total: if truncated { Some(total_count) } else { None },
+    parts: core_bus::Rows::of(parts),
   }
-  lf.push(("parts", base_codec::json_arr(parts)))
-  base_codec::json_obj(lf)
 }
 
-pub struct UsageViewCore {
-  pub view : base_codec::Json
-  pub spent_by : Map[String, UsageSum]
-}
-
-/// Signature of non-quota account metadata that affects `usage_view_core` row aggregation.
+/// Signature of non-quota account metadata that affects how `usage_view` adds rows up.
 pub fn usage_account_meta_sig(accounts : Array[base_codec::Json]) -> String {
   if accounts.length() == 0 {
     return ""
@@ -494,75 +442,12 @@ pub fn usage_account_meta_sig(accounts : Array[base_codec::Json]) -> String {
   sb.to_string()
 }
 
-/// Subscription allowance cards joined with per-profile spend sums from `usage_view_core`.
-pub fn usage_allowances(
-  accounts : Array[base_codec::Json],
-  spent_by : Map[String, UsageSum],
-  lang : String,
-) -> Array[base_codec::Json] {
-  let allow_raw : Array[(String, String, base_codec::Json, Double, String)] = []
-  for a in accounts {
-    let quota = cj_at(cj_at(a, "profile"), "quota")
-    if cj_string(quota, "state") == Some("ok") && cj_arr(quota, "windows").length() > 0 {
-      let akey = cj_string(a, "key").unwrap_or("")
-      let atitle = cj_string(a, "title").unwrap_or("")
-      let asum = uv_new_sum()
-      match spent_by.get(akey) {
-        Some(ps) => uv_sum_add_sum(asum, ps)
-        None => {
-          let seen_m : Array[String] = []
-          for m in cj_arr(a, "members") {
-            let mk = cj_string(m, "station").unwrap_or("") + "/" + cj_string(m, "profileId").unwrap_or("")
-            if !ch_has(seen_m, mk) {
-              match spent_by.get(mk) {
-                Some(mps) => {
-                  seen_m.push(mk)
-                  uv_sum_add_sum(asum, mps)
-                }
-                None => ()
-              }
-            }
-          }
-        }
-      }
-      allow_raw.push((akey, atitle, quota, asum.cost(), uv_sum_cost_text(asum, lang)))
-    }
-  }
-  for i in 1..<allow_raw.length() {
-    let cur = allow_raw[i]
-    let mut j = i - 1
-    while j >= 0 && (allow_raw[j].3 < cur.3 || (allow_raw[j].3 == cur.3 && protocol::compare_utf16(allow_raw[j].1, cur.1) > 0)) {
-      allow_raw[j + 1] = allow_raw[j]
-      j -= 1
-    }
-    allow_raw[j + 1] = cur
-  }
-  let allowances : Array[base_codec::Json] = []
-  for ar in allow_raw {
-    allowances.push(base_codec::json_obj([
-      ("key", base_codec::json_str(ar.0)),
-      ("title", base_codec::json_str(ar.1)),
-      ("quota", ar.2),
-      ("cost", pt_num(ar.3)),
-      ("costText", base_codec::json_str(ar.4)),
-    ]))
-  }
-  allowances
-}
-
-fn uv_change(now_v : Double, before_v : Double, lang : String) -> (base_codec::Json, String) {
-  if !(before_v > 0.0) {
-    return (base_codec::Json::Null, "")
-  }
+fn uv_change(now_v : Double, before_v : Double, lang : String) -> Option[String] {
+  if !(before_v > 0.0) { return None }
   let p = ((now_v - before_v) / before_v) * 100.0
   let ap = if p < 0.0 { 0.0 - p } else { p }
-  if ap < 0.5 {
-    return (base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.same")), "")
-  }
-  let n_s = if ap >= 10.0 { ch_num_text(js_round(ap)) } else { uv_cut1(ap) }
-  let arrow = if p > 0.0 { "↑" } else { "↓" }
-  let trend = if p > 0.0 { "up" } else { "down" }
-  (base_codec::json_str(arrow + n_s + "%"), trend)
+  if ap < 0.5 { return Some(i18n::tr(lang, "core-views.usage.tile.same")) }
+  Some((if p > 0.0 { "↑" } else { "↓" }) + (if ap >= 10.0 { ch_num_text(js_round(ap)) } else { uv_cut1(ap) }) + "%")
 }
 
 fn uv_person_shown(p : base_codec::Json, me : base_codec::Json, members : views::Members, lang : String) -> base_codec::Json {

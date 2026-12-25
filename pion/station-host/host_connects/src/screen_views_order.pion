@@ -1,0 +1,12 @@
+/// The views' ids as they came, the first one first.
+fn views_as_came(views : Map[String,OpenScreenView]) -> Array[String] {
+  // (`v` and a number that only grows: a longer one is a later one)
+  let ids : Array[String] = []
+  for id in views.keys() {
+    let mut i = ids.length()
+    ids.push(id)
+    while i > 0 && (ids[i-1].length() > id.length() || (ids[i-1].length() == id.length() && ids[i-1] > id)) { ids[i] = ids[i-1]; i -= 1 }
+    ids[i] = id
+  }
+  ids
+}

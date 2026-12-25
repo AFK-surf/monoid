@@ -99,7 +99,7 @@ fn pool_local_next(p : base_codec::Json, given : base_codec::Json, check : base_
   match base_codec::json_get(given, "backgroundOnMessage") {
     None => ()
     Some(v) => {
-      if !resolved_profile_runtimes(upstream).contains("claude") { return Err(pool_settings_invalid()) }
+      // (any runtime's: the station moves the calls of its own tools itself, message_first.pion)
       match v {
         Null => fields_drop(next, "backgroundOnMessage")
         Bool(b) => if b == !(prop(p, "backgroundOnMessage") is Bool(false)) { fields_drop(next, "backgroundOnMessage") } else { base_codec::json_obj_set(next, "backgroundOnMessage", v) }

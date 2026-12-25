@@ -122,7 +122,7 @@ fn ClientCore::pw_row_of(
   let name = fn(id : String) -> String {
     match roster.by_id.get(id) {
       Some(i) => roster.list[i].name
-      None => if id.length() > 8 { id.slice(0, 8) } else { id }
+      None => present::unlisted_station_name(id, self.lang)
     }
   }
   present::account_row_of_seed(key, seed, station, p0, q, name, self.lang, self.cloud_origin)
@@ -333,6 +333,8 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
     refill_sig.push(match got_refills { Some(base_codec::Json::Str(s)) => s; _ => "" })
     refill_sig.push(match got_refill_short { Some(base_codec::Json::Str(s)) => s; _ => "" })
   }
+  let said_quota = present::quota_row_last_said(quota, clock, refill_sig)
+  let has_last = !physical_equal(said_quota, quota)
   let reauth_str = match reauth_at {
     Some(at) => {
       let rt = present::reauth_text(at, clock)
@@ -347,10 +349,10 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
     Some((was, row)) if pr_same_strings(was, refill_sig) => return row
     _ => ()
   }
-  let with_ws = if windows.length() > 0 || reauth_str.is_some() {
+  let with_ws = if windows.length() > 0 || has_last || reauth_str.is_some() {
     let mut next_profile = profile
-    if windows.length() > 0 {
-      next_profile = present::cj_with(next_profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown)))
+    if windows.length() > 0 || has_last {
+      next_profile = present::cj_with(next_profile, "quota", present::cj_with(said_quota, "windows", base_codec::json_arr(shown)))
     }
     match reauth_str {
       Some((rt, rs)) => next_profile = present::cj_with(present::cj_with(next_profile, "reauthText", base_codec::json_str(rt)), "reauthShort", base_codec::json_str(rs))

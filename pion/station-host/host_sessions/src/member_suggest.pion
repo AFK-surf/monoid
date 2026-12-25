@@ -62,9 +62,25 @@ fn suggest_chat_payload(title : String, said : Array[base_codec::Json]) -> Strin
   ]))
 }
 
+// Whether this station has reply suggestions turned off for `viewer` (fail-open if the row or table cannot be read).
+fn suggest_disabled_for(db : sql_db::Db, ws : String, sub : String) -> Bool {
+  if sub == "" { return false }
+  match db.first("SELECT json FROM reply_suggest_prefs WHERE ws=?1 AND sub=?2", [base_codec::json_str(ws), base_codec::json_str(sub)]) {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r, "json")) {
+      Ok(j) => base_codec::json_get(j, "enabled") is Some(base_codec::Json::Bool(false))
+      Err(_) => false
+    }
+    _ => false
+  }
+}
+
 fn SuggestJob::chat(self : SuggestJob, w : World, reads : Option[IndexStop]) -> Result[String, String] {
   let id = sql_db::int64_to_json(self.thread)
   let db = stopped_store_open(self.data, 5000, reads)?
+  if suggest_disabled_for(db, self.ask.viewer.workspace, self.ask.viewer.sub) {
+    db.close()
+    return Ok("")
+  }
   let title = match db.first("SELECT COALESCE(title, auto_title, '') AS title FROM threads WHERE id=?1", [id]) {
     Ok(Some(r)) => text_column(r, "title")
     _ => ""
@@ -85,6 +101,7 @@ fn SuggestJob::run(self : SuggestJob, w : World, stop : host_runtime::CancelToke
     Err(_) if index_stop_said(reads) => { self.ask.answer(503, "application/json", READ_STOPPED_BODY); return }
     Err(e) => { self.ask.answer(500, "application/json", said_body(e)); return }
   }
+  if body == "" { self.ask.answer(200, "application/json", suggest_reply([])); return }
   match host_upkeep::garden_suggest(w, self.garden.origin, self.garden.token, body, stop) {
     Ok(items) => self.ask.answer(200, "application/json", suggest_reply(items))
     // (a suggestion is only ever offered: why there is none is Garden's to log, never a person's to read)

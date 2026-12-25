@@ -67,7 +67,6 @@ pub struct TraceSpan {
 enum TraceAttr {
   StrAttr(String)
   IntAttr(Int64)
-  DoubleAttr(Double)
   BoolAttr(Bool)
 }
 
@@ -207,7 +206,6 @@ fn otlp_attr(key : String, attr : TraceAttr) -> base_codec::Json {
   let v = match attr {
     BoolAttr(b) => base_codec::json_obj([("boolValue", base_codec::json_bool(b))])
     IntAttr(n) => base_codec::json_obj([("intValue", base_codec::json_str(n.to_string()))])
-    DoubleAttr(d) => base_codec::json_obj([("doubleValue", base_codec::json_num(d))])
     StrAttr(s) => base_codec::json_obj([("stringValue", base_codec::json_str(s))])
   }
   base_codec::json_obj([("key", base_codec::json_str(key)), ("value", v)])
@@ -306,10 +304,6 @@ pub fn Traces::start_root(self : Traces) -> Option[TraceSpan] {
     wall_ns: (self.wall_ms)() * 1000000L,
     started_ns: (self.mono_ns)(),
   })
-}
-
-fn trace_parent_header(span : TraceSpan) -> String {
-  "00-" + span.parent.trace + "-" + span.id + "-01"
 }
 
 /// Whether the head batch is currently backing off after a transient export failure.
@@ -718,6 +712,57 @@ fn session_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
   attrs
 }
 
+/// A posted message's (`station.message`, host_sessions send_spans.pion): how long each part took and the names of the
+/// kinds it says, each from a list; anything else is left out.
+fn message_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    seen.push(key)
+    match kv.1 {
+      Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && [
+        "http.response.status_code", "stillfail.queue_ms", "stillfail.prepare_ms", "stillfail.store_ms", "stillfail.answer_ms",
+        "stillfail.wait_ms", "stillfail.hold_ms", "stillfail.launch_ms", "stillfail.open_ms", "stillfail.ready_ms", "stillfail.first_ms",
+        "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms",
+      ].contains(key) => attrs.push((key, IntAttr(n.to_int64())))
+      Str(v) => {
+        let known = match key {
+          "stillfail.path" => ["direct", "relay", "hub", "local"]
+          "stillfail.outcome" => ["began", "steered", "silent", "failed", "stopped", "refused", "kept", "handover", "dropped"]
+          "stillfail.hold" => ["account", "login", "busy", "paused", "files", "server", "handoff", "retry", "other"]
+          "stillfail.step" => ["admit", "prepare", "card", "store", "starting", "busy", "stopping"]
+          "stillfail.opening" => ["load", "new"]
+          "error.type" => ["busy", "readonly", "io", "corrupt", "full", "constraint", "unready", "other"]
+          "stillfail.runtime" => ["claude", "codex", "agy", "devin", "hermes", "kiro", "grok", "fx", "vibe", "acp", "dsh", "cursor", "copilot", "pi", "mar"]
+          _ => []
+        }
+        if known.contains(v) { attrs.push((key, StrAttr(v))) }
+      }
+      _ => ()
+    }
+  }
+  attrs
+}
+
+// A posted message's span under its sender's request: kept where it failed or was slow (`alwaysKeep`), and one in 16 of
+// the others by their trace's own id (`stillfail.sampled`), to hold the slow ones against.
+fn record_message_span(tr : Traces, payload : base_codec::Json, start_ms : Int64, end_ms : Int64, failed : Bool, always_keep : Bool) -> Unit {
+  let parent = match base_codec::json_get(payload, "parent") {
+    Some(Str(h)) => match parse_parent(h) { Some(p) if p.sampled => p; _ => return }
+    _ => return
+  }
+  let attrs = message_span_attrs(base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null()))
+  let sampled = !always_keep && parent.trace.ends_with("0")
+  if sampled { attrs.push(("stillfail.sampled", BoolAttr(true))) }
+  tr.record_internal(
+    start_ms * 1000000L, end_ms * 1000000L, "station.message", attrs, failed,
+    always_keep=always_keep || sampled, slow_ms=2147483647, trace_id=parent.trace, parent_span_id=parent.span,
+  )
+}
+
 /// #remote's terminal tasks and directory syncs, and the copies' `replica.level`, have separate attribute and
 /// sampling policies.
 pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
@@ -726,9 +771,11 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
     _ => return
   }
   let mut session = ""
+  let mut message = false
   let (sync, level) = match base_codec::json_get(payload, "name") {
     Some(Str("station.task")) => (false, false)
     Some(Str(n)) if n == "turn.run" || n == "agent.open" => { session = n; (false, false) }
+    Some(Str("station.message")) => { message = true; (false, false) }
     Some(Str("station.task.sync")) => (true, false)
     Some(Str("replica.level")) => (false, true)
     _ => return
@@ -749,6 +796,7 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
     return
   }
   let always_keep = base_codec::json_get(payload, "alwaysKeep") is Some(Bool(true))
+  if message { record_message_span(tr, payload, start_ms, end_ms, failed, always_keep); return }
   let slow_ms = match base_codec::json_get(payload, "slowMs") {
     Some(Num(n, _)) if n.is_finite() => n.to_int()
     _ => -1

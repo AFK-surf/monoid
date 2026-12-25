@@ -58,12 +58,14 @@ import "view"
 struct StationPickEntry {
   index : Int
   key : String
+  // its row's key: made again as it goes down or comes back, in its place
+  row_key : String
   id : String
   name : String
   name_lower : String
   summary_lower : String
   station : codec::Json
-  net : signals::Computed[sfbase::TopicState]
+  net : () -> Option[core_bus::TypedStationNet]
 }
 
 ///|
@@ -89,34 +91,36 @@ struct StationPickList {
   filters : () -> Array[StationFilter]
   folder_topic : Option[signals::Computed[sfbase::TopicState]]
   filter_key : signals::Signal[String]
-  entries : Array[StationPickEntry]
-  entry_by_key : collections::OrderedMap[String, Int]
+  // (those that come while it is open come last, none is taken out: an entry's index stays its own)
+  entries : signals::Computed[Array[StationPickEntry]]
+  entry_by_row : signals::Computed[collections::OrderedMap[String, Int]]
   busy : signals::Computed[Bool]
   query_field : ui::Field
   search_at : signals::Signal[Int]
   navigated : signals::Signal[Bool]
   sort : signals::Signal[Option[sf::TableSort]]
+  // the entries as they were sorted last: a reading or a station come since moves no row
+  sorted : signals::Ref[Array[StationPickEntry]]
   visible_indices : signals::Computed[Array[Int]]
   visible_keys : signals::Computed[Array[String]]
   highlighted_idx : signals::Computed[Option[Int]]
 }
 
 ///|
-fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], workspace? : String) -> StationPickList {
+fn station_pick_entries(src : sfbase::Source, stations : Array[codec::Json]) -> Array[StationPickEntry] {
   let entries : Array[StationPickEntry] = []
-  let entry_by_key : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for i, s in stations {
     let st = Some(s)
     let addr = settings::text(st, "station")
     let id = settings::text(st, "id")
     let name = settings::text(st, "name")
-    let net = src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(addr))]; collections::ordered_map_from_array(pairs) }))
+    let net = station_net_from(src, addr)
     let key = if addr != "" { addr } else { id + "#" + i.to_string() }
-    entry_by_key.set(key, i)
     let disp_name = if name != "" { name } else { addr }
     entries.push(StationPickEntry::{
       index: i,
       key: key,
+      row_key: if settings::flag(st, "online") { key } else { key + "\naway" },
       id: id,
       name: disp_name,
       name_lower: utf16::to_lower(disp_name),
@@ -125,9 +129,23 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], worksp
       net: net,
     })
   }
+  entries
+}
+
+///|
+/// The picker's list over `stations`, followed as they change.
+fn station_pick_list(src : sfbase::Source, stations : () -> Array[codec::Json], workspace? : String) -> StationPickList {
+  let entries = signals::computed_by(fn(_) { station_pick_entries(src, stations()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+  let entry_by_row = signals::computed_by(fn(_) {
+    let by_row : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+    for e in entries.get() {
+      by_row.set(e.row_key, e.index)
+    }
+    by_row
+  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let filter_key = signals::signal("")
   let topic = match workspace {
-    Some(ws) if stations.length() >= station_table_from => Some(src.topic("wsRecords", sfbase::station_records_params(ws)))
+    Some(ws) if signals::untracked(stations).length() >= station_table_from => Some(src.topic("wsRecords", sfbase::station_records_params(ws)))
     _ => Option::None
   }
   // A station can deliver records after the picker opens. Keep search, sort
@@ -138,7 +156,7 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], worksp
     guard topic is Some(t) else { return (filters, names) }
     let (folders, items) = sfbase::station_records_of(t.get().value)
     if !folders.is_empty() {
-      let g = sfbase::station_folder_groups(folders, items, stations, [])
+      let g = sfbase::station_folder_groups(folders, items, stations(), [])
       for group in collections::arr_concat(g.team, g.personal) {
         if group.members.is_empty() { continue }
         let f = group.folder
@@ -162,7 +180,9 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], worksp
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let query_field = ui::Field::new()
   let sort : signals::Signal[Option[sf::TableSort]] = signals::signal(Option::None)
+  let sorted : signals::Ref[Array[StationPickEntry]] = signals::ref_new([])
   let visible_indices = signals::computed(fn(_) {
+    let entries = entries.get()
     let needle = utf16::to_lower(query_field.text().trim())
     let chosen = filter_key.get()
     let (groups, names) = index.get()
@@ -184,13 +204,16 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], worksp
       Some(ts) => {
         let asc = ts.dir is sf::SortDir::Asc
         let b = busy.get()
-        collections::arr_sort_by(matched, fn(a, c) { sp_compare_entries(a, c, ts.col, asc, b) })
+        let was = sorted.v
+        let placed = collections::arr_filter_map(matched, fn(e) { if e.index < was.length() { Some(was[e.index]) } else { Option::None } })
+        collections::arr_sort_by(placed, fn(a, c) { sp_compare_entries(a, c, ts.col, asc, b) })
+        let come = collections::arr_filter(matched, fn(e) { e.index >= was.length() })
+        collections::arr_map(collections::arr_concat(placed, come), fn(e) { e.index })
       }
-      Option::None => ()
+      Option::None => collections::arr_map(matched, fn(e) { e.index })
     }
-    collections::arr_map(matched, fn(e) { e.index })
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let visible_keys = signals::computed(fn(_) { collections::arr_map(visible_indices.get(), fn(i) { entries[i].key }) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+  let visible_keys = signals::computed(fn(_) { let all = entries.get(); collections::arr_map(visible_indices.get(), fn(i) { all[i].row_key }) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let search_at = signals::signal(0)
   let navigated = signals::signal(false)
   let highlighted_idx = signals::computed(fn(_) -> Option[Int] {
@@ -205,12 +228,13 @@ fn station_pick_list(src : sfbase::Source, stations : Array[codec::Json], worksp
   StationPickList::{
     filters, filter_key, folder_topic: topic,
     entries: entries,
-    entry_by_key: entry_by_key,
+    entry_by_row: entry_by_row,
     busy: busy,
     query_field: query_field,
     search_at: search_at,
     navigated: navigated,
     sort: sort,
+    sorted: sorted,
     visible_indices: visible_indices,
     visible_keys: visible_keys,
     highlighted_idx: highlighted_idx,
@@ -236,12 +260,13 @@ fn StationPickList::enter(self : StationPickList, role : StationPickRole) -> Uni
   if list.length() > 0 {
     let idx = self.search_at.untracked()
     let safe = if idx >= 0 && idx < list.length() { idx } else { 0 }
-    (role.press)(self.entries[list[safe]])
+    (role.press)(self.entries.get()[list[safe]])
   }
 }
 
 ///|
 fn StationPickList::toggle_sort(self : StationPickList, col : String) -> Unit {
+  self.sorted.v = self.entries.untracked()
   sf::toggle_table_sort(self.sort, col, default_dir=sp_default_dir(col), allow_clear=false)
   self.search_at.set(0)
 }
@@ -422,37 +447,28 @@ fn sp_meter_wide(m : Option[codec::Json]) -> String {
 
 ///|
 /// Network status string in compact two-line rows (no middle dot): "直连 38ms" / "香港中继 459ms" / "未连接".
-fn sp_net_compact(net : Option[codec::Json]) -> String {
-  match net {
-    Some(codec::Json::Object(_)) =>
-    match settings::text(settings::field(net, "rtt"), "text") {
-      "" => settings::text(net, "path")
-      rtt => settings::text(net, "path") + " " + utf16::replace_first(rtt, old=" ms", new="ms")
-    }
-    _ => sf::t("web-pages.stations.netNone")
+fn sp_net_compact(net : Option[core_bus::TypedStationNet]) -> String {
+  guard net is Some(n) else { return sf::t("web-pages.stations.netNone") }
+  match settings::figure_text(n.rtt) {
+    "" => n.path
+    rtt => n.path + " " + utf16::replace_first(rtt, old=" ms", new="ms")
   }
 }
 
 ///|
 /// Network status string in wide table cells: "直连 38 ms" / "香港中继 459 ms" / "未连接".
-fn sp_net_wide(net : Option[codec::Json]) -> String {
-  match net {
-    Some(codec::Json::Object(_)) =>
-    match settings::text(settings::field(net, "rtt"), "text") {
-      "" => settings::text(net, "path")
-      rtt => settings::text(net, "path") + " " + rtt
-    }
-    _ => sf::t("web-pages.stations.netNone")
+fn sp_net_wide(net : Option[core_bus::TypedStationNet]) -> String {
+  guard net is Some(n) else { return sf::t("web-pages.stations.netNone") }
+  match settings::figure_text(n.rtt) {
+    "" => n.path
+    rtt => n.path + " " + rtt
   }
 }
 
 ///|
 /// Parse network RTT in ms for sorting; disconnected or missing returns None.
-fn sp_net_rtt_ms(net : Option[codec::Json]) -> Option[Double] {
-  match net {
-    Some(codec::Json::Object(_)) => sp_parse_leading_double(settings::text(settings::field(net, "rtt"), "text"))
-    _ => Option::None
-  }
+fn sp_net_rtt_ms(net : Option[core_bus::TypedStationNet]) -> Option[Double] {
+  collections::opt_bind(net, fn(n) { sp_parse_leading_double(settings::figure_text(n.rtt)) })
 }
 
 ///|
@@ -565,7 +581,7 @@ fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Works
 
 ///|
 /// Compact two-line station row (used by `< 6` popover/sheet and `>= 6` narrow drawer).
-fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], name : String, net : signals::Computed[sfbase::TopicState], busy : signals::Computed[Bool], chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit) -> Unit {
+fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], name : String, net : () -> Option[core_bus::TypedStationNet], busy : signals::Computed[Bool], chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit) -> Unit {
   let tips = parent.lent(sf::panel_tips_lent)
   let online = settings::flag(st, "online")
   let meters = signals::computed(fn(_) { settings::meters_said(settings::items(settings::field(st, "host"), "meters"), busy.get()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -641,7 +657,7 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], na
           sub.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           sub.box(fn(nb) {
             nb.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-            sf::words_node(nb, fn() { sp_net_compact(net.get().value) }, fn() { sp_meta_muted }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+            sf::words_node(nb, fn() { sp_net_compact(net()) }, fn() { sp_meta_muted }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/station_picker_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -668,7 +684,7 @@ fn station_few_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wor
     let st = Some(s)
     let addr = settings::text(st, "station")
     let id = settings::text(st, "id")
-    let net = src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(addr))]; collections::ordered_map_from_array(pairs) }))
+    let net = station_net_from(src, addr)
     let here = !is_auto && addr == current
     sp_compact_station_row_node(n, st, settings::text(st, "name"), net, busy, fn() { here }, fn() { false }, fn() {
       sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
@@ -689,7 +705,7 @@ fn sp_entry_matches_lower(needle : String, entry : StationPickEntry) -> Bool {
   if entry.summary_lower.contains(needle) {
     return true
   }
-  utf16::to_lower(sp_net_wide(signals::untracked(fn() { entry.net.get().value }))).contains(needle)
+  utf16::to_lower(sp_net_wide(signals::untracked(entry.net))).contains(needle)
 }
 
 fn sp_entry_matches(q : String, entry : StationPickEntry) -> Bool {
@@ -771,8 +787,8 @@ fn sp_compare_entries(a : StationPickEntry, b : StationPickEntry, col : String, 
       sp_cmp_opt_double(disk_gb(sa, oa), disk_gb(sb, ob), asc)
     }
     "network" => {
-      let va = if oa { sp_net_rtt_ms(a.net.get().value) } else { None }
-      let vb = if ob { sp_net_rtt_ms(b.net.get().value) } else { None }
+      let va = if oa { sp_net_rtt_ms((a.net)()) } else { None }
+      let vb = if ob { sp_net_rtt_ms((b.net)()) } else { None }
       sp_cmp_opt_double(va, vb, asc)
     }
     _ => 0
@@ -791,7 +807,7 @@ fn station_many_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wo
   let is_auto = settings::flag(v, "autoStation")
   let pool = sfbase::count(v, "autoPoolCount")
   let show_auto = pool > 0 && !settings::flag(v, "presetStations")
-  let list = station_pick_list(src, settings::items(v, "stations"), workspace=w.id)
+  let list = station_pick_list(src, fn() { settings::items(v, "stations") }, workspace=w.id)
   let role : StationPickRole = StationPickRole::{
     many: false,
     chosen: fn(e) { !is_auto && e.key == current },
@@ -866,7 +882,7 @@ fn sp_search_node(parent : view::View, list : StationPickList, role : StationPic
 /// table.
 fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationPickRole, pill~ : (view::View) -> Unit) -> Unit {
   let tips = body.lent(sf::panel_tips_lent)
-  let d = list; let entries = d.entries; let entry_by_key = d.entry_by_key; let busy = d.busy; let visible_keys = d.visible_keys; let sort = d.sort
+  let d = list; let entries = d.entries; let busy = d.busy; let visible_keys = d.visible_keys; let sort = d.sort
   let toggle_sort = fn(col : String) { list.toggle_sort(col) }
   // Top bar: full-width search + optional pill
   body.box(fn(top) {
@@ -890,14 +906,16 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
       if h > 0.0 { table_floor.set(h) }
     }
   })
+  // (the hand on it: beside it, the panel grows to show the one come)
+  let table_most = station_rows_held(body, table, fn() { entries.get().length() }, asked=fn() { list.query_field.text() + "\n" + list.filter_key.get() }, when=fn(dt) { sf::hovered_in_node(dt) })
   // Sortable table header + hairline divider + virtualized scrollable body via `@sf.data_table_node(Plain)`
   let is_highlighted = body.selected(fn() { list.highlighted_idx.get() })
   let wide_place : view::ListPlace[String] = view::ListPlace::new()
   let wide_row_est = sp_table_row_min_h + sf::lit_apart
   body.reacts(fn() { list.highlighted_idx.get() }, at_start=false, fn(hi) {
     match hi {
-      Some(idx) if idx >= 0 && idx < entries.length() =>
-      sf::list_place_reveal(wide_place, visible_keys.untracked(), entries[idx].key, wide_row_est, fallback_room=sp_table_body_max_h)
+      Some(idx) if idx >= 0 && idx < entries.untracked().length() =>
+      sf::list_place_reveal(wide_place, visible_keys.untracked(), entries.untracked()[idx].row_key, wide_row_est, fallback_room=sp_table_body_max_h)
       _ => ()
     }
   })
@@ -921,8 +939,8 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
       sf::words_node(empty, fn() { sf::t("common.noMatch") }, fn() { sp_empty_words }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     })
     dt.virtual_rows(fn() { visible_keys.get() }, est=wide_row_est, at_once=true, place=wide_place, raw_row=true, fn(tr, row_key) {
-      guard collections::ordered_map_get_mapkey(entry_by_key, row_key) is Option::Some(idx) else { return }
-      let entry = entries[idx]
+      guard collections::ordered_map_get_mapkey(d.entry_by_row.untracked(), row_key) is Option::Some(idx) else { return }
+      let entry = entries.untracked()[idx]
       let st = Some(entry.station)
       let online = settings::flag(st, "online")
       let running = settings::number(settings::field(settings::field(st, "overview"), "counts"), "running")
@@ -1064,7 +1082,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
           sf::style_node(c6, fn() { sp_cell_num() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c6.width(.Is(Some(sp_col_net_w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           if online {
-            sf::words_node(c6, fn() { sp_net_wide(entry.net.get().value) }, fn() { sp_cell_muted }, loc="src/sfpages/station_picker_node.pion@stillfail")
+            sf::words_node(c6, fn() { sp_net_wide((entry.net)()) }, fn() { sp_cell_muted }, loc="src/sfpages/station_picker_node.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
             .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -1083,7 +1101,25 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
   dt_view.min_height(.By(fn() {
     let f = table_floor.get()
     Some(if f > 0.0 && !(list.filters)().is_empty() { f } else { 0.0 })
-  })) |> ignore
+  }))
+  .max_height(.By(fn() { table_most.get() }), loc="src/sfpages/station_picker_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// How tall the stations `rows` holds stay at most, in a panel that grows from its middle or its foot: as tall as they
+/// were as one more came (`count`), so that no row moves from under the hand; that one is scrolled to. Until what is
+/// listed is asked otherwise (`asked`). `when`: only then.
+fn station_rows_held(n : view::View, rows : signals::Ref[Option[view::View]], count : () -> Int, asked~ : () -> String, when~ : (view::View) -> Bool) -> signals::Signal[Option[Double]] {
+  let most : signals::Signal[Option[Double]] = signals::signal(Option::None)
+  n.reacts(count, at_start=false, fn(_) {
+    if most.untracked() is Option::None && rows.v is Some(r) && r.alive() && signals::untracked(fn() { when(r) }) {
+      let (_, _, _, h) = r.placed_window_now()
+      if h > 0.0 { most.set(Some(h)) }
+    }
+  })
+  n.reacts(asked, at_start=false, fn(_) { most.set(Option::None) })
+  most
 }
 
 ///|
@@ -1104,16 +1140,17 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
     if head is Some(_) && !list.searching() {
       out.push("__head__")
     }
+    let all = entries.get()
     for i in visible_indices.get() {
-      out.push(entries[i].key)
+      out.push(all[i].row_key)
     }
     out
   }, same=fn(a, b) { a == b }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let narrow_row_est = 56.0
   body.reacts(fn() { list.highlighted_idx.get() }, at_start=false, fn(hi) {
     match hi {
-      Some(idx) if idx >= 0 && idx < entries.length() =>
-      sf::list_place_reveal(narrow_place, narrow_keys_c.untracked(), entries[idx].key, narrow_row_est, fallback_room=sp_table_body_max_h)
+      Some(idx) if idx >= 0 && idx < entries.untracked().length() =>
+      sf::list_place_reveal(narrow_place, narrow_keys_c.untracked(), entries.untracked()[idx].row_key, narrow_row_est, fallback_room=sp_table_body_max_h)
       _ => ()
     }
   })
@@ -1127,7 +1164,9 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
     sf::style_node(empty, fn() { sp_empty_box() }, loc="src/sfpages/station_picker_node.pion@stillfail")
     sf::words_node(empty, fn() { sf::t("common.noMatch") }, fn() { sp_empty_words }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  sf::panel_list_node(body, fn() { narrow_keys_c.get() }, fn(row_host, k) {
+  let rows : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let most = station_rows_held(body, rows, fn() { entries.get().length() }, asked=fn() { list.query_field.text() + "\n" + list.filter_key.get() }, when=fn(_) { true })
+  rows.v = Some(sf::panel_list_node(body, fn() { narrow_keys_c.get() }, fn(row_host, k) {
     if k == "__head__" {
       match head {
         Some(h) => h(row_host)
@@ -1135,8 +1174,8 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
       }
       return
     }
-    guard collections::ordered_map_get_mapkey(d.entry_by_key, k) is Option::Some(idx) else { return }
-    let entry = entries[idx]
+    guard collections::ordered_map_get_mapkey(d.entry_by_row.untracked(), k) is Option::Some(idx) else { return }
+    let entry = entries.untracked()[idx]
     let chosen = fn() { (role.chosen)(entry) }
     let press = fn() {
       list.pointed_at(idx)
@@ -1151,14 +1190,13 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
         preset_station_mark_node(l, settings::text(st, "station"), settings::text(st, "emoji"), settings::text(st, "icon"), sfbase::StationMarkAt::Row, fn() {
           sf::theme().p.muted
         })
-      }, note=fn() { settings::text(st, "summary") }, press=press, held=fn() { is_highlighted(idx) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+      }, note=fn() { settings::text(Some(entries.get()[idx].station), "summary") }, press=press, held=fn() { is_highlighted(idx) }, loc="src/sfpages/station_picker_node.pion@stillfail")
     } else {
       sp_compact_station_row_node(row_host, Some(entry.station), entry.name, entry.net, busy, chosen, fn() {
         is_highlighted(idx)
       }, press)
     }
-  }, est=narrow_row_est, most=fn() { sp_table_body_max_h }, place=narrow_place, at_once=true, bleed=false, loc="src/sfpages/station_picker_node.pion@stillfail")
-  |> ignore
+  }, est=narrow_row_est, most=fn() { most.get().unwrap_or(sp_table_body_max_h) }, place=narrow_place, at_once=true, bleed=false, loc="src/sfpages/station_picker_node.pion@stillfail"))
 }
 
 // ── styles (constant top-level styles use @ui.css per the MoonBit app's AGENTS.md) ──

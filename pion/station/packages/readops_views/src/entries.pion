@@ -707,7 +707,11 @@ fn entry_views(
       }
     }
     let kind = readops_core::js_text(readops_core::or_null(readops_chats::obj_get(v, "authorKind")))
-    let author = readops_core::js_text(readops_core::field(r, "author"))
+    let author = match known.author_named(base_codec::json_str(kind), readops_core::field(r, "author"), readops_core::field(r, "at")) {
+      Ok(a) => readops_core::js_text(a)
+      Err(e) => return Err(e)
+    }
+    if author != readops_core::js_text(readops_core::field(r, "author")) { readops_chats::obj_set(v, "author", base_codec::json_str(author)) }
     let mut author_name = match names.name(kind, author) {
       Ok(nm) => nm
       Err(e) => return Err(e)
@@ -914,7 +918,28 @@ fn revised_page(
   Ok(base_codec::json_obj(page))
 }
 
-/// views.ts `entries`.
+/// Message row `r` with what its latest edit says in place of its words, files and quotes, before its view is made; one
+/// never edited is left as it is. An old store whose edits are not looked up yet leaves it as first said: a link's card
+/// must not fail, or wait, for that. It is no whole message as a client folds one: an edit's row is taken as the
+/// `merged` view has it, so one that carries only `text` and `card` (a card's outcome) leaves no files here and the card
+/// as it was asked.
+fn put_latest_edit(db : sql_db::Db, thread : base_codec::Json, r : Map[String, base_codec::Json]) -> Result[Unit, readops_core::ReadError] {
+  let m = match readops_core::merged(db, thread, readops_core::field(r, "n")) {
+    Ok(Some(m)) => m
+    Ok(None) => return Ok(())
+    Err(readops_core::ReadError::Refused(503, why)) if why == readops_core::LEGACY_EDITS_PENDING => return Ok(())
+    Err(e) => return Err(e)
+  }
+  if readops_core::json_val_or_null(m, "editedAt") is base_codec::Json::Null { return Ok(()) }
+  r.set("text", readops_core::json_val_or_null(m, "text"))
+  for k in ["attachments", "quotes"] {
+    r.set(k, base_codec::json_str(sql_db::stringify_json(readops_core::json_val_or_null(m, k))))
+  }
+  Ok(())
+}
+
+/// views.ts `entries`. `merged=1` with `from` and `to` one number answers that message as it reads now, its latest edit
+/// in it (a link's card: the edit's own entry is a later number). Any other page is the log as it was written.
 pub fn thread_entries(
   db : sql_db::Db,
   client : builders_core::ShellClient,
@@ -923,7 +948,7 @@ pub fn thread_entries(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let thread = readops_core::json_val_or_null(args, "thread")
   match known_thread(db, thread) {
     Ok(_) => ()
@@ -984,10 +1009,14 @@ pub fn thread_entries(
       }
     }
     (None, Some(f), Some(t)) => {
-      match db.all(between, [thread, int_text(f), int_text(t)]) {
+      let rs = match db.all(between, [thread, int_text(f), int_text(t)]) {
         Ok(rs) => rs
         Err(e) => return Err(readops_core::ReadError::Sql(e))
       }
+      if f == t && param_of(readops_core::json_val_or_null(args, "params"), "merged") == Some("1") {
+        for r in rs { put_latest_edit(db, thread, r)? }
+      }
+      rs
     }
     _ => {
       let before_val = match p.before {
@@ -1019,7 +1048,7 @@ pub fn thread_letters(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let thread = readops_core::json_val_or_null(args, "thread")
   match known_thread(db, thread) {
     Ok(_) => ()

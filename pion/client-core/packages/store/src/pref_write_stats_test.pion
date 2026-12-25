@@ -11,14 +11,14 @@ fn pws_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "pref_write_bucket normalizes five prefixes, preserves 39 allowlisted keys, and folds unknown keys to other" {
+test "pref_write_bucket normalizes five prefixes, preserves 40 allowlisted keys, and folds unknown keys to other" {
   pws_must(pref_write_bucket("heard:ws/st1") == "heard:*", "heard prefix")
   pws_must(pref_write_bucket("memberships:st1") == "memberships:*", "memberships prefix")
   pws_must(pref_write_bucket("vaultItems:v123") == "vaultItems:*", "vaultItems prefix")
   pws_must(pref_write_bucket("choice:usual:ws1") == "choice:usual:*", "choice:usual prefix")
   pws_must(pref_write_bucket("place:chat-99") == "place:*", "place prefix")
   let allowlisted = [
-    "inboxState", "inboxHandledSystem", "presetRecords", "choice:projectsInfo", "choice:projectsInfoByStation",
+    "inboxState", "inbox_item", "inboxHandledSystem", "presetRecords", "choice:projectsInfo", "choice:projectsInfoByStation",
     "choice:folders", "choice:last", "choice:liked", "choice:arcTopOrder", "choice:folderOrder",
     "boardDrafts", "noticesHistory", "stationMarks", "stationOs", "station_memberships",
     "links", "opened", "frecency", "searchHistory", "ways", "workspaceSettings", "wsRecords",
@@ -26,7 +26,7 @@ test "pref_write_bucket normalizes five prefixes, preserves 39 allowlisted keys,
     "lock", "lockLogs", "lockBodies", "lockPending", "lockSafe", "lockServes", "lockAsked", "lockSignedHere", "lockAdded",
     "vault", "vaultTook", "xshareOwed", "sidebarOrder",
   ]
-  pws_must(allowlisted.length() == 39, "allowlist count")
+  pws_must(allowlisted.length() == 40, "allowlist count")
   for k in allowlisted {
     pws_must(pref_write_bucket(k) == k, "allowlisted key " + k)
   }
@@ -91,11 +91,11 @@ test "pref write accounting skips row_cache hits, SQL errors, and deletes, while
   pws_must(b.commit() is sql::SqlResult::Ok(_), "burst commit")
   pws_must(take_pref_writes(db) == "ways=1/8", "ways=1/8")
 
-  // 5. heard_put_in_burst records under heard:*.
+  // 5. heard_put_in_burst records its row under station_heard, and the mark of a station's first under heard:*.
   let b2 = sql::Burst::new(db)
   pws_must(heard_put_in_burst(b2, "ws", "ws/st1", "ab.1") is sql::SqlResult::Ok(_), "heard put")
   pws_must(b2.commit() is sql::SqlResult::Ok(_), "heard commit")
-  pws_must(take_pref_writes(db) == "heard:*=1/20", "heard:*=1/20")
+  pws_must(take_pref_writes(db) == "heard:*=1/39,station_heard=1/12", "a row and its mark")
 
   // 6. heard_flush_pending and pref_flush_pending record per row in each chunk.
   let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
@@ -104,7 +104,7 @@ test "pref write accounting skips row_cache hits, SQL errors, and deletes, while
   pws_must(take_pref_writes(db) == "", "staged not counted before flush")
   pws_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush staged")
   let flushed = take_pref_writes(db)
-  pws_must(flushed == "heard:*=1/20,links=1/9", "flushed: " + flushed)
+  pws_must(flushed == "heard:*=1/39,station_heard=1/12,links=1/9", "flushed: " + flushed)
   db.close()
 }
 
@@ -124,7 +124,7 @@ test "pref_flush_pending chunks by PREF_BATCH_ROWS and PREF_BATCH_MAX_BYTES with
   pws_must(writes.length() == 0, "no write while staged")
   pws_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush 17")
   pws_must(writes.length() == 2, "17 rows -> 2 chunks, got " + writes.length().to_string())
-  pws_must(writes[0] == heard_put_many_sql(16) && writes[1] == sql_pref_put(), "expected 16 + 1 shapes")
+  pws_must(writes[0] == pref_put_many_sql(16) && writes[1] == pref_put_many_sql(1), "expected 16 + 1 shapes")
   pws_must(take_pref_writes(db).starts_with("other=17/"), "17 rows accounted under other")
 
   // Oversized row > 128 KiB flanked by small rows -> flushes cleanly as separate chunks.

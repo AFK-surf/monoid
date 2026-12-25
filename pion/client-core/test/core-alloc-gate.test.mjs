@@ -41,18 +41,17 @@ const ALLOC_BUDGET = readBudget();
 /// an option of one); a topic not here is not shaped.
 const TOPIC_SHAPE = {
   station: "StationView", chats: "ChatsView", projects: "ProjectsView", project: "ProjectDetailView", tags: "TagsView",
-  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
-  modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView", connectCandidates: "ConnectCandidates",
+  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
-  history: "HistoryView", agentCard: "AgentCardView", usage: "UsageView", usageWorkload: "UsageWorkloadView",
-  agentRates: "AgentRatesView", fleet: "FleetView", stationUpdates: "StationUpdates", workspaceMarks: "WorkspaceMarksView",
+  history: "HistoryView", agentCard: "AgentCardView",
+  agentRates: "AgentRatesView", workspaceMarks: "WorkspaceMarksView",
   longJobs: "LongJobsView", archive: "ArchiveView", search: "SearchView", chatSearch: "ChatSearchView",
   changelog: "ChangelogView", devices: "DevicesView", chatOutline: "ChatOutlineView", live: "Live", jobLog: "JobLogView",
   drive: "DriveFolder", driveBrowse: "DriveBrowseView", notices: "NoticesView", lock: "LockView", vaults: "VaultsView",
   vaultItems: "VaultItemsView", vaultUses: "VaultUsesView", joinable: "JoinableView", memberships: "MembershipsView",
-  screens: "ScreensView", terminals: "TerminalsView", stationNet: "StationNet", workspaceWays: "WorkspaceWaysView",
-  chatLetters: "ChatLettersView", chatThings: "ChatThingsView", presets: "StationPresets", otherPresets: "OtherPresetsView",
-  stationMove: "MoveView", linkPreview: "LinkPreview", filePeek: "FilePeek", messagePeek: "MessagePeek", chatPeek: "ChatItem",
+  screens: "ScreensView", terminals: "TerminalsView", workspaceWays: "WorkspaceWaysView",
+  chatLetters: "ChatLettersView", chatThings: "ChatThingsView",
+  linkPreview: "LinkPreview", filePeek: "FilePeek", messagePeek: "MessagePeek", chatPeek: "ChatItem",
   job: "Job", boardDrafts: "BoardDraftsView", chatSubchats: "ChatSubchatsView",
 };
 /// How far under its budget a count may come before the budget must be taken down to it.
@@ -107,9 +106,7 @@ export function pagesOf(corpus) {
       const first = r.first[name];
       const values = [first && typeof first === "object" && "value" in first ? first.value : first ?? null];
       for (const c of corpus.causes) if (c.run === run && c.after[name]) values.push(c.after[name].value ?? null);
-      // (`usage` asked for its prices answers those alone: `cc_topics_usage.pion`, `UsagePricesView`)
-      const shape = subscribe.topic === "usage" && subscribe.prices === true ? "UsagePricesView" : TOPIC_SHAPE[subscribe.topic] ?? "";
-      pages.push({ topic: subscribe.topic, shape, values });
+      pages.push({ topic: subscribe.topic, shape: TOPIC_SHAPE[subscribe.topic] ?? "", values });
     }
   }
   return pages;

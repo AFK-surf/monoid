@@ -489,7 +489,9 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
     AskBackground(_,_,_,_,_,reply) => reply.tell(gone)
     AskMetered(_,_,_,_,reply,_) => reply.tell(gone)
+    ConnectorAsk(_,_,_,reply) => reply.tell(gone)
     ConnectorStream(_,_,_,body,_,reply) => { close_connector_body_arg(body); reply.tell(gone) }
+    DuplexPaths(_,answer) => { let _ = answer.send("[]") }
     List(_,_,reply) => reply.tell(gone)
     Fanout(_,_,_,reply) => reply.tell(gone)
     MeshRosters(reply) => reply.tell(gone)
@@ -505,7 +507,55 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     Stop(done) => { let _ = done.send(true) }
     ReloadCloud(reply) => { let _ = reply.send(()) }
     SwitchOrigin(_,reply) => { let _ = reply.send(Err((503, "station mesh stopped"))) }
-    other => refuse_rig_plane_msg(other)
+    CommitRigDue(_, _, _)
+    | PersistRigPendingLock(_, _, _)
+    | PersistRigFullPending(_, _, _)
+    | PersistRigPending(_, _, _, _, _, _, _)
+    | VerifyRigAdd(_, _, _)
+    | TakeRigAdd(_, _, _, _, _, _)
+    | RigAddRecovery(_)
+    | SetRigRevokeSink(_)
+    | VerifyRigRevoke(_, _, _, _, _, _, _) => refuse_rig_plane_msg(message)
+    Completion(_, _, _, _)
+    | Serve(_, _, _, _, _, _, _)
+    | Answered(_, _, _)
+    | OutsideChat(_, _)
+    | ServeOutside(_, _)
+    | ReachShrunk
+    | ReachSaid
+    | Watch(_)
+    | WatchRostersLatch(_)
+    | WatchMemberAuthority(_)
+    | WatchSlots(_)
+    | WatchSaid(_)
+    | Members(_, _)
+    | MemberDuplex(_)
+    | DuplexWrite(_, _)
+    | DuplexFinish(_)
+    | DuplexReset(_, _)
+    | DuplexReadAck(_)
+    | DuplexClosed(_)
+    | Told(_, _, _, _)
+    | Streamed(_, _, _, _, _)
+    | More(_, _, _)
+    | MoreMany(_, _)
+    | ReadyForMore(_)
+    | Own(_)
+    | NetworkChanged
+    | ConnectorRetry(_, _)
+    | MeshWatch(_)
+    | LeafScopeUpdate(_, _)
+    | LeafAvailable(_)
+    | EnrollReply(_, _, _)
+    | EnrollWatchPush(_, _)
+    | EnrollWatchClose(_, _, _)
+    | ToolResult(_, _, _)
+    | ToolProcessStarted(_, _, _, _)
+    | OrgRpcResult(_, _, _, _)
+    | DeviceAdmitDone(_, _, _)
+    | RigTried(_, _, _)
+    | SendCloudFrame(_)
+    | ProbeWake => ()
   }
 }
 
@@ -799,7 +849,7 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
           self.give_up_dial(q.call_id)
           q.answer = None
           self.sync_offline_note(q.peer, now)
-          reply.tell_unreached("the other station did not answer: its connection timed out", stopped=false)
+          reply.tell_unreached(q.unsent_words(NOT_CONNECTED_ERR), stopped=false)
         }
         None => ()
       }

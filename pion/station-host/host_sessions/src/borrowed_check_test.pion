@@ -19,7 +19,7 @@ fn bc_jobs(door : ProfileDoor) -> (Int, Int) {
     match door.pool.queue.try_recv() {
       Ok(Some(Job::Profile(pj))) => match pj.work {
         CheckAny(_, _, _, _, _, _, _) | CheckAnyByPerson(_, _, _, _, _, _, _) => checks = checks + 1
-        AskHost(_, _, _, _, _, _) => asks = asks + 1
+        AskHost(_, _, _, _, _, _, _) => asks = asks + 1
         _ => ()
       }
       Ok(Some(_)) => ()

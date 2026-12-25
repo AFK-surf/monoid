@@ -282,14 +282,6 @@ fn CapQueue::enqueue_and_notice(
   }
 }
 
-/// Checks SQLite to see if `key`'s latest turn is still `outcome='failed' AND detail='other: session_cap'`.
-fn is_session_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => station_sessions::is_cap_paused(optional(text_column(r, "outcome")), optional(text_column(r, "detail")))
-    _ => false
-  }
-}
-
 fn is_rate_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
   match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail"))
@@ -525,7 +517,7 @@ fn cap_decide(
           rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, limit, why, now_ms, mirror=eff_mirror)
           return None
         }
-        let snap_h = ProfileStatusSnapshot::load(db)
+        let snap_h = owner.failover.pass_status.load(db)
         let acc_key = match parse_profile_config(cfg, owner.data, prof_id, rt) {
           Ok(pr) => snap_h.resolve_account_key(pr)
           Err(_) => prof_id
@@ -563,7 +555,7 @@ fn cap_decide(
     let _ = queue.remove(key)
     return Some(prof_id)
   }
-  let snap = ProfileStatusSnapshot::load(db)
+  let snap = owner.failover.pass_status.load(db)
   let (prof, prof_name, cap_opt, active, protection, account, local_active) = match cap_account_state(w_opt, snap, owner, cfg, prof_id, key) {
     Some(v) => v
     None => { let _ = queue.remove(key); return Some(prof_id) }
@@ -722,7 +714,7 @@ fn keep_auto(owner : TurnOwner, key : String, profile : String, intent : QueuedA
 fn pause_for_alternative(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], key : String, alternative : String, now : Int64, intent : QueuedAutoTurn) -> Unit {
   let profile = text_column(row, "profile")
   if !owner.failover.cap_queue.is_queued(key) {
-    if let Some((_, name, cap, used, protected, _, _)) = cap_account_state(w, ProfileStatusSnapshot::load(db), owner, cfg, alternative, key) {
+    if let Some((_, name, cap, used, protected, _, _)) = cap_account_state(w, owner.failover.pass_status.load(db), owner, cfg, alternative, key) {
       cap_pause(db, owner, cfg, row, key, profile, name, used, cap, protected, false, now, mirror_external=false)
     }
   }
@@ -758,13 +750,26 @@ enum PendingWork {
   AutoWork(String, QueuedAutoTurn)
 }
 
-fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch]) -> Array[PendingWork] {
+// The first input replaces the resume in its FIFO position.
+fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  let queue = owner.failover.cap_queue
+  let info = match queue.get(key) { Some(i) if i.queued_auto.is_some() => i; _ => return }
+  info.newest = cap_latest_person_msg(db, key)
+  abandon_waiting(owner, key)
+  info.queued_auto = None
+  if info.turn == "" { let _ = queue.remove(key) }
+}
+
+// With `keep_places`, a place its chat's message takes is left in the queue until the message is reached (`cap_place_taken`):
+// a step that stops before it (catch_up.pion) leaves the chat where it stood.
+fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch], keep_places~ : Bool = false) -> Array[PendingWork] {
   // A cancelled or transferred input may disappear before the launch runs.
   // Use the inbox snapshot already read by the actor to retire its hold.
   let f = owner.failover
   let queue = f.cap_queue
   let live : Map[String, InputBatch] = Map::new()
-  for b in batches { live.set(text_column(b.session, "key"), b) }
+  // (one with nothing to give takes no automatic wake's place: `past_held_said` would start nothing for it)
+  for b in batches { let key = text_column(b.session, "key"); if !only_held(owner, key, b) { live.set(key, b) } }
   if f.in_flight_claims.length() > 0 {
     for k in f.in_flight_claims.keys() {
       if !live.contains(k) && !owner.waiting.contains(k) && !queue.is_queued(k) && !has_suspended_turn(owner, k) && !f.login_starts.contains(k) {
@@ -790,14 +795,10 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
       continue
     }
     if let Some(b) = live.get(key) {
-      // The first input replaces the resume in its FIFO position.
-      if info.queued_auto.is_some() { info.newest = cap_latest_person_msg(db, key); abandon_waiting(owner, key) }
-      info.queued_auto = None
+      if !keep_places { cap_place_taken(db, owner, key) }
       out.push(InputWork(b))
       added.set(key, true)
-    }
-    if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
-    if transient && added.contains(key) { let _ = queue.remove(key) }
+    } else if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
   }
   for b in batches {
     if !added.contains(text_column(b.session, "key")) { out.push(InputWork(b)) }
@@ -821,7 +822,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
   }
   for row in rows {
     let key = text_column(row, "key")
-    if owner.active.contains(key) || has_suspended_turn(owner, key) || has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
+    if owner.active.contains(key) || has_suspended_turn(owner, key) || can_give(db, owner, key) { continue }
     let prev = match db.first("SELECT * FROM turns WHERE session_key=?1 AND kind!='title' AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => r
       _ => continue
@@ -829,7 +830,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
     if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
     let info = cap_restored_pause(db, key, text_column(row, "profile"), row)
     if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
-      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), cut_off_words(db, key), true, None, text_column(prev, "id")))
+      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), cut_off_words(db, owner, key), true, None, text_column(prev, "id")))
     } else {
       if !wait_outcome_eligible(prev) || (!is_rate_limit_refill(prev) && text_column(prev, "declared") != "waiting") { continue }
       let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))

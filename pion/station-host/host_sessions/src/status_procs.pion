@@ -116,7 +116,9 @@ pub fn StatusProcesses::is_owned_runner(self : StatusProcesses, id : String) -> 
   })
 }
 
-fn StatusProcesses::should_end_live_orphan(
+// Whether the runner `id`, running since `started_at`, is nobody's: no terminal's, none this station keeps, old, and this
+// station took up what is its own and hands nothing over.
+pub fn StatusProcesses::should_end_live_orphan(
   self : StatusProcesses,
   id : String,
   started_at : Int64,
@@ -276,10 +278,100 @@ struct ClientKeysBucket {
   keys : Map[String, (String, Int64)]
 }
 
+/// Live stage of an in-flight native chat handoff, mirrored from the sessions actor so the read lane
+/// (`GET /sessions/:key` and `session` SSE summaries) serves it without touching the actor or SQLite.
+pub struct HandoffStage {
+  pub stage : String
+  pub done : Int
+  pub total : Int
+  pub to_name : String
+}
+
+struct HandoffStagesBucket {
+  mut gen : Int
+  stages : Map[String, HandoffStage]
+}
+
 let READ_STATUS_PROCS : Mutex[Map[String, ReadStore]] = Mutex::new(Map::new())
 let READ_STATUS_GEN : AtomicInt = AtomicInt::new(1)
 let CLIENT_KEY_KEPT_MS : Int64 = 600000L
 let READ_CLIENT_KEYS : Mutex[Map[String, ClientKeysBucket]] = Mutex::new(Map::new())
+let READ_HANDOFF_STAGES : Mutex[Map[String, HandoffStagesBucket]] = Mutex::new(Map::new())
+
+fn handoff_stage_json(st : HandoffStage) -> base_codec::Json {
+  base_codec::json_obj([
+    ("stage", base_codec::json_str(st.stage)),
+    ("done", base_codec::json_int(st.done)),
+    ("total", base_codec::json_int(st.total)),
+    ("toName", base_codec::json_str(st.to_name)),
+  ])
+}
+
+fn stamp_handoff_stages_gen(data : String, gen : Int) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_HANDOFF_STAGES.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(b) if gen >= b.gen => b.gen = gen
+      Some(_) => ()
+      None => stores.set(path, HandoffStagesBucket::{ gen, stages: Map::new() })
+    }
+  })
+}
+
+fn clear_handoff_stages_for_gen(data : String, gen : Int) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_HANDOFF_STAGES.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(b) if b.gen == gen => { let _ = stores.remove(path) }
+      _ => ()
+    }
+  })
+}
+
+fn publish_handoff_stage(data : String, key : String, st : HandoffStage) -> Unit {
+  if data == "" || key == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  let owned = HandoffStage::{ stage: own_str(st.stage), done: st.done, total: st.total, to_name: own_str(st.to_name) }
+  let okey = own_str(key)
+  READ_HANDOFF_STAGES.with_lock(fn(stores) {
+    let bucket = match stores.get(path) {
+      Some(b) => b
+      None => {
+        let b = HandoffStagesBucket::{ gen: 0, stages: Map::new() }
+        stores.set(path, b)
+        b
+      }
+    }
+    bucket.stages.set(okey, owned)
+  })
+}
+
+fn clear_handoff_stage_for(data : String, key : String) -> Unit {
+  if data == "" || key == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_HANDOFF_STAGES.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(bucket) => { let _ = bucket.stages.remove(key) }
+      None => ()
+    }
+  })
+}
+
+fn read_handoff_stage_for(data : String, key : String) -> Option[HandoffStage] {
+  if data == "" || key == "" { return None }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_HANDOFF_STAGES.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(bucket) => match bucket.stages.get(key) {
+        Some(st) => Some(HandoffStage::{ stage: own_str(st.stage), done: st.done, total: st.total, to_name: own_str(st.to_name) })
+        None => None
+      }
+      None => None
+    }
+  })
+}
 
 fn record_client_key(data : String, key : String, client_key : String, now_ms : Int64) -> Unit {
   if data == "" || key == "" { return }
@@ -365,6 +457,7 @@ fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Op
   let gen = READ_STATUS_GEN.fetch_add(1)
   READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates }) })
   stamp_client_keys_gen(data, gen)
+  stamp_handoff_stages_gen(data, gen)
   gen
 }
 
@@ -379,7 +472,10 @@ fn unregister_read_status_procs(data : String, gen : Int) -> Unit {
       _ => false
     }
   })
-  if removed { clear_client_keys_for_gen(data, gen) }
+  if removed {
+    clear_client_keys_for_gen(data, gen)
+    clear_handoff_stages_for_gen(data, gen)
+  }
 }
 
 fn read_store_for(data : String) -> Option[ReadStore] {

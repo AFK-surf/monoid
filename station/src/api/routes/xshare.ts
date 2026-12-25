@@ -6,6 +6,7 @@ import type { Route } from "../admin.ts";
 import type { Store } from "../../store/store.ts";
 import type { ChatShares, Target } from "../../xshare/index.ts";
 import { parseXshareIdleMs } from "../../store/rows.ts";
+import { nameNow, viewerNow } from "../../store/account-marks.ts";
 
 
 
@@ -62,7 +63,10 @@ export const routes = ({ xshare, store }: { xshare?: ChatShares; store?: Store }
             throw codedRefusal(409, "another chat of this agent is shared: stop sharing that one first", "station.refused.xshare.otherShared");
           }
           const viewer = r.viewer;
-          if (home.createdBy !== viewer.email && viewer.role !== "owner" && viewer.role !== "admin") {
+          // (by the account that began it, where its email has changed or gone to another since)
+          const starter = home.createdBy === null ? null : nameNow(s.db, home.createdBy, home.createdAt, home.home === null ? null : s.sessionCreatorSub(home.home));
+          const asks = viewerNow(s.db, viewer.email, viewer.sub).toLowerCase();
+          if ((starter === null || asks === "" || starter.toLowerCase() !== asks) && viewer.role !== "owner" && viewer.role !== "admin") {
             throw codedRefusal(403, "only the chat's starter or a workspace owner or admin may share it", "station.refused.share.starterOnly");
           }
           // One workspace more (`add`, as a referred chat is shared with the workspace written in): with whom else and

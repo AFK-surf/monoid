@@ -120,6 +120,7 @@ fn Plane::member_duplex_open(
     self.member_reply(door, sid, 503, "application/json", "{\"error\":\"member duplex dispatcher is busy\"}")
     return
   }
+  if is_phone_offer(kind, head) { self.members.phone_beats.set(token, PhoneBeat::{ conn: door.conn, next: 0L, asking: false, missed: 0 }) }
   self.streams_held(door)
   if self.members.duplex.contains(token) {
     if let Some(answer) = media { self.duplex_media_start(door.conn,sid,token,media_token,answer) }

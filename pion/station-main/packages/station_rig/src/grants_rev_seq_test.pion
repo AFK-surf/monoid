@@ -1,0 +1,61 @@
+// Unit tests for `RigGrants.rev_seq` persistence, monotonic advancement, reload, and rollback on write failure.
+import "form"
+
+test "RigGrants persists revSeq across reload, enforces monotonicity, and rolls back on write error" {
+  let rc = default_rig_crypto()
+  let ws = "ws-revseq"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let stored : Array[Option[String]] = [None]
+  let fail_write : Array[Bool] = [false]
+  let now_box : Array[Int64] = [1700000000000L]
+
+  let make = fn() -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { stored[0] },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        if fail_write[0] { return Err("disk full") }
+        stored[0] = Some(s)
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_box[0] },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: "0000000000000000000000000000000000000000000000000000000000000000" }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: "0000000000000000000000000000000000000000000000000000000000000000" }] },
+      busy: fn(_w : String, _st : String, _sess : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _sess : String) -> Unit { () },
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit { () },
+      cut: fn(_w : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
+      changed: fn(_w : String) -> Unit { () },
+      held: false,
+      crypto: rc,
+    })
+  }
+
+  let g1 = make()
+  assert_i64_eq(g1.rev_seq(), 0L, "initial rev_seq is 0")
+  match g1.advance_rev_seq(9L) {
+    Ok(_) => ()
+    Err(r) => panic("advance_rev_seq(9) failed: " + r.message)
+  }
+  assert_i64_eq(g1.rev_seq(), 9L, "advanced to 9")
+  // Monotonic: smaller value does not regress.
+  match g1.advance_rev_seq(4L) {
+    Ok(_) => ()
+    Err(r) => panic("advance_rev_seq(4) failed: " + r.message)
+  }
+  assert_i64_eq(g1.rev_seq(), 9L, "non-regressing")
+
+  // Reload from serialized JSON preserves revSeq.
+  let g2 = make()
+  assert_i64_eq(g2.rev_seq(), 9L, "rev_seq preserved across reload")
+
+  // Write failure rolls back in-memory rev_seq.
+  fail_write[0] = true
+  match g2.advance_rev_seq(15L) {
+    Ok(_) => panic("expected write error")
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "IoError on write failure")
+  }
+  assert_i64_eq(g2.rev_seq(), 9L, "rev_seq rolled back on write failure")
+}

@@ -1,4 +1,4 @@
-// `scheduling_policy` as a connection last read it, kept by connection (`sql_db::Db::id`, never given to another) while
+// `scheduling_policy` as a connection last read it, kept by connection (`sql_db::Db::conn_token`, never given to another) while
 // nothing could have changed it: no other connection committed to the file (`PRAGMA data_version`) and this one wrote
 // nothing that may touch the table (`sql_db::Db::table_generation`, which every rollback, DDL, write of a table it
 // cannot name, backup and close moves too). Every account pick, summary, overview and placement asked the table again
@@ -66,7 +66,7 @@ fn sched_policy_hit(book : SchedPolicyKeptBook, id : Int64, dv : Int64, tg : Int
 /// none, `None` where nothing is kept of it.
 fn sched_policy_try_cached_at(db : sql_db::Db, ws : String, marks : Option[(Int64, Int64)]) -> Option[Option[SchedPolicy]] {
   let (dv, tg) = marks?
-  let id = db.id()
+  let id = db.conn_token()
   let mut out : Option[Option[SchedPolicy]] = None
   SCHED_POLICY_KEPT.with_lock(fn(book) {
     out = match sched_policy_hit(book, id, dv, tg) {
@@ -87,7 +87,7 @@ fn sched_policy_try_cached(db : sql_db::Db, ws : String) -> Option[Option[SchedP
 /// with its row (`None`: nothing kept, or it has no row).
 fn sched_policy_try_mark_at(db : sql_db::Db, ws : String, marks : Option[(Int64, Int64)]) -> Option[String] {
   let (dv, tg) = marks?
-  let id = db.id()
+  let id = db.conn_token()
   let mut out : Option[String] = None
   SCHED_POLICY_KEPT.with_lock(fn(book) {
     out = match sched_policy_hit(book, id, dv, tg) {
@@ -167,6 +167,6 @@ fn sched_policy_keep_mark(id : Int64, dv : Int64, tg : Int64, ws : String, mark 
 
 /// Lets go of what is kept of a connection about to close.
 fn sched_policy_let_go(db : sql_db::Db) -> Unit {
-  let id = db.id()
+  let id = db.conn_token()
   SCHED_POLICY_KEPT.with_lock(fn(book) { book.kept.remove(id) })
 }

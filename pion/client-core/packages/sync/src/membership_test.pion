@@ -12,6 +12,7 @@
 //    `moved` source-only cleanup, and unified O(1) read gate across all views, aggregates, and direct RPCs.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "shell"
@@ -90,6 +91,7 @@ fn mt_expect_ok_json(ev : protocol::CoreEvent, label : String) -> base_codec::Js
 fn mt_expect_val_json(ev : protocol::CoreEvent, label : String) -> base_codec::Json {
   match ev {
     protocol::CoreEvent::Value(_, j, _) => j
+    protocol::CoreEvent::View(_, v) => cst_parse(core_bus::view_text(v).1)
     protocol::CoreEvent::Waiting(_) => panic(label + ": unexpected Waiting")
     protocol::CoreEvent::Err(_, err) => panic(label + ": unexpected Err(" + err.code + ": " + err.message + ")")
     _ => panic(label + ": expected CoreEvent::Value")
@@ -1443,6 +1445,7 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
       notice: None,
       files: 0,
       letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -1483,6 +1486,7 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
       notice: None,
       files: 0,
       letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -2566,6 +2570,7 @@ test "Slice 2B-1 R4: auth.complete in-flight CAS rollback, silent staged pending
     store::Entry::{
       n: 1, kind: "message", author_kind: "person", author: "alice",
       text: "TOP_SECRET_WSA_PLAINTEXT", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -2575,6 +2580,7 @@ test "Slice 2B-1 R4: auth.complete in-flight CAS rollback, silent staged pending
     store::Entry::{
       n: 2, kind: "message", author_kind: "person", author: "alice",
       text: "ALLOWED_WSB_PLAINTEXT", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -2728,6 +2734,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
     store::Entry::{
       n: 1, kind: "message", author_kind: "person", author: "alice",
       text: "PRE_PURGE_SECRET_TEXT", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -2755,6 +2762,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
     store::Entry::{
       n: 2, kind: "message", author_kind: "person", author: "alice",
       text: "SURVIVES_NORMAL_LOCK_AUTH_BUMP", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -2772,6 +2780,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
     store::Entry::{
       n: 3, kind: "message", author_kind: "person", author: "alice",
       text: "WS1_SURVIVES_WS2_REVOKE", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -2797,6 +2806,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
     store::Entry::{
       n: 4, kind: "message", author_kind: "person", author: "alice",
       text: "STALE_PURGE_GEN_TEXT", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -2808,6 +2818,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
     store::Entry::{
       n: 5, kind: "message", author_kind: "person", author: "alice",
       text: "FRESH_POST_REJOIN_TEXT", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))
@@ -3090,6 +3101,7 @@ test "Slice 2B-1 R11: 200 write-error keeps R2 in use and writes it on the next 
     store::Entry::{
       n: 1, kind: "message", author_kind: "person", author: "m",
       text: "WS2_POST_RELOGIN_DELIVERED", notice: None, files: 0, letter: false,
+      edits: 0,
     },
     None,
   ))

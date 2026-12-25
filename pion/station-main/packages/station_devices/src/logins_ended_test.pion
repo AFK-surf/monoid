@@ -2,7 +2,7 @@
 // station's.
 
 fn ended_login(said : String, end : (LoginsManager, String) -> Option[LoginView]) -> String {
-  let mgr = LoginsManager::new(None)
+  let mgr = LoginsManager::new()
   let by = LoginStarter::{ by: LoginPerson::{ email: "lin@example.com", name: "Lin" }, workspace: Some("w1"), chat: None, chat_title: None }
   let id = match mgr.start_words(["gh", "auth", "login"], by, None, false, 1000L) { Ok(v) => v.id; Err(e) => panic(e.message) }
   match mgr.get_run(id) { Some(run) => if said != "" { run.output(said) }; None => panic("no run") }

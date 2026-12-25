@@ -313,7 +313,6 @@ pub struct JobManager {
   ending_groups : Map[Int, Int64]
   mut ending_group_pgids : Array[Int]
   kill_failed_pgids : Map[Int, Bool]
-  pub mut screen_claims : Array[admit::Claim]
   pub mut next_seq : Int64
   pub mut next_event_id : Int64
   /// The runs of schedules' commands under way (`run_once`): by their event, the job, and its child to stop.
@@ -399,7 +398,6 @@ pub fn JobManager::new(
     ending_groups: Map::new(),
     ending_group_pgids: [],
     kill_failed_pgids: Map::new(),
-    screen_claims: [],
     next_seq: 1.to_int64(),
     next_event_id: job_events_base(),
     once_runs: Map::new(),
@@ -962,6 +960,16 @@ fn JobManager::tell_job(self : JobManager, job : JobRecord, text : String) -> Un
   }
 }
 
+// What a job wrote last, as its agent is told how it ended (jobs.ts `ended`); none of another station's, whose agent is
+// told by that station.
+fn JobManager::last_lines(self : JobManager, job : JobRecord) -> String {
+  if is_remote_job(job) { return "" }
+  match self.read_log_file(job.log_path, lines=20) {
+    Ok(lines) if lines != "" => "\nIts last lines:\n```\n" + lines + "\n```"
+    _ => ""
+  }
+}
+
 fn is_remote_job(job : JobRecord) -> Bool {
   station_common::str_has_prefix(job.id, "remote_") || station_common::str_has_prefix(job.session, "remote:")
 }
@@ -1075,9 +1083,9 @@ fn JobManager::finalize_job_exit(
     }
     return
   }
-  let code_str = match exit_code {
-    Some(c) => c.to_string()
-    None => "unknown"
+  let said = match exit_code {
+    Some(c) => " ended with exit code " + c.to_string()
+    None => " ended with a signal"
   }
   match job.port {
     Some(_) => {
@@ -1087,14 +1095,14 @@ fn JobManager::finalize_job_exit(
       job.pgid = None
       self.set_restart(job, Some(now_ms + pause_ms))
       self.persist_job(job)
-      self.tell_job(job, job_named(job) + " exited with code " + code_str + "; restarting.")
+      self.tell_job(job, job_named(job) + said + "; the station starts it again" + (if pause_ms == 0L { "" } else { " in " + (pause_ms / 1000L).to_string() + " s" }) + "." + self.last_lines(job))
     }
     None => {
       // (ended by itself, whatever its code: `exited`, as Node's `#jobs` keeps it, the code saying how it went)
       self.set_state(job, JobState::Exited)
       job.pgid = None
       self.persist_job(job)
-      self.tell_job(job, job_named(job) + " ended with code " + code_str + ".")
+      self.tell_job(job, job_named(job) + said + "." + self.last_lines(job))
     }
   }
 }
@@ -1116,7 +1124,8 @@ fn JobManager::maybe_complete_active(
   let _ = (self.backend.close_handle)(active.child)
   self.active_by_job.remove(active.job_id)
   self.event_to_job.remove(active.event_id)
-  self.finalize_job_exit(job, Some(status.code), was_stopping, now_ms)
+  // (one a signal ended has no code, as Node's child says none)
+  self.finalize_job_exit(job, if status.signal != 0 && status.code < 0 { None } else { Some(status.code) }, was_stopping, now_ms)
 }
 
 pub fn JobManager::handle_sys_event(
@@ -1468,4 +1477,11 @@ pub fn JobManager::forget(self : JobManager, ids : Array[String]) -> Unit {
   }
   self.job_ids.truncate(0)
   for id in kept { self.job_ids.push(id) }
+}
+
+fn opt_i64_json(v : Option[Int64]) -> base_codec::Json {
+  match v {
+    Some(n) => base_codec::json_int64(n)
+    None => base_codec::json_null()
+  }
 }

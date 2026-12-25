@@ -126,11 +126,13 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.lock.upgrade.returnTooLarge此 workspace 的成员、设备或 station 列表超过单次升级上限，暂时无法直接升级。请先移除不再使用的设备或 station 后重试。此 workspace 的成員、裝置或 station 清單超過單次升級上限，暫時無法直接升級。請先移除不再使用的裝置或 station 後再試一次。This workspace's member, device, or station list exceeds the single-upgrade size limit. Remove devices or stations that are no longer used, then try again.このワークスペースのメンバー、デバイス、station の一覧が 1 回のアップグレードの上限を超えているため、まだアップグレードできません。使っていないデバイスや station を削除してから、もう一度お試しください。이 워크스페이스의 멤버, 기기 또는 station 목록이 한 번에 업그레이드할 수 있는 한도를 넘어 아직 업그레이드할 수 없습니다. 더 이상 사용하지 않는 기기나 station을 제거한 뒤 다시 시도하세요.
   #|core-misc.lock.upgrade.station等待 station {name}：请将它更新到最新版本并保持在线；已不再使用的话，请在它的页面上选择「从 workspace 移除」等待 station {name}：請將它更新至最新版本並保持上線；已不再使用的話，請在它的頁面上選擇「從 workspace 移除」Waiting for station {name}: update it to the latest version and keep it online; if it is no longer used, choose “Remove” on its pagestation {name} を待っています：最新バージョンにアップデートしてオンラインに保つか、もう使用していない場合はそのページで「ワークスペースから削除」を選択してくださいstation {name} 대기 중: 최신 버전으로 업데이트하고 온라인 상태를 유지하세요. 더 이상 사용하지 않는다면 해당 페이지에서 '워크스페이스에서 제거'를 선택하세요
   #|core-misc.lock.upgrade.title安全模式有一项升级尚未完成安全模式有一項升級尚未完成An upgrade of security mode is not finished yetセキュリティモードのアップグレードがまだ完了していません보안 모드 업그레이드가 아직 완료되지 않았습니다
+  #|core-misc.notice.backupStopped从 {when} 起，本工作区的对话不再备份到存储桶。请到这台 Station 的「备份」页添加自己的存储桶。從 {when} 起，本工作區的對話不再備份到儲存貯體。請到這台 Station 的「備份」頁新增自己的儲存貯體。Chats in this workspace stopped backing up to a bucket on {when}. Add your own on this station's Backup page.{when} から、このワークスペースのチャットはバケットにバックアップされていません。この Station の「バックアップ」ページで自分のバケットを追加してください。{when}부터 이 워크스페이스의 채팅은 버킷에 백업되지 않습니다. 이 Station의 '백업' 페이지에서 자체 버킷을 추가하세요.
   #|core-misc.notice.billed{runtime} 订阅已用完，已切到按量付费（{profile}）{runtime} 訂閱已用完，已切換至依用量計費（{profile}）{runtime} subscriptions ran out; fell back to pay-as-you-go ({profile}){runtime} のサブスクリプション利用枠を使い切ったため、従量課金（{profile}）に切り替えました{runtime} 구독 한도를 모두 사용하여 종량제로 전환됨 ({profile})
   #|core-misc.notice.block需要你处理 · {text}需要你處理 · {text}Needs you · {text}対応が必要 · {text}확인 필요 · {text}
   #|core-misc.notice.elsewhere{workspace} · {title}{workspace} · {title}{workspace} · {title}{workspace} · {title}{workspace} · {title}
   #|core-misc.notice.failed出错 · {text}出錯 · {text}Failed · {text}エラー · {text}오류 · {text}
   #|core-misc.notice.file（文件）（檔案）(File)（ファイル）(파일)
+  #|core-misc.notice.hidden.backupStopped存储桶备份已停止儲存貯體備份已停止Bucket backup stoppedバケットへのバックアップ停止버킷 백업 중지됨
   #|core-misc.notice.hidden.billed已切到按量付费已切換至依用量計費Pay-as-you-go fallback従量課金に切り替えました종량제로 전환됨
   #|core-misc.notice.hidden.done已完成已完成Done完了완료됨
   #|core-misc.notice.hidden.failed出错出錯Something went wrongエラーが発生しました오류 발생
@@ -168,6 +170,8 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.personal.reason.confirm确认这些对话调试你的手机確認這些對話偵錯你的手機Confirm these chats may debug your phoneこれらのチャットによるスマートフォンのデバッグを確認이 대화들의 내 휴대폰 디버깅 허용 확인
   #|core-misc.personal.reason.forget确认你的受信任设备被重新设置过確認你的受信任裝置被重新設定過Confirm your trusted devices were set up again信頼済みデバイスの再設定を確認신뢰할 수 있는 기기 재설정 확인
   #|core-misc.personal.reason.grant允许这个对话调试你的手机允許這個對話偵錯你的手機Allow this chat to debug your phoneこのチャットによるスマートフォンのデバッグを許可이 대화에서 내 휴대폰 디버깅 허용
+  #|core-misc.personal.reason.handover让 monoid 接着用 {account}讓 monoid 繼續使用 {account}Continue in monoid as {account}monoid で {account} を引き続き使うmonoid에서 {account} 계정을 이어서 사용
+  #|core-misc.personal.reason.handoverTake用 {account} 继续用 {account} 繼續Continue as {account}{account} で続ける{account}(으)로 계속
   #|core-misc.personal.reason.open确认这是你的设备確認這是你的裝置Confirm this is your deviceご自身のデバイスであることを確認본인 기기 확인
   #|core-misc.personal.reason.remove移除你的一台设备移除你的一台裝置Remove one of your devicesデバイスを 1 台削除내 기기 중 한 대 제거
   #|core-misc.personal.reason.restart把这台设备设为你唯一的受信任设备把這台裝置設為你唯一的受信任裝置Make this your only trusted deviceこのデバイスを唯一の信頼済みデバイスに設定이 기기를 유일한 신뢰할 수 있는 기기로 설정
@@ -592,15 +596,10 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.models.on_station在 {station} 上在 {station} 上On {station}{station} 上{station}에 있음
   #|core-views.move.all.cannot{n} 项无法迁移{n} 項無法遷移1 can't move{n} can't move{n} 件は移行できません{n}개 이전 불가
   #|core-views.move.all.text{n} 项{n} 項1 item{n} items{n} 件{n}개 항목
-  #|core-views.move.all.title全部迁移到 {name}全部遷移到 {name}Move everything to {name}すべて {name} に移行{name}(으)로 모두 이전
   #|core-views.move.atLeast至少 {size}至少 {size}at least {size}{size} 以上최소 {size}
   #|core-views.move.back.text{n} 项{n} 項1 item{n} items{n} 件{n}개 항목
-  #|core-views.move.back.title从 {name} 全部迁回從 {name} 全部遷回Move everything back from {name}{name} からすべて戻す{name}에서 모두 되돌리기
   #|core-views.move.count{done} / {total}{done} / {total}{done} / {total}{done} / {total}{done} / {total}
   #|core-views.move.free空闲 {size}可用 {size}{size} free空き {size}여유 공간 {size}
-  #|core-views.move.mark.failed失败失敗Failed失敗실패
-  #|core-views.move.mark.moving迁移中遷移中Moving移行中이전 중
-  #|core-views.move.mark.stopped已停已停Stopped停止中중지됨
   #|core-views.move.module.accounts账号帳號Accountsアカウント계정
   #|core-views.move.module.chats聊天聊天Chatsチャット대화
   #|core-views.move.module.connects连接連線Connects接続연결
@@ -627,9 +626,12 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.move.summary.stopped{n} 项已停{n} 項已停1 stopped{n} stopped{n} 件停止中{n}개 중지됨
   #|core-views.move.summary.title迁移遷移Moving移行이전
   #|core-views.move.summary.to迁移到 {name}遷移到 {name}Moving to {name}{name} へ移行中{name}(으)로 이전 중
+  #|core-views.move.why.account没有账号能运行这个模型沒有帳號能執行這個模型No account there runs this modelこのモデルを実行できるアカウントがありません이 모델을 실행할 수 있는 계정이 없습니다
+  #|core-views.move.why.noAccount没有可用的账号：添加后可选沒有可用的帳號：新增後可選No usable account there: add one first使用できるアカウントがありません：追加すると選択できます사용할 수 있는 계정이 없음: 추가하면 선택할 수 있습니다
   #|core-views.move.why.off它的 config.json 关掉了迁移（move: false）：去掉后可选它的 config.json 關掉了遷移（move: false）：移除後可選Moving is off in its config.json (move: false): remove that firstconfig.json で移行が無効化されています（move: false）：解除すると選択できますconfig.json에서 이전이 꺼져 있음(move: false): 해당 설정을 제거하세요
   #|core-views.move.why.offline离线：它上线后可选離線：它上線後可選Offline: available once it is backオフライン：オンラインになると選択できます오프라인: 온라인 상태가 되면 선택할 수 있습니다
   #|core-views.move.why.old版本太旧：更新后可选版本太舊：更新後可選Too old: update it firstバージョンが古すぎます：アップデート後に選択できます버전이 너무 오래됨: 먼저 업데이트하세요
+  #|core-views.move.why.quota额度已用完：恢复后可选額度已用完：恢復後可選Quota used up: available once it refills利用枠を使い切りました：回復すると選択できます사용 한도 소진: 다시 채워지면 선택할 수 있습니다
   #|core-views.move.why.reading正在读取…正在讀取…Reading…読み込み中…읽는 중…
   #|core-views.move.why.stable正式版：在它的「软件与更新」里打开「测试版」后可选正式版：在它的「軟體與更新」裡開啟「測試版」後可選Stable release: turn on Beta under its Software安定版：「ソフトウェアとアップデート」でベータ版を有効にすると選択できます정식 버전: 해당 기기의 ‘소프트웨어’에서 베타를 켜면 선택할 수 있습니다
   #|core-views.named_error{name}：{error}{name}：{error}{name}: {error}{name}: {error}{name}: {error}
@@ -865,6 +867,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.present.trouble.unavailable额度查询失败額度查詢失敗Quota check failed利用枠の確認に失敗한도 조회 실패
   #|core-views.present.trouble.unavailable_detail暂时无法获取额度暫時無法取得額度Quota unavailable for now現在、利用枠を取得できません현재 한도를 불러올 수 없습니다
   #|core-views.present.trouble.unavailable_next无法获取额度不代表账号不可用。请先重新查询；仍失败时按返回原因检查登录或网络。無法取得額度不代表帳號不可用。請先重新查詢；若仍失敗，請依回傳原因檢查登入或網路。Being unable to get the quota doesn't mean the account can't be used. Recheck first; if it still fails, check sign-in or network based on the returned reason.利用枠を取得できなくても、アカウントが使用できないとは限りません。まず再確認し、解決しない場合は返された理由をもとにサインイン状態やネットワークを確認してください。한도를 불러오지 못해도 계정을 사용할 수 없는 것은 아닙니다. 먼저 다시 조회해 보고, 계속 실패하면 반환된 사유에 따라 로그인이나 네트워크를 확인하세요.
+  #|core-views.present.trouble.unreachable_proxy连不上服务商。要走代理的话，在这台 station 的设置里填「{setting}」。連不上服務商。要走代理的話，在這台 station 的設定裡填「{setting}」。Couldn't reach the provider. To go through a proxy, set it in this station's settings under “{setting}”.プロバイダーに接続できません。プロキシを使う場合は、この station の設定の「{setting}」に入力してください。제공업체에 연결할 수 없습니다. 프록시를 사용하려면 이 station 설정의 ‘{setting}’에 입력하세요.
   #|core-views.present.uses.colabGoogle Colab GPU 算力Google Colab GPU 算力Google Colab GPU computeGoogle Colab GPU 計算Google Colab GPU 연산
   #|core-views.present.uses.decision自动决策自動決策Automatic decisions自動判断자동 의사결정
   #|core-views.present.waiting等待中等待中Waiting待機中대기 중

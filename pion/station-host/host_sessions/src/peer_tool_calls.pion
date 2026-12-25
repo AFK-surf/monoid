@@ -1,10 +1,11 @@
 import "base_codec"
 import "station_tools"
 
-// The agents' station_task and station_file calls that wait for another station. A stop answers each at once, as the
-// agents' doors close: such a wait has no end of its own, and one left to the end of the doors' grace was refused with a
-// 503, which Claude Code and Codex both show their agent as a failed call and never ask again. So the answer is a tool's
-// own, never an error, and says what is known: whether anything was sent, and that the same key takes up what is there.
+// The agents' station_task and station_file calls that wait for another station or a sandbox. A stop answers each at
+// once, as the agents' doors close: such a wait has no end of its own, and one left to the end of the doors' grace was
+// refused with a 503, which Claude Code and Codex both show their agent as a failed call and never ask again. So the
+// answer is a tool's own, never an error, and says what is known: whether anything was sent, and that the same key takes
+// up what is there.
 
 struct PeerToolCalls {
   mut next : Int64
@@ -41,10 +42,10 @@ fn PeerToolCalls::close(self : PeerToolCalls) -> Unit {
   }
 }
 
-// Whether a call goes to another station: not to a sandbox of this station's own, nor to this station by its id.
+// Whether a call waits for another machine: not for this station, by its id either. A sandbox is one, whichever station
+// gives it: the wait is for its connection.
 fn asks_other_station(args : base_codec::Json, own : String) -> Bool {
   let station = field(args, "station").trim()
-  if station.starts_with("sandbox:") { return remote_colab_id(station) is Some(_) }
   station != "self" && (own == "" || station != own)
 }
 
@@ -76,6 +77,51 @@ fn station_restarts(name : String, args : base_codec::Json, sent : Bool) -> base
   base_codec::json_obj(fields)
 }
 
+fn is_readonly_peer_tool(name : String) -> Bool {
+  name == "chat_read" || name == "session_history" || name == "chat_list" || name == "search" || name == "skill_read"
+}
+
+fn tool_ask_station(name : String, args : base_codec::Json, station : String) -> String {
+  let given = station.trim()
+  if given != "" { return given }
+  if name == "chat_read" || name == "session_history" {
+    return match peer_chat_location(field(args, "chat")) { Some((_, st, _)) => st; None => "" }
+  }
+  if name == "session_send" {
+    return match peer_chat_location(field(args, "to")) { Some((_, st, _)) => st; None => "" }
+  }
+  field(args, "station").trim()
+}
+
+// What a ToolAsks call (read-only peer tools and session_send) ended by AgentsClosing comes to.
+// `sent`: the call had already been sent to the peer; session_send has no peer dedup key, so it never claims unsent.
+fn tool_ask_restarts(name : String, args : base_codec::Json, station : String, sent : Bool) -> Option[base_codec::Json] {
+  let readonly = is_readonly_peer_tool(name)
+  if !readonly && name != "session_send" { return None }
+  let peer = tool_ask_station(name, args, station)
+  let named = peer != "" && peer != "all"
+  let there = if named { peer } else { "the peer" }
+  let to = if name == "session_send" { field(args, "to").trim() } else { "" }
+  let said = if readonly {
+    if !sent {
+      "This station is restarting. The call was not sent and changes nothing; make the same call again."
+    } else {
+      "This station is restarting before " + there + " answered. The call is read-only and changes nothing; make the same call again."
+    }
+  } else if !sent {
+    let dest = if to != "" { to } else { there }
+    "This station is restarting. The message was not sent to " + dest + "; make the same call again."
+  } else {
+    let target = if to != "" { " to " + to } else { "" }
+    "This station is restarting before " + there + " answered. The message" + target + " may already have been delivered; check before sending again."
+  }
+  let fields : Array[(String, base_codec::Json)] = [("restarting", base_codec::json_bool(true)), ("sent", base_codec::json_bool(sent))]
+  if named { fields.push(("station", base_codec::json_str(peer))) }
+  if to != "" { fields.push(("to", base_codec::json_str(to))) }
+  fields.push(("message", base_codec::json_str(said)))
+  Some(base_codec::json_obj(fields))
+}
+
 // The answer of a request that comes to a closing door: one of these calls told that it was not sent, else none.
 fn closing_door_answer(body : String) -> Option[String] {
   let rpc = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return None }
@@ -84,10 +130,16 @@ fn closing_door_answer(body : String) -> Option[String] {
   let wrapped = field(params, "name") == "station_tool"
   let outer = prop(params, "arguments")
   let name = if wrapped { field(outer, "name").trim() } else { field(params, "name") }
-  if name != "station_task" && name != "station_file" { return None }
   let args = if wrapped { prop(outer, "arguments") } else { outer }
-  let body = text_result(base_codec::json_stringify(station_restarts(name, args, false)), false)
-  Some(RpcResult::{ jsonrpc: "2.0", id: prop(rpc, "id"), result: body }.to_json())
+  let restarted = if name == "station_task" || name == "station_file" {
+    Some(station_restarts(name, args, false))
+  } else {
+    tool_ask_restarts(name, args, "", false)
+  }
+  match restarted {
+    None => None
+    Some(v) => Some(RpcResult::{ jsonrpc: "2.0", id: prop(rpc, "id"), result: text_result(base_codec::json_stringify(v), false) }.to_json())
+  }
 }
 
 // A tool of the remote tasks (station_task, station_file), answered on `done` once the program has. station_task's

@@ -257,13 +257,19 @@ fn copilot_has_catalog_shape(body : base_codec::Json) -> Bool {
   }
 }
 
-fn copilot_models_env(
-  station_env : Array[(String, String)],
-  profile : station_drivers::Profile,
-  sdk : String,
-  os_name~ : String = station_sys::os_name(),
-) -> Array[(String, String)] {
-  station_drivers::copilot_clean_env(station_env, [], profile, "/", "model-discovery", sdk, None, os_name)
+// What a check's bridge is given as its own, short of a proxy (`account_child_env` layers those).
+fn copilot_models_env(profile : station_drivers::Profile, sdk : String, os_name~ : String = station_sys::os_name()) -> Map[String, String] {
+  let own : Map[String, String] = Map::new()
+  for kv in station_drivers::copilot_clean_env([], [], profile, "/", "model-discovery", sdk, None, os_name) {
+    if !host_upkeep::is_proxy_name(kv.0) { own.set(kv.0, kv.1) }
+  }
+  own
+}
+
+fn copilot_models_scrubbed() -> Array[String] {
+  let names = station_drivers::copilot_scrubbed()
+  names.push("STILLFAIL_COPILOT_TOKEN")
+  names
 }
 
 /// Unified bounded pipe drain for a one-shot bridge child: drains stdout and stderr until
@@ -334,6 +340,7 @@ pub fn copilot_run_bridge_proc(
   for pair in effective_env {
     env_map.set(pair.0, pair.1)
   }
+  let run_argv = pool_cgroup_prepare_spawn(w, [node_exec, bridge_path, "--models"], env_map, [])?
   let opts = proc::SpawnOptions::{
     ..proc::spawn_options(),
     cwd: cwd,
@@ -343,7 +350,7 @@ pub fn copilot_run_bridge_proc(
   let watch_ms = if timeout_ms > 2147483647L { 2147483647 } else if timeout_ms < 1L { 1 } else { timeout_ms.to_int() }
   let mut drained_io : Result[(String, String), String] = Err("Copilot SDK bridge did not run")
   let mut stdin_err : Option[String] = None
-  let waited = host_runtime::with_child_status(w, [node_exec, bridge_path, "--models"], opts, fn(child : proc::Child) -> Result[Unit, String] {
+  let waited = host_runtime::with_child_status(w, run_argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
     let finished = host_runtime::CancelToken::new()
     let fd = host_runtime::subscribe(stop)
     if fd < 0 {
@@ -472,6 +479,7 @@ fn copilot_parse_sdk_output(exit_code : Int, stdout_str : String, stderr_str : S
 }
 
 fn copilot_sdk_models_with(
+  w : World,
   data : String,
   node_exec : String,
   bridge_path : String,
@@ -487,11 +495,13 @@ fn copilot_sdk_models_with(
     Ok(d) => d
     Err(e) => return Err((false, e))
   }
-  let env_pairs = copilot_models_env(station_env, profile, sdk)
-  if let Err(e) = apply_pool_egress_to_env_pairs(None, data, profile.id, "", env_pairs) {
+  let env_set = copilot_models_env(profile, sdk)
+  let env_unset : Array[String] = []
+  if let Err(e) = account_child_env(w, data, profile.id, env_set, env_unset, scrubbed=copilot_models_scrubbed(), station_env=station_env) {
     copilot_rm_tree(tmp_home)
     return Err((false, e))
   }
+  let env_pairs = host_upkeep::env_completed(station_env, env_set, env_unset)
   let payload_fields : Array[(String, base_codec::Json)] = [
     ("token", base_codec::json_str(token)),
     ("home", base_codec::json_str(tmp_home)),
@@ -564,6 +574,7 @@ fn copilot_borrowed_models_with(
 }
 
 fn copilot_models_with(
+  w : World,
   data : String,
   profile : station_drivers::Profile,
   node_exec : String,
@@ -589,7 +600,7 @@ fn copilot_models_with(
   }
   match (sdk_dir, run_bridge) {
     (Some(sdk), Some(runner)) if sdk != "" && bridge_path != "" => {
-      match copilot_sdk_models_with(data, node_exec, bridge_path, sdk, profile, token, api_override, station_env, timeout_ms, runner) {
+      match copilot_sdk_models_with(w, data, node_exec, bridge_path, sdk, profile, token, api_override, station_env, timeout_ms, runner) {
         Ok(models) => return Ok(models)
         Err((true, detail)) => return Err("GitHub Copilot models: " + detail)
         Err((false, _)) => ()
@@ -717,6 +728,7 @@ pub fn keep_profile_check_at(
 /// - Auth error (`401`/`403`/`Not authenticated`) -> `state: "login"`, `detail: signedOut`, `models: prior_models`.
 /// - Transient error (network/timeout/`429`/`5xx`) -> `state: "failed"`, `reason: "transient"`, `detail: checkError(err)`, `models: prior_models`.
 fn check_copilot_profile_with(
+  w : World,
   now_ms : Int64,
   words : host_upkeep::Words,
   data : String,
@@ -732,7 +744,7 @@ fn check_copilot_profile_with(
   run_bridge : Option[(String, String, String, Array[(String, String)], String, Int64) -> Result[(Int, String, String), String]],
   http_get : (String, Array[(String, String)]) -> Result[(Int, String), String],
 ) -> base_codec::Json {
-  match copilot_models_with(data, profile, node_exec, bridge_path, sdk_dir, api_override, station_env, timeout_ms, lend, run_bridge, http_get) {
+  match copilot_models_with(w, data, profile, node_exec, bridge_path, sdk_dir, api_override, station_env, timeout_ms, lend, run_bridge, http_get) {
     Ok(ms) if ms.length() > 0 =>
     check_result_at(now_ms, "ok", words.tr("station.profile.works", [("n", ms.length().to_string())]), Some(ms), None)
     Ok(_) =>
@@ -741,7 +753,7 @@ fn check_copilot_profile_with(
     if copilot_models_is_auth_error(err) {
       check_result_at(now_ms, "login", words.tr("station.profile.signedOut", []), prior_models, None)
     } else {
-      check_result_at(now_ms, "failed", words.tr("station.profile.checkError", [("error", err)]), prior_models, None, reason="transient")
+      check_result_at(now_ms, "failed", words.tr("station.profile.checkError", [("error", host_upkeep::without_url_logins(err))]), prior_models, None, reason="transient")
     }
   }
 }

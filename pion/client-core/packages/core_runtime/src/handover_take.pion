@@ -1,0 +1,430 @@
+// monoid's side of a person going on with the account they have in still.fail, as this device keeps it
+// (handover_state.pion): the sign-in asked for and the request made of it, still.fail's answer, the account signed in,
+// and the lock's root written down before anything of it syncs. Only with nobody signed in here; whoever signs in
+// another way meanwhile ends it.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "sync"
+import "views"
+
+fn handover_stopped_err(sess : RuntimeSession, id : Int64, why : String, code : String) -> Unit {
+  slot_dev(sess).handover.said = why
+  handover_told(sess)
+  let words = if why == "login" { i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired") } else { i18n::tr(sess_lang(sess), "core-misc.handover.notNow") }
+  emit_call_err(sess, id, code, words)
+}
+
+/// monoid's side let go of where `over` still holds of it, the refused intents kept: its sign-in given up at the cloud
+/// where it may still be waiting, and its secret half deleted.
+fn handover_take_drop(dev : RuntimeSession, over : (HandoverTake) -> Bool, refuse : Bool = false, then : (Bool) -> Unit = fn(_ : Bool) -> Unit {}) -> Unit {
+  let waiting = match (dev.handover.take.now.step, dev.handover.take.now.request) {
+    ("asked", Some((r, _))) if !refuse => Some(r.login)
+    _ => None
+  }
+  dev.handover.take.edit_k(dev, fn(d) {
+    if !over(d) {
+      return None
+    }
+    let refused = d.refused.copy()
+    match d.intent { Some(i) if refuse && !refused.contains(i.nonce) => refused.push(i.nonce); _ => () }
+    Some(HandoverTake::{ ..handover_take_none(), refused: refused })
+  }, fn(kept : Bool) -> Unit {
+    if kept {
+      handover_verifier_done(dev, waiting)
+    }
+    then(kept)
+  })
+}
+
+/// The secret half of the sign-in deleted, the sign-in `cancel` given up at the cloud with it first.
+fn handover_verifier_done(dev : RuntimeSession, cancel : Option[String]) -> Unit {
+  let drop = fn() -> Unit {
+    secure_delete_k(HANDOVER_VERIFIER_KEY, fn(r : Result[Unit, String]) -> Unit {
+      match r { Err(e) => log_runtime_warn("handover: " + e); Ok(_) => () }
+    })
+  }
+  let login = match cancel {
+    Some(l) => l
+    None => {
+      drop()
+      return
+    }
+  }
+  handover_verifier_k(fn(v : Option[String]) -> Unit {
+    drop()
+    match v {
+      Some(verifier) => {
+        let _ = dev.sh.rt.fork_quiet_named("handover:cancel", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          sync::handover_cancel_k(dev.sh, dev.origin, login, verifier, fn(_ : Result[Unit, String]) -> Unit { done(effect::Exit::Succeeded(())) })
+        })
+      }
+      None => ()
+    }
+  })
+}
+
+fn handover_verifier_k(k : (Option[String]) -> Unit) -> Unit {
+  secure_get_k(HANDOVER_VERIFIER_KEY, false, "", fn(r : Result[Option[Bytes], String]) -> Unit {
+    match r {
+      Ok(Some(b)) => {
+        let v = bytes_to_str(b)
+        vault_core::zero_bytes(b)
+        k(Some(v))
+      }
+      Ok(None) => k(None)
+      Err(e) => {
+        log_runtime_warn("handover: " + e)
+        k(None)
+      }
+    }
+  })
+}
+
+/// `handover.receive {intent}`: what still.fail keeps of the press, read by this app's host. `{ready}`: whether it is
+/// one to offer the person: nobody signed in here, in time, of this channel and this cloud's own still.fail, and not
+/// one that was refused. Another is as none.
+fn handover_intent_came(sess : RuntimeSession, id : Int64, text : String) -> Unit {
+  let dev = slot_dev(sess)
+  let h = dev.handover
+  h.take.known_k(dev, fn(why : Option[String]) -> Unit {
+    let fit = match sync::handover_intent_read(text) {
+      Some(i) if why.is_none() && real_accounts(dev) == 0 && !dev.startup_sync_pending && sync::handover_in_time(i.exp, sync::HANDOVER_INTENT_SECS, handover_now_secs()) && i.channel == (if sync::cloud_channel_is_beta() { "beta" } else { "stable" }) && sync::handover_clouds_match(i.cloud_origin, dev.origin) && !h.take.now.refused.contains(i.nonce) => Some(i)
+      _ => None
+    }
+    h.offered = fit
+    match fit {
+      // (pressed again in still.fail: what was asked of the press before is not wanted)
+      Some(i) => {
+        h.said = ""
+        let over = fn(d : HandoverTake) -> Bool { match d.intent { Some(had) => had.nonce != i.nonce && d.step != "" && !(d.step == "signed_in" && real_accounts(dev) > 0); None => false } }
+        if over(h.take.now) { handover_take_drop(dev, over) }
+      }
+      None => ()
+    }
+    handover_told(dev)
+    handover_reply(sess, id, [("ready", base_codec::json_bool(fit.is_some()))])
+  })
+}
+
+/// `handover.continue {}`: the person goes on, or tries again. `{request}`: what to hand still.fail, the one kept while
+/// it stands (nothing signed again), else one made now. `{}`: what was answered is being gone on with here.
+fn handover_continue(sess : RuntimeSession, id : Int64) -> Unit {
+  let dev = slot_dev(sess)
+  let h = dev.handover
+  h.said = ""
+  h.take.known_k(dev, fn(why : Option[String]) -> Unit {
+    if why.is_some() {
+      handover_stopped_err(sess, id, "read", "storage_error")
+      return
+    }
+    // (read only now: the gate shut for it is settled first)
+    handover_take_known(dev)
+    let d = h.take.now
+    if d.step == "signed_in" && real_accounts(dev) > 0 {
+      match slot_of(dev, d.sub) { Some(s) => handover_join(s); None => () }
+      handover_reply(sess, id, [])
+      return
+    }
+    if real_accounts(dev) > 0 || h.making {
+      handover_stopped_err(sess, id, "", "handover_later")
+      return
+    }
+    let now = handover_now_secs()
+    match (d.step, d.request) {
+      ("answered", _) | ("signed_in", _) => {
+        handover_redeem(sess, id)
+        return
+      }
+      ("asked", Some((r, sigs))) if r.exp > now => {
+        handover_reply(sess, id, [("request", base_codec::json_str(base_codec::json_stringify(r.to_json(sigs))))])
+        return
+      }
+      _ => ()
+    }
+    let intent = match (h.offered, d.intent) {
+      (Some(i), _) | (None, Some(i)) if sync::handover_in_time(i.exp, sync::HANDOVER_INTENT_SECS, now) => i
+      _ => {
+        handover_stopped_err(sess, id, "login", "handover_none")
+        return
+      }
+    }
+    handover_ask(sess, id, intent)
+  })
+}
+
+/// A sign-in asked for at the cloud and the request made of it, both written down before it is handed over. A cloud
+/// from before such sign-ins says so, and still.fail is not bothered.
+fn handover_ask(sess : RuntimeSession, id : Int64, intent : sync::HandoverIntent) -> Unit {
+  let dev = slot_dev(sess)
+  let h = dev.handover
+  let draw = fn() -> Bytes { dev.sh.random(32) }
+  let (login, verifier) = match (views::login_secret(draw), views::login_secret(draw)) {
+    (Some(a), Some(b)) => (a, b)
+    _ => {
+      handover_stopped_err(sess, id, "login", "login_failed")
+      return
+    }
+  }
+  let challenge = views::pkce_s256_challenge(verifier)
+  let gen = dev.login_gen
+  let current = fn() -> Bool { !dev.stopped && dev.login_gen == gen && real_accounts(dev) == 0 }
+  h.making = true
+  let stop = fn(why : String, code : String) -> Unit {
+    h.making = false
+    handover_stopped_err(sess, id, why, code)
+  }
+  let _ = dev.sh.rt.fork_quiet_named("handover:begin", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sync::handover_begin_k(dev.sh, dev.origin, login, challenge, dev.core.prefs_device_name().unwrap_or(""), fn(r : Result[Bool, String]) -> Unit {
+      done(effect::Exit::Succeeded(()))
+      match r {
+        Ok(true) if current() => ()
+        Ok(_) => {
+          stop("login", "handover_none")
+          return
+        }
+        Err(e) => {
+          log_runtime_warn("handover: " + e)
+          stop("", "handover_later")
+          return
+        }
+      }
+      let exp = handover_now_secs() + sync::HANDOVER_REQUEST_SECS
+      dev.core.handover_request_k(intent, login, challenge, base_codec::hex_encode(dev.sh.random(16)), strip_trailing_slash_rt(dev.origin), exp, current, fn(made : Result[(sync::HandoverRequest, sync::HandoverSigs), protocol::CoreError]) -> Unit {
+        let (request, sigs) = match made {
+          Ok(x) => x
+          Err(e) => {
+            stop(if e.code == "user_cancelled" { "" } else { "login" }, e.code)
+            return
+          }
+        }
+        secure_set_k(HANDOVER_VERIFIER_KEY, false, verifier.to_bytes(), fn(kept : Result[Unit, String]) -> Unit {
+          if kept.is_err() || !current() {
+            stop("login", "storage_error")
+            return
+          }
+          h.take.edit_k(dev, fn(d) {
+            if current() { Some(HandoverTake::{ ..handover_take_none(), intent: Some(intent), request: Some((request, sigs)), step: "asked", refused: d.refused }) } else { None }
+          }, fn(ok : Bool) -> Unit {
+            if !ok {
+              stop("login", "storage_error")
+              return
+            }
+            h.making = false
+            handover_told(dev)
+            handover_reply(sess, id, [("request", base_codec::json_str(base_codec::json_stringify(request.to_json(sigs))))])
+          })
+        })
+      })
+    })
+  })
+}
+
+/// `handover.receive {answer}`: what still.fail said of the request asked. Nothing is signed in before it.
+fn handover_answer_came(sess : RuntimeSession, id : Int64, text : String) -> Unit {
+  let dev = slot_dev(sess)
+  let h = dev.handover
+  h.take.known_k(dev, fn(why : Option[String]) -> Unit {
+    let d = h.take.now
+    let of_it = fn(d : HandoverTake, a : sync::HandoverAnswer) -> Bool {
+      match (d.step, d.request) {
+        ("asked", Some((r, _))) => a.id == r.id && a.nonce == r.nonce && a.sub == r.sub
+        _ => false
+      }
+    }
+    let answer = match sync::handover_answer_read(text) {
+      Some(a) if why.is_none() && of_it(d, a) => a
+      _ => {
+        handover_stopped_err(sess, id, "", "handover_none")
+        return
+      }
+    }
+    let ended = match answer.end {
+      sync::HandoverEnd::Refused => "refused"
+      sync::HandoverEnd::Fallback => "fallback"
+      _ => ""
+    }
+    if ended != "" {
+      h.said = ended
+      h.offered = None
+      handover_take_drop(dev, fn(d) { of_it(d, answer) }, refuse=true, then=fn(_ : Bool) -> Unit { handover_reply(sess, id, [("end", base_codec::json_str(ended))]) })
+      return
+    }
+    h.take.edit_k(dev, fn(d) { if of_it(d, answer) { Some(HandoverTake::{ ..d, step: "answered", answer: Some(answer) }) } else { None } }, fn(kept : Bool) -> Unit {
+      if kept { handover_redeem(sess, id) } else { handover_stopped_err(sess, id, "", "storage_error") }
+    })
+  })
+}
+
+/// The sign-in taken with its secret half, and the account it is of signed in here: which one, in which session, is
+/// written down before the account is, so a run cut short in between finds the gate shut or no account at all.
+fn handover_redeem(sess : RuntimeSession, id : Int64) -> Unit {
+  let dev = slot_dev(sess)
+  let h = dev.handover
+  let request = match h.take.now.request {
+    Some((r, _)) => r
+    None => {
+      handover_stopped_err(sess, id, "login", "login_expired")
+      return
+    }
+  }
+  if h.making {
+    handover_stopped_err(sess, id, "", "handover_later")
+    return
+  }
+  h.making = true
+  let gen = dev.login_gen
+  let current = fn() -> Bool {
+    !dev.stopped && dev.login_gen == gen && real_accounts(dev) == 0 && (match h.take.now.request { Some((r, _)) => r.id == request.id; None => false })
+  }
+  let stop = fn(why : String, code : String) -> Unit {
+    h.making = false
+    handover_stopped_err(sess, id, why, code)
+  }
+  // (nothing is signed in with it any more: the sign-in page, as if it had not been asked)
+  let over = fn() -> Unit {
+    h.offered = None
+    handover_take_drop(dev, fn(d) { match d.request { Some((r, _)) => r.id == request.id; None => false } }, refuse=true)
+    stop("login", "login_expired")
+  }
+  handover_verifier_k(fn(v : Option[String]) -> Unit {
+    let verifier = match v {
+      Some(x) => x
+      None => {
+        over()
+        return
+      }
+    }
+    let _ = dev.sh.rt.fork_quiet_named("handover:tokens", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sync::handover_tokens_k(dev.sh, dev.origin, request.login, verifier, fn(t : sync::HandoverTokens) -> Unit {
+        done(effect::Exit::Succeeded(()))
+        if !current() {
+          stop("", "login_expired")
+          return
+        }
+        let tok = match t {
+          sync::HandoverTokens::Signed(x) if x.subject == request.sub && x.access_token != "" => x
+          sync::HandoverTokens::Pending | sync::HandoverTokens::Unanswered(_) => {
+            stop("", "handover_later")
+            return
+          }
+          _ => {
+            over()
+            return
+          }
+        }
+        let session = sync::generate_ulid(pion_core_wall_now_ms(), dev.sh.random(16))
+        h.take.edit_k(dev, fn(d) {
+          if current() && d.answer.is_some() { Some(HandoverTake::{ ..d, step: "signed_in", sub: request.sub, session: session }) } else { None }
+        }, fn(kept : Bool) -> Unit {
+          if !kept || !current() {
+            stop("", "storage_error")
+            return
+          }
+          let stored = views::StoredAccount::{
+            sub: tok.subject,
+            email: tok.email,
+            name: if tok.name != "" { tok.name } else { tok.email },
+            picture: tok.picture,
+            access: tok.access_token,
+            refresh: tok.refresh_token,
+            access_expires: tok.expires_at,
+          }
+          finish_verified_auth_complete_k(dev, id, gen, dev.origin, stored, session, "", fn() -> Unit {
+            h.making = false
+            h.offered = None
+            match slot_of(dev, request.sub) {
+              Some(s) if session_now(dev, request.sub) == Some(session) => handover_join(s)
+              _ => ()
+            }
+            handover_told(dev)
+          }, answer_null=true, reply_sess=Some(sess))
+        })
+      })
+    })
+  })
+}
+
+/// The account in `slot` signed in by the take: the root still.fail named written down as the lock to join, that
+/// written down, and only then the gate opened. A sign-in still.fail's answer never came for names none and goes on as
+/// any does. One that fails leaves the gate shut, to be tried again.
+fn handover_join(slot : RuntimeSession) -> Unit {
+  let dev = slot_dev(slot)
+  let h = dev.handover
+  let d = h.take.now
+  if h.joining || !h.take.known() || d.step != "signed_in" || slot_sub(slot) != d.sub || session_now(dev, d.sub) != Some(d.session) {
+    return
+  }
+  h.joining = true
+  let mine = fn(d2 : HandoverTake) -> Bool { d2.step == "signed_in" && d2.sub == d.sub && d2.session == d.session }
+  let failed = fn(why : String) -> Unit {
+    log_runtime_warn("handover: the lock to join not written down: " + why)
+    h.joining = false
+    if mine(h.take.now) {
+      h.said = "join"
+    }
+    handover_told(dev)
+  }
+  let joined = fn() -> Unit {
+    h.take.edit_k(dev, fn(d2) { if mine(d2) { Some(HandoverTake::{ ..d2, step: "joined" }) } else { None } }, fn(kept : Bool) -> Unit {
+      if !kept {
+        failed("storage")
+        return
+      }
+      h.joining = false
+      h.said = ""
+      handover_verifier_done(dev, None)
+      open_handover_gate(slot)
+    })
+  }
+  match d.answer {
+    Some(a) => match a.root {
+      Some(root) => slot.core.handover_join_k(root, a.by, fn(r : Result[Unit, String]) -> Unit {
+        match r {
+          Ok(_) => joined()
+          Err(e) => failed(e)
+        }
+        let _ = drain_and_emit(slot_dev(dev))
+      })
+      None => joined()
+    }
+    None => joined()
+  }
+}
+
+/// What monoid's side kept was read: what is over let go of, and each account's gate as it says.
+fn handover_take_known(dev : RuntimeSession) -> Unit {
+  let take = dev.handover.take
+  if !take.known() {
+    return
+  }
+  let over = fn(d : HandoverTake) -> Bool {
+    match d.step {
+      // (no account here at all: the sign-in was written down and the account was not, so it is taken again)
+      "signed_in" => real_accounts(dev) > 0 && session_now(dev, d.sub) != Some(d.session)
+      "joined" => session_now(dev, d.sub) != Some(d.session)
+      "asked" | "answered" => real_accounts(dev) > 0
+      _ => false
+    }
+  }
+  if !dev.startup_sync_pending && over(take.now) {
+    handover_take_drop(dev, over)
+  } else if take.now.step == "joined" {
+    handover_verifier_done(dev, None)
+  }
+  for s in all_slots(dev) {
+    if s.core.handover_sync_blocked {
+      if handover_shut(dev, slot_sub(s), session_now(dev, slot_sub(s)).unwrap_or("")) { handover_shut_start(s) } else { open_handover_gate(s) }
+    }
+  }
+}
+
+/// The app starts, or comes up, with the gate of `sess` shut: what shuts it is gone on with, once this device's keys
+/// can be asked for.
+fn handover_shut_start(sess : RuntimeSession) -> Unit {
+  if sess.core.handover_host.is_some() && !sess.core.push_only {
+    handover_join(sess)
+  }
+}

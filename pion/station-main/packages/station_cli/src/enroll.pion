@@ -16,14 +16,6 @@ fn stays_in_checked(data : String, ports : CliPorts) -> Result[Bool, String] {
   }
 }
 
-/// Whether this station is in a workspace and not removed from it (`staysIn`).
-pub fn stays_in(data : String, ports : CliPorts) -> Bool {
-  match stays_in_checked(data, ports) {
-    Ok(v) => v
-    Err(_) => false
-  }
-}
-
 fn json_str_array(j : Option[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
   match j {
@@ -76,6 +68,7 @@ fn redeem_enroll(
       ca_pem: None,
       redirect: "follow",
       max_bytes: None,
+      say_why: false,
     }
     let resp = (ports.http)(req)?
     last_status = resp.status
@@ -351,6 +344,7 @@ pub fn run_enroll_command(
         ca_pem: None,
         redirect: "follow",
         max_bytes: None,
+        say_why: false,
       }
       match (ports.http)(req) {
         Ok(r) => Ok((r.status, r.body_text()))

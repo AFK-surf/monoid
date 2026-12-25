@@ -63,7 +63,7 @@ enum Status {
     }
     // timer: macOS's permission daemon may not answer it.
     let late = DispatchWorkItem { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
-    DispatchQueue.global().asyncAfter(deadline: .now() + deadline, execute: late)
+    Deadlines.queue.asyncAfter(deadline: .now() + deadline, execute: late)
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     late.cancel()

@@ -308,6 +308,8 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       pion_core_secure_delete: unavailable("pion_core_secure_delete"),
       pion_core_secure_past: unavailable("pion_core_secure_past"),
       pion_core_secure_ask: unavailable("pion_core_secure_ask"),
+      pion_core_secure_ask_strict: unavailable("pion_core_secure_ask_strict"),
+      pion_core_secure_strict_can: unavailable("pion_core_secure_strict_can"),
       pion_core_kept_read: unavailable("pion_core_kept_read"),
       pion_core_kept_stage: unavailable("pion_core_kept_stage"),
       pion_core_listen_open: unavailable("pion_core_listen_open"),

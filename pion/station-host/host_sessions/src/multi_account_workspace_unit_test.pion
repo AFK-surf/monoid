@@ -129,7 +129,8 @@ test "workspace_profile_refusal_code precedence, repick noProfileLent, and post_
   // 5) post_run_switch_notice: same-runtime -> runAccountChanged; cross-runtime -> runChanged with change JSON.
   debug_assert(
     db.exec(
-      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-sw','ember','s-sw','claude','cc','/w','t',1,1,'W1');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,runtime_session_id,workspace,token,created_at,last_active_at,ws) VALUES('s-sw','ember','s-sw','claude','cc','rs-1','/w','t',1,1,'W1');" +
+      "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-sw','s-sw','message',1);" +
       "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.1','s-sw',1);" +
       "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-sw','ember',1);",
     ).is_ok(),

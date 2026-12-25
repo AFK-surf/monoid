@@ -92,6 +92,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("agent", StorageClass::Authoritative, "the agents' memory and skills"),
     manifest_entry("share", StorageClass::Authoritative, "the memory's versions shared between stations"),
     manifest_entry("xshare", StorageClass::Authoritative, "chats shared with other workspaces"),
+    manifest_entry("link", StorageClass::SessionBound, "the monoid.link rooms its chats were opened for: each room's keys and how far its agent read (host_link/saved.pion)", reclaim=Some("host_link/saved.pion forget_saved, as its session is deleted")),
     manifest_entry("mesh", StorageClass::Authoritative, "the station's key and what the cloud said"),
     manifest_entry("rescue", StorageClass::Authoritative, "offline rescue plane identity, trust snapshot, peer cache, and audit log"),
     manifest_entry("vault", StorageClass::Authoritative, "the vault's state"),
@@ -168,19 +169,4 @@ pub fn storage_entry(name : String) -> Option[StorageEntry] {
     }
   }
   None
-}
-
-/// Check whether a database's WAL file is past `WAL_CAP` and, if so, invoke `checkpoint`.
-/// Mirrors `walCheckpoint` in `station/src/ops/storage.ts`.
-fn wal_checkpoint(fs : FsPort, wal_path : String, checkpoint : () -> Unit) -> Bool {
-  match (fs.stat)(wal_path) {
-    Some(st) => {
-      if st.size <= WAL_CAP {
-        return false
-      }
-      checkpoint()
-      true
-    }
-    None => false
-  }
 }

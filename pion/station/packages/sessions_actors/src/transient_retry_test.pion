@@ -370,7 +370,13 @@ fn TransientSim::respond(
     if arg_str(0) == "coded" {
       // (its words say what failed, as Node's do: two failures alike are one run of a notice)
       let said = arg_str(1) + ": " + sessions_core::text_of(args[2], "message")
-      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr(said)), ("code", sessions_core::field_of(args[2], "code"))])))
+      let explicit_code = sessions_core::field_of(args[2], "code")
+      let code = if is_json_null(explicit_code) && arg_str(1) == "failureNotice" && sessions_core::text_of(args[2], "reason") == "network" {
+        notice_code("station.notice.network", base_codec::json_null())
+      } else {
+        explicit_code
+      }
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr(said)), ("code", code)])))
     }
     return Some(Ok(sessions_core::jstr(arg_str(0))))
   }
@@ -528,15 +534,154 @@ test "transient: a failure that is not for a while is left for a person, as befo
   sim2.say("s2", "go")
   let b = get_actor(sim2.s.actors, "s2")
   sim2.ends("s2", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"stalled\",\"stalled\":true}")
-  assert_run(!b.net_waiting && b.net_failures == 0, "a stall is not waited on so")
+  assert_run(!b.net_waiting && b.net_failures == 0 && b.silent_retries == 0, "a stall is not waited on so")
+}
 
-  // Nor an ACP process the station ended for its silence and left to a person.
+test "transient: a silent turn retries independently up to SILENT_RETRY_MOST times without net_probes, then leaves for a person" {
+  let sim = TransientSim::new()
+  sim.say("s1", "build it")
+  let a = get_actor(sim.s.actors, "s1")
+
+  // 1st silent timeout -> waits 30 s, does not set net_waiting or touch net_probes.
+  let t0 = sim.s.timers.length()
+  sim.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(a.phase == "waiting" && a.silent_retries == 1 && !a.net_waiting && a.net_failures == 0, "1st silent wait")
+  assert_run(!sim.s.actors.current.net_probes.contains("claude"), "silent retry does not touch net_probes")
+  assert_run(sim.notices_with("station.notice.networkRetrying") == 1, "told once")
+  let w1 = match sim.timer_for(t0, 30000.0) {
+    Some(t) => t
+    None => panic("expected 30 s silent wait")
+  }
+  sim.fire(w1, 31000.0)
+  let p1 = sim.prompts_of("s1")
+  assert_run(p1.length() == 2 && p1[1].contains("GO_ON_AFTER_NETWORK"), "1st silent retry resumed")
+
+  // 2nd silent timeout -> waits 60 s, notice still told once.
+  let t1 = sim.s.timers.length()
+  sim.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(a.phase == "waiting" && a.silent_retries == 2 && !a.net_waiting, "2nd silent wait")
+  assert_run(sim.notices_with("station.notice.networkRetrying") == 1, "still told once")
+  let w2 = match sim.timer_for(t1, 60000.0) {
+    Some(t) => t
+    None => panic("expected 60 s silent wait")
+  }
+  sim.fire(w2, 92000.0)
+  assert_run(sim.prompts_of("s1").length() == 3, "2nd silent retry resumed")
+
+  // 3rd silent timeout -> exhausted, left for a person.
+  sim.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(a.phase != "waiting" && a.silent_retries == 0 && !a.net_waiting, "exhausted silent retries")
+  let last = sim.last_turn_json("s1")
+  assert_run(!net_retrying(last) && retryable(last), "exhausted silent turn is retryable by a person")
+  assert_run(sim.notices_with("station.notice.network") == 1, "exhausted silent posts station.notice.network")
+
+  // Another session on the same runtime holding net_probes does not block a silent retry,
+  // and the silent retry does not overwrite or take net_probes.
+  let sim_iso = TransientSim::new()
+  sim_iso.say("s1", "build it")
+  sim_iso.say("s2", "other chat")
+  let b = get_actor(sim_iso.s.actors, "s2")
+  let t_iso1 = sim_iso.s.timers.length()
+  sim_iso.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  let w_iso1 = match sim_iso.timer_for(t_iso1, 30000.0) {
+    Some(t) => t
+    None => panic("expected s1 silent wait")
+  }
+  let t_iso2 = sim_iso.s.timers.length()
+  sim_iso.lost("s2")
+  let w_iso2 = match sim_iso.timer_for(t_iso2, 30000.0) {
+    Some(t) => t
+    None => panic("expected s2 net wait")
+  }
+  sim_iso.fire(w_iso2, 30000.0)
+  assert_run(is_some(b.turn) && sim_iso.s.actors.current.net_probes.get("claude") == Some("s2"), "s2 holds net probe")
+  sim_iso.fire(w_iso1, 31000.0)
+  let p_iso = sim_iso.prompts_of("s1")
+  assert_run(p_iso.length() == 2 && p_iso[1].contains("GO_ON_AFTER_NETWORK"), "s1 silent retry not blocked by s2 net_probe")
+  assert_run(sim_iso.s.actors.current.net_probes.get("claude") == Some("s2"), "s1 did not overwrite net_probes")
+
+  // silent -> network -> silent does not reset silent_retries.
+  let sim2 = TransientSim::new()
+  sim2.say("s3", "work")
+  let c = get_actor(sim2.s.actors, "s3")
+  let t2 = sim2.s.timers.length()
+  sim2.ends("s3", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(c.silent_retries == 1, "1st silent")
+  let w2a = match sim2.timer_for(t2, 30000.0) {
+    Some(t) => t
+    None => panic("expected 30 s silent wait")
+  }
+  sim2.fire(w2a, 31000.0)
+  let t3 = sim2.s.timers.length()
+  sim2.lost("s3")
+  assert_run(c.net_failures == 1 && c.silent_retries == 1 && c.net_waiting, "network error keeps silent_retries")
+  let w2b = match sim2.timer_for(t3, 30000.0) {
+    Some(t) => t
+    None => panic("expected 30 s net wait")
+  }
+  sim2.fire(w2b, 62000.0)
+  let t4 = sim2.s.timers.length()
+  sim2.ends("s3", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(c.silent_retries == 2 && !c.net_waiting, "2nd silent after network")
+  let w2c = match sim2.timer_for(t4, 60000.0) {
+    Some(t) => t
+    None => panic("expected 60 s silent wait")
+  }
+  sim2.fire(w2c, 123000.0)
+  sim2.ends("s3", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(c.phase != "waiting" && c.silent_retries == 0 && c.net_failures == 0, "3rd silent leaves for a person")
+
+  // Handover snapshot preserves silentRetries without setting net_waiting.
   let sim3 = TransientSim::new()
-  sim3.say("s3", "go")
-  let c = get_actor(sim3.s.actors, "s3")
-  sim3.ends("s3", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
-  assert_run(!c.net_waiting && c.net_failures == 0 && c.phase != "waiting", "a silent process is left for a person")
-  assert_run(sim3.notices_with("station.notice.networkRetrying") == 0, "not told it goes on")
+  sim3.say("s4", "go")
+  let d = get_actor(sim3.s.actors, "s4")
+  sim3.ends("s4", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(d.silent_retries == 1, "counted before snapshot")
+  let snap = sim3.s.actors.current.snapshot(d)
+  let sim3b = TransientSim::new()
+  sim3b.say("s4", "placeholder")
+  let d2 = get_actor(sim3b.s.actors, "s4")
+  sim3b.s.actors.current.adopt(d2, snap, base_codec::json_null(), base_codec::json_null(), base_codec::json_obj([]))
+  assert_run(d2.silent_retries == 1 && !d2.net_waiting, "handover adopt preserves silentRetries without net_waiting")
+
+  // takeWait after handover-restored silentRetries > 0 and netWaiting == false does not call net_wait_taken or touch net_probes.
+  let sim3c = TransientSim::new()
+  sim3c.turns.set("turn-silent-old", SimTurn::{ session: "s4w", kind: "input", outcome: "failed", detail: "network: heard nothing for 15 minutes", declared: "waiting", ended: true, about_thread: 0, about_seq: 0, wait_s: 30.0 })
+  sim3c.last_turn.set("s4w", "turn-silent-old")
+  let d3 = sim3c.s.actors.current.actor("s4w", "claude")
+  let snap_no_wait = base_codec::json_obj([
+    ("key", sessions_core::jstr("s4w")),
+    ("runtime", sessions_core::jstr("claude")),
+    ("silentRetries", sessions_core::jint(1)),
+    ("netWaiting", sessions_core::jbool(false)),
+  ])
+  sim3c.s.actors.current.adopt(d3, snap_no_wait, base_codec::json_null(), base_codec::json_null(), base_codec::json_obj([]))
+  sim3c.s.actors.heard("{\"call\":1,\"actor\":\"s4w\",\"runtime\":\"claude\",\"method\":\"takeWait\",\"args\":[],\"now\":1000}", sim3c.s.disp)
+  sim3c.drive()
+  assert_run(is_some(d3.waiting) && !d3.net_waiting && d3.net_failures == 0 && d3.silent_retries == 1, "takeWait preserves silent wait without net_wait_taken")
+  assert_run(!sim3c.s.actors.current.net_probes.contains("claude"), "takeWait on silent wait leaves net_probes empty")
+
+  // Reaching model resets silent_retries.
+  let sim4 = TransientSim::new()
+  sim4.say("s5", "go")
+  let e = get_actor(sim4.s.actors, "s5")
+  let t6 = sim4.s.timers.length()
+  sim4.ends("s5", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  let w4 = match sim4.timer_for(t6, 30000.0) {
+    Some(t) => t
+    None => panic("expected 30 s silent wait")
+  }
+  sim4.fire(w4, 31000.0)
+  sim4.ends("s5", "{\"kind\":\"completed\"}")
+  assert_run(e.silent_retries == 0, "completed resets silent_retries")
+
+  // stop_requested=true does not retry on silent timeout.
+  let sim5 = TransientSim::new()
+  sim5.say("s6", "go")
+  let f = get_actor(sim5.s.actors, "s6")
+  f.stop_requested = true
+  sim5.ends("s6", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(f.phase != "waiting" && f.silent_retries == 0 && !f.net_waiting, "stopped silent turn does not retry")
 }
 
 test "transient: of one runtime's sessions waiting on their model, one tries at a time; the others go once it is reached" {

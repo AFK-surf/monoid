@@ -1,6 +1,6 @@
 // Parity tests for `station/test/rig-carry.test.ts`:
 // Exercises real `rig_outbox_queue`, `rig_outbox_rows`, `rig_outbox_drain_rows_with`,
-// `rig_outbox_flush_one_with`, `rig_carry_due_pairs`, `handle_rig_heard_and_flush_with`,
+// `run_rig_outbox_worker_batch_with`, `rig_carry_due_pairs`, `handle_rig_heard_async_with`,
 // and `station_rig::RigRequests` synchronously against deterministic mock RPCs.
 import "base_codec"
 import "form"
@@ -50,14 +50,14 @@ test "parity(rig-carry): rig_outbox delivers queued added ahead of earlier setti
   }
   let delivered : Array[String] = []
   let pinned : Array[Bool] = [false]
-  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
     let method = json_str_field(base_codec::json_obj(fields), "method")
     if method == "rig.added" {
       delivered.push("rig.added")
       pinned[0] = true
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     } else if !pinned[0] {
-      Err("not given")
+      Err(RigRpcError::{ message: "not given", refused: true })
     } else {
       delivered.push(method)
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
@@ -74,6 +74,43 @@ test "parity(rig-carry): rig_outbox delivers queued added ahead of earlier setti
   store.close()
 }
 
+// What the worker did with the batches dispatched for a rig, told back to the actor, until none is left (rig_outbox.pion).
+fn rig_carry_settle(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig : String,
+  now : Int64,
+  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
+  sent : Array[(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])],
+) -> Bool {
+  let mut whole = true
+  while let Some((rows, grants)) = sent.pop() {
+    let res = run_rig_outbox_worker_batch_full(ws, rig, rows, grants, rpc, fn(_w : String, _r : String, _s : String) -> Unit { () })
+    if res.had_transient { whole = false }
+    handle_rig_outbox_async_done_with(
+      store, rig_reqs, ws, rig, res.accepted, res.outcomes, res.had_transient, now,
+      fn(_ws : String, _rig : String, rs : ImmArray[(Int64, String, String)], gs : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rs, gs)) },
+      refused_bodies=res.refused,
+      carry_transient=res.carry_transient,
+    )
+  }
+  whole
+}
+
+fn rig_carry_flush(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig : String,
+  now : Int64,
+  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
+) -> Bool {
+  let sent : Array[(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])] = []
+  let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, now, fn(_ws : String, _rig : String, rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rows, grants)) })
+  rig_carry_settle(store, rig_reqs, ws, rig, now, rpc, sent)
+}
+
 test "parity(rig-carry): transient waiting/startup refusals retain outbox rows and grants, backoff 5s..60s..1h, then flush in order" {
   let store = match DevicesStore::open(":memory:", "ws-carry", station_id="st-self") {
     Ok(s) => s
@@ -84,18 +121,20 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   let told : Array[String] = []
   let now_ref : Array[Int64] = [1700000000000L]
 
-  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
     let method = json_str_field(base_codec::json_obj(fields), "method")
     if mode[0] == "waiting" {
-      Err("not given")
+      Err(RigRpcError::{ message: "not given", refused: true })
     } else if mode[0] == "refuses" {
-      Err("signature does not hold")
+      Err(RigRpcError::{ message: "signature does not hold", refused: true })
     } else {
       reached.push(method)
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     }
   }
 
+  let bridge : Channel[RigHostOp] = Channel::new(1)
+  store.rig_host_bridge = Some(bridge)
   let outbox = RigOutboxState::new()
   let reqs = station_rig::RigRequests::new(station_rig::RequestsDeps::{
     self_station: fn() -> String { "st-self" },
@@ -116,11 +155,11 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
       }
     },
     unreached: fn(_r : station_rig::RigRequest) -> Unit { () },
-    release_remote: fn(_r : station_rig::RigRequest, _rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    release_remote: fn(_r : station_rig::RigRequest, _rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_s : String, msg : String) -> Unit { told.push(msg) },
     told: fn(_r : station_rig::RigRequest) -> Unit { () },
   })
-  let rig_reqs = RigReqHostState::{ reqs: reqs, cards: Map::new(), outbox: outbox, defer_release_flush: [false], notice: [None], post_card: fn(_r) { Ok(None) }, unposted: Map::new(), persist_err: Map::new() }
+  let rig_reqs = RigReqHostState::{ reqs: reqs, cards: Map::new(), outbox: outbox, cloud_revokes: RigCloudRevokeState::new(), defer_release_flush: [false], notice: [None], post_card: fn(_r) { Ok(None) }, unposted: Map::new(), persist_err: Map::new(), outbox_err: [None] }
 
   let g1 = mk_carry_test_grant("rq-1", "ws-carry", "rig-1", now_ref[0])
   rig_reqs.reqs.restore(g1)
@@ -128,7 +167,7 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   debug_assert(rig_outbox_queue(store.db, "ws-carry", "rig-1", "settings", "{\"signed\":\"s1\"}"), "queue settings")
 
   // 1. Transient "not given" keeps outbox rows & grant queued and arms 5s backoff.
-  debug_assert(!rig_outbox_flush_one_with(store, rig_reqs, outbox, "ws-carry", "rig-1", now_ref[0], rpc), "waiting must not complete flush")
+  debug_assert(!rig_carry_flush(store, rig_reqs, "ws-carry", "rig-1", now_ref[0], rpc), "waiting must not complete flush")
   debug_assert(rig_outbox_rows(store.db, "ws-carry", "rig-1").length() == 2, "outbox rows must stay retained on NOT_GIVEN")
   match rig_reqs.reqs.get("rq-1") {
     Some(r) => debug_assert((r.status is station_rig::RequestStatus::Granted) && !r.delivered, "grant must remain Granted+undelivered")
@@ -140,7 +179,7 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   // 2. Rig comes up -> flush drains [rig.added, rig.settings, rig.grant], marks delivered once, clears retry, notifies granted once.
   mode[0] = "ok"
   now_ref[0] = now_ref[0] + 5000L
-  debug_assert(rig_outbox_flush_one_with(store, rig_reqs, outbox, "ws-carry", "rig-1", now_ref[0], rpc), "flush must succeed once rig is up")
+  debug_assert(rig_carry_flush(store, rig_reqs, "ws-carry", "rig-1", now_ref[0], rpc), "flush must succeed once rig is up")
   debug_assert(reached.length() == 3 && reached[0] == "rig.added" && reached[1] == "rig.settings" && reached[2] == "rig.grant", "ordered delivery")
   debug_assert(rig_outbox_rows(store.db, "ws-carry", "rig-1").length() == 0, "outbox cleared")
   match rig_reqs.reqs.get("rq-1") {
@@ -150,7 +189,7 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   debug_assert(told.length() == 1 && told[0].contains("was granted"), "agent told 'was granted' once on delivery")
   let told_after_first = told.length()
   // Second flush is a no-op: grant delivered once, agent notified once.
-  debug_assert(rig_outbox_flush_one_with(store, rig_reqs, outbox, "ws-carry", "rig-1", now_ref[0], rpc), "idempotent second flush")
+  debug_assert(rig_carry_flush(store, rig_reqs, "ws-carry", "rig-1", now_ref[0], rpc), "idempotent second flush")
   debug_assert(reached.length() == 3 && told.length() == told_after_first, "no duplicate delivery or notification")
   debug_assert(outbox.carry.length() == 0, "no carry timer left armed once clear")
 
@@ -158,7 +197,7 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   let g2 = mk_carry_test_grant("rq-2", "ws-carry", "rig-1", now_ref[0])
   rig_reqs.reqs.restore(g2)
   mode[0] = "refuses"
-  debug_assert(rig_outbox_flush_one_with(store, rig_reqs, outbox, "ws-carry", "rig-1", now_ref[0], rpc), "permanent refusal finishes without retry")
+  debug_assert(rig_carry_flush(store, rig_reqs, "ws-carry", "rig-1", now_ref[0], rpc), "permanent refusal finishes without retry")
   match rig_reqs.reqs.get("rq-2") {
     Some(r) => debug_assert((r.status is station_rig::RequestStatus::Denied) && !r.delivered, "permanently refused grant must end Denied")
     None => panic("missing rq-2")
@@ -171,7 +210,7 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   rig_reqs.reqs.restore(g3)
   mode[0] = "waiting"
   let t0 = now_ref[0]
-  let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, "ws-carry", "rig-2", t0, rpc)
+  let _ = rig_carry_flush(store, rig_reqs, "ws-carry", "rig-2", t0, rpc)
   debug_assert(told.length() == 3 && told[2].contains("not reached now"), "agent told 'not reached now' on first unreached attempt")
   let expected_steps : Array[Int64] = [5000L, 10000L, 20000L, 40000L, 60000L]
   let mut cursor = t0
@@ -179,18 +218,21 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
     debug_assert(rig_carry_due_pairs(outbox, cursor + step_ms - 1L).length() == 0, "not due early")
     debug_assert(rig_carry_due_pairs(outbox, cursor + step_ms).length() == 1, "due at backoff step")
     cursor = cursor + step_ms
-    let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, "ws-carry", "rig-2", cursor, rpc)
+    let _ = rig_carry_flush(store, rig_reqs, "ws-carry", "rig-2", cursor, rpc)
   }
   debug_assert(told.length() == 3, "no duplicate 'not reached now' notifications during backoff retries")
   // Past 1 hour: marked over and no longer due on timer.
-  let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, "ws-carry", "rig-2", t0 + 3600000L, rpc)
+  let _ = rig_carry_flush(store, rig_reqs, "ws-carry", "rig-2", t0 + 3600000L, rpc)
   debug_assert(rig_carry_due_pairs(outbox, t0 + 7200000L).length() == 0, "over after 1h")
   debug_assert(told.length() == 3, "still no duplicate notification at 1h expiry")
 
-  // When rig is finally heard (`handle_rig_heard_and_flush_with`), `over` clears and grant delivers immediately.
+  // When rig is finally heard (`handle_rig_heard_async_with`), `over` clears and grant delivers immediately.
   mode[0] = "ok"
   now_ref[0] = t0 + 7200000L
-  handle_rig_heard_and_flush_with(store, rig_reqs, outbox, "ws-carry", "rig-2", "{\"boot\":\"b1\",\"rev\":1,\"grants\":[]}", now_ref[0], rpc)
+  let sent : Array[(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])] = []
+  let dispatch = fn(_ws : String, _rig : String, rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rows, grants)) }
+  handle_rig_heard_async_with(store, rig_reqs, "ws-carry", "rig-2", "{\"boot\":\"b1\",\"rev\":1,\"grants\":[]}", now_ref[0], dispatch)
+  rig_carry_settle(store, rig_reqs, "ws-carry", "rig-2", now_ref[0], rpc, sent)
   match rig_reqs.reqs.get("rq-3") {
     Some(r) => debug_assert(r.delivered, "heard_and_flush must deliver grant after 1h over")
     None => panic("missing rq-3")
@@ -198,7 +240,7 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   debug_assert(told.length() == 4 && told[3].contains("was granted"), "agent told 'was granted' when heard_and_flush delivers")
   debug_assert(outbox.carry.length() == 0, "carry cleared after heard flush")
 
-  // 5. P1-1: Already-heard rig with empty rig_outbox and undelivered grant flushes immediately on `handle_rig_workspace_snapshot_with` (`station_list`) and leaves no carry armed.
+  // 5. P1-1: Already-heard rig with empty rig_outbox and undelivered grant flushes immediately on `handle_rig_workspace_snapshot_async_with` (`station_list`) and leaves no carry armed.
   record_rig_heard(outbox, "ws-carry", "rig-3", false, "", now_ref[0])
   let g4 = mk_carry_test_grant("rq-4", "ws-carry", "rig-3", now_ref[0])
   rig_reqs.reqs.restore(g4)
@@ -206,7 +248,9 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   debug_assert(rig_outbox_rows(store.db, "ws-carry", "rig-3").length() == 0, "outbox empty for rig-3")
   debug_assert(outbox.carry.length() == 1, "carry armed before station_list snapshot")
   let snap_reply : Channel[Result[String, String]] = Channel::new(1)
-  handle_rig_workspace_snapshot_with(store, rig_reqs, outbox, "ws-carry", "rig-3", now_ref[0] + 1000L, snap_reply, rpc)
+  let no_describe = fn(_ws : String, _rig : String, _bridge : Channel[RigHostOp]) -> Unit { () }
+  handle_rig_workspace_snapshot_async_with(store, rig_reqs, outbox, "ws-carry", "rig-3", now_ref[0] + 1000L, snap_reply, no_describe, dispatch)
+  rig_carry_settle(store, rig_reqs, "ws-carry", "rig-3", now_ref[0] + 1000L, rpc, sent)
   debug_assert(snap_reply.try_recv() is Ok(Some(Ok(_))), "snapshot reply ok")
   match rig_reqs.reqs.get("rq-4") {
     Some(r) => debug_assert(r.delivered, "station_list snapshot must deliver undelivered grant even when rig already in heard and outbox empty")

@@ -35,9 +35,9 @@ import {
 } from "./rows.ts";
 import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, preparePausedSchedule, sessionHasPausedSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
 import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, addStationHomeWs, addTurnSyncSeq, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addHandedOverVaultOwners, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, addStationHomeWs, addTurnSyncSeq, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
-import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
+import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, cloudForgetInTx, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { recordSessionCompaction } from "./usage-compact.ts";
@@ -797,12 +797,31 @@ export const WAITING_SYSTEM_CARDS = `SELECT s.thread, s.n, e.ts, e.author, e.at,
 
 /// A kept message as Node's file carries it (api/admin.ts \`KeptSend\`).
 export type KeptSendRow = { viewer: string; thread: number; key: string; at: number; status: number; headers: Record<string, string>; body: string; workspace?: string };
-/// How long a keyed message's answer is kept (api/admin.ts \`ONCE_KEEP_MS\`, host_mesh \`ONCE_KEEP_MS\`).
+/// How long a keyed message's answer is kept in memory (api/admin.ts \`ONCE_KEEP_MS\`, host_mesh \`ONCE_KEEP_MS\`).
 export const KEPT_SEND_MS = 10 * 60_000;
 export const KEPT_SENDS_PAGE = "SELECT rowid AS r, viewer, workspace, thread, key, at, status, headers, body FROM kept_sends INDEXED BY kept_sends_at WHERE at >= ? AND (at > ? OR rowid > ?) ORDER BY at, rowid LIMIT ?";
 export const KEPT_SENDS_PAGE_MOST = 512;
-export const KEPT_SENDS_DROP = "DELETE FROM kept_sends WHERE rowid IN (SELECT rowid FROM kept_sends INDEXED BY kept_sends_at WHERE at <= ? ORDER BY at LIMIT ?)";
-export const KEPT_SENDS_DROP_MOST = 4096;
+/// (host_mesh member_once_store.pion's: a key's own row, one kept with no workspace too; a thread's, the newest first)
+export const KEPT_SEND_FIND = "SELECT viewer, workspace, thread, key, at, status, headers, body FROM kept_sends WHERE viewer = ? AND workspace IN (?, '') AND thread = ? AND key = ? ORDER BY workspace DESC LIMIT 1";
+export const KEPT_SENDS_OF = "SELECT viewer, workspace, thread, key, at, status, headers, body FROM kept_sends INDEXED BY kept_sends_thread WHERE thread = ? ORDER BY at DESC LIMIT 4096";
+const KEPT_SEND_PUT = "INSERT OR IGNORE INTO kept_sends(viewer, workspace, thread, key, at, status, headers, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+const keptSendOf = (r: Json): KeptSendRow => {
+  let headers: Record<string, string> = { "content-type": "application/json" };
+  try { headers = JSON.parse(r.headers); } catch {}
+  return { viewer: r.viewer, thread: r.thread, key: r.key, at: r.at, status: r.status, headers, body: Buffer.from(r.body, "utf8").toString("base64"), ...(r.workspace ? { workspace: r.workspace } : {}) };
+};
+
+/// Which keyed write a `kept_writes` row is of (api/kept-writes.ts): `path` its method and path ("POST /drive/remove").
+export type KeptWriteKey = { viewer: string; workspace: string; path: string; key: string };
+/// Its row: `status` 0 for one begun and not answered, else its answer's, with its body (JSON).
+export type KeptWriteRow = KeptWriteKey & { at: number; status: number; body: string };
+// (the Pion station's statements, host_mesh member_writes_store.pion)
+export const KEPT_WRITE_PUT = "INSERT INTO kept_writes(viewer, workspace, path, key, at, status, body) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(viewer, workspace, path, key) DO UPDATE SET at=excluded.at, status=excluded.status, body=excluded.body";
+export const KEPT_WRITE_DROP = "DELETE FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4";
+export const KEPT_WRITE_OF = "SELECT at, status, body FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4";
+export const KEPT_WRITES_PAGE = "SELECT rowid AS r, viewer, workspace, path, key, at, status, body FROM kept_writes INDEXED BY kept_writes_at WHERE at >= ? AND (at > ? OR rowid > ?) ORDER BY at, rowid LIMIT ?";
+export const KEPT_WRITES_DROP = "DELETE FROM kept_writes WHERE rowid IN (SELECT rowid FROM kept_writes INDEXED BY kept_writes_at WHERE at <= ? ORDER BY at LIMIT ?)";
+export const KEPT_WRITES_DROP_MOST = 4096;
 
 export class Store {
   readonly chatWrites = new ChatWrites();
@@ -925,6 +944,7 @@ export class Store {
       addShareThreadColumn(db);
       addProjectColumns(db);
       addDeferredFileColumns(db);
+      addHandedOverVaultOwners(db);
       addCloudArchive(db);
       addReadBack(db);
       addSessionStations(db);
@@ -1723,6 +1743,19 @@ export class Store {
     this.#run(
       "INSERT INTO progress_prefs (ws, sub, email, json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws, sub) DO UPDATE SET email = excluded.email, json = excluded.json",
       ws, sub, email.trim().toLowerCase(), json,
+    );
+  }
+
+  /// Whether `sub` is offered reply suggestions in chats (api/routes/reply-suggest.ts), as JSON; null before any.
+  replySuggestPrefs(ws: string, sub: string): string | null {
+    const row = this.#one("SELECT json FROM reply_suggest_prefs WHERE ws = ?1 AND sub = ?2", ws, sub);
+    return row === undefined || row === null ? null : String(row.json);
+  }
+
+  putReplySuggestPrefs(ws: string, sub: string, json: string): void {
+    this.#run(
+      "INSERT INTO reply_suggest_prefs (ws, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET json = excluded.json",
+      ws, sub, json,
     );
   }
 
@@ -3169,7 +3202,8 @@ export class Store {
   }
 
   /// Count cold conversations that lose their last readable target. Old receipts without a scope need the same ID and binding.
-  cloudStranded(change: readonly string[] | { before: [string, string][]; after: [string, string][] }): number {
+  /// `after`'s third: the one workspace that reads there (none: every one). `not`: those of every workspace but this.
+  cloudStranded(change: readonly string[] | { before: [string, string][]; after: [string, string, (string | null)?][] }, not: string | null = null): number {
     const { before, after } = "before" in change ? change : {
       before: change.map(id => [id, null]), after: [],
     };
@@ -3177,22 +3211,26 @@ export class Store {
     const r = this.#one(`WITH prior AS (
         SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope FROM json_each(?1)
       ), kept AS (
-        SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope FROM json_each(?2)
+        SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope, json_extract(value,'$[2]') ws FROM json_each(?2)
       )
       SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted
-      WHERE c.evicted_at IS NOT NULL AND EXISTS (SELECT 1 FROM prior p WHERE
+      WHERE c.evicted_at IS NOT NULL AND (?3 IS NULL OR c.ws<>?3) AND EXISTS (SELECT 1 FROM prior p WHERE
         c.target_scope=p.scope OR ((c.target_scope='' OR p.scope IS NULL) AND c.target_id=p.id))
       AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN kept k ON
         o.target_scope=k.scope OR (o.target_scope='' AND o.target_id=k.id AND EXISTS (
           SELECT 1 FROM prior p WHERE p.id=k.id AND p.scope=k.scope))
-        WHERE o.conversation_key=c.conversation_key AND o.evicted_at IS NOT NULL)`,
-      JSON.stringify(before), JSON.stringify(after));
+        WHERE o.conversation_key=c.conversation_key AND o.evicted_at IS NOT NULL AND (k.ws IS NULL OR k.ws=c.ws))`,
+      JSON.stringify(before), JSON.stringify(after), not);
     return Number(r?.n ?? 0);
   }
 
   /// Number of pending remote cloud-archive deletions queued for any of `gone`.
   cloudDeletePending(gone: readonly string[]): number {
     return cloudDeletePending(this.db, gone, this.cloudDeleteRoutes?.().targets.filter(([id]) => gone.includes(id)).map(([, scope]) => scope));
+  }
+
+  cloudForget(targetId: string, scope: string, ws: string): boolean {
+    return this.#tx(() => cloudForgetInTx(this.db, targetId, scope, ws));
   }
 
   cloudDeleteUnverified(gone: readonly string[]): boolean {
@@ -3729,6 +3767,7 @@ export class Store {
           this.#run("DELETE FROM open_proposals WHERE thread = ?", thread);
           this.#run("DELETE FROM pending_proposals WHERE thread = ?", thread);
           this.#run("DELETE FROM card_choices WHERE thread = ?", thread);
+          this.#run("DELETE FROM kept_sends WHERE thread = ?", thread);
           this.#deleteMarks(KEPT_MARKS, thread);
           this.#deleteMarks(HIDDEN_MARKS, thread);
           this.#deleteMarks(SHOWN_MARKS, thread);
@@ -3905,6 +3944,14 @@ export class Store {
     this.deliveredThere(keys);
   }
 
+  /// Whether chat `key` is currently live on this station (present, unarchived, not handed/coming/retired, and not in `handed_over`).
+  isSessionLiveHere(key: string): boolean {
+    const row = this.getSession(key);
+    if (row === null || row.archivedAt != null) return false;
+    if (typeof row.ws === "string" && (row.ws.startsWith(handedWs("")) || row.ws.startsWith("coming:") || row.ws.startsWith("retired:"))) return false;
+    return this.handedTo(key) === null;
+  }
+
   /// Returns a conflict message if any key in `keys` is no longer live (`coming:`/`retired:`) or already recorded in
   /// `handed_over` for a different target station; null when `goneTo(keys, station, ...)` is safe to commit.
   goneToConflict(keys: readonly string[], station: string): string | null {
@@ -3937,7 +3984,18 @@ export class Store {
           const ws = (row.ws as string | null) ?? null;
           if (ws?.startsWith(handedWs("")) === true) continue;
           const t = threads[key] ?? { thread: null, there: null };
-          this.#run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET station = ?2, ws = ?3, thread = ?4, there = ?5, at = ?6", key, station, ws, t.thread, t.there, this.now());
+          const owners: string[] = [];
+          try {
+            const grantRows = this.#all("SELECT body FROM vault_grants WHERE session = ? LIMIT 500", key) as { body: string }[];
+            for (const g of grantRows) {
+              try {
+                const owner = JSON.parse(g.body)?.request?.owner;
+                if (typeof owner === "string" && owner !== "" && !owners.includes(owner)) owners.push(owner);
+              } catch {}
+            }
+          } catch {}
+          const vaultOwners = owners.length > 0 ? JSON.stringify(owners) : null;
+          this.#run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (session) DO UPDATE SET station = ?2, ws = ?3, thread = ?4, there = ?5, at = ?6, vault_owners = COALESCE(?7, handed_over.vault_owners)", key, station, ws, t.thread, t.there, this.now(), vaultOwners);
         }
       });
       for (const key of keys) this.#handed.delete(key);
@@ -5752,8 +5810,7 @@ export class Store {
     );
   }
 
-  /// What a Pion station kept of members' keyed messages with them (`kept_sends`, host_mesh member_once_store.pion)
-  /// still within their ten minutes at `now`, oldest first, read a page at a time by the `at` index: as Node's file
+  /// What was kept of members' keyed messages (`kept_sends`, host_mesh member_once_store.pion) still within their ten minutes at `now`, oldest first, read a page at a time by the `at` index: as Node's file
   /// carries them (`KeptSend`, the body in base64; no workspace for one kept with none). An older store without the
   /// table has none; any other read error throws so keyed sends wait rather than write twice.
   keptSendsWithin(now: number): KeptSendRow[] {
@@ -5766,9 +5823,7 @@ export class Store {
         for (const r of rows) {
           lo = r.at;
           after = r.r;
-          let headers: Record<string, string> = { "content-type": "application/json" };
-          try { headers = JSON.parse(r.headers); } catch {}
-          out.push({ viewer: r.viewer, thread: r.thread, key: r.key, at: r.at, status: r.status, headers, body: Buffer.from(r.body, "utf8").toString("base64"), ...(r.workspace ? { workspace: r.workspace } : {}) });
+          out.push(keptSendOf(r));
         }
         if (rows.length < KEPT_SENDS_PAGE_MOST) return out;
       }
@@ -5778,15 +5833,82 @@ export class Store {
     }
   }
 
-  /// Kept messages past their ten minutes at `now` let go, at most `KEPT_SENDS_DROP_MOST` by the `at` index: with
-  /// the hub's archive upkeep, so a store a Pion station handed over keeps none for ever. How many.
-  dropKeptSendsPast(now: number): number {
-    try {
-      return this.#run(KEPT_SENDS_DROP, now - KEPT_SEND_MS, KEPT_SENDS_DROP_MOST);
-    } catch (error) {
-      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return 0;
+  /// The answer of the message `viewer` sent to `thread` under `key` in `workspace`, whenever that was; null: none was.
+  /// A store that does not read throws: never taken for a message not sent.
+  keptSend(viewer: string, workspace: string, thread: number, key: string): KeptSendRow | null {
+    const row = this.#kept(() => this.#one(KEPT_SEND_FIND, viewer, workspace, thread, key), undefined);
+    return row === undefined ? null : keptSendOf(row);
+  }
+
+  /// All kept of `thread`'s messages, the newest first (4,096 at most: more than a hand-over carries).
+  keptSendsOf(thread: number): KeptSendRow[] {
+    return this.#kept(() => this.#all(KEPT_SENDS_OF, thread), []).map(keptSendOf);
+  }
+
+  /// An older store without the table has none kept.
+  #kept<T>(read: () => T, none: T): T {
+    try { return read(); }
+    catch (error) {
+      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return none;
       throw error;
     }
+  }
+
+  /// Members' keyed writes kept by the station before, either engine's (`kept_writes`), still within their ten minutes at
+  /// `now`, oldest first, read a page at a time by the `at` index. A read error throws, so those writes wait rather than
+  /// be done twice.
+  keptWritesWithin(now: number): KeptWriteRow[] {
+    const out: KeptWriteRow[] = [];
+    let lo = now - KEPT_SEND_MS + 1;
+    let after = -1;
+    for (;;) {
+      const rows = this.#all(KEPT_WRITES_PAGE, lo, lo, after, KEPT_SENDS_PAGE_MOST);
+      for (const { r, ...row } of rows) {
+        lo = row.at;
+        after = r;
+        out.push(row as KeptWriteRow);
+      }
+      if (rows.length < KEPT_SENDS_PAGE_MOST) return out;
+    }
+  }
+
+  /// A keyed write kept as begun, just before what is done elsewhere: throws where it could not be, and it is not done.
+  beginKeptWrite(k: KeptWriteKey, at: number): void {
+    this.putKeptWrite(k, at, 0, "");
+  }
+
+  /// A keyed write's answer kept: in the transaction that does it where the store alone does (within one its caller
+  /// holds open), else once it is known.
+  putKeptWrite(k: KeptWriteKey, at: number, status: number, body: string): void {
+    this.#run(KEPT_WRITE_PUT, k.viewer, k.workspace, k.path, k.key, at, status, body);
+  }
+
+  /// A keyed write that did nothing: its row gone, so that it is done when asked again.
+  dropKeptWrite(k: KeptWriteKey): void {
+    this.#run(KEPT_WRITE_DROP, k.viewer, k.workspace, k.path, k.key);
+  }
+
+  /// A keyed write's row, if it is kept.
+  keptWrite(k: KeptWriteKey): Pick<KeptWriteRow, "at" | "status" | "body"> | null {
+    return (this.#one(KEPT_WRITE_OF, k.viewer, k.workspace, k.path, k.key) as KeptWriteRow | undefined) ?? null;
+  }
+
+  /// Kept writes past their ten minutes at `now` let go, at most `KEPT_WRITES_DROP_MOST` by the `at` index, with the hub's
+  /// archive upkeep. How many.
+  dropKeptWritesPast(now: number): number {
+    return this.#run(KEPT_WRITES_DROP, now - KEPT_SEND_MS, KEPT_WRITES_DROP_MOST);
+  }
+
+  /// A key's first answer stands: one kept already is left as it is.
+  keepSend(s: KeptSendRow): void {
+    this.#run(KEPT_SEND_PUT, s.viewer, s.workspace ?? "", s.thread, s.key, s.at, s.status, JSON.stringify(s.headers), Buffer.from(s.body, "base64").toString("utf8"));
+  }
+
+  /// Those another station kept, all in one transaction (host_mesh member_once_store.pion `put_new`): only what was
+  /// written (a 2xx).
+  keepSends(sends: readonly KeptSendRow[]): void {
+    const written = sends.filter((s) => s.status >= 200 && s.status < 300);
+    if (written.length > 0) this.#atomic("kept_sends_put", () => { for (const s of written) this.keepSend(s); });
   }
 
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.
@@ -6293,6 +6415,9 @@ export class Store {
         if (offered === undefined) return "rejected";
         const card = cardOf(offered.card, offered.options);
         if (card === undefined) return "rejected";
+        // A scheduling policy's card, asked by the Pion station: closing it is writing the policy, which this station
+        // does not serve, so it stays as it is for the one that does.
+        if ((card as { schedulingPolicy?: unknown }).schedulingPolicy !== undefined) return "rejected";
         const matched = matchCloseCardOption(card, option, optionId);
         if (matched === null) return "rejected";
         if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) !== undefined) return "already";
@@ -7379,10 +7504,15 @@ export class Store {
     });
   }
 
-  /// Schedule `id` run once now by hand (null: no schedule running or paused).
-  triggerSchedule(id: string): ScheduleFired | null {
+  /// Schedule `id` run once now by hand (null: no schedule running or paused). `kept`: what is written with the run
+  /// (its asker's answer under their key), the two whole or not at all.
+  triggerSchedule(id: string, kept?: () => void): ScheduleFired | null {
     return this.#with((changes) => {
-      const f = this.#atomic("trigger_schedule", () => triggerSchedule(this.db, id, this.now()));
+      const f = this.#atomic("trigger_schedule", () => {
+        const fired = triggerSchedule(this.db, id, this.now());
+        if (fired !== null) kept?.();
+        return fired;
+      });
       if (f !== null) this.#jobChanged(id, changes);
       return f;
     });
@@ -8843,4 +8973,21 @@ export class SessionPage {
     if (this.#ranOf !== null && this.#ranOf.has(key)) return this.#ran.get(key) ?? [];
     return this.#store.ranOnOf([key]).get(key) ?? [];
   }
+}
+
+/// Shared "is this chat live here" check across grant subsystems (vault, passwords, phone/ADB, rigs, enroll).
+export function isSessionLiveHere(
+  store: {
+    getSession(key: string): { archivedAt?: number | null; ws?: string | null } | null;
+    isSessionLiveHere?: (key: string) => boolean;
+    handedTo?: (key: string) => unknown;
+  },
+  key: string,
+): boolean {
+  if (typeof store.isSessionLiveHere === "function") return store.isSessionLiveHere(key);
+  const row = store.getSession(key);
+  if (row === null || row.archivedAt != null) return false;
+  if (typeof row.ws === "string" && (row.ws.startsWith(handedWs("")) || row.ws.startsWith("coming:") || row.ws.startsWith("retired:"))) return false;
+  if (typeof store.handedTo === "function" && store.handedTo(key) !== null) return false;
+  return true;
 }

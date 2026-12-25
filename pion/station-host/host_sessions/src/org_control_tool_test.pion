@@ -670,7 +670,7 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owns_shell: false }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
   let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db missing") }
   let _ = db.exec("PRAGMA synchronous=OFF")
   let schedule = JobSchedule::new()
@@ -717,7 +717,7 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
   }
 
   let mut attached_done = false
-  let _ = hosts.actors.call_raw("#remote", "attached", [], None, fn(_ : Result[base_codec::Json, String]) -> Unit {
+  let _ = hosts.actors.call_raw("#remote", "attached", [], fn(_ : Result[base_codec::Json, String]) -> Unit {
     attached_done = true
   })
   pump(fn() -> Bool { attached_done })
@@ -776,7 +776,7 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
     ("inbound_controllers", base_codec::json_arr([base_codec::json_str("station-A")])),
   ]))
   let mut keep_done = false
-  let _ = hosts.actors.call_raw("#remote", "revoke", [keep_rosters, base_codec::json_bool(keep_cur)], None, fn(_ : Result[base_codec::Json, String]) -> Unit {
+  let _ = hosts.actors.call_raw("#remote", "revoke", [keep_rosters, base_codec::json_bool(keep_cur)], fn(_ : Result[base_codec::Json, String]) -> Unit {
     keep_done = true
   })
   pump(fn() -> Bool { keep_done })
@@ -791,7 +791,7 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
     ("inbound_controllers", base_codec::json_arr([])),
   ]))
   let mut drop_done = false
-  let _ = hosts.actors.call_raw("#remote", "revoke", [drop_rosters, base_codec::json_bool(drop_cur)], None, fn(_ : Result[base_codec::Json, String]) -> Unit {
+  let _ = hosts.actors.call_raw("#remote", "revoke", [drop_rosters, base_codec::json_bool(drop_cur)], fn(_ : Result[base_codec::Json, String]) -> Unit {
     drop_done = true
   })
   pump(fn() -> Bool {

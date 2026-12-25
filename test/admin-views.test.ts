@@ -5,6 +5,8 @@ import "./admin-words.ts";
 import { admin, feedback, list, overview, sources, user, workspace } from "../web/src/admin/views/admin.ts";
 import { clientMetrics } from "../web/src/admin/views/admin-client-metrics.ts";
 import { ApiError } from "../web/src/admin/error.ts";
+import { catalog } from "../web/admin-build.ts";
+import { ERRORS } from "../cloud/src/client-metrics.ts";
 import { relays } from "../web/src/admin/views/admin-relays.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -681,6 +683,13 @@ test("the keys list keeps scopes searchable", () => {
   assert.deepEqual(ids(list("keys", keysData, "workspaces:provision", null, null, null, NOW)), ["ak_1"]);
 });
 
+test("the console has a word for every error source", () => {
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
+    const words = catalog(lang) as Record<string, unknown>;
+    for (const source of ERRORS) assert.ok(words[`core-views.admin.metrics.${source}`], `${lang}: ${source}`);
+  }
+});
+
 test("a full client metrics week fits in the topic budget", () => {
   const max = Number.MAX_SAFE_INTEGER;
   const bins = (value: number) => Array<number>(168).fill(value);
@@ -696,7 +705,7 @@ test("a full client metrics week fits in the topic budget", () => {
       mesh_speed: bins(100_000_001), hang_windows: bins(max),
     },
     dims: {
-      platform: rows(7, "unknown", undefined, true), version: rows(11, "a".repeat(30), undefined, true), error_source: rows(8, "watchdog_hang"),
+      platform: rows(7, "unknown", undefined, true), version: rows(11, "a".repeat(30), undefined, true), error_source: rows(ERRORS.size + 1, "core_pion_fallback"),
       via: rows(13, "a".repeat(62), 100_000_001), network: rows(13, "𠮷".repeat(62), 100_000_001, true),
     },
   };

@@ -641,7 +641,7 @@ fn zero_leak_cleanup_in_tx(
   tx : sql_db::Db,
   ws : String,
   sub : String,
-  owner_email : String,
+  owners : RequestOwners,
   win : station_cloud::VaultResetSummary,
   now_ms : Int64,
 ) -> Result[Array[String], String] {
@@ -678,9 +678,10 @@ fn zero_leak_cleanup_in_tx(
     let rid = row_text(rr, "id")
     let raw_b = row_text(rr, "body")
     let jb = match base_codec::json_parse(raw_b) { Ok(v) => v; Err(_) => continue }
-    let r_owner = jscase::lower(field(jb, "owner").trim())
     let r_vault = field(jb, "vault")
-    let matches = (owner_email != "" && r_owner == owner_email) || personal_vault_ids.contains(r_vault)
+    // (a vault its members share keeps its own: only what is one person's to decide goes with their vault)
+    let personal = is_truthy_json(jb, "save") || has_json_field(jb, "browse") || has_json_field(jb, "cross")
+    let matches = personal_vault_ids.contains(r_vault) || (r_vault != "plain" && personal && owners.is_of(jb, sub))
     if !matches { continue }
     let next_fields : Array[(String, base_codec::Json)] = match jb {
       Obj(fs) => {
@@ -725,7 +726,7 @@ fn VaultActor::post_commit_reset_cleanup(
   db : sql_db::Db,
   ws : String,
   sub : String,
-  owner_email : String,
+  owners : RequestOwners,
   cancelled_ids : Array[String],
   revoked_audits : Array[(String, String, String, String)],
   win : station_cloud::VaultResetSummary,
@@ -739,18 +740,26 @@ fn VaultActor::post_commit_reset_cleanup(
       [text(ra.0), base_codec::json_int64(now_s), text(ra.1), text(ra.2), text(""), text(ra.3), text("vault_reset by " + sub)],
     )
   }
+  // (one staged by a station from before says an email alone: it goes with its request, or, not written yet, as the one
+  // account's that ever had that email)
+  let unsaid : Array[(String, String, String)] = []
   self.unsaved.with_lock(fn(staged) {
     let drop_keys : Array[String] = []
     for k in staged.keys() {
       let (kws, kid) = split_unsaved_key(k)
-      let (entry_owner, _) = unsaved_unpack(staged.get(k).unwrap_or(""))
-      if (kws == ws && (cancelled_ids.contains(kid) || (owner_email != "" && jscase::lower(entry_owner) == owner_email))) ||
-      (kws == "" && cancelled_ids.contains(kid)) {
+      let (entry_owner, entry_sub, _) = unsaved_whose(staged.get(k).unwrap_or(""))
+      if (kws == ws || kws == "") && cancelled_ids.contains(kid) || (kws == ws && entry_sub != "" && entry_sub == sub) {
         drop_keys.push(k)
-      }
+      } else if kws == ws && entry_sub == "" { unsaid.push((k, kid, entry_owner)) }
     }
     for dk in drop_keys { let _ = staged.remove(dk) }
   })
+  let theirs : Array[String] = []
+  for u in unsaid {
+    let unwritten = match db.first("SELECT 1 AS x FROM vault_requests WHERE ws=?1 AND id=?2", [text(ws), text(u.1)]) { Ok(None) => true; _ => false }
+    if unwritten && owners.by_email(u.2) == sub { theirs.push(u.0) }
+  }
+  if theirs.length() > 0 { self.unsaved.with_lock(fn(staged) { for k in theirs { let _ = staged.remove(k) } }) }
   for rid in cancelled_ids {
     self.publish_vault_request_from_db(db, ws, rid)
   }
@@ -813,7 +822,6 @@ fn apply_reset_batch(
   files : station_cloud::CloudFs,
   ws : String,
   sub : String,
-  owner_email : String,
   device_filter : String,
   raw_items : Array[base_codec::Json],
   carried_chains : Map[String, Array[form::Json]],
@@ -841,6 +849,8 @@ fn apply_reset_batch(
     }
     ResetApplyMode::Move => ()
   }
+  // (whose a request that says no account is: by the lock too, as it stands before this)
+  let roster = if is_safe_mode { None } else { vault_lock_with(data, station, ws, files, now_ms, db=Some(db)) }
   let _ = ensure_vault_use_index_schema(db)
   let _ = station_vault::VaultStore::new_with_port(station_vault::sql_db_vault_port(db))
 
@@ -1241,7 +1251,7 @@ fn apply_reset_batch(
           // match `safe_root` so it takes effect, any pending requests left from safe mode are
           // cleaned up by the next reset.
           if !is_safe_mode {
-            let cids = zero_leak_cleanup_in_tx(tx_db, ws, sub, owner_email, aw, now_ms)?
+            let cids = zero_leak_cleanup_in_tx(tx_db, ws, sub, request_owners(tx_db, ws, roster), aw, now_ms)?
             for cid in cids { cancelled_ids.push(cid) }
           }
         }
@@ -1324,7 +1334,7 @@ fn apply_reset_batch(
 
   if winner_changed && !is_safe_mode {
     match (actor_opt, final_win) {
-      (Some(actor), Some(fw)) => actor.post_commit_reset_cleanup(db, ws, sub, owner_email, cancelled_ids, revoked_audits, fw, now_s, told, grants_told)
+      (Some(actor), Some(fw)) => actor.post_commit_reset_cleanup(db, ws, sub, request_owners(db, ws, roster), cancelled_ids, revoked_audits, fw, now_s, told, grants_told)
       _ => ()
     }
   }
@@ -1444,7 +1454,6 @@ pub fn VaultActor::handle_put_reset(
     files,
     m.workspace,
     m.sub,
-    jscase::lower(m.email.trim()),
     m.device,
     raw_items,
     carried_chains,
@@ -1465,7 +1474,6 @@ pub fn apply_reset_entries_for_move(
   files : station_cloud::CloudFs,
   ws : String,
   owner_sub : String,
-  owner_email : String,
   resets : Array[base_codec::Json],
   carried_chains : Map[String, Array[form::Json]],
   now_ms : Int64,
@@ -1481,7 +1489,6 @@ pub fn apply_reset_entries_for_move(
     files,
     ws,
     owner_sub,
-    jscase::lower(owner_email.trim()),
     "",
     resets,
     carried_chains,

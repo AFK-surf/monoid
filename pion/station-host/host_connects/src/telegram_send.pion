@@ -23,14 +23,6 @@ enum TgFail {
   Never(String)
 }
 
-fn tg_fail_text(f : TgFail) -> String {
-  match f {
-    Api(e) => e.text()
-    Said(s) => s
-    Never(s) => s
-  }
-}
-
 /// A post that failed: what people are told, and whether Telegram can never take it (a 403, or a 400 saying the chat or
 /// topic is gone, closed or the bot cannot write there: surface.ts `undeliverable`). A notice that fails so is passed,
 /// where one that may go later keeps its update (connects_live.pion).
@@ -668,11 +660,6 @@ pub fn telegram_mention(user : String, name : String) -> String {
     i = i + 1
   }
   "[" + sb.to_string() + "](tg://user?id=" + user + ")"
-}
-
-/// `[label](url)`: a link to a session.
-pub fn telegram_session_link(url : String, label : String) -> String {
-  "[" + label + "](" + url + ")"
 }
 
 /// A file a person sent, by its `tg-file:<file_id>` url (the connect's download limit). A stop ends it, as it ends a send.

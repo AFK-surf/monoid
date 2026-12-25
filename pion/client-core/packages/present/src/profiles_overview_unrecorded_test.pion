@@ -30,7 +30,13 @@ fn ur_slot(week : OvWin, short : Option[OvWin], snaps : Array[(Double, Double)],
 }
 
 fn ur_pool(slot : OvSlot) -> base_codec::Json {
-  ov_pool_of(OvSpec::{ title: "Gemini", slots: [slot] }, UR_NOW, 480)
+  ov_said(ov_pool_of(OvSpec::{ title: "Gemini", slots: [slot] }, UR_NOW, 480))
+}
+
+/// What its pool spends an hour now, to a hundredth.
+fn ur_burn(slot : OvSlot) -> Double {
+  let (pasts, _) = ov_pasts([slot], UR_NOW)
+  ov_round(ov_recent_pace(pasts[0].burn, pasts[0].known), 2)
 }
 
 fn ur_field(j : base_codec::Json, k : String) -> String {
@@ -84,15 +90,12 @@ fn ur_near(name : String, got : Double, want : Double, slack : Double) -> Unit {
 
 test "an account's use before its first reading adds nothing to its pace" {
   let a = ur_pool(ur_joined(41.0))
-  let b = ur_pool(ur_joined(21.0))
-  for k in ["currentBurnPerHour"] {
-    if ur_field(a, k) != ur_field(b, k) {
-      panic(k + " moved with the use before joining: " + ur_field(a, k) + " vs " + ur_field(b, k))
-    }
+  if ur_burn(ur_joined(41.0)) != ur_burn(ur_joined(21.0)) {
+    panic("its pace moved with the use before joining: " + ur_burn(ur_joined(41.0)).to_string() + " vs " + ur_burn(ur_joined(21.0)).to_string())
   }
   // What the last three hours used (10% between readings, 2% of the half hour before the first by its spend), the
   // hours nearest weighing most: never lowered by the unknown hours as nothing, nor raised by the 41% before.
-  ur_near("burn", ur_num(a, "currentBurnPerHour"), 4.08, 0.05)
+  ur_near("burn", ur_burn(ur_joined(41.0)), 4.08, 0.05)
   let (pasts, _) = ov_pasts([ur_joined(41.0)], UR_NOW)
   ur_near("known", pasts[0].known, 3.0, 0.0)
   let mut seen = 0.0
@@ -129,7 +132,7 @@ test "spend with no reading before now, or nothing kept, says no pace" {
   for p in [("spend alone", ur_slot(ur_week(51.0, 72.0), None, [], ur_spend(3, 0, 3.0))), ("bare", ur_slot(ur_week(51.0, 72.0), None, [], []))] {
     let (name, slot) = p
     let j = ur_pool(slot)
-    if ur_field(j, "exhaustHours") != "null" || ur_num(j, "currentBurnPerHour") != 0.0 {
+    if ur_field(j, "exhaustHours") != "null" || ur_burn(slot) != 0.0 {
       panic(name + ": " + base_codec::json_stringify(j))
     }
     if ur_num(j, "nowPct") != 49.0 {
@@ -145,7 +148,7 @@ test "spend with no reading before now, or nothing kept, says no pace" {
 
 test "an account read all its cycle keeps its pace" {
   let old = ur_pool(ur_old(None))
-  if ur_field(old, "exhaustHours") != "67" || ur_field(old, "currentBurnPerHour") != "1.76" {
+  if ur_field(old, "exhaustHours") != "67" || ur_burn(ur_old(None)) != 1.76 {
     panic("old: " + base_codec::json_stringify(old))
   }
   let full = ur_pool(ur_old(Some(ur_short(90.0, 3.0))))

@@ -239,6 +239,8 @@ test "a joined station's home said empty is a name, one not said is another work
 /// `run` over the app's own client of its core, which says JSON as the web's does: each value read typed, by what it was
 /// read as, with how many times it was, and how many times one was asked for.
 fn ssr_reads(read : Array[(codec::Json, String, Int)], run : ((sfbase::Source) -> sfbase::Source) -> Unit) -> Int {
+  // (a page an earlier test left open closed first: it reads its own source's values as the app is reset)
+  ui::Tester::new(fn(_) { }, loc="src/sfpages/station_stripped_wbtest_test.pion:244:3@stillfail").dispose()
   let asked = signals::ref_new(0)
   let was = sfbase::json_read_once.v
   sfbase::json_read_once.v = fn(v, kind, f) {
@@ -285,6 +287,9 @@ fn ssr_offline(s : sfbase::Source) -> sfbase::Source {
 
 ///|
 test "the workspace's backup page reads each station's copies once for its rows, its summary and the dialog, one offline too" {
+  // (a station's page left open, as an earlier test may leave one: what it reads as the app is reset is not counted)
+  let left = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0)
+  left.run_for(ui::move_most_ms)
   let read : Array[(codec::Json, String, Int)] = []
   let copies = fn() { collections::arr_filter(read, fn(r) { r.1 == "stationPart copies" }).length() }
   let asked = ssr_reads(read, fn(over_pages) {

@@ -143,6 +143,7 @@ fn ct_s3_sync(id : String, send : (String, String, Map[String, String], Bytes) -
   let s3 = rw3_make_handle(dir).s3
   let head = station_replica::Head::{ ..test_head(0L, [], Map::new()), workspace: "ws-secret", data_dir: dir }
   let target = station_replica::NormalizedS3Target::{
+    ws: "w1", legacy: true,
     include_attachments: true,
     id: id, name: "name-secret", kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "bucket-secret", broker_domain: "", broker_token: "", region: "us-east-1", prefix: "pfx",
     access_key_id: "ak", secret_access_key: "sk",
@@ -235,7 +236,7 @@ test "level all skips the second relay after the first level changes both paths"
   debug_assert(c.paths.get(peers[1]) == Some("relay") && c.targets(ws) == [peers[0]], "only one relay")
   c.heard_on(peers[1],ws,true,ask,sources,now,log_err,name,pass,rsc_probe_peer(c),on_trace=trace)
   debug_assert(told.length() == 1 && base_codec::json_get(told[0],"failed") is Some(Bool(false)), "only the successful level")
-  let history = c.handle.history.list(ws,10,fn(_s : Bool, id : String) { id })
+  let history = c.handle.history.list(w,ws,10,fn(_s : Bool, id : String) { id })
   debug_assert(history is Arr(rows) && rows.length() == 1 && str_at(rows[0],"status") == "ok", "only the successful backup")
 }
 
@@ -259,6 +260,6 @@ test "a relay removed during a level clears the retry without a probe or failure
     on_trace=Some(fn(_p : base_codec::Json) -> Unit { panic("trace") }))
   debug_assert(k.known is None && k.error is None && k.reason == "" && !k.answers && k.again_at == -1L, "clean state")
   debug_assert(!c.keeping.contains(key), "removed from keeping")
-  let history = c.handle.history.list(ws,10,fn(_s : Bool, id : String) { id })
+  let history = c.handle.history.list(w,ws,10,fn(_s : Bool, id : String) { id })
   debug_assert(history is Arr(rows) && rows.length() == 0, "no failure history")
 }

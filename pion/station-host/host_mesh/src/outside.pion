@@ -10,12 +10,13 @@ pub let OUTSIDE_METHODS : ImmArray[String] = [
 ]
 
 // What crosses between an account pool and its consumer across workspaces (share/pool.ts OUTSIDE_SHARE_METHODS:
-// POOL_HOST_TELLS and POOL_CONSUMER_ASKS), answered by the part serving `share.` (host_upkeep `share_pool.pion`).
+// POOL_HOST_TELLS, POOL_CONSUMER_ASKS, and share.poolTake), answered by the part serving `share.` (host_upkeep `share_pool.pion`).
 // Never `share.take`, `share.borrow`, `share.put` or `share.autoChats`.
 pub let OUTSIDE_SHARE_METHODS : ImmArray[String] = [
   "share.changed", "share.slots", "share.copilotInvalidate",
   "share.list", "share.version", "share.get", "share.lend", "share.status", "share.slotClaim", "share.slotRelease", "share.slotRenew",
   "share.copilotLease", "share.quotaReset",
+  "share.poolTake",
 ]
 
 // The stations of other workspaces this one may ask, each with the workspace it is asked in (`station\nworkspace`),
@@ -392,7 +393,15 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
   }
   let (queue, wake) = match part {
     Some(o) if outside_admits(self.client.store, self.client.key.id, true, env.workspace, q.peer, method, env.has_bytes, secs) => o
-    _ => { self.reply(q, station_mesh::encode_peer_answer_err("peer not admitted", true), None); return }
+    _ => {
+      let err = if !self.client.store.peers_current && !self.client.store.removed() {
+        ROSTER_NOT_CURRENT_ERR
+      } else {
+        "peer not admitted"
+      }
+      self.reply(q, station_mesh::encode_peer_answer_err(err, true), None)
+      return
+    }
   }
   q.workspace = env.workspace
   q.method = method

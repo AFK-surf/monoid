@@ -57,7 +57,7 @@ test "drive_dialogs folder picker indexes and virtualizes 500 entries with fast 
     picker_body(box, src, sfbase::FolderPick::{
       title: "选择文件夹",
       note: "",
-      stations: [],
+      stations: fn() { [] },
       station: "s1",
       at: "",
       action: fn(_) { "选择" },

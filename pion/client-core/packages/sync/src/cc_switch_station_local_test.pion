@@ -1,0 +1,223 @@
+// Focused tests ensuring `switchStation` is suppressed only when the current station has a
+// freshly verified usable matching account (never fooled by stale checks or unverified quota polls).
+
+import "base_codec"
+import "effect"
+import "store"
+
+fn swl_account(
+  id : String,
+  chk_state : String,
+  chk_at : Int64,
+  q_state : String,
+  q_at : Int64,
+  windows : Array[(Int, Int64)],
+  runtimes~ : String = "[\"claude\"]",
+  models~ : String = "[\"claude-sonnet-4-6\"]",
+) -> String {
+  let mut ws = ""
+  for w in windows {
+    if ws != "" { ws = ws + "," }
+    ws = ws + "{\"usedPercent\":" + w.0.to_string() + ",\"resetsAt\":" + w.1.to_string() + "}"
+  }
+  "{\"id\":\"" + id + "\",\"runtimes\":" + runtimes + ",\"models\":" + models +
+  ",\"check\":{\"state\":\"" + chk_state + "\",\"checkedAt\":" + chk_at.to_string() + "}" +
+  ",\"quota\":{\"state\":\"" + q_state + "\",\"checkedAt\":" + q_at.to_string() + ",\"windows\":[" + ws + "]}}"
+}
+
+fn swl_open_page(local_accounts : Array[String], agent_extra : String, detail : String, now_ms~ : Int64 = 10000L) -> (ClientCore, String) {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[{\"id\":\"peer-p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":0,\"resetsAt\":4000000000000}]}}]")
+  sws_put_accounts(core, "st1", "Willow", local_accounts)
+  let agent_json = sws_stuck("k-local", agent_extra, detail=detail)
+  sws_seed_chat(core, DL_ST, "k-local", agent_json)
+  let agent = match base_codec::json_parse(agent_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad agent json")
+  }
+  let row_agents = [agent]
+  let out = base_codec::json_obj([
+    ("connect", base_codec::json_str("chat")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("stationAuto", base_codec::json_bool(false)),
+      ("session", agent),
+    ])])),
+  ])
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: now_ms, is_online: Some(fn(_) { true }) }
+  let res = match core.switch_station_view(DL_ST, out, row_agents, host) {
+    Some(sw) => base_codec::json_stringify(sw)
+    None => ""
+  }
+  (core, res)
+}
+
+test "switch_station local: auth failure ignores stale check even when quota poll is fresh, hides on fresh peer or rechecked own" {
+  // Own profile has stale check=ok (1000 < 5000) and fresh quota=ok (9000 > 5000) -> MUST keep showing switchStation.
+  let own_stale_chk = swl_account("p1", "ok", 1000L, "ok", 9000L, [(20, SWS_LATER)])
+  let (_, kept_stale) = swl_open_page([own_stale_chk], ",\"profile\":\"p1\"", "auth:Antigravity CLI sign-in expired")
+  sws_must(kept_stale.contains("\"id\":\"st2\""), "stale own check with fresh quota must keep switchStation: " + kept_stale)
+
+  // Unknown own_profile with stale check=ok and fresh quota=ok -> MUST keep showing switchStation.
+  let (_, kept_unknown) = swl_open_page([own_stale_chk], "", "auth:expired")
+  sws_must(kept_unknown.contains("\"id\":\"st2\""), "unknown own profile requires fresh check on auth: " + kept_unknown)
+
+  // Own profile re-checked ok after failing turn (6000 > 5000) -> hides switchStation.
+  let own_rechecked = swl_account("p1", "ok", 6000L, "ok", 6000L, [(20, SWS_LATER)])
+  let (_, hidden_own) = swl_open_page([own_rechecked], ",\"profile\":\"p1\"", "auth:expired")
+  sws_must(hidden_own == "", "rechecked own profile hides switchStation: " + hidden_own)
+
+  // Unpinned with another freshly healthy local profile -> hides switchStation.
+  let healthy_p2 = swl_account("p2", "ok", 4000L, "ok", 9000L, [(10, SWS_LATER)])
+  let (_, hidden_p2) = swl_open_page([own_stale_chk, healthy_p2], ",\"profile\":\"p1\"", "auth:expired")
+  sws_must(hidden_p2 == "", "fresh healthy peer on current station hides switchStation: " + hidden_p2)
+
+  // Same healthy p2 when API key (quota unsupported) with fresh check -> hides switchStation.
+  let api_p2 = swl_account("p2", "ok", 9000L, "unsupported", 1000L, [])
+  let (_, hidden_api) = swl_open_page([own_stale_chk, api_p2], ",\"profile\":\"p1\"", "auth:expired")
+  sws_must(hidden_api == "", "fresh checked API key on current station hides switchStation: " + hidden_api)
+
+  // Pinned to p1 -> ignores healthy p2 and keeps showing switchStation.
+  let (_, kept_pinned) = swl_open_page([own_stale_chk, healthy_p2], ",\"profile\":\"p1\",\"profilePinned\":true", "auth:expired")
+  sws_must(kept_pinned.contains("\"id\":\"st2\""), "pinned session ignores other local accounts: " + kept_pinned)
+
+  // Pool restricted to ["p1"] -> ignores healthy p2 and keeps showing switchStation.
+  let (_, kept_pool) = swl_open_page([own_stale_chk, healthy_p2], ",\"profile\":\"p1\",\"profiles\":[\"p1\"]", "auth:expired")
+  sws_must(kept_pool.contains("\"id\":\"st2\""), "restricted session pool ignores outside accounts: " + kept_pool)
+}
+
+test "switch_station local: rate_limit requires fresh quota or post-failure window reset, ignores teamLimit" {
+  // Stale p2 (quota checkedAt 4000 < 5000, window resets later) -> keeps showing switchStation.
+  let stale_p2 = swl_account("p2", "ok", 9000L, "ok", 4000L, [(10, SWS_LATER)])
+  let (_, kept_stale) = swl_open_page([stale_p2], ",\"profile\":\"p1\"", "rate_limit:quota exhausted")
+  sws_must(kept_stale.contains("\"id\":\"st2\""), "stale quota must not hide switchStation: " + kept_stale)
+
+  // Fresh p2 (quota checkedAt 9000 > 5000) -> hides switchStation.
+  let fresh_p2 = swl_account("p2", "ok", 4000L, "ok", 9000L, [(10, SWS_LATER)])
+  let (_, hidden_fresh) = swl_open_page([fresh_p2], ",\"profile\":\"p1\"", "rate_limit:quota exhausted")
+  sws_must(hidden_fresh == "", "fresh quota hides switchStation: " + hidden_fresh)
+
+  // Window reset between last_turn_at (5000) and now_ms (10000) -> hides switchStation.
+  let reset_p2 = swl_account("p2", "ok", 1000L, "ok", 1000L, [(100, 8000L)])
+  let (_, hidden_reset) = swl_open_page([reset_p2], ",\"profile\":\"p1\"", "rate_limit:quota exhausted", now_ms=10000L)
+  sws_must(hidden_reset == "", "window reset after failing turn hides switchStation: " + hidden_reset)
+
+  // Team-refused local account -> does not hide switchStation.
+  let team_p2 = fresh_p2.slice(0, fresh_p2.length() - 1) + ",\"teamLimit\":{\"nextTryAt\":" + SWS_LATER.to_string() + "}}"
+  let (_, kept_team) = swl_open_page([team_p2], ",\"profile\":\"p1\"", "rate_limit:quota exhausted")
+  sws_must(kept_team.contains("\"id\":\"st2\""), "teamLimit local account must not hide switchStation: " + kept_team)
+
+  // Healthy unpinned API key on another account (non-ok quota + fresh check) -> hides switchStation.
+  let api_p2 = swl_account("p2", "ok", 9000L, "unsupported", 1000L, [])
+  let (_, hidden_api) = swl_open_page([api_p2], ",\"profile\":\"p1\"", "rate_limit:quota exhausted")
+  sws_must(hidden_api == "", "healthy local API key peer hides switchStation on rate_limit: " + hidden_api)
+
+  // Stale API key on another account -> keeps showing switchStation.
+  let stale_api_p2 = swl_account("p2", "ok", 4000L, "unsupported", 1000L, [])
+  let (_, kept_stale_api) = swl_open_page([stale_api_p2], ",\"profile\":\"p1\"", "rate_limit:quota exhausted")
+  sws_must(kept_stale_api.contains("\"id\":\"st2\""), "stale API key peer must keep switchStation: " + kept_stale_api)
+
+  // API key on own_profile alone (fresh check, unsupported quota) -> keeps showing switchStation.
+  let own_api = swl_account("p1", "ok", 9000L, "unsupported", 1000L, [])
+  let (_, kept_own_api) = swl_open_page([own_api], ",\"profile\":\"p1\"", "rate_limit:quota exhausted")
+  sws_must(kept_own_api.contains("\"id\":\"st2\""), "own API key check alone must keep switchStation on rate_limit: " + kept_own_api)
+}
+
+fn swl_apply_auth_notice(
+  local_accounts : Array[String],
+  about_json : String,
+  messages_json : String,
+  view_thread : Int,
+  auth_actions~ : Bool = true,
+) -> (String, String) {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[{\"id\":\"peer-p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":0,\"resetsAt\":4000000000000}]}}]")
+  sws_put_accounts(core, "st1", "Willow", local_accounts)
+  let agent_json = "{\"key\":\"k-local\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"profile\":\"p1\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth:sign-in expired\",\"startedAt\":4000,\"endedAt\":5000,\"about\":" + about_json + "}}"
+  sws_seed_chat(core, DL_ST, "k-local", agent_json)
+  let agent = match base_codec::json_parse(agent_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad agent json")
+  }
+  let msgs = match base_codec::json_parse(messages_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad msgs json")
+  }
+  let out = base_codec::json_obj([
+    ("connect", base_codec::json_str("chat")),
+    ("thread", base_codec::json_obj([("id", base_codec::json_int(view_thread))])),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("stationAuto", base_codec::json_bool(false)),
+      ("session", agent),
+    ])])),
+    ("messages", msgs),
+  ])
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: 10000L, is_online: Some(fn(_) { true }) }
+  let (next_out, sw_opt) = core.switch_station_apply(DL_ST, out, [agent], host, auth_actions~)
+  let sw_s = match sw_opt { Some(sw) => base_codec::json_stringify(sw); None => "" }
+  (base_codec::json_stringify(next_out), sw_s)
+}
+
+test "switch_station local: auth suppression marks againSession and/or reassignSession on the matching notice" {
+  let own_stale = swl_account("p1", "ok", 1000L, "ok", 9000L, [(20, SWS_LATER)])
+  let own_fresh = swl_account("p1", "ok", 6000L, "ok", 6000L, [(20, SWS_LATER)])
+  let peer_fresh = swl_account("p2", "ok", 4000L, "ok", 9000L, [(10, SWS_LATER)])
+  let msg = "[{\"seq\":3,\"ts\":\"3.3\",\"system\":true,\"notice\":{\"failed\":true,\"words\":\"auth expired\"}}]"
+  let about = "{\"thread\":7,\"seq\":3,\"ts\":\"3.3\"}"
+
+  // Only other account usable -> reassignSession only.
+  let (out_other, sw_other) = swl_apply_auth_notice([own_stale, peer_fresh], about, msg, 7)
+  sws_must(sw_other == "", "other_ok suppresses switchStation")
+  sws_must(out_other.contains("\"reassignSession\":\"k-local\"") && !out_other.contains("\"againSession\""), "other_ok marks reassignSession only: " + out_other)
+
+  // Only own account rechecked ok -> againSession only.
+  let (out_own, sw_own) = swl_apply_auth_notice([own_fresh], about, msg, 7)
+  sws_must(sw_own == "", "own_ok suppresses switchStation")
+  sws_must(out_own.contains("\"againSession\":\"k-local\"") && !out_own.contains("\"reassignSession\""), "own_ok marks againSession only: " + out_own)
+
+  // Both usable -> both actions marked.
+  let (out_both, sw_both) = swl_apply_auth_notice([own_fresh, peer_fresh], about, msg, 7)
+  sws_must(sw_both == "", "both ok suppresses switchStation")
+  sws_must(out_both.contains("\"againSession\":\"k-local\"") && out_both.contains("\"reassignSession\":\"k-local\""), "both ok marks both actions: " + out_both)
+
+  // Folded notice matches via notice.lastSeq.
+  let folded = "[{\"seq\":1,\"ts\":\"1.1\",\"system\":true,\"notice\":{\"failed\":true,\"count\":2,\"lastSeq\":3,\"words\":\"auth expired\"}}]"
+  let (out_fold, _) = swl_apply_auth_notice([own_stale, peer_fresh], about, folded, 7)
+  sws_must(out_fold.contains("\"reassignSession\":\"k-local\""), "folded notice marked via lastSeq: " + out_fold)
+
+  // Mismatched or missing thread does not mark the notice.
+  let (out_diff_t, _) = swl_apply_auth_notice([own_fresh, peer_fresh], "{\"thread\":8,\"seq\":3,\"ts\":\"3.3\"}", msg, 7)
+  sws_must(!out_diff_t.contains("againSession") && !out_diff_t.contains("reassignSession"), "mismatched thread must not mark notice: " + out_diff_t)
+  let (out_no_t, _) = swl_apply_auth_notice([own_fresh, peer_fresh], "{\"seq\":3,\"ts\":\"3.3\"}", msg, 7)
+  sws_must(!out_no_t.contains("againSession") && !out_no_t.contains("reassignSession"), "missing about.thread must not mark notice: " + out_no_t)
+
+  // Older station without `authActions` capability: hides switchStation without overriding the sign-in button.
+  let (out_old, sw_old) = swl_apply_auth_notice([own_fresh, peer_fresh], about, msg, 7, auth_actions=false)
+  sws_must(sw_old == "", "old station still suppresses switchStation when local account usable")
+  sws_must(!out_old.contains("againSession") && !out_old.contains("reassignSession"), "old station must not get auth retry/reassign buttons: " + out_old)
+}
+
+test "switch_station local: current station account reading refreshes stuck chat" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000}}]")
+  sws_put_accounts(core, "st1", "Willow", [swl_account("p1", "ok", 1000L, "ok", 1000L, [(100, SWS_LATER)])])
+  sws_seed_chat(core, DL_ST, "k-loc-live", sws_stuck("k-loc-live", ",\"profile\":\"p1\""))
+  let _ = core.handle_wire("{\"id\":91,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-loc-live\"}}")
+  let again = fn(key : String) -> Bool {
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("session", base_codec::json_str(key))] }
+    let mut hit = false
+    for told in core.touched_refresh() {
+      if told.0 == "chat" && (told.1)(topic) { hit = true }
+    }
+    hit
+  }
+  let _ = again("k-loc-live")
+  core.overview_profile_readings_changed(DL_ST)
+  sws_must(again("k-loc-live"), "current station account reading refreshes stuck chat")
+  let _ = core.handle_wire("{\"id\":91,\"unsubscribe\":true}")
+}

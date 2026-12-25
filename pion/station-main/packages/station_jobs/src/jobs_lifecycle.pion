@@ -146,10 +146,13 @@ pub fn JobManager::detach_all_for_handover(self : JobManager) -> Unit {
 /// adopts still-running jobs into `followed_jobs`, finalizes jobs that ended while the station
 /// was down, marks lost `remote_*` jobs as `Failed` (never re-spawning remote tasks), and
 /// relaunches non-remote jobs whose process died without an exit file (e.g. machine reboot).
+/// `live`: asked of a station that ran all along (in a workspace again): a job it has in hand is left to it, its record
+/// on the disk being only a copy, but a service in its pause starts now.
 pub fn JobManager::relaunch(
   self : JobManager,
   now_ms : Int64,
   lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]] = None,
+  live~ : Bool = false,
 ) -> JobRelaunchReport {
   let adopted : Array[String] = []
   let finished : Array[String] = []
@@ -175,6 +178,10 @@ pub fn JobManager::relaunch(
     }
     // (one that ended long ago is the store's to tell: `get_job`)
     if job_ended_long_ago(job, now_ms) { continue }
+    if live && self.jobs.get(job.id) is Some(here) {
+      if here.state is JobState::Queued && here.port is Some(_) && !is_remote_job(here) { self.set_restart(here, Some(now_ms)) }
+      continue
+    }
     let _ = self.load_from_store(job)
     if !job_state_is_up(job.state) {
       continue
@@ -216,6 +223,11 @@ pub fn JobManager::relaunch(
       }
     }
     if job.queued && job.state is JobState::Running && job.pgid.is_none() { continue }
+    // (a service waiting to start again: its end was told, and starts now; its last run's exit file is no new end)
+    if job.state is JobState::Queued && job.port is Some(_) && !is_remote_job(job) {
+      self.set_restart(job, Some(now_ms))
+      continue
+    }
     let exit_code_opt = if !ours && !was_stopping && !is_remote_job(job) {
       self.read_exit_for_relaunch(job.id)
     } else {
@@ -258,18 +270,9 @@ pub fn JobManager::relaunch(
       finished.push(job.id)
     } else {
       // Non-remote process gone without exit file (machine restarted): relaunch in persistent mode.
-      job.pgid = None
-      job.restarts = job.restarts + 1
-      match self.spawn_job_record(job, now_ms, false, restarted=true) {
-        Ok(_) => {
-          relaunched.push(job.id)
-          self.tell_job(job, job_named(job) + " was started again after restart.")
-        }
-        Err(_) => ()
-      }
+      if self.run_gone_again(job, now_ms) { relaunched.push(job.id) }
     }
   }
-  self.load_screen_claims()
   JobRelaunchReport::{
     adopted: adopted,
     finished: finished,
@@ -296,6 +299,23 @@ pub fn JobManager::load_from_store(
   true
 }
 
+// Runs again a job that is gone without a word (the machine restarted), its agent told so (jobs.ts `relaunch`): whether
+// it runs.
+fn JobManager::run_gone_again(self : JobManager, job : JobRecord, now_ms : Int64) -> Bool {
+  job.pgid = None
+  job.restarts = job.restarts + 1
+  match self.spawn_job_record(job, now_ms, false, restarted=true) {
+    Ok(_) => {
+      self.tell_job(job, "The station restarted; " + job_named(job) + " was started again.")
+      true
+    }
+    Err(e) => {
+      self.tell_job(job, "The station restarted; " + job_named(job) + " could not be started again: " + e)
+      false
+    }
+  }
+}
+
 /// Adopts a `JobRecord` hydrated from `stillfail.db` (e.g. a live job started by Node `RigLive`
 /// prior to handover that does not have a Pion `<data>/jobs/state/<id>.json` file).
 /// Follows live process groups via `followed_jobs` or reconciles `.exit` files / dead processes.
@@ -306,8 +326,8 @@ pub fn JobManager::adopt_from_store(
 ) -> Bool {
   if !self.load_from_store(rec) { return false }
   let is_remote = station_common::str_has_prefix(rec.session, "remote:") || station_common::str_has_prefix(rec.id, "remote_")
-  // A task still in the admission queue has no process to adopt.
-  if is_remote && rec.queued && rec.state is JobState::Running && rec.pgid.is_none() { return true }
+  // A job still waiting for its turn has no process to adopt, nor one that is gone.
+  if rec.queued && rec.pgid.is_none() && rec.port.is_none() && (rec.state is JobState::Running || rec.state is JobState::Queued) { return true }
   // Node's `JOBS_UP` contract stores a web service waiting for restart backoff as
   // `state = 'exited' AND port IS NOT NULL`. Adopt it as `Queued` and schedule restart.
   match rec.state {
@@ -379,16 +399,13 @@ pub fn JobManager::adopt_from_store(
         self.finalize_job_exit(rec, Some(code), false, now_ms)
       }
       None => {
-        if rec.port is Some(_) && !is_remote {
-          self.set_state(rec, JobState::Queued)
-          rec.restarts = rec.restarts + 1
-          self.set_restart(rec, Some(now_ms))
-          self.persist_job(rec)
-        } else {
+        if is_remote {
           self.set_state(rec, JobState::Failed)
           rec.ended_at = Some(now_ms)
           self.persist_job(rec)
-          self.tell_job(rec, job_named(rec) + " ended while the station was stopped.")
+          (self.on_remote_changed)(rec)
+        } else {
+          let _ = self.run_gone_again(rec, now_ms)
         }
       }
     }
@@ -474,7 +491,7 @@ pub fn JobManager::tick_restarts(self : JobManager, now_ms : Int64) -> Array[Str
     self.set_restart(job, None)
     match self.spawn_job_record(job, now_ms, false, restarted=true) {
       Ok(_) => restarted.push(job.id)
-      Err(_) => ()
+      Err(e) => self.tell_job(job, job_named(job) + " could not be started again: " + e)
     }
   }
   timers.end_scan()

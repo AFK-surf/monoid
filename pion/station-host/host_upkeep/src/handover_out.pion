@@ -352,7 +352,7 @@ fn differs(lang : Words, sent : base_codec::Json, there : base_codec::Json) -> O
 // one with a file's bytes after it): answers whether it went; an error says, in the station's words, why it goes on
 // here. A first pass with the chat working sends and places its files, so that the second, held, sends only what
 // changed since (handover.ts `handOver`: its pause does not grow with its room).
-pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, hold_all : Option[(Array[String]) -> Result[Unit, String]] = None, pause_check : Option[(Bool) -> Result[Unit,String]] = None, told : Option[HandoverTold] = None) -> Result[Unit,String] {
+pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, hold_all : Option[(Array[String]) -> Result[Unit, String]] = None, pause_check : Option[(Bool) -> Result[Unit,String]] = None, told : Option[HandoverTold] = None) -> Result[Unit,String] {
   let tell = fn(stage : String) -> Unit { match told { Some(t) => (t.stage)(stage,0L,0L); None => () } }
   let ours = fn(req : base_codec::Json) -> base_codec::Json {
     let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
@@ -362,7 +362,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     base_codec::json_obj(fields)
   }
   let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask0(ours(req),bytes) }
-  let ask_file = fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_file0(ours(req),f) }
+  let ask_file = fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail] { ask_file0(ours(req),f) }
   let held : Array[String] = []
   let undo = fn(why : String, begun : Bool) -> Result[Unit,String] {
     if begun {
@@ -416,8 +416,8 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       gate(false)?
       ask(req,bytes)
     }
-    let first_file = fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-      match gate(false) { Err(e) => { let _ = file.close(); return Err(e) }; Ok(_) => () }
+    let first_file = fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail] {
+      match gate(false) { Err(e) => { let _ = file.close(); return Err(send_failed(e)) }; Ok(_) => () }
       ask_file(req,file)
     }
     let first = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,false,first_ask,first_file,history=!o.no_history,told=told) { Ok(c) => c; Err(e) => return undo(e,true) }
@@ -504,7 +504,8 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         }
         let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
-        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1,?2,?3,?4,?5,?6)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now])?
+        let vault_owners = match station_store::session_vault_owners_json(t, k)? { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1,?2,?3,?4,?5,?6,?7)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now,vault_owners])?
       }
       Ok(())
     })
@@ -611,9 +612,10 @@ fn restarted_midway(o : HandOut) -> String {
 // start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
 // says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
 // workspace; a station that does not answer is asked again next time (`only`: the one station a turn goes to).
-pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[OutsTold] = None) -> Unit {
+pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[OutsTold] = None, order~ : SettleOrder = SettleOrder::new()) -> Unit {
   let dir = handover_dir(data) + "/out"
-  for name in fs_list_dir(w,dir) {
+  let round = order.round("out")
+  for name in round.sorted(fs_list_dir(w,dir),fn(n : String) -> String { n }) {
     if !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length() - 5)
     if !valid_handover_id(id) { continue }
@@ -635,7 +637,9 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
         base_codec::json_obj_set(fields,"id",base_codec::json_str(id))
         base_codec::json_obj_set(fields,"workspace",base_codec::json_str(o.ws))
         base_codec::json_obj_set(fields,"origin",base_codec::json_str(here))
-        ask0(base_codec::json_obj(fields),bytes)
+        let r = ask0(base_codec::json_obj(fields),bytes)
+        round.asked(name,o.to,r is Ok(_))
+        r
       }
       let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => return }
       // (stopped as it was deciding: whether it went is what the store says)

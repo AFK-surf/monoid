@@ -170,6 +170,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       self.tokens.clear_quota_backoff(id)
       if prop(next_prof, "enabled") is Bool(false) {
         let _ = self.tokens.agy.due.remove(id)
+        let _ = self.tokens.claude_due.remove(id)
         fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was disabled", owner.wall_ms(w))
         if is_borrowed(next_prof) {
           retire_withdrawn_profiles_from_disk(w, db, owner)
@@ -362,7 +363,7 @@ fn ProfileDoor::edit_profile_with(
     Some(_) => return Some(said_json(400, "access must be an object"))
   }
   let all_ws = station_workspaces_of(self.data)
-  let mut access_changed = false
+  let mut login_changed = false
   let mut updated_profile : Option[base_codec::Json] = None
   let mut launch_denied = false
   match updater(fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
@@ -509,7 +510,7 @@ fn ProfileDoor::edit_profile_with(
                 }
                 let final_acc = base_codec::json_obj(out_acc)
                 if base_codec::json_stringify(prev_acc) != base_codec::json_stringify(final_acc) {
-                  access_changed = true
+                  login_changed = true
                 }
                 merged.push(("access", final_acc))
               }
@@ -519,6 +520,9 @@ fn ProfileDoor::edit_profile_with(
             if base_codec::json_obj_get(merged, "home") is None { merged.push(("home", base_codec::json_str("homes/" + id))) }
             let runtime = field(base_codec::json_obj(merged),"runtime")
             let final_p = base_codec::json_obj(merged)
+            // (another home or runtime signs in with another login, as another key does)
+            let was_home = field(p, "home")
+            if runtime != field(p, "runtime") || field(final_p, "home") != (if was_home != "" { was_home } else { "homes/" + id }) { login_changed = true }
             // Derive the floor from the patched access and runtime, including multi-runtime profiles.
             if patch.contains("contextDefault") {
               let cap = prop(final_p,"contextDefault")
@@ -557,7 +561,7 @@ fn ProfileDoor::edit_profile_with(
     Ok(true)
   }) {
     Ok(_) => {
-      if access_changed {
+      if login_changed {
         let _ = self.tokens.bump_login_generation(id)
       }
       if body_keys.contains("labels") { self.profile_scheduling_changed() } else { account_summary_due() }
@@ -599,7 +603,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
   }
   if is_borrowed(existing) {
-    return Some(coded(409, "a shared copy cannot be deleted here", "station.refused.profile.borrowedDelete"))
+    return Some(coded(409, words.tr("station.share.borrowedEdit",[]), "station.refused.profile.borrowedDelete"))
   }
   // (the account its limits were marked by, read while its check and entry are still there)
   let gone_account = circuit_account(Some(w), db, owner, id, "")

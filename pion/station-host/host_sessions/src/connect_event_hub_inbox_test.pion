@@ -105,7 +105,6 @@ test "connect.event hub inbox: inbound message same-tx commit, rollback, replay 
 
   // 1) Same-tx commit + atomic pending delete.
   let k1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "cei-msg-1" }
-  debug_assert(station_store::hub_inbox_record_transient(db, k1, "in_flight", 100L).is_ok(), "seed pending 10")
   let req1 = cei_msg_request(ws, "c1", "C1", "T1", "100.1", "first inbound")
   let dup1 : Array[Bool] = []
   let rows1 = AtomicInt::new(0)
@@ -195,7 +194,6 @@ test "connect.event hub inbox: edit (changed) same-tx commit, rollback, replay s
 
   // 1) Same-tx edit commit + atomic pending delete.
   let ke1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 30L, msg_id: "cei-edit-1" }
-  debug_assert(station_store::hub_inbox_record_transient(db, ke1, "in_flight", 100L).is_ok(), "seed pending 30")
   let ed1 = cei_edit_request(ws, "c1", "C1", "T1", "200.1", "edited v1")
   let dup1 : Array[Bool] = []
   let rows1 = AtomicInt::new(0)
@@ -278,7 +276,6 @@ test "connect.event hub inbox: multi-session stop atomic rollback, exact same-ke
   debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('turn-stop-2','s-stop-2',1,'message',100,200,'completed','waiting',60)").is_ok(), "seed waiting turn 2")
 
   let ks1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 41L, msg_id: "cei-stop-1" }
-  debug_assert(station_store::hub_inbox_record_transient(db, ks1, "in_flight", 100L).is_ok(), "seed pending 41")
   debug_assert(db.exec("CREATE TRIGGER fail_cei_stop BEFORE INSERT ON hub_inbox_receipts BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install stop trigger")
   let dup_fail : Array[Bool] = []
   let res_fail = stop_remote_connect_sessions(
@@ -437,6 +434,7 @@ test "connect.event hub inbox: permanent vs transient error classification" (_w 
 test "connect.event hub inbox P0-3: startup replay marks executed/stale actions, keeps active pending, and skips repeat" (w : World) {
   station_sys::set_world(w)
   let (store, owner) = cap_example()
+  debug_assert(station_sys::mkdir_p(owner.data + "/mesh") && station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-p03\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
   let db = store.db
   let ws = "W1"
   let hub_id = "ws://hub-cei-replay.example/v1/hub/ws"
@@ -665,6 +663,7 @@ test "connect.event hub inbox Contract 3b: 2nd-layer cap_choice DB error returns
 test "connect.event hub inbox R4-1: relayed capAction with no hub_inbox_key persists durable action without touching receipts/pending" (w : World) {
   station_sys::set_world(w)
   let (store, owner) = cap_example()
+  debug_assert(station_sys::mkdir_p(owner.data + "/mesh") && station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", "{\"station\":\"st-cei-r41\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
   let db = store.db
   let ws = "W1"
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "existing conversation stays queued on cap")

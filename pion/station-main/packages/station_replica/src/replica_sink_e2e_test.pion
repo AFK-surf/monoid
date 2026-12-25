@@ -543,7 +543,7 @@ fn spawn_s3_server(w : World, s : Scope, bucket : String) -> S3ServerHandle {
   let cmd_ch : Channel[S3ActorCmd] = Channel::new(64)
 
   // Single-owner state actor.
-  spawn(s, fn(_w_actor : World) -> Unit {
+  spawn(s, fn() -> Unit {
     let objects : Map[String, Bytes] = Map::new()
     let etags : Map[String, String] = Map::new()
     let mut ver = 0
@@ -664,24 +664,24 @@ fn spawn_s3_server(w : World, s : Scope, bucket : String) -> S3ServerHandle {
   })
 
   // Accept loop.
-  spawn(s, fn(w_acc : World) -> Unit {
+  spawn(s, fn() -> Unit {
     while stop.load() == 0 {
-      let cfd = tcp_accept(w_acc, lfd)
+      let cfd = tcp_accept(w, lfd)
       if cfd < 0 { break }
       if stop.load() != 0 {
-        let _ = tcp_close(w_acc, cfd)
+        let _ = tcp_close(w, cfd)
         break
       }
-      match loop_parse_request(w_acc, cfd) {
+      match loop_parse_request(w, cfd) {
         Ok(req) => {
           let reply : Channel[LoopHttpRes] = Channel::new(1)
           cmd_ch.send(S3ActorCmd::Http(req, reply))
           let res = e2e_recv(reply, "s3 http reply")
-          loop_write_response(w_acc, cfd, req.method_name, res)
+          loop_write_response(w, cfd, req.method_name, res)
         }
         Err(_) => ()
       }
-      let _ = tcp_close(w_acc, cfd)
+      let _ = tcp_close(w, cfd)
     }
   })
   S3ServerHandle::{ port: port, lfd: lfd, stop: stop, cmd_ch: cmd_ch }
@@ -888,7 +888,7 @@ fn spawn_broker_server(w : World, s : Scope, domain : String, clock_offset : Ato
   let cmd_ch : Channel[BrokerActorCmd] = Channel::new(64)
 
   // Single-owner Broker state actor.
-  spawn(s, fn(_w_actor : World) -> Unit {
+  spawn(s, fn() -> Unit {
     let objects : Map[String, Bytes] = Map::new()
     let etags : Map[String, String] = Map::new()
     let fences : Map[String, BrokerFenceMeta] = Map::new()
@@ -1348,13 +1348,13 @@ fn spawn_broker_server(w : World, s : Scope, domain : String, clock_offset : Ato
   // while still handling concurrent barrier races in parallel across OS threads).
   let conn_ch : Channel[Int] = Channel::new(64)
   for _worker in 0..<4 {
-    spawn(s, fn(w_req : World) -> Unit {
+    spawn(s, fn() -> Unit {
       while true {
         let cfd = match conn_ch.recv() {
           Some(fd) if fd >= 0 => fd
           _ => break
         }
-        match loop_parse_request(w_req, cfd) {
+        match loop_parse_request(w, cfd) {
           Ok(req) => {
             // Explicit barrier: hold the first concurrent publish until the second arrives,
             // then release both simultaneously into the Broker's atomic CAS.
@@ -1370,24 +1370,24 @@ fn spawn_broker_server(w : World, s : Scope, domain : String, clock_offset : Ato
             let reply : Channel[Option[LoopHttpRes]] = Channel::new(1)
             cmd_ch.send(BrokerActorCmd::Http(req, reply))
             match e2e_recv(reply, "broker http reply") {
-              Some(res) => loop_write_response(w_req, cfd, req.method_name, res)
+              Some(res) => loop_write_response(w, cfd, req.method_name, res)
               None => ()
             }
           }
           Err(_) => ()
         }
-        let _ = tcp_close(w_req, cfd)
+        let _ = tcp_close(w, cfd)
       }
     })
   }
 
   // Accept loop: feeds accepted sockets to the fixed worker pool.
-  spawn(s, fn(w_acc : World) -> Unit {
+  spawn(s, fn() -> Unit {
     while stop.load() == 0 {
-      let cfd = tcp_accept(w_acc, lfd)
+      let cfd = tcp_accept(w, lfd)
       if cfd < 0 { break }
       if stop.load() != 0 {
-        let _ = tcp_close(w_acc, cfd)
+        let _ = tcp_close(w, cfd)
         break
       }
       conn_ch.send(cfd)
@@ -1411,6 +1411,7 @@ fn spawn_broker_server(w : World, s : Scope, domain : String, clock_offset : Ato
 
 fn make_s3_client(w : World, port : Int, bucket : String, prefix : String) -> S3Client {
   let target = NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "loopback-s3",
     name: "loopback-s3",
@@ -1920,11 +1921,11 @@ test "E2E concurrent Broker fence publish race with explicit Channel barrier yie
     let br = b_srv.barrier_release
     ba.store(1)
     let outcomes : Channel[(Int, Int, String, String)] = Channel::new(2)
-    spawn(s, fn(wt : World) -> Unit {
-      e2e_send_captured_http(wt, 0, e2e_recv(ch_a, "wire a"), ba, br, outcomes)
+    spawn(s, fn() -> Unit {
+      e2e_send_captured_http(w, 0, e2e_recv(ch_a, "wire a"), ba, br, outcomes)
     })
-    spawn(s, fn(wt : World) -> Unit {
-      e2e_send_captured_http(wt, 1, e2e_recv(ch_b, "wire b"), ba, br, outcomes)
+    spawn(s, fn() -> Unit {
+      e2e_send_captured_http(w, 1, e2e_recv(ch_b, "wire b"), ba, br, outcomes)
     })
     let raw_r1 = e2e_recv(outcomes, "race r1")
     let raw_r2 = e2e_recv(outcomes, "race r2")

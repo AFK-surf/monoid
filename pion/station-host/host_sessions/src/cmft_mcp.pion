@@ -376,10 +376,10 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
 
 /// `callTool`, its reply bounded as every MCP server's (`truncateContent`).
 /// `stop`: the caller's (its request gone ends this call alone, never the connection others share).
-fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json], stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None) -> base_codec::Json {
+fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json], stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None, max_bytes : Int = station_tools::MAX_RESULT_BYTES) -> base_codec::Json {
   if self.is_dead() { return text_result("MCP server " + self.name + " is closed", true) }
   match self.sse {
-    Some(s) => return match s.call(w, tool, args, meta=meta) { Ok(v) => v; Err(e) => text_result(e, true) }
+    Some(s) => return match s.call(w, tool, args, meta=meta, max_bytes=max_bytes) { Ok(v) => v; Err(e) => text_result(e, true) }
     None => ()
   }
   let params = [("name", base_codec::json_str(tool)), ("arguments", args)]
@@ -392,7 +392,7 @@ fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_c
         Arr(cs) => { for c in cs { if c is Obj(_) { items.push(station_tools::content_item_from_json(c)) } } }
         _ => items.push(station_tools::ContentItem::Text(if r is Null { "" } else { base_codec::json_stringify(r) }))
       }
-      let reply = station_tools::ToolReply::{ content: station_tools::truncate_content(items, station_tools::MAX_RESULT_BYTES), is_error: prop(r, "isError") is Bool(true), ends_turn: false }
+      let reply = station_tools::ToolReply::{ content: station_tools::truncate_content(items, max_bytes), is_error: prop(r, "isError") is Bool(true), ends_turn: false }
       station_tools::tool_result_json(reply, None)
     }
   }
@@ -423,6 +423,7 @@ pub struct CmftMcpCall {
   pub meta : Option[String]
   pub id : String
   pub headers_json : Option[String]
+  pub workspace_dir : String
 }
 
 enum CmftMcpWork {
@@ -480,14 +481,16 @@ fn cmft_decode_headers(raw : String) -> Option[Array[(String, String)]] {
   }
 }
 
-fn CmftMcpJob::run_call(self : CmftMcpJob, w : World, tool : String, args : String, meta : Option[String], id : String, headers_json : Option[String]) -> Unit {
+fn CmftMcpJob::run_call(self : CmftMcpJob, w : World, tool : String, args : String, meta : Option[String], id : String, headers_json : Option[String], workspace_dir : String = "") -> Unit {
   // (an ask its agent already let go of is not made; one let go of meanwhile ends alone, never the connection)
   let caller = match self.done { Some(d) => { if d.is_gone() { self.uncount(); return }; d.cancel_token() }; None => None }
   let stop = match caller { Some(t) => Some(host_runtime::CancelToken::any(self.conn.stop, t)); None => None }
   let a = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
   let m = match meta { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }; None => None }
   let h = match headers_json { Some(raw) => cmft_decode_headers(raw); None => None }
-  let result = self.conn.call(w, tool, a, m, stop=stop, headers_override=h)
+  let result = cmft_vfs_call(tool, a, workspace_dir, fn(name, forwarded, max_bytes) -> base_codec::Json {
+    self.conn.call(w, name, forwarded, m, stop=stop, headers_override=h, max_bytes=max_bytes)
+  })
   self.uncount()
   match self.done { Some(d) => cmft_answer(id, result, d); None => () }
 }
@@ -505,7 +508,7 @@ fn CmftMcpJob::run(self : CmftMcpJob, w : World, workers : Scope) -> Unit {
       wake()
     }
     Call(tool, args, meta, id) => self.run_call(w, tool, args, meta, id, None)
-    CallWith(c) => self.run_call(w, c.tool, c.args, c.meta, c.id, c.headers_json)
+    CallWith(c) => self.run_call(w, c.tool, c.args, c.meta, c.id, c.headers_json, workspace_dir=c.workspace_dir)
     Close => self.conn.close(w)
   }
 }

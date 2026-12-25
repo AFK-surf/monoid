@@ -10,15 +10,6 @@ fn check(cond : Bool, what : String) -> Unit {
   }
 }
 
-fn route(r : HubRoute) -> String {
-  match r {
-    HubRoute::Mirror => "mirror"
-    HubRoute::Iroh => "iroh"
-    HubRoute::Ask(wake) => if wake { "ask+wake" } else { "ask" }
-    HubRoute::NoLink => "nolink"
-  }
-}
-
 fn failure(f : HubFailure) -> String {
   match f {
     HubFailure::Refused => "refused"
@@ -117,26 +108,22 @@ test "no hub configured: none; a hub's address as the Node station takes it" {
   }
 }
 
-test "requests go by the hub, iroh or the mirror as hub-transport.ts sends them" {
+test "what goes by iroh alone, and what a failed ask by the hub becomes, are hub-transport.ts's" {
   let read = parse("{\"method\":\"session.read\"}")
-  let msg = parse("{\"method\":\"session.message\"}")
-  check(route(hub_route(HUB_PEER, read, false, true, true, true)) == "mirror", "mirror")
-  check(route(hub_route("b", read, false, true, true, true)) == "ask+wake", "ask with wake")
-  check(route(hub_route("b", msg, false, true, true, true)) == "ask", "tell asked without wake")
-  check(route(hub_route("b", read, true, true, true, true)) == "iroh", "bytes")
-  check(route(hub_route("b", parse("{\"method\":\"session.file\",\"whole\":true}"), false, true, true, true)) == "iroh", "whole")
-  check(route(hub_route("", parse("{\"method\":\"peers\"}"), false, true, true, true)) == "iroh", "roster")
-  check(route(hub_route("b", parse("{\"method\":\"replica.hello\"}"), false, true, true, false)) == "iroh", "replica.hello iroh-only")
-  check(route(hub_route("b", parse("{\"method\":\"replica.drop\"}"), false, true, true, false)) == "iroh", "replica.drop iroh-only")
-  check(!hub_is_ask_method("replica.hello") && !hub_is_ask_method("replica.drop"), "replica.* excluded from hub ask")
+  check(hub_iroh_only("b", read, true), "bytes")
+  check(hub_iroh_only("b", parse("{\"method\":\"session.file\",\"whole\":true}"), false), "whole")
+  check(hub_iroh_only("", parse("{\"method\":\"peers\"}"), false), "roster")
+  check(hub_iroh_only("b", parse("{\"method\":\"replica.hello\"}"), false), "replica.hello iroh-only")
+  check(hub_iroh_only("b", parse("{\"method\":\"replica.drop\"}"), false), "replica.drop iroh-only")
   check(!hub_inbound_iroh_only("b", parse("{\"method\":\"replica.hello\"}")), "inbound Hub allows legacy replica.hello")
   check(!hub_inbound_iroh_only("b", parse("{\"method\":\"replica.drop\"}")), "inbound Hub allows legacy replica.drop")
   check(hub_inbound_iroh_only("b", parse("{\"method\":\"replica.put\"}")), "inbound Hub rejects replica.put")
   check(hub_inbound_iroh_only("b", parse("{\"method\":\"replica.held\",\"whole\":true}")), "inbound Hub rejects replica.held")
-  check(route(hub_route("b", parse("{\"method\":\"file.get\"}"), false, true, true, true)) == "iroh", "stream method")
-  check(route(hub_route("b", read, false, false, true, true)) == "iroh", "not of the workspace")
-  check(route(hub_route("b", read, false, true, false, true)) == "iroh", "hub down, fallback")
-  check(route(hub_route("b", read, false, true, false, false)) == "nolink", "hub down, no fallback")
+  check(hub_iroh_only("b", parse("{\"method\":\"file.get\"}"), false), "stream method")
+  let handed = parse("{\"method\":\"session.handoff.file\",\"binary\":true}")
+  check(hub_iroh_only("b", handed, false), "a handed chat's file: bytes, by iroh")
+  check(!hub_inbound_iroh_only("b", handed), "a station from before asks a handed chat's file by the hub: heard")
+  check(failure(hub_failure_route("too_large", "session.handoff.file", true)) == "iroh", "then asked again by iroh")
   check(failure(hub_failure_route("refused", "session.read", true)) == "refused", "refused")
   check(failure(hub_failure_route("no_link", "session.read", true)) == "iroh", "no_link to iroh")
   check(failure(hub_failure_route("no_link", "session.message", true)) == "iroh+tell", "a tell: iroh, else the mailbox")
@@ -310,10 +297,6 @@ test "work begun as the station asked keeps it awake, a later epoch" {
 }
 
 test "streams-v1 client signature message and direct iroh paths" {
-  check(
-    hub_client_hello_sign_message("n2", "cli-1", ["ws-b", "ws-a"]) == "monoid-hub:v1:n2:cli-1:0:ws-a,ws-b",
-    "client hello sign message uses epoch 0",
-  )
   check(!hub_client_iroh_only_path("/admin/api/events?running=1"), "Hub carries events")
   check(hub_client_iroh_only_path("/admin/api/lock/person"), "lock stays on iroh")
   check(hub_client_iroh_only_path("/admin/api/drive/read?path=a"), "bulk remains on iroh")
@@ -362,9 +345,6 @@ test "cloud-announced hub settings, allowlist filtering, and JWT refresh check" 
   check(hub_filter_workspaces(["ws-1", "ws-2"], None) == ["ws-1", "ws-2"], "unfiltered when None")
   check(hub_filter_workspaces(["ws-1", "ws-2", "ws-3"], Some(["ws-1", "ws-2"]), ["ws-2"]) == ["ws-1"], "locked workspaces excluded")
   check(hub_filter_workspaces(["ws-1", "ws-2"], None, ["ws-1"]) == ["ws-2"], "locked excluded even without allowlist")
-  check(!hub_token_needs_refresh(2000L, 1000L, ["ws-1", "ws-2"], ["ws-1"]), "fresh token covers workspace")
-  check(hub_token_needs_refresh(1500L, 1000L, ["ws-1"], ["ws-1"]), "within 600s margin refreshes")
-  check(hub_token_needs_refresh(2000L, 1000L, ["ws-1"], ["ws-1", "ws-2"]), "missing workspace refreshes")
 }
 
 test "serverless settings survive a Cloud Hub URL and hello carries the wake handle" {

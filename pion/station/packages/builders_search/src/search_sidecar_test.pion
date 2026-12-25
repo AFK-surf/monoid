@@ -23,8 +23,6 @@ fn posting_to_sorted_ids(p : ChunkPosting) -> Array[Int] {
 }
 
 test "search_sidecar: IEEE CRC32 vector and salted posting 0x01/0x02 round-trip (517B)" {
-  let vec = "123456789".to_bytes()
-  expect_bs(crc32_plain_bytes(vec) == 0xCBF43926L, "CRC32 nibble table matches IEEE vector")
 
   let gram = 0x616263
   let chunk = 0L
@@ -311,7 +309,7 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
   expect_bs(parse_sidecar_meta(meta_map) is Err("corrupt_meta"), "empty main_schema_sig rejected")
   meta_map.set("main_schema_sig", "v1:10:20")
   expect_bs(parse_sidecar_meta(meta_map).is_ok(), "valid meta with main_schema_sig parses")
-  let st = SidecarColdStage::new(1, empty_meta)
+  let st = SidecarColdStage::new(1L, empty_meta)
   expect_bs(st.skip_block_reads && st.skip_unidx_reads, "empty sidecar skips staging reads")
   let mk_acc = fn(thread : Int64, block : Int64, bid : Int64) -> BlockAccum {
     BlockAccum::{

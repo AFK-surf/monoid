@@ -28,6 +28,28 @@ export class DirectoryStations {
     this.#host = host;
   }
 
+  /**
+   * Read-only authorization for `rig_revoke.put`: `sender` must be an active full (non-rig, non-oneway) station
+   * in `workspace`, and `rig` must be an active rig (`rig = 1`, non-oneway) in `workspace` enrolled by `sub`.
+   */
+  rigRevokeAuthorize(sender: string, workspace: string, rig: string, sub: string): boolean {
+    if (!sender || !workspace || !rig || !sub) return false;
+    const onewayGuard = this.#db.enterprise.hasOrgSchema ? " AND access IS NOT 'oneway'" : "";
+    const senderRow = this.#db.one(
+      `SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig IS NULL${onewayGuard}`,
+      sender,
+      workspace,
+    );
+    if (!senderRow) return false;
+    const rigRow = this.#db.one(
+      `SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?${onewayGuard}`,
+      rig,
+      workspace,
+      sub,
+    );
+    return Boolean(rigRow);
+  }
+
   /** A person no longer in a workspace: their rigs and unused rig enrollment tokens leave it with them. Returns whether any removed rig was shared with another workspace. */
   rigsGone(workspace: string, sub: string): boolean {
     this.#db.run("DELETE FROM enrollments WHERE workspace = ? AND created_by = ? AND rig = 1", workspace, sub);
@@ -612,17 +634,21 @@ export class DirectoryStations {
   // each, which belongs to the sign-in session that registered it last; signing that session out takes it
   // (revokeSessions).
 
-  /** Registers a device's push subscription or token to an account's session (moving it there from the account's other). */
-  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null): void {
+  /**
+   * Registers a device's push subscription or token to an account's session (moving it there from the account's other),
+   * as the app of `product`. Registered again, a token keeps the credential that took it (`pushApps`): it is the same app's.
+   */
+  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
     const [column, value] = device.kind === "web" ? ["endpoint", device.endpoint] : ["token", device.token];
+    const app = device.kind === "web" ? null : ((this.#db.one("SELECT app FROM push WHERE sub = ? AND token = ?", sub, device.token)?.app as string | null | undefined) ?? null);
     this.#db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
     const said = shows ? JSON.stringify(shows) : null;
     if (device.kind === "web") {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.endpoint, device.p256dh, device.auth, nowSeconds(), lang, said);
+      this.#db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.endpoint, device.p256dh, device.auth, nowSeconds(), lang, said, product);
     } else if (device.kind === "apns") {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?)", ulid(), sub, sid, device.token, device.sandbox ? 1 : 0, nowSeconds(), lang, said);
+      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows, app, product) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.token, device.sandbox ? 1 : 0, nowSeconds(), lang, said, app, product);
     } else {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?)", ulid(), sub, sid, device.token, nowSeconds(), lang, said);
+      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.token, nowSeconds(), lang, said, app, product);
     }
     // An account's oldest go past a few dozen devices.
     this.#db.run("DELETE FROM push WHERE sub = ? AND id NOT IN (SELECT id FROM push WHERE sub = ? ORDER BY id DESC LIMIT ?)", sub, sub, LIMITS.pushPerUser);
@@ -683,7 +709,7 @@ export function pushRegistration(r: Record<string, unknown>): PushRegistration {
   const shows = typeof r.shows === "string" ? showsOf(JSON.parse(r.shows) as Record<string, unknown>) : null;
   const id = r.id as string;
   // (whose it is and the sign-in that registered it: the account a push asks whether its person is at another device, push.ts `quieted`)
-  const who = { ...(typeof r.sub === "string" ? { sub: r.sub } : {}), ...(typeof r.sid === "string" ? { sid: r.sid } : {}) };
+  const who = { ...(typeof r.sub === "string" ? { sub: r.sub } : {}), ...(typeof r.sid === "string" ? { sid: r.sid } : {}), ...(typeof r.product === "string" ? { product: r.product } : {}) };
   if (r.kind === "web") return { id, lang, shows, ...who, kind: "web", endpoint: r.endpoint as string, p256dh: r.p256dh as string, auth: r.auth as string };
   const app = typeof r.app === "string" ? { app: r.app } : {};
   if (r.kind === "apns") return { id, lang, shows, ...who, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
@@ -720,7 +746,7 @@ export function provisionKeyNote(made: { id: string; prefix: string; name: strin
 }
 
 /** The columns of `push` a registration is made of (`pushRegistration`), as `p`. */
-export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app, p.sub, p.sid";
+export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app, p.sub, p.sid, p.product";
 
 /** Active (unrevoked, unexpired) provisioning keys for a workspace, newest first. */
 export function activeProvisionKeys(db: DirectoryDb, workspace: string): ProvisionKeyView[] {

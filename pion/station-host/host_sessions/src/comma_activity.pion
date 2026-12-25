@@ -149,14 +149,3 @@ fn OwnerActivity::get(self : OwnerActivity, owner : String) -> Option[Int64] {
     (Some(k), Some(u)) => Some(if k >= u { k } else { u })
   }
 }
-
-// The workspaces this station joined in full (state.ts `fullMemberships`, its home apart): none a rig of.
-fn joined_workspaces(data : String) -> Array[String] {
-  let out : Array[String] = []
-  let cloud = match host_native::cloud_snapshot(data) { Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return out }; Err(_) => return out }
-  match prop(cloud, "joined") {
-    Arr(members) => { for m in members { let ws = field(m, "workspace"); if ws != "" && matches_null(prop(m, "rig")) && !out.contains(ws) { out.push(ws) } } }
-    _ => ()
-  }
-  out
-}

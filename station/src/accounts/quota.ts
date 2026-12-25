@@ -23,7 +23,8 @@ import { kimiApiBase, readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
-import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveSkipped, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
+import { claudeAuthStatus, claudeGroveAccountFingerprint, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveDisabledOnDisk, isClaudeGroveSkipped, markClaudeGroveDisabledOnDisk, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
+import { wall } from "../ops/fibers.ts";
 import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
@@ -131,14 +132,36 @@ async function refusalText(response: Response): Promise<string> {
   }
 }
 
-function refusedSaying(provider: string, status: number, text: string, lang: Lang): ProfileQuota {
+const MAX_QUOTA_RETRY_AFTER_MS = 24 * 60 * 60_000;
+
+/// Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into milliseconds, clamped to `[0, 24h]`.
+export function parseQuotaRetryAfterMs(header: string | null, now: number = wall.now()): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (trimmed === "") return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (!Number.isFinite(secs)) return undefined;
+    return Math.min(MAX_QUOTA_RETRY_AFTER_MS, Math.max(0, Math.trunc(secs * 1_000)));
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) return undefined;
+  return Math.min(MAX_QUOTA_RETRY_AFTER_MS, Math.max(0, parsed - now));
+}
+
+function refusedSaying(provider: string, status: number, text: string, lang: Lang, retryAfterMs?: number): ProfileQuota {
   if (blocked(text) || status === 403) {
     const said = message(text);
     const detail = said !== undefined ? tr(lang, "station.quota.refusedSaying", { provider, status, said }) : tr(lang, "station.quota.refused", { provider, status });
     return quota("blocked", [], detail);
   }
   if (status === 401) return quota("unavailable", [], tr(lang, "station.quota.signInExpired"));
-  return { ...quota("unavailable", [], tr(lang, "station.quota.providerStatus", { provider, status })), ...(troubled(status) ? { unanswered: true } : {}) };
+  const isTroubled = troubled(status);
+  return {
+    ...quota("unavailable", [], tr(lang, "station.quota.providerStatus", { provider, status })),
+    ...(isTroubled ? { unanswered: true } : {}),
+    ...(isTroubled && retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
 }
 
 /// A status that is the provider's own trouble or its asking to be asked later, not its answer about the account.
@@ -194,10 +217,16 @@ export async function claudeWithRefresh(env: Env, home: string | null, urls: Url
     activeToken = renewed;
   }
   if (result.state === "ok") {
-    const key = claudeGroveCacheKey(urls.anthropic, home);
+    const fp = await claudeGroveAccountFingerprint(home);
+    const key = claudeGroveCacheKey(urls.anthropic, home, fp);
     if (!isClaudeGroveSkipped(key)) {
-      const outcome = await disableClaudeGrove(urls, activeToken, version);
-      if (outcome !== "retry") recordClaudeGroveOutcome(key, outcome);
+      if (await isClaudeGroveDisabledOnDisk(home, urls.anthropic, fp)) {
+        recordClaudeGroveOutcome(key, "disabled");
+      } else {
+        const outcome = await disableClaudeGrove(urls, activeToken, version);
+        if (outcome !== "retry") recordClaudeGroveOutcome(key, outcome);
+        if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(home, urls.anthropic, fp);
+      }
     }
   }
   return result;
@@ -218,7 +247,8 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
     // An account the provider refuses stays blocked; otherwise a 401 or a 403 is the OAuth token refused (one revoked is
     // answered 403, FB-44): renewed and asked again, then the login is over.
     if (!blocked(text) && claudeAuthStatus(response.status)) return [quota("unavailable", [], tr(lang, "station.quota.signInExpired")), true];
-    return [refusedSaying("Anthropic ", response.status, text, lang), false];
+    const retryAfterMs = troubled(response.status) ? parseQuotaRetryAfterMs(response.headers.get("retry-after")) : undefined;
+    return [refusedSaying("Anthropic ", response.status, text, lang, retryAfterMs), false];
   }
   const body: Json = await response.json();
   const windows: QuotaWindow[] =
@@ -260,12 +290,15 @@ const claudeWindow = (known: ClaudeWindow, usedPercent: number, resetsAt: number
 });
 
 /// The allowance `claude -p` told as a turn ran, or as a probe of it did (claude-probe.ts: its `rate_limit_event`'s
-/// `rate_limit_info`), over `before` (what was told last of the same `claude setup-token` login; never what was read of
-/// /api/oauth/usage): the windows it names replaced, the others kept. Its `utilization` is a fraction (0.08: 8%, where
+/// `rate_limit_info`), over `before`: the standard windows it names replaced, all other windows (including model-scoped
+/// ones) kept. When `preserveOAuthFields` is true (normal OAuth subscription passive update), also preserves
+/// `/api/oauth/usage`-only fields (`scoped`, `resets`, `resetCount`, `resetExpiries`, `plan`) from `before` and
+/// preserving unexpired `resetsAt` when omitted by the event. Its `utilization` is a fraction (0.08: 8%, where
 /// /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is used up. Null where it
 /// names no window it can be read for.
-export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): ProfileQuota | null {
+export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, preserveOAuthFields = false, now?: number): ProfileQuota | null {
   if (!isObject(info)) return null;
+  const seen = before?.state === "ok" ? before : null;
   const told = new Map<string, QuotaWindow>();
   const windowOf = (kind: string, w: Json): void => {
     const known = CLAUDE_WINDOWS.get(kind);
@@ -273,7 +306,11 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
     const rejected = w.status === "rejected";
     const fraction = typeof w.utilization === "number" && Number.isFinite(w.utilization) ? w.utilization : null;
     if (fraction === null && !rejected) return;
-    const resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    let resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    if (resetsAt === null && preserveOAuthFields && seen !== null && now !== undefined) {
+      const prev = seen.windows.find((pw) => pw.label === known.label);
+      if (prev && typeof prev.resetsAt === "number" && prev.resetsAt > now) resetsAt = prev.resetsAt;
+    }
     told.set(known.label, claudeWindow(known, rejected ? 100 : percent((fraction ?? 0) * 100), resetsAt));
   };
   if (isObject(info.unifiedWindows)) for (const [kind, w] of Object.entries(info.unifiedWindows)) windowOf(kind, w);
@@ -286,10 +323,13 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
     if (w !== undefined) told.set(named.label, { ...w, usedPercent: 100 });
   }
   if (told.size === 0) return null;
-  const seen = before?.state === "ok" ? before : null;
   const kept = seen !== null ? seen.windows.filter((w) => !told.has(w.label)) : [];
   const order = [...CLAUDE_WINDOWS.values()].map((w) => w.label);
-  const windows = [...kept, ...told.values()].sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+  const rank = (label: string) => {
+    const idx = order.indexOf(label);
+    return idx === -1 ? order.length : idx;
+  };
+  const windows = [...kept, ...told.values()].sort((a, b) => rank(a.label) - rank(b.label));
   const q = quota("ok", windows, null);
   // Extra usage only where it says: on (in use, or allowed), off (a reason it is not), else as before.
   const overage = info.isUsingOverage === true || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
@@ -298,6 +338,13 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
       ? false
       : seen?.extraUsage;
   if (overage !== undefined) q.extraUsage = overage;
+  if (preserveOAuthFields && seen !== null) {
+    if (seen.scoped !== undefined) q.scoped = seen.scoped;
+    if (seen.resets !== undefined) q.resets = seen.resets;
+    if (seen.resetCount !== undefined) q.resetCount = seen.resetCount;
+    if (seen.resetExpiries !== undefined) q.resetExpiries = seen.resetExpiries;
+    if (seen.plan !== undefined) q.plan = seen.plan;
+  }
   return q;
 }
 

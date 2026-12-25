@@ -27,12 +27,23 @@ case "${1:?usage: release.sh station|android}" in
     # the natives job before this one built and published those of this commit (all five platforms).
     case "$*" in
       "station --station-merge") sh scripts/release.sh ${beta:+$beta} --station-merge; exit 0 ;;
-      "station --station-mac"|"station --station-other"|station) ;;
+      "station --station-mac-sign"|"station --station-mac-pack"|"station --station-mac"|"station --station-other"|station) ;;
       *) exit 2 ;;
     esac
+    if [ "${2:-}" = --station-mac-sign ]; then
+      if [ -n "${MACOS_DEVELOPER_ID_KEYCHAIN_B64_1:-}" ] && [ -n "${KEYCHAIN_PASSWORD_AFK:-}" ]; then export STILLFAIL_SIGN_STATION=1
+      else echo "no signing keychain (MACOS_DEVELOPER_ID_KEYCHAIN_B64_1, KEYCHAIN_PASSWORD_AFK): not releasing a station with ad hoc native parts" >&2; exit 1; fi
+      sh scripts/release.sh ${beta:+$beta} --station-mac-sign
+      exit 0
+    fi
     (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
     if [ "${2:-}" = --station-other ]; then
       sh scripts/release.sh ${beta:+$beta} --station-other
+      exit 0
+    fi
+    if [ "${2:-}" = --station-mac-pack ]; then
+      [ -n "${STILLFAIL_MAC_SIGNED_DIR:-}" ] || { echo "STILLFAIL_MAC_SIGNED_DIR is required for --station-mac-pack" >&2; exit 1; }
+      sh scripts/release.sh ${beta:+$beta} --station-mac-pack
       exit 0
     fi
     # The native parts signed with the desktop app's identity (.github/sign-station.sh): macOS keeps the launcher's

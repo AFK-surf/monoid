@@ -221,7 +221,9 @@ fn move_vault_put_locked(
     let put_items = json_pair_list(existing, "items")
 
     match base_codec::json_get(body, "plain") {
-      Some(Arr(ps)) => {
+      Some(Arr(ps)) if ps.length() > 0 => {
+        // (the name its account's library stands under here, which may be another than there)
+        let name = moved_library_name(t, data, eff_ws, owner, body)?
         let mut count = 0
         for item in ps {
           if count >= MOVE_VAULT_PAGE { break }
@@ -230,23 +232,24 @@ fn move_vault_put_locked(
           let id = field(item, "id").trim()
           if id == "" { continue }
           let ver = integer(item, "version").unwrap_or(1L)
-          let had = t.first("SELECT version FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
+          let had = t.first("SELECT version,owner FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
           let should_write = match had {
             None => {
               if !put_plain.contains(id) { put_plain.push(id) }
               true
             }
+            // (one of another library here is never written over)
+            Some(r) if jscase::lower(row_text(r, "owner")) != name => false
             Some(r) => match r.get("version") {
               Some(Num(d, _)) => d.to_int64() < ver
               _ => true
             }
           }
           if should_write {
-            let kept = plain_item_for_put(item, eff_ws, id, owner, ver)
-            // Preserve original DB `owner` on conflict update (1:1 with station/src/vault/plain.ts#L160).
+            let kept = plain_item_for_put(owned_by(item, name), eff_ws, id, name, ver)
             let _ = t.run(
               "INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(ws,id) DO UPDATE SET version=excluded.version, body=excluded.body",
-              [text(eff_ws), text(id), text(owner), base_codec::json_int64(ver), text(base_codec::json_stringify(kept))],
+              [text(eff_ws), text(id), text(name), base_codec::json_int64(ver), text(base_codec::json_stringify(kept))],
             )?
           }
         }
@@ -376,50 +379,7 @@ fn move_vault_put_locked(
       }
       let st = station_cloud::CloudStore::open(data, fs)
       let st_id = match st.state { Some(s) => s.station; None => "" }
-      // R3 P1-3 / R4 P2-3: Encrypted vault move items often carry `owner = sub` (not email); resolve `owner_email`
-      // from `seen-devices.json`, active workspace lock, or `vault_requests` (`sub` + `owner`), else keep `""`
-      // (never pass `sub` as an email) so zero-leak cleanup matches by `personal_vault_ids` and `owner_email` when known.
-      let mut resolved_owner_email = if owner.contains("@") { jscase::lower(owner) } else { "" }
-      if resolved_owner_email == "" {
-        let (seen_emails, _) = read_seen_members(data, eff_ws, fs)
-        match seen_emails.get(owner_sub) {
-          Some(em) if em.contains("@") => resolved_owner_email = jscase::lower(em.trim())
-          _ => ()
-        }
-      }
-      if resolved_owner_email == "" {
-        match st.locked(now_ms.to_double() / 1000.0, ws=Some(eff_ws)) {
-          Some(entry) => match entry.state {
-            Some(l) => match l.members.get(owner_sub) {
-              Some(mem) if mem.email.contains("@") => resolved_owner_email = jscase::lower(mem.email.trim())
-              _ => ()
-            }
-            None => ()
-          }
-          None => ()
-        }
-      }
-      if resolved_owner_email == "" {
-        match db.all("SELECT body FROM vault_requests WHERE ws=?", [text(eff_ws)]) {
-          Ok(rrows) => {
-            for rr in rrows {
-              match base_codec::json_parse(row_text(rr, "body")) {
-                Ok(jb) => {
-                  let r_sub = field(jb, "sub")
-                  let r_owner = field(jb, "owner").trim()
-                  if r_sub == owner_sub && r_owner.contains("@") {
-                    resolved_owner_email = jscase::lower(r_owner)
-                    break
-                  }
-                }
-                Err(_) => ()
-              }
-            }
-          }
-          Err(_) => ()
-        }
-      }
-      match apply_reset_entries_for_move(actor_opt, db, data, st_id, fs, eff_ws, owner_sub, resolved_owner_email, rs, carried_chains, now_ms, told=told, grants_told=grants_told) {
+      match apply_reset_entries_for_move(actor_opt, db, data, st_id, fs, eff_ws, owner_sub, rs, carried_chains, now_ms, told=told, grants_told=grants_told) {
         Ok(n) => resets_accepted = n
         Err(e) => { db.close(); return Err(e) }
       }

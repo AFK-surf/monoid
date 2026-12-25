@@ -522,7 +522,8 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     writeFileSync(join(s.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "w1", workspace_name: "Home", name: s === a ? "alpha" : "beta", station: s.id, origin: p.origin, relay_url: "", relay_urls: [], peers: [], grant_keys: grantKeys, revocations: [], joined: [] }));
   }
   const stA = await launch(a.data, a.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out-a"), FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const stB = await launch(b.data, b.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out-b"), FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const betaOut = fresh("out-b");
+  let stB = await launch(b.data, b.app, { PATH: binOf("r-reply"), FAKE_OUT: betaOut, FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
@@ -532,7 +533,7 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     await given("beta online", () => readJson(join(b.data, "run", "presence.json"))?.online === true, stB.err);
     p.push();
     const connA = (await openAdminConn(ep, a.id, `127.0.0.1:${portA}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
-    const connB = (await openAdminConn(ep, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
+    let connB = (await openAdminConn(ep, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
     const created = await ask(connA, "POST", "/sessions", { runtime: "claude", profile: "p", title: "caller" });
     assert.equal(created.status, 200, created.text);
     const betaChat = await ask(connB, "POST", "/sessions", { runtime: "claude", profile: "p", title: "beta-chat" });
@@ -745,6 +746,23 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
       dbA.close();
       assert.equal(jobRunningOn(a.data, betaKey, "watch-job"), true, "alpha must keep watch-job running");
     }
+    // Source restart after move: source vault_grants remain revoked, yet back(vault, withNeeds=false) is still refused.
+    {
+      const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      assert.equal(dbB.prepare("SELECT id FROM vault_grants WHERE session=?").get(betaKey), undefined, "beta must revoke source vault_grants after move");
+      dbB.close();
+    }
+    await stB.stop();
+    stB = await launch(b.data, b.app, { PATH: binOf("r-reply"), FAKE_OUT: betaOut, FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    portB = await given("beta mesh after restart", () => stB.meshPort(), stB.err);
+    await given("beta online after restart", () => readJson(join(b.data, "run", "presence.json"))?.online === true, stB.err);
+    p.push();
+    connB = (await openAdminConn(ep, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
+    const backVaultNoNeedsAfterRestart = await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId, withNeeds: false });
+    assert.equal(backVaultNoNeedsAfterRestart.isError, false, backVaultNoNeedsAfterRestart.text);
+    assert.equal(backVaultNoNeedsAfterRestart.json?.outcome?.failed, null, backVaultNoNeedsAfterRestart.text);
+    assert.deepEqual(backVaultNoNeedsAfterRestart.json?.outcome?.done, [], `back(vault, withNeeds=false) after source restart must not move anything: ${backVaultNoNeedsAfterRestart.text}`);
+    assert.ok(backVaultNoNeedsAfterRestart.json?.outcome?.refused?.some((r: any) => r.item?.module === "vault" && r.item?.id === vaultId), `back(vault, withNeeds=false) after source restart must refuse vault: ${backVaultNoNeedsAfterRestart.text}`);
     // (b) withNeeds=true -> brings dependent chat (and its following job) back FIRST, then vault!
     const backVaultWithNeeds = await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId, withNeeds: true });
     assert.equal(backVaultWithNeeds.isError, false, backVaultWithNeeds.text);
@@ -770,7 +788,9 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     const [firstKey, secondKey] = [betaKey, betaKey2].sort();
     {
       const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      const grantBody1b = JSON.stringify({ id: "vg-1b", ws: "w1", session: betaKey, request: { owner: "alice@example.com", kind: "plain" } });
       const grantBody2 = JSON.stringify({ id: "vg-2", ws: "w1", session: betaKey2, request: { owner: "alice@example.com", kind: "plain" } });
+      dbB.prepare("INSERT OR REPLACE INTO vault_grants(id,ws,session,body) VALUES('vg-1b','w1',?,?)").run(betaKey, grantBody1b);
       dbB.prepare("INSERT INTO vault_grants(id,ws,session,body) VALUES('vg-2','w1',?,?)").run(betaKey2, grantBody2);
       const row1 = dbB.prepare("SELECT workspace FROM sessions WHERE key=?").get(firstKey) as { workspace: string };
       dbB.close();
@@ -803,6 +823,12 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     assert.ok(backDualPartial.json?.outcome?.refused?.some((r: any) => r.item?.module === "vault" && r.item?.id === vaultId), `vault must be refused: ${backDualPartial.text}`);
 
     // (b) Move secondKey back to alpha, then trigger `stop` mid-turn during back(vault, withNeeds=true)
+    {
+      const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      const grantBodySecond = JSON.stringify({ id: "vg-second-b", ws: "w1", session: secondKey, request: { owner: "alice@example.com", kind: "plain" } });
+      dbB.prepare("INSERT OR REPLACE INTO vault_grants(id,ws,session,body) VALUES('vg-second-b','w1',?,?)").run(secondKey, grantBodySecond);
+      dbB.close();
+    }
     assert.equal((await mcpTool(stA.door, tok, "station_move", { action: "move", station: "beta", to: "alpha", module: "chats", item: secondKey, withNeeds: true })).json?.outcome?.failed, null);
     const turnFileB = join(b.data, "move", "turn.json");
     const backStopPromise = mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId, withNeeds: true });
@@ -835,6 +861,10 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
 
     // P1-2 regression: follow-job failure on target station MUST be reported in `failed` + `failures` (chat stays in `done`)
     {
+      const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      const grantBody1c = JSON.stringify({ id: "vg-1c", ws: "w1", session: betaKey, request: { owner: "alice@example.com", kind: "plain" } });
+      dbB.prepare("INSERT OR REPLACE INTO vault_grants(id,ws,session,body) VALUES('vg-1c','w1',?,?)").run(betaKey, grantBody1c);
+      dbB.close();
       const dbA = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       dbA.exec("CREATE TRIGGER reject_watch_job BEFORE INSERT ON jobs WHEN NEW.name='watch-job' BEGIN SELECT RAISE(ABORT, 'blocked-by-test'); END");
       dbA.close();
@@ -887,13 +917,29 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     const kimiAcctId = (planAccts.json.items.find((x: any) => x.label === "Kimi-B")?.item ?? "") as string;
     assert.ok(shareableAcctId !== "" && kimiAcctId === `own:kimi@${b.id}`, `expected both Account-B and Kimi-B: ${planAccts.text}`);
 
-    // 3a. Same-name non-shareable Kimi account (both alpha=Kimi-A and beta=Kimi-B have id="kimi") `plan -> move -> back`
+    // 3. Cross-station `move`/`back` on `module: "accounts"` is refused without a card on the origin station.
+    for (const action of ["move", "back"] as const) {
+      const refused = await mcpTool(stA.door, tok, "station_move", { action, station: "beta", to: "alpha", module: "accounts", item: kimiAcctId });
+      assert.equal(refused.isError, true, refused.text);
+      assert.match(refused.text, /confirmed on a card in a chat on that station/);
+    }
+    const runOwnerAccountMove = async (back: boolean, item: string) => {
+      const before = (await ask(connB, "GET", `/move?to=${a.id}`)).json?.last?.at;
+      const started = await ask(connB, "POST", back ? "/move/back" : "/move", back ? { from: a.id, module: "accounts", item } : { to: a.id, module: "accounts", item });
+      assert.equal(started.status, 202, started.text);
+      return await given(`owner account ${back ? "back" : "move"} ${item}`, async () => {
+        const page = await ask(connB, "GET", `/move?to=${a.id}`);
+        if (page.json?.moving !== null || page.json?.last?.at === before) return null;
+        return page.json.last;
+      }, stB.err, 45_000);
+    };
+
+    // 3a. Same-name non-shareable Kimi account (both alpha=Kimi-A and beta=Kimi-B have id="kimi") `move -> back`
     //     using the exact original plan ID + dependent chat stopped & resumed + exact original ID "kimi" restored on beta!
-    const moveKimi = await mcpTool(stA.door, tok, "station_move", { action: "move", station: "beta", to: "alpha", module: "accounts", item: kimiAcctId });
-    assert.equal(moveKimi.isError, false, moveKimi.text);
-    assert.equal(moveKimi.json?.outcome?.failed, null, `kimi move must succeed: ${moveKimi.text}`);
-    assert.deepEqual(moveKimi.json?.outcome?.done?.[0], { module: "accounts", id: kimiAcctId }, moveKimi.text);
-    assert.ok(moveKimi.json?.outcome?.stopped?.some((s: any) => s.item?.id === kimiKey && s.waitsFor?.id === kimiAcctId), `dependent kimiChat must be stopped: ${moveKimi.text}`);
+    const moveKimi = await runOwnerAccountMove(false, kimiAcctId);
+    assert.equal(moveKimi?.failed, null, `kimi move must succeed: ${JSON.stringify(moveKimi)}`);
+    assert.deepEqual(moveKimi?.done?.[0], `accounts ${kimiAcctId}`, JSON.stringify(moveKimi));
+    assert.ok(moveKimi?.stopped?.some((s: any) => s.item?.id === kimiKey || s === `chats ${kimiKey}` || String(s).includes(kimiKey)), `dependent kimiChat must be stopped: ${JSON.stringify(moveKimi)}`);
     {
       const cfgA = readJson(join(a.data, "config.json"));
       const cfgB = readJson(join(b.data, "config.json"));
@@ -901,11 +947,10 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
       assert.ok(cfgA?.profiles?.some((x: any) => x.id === "kimi-2" && x.name === "Kimi-B"), `alpha must hold Kimi-B as kimi-2: ${JSON.stringify(cfgA?.profiles)}`);
       assert.ok(!cfgB?.profiles?.some((x: any) => x.id === "kimi"), `beta must not hold kimi after move: ${JSON.stringify(cfgB?.profiles)}`);
     }
-    const backKimi = await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "accounts", item: kimiAcctId });
-    assert.equal(backKimi.isError, false, backKimi.text);
-    assert.equal(backKimi.json?.outcome?.failed, null, `kimi back with original plan ID must succeed: ${backKimi.text}`);
-    assert.deepEqual(backKimi.json?.outcome?.done?.[0], { module: "accounts", id: kimiAcctId }, backKimi.text);
-    assert.ok(backKimi.json?.outcome?.resumed?.some((r: any) => r.module === "chats" && r.id === kimiKey), `dependent kimiChat must resume on back: ${backKimi.text}`);
+    const backKimi = await runOwnerAccountMove(true, kimiAcctId);
+    assert.equal(backKimi?.failed, null, `kimi back with original plan ID must succeed: ${JSON.stringify(backKimi)}`);
+    assert.deepEqual(backKimi?.done?.[0], `accounts ${kimiAcctId}`, JSON.stringify(backKimi));
+    assert.ok(backKimi?.resumed?.some((r: any) => (r.module === "chats" && r.id === kimiKey) || String(r).includes(kimiKey)), `dependent kimiChat must resume on back: ${JSON.stringify(backKimi)}`);
     {
       const cfgA = readJson(join(a.data, "config.json"));
       const cfgB = readJson(join(b.data, "config.json"));
@@ -913,27 +958,22 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
       assert.ok(cfgB?.profiles?.some((x: any) => x.id === "kimi" && x.name === "Kimi-B") && !cfgB?.profiles?.some((x: any) => x.id === "kimi-2"), `beta must restore Kimi-B under exact original id="kimi": ${JSON.stringify(cfgB?.profiles)}`);
     }
 
-    // 3b. Shareable Account-B `plan -> move -> back` asserting BOTH stations' exact final state!
+    // 3b. Unshared Account-B `move -> back`: never auto-shared, no borrowed copy left on beta, exact final state on both stations!
     const realAcctId = shareableAcctId;
-    const moveAcct = await mcpTool(stA.door, tok, "station_move", { action: "move", station: "beta", to: "alpha", module: "accounts", item: realAcctId });
-    assert.equal(moveAcct.isError, false, moveAcct.text);
-    assert.ok(moveAcct.json?.outcome?.counts !== undefined, `missing outcome.counts: ${moveAcct.text}`);
-    assert.ok(Array.isArray(moveAcct.json?.outcome?.failures), `missing outcome.failures: ${moveAcct.text}`);
-    assert.ok(Array.isArray(moveAcct.json?.outcome?.returned), `missing outcome.returned: ${moveAcct.text}`);
-    assert.ok(Array.isArray(moveAcct.json?.outcome?.lent), `missing outcome.lent: ${moveAcct.text}`);
-    assert.deepEqual(moveAcct.json?.outcome?.done?.[0], { module: "accounts", id: realAcctId }, moveAcct.text);
-    // After moving Account-B to alpha: alpha hosts BOTH Account-A (`p`) and Account-B (`p-2`); beta borrows Account-B.
+    const moveAcct = await runOwnerAccountMove(false, realAcctId);
+    assert.equal(moveAcct?.failed, null, `account move must succeed: ${JSON.stringify(moveAcct)}`);
+    assert.deepEqual(moveAcct?.done?.[0], `accounts ${realAcctId}`, JSON.stringify(moveAcct));
+    // After moving unshared Account-B to alpha: alpha hosts BOTH Account-A (`p`) and Account-B (`p-2`); beta holds no borrowed copy.
     {
       const cfgA = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
       const cfgB = JSON.parse(readFileSync(join(b.data, "config.json"), "utf8"));
       assert.ok(cfgA.profiles.some((x: any) => x.id === "p" && x.access?.key === "sk-ant-alpha-account-A" && !x.share?.borrowed), `alpha lost A: ${JSON.stringify(cfgA.profiles)}`);
       assert.ok(cfgA.profiles.some((x: any) => x.id !== "p" && x.access?.key === "sk-ant-beta-account-B" && !x.share?.borrowed), `alpha missing hosted B: ${JSON.stringify(cfgA.profiles)}`);
-      assert.ok(cfgB.profiles.some((x: any) => x.id === "p" && x.share?.borrowed === true && x.share?.host === a.id), `beta should borrow B from alpha: ${JSON.stringify(cfgB.profiles)}`);
+      assert.ok(!cfgB.profiles.some((x: any) => x.id === "p"), `unshared Account-B must not leave a borrowed copy on beta: ${JSON.stringify(cfgB.profiles)}`);
     }
-    const backAcct = await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "accounts", item: realAcctId });
-    assert.equal(backAcct.isError, false, backAcct.text);
-    assert.equal(backAcct.json?.outcome?.failed, null, `account back must succeed: ${backAcct.text}`);
-    assert.deepEqual(backAcct.json?.outcome?.done?.[0], { module: "accounts", id: realAcctId }, backAcct.text);
+    const backAcct = await runOwnerAccountMove(true, realAcctId);
+    assert.equal(backAcct?.failed, null, `account back must succeed: ${JSON.stringify(backAcct)}`);
+    assert.deepEqual(backAcct?.done?.[0], `accounts ${realAcctId}`, JSON.stringify(backAcct));
     // After moving Account-B BACK to beta: alpha keeps ONLY Account-A + Kimi-A (temp `p-2` removed!), beta exclusively owns Account-B and Kimi-B!
     await given("alpha removes temp p-2 and beta exclusively owns Account-B and Kimi-B", () => {
       const cfgA = readJson(join(a.data, "config.json"));
@@ -950,6 +990,10 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     const moveConn = await mcpTool(stA.door, tok, "station_move", { action: "move", station: "beta", to: "alpha", module: "connects", item: realConnId });
     assert.equal(moveConn.isError, false, moveConn.text);
     assert.equal(moveConn.json?.outcome?.failed, null, `connect move must succeed: ${moveConn.text}`);
+    assert.ok(moveConn.json?.outcome?.counts !== undefined, `missing outcome.counts: ${moveConn.text}`);
+    assert.ok(Array.isArray(moveConn.json?.outcome?.failures), `missing outcome.failures: ${moveConn.text}`);
+    assert.ok(Array.isArray(moveConn.json?.outcome?.returned), `missing outcome.returned: ${moveConn.text}`);
+    assert.ok(Array.isArray(moveConn.json?.outcome?.lent), `missing outcome.lent: ${moveConn.text}`);
     assert.deepEqual(moveConn.json?.outcome?.done?.[0], { module: "connects", id: realConnId }, moveConn.text);
     const backConn = await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "connects", item: realConnId });
     assert.equal(backConn.isError, false, backConn.text);

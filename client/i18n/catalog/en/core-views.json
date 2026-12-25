@@ -558,6 +558,7 @@
   "core-views.present.trouble.unavailable": "Quota check failed",
   "core-views.present.trouble.unavailable_detail": "Quota unavailable for now",
   "core-views.present.trouble.unavailable_next": "Being unable to get the quota doesn't mean the account can't be used. Recheck first; if it still fails, check sign-in or network based on the returned reason.",
+  "core-views.present.trouble.unreachable_proxy": "Couldn't reach the provider. To go through a proxy, set it in this station's settings under “{setting}”.",
   "core-views.present.run_ask": "This chat is still in progress. Once archived, its agent stops after the current reply, and any work it's waiting on stops too.",
   "core-views.present.uses.colab": "Google Colab GPU compute",
   "core-views.present.uses.decision": "Automatic decisions",
@@ -578,6 +579,9 @@
   "core-views.station.updating": "{name} is updating",
   "core-views.station.updating_short": "Updating",
   "core-views.station.updating_back": "It reconnects when the update finishes",
+  "core-views.station.update_late": "{name} not back since its update, {n} min",
+  "core-views.station.update_late_short": "Not back since its update, {n} min",
+  "core-views.station.update_late_check": "Check that the machine is on and has internet",
   "core-views.station.offline_since": "Offline · {ago}",
   "core-views.station.syncing": "Syncing",
   "core-views.station.syncing_left": {
@@ -653,10 +657,6 @@
     "other": "{n} chats deleted"
   },
   "core-views.usage.top_model": "Mostly {model}",
-  "core-views.usage.detail": {
-    "one": "1 call · {tokens} tokens",
-    "other": "{n} calls · {tokens} tokens"
-  },
   "core-views.usage.no_price": "No price; not included in cost",
   "core-views.usage.note.offline": "{name} offline; its usage isn't included",
   "core-views.usage.note.offline_held": "{name} offline; counted as last read",
@@ -1035,6 +1035,7 @@
   "core-views.station.diag.summary.station": "Station is offline. Check that {name} is running on that machine",
   "core-views.station.diag.summary.lock": "Blocked by security mode",
   "core-views.station.diag.summary.updating": "Station is updating and will reconnect automatically",
+  "core-views.station.diag.summary.update_late": "Not back since its update, {n} min. Check that the machine is on and has internet.",
   "core-views.station.diag.summary.error": "Connection error: rejected by station or version mismatch",
   "core-views.station.diag.summary.silent": "Station is not responding; it may be asleep or disconnected",
   "core-views.station.diag.cloud_ok": "Connected",
@@ -1081,6 +1082,7 @@
   "core-views.station.diag.chain.lock": "This device reached relays · Blocked by security mode",
   "core-views.station.diag.chain.error": "This device reached relays · Rejected by {station}",
   "core-views.station.diag.chain.updating": "This device reached relays · {station} is updating",
+  "core-views.station.diag.chain.update_late": "This device reached relays · {station} is not back since its update",
   "core-views.station.never_connected": "Never connected: open {name} on that machine",
   "core-views.present.profile.machine": "Terminal sign-in",
   "core-views.present.access.subscription": "Subscription",
@@ -1222,9 +1224,6 @@
   "core-views.move.state.cannot": "Can't move",
   "core-views.move.stopped.orBack": "Bring “{what}” back here: on its row under accounts",
   "core-views.move.stopped.elsewhere": "Bring “{what}” back on the move page of “{at}”, or move this chat to “{at}”",
-  "core-views.move.mark.moving": "Moving",
-  "core-views.move.mark.failed": "Failed",
-  "core-views.move.mark.stopped": "Stopped",
   "core-views.move.free": "{size} free",
   "core-views.move.atLeast": "at least {size}",
   "core-views.move.why.offline": "Offline: available once it is back",
@@ -1232,7 +1231,9 @@
   "core-views.move.why.old": "Too old: update it first",
   "core-views.move.why.stable": "Stable release: turn on Beta under its Software",
   "core-views.move.why.off": "Moving is off in its config.json (move: false): remove that first",
-  "core-views.move.all.title": "Move everything to {name}",
+  "core-views.move.why.quota": "Quota used up: available once it refills",
+  "core-views.move.why.account": "No account there runs this model",
+  "core-views.move.why.noAccount": "No usable account there: add one first",
   "core-views.move.all.text": {
     "one": "1 item",
     "other": "{n} items"
@@ -1241,7 +1242,6 @@
     "one": "1 can't move",
     "other": "{n} can't move"
   },
-  "core-views.move.back.title": "Move everything back from {name}",
   "core-views.move.back.text": {
     "one": "1 item",
     "other": "{n} items"
@@ -1373,6 +1373,7 @@
   "core-views.admin.metrics.connect_attempts": "Attempt samples",
   "core-views.admin.metrics.connect_failures": "Failure samples",
   "core-views.admin.metrics.core_failed": "Client core failure",
+  "core-views.admin.metrics.core_pion_fallback": "App core fallback",
   "core-views.admin.metrics.direct": "Direct",
   "core-views.admin.metrics.error_source": "Error source",
   "core-views.admin.metrics.firstPageP95": "First page p95",
@@ -1420,6 +1421,7 @@
   "core-views.admin.metrics.ui_fault": "UI error",
   "core-views.admin.metrics.ui_hang": "UI hang",
   "core-views.admin.metrics.unknown": "Unknown",
+  "core-views.admin.metrics.update_open": "New version macOS did not open",
   "core-views.admin.metrics.value": "Value",
   "core-views.admin.metrics.version": "Version",
   "core-views.admin.metrics.via": "Connection path",

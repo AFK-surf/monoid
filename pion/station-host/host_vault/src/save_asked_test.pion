@@ -1,0 +1,61 @@
+// What secret_save refuses before a command printing the secret is run, and how a file is read (station/test/vault-save.test.ts).
+
+import "base_codec"
+
+fn sat_must(ok : Bool, why : String) -> Unit { if !ok { panic("save_asked_test: " + why) } }
+
+fn sat_args(more : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("name", text("Token")), ("about", text("what it opens")), ("kind", text("token")), ("reason", text("keep it"))]
+  for m in more { base_codec::json_obj_set(fs, m.0, m.1) }
+  base_codec::json_obj(fs)
+}
+
+// (as `save_secret_non_browser` checks one: where the secret comes from, then all else that is not secret)
+fn sat_checked(args : base_codec::Json) -> Result[ValidatedSave, String] {
+  let _ = validate_save_source(args)?
+  validate_save_args_str(args)
+}
+
+fn sat_refused(more : Array[(String, base_codec::Json)], word : String) -> Unit {
+  match sat_checked(sat_args(more)) {
+    Err(e) => sat_must(e.contains(word), "refused as \"" + word + "\": " + e)
+    Ok(v) => panic("save_asked_test: not refused (" + word + "): " + v.name)
+  }
+}
+
+test "save asked: what is not secret is refused before anything is run" {
+  sat_refused([("kind", text("note"))], "kind must be token, login, ssh_key, file, or browser")
+  sat_refused([("name", text(p_rep("n", 201)))], "at most 200 characters")
+  sat_refused([("about", text(""))], "about is required")
+  sat_refused([("about", text(p_rep("a", 2001)))], "about is at most 2000 characters")
+  sat_refused([("reason", text(" "))], "reason is required")
+  sat_refused([("value", text("v")), ("command", text("op read x"))], "not both")
+  sat_refused([("path", text("a.json"))], "path is a file's")
+  sat_refused([("kind", text("file")), ("path", text("a.json")), ("value", text("v"))], "one of them")
+  sat_refused([("kind", text("file")), ("path", text("a.json")), ("filename", text("../a"))], "a name, not a path")
+  sat_refused([("kind", text("file")), ("value", text(p_rep("x", 65537)))], "The file is more than 64 KB")
+  sat_refused([("modes", strings(["proxy"]))], "given through the proxy, it names its hosts")
+  sat_refused([("modes", strings(["ssh"]))], "delivery mode ssh is not valid for token")
+  sat_refused([("kind", text("ssh_key")), ("modes", strings(["env"]))], "an SSH key is given by ssh")
+  sat_refused([("env", text("9X"))], "env is an environment variable name")
+  sat_refused([("oauth", text("slack")), ("command", text("true"))], "oauth is a token the person signs in for on the card")
+  sat_refused([("oauth", text("slack")), ("modes", strings(["env"]))], "through the proxy to slack.com alone")
+}
+
+test "save asked: a file is read by its path, home and quotes too, under its own name; how a secret is given follows from what it is" {
+  let read = fn(path : String) -> (String, String) {
+    match sat_checked(sat_args([("kind", text("file")), ("path", text(path))])) { Ok(v) => (v.command, v.filename); Err(e) => panic(e) }
+  }
+  sat_must(read("keys/service account.json") == ("cat -- 'keys/service account.json'", "service account.json"), "relative")
+  sat_must(read("~/it's.pem") == ("cat -- \"$HOME\"/'it'\\''s.pem'", "it's.pem"), "home: " + read("~/it's.pem").0)
+  let checked = fn(more : Array[(String, base_codec::Json)]) -> ValidatedSave {
+    match sat_checked(sat_args(more)) { Ok(v) => v; Err(e) => panic(e) }
+  }
+  let as_modes = fn(more : Array[(String, base_codec::Json)]) -> Array[String] { checked(more).modes }
+  sat_must(as_modes([]) == ["env"] && as_modes([("hosts", strings(["API.github.com", "api.github.com"]))]) == ["proxy"], "a token")
+  sat_must(checked([("hosts", strings(["API.github.com", "api.github.com", "slack.com"]))]).hosts == ["api.github.com", "slack.com"], "each host once")
+  sat_must(as_modes([("kind", text("ssh_key"))]) == ["ssh"] && as_modes([("kind", text("ssh_key")), ("modes", strings(["ssh", "env"]))]) == ["ssh", "env"], "an SSH key")
+  sat_must(as_modes([("kind", text("file"))]) == ["file"] && as_modes([("oauth", text("slack"))]) == ["proxy"], "a file, a sign-in")
+  let staged = match build_staged_fields_checked("file", sat_args([("value", text("hi"))]), "a.txt", None) { Ok(j) => j; Err(e) => panic(grant_error(e)) }
+  sat_must(field(staged, "content") == "aGk=" && field(staged, "filename") == "a.txt", "a file's text kept as its bytes in base64")
+}

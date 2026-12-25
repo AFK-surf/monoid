@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "settings"
@@ -109,7 +110,7 @@ test "the stations' sidebar keeps 6 between each card: overview, scheduling poli
       "workspace" => Some(gap_obj([("id", codec::Json::String(ws_id)), ("name", codec::Json::String("W")), ("role", codec::Json::String("owner")), ("rigs", codec::Json::Array([gap_obj([("id", codec::Json::String("rig1"))])]))]))
       "rigs" => Some(gap_obj([("rigs", codec::Json::Array([gap_obj([("id", codec::Json::String("rig1")), ("name", codec::Json::String("Rig One")), ("online", codec::Json::True)]), gap_obj([("id", codec::Json::String("rig2")), ("name", codec::Json::String("Rig Two")), ("online", codec::Json::True)])]))]))
       "devices" => Some(gap_obj([("devices", codec::Json::Array([gap_obj([("station", codec::Json::String(ws_id + "/here")), ("id", codec::Json::String("d1")), ("name", codec::Json::String("Device One")), ("online", codec::Json::True)]), gap_obj([("station", codec::Json::String(ws_id + "/st2")), ("id", codec::Json::String("d2")), ("name", codec::Json::String("Device Two")), ("online", codec::Json::True)])]))]))
-      "hub" => Some(gap_obj([("online", codec::Json::True), ("enabled", codec::Json::True)]))
+      "hub" => Some(gap_obj([("host", codec::Json::String("hub.example.com")), ("online", codec::Json::True), ("enabled", codec::Json::True)]))
       _ => Option::None
     }
   })
@@ -164,7 +165,7 @@ test "the stations' sidebar keeps 6 between the overview and the Hub where no st
       "stations" => Some(codec::Json::Array([]))
       "workspace" => Some(gap_obj([("id", codec::Json::String(ws_id)), ("name", codec::Json::String("W")), ("role", codec::Json::String("owner")), ("rigs", codec::Json::Array([gap_obj([("id", codec::Json::String("rig1"))])]))]))
       "rigs" => Some(gap_obj([("rigs", codec::Json::Array([gap_obj([("id", codec::Json::String("rig1")), ("name", codec::Json::String("Rig One")), ("online", codec::Json::True)])]))]))
-      "hub" => Some(gap_obj([("online", codec::Json::True), ("enabled", codec::Json::True)]))
+      "hub" => Some(gap_obj([("host", codec::Json::String("hub.example.com")), ("online", codec::Json::True), ("enabled", codec::Json::True)]))
       _ => Option::None
     }
   })
@@ -239,4 +240,58 @@ test "the profiles' sidebar keeps its rooms: overview, 批量管理, 添加's ru
   if !(key_top - sub_bottom > 6.0) { faults.push("the keys' heading sits between the accounts and the keys") }
   gap_faults_none(faults)
   ui::run_let_go()
+}
+
+///|
+/// The Hub as an app is told it: a mark, its struct found by it (`core::typed_of`), never an object.
+fn gap_hub_mark() -> (codec::Json, core_bus::TypedView) {
+  (codec::Json::String("view 7"), core_bus::TypedView::Hub(core_bus::TypedHubView::{
+    host: "hub.example.com", online: true, reconnecting: false, net: Option::None, refused: Option::None, routed_stations: 0, routed_station_ids: core_bus::Rows::of([]),
+  }))
+}
+
+///|
+test "a Hub told as a typed view has its row in the stations' sidebar and keeps its page; none has neither" {
+  let (mark, view) = gap_hub_mark()
+  let was = sfbase::chats_typed_lookup.v
+  let faults : Array[String] = []
+  for state in ["mark", "none", "reading"] {
+    let said = match state { "mark" => Some(mark); "none" => Some(codec::Json::Null); _ => Option::None }
+    sfbase::reset()
+    settings::reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let ws_id = "ws-gap-mark"
+    sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(view) } else { was(v) } }
+    let src = sfbase::made_source(topic=fn(name, _params) {
+      match name {
+        "workspaces" | "prefs" => gap_workspace_topics(ws_id, name)
+        "stations" => Some(codec::Json::Array([gap_station(ws_id, "st1", "Station One")]))
+        "hub" => said
+        _ => Option::None
+      }
+    })
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::look_lent(root, sf::look_for(1280.0))
+      let tips = sf::TipLayer::new(fn() { Option::None })
+      root.box(fn(box) {
+        box.width(.Is(Some(260.0))).height(.Is(Some(780.0))) |> ignore
+        stations_side_node(box, src, tips, gap_side_at)
+      })
+      |> ignore
+    }, w=1280.0, h=800.0, platform=0, keeps_sources=true)
+    t.draw()
+    let row = t.find(sf::t("web-pages.stations.hub.title")) is Some(_)
+    if row != (state == "mark") { faults.push("\{state}: the Hub's row is \{row}") }
+    let w : sfbase::Workspace = sfbase::Workspace::{ id: ws_id, name: "W", emoji: "", icon: "", email: "" }
+    let key = sfbase::place_key(ws_id, "stations")
+    sfbase::place_pick.put(key, settings::Route::Hub)
+    let kept = place_route(src, w, "stations") == Some(settings::Route::Hub)
+    if kept != (state != "none") { faults.push("\{state}: the Hub's page kept is \{kept}") }
+    sfbase::place_pick.remove(key, loc="src/sfdesk/places_side_gap_wbtest_test.pion@stillfail")
+    ui::run_let_go()
+  }
+  sfbase::chats_typed_lookup.v = was
+  gap_faults_none(faults)
 }
