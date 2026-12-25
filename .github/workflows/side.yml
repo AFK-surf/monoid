@@ -147,11 +147,11 @@ jobs:
         with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
       - run: pnpm --dir station install --frozen-lockfile
-      # mesh-relay has no published archive. Save it before the simulator tests can time out.
+      # mesh-relay and iroh-relay have no published archive. Save them before the simulator tests can time out.
       - id: relay
         run: |
-          key=$(node scripts/native.ts key mesh-relay)
-          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "key=$(node scripts/native.ts key mesh-relay)" >> "$GITHUB_OUTPUT"
+          echo "iroh_key=$(node scripts/native.ts key iroh-relay)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: relay-cache
         with: &relay-cache
@@ -162,6 +162,16 @@ jobs:
       - if: steps.relay-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with: *relay-cache
+      - uses: actions/cache/restore@v6
+        id: iroh-relay-cache
+        with: &iroh-relay-cache
+          path: ~/Library/Caches/stillfail-native/iroh-relay/darwin-arm64-${{ steps.relay.outputs.iroh_key }}
+          key: side-iroh-relay-darwin-arm64-${{ steps.relay.outputs.iroh_key }}
+      - if: steps.iroh-relay-cache.outputs.cache-hit != 'true'
+        run: node scripts/native.ts build iroh-relay
+      - if: steps.iroh-relay-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with: *iroh-relay-cache
       # The simulator tests' devices, made and set booting once the packages and the relay are in, never beside them: two
       # booting beside pnpm's install left it 118 to 608 s of the job's 10 minutes, and no test began. They boot while the
       # tests that need no screen run, before the screens' own. The iPhone is shared by four of them in turn
