@@ -10,6 +10,7 @@
 int hu_runner_count(const char *dir, const char *id) { (void)dir; (void)id; return -1; }
 int hu_runner_is(int pid, const char *dir, const char *id) { (void)pid; (void)dir; (void)id; return 0; }
 int hu_runner_held(int pid) { (void)pid; return -1; }
+int hu_group_over(int pgid, int wait_ms) { (void)pgid; (void)wait_ms; return 1; }
 uint64_t hu_proc_start(int pid) { (void)pid; return 0; }
 int hu_runner_end(const char *dir, const char *id, int launcher, uint64_t since, int wait_ms) {
     (void)dir; (void)id; (void)launcher; (void)since; (void)wait_ms;
@@ -353,6 +354,26 @@ static int all_over(const Proc *ps, int n, int64_t until) {
             pause_ms(5);
         }
     return 1;
+}
+
+// Whether no process of this user runs in the group `pgid`, waited for up to `wait_ms`: 1 yes, 0 one does still, -1 not
+// known. (`kill` alone finds those over and not reaped too.)
+int hu_group_over(int pgid, int wait_ms) {
+    if (pgid <= 1) return -1;
+    int64_t until = now_ms() + (wait_ms > 0 ? wait_ms : 0);
+    for (;;) {
+        if (kill(-pgid, 0) && errno == ESRCH) return 1;
+        int all = 0, runs = 0;
+        int *pids = pids_of_user(&all);
+        for (int i = 0; pids && i < all && !runs; i++) {
+            Proc p;
+            runs = pids[i] > 1 && !look(pids[i], &p) && p.pgid == pgid && p.state != 'Z' && p.state != 'X';
+        }
+        free(pids);
+        if (pids && !runs) return 1;
+        if (now_ms() >= until) return pids ? 0 : -1;
+        pause_ms(5);
+    }
 }
 
 // Ends every runner `id` of `dir` with its agent, and waits until all of them are over; with a `launcher` begun at

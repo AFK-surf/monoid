@@ -326,6 +326,8 @@ fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, ki
         kill_wait_ms=kill_wait_ms,
       )
       match ended { Err(why) => return LeftEnd::Kept(why); Ok(_) => () }
+      // (the runner goes once its agent did: what else ran in the agent's group was killed, and may be on its way out)
+      if pgid > 1 && !host_upkeep::runner_group_over(pgid, kill_wait_ms.to_int()) { return LeftEnd::Kept("what runner " + id + " ran has not exited yet") }
       return end_unnamed_left(runners, id, on_actor, named_over=true)
     }
   }
