@@ -46,7 +46,17 @@ export type Asker = "preview" | "peer";
 /// Passes a request to localhost:`port` and its answer back. `headers` are the request's, by lowercase name; `lang` is
 /// what its refusals are said in. Redirects are not followed (they go back as they are), and no proxy is used.
 export function proxyPreview(method: string, headers: [string, string][], body: Buffer | string | Readable | null, port: number, path: string, lang: Lang, asker: Asker = "preview"): Promise<PreviewAnswer> {
-  if (!TOKEN.test(method)) return Promise.resolve(plain(400, tr(lang, "station.preview.badMethod", { method })));
+  const dropBody = () => {
+    if (body instanceof Readable && !body.destroyed) body.destroy();
+  };
+  if (body instanceof Readable) {
+    // Keep an early refusal or synchronous request error from turning a body error into an uncaught exception.
+    body.on("error", () => {});
+  }
+  if (!TOKEN.test(method)) {
+    dropBody();
+    return Promise.resolve(plain(400, tr(lang, "station.preview.badMethod", { method })));
+  }
   const peer = asker === "peer";
   const sent: Record<string, string | string[]> = {};
   for (const [name, value] of headers) {
@@ -63,15 +73,38 @@ export function proxyPreview(method: string, headers: [string, string][], body: 
   else if (body instanceof Readable && sent["content-length"] === undefined) sent["transfer-encoding"] = "chunked";
   const service = ["http", "https"].flatMap((s) => [`${s}://localhost:${port}`, `${s}://127.0.0.1:${port}`, `${s}://[::1]:${port}`]);
   return new Promise((resolve) => {
-    let request;
+    let settled = false;
+    const finish = (answer: PreviewAnswer) => {
+      if (settled) return;
+      settled = true;
+      resolve(answer);
+    };
+    let request: ReturnType<typeof httpRequest>;
     try {
       request = httpRequest({ host: "localhost", port, method, path, headers: sent, agent: false });
     } catch (error) {
-      resolve(plain(502, tr(lang, "station.preview.noAnswerSaying", { port, error: (error as Error).message })));
+      dropBody();
+      finish(plain(502, tr(lang, "station.preview.noAnswerSaying", { port, error: (error as Error).message })));
       return;
     }
-    request.on("error", (error) => resolve(plain(502, tr(lang, "station.preview.noAnswerSaying", { port, error: error.message }))));
+    const detachBody = () => {
+      if (body instanceof Readable) {
+        body.unpipe(request);
+        if (!body.readableEnded) dropBody();
+      }
+    };
+    request.on("error", (error) => {
+      detachBody();
+      finish(plain(502, tr(lang, "station.preview.noAnswerSaying", { port, error: error.message })));
+    });
+    request.on("close", detachBody);
     request.on("response", (answer) => {
+      answer.once("close", () => {
+        if (body instanceof Readable && !body.readableEnded) {
+          detachBody();
+          if (!request.writableEnded) request.destroy();
+        }
+      });
       const out: [string, string][] = [];
       const raw = answer.rawHeaders;
       for (let i = 0; i + 1 < raw.length; i += 2) {
@@ -88,7 +121,7 @@ export function proxyPreview(method: string, headers: [string, string][], body: 
         }
         out.push([name, value]);
       }
-      resolve({ status: answer.statusCode ?? 502, headers: out, body: answer });
+      finish({ status: answer.statusCode ?? 502, headers: out, body: answer });
     });
     if (body === null) request.end();
     else if (typeof body === "string" || Buffer.isBuffer(body)) request.end(body);
@@ -221,15 +254,25 @@ export class ServiceSocket {
   readonly protocol: string | null;
   private queue: Message[] = [];
   private waiting: ((m: Message) => void) | null = null;
+  private closed: Message | null = null;
 
   constructor(ws: WebSocket) {
     this.ws = ws;
     this.protocol = ws.protocol === "" ? null : ws.protocol;
+    if (ws.readyState === WebSocket.CLOSED) {
+      this.closed = { kind: "close", code: 1006, reason: Buffer.alloc(0) };
+      this.queue.push(this.closed);
+      return;
+    }
     ws.on("message", (data: WebSocket.RawData, isBinary: boolean) => {
       const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
       this.push({ kind: isBinary ? "binary" : "text", data: bytes });
     });
-    ws.on("close", (code: number, reason: Buffer) => this.push({ kind: "close", code, reason }));
+    ws.on("close", (code: number, reason: Buffer) => {
+      const m: Message = { kind: "close", code, reason };
+      this.closed = m;
+      this.push(m);
+    });
     ws.on("error", () => {});
   }
 
@@ -245,6 +288,7 @@ export class ServiceSocket {
   next(): Promise<Message> {
     const m = this.queue.shift();
     if (m) return Promise.resolve(m);
+    if (this.closed !== null) return Promise.resolve(this.closed);
     return new Promise((resolve) => (this.waiting = resolve));
   }
 }
@@ -308,12 +352,24 @@ export function openSocket(headers: [string, string][], port: number, path: stri
   });
 }
 
+export type PumpSocketOptions = {
+  closeAnswerMs?: number;
+  after?: (ms: number, f: () => void) => () => void;
+};
+
 /// Passes messages between the service's socket and the client's stream until either closes; a close on one is passed
 /// on to the other. The service's side ending ends both (the caller then resets the client's stream: a read it still
 /// waits on is left). The client's ending (its close sent on, or its page gone) leaves the service a moment to answer
 /// its close, which goes back as it would.
-export async function pumpSocket(socket: ServiceSocket, fromClient: FrameReader, toClient: ByteSink): Promise<void> {
+export async function pumpSocket(
+  socket: ServiceSocket,
+  fromClient: FrameReader,
+  toClient: ByteSink,
+  options: PumpSocketOptions = {},
+): Promise<void> {
   const ws = socket.ws;
+  const closeAnswerMs = options.closeAnswerMs ?? CLOSE_ANSWER_MS;
+  const after = options.after ?? wall.after;
   let over = false;
   const sendClose = (code: number, reason: string) => {
     try {
@@ -352,7 +408,9 @@ export async function pumpSocket(socket: ServiceSocket, fromClient: FrameReader,
   })();
   const down = (async () => {
     for (;;) {
+      if (over) return;
       const m = await socket.next();
+      if (over) return;
       let bytes: Buffer;
       if (m.kind !== "close") bytes = frame(m.kind === "text" ? FRAME_TEXT : FRAME_BINARY, m.data);
       else {
@@ -370,13 +428,22 @@ export async function pumpSocket(socket: ServiceSocket, fromClient: FrameReader,
         return;
       }
     }
+    if (over) return;
     try {
       await toClient.finish();
     } catch {}
   })();
   const first = await Promise.race([up.then(() => "up" as const), down.then(() => "down" as const)]);
   if (first === "up") {
-    await Promise.race([down, wall.sleep(CLOSE_ANSWER_MS)]);
+    let stopTimer = () => {};
+    try {
+      const timeout = new Promise<void>((resolve) => {
+        stopTimer = after(closeAnswerMs, resolve);
+      });
+      await Promise.race([down, timeout]);
+    } finally {
+      stopTimer();
+    }
   }
   over = true;
   if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
