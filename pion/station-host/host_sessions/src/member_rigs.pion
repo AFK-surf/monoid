@@ -302,6 +302,7 @@ fn build_member_rigs_list_from(
         match rig_heard_network(dj_raw) { Some(net) => fs.push(("network", net)); None => () }
         let dj = match base_codec::json_get(dj_raw, "rig") { Some(Obj(rfs)) => base_codec::json_obj(rfs); _ => dj_raw }
         match base_codec::json_get(dj, "open") { Some(Bool(b)) => fs.push(("open", base_codec::json_bool(b))); _ => () }
+        match base_codec::json_get(dj, "offline") { Some(Bool(b)) => fs.push(("offline", base_codec::json_bool(b))); _ => () }
         match base_codec::json_get(dj, "settings") { Some(sv) => fs.push(("settings", sv)); None => () }
         match base_codec::json_get(dj, "softwareSeq") { Some(sv) => fs.push(("softwareSeq", sv)); None => () }
         match base_codec::json_get(dj, "networkSeq") { Some(sv) => fs.push(("networkSeq", sv)); None => () }

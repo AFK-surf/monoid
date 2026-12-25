@@ -99,9 +99,10 @@ test "handle_check_rig_station enforces held, open, non-device grant, and full m
   }
   let rig_mod = station_rig::Rig::new(station_rig::RigGrants::new(gdeps), station_rig::CommandLog::new(dir + "/rig/commands.log", log_backend), mdeps)
 
+  let cloud_revokes = RigCloudRevokeState::new()
   let ask = fn(peer : String) -> Result[Unit, String] {
     let ch : Channel[Result[Unit, String]] = Channel::new(1)
-    handle_check_rig_station(cfg, store, rigs, rig_mod, now, "ws-a", peer, ch)
+    handle_check_rig_station(cfg, store, rigs, rig_mod, cloud_revokes, now * 1000L, now, "ws-a", peer, ch)
     ch.recv().unwrap_or(Err("no reply"))
   }
 

@@ -89,6 +89,7 @@ fn reload_one_rig(
 ) -> Result[Unit, String] {
   let rig_id = rig.rig_id
   let was_open = rig.open
+  let was_offline = rig.offline
   let was_owner_retired = rig.owner_retired
   let was_held = rig.held
   let was_grant_keys = rig.verified_grants.keys()
@@ -203,6 +204,7 @@ fn reload_one_rig(
     }
   }
   rig.open = rebuilt.open
+  rig.offline = rebuilt.offline
   rig.owner_retired = has_verified_chain && auth_keys.length() == 0
   rig.settings_seq = rebuilt.settings_seq
   for rid in rig.revoked_grants.keys() { let _ = rig.revoked_grants.remove(rid) }
@@ -235,7 +237,7 @@ fn reload_one_rig(
   }
   for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
   for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
-  let mut state_changed = was_open != rig.open || was_owner_retired != rig.owner_retired || was_held != rig.held || cut_ids.length() > 0 ||
+  let mut state_changed = was_open != rig.open || was_offline != rig.offline || was_owner_retired != rig.owner_retired || was_held != rig.held || cut_ids.length() > 0 ||
   was_grant_keys.length() != rig.verified_grants.length() ||
   was_dev_keys.length() != rig.devices.length() ||
   changed_targets.length() > 0
@@ -471,6 +473,9 @@ fn handle_prepare_rig_tunnel(
   cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  cloud_revokes : RigCloudRevokeState,
+  now_ms : Int64,
   now_secs : Int64,
   workspace : String,
   rig_id : String,
@@ -487,6 +492,20 @@ fn handle_prepare_rig_tunnel(
     }
   }
   let adb_port = resolve_adb_server_port(w)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=true, adb_port=adb_port) {
+    Err(e) => {
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match rig_freshness_check_device(store, rigs, rig, device_id, rig_mod, cloud_revokes, now_ms) {
+    Some(err) => {
+      let _ = reply.send(Err(err))
+      return
+    }
+    None => ()
+  }
   match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok((host, port, ver, req_opt)) => {
@@ -636,7 +655,10 @@ fn handle_attach_rig_tunnel(
   actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  cloud_revokes : RigCloudRevokeState,
   seq : Int64,
+  now_ms : Int64,
   now_secs : Int64,
   workspace : String,
   rig_id : String,
@@ -669,6 +691,22 @@ fn handle_attach_rig_tunnel(
     }
   }
   let adb_port = resolve_adb_server_port(w)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=true, adb_port=adb_port) {
+    Err(e) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match rig_freshness_check_device(store, rigs, rig, device_id, rig_mod, cloud_revokes, now_ms) {
+    Some(err) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(err))
+      return
+    }
+    None => ()
+  }
   let (cur_host, cur_port, cur_ver, req_opt) = match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => {
       tcp_close(w, client_fd)

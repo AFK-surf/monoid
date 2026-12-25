@@ -200,6 +200,7 @@ pub struct SettingsBody {
   pub rig : String
   pub seq : Int64
   pub open : Bool
+  pub offline : Option[Bool]
   pub at : Int64
   pub device : Option[String]
 }
@@ -781,7 +782,12 @@ pub fn parse_signed_settings(signed : form::Json) -> Option[Signed[SettingsBody]
   let seq = match safe_nonneg_int(form::json_obj_get(b, "seq")) { Some(n) => n; None => return None }
   let open = match form::json_obj_get(b, "open") { Some(form::Json::Bool(v)) => v; _ => return None }
   let device = match opt_hex_field(b, "device", is_device_id) { Ok(d) => d; Err(_) => return None }
-  Some(Signed::{ body: SettingsBody::{ v: 1, sub: sub, ws: ws, rig: rig, seq: seq, open: open, at: at, device: device }, sig: sig })
+  let offline = match form::json_obj_get(b, "offline") {
+    None => None
+    Some(form::Json::Bool(v)) => if device is Some(_) { return None } else { Some(v) }
+    _ => return None
+  }
+  Some(Signed::{ body: SettingsBody::{ v: 1, sub: sub, ws: ws, rig: rig, seq: seq, open: open, offline: offline, at: at, device: device }, sig: sig })
 }
 
 pub fn parse_signed_device(signed : form::Json) -> Option[Signed[DeviceBody]] {
@@ -1124,9 +1130,11 @@ pub struct RigView {
   pub owner : String
   pub person : String
   pub open : Bool
+  pub offline : Bool
   pub settings : Int64
   pub software_seq : Int64
   pub network_seq : Int64
+  pub rev_seq : Int64
   pub grants : Array[ViewGrant]
   pub devices : Array[ViewDevice]
 }
