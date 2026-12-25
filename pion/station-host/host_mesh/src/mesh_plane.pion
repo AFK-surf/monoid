@@ -115,7 +115,7 @@ struct MeshOps {
   held : Array[(String, base_codec::Json, Reply)]
   enroll : EnrollState
   tools_alpn : ToolsAlpnState
-  mut rig_revoke_sink : Option[Channel[RigRevokePlaneEvent]]
+  mut rig_revoke_sink : Option[RigRevokeSink]
 }
 
 fn MeshOps::new() -> MeshOps { MeshOps::{ calls: Map::new(), held: [], enroll: EnrollState::new(), tools_alpn: ToolsAlpnState::new(), rig_revoke_sink: None } }

@@ -69,9 +69,17 @@ export class Rig {
   readonly #closing = Promise.withResolvers<void>();
   /// Unique id for this rig process so stations pair it with `grants.rev()` to drop stale out-of-order snapshots.
   readonly #boot = randomBytes(8).toString("hex");
-  /// Live cloud presence sender (`stillfail` provider only) and whether `rig_revoke.sync` was sent on this socket.
+  /// Live cloud presence sender (`stillfail` provider only) and sync retry/timeout state.
   #cloudSend: ((frame: Json) => boolean) | null = null;
   #cloudSyncedOnOpen = false;
+  #knownRigWs = new Set<string>();
+  #needsFullCloudSync = false;
+  #fullSyncActive = false;
+  #expectedSyncAfter: number | null = null;
+  #unlistenCloudSync: (() => void) | null = null;
+  #cloudSyncRetry: { step: number; after: number; cancel: () => void } | null = null;
+  #cloudSyncTimeout: { after: number; cancel: () => void } | null = null;
+  #cloudRevokeChain: Promise<void> = Promise.resolve();
 
   constructor(deps: RigDeps) {
     this.#d = deps;
@@ -104,6 +112,8 @@ export class Rig {
       fibers: this.#fibers,
     });
     this.#unlistenChains = personChainsOf(cloud).listen((genesis) => this.#syncPersonChain(genesis));
+    for (const m of cloud.rigMemberships()) this.#knownRigWs.add(m.workspace);
+    this.#unlistenCloudSync = cloud.listen(() => this.#onRigWorkspacesChanged());
     cloud.rigRevokeReceiver = {
       onOpen: (send) => this.#onCloudOpen(send),
       onClose: () => this.#onCloudClose(),
@@ -209,66 +219,159 @@ export class Rig {
         this.#tellAll(ws, true, !becameReady);
       }
       this.#syncPersonChain();
-      if (addedRigWs || (nowRigWs.size > 0 && !this.#cloudSyncedOnOpen)) {
-        this.#cloudSyncedOnOpen = false;
-        this.#maybeSyncCloudRevokes();
-      }
       // Clean up any #untold / #known entries for workspaces no longer rig.
       this.#pruneUntold();
       prevRigWs = nowRigWs;
     });
   }
 
+  #onRigWorkspacesChanged(): void {
+    if (this.#closed) return;
+    const nowRigWs = new Set(this.#d.cloud.rigMemberships().map((m) => m.workspace));
+    let added = false;
+    for (const ws of nowRigWs) {
+      if (!this.#knownRigWs.has(ws)) added = true;
+    }
+    this.#knownRigWs = nowRigWs;
+    if (added) {
+      this.#needsFullCloudSync = true;
+      this.#cloudSyncedOnOpen = false;
+      this.#sendCloudSync(0);
+    } else if (nowRigWs.size > 0 && !this.#cloudSyncedOnOpen) {
+      this.#maybeSyncCloudRevokes();
+    }
+  }
+
   #onCloudOpen(send: (frame: Json) => boolean): void {
     this.#cloudSend = send;
     this.#cloudSyncedOnOpen = false;
+    this.#fullSyncActive = false;
+    this.#expectedSyncAfter = null;
+    this.#clearCloudSyncTimers();
     this.#maybeSyncCloudRevokes();
   }
 
   #onCloudClose(): void {
     this.#cloudSend = null;
     this.#cloudSyncedOnOpen = false;
+    this.#fullSyncActive = false;
+    this.#expectedSyncAfter = null;
+    this.#clearCloudSyncTimers();
+  }
+
+  #clearCloudSyncTimers(): void {
+    this.#cloudSyncRetry?.cancel();
+    this.#cloudSyncRetry = null;
+    this.#cloudSyncTimeout?.cancel();
+    this.#cloudSyncTimeout = null;
+  }
+
+  #scheduleCloudSyncRetry(after: number): void {
+    if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
+    const targetAfter = this.#needsFullCloudSync && !this.#fullSyncActive ? 0 : after;
+    const prevStep = this.#cloudSyncRetry?.step ?? 0;
+    this.#cloudSyncRetry?.cancel();
+    const retryMs = [5_000, 10_000, 20_000, 40_000, 60_000] as const;
+    const delay = retryMs[Math.min(prevStep, retryMs.length - 1)]!;
+    const nextStep = Math.min(prevStep + 1, retryMs.length - 1);
+    const entry = {
+      step: nextStep,
+      after: targetAfter,
+      // timer: retry cloud revocation mailbox sync with backoff after send/IO/timeout failure
+      cancel: this.#fibers.after(delay, () => {
+        if (this.#cloudSyncRetry !== entry) return;
+        this.#cloudSyncRetry = null;
+        this.#sendCloudSync(targetAfter);
+      }),
+    };
+    this.#cloudSyncRetry = entry;
+  }
+
+  #sendCloudSync(after: number): void {
+    if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
+    this.#cloudSyncRetry?.cancel();
+    this.#cloudSyncRetry = null;
+    this.#cloudSyncTimeout?.cancel();
+    this.#cloudSyncTimeout = null;
+    const safeAfter = Number.isSafeInteger(after) && after >= 0 ? after : 0;
+    if (safeAfter === 0) this.#fullSyncActive = true;
+    this.#expectedSyncAfter = safeAfter;
+    if (!this.#cloudSend({ type: "rig_revoke.sync", after: safeAfter })) {
+      this.#scheduleCloudSyncRetry(safeAfter);
+      return;
+    }
+    this.#cloudSyncedOnOpen = true;
+    const timeoutEntry = {
+      after: safeAfter,
+      // timer: retry rig_revoke.sync if no rig_revoke.batch arrives within 15s
+      cancel: this.#fibers.after(15_000, () => {
+        if (this.#cloudSyncTimeout !== timeoutEntry) return;
+        this.#cloudSyncTimeout = null;
+        this.#scheduleCloudSyncRetry(safeAfter);
+      }),
+    };
+    this.#cloudSyncTimeout = timeoutEntry;
   }
 
   #maybeSyncCloudRevokes(): void {
     if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
-    if (this.#cloudSend({ type: "rig_revoke.sync", after: this.grants.revSeq() })) {
-      this.#cloudSyncedOnOpen = true;
-    }
+    this.#sendCloudSync(this.#needsFullCloudSync ? 0 : this.grants.revSeq());
   }
 
-  #applyCloudRevokeEntry(workspace: string, signed: unknown, chain: unknown): boolean {
-    if (this.selfFor(workspace) === null) return true;
+  /// Resolves once all queued inbound cloud revocation frames have finished applying and persisting.
+  cloudRevokeSettled(): Promise<void> {
+    return this.#cloudRevokeChain;
+  }
+
+  #applyCloudRevokeEntry(workspace: string, signed: unknown, chain: unknown): "applied" | "unregistered" | "io_failed" {
+    if (this.selfFor(workspace) === null) return "unregistered";
     try {
       this.grants.revoke(workspace, signed, chain ?? null);
-      return true;
+      return "applied";
     } catch (error) {
       if (error instanceof Refusal) {
         log.warn("rig", "cloud revocation mailbox entry refused", { workspace, error: error.message });
-        return true;
+        return "applied";
       }
       log.warn("rig", "cloud revocation mailbox entry failed to persist", { workspace, error: (error as Error).message });
-      return false;
+      return "io_failed";
     }
   }
 
   #onCloudRevokeFrame(frame: Json, send: (frame: Json) => boolean): void {
+    if (this.#closed) return;
+    this.#cloudRevokeChain = this.#cloudRevokeChain
+      .then(() => this.#handleCloudRevokeFrame(frame, send))
+      .catch((error) => {
+        log.warn("rig", "cloud revocation mailbox handler failed", { error: (error as Error).message });
+      });
+  }
+
+  async #handleCloudRevokeFrame(frame: Json, _send: (frame: Json) => boolean): Promise<void> {
     if (this.#closed || this.grants.held()) return;
     const type = frame?.type;
     if (type === "rig_revoke") {
       const seq = frame.seq;
       const ws = frame.workspace;
       if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0 || typeof ws !== "string" || ws === "") return;
-      if (!this.#applyCloudRevokeEntry(ws, frame.signed, frame.chain)) return;
+      const applied = this.#applyCloudRevokeEntry(ws, frame.signed, frame.chain);
+      if (applied === "unregistered") return;
+      if (applied === "io_failed") {
+        this.#scheduleCloudSyncRetry(this.grants.revSeq());
+        return;
+      }
+      const saved = await this.grants.saveNow();
+      if (!saved) {
+        this.#scheduleCloudSyncRetry(this.grants.revSeq());
+        return;
+      }
       const cur = this.grants.revSeq();
       if (seq === cur + 1) {
-        try {
-          this.grants.advanceRevSeq(seq);
-        } catch (error) {
-          log.warn("rig", "failed to advance rig revocation cursor", { seq, error: (error as Error).message });
+        if (!(await this.grants.advanceRevSeq(seq))) {
+          this.#scheduleCloudSyncRetry(cur);
         }
       } else if (seq > cur + 1) {
-        send({ type: "rig_revoke.sync", after: cur });
+        this.#sendCloudSync(cur);
       }
       return;
     }
@@ -276,6 +379,13 @@ export class Rig {
       const after = typeof frame.after === "number" && Number.isSafeInteger(frame.after) && frame.after >= 0 ? frame.after : 0;
       const headSeq = typeof frame.head_seq === "number" && Number.isSafeInteger(frame.head_seq) && frame.head_seq >= 0 ? frame.head_seq : 0;
       const more = frame.more === true;
+      const matchesExpected = this.#expectedSyncAfter === null || this.#expectedSyncAfter === after;
+      if (matchesExpected) {
+        this.#cloudSyncTimeout?.cancel();
+        this.#cloudSyncTimeout = null;
+        this.#cloudSyncRetry?.cancel();
+        this.#cloudSyncRetry = null;
+      }
       const rawEntries = Array.isArray(frame.entries) ? frame.entries : [];
       const entries = [...rawEntries].filter(
         (e): e is Json => e !== null && typeof e === "object" && typeof e.seq === "number" && Number.isSafeInteger(e.seq) && e.seq > 0 && typeof e.workspace === "string" && e.workspace !== "",
@@ -283,36 +393,53 @@ export class Rig {
       entries.sort((a, b) => (a.seq as number) - (b.seq as number));
       let lastSeq = after;
       let ioFailed = false;
+      let appliedAny = false;
       for (const entry of entries) {
-        if (!this.#applyCloudRevokeEntry(entry.workspace as string, entry.signed, entry.chain)) {
+        const res = this.#applyCloudRevokeEntry(entry.workspace as string, entry.signed, entry.chain);
+        if (res === "io_failed") {
           ioFailed = true;
           break;
         }
+        if (res === "applied") appliedAny = true;
         if ((entry.seq as number) > lastSeq) lastSeq = entry.seq as number;
       }
       if (ioFailed) {
-        if (lastSeq > this.grants.revSeq()) {
-          try { this.grants.advanceRevSeq(lastSeq); } catch { /* retry on next sync */ }
+        const saved = appliedAny ? await this.grants.saveNow() : true;
+        if (saved && lastSeq > this.grants.revSeq()) {
+          await this.grants.advanceRevSeq(lastSeq);
         }
+        this.#scheduleCloudSyncRetry(saved ? lastSeq : after);
+        return;
+      }
+      if (appliedAny && !(await this.grants.saveNow())) {
+        this.#scheduleCloudSyncRetry(after);
         return;
       }
       if (more) {
         if (lastSeq > this.grants.revSeq()) {
-          try { this.grants.advanceRevSeq(lastSeq); } catch (error) {
-            log.warn("rig", "failed to advance rig revocation cursor during batch sync", { lastSeq, error: (error as Error).message });
+          if (!(await this.grants.advanceRevSeq(lastSeq))) {
+            this.#scheduleCloudSyncRetry(after);
             return;
           }
         }
-        if (lastSeq > after) {
-          send({ type: "rig_revoke.sync", after: Math.max(this.grants.revSeq(), lastSeq) });
+        if (lastSeq > after && matchesExpected) {
+          this.#sendCloudSync(lastSeq);
         }
         return;
       }
       const target = Math.max(lastSeq, headSeq);
       if (target > this.grants.revSeq()) {
-        try { this.grants.advanceRevSeq(target); } catch (error) {
-          log.warn("rig", "failed to advance rig revocation cursor to head_seq", { target, error: (error as Error).message });
+        if (!(await this.grants.advanceRevSeq(target))) {
+          this.#scheduleCloudSyncRetry(after);
+          return;
         }
+      }
+      if (matchesExpected && this.#fullSyncActive) {
+        this.#fullSyncActive = false;
+        this.#needsFullCloudSync = false;
+        this.#expectedSyncAfter = null;
+      } else if (matchesExpected) {
+        this.#expectedSyncAfter = null;
       }
     }
   }
@@ -595,8 +722,11 @@ export class Rig {
     this.#closing.resolve();
     this.#cloudSend = null;
     this.#cloudSyncedOnOpen = false;
+    this.#clearCloudSyncTimers();
     this.#d.cloud.rigRevokeReceiver = null;
+    await this.#cloudRevokeChain;
     this.#unlisten?.();
+    this.#unlistenCloudSync?.();
     this.#unlistenChains?.();
     for (const waiting of this.#untold.values()) waiting.stop();
     for (const w of this.#wired) w.socket.destroy();

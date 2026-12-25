@@ -1,0 +1,116 @@
+// SQLite persistence helpers for Station A's durable `rig_cloud_revokes` table.
+// Every helper returns `Result` (checking `stmt.step()` rc == `SQLITE_DONE` / `SQLITE_ROW`) so transient
+// `SQLITE_BUSY` / I/O errors are never confused with empty rows or silently dropped.
+import "sqlite_ffi"
+
+let RIG_CLOUD_REVOKES_DDL : String =
+"CREATE TABLE IF NOT EXISTS rig_cloud_revokes (" +
+"n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, request TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(ws, rig, request));" +
+"CREATE INDEX IF NOT EXISTS rig_cloud_revokes_order ON rig_cloud_revokes (n);"
+
+fn ensure_rig_cloud_revokes_schema(db : sqlite_ffi::Db) -> Result[Unit, String] {
+  match db.exec(RIG_CLOUD_REVOKES_DDL) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
+  }
+}
+
+fn rig_cloud_revoke_insert_row(
+  db : sqlite_ffi::Db,
+  ws : String,
+  rig : String,
+  req_id : String,
+  frame_json : String,
+) -> Result[Unit, String] {
+  ensure_rig_cloud_revokes_schema(db)?
+  let stmt = match db.prepare("INSERT OR REPLACE INTO rig_cloud_revokes (ws, rig, request, body) VALUES (?1, ?2, ?3, ?4)") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, ws)
+  let _ = stmt.bind_text(2, rig)
+  let _ = stmt.bind_text(3, req_id)
+  let _ = stmt.bind_text(4, frame_json)
+  let rc = stmt.step()
+  stmt.finalize()
+  if rc == sqlite_ffi::SQLITE_DONE { Ok(()) } else { Err(db.errmsg()) }
+}
+
+fn rig_cloud_revoke_delete_row(
+  db : sqlite_ffi::Db,
+  ws : String,
+  rig : String,
+  req_id : String,
+) -> Result[Unit, String] {
+  ensure_rig_cloud_revokes_schema(db)?
+  let stmt = match db.prepare("DELETE FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, ws)
+  let _ = stmt.bind_text(2, rig)
+  let _ = stmt.bind_text(3, req_id)
+  let rc = stmt.step()
+  stmt.finalize()
+  if rc == sqlite_ffi::SQLITE_DONE { Ok(()) } else { Err(db.errmsg()) }
+}
+
+fn rig_cloud_revoke_delete_by_n(db : sqlite_ffi::Db, n : Int64) -> Result[Unit, String] {
+  ensure_rig_cloud_revokes_schema(db)?
+  let stmt = match db.prepare("DELETE FROM rig_cloud_revokes WHERE n = ?1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_int64(1, n)
+  let rc = stmt.step()
+  stmt.finalize()
+  if rc == sqlite_ffi::SQLITE_DONE { Ok(()) } else { Err(db.errmsg()) }
+}
+
+fn rig_cloud_revoke_load_all(db : sqlite_ffi::Db) -> Result[Array[(Int64, String, String, String, String)], String] {
+  ensure_rig_cloud_revokes_schema(db)?
+  let stmt = match db.prepare("SELECT n, ws, rig, request, body FROM rig_cloud_revokes ORDER BY n ASC") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let out : Array[(Int64, String, String, String, String)] = []
+  let mut rc = stmt.step()
+  while rc == sqlite_ffi::SQLITE_ROW {
+    out.push((
+      stmt.column_int64(0),
+      stmt.column_text(1),
+      stmt.column_text(2),
+      stmt.column_text(3),
+      stmt.column_text(4),
+    ))
+    rc = stmt.step()
+  }
+  stmt.finalize()
+  if rc == sqlite_ffi::SQLITE_DONE { Ok(out) } else { Err(db.errmsg()) }
+}
+
+fn rig_cloud_revoke_load_one(
+  db : sqlite_ffi::Db,
+  ws : String,
+  rig : String,
+  req_id : String,
+) -> Result[Option[String], String] {
+  ensure_rig_cloud_revokes_schema(db)?
+  let stmt = match db.prepare("SELECT body FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3 LIMIT 1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, ws)
+  let _ = stmt.bind_text(2, rig)
+  let _ = stmt.bind_text(3, req_id)
+  let rc = stmt.step()
+  let out : Result[Option[String], String] = if rc == sqlite_ffi::SQLITE_ROW {
+    Ok(Some(stmt.column_text(0)))
+  } else if rc == sqlite_ffi::SQLITE_DONE {
+    Ok(None)
+  } else {
+    Err(db.errmsg())
+  }
+  stmt.finalize()
+  out
+}

@@ -167,6 +167,8 @@ export class RigGrants {
   #rev = 0;
   /// Highest `revSeq` confirmed written to disk (used to roll back in-memory `revSeq` if an async save fails).
   #persistedRevSeq = 0;
+  /// Monotonic generation for `advanceRevSeq` attempts so concurrent failed writes only roll back the latest attempt.
+  #revSeqGen = 0;
   /// Memoized active personal-lock keys by `(person, owner)` validated against `(chain.length, tipHash)`.
   readonly #keysCache = new Map<string, { len: number; tip: string; keys: Set<string> }>();
 
@@ -214,16 +216,25 @@ export class RigGrants {
     return this.#kept.revSeq;
   }
 
+  /// Flush the current in-memory state to `grants.json` and report whether disk persistence succeeded.
+  saveNow(): Promise<boolean> {
+    return this.#save();
+  }
+
   /// Monotonically advance and persist `revSeq` (no-op when `seq <= current` or while `held`).
-  /// Rolls back to the last durably persisted `revSeq` if writing `grants.json` fails.
-  advanceRevSeq(seq: number): void {
-    if (this.#held || !Number.isSafeInteger(seq) || seq <= this.#kept.revSeq) return;
+  /// Resolves `true` only once written to disk; rolls back to the last durably persisted `revSeq` on write failure.
+  async advanceRevSeq(seq: number): Promise<boolean> {
+    if (this.#held || !Number.isSafeInteger(seq)) return false;
+    if (seq <= this.#kept.revSeq) {
+      return this.#kept.revSeq <= this.#persistedRevSeq ? true : this.#save();
+    }
+    const gen = ++this.#revSeqGen;
     this.#kept.revSeq = seq;
-    void this.#save().then((ok) => {
-      if (!ok && this.#kept.revSeq === seq) {
-        this.#kept.revSeq = this.#persistedRevSeq;
-      }
-    });
+    const ok = await this.#save();
+    if (!ok && this.#revSeqGen === gen) {
+      this.#kept.revSeq = this.#persistedRevSeq;
+    }
+    return ok;
   }
 
   /// The record read again, as the process before this one left it once it is gone (a grant taken back, 免批准 turned

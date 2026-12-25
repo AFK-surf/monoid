@@ -748,7 +748,15 @@ export class DirectorySockets {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
     if (typeof message !== "string" || !("station" in attachment)) return;
-    await this.said(attachment.station, message, (frame) => ws.send(frame));
+    await this.said(attachment.station, message, (frame) => {
+      const latest = ws.deserializeAttachment() as Attachment | null;
+      if (ws.readyState !== WebSocket.OPEN || !latest || !("station" in latest) || latest.dropped) return;
+      try {
+        ws.send(frame);
+      } catch {
+        // Closing already; station retries or syncs on reconnect.
+      }
+    });
   }
 
   /** What a station said (here or on its object), answered with `send`. */

@@ -119,7 +119,6 @@ export class Station extends DurableObject<Env> {
         v INTEGER NOT NULL
       );
     `);
-    this.#revokeSchemaReady = true;
   }
 
   /**
@@ -167,6 +166,7 @@ export class Station extends DurableObject<Env> {
       );
       return { ok: true, seq: nextSeq, head_seq: nextSeq, stored: true };
     });
+    this.#revokeSchemaReady = true;
     if (res.ok && res.stored) {
       try {
         const parsed = JSON.parse(input.bodyJson) as { signed: RigRevokeMailboxEntry["signed"]; chain?: unknown[] | null };
@@ -185,7 +185,7 @@ export class Station extends DurableObject<Env> {
   rigRevokeSync(after: number, now?: number): RigRevokeSyncResult {
     const safeAfter = Number.isSafeInteger(after) && after >= 0 ? after : 0;
     const ts = now ?? nowSeconds();
-    return this.ctx.storage.transactionSync<RigRevokeSyncResult>(() => {
+    const res = this.ctx.storage.transactionSync<RigRevokeSyncResult>(() => {
       this.#ensureRevokeMailbox();
       this.ctx.storage.sql.exec("DELETE FROM rig_revokes WHERE expires_at <= ?", ts);
       const headRow = this.ctx.storage.sql
@@ -218,6 +218,8 @@ export class Station extends DurableObject<Env> {
       }
       return { after: safeAfter, head_seq: headSeq, entries, more };
     });
+    this.#revokeSchemaReady = true;
+    return res;
   }
 
   /** Whether the station is enrolled (in some workspace): asked of the Directory once, kept until it is let go. */

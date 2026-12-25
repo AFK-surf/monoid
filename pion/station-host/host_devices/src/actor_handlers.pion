@@ -228,7 +228,7 @@ fn handle_command(
     }
     DeviceCommand::RegisterRig(rig_id, workspace, owner, person, mode, held, reply) => {
       rigs.set(rig_map_key(workspace, rig_id), RigState::new(rig_id, workspace, owner, person, mode, held))
-      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs)
+      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
       let _ = reply.send(Ok(()))
     }
     DeviceCommand::SetRigPersonChain(ws_opt, rig_id, chain_json, reply) => {
@@ -245,14 +245,14 @@ fn handle_command(
     }
     DeviceCommand::SetRigHeld(ws_opt, rig_id, held, reply) => {
       handle_set_rig_held(rigs, rig_tunnels, ws_opt, rig_id, held, reply)
-      if !held { rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs) }
+      if !held { rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms) }
     }
     DeviceCommand::ReloadRigGrants(ws_opt, rig_id, reply) => {
       match execute_reload_rig_grants(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, now_ms, now_secs, ws_opt, rig_id, reply) {
         Some(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
         None => ()
       }
-      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs)
+      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
     }
     DeviceCommand::SyncRigsFromCloud(data_dir, reply) => {
       teardown_removed_workspace_phones_from_cloud(data_dir, phones, retired_phones, store, event_subs, now_ms)
@@ -264,7 +264,7 @@ fn handle_command(
         Ok(_) => ()
         Err(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
       }
-      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs)
+      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
       let _ = reply.send(sub_reply.recv().unwrap_or(Err("sync_rigs_from_cloud failed")))
     }
     DeviceCommand::GetRigs(workspace, reply) => {
@@ -338,7 +338,16 @@ fn handle_command(
     }
     DeviceCommand::RigBring(ws, rig, asked) => handle_rig_bring_with(store, rig_reqs, ws, rig, asked, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     DeviceCommand::NotifyRigChanged(ws) => push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
-    DeviceCommand::RigCloudRevoke(ev) => handle_rig_cloud_revoke_event(cfg, store, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, ev, now_ms, now_secs)
+    DeviceCommand::RigCloudRevoke(ev) => {
+      handle_rig_cloud_revoke_event(cfg, store, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, ev, now_ms, now_secs)
+      match rig_reqs.cloud_revokes.last_db_err {
+        Some(err) => {
+          io_eprintln(w, "WARN rigs: cloud revocation sqlite error: " + err)
+          rig_reqs.cloud_revokes.last_db_err = None
+        }
+        None => ()
+      }
+    }
     DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
       handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox), event_subs=event_subs)
     }

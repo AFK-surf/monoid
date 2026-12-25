@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { TIMEOUT_MAX, type RevokeBody, type Signed } from "../../../shared/rig-form.ts";
 import { log } from "../ops/log.ts";
 import type { Json } from "../store/store.ts";
-import { CARRY_FOR_MS, CARRY_RETRY_MS } from "./carry.ts";
+import { CARRY_RETRY_MS } from "./carry.ts";
 
 const RIG_CLOUD_REVOKES_SCHEMA = `CREATE TABLE IF NOT EXISTS rig_cloud_revokes (
   n INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,9 +27,7 @@ export type CloudRevokeDeps = {
 
 type RetryState = {
   step: number;
-  since: number;
   cancel: (() => void) | null;
-  over: boolean;
 };
 
 type Row = { n: number; ws: string; rig: string; request: string; body: string };
@@ -148,7 +146,7 @@ export class RigCloudRevokes {
       const k = RigCloudRevokes.key(row.ws, row.rig, row.request);
       if (this.#inflight.has(k)) continue;
       const retry = this.#retries.get(k);
-      if (retry && (retry.cancel !== null || retry.over)) continue;
+      if (retry && retry.cancel !== null) continue;
       let parsed: { signed?: unknown; chain?: unknown };
       try {
         parsed = JSON.parse(row.body) as { signed?: unknown; chain?: unknown };
@@ -164,7 +162,10 @@ export class RigCloudRevokes {
         signed: parsed.signed,
         ...(Array.isArray(parsed.chain) && parsed.chain.length > 0 ? { chain: parsed.chain } : {}),
       });
-      if (!sent) break;
+      if (!sent) {
+        this.#scheduleRetry(k);
+        continue;
+      }
       // timer: bound wait for `rig_revoke.put.ack` on an open socket before backing off
       const cancelTimeout = this.#after(ACK_TIMEOUT_MS, () => {
         this.#inflight.delete(k);
@@ -177,19 +178,15 @@ export class RigCloudRevokes {
   #scheduleRetry(k: string): void {
     if (this.#closed || this.#send === null) return;
     let r = this.#retries.get(k);
-    if (r?.cancel != null || r?.over === true) return;
+    if (r?.cancel != null) return;
     if (r === undefined) {
-      r = { step: 0, since: this.#now(), cancel: null, over: false };
+      r = { step: 0, cancel: null };
       this.#retries.set(k, r);
     }
-    if (this.#now() - r.since >= CARRY_FOR_MS) {
-      r.over = true;
-      return;
-    }
     const delay = CARRY_RETRY_MS[Math.min(r.step, CARRY_RETRY_MS.length - 1)]!;
-    r.step++;
+    if (r.step < CARRY_RETRY_MS.length - 1) r.step++;
     const armed = r;
-    // timer: bounded exponential retry after transient cloud mailbox error or ack timeout
+    // timer: bounded exponential retry (capped at 60s) until terminal ack or expiry pruning
     armed.cancel = this.#after(delay, () => {
       armed.cancel = null;
       this.#pump();

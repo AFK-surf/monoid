@@ -112,7 +112,7 @@ pub enum PlaneMessage {
   RigTried(String,String,Int64)
   // Cloud revocation mailbox WebSocket bridge (rig_revoke_plane.pion).
   SendCloudFrame(String)
-  SetRigRevokeSink(Channel[RigRevokePlaneEvent])
+  SetRigRevokeSink(RigRevokeSink)
   ProbeWake
 }
 
@@ -1162,7 +1162,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.members.tool_asks.clear()
   p.local_stop()
   p.net.bus.fail_all_pending("station mesh stopped"); p.pool_close_all("station stopping"); for local in p.forwards.by_local.keys() { p.shut(local) }
-  match p.mesh_ops.rig_revoke_sink { Some(ch) => ch.close(); None => () }
+  match p.mesh_ops.rig_revoke_sink { Some(sink) => sink.close(); None => () }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }

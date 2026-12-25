@@ -372,3 +372,66 @@ test("DIRECTORY_SOCKETS=primary compatibility: put, live push, and sync work ide
     await h.close();
   }
 });
+
+test("rig_revoke.put accepts archived retired personal-lock root, rejects future at skew, and acks expired put without storing", async () => {
+  const h = await harness();
+  try {
+    const { bobSub, wsId, stationA, rig, k1, g1, account } = await setupRigWorkspace(h);
+    // Replace Bob's active personal lock with a new genesis g2, archiving g1 under its root hash.
+    const kNew = edKey();
+    const g2 = personalEntry(bobSub, kNew, 0, null, "genesis", { sub: bobSub, device: { key: kNew.id, id: "33".repeat(32), label: "new-phone" } });
+    const g1Hash = entryHash(g1 as unknown as Entry);
+    assert.ok("head" in (await account.appendPersonalLock(bobSub, [g2], { replace: g1Hash })));
+
+    const connA = await connect(h, stationA);
+    const now = h.now();
+
+    // 1. Revoke signed by archived retired root key k1 with its anchored chain [g1] succeeds and is stored.
+    const archivedSigned = signRevoke(k1, { v: 1, sub: bobSub, ws: wsId, rig: rig.id, request: "rq-archived", at: now });
+    const archivedAck = (await connA.sendAndDrain({
+      type: "rig_revoke.put",
+      id: "arch-1",
+      workspace: wsId,
+      rig: rig.id,
+      signed: archivedSigned,
+      chain: [g1],
+    })).find((f) => f.type === "rig_revoke.put.ack");
+    assert.deepEqual(archivedAck, { type: "rig_revoke.put.ack", id: "arch-1", workspace: wsId, rig: rig.id, request: "rq-archived", ok: true, seq: 1 });
+
+    // 2. Future `at` beyond RIG_REVOKE_SKEW_SEC is permanently rejected as invalid_payload.
+    const futureSigned = signRevoke(kNew, { v: 1, sub: bobSub, ws: wsId, rig: rig.id, request: "rq-future", at: now + RIG_REVOKE_SKEW_SEC + 60 });
+    const futureAck = (await connA.sendAndDrain({
+      type: "rig_revoke.put",
+      id: "fut-1",
+      workspace: wsId,
+      rig: rig.id,
+      signed: futureSigned,
+    })).find((f) => f.type === "rig_revoke.put.ack");
+    assert.deepEqual(
+      { ok: futureAck.ok, error: futureAck.error, retryable: futureAck.retryable },
+      { ok: false, error: "invalid_payload", retryable: false },
+    );
+
+    // 3. Expired `put` (`at + TIMEOUT_MAX + RIG_REVOKE_SKEW_SEC <= now`) is acked ok:true, expired:true without storing.
+    const expiredSigned = signRevoke(kNew, { v: 1, sub: bobSub, ws: wsId, rig: rig.id, request: "rq-expired", at: now - TIMEOUT_MAX - RIG_REVOKE_SKEW_SEC - 5 });
+    const expiredAck = (await connA.sendAndDrain({
+      type: "rig_revoke.put",
+      id: "exp-1",
+      workspace: wsId,
+      rig: rig.id,
+      signed: expiredSigned,
+    })).find((f) => f.type === "rig_revoke.put.ack");
+    assert.deepEqual(expiredAck, { type: "rig_revoke.put.ack", id: "exp-1", workspace: wsId, rig: rig.id, request: "rq-expired", ok: true, seq: 0, expired: true });
+
+    // Only seq 1 (archived root revoke) should exist in the mailbox.
+    const rigDo = await h.object("STATIONS", rig.id);
+    const sync = plain(await rigDo.rigRevokeSync(0));
+    assert.equal(sync.head_seq, 1);
+    assert.equal(sync.entries.length, 1);
+    assert.equal(sync.entries[0].signed.body.request, "rq-archived");
+
+    connA.close();
+  } finally {
+    await h.close();
+  }
+});
