@@ -44,7 +44,7 @@ const TOPIC_SHAPE = {
   chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
   modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView", connectCandidates: "ConnectCandidates",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
-  history: "HistoryView", agentCard: "AgentCardView", usage: "UsageView", usageWorkload: "UsageWorkloadView",
+  history: "HistoryView", agentCard: "AgentCardView",
   agentRates: "AgentRatesView", fleet: "FleetView", stationUpdates: "StationUpdates", workspaceMarks: "WorkspaceMarksView",
   longJobs: "LongJobsView", archive: "ArchiveView", search: "SearchView", chatSearch: "ChatSearchView",
   changelog: "ChangelogView", devices: "DevicesView", chatOutline: "ChatOutlineView", live: "Live", jobLog: "JobLogView",
@@ -107,9 +107,7 @@ export function pagesOf(corpus) {
       const first = r.first[name];
       const values = [first && typeof first === "object" && "value" in first ? first.value : first ?? null];
       for (const c of corpus.causes) if (c.run === run && c.after[name]) values.push(c.after[name].value ?? null);
-      // (`usage` asked for its prices answers those alone: `cc_topics_usage.pion`, `UsagePricesView`)
-      const shape = subscribe.topic === "usage" && subscribe.prices === true ? "UsagePricesView" : TOPIC_SHAPE[subscribe.topic] ?? "";
-      pages.push({ topic: subscribe.topic, shape, values });
+      pages.push({ topic: subscribe.topic, shape: TOPIC_SHAPE[subscribe.topic] ?? "", values });
     }
   }
   return pages;

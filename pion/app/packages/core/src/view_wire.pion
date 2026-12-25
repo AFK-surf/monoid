@@ -1,0 +1,50 @@
+import "codec"
+import "core_bus"
+
+// A topic the core makes as a struct (`core_bus::is_view_topic`) as its message comes: the struct is found by the
+// message's value (typed_of), which says nothing itself. Native's comes on the bus; the web's core and app share no
+// object, so its comes as text (`protocol::encode_view`), read here straight to the struct.
+
+///|
+/// A value for a struct to be found by, like none before: what compares two tells them apart.
+fn view_mark() -> codec::Json {
+  view_marks.v += 1
+  codec::Json::String("view \{view_marks.v}")
+}
+
+///|
+/// Topic `topic`'s value could not be read, for its field `field`: its page shows none of it. Told once a topic.
+fn view_unread(topic : String, field : String) -> Unit {
+  guard !views_unread.v.contains(topic) && on_view_unread.v is Some(tell) else { return }
+  views_unread.v.push(topic)
+  tell(topic, field)
+}
+
+///|
+/// Message `text` where it says such a value: its JSON with a mark in the value's place. None for any other, where the
+/// values are read as JSON (`typed_views`: the terminal's), and while the messages are recorded as the core says them.
+fn view_wire(text : String) -> Option[codec::Json] {
+  guard typed_views_on.v && tracer.v is Option::None && head_of(text) is Some((_, true)) else { return Option::None }
+  // (what follows the value is short: its topic and the generations)
+  let lead = ",\"view\":\""
+  let n = text.length()
+  let mut at = n - lead.length()
+  while at > n - 160 && at > 0 && !string_matches_at(text, at, lead) { at -= 1 }
+  guard at > 0 && string_matches_at(text, at, lead) else { return Option::None }
+  let from = text.index_of("\"value\":") + 8
+  let rest = text.slice(at, n)
+  let name = text.slice(at + lead.length(), n)
+  let end = name.index_of("\"")
+  guard end > 0 else { return Option::None }
+  let topic = name.slice(0, end)
+  guard core_bus::view_read_or(topic, text.slice(from, at), fn(field) { view_unread(topic, field) }) is Some(view) else { return Option::None }
+  let mark = view_mark()
+  match codec::parse_json(text.slice(0, from) + "0" + rest) {
+    Ok(codec::Json::Object(m)) => {
+      m.set("value", mark)
+      typed_came(mark, view, Option::None)
+      Some(codec::Json::Object(m))
+    }
+    _ => Option::None
+  }
+}

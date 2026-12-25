@@ -3,6 +3,7 @@
 // Zero module-level mutable state: all per-station slots, 4xx errors, retry state, and timers live on `ClientCore.station_usage`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -345,7 +346,7 @@ struct UsageSummaryKept {
   lang : String
   brand : String
   sources_sig : String
-  value : Option[base_codec::Json]
+  value : Option[core_bus::TypedUsageSummary]
 }
 
 struct UsageViewKept {
@@ -357,8 +358,7 @@ struct UsageViewKept {
   members_rev : Int64
   account_meta_sig : String
   sources_sig : String
-  core : present::UsageViewCore
-  mut allowances_kept : Option[(base_codec::Json, String, base_codec::Json)]
+  view : core_bus::TypedUsageView
 }
 
 struct UsageMemoState {

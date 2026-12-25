@@ -1,17 +1,53 @@
-import "base_codec"
+// The workload's text, as
+// `shared/shapes/schema.ts` names its fields.
 
-test "workload buckets use the last field and preserve optional measurements" {
-  let value = "{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":9},false,{\"mem\":0}]}"
-  let snap = typed_workload_from_base(td_base(value))
-  if snap.buckets.length() != 3 { panic("bucket count") }
-  let b = snap.buckets[0]
-  if b.at != 1.0 || b.label != "now" || b.tick != "12" || b.agent != 2.0 || b.job != 3.0 || b.task != 4.0 ||
-  b.peak != Some(0.0) || b.cpu != Some(1.5) || b.cpu_peak != Some(2.0) || b.mem != None || b.mem_peak != Some(3.0) || b.st != "Ag,BA" { panic("bucket fields") }
-  let empty = snap.buckets[1]
-  if empty.at != 0.0 || empty.st != "" || empty.cpu != None || empty.peak != None || snap.buckets[2].mem != Some(0.0) { panic("empty measurements") }
-  if !bus_json_equal(snap.head, from_base(td_base("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[]}"))) { panic("head") }
-  if !typed_workload_same(snap, typed_workload_from_base(td_base("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":1},false,{\"mem\":0}]}"))) { panic("hidden field changed") }
-  let nan = base_codec::Json::Num(0.0 / 0.0, "1.0")
-  let with_nan = typed_workload_from_base(base_codec::Json::Obj([("buckets", base_codec::Json::Arr([base_codec::Json::Obj([("at", nan), ("cpu", nan)])]))]))
-  if !typed_workload_same(with_nan, with_nan) { panic("NaN fields") }
+fn tw_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("workload: " + what) }
+}
+
+fn tw_bucket(at : Int, n : Int) -> TypedWorkloadBucket {
+  TypedWorkloadBucket::{
+    at: at.to_int64(), label: "b" + at.to_string(), tick: if at % 7 == 0 { "12" } else { "" }, agent: n.to_int64(), job: 0L, task: 4L,
+    cpu: Some(0L), mem: Some(9007199254740993L), peaks: if n % 2 == 0 { None } else { Some(TypedWorkloadPeaks::{ work: 3L, cpu: None, mem: Some(5L) }) }, st: "Ag,BA",
+  }
+}
+
+fn tw_station(id : String, n : Int) -> TypedWorkloadStation {
+  TypedWorkloadStation::{ id, name: id + " \"站\"", online: n > 0, reported: true, peak_text: n.to_string(), cpu_text: "", cpu_warn: false, mem_text: "—", mem_warn: false, cpus: Some(8L), mem_total_kib: None }
+}
+
+fn tw_summary(top : Double) -> TypedWorkloadSummary {
+  TypedWorkloadSummary::{ title: "t", peak_label: "p", peak_value: "1", avg_label: "a", avg_value: "2", cap_value: None, top, cap: Some(14000.0), top_label: "3", zero_label: "0", empty: false }
+}
+
+fn tw_view(title : String, buckets : Array[TypedWorkloadBucket], stations : Array[TypedWorkloadStation]) -> TypedView {
+  TypedView::UsageWorkload(TypedWorkloadView::{
+    title, station: "", station_name: "", empty: false, concurrent: tw_summary(3000.5), cpu: tw_summary(0.0), memory: tw_summary(1.0),
+    series: Rows::of(["a", "j", "t"]), buckets: Rows::of(buckets), stations: Rows::of(stations), notes: Rows::of([]),
+  })
+}
+
+test "a workload's text: the contract's names, whole numbers past 2^53, what is none or left out, and what is refused" {
+  let v = tw_view("w", [tw_bucket(1, 1)], [tw_station("s", 1)])
+  let (name, text) = view_text(v)
+  tw_must(name == "usageWorkload" && text.contains("\"stationName\":\"\"") && text.contains("\"peaks\":{\"work\":3,\"cpu\":null,\"mem\":5}") && text.contains("\"mem\":9007199254740993,") && text.contains("\"memTotalKib\":null") && text.contains("\"notes\":[]"), text)
+  tw_must(view_read("usageWorkload", text) is Some(back) && typed_view_same(back, v), "read back")
+  tw_must(view_read("usage", text) is None, "another topic's")
+  tw_must(same_view(Some(v), view_read(name, text)) && !same_view(Some(v), Some(tw_view("w", [tw_bucket(1, 2)], [tw_station("s", 1)]))) && !same_view(Some(v), None) && same_view(None, None), "the same shown")
+  let sum = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"2\",\"top\":3,\"midLabel\":\"1.5\",\"topLabel\":\"3\",\"zeroLabel\":\"0\",\"empty\":false}"
+  let old = fn(bucket : String) -> String {
+    "{\"title\":\"w\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"reading\":true,\"concurrent\":" + sum + ",\"cpu\":" + sum + ",\"memory\":" + sum +
+    ",\"series\":[],\"buckets\":[" + bucket + "],\"stations\":[],\"notes\":[]}"
+  }
+  // (as a recording from before says it: no field for none, two more nobody reads)
+  match view_read("usageWorkload", old("{\"at\":1,\"label\":\"b\",\"agent\":2,\"job\":0,\"task\":0,\"hidden\":[1]}")) {
+    Some(TypedView::UsageWorkload(w)) => {
+      let b = w.buckets.items[0]
+      tw_must(b.at == 1L && b.tick == "" && b.st == "" && b.peaks is None && b.cpu is None && w.cpu.cap is None && w.cpu.cap_value is None && w.cpu.top == 3.0, "left out")
+    }
+    _ => panic("workload: a recording from before")
+  }
+  tw_must(view_read("usageWorkload", old("{\"at\":1,\"label\":\"b\",\"agent\":2.5,\"job\":0,\"task\":0}")) is None, "a fraction read as a count")
+  tw_must(view_read("usageWorkload", old("{\"at\":1,\"label\":\"b\",\"job\":0,\"task\":0}")) is None, "a count left out read as another")
+  tw_must(view_read("usageWorkload", "null") is None && view_read("usageWorkload", "{}") is None && view_read("usageWorkload", "") is None, "no view")
 }

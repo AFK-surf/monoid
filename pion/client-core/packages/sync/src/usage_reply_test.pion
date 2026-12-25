@@ -47,10 +47,10 @@ fn usage_reply_case(has_from : Bool) -> Unit {
     Some(t) => t
     None => panic("usage topic")
   }
-  let view = core.usage_topic_value(topic, false)
+  let view = uv_said(core.usage_topic_value(topic, false))
   let idx = match entry.index { Some(x) => x; None => panic("first detail read needs the index") }
   urs_must(idx.by_day.contains(yesterday) && idx.max_day_ms.is_some(), "index the held rows")
-  let again = core.usage_topic_value(topic, false)
+  let again = uv_said(core.usage_topic_value(topic, false))
   let cached = match core.usage_memo.docs.get(addr) { Some(x) => x; None => panic("cache evicted") }
   let second = match cached.index { Some(x) => x; None => panic("index evicted") }
   urs_must(physical_equal(idx, second) && base_codec::json_stringify(view) == base_codec::json_stringify(again), "reuse the index")
