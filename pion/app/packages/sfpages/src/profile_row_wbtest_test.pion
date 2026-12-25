@@ -13,7 +13,7 @@ import "view"
 
 ///|
 fn row_test_profile(id : String, more : String) -> String {
-  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"group\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"checkTone\":\"green\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":62,\"level\":\"ok\"}]}" + more + "}"
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"group\":\"claude\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"checkTone\":\"green\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":62,\"level\":\"ok\"}]}" + more + "}"
 }
 
 ///|
@@ -22,7 +22,7 @@ fn row_test_station_rows(online : Bool, profiles : Array[String], states : Strin
   let st = row_test_station(online, profiles, states, overview~)
   let maple = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":false}")
   let birch = pool_test_json("{\"station\":\"ws1/st3\",\"id\":\"st3\",\"name\":\"Birch\",\"online\":true}")
-  pm_station_rows("ws1/st1", Some(sfbase::station_view_from_json(st)), Some(st), [st, maple, birch])
+  pm_station_rows("ws1/st1", Some(typed_station_fill(st)), Some(st), [st, maple, birch])
 }
 
 ///|
@@ -31,8 +31,8 @@ fn row_test_station(online : Bool, profiles : Array[String], states : String, ov
   let ids = collections::arr_map(profiles, fn(p) { "\"" + settings::text(Some(pool_test_json(p)), "id") + "\"" }).join(",")
   let up = if online { "true" } else { "false" }
   pool_test_json(
-    "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"joined\":true,\"online\":" + up + ",\"overview\":{\"sharing\":true" + overview + ",\"profiles\":[" + profiles.join(",") +
-    "]},\"profileGroups\":[{\"group\":\"claude\",\"title\":\"Claude\",\"profiles\":[" + ids + "]}],\"profileStates\":" + states + "}",
+    "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"\",\"stateText\":\"\",\"joined\":true,\"online\":" + up + ",\"overview\":{\"sharing\":true" + overview + ",\"profiles\":[" + profiles.join(",") +
+    "]},\"profileGroups\":[{\"group\":\"claude\",\"title\":\"Claude\",\"profiles\":[" + ids + "],\"attention\":0}],\"profileStates\":" + states + "}",
   )
 }
 
@@ -50,7 +50,7 @@ test "批量管理 of one station: an account that runs shows its allowance, one
     row_test_profile("fine", on),
     row_test_profile("off", ",\"enabled\":false,\"serves\":true"),
     row_test_profile("withheld", ",\"enabled\":true,\"serves\":false"),
-    row_test_profile("signed-out", on + ",\"trouble\":{\"title\":\"登录已失效\"}"),
+    row_test_profile("signed-out", on + ",\"trouble\":{\"title\":\"登录已失效\",\"detail\":\"\",\"next\":\"\",\"action\":\"\",\"label\":\"\"}"),
     row_test_profile("lent", copy("st3", "")),
     row_test_profile("host-away", copy("st2", "")),
     row_test_profile("cut-off", copy("st3", ",\"reachable\":false")),
@@ -90,15 +90,15 @@ test "批量管理 of one station says the same of each account as the station's
     row_test_profile("fine", on),
     row_test_profile("off", ",\"enabled\":false,\"serves\":true"),
     row_test_profile("late", on + ",\"checkTone\":\"red\",\"checkText\":\"检查失败\""),
-    row_test_profile("signed-out", on + ",\"trouble\":{\"title\":\"登录已失效\"}"),
+    row_test_profile("signed-out", on + ",\"trouble\":{\"title\":\"登录已失效\",\"detail\":\"\",\"next\":\"\",\"action\":\"\",\"label\":\"\"}"),
   ]
   // (with what the station's page says of each, and before it came)
   for states in ["{\"off\":{\"text\":\"手动停用\",\"tone\":\"neutral\",\"kind\":\"manual\"}}", "null"] {
     let rows = row_test_station_rows(true, profiles, states, overview="")
     let st = pool_test_json("{\"id\":\"st1\",\"online\":true,\"joined\":true,\"profileStates\":" + states + "}")
-    let view = sfbase::station_view_from_json(st)
+    let view = typed_station_fill(st)
     for i, r in rows {
-      let own = profile_row_of_station("ws1/st1", typed_profile_from(pool_test_json(profiles[i])), view.profile_states, Some(st), "ws1", fn(_) { false })
+      let own = profile_row_of_station("ws1/st1", typed_profile_from(pool_test_json(profiles[i])), collections::opt_map(view.profile_states, fn(xs) { xs.items }), Some(st), "ws1", fn(_) { false })
       if r.usable != own.usable || r.state != own.state || r.manual != own.manual { panic(r.id + " with " + states) }
     }
   }

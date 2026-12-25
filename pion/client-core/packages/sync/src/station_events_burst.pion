@@ -819,11 +819,11 @@ fn finish_chat_change(
     })
     Some(views::ListCountDelta::{ old, next })
   }
-  let (write_res, json_only) = match pick_targeted_chat_update(
+  let (write_res, targeted, json_only) = match pick_targeted_chat_update(
     existing, station, archived, cid, merged, raw, ord, thread, session, client_key,
     last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting,
   ) {
-    Some((stmt, params)) => (b.run_typed(stmt, params=params), stmt == sql_chat_update_json)
+    Some((stmt, params)) => (b.run_typed(stmt, params=params), true, stmt == sql_chat_update_json)
     None => (b.run_typed(sql_chat_upsert(), params=[
       sql::SqlParam::Text(station),
       sql::SqlParam::Text(cid),
@@ -844,20 +844,23 @@ fn finish_chat_change(
       opt_str_p(state),
       sql::SqlParam::Int(if watched { 1 } else { 0 }),
       sql::SqlParam::Int(if waiting { 1 } else { 0 }),
-    ]), false)
+    ]), false, false)
   }
   match write_res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(writes) => {
-      let mut kept_wrote = false
+      let mut kept_stmt_writes = 0
+      let mut kept_key_after : Option[String] = Some("")
+      let mut kept_has_state_after = false
       if writes > 0 {
         if json_only { match diffs { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.length() + cid.length() + raw.length()).to_int64(), source); None => () } }
-        match existing {
-          Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_has_state && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(n) => kept_wrote = n > 0
+        match settle_kept_chat_row(b, docs, existing, targeted, station, archived, cid, merged, clean, pinned_at, last_active, unread, running, tone, asks) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok((sw, kk, ks)) => {
+            kept_stmt_writes = sw
+            kept_key_after = kk
+            kept_has_state_after = ks
           }
-          _ => ()
         }
       }
       let opened = if writes > 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
@@ -883,15 +886,13 @@ fn finish_chat_change(
       match hot {
         Some(h) => {
           let written = if writes == 1 {
-            // (a write of a chat drops its kept row (`chat_row_put`, `chat_row_set`): kept again only by
-            // `rewrite_kept_chat`, under the key it was read with)
-            let kept_key = if kept_wrote { match existing { Some(r) => r.kept_key; None => None } } else { Some("") }
+            // (`chat_row_set` skips `made`-flipping writes: `kept_key_after` tracks what was kept, rewritten or deleted)
             let counted = if count_active { need_counts } else { views::CountRead::Skip }
-            chat_row_written(existing, cid, counted, merged, raw, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting, kept_key, kept_wrote && (match existing { Some(r) => r.kept_has_state; None => false }), clean, opened)
+            chat_row_written(existing, cid, counted, merged, raw, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting, kept_key_after, kept_has_state_after, clean, opened)
           } else {
             None
           }
-          h.settle(b.db, gens, match opened { Some(w) => w.statements; None => 0 }, 1, if kept_wrote { 1 } else { 0 }, archived, cid, written)
+          h.settle(b.db, gens, match opened { Some(w) => w.statements; None => 0 }, 1, kept_stmt_writes, archived, cid, written)
         }
         None => ()
       }
@@ -1466,7 +1467,7 @@ pub fn StationEvents::switch_db(self : StationEvents, new_db : sql::Sql) -> Unit
   self.stop()
   self.reset_state()
   self.db = new_db
-  self.heard_soon_losses = new_db.soon_rollback_count()
+  self.heard_reset_soon(new_db)
   self.mirror.soon_commits = new_db.soon_commit_count()
   self.mirror.soon_losses = new_db.soon_rollback_count()
 }

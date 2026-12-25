@@ -762,7 +762,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       _ => { borrow_abandon(owner, key); continue }
     }
     if overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
-    if can_give(db, owner, key) {
+    if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
       untaken.push(key)
       continue
@@ -806,7 +806,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     Ok(None) => { let _ = owner.failover.cap_queue.remove(key); owner.release_slot(key); abandon_waiting(owner, key); return }
     Err(_) => return
   }
-  if can_give(db, owner, key) { return }
+  if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) { return }
   // (in no workspace of its chat now: nothing starts, unbound.pion)
   if !session_member(w, owner.data, optional(text_column(row, "ws"))) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
@@ -919,6 +919,17 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     Ok(p) => p
   }
+  if (refill || borrowing) && held_for_retry_wait(db, owner, key) && can_give(db, owner, key) {
+    owner.release_slot(key)
+    clear_failed_input(owner, key)
+    let _ = owner.failover.restored_retry_waits.remove(key)
+    let _ = owner.failover.allowance_reset_turns.remove(key)
+    match deliver_pending(w, s, e, db, owner, only_keys=Some([key])) {
+      Err(err) => io_eprintln(w, err)
+      _ => ()
+    }
+    return false
+  }
   let turn = new_id(w)
   if turn == "" { owner.release_slot(key); return false }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
@@ -948,8 +959,15 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       if (is_missing_or_disabled_profile_error(err) || is_share_not_lent_error(err)) && handle_open_failure_failover(Some(w), Some(s), e, db, owner, srow, key, turn, prompt, err, None, tid_live, "", owner.wall_ms(w), fail_kind=failure[0]) {
         return false
       }
-      if borrow_open_failed(Some(w), e, db, owner, key, turn, None, err, owner.wall_ms(w), now_mono_ms) { return false }
+      if borrow_open_failed(Some(w), e, db, owner, key, turn, None, err, owner.wall_ms(w), now_mono_ms) {
+        emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(srow, "profile"), "borrow_not_lent", err, false, 0, 0, 0, 0)
+        return false
+      }
       borrow_forget(owner, key)
+      match zero_output_failure_tag(failure[0], err) {
+        Some(reason) => emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(srow, "profile"), reason, err, false, 0, 0, 0, 0)
+        None => ()
+      }
       let user_err = if is_missing_or_disabled_profile_error(err) {
         format_missing_profile_user_error(Some(w), owner.data, key, text_column(srow, "runtime"), text_column(srow, "profile"), err)
       } else { err }

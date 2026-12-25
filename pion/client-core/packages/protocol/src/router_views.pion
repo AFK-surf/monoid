@@ -47,6 +47,16 @@ fn ActiveSub::holds(self : ActiveSub) -> Bool {
   self.last_value.is_some() || self.last_view.is_some()
 }
 
+/// Normalize off-bus `CoreEvent::View` for keyed topics with a `KeyedSpec` and for `station` into `CoreEvent::Value`
+/// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
+fn Slice1Router::wire_view(self : Slice1Router, sub : ActiveSub, ev : CoreEvent) -> CoreEvent {
+  match ev {
+    CoreEvent::View(vid, now) if !self.is_typed_whole(sub) && ((sub.keyed && spec_for_topic(sub.topic.name).is_some()) || sub.topic.name == "station") =>
+    CoreEvent::Value(vid, parse_json_or_str(core_bus::view_text(now).1), None)
+    other => other
+  }
+}
+
 /// `view` as the text of subscription `id`'s frame: `{id, value, view, …}`, its topic (`view`) after it, so the app finds
 /// the value's text without reading it.
 fn encode_view(id : Int64, view : core_bus::TypedView, gen : Option[WireOutGen]) -> String {

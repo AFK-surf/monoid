@@ -117,7 +117,6 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_main/updates_side_install.pion", "Side::put", "run_lines", 1, "", "no account's"),
   ("host_main/updates_station.pion", "start_installer_legacy", "child_spawn", 1, "", "no account's"),
   ("host_main/updates_station.pion", "start_installer_legacy", "run_output", 1, "", "no account's"),
-  ("host_main/updates_station_native.pion", "try_start_native_updater", "run_output", 1, "", "no account's"),
 ]
 
 // Every place that makes such an environment: host_sessions `account_child_env` and `sign_in_env`, host_upkeep

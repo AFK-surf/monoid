@@ -30,9 +30,28 @@ test "a station down for its update is updating, not offline; one simply down is
 
 ///|
 fn via_station(json : String) -> Option[core_bus::TypedStationView] {
-  match base_codec::json_parse(json) {
-    base_codec::JsonParseResult::Ok(j) => Some(core_bus::typed_station_from_base(j))
+  let obj = match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => j
     _ => panic("bad json")
+  }
+  let full = base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("id", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("Willow")),
+    ("summary", base_codec::json_str("")),
+    ("stateText", base_codec::json_str("")),
+  ])
+  let merged = match (full, obj) {
+    (base_codec::Json::Obj(a), base_codec::Json::Obj(b)) => {
+      let out = a.copy()
+      for f in b { out.push(f) }
+      base_codec::Json::Obj(out)
+    }
+    _ => obj
+  }
+  match core_bus::view_read("station", base_codec::json_stringify(merged)) {
+    Some(core_bus::TypedView::Station(sv)) => Some(sv)
+    _ => panic("bad station json: " + json)
   }
 }
 
@@ -44,7 +63,7 @@ test "a station's card opened from a chat's capsule while it updates has the mut
   if station_peek_dot(updating, "") != "waiting" { panic("updating: \{station_peek_dot(updating, "")}") }
   let down = via_station("{\"online\":false,\"problems\":[{\"key\":\"offline\",\"level\":\"red\",\"text\":\"离线\"}]}")
   if station_peek_dot(down, "") != "error" { panic("down") }
-  let up = via_station("{\"online\":true,\"way\":{\"via\":\"direct\"}}")
+  let up = via_station("{\"online\":true,\"way\":{\"path\":\"direct\",\"via\":\"direct\"}}")
   if station_peek_dot(up, "") != "online" { panic("up") }
   if station_peek_dot(up, "离线") != "error" { panic("the chat says it is down") }
 }

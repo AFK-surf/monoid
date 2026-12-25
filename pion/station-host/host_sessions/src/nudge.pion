@@ -27,6 +27,7 @@ fn Nudging::new() -> Nudging {
 // A turn's result, said by its runner before its end (runner.pion).
 fn heard_answer(owner : TurnOwner, key : String, turn : String, text : String) -> Unit {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return }
+  ledger_note_answer(owner, key, turn, text)
   match owner.nudging.get(key) {
     Some(n) => { n.answer = text }
     None => owner.nudging.set(key,Nudging::{..Nudging::new(),answer:text})

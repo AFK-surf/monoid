@@ -569,3 +569,14 @@ export const sessionOf = (text: string | null): string | null => {
   const session = contextOf(text).session;
   return typeof session === "string" && session ? session : null;
 };
+
+/** Workspace id named by a report's `context` (`context.workspace` or `/o/<ws>/` in `context.link`), if any. */
+export function chatWorkspaceNamed(context: string | null): string | null {
+  const said = contextOf(context);
+  const named = typeof said.workspace === "string"
+    ? said.workspace
+    : typeof said.link === "string"
+      ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null)
+      : null;
+  return named || null;
+}

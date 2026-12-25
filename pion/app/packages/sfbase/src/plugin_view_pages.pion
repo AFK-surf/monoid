@@ -1,0 +1,247 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+
+// A plugin view's second page (`.mbui`'s `pages` at a tree's root): a list, and what one of its rows opens over it. The
+// plugin says only what is on them, one or two; where the person is is the app's. The second opens on a press of the
+// person's, never by itself, and back closes it at once, however it is asked for (the page's own key, a swipe from the
+// edge, the system's back) and whatever the plugin does then: it is told after (`event` with the id `back`), and one
+// that hangs, fails or goes on saying two pages holds nobody there.
+//
+// Where a view is a page of the stack (its settings page), its second is another over it (`.WorkspacePluginLayer`), so
+// each way back there is the stack's own; where it stands in a frame of its own (a rail's place) it is drawn in place,
+// under a row back.
+//
+// A view is its window's (plugin_view_of): the same place in another window of the app has pages of its own.
+
+///|
+/// The id of the event that tells a plugin its second page was closed.
+pub let plugin_back_event : String = "back"
+
+///|
+/// One page: its title ("": none said), whether it is as wide as the app's own lists at most (`width: "list"`: a list's
+/// words and what is at its rows' ends stay near each other in a wide window), what is on it, and whether some of that
+/// was left out as too much with nothing on it saying so (viz_cap_tree_said).
+#derive(Eq)
+struct PluginOnePage {
+  title : String
+  list : Bool
+  root : codec::Json
+  cut : Bool
+}
+
+///|
+struct PluginPages {
+  /// The first page, and the second as it was last said (kept once it is closed, for as long as it is seen going).
+  mut base : PluginOnePage
+  mut over : PluginOnePage
+  base_said : signals::Signal[Int]
+  over_said : signals::Signal[Int]
+  /// Whether the second is open.
+  open : signals::Signal[Bool]
+  /// How many times a press brought a second page: what opens it on a stack hears each, the page there or not.
+  brought : signals::Signal[Int]
+  /// The person's presses in the view so far, and the last of them where a second page may still open for it (0: none).
+  /// One said for any other (an answer come late to an older press, the view's opening, a press since taken back by a
+  /// way back, a load or the plugin's own one page) opens nothing.
+  mut presses : Int
+  mut press : Int
+  /// Whether the second page on this window's stack is this view's: the route names no workspace, and another of them may
+  /// have the same view. Never but while the second is open (plugin_pages_closed): one opened since, in place, is not
+  /// the page still sliding away.
+  mut stacked : Bool
+}
+
+///|
+fn plugin_no_page() -> PluginOnePage {
+  PluginOnePage::{ title: "", list: false, root: codec::Json::Null, cut: false }
+}
+
+///|
+fn plugin_pages_new() -> PluginPages {
+  PluginPages::{
+    base: plugin_no_page(),
+    over: plugin_no_page(),
+    base_said: signals::signal(0),
+    over_said: signals::signal(0),
+    open: signals::signal(false),
+    brought: signals::signal(0),
+    presses: 0,
+    press: 0,
+    stacked: false,
+  }
+}
+
+///|
+/// This window's views route `.WorkspacePluginLayer(plugin, view)` may stand for, one a workspace.
+fn plugin_layer_views(shell : Int, plugin : String, view : String) -> Array[PluginView] {
+  let (station, id) = plugin_route_of(plugin).unwrap_or(("", plugin))
+  plugin_views_alike(shell, station, id, view)
+}
+
+///|
+/// Window `shell`'s views of view `view` of plugin `id` of station `station`, one a workspace.
+fn plugin_views_alike(shell : Int, station : String, id : String, view : String) -> Array[PluginView] {
+  collections::arr_filter(plugin_views, fn(v) { v.shell == shell && v.station == station && v.plugin == id && v.view == view })
+}
+
+///|
+/// The second page closed, whichever way: no page of the stack is this view's any more, and what is still under way for a
+/// press opens nothing.
+fn plugin_pages_closed(v : PluginView) -> Unit {
+  v.pages.press = 0
+  v.pages.stacked = false
+  v.pages.open.set(false)
+}
+
+///|
+/// The view stopped, or is loaded anew: on its first page, nothing pressed.
+fn plugin_pages_reset(v : PluginView) -> Unit {
+  plugin_pages_closed(v)
+}
+
+///|
+/// The person pressed something in the view: what that press is called to its end (PvChain's `press`).
+fn plugin_pages_pressed(v : PluginView) -> Int {
+  v.pages.presses += 1
+  v.pages.press = v.pages.presses
+  v.pages.press
+}
+
+///|
+/// The pages tree `root` says. Two at most; a tree that is no `pages` is its one page.
+fn plugin_pages_of(root : codec::Json) -> Array[PluginOnePage] {
+  let whole = PluginOnePage::{ ..plugin_no_page(), root }
+  guard root is codec::Json::Object(o) else { return [whole] }
+  if viz_widget_canonical(sf::lower(viz_json_str(o, "type", viz_json_str(o, "kind", "")))) != "pages" {
+    return [whole]
+  }
+  let out : Array[PluginOnePage] = []
+  for x in viz_json_arr(o, "items") {
+    if x is codec::Json::Object(p) && out.length() < 2 {
+      out.push(PluginOnePage::{ ..plugin_no_page(), title: viz_json_str(p, "title", ""), list: viz_json_str(p, "width", "") == "list", root: viz_page_col(p) })
+    }
+  }
+  if out.length() == 0 { [plugin_no_page()] } else { out }
+}
+
+///|
+/// What is on page `p` of a `pages`, as a column.
+fn viz_page_col(p : collections::OrderedMap[String, codec::Json]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("col")),
+    ("children", codec::Json::Array(viz_children_of(p))),
+  ]))
+}
+
+///|
+/// Page `p` held to what is drawn of one page: as many nodes as a mini-program's tree.
+fn plugin_page_capped(p : PluginOnePage) -> PluginOnePage {
+  let (root, cut) = viz_cap_tree_said(p.root, viz_max_nodes)
+  PluginOnePage::{ ..p, root, cut }
+}
+
+///|
+/// The view's tree as it was just said for press `press` (0: for none): each page put where it changed, the second
+/// opened or closed as it is there.
+fn plugin_pages_said(v : PluginView, root : codec::Json, press : Int) -> Unit {
+  let ps = collections::arr_map(plugin_pages_of(root), plugin_page_capped)
+  let g = v.pages
+  signals::start_batch()
+  if g.base != ps[0] {
+    g.base = ps[0]
+    g.base_said.set(g.base_said.untracked() + 1)
+  }
+  if ps.length() > 1 {
+    if g.over != ps[1] {
+      g.over = ps[1]
+      g.over_said.set(g.over_said.untracked() + 1)
+    }
+    if press != 0 && press == g.press {
+      g.open.set(true)
+      g.brought.set(g.brought.untracked() + 1)
+    }
+  } else if g.open.untracked() {
+    // (the plugin went back itself: what is still under way was for the page it left)
+    plugin_pages_closed(v)
+  }
+  signals::end_batch()
+}
+
+///|
+/// Whether the view's second page is open.
+pub fn plugin_view_layered(v : PluginView) -> Bool {
+  v.pages.open.get()
+}
+
+///|
+/// How many times a press brought the view a second page.
+pub fn plugin_view_brought(v : PluginView) -> Int {
+  v.pages.brought.get()
+}
+
+///|
+/// The view's first page, or its second (`over`), read as it changes.
+fn plugin_page_at(v : PluginView, over : Bool) -> PluginOnePage {
+  if over {
+    v.pages.over_said.get() |> ignore
+    v.pages.over
+  } else {
+    v.pages.base_said.get() |> ignore
+    v.pages.base
+  }
+}
+
+///|
+/// The title of the view's first page, or its second (`over`): its own, else the view's.
+pub fn plugin_view_title(v : PluginView, over : Bool) -> String {
+  let own = plugin_page_at(v, over).title
+  if own != "" { own } else { v.title.get() }
+}
+
+///|
+/// Back from the view's second page: closed at once, then the plugin told.
+pub fn plugin_view_back(v : PluginView) -> Unit {
+  guard v.pages.open.untracked() else { return }
+  // (what the plugin answers it with, and what an older press still brings, opens nothing)
+  plugin_pages_closed(v)
+  plugin_view_event(v, codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String(plugin_back_event)),
+    ("type", codec::Json::String(plugin_back_event)),
+  ])), 0)
+}
+
+///|
+/// What the stack's callbacks tell a page taken off it to (plugin_layer_left, put here as the app starts: they are what
+/// `app` is made with, and it reads `app`).
+struct PluginLayers {
+  mut left : (Page) -> Unit
+}
+
+///|
+// monoid-process-global: one function, the same whichever window puts it here
+let plugin_layers : PluginLayers = PluginLayers::{ left: fn(_) { () } }
+
+///|
+let init_plugin_layers : Unit = {
+  plugin_layers.left = plugin_layer_left
+}
+
+///|
+/// Page `p` was taken off this window's stack: its view's second page is closed with it, however it went, and the
+/// history forgets it (forward opens no page that was closed); one put on again since is another, and stays.
+fn plugin_layer_left(p : Page) -> Unit {
+  guard p is Page::Setting(settings::Route::WorkspacePluginLayer(plugin, view)) else { return }
+  if signals::untracked(fn() { app.nav.pages() }).contains(p) {
+    return
+  }
+  // (told by whose it was as it was put there: the workspace in view may be another by now)
+  for v in plugin_layer_views(current_shell(), plugin, view) {
+    if v.pages.stacked {
+      plugin_view_back(v)
+    }
+  }
+  signals::untracked(fn() { history_page_gone(p) })
+}

@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
+import { RUNTIME_KINDS } from "./runtime-kinds.ts";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { digest } from "../../../../station/test/reference/digest.ts";

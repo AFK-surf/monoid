@@ -1,0 +1,316 @@
+// The two parts of an `.mbui` tree a plugin's page is mostly made of (viz_rows.pion): a patch's lines and numbers as its
+// hunks count them, a list whose rows are pressed whole and told by their id alone, nothing cut at any width, and the
+// words of both drawn as they are.
+
+import "codec"
+import "collections"
+import "hostapi"
+import "sf"
+import "ui"
+import "utf16"
+
+fn vrt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+/// Lines as `sign old new text`.
+fn vrt_lines(patch : String) -> String {
+  collections::arr_map(viz_patch_read(patch).0, fn(l) { utf16::from_chars([l.sign]) + l.old.to_string() + "/" + l.new.to_string() + " " + l.text }).join("\n")
+}
+
+test "viz patch: each line's numbers are its hunk's, whatever the line begins with" {
+  let head = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n"
+  // (a line taken away that is itself `-- a`, one added that is `++ b`, a context line that is `@@ -9 +9 @@`)
+  let said = vrt_lines(head + "@@ -3,3 +3,3 @@ fn a\n--- a\n+++ b\n @@ -9 +9 @@\n z\n\\ No newline at end of file\n@@ -20 +20,2 @@\n x\n+y\n")
+  let want = "@0/0 @@ -3,3 +3,3 @@ fn a\n-3/0 -- a\n+0/3 ++ b\n 4/4 @@ -9 +9 @@\n 5/5 z\n@0/0 @@ -20 +20,2 @@\n 20/20 x\n+0/21 y"
+  vrt_must(said == want, said)
+}
+
+test "viz patch: CRLF, tabs, an empty context line, a new file, and text with no hunk" {
+  vrt_must(vrt_lines("@@ -1,2 +1,3 @@\r\n a\r\n\r\n+\tb\r\n") == "@0/0 @@ -1,2 +1,3 @@\n 1/1 a\n 2/2 \n+0/3     b", vrt_lines("@@ -1,2 +1,3 @@\r\n a\r\n\r\n+\tb\r\n"))
+  vrt_must(vrt_lines("@@ -0,0 +1,2 @@\n+a\n+b") == "@0/0 @@ -0,0 +1,2 @@\n+0/1 a\n+0/2 b", "a new file")
+  vrt_must(vrt_lines("just\nwords\n") == " 0/0 just\n 0/0 words" && vrt_lines("") == "", "no hunk: " + vrt_lines("just\nwords\n"))
+  // (a count no file has, a head that is none: what follows is passed over, never taken for the file's lines)
+  vrt_must(vrt_lines("@@ -99999999999 +1 @@\n-a\n") == " 0/0 @@ -99999999999 +1 @@\n 0/0 -a", vrt_lines("@@ -99999999999 +1 @@\n-a\n"))
+}
+
+/// `tree` drawn alone, `w` wide, what a press of it says kept.
+fn vrt_tester(tree : String, w : Double, said : Array[String], large? : Bool) -> ui::Tester {
+  sf::set_words(fill)
+  plugin_views_clear()
+  let st = plugin_view_of("ws-rows", "st1", "monoid.example.view-counter", "counter").store
+  st.on_event = Some(fn(ev : codec::Json) { said.push(ev.stringify()) })
+  let root = match codec::parse_json(tree) {
+    Ok(j) => j
+    Err(_) => panic("the tree's JSON")
+  }
+  let t = ui::Tester::new(fn(_) { }, tree=fn(b) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    b.box(fn(p) {
+      sf::style_node(p, fn() { ui::style(w=.Full, px=.S4, py=.S4) }, loc="src/sfbase/viz_rows_test.pion@stillfail")
+      viz_render_node(p, st, viz_plugin_hears(), root, "r", 0)
+    }, loc="src/sfbase/viz_rows_test.pion@stillfail")
+    |> ignore
+  }, w=w, h=2400.0, platform=if w > 700.0 { 0 } else { 2 }, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_rows_test.pion:60@stillfail")
+  if large == Some(true) {
+    t.set_font_scale(1.3)
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+fn vrt_words(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+}
+
+let vrt_list : String = "{\"type\":\"rows\",\"items\":[" +
+"{\"id\":\"open/1\",\"title\":\"feat(a-very-long-scope): a title that goes on and on, with {name} and {{braces}} of its own in it\",\"meta\":[{\"text\":\"example-organization/a-repository-with-a-long-name#12345\"},{\"icon\":\"x\",\"tone\":\"red\",\"text\":\"3 项没过\"}],\"stats\":[{\"text\":\"+12345\",\"tone\":\"green\"},{\"text\":\"-6789\",\"tone\":\"red\"}],\"note\":\"5 分钟前\"}," +
+"{\"title\":\"没有 id 的一行\",\"detail\":\"src/a/very/deep/directory/of/files/that/goes/on/index.pion\"}," +
+"{\"id\":\"file/0\",\"title\":\"README.md\",\"open\":true,\"set\":{\"evil\":1},\"children\":[{\"type\":\"patch\",\"patch\":\"@@ -1 +1 @@\\n-old {a}\\n+new {b}\"}]}," +
+"{\"openUrl\":\"https://example.com/{id}\",\"title\":\"去外面\"}]}"
+
+test "viz rows: nothing cut, its words as they are, at every width and in large type" {
+  for c in [(320.0, false), (390.0, false), (390.0, true), (760.0, false)] {
+    let t = vrt_tester(vrt_list, c.0, [], large=c.1)
+    let said = vrt_words(t)
+    let at = c.0.to_string() + (if c.1 { " in large type: " } else { ": " })
+    vrt_must(!said.contains("…"), at + "cut: " + said)
+    for w in ["{name}", "{{braces}}", "old {a}", "new {b}", "+12345", "-6789", "5 分钟前"] {
+      vrt_must(said.contains(w), at + "says " + w + ": " + said)
+    }
+    vrt_must(t.audit() == [], at + "audit: " + t.audit().join(" ; "))
+  }
+}
+
+test "viz rows: a row is pressed anywhere on it and says its id alone" {
+  let said : Array[String] = []
+  let t = vrt_tester(vrt_list, 760.0, said)
+  let press = fn(words : String, dx : Double) {
+    for w in t.words() {
+      if w.0.contains(words) {
+        t.tap(w.1 + dx, w.2 + w.4 / 2.0)
+        t.run_for(ui::move_most_ms)
+        return
+      }
+    }
+    panic("no " + words + ": " + vrt_words(t))
+  }
+  press("5 分钟前", 4.0)
+  press("README.md", 400.0)
+  press("没有 id", 4.0)
+  vrt_must(said.length() == 2, "two said: " + said.join(" "))
+  vrt_must(said[0].contains("\"open/1\"") && said[1].contains("\"file/0\"") && !said[1].contains("evil"), said.join(" "))
+}
+
+test "viz patch: a long one is drawn a part at a time" {
+  let sb : Array[String] = ["@@ -1,900 +1,900 @@"]
+  for i in 1..=900 {
+    sb.push(" line " + i.to_string())
+  }
+  let tree = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("patch")), ("patch", codec::Json::String(sb.join("\n")))]))
+  let t = vrt_tester(tree.stringify(), 390.0, [])
+  vrt_must(t.find("再显示 300 行") is Some(_), "asks for more: " + utf16::clamped_view(vrt_words(t), end=300))
+  t.tap_text("再显示 300 行")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("再显示 300 行")
+  t.run_for(ui::move_most_ms)
+  vrt_must(t.find("再显示 1 行") is Some(_), "what is left, counted")
+  t.tap_text("再显示 1 行")
+  t.run_for(ui::move_most_ms)
+  vrt_must(!vrt_words(t).contains("再显示"), "all of it")
+}
+
+test "viz patch: its lines stand close, their numbers in from its edge" {
+  let t = vrt_tester("{\"type\":\"patch\",\"patch\":\"@@ -1,2 +1,2 @@\\n one\\n-two\\n+three\"}", 390.0, [])
+  let ys : Array[Double] = []
+  for w in t.words() {
+    vrt_must(w.1 >= 16.0 + 12.0, "in from the edge: " + w.0 + " at " + w.1.to_string())
+    if ["one", "two", "three"].contains(w.0) { ys.push(w.2) }
+  }
+  vrt_must(ys.length() == 3 && ys[1] - ys[0] < 26.0 && ys[2] - ys[1] == ys[1] - ys[0], "a line apart: " + vrt_words(t))
+}
+
+test "viz patch: a line that begins with a letter of two UTF-16 units, or with no sign at all, is a line that stays, whole" {
+  let said = vrt_lines("@@ -1,4 +1,5 @@\n\u{1F600}abc\n+\u{1F600}\n-\u{20000}x\n\u{20000}\n\u{4E2D}\u{6587}\n")
+  let want = "@0/0 @@ -1,4 +1,5 @@\n 1/1 \u{1F600}abc\n+0/2 \u{1F600}\n-2/0 \u{20000}x\n 3/3 \u{20000}\n 4/4 \u{4E2D}\u{6587}"
+  vrt_must(said == want, said)
+  // (cut in the middle of such a letter)
+  let long = viz_patch_text("a" + utf16::str_repeat("\u{1F600}", 1500))
+  vrt_must(long.ends_with("\u{1F600}…") && utf16::len(long) == 2000, "cut whole: " + utf16::len(long).to_string())
+}
+
+test "viz patch: with no hunk its lines end where they end too" {
+  vrt_must(vrt_lines("just\r\nwords\r\n") == " 0/0 just\n 0/0 words", vrt_lines("just\r\nwords\r\n"))
+}
+
+test "viz patch: a hunk whose count is wrong ends where the next one's head is, and a line of the file that reads like a head is none" {
+  // (it says 5 lines before and 1 after, and has two after)
+  let said = vrt_lines("@@ -1,5 +1,1 @@\n a\n+b\n@@ -20,2 +21,2 @@\n x\n-y\n+z\n")
+  let want = "@0/0 @@ -1,5 +1,1 @@\n 1/1 a\n+0/2 b\n@0/0 @@ -20,2 +21,2 @@\n 20/21 x\n-21/0 y\n+0/22 z"
+  vrt_must(said == want, said)
+  // (each with its sign before it, as a diff has a line of the file's; and one that begins as a head and is none)
+  let body = vrt_lines("@@ -1,3 +1,3 @@\n @@ -9,1 +9,1 @@\n-@@ -8 +8 @@\n+@@ -7 +7 @@\n@@ not a head\n")
+  let keeps = "@0/0 @@ -1,3 +1,3 @@\n 1/1 @@ -9,1 +9,1 @@\n-2/0 @@ -8 +8 @@\n+0/2 @@ -7 +7 @@\n 3/3 @@ not a head"
+  vrt_must(body == keeps, body)
+}
+
+/// Many copies of what `each` makes, in a row of JSON's.
+fn vrt_many(n : Int, each : (Int) -> String) -> String {
+  let out : Array[String] = []
+  for i in 0..<n { out.push(each(i)) }
+  out.join(",")
+}
+
+/// `tree` as a page of a plugin's holds it (plugin_page_capped), and whether the page has to say some is left out.
+fn vrt_capped(tree : String) -> (String, Bool) {
+  match codec::parse_json(tree) {
+    Ok(j) => {
+      let p = plugin_page_capped(plugin_pages_of(j)[0])
+      (p.root.stringify(), p.cut)
+    }
+    Err(_) => panic("the tree's JSON")
+  }
+}
+
+let vrt_not_all : String = "内容太多，后面的没有显示"
+
+test "viz rows: a list of more rows than a page has room for shows what fits and says so, at its end; 100 and 300 are whole" {
+  let row = fn(i : Int) { "{\"id\":\"r/" + i.to_string() + "\",\"title\":\"第" + i.to_string() + "条\",\"meta\":[{\"text\":\"example/repo\"}],\"open\":false,\"children\":[\"x\"]}" }
+  for n in [100, 300] {
+    let (kept, cut) = vrt_capped("{\"type\":\"rows\",\"items\":[" + vrt_many(n, row) + "]}")
+    vrt_must(!cut && !kept.contains("__cut") && kept.contains("第" + (n - 1).to_string() + "条"), n.to_string() + " are whole")
+  }
+  let (kept, cut) = vrt_capped("{\"type\":\"col\",\"children\":[{\"type\":\"rows\",\"__cut\":false,\"items\":[" + vrt_many(30000, row) + "]},\"after\"]}")
+  vrt_must(!cut && kept.contains("__cut") && !kept.contains("第500条") && kept.contains("第400条"), "30000 are cut, the list saying so")
+  let t = vrt_tester(kept, 390.0, [])
+  vrt_must(vrt_words(t).ends_with(vrt_not_all), "said at its end")
+  // (what an open row holds counts too, and the list says where that is left out)
+  let (deep, _) = vrt_capped("{\"type\":\"rows\",\"items\":[{\"id\":\"a\",\"title\":\"A\",\"open\":true,\"children\":[" + vrt_many(9000, fn(_) { "\"x\"" }) + "]}]}")
+  vrt_must(deep.contains("__cut") && deep.length() < 4000, "an open row's: " + deep.length().to_string())
+  // (nobody but the app says it)
+  vrt_must(!vrt_capped("{\"type\":\"rows\",\"__cut\":true,\"items\":[]}").0.contains("__cut"), "a tree's own is dropped")
+}
+
+test "viz widget: a mini-program's list and pages are held to its 500 nodes as all it draws is" {
+  let count = fn(tree : String) {
+    match codec::parse_json(tree) {
+      Ok(j) => viz_cap_tree(j, viz_max_nodes).stringify().split("\"id\"").length() - 1
+      Err(_) => panic("the tree's JSON")
+    }
+  }
+  let rows = "{\"type\":\"rows\",\"items\":[" + vrt_many(3000, fn(_) { "{\"id\":1}" }) + "]}"
+  vrt_must(count(rows) <= viz_max_nodes, "rows: " + count(rows).to_string())
+  let pages = "{\"type\":\"pages\",\"items\":[{\"children\":[" + vrt_many(3000, fn(_) { "{\"type\":\"text\",\"id\":1}" }) + "]}]}"
+  vrt_must(count(pages) <= viz_max_nodes, "pages: " + count(pages).to_string())
+}
+
+test "viz rows: what a list or a patch this app cannot draw leaves in its place is held to a page's 500 nodes too" {
+  let nodes = fn(n : Int) { "{\"type\":\"col\",\"children\":[" + vrt_many(n, fn(_) { "{\"type\":\"text\",\"id\":1}" }) + "]}" }
+  let count = fn(said : String) { said.split("\"id\"").length() - 1 }
+  let own = vrt_many(3000, fn(_) { "{\"title\":\"x\"}" })
+  for kind in ["rows", "patch"] {
+    let unmet = fn(fallback : String) { "{\"type\":\"" + kind + "\",\"minApi\":\"v9.0\",\"items\":[" + own + "],\"patch\":\"@@ -1 +1 @@\\n x\",\"fallback\":" + fallback + "}" }
+    let (kept, cut) = vrt_capped(unmet(nodes(3000)))
+    vrt_must(count(kept) <= viz_max_nodes && count(kept) > 400 && cut, kind + ", a page: " + count(kept).to_string() + ", said: " + cut.to_string())
+    let widget = match codec::parse_json(unmet(nodes(3000))) {
+      Ok(j) => viz_cap_tree(j, viz_max_nodes).stringify()
+      Err(_) => panic("the tree's JSON")
+    }
+    vrt_must(count(widget) <= viz_max_nodes && count(widget) > 400, kind + ", a mini-program: " + count(widget).to_string())
+    // (its own, never drawn, takes none of the room)
+    let (few, few_cut) = vrt_capped(unmet(nodes(10)))
+    vrt_must(count(few) == 10 && !few_cut && !few.contains("__cut"), kind + ", its own takes no room: " + count(few).to_string())
+  }
+}
+
+test "viz widget: of a `pages` within a tree its first page alone counts, as it alone is drawn" {
+  let page = fn(n : Int) { "{\"children\":[" + vrt_many(n, fn(_) { "{\"type\":\"text\",\"text\":\"x\"}" }) + "]}" }
+  let (kept, cut) = vrt_capped("{\"type\":\"col\",\"children\":[{\"type\":\"pages\",\"items\":[" + page(3) + "," + page(3000) + "]},{\"type\":\"text\",\"text\":\"after\"}]}")
+  vrt_must(kept.contains("after") && !cut, "what is beside it is whole: " + kept.length().to_string())
+}
+
+test "viz rows: a text too long ends in …, parts too many are counted" {
+  let long = utf16::str_repeat("\u{1F600}字 ", 5000)
+  let part = fn(i : Int) { "{\"text\":\"p" + i.to_string() + "\"}" }
+  let t = vrt_tester("{\"type\":\"rows\",\"items\":[{\"id\":\"a\",\"title\":\"" + long + "\",\"meta\":[" + vrt_many(4000, part) + "],\"stats\":[" + vrt_many(4000, part) + "]}]}", 390.0, [])
+  let said = vrt_words(t)
+  vrt_must(utf16::len(said) < 1500 && said.contains("…"), "cut: " + utf16::len(said).to_string())
+  vrt_must(said.contains("还有 3988 项") && said.contains("还有 3994 项"), "counted: " + said)
+}
+
+test "viz patch: past 5000 lines it says there is more; many at once show theirs as they are asked for" {
+  let (lines, cut) = viz_patch_read(utf16::str_repeat("\n", 500000))
+  vrt_must(cut && lines.length() == 5000, "read: " + lines.length().to_string())
+  let at_most = viz_patch_read("@@ -0,0 +1,4999 @@\n" + utf16::str_repeat("+\n", 4999))
+  vrt_must(!at_most.1 && at_most.0.length() == 5000, "5000 is whole")
+  let long = "{\"type\":\"patch\",\"patch\":\"" + utf16::str_repeat("a\\n", 5200) + "\"}"
+  let t = vrt_tester(long, 390.0, [])
+  vrt_must(!vrt_words(t).contains(vrt_not_all), "more to ask for first")
+  let mut taps = 0
+  while taps < 20 && t.find("再显示 300 行") is Some(_) || t.find("再显示 200 行") is Some(_) {
+    t.tap_text("再显示")
+    t.run_for(ui::move_most_ms)
+    taps += 1
+  }
+  vrt_must(taps == 16 && vrt_words(t).ends_with(vrt_not_all), "at its end, after " + taps.to_string())
+  // (thirty patches of 400 lines, all open: 20 show their first 300 lines, the rest a key for theirs)
+  let one = "{\"id\":\"f\",\"title\":\"f\",\"open\":true,\"children\":[{\"type\":\"patch\",\"patch\":\"" + utf16::str_repeat("a\\n", 400) + "\"}]}"
+  let (kept, _) = vrt_capped("{\"type\":\"rows\",\"items\":[" + vrt_many(30, fn(_) { one }) + "]}")
+  vrt_must(kept.split("__shut").length() - 1 == 10, "shut: " + (kept.split("__shut").length() - 1).to_string())
+  let shut = vrt_tester("{\"type\":\"patch\",\"__shut\":true,\"patch\":\"a\\nb\"}", 390.0, [])
+  vrt_must(vrt_words(shut) == "再显示 2 行", vrt_words(shut))
+  shut.tap_text("再显示")
+  shut.run_for(ui::move_most_ms)
+  vrt_must(vrt_words(shut) == "a|b", vrt_words(shut))
+}
+
+/// The addresses opened while `f` runs.
+fn vrt_opened(f : () -> Unit) -> Array[String] {
+  let h = hostapi::host()
+  let was = h.open_url
+  let out : Array[String] = []
+  h.open_url = fn(url) {
+    out.push(url)
+    true
+  }
+  f()
+  h.open_url = was
+  out
+}
+
+test "viz rows: a page is opened at the address as it is written, whatever braces are in it" {
+  for path in ["{x}", "${x}", "{{x}}", "a{{{x}b"] {
+    let said : Array[String] = []
+    let t = vrt_tester("{\"type\":\"rows\",\"items\":[{\"title\":\"去外面\",\"openUrl\":\"https://example.com/" + path + "\"}]}", 390.0, said)
+    let opened = vrt_opened(fn() { t.tap_text("去外面") })
+    vrt_must(opened == ["https://example.com/" + path], path + ": " + opened.join(" "))
+    vrt_must(said == [], "nothing told: " + said.join(" "))
+  }
+}
+
+test "viz rows: a row whose address is no https one is no button; with an id too, the id is all a press says" {
+  for url in ["http://example.com", "javascript:alert(1)", "https://"] {
+    let t = vrt_tester("{\"type\":\"rows\",\"items\":[{\"title\":\"去外面\",\"openUrl\":\"" + url + "\"}]}", 390.0, [])
+    vrt_must(t.query(.Button, label="去外面") is Option::None, url + ": no button")
+    vrt_must(vrt_opened(fn() { t.tap_text("去外面") }) == [], url + ": opens nothing")
+  }
+  let said : Array[String] = []
+  let t = vrt_tester("{\"type\":\"rows\",\"items\":[{\"id\":\"a\",\"title\":\"两样\",\"openUrl\":\"https://example.com\"}]}", 390.0, said)
+  vrt_must(vrt_opened(fn() { t.tap_text("两样") }) == [] && said.length() == 1, "its id alone: " + said.join(" "))
+}
+
+test "viz rows: a press says the row's title letter by letter, no break the app put in it" {
+  let said : Array[String] = []
+  let title = "example-organization/a-very-long-repository_name.with/marks#12345:{x}"
+  let t = vrt_tester("{\"type\":\"rows\",\"items\":[{\"id\":\"open/a-long-identifier/with.marks\",\"title\":\"" + title + "\",\"note\":\"按这里\"}]}", 760.0, said)
+  t.tap_text("按这里")
+  vrt_must(said.length() == 1 && said[0].contains("\"" + title + "\"") && said[0].contains("\"open/a-long-identifier/with.marks\"") && !said[0].contains("\u{200B}"), said.join(" "))
+}
+
+test "viz rows: an open row holds its children alone" {
+  let t = vrt_tester("{\"type\":\"rows\",\"items\":[{\"id\":\"a\",\"title\":\"A\",\"open\":true,\"body\":[\"不算一\"],\"items\":[\"不算二\"],\"options\":[\"不算三\"]},{\"id\":\"b\",\"title\":\"B\",\"open\":true,\"children\":[\"算\"]}]}", 390.0, [])
+  vrt_must(vrt_words(t) == "A|B|算", vrt_words(t))
+}

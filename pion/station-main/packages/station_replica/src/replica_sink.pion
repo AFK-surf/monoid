@@ -72,6 +72,7 @@ pub struct ReplicaSink {
   pub head_object : (String) -> Result[Option[Int64], S3ErrorKind]
   pub list_prefix : (String, String, Option[String]) -> Result[Bytes, S3ErrorKind]
   pub put_immutable : (String, Bytes) -> Result[S3Write, S3ErrorKind]
+  pub put_control : (String, Bytes) -> Result[S3Write, S3ErrorKind]
   pub put_conditional : (String, Bytes, Option[String]) -> Result[String, S3ErrorKind]
   pub publish_fence : (FencePublishRequest) -> Result[String, S3ErrorKind]
   pub delete_retired : (FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind]
@@ -956,7 +957,7 @@ pub fn BrokerClient::test_connection(self : BrokerClient) -> Result[Unit, String
   Ok(())
 }
 
-pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] {
+pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Bytes, wait~ : Bool = true) -> Result[S3Write, S3ErrorKind] {
   self.check_prefix(key)?
   let base = staging_base_of_key(key, prefix=self.config.prefix)
   self.check_base(base)?
@@ -973,7 +974,7 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
   }
   // Complete upload pacing BEFORE hashing or minting the short-lived presigned PUT
   // so low bandwidth caps (e.g. 0.1 Mbps) cannot expire the 180s grant prior to sending.
-  pace_request_body(self.pace, "PUT", body.length(), abort_send=self.abort_send)?
+  pace_request_body(self.pace, "PUT", body.length(), abort_send=self.abort_send, wait=wait)?
   match self.abort_send {
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
     _ => ()
@@ -1231,6 +1232,7 @@ pub fn BrokerClient::to_sink(self : BrokerClient) -> ReplicaSink {
     head_object: fn(key : String) -> Result[Option[Int64], S3ErrorKind] { c.head_object(key) },
     list_prefix: fn(prefix : String, start_after : String, token : Option[String]) -> Result[Bytes, S3ErrorKind] { c.list_prefix(prefix, start_after, token) },
     put_immutable: fn(key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] { c.put_immutable(key, body) },
+    put_control: fn(key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] { c.put_immutable(key, body, wait=false) },
     put_conditional: fn(key : String, body : Bytes, etag : Option[String]) -> Result[String, S3ErrorKind] { c.put_conditional(key, body, etag) },
     publish_fence: fn(req : FencePublishRequest) -> Result[String, S3ErrorKind] { c.publish_fence(req) },
     delete_retired: fn(req : FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind] { c.delete_retired(req) },
@@ -1263,6 +1265,7 @@ pub fn S3Client::to_sink(self : S3Client) -> ReplicaSink {
       c.object_request("GET", "", q, Bytes::new(0))
     },
     put_immutable: fn(key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] { c.put_tracked(key, body) },
+    put_control: fn(key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] { c.put_tracked(key, body, wait=false) },
     put_conditional: fn(key : String, body : Bytes, etag : Option[String]) -> Result[String, S3ErrorKind] { c.put_conditional(key, body, etag) },
     publish_fence: fn(req : FencePublishRequest) -> Result[String, S3ErrorKind] {
       validate_fence_publish_request(req)?

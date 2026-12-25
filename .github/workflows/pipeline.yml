@@ -20,6 +20,11 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
+    inputs:
+      release_smoke:
+        description: Build the web and Mac release without publishing, whatever the branch changed (not on main)
+        type: boolean
+        default: false
 # Cancel stale PR and queue runs. Let each main deployment finish. The next one covers all changes since deployed/beta.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pipeline-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pipeline-mq-{0}', github.ref) || format('pipeline-{0}', github.ref)) }}
@@ -154,6 +159,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SMOKE: ${{ inputs.release_smoke }}
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             base=$(python3 scripts/deployed-marker.py get deployed/beta --fallback-tag deployed/beta)
@@ -1542,10 +1548,11 @@ jobs:
   # Windows on ARM64's station (its native parts cross-built on Linux: scripts/native.ts *:win32-arm64) where it runs,
   # GitHub's windows-11-arm: its release laid out (scripts/station-bundle.sh, which checks every program of it is
   # ARM64's and needs no Visual C++ redistributable, agent-desktop.exe apart), each of its programs started from there
-  # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
+  # (the runner's ghostty-vt.dll found beside it, and missed without it), and its runner/terminal/job-cli tests when
+  # station_win_arm64_tests is planned (sharing the single windows-11-arm checkout/setup/natives/pnpm pass).
   station-win-arm64:
     needs: [plan, natives-build]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true' || needs.plan.outputs.station_win_arm64_tests == 'true') && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1597,12 +1604,19 @@ jobs:
             /station/pnpm-lock.yaml
             /station/pnpm-workspace.yaml
             /station/src/
+            /station/test/hub-fakes.ts
+            /station/test/job-cli.test.ts
             /station/test/left-running.ts
             /station/test/pion-pinned.ts
+            /station/test/prereq.ts
+            /station/test/reference/
+            /station/test/runner-windows.test.ts
+            /station/test/runners-kept.ts
             /station/test/setup-env.mjs
             /station/test/station-bundle-builders.test.ts
             /station/test/store-template.ts
             /station/test/support/
+            /station/test/terminals.test.ts
             /station/tsconfig.json
         id: checkout
         timeout-minutes: 1
@@ -1618,14 +1632,16 @@ jobs:
         with: { pnpm-save: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
         with: { targets: win32-arm64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      - name: Install station dependencies
+        run: (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
       - name: The release laid out for win32-arm64
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
         # (the station's build script is a POSIX one, as the Macs that release it run it: pnpm runs it in Git's bash)
         env:
           npm_config_script_shell: C:\Program Files\Git\bin\bash.exe
-        run: |
-          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          sh scripts/station-bundle.sh "$RUNNER_TEMP/bundle" win32-arm64
+        run: sh scripts/station-bundle.sh "$RUNNER_TEMP/bundle" win32-arm64
       - name: Programs and Pion station lifecycle on Windows on ARM64
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
         run: |
           set -euo pipefail
           # Both read the release. Join before installing Node: check-win scans every executable,
@@ -1673,6 +1689,7 @@ jobs:
           mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
           expect 3221225781 "$alone/stillfail-runner.exe"
       - name: The release's station run by its launcher, as installed
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
         run: |
           set -euo pipefail
           app="$RUNNER_TEMP/bundle/stillfail"
@@ -1702,81 +1719,9 @@ jobs:
           left='"(stillfail-station|stillfail-runner|node)\.exe"'
           for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -iE "$left" >/dev/null || break; sleep 1; done
           if tasklist //FO CSV //NH | grep -iE "$left"; then echo "::error::the station left processes behind"; exit 1; fi
-
-  # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
-  # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
-  station-win-arm64-tests:
-    needs: [plan, natives-build]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station_win_arm64_tests == 'true' && github.event_name != 'pull_request' }}
-    runs-on: windows-11-arm
-    timeout-minutes: 5
-    defaults:
-      run:
-        shell: bash
-    env:
-      GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
-    steps:
-      # (Skip Defender pwsh step on windows-11-arm: Tamper Protection + pwsh/WMI spend ~45 s without disabling real-time monitoring.)
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
-        with: &station-win-tests-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.gitattributes
-            /.github/actions/natives/
-            /.github/actions/node/
-            /.github/actions/setup/
-            /.gitignore
-            /.node-version
-            /bin/
-            /client/i18n/
-            /cloud/pnpm-lock.yaml
-            /package.json
-            /pion/rules/js/
-            /pnpm-lock.yaml
-            /scripts/delta-fast.c
-            /scripts/delta.ts
-            /scripts/download-artifact.sh
-            /scripts/native-handoff.mjs
-            /scripts/native.ts
-            /shared/
-            /station/.gitignore
-            /station/assets/
-            /station/package.json
-            /station/pnpm-lock.yaml
-            /station/pnpm-workspace.yaml
-            /station/src/
-            /station/test/hub-fakes.ts
-            /station/test/job-cli.test.ts
-            /station/test/left-running.ts
-            /station/test/pion-pinned.ts
-            /station/test/prereq.ts
-            /station/test/reference/
-            /station/test/runner-windows.test.ts
-            /station/test/runners-kept.ts
-            /station/test/setup-env.mjs
-            /station/test/store-template.ts
-            /station/test/support/
-            /station/test/terminals.test.ts
-            /station/tsconfig.json
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with: *station-win-tests-checkout
-        if: steps.checkout.outcome != 'success'
-        timeout-minutes: 1
-      - uses: ./.github/actions/setup
-        with: { pnpm-save: 'false', allow-preinstalled-node: 'true' }
-      - uses: ./.github/actions/natives
-        with: { targets: win32-arm64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: Agents' runners and terminals on Windows on ARM64
-        run: |
-          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts test/job-cli.test.ts
+        if: needs.plan.outputs.station_win_arm64_tests == 'true'
+        run: cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts test/job-cli.test.ts
 
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:
@@ -2867,6 +2812,7 @@ jobs:
             pion/ui
             pion/client-core
             pion/station
+            pion/station-host/host_mesh/src
             pion/station-main
             pion/base
             pion/rules
@@ -4881,7 +4827,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, helper-tests, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-installer, check-base, check-rust, check-mac, helper-tests, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2

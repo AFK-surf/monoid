@@ -736,7 +736,7 @@ if part ts; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/((check|plan|with-timeout)\.sh|pipeline-closure\.rb)$|^test/station-ci-plan\.test\.ts$|^\.github/(workflows/pipeline\.yml$|actions/(natives|node|pion-cas|setup|setup-native-linux)/)'; then
-    step "CI: which changes to CI run the station's tests" node --test test/station-ci-plan.test.ts
+    step "CI: which changes to CI run the station's tests and the release smoke" node --test test/station-ci-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^pion/station-host/tests/ci-tap-suites\.(json|mjs)$|^test/pion-station-main-suites\.test\.ts$|^\.github/workflows/pion-station-main\.yml$'; then
     step "CI: Pion station test suites" node --test test/pion-station-main-suites.test.ts

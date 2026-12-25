@@ -118,7 +118,11 @@ test("what the probes found of each relay is kept, its latest shown on the conso
     const line = { probe_country: "CN", probe_region: "", probe_city: "Beijing", probe_asn: 9808, probe_network: "China Mobile", rtt_avg: 80, loss: 0, status: "finished" };
     await load.recordProbes({ [h.origin]: [line], "https://gone.example": [] });
     const page = (await (await admin("GET", "/v1/admin/relays")).json()) as any;
-    assert.deepEqual(page.relays[0].probes, { at: h.now(), lines: [line] });
+    assert.deepEqual(page.relays[0].probes, {
+      at: h.now(),
+      lines: [line],
+      cn: { cn_total: 1, cn_ok: 1, cn_failed: 0, cn_tls_reset: 0, cn_rate: 100 },
+    });
   } finally {
     await h.close();
   }

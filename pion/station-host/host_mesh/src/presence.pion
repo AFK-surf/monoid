@@ -1174,7 +1174,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     None => ()
     Some(done) => {
       // (the endpoint's close answered once its connections are closed and their peers told: waited for, bounded)
-      let _ = p.wait_for_close(inbox, closing, fn() -> Int64 { clock_monotonic_us() / 1000L })
+      let stop_ms = plane_stop_wait_ms(p.front.is_some())
+      let _ = p.wait_for_close(inbox, closing, fn() -> Int64 { clock_monotonic_us() / 1000L }, stop_ms=stop_ms)
       let _ = done.send(true)
     }
   }
@@ -1239,5 +1240,13 @@ fn Plane::wait_for_close(
   false
 }
 
-// How long a stop waits for the endpoint's close.
+fn plane_stop_wait_ms(has_front : Bool) -> Int64 {
+  if has_front { STOP_MS } else { DIRECT_STOP_MS }
+}
+
+// How long a stop waits for the endpoint's close when running behind `stillfail-front`.
 let STOP_MS : Int64 = 2000L
+// Windows / direct in-process `iroh` endpoints (without `stillfail-front`) wait >2s inside
+// `iroh_ops.rs`'s `endpoint.close().await` for QUIC drain after sending CONNECTION_CLOSE;
+// since the process exits immediately after stop and releases the UDP socket, bound direct wait to 200ms.
+let DIRECT_STOP_MS : Int64 = 200L

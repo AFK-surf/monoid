@@ -588,6 +588,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("plugin-view/" + plugin + "/" + view, fn(a, core, here, _stint, frame, width) {
       sfpages::plugin_view_page_node(a, src, core, here, plugin, view, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
+    .Setting(.WorkspacePluginLayer(plugin, view)) =>
+    made("plugin-layer/" + plugin + "/" + view, fn(a, core, here, _stint, frame, width) {
+      sfpages::plugin_view_page_node(a, src, core, here, plugin, view, over=true, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
     // (by its station and id: another's another page)
     // (by its station and id: another's another page)
     .Setting(.Connects(only)) =>

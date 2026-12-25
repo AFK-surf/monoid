@@ -913,6 +913,9 @@ fn put_chat_edit(b : sql::Burst, st : String, id : String, arch : Int, doc : bas
     let sk = match j_opt_str(doc, "session") { Some(s) if s.length() > 0 => s; _ => id }
     if b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND req_id IN (?2, ?3)", params=[sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Text(sk)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
+  if n > 0 && b.db.verified_tables.contains("chat_row") {
+    if b.run_typed("DELETE FROM chat_row WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(st), sql::SqlParam::Text(id)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
   if n > 0 && arch == 0 && b.db.verified_tables.contains("chat_find") {
     let la = match store::row_typed(b.db, "SELECT coalesce(last_active, 0) FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2", [sql::SqlParam::Text(st), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

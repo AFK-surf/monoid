@@ -975,9 +975,11 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     Ok(b) => b
     Err(err) => return Err(RetryFailedErr::RetryTransient(500, err.message))
   }
+  let has_pending_any = has_pending || owner.notices.pending.get(key).unwrap_or([]).length() > 0
   // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
-  // `should_deliver_after_turn_ack`)
-  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
+  // `should_deliver_after_turn_ack`; held by a zero-output retry requeue: delivered whole below)
+  let retry_held = held_for_requeued_retry(db, owner, key, last)
+  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) && !retry_held {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
   // (a local Claude login being read: retried as it is read; a borrowed login being lent: retried as it comes,
@@ -997,9 +999,9 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   let _ = owner.failover.held_said.remove(key)
   abandon_waiting(owner, key)
   let _ = owner.failover.overloaded_retries.remove(key)
-  if cap_paused && has_pending {
+  if (cap_paused && has_pending) || (retry_held && has_pending_any) {
     owner.release_slot(key)
-    owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
+    if cap_paused { owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile")) }
     clear_failed_input(owner, key)
     match deliver_pending(w, s, e, db, owner) {
       Ok(_) => return Ok(RetryFailedOutcome::ViaDeliverPending)

@@ -440,6 +440,66 @@ pub fn text_close_local(id : Int64) -> Bool {
   text_close_local_with(id, codec)
 }
 
+/// In-process `fs.stat` when a `World` is set (`None` when unset; `Some(Err(STOPPED))` when draining).
+pub fn fs_stat_local(path : String, follow : Bool = true, tell : Bool = false) -> Option[Result[Option[String], String]] {
+  let w = match world() {
+    Some(v) => v
+    None => return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return Some(Err(station_fs_ops::STOPPED))
+  }
+  let res = station_fs_ops::stat_kind(w, path, follow, tell)
+  settle_local(epoch)
+  Some(res)
+}
+
+/// In-process `fs.readdir` (names only) when a `World` is set (`None` when unset; `Some(Err(STOPPED))` when draining).
+pub fn fs_readdir_local(path : String, tell : Bool = false) -> Option[Result[Option[Array[String]], String]] {
+  let w = match world() {
+    Some(v) => v
+    None => return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return Some(Err(station_fs_ops::STOPPED))
+  }
+  let res = station_fs_ops::readdir_names(w, path, station_fs_ops::sort_readdir_default(), tell)
+  settle_local(epoch)
+  Some(res)
+}
+
+/// In-process `fs.readdir` with entry kinds (`types: true`) when a `World` is set (`None` when unset; `Some(Err(STOPPED))` when draining).
+pub fn fs_readdir_typed_local(path : String, tell : Bool = false) -> Option[Result[Option[Array[(String, String)]], String]] {
+  let w = match world() {
+    Some(v) => v
+    None => return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return Some(Err(station_fs_ops::STOPPED))
+  }
+  let res = station_fs_ops::readdir_typed(w, path, station_fs_ops::sort_readdir_default(), tell)
+  settle_local(epoch)
+  Some(res)
+}
+
+/// In-process `fs.realpath` when a `World` is set (`None` when unset; `Some(Err(STOPPED))` when draining).
+pub fn fs_realpath_local(path : String, tell : Bool = false) -> Option[Result[Option[String], String]] {
+  let w = match world() {
+    Some(v) => v
+    None => return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return Some(Err(station_fs_ops::STOPPED))
+  }
+  let res = station_fs_ops::realpath_str(w, path, tell)
+  settle_local(epoch)
+  Some(res)
+}
+
 fn echo(id : Int64, run : Int) -> Unit {
   let op = LOCAL_ECHO + run.to_string()
   // Rust requires a non-null JSON pointer even for a zero-length slice.

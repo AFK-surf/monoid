@@ -891,6 +891,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       abandon_waiting(owner,key)
       if is_borrow { borrow_forget(owner, key) }
       if is_borrow && can_give(db, owner, key) {
+        clear_failed_input(owner, key)
         match deliver_pending(w, s, e, db, owner) {
           Err(err) => return Err((500, err))
           Ok(_) => return Ok(())

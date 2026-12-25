@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { connect as netConnect, createServer as netServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
+import { RUNTIME_KINDS } from "./runtime-kinds.ts";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { freePort } from "../../../../station/test/free-port.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";

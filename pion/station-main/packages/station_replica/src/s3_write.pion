@@ -15,22 +15,22 @@ fn write_tag(tag : Option[String]) -> Option[String] {
   }
 }
 
-pub fn S3Client::put_tracked(self : S3Client, key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] {
-  let (_, tag) = self.put_body(key, body)?
+pub fn S3Client::put_tracked(self : S3Client, key : String, body : Bytes, wait~ : Bool = true) -> Result[S3Write, S3ErrorKind] {
+  let (_, tag) = self.put_body(key, body, wait=wait)?
   Ok(S3Write::{ size: body.length().to_int64(), sha256: crypto::sha256_hex(body), etag: tag })
 }
 
-fn S3Client::put_body(self : S3Client, key : String, body : Bytes) -> Result[(Bytes, Option[String]), S3ErrorKind] {
+fn S3Client::put_body(self : S3Client, key : String, body : Bytes, wait~ : Bool = true) -> Result[(Bytes, Option[String]), S3ErrorKind] {
   if body.length() <= self.multipart_threshold || body.length() == 0 {
     let extra : Map[String, String] = Map::new()
     extra.set("content-type", "application/octet-stream")
     extra.set("accept-encoding", "identity")
-    let res = self.request("PUT", key, Map::new(), body, extra, limit=65536)?
+    let res = self.request("PUT", key, Map::new(), body, extra, limit=65536, wait=wait)?
     let tag = put_result(res)?
     return Ok((res.body, write_tag(tag)))
   }
-  let id = self.start_multipart(key)?
-  let result = self.put_parts(key, id, body)
+  let id = self.start_multipart(key, wait=wait)?
+  let result = self.put_parts(key, id, body, wait=wait)
   if result.is_err() { self.abort_multipart(key, id) }
   result
 }
@@ -43,13 +43,13 @@ fn put_result(res : S3HttpResponse) -> Result[Option[String], S3ErrorKind] {
   Ok(header_get_ci(res.headers, "etag"))
 }
 
-fn S3Client::start_multipart(self : S3Client, key : String) -> Result[String, S3ErrorKind] {
+fn S3Client::start_multipart(self : S3Client, key : String, wait~ : Bool = true) -> Result[String, S3ErrorKind] {
   let query : Map[String, String] = Map::new()
   query.set("uploads", "")
   let extra : Map[String, String] = Map::new()
   extra.set("content-type", "application/octet-stream")
   extra.set("accept-encoding", "identity")
-  let res = self.request("POST", key, query, Bytes::new(0), extra, limit=65536)?
+  let res = self.request("POST", key, query, Bytes::new(0), extra, limit=65536, wait=wait)?
   if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
   s3_check_body(res, 65536)?
   match extract_xml_tag(res.body.to_string(), "UploadId") {
@@ -58,27 +58,27 @@ fn S3Client::start_multipart(self : S3Client, key : String) -> Result[String, S3
   }
 }
 
-fn S3Client::upload_part(self : S3Client, key : String, id : String, number : Int, body : Bytes) -> Result[String, S3ErrorKind] {
+fn S3Client::upload_part(self : S3Client, key : String, id : String, number : Int, body : Bytes, wait~ : Bool = true) -> Result[String, S3ErrorKind] {
   let query : Map[String, String] = Map::new()
   query.set("partNumber", number.to_string())
   query.set("uploadId", id)
   let extra : Map[String, String] = Map::new()
   extra.set("accept-encoding", "identity")
-  let res = self.request("PUT", key, query, body, extra, limit=65536)?
+  let res = self.request("PUT", key, query, body, extra, limit=65536, wait=wait)?
   match put_result(res)? {
     Some(tag) if tag != "" => Ok(if tag.contains("<") || tag.contains(">") || tag.contains("&") { escape_xml(tag) } else { tag })
     _ => Err(S3ErrorKind::ProtocolError("Invalid S3 part ETag"))
   }
 }
 
-fn S3Client::put_parts(self : S3Client, key : String, id : String, body : Bytes) -> Result[(Bytes, Option[String]), S3ErrorKind] {
+fn S3Client::put_parts(self : S3Client, key : String, id : String, body : Bytes, wait~ : Bool = true) -> Result[(Bytes, Option[String]), S3ErrorKind] {
   let size = if self.multipart_part_size > 0 { self.multipart_part_size } else { multipart_part_size }
   let parts : Array[(Int, String)] = []
   let mut offset = 0
   while offset < body.length() {
     let end = if body.length() - offset > size { offset + size } else { body.length() }
     let number = parts.length() + 1
-    let tag = self.upload_part(key, id, number, station_common::bytes_slice(body, offset, end))?
+    let tag = self.upload_part(key, id, number, station_common::bytes_slice(body, offset, end), wait=wait)?
     parts.push((number, tag))
     offset = end
   }

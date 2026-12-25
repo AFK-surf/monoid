@@ -981,20 +981,41 @@ fn viz_kind_holds_nodes(kind : String) -> Bool {
 }
 
 ///|
-/// `node` with at most `rem` nodes in all, counted as they are drawn: a node's `children` and `body`, a container's
-/// `items`/`options`, a tab's the same and a fallback, never what is a node's data (a table's rows, a chart's series,
-/// a segmented's options); none deeper than 24.
-fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : signals::Ref[Int]) -> Option[codec::Json] {
-  if depth > 24 || rem.v <= 0 {
+/// What a tree's walk (viz_cap_tree_walk) has left of its nodes and of the lines its patches show at once, whether
+/// anything was left out, and whether a list in it says so already (viz_cut_key).
+struct VizCap {
+  mut left : Int
+  mut lines : Int
+  mut cut : Bool
+  mut said : Bool
+}
+
+///|
+/// The key the app puts on a list it left some of out of, so it says so at its end; nobody else's is taken.
+let viz_cut_key : String = "__cut"
+
+///|
+/// The key the app puts on a patch none of whose lines show till they are asked for: the ones before it show
+/// viz_tree_lines_most.
+let viz_shut_key : String = "__shut"
+
+///|
+/// `node` with at most `rem.left` nodes in all, counted as they are drawn: a node's `children` and `body`, a container's
+/// `items`/`options`, a tab's the same and a fallback, each row of a list and what an open one holds, never what is a
+/// node's data (a table's rows, a chart's series, a segmented's options); none deeper than 24.
+fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : VizCap) -> Option[codec::Json] {
+  if depth > 24 || rem.left <= 0 {
+    rem.cut = true
     return Option::None
   }
-  rem.v = rem.v - 1
+  rem.left -= 1
   let kids = fn(v : codec::Json) -> Option[codec::Json] {
     match v {
       codec::Json::Array(arr) => {
         let kept : Array[codec::Json] = []
         for item in arr {
-          if rem.v <= 0 {
+          if rem.left <= 0 {
+            rem.cut = true
             break
           }
           match viz_cap_tree_walk(item, depth + 1, rem) {
@@ -1012,12 +1033,20 @@ fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : signals::Ref[Int]) -
     codec::Json::Array(_) => kids(node)
     codec::Json::Object(obj) => {
       let kind = sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "" })))
-      let is_tabs = viz_widget_canonical(kind) == "tabs"
+      match viz_widget_canonical(kind) {
+        "rows" | "patch" if !viz_node_met(obj, viz_widget_api()).0 => return Some(viz_cap_unmet(obj, kids))
+        "rows" => return Some(viz_cap_rows(obj, rem, kids))
+        "patch" => return Some(viz_cap_patch(obj, rem))
+        _ => ()
+      }
+      // (a `pages` holds its pages as a tabs its tabs, and is its first alone, as it is drawn: plugin_pages_of)
+      let is_pages = viz_widget_canonical(kind) == "pages"
+      let is_tabs = is_pages || viz_widget_canonical(kind) == "tabs"
       // (the one list it draws as nodes, as viz_children_of picks it: its first of `body`, `children`, `items`,
       // `options` with any in it; a tabs' tabs, its `items` else its `options`; a fallback; a callout's `body` of words
       // never a node)
       let drawn = if is_tabs {
-        viz_first_filled(obj, ["items", "options"])
+        viz_first_filled(obj, if is_pages { ["items"] } else { ["items", "options"] })
       } else if viz_kind_holds_nodes(kind) {
         viz_first_filled(obj, ["body", "children", "items", "options"])
       } else {
@@ -1059,8 +1088,11 @@ fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : signals::Ref[Int]) -
                         }
                       }
                       kept_tabs.push(codec::Json::Object(tout))
+                      if is_pages {
+                        break
+                      }
                     }
-                    _ => kept_tabs.push(tab)
+                    _ => if !is_pages { kept_tabs.push(tab) }
                   }
                 }
                 out.set(k, codec::Json::Array(kept_tabs))
@@ -1080,12 +1112,92 @@ fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : signals::Ref[Int]) -
 }
 
 ///|
+/// A list or a patch this app cannot draw as asked: its fallback, held to what is left as any node (`kids`), and none
+/// of its own, which is not drawn, counted or said to be left out.
+fn viz_cap_unmet(obj : collections::OrderedMap[String, codec::Json], kids : (codec::Json) -> Option[codec::Json]) -> codec::Json {
+  let out = obj.copy()
+  out.remove("items")
+  out.remove("patch")
+  if collections::ordered_map_get_mapkey(obj, "fallback") is Some(codec::Json::Object(f)) {
+    match kids(codec::Json::Object(f)) {
+      Some(c) => out.set("fallback", c)
+      Option::None => out.remove("fallback")
+    }
+  }
+  codec::Json::Object(out)
+}
+
+///|
+/// A list (`rows`) with the rows `rem` has room for, each a node, and what each open one holds (`kids`; a folded one's
+/// is not drawn, nor counted).
+fn viz_cap_rows(obj : collections::OrderedMap[String, codec::Json], rem : VizCap, kids : (codec::Json) -> Option[codec::Json]) -> codec::Json {
+  let cut_before = rem.cut
+  let mut short = false
+  let rows : Array[codec::Json] = []
+  for item in viz_json_arr(obj, "items") {
+    if rem.left <= 0 {
+      short = true
+      break
+    }
+    rem.left -= 1
+    match item {
+      codec::Json::Object(o) if viz_json_bool(o, "open", false) && collections::ordered_map_contains_mapkey(o, "children") => {
+        let row = o.copy()
+        row.set("children", match kids(codec::Json::Array(viz_json_arr(o, "children"))) {
+          Some(c) => c
+          Option::None => codec::Json::Array([])
+        })
+        rows.push(codec::Json::Object(row))
+      }
+      _ => rows.push(item)
+    }
+  }
+  rem.cut = rem.cut || short
+  let out = obj.copy()
+  // (never drawn where the list is)
+  out.remove("fallback")
+  out.set("items", codec::Json::Array(rows))
+  if short || (rem.cut && !cut_before && !rem.said) {
+    out.set(viz_cut_key, codec::Json::True)
+    rem.said = true
+  } else {
+    out.remove(viz_cut_key)
+  }
+  codec::Json::Object(out)
+}
+
+///|
+/// A `patch` as it is, its first lines taken off what the tree's patches show at once; none left for them, it shows none
+/// till they are asked for.
+fn viz_cap_patch(obj : collections::OrderedMap[String, codec::Json], rem : VizCap) -> codec::Json {
+  let lines = viz_patch_first(viz_json_str(obj, "patch", ""))
+  let out = obj.copy()
+  // (never drawn where the patch is)
+  out.remove("fallback")
+  if lines > rem.lines {
+    rem.lines = 0
+    out.set(viz_shut_key, codec::Json::True)
+  } else {
+    rem.lines -= lines
+    out.remove(viz_shut_key)
+  }
+  codec::Json::Object(out)
+}
+
+///|
 pub fn viz_cap_tree(node : codec::Json, max_nodes : Int) -> codec::Json {
-  let rem = signals::ref_new(max_nodes)
-  match viz_cap_tree_walk(node, 0, rem) {
+  viz_cap_tree_said(node, max_nodes).0
+}
+
+///|
+/// viz_cap_tree, and whether what it left out is still to be said: true where no list in the tree says it at its end.
+fn viz_cap_tree_said(node : codec::Json, max_nodes : Int) -> (codec::Json, Bool) {
+  let rem = VizCap::{ left: max_nodes, lines: viz_tree_lines_most, cut: false, said: false }
+  let kept = match viz_cap_tree_walk(node, 0, rem) {
     Some(n) => n
     Option::None => codec::Json::Null
   }
+  (kept, rem.cut && !rem.said)
 }
 
 ///|
@@ -3035,6 +3147,14 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         "diff" => viz_render_diff(parent, store, obj, in_row)
         "range_bar" => viz_render_range_bar(parent, store, obj, in_row)
         "link" => viz_render_link(parent, store, obj, in_row)
+        "rows" => viz_render_rows(parent, store, hears, obj, path, depth, chat, in_row, in_card)
+        "patch" => viz_render_patch(parent, obj, in_row)
+        // (a plugin's page has its two at its tree's root, plugin_view_pages.pion; anywhere else, the first alone)
+        "pages" =>
+        match plugin_pages_of(codec::Json::Object(obj))[0].root {
+          codec::Json::Null => ()
+          page => viz_render_node(parent, store, hears, page, path + "/p", depth + 1, chat?=chat, in_row=in_row, in_card=in_card)
+        }
         "button" => {
           let label = viz_json_str(obj, "label", viz_json_str(obj, "text", ""))
           let label_given = viz_json_given(obj, "label") || viz_json_given(obj, "text")

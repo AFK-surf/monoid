@@ -6,8 +6,9 @@ import { join } from "node:path";
 
 type Check = readonly [name: string, script: string];
 export const checks: Check[] = [
-  ["Configuration and state", String.raw`cd station && node --test test/config-file.test.ts test/cloud-state.test.ts test/json-startup.test.ts test/windows-handoff.test.ts`],
   ["Admin wrappers", String.raw`node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts`],
+  ["Installer diagnostics", String.raw`node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast' cloud/test/install-windows.test.ts`],
+  ["Configuration and state", String.raw`cd station && node --test test/config-file.test.ts test/cloud-state.test.ts test/json-startup.test.ts test/windows-handoff.test.ts`],
   ["Agent tree", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # (with std/proc's own spawn, of the revision the workspace links)
 rev=$(sed -n 's/^proc = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' pion/station-host/pion.toml)
@@ -23,20 +24,19 @@ test "$failed" = 0
 "$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
 "$RUNNER_TEMP/tree_win_test.exe"`],
   ["Station lifecycle", String.raw`node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"`],
-  ["Command lookup", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
-"$RUNNER_TEMP/command_win_test.exe"`],
+  ["Remote paths", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts`],
+  ["Runner", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts`],
   ["Identity", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/identity_win_test.exe" pion/station-host/host_main/native/identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt
 "$RUNNER_TEMP/identity_win_test.exe"`],
+  ["Job CLI", String.raw`cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test test/job-cli.test.ts`],
+  ["Command lookup", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
+"$RUNNER_TEMP/command_win_test.exe"`],
   ["Memory watch", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # The shared memory's directories watched (ReadDirectoryChangesW told through a socket pair), under a Chinese name.
 "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/memory_watch_win_test.exe" pion/station-host/host_upkeep/native/memory_watch_win_test.c -lws2_32 -ladvapi32
 "$RUNNER_TEMP/memory_watch_win_test.exe"`],
-  ["Runner", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts`],
-  ["Remote paths", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts`],
-  ["Job CLI", String.raw`cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test test/job-cli.test.ts`],
-  ["Installer diagnostics", String.raw`node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast' cloud/test/install-windows.test.ts`],
   ["Reader", String.raw`out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
 echo "$out"
 echo "$out" | grep -q 'modes:'

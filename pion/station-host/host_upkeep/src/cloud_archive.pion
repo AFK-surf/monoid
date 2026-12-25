@@ -32,6 +32,9 @@ let CLOUD_DISK_LOW_EVICT_MOST : Int = 256
 /// makes the copies fold their whole generation again, so they go together (cloud-archive.ts `EVICT_EVERY_MS`).
 let CLOUD_EVICT_EVERY_MS : Int64 = 7200000L
 let CLOUD_DISK_LOW_EVICT_EVERY_MS : Int64 = 300000L
+/// The same after a round whose time (`CLOUD_EVICT_CHECK_MS`) ran out with more to check: a round checks tens of
+/// archives, and a station where more than twelve rounds' worth come due a day fell further behind every day.
+let CLOUD_EVICT_CUT_EVERY_MS : Int64 = 1800000L
 /// How long a round checks archives before it lets go what it has checked and goes on to seal. A station is often
 /// replaced within minutes: a check without an end was begun again by each process, and nothing was let go or sealed.
 let CLOUD_EVICT_CHECK_MS : Int64 = 120000L
@@ -228,6 +231,9 @@ struct CloudArchive {
   evict_backoff : Map[String, (Int, Int64)]
   /// Whether this round's check of archives ran out of its time: what it seals is not checked too.
   mut evict_ran_out : Bool
+  /// Whether the last round that checked archives ran out of time (`CLOUD_EVICT_CUT_EVERY_MS`); the time the store keeps
+  /// of that round says it to a station started again.
+  mut evict_cut : Bool
   /// Whether a seal wrote receipts since the deletion workers were last woken: one may have queued the archive it replaced.
   mut deletes_queued : Bool
   /// Wakes the deletion workers (`wake_cloud_deletes`), once no catalog is held.
@@ -259,6 +265,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     last_evict_loaded: false,
     evict_backoff: Map::new(),
     evict_ran_out: false,
+    evict_cut: false,
     deletes_queued: false,
     wake_deletes: fn() { wake_cloud_deletes() },
     check_until: None,
@@ -352,13 +359,6 @@ fn ca_stream_uploader(cat : Catalog, path : String, ctx : station_replica::Sfb1C
   match cat.sink.kind {
     station_replica::ReplicaSinkKind::CloudBroker => station_replica::S3StreamUploader::from_sink(cat.sink, path, cat.key, ctx, nonce, tracked=true)
     station_replica::ReplicaSinkKind::ByoS3 => station_replica::S3StreamUploader::new(cat.client, path, cat.key, ctx, nonce, tracked=true)
-  }
-}
-
-fn ca_s3_put(client : station_replica::S3Client, key : String, body : Bytes) -> Result[Unit, String] {
-  match client.object_request("PUT", key, Map::new(), body) {
-    Ok(_) => Ok(())
-    Err(e) => Err(s3_error_text(e))
   }
 }
 

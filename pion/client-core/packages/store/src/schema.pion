@@ -967,18 +967,6 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       _ => ()
     }
-    if db.verified_tables.contains("chat_counts") {
-      match db.all("SELECT name, sql FROM sqlite_master WHERE name GLOB 'chat_ws_counts*' OR name = 'chat_ws_group'") {
-        sql::SqlResult::Ok(rows) => {
-          let defs : Map[String, String] = Map::new()
-          for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
-          if defs.get("chat_ws_group") == Some(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")) {
-            let _ = workspace_counts_open(db, defs, false)
-          }
-        }
-        _ => ()
-      }
-    }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'") {
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
       _ => ()

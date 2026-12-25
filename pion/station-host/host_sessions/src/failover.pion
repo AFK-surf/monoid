@@ -666,6 +666,8 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
     Err(_) => return true
   }
   if owner.failover.tools.is_tools_out(prof_id, rt, now_ms) { return true }
+  let host = match profile_entry_of(cfg, prof_id) { Some(e) => borrowed_host_of(e); None => "" }
+  if host != "" && owner.borrow.is_host_unreachable(host) { return true }
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof_raw.model }
   let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
   let snap = match snap { Some(s) => s; None => ProfileStatusSnapshot::load_one(db, prof_id) }
@@ -1122,8 +1124,17 @@ fn handle_turn_ended_failover_with(
   if is_share_not_lent_error(error_msg) {
     let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return false }
     let prompt = failover_prompt(run.prompt, station_drivers::GO_ON_AFTER_FAILOVER)
-    if handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, prompt, error_msg, run.relaunch_pending(), run.thread_id, run.trigger_ts, now_ms, on_start~, prior_tried=run.tried, fail_kind~) { return true }
-    return borrow_open_failed(w_opt, engine, db, owner, key, run.turn, run.relaunch_pending(), error_msg, now_ms, now_mono_ms)
+    if handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, prompt, error_msg, run.relaunch_pending(), run.thread_id, run.trigger_ts, now_ms, on_start~, prior_tried=run.tried, fail_kind~) {
+      requeue_steered_on_switch(db, owner, key, run.turn, error_msg, run.prompt.trim() != "")
+      return true
+    }
+    let (eff_pending, report) = requeue_zero_output_for_borrow(w_opt, db, owner, key, run.turn, run.profile, error_msg, run.relaunch_pending())
+    if borrow_open_failed(w_opt, engine, db, owner, key, run.turn, eff_pending, error_msg, now_ms, now_mono_ms) {
+      emit_borrow_zero_output_log(w_opt, db, owner, key, run.turn, run.profile, error_msg, report)
+      ledger_clear(owner, key, turn=run.turn)
+      return true
+    }
+    return false
   }
   match fail_kind {
     TurnFailKind::OpenTimeout => return open_timed_out(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
@@ -1380,6 +1391,10 @@ fn session_refills_at_with_config(
     Some(o) => o.failover.spent_until_for(own_profile, now_ms, account_key=own_acc, group=own_scope)
     None => None
   }
+  let any_room = !pinned && (match owner {
+    Some(o) => team_held(w_opt, db, o, own_profile, own_runtime, own_model.unwrap_or(""), now_ms) > 0L
+    None => false
+  })
   station_drivers::refills_at_for_candidates(
     own_health,
     own_runtime,
@@ -1396,6 +1411,7 @@ fn session_refills_at_with_config(
     own_spent_until~,
     spent_until_of~,
     own_model~,
+    any_room~,
   )
 }
 

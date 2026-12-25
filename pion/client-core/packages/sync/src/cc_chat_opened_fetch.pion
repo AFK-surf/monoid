@@ -310,12 +310,17 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
         sql::SqlResult::Ok(_) => ()
       }
       let next_json = base_codec::json_stringify(row_with_opened_fields(row, None, None))
-      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS), so flipping made past guards is safe.
+      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS); drop chat_row because ~opened drives subchats/stage.
       match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
         sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
       ]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Cleared)
+        sql::SqlResult::Ok(n) => {
+          if n > 0 && b.db.verified_tables.contains("chat_row") {
+            if b.run_typed("DELETE FROM chat_row WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+          }
+          sql::SqlResult::Ok(OpenedKeep::Cleared)
+        }
       }
     } else if actual == read.expected {
       if cur_digest != read.expected { return sql::SqlResult::Ok(OpenedKeep::Stale) }
@@ -334,12 +339,17 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
         sql::SqlResult::Ok(_) => ()
       }
       let next_json = base_codec::json_stringify(row_with_opened_fields(row, Some(opened_summary(xs)), Some(actual)))
-      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS), so flipping made past guards is safe.
+      // Only ~opened/~openedDigest change (outside OPENED_META_KEYS and CHAT_FIND_JSON_KEYS); drop chat_row because ~opened drives subchats/stage.
       match b.run_typed("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = 0 AND id = ?3", params=[
         sql::SqlParam::Text(next_json), sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id),
       ]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(OpenedKeep::Updated)
+        sql::SqlResult::Ok(n) => {
+          if n > 0 && b.db.verified_tables.contains("chat_row") {
+            if b.run_typed("DELETE FROM chat_row WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(read.st), sql::SqlParam::Text(read.id)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+          }
+          sql::SqlResult::Ok(OpenedKeep::Updated)
+        }
       }
     } else {
       sql::SqlResult::Ok(OpenedKeep::Stale)
