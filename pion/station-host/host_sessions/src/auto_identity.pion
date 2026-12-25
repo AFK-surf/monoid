@@ -21,6 +21,9 @@ let AUTO_IDENTITY_BACKFILL_MAX : Int = 32
 let AUTO_IDENTITY_SCAN_LIMIT : Int = 64
 let AUTO_IDENTITY_MAX_PAGES : Int = 8
 let AUTO_IDENTITY_MEMBER_LIMIT : Int = 64
+let IDENTITY_LOG_DEDUPE_CAP : Int = 512
+let IDENTITY_LOG_DEDUPE_MS : Int64 = 1800000L
+let IDENTITY_LOG_SEEN : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 let UNION_ONLY_BINDS : AtomicInt = AtomicInt::new(0)
 let AUTO_IDENTITY_PROBE_FEISHU_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' LIMIT 1"
 let AUTO_IDENTITY_PROBE_SLACK_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'slack' AND surface < 'slacl' LIMIT 1"
@@ -44,6 +47,7 @@ pub struct PlatformIdentityResolved {
   pub connect : String
   pub user : String
   pub email : String
+  pub union_only : Bool
 }
 
 pub struct HistoricalPlatformUser {
@@ -392,24 +396,72 @@ fn auto_bind_platform_identity_detail_with(
   }
 }
 
-fn auto_bind_platform_identity_with(
-  db : sql_db::Db,
-  data : String,
-  ws : String,
-  user : String,
-  email : String,
-  files : station_cloud::CloudFs,
-  now_ms : Int64,
-  live_emails : Array[String],
-) -> Option[String] {
-  match auto_bind_platform_identity_detail_with(db, data, ws, user, email, files, now_ms, live_emails) {
-    Ok(canonical_email) => Some(canonical_email)
-    Err(_) => None
+// Removes `user` from `viewer_email` and any unambiguous historical/current alias owned solely by
+// the same account (`account_emails`), so opting out after an email rename does not leave an old row
+// behind that reverse resolution would map back to the current email. Never touches reused emails.
+fn unclaim_platform_user(db : sql_db::Db, viewer_email : String, user : String) -> Result[Int, sql_db::SqlError] {
+  let me_low = station_common::ascii_lower(viewer_email.trim())
+  if me_low == "" { return Ok(0) }
+  let viewers : Array[String] = [me_low]
+  let pairs = account_pairs(db)?
+  let sub = pairs.holder(me_low)
+  if sub != "" {
+    for p in pairs.all {
+      if p.sub == sub && pairs.holder(p.email) == sub && pairs.of(p.email).length() == 1 {
+        let low = station_common::ascii_lower(p.email.trim())
+        if low != "" && !viewers.contains(low) { viewers.push(low) }
+      }
+    }
   }
+  let arr : Array[base_codec::Json] = []
+  for v in viewers { arr.push(base_codec::json_str(v)) }
+  db.run(
+    "DELETE FROM identities WHERE lower(viewer) IN (SELECT value FROM json_each(?1)) AND slack_user = ?2",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(user)],
+  )
 }
 
-fn log_identity_bind_skip(w : World, ws : String, reason : String, other_bound : Bool) -> Unit {
-  if reason == "already_bound_same" { return }
+fn should_log_identity_event(ws : String, user : String, reason : String, now_ms : Int64) -> Bool {
+  let key = ws + "\u{0}" + user + "\u{0}" + reason
+  IDENTITY_LOG_SEEN.with_lock(fn(m) {
+    match m.get(key) {
+      Some(last) if now_ms >= last && now_ms - last < IDENTITY_LOG_DEDUPE_MS => return false
+      _ => ()
+    }
+    if !m.contains(key) && m.length() >= IDENTITY_LOG_DEDUPE_CAP {
+      let mut oldest_key = ""
+      let mut oldest_at = 0L
+      let mut first = true
+      for k in m.keys() {
+        let t = m[k]
+        if first || t < oldest_at {
+          first = false
+          oldest_key = k
+          oldest_at = t
+        }
+      }
+      if oldest_key != "" {
+        let _ = m.remove(oldest_key)
+      }
+    }
+    m.set(key, now_ms)
+    true
+  })
+}
+
+fn note_union_only_bind(w : World, ws : String, connect_id : String) -> Unit {
+  let count = UNION_ONLY_BINDS.fetch_add(1) + 1
+  host_upkeep::station_log_info(w, "identities", "platform identity bound via union peer only", [
+    ("ws", base_codec::json_str(ws)),
+    ("connect", base_codec::json_str(connect_id)),
+    ("reason", base_codec::json_str("union_only_bind")),
+    ("unionOnlyBinds", sql_db::int64_to_json(count.to_int64())),
+  ])
+}
+
+fn log_identity_bind_event(w : World, ws : String, user : String, reason : String, other_bound : Bool, now_ms : Int64, bound~ : Bool = false) -> Unit {
+  if !bound && reason == "already_bound_same" { return }
+  if !should_log_identity_event(ws, user, reason, now_ms) { return }
   let fields : Array[(String, base_codec::Json)] = [
     ("ws", base_codec::json_str(ws)),
     ("reason", base_codec::json_str(reason)),
@@ -417,7 +469,9 @@ fn log_identity_bind_skip(w : World, ws : String, reason : String, other_bound :
   if other_bound {
     fields.push(("alreadyBoundOther", base_codec::json_bool(true)))
   }
-  if reason == "opted_out" || reason == "shared_email_refused" || reason == "sql_error" || other_bound {
+  if bound {
+    host_upkeep::station_log_warn(w, "identities", "platform identity bound alongside another viewer", fields)
+  } else if reason == "opted_out" || reason == "shared_email_refused" || reason == "sql_error" || other_bound {
     host_upkeep::station_log_warn(w, "identities", "platform identity bind skipped", fields)
   } else {
     host_upkeep::station_log_info(w, "identities", "platform identity bind skipped", fields)
@@ -436,8 +490,9 @@ fn auto_bind_platform_identity_silent(
   extra_live_emails~ : Array[String] = [],
 ) -> Option[String] {
   let eff_ws = if ws != "" { ws } else { home_workspace(w, data).unwrap_or("") }
+  let norm_user = valid_platform_user_id(user)
   if eff_ws == "" {
-    log_identity_bind_skip(w, "", "no_workspace", false)
+    log_identity_bind_event(w, "", norm_user, "no_workspace", false, now_ms)
     return None
   }
   let live = live_viewer_emails_for_ws(events, eff_ws)
@@ -453,7 +508,6 @@ fn auto_bind_platform_identity_silent(
       }
     }
   }
-  let norm_user = valid_platform_user_id(user)
   let norm_email = valid_member_email(email)
   let other_bound = norm_user != "" && norm_email != "" && (db.first(
     "SELECT 1 FROM identities WHERE slack_user = ?1 AND lower(viewer) != ?2 LIMIT 1",
@@ -462,12 +516,12 @@ fn auto_bind_platform_identity_silent(
   match auto_bind_platform_identity_detail_with(db, data, eff_ws, user, email, host_native::cloud_files(w), now_ms, live) {
     Ok(canonical_email) => {
       if other_bound {
-        log_identity_bind_skip(w, eff_ws, "already_bound_other", true)
+        log_identity_bind_event(w, eff_ws, norm_user, "already_bound_other", true, now_ms, bound=true)
       }
       Some(canonical_email)
     }
     Err(reason) => {
-      log_identity_bind_skip(w, eff_ws, reason, other_bound)
+      log_identity_bind_event(w, eff_ws, norm_user, reason, other_bound, now_ms)
       None
     }
   }
@@ -502,10 +556,15 @@ fn auto_bind_platform_identity(
   now_ms : Int64,
   publish : () -> Unit,
   extra_live_emails~ : Array[String] = [],
+  connect_id~ : String = "",
+  union_only~ : Bool = false,
 ) -> Bool {
   match auto_bind_platform_identity_silent(w, db, data, events, ws, user, email, now_ms, extra_live_emails=extra_live_emails) {
     Some(bound_email) => {
-      let _ = propagate_union_peers_silent(w, db, data, events, ws, user, bound_email, now_ms, extra_live_emails=extra_live_emails)
+      if union_only {
+        note_union_only_bind(w, ws, connect_id)
+      }
+      let _ = propagate_union_peers_silent(w, db, data, events, ws, user, bound_email, now_ms, connect_id=connect_id, extra_live_emails=extra_live_emails)
       publish()
       events.queue_shared_dirty([], [], true)
       tell_chats_changed(events, bound_email)
@@ -815,13 +874,7 @@ fn bind_platform_users(
                 match auto_bind_platform_identity_silent(w, db, data, events, c.ws, c.user, peer_email, now_ms, extra_live_emails=extra_live_emails) {
                   Some(bound_email) => {
                     bound_via_union = true
-                    let count = UNION_ONLY_BINDS.fetch_add(1) + 1
-                    host_upkeep::station_log_info(w, "identities", "platform identity bound via union peer only", [
-                      ("ws", base_codec::json_str(c.ws)),
-                      ("connect", base_codec::json_str(c.connect)),
-                      ("reason", base_codec::json_str("union_only_bind")),
-                      ("unionOnlyBinds", sql_db::int64_to_json(count.to_int64())),
-                    ])
+                    note_union_only_bind(w, c.ws, c.connect)
                     note_bound(bound_email)
                     for pm in propagate_union_peers_silent(w, db, data, events, c.ws, c.user, bound_email, now_ms, connect_id=c.connect, extra_live_emails=extra_live_emails) {
                       note_bound(pm)

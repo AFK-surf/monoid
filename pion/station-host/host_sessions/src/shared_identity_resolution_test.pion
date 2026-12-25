@@ -92,7 +92,6 @@ test "shared_identity: sharedChats resolves unique identities across all 7 scena
   match db.exec(
     "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
     "('ws-sir', 'sub-carol', 'carol-old@example.com', 100, 200, 100, 1, 'carol-old@example.com')," +
-    "('ws-sir', 'sub-carol', 'carol-new@example.com', 300, 400, 300, 1, 'carol-new@example.com')," +
     "('ws-sir', 'sub-old', 'reuse@example.com', 100, 200, 100, 1, 'reuse@example.com')," +
     "('ws-sir', 'sub-new', 'reuse@example.com', 300, 400, 300, 1, 'reuse@example.com');" +
     "INSERT INTO identities(viewer, slack_user, at) VALUES " +
@@ -132,6 +131,31 @@ test "shared_identity: sharedChats resolves unique identities across all 7 scena
     Ok(_) => ()
     Err(e) => panic("seed db: " + e.message)
   }
+  // Exercise the real `leave=true` email rename copy so both `carol-old` and `carol-new` rows exist.
+  match settle_account(db, ws, "sub-carol", "carol-new@example.com", "carol-new@example.com", 400L, 300L, ws, Some(Map::new())) {
+    Ok(_) => ()
+    Err(e) => panic("settle carol rename: " + e.message)
+  }
+  match db.all("SELECT viewer FROM identities WHERE slack_user = 'ou_carol'", []) {
+    Ok(rs) => debug_assert(rs.length() == 2, "expected both carol-old and carol-new rows after settle_account, got " + rs.length().to_string())
+    Err(e) => panic("check carol rows: " + e.message)
+  }
+  // Sentinel rows (`unclaimed:` / `account:`) must not cause false ambiguity against `alice@example.com`.
+  match db.exec(
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('unclaimed:x@example.com', 'ou_sent', 300)," +
+    "('account:sub-x', 'ou_sent', 310)," +
+    "('alice@example.com', 'ou_sent', 320);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('s9', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-sir', 't9', 'slack:fs1:ou_sent', 500, 500);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES " +
+    "(9, 'feishu:fs1', 'oc_9', 'om_9', 'slack:fs1:ou_sent', 500);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (9, 's9', 'fs1', 500);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (9, 5, 'message', 'person', 'ou_sent', 'hi', 500);",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed s9: " + e.message)
+  }
 
   let viewer = base_codec::json_obj([
     ("email", base_codec::json_str("alice@example.com")),
@@ -156,6 +180,7 @@ test "shared_identity: sharedChats resolves unique identities across all 7 scena
         base_codec::json_str("s5"),
         base_codec::json_str("s6"),
         base_codec::json_str("s7"),
+        base_codec::json_str("s9"),
       ])),
       ("threads", base_codec::json_arr([])),
     ],
@@ -179,9 +204,10 @@ test "shared_identity: sharedChats resolves unique identities across all 7 scena
   debug_assert(!sir_has_any_email(prop(sir_row_by_id(rows_ext, "s5"), "mineOf")), "ext s5 bot")
   debug_assert(!sir_has_any_email(prop(sir_row_by_id(rows_ext, "s6"), "mineOf")), "ext s6 ambiguous")
   debug_assert(!sir_has_any_email(prop(sir_row_by_id(rows_ext, "s7"), "mineOf")), "ext s7 reused")
+  debug_assert(sir_has_email(prop(sir_row_by_id(rows_ext, "s9"), "mineOf"), "alice@example.com"), "ext s9 sentinels ignored")
 
-  // 2. Native/home chat rows (`surface = 'chat'`, `home IS NOT NULL`, `threads: [1..7]`) exercise both `enrich_mine_of` and `Known::said_named`.
-  match db.exec("UPDATE threads SET surface = 'chat', home = 's' || id WHERE id BETWEEN 1 AND 7") {
+  // 2. Native/home chat rows (`surface = 'chat'`, `home IS NOT NULL`, `threads: [1..7,9]`) exercise both `enrich_mine_of` and `Known::said_named`.
+  match db.exec("UPDATE threads SET surface = 'chat', home = 's' || id WHERE id IN (1, 2, 3, 4, 5, 6, 7, 9)") {
     Ok(_) => ()
     Err(e) => panic("set threads chat/home: " + e.message)
   }
@@ -202,6 +228,7 @@ test "shared_identity: sharedChats resolves unique identities across all 7 scena
         base_codec::json_num(5.0),
         base_codec::json_num(6.0),
         base_codec::json_num(7.0),
+        base_codec::json_num(9.0),
       ])),
     ],
     2000L,
@@ -252,6 +279,106 @@ test "shared_identity: sharedChats resolves unique identities across all 7 scena
   let j7 = base_codec::json_stringify(r7)
   debug_assert(!sir_has_any_email(prop(r7, "mineOf")), "s7 reused email fails closed in mineOf: " + j7)
   debug_assert(field(prop(r7, "said"), "author") == "ou_reuse", "s7 reused email fails closed in said.author: " + j7)
+
+  let r9 = sir_row_by_id(rows, "s9")
+  let j9 = base_codec::json_stringify(r9)
+  debug_assert(sir_has_email(prop(r9, "mineOf"), "alice@example.com"), "s9 sentinels ignored in mineOf: " + j9)
+  debug_assert(field(prop(r9, "said"), "author") == "alice@example.com", "s9 sentinels ignored in said.author: " + j9)
+
+  // s8: opting out after email rename must remove both `carol-new` and `carol-old` rows so `sharedChats` omits `carol-new`.
+  match unclaim_platform_user(db, "carol-new@example.com", "ou_carol") {
+    Ok(n) => debug_assert(n == 2, "expected unclaim to delete 2 carol rows, got " + n.to_string())
+    Err(e) => panic("unclaim carol: " + e.message)
+  }
+  let rep_after_unclaim = answer_read_at_with_cancel_for_test(
+    db,
+    dir,
+    Map::new(),
+    "en",
+    "sharedChats",
+    [
+      ("viewer", viewer),
+      ("sessions", base_codec::json_arr([])),
+      ("threads", base_codec::json_arr([base_codec::json_num(3.0)])),
+    ],
+    2100L,
+    host_runtime::CancelToken::new(),
+  )
+  debug_assert(rep_after_unclaim.status == 200, "sharedChats after unclaim status")
+  let rows_after = match prop(match base_codec::json_parse(rep_after_unclaim.body) { Ok(v) => v; Err(e) => panic(e) }, "rows") {
+    Arr(rs) => rs
+    _ => panic("expected rows after unclaim")
+  }
+  let r3_after = sir_row_by_id(rows_after, "s3")
+  debug_assert(!sir_has_any_email(prop(r3_after, "mineOf")), "s8 unclaim removes carol-new from mineOf: " + base_codec::json_stringify(r3_after))
+  debug_assert(field(prop(r3_after, "said"), "author") == "ou_carol", "s8 unclaim keeps raw author: " + base_codec::json_stringify(r3_after))
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "shared_identity: bound viewers overflow SQL filters sentinels, log dedupe bounds repeats, and live union_only increments counter" (w : World) {
+  station_sys::set_world(w)
+  let dir = sir_make_dir("overflow")
+  let db = sir_open_db(dir)
+  let ws = "ws-sir-ov"
+  sir_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-sir-ov\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\",\"last_seen\":500}]",
+  )
+  // Overflow >4096 rows so `slack_users_bound_viewers_at` exercises `id_reverse_direct_sql`.
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  for i in 0..<4100 {
+    sb.write_string("INSERT INTO identities(viewer, slack_user, at) VALUES ('u")
+    sb.write_string(i.to_string())
+    sb.write_string("@example.com', 's")
+    sb.write_string(i.to_string())
+    sb.write_string("', 1);")
+  }
+  sb.write_string(
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('carol-old@example.com', 'ou_ov', 10)," +
+    "('carol-new@example.com', 'ou_ov', 20)," +
+    "('unclaimed:x@example.com', 'ou_ov', 30)," +
+    "('account:sub-x', 'ou_ov', 40)," +
+    "('not-an-email', 'ou_ov', 50);" +
+    "COMMIT;",
+  )
+  debug_assert(db.exec(sb.to_string()).is_ok(), "seed overflow rows")
+  let got = match readops_core::slack_users_bound_viewers_at(db, ["ou_ov"], 2000L) {
+    Ok(m) => m.get("ou_ov").unwrap_or([])
+    Err(e) => panic("bound viewers overflow: " + e.message)
+  }
+  debug_assert(got.length() == 2 && got.contains("carol-old@example.com") && got.contains("carol-new@example.com"), "overflow SQL returns only member emails, got len=" + got.length().to_string())
+
+  // Reused email must not be deleted by `unclaim_platform_user` across accounts.
+  debug_assert(db.exec(
+    "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
+    "('ws-sir-ov', 'sub-1', 'shared@example.com', 100, 200, 100, 1, 'shared@example.com')," +
+    "('ws-sir-ov', 'sub-2', 'shared@example.com', 300, 400, 300, 1, 'shared@example.com')," +
+    "('ws-sir-ov', 'sub-2', 'second@example.com', 350, 450, 350, 1, 'second@example.com');" +
+    "INSERT INTO identities(viewer, slack_user, at) VALUES " +
+    "('shared@example.com', 'ou_sh_unclaim', 150)," +
+    "('second@example.com', 'ou_sh_unclaim', 350);",
+  ).is_ok(), "seed shared unclaim")
+  match unclaim_platform_user(db, "second@example.com", "ou_sh_unclaim") {
+    Ok(n) => debug_assert(n == 1, "expected only second@example.com deleted, got " + n.to_string())
+    Err(e) => panic("unclaim shared: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM identities WHERE viewer = 'shared@example.com' AND slack_user = 'ou_sh_unclaim'", []) is Ok(Some(_)), "shared email row kept")
+
+  // In-memory log dedupe suppresses duplicates inside 30 min and allows after window.
+  debug_assert(should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1000L), "first log allowed")
+  debug_assert(!should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1001L), "duplicate suppressed")
+  debug_assert(should_log_identity_event("ws-dedupe-t", "ou_d1", "not_member", 1000L + 1800000L), "allowed after window")
+
+  // Live `union_only=true` bind increments `UNION_ONLY_BINDS`.
+  let events = open_member_events(dir, db, None)
+  let before_u = UNION_ONLY_BINDS.load()
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_live_union", "alice@example.com", 2000L, fn() -> Unit { () }, connect_id="fs_live", union_only=true), "live union_only bind")
+  debug_assert(UNION_ONLY_BINDS.load() == before_u + 1, "live union_only increments UNION_ONLY_BINDS")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

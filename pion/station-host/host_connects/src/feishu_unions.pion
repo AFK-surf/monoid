@@ -1,4 +1,6 @@
 // Bounded local Feishu/Lark cross-app `union_id` association index (`<data>/feishu-unions.json`).
+// FROZEN: do not expand this sidecar. Review after 30 days using the `union_only_bind` log counter;
+// if `union_only_bind` stays zero, retire it in favor of direct verified email lookup.
 // Scoped strictly by `(domain, tenant_key, union_id)` where `domain` is `"feishu"` or `"lark"` and
 // `tenant_key` is non-empty; missing/unknown domain or tenant fails closed so identities never
 // collide across tenants or between Feishu and Lark.

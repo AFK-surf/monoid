@@ -22,8 +22,8 @@ struct IdentitiesCacheEntry {
   dv : Int64
   overflow : Bool
   by_viewer : Map[String, Array[String]]
-  // Reverse map `slack_user -> lower(viewer)` when uniquely bound; `""` sentinel on multi-viewer ambiguity.
-  by_slack : Map[String, String]
+  // Reverse map `slack_user -> unique lower(viewer)` member emails (excluding `UNCLAIMED`/`account:` sentinels).
+  by_slack : Map[String, Array[String]]
 }
 
 let IDENTITIES_CACHE : Mutex[Map[String, IdentitiesCacheEntry]] = Mutex::new(Map::new())
@@ -82,15 +82,12 @@ fn id_slack_unique_member_email(raw : String) -> Option[String] {
   Some(id_own_str(raw))
 }
 
-fn id_reverse_lookup_copy(by_slack : Map[String, String], users : Array[String]) -> Map[String, String] {
-  let out : Map[String, String] = Map::new()
+fn id_reverse_lookup_copy(by_slack : Map[String, Array[String]], users : Array[String]) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
   for u in users {
     match by_slack.get(u) {
-      Some(v) => match id_slack_unique_member_email(v) {
-        Some(em) => out.set(id_own_str(u), em)
-        None => ()
-      }
-      None => ()
+      Some(arr) if arr.length() > 0 => out.set(id_own_str(u), id_copy_strings(arr))
+      _ => ()
     }
   }
   out
@@ -108,8 +105,8 @@ fn id_direct_sql(db : sql_db::Db, viewer : String) -> Result[Array[String], sql_
   Ok(out)
 }
 
-fn id_reverse_direct_sql(db : sql_db::Db, users : Array[String]) -> Result[Map[String, String], sql_db::SqlError] {
-  let out : Map[String, String] = Map::new()
+fn id_reverse_direct_sql(db : sql_db::Db, users : Array[String]) -> Result[Map[String, Array[String]], sql_db::SqlError] {
+  let out : Map[String, Array[String]] = Map::new()
   if users.length() == 0 {
     return Ok(out)
   }
@@ -118,11 +115,17 @@ fn id_reverse_direct_sql(db : sql_db::Db, users : Array[String]) -> Result[Map[S
     arr.push(base_codec::json_str(u))
   }
   db.each_row(
-    "SELECT slack_user, CASE WHEN COUNT(DISTINCT lower(viewer)) = 1 THEN MIN(lower(viewer)) ELSE '' END FROM identities WHERE slack_user IN (SELECT value FROM json_each(?1)) GROUP BY slack_user",
+    "SELECT DISTINCT slack_user, lower(viewer) FROM identities WHERE slack_user IN (SELECT value FROM json_each(?1)) AND instr(viewer, '@') > 0 AND lower(viewer) NOT LIKE 'unclaimed:%' AND lower(viewer) NOT LIKE 'account:%'",
     [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))],
     fn(cur : sql_db::RowCursor) -> Unit {
       match id_slack_unique_member_email(cur.str(1)) {
-        Some(em) => out.set(id_own_str(cur.str(0)), em)
+        Some(em) => {
+          let su = id_own_str(cur.str(0))
+          match out.get(su) {
+            Some(existing) => if !existing.contains(em) { existing.push(em) }
+            None => out.set(su, [em])
+          }
+        }
         None => ()
       }
     },
@@ -198,7 +201,7 @@ fn id_cache_renew(
 fn identities_cache_with[T](
   db : sql_db::Db,
   now_ms : Int64,
-  on_hit : (Map[String, Array[String]], Map[String, String]) -> T,
+  on_hit : (Map[String, Array[String]], Map[String, Array[String]]) -> T,
 ) -> Result[Option[T], sql_db::SqlError] {
   let g0 = match db.identities_cache_gen() {
     Some(g) => g
@@ -280,7 +283,7 @@ fn identities_cache_with[T](
     None => db.data_version()?
   }
   let by_viewer : Map[String, Array[String]] = Map::new()
-  let by_slack : Map[String, String] = Map::new()
+  let by_slack : Map[String, Array[String]] = Map::new()
   let mut count = 0
   db.each_row(
     "SELECT lower(viewer), slack_user FROM identities ORDER BY at LIMIT 4097",
@@ -294,13 +297,16 @@ fn identities_cache_with[T](
           Some(arr) => arr.push(su)
           None => by_viewer.set(lv, [su])
         }
-        match by_slack.get(su) {
-          None => by_slack.set(id_own_str(su), id_own_str(lv))
-          Some(prev) => {
-            if prev != "" && prev != lv {
-              by_slack.set(id_own_str(su), "")
+        match id_slack_unique_member_email(lv) {
+          Some(em) => match by_slack.get(su) {
+            None => by_slack.set(id_own_str(su), [em])
+            Some(arr) => {
+              if !arr.contains(em) {
+                arr.push(em)
+              }
             }
           }
+          None => ()
         }
       }
     },
@@ -361,13 +367,13 @@ pub fn viewer_slack_users(
   viewer_slack_users_at(db, viewer, host_shim::now_ms())
 }
 
-/// Resolves platform user ids to their uniquely bound lower-cased member email in `identities`.
-/// Multi-viewer ambiguities and `UNCLAIMED`/`account:` rows are omitted (fail-closed).
-pub fn slack_users_unique_viewers_at(
+/// Returns all unique lower-cased member emails bound to each platform user id in `identities`.
+/// `UNCLAIMED`/`account:` and non-email rows are omitted. Callers resolve canonical ownership via `accounts`.
+pub fn slack_users_bound_viewers_at(
   db : sql_db::Db,
   users : Array[String],
   now_ms : Int64,
-) -> Result[Map[String, String], sql_db::SqlError] {
+) -> Result[Map[String, Array[String]], sql_db::SqlError] {
   if users.length() == 0 {
     return Ok(Map::new())
   }
@@ -377,10 +383,10 @@ pub fn slack_users_unique_viewers_at(
   }
 }
 
-/// Resolves platform user ids to their uniquely bound lower-cased member email in `identities`.
-pub fn slack_users_unique_viewers(
+/// Returns all unique lower-cased member emails bound to each platform user id in `identities`.
+pub fn slack_users_bound_viewers(
   db : sql_db::Db,
   users : Array[String],
-) -> Result[Map[String, String], sql_db::SqlError] {
-  slack_users_unique_viewers_at(db, users, host_shim::now_ms())
+) -> Result[Map[String, Array[String]], sql_db::SqlError] {
+  slack_users_bound_viewers_at(db, users, host_shim::now_ms())
 }

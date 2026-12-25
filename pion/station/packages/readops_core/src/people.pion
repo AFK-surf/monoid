@@ -696,12 +696,50 @@ fn Known::unique_identity_emails(self : Known, tails : Array[String]) -> Result[
     }
   }
   if missing.length() > 0 {
-    let fetched = match slack_users_unique_viewers(self.db, missing) {
+    let fetched = match slack_users_bound_viewers(self.db, missing) {
       Ok(m) => m
       Err(e) => return Err(map_sql_err(e))
     }
+    let mut has_any = false
     for t in missing {
-      let resolved_email = fetched.get(t).unwrap_or("")
+      match fetched.get(t) {
+        Some(ems) if ems.length() > 0 => {
+          has_any = true
+          break
+        }
+        _ => ()
+      }
+    }
+    if !has_any {
+      for t in missing { self.cached_slack_emails.set(t, "") }
+      return Ok(out)
+    }
+    // `identities` carries `at` but no `sub`, so reused emails whose owner cannot be told from
+    // `account_emails` alone fail closed conservatively; renamed single-owner rows (`old` + `new`)
+    // converge to the same current canonical email.
+    let accounts = self.accounts()?
+    for t in missing {
+      let resolved_email = match fetched.get(t) {
+        Some(ems) if ems.length() > 0 => {
+          let mut chosen = ""
+          let mut ok = true
+          for raw_email in ems {
+            if accounts.unsure(raw_email) { ok = false; break }
+            let cur = accounts.name(raw_email, 0.0)
+            if cur == "" || cur.starts_with(UNCLAIMED) || cur.starts_with("account:") { ok = false; break }
+            let low = jscase::lower(jscase::trim(cur))
+            if low == "" { ok = false; break }
+            if chosen == "" {
+              chosen = low
+            } else if chosen != low {
+              ok = false
+              break
+            }
+          }
+          if ok { chosen } else { "" }
+        }
+        _ => ""
+      }
       self.cached_slack_emails.set(t, resolved_email)
       if resolved_email != "" { out.set(t, resolved_email) }
     }
@@ -740,17 +778,12 @@ pub fn Known::enrich_mine_of(self : Known, mine_of : Array[base_codec::Json]) ->
   if tails.length() == 0 { return Ok(()) }
   let resolved = self.unique_identity_emails(tails)?
   if resolved.length() == 0 { return Ok(()) }
-  let accounts = self.accounts()?
   for i in 0..<tails.length() {
-    let raw_email = match resolved.get(tails[i]) {
+    let low = match resolved.get(tails[i]) {
       Some(e) if e != "" => e
       _ => continue
     }
-    if accounts.unsure(raw_email) { continue }
-    let cur = accounts.name(raw_email, 0.0)
-    if cur == "" || cur.starts_with(UNCLAIMED) || cur.starts_with("account:") { continue }
-    let low = jscase::lower(jscase::trim(cur))
-    if low == "" || seen_emails.contains(low) { continue }
+    if seen_emails.contains(low) { continue }
     seen_emails.set(low, true)
     mine_of.push(base_codec::json_obj([
       ("id", base_codec::json_str(low)),
@@ -776,10 +809,7 @@ pub fn Known::said_named(self : Known, thread : base_codec::Json, said : base_co
     r
   }
   let mut at = base_codec::json_null()
-  if self.accounts()?.unsure(base_ref) {
-    // `identities` carries no `sub` or bind timestamp, so a platform user bound to a reused email
-    // cannot be attributed to one account safely — leave the raw author unchanged (fail-closed).
-    if tail != "" { return Ok(said) }
+  if tail == "" && self.accounts()?.unsure(base_ref) {
     match one(self.db, "SELECT at FROM entries WHERE thread = ? AND n = ?", [thread, json_val_or_null(said, "n")])? {
       Some(e) => at = field(e, "at")
       None => ()

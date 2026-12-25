@@ -481,6 +481,7 @@ fn remote_meta_settle(job : RemoteMetaLookupJob, got : Option[String], rpc_ok : 
           connect: job.connect,
           user: job.arg,
           email: email,
+          union_only: false,
         })) {
           wake()
         }
