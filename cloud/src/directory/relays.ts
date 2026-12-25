@@ -76,7 +76,8 @@ export class DirectoryRelays {
 
   meshRelayRemove(node: unknown): void {
     if (typeof node !== "string" || !/^[0-9a-f]{64}$/.test(node)) fail(400, "invalid_node");
-    if (!this.#db.one("SELECT node FROM mesh_relays WHERE node = ?", node as string)) fail(404, "mesh_relay_not_found");
+    const row = this.#db.one("SELECT revoked FROM mesh_relays WHERE node = ?", node as string) ?? fail(404, "mesh_relay_not_found");
+    if (row.revoked) return;
     this.#db.run("UPDATE mesh_relays SET revoked = 1 WHERE node = ?", node as string);
     this.#relaysChanged();
   }
@@ -111,7 +112,7 @@ export class DirectoryRelays {
   relayTokenRevoke(id: unknown): { revoked: true } {
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(id)) fail(400, "invalid_request");
     const gone = this.#db.ctx.storage.sql.exec("DELETE FROM relay_tokens WHERE substr(token_hash, 1, 16) = ?", id).rowsWritten;
-    if (gone > 0) this.#relaysChanged();
+    if (gone > 0) this.#host.tell(this.#host.adminSubs(), { type: "relays" });
     return { revoked: true };
   }
 
@@ -141,10 +142,16 @@ export class DirectoryRelays {
   relayRemove(url: unknown): void {
     if (typeof url !== "string") fail(400, "invalid_relay");
     const found = this.#db.rows("SELECT url FROM relays").map((r) => r.url as string).find((u) => sameUrl(u) === sameUrl(url as string)) ?? fail(404, "relay_not_found");
-    this.#db.ctx.storage.transactionSync(() => {
+    const removed = this.#db.ctx.storage.transactionSync(() => {
+      const urls = this.#db.rows("SELECT url FROM relays WHERE url = ? OR target = ?", found, found).map((r) => r.url as string);
       this.#db.run("DELETE FROM relays WHERE url = ? OR target = ?", found, found);
-      this.#db.run("DELETE FROM relay_tokens WHERE url = ? OR target = ?", found, found);
+      for (const u of urls) this.#db.run("DELETE FROM relay_tokens WHERE url = ? OR target = ?", u, u);
+      return urls;
     });
+    for (const u of removed) {
+      this.#lastHeard.delete(u);
+      this.#heardSeq.delete(u);
+    }
     this.#quarantined = null;
     this.#relaysChanged();
   }
@@ -243,7 +250,7 @@ export class DirectoryRelays {
    * Commit a validated movable-relay URL change after checking `RelayLoad.lastSampled(fromUrl)`.
    * Re-verifies all invariants and the in-memory TOCTOU sequence inside one SQLite transaction:
    * updates `relays.url`, clears `quarantined_at`, cascades entry `relays.target`, revokes
-   * pending `relay_tokens` targeting `fromUrl`, and broadcasts `#relaysChanged()` once.
+   * pending `relay_tokens` targeting `fromUrl` or `toUrl`, and broadcasts `#relaysChanged()` once.
    * Note: `RelayLoad` samples and probes remain URL-keyed and fail-open (not wiped on move); if
    * the same URL changes ownership within 600s, `grew()` may miss some counter deltas across
    * owners and an in-flight quarantine decision for the old owner may apply briefly until cleared
@@ -251,7 +258,7 @@ export class DirectoryRelays {
    */
   relayCommitMove(secretHash: string, fromUrl: string, toUrl: string, from: string | null, lastSampled: number | null, checkedSeq: number): { url: string; moved: boolean } {
     const now = nowSeconds();
-    const moved = this.#db.ctx.storage.transactionSync(() => {
+    const result = this.#db.ctx.storage.transactionSync(() => {
       const row = this.#db.one("SELECT url, target, move_to FROM relays WHERE secret_hash = ?", secretHash) ?? fail(403, "invalid_secret");
       const currentUrl = row.url as string;
       const moveTo = parseStoredMoveTo(row.move_to) ?? fail(409, "relay_not_movable");
@@ -262,7 +269,13 @@ export class DirectoryRelays {
         // Already moved concurrently to the same destination.
         this.#lastHeard.set(currentUrl, now);
         this.#heardSeq.set(currentUrl, ++this.#seq);
-        return false;
+        let changed = false;
+        if (this.#quarantinedSet().has(currentUrl)) {
+          this.#db.run("UPDATE relays SET quarantined_at = NULL WHERE url = ?", currentUrl);
+          this.#quarantined!.delete(currentUrl);
+          changed = true;
+        }
+        return { moved: false, changed };
       }
       if (sameUrl(currentUrl) !== sameUrl(fromUrl)) fail(409, "relay_move_conflict");
       if (!moveTargetAllowed(moveTo, currentUrl, toUrl)) fail(403, "relay_move_forbidden");
@@ -278,17 +291,17 @@ export class DirectoryRelays {
       }
       this.#db.run("UPDATE relays SET url = ?, quarantined_at = NULL WHERE url = ?", toUrl, currentUrl);
       this.#db.run("UPDATE relays SET target = ? WHERE target = ?", toUrl, currentUrl);
-      this.#db.run("DELETE FROM relay_tokens WHERE url = ? OR target = ?", currentUrl, currentUrl);
+      this.#db.run("DELETE FROM relay_tokens WHERE url IN (?, ?) OR target IN (?, ?)", currentUrl, toUrl, currentUrl, toUrl);
       this.#quarantined?.delete(currentUrl);
       this.#quarantined?.delete(toUrl);
       this.#lastHeard.delete(currentUrl);
       this.#heardSeq.delete(currentUrl);
       this.#lastHeard.set(toUrl, now);
       this.#heardSeq.set(toUrl, ++this.#seq);
-      return true;
+      return { moved: true, changed: true };
     });
-    if (moved) this.#relaysChanged();
-    return { url: toUrl, moved };
+    if (result.changed) this.#relaysChanged();
+    return { url: toUrl, moved: result.moved };
   }
 
   /** Current relay metadata needed for automatic dead-relay quarantine reconciliation. */
