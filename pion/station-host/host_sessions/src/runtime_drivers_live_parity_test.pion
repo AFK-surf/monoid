@@ -22,6 +22,17 @@ enum RdlEv {
 
 let rdl_sys_queues : Mutex[Map[Int64, Array[RdlEv]]] = Mutex::new(Map::new())
 
+// The event id of the next child a helper here spawns, above every id a test names. Never a test's own: where two tests
+// in one process name the same id, the second reads the late end of the first's child as its own.
+let rdl_next_ev : Mutex[Int64] = Mutex::new(990_000_000L)
+
+fn rdl_alloc_ev_id() -> Int64 {
+  let id = rdl_next_ev.lock()
+  rdl_next_ev.set(id + 1L)
+  rdl_next_ev.unlock()
+  id
+}
+
 fn rdl_push_ev(id : Int64, out : RdlEv) -> Unit {
   rdl_sys_queues.with_lock(fn(m : Map[Int64, Array[RdlEv]]) -> Unit {
     match m.get(id) {
@@ -60,12 +71,13 @@ fn rdl_kill_and_close(cp : station_sys::ChildProcess) -> Unit {
 }
 
 fn rdl_spawn_script_io(
-  ev_id : Int64,
+  _ev_id : Int64,
   dir : String,
   name : String,
   script_body : String,
   stop : host_runtime::CancelToken,
 ) -> (station_sys::ChildProcess, AgentIo) {
+  let ev_id = rdl_alloc_ev_id()
   let path = dir + "/" + name
   debug_assert(station_sys::write_file_mode(path, script_body.to_bytes(), 493, false), "write script " + path)
   let opts = station_sys::SpawnOptions::{
@@ -519,12 +531,13 @@ fn rdl_shift_bytes(q : Array[Bytes]) -> Option[Bytes] {
 }
 
 fn rdl_spawn_child_io(
-  ev_id : Int64,
+  _ev_id : Int64,
   dir : String,
   name : String,
   script_body : String,
   stop : host_runtime::CancelToken,
 ) -> (station_sys::ChildProcess, AgentIo, () -> Unit) {
+  let ev_id = rdl_alloc_ev_id()
   let path = dir + "/" + name
   debug_assert(station_sys::write_file_mode(path, script_body.to_bytes(), 493, false), "write script " + path)
   let opts = station_sys::SpawnOptions::{
