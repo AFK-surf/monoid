@@ -57,6 +57,40 @@ pub fn note_inbox_item_write(db : sql::Sql, ws : String, sub : String, r : Inbox
 pub fn note_station_heard_write(db : sql::Sql, ws : String, station : String, id : String) -> Unit {
   if db.write_stats { note_write_bucket(db.pref_writes, db, STATION_HEARD_TABLE, 64, (ws.to_bytes().length() + station.to_bytes().length() + id.to_bytes().length()).to_int64()) }
 }
+/// Normalize an `entry` write into one of 12 fixed, privacy-safe buckets (`(1|n) x size_band`).
+pub fn entry_write_bucket(raw_bytes : Int, batch_len : Int) -> String {
+  let prefix = if batch_len <= 1 { "1:" } else { "n:" }
+  let band = if raw_bytes < 512 {
+    "lt512"
+  } else if raw_bytes < 1024 {
+    "b512"
+  } else if raw_bytes < 1536 {
+    "b1024"
+  } else if raw_bytes < 2048 {
+    "b1536"
+  } else if raw_bytes < 4096 {
+    "b2048"
+  } else {
+    "ge4096"
+  }
+  prefix + band
+}
+
+fn safe_entry_write_bucket(key : String) -> String {
+  match key {
+    "1:lt512" | "1:b512" | "1:b1024" | "1:b1536" | "1:b2048" | "1:ge4096"
+    | "n:lt512" | "n:b512" | "n:b1024" | "n:b1536" | "n:b2048" | "n:ge4096" => key
+    _ => "other"
+  }
+}
+
+/// Record one successful `entry` row write against `db` (UTF-8 `json` bytes and logical batch row count).
+pub fn note_entry_write(db : sql::Sql, raw_bytes : Int, batch_len : Int) -> Unit {
+  if !db.write_stats { return }
+  let clamped = if raw_bytes < 0 { 0 } else { raw_bytes }
+  note_write_bucket(db.entry_writes, db, entry_write_bucket(clamped, batch_len), 16, clamped.to_int64())
+}
+
 /// Record one successful `session` summary-only write diff bucket against `db`.
 pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { if db.write_stats { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) } }
 
@@ -108,6 +142,8 @@ fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, lim
 pub fn take_pref_writes(db : sql::Sql) -> String { drain_write_top(db.pref_writes, pref_write_bucket, 6) }
 /// Drain `session` summary-only diff attribution (top 6 by bytes), allowlist-checked on drain.
 pub fn take_session_summary_diffs(db : sql::Sql) -> String { drain_write_top(db.session_summary_diffs, safe_summary_diff_bucket, 6) }
+/// Drain `entry` write size attribution (all 12 fixed buckets by bytes), allowlist-checked on drain.
+pub fn take_entry_writes(db : sql::Sql) -> String { drain_write_top(db.entry_writes, safe_entry_write_bucket, 12) }
 /// Format and clear top `limit` `(rows, bytes)` buckets (bytes desc, rows desc, key asc). With `rest` named, the buckets
 /// past them and the one of that name are summed under it, said last and only where there are any: nothing is left out.
 pub fn format_write_top(m : Map[String, (Int, Int64)], limit : Int, rest~ : String = "") -> String { drain_write_top(m, fn(k) { k }, limit, rest~) }

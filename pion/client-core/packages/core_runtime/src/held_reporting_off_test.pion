@@ -8,7 +8,7 @@ import "wire"
 
 let HRO_KINDS : Array[String] = [
   "stillfail.overview.write_top", "stillfail.overview.write_builds", "stillfail.overview.profile_diff",
-  "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.chat.json_diff",
+  "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.entry.write_size", "stillfail.chat.json_diff",
   "stillfail.vault.write_fields",
 ]
 
@@ -37,6 +37,7 @@ fn hro_write(core : sync::ClientCore, events : sync::StationEvents, n : Int) -> 
   tell("chat-shared", chat("u" + n.to_string()))
   store::note_pref_write(core.db, "w1", "inboxState", "{}")
   store::note_session_summary_diff(core.db, "title", 120L)
+  store::note_entry_write(core.db, 1600, 1)
   core.station_memory_told("w1/st1", "vault-plain", rh_json("{\"id\":\"item-1\",\"name\":\"Item " + n.to_string() + "\",\"updatedAt\":" + n.to_string() + "}"))
   let kept = match store::get_workspace_pref(core.db, "w1", "vault") { sql::SqlResult::Ok(Some(x)) => x; _ => "" }
   // (signed out, nothing of a vault is written)
@@ -108,7 +109,7 @@ test "what is written while reporting is off is never told, of any account slot 
   held_must(sync::take_chat_json_diffs_all([dev.core, core2]) == "", "counted while off")
   held_must(sync::take_vault_field_writes_all([dev.core, core2]) == "", "vault counted while off")
   held_must(core2.take_overview_writes() == "" && core2.take_overview_write_builds() == "" && core2.take_overview_profile_diffs() == "", "overview counted while off")
-  held_must(db2.pref_writes.length() == 0 && db2.session_summary_diffs.length() == 0, "db counted while off")
+  held_must(db2.pref_writes.length() == 0 && db2.session_summary_diffs.length() == 0 && db2.entry_writes.length() == 0, "db counted while off")
   let _ = db2.run("CREATE TABLE hro_while_off (a)")
   set(true)
   let (on, on_fg) = hro_turn(h, dev)
@@ -146,7 +147,7 @@ test "what an account wrote is never told once the core left it, nor counted by 
   hro_all(hro_turn(h, dev).0, "account a")
   hro_write(core, core.events, 3)
   core.switch_to_unauthenticated_db(match store::open_account_db(h.sh, ":memory:") { sql::SqlResult::Ok(o) => o.db; sql::SqlResult::Err(e) => panic(e.message) })
-  held_must(db1.pref_writes.length() == 0 && db1.session_summary_diffs.length() == 0, "left with the account")
+  held_must(db1.pref_writes.length() == 0 && db1.session_summary_diffs.length() == 0 && db1.entry_writes.length() == 0, "left with the account")
   held_must(sync::take_vault_field_writes_all([core]) == "", "vault writes left with the account")
   hro_none(hro_turn(h, dev).0, "signed out")
   hro_write(core, core.events, 4)

@@ -1,0 +1,96 @@
+// Unit tests for `entry` write-size telemetry buckets (`store::entry_write_bucket`, `note_entry_write`, `take_entry_writes`).
+
+import "sql"
+
+fn ews_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("entry_write_stats check failed: " + msg)
+  }
+}
+
+fn ews_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_char('x') }
+  sb.to_string()
+}
+
+test "entry_write_bucket covers all 12 disjoint buckets at exact byte boundaries" {
+  ews_must(entry_write_bucket(0, 1) == "1:lt512", "0 single")
+  ews_must(entry_write_bucket(511, 1) == "1:lt512", "511 single")
+  ews_must(entry_write_bucket(512, 1) == "1:b512", "512 single")
+  ews_must(entry_write_bucket(1023, 1) == "1:b512", "1023 single")
+  ews_must(entry_write_bucket(1024, 1) == "1:b1024", "1024 single")
+  ews_must(entry_write_bucket(1535, 1) == "1:b1024", "1535 single")
+  ews_must(entry_write_bucket(1536, 1) == "1:b1536", "1536 single")
+  ews_must(entry_write_bucket(2047, 1) == "1:b1536", "2047 single")
+  ews_must(entry_write_bucket(2048, 1) == "1:b2048", "2048 single")
+  ews_must(entry_write_bucket(4095, 1) == "1:b2048", "4095 single")
+  ews_must(entry_write_bucket(4096, 1) == "1:ge4096", "4096 single")
+  ews_must(entry_write_bucket(10000, 1) == "1:ge4096", "10000 single")
+
+  ews_must(entry_write_bucket(511, 2) == "n:lt512", "511 batch")
+  ews_must(entry_write_bucket(512, 5) == "n:b512", "512 batch")
+  ews_must(entry_write_bucket(1024, 5) == "n:b1024", "1024 batch")
+  ews_must(entry_write_bucket(1536, 5) == "n:b1536", "1536 batch")
+  ews_must(entry_write_bucket(2048, 5) == "n:b2048", "2048 batch")
+  ews_must(entry_write_bucket(4096, 5) == "n:ge4096", "4096 batch")
+}
+
+test "note_entry_write preserves logical batch size across chunk split and respects guards" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  // 5 rows split into chunks of 4 + 1 must all count under n:*, never 1:*.
+  let body = ews_text(600)
+  let rows = [
+    ("ws/s", 1, 1, body),
+    ("ws/s", 1, 2, body),
+    ("ws/s", 1, 3, body),
+    ("ws/s", 1, 4, body),
+    ("ws/s", 1, 5, body),
+  ]
+  let b = sql::Burst::new(db)
+  ews_must(log_put_rows_in_burst(b, "entry", rows) is sql::SqlResult::Ok(_), "batch put")
+  ews_must(b.commit() is sql::SqlResult::Ok(_), "commit")
+  let batch_out = take_entry_writes(db)
+  ews_must(batch_out == "n:b512=5/3000", "split batch kept under n: " + batch_out)
+
+  // Single row write via log_put records under 1:*.
+  ews_must(log_put(db, "entry", "ws/s", 1, [(6, ews_text(1600))]) is sql::SqlResult::Ok(_), "single put")
+  // Letter writes are never counted as entry writes.
+  ews_must(log_put(db, "letter", "ws/s", 1, [(7, ews_text(1600))]) is sql::SqlResult::Ok(_), "letter put")
+  let single_out = take_entry_writes(db)
+  ews_must(single_out == "1:b1536=1/1600", "single put: " + single_out)
+
+  // All 12 buckets fit without eviction or folding into other, while unknown names fold to other.
+  for sz in [100, 600, 1200, 1600, 2200, 5000] {
+    note_entry_write(db, sz, 1)
+    note_entry_write(db, sz, 3)
+  }
+  let all_out = take_entry_writes(db)
+  let mut count = 0
+  for _ in all_out.split(",") { count += 1 }
+  ews_must(count == 12 && !all_out.contains("other"), "all 12 kept: " + all_out)
+  db.entry_writes.set("secret-id", (1, 9L))
+  let bad = take_entry_writes(db)
+  ews_must(bad == "other=1/9", "unknown folded: " + bad)
+
+  // SQL error, write_stats=false, read-only, and closed handles record nothing.
+  mock.fail_writes = true
+  ews_must(log_put(db, "entry", "ws/s", 1, [(8, ews_text(600))]) is sql::SqlResult::Err(_), "sql err")
+  ews_must(take_entry_writes(db) == "", "sql err excluded")
+  mock.fail_writes = false
+
+  db.write_stats = false
+  note_entry_write(db, 1600, 1)
+  ews_must(db.entry_writes.length() == 0, "write_stats off excluded")
+  db.write_stats = true
+
+  db.set_read_only(true)
+  note_entry_write(db, 1600, 1)
+  ews_must(db.entry_writes.length() == 0, "read-only excluded")
+  db.set_read_only(false)
+
+  db.close()
+  note_entry_write(db, 1600, 1)
+  ews_must(db.entry_writes.length() == 0, "closed excluded")
+}
