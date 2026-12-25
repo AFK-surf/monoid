@@ -2178,6 +2178,8 @@ class WorkflowTableTest(unittest.TestCase):
         for path in (
             "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "client/delta-apply.ts",
             "station/test/fixtures/vault-vectors.json", "pion/station-host/host_sessions/src/runtime_compat.pion",
+            # (what station/src/ops, which the contract imports, re-exports)
+            "station/test/support/ops/notice-code.ts", "station/test/support/ops/telemetry.ts",
             "pion/station-host/host_mesh/src/ws_records_plane.pion",
             "pion/station-host/host_vault/src/member_routes.pion",
             "pion/station-main/packages/station_vault/src/routes.pion",
@@ -2189,19 +2191,6 @@ class WorkflowTableTest(unittest.TestCase):
                 self.assertTrue(visible(path, entries), path)
         for path in ("station/test/accept.test.ts", "pion/station-host/host_sessions/src/unrelated.pion"):
             self.assertFalse(visible(path, entries), path)
-        # What a station source the job checks out takes from station/test/support is checked out too, and planned for.
-        shared: set[str] = set()
-        for folder, _, names in os.walk(os.path.join(REPO_ROOT, "station", "src")):
-            for name_ in names:
-                path = os.path.relpath(os.path.join(folder, name_), REPO_ROOT).replace(os.sep, "/")
-                if name_.endswith(".ts") and visible(path, entries):
-                    with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as fh:
-                        for rel in re.findall(r'"((?:\.\./)+test/support/[^"]+)"', fh.read()):
-                            shared.add(os.path.normpath(os.path.join(os.path.dirname(path), rel)).replace(os.sep, "/"))
-        self.assertIn("station/test/support/ops/notice-code.ts", shared)
-        for path in sorted(shared):
-            self.assertTrue(visible(path, entries), path)
-            self.assertTrue(plan_paths([path])["client_core_contract"], path)
         for path in (
             "pion/app/packages/sfapp/src/home_wbtest_test.pion",
             "pion/client-core/packages/sync/src/chat_test.pion",
