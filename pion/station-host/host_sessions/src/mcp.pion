@@ -848,6 +848,17 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         let rid=base_codec::json_stringify(id)
         let rig_ws=workspace.unwrap_or(field(remoting.cloud_state(),"workspace"))
         remoting.list_stations(workspace,field(coerced,"station").trim(),fn(r : Result[base_codec::Json,String]) -> Unit {
+          match (r, devices) {
+            (Ok(v), Some(svc)) if rig_ws != "" => {
+              for row in access_rows(v) {
+                let id = field(row, "id")
+                if !is_rig_row(row) && id != "" && !(prop(row, "here") is Bool(true)) && field(row, "unanswered") == "" && field(row, "offline") == "" && field(row, "refused") == "" && field(row, "unprotected") == "" {
+                  svc.kick_rig_outbox_peer(rig_ws, id)
+                }
+              }
+            }
+            _ => ()
+          }
           // (a task-only station says what this chat may do there: asked off this thread)
           match (r,devices,plane) {
             (Ok(v),Some(svc),Some(p)) if has_rig_row(v) => {

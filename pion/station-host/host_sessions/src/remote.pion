@@ -557,6 +557,9 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     Err(e) => { req.answer(Err(e)); return }
     Ok(v) => v
   }
+  if !is_rig_ws && req.workspace != "" && req.peer != "" {
+    if let Some(devs) = self.devices { devs.kick_rig_outbox_peer(req.workspace, req.peer) }
+  }
   if req.method() == "sched.policy" { self.sched_policy_heard(req,request); return }
   if self.peer_session(w,s,engine,owner,waits,req,request) { return }
   if req.method() == "rig.add" && !is_rig_ws {
