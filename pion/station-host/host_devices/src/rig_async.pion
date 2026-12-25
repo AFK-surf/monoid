@@ -66,6 +66,9 @@ fn handle_rig_outbox_enqueue_async_with(
     let _ = reply.send(Err("failed to persist rig_outbox item"))
     return
   }
+  if kind == "revoke" {
+    rig_cloud_revoke_queue_with(store, rig_reqs.cloud_revokes, ws, rig_id, body_json, now_ms, fn(f) { rig_cloud_send_frame(store, f) })
+  }
   let outbox = rig_reqs.outbox
   if store.rig_host_bridge.is_none() {
     rig_carry_schedule_later(outbox, ws, rig_id, now_ms)

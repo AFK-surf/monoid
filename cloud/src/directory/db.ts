@@ -319,6 +319,7 @@ export interface DirectoryHost {
   left(station: string, home: string): void;
   rigsGone(workspace: string, sub: string): boolean;
   isStation(station: string): boolean;
+  rigRevokeAuthorize(sender: string, workspace: string, rig: string, sub: string): boolean;
   revoke(workspace: string, kind: "sub" | "sid", id: string, opts?: { kick?: boolean; at?: number }): void;
   enqueueHubKickTx(workspace: string, sub: string, cutoff: number, device?: string): boolean;
   flushHubKicks(): Promise<void>;

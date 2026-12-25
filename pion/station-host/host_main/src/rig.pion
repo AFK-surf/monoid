@@ -251,6 +251,20 @@ fn carry_rig_notes(devices : host_devices::DevicesService, plane : host_mesh::Pl
   }
 }
 
+fn carry_rig_cloud_revokes(devices : host_devices::DevicesService, sink : host_mesh::RigRevokeSink) -> Unit {
+  while true {
+    match sink.next() {
+      None => break
+      Some(host_mesh::RigRevokePlaneEvent::CloudOpened) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Opened)
+      Some(host_mesh::RigRevokePlaneEvent::CloudClosed) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Closed)
+      Some(host_mesh::RigRevokePlaneEvent::Overflow) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Overflow)
+      Some(host_mesh::RigRevokePlaneEvent::Ack(raw)) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Ack(raw))
+      Some(host_mesh::RigRevokePlaneEvent::Push(raw)) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Push(raw))
+      Some(host_mesh::RigRevokePlaneEvent::Batch(raw)) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Batch(raw))
+    }
+  }
+}
+
 fn spawn_rig_host_bridge(
   w : World,
   s : Scope,
@@ -259,9 +273,16 @@ fn spawn_rig_host_bridge(
   plane : host_mesh::PlaneInbox,
   devices : host_devices::DevicesService,
 ) -> Channel[host_devices::RigHostOp] {
-  let ch : Channel[host_devices::RigHostOp] = Channel::new(16)
+  let ch : Channel[host_devices::RigHostOp] = Channel::new(64)
   devices.set_rig_host_bridge(ch)
   plane.set_rig_unsent(devices.rig_unsent())
+  let rev_sink = host_mesh::RigRevokeSink::new()
+  if plane.set_rig_revoke_sink(rev_sink) {
+    let dev_rev = devices.clone()
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_cloud_revokes", fn() -> Unit { carry_rig_cloud_revokes(move dev_rev, rev_sink) }) })
+  } else {
+    rev_sink.close()
+  }
   let dev_bring = devices.clone()
   spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_unsent", fn() -> Unit { carry_rig_notes(move dev_bring, plane) }) })
   let roster_latch = host_mesh::RosterLatch::new()
@@ -281,7 +302,14 @@ fn spawn_rig_host_bridge(
     let dev = move dev_heal
     while true {
       match ch.recv() {
-        None => { roster_latch.close(); break }
+        None => {
+          roster_latch.close()
+          rev_sink.close()
+          break
+        }
+        Some(host_devices::RigHostOp::SendCloudFrame(frame)) => {
+          let _ = plane.send_cloud_frame(frame)
+        }
         Some(host_devices::RigHostOp::PersistPendingLock(ws, hash, reply)) => {
           let _ = reply.send(plane.persist_rig_pending_lock(ws, hash))
         }

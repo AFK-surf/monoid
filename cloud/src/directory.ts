@@ -137,6 +137,7 @@ export class CoreDirectory extends DurableObject<Env> {
       left: (station, home) => this.#stations.left(station, home),
       rigsGone: (workspace, sub) => this.#stations.rigsGone(workspace, sub),
       isStation: (station) => this.isStation(station),
+      rigRevokeAuthorize: (sender, workspace, rig, sub) => this.#stations.rigRevokeAuthorize(sender, workspace, rig, sub),
       revoke: (workspace, kind, id, opts) => this.#stations.revoke(workspace, kind, id, opts),
       enqueueHubKickTx: (workspace, sub, cutoff, device) =>
         this.#hub.enqueueKickTx(workspace, sub, cutoff, (this.env.PUBLIC_ORIGIN ?? "").startsWith("http://"), device),
@@ -1090,6 +1091,11 @@ export class CoreDirectory extends DurableObject<Env> {
 
   toldFixed(station: string, ids: string[]): void {
     this.#feedback.toldFixed(station, ids);
+  }
+
+  /** Read-only authorization for `rig_revoke.put`: `sender` is a full station in `workspace` and `rig` is a rig of `sub` in `workspace`. */
+  rigRevokeAuthorize(sender: string, workspace: string, rig: string, sub: string): boolean {
+    return this.#stations.rigRevokeAuthorize(sender, workspace, rig, sub);
   }
 }
 
