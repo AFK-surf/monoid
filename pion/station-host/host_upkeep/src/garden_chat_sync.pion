@@ -89,7 +89,6 @@ fn gc_norm_garden(g : station_cloud::CloudGarden) -> station_cloud::CloudGarden 
     tenant_slug: g.tenant_slug,
     handle: g.handle,
     token: g.token,
-    bucket: g.bucket,
   }
 }
 
@@ -442,6 +441,8 @@ fn gc_handle_api_err(
   }
 }
 
+/// A thread's words, then, with none left to say, its files. Files left once the words' step moved a backfill past the
+/// thread go on as a dirty thread's.
 fn gc_sync_one_thread(
   self : GardenChatSync,
   w : World,
@@ -458,7 +459,39 @@ fn gc_sync_one_thread(
   now_ms : Int64,
   backfill_tid : Option[Int64] = None,
   watches_cache : Option[GcWatchesCache] = None,
-  outcomes : GcFileOutcomes = GcFileOutcomes::new(),
+  files : GcFileProgress = GcFileProgress::new(),
+) -> GcSyncStep {
+  let step = gc_sync_words(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, thread_id, is_retry, now_ms, backfill_tid=backfill_tid, watches_cache=watches_cache)
+  match step {
+    GcSyncStep::Settled => gc_sync_files(self, w, station_db, sync_db, caps, files, b, home_ws, thread_id)
+    GcSyncStep::SettledAdvanced => match gc_sync_files(self, w, station_db, sync_db, caps, files, b, home_ws, thread_id) {
+      GcSyncStep::More => {
+        gc_requeue_dirty_threads(self, [thread_id], immediate=true)
+        step
+      }
+      GcSyncStep::LocalDbErr => GcSyncStep::LocalDbErr
+      _ => step
+    }
+    _ => step
+  }
+}
+
+fn gc_sync_words(
+  self : GardenChatSync,
+  w : World,
+  station_db : sql_db::Db,
+  sync_db : sql_db::Db,
+  caps : GcStationCaps,
+  adopt_sessions : Map[String, Map[Int64, GcAdoptSession]],
+  adopt_limits : Map[String, Map[Int64, Int]],
+  b : GcBinding,
+  active_tks : Array[String],
+  home_ws : String,
+  thread_id : Int64,
+  is_retry : Bool,
+  now_ms : Int64,
+  backfill_tid : Option[Int64] = None,
+  watches_cache : Option[GcWatchesCache] = None,
 ) -> GcSyncStep {
   if host_runtime::cancelled(b.cancel) { return GcSyncStep::Deferred }
   let target_paused = gc_target_pause_left(self, b.target_key, b.garden.token, now_ms) > 0L
@@ -492,7 +525,7 @@ fn gc_sync_one_thread(
       }
       if is_evicted { return Ok(GcSnapPlan::Evicted(cur2)) }
       if !is_retry && cur2.next_retry_at > now_ms { return Ok(GcSnapPlan::RetryLater) }
-      match gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur2, addr, watches_cache=watches_cache, outcomes=outcomes)? {
+      match gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur2, addr, watches_cache=watches_cache)? {
         Some(p) => Ok(GcSnapPlan::Plan(cur2, p))
         None => Ok(GcSnapPlan::Empty(cur2))
       }
@@ -611,6 +644,8 @@ fn gc_sync_one_thread(
               cur = GcThreadCursorRow::{
                 ..cur,
                 garden_chat_id: sess.chat_id,
+                file_entry_n: 0L,
+                file_letter_n: 0L,
                 visibility: sess.visibility,
                 state: adopted,
                 retries: 0,
@@ -666,7 +701,7 @@ fn gc_sync_one_thread(
     }
 
     // 2. Plan and upload one delta segment (single consistent WAL read snapshot; settle if empty/up-to-date).
-    match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address, watches_cache=watches_cache, outcomes=outcomes) {
+    match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address, watches_cache=watches_cache) {
       Ok(Some(p)) => p
       Ok(None) => {
         if cur.retries > 0 || cur.next_retry_at > 0L {
@@ -726,6 +761,8 @@ fn gc_sync_one_thread(
           cur = GcThreadCursorRow::{
             ..cur,
             garden_chat_id: info.id,
+            file_entry_n: 0L,
+            file_letter_n: 0L,
             visibility: vis,
             state: adopted,
             retries: 0,
@@ -742,12 +779,12 @@ fn gc_sync_one_thread(
       }
     }
     if gc_has_watermarks(cur.state) {
-      cur = GcThreadCursorRow::{ ..cur, garden_chat_id: info.id, visibility: vis, state: GardenCursorState::empty(), retries: 0, next_retry_at: 0L }
+      cur = GcThreadCursorRow::{ ..cur, garden_chat_id: info.id, file_entry_n: 0L, file_letter_n: 0L, visibility: vis, state: GardenCursorState::empty(), retries: 0, next_retry_at: 0L }
       if !gc_save_cursor_checked(w, sync_db, cur, "empty-chat-reset") { return GcSyncStep::LocalDbErr }
       return GcSyncStep::More
     }
     // Persisted together with `empty-delta`, `outbox-cap`, or `pre-io-outbox` (no network I/O in between).
-    cur = GcThreadCursorRow::{ ..cur, garden_chat_id: info.id, visibility: vis }
+    cur = GcThreadCursorRow::{ ..cur, garden_chat_id: info.id, file_entry_n: 0L, file_letter_n: 0L, visibility: vis }
   } else if cur.visibility != "tenant" {
     match garden_set_visibility(w, b.garden.origin, b.garden.token, cur.garden_chat_id, b.cancel) {
       // Persisted together with `empty-delta`, `outbox-cap`, or `pre-io-outbox` (no network I/O in between).
@@ -768,15 +805,6 @@ fn gc_sync_one_thread(
       Some(false) => GcSyncStep::Settled
       None => GcSyncStep::LocalDbErr
     }
-  }
-
-  // One file a round, so another chat's words never wait behind this one's files.
-  if plan.files.length() > 0 {
-    match gc_upload_chat_file(self, w, outcomes, b, thread_id, plan.files[0]) {
-      Ok(_) => gc_clear_target_pause(self, b.target_key)
-      Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid)
-    }
-    return if gc_save_cursor_checked(w, sync_db, cur, "file") { GcSyncStep::More } else { GcSyncStep::LocalDbErr }
   }
 
   // Enforce 32 MiB outbox hard cap before writing new pending payload (reclaim inactive targets first).
@@ -810,11 +838,10 @@ fn gc_sync_one_thread(
     next_retry_at: gc_nonzero_ms(now_ms),
   }
   if !gc_save_cursor_checked(w, sync_db, cur, "pre-io-outbox") { return GcSyncStep::LocalDbErr }
-  outcomes.drop_thread(b.target_key, thread_id)
   match garden_post_segments(w, b.garden.origin, b.garden.token, cur.garden_chat_id, cur.pending_payload, cur.pending_key, b.cancel) {
     Ok(_) => {
       gc_clear_target_pause(self, b.target_key)
-      cur = GcThreadCursorRow::{
+      cur = gc_pass_fileless(station_db, GcThreadCursorRow::{
         ..cur,
         state: plan.next_state,
         pending_key: "",
@@ -822,7 +849,7 @@ fn gc_sync_one_thread(
         pending_state: "",
         retries: 0,
         next_retry_at: 0L,
-      }
+      })
       if plan.has_more {
         if !gc_save_cursor_checked(w, sync_db, cur, "commit-delta") { return GcSyncStep::LocalDbErr }
         return GcSyncStep::More

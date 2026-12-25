@@ -1,0 +1,152 @@
+// A turn followed from the process before, its end told to that one alone (codex_patience.pion `codex_end_missed`): its
+// app-server is asked how the thread stands, on a clock of the test's own.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// The app-server of one followed turn (`srv` of thread `thr-1`) looked at every second of `clock`: `status` answers
+// `thread/read` at a second, `at` says what it tells at one ("" for nothing), `slept` how long the machine slept until it. What was asked and when, and how the turn ended.
+struct MissedRun { asked : Array[String]; ends : Array[String] }
+
+fn missed_run(home : String, seconds : Int, status : (Int) -> String, at : (Int) -> String, slept~ : (Int) -> Int64 = fn(_ : Int) -> Int64 { 0L }) -> MissedRun {
+  let codex = fake_codex()
+  let (turn, _, _) = cx_make_turn(home, "k", "t1", "thr-1", "{}", rdl_prompt_json("hi"), false, codex.state.sessions)
+  let mut second = 0
+  let asked : Array[String] = []
+  let ends : Array[String] = []
+  let out : Array[String] = []
+  let hear = fn() -> Unit {
+    for r in rdl_drain_requests(codex.state.sessions) {
+      match r { Ended(_, id, why, _) => ends.push(second.to_string() + " " + id + (match why { Some(e) => ": " + e; None => "" })); _ => () }
+    }
+  }
+  let io = AgentIo::{
+    write: fn(line) {
+      let f = match base_codec::json_parse(line) { Ok(f) => f; Err(e) => panic(e) }
+      asked.push(second.to_string() + " " + field(f, "method") + " " + base_codec::json_stringify(prop(f, "params")))
+      if field(f, "method") == "thread/read" && status(second) != "" { out.push("{\"id\":" + base_codec::json_stringify(prop(f, "id")) + "," + status(second) + "}") }
+      Ok(())
+    },
+    read: fn() {
+      hear()
+      if out.length() > 0 { return Ok(Out((out.remove(0) + "\n").to_bytes())) }
+      if second >= seconds { host_runtime::cancel(codex.account.stop); return Ok(Idle) }
+      second += 1
+      let told = at(second)
+      if told != "" { Ok(Out((told + "\n").to_bytes())) } else { Ok(Idle) }
+    },
+    consumed: fn(_) { () },
+    pid: 0,
+  }
+  let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(turn, "srv")] }
+  match codex_actor_loop_on(io, codex.account, codex.state, None, run, now_ms=fn() -> Int64 { 1000000L + second.to_int64() * 1000L + slept(second) }) { Ok(_) => (); Err(e) => panic(e) }
+  hear()
+  MissedRun::{ asked, ends }
+}
+
+fn missed_status(kind : String) -> (Int) -> String { missed_says("\"result\":{\"thread\":{\"id\":\"thr-1\",\"status\":{\"type\":\"" + kind + "\"}}}") }
+
+fn missed_says(answer : String) -> (Int) -> String { fn(_ : Int) -> String { answer } }
+
+fn missed_none(_second : Int) -> String { "" }
+
+let MISSED_ASK : String = "30 thread/read {\"threadId\":\"thr-1\",\"includeTurns\":false}"
+
+test "codex missed end: a followed turn whose app-server runs nothing is ended as cut off, once" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-missed-idle")
+  for kind in ["idle", "systemError", "notLoaded"] {
+    let r = missed_run(dir, 200, missed_status(kind), missed_none)
+    debug_assert(r.asked == [MISSED_ASK], kind + ": asked once: " + r.asked.join("; "))
+    debug_assert(r.ends == ["35 t1: cut off by restart"], kind + ": ended: " + r.ends.join("; "))
+  }
+  rl_rm_tree(dir)
+}
+
+test "codex missed end: a turn still running, or one its app-server cannot tell of, is followed to its own end" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-missed-active")
+  for status in [missed_status("active"), missed_status("somethingNew"), missed_says(fake_error("thread not loaded: thr-1")), missed_says("\"result\":{}"), missed_says("")] {
+    let r = missed_run(dir, 700, status, fn(s : Int) -> String { if s == 600 { fake_completed("thr-1", "srv", "") } else { "" } })
+    debug_assert(r.asked == [MISSED_ASK], status(0) + ": asked once: " + r.asked.join("; "))
+    debug_assert(r.ends.length() == 1 && r.ends[0].ends_with(" t1"), status(0) + ": its own end alone: " + r.ends.join("; "))
+  }
+  rl_rm_tree(dir)
+}
+
+test "codex missed end: what the thread says is worth more than an answer that it runs nothing" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-missed-races")
+  // (its own end comes after the answer)
+  let ended = missed_run(dir, 200, missed_status("idle"), fn(s : Int) -> String { if s == 33 { fake_completed("thr-1", "srv", "") } else { "" } })
+  debug_assert(ended.ends.length() == 1 && ended.ends[0].ends_with(" t1"), "its own end, once: " + ended.ends.join("; "))
+  // (it had only been accepted: it starts after the answer, and works in silence for less than is asked about)
+  let begun = missed_run(dir, 100, missed_status("idle"), fn(s : Int) -> String {
+    if s == 33 { "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"srv\"}}}" } else if s == 60 { fake_completed("thr-1", "srv", "") } else { "" }
+  })
+  debug_assert(begun.ends.length() == 1 && begun.ends[0].ends_with(" t1"), "it goes on: " + begun.ends.join("; "))
+  // (one that says something now and then is never asked about)
+  let busy = missed_run(dir, 200, missed_status("idle"), fn(s : Int) -> String {
+    if s % 20 == 0 { "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"srv\"}}" } else { "" }
+  })
+  debug_assert(busy.asked.length() == 0 && busy.ends.length() == 0, "not asked: " + busy.asked.join("; "))
+  // (output comes in order: an end missed has nothing of its turn after it, so a turn whose model spoke here has its end
+  // to come)
+  let spoke = missed_run(dir, 200, missed_status("idle"), fn(s : Int) -> String {
+    if s == 33 { cp_item("item/started", "thr-1", "srv", "reasoning", "i") } else if s == 34 { cp_item("item/completed", "thr-1", "srv", "reasoning", "i") } else { "" }
+  })
+  debug_assert(spoke.asked == [MISSED_ASK] && spoke.ends.length() == 0, "its model spoke: " + spoke.asked.join("; ") + " " + spoke.ends.join("; "))
+  rl_rm_tree(dir)
+}
+
+test "codex missed end: one at work as it was asked is asked again only after 15 min of silence, and given up on as any" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-missed-silent")
+  let r = missed_run(dir, 1000, fn(s : Int) -> String { missed_status(if s < 900 { "active" } else { "idle" })(s) }, fn(s : Int) -> String { if s == 905 { "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"srv\",\"status\":\"interrupted\"}}}" } else { "" } })
+  debug_assert(r.asked.length() == 3 && r.asked[0] == MISSED_ASK && r.asked[1].starts_with("900 thread/read "), "asked twice: " + r.asked.join("; "))
+  debug_assert(r.asked[2].contains("turn/interrupt"), "then interrupted: " + r.asked.join("; "))
+  debug_assert(r.ends == ["905 t1: " + CODEX_HEARD_NOTHING], "as silent: " + r.ends.join("; "))
+  rl_rm_tree(dir)
+}
+
+test "codex missed end: a machine asleep is no silence" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-missed-asleep")
+  let r = missed_run(dir, 200, missed_status("idle"), missed_none, slept=fn(s : Int) -> Int64 { if s >= 10 { 10800000L } else { 0L } })
+  debug_assert(r.asked.length() == 1 && r.asked[0].starts_with("40 "), "asked once its connections had time to come back: " + r.asked.join("; "))
+  debug_assert(r.ends == ["45 t1: cut off by restart"], "ended: " + r.ends.join("; "))
+  rl_rm_tree(dir)
+}
+
+test "codex missed end: a turn begun here is never asked about" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-missed-own")
+  let codex = fake_codex()
+  let mut clock = 1000000L
+  let res = codex.run([codex.turn(dir, "t1", "thr-1")], fn(method, _) { if method == "turn/start" { Some(("\"result\":{\"turn\":{\"id\":\"srv\"}}", [])) } else { None } }, on_quiet=fn() -> Unit { clock += 60000L })
+  debug_assert(res.is_ok() && !codex.asked().contains("thread/read"), codex.asked())
+  rl_rm_tree(dir)
+}
+
+test "codex missed end: the chat of a turn so ended is idle again, told it was cut off, and may be taken up" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("codex-missed-chat")
+  let sent : Array[String] = []
+  let end = fn() -> Unit {
+    let _ = actor_handle_ended_with(Some(w), None, engine, st.db, owner, "s", "t", Some(TURN_CUT_OFF), owner.data, 100L, 100L, on_start=Some(fn(_row, turn, _prompt, _tried) { sent.push(turn); Ok(()) }))
+  }
+  end()
+  let row = match st.db.first("SELECT outcome, detail, about_n FROM turns WHERE id='t' AND ended_at IS NOT NULL", []) { Ok(Some(r)) => r; _ => panic("not ended") }
+  debug_assert(text_column(row, "outcome") == "aborted" && text_column(row, "detail") == "other: cut off by restart", "as a restart ends one")
+  debug_assert(st.db.first("SELECT key FROM sessions WHERE key='s' AND running=0", []) is Ok(Some(_)), "its chat runs no more")
+  debug_assert(!owner.active.contains("s") && owner.interrupted.contains("s") && sent.length() == 0, "offered to be taken up, on no other account")
+  let told = fo_notices(st.db, "s").length()
+  debug_assert(told == 1, "told so, and nothing else of its end: " + told.to_string())
+  end()
+  debug_assert(fo_notices(st.db, "s").length() == told, "told once")
+  engine.close()
+  st.close()
+  jno_rm_dir(owner.data)
+}

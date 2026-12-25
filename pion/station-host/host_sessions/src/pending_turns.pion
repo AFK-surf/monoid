@@ -466,7 +466,8 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
       acknowledge(db, owner, key, r, at_ms)?
       owner.failover.spans.opened(key)
       borrow_forget(owner, key)
-      clear_failed_input(owner, key)
+      // (a compaction hands nothing on)
+      if !(r.compact && held_unanswered(owner, key)) { clear_failed_input(owner, key) }
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
       background_told(owner, key, turn)
       Ok(should_deliver_after_turn_ack(db, owner, key, r))

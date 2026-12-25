@@ -5,9 +5,10 @@ import "host_mesh"
 import "host_runtime"
 
 test "asks-stop: a page's write the memory took and does not answer is let go as the station stops, said as one that may be done" (w : World) {
+  let ends = MemoryStop::new()
   let h = MemoryHandle::{
     input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), latch: host_mesh::RosterLatch::new(),
-    hub_mem: host_mesh::HubMemoryLatch::new(), stop: host_runtime::CancelToken::new(), projects: Channel::new(1),
+    hub_mem: host_mesh::HubMemoryLatch::new(), stop: ends.token, ends: ends, projects: Channel::new(1),
   }
   for write in ["edit", "create", "remove"] {
     let stop = host_runtime::CancelToken::new()

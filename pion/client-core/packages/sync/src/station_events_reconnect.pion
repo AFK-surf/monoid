@@ -893,9 +893,9 @@ fn StationEvents::schedule_reconnect_k(
       record_station_tag(self.heard_address()) + " " + ((delay + 500) / 1000).to_string() + "s (" + reason + ") misses=" + misses.to_string() + " why=" + record_said(why)
     })
   }
-  // (a lock refusal parked or a catch-up retry not yet due: waited out as the stream opens again, a wake ending none)
+  // (a lock refusal parked or a catch-up retry not yet due: waited out as the stream opens again, a wake ending none,
+  // and its state said there, `refused_for_lock`)
   if self.waits_for_mesh_lock(rt, k) {
-    self.set_state(ConnectionState::Reconnecting(delay))
     return
   }
   self.set_state(ConnectionState::Reconnecting(delay))

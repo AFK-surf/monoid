@@ -461,6 +461,16 @@ fn cmft_mark_stale(owner : TurnOwner, key : String, r : WarmRunner) -> Unit {
   mark_who_stale(station_drivers::runners_dir(owner.data, "/"), r.id)
 }
 
+/// Session `key`'s process runs a program replaced under it: ended as `cmft_reopen` ends it, and none it leaves behind is
+/// taken up again. One told to end stays in `warm` until it has: the next waits for it, and what it ran in the background
+/// is known lost as it goes (`wake_lost_background`).
+fn cmft_replace(owner : TurnOwner, key : String) -> Unit {
+  if let Some(r) = owner.warm.get(key) { cmft_mark_stale(owner, key, r) }
+  cmft_reopen(owner, key)
+  let runners = station_drivers::runners_dir(owner.data, "/")
+  for id in owner.left.keys() { if owner.left[id].key == key { mark_who_stale(runners, id) } }
+}
+
 /// `notifySessionChanged(key, true)`: the session's warm process ended when idle, else started anew before its next turn.
 fn cmft_reopen(owner : TurnOwner, key : String) -> Unit {
   end_left_of(owner, key)

@@ -853,7 +853,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       None => wait_over_prompt(secs)
     }
   }
-  let prompt = match again { Some(k) => k.prompt; None => user_line(body) }
+  let prompt = match again { Some(k) => k.prompt; None => user_line(with_unread_words(body, text_column(last, "detail").ends_with(WORDS_UNREAD))) }
   let failure = [TurnFailKind::Other]
   let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
   match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false, cmft_prepared=cmft_prep, failure~) {

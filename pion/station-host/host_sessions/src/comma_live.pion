@@ -449,11 +449,22 @@ fn handle_comma_put(
   let title = field(start, "title").trim()
   let home_ws = home_workspace(w, data).unwrap_or("")
   let eff_ws = target_ws.unwrap_or(home_ws)
-  let models_map = comma_task_models_for_actor(data, eff_ws, home_ws, db)
   let mut moved = 0L
   let mut delivered_any = false
   let mut began = false
   let creator = comma_session_creator(connect_id, msgs, answered)
+  // (picked before the store's transaction, only for a session this put begins)
+  let fresh = creator.is_some() && db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)]) is Ok(None)
+  let own_rt = if req_rt != "" { req_rt } else { bind_runtime }
+  let run_cfg = if fresh { base_codec::json_obj(read_config_obj(w, data)) } else { base_codec::json_null() }
+  let auto = if fresh && req_rt == "" { connect_auto(run_cfg, connect_id, false) } else { None }
+  let task_run = if fresh && (own_rt != "acp" || auto.is_some()) {
+    let model = if req_rt == "" || req_model == "" { None } else {
+      match comma_task_models_for_actor(data, eff_ws, home_ws, db).get(req_rt) { Some(offered) if offered.contains(req_model) => Some(req_model); _ => None }
+    }
+    Some(comma_task_run(w, db, owner, run_cfg, target_ws, optional(home_ws), connect_id, bind_runtime, bind_profile, req_rt, model, auto, effective_console_only(owner.borrow.share, data)))
+  } else { None }
+  let mut thread_made = 0L
   let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     // Ensure session row exists and belongs to the connect's current workspace (P0-1)
     let sess_exists = t.first("SELECT key, COALESCE(ws, ?2) AS ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws)])?
@@ -467,7 +478,7 @@ fn handle_comma_put(
     if sess_exists.is_none() && creator.is_none() { return Ok(()) }
     if sess_exists.is_none() {
       began = true
-      let acp_run = if req_rt == "acp" || (req_rt == "" && bind_runtime == "acp") {
+      let acp_run = if own_rt == "acp" && auto.is_none() {
         let cfg = base_codec::json_obj(read_config_obj(w,data))
         let bind = local_connect_bind(cfg,connect_id).unwrap_or(base_codec::json_null())
         if field(bind,"runtime") != "acp" { return Err(reject("The ACP connect must bind one enabled profile")) }
@@ -486,38 +497,14 @@ fn handle_comma_put(
           None => return Err(reject("The bound ACP profile is not available"))
         }
       } else { None }
-      let console_only = effective_console_only(owner.borrow.share, data)
-      let (rt, prof, prof_model) = if req_rt != "" {
-        resolve_connect_profile(data, req_rt, "", ws=target_ws, home=optional(home_ws), console_only=console_only)
-      } else {
-        resolve_connect_profile(data, bind_runtime, bind_profile, ws=target_ws, home=optional(home_ws), console_only=console_only)
-      }
-      // Match surface.ts:882-887: when `start.runtime` is omitted, use connect bind as-is (do not override bind model).
-      let chosen_model : Option[String] = if req_rt == "" {
-        prof_model
-      } else if req_model != "" {
-        match models_map.get(rt) {
-          Some(allowed) if allowed.contains(req_model) => Some(req_model)
-          _ => None
-        }
-      } else {
-        None
-      }
       let token = match station_sys::random_hex(32) { Ok(v) => v; Err(e) => return Err(reject(e)) }
       let wd = data + "/sessions/" + sanitize_path_segment(connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create comma workspace")) }
       // (a Task's session as Node makes it of its first Message heard, surface.ts `put`, hub.ts:1841 `createSession`: of
       // its thread, no title of its own, begun by who said that Message)
-      match acp_run {
-        Some(run) => inbound_session_made(t,key,connect_id,"thread",creator.unwrap_or(""),run,wd,token,now,ws_json)?
-        None => {
-          if prof == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
-          station_store::insert_session_in(t, station_store::NewSession::{
-            ..station_store::new_session(key, connect_id, "thread", rt, prof, wd, token, now, told_now()),
-            created_by: creator, model: chosen_model, ws: row_text(ws_json),
-          })?
-        }
-      }
+      let run = match acp_run { Some(r) => r; None => match task_run { Some(r) => r; None => return Err(reject(CONNECT_REFUSED + "no profile to run on")) } }
+      if run.profile == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
+      inbound_session_made(t, key, connect_id, "thread", creator.unwrap_or(""), run, wd, token, now, ws_json)?
     }
     // Ensure thread row exists and session is actively joined (clearing `left_at` on re-invite!).
     let tid = match t.first(
@@ -533,6 +520,7 @@ fn handle_comma_put(
         // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
         let id_val = station_store::open_thread(t, surface, "TASK", thread_ts, Some(if requester != "" { requester } else { "comma" }), now)?
         let _ = station_store::join_thread(t, id_val, key, connect_id, now)?
+        thread_made = id_val
         id_val
       }
     }
@@ -621,6 +609,8 @@ fn handle_comma_put(
   comma_inbound_rows(owner_rows_sink(owner), moved, if began || delivered_any { [key] } else { [] })
   if began {
     chat_made(owner, key, now)
+    // (held for its tier, asked of its first Message, before anything is handed to it: model_tiers.pion)
+    ask_new(w, db, owner, "connect", key, comma_first_text(msgs, answered), auto, connect_visibility(run_cfg, connect_id, false), Map::new(), target_ws, thread_made)
   }
   if delivered_any {
     match deliver_pending(w, s, engine, db, owner) {
@@ -867,8 +857,7 @@ fn comma_post_message(
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[String, String] {
   let home_ws = home_workspace(w, data).unwrap_or("")
-  let store = host_connects::CommaTasksStore::load_strict(w, data + "/comma-tasks.json")?
-  let rec = match store.by_thread(connect_id, thread_ts) {
+  let rec = match host_connects::comma_task_by_thread(data + "/comma-tasks.json", connect_id, thread_ts)? {
     Some(r) => r
     None => return Err("unknown comma task for thread " + thread_ts)
   }
@@ -971,13 +960,10 @@ fn comma_stands_at(
   let tts = text_column(row, "thread_ts")
   let sws = text_column(row, "sws")
   let eff_ws = if sws != "" { sws } else { home_workspace(w, data).unwrap_or("") }
-  let store = match host_connects::CommaTasksStore::load_strict(w, data + "/comma-tasks.json") {
-    Ok(st) => st
+  let rec = match host_connects::comma_task_by_thread(data + "/comma-tasks.json", connect_id, tts) {
+    Ok(Some(r)) if !r.left => r
+    Ok(_) => return
     Err(e) => { io_eprintln(w, "comma standsAt load error: " + e); return }
-  }
-  let rec = match store.by_thread(connect_id, tts) {
-    Some(r) if !r.left => r
-    _ => return
   }
   let words = if need_text.trim() != "" {
     need_text.trim()

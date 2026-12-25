@@ -87,10 +87,10 @@ fn codex_check_tools(write : (String) -> Result[Unit,String], state : CodexState
 // before anything is said on it. One that cannot be resumed for what it is (its rollout gone or unreadable) is begun
 // anew, the agent told; one that fails for the account's, its model's, the network's or a time limit's reasons is kept.
 fn codex_open_answered(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, frame : base_codec::Json, again : Bool, on_log : (String) -> Unit) -> Result[Unit,String] {
-  if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")); return Ok(()) }
   let error = prop(frame, "error")
   let thread = prop(prop(frame, "result"), "thread")
   let tid = field(thread, "id")
+  if host_runtime::cancelled(turn.request.stop) { codex_stopped_open(state, turn, tid); return Ok(()) }
   if matches_null(error) && tid != "" { return codex_check_tools(write, state, turn, tid, field(thread, "path"), again~) }
   let (why, kind) = codex_failure(error, "Codex could not open its thread")
   if turn.thread_id != "" && !turn.request.input.compact && codex_thread_at_fault(kind, why) && !station_drivers::is_non_session_open_error(why) {
@@ -113,10 +113,10 @@ fn codex_thread_at_fault(kind : TurnFailKind, why : String) -> Bool {
 // started again), then its turn goes to a new app-server (codex.ts `prompt`: a turn there would have no chat_post, and
 // nothing it called would say so).
 fn codex_tools_answered(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String, frame : base_codec::Json, again : Bool, on_log : (String) -> Unit, now_ms : () -> Int64) -> Result[Unit,String] {
-  if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")); return Ok(()) }
+  if host_runtime::cancelled(turn.request.stop) { codex_stopped_open(state, turn, tid); return Ok(()) }
   if !codex_station_tools_failed(frame) { return codex_opened(write, state, turn, tid, rollout_path, now_ms~) }
   if again {
-    let _ = state.loaded.remove(turn.request.input.key)
+    codex_open_left(state, turn, tid)
     codex_finish(state, turn, Some(CODEX_REOPEN + CODEX_TOOLS_FAILED))
     return Ok(())
   }

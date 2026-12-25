@@ -913,13 +913,9 @@ enum RetryFailedOutcome {
   Waiting
 }
 
-// Whether what waits for `key` is held because `last`, its last turn, was given up on (its notice says so).
-fn held_unanswered(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Bool {
-  if !owner.failed_input.contains(key) { return false }
-  match db.first("SELECT notice FROM entries WHERE thread=?1 AND n=?2", [sql_db::row_val(last, "about_thread"), sql_db::row_val(last, "about_n")]) {
-    Ok(Some(r)) => text_column(r, "notice").contains("\"station.notice.startUnanswered\"")
-    _ => false
-  }
+// Whether what waits for `key` is held because a turn of it was given up on, none having taken it since.
+fn held_unanswered(owner : TurnOwner, key : String) -> Bool {
+  match owner.failover.given_up.get(key) { Some(n) => owner.failed_input.get(key) == Some(n); None => false }
 }
 
 fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None) -> Result[RetryFailedOutcome, RetryFailedErr] {
@@ -937,7 +933,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   }
   // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
   // `should_deliver_after_turn_ack`)
-  if !cap_paused && has_pending && !held_unanswered(db, owner, key, last) {
+  if !cap_paused && has_pending && !held_unanswered(owner, key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
   // (a local Claude login being read: retried as it is read; a borrowed login being lent: retried as it comes,

@@ -73,3 +73,22 @@ pub fn[T] recv_trim_idle(
     }
   }
 }
+
+// One receive of a resident worker with a deadline of its own (`wait_ms`, below 0 none): where it is further off than
+// IDLE_TRIM_WAIT_MS, `on_idle` runs and the thread's caches go back once that long passed with nothing come, then the
+// rest of the wait is waited out. What `recv_timed` answers: a message, None once closed, Err as the deadline comes.
+pub fn[T] recv_rest_idle(
+  wait_ms : Int64,
+  recv_blocking : () -> Option[T],
+  recv_timed : (Int64) -> Result[Option[T], Unit],
+  on_idle : () -> Unit,
+) -> Result[Option[T], Unit] {
+  if wait_ms >= 0L && wait_ms <= IDLE_TRIM_WAIT_MS { return recv_timed(wait_ms) }
+  match recv_timed(IDLE_TRIM_WAIT_MS) {
+    Ok(v) => return Ok(v)
+    Err(_) => ()
+  }
+  on_idle()
+  pion_rt_trim_thread()
+  if wait_ms < 0L { Ok(recv_blocking()) } else { recv_timed(wait_ms - IDLE_TRIM_WAIT_MS) }
+}

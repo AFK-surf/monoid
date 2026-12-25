@@ -439,7 +439,7 @@ checkCases.set("key-words", async () => {
     STILLFAIL_OPENROUTER_API: `${p.base}/or/api/v1`,
   }, fresh("home"));
   try {
-    // Asked nothing: a decision-only provider, and a Vertex key read for its shape alone.
+    // Asked nothing: a decision-only provider, and a Vertex key read for its shape before its CLI is opened.
     const before = p.asked.length;
     assert.equal((await s.check("jev")).state, "ok");
     const vxBad = await s.check("vx-bad");
@@ -447,8 +447,9 @@ checkCases.set("key-words", async () => {
     assert.match(vxBad.detail, /服务账号 JSON/);
     assert.equal((await s.check("vx-wrong")).state, "failed");
     const vxOk = await s.check("vx-ok");
-    assert.deepEqual([vxOk.state, vxOk.models], ["unknown", null]);
-    assert.equal(vxOk.detail, "密钥格式正确，需要 Antigravity CLI 才能确认可用");
+    // (its CLI is what says whether it works, as on Node: none here, so the check says it could not be started)
+    assert.deepEqual([vxOk.state, vxOk.models], ["failed", null]);
+    assert.match(vxOk.detail, /^无法启动 Antigravity CLI：./);
     assert.equal(p.asked.length, before, "nothing asked");
 
     // OpenCode Go: its usage tried with the key, its models sorted; a refused key in its words.

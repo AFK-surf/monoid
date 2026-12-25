@@ -5,6 +5,7 @@
 // DB path/handle in tests. Never creates files for virtual `MemFs` unit-test roots,
 // and never degrades to fallback or turns stat/DB errors into `Ok(false)` when active/required.
 
+import "host_runtime"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -18,6 +19,8 @@ struct HubInboxStore {
   mut create_if_missing : Bool
   mut halted : Bool
   mut halt_reason : String
+  // When it was last asked for its connection (monotonic ms), -1 once that was let rest (`rest_if_idle`).
+  mut used_at : Int64
 }
 
 fn HubInboxStore::new(data : String, required : Bool = false) -> HubInboxStore {
@@ -31,6 +34,7 @@ fn HubInboxStore::new(data : String, required : Bool = false) -> HubInboxStore {
     create_if_missing: false,
     halted: false,
     halt_reason: "",
+    used_at: -1L,
   }
 }
 
@@ -74,6 +78,13 @@ fn HubInboxStore::close(self : HubInboxStore) -> Unit {
   self.ensured = false
 }
 
+/// Its connection let rest once nothing asked for it for IDLE_TRIM_WAIT_MS: looked at as the plane's own waits end.
+fn HubInboxStore::rest_if_idle(self : HubInboxStore, now : Int64) -> Unit {
+  if self.used_at < 0L || now - self.used_at < host_runtime::IDLE_TRIM_WAIT_MS { return }
+  self.used_at = -1L
+  match self.db { Some(db) => db.rest(); None => () }
+}
+
 fn HubInboxStore::halt(self : HubInboxStore, reason : String) -> Unit {
   self.halted = true
   self.halt_reason = reason
@@ -93,6 +104,7 @@ fn HubInboxStore::is_active(self : HubInboxStore) -> Bool {
 }
 
 fn HubInboxStore::open(self : HubInboxStore) -> Result[Option[sql_db::Db], String] {
+  self.used_at = host_runtime::trim_clock_ms()
   match self.db {
     Some(db) => {
       if !self.ensured {

@@ -123,11 +123,11 @@ fn BuilderConns::with_index[T](self : BuilderConns, path : String, busy_ms : Int
   }, fn(r : Bool) -> Unit { self.count(r) }, true)
 }
 
-// What the builder keeps while it is idle: clean pages let go, the connections and what their builds keep of the
+// What the builder keeps while it is idle: pages, statements and the store's schema let go, the connections and what their builds keep of the
 // index kept (an idle wait is shorter than the usage builds' minute: letting it go would make every such build cold).
-fn BuilderConns::release_memory(self : BuilderConns) -> Unit {
-  match self.store { Some(k) => k.db.release_memory(); None => () }
-  for p in self.index.keys() { self.index[p].db.release_memory() }
+fn BuilderConns::rest(self : BuilderConns) -> Unit {
+  match self.store { Some(k) => k.db.rest(); None => () }
+  for p in self.index.keys() { self.index[p].db.rest() }
 }
 
 fn BuilderConns::close(self : BuilderConns) -> Unit {

@@ -401,8 +401,8 @@ test "actorWatch names each part of the profiles step and of borrow_wake, and wh
   debug_assert(label() == round + " (profiles:publish:overview_members)", label())
   watch.at(STEP_MESH)
   watch.at_sub(SUB_BORROW_WAKE)
-  watch.at_phase(PHASE_BORROW_HOMES)
-  debug_assert(label() == step_name(STEP_MESH) + " (borrow_wake:homes)", label())
+  watch.at_phase(PHASE_BORROW_STATUSES)
+  debug_assert(label() == step_name(STEP_MESH) + " (borrow_wake:statuses)", label())
   // The same call made for a request says its request.
   watch.at(STEP_REQUEST)
   watch.at_request(request_name(Request::PublishOverview))

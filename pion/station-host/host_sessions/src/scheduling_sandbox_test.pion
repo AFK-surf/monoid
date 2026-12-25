@@ -29,7 +29,7 @@ fn sb_placed(rows : Array[base_codec::Json], call : base_codec::Json, sync : Sch
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
   let input = sync.task_input(rows, TASK_T_NOW, sched_task_small(call))
-  let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: "", shadow_mark: "", shadow: SchedShadow::new() }
+  let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), call: 0L, shadow_policy: "", shadow_mark: "", shadow: SchedShadow::new() }
   job.run_with(None)
   match box.try_recv() { Ok(Some(TaskPlaced(p))) => (p, input); _ => panic("the actor was handed no placement") }
 }

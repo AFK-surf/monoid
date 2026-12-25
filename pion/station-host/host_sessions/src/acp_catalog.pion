@@ -1,0 +1,296 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "proc"
+import "station_common"
+import "station_drivers"
+import "station_sys"
+
+// The models a Hermes or Kiro account offers, and Kiro's effort levels, read as its check passes (hermes.ts
+// `HermesDriver.models`, kiro.ts `KiroDriver.catalog`, accounts/index.ts `#check`): its CLI opened as its sessions are,
+// a session opened in it with no prompt, only to ask; its process then ended.
+
+// The most models a Hermes account lists (a router behind it offers hundreds; others are added by name), and how long
+// it may take to answer first: it prepares an environment of its own for a new home.
+let HERMES_MODEL_LIMIT : Int = 50
+let HERMES_INIT_MS : Int64 = 600000L
+let HERMES_UPDATE_WAIT_MS : Int64 = 120000L
+let HERMES_UPDATE_AGAIN_MS : Int = 2000
+let ACP_CATALOG_ASK_MS : Int64 = 60000L
+// A Kiro that says only its current model's levels: how many it is set to in turn, how long each may take, and how many
+// may in a row say nothing before it is taken to say none.
+let KIRO_WALK_MOST : Int = 64
+let KIRO_WALK_MS : Int64 = 30000L
+let KIRO_WALK_MISSES : Int = 2
+
+// What is asked next, and how long its answer may take.
+struct AcpCatalogAsk {
+  id : String
+  method : String
+  params : base_codec::Json
+  ms : Int64
+}
+
+/// Runs `argv` and gives each answer (its ask's id, result and error: one unanswered in time is an error) to `heard`,
+/// which says what to ask next, None once it has read all it will.
+fn acp_catalog_run(
+  w : World, stop : host_runtime::CancelToken, argv : Array[String], env : Map[String, String], cwd : String, init_ms : Int64,
+  heard : (String, base_codec::Json, base_codec::Json) -> Result[Option[AcpCatalogAsk], String],
+) -> Result[Unit, String] {
+  let mut read : Result[Unit, String] = Err("probe_timed_out")
+  let ran = host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
+    let mut asked = AcpCatalogAsk::{ id: "init", method: "initialize", params: base_codec::json_obj([("protocolVersion", base_codec::json_int(1)), ("clientCapabilities", base_codec::json_obj([]))]), ms: init_ms }
+    write_line(w, child, fx_walk_ask(asked.id, asked.method, asked.params))?
+    let mut due = clock_monotonic_us() / 1000L + asked.ms
+    let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+    let mut said = ""
+    // What `heard` makes of an answer: whether it is done.
+    let next = fn(result : base_codec::Json, error : base_codec::Json) -> Result[Bool, String] {
+      match heard(asked.id, result, error) {
+        Ok(Some(ask)) => {
+          asked = ask
+          due = clock_monotonic_us() / 1000L + ask.ms
+          write_line(w, child, fx_walk_ask(ask.id, ask.method, ask.params))?
+          Ok(false)
+        }
+        Ok(None) => { read = Ok(()); Ok(true) }
+        Err(e) => { read = Err(e); Ok(true) }
+      }
+    }
+    while !host_runtime::cancelled(stop) {
+      if clock_monotonic_us() / 1000L >= due {
+        if next(base_codec::json_null(), base_codec::json_obj([("message", base_codec::json_str("probe_timed_out"))]))? { return Ok(()) }
+        continue
+      }
+      match proc::child_read_stderr_timeout(w, child, 65536, 0) {
+        Ok(Data(bytes)) => { said = host_upkeep::utf8_bytes_tail((said + bytes.to_string()).to_bytes(), 4096) }
+        _ => ()
+      }
+      match proc::child_read_stdout_timeout(w, child, 65536, 50)? {
+        Data(bytes) => {
+          let (lines, _) = scanner.push(bytes)
+          for item in lines {
+            let raw = match item {
+              Whole(b) => b
+              Skipped(_, head, _) => {
+                if extract_json_rpc_str_id(head) == Some(asked.id) && field(rpc_head(head), "method") == "" { read = Err("oversized_reply"); return Ok(()) }
+                continue
+              }
+            }
+            let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; Err(_) => continue }
+            if field(frame, "method") != "" || field(frame, "id") != asked.id { continue }
+            if next(prop(frame, "result"), prop(frame, "error"))? { return Ok(()) }
+          }
+        }
+        // (what it said as it ended is why: Hermes' refusal while it updates)
+        Eof => {
+          match proc::child_read_stderr_timeout(w, child, 65536, 200) { Ok(Data(bytes)) => said = said + bytes.to_string(); _ => () }
+          read = Err(if said.trim() == "" { "probe_exited" } else { said.trim() })
+          return Ok(())
+        }
+        Timeout => ()
+      }
+    }
+    Ok(())
+  })
+  match ran { Ok(_) => read; Err(e) => if read is Ok(_) { read } else { Err(e) } }
+}
+
+fn acp_error_text(error : base_codec::Json) -> String {
+  match field(error, "message") { "" => base_codec::json_stringify(error); m => m }
+}
+
+fn acp_ask_open(cwd : String) -> AcpCatalogAsk {
+  AcpCatalogAsk::{ id: "open", method: "session/new", params: base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))]), ms: ACP_CATALOG_ASK_MS }
+}
+
+/// How `profile`'s CLI is started to ask what it offers: its command, environment and home.
+fn acp_catalog_launch(w : World, data : String, profile : base_codec::Json, kind : station_drivers::RuntimeKind, runtime : String) -> Result[(Array[String], Map[String, String], String), String] {
+  let p = checked_profile(profile, data, runtime)?
+  if !station_sys::mkdir_p(p.home) { return Err("cannot make the profile's home") }
+  let os = station_sys::os_name()
+  let keychain = keychain_fields(os, fn() -> Option[String] { no_keychain_dir(data) })
+  let key = "models-" + p.id
+  let base = station_drivers::OpenOptions::new(key, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
+  let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: os, sep: path_sep(os), data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())), has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or("") }
+  let spec = station_drivers::build_driver_launch(kind, opts)?
+  acp_prepare_launch(kind, p, spec, key, "", None)?
+  let env : Map[String, String] = Map::new()
+  for kv in spec.env { env.set(kv.0, kv.1) }
+  apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
+  let argv = [spec.program]
+  for a in spec.args { argv.push(a) }
+  Ok((pool_cgroup_prepare_spawn(w, argv, env, [])?, env, p.home))
+}
+
+// What a Hermes session offers (hermes.ts `hermesCatalog`): the one it opened on, those its profile names, then the
+// rest in the order offered.
+fn hermes_models_of(models : base_codec::Json, profile : base_codec::Json) -> Array[String] {
+  let found : Array[String] = []
+  match prop(models, "availableModels") {
+    Arr(ms) => { for m in ms { let id = field(m, "modelId"); if id.trim() != "" && !found.contains(id) { found.push(id) } } }
+    _ => ()
+  }
+  let current = field(models, "currentModelId")
+  if current.trim() != "" && !found.contains(current) { found.push(current) }
+  let wanted = [current, field(profile, "model")]
+  for m in string_items(prop(profile, "models")) { wanted.push(m) }
+  for m in found { wanted.push(m) }
+  let picked : Array[String] = []
+  for m in wanted { if picked.length() < HERMES_MODEL_LIMIT && found.contains(m) && !picked.contains(m) { picked.push(m) } }
+  picked
+}
+
+fn hermes_models(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[Array[String], String] {
+  let (argv, env, home) = acp_catalog_launch(w, data, profile, station_drivers::RuntimeKind::Hermes, "hermes")?
+  let until = clock_monotonic_us() / 1000L + HERMES_UPDATE_WAIT_MS
+  while true {
+    let mut models : Array[String] = []
+    let ran = acp_catalog_run(w, stop, argv, env, home, HERMES_INIT_MS, fn(id : String, result : base_codec::Json, error : base_codec::Json) -> Result[Option[AcpCatalogAsk], String] {
+      if !(error is Null) { return Err(acp_error_text(error)) }
+      if id == "init" {
+        station_drivers::hermes_version_ok(result)?
+        return Ok(Some(acp_ask_open(home)))
+      }
+      models = hermes_models_of(prop(result, "models"), profile)
+      Ok(None)
+    })
+    match ran {
+      Ok(_) => return Ok(models)
+      // (a new home has nothing to run on while Hermes updates itself: that refusal alone is asked again)
+      Err(e) if e.contains("an update is still running") && e.contains("no dependency environment is committed") && clock_monotonic_us() / 1000L < until && !host_runtime::cancelled(stop) =>
+      { let _ = sleep_until_cancel(w, stop, HERMES_UPDATE_AGAIN_MS) }
+      Err(e) => return Err(e)
+    }
+  }
+  Err("agent stopped")
+}
+
+/// `check` with the models `read` found: those found before stay where Hermes said none this time.
+fn hermes_models_apply(check : base_codec::Json, read : Result[Array[String], String], prev : Option[base_codec::Json], words : host_upkeep::Words) -> base_codec::Json {
+  let fs = match check { Obj(fs) => fs.copy(); _ => return check }
+  let (state, detail, models) = match read {
+    Ok(ms) => {
+      let n = ms.length().to_string()
+      let detail = if ms.length() >= HERMES_MODEL_LIMIT { words.tr("station.profile.hermesModelsLimited", [("n", n), ("limit", HERMES_MODEL_LIMIT.to_string())]) }
+      else if ms.length() > 0 { words.tr("station.profile.works", [("n", n)]) }
+      else { words.tr("station.profile.hermesModelsEmpty", []) }
+      (if ms.length() > 0 { "ok" } else { "unknown" }, detail, station_common::json_str_arr(ms))
+    }
+    Err(e) => ("unknown", words.tr("station.profile.hermesModelsFailed", [("error", e)]), match prev { Some(p) => prop(p, "models"); None => base_codec::json_null() })
+  }
+  base_codec::json_obj_set(fs, "state", base_codec::json_str(state))
+  base_codec::json_obj_set(fs, "detail", base_codec::json_str(detail))
+  base_codec::json_obj_set(fs, "models", models)
+  base_codec::json_obj(fs)
+}
+
+// What a Kiro account offers: its models, the levels of those that said them (none: []), the level each runs at by itself.
+struct KiroCatalog {
+  models : Array[String]
+  efforts : Array[(String, Array[String])]
+  defaults : Array[(String, String)]
+}
+
+// A session's `model` option read as a catalog (kiro.ts `kiroOptionCatalog`), the one in use first.
+fn kiro_option_catalog(options : base_codec::Json) -> Option[KiroCatalog] {
+  let picker = station_drivers::kiro_option(options, "model")?
+  let models : Array[String] = []
+  let efforts : Array[(String, Array[String])] = []
+  let defaults : Array[(String, String)] = []
+  let current = field(picker, "currentValue")
+  if current != "" { models.push(current) }
+  for choice in station_drivers::kiro_choice_items(picker) {
+    let model = field(choice, "value")
+    if model == "" { continue }
+    if !models.contains(model) { models.push(model) }
+    let meta = prop(prop(choice, "_meta"), "kiro")
+    let listed = prop(meta, "effortLevels")
+    if prop(meta, "hasEffort") is Bool(false) { efforts.push((model, [])) }
+    else if prop(meta, "hasEffort") is Bool(true) || listed is Arr(_) {
+      let said : Array[String] = []
+      for l in string_items(listed) { said.push(l.trim()) }
+      let levels : Array[String] = []
+      for l in station_drivers::agy_levels() { if said.contains(l) { levels.push(l) } }
+      efforts.push((model, levels))
+      match station_drivers::kiro_default_effort(options, model) { Some(d) => defaults.push((model, d)); None => () }
+    }
+  }
+  Some(KiroCatalog::{ models, efforts, defaults })
+}
+
+fn kiro_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[KiroCatalog, String] {
+  let (argv, env, home) = acp_catalog_launch(w, data, profile, station_drivers::RuntimeKind::Kiro, "kiro")?
+  let models : Array[String] = []
+  let efforts : Array[(String, Array[String])] = []
+  let mut optioned : Option[KiroCatalog] = None
+  let mut session = ""
+  let mut current = ""
+  let mut at = 0
+  let mut missed = 0
+  let ask_levels = fn() -> AcpCatalogAsk {
+    AcpCatalogAsk::{ id: "effort-" + at.to_string(), method: "_kiro.dev/commands/options", params: base_codec::json_obj([("sessionId", base_codec::json_str(session)), ("command", base_codec::json_str("effort"))]), ms: KIRO_WALK_MS }
+  }
+  // (the next model to be read: the one it runs on is asked at once, another set first)
+  let walk = fn() -> Option[AcpCatalogAsk] {
+    if at >= models.length() || at >= KIRO_WALK_MOST || missed >= KIRO_WALK_MISSES { return None }
+    if models[at] == current { return Some(ask_levels()) }
+    Some(AcpCatalogAsk::{ id: "model-" + at.to_string(), method: "session/set_model", params: base_codec::json_obj([("sessionId", base_codec::json_str(session)), ("modelId", base_codec::json_str(models[at]))]), ms: KIRO_WALK_MS })
+  }
+  acp_catalog_run(w, stop, argv, env, home, ACP_CATALOG_ASK_MS, fn(id : String, result : base_codec::Json, error : base_codec::Json) -> Result[Option[AcpCatalogAsk], String] {
+    if id == "init" || id == "open" {
+      if !(error is Null) { return Err(acp_error_text(error)) }
+      if id == "init" { return Ok(Some(acp_ask_open(home))) }
+      session = field(result, "sessionId")
+      optioned = kiro_option_catalog(prop(result, "configOptions"))
+      if optioned.is_some() { return Ok(None) }
+      let listed = prop(result, "models")
+      current = field(listed, "currentModelId").trim()
+      let ids = [current]
+      for m in string_items(prop(listed, "availableModelIds")) { ids.push(m.trim()) }
+      for m in values(prop(listed, "availableModels")) { ids.push(field(m, "modelId").trim()) }
+      for m in ids { if m != "" && !models.contains(m) { models.push(m) } }
+      return Ok(walk())
+    }
+    if id.starts_with("model-") && error is Null {
+      current = models[at]
+      return Ok(Some(ask_levels()))
+    }
+    match if error is Null { station_drivers::kiro_effort_options(result) } else { None } {
+      Some((levels, _)) => { missed = 0; efforts.push((models[at], levels)) }
+      None => missed = missed + 1
+    }
+    at = at + 1
+    Ok(walk())
+  })?
+  Ok(match optioned { Some(c) => c; None => KiroCatalog::{ models, efforts, defaults: [] } })
+}
+
+/// `check` with what `read` found (accounts/index.ts `#check`): the levels found before stay where its session did not open.
+fn kiro_catalog_apply(check : base_codec::Json, read : Result[KiroCatalog, String], prev : Option[base_codec::Json], words : host_upkeep::Words) -> base_codec::Json {
+  let fs = match check { Obj(fs) => fs.copy(); _ => return check }
+  let unknown = field(check, "state") == "unknown"
+  match read {
+    Ok(c) if c.models.length() == 0 => set_model_effort_error(check, "kiro", "empty_catalog")
+    Ok(c) => {
+      if prop(check, "models") is Null { base_codec::json_obj_set(fs, "models", station_common::json_str_arr(c.models)) }
+      let per : Array[(String, base_codec::Json)] = []
+      for e in c.efforts { per.push((e.0, station_common::json_str_arr(e.1))) }
+      base_codec::json_obj_set(fs, "modelEfforts", base_codec::json_obj([("kiro", base_codec::json_obj(per))]))
+      let defs : Array[(String, base_codec::Json)] = []
+      for d in c.defaults { defs.push((d.0, base_codec::json_str(d.1))) }
+      if defs.length() > 0 { base_codec::json_obj_set(fs, "modelEffortDefaults", base_codec::json_obj([("kiro", base_codec::json_obj(defs))])) }
+      if unknown {
+        let n = match prop(base_codec::json_obj(fs), "models") { Arr(ms) => ms.length(); _ => 0 }
+        base_codec::json_obj_set(fs, "state", base_codec::json_str("ok"))
+        base_codec::json_obj_set(fs, "detail", base_codec::json_str(words.tr("station.profile.works", [("n", n.to_string())])))
+      }
+      clear_model_effort_error(base_codec::json_obj(fs), "kiro")
+    }
+    Err(e) => {
+      let kept = if unknown { ["models", "modelEfforts", "modelEffortDefaults"] } else { ["modelEfforts", "modelEffortDefaults"] }
+      for k in kept { match prop(prev.unwrap_or(base_codec::json_null()), k) { Null => (); v => base_codec::json_obj_set(fs, k, v) } }
+      set_model_effort_error(base_codec::json_obj(fs), "kiro", e)
+    }
+  }
+}

@@ -39,8 +39,8 @@ fn Remoting::device_inventory(self : Remoting, workspace : String, include_stati
   let label = local_device_station_name(cloud,station)
   let devices : Array[base_codec::Json] = []
   for row in rows { devices.push(device_row_at(row,station,label)) }
-  let phones = match self.devices {
-    Some(svc) => svc.phones_shown(workspace)
+  let phones = match self.phones.get(workspace) {
+    Some(told) => host_devices::phones_worded(told,host_upkeep::config_lang(self.world(),self.data))
     None => []
   }
   let fields = [
@@ -142,6 +142,24 @@ fn device_row_at(row : base_codec::Json, station : String, name : String) -> bas
   base_codec::json_obj_set(fields,"station",base_codec::json_str(station))
   base_codec::json_obj_set(fields,"stationName",base_codec::json_str(name))
   base_codec::json_obj(fields)
+}
+
+// The devices actor told the phones lent to `workspace` here: kept as told, and the members told where it is news.
+fn Remoting::phones_told(self : Remoting, workspace : String, phones : Array[base_codec::Json]) -> Unit {
+  let before = self.phones.get(workspace).unwrap_or([])
+  if phones.length() == 0 { let _ = self.phones.remove(workspace) } else { self.phones.set(workspace,phones) }
+  if phones_lasting(before) != phones_lasting(phones) { self.tell_devices(workspace) }
+}
+
+// A list of phones but for when their grants end: each use of one moves that on, which is no news of its own.
+fn phones_lasting(phones : Array[base_codec::Json]) -> String {
+  let out : Array[base_codec::Json] = []
+  for p in phones {
+    let grants : Array[base_codec::Json] = []
+    for g in values(prop(p,"grants")) { grants.push(without_key(g,"until")) }
+    out.push(with_key(p,"grants",base_codec::json_arr(grants)))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
 }
 
 fn Remoting::tell_devices(self : Remoting, workspace : String) -> Unit {

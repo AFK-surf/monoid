@@ -11,6 +11,8 @@ import "station_drivers"
 import "station_ops"
 import "station_sys"
 
+let CP_BROKEN : String = "runner connection closed"
+
 struct CpRig {
   sessions : host_runtime::Mailbox[Request]
   box : host_runtime::Mailbox[CodexTurn]
@@ -54,12 +56,12 @@ fn cp_rig() -> CpRig {
 }
 
 // The loop run on `rig` for `steps` idle reads, `tick(n)` at the n-th, each `step(n)` ms after the one before. `answer`
-// (method, id, params) is what the app-server says to a request.
+// (method, id, params) is what the app-server says to a request, CP_BROKEN that it could not be written.
 fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) -> String, tick : (Int) -> Unit, step~ : (Int) -> Int64 = fn(_ : Int) -> Int64 { 1000L }, run~ : CodexRun = CodexRun::none()) -> Result[Unit, String] {
   let mut n = 0
   let hear = fn() -> Unit {
     for r in rdl_drain_requests(rig.sessions) {
-      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
+      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); WordsOut(_, turn) => rig.told.push("out " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
     }
   }
   let io = AgentIo::{
@@ -71,6 +73,7 @@ fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) 
         let id = base_codec::json_stringify(prop(f, "id"))
         rig.asked.push((method, id, prop(f, "params")))
         let said = answer(method, id, prop(f, "params"))
+        if said == CP_BROKEN { return Err(CP_BROKEN) }
         if said != "" { rig.out.push(said) }
       }
       Ok(())
@@ -226,7 +229,7 @@ test "patience: a stop not confirmed leaves its thread too: what is said next go
     if n == 20 { host_runtime::cancel(first.stop) }
     if n == 24 { debug_assert(rig.end_of("a-1").is_none(), "it has 5 s to stop") }
     if n == 30 {
-      debug_assert(rig.end_of("a-1") is Some(("agent stopped", _)), "ended as stopped")
+      debug_assert(rig.end_of("a-1") is Some(("agent stopped", Unanswered)), "ended as stopped, not heard to be")
       debug_assert(rig.state.waits.strays.contains("thr-1"), "its thread is left")
       rig.give("chat:a", "a-2", "thr-1")
     }
@@ -262,15 +265,83 @@ test "patience: words Codex may have at work are never given again as their turn
       // (another chat on the same app-server, so it is kept)
       if n == 5 { rig.give("chat:b", "b-1", "") }
       if n == 20 {
-        debug_assert(!rig.told.contains("given a-1"), how + ": not before Codex answers")
+        debug_assert(!rig.told.contains("given a-1") && !rig.told.contains("out a-1"), how + ": not before Codex answers")
         if how == "stopped" { host_runtime::cancel(first.stop) }
         if how == "given up on" { rig.out.push("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"\",\"willRetry\":true,\"error\":{\"message\":\"You've hit your usage limit.\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}") }
       }
     })
     let of_a : Array[String] = []
     for t in rig.told { if t.ends_with(" a-1") { of_a.push(t) } }
-    let want = if how == "refused" { ["ended a-1"] } else { ["given a-1", "ended a-1"] }
+    let want = if how == "refused" { ["ended a-1"] } else { ["out a-1", "ended a-1"] }
     debug_assert(of_a == want, how + ": " + of_a.join(","))
+  }
+}
+
+test "patience: words written as their app-server goes count as given, perhaps to nobody, those that could not be written do not" (w : World) {
+  station_sys::set_world(w)
+  for how in ["another request fails", "it exits", "stopped as it exits", "not written"] {
+    let rig = cp_rig()
+    let said = cp_threads()
+    let (first, _, _) = cx_make_turn("", "chat:a", "a-1", "", "{}", user_line("hi"), false, rig.sessions)
+    debug_assert(rig.box.send(first), "given")
+    let mut result = cp_run(rig, 30, fn(method : String, id : String, _ : base_codec::Json) -> String {
+      if method == "turn/start" { return if how == "not written" { CP_BROKEN } else { "" } }
+      if method == "thread/start" && how == "another request fails" && rig.asks("thread/start").length() == 2 { return CP_BROKEN }
+      said(method, id)
+    }, fn(n : Int) -> Unit { if n == 10 && how == "another request fails" { rig.give("chat:b", "b-1", "") } })
+    debug_assert(result.is_err() == (how == "another request fails" || how == "not written"), how + ": the write failed")
+    if how == "stopped as it exits" { host_runtime::cancel(first.stop) }
+    if result.is_ok() { result = Err("exited: Codex app-server exited (code 1)") }
+    codex_actor_cleanup(rig.account, rig.state, result=result)
+    let of_a : Array[String] = []
+    for r in rdl_drain_requests(rig.sessions) {
+      match r { Written(_, "a-1") => of_a.push("given"); WordsOut(_, "a-1") => of_a.push("out"); Ended(_, "a-1", _, _) => of_a.push("ended"); _ => () }
+    }
+    let want = if how == "not written" { ["ended"] } else { ["out", "ended"] }
+    debug_assert(of_a == want, how + ": " + of_a.join(","))
+  }
+}
+
+test "patience: a thread left loaded with nobody on it is let go of before another app-server resumes it" (w : World) {
+  station_sys::set_world(w)
+  for how in ["stopped as it opened", "stopped as its tools were looked at", "its tools failed twice"] {
+    let rig = cp_rig()
+    let said = cp_threads()
+    let (first, _, _) = cx_make_turn("", "chat:a", "a-1", "thr-old", "{}", user_line("hi"), false, rig.sessions)
+    let _ = cp_run(rig, 60, fn(method : String, id : String, params : base_codec::Json) -> String {
+      if field(params, "threadId") != "thr-old" { return said(method, id) }
+      if method == "thread/resume" {
+        if how == "stopped as it opened" { host_runtime::cancel(first.stop) }
+        return "{\"id\":" + id + ",\"result\":{\"thread\":{\"id\":\"thr-old\",\"path\":\"\"}}}"
+      }
+      if method == "mcpServerStatus/list" {
+        if how == "its tools failed twice" { return "{\"id\":" + id + ",\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"failed\"}]}}" }
+        host_runtime::cancel(first.stop)
+      }
+      if method == "thread/unsubscribe" && rig.account.draining.load() == 1 { return "" }
+      said(method, id)
+    }, fn(n : Int) -> Unit {
+      // (another chat at work there, so it is kept)
+      if n == 2 { rig.give("chat:b", "b-1", "") }
+      if n == 10 { debug_assert(rig.box.send(first), "given") }
+      if n == 30 {
+        debug_assert(rig.end_of("a-1").is_some() && rig.end_of("b-1").is_none(), how + ": ended, the other goes on")
+        rig.account.draining.store(1)
+      }
+      if n == 40 {
+        let next = cp_rig()
+        next.account.follows(rig.account)
+        debug_assert(next.account.held_before("thr-old"), how + ": the next app-server knows it is still loaded")
+        let gone = rig.asks("thread/unsubscribe")
+        debug_assert(gone.length() > 0 && field(gone[gone.length() - 1].1, "threadId") == "thr-old", how + ": asked to let go of it")
+        rig.out.push("{\"id\":" + gone[gone.length() - 1].0 + ",\"result\":{}}")
+      }
+      if n == 45 {
+        let next = cp_rig()
+        next.account.follows(rig.account)
+        debug_assert(!next.account.held_before("thr-old"), how + ": free once it answered")
+      }
+    })
   }
 }
 
@@ -418,7 +489,7 @@ test "patience: a thread opened too late is let go, never given to a newer turn"
 
 test "patience: only the code of a spent account ends a turn at once" (w : World) {
   station_sys::set_world(w)
-  for info in ["\"rateLimitExceeded\"", "\"other\"", "{\"responseTooManyFailedAttempts\":{\"httpStatusCode\":429}}"] {
+  for info in ["\"rateLimitExceeded\"", "\"other\"", "{\"responseTooManyFailedAttempts\":{\"httpStatusCode\":429}}", "{\"rateLimitExceeded\":{\"httpStatusCode\":429}}", "{\"other\":{\"usageLimitExceeded\":true}}"] {
     let rig = cp_rig()
     rig.give("chat:a", "a-1", "")
     let _ = cp_run(rig, 300, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
@@ -426,14 +497,16 @@ test "patience: only the code of a spent account ends a turn at once" (w : World
     })
     debug_assert(rig.end_of("a-1").is_none(), info + " is left to Codex")
   }
-  let rig = cp_rig()
-  rig.give("chat:a", "a-1", "")
-  let result = cp_run(rig, 300, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
-    if n == 10 { rig.out.push(cp_error("\"usageLimitExceeded\"", "You've hit your usage limit.")) }
-  })
-  debug_assert(rig.asks("turn/interrupt").length() == 1, "interrupted at the first one")
-  debug_assert(rig.end_of("a-1") is Some((_, RateLimit)) && rig.ms >= 130_000L && rig.ms < 140_000L, "ended once it had 120 s to confirm, at " + rig.ms.to_string())
-  debug_assert(result.is_err(), "an app-server that does not confirm it is let go")
+  for info in ["\"usageLimitExceeded\"", "{\"usageLimitExceeded\":{\"resetsAt\":1}}"] {
+    let rig = cp_rig()
+    rig.give("chat:a", "a-1", "")
+    let result = cp_run(rig, 300, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
+      if n == 10 { rig.out.push(cp_error(info, "You've hit your usage limit.")) }
+    })
+    debug_assert(rig.asks("turn/interrupt").length() == 1, info + ": interrupted at the first one")
+    debug_assert(rig.end_of("a-1") is Some((_, RateLimit)) && rig.ms >= 130_000L && rig.ms < 140_000L, info + ": ended once it had 120 s to confirm, at " + rig.ms.to_string())
+    debug_assert(result.is_err(), info + ": an app-server that does not confirm it is let go")
+  }
 }
 
 test "patience: a lost connection is waited on by time, output starting it anew" (w : World) {
@@ -549,7 +622,7 @@ test "patience: a turn taken up from another process is asked after before it is
   }
   let rig = cp_rig()
   let _ = cp_run(rig, 5000, answer, fn(n : Int) -> Unit {
-    if n == 3000 { debug_assert(rig.end_of("a-1").is_none() && rig.asks("thread/read").length() == 3, "at work there: left running"); status = "idle" }
+    if n == 3000 { debug_assert(rig.end_of("a-1").is_none() && rig.asks("thread/read").length() == 4, "at work there: left running"); status = "idle" }
   }, run=taken(rig))
   debug_assert(rig.end_of("a-1") is Some((_, Silent)), "no more at work: ended")
   let mute = cp_rig()
@@ -700,8 +773,16 @@ test "patience: 重试 takes a turn given up on up again, what was held handed i
     fail_input(owner, "s1", newest)
     // (held for another reason: as before)
     match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Err((409, _)) => (); _ => panic("held for another reason") }
-    debug_assert(db.exec("UPDATE entries SET notice='{\"key\":\"station.notice.startUnanswered\"}' WHERE thread=1 AND n=1").is_ok(), "its notice")
+    owner.failover.given_up.set("s1", newest)
+    // (taken up, and failed before its prompt was written: it takes it up again)
     match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((c, why)) => panic("refused: " + c.to_string() + " " + why) }
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    debug_assert(bpr_launched(told).length() == 1, "taken up once")
+    let first = match owner.active.get("s1") { Some(r) => r.turn; None => panic("no first turn") }
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", first, Some("codex could not start"), owner.data, 2900L, 2900L, fail_kind=TurnFailKind::Model)
+    debug_assert(!owner.active.contains("s1") && held_unanswered(owner, "s1"), "failed, what waits is held still")
+    let about = match db.first("SELECT about_thread,about_n FROM turns WHERE id=?1", [base_codec::json_str(first)]) { Ok(Some(r)) => "{\"thread\":" + int_column(r, "about_thread").to_string() + ",\"seq\":" + int_column(r, "about_n").to_string() + "}"; _ => panic("no notice") }
+    match retry_failed(w, s, engine, db, owner, "s1", about) { Ok(_) => (); Err((c, why)) => panic("refused: " + c.to_string() + " " + why) }
     bpr_answered(w, s, engine, db, owner, Ok(""))
     let launched = bpr_launched(told)
     debug_assert(launched.length() == 1 && launched[0].contains(station_drivers::GO_ON_AFTER_FAILED) && !launched[0].contains("still there?"), "taken up again: " + launched.join("|"))
@@ -714,4 +795,90 @@ test "patience: 重试 takes a turn given up on up again, what was held handed i
     debug_assert(pt_deliver(db, owner, "s1", [], started, 3200L).is_ok() && started.length() == 0, "in the turn under way")
     match run.input.try_recv() { Ok(Some(line)) => debug_assert(line.contains("still there?"), line); _ => panic("not handed") }
   })
+}
+
+test "patience: a compaction by hand does not hand on what is held with a turn given up on" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("patience-compact")
+  let db = hr_open_db(dir)
+  let owner = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let key = "chat:held"
+  dreg_seed_base(db, key, "t1")
+  owner.active.set(key, Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), steerable: false, opening: false, queue: steer_queue("codex") })
+  dreg_insert_incoming(db, key, false, 100, "still there?", 2000L)
+  let started : Array[String] = []
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t1", Some("Codex did not answer turn/start"), dir, 2200L, 2200L, fail_kind=TurnFailKind::Unanswered)
+  owner.active.set(key, Running::{ ..r2_make_run("cc1", "c1", ["cc1"]), steerable: false, opening: true, compact: true, queue: steer_queue("codex") })
+  debug_assert(handle_turn_written(db, owner, key, "c1", 2300L).is_ok(), "its command written")
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "c1", None, dir, 2400L, 2400L)
+  debug_assert(!owner.active.contains(key), "compacted")
+  debug_assert(pt_deliver(db, owner, key, [], started, 2500L).is_ok() && started.length() == 0, "nothing starts by itself")
+  dreg_insert_incoming(db, key, false, 130, "go on then", 2600L)
+  debug_assert(pt_deliver(db, owner, key, [], started, 2700L).is_ok() && started.length() == 1, "handed as they say more")
+  debug_assert(started[0].split("still there?").length() == 2 && started[0].split("go on then").length() == 2, "both, once: " + started[0])
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "patience: a change of its run goes on with nothing by itself where Codex did not say its turn stopped" (w : World) {
+  station_sys::set_world(w)
+  for how in ["switch", "afresh", "stop", "switch heard", "afresh heard"] {
+    let dir = fo_temp("patience-unheard-" + how.replace(" ", "-"))
+    let db = hr_open_db(dir)
+    let owner = wt_test_owner(dir)
+    let engine = r2_test_engine(dir, owner.events)
+    let key = "chat:held"
+    dreg_seed_base(db, key, "t1")
+    debug_assert(db.run("UPDATE sessions SET runtime_session_id='thr-1' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "its thread")
+    owner.active.set(key, Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), steerable: false, opening: false, queue: steer_queue("codex") })
+    dreg_insert_incoming(db, key, false, 100, "still there?", 2000L)
+    owner.stopping.set(key, "t1")
+    if how.starts_with("switch") { owner.switching.set(key, "t1") }
+    if how.starts_with("afresh") { owner.clearing.set(key, ("t1", true)) }
+    let stopped : Array[String] = []
+    let kind = if how.ends_with("heard") { TurnFailKind::Other } else { TurnFailKind::Unanswered }
+    let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t1", Some("agent stopped"), dir, 2200L, 2200L, fail_kind=kind, on_stopping=fn(r : Running) -> Unit { stopped.push(r.turn) })
+    if how == "stop" || kind is Other {
+      debug_assert(stopped == ["t1"] && !held_unanswered(owner, key), how + ": stopped")
+    } else {
+      debug_assert(stopped.length() == 0 && held_unanswered(owner, key), how + ": what waits is held")
+      debug_assert(cp_notices(db, key, "station.notice.startUnanswered") == 1, how + ": its chat told why")
+      debug_assert(!owner.stopping.contains(key) && !owner.switching.contains(key) && !owner.clearing.contains(key), how + ": nothing left of it")
+      debug_assert(owner.afresh_pending.contains(key) == (how == "afresh"), how + ": afresh once it goes on")
+    }
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "patience: an app-server that says nothing at all is ended with every turn on it, one that says anything is kept" (w : World) {
+  station_sys::set_world(w)
+  for speaks in [false, true] {
+    let rig = cp_rig()
+    let said = cp_threads()
+    let mut hung = false
+    rig.give("chat:a", "a-1", "")
+    let result = cp_run(rig, 300, fn(method : String, id : String, _ : base_codec::Json) -> String { if hung { "" } else { said(method, id) } }, fn(n : Int) -> Unit {
+      if n == 10 { hung = true; rig.give("chat:b", "b-1", "") }
+      if n == 125 { debug_assert(rig.end_of("b-1").is_none() && rig.asks("thread/loaded/list").length() == 0, "it has 120 s to open") }
+      if n == 200 { rig.give("chat:c", "c-1", "") }
+      if n == 240 {
+        debug_assert(rig.end_of("b-1") is Some((_, OpenTimeout)) && rig.asks("thread/loaded/list").length() == 1, "asked for a sign of life as it did not")
+        debug_assert(rig.end_of("a-1").is_none(), "the turn beside it left alone meanwhile")
+        if speaks { rig.out.push(cp_item("item/started", "thr-1", "turn-" + rig.asks("turn/start")[0].0, "commandExecution", "it")) }
+      }
+    })
+    if speaks {
+      debug_assert(result.is_ok() && rig.end_of("a-1").is_none() && rig.end_of("c-1").is_none(), "kept")
+    } else {
+      debug_assert(result.is_err() && rig.ms < 260_000L, "ended 120 s after it was asked, at " + rig.ms.to_string())
+      codex_actor_cleanup(rig.account, rig.state, result=result)
+      for r in rdl_drain_requests(rig.sessions) { match r { Ended(_, turn, why, kind) => rig.ended.push((turn, why, kind)); _ => () } }
+      debug_assert(rig.end_of("a-1") is Some((_, Exited)), "the turn at work ends with it")
+      debug_assert(rig.end_of("c-1") is Some((_, OpenTimeout)), "the one still opening starts again on another")
+    }
+  }
 }

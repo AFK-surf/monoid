@@ -969,10 +969,6 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "letters" {
     // (a thread's letters kept in their own log: `#event`'s `letters`)
     self.letters_told(st, data)
-  } else if name == "letter-count" {
-    // (a thread's letters counted anew: the open chat says how many, `with_chat_cc`)
-    let th = j_int(data, "id")
-    if self.has_open_chat_sub_for_thread(st, th) { self.refresh_open_chat_subs(st, th) }
   } else if name == "move" {
     // (what moves to another station changed: read again where shown, `#event`'s `move`)
     self.moves_again(st)

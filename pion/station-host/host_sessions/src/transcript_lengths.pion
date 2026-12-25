@@ -416,7 +416,7 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
         trimmed_idle,
         fn() -> Option[Bool] { self.wake.recv() },
         fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
-        on_idle=fn() -> Unit { held.clear() },
+        on_idle=fn() -> Unit { held.clear(); match db_opt { Some(db) => db.rest(); None => () } },
       )
       trimmed_idle = idle
       let ok = got.is_some()

@@ -16,7 +16,9 @@ pub let KEPT_MOST : Int = 256
 /// `ReadConn::attach` in station-host): a page cache of 16 MiB (SQLite's default is 2 MiB; the writer keeps 32 MiB) and
 /// temporary b-trees (a `DISTINCT`, an `ORDER BY` with no index, `IN (SELECT ...)`) in memory, not in a file.
 /// The cache is a ceiling filled only as pages are read, so the most it holds is 16 MiB a read connection. The Pion
-/// station keeps at most 4 lane connections (fast `clamp(cores - 1, 1, 2)` + slow 1 or 2): 4 x 16 MiB = 64 MiB. The Node
+/// station's lanes are at most 4 of them (fast `clamp(cores - 1, 1, 2)` + slow 1 or 2): 4 x 16 MiB = 64 MiB; its other
+/// long-lived readers open so too, and each connection holds its own parsed schema besides (about 4 MiB), so one its
+/// thread leaves idle lets both go (`Db::rest`). The Node
 /// station keeps one in each `stillfail-pion --data` reader, of 8 + 2 x `STILLFAIL_READERS` (2 unless set: read/pool.ts
 /// lines) = 12: 12 x 16 MiB = 192 MiB. Either is far under the 20 GiB a station's memory may reach.
 pub let READ_CONN_PRAGMAS : String = "PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY;"
@@ -1505,6 +1507,21 @@ pub fn memory_highwater(reset~ : Bool = false) -> Int64 {
 pub fn Db::release_memory(self : Db) -> Unit {
   if self.closed { return }
   let _ = self.raw.release_memory()
+}
+
+/// `release_memory` for a connection its thread leaves idle: its kept statements and its parsed schema go too
+/// (`sqlite_ffi::Db::rest`), which each connection holds for itself and which is most of what an idle one costs. It
+/// stays open: `query_only`, its stop word, its waits and what is kept by `conn_token` or `data_version` stand as they
+/// were, and its next statement reads the schema again (tens of ms on a store of many triggers, as opening it anew).
+/// Only the pages where it is in a transaction, a cursor steps on it, a budget is armed or its stop was said.
+pub fn Db::rest(self : Db) -> Unit {
+  if self.closed { return }
+  if self.iter_depth > 0 || self.armed || self.stop_said() || !self.raw.autocommit() {
+    self.release_memory()
+    return
+  }
+  self.kept.drop_all()
+  let _ = self.raw.rest()
 }
 
 /// What `has_column` kept let go (a backup replacing the schema whole, or the connection closing).

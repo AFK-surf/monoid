@@ -987,7 +987,7 @@ let CLAUDE_SIGNED_TUNED : ImmArray[Int] = [2, 5]
 // CLI's model and thinking level are set in its running process (agy.ts `retune`): not its own.
 // The station's variables for its agents (config.json `agentEnv`, `agent_env`) are part of it: a process started with
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
-fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false, cmft_mounts~ : Array[String] = [], mcp_mounts~ : Array[String] = []) -> String {
+fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false, cmft_mounts~ : Array[String] = [], mcp_mounts~ : Array[String] = [], agy_cap~ : Option[String] = None) -> String {
   let fields : Array[base_codec::Json] = []
   let own = if kind is Mar { ["profile","runtime","cwd"] } else if kind is Agy || kind is Devin || kind is Grok || kind is Vibe { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
@@ -1014,6 +1014,10 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
   if norm_mounts.length() > 0 {
     fields.push(base_codec::json_obj([("mcpMounts", station_common::json_str_arr(norm_mounts))]))
   }
+  // (the context cap Antigravity CLI started with, its chat's own or its account's default, where it has one: changed
+  // while a turn ran, the next turn starts a new process, lifecycle.ts `configure`, hub.ts `profilesChanged`. Claude
+  // Code's is `claude_tuned`'s; Codex takes its cap thread by thread, the Monoid Agent Runtime as it is retuned)
+  match agy_cap { Some(n) => fields.push(base_codec::json_obj([("context",base_codec::json_str(n))])); None => () }
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
@@ -1029,7 +1033,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     None => ""
   }
   let profile_id = text_column(row,"profile")
-  let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key),mcp_mounts=mcp_mounts)
+  let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key),mcp_mounts=mcp_mounts,agy_cap=if spec.runtime is Agy { spec.env_var("AGY_CLI_AUTO_COMPACT_OVERRIDE") } else { None })
   let signature = if spec.runtime is Acp { base_signature + generic_acp_digest(spec,profile_id) } else { base_signature }
   let tuned = claude_tuned(spec)
   let signed = signed_as(signature,tuned)
