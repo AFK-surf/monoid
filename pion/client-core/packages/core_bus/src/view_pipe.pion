@@ -9,10 +9,11 @@
 
 import "json"
 
-/// Whether topic `name`'s value is such a struct (`connectCandidates` of the Hub is told as JSON).
+/// Whether topic `name`'s value is such a struct (`connectCandidates` of the Hub, and the `null` of a `connect`
+/// that is none, are told as JSON).
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload" || name == "usage" || name == "usageRecap" || name == "stationMove" ||
-  name == "connectCandidates" || name == "wsRecords"
+  name == "connectCandidates" || name == "wsRecords" || name == "connects" || name == "connect"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -34,6 +35,8 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ConnectCandidates(v) => ("connectCandidates", json::to_string(v))
     TypedView::WsRecords(v) => ("wsRecords", json::to_string(v))
     TypedView::StationRecords(v) => ("stationRecords", json::to_string(v))
+    TypedView::Connects(v) => ("connects", json::to_string(v))
+    TypedView::Connect(v) => ("connect", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -54,6 +57,8 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "connectCandidates" => read_as(text, fn(v : TypedConnectCandidatesView) -> TypedView { TypedView::ConnectCandidates(v) }, unread)
     "wsRecords" => read_as(text, fn(v : TypedWsRecordsView) -> TypedView { TypedView::WsRecords(v) }, unread)
     "stationRecords" => read_as(text, fn(v : TypedStationRecordsView) -> TypedView { TypedView::StationRecords(v) }, unread)
+    "connects" => read_as(text, fn(v : TypedConnectsView) -> TypedView { TypedView::Connects(v) }, unread)
+    "connect" => read_as(text, fn(v : TypedConnectView) -> TypedView { TypedView::Connect(v) }, unread)
     _ => None
   }
 }

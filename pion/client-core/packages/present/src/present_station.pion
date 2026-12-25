@@ -467,17 +467,22 @@ fn ps_pool_name(share : base_codec::Json) -> String {
   }
 }
 
-/// The station a copy's host is, by name, else the first eight of its id ("": not a copy).
-fn ps_copy_host(p : base_codec::Json, by_id : Array[StationInfo]) -> String {
+/// What a station the list has not (gone, or another workspace's) is called: another station, never its id; "" for none.
+pub fn unlisted_station_name(id : String, lang : String) -> String {
+  if id == "" { "" } else { i18n::tr(lang, "core-logic.activity.remote.another") }
+}
+
+/// The station a copy's host is, by name, else as another station, never by its id ("": not a copy).
+fn ps_copy_host(p : base_codec::Json, by_id : Array[StationInfo], lang : String) -> String {
   let host = match cj_string(cj_at(p, "share"), "host") { Some(h) => h; None => return "" }
   if host == "" { return "" }
   for s in by_id {
     if s.id == host { return s.name }
   }
-  if host.length() > 8 { host.slice(0, 8) } else { host }
+  unlisted_station_name(host, lang)
 }
 
-fn ps_availability(s : StationInfo, p : base_codec::Json, by_id : Array[StationInfo]) -> (Bool, String) {
+fn ps_availability(s : StationInfo, p : base_codec::Json, by_id : Array[StationInfo], lang : String) -> (Bool, String) {
   let share = if cj_is_obj(cj_at(p, "share")) { cj_at(p, "share") } else { base_codec::Json::Null }
   let borrowed = cj_string(share, "role") == Some("user") && cj_string(cj_at(p, "access"), "kind") == Some("subscription")
   // (a pool's copy: its station's word on its host, which is in no station list here)
@@ -502,7 +507,7 @@ fn ps_availability(s : StationInfo, p : base_codec::Json, by_id : Array[StationI
   let away = if s.online && borrowed { host_id } else { s.id }
   let away_name = match find(away) {
     Some(h) => h.name
-    None => if away.length() > 8 { away.slice(0, 8) } else { away }
+    None => unlisted_station_name(away, lang)
   }
   (s.online && host_up, away_name)
 }
@@ -617,8 +622,8 @@ pub fn station_profile_summary(shown : base_codec::Json, s : StationInfo, by_id 
       }
     }
     let serves = profile_serves(p, ws, s.joined)
-    let (reachable, away) = ps_availability(s, p, by_id)
-    let (state, look) = ps_state_of(reachable && !cj_false(p, "enabled") && serves, away, ps_copy_host(p, by_id), p, serves, lang)
+    let (reachable, away) = ps_availability(s, p, by_id, lang)
+    let (state, look) = ps_state_of(reachable && !cj_false(p, "enabled") && serves, away, ps_copy_host(p, by_id, lang), p, serves, lang)
     match state {
       base_codec::Json::Null => ()
       _ => states.set(id, state)

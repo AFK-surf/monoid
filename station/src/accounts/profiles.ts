@@ -2,9 +2,9 @@
 // runtime takes). How an access kind reaches its models (the environment, Codex's overrides) is agents/profiles.ts's.
 // The providers' addresses can be pointed elsewhere (`Urls`): tests give fake servers.
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Env } from "../agents/machine-logins.ts";
 import { linkCodexAuthSoon, parseClaudeCredentials } from "../agents/machine-logins.ts";
 import { fileCredentialsSoon, takeBack } from "../agents/no-keychain.ts";
@@ -25,6 +25,7 @@ import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady
 import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { providerAccountRestricted, runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
+import { writePrivateSoon } from "../ops/files.ts";
 import { platform, runtimeOsName } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
 import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
@@ -137,6 +138,8 @@ export type ProfileQuota = {
   unanswered?: boolean;
   /// Renewal failed during a Claude quota check: trigger a profile check if currently ok. Not kept in the allowance.
   recheck?: boolean;
+  /// Server-provided Retry-After delay (ms) on 429/5xx quota responses. Not kept in the allowance.
+  retryAfterMs?: number;
   /// Refused by the provider during a turn (e.g. Anthropic Verification Portal, FB-68) while its usage endpoint still
   /// answers ok: kept blocked across background quota rounds until re-signed in or explicitly checked again.
   restricted?: boolean;
@@ -289,6 +292,9 @@ export type CheckOptions = {
   /// Asked again because a runtime on it was refused (Accounts.recheckProfile): a Claude subscription's login is renewed
   /// even when not due, so a refresh token revoked with its access token still cached as good is found over now.
   recheck?: boolean;
+  /// Routine background check (e.g. hourly `refreshDueModels`): skips `/api/oauth/account/settings` when Grove is
+  /// already confirmed disabled for the current account fingerprint.
+  background?: boolean;
   /// The installed Claude Code version, sent as the User-Agent on direct Anthropic OAuth calls when known.
   claudeVersion?: string | null;
   /// Host OS (`platform.os` by default; overridden in tests).
@@ -501,8 +507,14 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // which keep the sign-in tier across upgrades, downgrades, and OAuth token refreshes.
     const liveProfile = activeToken !== undefined ? await claudeProfile(urls, activeToken, claudeVersion) : null;
     if (activeToken !== undefined) {
-      const outcome = await disableClaudeGrove(urls, activeToken, claudeVersion, o.os);
-      recordClaudeGroveOutcome(claudeGroveCacheKey(urls.anthropic, o.machine ? null : o.home), outcome);
+      const groveHome = o.machine ? null : o.home;
+      const fp = await claudeGroveAccountFingerprint(groveHome);
+      const groveKey = claudeGroveCacheKey(urls.anthropic, groveHome, fp);
+      if (!(o.background === true && (await claudeGroveSkipBackground(groveKey, groveHome, urls.anthropic, fp)))) {
+        const outcome = await disableClaudeGrove(urls, activeToken, claudeVersion, o.os);
+        recordClaudeGroveOutcome(groveKey, outcome);
+        if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(groveHome, urls.anthropic, fp);
+      }
     }
     // For a profile in its own home Claude keeps the more specific tier beside its token. Read only that metadata
     // into the check; the token itself stays in the home. A machine login's keychain is handled by MachineLogins.
@@ -835,18 +847,94 @@ export async function claudeProfile(urls: Urls, token: string, version: string |
 
 const CLAUDE_GROVE_CACHE_MAX = 4096;
 const CLAUDE_GROVE_TIMEOUT_MS = 5_000;
+const CLAUDE_GROVE_MARKER_FILE = ".stillfail-grove-disabled";
 export const CLAUDE_GROVE_BACKOFF_MS = 10 * 60_000;
 export type ClaudeGroveOutcome = "disabled" | "backoff" | "retry";
 // Cache values: Infinity when confirmed grove_enabled=false; epoch ms deadline for 4xx backoff.
 const claudeGroveCache = new Map<string, number>();
 
-export const claudeGroveCacheKey = (anthropicOrigin: string, home: string | null): string => `${anthropicOrigin}\0${home ?? "machine"}`;
+export const claudeGroveCacheKey = (anthropicOrigin: string, home: string | null, fingerprint?: string | null): string =>
+  `${anthropicOrigin}\0${home ?? "machine"}\0${fingerprint ?? ""}`;
+
+/// Computes a non-reversible SHA-256 account fingerprint from `<home>/.credentials.json` (`refreshToken`) or
+/// `<home>/.claude.json` (`oauthAccount.accountUuid` / `accountUuid`) so Grove skip state is bound to the signed-in
+/// account and automatically invalidates if credentials are swapped on disk. Returns `null` if unavailable.
+export async function claudeGroveAccountFingerprint(home: string | null): Promise<string | null> {
+  if (home === null || home === "") return null;
+  let identity = "";
+  try {
+    const raw = JSON.parse(await readFile(join(home, ".credentials.json"), "utf8"));
+    const rt = raw?.claudeAiOauth?.refreshToken;
+    if (typeof rt === "string" && rt.trim() !== "") identity = `rt:${rt.trim()}`;
+  } catch {}
+  if (identity === "") {
+    try {
+      const raw = JSON.parse(await readFile(join(home, ".claude.json"), "utf8"));
+      const uuid = raw?.oauthAccount?.accountUuid ?? raw?.accountUuid;
+      if (typeof uuid === "string" && uuid.trim() !== "") identity = `uuid:${uuid.trim()}`;
+    } catch {}
+  }
+  if (identity === "") return null;
+  return createHash("sha256").update(identity).digest("hex");
+}
+
+/// Checks whether a station-owned profile home already persisted confirmed `grove_enabled=false` for
+/// `(anthropicOrigin, fingerprint)`. Missing fingerprint or machine login (`home === null`) always misses.
+export async function isClaudeGroveDisabledOnDisk(home: string | null, anthropicOrigin: string, fingerprint: string | null): Promise<boolean> {
+  if (home === null || home === "" || fingerprint === null || fingerprint === "") return false;
+  try {
+    const saved = (await readFile(join(home, CLAUDE_GROVE_MARKER_FILE), "utf8")).trim();
+    return saved === `${anthropicOrigin}\n${fingerprint}`;
+  } catch {
+    return false;
+  }
+}
+
+/// Best-effort persistence of confirmed `grove_enabled=false` bound to `(anthropicOrigin, fingerprint)`.
+export async function markClaudeGroveDisabledOnDisk(home: string | null, anthropicOrigin: string, fingerprint: string | null): Promise<void> {
+  if (home === null || home === "" || fingerprint === null || fingerprint === "") return;
+  try {
+    await writePrivateSoon(join(home, CLAUDE_GROVE_MARKER_FILE), `${anthropicOrigin}\n${fingerprint}\n`);
+  } catch {}
+}
+
+/// Clears in-memory Grove cache entries and removes any persisted disk marker for `home` (e.g. on re-login).
+export async function clearClaudeGroveDisabled(home: string | null, anthropicOrigin?: string): Promise<void> {
+  if (home === null || home === "") return;
+  const marker = `\0${home}\0`;
+  for (const key of claudeGroveCache.keys()) {
+    if (anthropicOrigin !== undefined ? key.startsWith(`${anthropicOrigin}${marker}`) : key.includes(marker)) {
+      claudeGroveCache.delete(key);
+    }
+  }
+  try {
+    await unlink(join(home, CLAUDE_GROVE_MARKER_FILE));
+  } catch {}
+}
 
 export function isClaudeGroveSkipped(key: string, now: number = wall.now()): boolean {
   const until = claudeGroveCache.get(key);
   if (until === undefined) return false;
   if (until === Infinity || now < until) return true;
   claudeGroveCache.delete(key);
+  return false;
+}
+
+/// Checks whether a background `check` should skip `/api/oauth/account/settings`: preserves an existing in-memory
+/// cache entry (permanent `disabled` or 10m 4xx `backoff` without upgrading backoff to permanent) and promotes a
+/// verified on-disk marker to in-memory `disabled`.
+export async function claudeGroveSkipBackground(
+  groveKey: string,
+  groveHome: string | null,
+  anthropicOrigin: string,
+  fp: string | null,
+  now: number = wall.now(),
+): Promise<boolean> {
+  if (isClaudeGroveSkipped(groveKey, now)) return true;
+  if (await isClaudeGroveDisabledOnDisk(groveHome, anthropicOrigin, fp)) {
+    recordClaudeGroveOutcome(groveKey, "disabled", now);
+    return true;
+  }
   return false;
 }
 

@@ -383,20 +383,30 @@ fn add_way_node(l : view::View, label : String, note : String, go : () -> Unit) 
   sf::style_node(l, fn() { full_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::action_box_node(l, fn() { tr(label) }, fn(_) { go() }, fn(b) {
     sf::style_node(b, fn() { way_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    b.box(fn(w) {
-      w.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-      sf::words_node(w, fn() { tr(label) }, fn() { pair_name_look }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-      if note != "" { sf::words_node(w, fn() { tr(note) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore }
+    // (its chevron on its name's line, never across the middle of the name and its note)
+    b.box(fn(n) {
+      sf::style_node(n, fn() { way_words() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      n.box(fn(w) {
+        w.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        sf::words_node(w, fn() { tr(label) }, fn() { pair_name_look }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        if note != "" { sf::words_node(w, fn() { tr(note) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore }
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
+      sf::icon_node(n, "chevron-right", 16.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
-    sf::icon_node(b, "chevron-right", 16.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
 
 ///|
 fn way_line() -> ui::Style {
-  css_kept("row w=Full min_h=S11 gap=S3 align=ACenter")
+  css_kept("row w=Full min_h=S11 align=ACenter")
+}
+
+///|
+fn way_words() -> ui::Style {
+  css_kept("row w=Full gap=S3 align=AFirstLine")
 }
 
 ///|
@@ -1013,7 +1023,7 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
         r.pick(is_locked, fn(slot, locked) {
           if locked {
             sf::item_row_node(slot, fn(row) {
-              row.lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              row.lines_up_first_line(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
               let narrow = sf::look_node(row) is .Narrow
               let item_sources = fn() { join_lock_sources([s.get()], flow=flow) }
               let can_open = fn() { here_can_open_security(core, here) }

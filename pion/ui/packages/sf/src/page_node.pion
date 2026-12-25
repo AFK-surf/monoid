@@ -108,31 +108,36 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
 
 ///|
 /// `v` pressed as presses_node's is, and held: `held` once a finger or the pointer has been down on it `held_ms`
-/// without leaving it (a row's menu), `down` as one goes down on it (where, in the window: its Drag), `up` as it is let
-/// go however it ends (after `press` where it is pressed).
+/// without leaving it (a row's menu), `down` as one goes down on it (where, in the window: its Drag), `up` once, as its
+/// press ends however it does (after `press` where it is pressed): let go, called off, or a finger's drag begun before
+/// `held`, which presses nothing any more. Once `held`, a drag ends nothing: what it asked for may yet come.
 pub fn presses_held_node(v : view::View, press : () -> Unit, held_ms : Double, held : (view::Drag) -> Unit, down? : (view::Drag) -> Unit, up? : () -> Unit) -> Unit {
   let down = match down { Some(x) => x, None => fn(_) { } }
   let up = match up { Some(x) => x, None => fn() { } }
 
   v.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/controls/page_node.pion@ui").on_press(press) |> ignore
   let on_it = fn(d : view::Drag) { v.finger_target(d.wx, d.wy) }
-  v.gesture(ui::touch_slop(), press=fn(d) { down(d) }, tap=fn(d) {
+  let pressing = signals::ref_new(false)
+  let was_held = signals::ref_new(false)
+  let ended = fn() { if pressing.v { pressing.v = false; up() } }
+  v.gesture(ui::touch_slop(), press=fn(d) { pressing.v = true; was_held.v = false; down(d) }, tap=fn(d) {
     if on_it(d) {
       press()
     }
-    up()
-  }, hold=(held_ms, held), drag=fn(d) {
+    ended()
+  }, hold=(held_ms, fn(d) { was_held.v = true; held(d) }), drag=fn(d) {
     match d.kind {
       view::DragIs::Up => {
         if ui::pointing() is .Mouse && on_it(d) {
           press()
         }
-        up()
+        ended()
       }
       // (called off: taken by what scrolls under it, say)
-      // (called off: taken by what scrolls under it, say)
-      view::DragIs::Off => up()
-      _ => ()
+      view::DragIs::Off => ended()
+      // (a drag begun: a mouse's is still a press as it is let go on it)
+      view::DragIs::Down => if !(ui::pointing() is .Mouse) && !was_held.v { ended() }
+      view::DragIs::Moved => ()
     }
   })
   |> ignore

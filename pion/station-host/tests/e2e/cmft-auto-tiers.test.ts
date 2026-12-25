@@ -100,13 +100,13 @@ class FakeComma {
 }
 
 // A Jev decision endpoint (`/systemone`, decisions_engine.pion): the tier's question answered by what each thread's
-// message says, some after a delay.
+// message says, or held behind an explicit gate until the test releases it.
 class FakeDecider {
   server: Server;
   base = "";
-  tierAsks: { text: string; at: number; answeredAt?: number }[] = [];
-  answer: (text: string) => { tier: string; delayMs: number };
-  constructor(answer: (text: string) => { tier: string; delayMs: number }) {
+  tierAsks: { text: string; at: number; answeredAt?: number; release: () => void }[] = [];
+  answer: (text: string) => { tier: string; hold?: boolean };
+  constructor(answer: (text: string) => { tier: string; hold?: boolean }) {
     this.answer = answer;
     this.server = createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -115,13 +115,18 @@ class FakeDecider {
         res.setHeader("content-type", "application/json");
         if (req.url !== "/systemone") return void res.writeHead(404).end("{}");
         const all = Buffer.concat(chunks).toString("utf8");
-        const ask: { text: string; at: number; answeredAt?: number } = { text: all, at: Date.now() };
-        this.tierAsks.push(ask);
-        const { tier, delayMs } = this.answer(all);
+        const { tier, hold } = this.answer(all);
         const p = (t: string) => (t === tier ? 0.9 : 0.05);
-        const reply = () => (ask.answeredAt = Date.now(), res.end(JSON.stringify({ answers: { tier: { type: "choice", probabilities: { high: p("high"), low: p("low"), medium: p("medium") } } } })));
-        if (delayMs > 0) setTimeout(reply, delayMs);
-        else reply();
+        let done = false;
+        const reply = () => {
+          if (done) return;
+          done = true;
+          ask.answeredAt = Date.now();
+          if (!res.writableEnded) res.end(JSON.stringify({ answers: { tier: { type: "choice", probabilities: { high: p("high"), low: p("low"), medium: p("medium") } } } }));
+        };
+        const ask: { text: string; at: number; answeredAt?: number; release: () => void } = { text: all, at: Date.now(), release: reply };
+        this.tierAsks.push(ask);
+        if (!hold) reply();
       });
     });
   }
@@ -191,8 +196,8 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
   chmodSync(join(fakeBin, "claude"), 0o755);
   const comma = new FakeComma();
   await comma.start();
-  // (the chat "slow" is answered after the deadline; every other by what it asks)
-  const decider = new FakeDecider((text) => text.includes("SLOW") ? { tier: "high", delayMs: 6000 } : { tier: text.includes("design") ? "high" : "low", delayMs: 0 });
+  // (a "SLOW" chat's answer is held behind a gate until the test releases it; every other answers immediately)
+  const decider = new FakeDecider((text) => text.includes("SLOW") ? { tier: "high", hold: true } : { tier: text.includes("design") ? "high" : "low" });
   await decider.start();
   // (a profile whose Jev the station verified, as its check keeps it: decisions_engine.pion `decision_fingerprint`)
   const dec = { id: "p-dec", name: "Decider", runtime: "codex", runtimes: ["codex"], home: join(dir, "dec-home"), env: { JEV_API_KEY: "jk-test", TYPESAFE_BASE_URL: decider.base }, models: ["decider-mini"] };
@@ -261,6 +266,7 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     const late = await waitFor("t2's first turn", () => ran().find((t) => t.prompt.includes("SLOW")), 30_000);
     assert.equal(late.model, "claude-sonnet-4-5", "on medium");
     assert.ok(late.at - asked.at >= 3_500, `held till its deadline: ${late.at - asked.at} ms`);
+    asked.release();
     await waitFor("t2's late answer", () => asked.answeredAt, 10_000);
     assert.ok(late.at < asked.answeredAt!, "let go at its deadline, before the answer came");
     await new Promise((r) => setTimeout(r, 500));
@@ -278,6 +284,7 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     const t4 = await waitFor("t4's first turn", () => ran().find((t) => t.prompt.includes("plan the migration") || t.prompt.includes("use haiku")), 30_000);
     assert.equal(t4.model, "claude-haiku-4-5", "on the model it named");
     assert.ok(t4.at < t4ask.at + 4_000, `let go by the frame, before its deadline would: ${t4.at - t4ask.at} ms`);
+    t4ask.release();
     await waitFor("t4's late answer", () => t4ask.answeredAt, 10_000);
     await new Promise((r) => setTimeout(r, 500));
     const r4 = row("channel:c:cm:cmft:worker:t4");
@@ -293,6 +300,7 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     assert.equal(t3.model, "claude-haiku-4-5");
     assert.equal(decider.tierAsks.filter((a) => a.text.includes("something else")).length, 0, "a model Cue names is not second-guessed");
   } finally {
+    for (const ask of decider.tierAsks) ask.release();
     host.kill("SIGTERM");
     await new Promise((r) => host.once("exit", r));
     comma.socket?.destroy();

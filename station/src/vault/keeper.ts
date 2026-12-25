@@ -48,6 +48,7 @@ export type KeeperDeps = {
 } };
 
 import { hostAllowed } from "../secret-run/host.ts";
+import { PLAIN } from "./plain.ts";
 export { hostAllowed };
 
 /// The value a grant's secret is used as: a token's value, a login's password, an SSH key's private key, a file's
@@ -454,6 +455,12 @@ export class Keeper {
     const grant = { v: 1, ws: request.ws, request: request.id, vault: request.vault, item: request.item, mode: request.mode, hosts: d.hosts, scope: d.scope, exp: now + (d.timeout?.seconds ?? LASTS[d.scope]), ...(d.timeout ? { timeout: d.timeout } : {}), secret: "", at: now } as unknown as Grant;
     this.#hold({ request: { ...request, status: "granted" }, grant, secret, uses: 0 });
     return null;
+  }
+
+  /// The plain library kept under `from` in `ws` stands under `to` now, its rows too: what is held of it goes along,
+  /// before anything here is held against those rows.
+  libraryMoved(ws: string, from: string, to: string) {
+    for (const h of this.#held.values()) if (h.request.ws === ws && h.request.vault === PLAIN && h.request.owner === from) h.request.owner = to;
   }
 
   /// A grant kept from before a restart, given back.

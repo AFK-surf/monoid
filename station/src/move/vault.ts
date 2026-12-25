@@ -12,6 +12,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Refused } from "../mesh/bus.ts";
+import { LibraryRefused } from "../vault/plain-accounts.ts";
+import type { PlainAccounts } from "../vault/plain-accounts.ts";
 import type { PlainItem } from "../vault/plain.ts";
 import type { Item, ItemState, Module } from "./module.ts";
 
@@ -24,7 +26,8 @@ export type VaultDeps = {
   data: string;
   /// The owners with secrets of `ws` here (at most a plan's).
   owners: (ws: string) => string[];
-  plain: { items(ws: string, owner: string): PlainItem[]; item(ws: string, id: string): PlainItem | null; put(i: PlainItem): void; forget(ws: string, id: string): void };
+  /// `accounts`: whose each library is (vault/plain-accounts.ts); none where it is not told apart.
+  plain: { accounts?: Pick<PlainAccounts, "said" | "arrived">; items(ws: string, owner: string): PlainItem[]; item(ws: string, id: string): PlainItem | null; put(i: PlainItem): void; forget(ws: string, id: string): void };
   vaults: {
     vaults(ws: string): Json[]; vault(ws: string, id: string): Json | null; items(ws: string, vault: string): Json[]; item(ws: string, vault: string, id: string): Json | null;
     putVault(v: Json): void; putItem(i: Json): void; forgetItem(ws: string, vault: string, id: string): void; forgetVault(ws: string, id: string): void;
@@ -74,7 +77,7 @@ export class VaultModule implements Module {
   async move(item: Item, to: string): Promise<void> {
     const { owner, ws } = this.#of(item);
     const plain = this.#d.plain.items(ws, owner);
-    for (let i = 0; i < plain.length || i === 0; i += PAGE) await this.#d.ask(to, { method: "move.vault.put", workspace: ws, ws, owner, plain: plain.slice(i, i + PAGE) });
+    for (let i = 0; i < plain.length || i === 0; i += PAGE) await this.#d.ask(to, { method: "move.vault.put", workspace: ws, ws, owner, ...this.#d.plain.accounts?.said(ws, owner), plain: plain.slice(i, i + PAGE) });
     const ownedVaults = this.#d.vaults.vaults(ws).filter((x) => x?.owner === owner);
     for (const v of ownedVaults) {
       const items = this.#d.vaults.items(ws, v.id);
@@ -131,15 +134,24 @@ export class VaultModule implements Module {
     const ws = typeof request.ws === "string" ? request.ws : "";
     const owner = typeof request.owner === "string" ? request.owner : "";
     if (ws === "" || owner === "") throw new Refused("no owner named");
+    const page = (Array.isArray(request.plain) ? request.plain : []).slice(0, PAGE) as PlainItem[];
+    // (the name its account's library stands under here, which may be another than there; refused before anything is kept)
+    let name = owner;
+    try {
+      if (request.method === "move.vault.put" && page.length > 0) name = this.#d.plain.accounts?.arrived(ws, owner, request) ?? owner;
+    } catch (e) {
+      throw e instanceof LibraryRefused ? new Refused(e.message) : e;
+    }
     const key = `${ws}\u0000${owner}`;
     const put = (this.#put[key] ??= { plain: [], vaults: [], items: [] });
     if (request.method === "move.vault.put") {
-      for (const i of (Array.isArray(request.plain) ? request.plain : []).slice(0, PAGE) as PlainItem[]) {
+      for (const i of page) {
         if (i?.ws !== ws || i.owner !== owner) continue;
         const had = this.#d.plain.item(ws, i.id);
-        if (had !== null && had.version >= i.version) continue;
+        // (one of another library here is never written over)
+        if (had !== null && (had.owner !== name || had.version >= i.version)) continue;
         if (had === null && !put.plain.includes(i.id)) put.plain.push(i.id);
-        this.#d.plain.put(i);
+        this.#d.plain.put({ ...i, owner: name });
       }
       const v = request.vault;
       if (v !== undefined && v?.ws === ws && v.owner === owner) {

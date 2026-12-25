@@ -723,7 +723,7 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     assert.ok(request && request.vault === PLAIN && request.owner === "bob@x.com" && request.box === "");
     assert.deepEqual(secrets.pending(ws, null, { sub: "carol", email: "carol@x.com" }), [], "only its owner sees it");
     assert.match(secrets.grantPlain(ws, null, "carol@x.com", { request: request.id, scope: "once" })!, /owner decides/);
-    assert.equal(secrets.grantPlain(ws, null, bob.email, { request: request.id, scope: "once" }), null);
+    assert.equal(secrets.grantPlain(ws, null, "bob@x.com", { request: request.id, scope: "once" }), null);
     await asked;
     assert.match(notified.at(-1)![1], /^Granted: 「GitHub」, grant r_/);
     const held = secrets.held("s1")[0]!;
@@ -734,7 +734,7 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     const again = secrets.ask("s1", { item: "GitHub", reason: "again" });
     await new Promise((r) => setImmediate(r));
     const [second] = secrets.pending(ws, null, bob);
-    assert.equal(secrets.denyPlain(ws, bob.email, { request: second!.id }), null);
+    assert.equal(secrets.denyPlain(ws, "bob@x.com", { request: second!.id }), null);
     await again;
     assert.match(notified.at(-1)![1], /refused/);
     const uses = await secrets.uses(ws, null, PLAIN, bob);
@@ -747,9 +747,9 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     await new Promise((r) => setImmediate(r));
     const [pending] = secrets.pending(ws, null, bob);
     lock = world().state;
-    assert.match(secrets.grantPlain(ws, lock, bob.email, { request: pending!.id, scope: "once" })!, /moved into the encrypted vault/);
-    assert.equal(vaultRefusalCode("vault_refused", secrets.grantPlain(ws, lock, bob.email, { request: pending!.id, scope: "once" })!)?.key, "station.refused.vault.nowEncrypted");
-    assert.equal(secrets.denyPlain(ws, bob.email, { request: pending!.id }), null);
+    assert.match(secrets.grantPlain(ws, lock, "bob@x.com", { request: pending!.id, scope: "once" })!, /moved into the encrypted vault/);
+    assert.equal(vaultRefusalCode("vault_refused", secrets.grantPlain(ws, lock, "bob@x.com", { request: pending!.id, scope: "once" })!)?.key, "station.refused.vault.nowEncrypted");
+    assert.equal(secrets.denyPlain(ws, "bob@x.com", { request: pending!.id }), null);
     await third;
   } finally {
     rmSync(dir, { recursive: true, force: true });

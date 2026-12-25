@@ -372,7 +372,8 @@ fn pt_quota_of(v : Option[codec::Json]) -> Option[core_bus::TypedQuota] {
   if !ct_is_obj(v) { return Option::None }
   let rows = settings::items(v, "windows")
   let windows : Array[core_bus::TypedQuotaWindow] = Array::with_capacity(rows.length())
-  for row in rows { windows.push(pt_quota_window_of(row)) }
+  // (a window that does not say what is left is not known: left out, never read as one with none left)
+  for row in rows { if ct_opt_i64(Some(row), "left") is Some(_) { windows.push(pt_quota_window_of(row)) } }
   Some(core_bus::TypedQuota::{
     credits: pt_quota_credits_of(settings::field(v, "credits")),
     plan: ct_opt_text(v, "plan"),
@@ -425,7 +426,8 @@ pub fn profile_quota_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfil
   if !ct_is_obj(v) { return Option::None }
   let rows = settings::items(v, "windows")
   let windows : Array[core_bus::TypedPickQuotaWindow] = Array::with_capacity(rows.length())
-  for row in rows { windows.push(quota_window_of(row)) }
+  // (a window that does not say what is left is not known: left out, never read as one with none left)
+  for row in rows { if ct_opt_i64(Some(row), "left") is Some(_) { windows.push(quota_window_of(row)) } }
   Some(core_bus::TypedProfileQuota::{
     state: settings::text(v, "state"),
     windows: windows.take_imm(),

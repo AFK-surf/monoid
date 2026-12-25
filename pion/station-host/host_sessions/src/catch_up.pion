@@ -1,0 +1,119 @@
+// What waited in the store as the station began to serve (`Request::Serving`), given a small step a round of the actor's
+// loop, so that what people ask meanwhile is answered between two steps, never behind every chat that waits.
+//
+// Every full pass of `deliver_pending` is such a step while this is on. It reads what waits anew, in the same order as
+// ever, judges it anew (nothing an account said is kept from one step to the next: `PassStatus`), and stops between two
+// chats once its time is up. A chat looked at and left (held, moving, its account full) is passed over by the next steps,
+// but not one with something new in it since (`mark`), nor one in the queue of a full account, whose place there comes
+// before a later chat's. Each step looks at one chat never looked at before at least, however long that takes, so there
+// are never more steps than chats that waited. Nothing is kept on disk: what was not given is still in the store as it
+// waits, and the next process begins again with it.
+//
+// Waits that are over (`fire_due_waiting`) come after what waits in the store, as they always did, but for a store that
+// cannot be read now.
+
+/// The time a step gives chats, and never less than reading what waits took it.
+let CATCH_UP_STEP_MS : Int64 = 100L
+// timer: a retry with a backoff. What waits could not be read.
+let CATCH_UP_RETRY_MS : Int64 = 500L
+
+struct CatchUp {
+  mut on : Bool
+  // Each chat a step looked at, and what waited in it then.
+  looked : Map[String, String]
+  // A full pass was asked for besides the steps, maybe for a chat they pass over, or a chat could not be begun: a whole
+  // pass is made as the steps end.
+  mut again : Bool
+  // The step the actor's loop makes of itself, asked for by nobody.
+  mut own : Bool
+  mut passing : Bool
+  mut unread : Bool
+  mut due_mono_ms : Int64
+}
+
+/// One step: from when it gives and how long it may, and whether it looked at a chat never looked at before.
+struct CatchUpStep {
+  began : Int64
+  mut read : Bool
+  mut until : Int64
+  mut fresh : Bool
+  mut stopped : Bool
+}
+
+enum CatchUpTake {
+  Look
+  Pass
+  Stop
+}
+
+fn CatchUp::new() -> CatchUp {
+  CatchUp::{ on: false, looked: Map::new(), again: false, own: false, passing: false, unread: false, due_mono_ms: 0L }
+}
+
+fn CatchUp::begin(self : CatchUp, now : Int64) -> Unit {
+  self.on = true
+  self.looked.clear()
+  self.again = false
+  self.unread = false
+  self.due_mono_ms = now
+}
+
+/// How long the actor's loop may wait for the next step: -1 with none to make.
+fn CatchUp::delay(self : CatchUp, now : Int64) -> Int64 {
+  if !self.on && !self.again { return -1L }
+  if self.due_mono_ms > now { self.due_mono_ms - now } else { 0L }
+}
+
+/// Whether the waits that are over stay behind what waits in the store.
+fn CatchUp::before_waits(self : CatchUp) -> Bool { self.on && !self.unread }
+
+/// The step now due, or the whole pass after the last of them, made by `pass` (`deliver_pending`).
+fn CatchUp::go_on(self : CatchUp, pass : () -> Result[Unit, String]) -> Result[Unit, String] {
+  if self.on { self.own = true } else { self.again = false }
+  let r = pass()
+  self.own = false
+  r
+}
+
+/// A full pass (`give`), whoever asks for it: a step while this is on, else the whole of it.
+fn CatchUp::within(self : CatchUp, clock : () -> Int64, give : (Option[CatchUpStep]) -> Result[Unit, String]) -> Result[Unit, String] {
+  if !self.on { return give(None) }
+  if !self.own || self.passing { self.again = true }
+  // (one asked for by what a step does: after the steps)
+  if self.passing { return Ok(()) }
+  self.passing = true
+  let began = clock()
+  let step = CatchUpStep::{ began, read: false, until: began, fresh: false, stopped: false }
+  let r = give(Some(step))
+  self.passing = false
+  self.unread = !step.read
+  self.due_mono_ms = clock() + (if step.read { 0L } else { CATCH_UP_RETRY_MS })
+  if step.read {
+    if r is Err(_) {
+      // (the chat that could not be begun was looked at; the others are still to be)
+      self.again = true
+    } else if !step.stopped {
+      self.on = false
+      self.looked.clear()
+    }
+  }
+  r
+}
+
+/// What waits was read: the step gives from now on.
+fn CatchUpStep::was_read(self : CatchUpStep, now : Int64) -> Unit {
+  let took = now - self.began
+  self.read = true
+  self.until = now + (if took > CATCH_UP_STEP_MS { took } else { CATCH_UP_STEP_MS })
+}
+
+/// Whether `step` looks at chat `key` now: `mark` is what waits in it, `queued` that it has a place in its account's
+/// queue.
+fn CatchUp::take(self : CatchUp, step : CatchUpStep, key : String, mark : String, queued : Bool, now : Int64) -> CatchUpTake {
+  let seen = self.looked.get(key)
+  if seen == Some(mark) && !queued { return CatchUpTake::Pass }
+  if step.fresh && now >= step.until { step.stopped = true; return CatchUpTake::Stop }
+  if seen.is_none() { step.fresh = true }
+  self.looked.set(key, mark)
+  CatchUpTake::Look
+}

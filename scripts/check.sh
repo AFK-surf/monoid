@@ -587,6 +587,30 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/agents-paths\.ts$|^test/agents-paths\.test\.ts$'; then
     step "AGENTS.md check's own test" node --test test/agents-paths.test.ts
   fi
+  # Every test file has something that runs it, or a reason beside its name. Any change may take its runner away.
+  step --inline "every test file has a runner" node scripts/orphan-tests.ts
+  if [ $tests_ran = 0 ] && touches '^scripts/orphan-tests\.ts$|^test/orphan-tests\.test\.ts$'; then
+    step --inline "every test file has a runner: the check's own test" node --test test/orphan-tests.test.ts
+  fi
+  # Tests of a script or of sources read as text: Node or Python stdlib alone, no package install.
+  if touches '^pion/station-host/tests/run-node-http-blackbox(\.test)?\.mjs$|^pion/station-host/tests/e2e/blackbox-http-|^pion/station-host/e2e/blackbox-suites\.json$'; then
+    step --inline "the Pion station's black-box runner's own test" node --test pion/station-host/tests/run-node-http-blackbox.test.mjs
+  fi
+  if touches '^pion/station-host/(host_connects/src/chrome_screen_mic_hook\.pion|tests/browser_mic\.test\.mjs)$'; then
+    step --inline "the browser microphone's page hook" node --test pion/station-host/tests/browser_mic.test.mjs
+  fi
+  if touches '^client/i18n/catalog/.*/station\.refused\.json$|^pion/client-core/(packages/i18n/src/catalog_gen|test/refusal-matcher-fragments\.test\.mjs$)|^scripts/gen-pion-i18n\.mjs$'; then
+    step --inline "a station refusal's words are taken by no other matcher" node --test pion/client-core/test/refusal-matcher-fragments.test.mjs
+  fi
+  if touches '^station/src/api/routes/changed\.ts$|^pion/client-core/(packages/sync/src/sync_scheduler\.pion|test/parity-b6c1-sync\.test\.mjs)$'; then
+    step --inline "what the core asks of a station's changed rows" node --test pion/client-core/test/parity-b6c1-sync.test.mjs
+  fi
+  if touches '^pion/app/scripts/(bench-android\.sh|test_bench_android\.py)$'; then
+    step --inline "Android bench script's own test" python3 pion/app/scripts/test_bench_android.py
+  fi
+  if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
+    step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
+  fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
@@ -612,6 +636,7 @@ if part ts; then
   # The Helper a person's programs share is replaced only by a newer version (scripts/helper-version.ts).
   if [ -n "${range:-}" ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/|^scripts/native\.ts$'; then step --inline "still.fail Helper: a change raises its version" node scripts/helper-version.ts "$range"; fi
   if [ $tests_ran = 0 ] && touches '^scripts/(helper-version|native)\.ts$|^test/helper-version\.test\.ts$|^station/native/helper/Info\.plist$'; then step --inline "still.fail Helper version guard test" node --test test/helper-version.test.ts; fi
+  if [ $tests_ran = 0 ] && touches '^scripts/helper-tests\.ts$|^test/helper-tests\.test\.ts$'; then step --inline "still.fail Helper tests' reader test" node --test test/helper-tests.test.ts; fi
   # The features not yet everyone's are one registry, the core's and the app's alike, each read where it decides and
   # none read once gone (shared/features.ts): any change may add or leave a branch on one.
   step --inline "features: one registry, no dead switch or branch left" node scripts/features-check.ts
@@ -699,6 +724,9 @@ if part ts; then
   # The Pion station's closed loop (G3) a merge check where what it runs changed, and pionc's CAS kept job by job.
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main|macos-pion-cache)\.yml$|^\.github/actions/pion-cas/'; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/((check|plan|with-timeout)\.sh|pipeline-closure\.rb)$|^test/station-ci-plan\.test\.ts$|^\.github/(workflows/pipeline\.yml$|actions/(natives|node|pion-cas|setup|setup-native-linux)/)'; then
+    step "CI: which changes to CI run the station's tests" node --test test/station-ci-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^pion/station-host/tests/ci-tap-suites\.(json|mjs)$|^test/pion-station-main-suites\.test\.ts$|^\.github/workflows/pion-station-main\.yml$'; then
     step "CI: Pion station test suites" node --test test/pion-station-main-suites.test.ts

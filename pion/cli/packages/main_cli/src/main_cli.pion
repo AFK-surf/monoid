@@ -1,7 +1,7 @@
 ///| `stillfail`: what the command does on every platform once it is known whose station it is for. `bin/stillfail` (Unix)
 ///| and `bin/stillfail.cmd` (Windows; `bin/stillfail.ps1` for a caller of its own) hand it every command but those that
 ///| move or remove the release they run from. Most commands are another program's: the launcher's (`status`,
-///| `station …`, `lock …`, `heap`, `start`), the Pion station's or Node's (`worktree`), Node's admin CLI (`admin`),
+///| `station …`, `lock …`, `heap`, `start`), the Pion station's or Node's (`worktree`, `admin`),
 ///| Windows' screen service. This says which, with which arguments and environment (`plan`, no IO of its own), and hands
 ///| over to it (`become`). `update` and `replace --restore` become the installer the launcher names (`install.pion`), a
 ///| replacement is done here (`replace.pion`), and on Windows a screen service is installed with the rights it asks for.
@@ -363,15 +363,19 @@ pub fn worktree_args(args : Array[String], windows : Bool) -> Option[Array[Strin
   None
 }
 
-fn worktree(m : Machine, app : String, rest : Array[String]) -> Plan {
+fn station_pion(m : Machine, app : String) -> String {
   let given = (m.env)("STILLFAIL_STATION_PION")
-  let pion = if given.length() > 0 {
+  if given.length() > 0 {
     given
   } else if m.windows {
     app + "\\station\\stillfail-station-pion.exe"
   } else {
     app + "/station/stillfail-station-pion"
   }
+}
+
+fn worktree(m : Machine, app : String, rest : Array[String]) -> Plan {
+  let pion = station_pion(m, app)
   if (m.env)("STILLFAIL_STATION_ENGINE") != "node" && (m.may_run)(pion) {
     let argv = [pion, "worktree"]
     argv.extend(rest)
@@ -388,20 +392,28 @@ fn worktree(m : Machine, app : String, rest : Array[String]) -> Plan {
   Plan::Say("stillfail worktree: neither " + pion + " nor Node with station entry in " + app + sep + "station is available; reinstall still.fail", 1)
 }
 
-/// Node's admin CLI (station/admin-cli.js in a release, bin/admin-cli.ts in a clone), told the data as STILLFAIL_DATA
-/// and the command's name as STILLFAIL_CMD; a --data of the person's own, after it, wins.
+/// The Pion station's admin CLI, whichever engine serves; where there is no Pion station (a clone), Node's, which says the
+/// same (station/admin-cli.js, bin/admin-cli.ts). Told the data as STILLFAIL_DATA and the command's name as STILLFAIL_CMD;
+/// a --data of the person's own wins.
 fn admin(m : Machine, app : String, data : String, name : String, rest : Array[String]) -> Plan {
   let given = (m.env)("STILLFAIL_CMD")
   let cmd = if given.length() > 0 { given } else { name }
+  let told = [("STILLFAIL_CMD", cmd), ("STILLFAIL_DATA", data)]
+  let pion = station_pion(m, app)
+  if (m.may_run)(pion) {
+    let argv = [pion, "admin"]
+    argv.extend(rest)
+    return Plan::Run(argv, told)
+  }
   let node = node_of(m, app)
   let entry = first_there(m, app, ["station/admin-cli.js", "bin/admin-cli.ts"])
   if node.length() > 0 && entry.length() > 0 {
     let argv = [node, entry]
     argv.extend(rest)
-    return Plan::Run(argv, [("STILLFAIL_CMD", cmd), ("STILLFAIL_DATA", data)])
+    return Plan::Run(argv, told)
   }
   let sep = if m.windows { "\\" } else { "/" }
-  Plan::Say("stillfail admin: no Node with admin-cli in " + app + sep + "station or " + app + sep + "bin; update (" + cmd + " update) or reinstall still.fail", 1)
+  Plan::Say("stillfail admin: neither " + pion + " nor Node with admin-cli in " + app + sep + "station or " + app + sep + "bin is available; update (" + cmd + " update) or reinstall still.fail", 1)
 }
 
 /// The string a JSON object's own `key` holds, never one of an object within it ("": none). No escape is read: what is

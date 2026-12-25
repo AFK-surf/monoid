@@ -63,11 +63,11 @@ test "hub candidates: a new connect's route its runtimes in order, the chosen ru
 
 test "hub candidates: a redacted Hub summary says no way of a session, nor what it runs" {
   let shown = hub_connect_shown(store::station_part_parsed("{\"connectId\":\"bot\",\"kind\":\"slack\"}"), "zh")
-  for key in ["modeText", "modeShort", "modeLabel", "modeSentence", "runtimeText", "runText"] {
-    hub_must(j_str(shown, key) == "", key + " said")
+  for said in [shown.mode_text, shown.mode_short, shown.mode_label, shown.mode_sentence, shown.runtime_text, shown.run_text] {
+    hub_must(said == "", said + " said")
   }
   let told = hub_connect_shown(store::station_part_parsed("{\"connectId\":\"bot\",\"kind\":\"slack\",\"mode\":\"multi-session\"}"), "zh")
-  hub_must(j_str(told, "modeLabel") != "", "its way said")
+  hub_must(told.mode_label != "", "its way said")
 }
 
 test "hub candidates: a Hub connect's model control, its route's models every runtime of each, no account, saved through the Hub" {

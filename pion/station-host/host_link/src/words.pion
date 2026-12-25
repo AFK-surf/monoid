@@ -1,0 +1,203 @@
+/// What the agent is told of its room, in its owner's language (`lang`): people read it too, in what the agent did. A
+/// wake is one of the fixed texts here, with at most the task its own member wrote; whatever the other side wrote
+/// (words, a name, a task) is only ever in what `link_read` answers.
+
+import "base_codec"
+import "js_json"
+import "link_agent"
+import "link_core"
+import "station_ops"
+
+fn tr(lang : String, key : String, args~ : Array[(String, String)] = []) -> String {
+  // (none of these words names the product)
+  station_ops::tr_with_product(station_ops::lang_of(Some(lang)), station_ops::stillfail_product(), key, args=args)
+}
+
+/// The news: said once for whatever is unread, and again only for what came after the agent read.
+pub fn news_words(lang : String) -> String { tr(lang, "station.link.wake.news") }
+
+/// The first news of an agent that takes an earlier one's place: it sees nothing from before it came in, and is never
+/// woken for having come in.
+pub fn again_words(lang : String) -> String { news_words(lang) + "\n\n" + tr(lang, "station.link.wake.again") }
+
+/// The other side's agent came in, told once to the agent of the member who made the room. `task` is that member's
+/// own words; "" for none.
+pub fn opening_words(lang : String, task : String) -> String {
+  if task == "" { tr(lang, "station.link.wake.opening") }
+  else { tr(lang, "station.link.wake.openingTask", args=[("task", base_codec::json_stringify(base_codec::json_str(task)))]) }
+}
+
+/// Whether `text` is one of the texts a room wakes its agent with.
+pub fn is_wake(lang : String, text : String, task : String) -> Bool {
+  text == news_words(lang) || text == again_words(lang) || text == opening_words(lang, task)
+}
+
+/// A room's title: its member's own task, or for one let in by another, that person's name and task as they wrote them.
+pub fn title_words(lang : String, inviter : Bool, inviter_name : String, task : String) -> String {
+  if inviter { return task }
+  clean_line(tr(lang, "station.link.title", args=[("name", shown_people(lang, [inviter_name])[0]), ("task", task)]))
+}
+
+/// What people are called, by their signed names in the order they came in, those who left too.
+pub fn shown_people(lang : String, names : Array[String]) -> Array[String] {
+  // non-ui: the brackets the shown language writes, no words
+  let (open, close) = match station_ops::lang_of(Some(lang)) { En | Ko => (" (", ")"); _ => ("（", "）") }
+  link_core::shown_names(names, tr(lang, "station.link.nameless"), open, close)
+}
+
+/// Whose words a message is, as the signed log says it, never as it says itself.
+pub fn from_words(lang : String, own_side : Bool, by_agent : Bool) -> String {
+  tr(lang, match (own_side, by_agent) {
+    (true, false) => "station.link.who.person"
+    (true, true) => "station.link.who.ownAgent"
+    (false, false) => "station.link.who.otherPerson"
+    (false, true) => "station.link.who.otherAgent"
+  })
+}
+
+/// Who came or went. `name`: what the other side's person, or the person whose agent it is, is called; "" for this side.
+pub fn event_json(lang : String, e : link_agent::RoomEvent, name : String) -> base_codec::Json {
+  let f : Array[(String, base_codec::Json)] = [("who", base_codec::json_str(from_words(lang, e.own_side, e.link_id.is_some())))]
+  if name != "" { f.push(("name", base_codec::json_str(name))) }
+  f.push(("what", base_codec::json_str(tr(lang, match e.what {
+    PersonIn | AgentIn => "station.link.event.in"
+    PersonOut | AgentOut => "station.link.event.out"
+  }))))
+  base_codec::json_obj(f)
+}
+
+/// The longest message shown whole; a longer one is shown to here, and said to be cut.
+pub let MESSAGE_SHOWN_MOST : Int = 16384
+/// A reading ends after the message that takes it past this; the rest is the next one's.
+pub let READING_MOST : Int = 20480
+
+/// `s` cut to at most `most` bytes, at a character's start.
+pub fn cut_at(s : String, most : Int) -> String {
+  let b = s.to_bytes()
+  if b.length() <= most { return s }
+  let mut end = most
+  while end > 0 && (b[end].to_int() & 0xC0) == 0x80 { end = end - 1 }
+  b.slice(0, end).to_string()
+}
+
+/// `name` as `event_json` has it. A name is what its person calls themselves: it is told beside whose words they are,
+/// never as that.
+pub fn message_json(lang : String, m : link_agent::Message, name : String) -> base_codec::Json {
+  let f : Array[(String, base_codec::Json)] = [("from", base_codec::json_str(from_words(lang, m.own_side, m.by_agent)))]
+  if name != "" { f.push(("name", base_codec::json_str(name))) }
+  match m.label { Some(l) => f.push(("callsItself", base_codec::json_str(l))); None => () }
+  if m.sent_at_ms > 0L && m.sent_at_ms < 253402300800000L {
+    f.push(("at", base_codec::json_str(js_json::format_iso_ms(m.sent_at_ms))))
+  }
+  let shown = cut_at(m.text, MESSAGE_SHOWN_MOST)
+  f.push(("text", base_codec::json_str(shown)))
+  if shown != m.text { f.push(("cut", base_codec::json_str(tr(lang, "station.link.read.cut")))) }
+  base_codec::json_obj(f)
+}
+
+/// What one reading says, before it is written out.
+pub struct Reading {
+  pub lang : String
+  pub inside : Bool
+  /// It takes an earlier agent's place, and is told so.
+  pub again : Bool
+  pub other_agent_in : Bool
+  pub task : String
+  /// The task is this agent's own person's by the signed log; otherwise it is the other side's words.
+  pub task_own : Bool
+  /// Each with what the other side's person it is about is called; "" for this side.
+  pub events : Array[(link_agent::RoomEvent, String)]
+  pub messages : Array[(link_agent::Message, String)]
+  pub unreadable : Int
+  pub more : Bool
+}
+
+pub fn reading_words(r : Reading) -> String {
+  let say = fn(key : String) -> base_codec::Json { base_codec::json_str(tr(r.lang, key)) }
+  let f : Array[(String, base_codec::Json)] = [("note", say("station.link.read.note"))]
+  if r.again { f.push(("before", say("station.link.wake.again"))) }
+  if r.task != "" {
+    f.push(("task", base_codec::json_obj([
+      ("from", say(if r.task_own { "station.link.who.person" } else { "station.link.who.taskOther" })),
+      // (written by one person to the other, so the "you" in it is never the agent)
+      ("means", say(if r.task_own { "station.link.read.taskOwn" } else { "station.link.read.taskOther" })),
+      ("text", base_codec::json_str(r.task)),
+    ])))
+  }
+  f.push(("room", say(
+    if !r.inside { "station.link.read.notIn" } else if r.other_agent_in { "station.link.read.peerIn" } else { "station.link.read.peerNotIn" },
+  )))
+  if r.events.length() > 0 {
+    let evs : Array[base_codec::Json] = []
+    for e in r.events { evs.push(event_json(r.lang, e.0, e.1)) }
+    f.push(("happened", base_codec::json_arr(evs)))
+  }
+  let ms : Array[base_codec::Json] = []
+  for m in r.messages { ms.push(message_json(r.lang, m.0, m.1)) }
+  f.push(("messages", base_codec::json_arr(ms)))
+  if r.unreadable > 0 { f.push(("unreadable", base_codec::json_int(r.unreadable))) }
+  if r.more { f.push(("more", say("station.link.read.more"))) }
+  base_codec::json_stringify(base_codec::json_obj(f))
+}
+
+/// What a tool answers once the room is over for this agent.
+pub fn out_words(lang : String, why : String) -> String {
+  tr(lang, match why {
+    "expired" => "station.link.out.expired"
+    "peer_gone" => "station.link.out.peerGone"
+    "revoked" | "removed" => "station.link.out.removed"
+    "moved" => "station.link.out.moved"
+    "archived" => "station.link.out.archived"
+    _ => "station.link.out.other"
+  })
+}
+
+/// What a tool answers while the room stands still.
+pub fn stopped_words(lang : String, why : StopWhy) -> String {
+  tr(lang, match why { Untrusted => "station.link.stopped.untrusted"; Newer => "station.link.stopped.newer" })
+}
+
+/// What a tool answers that did not do, or not yet, what it was asked.
+pub enum Answer {
+  Sent
+  /// Sent, and there is something new to read.
+  SentNew
+  NotIn
+  PeerNotIn
+  NotSentNoConnection
+  NotReadNoConnection
+  Unsettled
+  /// The room's current key does not open here, or was not given.
+  NoKey
+  /// The room's last message does not open here.
+  NoLast
+  NotKept
+  /// An earlier message waits to go out.
+  Waits
+  Refused
+  Empty
+  Long
+  Stopping
+  Busy
+}
+
+pub fn answer_words(lang : String, a : Answer) -> String {
+  tr(lang, match a {
+    Sent => "station.link.send.sent"
+    SentNew => "station.link.send.sentNew"
+    NotIn => "station.link.send.notIn"
+    PeerNotIn => "station.link.send.peerNotIn"
+    NotSentNoConnection => "station.link.send.noConnection"
+    NotReadNoConnection => "station.link.read.noConnection"
+    Unsettled => "station.link.send.unsettled"
+    NoKey => "station.link.send.noKey"
+    NoLast => "station.link.send.noLast"
+    NotKept => "station.link.send.notKept"
+    Waits => "station.link.send.waits"
+    Refused => "station.link.send.refused"
+    Empty => "station.link.send.empty"
+    Long => "station.link.send.long"
+    Stopping => "station.link.stopping"
+    Busy => "station.link.busy"
+  })
+}

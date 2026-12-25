@@ -235,6 +235,7 @@ fn claude_profile_live(w : World, stop : host_runtime::CancelToken, data : Strin
 let CLAUDE_GROVE_CACHE_MAX : Int = 4096
 let CLAUDE_GROVE_TIMEOUT_MS : Int = 5000
 let CLAUDE_GROVE_BACKOFF_MS : Int64 = 600000L
+let CLAUDE_GROVE_MARKER_FILE : String = ".stillfail-grove-disabled"
 
 enum ClaudeGroveOutcome {
   GroveDisabled
@@ -245,8 +246,67 @@ enum ClaudeGroveOutcome {
 // 0L = confirmed disabled permanently in-process; > 0L = monotonic ms deadline for 4xx backoff.
 let CLAUDE_GROVE_CACHE : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
-fn claude_grove_cache_key(origin : String, home : String) -> String {
-  origin + "\n" + (if home == "" { "machine" } else { home })
+fn claude_grove_cache_key(origin : String, home : String, fingerprint~ : String = "") -> String {
+  origin + "\n" + (if home == "" { "machine" } else { home }) + "\n" + fingerprint
+}
+
+// Computes a non-reversible SHA-256 account fingerprint from `<home>/.credentials.json` (`refreshToken`) or
+// `<home>/.claude.json` (`oauthAccount.accountUuid` / `accountUuid`) so Grove skip state is bound to the signed-in
+// account and automatically invalidates if credentials are swapped on disk. Returns "" if unavailable.
+fn claude_grove_account_fingerprint(w : World, home : String) -> String {
+  if home == "" { return "" }
+  let mut identity = ""
+  match disk_json(w, home + "/.credentials.json") {
+    Ok(c) => {
+      let rt = field(prop(c, "claudeAiOauth"), "refreshToken").trim().to_string()
+      if rt != "" { identity = "rt:" + rt }
+    }
+    Err(_) => ()
+  }
+  if identity == "" {
+    match disk_json(w, home + "/.claude.json") {
+      Ok(c) => {
+        let u1 = field(prop(c, "oauthAccount"), "accountUuid").trim().to_string()
+        let u = if u1 != "" { u1 } else { field(c, "accountUuid").trim().to_string() }
+        if u != "" { identity = "uuid:" + u }
+      }
+      Err(_) => ()
+    }
+  }
+  if identity == "" { return "" }
+  crypto::sha256_hex(identity.to_bytes())
+}
+
+// Checks whether a station-owned profile home persisted confirmed `grove_enabled=false` for `(origin, fingerprint)`.
+// Missing fingerprint or machine login (`home == ""`) always misses.
+fn claude_grove_is_disabled_on_disk(home : String, origin : String, fingerprint : String) -> Bool {
+  if home == "" || fingerprint == "" { return false }
+  match station_sys::read_file_strict(home + "/" + CLAUDE_GROVE_MARKER_FILE) {
+    Ok(b) => b.to_string().trim().to_string() == origin + "\n" + fingerprint
+    Err(_) => false
+  }
+}
+
+fn claude_grove_mark_disabled_on_disk(home : String, origin : String, fingerprint : String) -> Unit {
+  if home == "" || fingerprint == "" { return }
+  let _ = station_sys::write_file_atomic(
+    home + "/" + CLAUDE_GROVE_MARKER_FILE,
+    (origin + "\n" + fingerprint + "\n").to_bytes(),
+    mode=384,
+  )
+}
+
+fn claude_grove_clear_for_home(home : String) -> Unit {
+  if home == "" { return }
+  let needle = "\n" + home + "\n"
+  CLAUDE_GROVE_CACHE.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    let drop : Array[String] = []
+    for k in m.keys() {
+      if k.contains(needle) { drop.push(k) }
+    }
+    for k in drop { let _ = m.remove(k) }
+  })
+  let _ = (station_jobs::sys_fs().remove_file)(home + "/" + CLAUDE_GROVE_MARKER_FILE)
 }
 
 fn claude_grove_is_skipped(key : String, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Bool {
@@ -260,6 +320,24 @@ fn claude_grove_is_skipped(key : String, now_mono_ms : Int64 = clock_monotonic_u
     }
   })
   skipped
+}
+
+// Checks whether a background check should skip `/api/oauth/account/settings`: preserves an existing in-memory cache
+// entry (permanent disabled or 10m 4xx backoff without upgrading backoff to permanent) and promotes a verified on-disk
+// marker to in-memory disabled.
+fn claude_grove_skip_background(
+  grove_key : String,
+  grove_home : String,
+  origin : String,
+  grove_fp : String,
+  now_mono_ms : Int64 = clock_monotonic_us() / 1000L,
+) -> Bool {
+  if claude_grove_is_skipped(grove_key, now_mono_ms) { return true }
+  if claude_grove_is_disabled_on_disk(grove_home, origin, grove_fp) {
+    claude_grove_record(grove_key, GroveDisabled, now_mono_ms)
+    return true
+  }
+  false
 }
 
 fn claude_grove_record(key : String, outcome : ClaudeGroveOutcome, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Unit {
@@ -640,7 +718,7 @@ fn drain_probe_child(
 }
 
 // `claude auth status` for config directory `home` (profiles.ts): whether it says it is signed in, its email,
-// subscriptionType, and rateLimitTier (Ok(None): it did not answer as it does; Err: pool egress refused before spawn).
+// subscriptionType, and rateLimitTier (Ok(None): cancelled; Err: pre-spawn refusal or failure logged with redacted diagnostics).
 fn claude_auth_status(
   w : World,
   stop : host_runtime::CancelToken,
@@ -667,24 +745,96 @@ fn claude_auth_status(
   }
   let run_argv = pool_cgroup_prepare_spawn(w, ["claude","auth","status"], env, unset)?
   let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:unset}
-  let child = match proc::child_spawn(w,run_argv,options) { Ok(c) => c; Err(_) => return Ok(None) }
-  proc::child_close_stdin(w,child)
-  let text = StringBuilder::new()
-  let deadline = clock_monotonic_us() / 1000L + 30000L
-  while clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
-    let _ = proc::child_read_stderr_timeout(w,child,65536,0)
-    match proc::child_read_stdout_timeout(w,child,65536,100) {
-      Ok(Data(bytes)) => text.write_string(bytes.to_string())
-      Ok(Timeout) => ()
-      _ => break
+  let child = match proc::child_spawn(w,run_argv,options) {
+    Ok(c) => c
+    Err(e) => {
+      let (short_err, log_detail) = claude_auth_status_spawn_error(e.to_string())
+      io_eprintln(w, claude_auth_status_log_line(profile_id, log_detail))
+      return Err("claude auth status: " + short_err)
     }
   }
-  let _ = proc::child_kill_tree(w,child)
-  let _ = proc::child_wait(w,child)
+  proc::child_close_stdin(w,child)
+  let stderr_tail = StderrTail::new()
+  let stdout_buf = StringBuilder::new()
+  let mut stdout_len = 0
+  let mut stdout_truncated = false
+  let mut out_ended = false
+  let mut err_ended = false
+  let mut timed_out = false
+  let deadline = clock_monotonic_us() / 1000L + 30000L
+  while (!out_ended || !err_ended) && !host_runtime::cancelled(stop) {
+    if clock_monotonic_us() / 1000L >= deadline {
+      timed_out = true
+      break
+    }
+    let mut err_got = false
+    if !err_ended {
+      let err_wait_ms = if out_ended { 50 } else { 0 }
+      match proc::child_read_stderr_timeout(w,child,65536,err_wait_ms) {
+        Ok(Data(bytes)) => {
+          stderr_tail.push(bytes)
+          err_got = true
+        }
+        Ok(Timeout) => ()
+        _ => err_ended = true
+      }
+    }
+    if !out_ended {
+      let out_wait_ms = if err_got { 0 } else if err_ended { 50 } else { 20 }
+      match proc::child_read_stdout_timeout(w,child,65536,out_wait_ms) {
+        Ok(Data(bytes)) => {
+          let chunk = bytes.to_string()
+          if stdout_len < CLAUDE_AUTH_STATUS_STDOUT_MAX {
+            let room = CLAUDE_AUTH_STATUS_STDOUT_MAX - stdout_len
+            if chunk.length() <= room {
+              stdout_buf.write_string(chunk)
+              stdout_len += chunk.length()
+            } else {
+              stdout_buf.write_string(claude_auth_status_cut_bytes(chunk, room))
+              stdout_len = CLAUDE_AUTH_STATUS_STDOUT_MAX
+              stdout_truncated = true
+            }
+          } else {
+            stdout_truncated = true
+          }
+        }
+        Ok(Timeout) => ()
+        _ => out_ended = true
+      }
+    }
+  }
+  let mut status : Option[Result[proc::ExitStatus, String]] = None
+  if out_ended && err_ended && !timed_out && !host_runtime::cancelled(stop) {
+    while status.is_none() && clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
+      match proc::child_try_wait(w,child) {
+        Ok(Some(st)) => status = Some(Ok(st))
+        Ok(None) => sleep_ms(w,2)
+        Err(e) => {
+          status = Some(Err(e.to_string()))
+          break
+        }
+      }
+    }
+    if status.is_none() && !host_runtime::cancelled(stop) {
+      timed_out = true
+    }
+  }
+  let cancelled = host_runtime::cancelled(stop)
+  match status { Some(Ok(_)) => (); _ => { let _ = proc::child_kill_tree(w,child) } }
+  let final_status : Result[proc::ExitStatus, String] = match status {
+    Some(st) => st
+    None => match proc::child_wait(w,child) {
+      Ok(st) => Ok(st)
+      Err(e) => Err(e.to_string())
+    }
+  }
   proc::child_close(w,child)
-  match base_codec::json_parse(text.to_string().trim()) {
-    Ok(j) => Ok(Some((prop(j,"loggedIn") is Bool(true),field(j,"email"),field(j,"subscriptionType"),field(j,"rateLimitTier"))))
-    Err(_) => Ok(None)
+  match claude_auth_status_classify(cancelled, timed_out, final_status, stdout_buf.to_string(), stdout_truncated, stderr_tail.buf, stderr_tail.truncated) {
+    Ok(v) => Ok(v)
+    Err((short_err, log_detail)) => {
+      io_eprintln(w, claude_auth_status_log_line(profile_id, log_detail))
+      Err("claude auth status: " + short_err)
+    }
   }
 }
 
@@ -837,6 +987,7 @@ fn claude_subscription_check(
   profile_id~ : String = "",
   share_id~ : String = "",
   pool_borrowed~ : Option[Bool] = None,
+  skip_grove_if_known~ : Bool = false,
 ) -> base_codec::Json {
   let words = host_upkeep::config_lang(w,data)
   let auth_res = claude_auth_status(w, stop, home, data=data, profile_id=profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
@@ -846,7 +997,10 @@ fn claude_subscription_check(
   }
   let url = claude_token_url(w)
   let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home) }
-  let grove_key = claude_grove_cache_key(anthropic_origin(w), if machine { "" } else { home })
+  let origin = anthropic_origin(w)
+  let grove_home = if machine { "" } else { home }
+  let grove_fp = claude_grove_account_fingerprint(w, grove_home)
+  let grove_key = claude_grove_cache_key(origin, grove_home, fingerprint=grove_fp)
   claude_subscription_check_core(
     words,
     clock_now_ms(w),
@@ -867,8 +1021,12 @@ fn claude_subscription_check(
     },
     live_profile=Some(fn(tok : String) -> (String, String, String) { claude_profile_live(w, stop, data, tok, claude_version=ver, profile_id=profile_id) }),
     ensure_privacy=fn(tok : String) -> Unit {
+      if skip_grove_if_known && claude_grove_skip_background(grove_key, grove_home, origin, grove_fp) {
+        return
+      }
       let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver, profile_id=profile_id)
       claude_grove_record(grove_key, outcome)
+      if outcome is GroveDisabled { claude_grove_mark_disabled_on_disk(grove_home, origin, grove_fp) }
     },
   )
 }

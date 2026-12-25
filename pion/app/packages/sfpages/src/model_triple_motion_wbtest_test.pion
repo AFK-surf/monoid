@@ -194,7 +194,7 @@ test "model_triple_node releases a pending pick when a move starts before the pa
     released.v += 1
     triple_let_go("ws/s1\u{1}" + of)
   })
-  if sf::presenting() || triple.open != "" || triple_ahead.lease is Some(_) || released.v != 1 { panic("moving chat opened or retained its pick") }
+  if sf::presenting() || triple.open.length() > 0 || triple_ahead.lease is Some(_) || released.v != 1 { panic("moving chat opened or retained its pick") }
   sfbase::acting.doing.remove(key)
   triple_reset()
   sfbase::reset()

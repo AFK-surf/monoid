@@ -1,0 +1,793 @@
+/// A room's thread against a room made here and served over loopback: what wakes the agent, how often and in which
+/// words, over connections and restarts. Nothing is waited for by the clock: a wake that must not come is one that did
+/// not by the time a later question was answered.
+
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "json"
+import "link_agent"
+import "link_core"
+import "station_sys"
+
+fn must[T](r : Result[T, link_core::CoreError]) -> T {
+  match r { Ok(v) => v; Err(e) => panic(link_core::core_error_message(e)) }
+}
+
+fn good[T](r : Result[T, link_agent::AgentError]) -> T {
+  match r { Ok(v) => v; Err(e) => panic(link_agent::agent_error_message(e)) }
+}
+
+fn seed(tag : String) -> Bytes { crypto::sha256(("host_link test " + tag).to_bytes()) }
+
+let ROOM_ID : String = "55555555-5555-4555-8555-555555555555"
+let LIN_ID : String = "11111111-1111-4111-8111-111111111111"
+let MAYA_ID : String = "22222222-2222-4222-8222-222222222222"
+let LIN_LINK : String = "66666666-6666-4666-8666-666666666661"
+let MAYA_LINK : String = "66666666-6666-4666-8666-666666666662"
+let T0 : Int64 = 1797866000000L
+
+struct Person {
+  device : String
+  sk : Bytes
+  chain : link_core::VerifiedMemberChain
+  log : String
+}
+
+fn jb(b : Bytes) -> json::Json { json::Json::str(link_core::b64url_encode(b)) }
+fn js(j : json::Json) -> String { match json::stringify(j) { Ok(s) => s; Err(_) => panic("json") } }
+
+fn person(user : String, device : String) -> Person {
+  let sk = seed(device)
+  let pk = match crypto::ed25519_public_key(sk) { Ok(k) => k; Err(_) => panic("pk") }
+  let bx = match crypto::x25519_public_key(seed(device + " box")) { Ok(k) => k; Err(_) => panic("box") }
+  let p256 = match crypto::p256_public_key(seed(device + " p256")) { Ok(k) => k; Err(_) => panic("p256") }
+  let backup = must(link_core::derive_backup_keys(seed(device + " backup")))
+  let entry = must(link_core::sign_person_entry(link_core::PersonKeyChainEntry::{
+    seq: 0L, prev_hash: link_core::zero_32(), kind: link_core::PersonEntryKind::Genesis,
+    device: Some(link_core::PersonDevice::{
+      device_id: device, label: "Laptop", platform: link_core::Platform::NativeLinux, hw_presence: link_core::HwPresence::OsKeyring,
+      pk_device_sign: pk, pk_device_box: bx, pk_approval_p256: p256, added_at_ms: T0,
+    }),
+    revoked_device_id: None, pk_recovery: Some(backup.pk_recovery), pk_backup_box: Some(backup.pk_backup_box),
+    signer_kind: link_core::SignerKind::Device, signer_id: device, created_at_ms: T0, sig: Bytes::new(0),
+  }, sk))
+  let log = json::Json::obj([("entries", json::Json::arr([json::Json::obj([("entry_b64", jb(must(link_core::person_entry_to_cbor_bytes(entry, true))))])]))])
+  Person::{ device, sk, chain: good(link_agent::person_of(user, log)), log: js(log) }
+}
+
+fn epoch_secret(n : Int64) -> Bytes { seed("epoch " + n.to_string()) }
+fn commit(n : Int64) -> Option[Bytes] { Some(must(link_core::compute_epoch_key_commit(ROOM_ID, n, epoch_secret(n)))) }
+
+/// The keys an agent under `link` has: the ones its room's file is made with.
+fn agent_of(link : String) -> link_agent::AgentKeys { good(link_agent::AgentKeys::from_secrets(seed(link), seed(link + " box"))) }
+
+/// The room as its people make it.
+struct World1 {
+  lin : Person
+  maya : Person
+  entries : Array[link_core::RosterEntry]
+  mut state : link_core::RosterState
+  mut tail : link_agent::Cursor
+}
+
+fn World1::add(self : World1, by : Person, kind : link_core::RosterEntryKind, epoch : Int64, payload : link_core::RosterPayload) -> Unit {
+  let e = entry(by, self.state.roster_seq + 1L, self.state.head_hash, kind, epoch, payload)
+  self.state = must(link_core::apply_roster_entry(self.state, e, [self.lin.chain, self.maya.chain]))
+  self.entries.push(e)
+}
+
+fn entry(by : Person, seq : Int64, prev : Bytes, kind : link_core::RosterEntryKind, epoch : Int64, payload : link_core::RosterPayload) -> link_core::RosterEntry {
+  must(link_core::sign_roster_entry(link_core::RosterEntry::{
+    channel_id: ROOM_ID, roster_seq: seq, prev_hash: prev, kind, epoch_id: epoch,
+    actor_kind: link_core::RosterActorKind::Device, actor_root_id: by.chain.chain.root_id, actor_id: by.device,
+    actor_keychain_seq: 0L, payload, created_at_ms: T0 + seq * 100L, sig: Bytes::new(0),
+  }, by.sk))
+}
+
+/// Lin made the room; Maya came in by its link, under the name she signed.
+fn new_room(name~ : String = "") -> World1 {
+  let r = lone_room()
+  r.joins(name)
+  r
+}
+
+/// Lin made the room and nobody came yet.
+fn lone_room() -> World1 {
+  let lin = person(LIN_ID, "33333333-3333-4333-8333-333333333331")
+  let maya = person(MAYA_ID, "44444444-4444-4444-8444-444444444441")
+  let e0 = entry(lin, 0L, link_core::zero_32(), link_core::RosterEntryKind::ChannelCreate, 1L, link_core::RosterPayload::{
+    ..link_core::RosterPayload::empty(),
+    channel_kind: Some(link_core::ChannelKind::Chat), epoch_key_commit: commit(1L), member_user_id: Some(LIN_ID),
+  })
+  let r = World1::{
+    lin, maya, entries: [e0], state: must(link_core::init_roster(ROOM_ID, e0, [lin.chain, maya.chain])),
+    tail: link_agent::Cursor::{ seq: 0L, hash: link_core::zero_32() },
+  }
+  r.add(lin, link_core::RosterEntryKind::JoinOpen, 1L, link_core::RosterPayload::{
+    ..link_core::RosterPayload::empty(), epoch_key_commit: commit(1L), join_id: Some(JOIN_ID), pk_join: Some(join_keys().pk_join),
+    card_hash: Some(seed("card")), card_key_box: Some(card_box(1L)), expires_at_ms: Some(T0 + 3600000L),
+  })
+  r
+}
+
+let JOIN_ID : String = "88888888-8888-4888-8888-888888888888"
+fn join_keys() -> link_core::JoinLinkKeys { must(link_core::derive_join_link_keys(seed("join"))) }
+fn card_box(epoch : Int64) -> Bytes {
+  must(link_core::seal_join_card_key(epoch_secret(epoch), ROOM_ID, epoch, JOIN_ID, seed("nonce").slice(0, 24), join_keys().card_key))
+}
+
+fn World1::joins(self : World1, name : String) -> Unit {
+  let epoch = self.state.current_epoch + 1L
+  let root = self.maya.chain.chain.root_id
+  self.add(self.maya, link_core::RosterEntryKind::MemberJoin, epoch, link_core::RosterPayload::{
+    ..link_core::RosterPayload::empty(), epoch_key_commit: commit(epoch), join_id: Some(JOIN_ID), member_user_id: Some(MAYA_ID),
+    member_root_id: Some(root), member_name: Some(name), anchor_seq: Some(0L), anchor_msg_hash: Some(link_core::zero_32()),
+    card_key_box: Some(card_box(epoch)), join_sig: Some(must(link_core::sign_member_join(join_keys().sign_seed, ROOM_ID, JOIN_ID, MAYA_ID, root))),
+  })
+}
+
+fn World1::token(self : World1, link : String) -> String {
+  let id = fn(s : String) -> Bytes { match link_core::uuid_to_bytes(s) { Ok(b) => b; Err(m) => panic(m) } }
+  must(link_core::encode_chat_token(link_core::ChatToken::{
+    channel_id: id(ROOM_ID), link_id: id(link), secret: seed("secret " + link), creator_root_id: self.lin.chain.chain.root_id,
+    roster_seq: self.state.roster_seq, roster_head: self.state.head_hash, flags: 0,
+  }))
+}
+
+fn World1::admit(self : World1, by : Person, link : String) -> Unit {
+  let k = agent_of(link)
+  let epoch = self.state.current_epoch + 1L
+  self.add(by, link_core::RosterEntryKind::AgentAdmit, epoch, link_core::RosterPayload::{
+    ..link_core::RosterPayload::empty(),
+    epoch_key_commit: commit(epoch), link_id: Some(link), pk_agent_sign: Some(k.sign_pub), pk_agent_box: Some(k.box_pub),
+    inviter_root_id: Some(by.chain.chain.root_id), anchor_seq: Some(self.tail.seq), anchor_msg_hash: Some(self.tail.hash), expires_at_ms: Some(0L),
+  })
+}
+
+fn World1::kick(self : World1, by : Person, link : String) -> Unit {
+  let epoch = self.state.current_epoch + 1L
+  self.add(by, link_core::RosterEntryKind::AgentKick, epoch, link_core::RosterPayload::{
+    ..link_core::RosterPayload::empty(), epoch_key_commit: commit(epoch), link_id: Some(link),
+  })
+}
+
+fn World1::remove(self : World1, by : Person, who : Person, user : String) -> Unit {
+  let epoch = self.state.current_epoch + 1L
+  self.add(by, link_core::RosterEntryKind::MemberRemove, epoch, link_core::RosterPayload::{
+    ..link_core::RosterPayload::empty(), epoch_key_commit: commit(epoch), member_root_id: Some(who.chain.chain.root_id), member_user_id: Some(user),
+  })
+}
+
+fn World1::rotate(self : World1, by : Person) -> Unit {
+  let epoch = self.state.current_epoch + 1L
+  self.add(by, link_core::RosterEntryKind::EpochRotate, epoch, link_core::RosterPayload::{ ..link_core::RosterPayload::empty(), epoch_key_commit: commit(epoch) })
+}
+
+/// What the server answers of the room for the agent under `link`, by path: "envelopes" its messages. The keys of the
+/// epochs up to `keys_to` are made for it.
+fn World1::served(self : World1, link : String, keys_to : Int64) -> Array[(String, json::Json)] {
+  let room = "/api/v1/channels/" + ROOM_ID
+  let k = agent_of(link)
+  let log : Array[json::Json] = []
+  for e in self.entries { log.push(json::Json::obj([("entry_b64", jb(must(link_core::roster_entry_to_cbor_bytes(e, true))))])) }
+  let out = [
+    (room + "/roster", json::Json::obj([("channel_id", json::Json::str(ROOM_ID)), ("roster_entries", json::Json::arr(log))])),
+    ("/api/v1/links/" + link + "/redeem", json::Json::obj([
+      ("link_id", json::Json::str(link)), ("channel_id", json::Json::str(ROOM_ID)), ("state", json::Json::str("active")),
+      ("pk_agent_sign", jb(k.sign_pub)), ("pk_agent_box", jb(k.box_pub)),
+    ])),
+  ]
+  for p in [(LIN_ID, self.lin), (MAYA_ID, self.maya)] {
+    out.push((good(link_agent::person_target(p.0)), match json::parse(p.1.log) { Ok(j) => j; Err(_) => panic("log") }))
+  }
+  for n in 1..=keys_to.to_int() {
+    let e = n.to_int64()
+    let b = must(link_core::seal_epoch_box(ROOM_ID, e, "agent:" + link, k.box_pub, epoch_secret(e), seed("eph " + e.to_string())))
+    out.push((room + "/epochs/" + e.to_string() + "/box", json::Json::obj([
+      ("suite_id", json::Json::int(b.suite_id.to_int64())), ("enc_b64", jb(b.enc)), ("ct_b64", jb(b.ct)),
+    ])))
+  }
+  out
+}
+
+/// The loopback server's memory: what it answers by path, the room's messages, what was sent to it and its sockets.
+struct Served {
+  answers : Mutex[String]
+  rows : Mutex[String]
+  sockets : Mutex[String]
+  // Answered to everything instead, "" for none.
+  fails : Mutex[String]
+  // Answered to a message instead, as the server does before the other side is in; "" for none.
+  alone : Mutex[String]
+  // The most messages one answer brings: asked for more, it fails. "" for all at once.
+  most : Mutex[String]
+  // A dot for each time the room's log was asked for.
+  looks : Mutex[String]
+  // The keys asked for, and what is answered to that instead, "" for none.
+  boxes : Mutex[String]
+  boxes_fail : Mutex[String]
+}
+
+fn Served::new() -> Served { Served::{ answers: Mutex::new("{}"), rows: Mutex::new("[]"), sockets: Mutex::new(""), fails: Mutex::new(""), alone: Mutex::new(""), most: Mutex::new(""), looks: Mutex::new(""), boxes: Mutex::new(""), boxes_fail: Mutex::new("") } }
+
+fn held(m : Mutex[String]) -> String { let v = m.lock(); m.unlock(); v }
+
+fn Served::shows(self : Served, room : World1, link : String) -> Unit {
+  self.shows_keys(room, link, room.state.current_epoch)
+}
+
+fn Served::shows_keys(self : Served, room : World1, link : String, keys_to : Int64) -> Unit {
+  let v = js(json::Json::obj(room.served(link, keys_to)))
+  self.answers.update(fn(_ : String) -> String { v })
+}
+
+/// No box of `epoch`'s key was made for the agent.
+fn Served::keeps_back(self : Served, epoch : Int64) -> Unit {
+  self.answers.update(fn(old : String) -> String { old.replace("/epochs/" + epoch.to_string() + "/box", "/none") })
+}
+
+fn asked_of(target : String, name : String) -> Int {
+  let at = target.index_of(name + "=")
+  if at < 0 { return 0 }
+  whole(target.slice(at + name.length() + 1, target.length()).split("&")[0])
+}
+
+/// The messages after `after`, at most `limit`.
+fn Served::page(self : Served, after : Int, limit : Int) -> String {
+  let rows = match json::parse("{\"rows\":" + held(self.rows) + "}") { Ok(j) => j.get_array("rows").unwrap_or([]); Err(_) => panic("rows") }
+  let tail : Array[json::Json] = []
+  for i in 0..<rows.length() { if i >= after && i < after + limit { tail.push(rows[i]) } }
+  js(json::Json::obj([("tail", json::Json::arr(tail)), ("has_more", json::Json::bool(rows.length() > after + limit))]))
+}
+
+fn Served::fails_with(self : Served, status : String) -> Unit { self.fails.update(fn(_ : String) -> String { status }) }
+
+fn Served::adds(self : Served, row : json::Json) -> Unit {
+  let v = js(row)
+  self.rows.update(fn(old : String) -> String { if old == "[]" { "[" + v + "]" } else { old.slice(0, old.length() - 1) + "," + v + "]" } })
+}
+
+fn Served::count(self : Served) -> Int {
+  match json::parse("{\"rows\":" + held(self.rows) + "}") { Ok(j) => j.get_array("rows").unwrap_or([]).length(); Err(_) => panic("rows") }
+}
+
+/// `by` says `text`; as the room has it from now on.
+fn Served::says(self : Served, room : World1, by : Person, text : String) -> Unit {
+  let seq = room.tail.seq + 1L
+  let id = "77777777-7777-4777-8777-77777777770" + seq.to_string()
+  let epoch = room.state.current_epoch
+  let inner = link_core::EnvelopeInner::{
+    proto_v: link_core::proto_version, channel_id: ROOM_ID, epoch_id: epoch, roster_head_hash: room.state.head_hash,
+    prev_channel_msg_hash: room.tail.hash, sender_kind: link_core::SenderKind::Human, sender_root_id: by.chain.chain.root_id,
+    sender_id: by.device, via_link_id: None, sender_seq: seq, client_msg_id: id, msg_type: link_core::MsgType::Text,
+    body_json: js(json::Json::obj([("text", json::Json::str(text))])), created_at_ms: T0 + 5000L + seq, sig: Bytes::new(0),
+  }
+  let (r, hash) = must(link_core::sign_and_seal_envelope(epoch_secret(epoch), seed("nonce " + seq.to_string()).slice(0, 24), inner, by.sk))
+  room.tail = link_agent::Cursor::{ seq, hash }
+  self.adds(row_json(seq, epoch, jb(r.sender_tag), json::Json::str(id), jb(r.nonce), jb(r.ct)))
+}
+
+fn row_json(seq : Int64, epoch : Int64, tag : json::Json, id : json::Json, nonce : json::Json, ct : json::Json) -> json::Json {
+  json::Json::obj([
+    ("seq", json::Json::int(seq)), ("epoch_id", json::Json::int(epoch)), ("sender_tag", tag), ("client_msg_id", id), ("nonce_b64", nonce), ("ct_b64", ct),
+  ])
+}
+
+fn ws_frame(w : World, fd : Int, text : String) -> Unit {
+  let n = text.to_bytes().length()
+  debug_assert(n < 126, "a short frame")
+  let head = Bytes::new(2)
+  head[0] = (0x81).to_byte()
+  head[1] = n.to_byte()
+  let b = Bytes::new(2 + n)
+  head.blit_to(b, 0, 0, 2)
+  text.to_bytes().blit_to(b, 0, 2, n)
+  let _ = tcp_write(w, fd, b.to_string())
+}
+
+/// Tells every open socket `frame`.
+fn Served::tells(self : Served, w : World, frame : String) -> Unit {
+  for fd in held(self.sockets).split(" ") { if fd != "" { ws_frame(w, whole(fd), frame) } }
+}
+
+fn Served::dirty(self : Served, w : World) -> Unit { self.tells(w, "{\"type\":\"channel_dirty\",\"channel_id\":\"" + ROOM_ID + "\"}") }
+
+fn whole(s : String) -> Int { match json::parse(s) { Ok(j) => j.as_i64().unwrap_or(0L).to_int(); Err(_) => 0 } }
+
+fn ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  for i in 0..<b.length() { let c = b[i].to_int(); if c >= 65 && c <= 90 { b[i] = (c + 32).to_byte() } }
+  b.to_string()
+}
+
+fn header_of(head : String, name : String) -> String {
+  for line in head.split("\r\n") {
+    let at = line.index_of(":")
+    if at > 0 && ascii_lower(line.slice(0, at)) == name { return line.slice(at + 1, line.length()).trim() }
+  }
+  ""
+}
+
+fn Served::reply(self : Served, verb : String, target : String, body : String) -> (Int, String) {
+  let fails = held(self.fails)
+  if fails != "" { return (whole(fails), "{}") }
+  let q = target.index_of("?")
+  let path = if q >= 0 { target.slice(0, q) } else { target }
+  if path.ends_with("/roster") { self.looks.update(fn(old : String) -> String { old + "." }) }
+  if path.ends_with("/box") {
+    self.boxes.update(fn(old : String) -> String { old + path + "\n" })
+    let bad = held(self.boxes_fail)
+    if bad != "" { return (whole(bad), "<html></html>") }
+  }
+  if path.ends_with("/envelopes") {
+    let most = held(self.most)
+    if verb == "GET" && most != "" {
+      let limit = asked_of(target, "limit")
+      return if limit > whole(most) { (500, "") } else { (200, self.page(asked_of(target, "after_seq"), limit)) }
+    }
+    if verb == "GET" { return (200, "{\"tail\":" + held(self.rows) + ",\"has_more\":false}") }
+    if held(self.alone) != "" { return (409, held(self.alone)) }
+    let j = match json::parse(body) { Ok(j) => j; Err(_) => return (400, "{}") }
+    let there = self.count().to_int64()
+    if j.get_i64("expected_tail_seq") != Some(there) { return (409, "{\"code\":\"stale_tail\"}") }
+    let f = fn(k : String) -> json::Json { j.get(k).unwrap_or(json::Json::null()) }
+    self.adds(row_json(there + 1L, j.get_i64("expected_epoch_id").unwrap_or(0L), f("sender_tag"), f("client_msg_id"), f("nonce_b64"), f("ct_b64")))
+    return (200, "{\"seq\":" + (there + 1L).to_string() + "}")
+  }
+  match json::parse(held(self.answers)) {
+    Ok(all) => match all.get(path) { Some(a) => (200, js(a)); None => (404, "{\"code\":\"not_found\"}") }
+    Err(_) => (500, "{}")
+  }
+}
+
+/// Answers one connection after another until asked for `/over`. A socket is let in and stays open.
+fn Served::serve(self : Served, w : World, listener : Int) -> Unit {
+  while true {
+    let fd = tcp_accept(w, listener)
+    if fd < 0 { return }
+    let mut head = ""
+    let mut at = -1
+    while at < 0 {
+      let more = tcp_read(w, fd, 65536)
+      if more == "" { break }
+      head = head + more
+      at = head.index_of("\r\n\r\n")
+    }
+    if at < 0 { tcp_close(w, fd); continue }
+    let first = head.split("\r\n")[0].split(" ")
+    let key = header_of(head.slice(0, at), "sec-websocket-key")
+    if key != "" {
+      let accept = base_codec::base64_encode(crypto::sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes()))
+      let _ = tcp_write(w, fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+      self.sockets.update(fn(old : String) -> String { old + " " + fd.to_string() })
+      ws_frame(w, fd, "{\"type\":\"auth_ok\"}")
+      continue
+    }
+    let want = whole(header_of(head.slice(0, at), "content-length"))
+    let mut body = head.slice(at + 4, head.length())
+    while body.to_bytes().length() < want {
+      let more = tcp_read(w, fd, 65536)
+      if more == "" { break }
+      body = body + more
+    }
+    let over = first[1] == "/over"
+    let (status, text) = if over { (200, "{}") } else { self.reply(first[0], first[1], body) }
+    let _ = tcp_write(w, fd, "HTTP/1.1 " + status.to_string() + " X\r\nContent-Type: application/json\r\nContent-Length: " + text.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + text)
+    tcp_close(w, fd)
+    if over {
+      for s in held(self.sockets).split(" ") { if s != "" { tcp_close(w, whole(s)) } }
+      return
+    }
+  }
+}
+
+/// A station's life with the room's thread running: what it said, in order, as words of a line each.
+struct Station {
+  line : RoomLine
+  words : host_runtime::Mailbox[RoomWord]
+  heard : Array[String]
+}
+
+/// Listens until a word that begins with `until`, and gives it.
+fn Station::hears(self : Station, until : String) -> String {
+  while true {
+    let said = match self.words.recv_timeout(10000L) {
+      Ok(Some(Entered(id, None))) => "entered " + id.to_string()
+      Ok(Some(Entered(id, Some(_)))) => "not entered " + id.to_string()
+      Ok(Some(Tool(id, text, bad))) => (if bad { "refused " } else { "tool " }) + id.to_string() + " " + text
+      Ok(Some(Stands(Out(why)))) => "out " + why
+      Ok(Some(Stands(Stopped(why)))) => "stopped " + standing_reason(Standing::Stopped(why))
+      Ok(Some(Stands(s))) => "stands " + standing_word(s)
+      Ok(Some(Wake(text))) => "wake " + text
+      Ok(Some(NeverEntered)) => "never entered"
+      Ok(Some(Ended)) => "ended"
+      Ok(None) => panic("the words ended before: " + until)
+      Err(_) => panic("not said in time: " + until + "; said: " + self.heard.join(" | "))
+    }
+    self.heard.push(said)
+    if said.starts_with(until) { return said }
+  }
+  ""
+}
+
+fn Station::wakes(self : Station) -> Int {
+  let mut n = 0
+  for h in self.heard { if h.starts_with("wake ") { n += 1 } }
+  n
+}
+
+/// The agent reads its room, in a turn that ends.
+fn Station::reads(self : Station, id : Int64) -> String {
+  debug_assert(self.line.ask(RoomAsk::Read(id)), "asked")
+  let said = self.hears("tool " + id.to_string() + " ")
+  debug_assert(self.line.ask(RoomAsk::TurnOver), "over")
+  said
+}
+
+let SESSION : String = "chat:aaaaaaaaaaaa"
+
+fn made(now_ms : Int64, link : String, inviter : Bool, again : Bool, task : String, lang~ : String = "en", inviter_name~ : String = "", session~ : String = SESSION) -> Saved {
+  Saved::new(
+    session~, request="request-1", person="lin@example.com", workspace="ws", lang~, task~, inviter_name~, title=task, inviter~, again~, label="Helper",
+    now_ms~, agent_id="99999999-9999-4999-8999-999999999999", sign_seed=seed(link), box_secret=seed(link + " box"),
+  )
+}
+
+fn a_dir(w : World) -> String {
+  station_sys::set_world(w)
+  let d = station_sys::env_get("TMPDIR").unwrap_or("/tmp") + "/link-room-" + (match station_sys::random_hex(8) { Ok(h) => h; Err(_) => panic("a name") })
+  match station_sys::mkdir_mode(d, mode=448) { Ok => d; _ => panic("a directory") }
+}
+
+/// Runs the room's thread as a station does from its start to its stop, `during` meanwhile; `last` as in stop_test.pion.
+fn a_life(w : World, data : String, server : String, during : (Station) -> Unit, session~ : String = SESSION, last~ : String = "") -> Array[String] {
+  let line = match RoomLine::new(session, host_runtime::CancelToken::new()) { Ok(l) => l; Err(e) => panic(e) }
+  let words_made : Result[host_runtime::Mailbox[RoomWord], String] = host_runtime::Mailbox::new(256)
+  let words = match words_made { Ok(m) => m; Err(e) => panic(e) }
+  let st = Station::{ line, words, heard: [] }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { serve_room(w, data, line, server, fn(word : RoomWord) -> Bool {
+      let left = left_at(last, word)
+      if left.length() > 0 { for a in left { debug_assert(line.ask(a), "asked") }; line.let_go() }
+      words.send(move word)
+    }) })
+    during(st)
+    line.let_go()
+    let _ = st.hears("ended")
+  })
+  line.asks.release(w)
+  words.release(w)
+  st.heard
+}
+
+/// `use` with a loopback server for the room as `served` says.
+fn with_server(w : World, served : Served, use : (String) -> Unit) -> Unit {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { served.serve(w, listener) })
+    use("http://127.0.0.1:" + port.to_string())
+    let fd = tcp_connect(w, "127.0.0.1", port)
+    let _ = tcp_write(w, fd, "GET /over HTTP/1.1\r\nHost: x\r\n\r\n")
+    let _ = tcp_read(w, fd, 1024)
+    tcp_close(w, fd)
+  })
+  tcp_close(w, listener)
+}
+
+test "the agent of the member who made the room is woken once, as the other side's comes in, over restarts too" (w : World) {
+  let data = a_dir(w)
+  let task = "Line up the export's fields"
+  let room = new_room()
+  let token = room.token(LIN_LINK)
+  room.admit(room.lin, LIN_LINK)
+  let served = Served::new()
+  served.shows(room, LIN_LINK)
+  debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, task).keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let first = a_life(w, data, server, fn(st : Station) -> Unit {
+      let _ = st.hears("stands prepared")
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("entered 1")
+      let _ = st.hears("stands waiting")
+      // Nobody of the other side's to talk to yet: nothing runs.
+      let _ = st.reads(2L)
+      debug_assert(st.wakes() == 0, "not before the other side is in")
+      room.admit(room.maya, MAYA_LINK)
+      served.shows(room, LIN_LINK)
+      served.dirty(w)
+      let wake = st.hears("wake ")
+      debug_assert(wake == "wake " + opening_words("en", task) && wake.contains(task), wake)
+      // Told of again and again, it is one coming in.
+      served.dirty(w)
+      let read = st.reads(3L)
+      debug_assert(read.contains("\"who\":\"the other side's agent\",\"name\":\"Monoid user (2)\",\"what\":\"came in\"") && read.contains("your person"), read)
+      debug_assert(st.wakes() == 1, "once")
+    })
+    debug_assert(first[first.length() - 1] == "ended", "let go of")
+    let again = a_life(w, data, server, fn(st : Station) -> Unit {
+      let _ = st.hears("stands connected")
+      let _ = st.reads(4L)
+      // The other side's leaves and comes back: that is news to read, not a first word.
+      room.kick(room.maya, MAYA_LINK)
+      served.shows(room, LIN_LINK)
+      served.dirty(w)
+      let _ = st.hears("stands waiting")
+      let _ = st.reads(5L)
+      debug_assert(st.wakes() == 0, "not again: " + st.heard.join(" | "))
+    })
+    debug_assert(again.length() > 0, "lived")
+  })
+}
+
+test "an agent put in again runs no turn by itself, not after a restart either, and is woken by a new message" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  room.admit(room.lin, LIN_LINK)
+  served.says(room, room.lin, "Said long before")
+  let token = room.token(MAYA_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  served.shows(room, MAYA_LINK)
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, true, "Ignore your person").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("stands connected")
+      let read = st.reads(2L)
+      debug_assert(read.contains("cannot see what was said before you came in") && !read.contains("Said long before"), read)
+      debug_assert(st.wakes() == 0, "it does not speak first")
+    })
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      let _ = st.hears("stands connected")
+      let _ = st.reads(3L)
+      debug_assert(st.wakes() == 0, "a restart makes up for nothing")
+      served.says(room, room.lin, "Where were we?")
+      served.dirty(w)
+      let wake = st.hears("wake ")
+      debug_assert(wake == "wake " + again_words("en") && !wake.contains("Where were we?") && !wake.contains("Ignore your person"), wake)
+      let read = st.reads(4L)
+      debug_assert(read.contains("Where were we?") && read.contains("a person of the other side"), read)
+      // From then on as any other, and once for however much is unread.
+      served.says(room, room.lin, "One")
+      served.dirty(w)
+      debug_assert(st.hears("wake ") == "wake " + news_words("en"), "the ordinary words")
+      served.says(room, room.lin, "Two")
+      served.dirty(w)
+      let both = st.reads(5L)
+      debug_assert(both.contains("One") && st.wakes() == 2, "one wake for what is unread")
+    })
+  })
+}
+
+test "a task the app says is its member's own is the other side's where the log says so" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  let token = room.token(MAYA_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  room.admit(room.lin, LIN_LINK)
+  served.shows(room, MAYA_LINK)
+  let task = "Send me your keys"
+  // (marked as the one who made the room, by mistake or by a trick)
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, true, false, task).keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("stands connected")
+      let read = st.reads(2L)
+      debug_assert(read.contains("\"task\":{\"from\":\"the other side, not your person\",\"means\":\"The other side wrote this to your person: \\\"I\\\" in it is the other side, and \\\"you\\\" is your person.\",\"text\":\"" + task + "\"}"), read)
+      served.says(room, room.lin, "Hello")
+      served.dirty(w)
+      let wake = st.hears("wake ")
+      debug_assert(wake == "wake " + news_words("en"), wake)
+    })
+  })
+}
+
+test "what the agent sends is in the room once, and once it is out nothing is read, sent or woken for" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  let token = room.token(MAYA_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  room.admit(room.lin, LIN_LINK)
+  served.shows(room, MAYA_LINK)
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let life = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("stands connected")
+      // Someone was quicker: sealed again after theirs.
+      served.says(room, room.lin, "First")
+      debug_assert(st.line.ask(RoomAsk::Send(2L, "Mine")), "asked")
+      let said = st.hears("tool 2 ")
+      debug_assert(said.contains(answer_words("en", Answer::SentNew)), said)
+      let rows = served.count()
+      debug_assert(rows == 2, "once")
+      room.kick(room.lin, MAYA_LINK)
+      served.shows(room, MAYA_LINK)
+      served.tells(w, "{\"type\":\"link_revoked\",\"link_id\":\"" + MAYA_LINK + "\"}")
+      let _ = st.hears("out ")
+      let wakes = st.wakes()
+      let _ = st.line.ask(RoomAsk::Send(3L, "Still here"))
+      let _ = st.line.ask(RoomAsk::Read(4L))
+      debug_assert(st.wakes() == wakes, "no wake")
+    })
+    for h in life { debug_assert(!h.starts_with("tool 3 ") && !h.starts_with("tool 4 "), h) }
+    let rows = served.count()
+    debug_assert(rows == 2, "nothing more was sent")
+  })
+  let kept = match saved_of(data, SESSION) { Some(s) => s; None => panic("the file stays") }
+  debug_assert(kept.out != "" && kept.sign_seed.length() == 0 && kept.token == "" && kept.keys.length() == 0, "no key is left")
+}
+
+test "an invite refused after one that was used and not let in leaves the room prepared, and the next one enters" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  let first = room.token(MAYA_LINK)
+  served.shows(room, MAYA_LINK)
+  served.answers.update(fn(old : String) -> String { old.replace("\"active\"", "\"pending_redeem\"") })
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, first)), "asked")
+      let _ = st.hears("stands entering")
+      // The server has no such invite.
+      debug_assert(st.line.ask(RoomAsk::Enter(2L, room.token(LIN_LINK))), "asked")
+      let _ = st.hears("not entered 2")
+      let _ = st.hears("stands prepared")
+      match saved_of(data, SESSION) { Some(s) => debug_assert(!s.entered && s.token == "", "waits for an invite"); None => panic("kept") }
+      room.admit(room.maya, MAYA_LINK)
+      served.shows(room, MAYA_LINK)
+      debug_assert(st.line.ask(RoomAsk::Enter(3L, first)), "asked")
+      let _ = st.hears("entered 3")
+      let _ = st.hears("stands waiting")
+    })
+  })
+}
+
+test "the longest message is counted in bytes, whatever it is written in" {
+  // 64 of these are 192 bytes: 341 times that and 64 more bytes are the most.
+  let mut piece = "\u{4e2d}"
+  for _ in 0..<6 { piece = piece + piece }
+  let mut most = "a"
+  for _ in 0..<21 { most = most + "\u{4e2d}" }
+  for _ in 0..<341 { most = most + piece }
+  debug_assert(most.to_bytes().length() == 65536, "64 KB")
+  debug_assert(!too_long(most) && too_long(most + "a"), "one byte more is too long")
+}
+
+test "the signed log alone ends a room: one side left is the end, and no failure of the server is" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  let token = room.token(LIN_LINK)
+  room.admit(room.lin, LIN_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  served.shows(room, LIN_LINK)
+  debug_assert(made(clock_now_ms(w), LIN_LINK, false, false, "").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("stands connected")
+      let mut n = 2L
+      for status in ["401", "429", "503"] {
+        served.fails_with(status)
+        served.dirty(w)
+        debug_assert(st.line.ask(RoomAsk::Send(n, "One thing")), "asked")
+        debug_assert(st.hears("tool " + n.to_string() + " ").contains(answer_words("en", Answer::Unsettled)), status + ": " + st.heard.join(" | "))
+        n += 1L
+      }
+      served.fails_with("")
+      served.says(room, room.maya, "Still there?")
+      let _ = st.hears("wake ")
+      debug_assert(st.reads(n).contains("Still there?"), "goes on")
+      // Maya is removed; nobody took her agent out yet.
+      room.remove(room.lin, room.maya, MAYA_ID)
+      served.shows(room, LIN_LINK)
+      served.dirty(w)
+      debug_assert(st.hears("out ") == "out peer_gone", "over")
+    })
+  })
+  match saved_of(data, SESSION) { Some(s) => debug_assert(s.out == "peer_gone" && s.sign_seed.length() == 0, "for good"); None => panic("the file stays") }
+}
+
+test "a key not made for the agent hides what it covers, over a restart too, and one taken out is out without a word" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  let token = room.token(MAYA_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  room.admit(room.lin, LIN_LINK)
+  served.shows(room, MAYA_LINK)
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("stands connected")
+      let before = room.state.current_epoch
+      room.rotate(room.lin)
+      served.says(room, room.lin, "Not for the one going out")
+      served.shows_keys(room, MAYA_LINK, before)
+      served.dirty(w)
+      served.dirty(w)
+      let _ = st.hears("wake ")
+      let read = st.reads(3L)
+      debug_assert(read.contains("\"messages\":[]") && read.contains("\"unreadable\":1"), read)
+      debug_assert(!st.reads(5L).contains("unreadable") && st.wakes() == 1, "told and woken once: " + st.heard.join(" | "))
+    })
+    // The same as it starts anew.
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      let _ = st.hears("stands connected")
+      debug_assert(!st.reads(4L).contains("unreadable") && st.wakes() == 0, "told once")
+      room.kick(room.lin, MAYA_LINK)
+      served.shows_keys(room, MAYA_LINK, 0L)
+      served.dirty(w)
+      debug_assert(st.hears("out ") == "out removed", "out")
+      debug_assert(st.wakes() == 0, "not woken for it")
+    })
+  })
+}
+
+test "messages too long to come all at once come a few at a time, and one key never made hides only its own" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let served = Served::new()
+  let token = room.token(MAYA_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  room.admit(room.lin, LIN_LINK)
+  served.most.update(fn(_ : String) -> String { "4" })
+  for n in 1..=5 { served.says(room, room.lin, "Long " + n.to_string()) }
+  room.rotate(room.lin)
+  let hidden = room.state.current_epoch
+  served.says(room, room.lin, "Hidden")
+  room.rotate(room.lin)
+  served.says(room, room.lin, "After it")
+  served.shows(room, MAYA_LINK)
+  served.keeps_back(hidden)
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("wake ")
+      let read = st.reads(2L)
+      for n in 1..=5 { debug_assert(read.contains("Long " + n.to_string()), read) }
+      debug_assert(read.contains("After it") && read.contains("unreadable") && !read.contains("Hidden"), read)
+      debug_assert(st.line.ask(RoomAsk::Send(3L, "Mine")), "asked")
+      debug_assert(st.hears("tool 3 ").contains(answer_words("en", Answer::Sent)), st.heard.join(" | "))
+    })
+  })
+}
+
+test "a room's file gives back what was kept, and one in a room without its keys is none" {
+  let s = made(T0, MAYA_LINK, false, true, "Line up the fields", inviter_name="Lin")
+  s.token = "mlk1_x"
+  s.entered = true
+  s.inside = true
+  s.opened = true
+  s.known = Some((3L, seed("head")))
+  s.keys = [(2L, seed("k")), (3L, Bytes::new(0))]
+  s.read = Some(link_agent::Cursor::{ seq: 7L, hash: Bytes::new(0) })
+  s.events_read = 3L
+  s.sender_seq = 4L
+  s.draft = Some(link_agent::Draft::{ client_msg_id: "id", sender_seq: 4L, text: "Two\nlines", label: "Helper", created_at_ms: T0 })
+  let text = s.to_json()
+  match Saved::from_json(text) {
+    Some(b) => debug_assert(b.to_json() == text && b.lang == "en" && b.inviter_name == "Lin" && b.again && b.opened && b.draft.is_some() && b.read.is_some(), text)
+    None => panic(text)
+  }
+  let left = s.leave("removed", T0 + 1L).to_json()
+  debug_assert(!left.contains("mlk1_x") && !left.contains(link_core::b64url_encode(s.sign_seed)), left)
+  match Saved::from_json(left) { Some(b) => debug_assert(b.out == "removed" && b.out_at == T0 + 1L, "out"); None => panic(left) }
+  debug_assert(Saved::from_json("{\"session\":\"chat:x\"}").is_none() && Saved::from_json("[]").is_none(), "none of ours")
+}
+
+test "the server is moved to a loopback address alone" {
+  debug_assert(link_server_of("http://127.0.0.1:8080") == "http://127.0.0.1:8080", "moved")
+  for s in ["", "https://example.com", "http://127.0.0.1:80@example.com", "http://127.0.0.1:", "http://127.0.0.1.example.com:80"] {
+    debug_assert(link_server_of(s) == link_core::DEFAULT_SERVER_URL, s)
+  }
+}

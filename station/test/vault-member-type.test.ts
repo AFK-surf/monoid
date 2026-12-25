@@ -7,13 +7,14 @@ import { test } from "node:test";
 import { backfillVaultMembers, hasInvalidVaultMembers, VAULT_MEMBERS_INVALID, vaultMembersComplete } from "../src/vault/member-index.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 test("a member field changed from an array to the same text uses the original pending-list behavior", async () => {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db);
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice-alias"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
@@ -62,7 +63,7 @@ test("an old completed lookup is repaired in batches while a prepared old writer
   const db = new DatabaseSync(path), vaults = new VaultStore(db);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     const request = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
     for (const id of ["a", "b"]) request.run(`r-${id}`, JSON.stringify({ ws: "w", id: `r-${id}`, session: "s",
@@ -145,7 +146,7 @@ test("a completed old index stays available while its type audit runs in the bac
   db.exec("DELETE FROM vault_member_type_audit_v3");
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v000", at: 0, item: "i", mode: "env", status: "pending" }));
@@ -194,7 +195,7 @@ for (const { description, members, expected } of [
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice"] } as never);
   const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
@@ -210,7 +211,7 @@ test("the pending-list snapshot leaves an outer transaction under its caller's c
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));

@@ -159,7 +159,7 @@ fn CloudArchive::prepare_evict_inner(
   let result = fn() -> Result[CloudSource,String] {
     self.during("verify",fn() {
       let src = self.read_source(db,target,receipt,eviction=true)?
-      src.verify(self.cfg.yield_asks,cancelled=fn() { self.is_stopping() })?
+      src.verify(self.cfg.yield_asks,cancelled=fn() { self.check_over() })?
       Ok(src)
     })
   }()
@@ -172,6 +172,8 @@ fn CloudArchive::prepare_evict_inner(
       }
       if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
         (self.cfg.log_info)("Archive verification cancelled")
+      } else if e == CLOUD_STOPPED {
+        (self.cfg.log_info)("cloud-archive: the check of " + anchor + " takes longer than a round has; checked again in a later round")
       } else {
         (self.cfg.log_warn)("Archive verification failed: "+e)
       }
@@ -180,11 +182,11 @@ fn CloudArchive::prepare_evict_inner(
   }
   let manifest = source.manifest
   let (real_data, files, sources) = self.during("files", fn() { self.exclusive_files(db, conv) })?
-  // A stop ends the hash of a file between two pieces: the conversation stays as it is, its receipt too.
+  // A stop, or the end of the round's check, ends the hash of a file between two pieces: the conversation stays as it is, its receipt too.
   let hash = fn(path : String) -> Result[Option[String], String] {
-    match self.during("hash", fn() { ca_file_sha256(path, cancelled=fn() { self.is_stopping() }) }) {
+    match self.during("hash", fn() { ca_file_sha256(path, cancelled=fn() { self.check_over() }) }) {
       Ok((sha, _)) => Ok(Some(sha))
-      Err(_) if self.is_stopping() => Ok(None)
+      Err(_) if self.check_over() => Ok(None)
       Err(e) => Err(e)
     }
   }
@@ -357,4 +359,70 @@ fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared :
   (self.cfg.on_evicted)(all_threads, all_members)
   for prep in committed { self.let_go(prep) }
   committed.length()
+}
+
+// `anchors` by the bytes their archives hold, the smallest first; as they came where equal.
+fn smallest_first(db : sql_db::Db, anchors : Array[String]) -> Array[String] {
+  let most = anchors.length().to_int64()
+  // (each its size, then its place, in one number)
+  let sized : Array[Int64] = []
+  for anchor in anchors {
+    let mut bytes = 0L
+    if let Ok(receipts) = station_store::cloud_receipts(db, anchor) {
+      for r in receipts {
+        let held = r.bytes_chat + r.bytes_transcripts + r.bytes_uploads
+        if held > bytes { bytes = held }
+      }
+    }
+    sized.push(bytes * most + sized.length().to_int64())
+  }
+  sized.sort()
+  let out : Array[String] = []
+  for n in sized { out.push(anchors[(n % most).to_int()]) }
+  out
+}
+
+fn CloudArchive::evict_round(self : CloudArchive, db : sql_db::Db, candidates : Array[String],
+  before : Map[String, Option[station_store::CloudCursor]], now : Int64, days : Int, evict_most : Int) -> Int {
+  // Letting go is in two steps (cloud-archive.ts `upkeep`): first what is slow, read only (each archive opened and
+  // verified, each local file hashed), then all still as they were checked let go in one run (`evict_prepared`), the
+  // copies told once: they fold their generation once for the round, not once as the first goes and again for the rest.
+  // The check has an end (`CLOUD_EVICT_CHECK_MS`), and the small go first: one too large for it holds back none of the
+  // others, nor what is to be sealed after.
+  let prepared : Array[PreparedEvict] = []
+  let looked : Map[String, Bool] = Map::new()
+  let mut over = false
+  self.check_until = Some((self.cfg.now)() + CLOUD_EVICT_CHECK_MS)
+  for anchor in smallest_first(db, candidates) {
+    if self.is_stopping() { break }
+    if self.check_over() { over = true; break }
+    if prepared.length()>=evict_most { break }
+    looked.set(anchor, true)
+    match self.prepare_evict_if_due(db,anchor,now,days) {
+      Ok(Some(p)) => prepared.push(p)
+      Ok(None) => ()
+      Err(e) => {
+        if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
+          (self.cfg.log_info)("Archive eviction cancelled")
+        } else {
+          (self.cfg.log_warn)("Archive eviction deferred: "+e)
+        }
+      }
+    }
+  }
+  if self.check_over() { over = true }
+  self.check_until = None
+  // (a stop while archives were checked: none let go, no round's time kept)
+  if self.is_stopping() { return 0 }
+  if over {
+    // (this process checks no more until a round may again let go, so sealing has the time between)
+    self.last_evict_at = Some(now)
+  } else {
+    // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
+    for anchor in candidates {
+      if !looked.contains(anchor) { self.cursor = before.get(anchor).unwrap_or(None); break }
+    }
+  }
+  if prepared.length() == 0 { return 0 }
+  self.evict_prepared(db, prepared, now, days)
 }

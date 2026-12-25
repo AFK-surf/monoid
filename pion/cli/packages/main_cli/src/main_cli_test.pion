@@ -154,17 +154,21 @@ test "Windows: worktree by the Pion station, else Node" {
   expect(win(["-C", "r", "status"], [], all), "2: " + USAGE_WINDOWS)
 }
 
-test "Windows: admin, named after the product" {
+test "Windows: admin by the Pion station, else Node, named after the product" {
+  let pion = APP + "\\station\\stillfail-station-pion.exe"
   let node = APP + "\\node\\node.exe"
   let built = APP + "\\station\\admin-cli.js"
   let src = APP + "\\bin\\admin-cli.ts"
   let told = "STILLFAIL_CMD=monoid STILLFAIL_DATA=C:\\Users\\lin\\.monoid : "
+  expect(win(["admin", "", "a b"], [], [pion, node, built, src]), told + pion + "|admin||a b")
+  expect(win(["admin", "whoami"], [("STILLFAIL_STATION_ENGINE", "node")], [pion, node, built]), told + pion + "|admin|whoami")
+  expect(win(["admin"], [("STILLFAIL_STATION_PION", "D:\\p.exe")], ["D:\\p.exe", pion, node, built]), told + "D:\\p.exe|admin")
   expect(win(["admin", "", "a b"], [], [node, built, src]), told + node + "|" + built + "||a b")
   expect(win(["admin"], [("STILLFAIL_NODE", "D:\\n.exe")], ["D:\\n.exe", node, src]), told + "D:\\n.exe|" + src)
   expect(win(["admin"], [("STILLFAIL_NODE", "D:\\n.exe")], [node, src]), told + node + "|" + src)
   expect(
     win(["admin"], [("STILLFAIL_CMD", "acme")], [node]),
-    "1: stillfail admin: no Node with admin-cli in " + APP + "\\station or " + APP + "\\bin; update (acme update) or reinstall still.fail",
+    "1: stillfail admin: neither " + pion + " nor Node with admin-cli in " + APP + "\\station or " + APP + "\\bin is available; update (acme update) or reinstall still.fail",
   )
 }
 

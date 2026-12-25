@@ -72,11 +72,13 @@ pub struct MovingOut {
   // Count under the chats lock. The actor can skip the lock when no chat has a deadline.
   pending : AtomicInt
   actor : Option[host_runtime::Mailbox[Request]]
+  // The hand-overs coming in here (`HandIns.in_index`).
+  coming : Mutex[host_upkeep::HandInIndex]
 }
 
 fn MovingOut::new(actor : Option[host_runtime::Mailbox[Request]] = None) -> MovingOut {
   let state = ShowBroadcastState::{next_seq:0L,in_publish:false,seen_in_publish:Map::new(),missed:[],replay:[]}
-  MovingOut::{show_state:Mutex::new(state),released:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor}
+  MovingOut::{show_state:Mutex::new(state),released:Mutex::new(Map::new()),chats:Mutex::new(Map::new()),told:AtomicInt::new(0),pending:AtomicInt::new(0),actor:actor,coming:Mutex::new(host_upkeep::HandInIndex::new())}
 }
 
 fn MovingOut::start_show(self : MovingOut, c : MovingChat) -> Unit {

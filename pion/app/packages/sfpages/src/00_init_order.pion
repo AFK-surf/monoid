@@ -1164,8 +1164,16 @@ let row_calls : Array[String] = ["chat.pin", "chat.rename", "chat.archive"]
 // origin: chat_row.mbt:107:1:35:47
 let row_held : signals::Ref[(Int, Bool)] = signals::ref_new((0, false))
 
-// origin: chat_row.mbt:110:1:45:64
-let row_primed : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
+/// How long a finger stays on a chat's row before its chat is read ahead of being opened: long enough that most
+/// fingers going on to scroll have moved, short of most taps' length. Not tap_indication_ms: what shows pressed is later.
+let chat_ahead_ms : Double = 40.0
+
+/// How far (points, each way) a finger may have moved by then and be a tap still: a scroll's is on its way.
+let chat_ahead_still : Double = 3.0
+
+/// Lets go of what the last press of a chat's row reads ahead or is about to, where it did not open its chat.
+// monoid-process-global: one read ahead at a time in the whole app, whichever list or window the finger is on
+let chat_ahead_now : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: chat_row.mbt:163:1:34:34
 let sample_titles : Array[Int] = [7, 10, 6, 12, 8, 9, 5, 11]
@@ -4656,9 +4664,10 @@ fn job_last_foot() -> ui::Style {
 }
 
 fn job_last_press() -> ui::Style {
-  // (round as the card it stands in its corners of, as far in as it is: its foot's 6, its start's 14 less 8)
+  // (round as the card it stands in its corners of, as far in as it is: its foot's 6, its start's 14 less 8; its
+  // chevron on its words' first line, its last line of output under both)
   style_kept("job_last_press", fn() {
-    ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
+    ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
   })
 }
 
@@ -5707,10 +5716,15 @@ fn ring_room_style() -> ui::Style {
 let working_cells_made : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: model_triple.mbt:28:1:23:23
-let triple : Triple = Triple::{ open: "", open_gens: Map::new(), unsaved: Map::new(), going: Map::new(), shown: 0, accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
+let triple : Triple = Triple::{ open: Map::new(), open_gens: Map::new(), edits: Map::new(), edits_made: 0, asked: Map::new(), asks_made: 0, unsaved: Map::new(), going: Map::new(), accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
 
 // origin: model_triple.mbt:106:1:34:34
 let triple_ahead : TripleAhead = TripleAhead::{ lease: Option::None, of: "", wait: Option::None }
+
+// (a window beside the first closed with the panel open: let go of as it is)
+let init_triple_window_closed : Unit = {
+  ui::when_window_closed(triple_window_closed)
+}
 
 // origin: model_triple.mbt:199:1:30:30
 fn triple_end() -> ui::Style {

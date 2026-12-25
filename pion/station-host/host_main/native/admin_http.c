@@ -14,6 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 // One request; `headers` are "name: value" lines; the body taken whole up to `most` bytes, its header lines into
 // `*head` (`*head_len`). NULL when it failed (`*code` 0) or `code` is NULL and the status is not 2xx.
@@ -863,4 +867,22 @@ int32_t host_boot_id(char *out, int32_t cap) {
   n = snprintf(out, cap, "uptime:%lld", (long long)time(NULL) - (long long)(GetTickCount64() / 1000));
 #endif
   return n > 0 && n < cap ? n : 0;
+}
+
+// `name` out of this process's environment, for the shell too.
+int host_forget_env(const char *name) {
+#ifdef _WIN32
+  return _putenv_s(name, "");
+#else
+  return unsetenv(name);
+#endif
+}
+
+// What this process says is written as it is, on Windows too, where the C library would end each line with CR LF.
+int host_say_as_written(void) {
+#ifdef _WIN32
+  return _setmode(_fileno(stdout), _O_BINARY) == -1 || _setmode(_fileno(stderr), _O_BINARY) == -1 ? -1 : 0;
+#else
+  return 0;
+#endif
 }

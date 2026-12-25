@@ -1089,6 +1089,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
     "scripts/deployed-marker.py",
+    "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
     "scripts/pion-station-uncalled.allow",
@@ -1165,7 +1166,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/sqlite-table-lock.py",
     "scripts/stable-published.ts",
     "scripts/station-bundle.sh",
-    "scripts/ci-mac-state.sh",
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
@@ -2372,6 +2372,11 @@ def main(argv: list[str] | None = None) -> int:
     res = plan_paths(paths, force_all=args.all, event=args.event)
     for k in ALL_KEYS:
         print(f"{k}={'true' if res[k] else 'false'}")
+    if args.event == "pull_request":
+        # The queue's own ui_suites, for pion-app-realsize alone: its tables hold what each page reads, makes and binds,
+        # so nearly any change to a page can turn it red, and one found in the queue takes the pull request out of it.
+        due = plan_paths(paths, force_all=args.all, event="merge_group")["ui_suites"]
+        print(f"ui_realsize={'true' if due else 'false'}")
     return 0
 
 

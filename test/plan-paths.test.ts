@@ -81,6 +81,17 @@ planTest("the iOS app's own files run the Mac's checks", (checkPlan) => {
   checkPlan("pion/app/ios/Info.plist", {}, (flags) => assert.equal(flags.check_mac, "true"));
 });
 
+planTest("the Helper's own tests run in the queue, for it, what it is built of, and what runs them", (checkPlan) => {
+  const queue = { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" };
+  for (const f of ["station/native/helper/Tests/StillfailHelperTests/SystemAudioTests.swift", "vendor/PermissionFlow/Package.swift", "vendor/serve-sim/Package.swift", "scripts/helper-tests.ts", ".github/workflows/pipeline.yml"]) {
+    checkPlan(f, queue, (flags) => assert.equal(flags.helper_tests, "true", f));
+    checkPlan(f, { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, (flags) => assert.equal(flags.helper_tests, "false", f));
+  }
+  for (const f of ["scripts/lex.ts", "pion/app/ios/Info.plist", ".github/workflows/preview.yml", "station/native/screen/src/main.rs"]) {
+    checkPlan(f, queue, (flags) => assert.equal(flags.helper_tests, "false", f));
+  }
+});
+
 planTest("the core's end to end runs run on a branch", (checkPlan) => {
   checkPlan("e2e/locks.ts", {}, (flags) => assert.equal(flags.side_core, "true"));
   checkPlan("e2e/pion-core-driver.ts", {}, (flags) => assert.equal(flags.side_core, "true"));

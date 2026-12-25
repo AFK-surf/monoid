@@ -38,7 +38,7 @@ fn check_remote_zero_file_open_cap(
         return Err(move_words(lang, "station.move.offThere", [("station", at_name)]))
       }
       if !(prop(open, "moveFilesWithout") is Bool(true)) {
-        return Err("Update station " + at_name + " to move a chat without its files, or pass files: \"with\" to move them too")
+        return Err(move_words(lang, "station.move.why.lightOldThere", [("station", at_name)]))
       }
       Ok(())
     }
@@ -218,10 +218,10 @@ fn run_light_move_outcome(
   let sent = send()
   let out = match sent {
     Replied(rep) => match light_move_error(rep) {
-      Some(e) => LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)]))
+      Some(e) => LightMoveOutcome::Failed(light_failed(lang, e))
       None => LightMoveOutcome::Moved
     }
-    Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)])) }
+    Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(light_failed(lang, e)) }
     Unknown(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Unknown(e) }
   }
   release()

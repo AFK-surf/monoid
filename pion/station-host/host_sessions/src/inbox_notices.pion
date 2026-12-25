@@ -48,6 +48,14 @@ fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text :
   Ok(true)
 }
 
+/// Kept for the process after this one, its session looked at there.
+fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64) -> Unit {
+  let batch = self.pending.get(key).unwrap_or([])
+  self.serial += 1L
+  batch.push(InboxNotice::{ id: self.serial, at, text, run: "" })
+  self.pending.set(key, batch)
+}
+
 fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
   let _ = self.pending.remove(key)
 }

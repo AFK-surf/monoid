@@ -81,6 +81,33 @@ test "settle shared Codex: a refilled mailbox cannot extend the deadline" (w : W
   debug_assert(taken[0] == 4 && box.waiting(), "one batch before checking reports and one final batch")
 }
 
+test "settle shared Codex: more live steps left than the mailbox has places are all taken, those told meanwhile too, a turn's end last" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(scratch("settle-line"))
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::with_lines(2, 2)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let steps = 9
+  let tell = fn(turn : String) -> Unit {
+    for i in 0..<steps { debug_assert(tell_in_order(box, "k", turn, Request::LiveEvent("k", "{\"n\":" + i.to_string() + "}")), "told") }
+    debug_assert(tell_in_order(box, "k", turn, Request::Ended("k", turn, None, TurnFailKind::Other)), "ended")
+  }
+  tell("t")
+  let mut taken = 0
+  let mut said = ""
+  let _ = settle_runner_reports(owner, box, 0L, fn(req : Request) -> Unit {
+    match req {
+      LiveEvent(_, _) => { taken = taken + 1 }
+      Ended(_, turn, _, _) => {
+        said = said + turn + " after " + taken.to_string() + ";"
+        // The next turn is told of once the first batch is nearly over: the final one takes the rest.
+        if turn == "t" { tell("u") }
+      }
+      _ => ()
+    }
+  })
+  debug_assert(said == "t after 9;u after 18;" && !box.waiting(), said)
+}
+
 test "settle: the runners a stop waited its whole time for are said by runtime, and nothing where all were let go" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("settle-late")

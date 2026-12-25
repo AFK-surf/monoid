@@ -272,6 +272,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("copies", fn() -> Unit {
     let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+    c.load_not_lan(c.now_ms(w))
     c.run(w)
     COPIES_STEPS.say()
   }) })
@@ -318,6 +319,7 @@ struct CopiesOverviewState {
   mut empty : Bool
   mut export_error : Option[String]
   mut export_tries : Int
+  mut last_comparable : Option[String]
 }
 
 struct ProgressStamp {
@@ -345,6 +347,7 @@ fn copies_overview_state_new() -> CopiesOverviewBus {
       empty: false,
       export_error: None,
       export_tries: 0,
+      last_comparable: None,
     }),
     changes: host_runtime::BoundedChan::new(1),
     change_pending: AtomicInt::new(0),
@@ -512,7 +515,7 @@ fn Copies::publish_overview_now(
   for ws in self.workspaces {
     look_targets.push((ws, self.of.get(ws).unwrap_or([]).to_imm()))
   }
-  let woke_look = self.handle.overview_state.state.with_lock(fn(st) {
+  let (woke_look, should_notify) = self.handle.overview_state.state.with_lock(fn(st) {
     let prev = st.empty
     for ws in st.restorable.keys() {
       if !wss.contains(ws) { let _ = st.restorable.remove(ws) }
@@ -529,8 +532,11 @@ fn Copies::publish_overview_now(
     if let Some(b) = empty { st.empty = b }
     if let Some(e) = export_error { st.export_error = e }
     st.export_tries = tries
+    let comp = copies_overview_comparable_key(wss, st.home, st.empty, st.export_error, st.export_tries)
+    let comparable_changed = st.last_comparable != Some(comp)
+    st.last_comparable = Some(comp)
     let became_empty = !prev && st.empty
-    if st.empty && (trigger_look || became_empty) && self.stop.load() == 0 && look_targets.length() > 0 {
+    let woke = if st.empty && (trigger_look || became_empty) && self.stop.load() == 0 && look_targets.length() > 0 {
       for pair in look_targets {
         let (ws, peers) = pair
         st.look_next_gen = st.look_next_gen + 1L
@@ -542,8 +548,9 @@ fn Copies::publish_overview_now(
     } else {
       false
     }
+    (woke, comparable_changed || trigger_look || became_empty)
   })
-  self.handle.overview_state.notify_change()
+  if should_notify { self.handle.overview_state.notify_change() }
   if woke_look { let _ = self.handle.overview_state.look_wake.try_send(true) }
 }
 
@@ -1274,6 +1281,7 @@ fn Copies::found_not_lan(self : Copies, peer : String, now : Int64) -> Unit {
   let wait = NOT_LAN_FIRST_MS * (1L << shift)
   self.not_lan_tries.set(peer, tries)
   self.not_lan.set(peer, now + (if wait > NOT_LAN_MS { NOT_LAN_MS } else { wait }))
+  self.save_not_lan()
   self.publish_overview_snapshot()
 }
 
@@ -1283,7 +1291,10 @@ fn Copies::lan_went(self : Copies, peer : String) -> Unit {
   let was_not_lan = self.not_lan.contains(peer)
   let _ = self.not_lan_tries.remove(peer)
   let _ = self.not_lan.remove(peer)
-  if was_not_lan { self.publish_overview_snapshot() }
+  if was_not_lan {
+    self.save_not_lan()
+    self.publish_overview_snapshot()
+  }
 }
 
 // What `ask` answered `peer`, a station it did not go to for not being on the local network noted so.
@@ -1306,7 +1317,10 @@ fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
       if station_common::str_array_contains(self.of.get(ws).unwrap_or([]), s) && !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
     }
   }
-  if over.length() > 0 { self.publish_overview_snapshot() }
+  if over.length() > 0 {
+    self.save_not_lan()
+    self.publish_overview_snapshot()
+  }
   spaces
 }
 

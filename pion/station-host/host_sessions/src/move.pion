@@ -126,21 +126,26 @@ fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : St
 
 // `ask_station` saying beside its failure whether the other station refused it (`true`: answered so, never taken
 // there), apart from one it may have taken but did not answer (unreached, not in time, stopping).
-fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, (String, Bool)] {
+fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, (String, Bool)] {
   let queue = host_mesh::ReplyQueue::new(1)
   let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_timeout(75000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.json()); Err(e) => if r.unreached || r.stopped || r.stopping { Err((if r.unreached { move_words(lang,"station.move.why.unanswered",[]) } else { e }, false)) } else { Err((e, true)) } }
-    Ok(None) => Err((move_words(lang,"station.move.why.stopping",[]), false))
-    Err(_) => Err((move_words(lang,"station.move.why.unanswered",[]), false))
+  match queue.recv_until(stop,75000L) {
+    Got(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => if r.unreached || r.stopped || r.stopping { Err((if r.unreached { move_words(lang,"station.move.why.unanswered",[]) } else { e }, false)) } else { Err((e, true)) } }
+    Closed | Stopped => Err((move_words(lang,"station.move.why.stopping",[]), false))
+    Late => Err((move_words(lang,"station.move.why.unanswered",[]), false))
   }
 }
 
 // `ask_station` with the bytes of `file` after the request, read as they go (a hand-over's files): not answered, said
 // as a sending of files that did not go (handover.ts `carryUnanswered`).
 fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-  let r = plane.ask_file(Some(ws),peer,request,file)
-  match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { move_words(lang,"station.move.why.carryUnanswered",[]) } else { e }) }
+  match ask_station_file_said(lang,plane,ws,peer,request,file) { Ok(a) => Ok(a); Err((e, _)) => Err(e) }
+}
+
+// `ask_station_file` saying beside its failure whether the other station refused it, as `ask_station_said`.
+fn ask_station_file_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, (String, Bool)] {
+  let r = plane.ask_file(Some(ws),peer,request,file,stop=stop)
+  match r.result { Ok(a) => Ok(a.json()); Err(e) => Err((if r.unreached { move_words(lang,"station.move.why.carryUnanswered",[]) } else { e }, !(r.unreached || r.stopped || r.stopping))) }
 }
 
 fn plane_answer(plane : host_mesh::PlaneInbox, roster : Bool, ws : String) -> base_codec::Json {
@@ -331,7 +336,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       for k in keys { h.note("home:" + k,"") }
     }
     let hooks = hooks_for(data,box)
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:Mutex::new(host_upkeep::HandInIndex::new()),stop:h.stop_token}
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) },update_holds:Mutex::new(Map::new()),in_index:h.shown.coming,stop:h.stop_token}
     ins.settle(w)
     gate.reset(ins.taking_snapshot())
     let forwards = PeerForwards::new()

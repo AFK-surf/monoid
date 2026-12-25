@@ -45,11 +45,16 @@ for part in $parts; do
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
     # `station-pion` and `pion-reader` binaries via scripts/native.ts instead of resolving/building per test file.
+    # Build the bundled Node release once (`dist/main.js`, `dist/admin-cli.js`) so Node handover/CLI spawns match
+    # production rather than paying raw TS strip-types import cost under parallel load.
     # Run up to 3 independent files in parallel (each uses its own mkdtempSync dir and ephemeral ports; Node sorts
     # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
-      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion cli -- \
-        node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts
+      (cd station && pnpm run build:node && \
+        STILLFAIL_ENGINE_MAIN="$PWD/dist/main.js" STILLFAIL_ENGINE_ADMIN_CLI="$PWD/dist/admin-cli.js" \
+        node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion cli -- \
+        node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts) && \
+      node scripts/native.ts run station-pion -- node --test pion/station-host/tests/e2e/weixin-worker.test.ts
     ) || status=1 ;;
     # Required on an isolated Linux machine before expanding the Pure Pion rollout.
     pion-steady) (

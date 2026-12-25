@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { backfillVaultMembers, hasInvalidVaultMembers, VAULT_MEMBERS_INVALID, vaultMembersComplete } from "../src/vault/member-index.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 function world() {
   const db = new DatabaseSync(":memory:");
@@ -14,7 +15,7 @@ function world() {
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
     .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
   const duplicate = () => db.prepare("UPDATE vaults SET body=? WHERE ws='w' AND id='v'")
@@ -74,7 +75,7 @@ test("an old completed index is checked in batches while another connection chan
   for (const id of ["a", "b", "c", "d"]) db.prepare("INSERT INTO vault_member_lookup VALUES('w','bob',?)").run(id);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     assert.equal(vaultMembersComplete(db, "w"), false);
     assert.equal(backfillVaultMembers(db, "w", 2), false);
@@ -129,7 +130,7 @@ test("an older connection's prepared write is checked after the audit is install
   const db = new DatabaseSync(path), vaults = new VaultStore(db);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
@@ -256,7 +257,7 @@ test("a file-backed list does not wait for its old member index audit", async ()
   db.prepare("INSERT INTO vault_member_lookup SELECT ws,'bob',id FROM vaults WHERE ws='w'").run();
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v000", at: 0, item: "i", mode: "env", status: "pending" }));

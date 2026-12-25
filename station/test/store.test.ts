@@ -68,6 +68,7 @@ import { enableSandboxIndex, runnerChoiceFromKeys, RUNNER_SESSION_CANDIDATES, RU
 import { installSessionDirectories, sessionDirectoryCandidate, sessionDirectoryChoice, SESSION_DIR_ARGUMENTS, SESSION_DIR_DIRTY, SESSION_DIR_FIRST, SESSION_DIR_INITIAL, SESSION_DIR_PREFIXES, SESSION_DIR_PREFIXES_D1, SESSION_DIR_LIVE_FEW, SESSION_DIR_LIVE_MANY, SESSION_DIR_NEXT } from "./reference/backfill/session-directory.ts";
 import { installChatShareIndex, SHARE_DIRTY, SHARE_DUE, SHARE_FIRST, SHARE_LAPSED_WORKSPACE, SHARE_LIVE, SHARE_NEXT, SHARE_NEXT_TIME } from "./reference/backfill/chat-share-index.ts";
 import { installProcessJobs, PROCESS_JOBS, PROCESS_JOB_CONFLICT, PROCESS_JOB_END, PROCESS_JOB_FIRST, PROCESS_JOB_NEXT, PROCESS_JOB_NULL_ID } from "./reference/backfill/process-jobs.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const dirs: string[] = [];
 const stores: Store[] = [];
@@ -274,7 +275,7 @@ function assertPendingVaultPlans() {
   const db = memory().db;
   const vaults = new VaultStore(db);
   new Secrets({ db, vaults, data: ".", now: () => 0, home: () => null, lock: () => null,
-    hub: { store: { subscribe() {}, getSession() { return null; } } } as never, proxy: {} as never, plain: {} as never });
+    hub: { store: { subscribe() {}, getSession() { return null; } } } as never, proxy: {} as never, plain: noPlain });
   const queries: [string, unknown[], string[]][] = [
     [PENDING_OWN, ["w", "alice"], ["vault_pending_decider", "SEARCH r USING INDEX"]],
     [PENDING_MEMBER, ["w", "alice"], ["SEARCH m USING PRIMARY KEY", "vault_pending_decider", "SEARCH r USING INDEX"]],

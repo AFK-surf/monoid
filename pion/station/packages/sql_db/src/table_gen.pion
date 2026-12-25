@@ -2075,6 +2075,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "vault_pending_deadline_seeded" | "vault_pending_duplicates_v2" | "vault_pending_lookup" => true
     "vault_pending_nul_audit_v3" | "vault_pending_nul_v3" | "vault_pending_owner_v4" => true
     "vault_pending_session_v5" | "vault_plain" | "vault_plain_lasts" | "vault_rebox_backfill" => true
+    "vault_plain_emails" | "vault_plain_owners" => true
     "vault_rebox_lookup" | "vault_renewals" | "vault_requests" | "vault_resets" | "vault_revocations" => true
     "vault_use_ambiguous_audit_v2" => true
     "vault_use_ambiguous_v2" | "vault_use_backfill" | "vault_use_backfill_all" | "vault_use_lookup" => true
@@ -2088,6 +2089,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "enroll_requests" | "entry_proposals" | "evicted_attachments" | "folder_migrations" => true
     "folder_organize_proposals" | "handed_over" | "handover_in" => true
     "hidden_chats" | "host_15m" | "identities" | "inbox_state" | "jobs" | "kept_chats" | "kept_sends" => true
+    "left_files" => true
     "letter_deliveries" | "letters" | "login_card_keys" | "login_card_meta" | "meta" | "model_stars" => true
     "move_job_stops" | "moved_in_sessions" | "moved_notes" | "muted_chats" | "open_proposals" => true
     "opened_chats" | "outbox" | "password_requests" | "pins" | "plugin_asks" | "plugin_identity_claims" => true

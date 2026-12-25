@@ -116,7 +116,8 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
           ...(cross !== undefined ? { crossWorkspace: true, workspace: cross.workspace, workspaceName: cross.workspaceName } : {}),
         }));
         const held = secrets.held(key).map((h) => ({ grant: h.request.id, item: h.request.item, mode: h.grant.mode, hosts: h.grant.hosts, scope: h.grant.scope, until: new Date((h.until ?? h.grant.exp) * 1000).toISOString(), ...(h.grant.timeout ? { timeout: h.grant.timeout } : {}), ...(h.grant.mode === "proxy" ? { placeholder: placeholder(h.request.id) } : {}), ...(h.request.runOn ? { station: h.request.runOn.name } : {}), ...(accountOf(h.secret) !== null ? { username: accountOf(h.secret)! } : {}) }));
-        const vault = VAULT_WORDS[secrets.status(key, person)];
+        const of = secrets.plainNote(key, person);
+        const vault = [of.unknown || VAULT_WORDS[secrets.status(key, person)], of.held].filter((s) => s !== "").join(" ");
         if (items.length === 0 && held.length === 0) return `No secrets may be asked for here: this station holds none of the vault's items open to agents for ${person ?? "whoever started this chat"}. One kept on another station of the workspace reaches this one once a device of its owner's still.fail app has been online with both. ${vault}`;
         return JSON.stringify({ secrets: items, grants: held, vault }, null, 2);
       },

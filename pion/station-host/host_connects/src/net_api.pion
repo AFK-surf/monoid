@@ -125,11 +125,12 @@ pub fn ws_say(ws : Int64, text : String) -> Bool {
 /// A ping sent, so nothing between lets an idle socket go.
 pub fn ws_nudge(ws : Int64) -> Bool { hc_ws_write_frame(ws, 9, "".as_cstr(), 0) == 0 }
 
-/// The next text message on `ws`, waited for up to `timeout_ms`.
-pub fn ws_hear(ws : Int64, timeout_ms : Int) -> WsHeard {
+/// The next text message on `ws`, waited for up to `timeout_ms`. `wake_fd` readable ends the wait too, said as `Ended`:
+/// the socket is kept then, and whoever gave the descriptor looks at what woke it before letting go.
+pub fn ws_hear(ws : Int64, timeout_ms : Int, wake_fd~ : Int = -1) -> WsHeard {
   let op = ptr_alloc(4L)
   let len = ptr_alloc(4L)
-  let raw = hc_ws_read_frame(ws, -1, timeout_ms, op, len)
+  let raw = hc_ws_read_frame(ws, wake_fd, timeout_ms, op, len)
   let code = ptr_read_i32(op, 0L)
   let n = ptr_read_i32(len, 0L)
   ptr_free(op)

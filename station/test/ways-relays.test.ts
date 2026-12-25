@@ -184,20 +184,20 @@ test("web requests to another station dial it through its workspace's relays on,
     connect: async (addr: Addr) => {
       dialed.push(addr);
       let closed = false;
-      const conn = { alpn: () => PEER_HTTP_ALPN, isClosed: () => closed, close: () => void (closed = true), openBi: async () => ({}), paths: () => [] as any[] };
+      const conn = { alpn: () => PEER_HTTP_ALPN, isClosed: () => closed, close: () => void (closed = true), openBi: async () => ({ write: async () => {}, reset: async () => {} }), paths: () => [] as any[] };
       made.push(conn);
       return conn;
     },
   } as unknown as Endpoint;
   const http = new PeerHttp(endpoint, cloud);
-  const stream = (http as any).stream.bind(http) as (id: string, given: string, workspace: string) => Promise<unknown>;
-  await stream(target, "tttttt", "ws");
+  const stream = (http as any).stream.bind(http) as (id: string, given: string, workspace: string, head: object) => Promise<unknown>;
+  await stream(target, "tttttt", "ws", {});
   assert.deepEqual(dialed.map(shape), [{ relays: [OURS, OWN], disabledRelays: [] }]);
   made[0].paths = () => [{ selected: true, relay: `${OURS}/`, txPackets: 0, lostPackets: 0 }];
-  await stream(target, "tttttt", "ws");
+  await stream(target, "tttttt", "ws", {});
   assert.equal(dialed.length, 1, "kept while its relay is on");
   waysOf(cloud).change("ws", (now) => ({ ...now, off: ["ours"] }));
-  await stream(target, "tttttt", "ws");
+  await stream(target, "tttttt", "ws", {});
   assert.ok(made[0].isClosed(), "the one through still.fail's relay closed");
   assert.deepEqual(dialed.map(shape), [{ relays: [OURS, OWN], disabledRelays: [] }, { relays: [OWN], disabledRelays: [OURS] }]);
   http.close();
@@ -233,13 +233,13 @@ test("so are web requests' connections to another station", async () => {
   const endpoint = {
     connect: async () => {
       let closed = false;
-      const conn = { alpn: () => PEER_HTTP_ALPN, isClosed: () => closed, close: () => void (closed = true), openBi: async () => ({}), paths: () => [] as any[] };
+      const conn = { alpn: () => PEER_HTTP_ALPN, isClosed: () => closed, close: () => void (closed = true), openBi: async () => ({ write: async () => {}, reset: async () => {} }), paths: () => [] as any[] };
       made.push(conn);
       return conn;
     },
   } as unknown as Endpoint;
   const http = new PeerHttp(endpoint, cloud);
-  await (http as any).stream(target, "tttttt", "ws");
+  await (http as any).stream(target, "tttttt", "ws", {});
   made[0].paths = () => [{ selected: true, relay: `${OURS}/`, txPackets: 0, lostPackets: 0 }];
   waysOf(cloud).change("ws", (now) => ({ ...now, off: ["ours"] }));
   await new Promise((r) => setImmediate(r));

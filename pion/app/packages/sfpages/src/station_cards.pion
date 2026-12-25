@@ -133,11 +133,10 @@ fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[
 ///|
 /// An allowance's windows on its profile's page as dials (QuotaBars, not compact; dials_node's): what is left of each,
 /// large over its cells, as far as is left, its name and when it refills.
-fn quota_dials_of(windows : Array[codec::Json]) -> Array[sf::Dial] {
+fn quota_dials_of(windows : Array[core_bus::TypedPickQuotaWindow]) -> Array[sf::Dial] {
   collections::arr_map(windows, fn(w) {
-    let wv = Some(w)
-    let left = sfbase::count(wv, "left")
-    sf::Dial::{ number: left.to_string(), unit: "%", fill: left, level: settings::text(wv, "level"), label: settings::text(wv, "label"), note: settings::text(wv, "refills"), label_short: "", note_short: "", turns: false }
+    let left = w.left.to_int()
+    sf::Dial::{ number: left.to_string(), unit: "%", fill: left, level: w.level, label: w.label, note: w.refills.unwrap_or(""), label_short: "", note_short: "", turns: false }
   })
 }
 

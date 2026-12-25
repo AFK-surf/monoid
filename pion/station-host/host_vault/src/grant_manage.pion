@@ -152,7 +152,7 @@ fn grant_access(db : sql_db::Db, l : Listed, v : GrantViewer) -> (Bool, Bool, ba
   let email = jscase::lower(v.email)
   match v.lock { Some(s) if s.ws != l.ws => return (false, false, base_codec::json_null()); _ => () }
   if l.plain {
-    let own = field(l.request, "owner") == email
+    let own = email != "" && field(l.request, "owner") == email
     return (own, own, base_codec::json_null())
   }
   let state = match v.lock { Some(s) => s; None => return (false, false, base_codec::json_null()) }
@@ -266,29 +266,22 @@ fn audit_change(db : sql_db::Db, l : Listed, now : Int64, kind : String, detail 
     [text(l.ws), base_codec::json_int64(now), text(l.id), text(l.lease.vault), text(l.lease.item), text(l.lease.session), text(kind), text(detail)])
 }
 
-// Takes back `l` (a chat's grant): out of what is held, or the plain library's kept row.
+// Takes back `l` (a chat's grant of an encrypted vault) out of what is held.
 fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : String, now : Int64, taken : Array[String]) -> Unit {
-  if l.plain {
-    match db.run("DELETE FROM vault_grants WHERE ws=? AND id=?", [text(l.ws), text(l.id)]) {
-      Ok(n) if n > 0 => ()
-      _ => return
-    }
-  } else {
-    let key = held_key(l.ws, l.id)
-    let had = self.held.with_lock(fn(entries) {
-      let had = match entries.get(key) {
-        Some(Granted(g, _, _)) => {
-          self.handover.ended(key,g.session,revoked_grant)
-          let _ = entries.remove(key)
-          self.unindex_held_grant(key, g.session)
-          true
-        }
-        _ => false
+  let key = held_key(l.ws, l.id)
+  let had = self.held.with_lock(fn(entries) {
+    let had = match entries.get(key) {
+      Some(Granted(g, _, _)) => {
+        self.handover.ended(key,g.session,revoked_grant)
+        let _ = entries.remove(key)
+        self.unindex_held_grant(key, g.session)
+        true
       }
-      had
-    })
-    if !had { return }
-  }
+      _ => false
+    }
+    had
+  })
+  if !had { return }
   taken.push(l.id)
   audit_change(db, l, now, "revoked", "by " + by)
 }
@@ -329,7 +322,7 @@ fn VaultActor::changed_grant(self : VaultActor, db : sql_db::Db, ws : String, v 
 
 // Takes back what `kind` names from `l`; the chats' grants taken back.
 fn VaultActor::revoke_kind(self : VaultActor, db : sql_db::Db, l : Listed, all : Array[Listed], kind : String, cascade : Bool, v : GrantViewer, now : Int64) -> Array[String] {
-  let by = if l.plain { jscase::lower(v.email) } else { v.sub }
+  let by = v.sub
   let taken : Array[String] = []
   if kind == "grant" {
     self.take_back(db, l, by, now, taken)
@@ -342,7 +335,7 @@ fn VaultActor::revoke_kind(self : VaultActor, db : sql_db::Db, l : Listed, all :
     }
   } else {
     for c in all {
-      if !c.pool && c.lease.session == l.lease.session && c.plain == l.plain && grant_access(db, c, v).1 { self.take_back(db, c, by, now, taken) }
+      if !c.pool && c.lease.session == l.lease.session && !c.plain && grant_access(db, c, v).1 { self.take_back(db, c, by, now, taken) }
     }
   }
   taken
@@ -442,12 +435,35 @@ pub fn VaultActor::revoke_grant(self : VaultActor, db : sql_db::Db, ws : String,
 }
 
 // POST vault/plain/grants/revoke: the plain library's grant `{request, kind}` taken back by its item's owner.
-pub fn VaultActor::revoke_grant_plain(self : VaultActor, db : sql_db::Db, ws : String, email : String, body : base_codec::Json, now : Int64) -> Result[Array[String], GrantRefusal] {
+pub fn VaultActor::revoke_grant_plain(self : VaultActor, db : sql_db::Db, ws : String, email : String, body : base_codec::Json, now : Int64, sub~ : String = "") -> Result[Array[String], GrantRefusal] {
   let kind = field(body, "kind")
   if !(base_codec::json_get(body, "request") is Some(Str(_))) || (kind != "grant" && kind != "session") { return Err(refusal(400, "vault_invalid", "{request, kind: grant or session}")) }
   let v = GrantViewer::{ sub: "", email, lock: None, device: None }
   let (l, all) = self.changed_grant_any(db, ws, v, field(body, "request"), now)?
-  Ok(self.revoke_kind(db, l, all, kind, false, v, now))
+  let name = jscase::lower(email)
+  match library_write(db, ws, name, sub, fn(tx : sql_db::Db) -> Result[Array[String], GrantError] {
+    let taken : Array[String] = []
+    for c in (if kind == "grant" { [l] } else { all }) {
+      if !c.plain || c.lease.session != l.lease.session || !grant_access(tx, c, v).1 { continue }
+      match tx.run("DELETE FROM vault_grants WHERE ws=? AND id=? AND json_extract(body,'$.request.owner')=?", [text(c.ws), text(c.id), text(name)]) {
+        Ok(n) if n > 0 => { taken.push(c.id); audit_change(tx, c, now, "revoked", "by " + name) }
+        Ok(_) => ()
+        Err(e) => return Err(plain_storage(e))
+      }
+    }
+    Ok(taken)
+  }) {
+    Ok(taken) => Ok(taken)
+    Err(e) => Err(library_refusal(e))
+  }
+}
+
+fn library_refusal(e : GrantError) -> GrantRefusal {
+  match e {
+    Refused(503, why) => refusal(503, "vault_unavailable", why)
+    Refused(s, why) | Gone(s, why) => refusal(s, "vault_conflict", why)
+    Storage => refusal(500, "vault_error", "vault storage unavailable")
+  }
 }
 
 // The plain library's grant `id` as its owner may change it: one of a vault's is refused as the encrypted route's.
@@ -466,7 +482,7 @@ fn VaultActor::changed_grant_any(self : VaultActor, db : sql_db::Db, ws : String
 }
 
 // Gives `l` another end as its approver signed it (keeper.ts `amend`, secrets.ts `#amend`); why not, or none.
-fn VaultActor::amend_listed(self : VaultActor, db : sql_db::Db, l : Listed, to_scope : String, exp : Int64, timeout : Option[(String, Int64)], at : Int64, by : String, now : Int64) -> Option[GrantRefusal] {
+fn VaultActor::amend_listed(self : VaultActor, db : sql_db::Db, l : Listed, to_scope : String, exp : Int64, timeout : Option[(String, Int64)], at : Int64, by : String, now : Int64, sub~ : String = "") -> Option[GrantRefusal] {
   let lasts = match listed_item(db, l) {
     Some((_, la)) => la
     None => return Some(refusal(409, "vault_refused", "its item is no longer one agents may ask for: take the grant back instead"))
@@ -496,32 +512,40 @@ fn VaultActor::amend_listed(self : VaultActor, db : sql_db::Db, l : Listed, to_s
   let next = Lease::{ ..g, scope_name: to_scope, once: false, exp, idle_sec: idle, fixed_sec: fixed, amend_at: at, at: if l.pool { at } else { g.at }, mine_end }
   let until = if mine_end > 0L && mine_end < exp { mine_end } else { exp }
   if l.plain {
-    let kept_grant : Array[(String, base_codec::Json)] = match base_codec::json_get(l.kept, "grant") { Some(Obj(fs)) => fs.copy(); _ => [] }
-    base_codec::json_obj_set(kept_grant, "scope", text(to_scope))
-    base_codec::json_obj_set(kept_grant, "exp", base_codec::json_int64(exp))
-    let grant_fields : Array[(String, base_codec::Json)] = []
-    for f in kept_grant { if f.0 != "timeout" { grant_fields.push(f) } }
-    match timeout {
-      Some((kind, s)) => grant_fields.push(("timeout", base_codec::json_obj([("kind", text(kind)), ("seconds", base_codec::json_int64(s))])))
-      None => ()
-    }
-    // (in one write transaction with the row as it is now: a use spent meanwhile is kept, its end the one given)
-    let written = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-      let live = match tx.first("SELECT body FROM vault_grants WHERE ws=? AND id=?", [text(l.ws), text(l.id)])? {
-        Some(r) => match base_codec::json_parse(row_text(r, "body")) { Ok(b) => b; Err(_) => return Ok(0) }
-        None => return Ok(0)
+    // (in one write transaction with the row as it is now: whose it is and a use spent meanwhile are kept as they are,
+    // its end the one given)
+    let written = library_write(db, l.ws, by, sub, fn(tx : sql_db::Db) -> Result[Int, GrantError] {
+      let live = match tx.first("SELECT body FROM vault_grants WHERE ws=? AND id=?", [text(l.ws), text(l.id)]) {
+        Ok(Some(r)) => match base_codec::json_parse(row_text(r, "body")) { Ok(b) => b; Err(_) => return Ok(0) }
+        Ok(None) => return Ok(0)
+        Err(e) => return Err(plain_storage(e))
+      }
+      let request = base_codec::json_get(live, "request").unwrap_or(base_codec::json_null())
+      if field(request, "owner") != by { return Ok(0) }
+      let kept_grant : Array[(String, base_codec::Json)] = match base_codec::json_get(live, "grant") { Some(Obj(fs)) => fs.copy(); _ => [] }
+      base_codec::json_obj_set(kept_grant, "scope", text(to_scope))
+      base_codec::json_obj_set(kept_grant, "exp", base_codec::json_int64(exp))
+      let grant_fields : Array[(String, base_codec::Json)] = []
+      for f in kept_grant { if f.0 != "timeout" { grant_fields.push(f) } }
+      match timeout {
+        Some((kind, s)) => grant_fields.push(("timeout", base_codec::json_obj([("kind", text(kind)), ("seconds", base_codec::json_int64(s))])))
+        None => ()
       }
       let uses = integer(live, "uses").unwrap_or(l.uses.to_int64())
       if integer(live, "amendAt").unwrap_or(0L) >= at || integer(live, "until").unwrap_or(now + 1L) <= now { return Ok(0) }
       let row = base_codec::json_obj([
-        ("request", l.request), ("grant", base_codec::json_obj(grant_fields)), ("uses", base_codec::json_int64(uses)),
+        ("request", request), ("grant", base_codec::json_obj(grant_fields)), ("uses", base_codec::json_int64(uses)),
         ("until", base_codec::json_int64(until)), ("amendAt", base_codec::json_int64(at)),
       ])
-      tx.run("UPDATE vault_grants SET body=? WHERE ws=? AND id=?", [text(base_codec::json_stringify(row)), text(l.ws), text(l.id)])
+      match tx.run("UPDATE vault_grants SET body=? WHERE ws=? AND id=?", [text(base_codec::json_stringify(row)), text(l.ws), text(l.id)]) {
+        Ok(n) => Ok(n)
+        Err(e) => Err(plain_storage(e))
+      }
     })
     match written {
       Ok(1) => ()
-      _ => return Some(grant_gone())
+      Ok(_) => return Some(grant_gone())
+      Err(e) => return Some(library_refusal(e))
     }
   } else if l.pool {
     let ok = self.held.with_lock(fn(_) {
@@ -581,7 +605,7 @@ pub fn VaultActor::amend_grant(self : VaultActor, db : sql_db::Db, ws : String, 
 
 // POST vault/plain/grants/amend: the plain library's grant `{request, kind: grant, scope, timeout?}` given another end
 // by its item's owner, from now.
-pub fn VaultActor::amend_grant_plain(self : VaultActor, db : sql_db::Db, ws : String, email : String, body : base_codec::Json, now : Int64) -> Option[GrantRefusal] {
+pub fn VaultActor::amend_grant_plain(self : VaultActor, db : sql_db::Db, ws : String, email : String, body : base_codec::Json, now : Int64, sub~ : String = "") -> Option[GrantRefusal] {
   let shape_ok = base_codec::json_get(body, "request") is Some(Str(_)) && field(body, "kind") == "grant" && scope_rank(field(body, "scope")) > 0 &&
   (match base_codec::json_get(body, "timeout") { None => true; Some(t) => timeout_shape(t) })
   if !shape_ok { return Some(refusal(400, "vault_invalid", "{request, kind: grant, scope, timeout?}")) }
@@ -592,5 +616,5 @@ pub fn VaultActor::amend_grant_plain(self : VaultActor, db : sql_db::Db, ws : St
   let timeout = timeout_of(body)
   let to_scope = field(body, "scope")
   let span = match timeout { Some((_, secs)) => secs; None => scope_lasts(to_scope) }
-  self.amend_listed(db, l, to_scope, at + span, timeout, at, jscase::lower(email), now)
+  self.amend_listed(db, l, to_scope, at + span, timeout, at, jscase::lower(email), now, sub=sub)
 }

@@ -1320,6 +1320,20 @@ test "finder search phone timestamps share a trailing edge with or without a sub
   if !collections::arr_iter(u.words()).any(fn(b) { b.0 == "Willow" && b.1 == job.0 && b.2 > job.1 && b.2 < job.1 + 35.0 }) { panic("Station without time must stay left") }
 }
 
+///|
+test "finder search phone, what is found and who said it at their longest: every time whole at its row's end" {
+  for win in corner_windows {
+    if win.0 != "phone" { continue }
+    let t = screen_in("search-results", win, "zh", said=true, loc="src/sfapp/finder_wbtest_test.pion:1331@stillfail")
+    let times = collections::arr_filter(t.words(), fn(b) { b.0.contains("分钟前") && b.2 > 120.0 })
+    if times.length() != 6 { panic("times: " + times.length().to_string()) }
+    let faults = t.squeeze_faults()
+    if !(faults == []) { panic(faults.join("\n")) }
+    return
+  }
+  panic("no phone")
+}
+
 // The topic and commands can arrive in either order, even between two layouts.
 fn finder_stream(reloads? : Array[String], h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool, history? : Bool, partial? : Bool, comma? : Bool, dark? : Bool, delay_chats? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
   new_run()

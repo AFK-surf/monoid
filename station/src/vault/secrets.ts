@@ -39,6 +39,7 @@ import { stateOf } from "../browser/signins.ts";
 import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type GrantAmend, type GrantRevoke, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Timeout, type Vault, SCOPES, TAG, allows, certOk, certOwners, grantAmendShapeOk, grantRevokeShapeOk, listingOk, saveContext, seal, signedOk, signersOf, timeoutOk } from "./crypto.ts";
 import { type Carried, type Held, Keeper, LASTS, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { ownChat } from "./mine.ts";
+import { LibraryRefused, libraryPerson } from "./plain-accounts.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, OPEN_REFUSED, openToWorkspace, plainOk } from "./plain.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { CAPTURE_MS, Incoming, RUN_MS, baseEnv } from "./incoming.ts";
@@ -261,6 +262,10 @@ type PostedCard = { thread: number; ts: string | null };
 
 /// What a tool or a route is told when it cannot go on.
 class Refused extends Error {}
+
+/// Who asks: `library` is the name their plain library stands under (plain-accounts.ts `libraryOf`), "" where that cannot
+/// be said now, which is nobody's; not said, it is looked up by their account (`#libraryOf`), never by the email alone.
+export type VaultViewer = { sub: string; email: string; library?: string };
 class DecisionChanged extends Error {}
 class DecisionCardMoved extends Error {}
 
@@ -337,6 +342,7 @@ export class Secrets {
   readonly #listeners: ((r: Request) => void)[] = [];
   /// Who hears of an item of the plain library written here (a sign-in's new cookies).
   #plainWritten: (i: PlainItem) => void = () => {};
+  readonly #posting = new Set<Request>();
   /// The secrets agents asked to keep, by request, until decided: only in memory (a restart forgets them). The plain
   /// library's is written from here once approved; a vault's is sealed to its owner's devices set up later.
   readonly #unsaved = new Map<string, Record<string, string>>();
@@ -563,6 +569,12 @@ export class Secrets {
     this.#runs = new Incoming({ proxy: this.proxy, now: d.now, ...(d.workOf ? { workOf: d.workOf } : {}), ...(d.ask ? { ask: d.ask } : {}) });
     if (typeof d.vaults.onChange === "function") this.#unsubStores.push(d.vaults.onChange((ws) => this.recheck(ws)));
     if (typeof d.plain.onChange === "function") this.#unsubStores.push(d.plain.onChange((ws) => this.recheck(ws)));
+    // A plain library that stands under another name now (plain-accounts.ts): the grants held of it, and the requests
+    // whose cards are being posted, go along as its rows did.
+    if (d.plain.accounts !== undefined) this.#unsubStores.push(d.plain.accounts.onMoved((ws, from, to) => {
+      this.keeper.libraryMoved(ws, from, to);
+      for (const r of this.#posting) if (r.ws === ws && r.vault === PLAIN && r.owner === from) r.owner = to;
+    }));
     this.#restore(ended);
     d.hub.store.subscribe((c) => {
       if ((c.type === "sessionRemoved" || c.type === "session" || c.type === "moved") && ended(c.key)) {
@@ -762,7 +774,7 @@ export class Secrets {
         const secret = item ? { kind: item.kind, name: item.name, fields: item.fields } : null;
         const limit = item && l?.lasts === undefined ? this.#d.plain.lasts(row.ws, item.owner) : undefined;
         checked = { body: snapshot?.body ?? null, owner: item?.owner ?? "", limit };
-        const still = l !== undefined && !item!.deleted && l.modes.includes(grant.mode)
+        const still = l !== undefined && !item!.deleted && request.owner?.toLowerCase() === item!.owner.toLowerCase() && l.modes.includes(grant.mode)
           && allows(l.lasts ?? limit?.lasts, grant.scope)
           && grant.hosts.every((h) => l.hosts.includes(h) || (!h.startsWith("*.") && hostAllowed(h, l.hosts))) && secret !== null && valueOf(secret) !== null;
         if (still) {
@@ -1003,7 +1015,11 @@ export class Secrets {
   carry(c: SecretsCarried) {
     const held: Held[] = [];
     for (const h of c.keeper?.held ?? []) {
-      if (h.request.vault === PLAIN || hasValidSigner(h)) {
+      if (h.request.vault === PLAIN) {
+        // (its library may have gone under another name here since the process before held it)
+        const owner = this.#d.plain.item(h.request.ws, h.request.item)?.owner;
+        held.push(owner === undefined ? h : { ...h, request: { ...h.request, owner } });
+      } else if (hasValidSigner(h)) {
         held.push(h);
       } else {
         const signer = this.#recoverLegacySigner(h);
@@ -1227,7 +1243,13 @@ export class Secrets {
     if (lost !== undefined) this.#trackPending(r.ws, r.id, r, r.status === "pending");
   }
 
-  #save(k: Kept) { this.#write(k); this.#trackSaved(k); this.#armDeadline(); }
+  /// A request while its card is posted, not written yet: `#save` lets go of it.
+  async #whilePosted<T>(r: Request, card: () => Promise<T>): Promise<T> {
+    this.#posting.add(r);
+    try { return await card(); } catch (e) { this.#posting.delete(r); throw e; }
+  }
+
+  #save(k: Kept) { this.#posting.delete(k.request); this.#write(k); this.#trackSaved(k); this.#armDeadline(); }
 
   #audit(r: Request, kind: string, detail: string) {
     this.#d.db.prepare("INSERT INTO vault_audit (ws, at, request, vault, item, session, kind, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(r.ws, Math.floor(this.#d.now() / 1000), r.id, r.vault, r.item, r.session, kind, detail);
@@ -1304,7 +1326,9 @@ export class Secrets {
     const { ws, lock } = this.#placeOf(session);
     const email = this.#personFor(session, person);
     if (email === null) return [];
-    const local = this.#listingsAt(ws, lock, email);
+    // (whose library is not known: none of its items; secret_list says why, `plainNote`)
+    let local: Listed[] = [];
+    try { local = this.#listingsAt(ws, lock, email, session); } catch (e) { if (!(e instanceof Refused)) throw e; }
     const cross = this.#crossListings(ws, session, email).map((e): Listed => ({
       vault: e.vault,
       vaultName: e.vaultName,
@@ -1317,6 +1341,25 @@ export class Secrets {
     return [...local, ...cross];
   }
 
+  /// What secret_list says of the plain library of whoever a session's asks are for: why it is not known, and what was
+  /// saved under their email that is kept for nobody; "" for neither.
+  plainNote(session: string, person?: string): { unknown: string; held: string } {
+    const { ws, lock } = this.#placeOf(session);
+    const email = this.#personFor(session, person);
+    if (lock !== null || email === null || isPlatformName(email)) return { unknown: "", held: "" };
+    let unknown = "";
+    try { this.#plainOf(ws, session, email); } catch (e) { if (!(e instanceof Refused)) throw e; unknown = e.message; }
+    return { unknown, held: this.#d.plain.accounts.heldOf(ws, email)?.why ?? "" };
+  }
+
+  /// The name of the plain library `session`'s asks for `email` go to; refused where it is not known whose.
+  #plainOf(ws: string, session: string, email: string): string {
+    try { return this.#d.plain.accounts.asked(ws, session, email); } catch (e) {
+      if (e instanceof LibraryRefused) throw new Refused(e.message);
+      throw e;
+    }
+  }
+
   #plainListings(items: PlainItem[]): Listed[] {
     return items.flatMap((i) => (!i.deleted && i.listing ? [{ vault: PLAIN, item: i.id, owner: i.owner, listing: i.listing }] : []));
   }
@@ -1327,9 +1370,9 @@ export class Secrets {
       ? [{ vault: vault.id, vaultName: vault.name, scope, item: item.id, owner: lock.members.get(vault.owner)?.email ?? null, listing: item.listing }] : []);
   }
 
-  #listingsAt(ws: string, lock: LockState | null, email: string): Listed[] {
+  #listingsAt(ws: string, lock: LockState | null, email: string, session: string): Listed[] {
     if (lock === null) {
-      return this.#plainListings(this.#d.plain.items(ws, email));
+      return this.#plainListings(this.#d.plain.items(ws, this.#plainOf(ws, session, email)));
     }
     const sub = memberWithEmail(lock, email)?.sub;
     if (sub === undefined) return [];
@@ -1378,11 +1421,12 @@ export class Secrets {
           }
           return undefined;
         };
-        const prefix = this.#d.plain.firstItems(ws, email, LISTING_PREFIX);
+        const library = this.#plainOf(ws, session, email);
+        const prefix = this.#d.plain.firstItems(ws, library, LISTING_PREFIX);
         const exact = scanPlain(prefix.map((entry) => entry.value));
         if (exact !== undefined) return exact;
         if (prefix.length >= LISTING_PREFIX) {
-          const exactRest = scanPlain(this.#d.plain.itemsAfter(ws, email, prefix.at(-1)!.id));
+          const exactRest = scanPlain(this.#d.plain.itemsAfter(ws, library, prefix.at(-1)!.id));
           if (exactRest !== undefined) return exactRest;
         }
       } else {
@@ -1432,10 +1476,19 @@ export class Secrets {
     } finally { this.#d.db.exec("RELEASE vault_find_listing"); }
   }
 
+  /// The name `viewer`'s plain library stands under in `ws`.
+  #libraryOf(ws: string, viewer: VaultViewer): string {
+    return viewer.library ?? this.#d.plain.accounts.now(ws, viewer.sub, viewer.email);
+  }
+
   /// Whether `viewer` decides request `r`: the plain library's item's owner, a member of the vault, or the owner for
   /// save / browse / cross-workspace requests.
-  #decides(r: Request, viewer: { sub: string; email: string }, lock: LockState | null): boolean {
-    if (r.vault === PLAIN || r.save || r.browse !== undefined || r.cross !== undefined) return r.owner === viewer.email.toLowerCase();
+  #decides(r: Request, viewer: VaultViewer, lock: LockState | null): boolean {
+    if (r.vault === PLAIN) {
+      const library = this.#libraryOf(r.ws, viewer);
+      return library !== "" && r.owner === library;
+    }
+    if (r.save || r.browse !== undefined || r.cross !== undefined) return r.owner === viewer.email.toLowerCase();
     return lock !== null && this.#d.vaults.vault(lock.ws, r.vault)?.members.includes(viewer.sub) === true;
   }
 
@@ -1444,7 +1497,8 @@ export class Secrets {
   /// each is told (`inVault`).
   tells(r: Request): To | null {
     if (r.vault !== PLAIN && !r.save && r.browse === undefined && r.cross === undefined) return { workspace: r.ws, vault: r.vault };
-    return r.owner === undefined ? null : { workspace: r.ws, email: r.owner };
+    if (r.owner === undefined) return null;
+    return r.vault === PLAIN ? this.#d.plain.accounts.to(r.ws, r.owner) : { workspace: r.ws, email: r.owner };
   }
 
   /// Whether `viewer` is a member of that active (non-deleted) vault of their workspace now: whom its events are told to.
@@ -1515,7 +1569,7 @@ export class Secrets {
   }
 
   /// The requests `viewer` may decide in workspace `ws`, still waiting.
-  pending(ws: string, lock: LockState | null, viewer: { sub: string; email: string }): Request[] {
+  pending(ws: string, lock: LockState | null, viewer: VaultViewer): Request[] {
     const now = Math.floor(this.#d.now() / 1000);
     const lost = this.#lostSaves.get(ws);
     let rows: { body: string }[];
@@ -1534,6 +1588,8 @@ export class Secrets {
         const selected = new Map<string, string>();
         const add = (found: unknown[]) => { for (const row of found as { id: string; body: string }[]) selected.set(row.id, row.body); };
         add(this.#d.db.prepare(PENDING_OWN).all(ws, viewer.email.toLowerCase()));
+        const library = this.#libraryOf(ws, viewer);
+        if (library !== viewer.email.toLowerCase()) add(this.#d.db.prepare(PENDING_OWN).all(ws, library));
         add(this.#d.db.prepare(PENDING_CROSS_OWN).all(ws, viewer.email.toLowerCase()));
         if (lock !== null) add(this.#d.db.prepare(PENDING_MEMBER).all(ws, viewer.sub));
         add(this.#d.db.prepare(PENDING_DUE).all(ws, now - PENDING_SECS));
@@ -1592,16 +1648,19 @@ export class Secrets {
   }
 
   /// The uses of a vault's (or the plain library's) secrets `viewer` may see, the latest first: the requests decided.
-  async uses(ws: string, lock: LockState | null, vault: string, viewer: { sub: string; email: string }, limit = 500): Promise<Use[]> {
+  async uses(ws: string, lock: LockState | null, vault: string, viewer: VaultViewer, limit = 500): Promise<Use[]> {
     if (vault !== PLAIN && (lock === null || this.#d.vaults.vault(ws, vault)?.members.includes(viewer.sub) !== true)) return [];
-    const bodies = await this.#uses.read(ws, vault, vault === PLAIN ? viewer.email.toLowerCase() : null, limit);
+    const library = this.#libraryOf(ws, viewer);
+    const bodies = await this.#uses.read(ws, vault, vault === PLAIN ? library : null, limit);
     // A large old database may still have been filling its index: access can change while that read waits.
     if (vault !== PLAIN && (this.#d.lock(ws) === null || this.#d.vaults.vault(ws, vault)?.members.includes(viewer.sub) !== true)) return [];
     // SQLite's JSON paths may select a different field than JSON.parse when an old body has duplicate keys or a
     // NUL in a key. Never expose a use whose parsed vault or plain-library owner differs from the authorized scope.
-    const email = viewer.email.toLowerCase();
+    // (whose the library is may have changed while that read waited: asked again by the account, never by the name)
+    const now = vault === PLAIN ? this.#d.plain.accounts.now(ws, viewer.sub, viewer.email) : "";
+    const mine = (r: Request) => vault !== PLAIN || (now !== "" && r.owner === now);
     const requests = bodies.map((body) => JSON.parse(body) as Request)
-      .filter((r) => r.vault === vault && (vault !== PLAIN || r.owner === email) && r.save == null && r.describe == null && r.remove == null && r.browse == null && r.cross == null);
+      .filter((r) => r.vault === vault && mine(r) && r.save == null && r.describe == null && r.remove == null && r.browse == null && r.cross == null);
     const names = new Map<string, string | null>();
     const prepare = this.#d.hub.prepareLatestThreads;
     const titleIfReady = this.#d.titleIfReady;
@@ -1759,7 +1818,7 @@ export class Secrets {
     const kept: Kept = { request, thread: null, cardTs: null };
     if (thread !== null) {
       request.chat = threadAddress(thread.thread.channel, thread.thread.threadTs);
-      const posted = await this.#post(session, thread, request, listing, decider ?? undefined);
+      const posted = await this.#whilePosted(request, () => this.#post(session, thread, request, listing, decider ?? undefined));
       kept.thread = posted.thread;
       kept.cardTs = posted.ts;
     }
@@ -1778,7 +1837,7 @@ export class Secrets {
     const vault = found !== undefined && found.vault !== PLAIN ? this.#d.vaults.vault(ws, found.vault) : null;
     return starter !== null && starterSub !== null && vault !== null && vault.members.includes(starterSub)
       ? starter
-      : found?.owner ?? null;
+      : (found?.vault === PLAIN ? libraryPerson(found.owner ?? undefined) : found?.owner) ?? null;
   }
 
   /// The vault owner's sub where a request of `session` for `found` in `mode` (run on `runOn`, null: here) is offered for
@@ -2023,7 +2082,7 @@ export class Secrets {
           ? await this.#postDescribe(session, place.thread, r, this.#deciderOf(r), true, signal)
           : r.remove
             ? await this.#postRemove(session, place.thread, r, this.#deciderOf(r), true, signal)
-            : await this.#post(session, place.thread, r, listing!, r.owner, true, signal);
+            : await this.#post(session, place.thread, r, listing!, r.vault === PLAIN ? libraryPerson(r.owner) : r.owner, true, signal);
     const current = this.#kept(ws, id);
     if (current?.request.status === "pending" && !this.#requestLive(current.request, Math.floor(this.#d.now() / 1000))) this.#settle(current.request, "expired");
     // The original request may have been decided while the new message was being posted.
@@ -2060,7 +2119,8 @@ export class Secrets {
     const found = this.#findListing(session, a.item.trim().toLowerCase(), a.person);
     if (found === undefined) throw new Refused(`No secret named ${JSON.stringify(a.item)} is listed here: secret_list lists those that are.`);
     if (found.cross !== undefined) throw new Refused(`Cross-workspace personal secrets are read-only here: edit or delete it in its own workspace (${found.cross.workspaceName}).`);
-    const decider = a.person?.trim() ? this.#personFor(session, a.person) : found.owner;
+    const plain = found.vault === PLAIN;
+    const decider = a.person?.trim() ? this.#personFor(session, a.person) : plain ? libraryPerson(found.owner ?? undefined) ?? null : found.owner;
     const { listing } = found;
     const was = { name: listing.name, about: listing.about ?? "" };
     const name = (a.name ?? was.name).trim();
@@ -2075,7 +2135,6 @@ export class Secrets {
       if (this.#ended(session)) throw new Refused("This chat is archived or gone.");
       return this.describe(session, a);
     }
-    const plain = found.vault === PLAIN;
     const now = this.#d.now();
     const id = `r_${ulid(now)}`;
     const request: Request = {
@@ -2086,7 +2145,7 @@ export class Secrets {
     const kept: Kept = { request, thread: null, cardTs: null };
     if (thread !== null) {
       request.chat = threadAddress(thread.thread.channel, thread.thread.threadTs);
-      const posted = await this.#postDescribe(session, thread, request, decider ?? undefined);
+      const posted = await this.#whilePosted(request, () => this.#postDescribe(session, thread, request, decider ?? undefined));
       kept.thread = posted.thread;
       kept.cardTs = posted.ts;
     }
@@ -2098,7 +2157,7 @@ export class Secrets {
 
   /// Who decides request `r` as its card says: the plain library's item's owner, else its vault's owner.
   #deciderOf(r: Request): string | undefined {
-    if (r.owner) return r.owner;
+    if (r.owner) return r.vault === PLAIN ? libraryPerson(r.owner) : r.owner;
     const lock = this.#d.lock(r.ws);
     const vault = this.#d.vaults.vault(r.ws, r.vault);
     return lock !== null && vault !== null ? lock.members.get(vault.owner)?.email.toLowerCase() : undefined;
@@ -2152,17 +2211,17 @@ export class Secrets {
 
   /// POST vault/plain/described `{request}`: a request to rename an item of the plain library, approved by its owner:
   /// its next version written here. The item as written, or why not.
-  describedPlain(ws: string, lock: LockState | null, email: string, d: { request?: unknown }): PlainItem | string {
+  describedPlain(ws: string, lock: LockState | null, library: string, d: { request?: unknown }, sub = ""): PlainItem | string {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
     if (k === null || !k.request.describe || k.request.vault !== PLAIN) return "no such request to rename an item of the plain library";
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
+    if (k.request.owner !== library) return "only the item's owner decides its requests";
     if (lock !== null) return "the item is in the encrypted vault, changed by the app";
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const snapshot = this.#d.plain.itemSnapshot(ws, k.request.item);
     const prev = snapshot?.value ?? null;
-    if (prev === null || prev.deleted || prev.listing === undefined) return "the item is gone, or not one agents may ask for";
+    if (prev === null || prev.deleted || prev.listing === undefined || prev.owner !== library) return "the item is gone, or not one agents may ask for";
     if (openToWorkspace(prev)) return OPEN_REFUSED;
     const want = k.request.describe;
     const { about: _, ...listing } = prev.listing;
@@ -2171,6 +2230,7 @@ export class Secrets {
     if (why !== null) return why;
     try {
       const settled = this.#settle(k.request, "granted", undefined, undefined, () => {
+        this.#d.plain.accounts.check(ws, library, sub);
         if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, prev.id, snapshot!.body) === undefined) throw new Refused("the item changed; try again");
         this.#d.plain.put(next);
       });
@@ -2190,14 +2250,14 @@ export class Secrets {
     if (found === undefined) throw new Refused(`No secret named ${JSON.stringify(a.item)} is listed here: secret_list lists those that are.`);
     if (found.cross !== undefined) throw new Refused(`Cross-workspace personal secrets are read-only here: edit or delete it in its own workspace (${found.cross.workspaceName}).`);
     if (a.reason.trim() === "") throw new Refused("reason is required: why, for the person deciding");
-    const decider = a.person?.trim() ? this.#personFor(session, a.person) : found.owner;
+    const plain = found.vault === PLAIN;
+    const decider = a.person?.trim() ? this.#personFor(session, a.person) : plain ? libraryPerson(found.owner ?? undefined) ?? null : found.owner;
     const thread = this.#latestThreadReady(session);
     if (thread === undefined) {
       await this.#d.hub.prepareLatestThreads!([session]);
       if (this.#ended(session)) throw new Refused("This chat is archived or gone.");
       return this.remove(session, a);
     }
-    const plain = found.vault === PLAIN;
     const now = this.#d.now();
     const id = `r_${ulid(now)}`;
     const request: Request = {
@@ -2208,7 +2268,7 @@ export class Secrets {
     const kept: Kept = { request, thread: null, cardTs: null };
     if (thread !== null) {
       request.chat = threadAddress(thread.thread.channel, thread.thread.threadTs);
-      const posted = await this.#postRemove(session, thread, request, decider ?? undefined);
+      const posted = await this.#whilePosted(request, () => this.#postRemove(session, thread, request, decider ?? undefined));
       kept.thread = posted.thread;
       kept.cardTs = posted.ts;
     }
@@ -2260,22 +2320,23 @@ export class Secrets {
 
   /// POST vault/plain/removed `{request}`: a request to delete an item of the plain library, approved by its owner:
   /// its deleted version written here. The item as written, or why not.
-  removedPlain(ws: string, email: string, d: { request?: unknown }): PlainItem | string {
+  removedPlain(ws: string, library: string, d: { request?: unknown }, sub = ""): PlainItem | string {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
     if (k === null || !k.request.remove || k.request.vault !== PLAIN) return "no such request to delete an item of the plain library";
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
+    if (k.request.owner !== library) return "only the item's owner decides its requests";
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const snapshot = this.#d.plain.itemSnapshot(ws, k.request.item);
     const prev = snapshot?.value ?? null;
-    if (prev === null || prev.deleted) return "the item is gone already";
+    if (prev === null || prev.deleted || prev.owner !== library) return "the item is gone already";
     if (openToWorkspace(prev)) return OPEN_REFUSED;
     const next: PlainItem = { ws, id: prev.id, owner: prev.owner, version: prev.version + 1, kind: prev.kind, name: "", fields: {}, notes: "", at: Math.floor(this.#d.now() / 1000), deleted: true };
     const why = plainOk(prev, next, prev.owner);
     if (why !== null) return why;
     try {
       const settled = this.#settle(k.request, "granted", undefined, undefined, () => {
+        this.#d.plain.accounts.check(ws, library, sub);
         if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, prev.id, snapshot!.body) === undefined) throw new Refused("the item changed; try again");
         this.#d.plain.put(next);
       });
@@ -2607,6 +2668,7 @@ export class Secrets {
     lock = currentLock();
     sub = lock === null ? null : this.#memberOf(lock, email);
     if (lock !== null && sub === null && lock.genesis !== "") throw new Refused(`${email} is not in the workspace's security mode: there is no vault of theirs to keep it in.`);
+    const library = lock === null ? this.#plainOf(ws, session, email) : email;
     const saveResetGen = sub !== null ? this.#resetGenOf(ws, sub) : 0;
     const fields = typed ? null : fieldsOf(value);
     const requestedAt = this.#d.now();
@@ -2619,13 +2681,13 @@ export class Secrets {
       id, ws, vault: lock === null ? PLAIN : sub === null ? "" : this.#vaultFor(lock, sub), item, session, chat: "", mode: modes[0]!, reason: a.reason.trim(),
       ...(command !== undefined ? { command } : {}), ...(hosts.length ? { hosts } : {}),
       // A vault's: a box for the grant to this chat that comes with keeping it (the app seals the secret to it too).
-      box: lock === null ? "" : this.keeper.open(id), at: Math.floor(requestedAt / 1000), status: "pending", owner: email, save, ...(from ? { runOn: from } : {}),
+      box: lock === null ? "" : this.keeper.open(id), at: Math.floor(requestedAt / 1000), status: "pending", owner: library, save, ...(from ? { runOn: from } : {}),
       ...(lock !== null && fields !== null ? { sealed: sub === null ? [] : this.#certsOf(lock, sub).map((c) => this.#sealTo(c, ws, id, fields)) } : {}),
     };
     const duringHandover = lock !== null && fields !== null && !this.#previousExited;
     if (fields !== null) {
       this.#unsaved.set(id, fields);
-      this.#scopeSave(id, ws, email);
+      this.#scopeSave(id, ws, library);
       this.#postingSaves.set(id, request);
       // The previous process cannot rebox a save whose fields exist only in this process.
       if (duringHandover) { this.#carriedSaves.add(id); this.#waitForCarriedSaves(); }
@@ -2637,7 +2699,7 @@ export class Secrets {
         if (a.quiet) {
           kept.thread = thread.thread.id;
         } else {
-          const posted = await this.#postSave(session, thread, request);
+          const posted = await this.#whilePosted(request, () => this.#postSave(session, thread, request));
           kept.thread = posted.thread;
           kept.cardTs = posted.ts;
         }
@@ -2696,7 +2758,7 @@ export class Secrets {
   /// What an agent is told of a request to keep a secret, waiting (secret_save's answer) or decided (a notice).
   #saidSave(r: Request): string {
     const s = r.save!;
-    const whose = r.owner ?? "the person";
+    const whose = (r.vault === PLAIN ? libraryPerson(r.owner) : r.owner) ?? "the person";
     if (r.status === "granted") {
       const held = this.keeper.usable(r.session, r.id);
       const use = typeof held === "string"
@@ -2873,10 +2935,10 @@ export class Secrets {
 
   /// POST vault/plain/saves: a secret asked to be kept, approved by whoever it is for (no security mode): written into
   /// the plain library here; one they type in, with its `fields` as their app sent them. The item as written, or why not.
-  savedPlain(ws: string, lock: LockState | null, email: string, d: { request?: unknown; fields?: unknown }): PlainItem | string {
+  savedPlain(ws: string, lock: LockState | null, library: string, d: { request?: unknown; fields?: unknown }, sub = ""): PlainItem | string {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
     if (k === null || !k.request.save || k.request.vault !== PLAIN) return "no such request to keep a secret";
-    if (k.request.owner !== email.toLowerCase()) return "only the person it is kept for decides it";
+    if (k.request.owner !== library) return "only the person it is kept for decides it";
     if (lock !== null) return "secrets now go into the encrypted vault";
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
     const expired = this.#expireIfEnded(k.request);
@@ -2894,6 +2956,7 @@ export class Secrets {
     let held: string | null = null;
     try {
       const settled = this.#settle(k.request, "granted", undefined, undefined, (current) => {
+        this.#d.plain.accounts.check(ws, library, sub);
         if (this.#d.plain.item(ws, next.id) !== null) throw new Refused("the item is there already");
         this.#d.plain.put(next);
         // Keeping it lets the chat that asked use it, for as long as the person's items are given.
@@ -3119,7 +3182,7 @@ export class Secrets {
     if (r === undefined) return;
     if (r.vault !== PLAIN) return this.#renewSealed(r, cookies);
     const item = this.#d.plain.item(r.ws, r.item);
-    if (item === null || item.deleted || item.kind !== "browser" || item.fields.cookies === cookies) return;
+    if (item === null || item.deleted || item.owner !== r.owner || item.kind !== "browser" || item.fields.cookies === cookies) return;
     const next: PlainItem = { ...item, version: item.version + 1, fields: { ...item.fields, cookies }, at: Math.floor(this.#d.now() / 1000) };
     const why = plainOk(item, next, item.owner);
     if (why !== null) return log.warn("vault", "a sign-in's new cookies not kept", { request, why });
@@ -3239,26 +3302,27 @@ export class Secrets {
     return null;
   }
 
-  /// POST vault/plain/grants: the plain library's request `request` granted by `email` (its item's owner) for `scope`;
+  /// POST vault/plain/grants: the plain library's request `request` granted by whose library `library` is (its item's owner) for `scope`;
   /// why it is refused, or null. Security mode on, nothing of the plain library is given out (it is moved into a vault).
-  grantPlain(ws: string, lock: LockState | null, email: string, d: { request?: unknown; scope?: unknown; timeout?: unknown }): string | null {
+  grantPlain(ws: string, lock: LockState | null, library: string, d: { request?: unknown; scope?: unknown; timeout?: unknown }, sub = ""): string | null {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
     if (k === null || k.request.vault !== PLAIN) return "no such request of the plain library";
     if (k.request.save) return "a secret to keep is approved by POST vault/plain/saves";
     if (k.request.describe) return "a request to rename an item grants nothing: it is approved by POST vault/plain/described";
     if (k.request.remove) return "a request to delete an item grants nothing: it is approved by POST vault/plain/removed";
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
+    if (k.request.owner !== library) return "only the item's owner decides its requests";
     if (lock !== null) return "plain-library secrets are moved into the encrypted vault, not given out";
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const itemSnapshot = this.#d.plain.itemSnapshot(ws, k.request.item);
     const item = itemSnapshot?.value ?? null;
-    if (item === null || item.deleted || item.listing === undefined) return "the item is gone, or not one agents may ask for";
+    if (item === null || item.deleted || item.listing === undefined || item.owner !== library) return "the item is gone, or not one agents may ask for";
     const hosts = hosted(k.request.mode) ? (k.request.hosts ?? item.listing.hosts) : [];
     const timeout = d.timeout as { kind: "idle" | "fixed"; seconds: number } | undefined;
     try {
       const settled = this.#settle(k.request, "granted", d.scope as Scope, undefined, (current) => {
+        this.#d.plain.accounts.check(ws, library, sub);
         if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, item.id, itemSnapshot!.body) === undefined)
           throw new Refused("the item changed; try again");
         const why = this.keeper.hold(current, { scope: d.scope as Scope, hosts, listing: item.listing!, lasts: this.#lastsOf(current, item.listing!), ...(timeout === undefined ? {} : { timeout }) }, { kind: item.kind, name: item.name, fields: item.fields });
@@ -3270,12 +3334,12 @@ export class Secrets {
   }
 
   /// POST vault/plain/denials: the plain library's request turned down by its item's owner.
-  denyPlain(ws: string, email: string, d: { request?: unknown }): string | null {
+  denyPlain(ws: string, library: string, d: { request?: unknown }, sub = ""): string | null {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
     if (k === null || k.request.vault !== PLAIN) return "no such request of the plain library";
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
+    if (k.request.owner !== library) return "only the item's owner decides its requests";
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
-    if (!this.#settle(k.request, "denied")) return this.#decisionChanged(k.request);
+    if (!this.#settle(k.request, "denied", undefined, undefined, () => this.#d.plain.accounts.check(ws, library, sub))) return this.#decisionChanged(k.request);
     return null;
   }
 
@@ -3469,12 +3533,12 @@ export class Secrets {
   /// workspace of `lock`: the plain library's, its owner; a cross-workspace one, whose device signed it (never an email
   /// the cloud vouches for); a personal vault's, its owner; a workspace vault's, its members (who approved it, or a
   /// workspace owner or admin of its members, changes it).
-  #grantAccess(h: Held, lock: LockState | null, viewer: { sub: string; email: string }): { see: boolean; change: boolean; vault: Vault | null } {
-    const email = viewer.email.toLowerCase();
+  #grantAccess(h: Held, lock: LockState | null, viewer: VaultViewer): { see: boolean; change: boolean; vault: Vault | null } {
     const r = h.request;
     if (lock !== null && r.ws !== lock.ws) return { see: false, change: false, vault: null };
     if (r.vault === PLAIN) {
-      const own = r.owner === email;
+      const library = this.#libraryOf(r.ws, viewer);
+      const own = library !== "" && r.owner === library;
       return { see: own, change: own, vault: null };
     }
     if (lock === null) return { see: false, change: false, vault: null };
@@ -3496,7 +3560,7 @@ export class Secrets {
   }
 
   /// GET vault/grants: the grants held here in `ws` that `viewer` sees, without their secrets.
-  async grantsFor(ws: string, lock: LockState | null, viewer: { sub: string; email: string }): Promise<GrantView[]> {
+  async grantsFor(ws: string, lock: LockState | null, viewer: VaultViewer): Promise<GrantView[]> {
     const views: GrantView[] = [];
     for (const { held: h, pool } of this.keeper.grants()) {
       const r = h.request;
@@ -3566,7 +3630,7 @@ export class Secrets {
   }
 
   /// The grant a change names, and whether it is the station's shared one; a refusal where none is held here.
-  #changed(lock: LockState | null, viewer: { sub: string; email: string }, id: string, pool: boolean, plain: boolean): Held | GrantRefusal {
+  #changed(lock: LockState | null, viewer: VaultViewer, id: string, pool: boolean, plain: boolean): Held | GrantRefusal {
     const h = this.keeper.find(id, pool);
     if (h === null || (lock !== null && h.request.ws !== lock.ws)) return GRANT_GONE;
     if ((h.request.vault === PLAIN) !== plain) {
@@ -3587,8 +3651,8 @@ export class Secrets {
 
   /// Takes back what `kind` names from `h`: the grant, the station's shared one (and, `cascade`, those taken from it),
   /// or every one of its chat `viewer` may take back.
-  #revokeKind(h: Held, kind: "grant" | "pool" | "session", cascade: boolean, lock: LockState | null, viewer: { sub: string; email: string }, plain: boolean): { revoked: string[] } {
-    const by = plain ? viewer.email.toLowerCase() : viewer.sub;
+  #revokeKind(h: Held, kind: "grant" | "pool" | "session", cascade: boolean, lock: LockState | null, viewer: VaultViewer, plain: boolean): { revoked: string[] } {
+    const by = plain ? this.#libraryOf(h.request.ws, viewer) : viewer.sub;
     const taken: string[] = [];
     if (kind === "grant") this.#takeBack(h, by, taken);
     else if (kind === "pool") {
@@ -3651,27 +3715,28 @@ export class Secrets {
   }
 
   /// POST vault/plain/grants/revoke: the plain library's grant `{request, kind, cascade?}` taken back by its item's owner.
-  revokeGrantPlain(ws: string, email: string, d: { request?: unknown; kind?: unknown }): GrantRefusal | { revoked: string[] } {
+  revokeGrantPlain(ws: string, library: string, d: { request?: unknown; kind?: unknown }, sub = ""): GrantRefusal | { revoked: string[] } {
     if (d === null || typeof d !== "object" || typeof d.request !== "string" || (d.kind !== "grant" && d.kind !== "session")) return { status: 400, code: "vault_invalid", error: "{request, kind: grant or session}" };
-    const viewer = { sub: "", email };
+    const viewer = { sub: "", email: "", library };
     const h = this.#changed(null, viewer, d.request, false, true);
     if ("status" in h) return h;
     if (h.request.ws !== ws) return GRANT_GONE;
-    return this.#revokeKind(h, d.kind, false, null, viewer, true);
+    const kind = d.kind;
+    return this.#d.plain.accounts.write(ws, library, sub, () => this.#revokeKind(h, kind, false, null, viewer, true));
   }
 
   /// POST vault/plain/grants/amend: the plain library's grant `{request, kind: grant, scope, timeout?}` given another end
   /// by its item's owner, from now.
-  amendGrantPlain(ws: string, email: string, d: { request?: unknown; kind?: unknown; scope?: unknown; timeout?: unknown }): GrantRefusal | null {
+  amendGrantPlain(ws: string, library: string, d: { request?: unknown; kind?: unknown; scope?: unknown; timeout?: unknown }, sub = ""): GrantRefusal | null {
     if (d === null || typeof d !== "object" || typeof d.request !== "string" || d.kind !== "grant" || typeof d.scope !== "string" || !SCOPES.includes(d.scope as Scope)
       || (d.timeout !== undefined && !timeoutOk(d.timeout))) return { status: 400, code: "vault_invalid", error: "{request, kind: grant, scope, timeout?}" };
-    const h = this.#changed(null, { sub: "", email }, d.request, false, true);
+    const h = this.#changed(null, { sub: "", email: "", library }, d.request, false, true);
     if ("status" in h) return h;
     if (h.request.ws !== ws) return GRANT_GONE;
     const now = Math.floor(this.#d.now() / 1000);
     const at = Math.max(now, h.grant.at, (h.amendAt ?? now - 1) + 1);
     const timeout = d.timeout as Timeout | undefined;
-    return this.#amend(h, false, { scope: d.scope as Scope, exp: at + (timeout?.seconds ?? LASTS[d.scope as Scope]), ...(timeout ? { timeout } : {}), at }, email.toLowerCase());
+    return this.#d.plain.accounts.write(ws, library, sub, () => this.#amend(h, false, { scope: d.scope as Scope, exp: at + (timeout?.seconds ?? LASTS[d.scope as Scope]), ...(timeout ? { timeout } : {}), at }, library));
   }
 }
 

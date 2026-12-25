@@ -244,7 +244,7 @@ export const MovesLive = Layer.effectDiscard(
           }
           return out;
         },
-        plain: plainStore(store.db),
+        plain: plainStore(store.db, () => seenDevicesOf(cloud).accounts()),
         vaults: (() => {
           const vs = vaultStore(store.db, previous.pid === null);
           const held = {

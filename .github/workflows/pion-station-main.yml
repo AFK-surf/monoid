@@ -92,6 +92,15 @@ on:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Job scope (all = full suite; queue-only = diff-scoped queue-only suites skipping PR-covered jobs)"
+        type: choice
+        options:
+          - all
+          - queue-only
+        default: all
+        required: false
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pion-station-main-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pion-station-main-mg-{0}', github.sha) || format('pion-station-main-{0}', github.ref)) }}
@@ -1054,6 +1063,8 @@ jobs:
             station/assets
             station/native
             station/src/ops
+            station/src/secret-run/seal.ts
+            station/src/vault/crypto.ts
             station/test/archive-rs
             station/test/front-wire-golden.json
             station/test/replica-patch-golden.json
@@ -1443,6 +1454,9 @@ jobs:
             fi
             if [ "$rc_vr" -eq 0 ]; then
               bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$vault_bin" "$f6_dir" feature6 2>&1 | sed -u 's/^/[vault-f6] /' || rc_vr=$?
+            fi
+            if [ "$rc_vr" -eq 0 ]; then
+              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} python3 pion/station-host/host_vault/tests/contract.py "$vault_bin" 2>&1 | sed -u 's/^/[vault-contract] /' || rc_vr=$?
             fi
             rm -f "$vault_bin" "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
             rm -rf "$f6_dir"
@@ -2969,6 +2983,7 @@ jobs:
             !/station/test/*/
             !/station/test/*.test.ts
             /pion/station-host/tests/ci-tap-suites.*
+            /pion/station-host/tests/r5-astra-regressions.test.mjs
             /pion/app/TOOLCHAIN
             /pion/app/pion.toml
             /pion/app/pion.lock
@@ -4361,6 +4376,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          DISPATCH_SCOPE: ${{ inputs.scope || 'all' }}
         run: |
           set -euo pipefail
           # (the planner's own tests beside the history fetch and the plan, not before them: emit_plan waits for them,
@@ -4468,6 +4484,39 @@ jobs:
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul < "$changed_file")"
             emit_plan "$plan_out"
             echo "Plan mode: merge_group ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${DISPATCH_SCOPE:-all}" = queue-only ]; then
+            plan_out=""
+            base=""
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              echo "::warning::queue-only dispatch on refs/heads/main has no branch diff; failing open to full pion-station-main run"
+            elif ! bash scripts/git-history.sh --bounded main; then
+              echo "::warning::queue-only dispatch git-history.sh failed; failing open to full pion-station-main run"
+            elif ! base="$(git merge-base origin/main HEAD 2>/dev/null)" || [ -z "$base" ]; then
+              echo "::warning::queue-only dispatch merge-base unavailable; failing open to full pion-station-main run"
+              base=""
+            fi
+            if [ -n "$base" ]; then
+              changed_file="$RUNNER_TEMP/changed.z"
+              if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
+                echo "::warning::queue-only dispatch git diff failed; failing open to full pion-station-main run"
+              elif ! plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul --queue-only < "$changed_file")"; then
+                echo "::warning::queue-only dispatch planner failed; failing open to full pion-station-main run"
+                plan_out=""
+              elif ! validate_plan "$plan_out" 2>/dev/null; then
+                echo "::warning::queue-only dispatch plan validation failed; failing open to full pion-station-main run"
+                plan_out=""
+              fi
+            fi
+            if [ -z "$plan_out" ]; then
+              plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
+              emit_plan "$plan_out"
+              echo "Plan mode: workflow_dispatch queue-only fallback all: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+              exit 0
+            fi
+            emit_plan "$plan_out"
+            echo "Plan mode: workflow_dispatch queue-only ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
           if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then

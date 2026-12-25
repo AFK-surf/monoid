@@ -6,6 +6,7 @@ import "station_vault"
 fn restore_item_allows(
   item_body : String,
   item_owner : String,
+  request_owner : String,
   limit_lasts : String,
   grant_mode : String,
   grant_scope : String,
@@ -19,7 +20,8 @@ fn restore_item_allows(
     Some(Bool(true)) => return false
     _ => ()
   }
-  if item_owner == "" || field(body, "owner") != item_owner { return false }
+  // (an item of another library is never what this request's owner granted)
+  if item_owner == "" || field(body, "owner") != item_owner || request_owner != item_owner { return false }
   let f = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_null())
   let vname = match value_field(field(body, "kind")) {
     Some(n) => n
@@ -92,7 +94,7 @@ fn restore_plain_row(
               None => ()
             }
           }
-          still = restore_item_allows(ib, io, limit_lasts_opt.unwrap_or(""), mode, grant_scope, hosts)
+          still = restore_item_allows(ib, io, field(request, "owner"), limit_lasts_opt.unwrap_or(""), mode, grant_scope, hosts)
         }
         None => ()
       }

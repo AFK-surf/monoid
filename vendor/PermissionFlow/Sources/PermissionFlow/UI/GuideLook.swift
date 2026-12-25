@@ -2,22 +2,28 @@
 import AppKit
 import SwiftUI
 
-/// stillfail: how the 27.3 guide looks: Comma's (AFK-surf/Cue), so that the two apps' guides are of one family. Every value
-/// is one of Comma's and named as it is there: its tokens (`clients/pion/packages/comma_tokens/src/tokens_made.pion`),
-/// its button, toast and checkbox (`comma_ui/src/{button,toast,check}.pion`), and its own guide for the same grants
-/// (`PermissionGuidePanel.swift`). Which step a person is at is not decided here (GuideProgress.swift).
+/// stillfail: how the 27.3 guide looks: on frosted glass, with the type and measures of Comma (AFK-surf/Cue), whose own
+/// guide looks the same: whoever changes a value here changes it there too. There the inks are in
+/// `PermissionGuideStepRow.swift` (`PermissionGuideLook`), the ground and the edge in `PermissionGuidePanel.swift`.
+/// Measures and motion are those of Comma's tokens (`clients/pion/packages/comma_tokens/src/tokens_made.pion`) and of its
+/// button, toast and checkbox (`comma_ui/src/{button,toast,check}.pion`). The inks, the edge and the ground under the hand
+/// are chosen for the frosted ground, and not all of them are tokens. Which step a person is at is not decided here
+/// (GuideProgress.swift).
 @available(macOS 13.0, *)
 enum GuideLook {
-    // Tokens' colours, in the light and in the dark.
-    static let textPrimary = ink(0x1A1B1D, 0xF6F6F7)
-    static let textSecondary = ink(0x494C50, 0xD0D1D3)
-    static let textTertiary = ink(0x5B5E62, 0xA3A5A9)
-    static let ground = ink(0xFFFFFF, 0x1C1E21)  // bg_popup_primary
-    static let edge = ink(0xDFE0E2, 0x393B3F)  // border_primary
-    static let hover = ink(0xF5F5F6, 0x26282B)  // bg_secondary_hover
-    static let closeHover = ink(0xF1F1F2, 0x393B3F)  // bg_quaternary
-    static let accent = ink(0x205BFF, 0x3B7CFF)  // bg_brand_solid, which Comma's guide numbers its steps in
-    static let granted = ink(0x079455, 0x17B26A)  // fg_success_primary
+    /// What is behind shows through, whether the panel has the focus or not.
+    static let ground = Material.regular
+    static let edge = Color.primary.opacity(0.14)
+
+    // Inks, in the light and in the dark, for a ground from #959495 to #EFEEED and from #212121 to #7F7E7D (over black
+    // and over white): words 4.5 to 1 or more, marks 3 to 1. Words miss it only in the dark over a white page, where white
+    // itself has 4.0.
+    static let textPrimary = ink(0x1A1B1D, 0xFFFFFF)
+    static let textSecondary = ink(0x2C2E31, 0xF1F1F2)
+    static let accent = ink(0x092FC0, 0xC4E3FF)
+    static let granted = ink(0x084C2E, 0xABEFC6)
+    /// Under the hand: away from the words' ink, so that they are read no worse on it.
+    static let hover = ink(0xFFFFFF, 0x000000, 0.5, 0.25)
 
     // Type: type_regular for the title, type_small for the rest (13 on 20); its spacing is -0.01 em.
     static let title: CGFloat = 15
@@ -44,12 +50,12 @@ enum GuideLook {
     static let check = Animation.timingCurve(0.25, 0.3, 0.25, 1.32, duration: 0.15)
     static let checkFrom: CGFloat = 0.65
 
-    private static func ink(_ light: UInt32, _ dark: UInt32) -> Color {
+    private static func ink(_ light: UInt32, _ dark: UInt32, _ lightAlpha: CGFloat = 1, _ darkAlpha: CGFloat = 1) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            let (rgb, alpha) = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? (dark, darkAlpha) : (light, lightAlpha)
             return NSColor(
                 srgbRed: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255,
-                blue: CGFloat(rgb & 0xFF) / 255, alpha: 1
+                blue: CGFloat(rgb & 0xFF) / 255, alpha: alpha
             )
         })
     }
@@ -103,9 +109,9 @@ struct GuideCloseStyle: ButtonStyle {
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: GuideLook.closeCorner, style: .continuous)
             configuration.label
-                .foregroundStyle(isHovered ? GuideLook.textPrimary : GuideLook.textTertiary)
+                .foregroundStyle(isHovered ? GuideLook.textPrimary : GuideLook.textSecondary)
                 .frame(width: GuideLook.mark, height: GuideLook.mark)
-                .background(shape.fill(GuideLook.closeHover).opacity(isHovered ? 1 : 0))
+                .background(shape.fill(GuideLook.hover).opacity(isHovered ? 1 : 0))
                 .contentShape(shape)
                 .onHover { isHovered = $0 }
                 .animation(GuideLook.change, value: isHovered)
