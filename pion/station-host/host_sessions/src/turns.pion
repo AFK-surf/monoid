@@ -963,7 +963,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   let detail = optional(text_column(last, "detail"))
   let declared = optional(text_column(last, "declared"))
   let cap_paused = station_sessions::is_cap_paused(outcome, detail)
-  if !station_sessions::is_retryable_turn(outcome, declared, detail) {
+  let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
+  if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
     return Err(RetryFailedErr::RetryStale(409, "turn is not retryable"))
   }
   let has_pending = match station_store::has_pending_db(db, key) {
@@ -1008,7 +1009,13 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     }
     let _ = owner.failover.cap_queue.remove(key)
   }
-  let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
+  let words = if cap_paused {
+    station_drivers::GO_ON_AFTER_FAILED
+  } else if auth_failed {
+    station_drivers::GO_ON_AFTER_AUTH
+  } else {
+    retry_prompt_words(outcome, declared, detail)
+  }
   let words = with_unread_words(words, left_unread(db, key))
   let settle_action = match hub_action_key {
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))

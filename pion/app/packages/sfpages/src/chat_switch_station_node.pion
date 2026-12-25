@@ -257,6 +257,19 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
 }
 
 ///|
+fn switch_stage_words(st : Option[sfbase::ChatHandoffStage]) -> String {
+  match st {
+    Some(s) => match s.stage {
+      "contacting" if s.to_name != "" => sf::t("web-main.chat.switchStation.stage.contacting", args=[("station", s.to_name)])
+      "transferring" if s.total > 0 => sf::t("web-main.chat.switchStation.stage.transferringProgress", args=[("done", s.done.to_string()), ("total", s.total.to_string())])
+      "transferring" => sf::t("web-main.chat.switchStation.stage.transferring")
+      _ => sf::t("web-main.chat.switchStation.stage.preparing")
+    }
+    Option::None => sf::t("web-main.chat.switchStation.stage.preparing")
+  }
+}
+
+///|
 /// Which of `sw`'s stations a stuck chat goes on at, asked in a dialog: the stations as cards, each with the quota left
 /// there (read again as the dialog opens), the best one picked till the person picks, and whether the chat may change
 /// station by itself from now on. 切换并继续 is busy while it runs and shuts the dialog as it
@@ -270,6 +283,13 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
   let asking : signals::Signal[Array[String]] = signals::signal([])
   let auto_on : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
   let running : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let last_stage : signals::Signal[Option[sfbase::ChatHandoffStage]] = signals::signal(Option::None, same=fn(a, b) {
+    match (a, b) {
+      (Option::None, Option::None) => true
+      (Some(x), Some(y)) => x.stage == y.stage && x.done == y.done && x.total == y.total && x.to_name == y.to_name
+      _ => false
+    }
+  })
   let refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   let refusal_words = st_problem_bad.then(ui::text_style(dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25)))))
   let shown = signals::ref_new(true)
@@ -341,6 +361,7 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
       None => to
     }
     refused.set("")
+    last_stage.set(Option::None)
     running.set(true)
     (src.call)("session.handoff", settings::obj([
       ("station", settings::str(here.station)),
@@ -367,6 +388,7 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
         Err(e) => {
           ui::haptic(.Reject)
           running.set(false)
+          last_stage.set(Option::None)
           if shown.v {
             refused.set(sfbase::error_words(e))
           } else {
@@ -376,7 +398,28 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
       }
     })
   }
+  let live_stage = fn() -> Option[sfbase::ChatHandoffStage] {
+    match (here.view)().handoff_stage {
+      Some(s) if s.stage != "activating" => Some(s)
+      _ => Option::None
+    }
+  }
+  let stage_text = fn() -> String {
+    let chosen_stage = match live_stage() {
+      Some(s) => Some(s)
+      Option::None => last_stage.get()
+    }
+    switch_stage_words(chosen_stage)
+  }
   open_dialog_nodes(sf::t("web-main.chat.switchStation.elsewhere"), fn(v, _) {
+    v.reacts(fn() { (running.get(), live_stage()) }, at_start=true, fn(pair) {
+      if pair.0 {
+        match pair.1 {
+          Some(s) => last_stage.set(Some(s))
+          Option::None => ()
+        }
+      }
+    })
     sf::choices_node(v, chosen, options, fn(id) { picked.set(id) }, label=fn() { sf::t("web-main.chat.switchStation.elsewhere") }, icon=fn(m, id) {
       m.pick(fn() { sfbase::station_mark_in(sfbase::station_marks(src, ws), ws + "/" + id) }, fn(at, mark) {
         sf::choice_mark_node(at, sfbase::station_choice_mark(mark.0, mark.1, address=ws + "/" + id), sf::theme().items.mark, loc=loc)
@@ -387,9 +430,29 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
     }, loc=loc)
     // (its box under the stations' marks, on its words' first line)
     sf::check_row_node(v, fn() { sf::t("web-main.chat.switchStation.auto") }, fn() { auto_on.get() }, fn(on) { auto_on.set(on) }, disabled=fn() { running.get() }, card_words=true, loc=loc)
-    v.show(fn() { refused.get() != "" }, fn(n) {
-      sf::words_node(n, fn() { refused.get() }, fn() { refusal_words }, loc=loc) |> ignore
+    // Reserve one `ask_note` line aligned with the station cards so clicking/errors never jump the dialog.
+    v.box(made_for=loc, fn(slot) {
+      sf::style_node(slot, fn() { sf::panel_card_out_node(slot) }, loc=loc)
+      slot.min_height(.By(fn() {
+        slot.words_redone() |> ignore
+        let w = ui::style_words(sf::ask_note)
+        Some(if w.line <= 0.0 { -w.line * sf::node_sp(slot, w.size) } else { sf::node_sp(slot, w.line) })
+      }), loc=loc) |> ignore
+      let slot_words = fn() {
+        if running.get() {
+          stage_text()
+        } else if refused.get() != "" {
+          refused.get()
+        } else {
+          ""
+        }
+      }
+      let slot_style = fn() {
+        if refused.get() != "" && !running.get() { refusal_words } else { sf::ask_note }
+      }
+      sf::words_node(slot, slot_words, slot_style, loc=loc) |> ignore
     }, loc=loc)
+    |> ignore
   }, fn(v, shut) {
     sf::button_node(v, fn() { sf::t("common.cancel") }, fn() {
       shown.v = false

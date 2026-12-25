@@ -843,6 +843,10 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
     Some(b) => out.push(("stationAuto", base_codec::json_bool(b)))
     None => ()
   }
+  match base_codec::json_get(raw_json, "handoffStage") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("handoffStage", base_codec::Json::Obj(fs)))
+    _ => ()
+  }
   ShownChatAgent::{ json: ca_obj(out) }
 }
 

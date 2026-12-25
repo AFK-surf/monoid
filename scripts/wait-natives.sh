@@ -150,7 +150,7 @@ while :; do
   now=$(date +%s)
   if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge "$liveness_interval" ]; then
     last_liveness=$now
-    pipe_json=$(gh api "repos/${GITHUB_REPOSITORY:?missing GITHUB_REPOSITORY}/actions/workflows/pipeline.yml/runs?branch=main&event=push&per_page=5" 2>/dev/null || true)
+    pipe_json=$(gh api "repos/${GITHUB_REPOSITORY:?missing GITHUB_REPOSITORY}/actions/workflows/pipeline.yml/runs?branch=main&event=schedule&per_page=5" 2>/dev/null || true)
     mn_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/main-natives-linux.yml/runs?branch=main&per_page=5" 2>/dev/null || true)
     if [ -n "$pipe_json" ] && [ -n "$mn_json" ]; then
       pipe_active=$(printf '%s' "$pipe_json" | jq -r '[.workflow_runs[]? | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested")] | length' 2>/dev/null || echo 1)

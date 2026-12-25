@@ -301,23 +301,38 @@ fn ClientCore::with_chat_station(
   }
   let mv = present::cj_get(overview, "move").unwrap_or(base_codec::Json::Null)
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
+  let handoff_stage = handoff_stage_of(out, row_agents)
+  out = without_handoff_stage(out)
+  let handoff_activating = match handoff_stage {
+    Some(st) => if cj_string(st, "stage") == Some("activating") { Some(st) } else { None }
+    None => None
+  }
   // (or a move of it asked here its station took and has not said yet: cc_moving_gate.pion `moving_now`)
   match self.moving_now(station, mv, move_keys, if offline { "offline" } else { self.move_unconfirmed(station) }, false, lang) {
     Some(m) => out = present::cj_with(out, "moving", m)
-    None => if present::cj_arr(mv, "failed").length() > 0 {
-      let gone = self.move_failed_dismissed(station)
-      let failed = views::move_failed_of(present::cj_get(mv, "failed").unwrap_or(base_codec::Json::Null), move_keys, named, fn(k : String) -> Double {
-        match gone.get(k) { Some(at) => at; None => 0.0 }
-      })
-      match failed {
-        Some(f) => out = present::cj_with(out, "moveFailed", f)
-        None => ()
+    None => match handoff_activating {
+      Some(st) => out = present::cj_with(out, "moving", handoff_activating_moving(st, lang))
+      None => if present::cj_arr(mv, "failed").length() > 0 {
+        let gone = self.move_failed_dismissed(station)
+        let failed = views::move_failed_of(present::cj_get(mv, "failed").unwrap_or(base_codec::Json::Null), move_keys, named, fn(k : String) -> Double {
+          match gone.get(k) { Some(at) => at; None => 0.0 }
+        })
+        match failed {
+          Some(f) => out = present::cj_with(out, "moveFailed", f)
+          None => ()
+        }
       }
     }
   }
+  match handoff_stage {
+    Some(st) => out = present::cj_with(out, "handoffStage", st)
+    None => ()
+  }
   // (stuck on this station alone: the card that switches it, only where its station can)
   if store::station_switches_chats(overview) {
-    match self.switch_station_view(station, out, row_agents, host) {
+    let (next_out, sw_opt) = self.switch_station_apply(station, out, row_agents, host, auth_actions=store::station_acts_on_auth(overview))
+    out = next_out
+    match sw_opt {
       Some(sw) => out = present::cj_with(out, "switchStation", sw)
       None => ()
     }

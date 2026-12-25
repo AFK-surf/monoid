@@ -277,40 +277,26 @@ fn parse_tar_refused(obj : base_codec::Json) -> Array[(String, String)] {
   out
 }
 
-// `leave_on_stop`: a stop leaves what was taken out in `stage`, for a caller whose next round begins by removing it.
+// What a stop cuts short is left in `stage`: its name says it is no workspace, the archive is still whole beside it, and
+// whoever unpacks next begins by removing it. A stop never waits for that removal.
 fn unpack_archive_native(
+  w : World,
   t : host_runtime::CancelToken,
   rm_root : String,
   archive : String,
   stage : String,
   prefix : Option[String] = None,
-  leave_on_stop : Bool = false,
+  on_work : (base_codec::Json) -> Unit = fn(_id : base_codec::Json) -> Unit { () },
 ) -> Result[Array[(String, String)], String] {
-  let halted = fn() -> Bool {
-    if !host_runtime::cancelled(t) { return false }
-    if !leave_on_stop { let _ = remove_tree_under_root(rm_root, stage) }
-    true
-  }
-  if halted() { return Err("upkeep cancelled") }
   let fields : Array[(String, base_codec::Json)] = [
     ("path", base_codec::json_str(archive)),
     ("dest", base_codec::json_str(stage)),
   ]
   if let Some(p) = prefix { fields.push(("prefix", base_codec::json_str(p))) }
-  // Wait synchronously for the in-process Rust `tar.unpack` blocking task to finish (wake=-1, ms=0)
-  // so cancellation never returns and releases the room lock while background writes still mutate `stage`.
-  let res = host_native::shell_run("tar.unpack", base_codec::json_stringify(base_codec::json_obj(fields)), None, -1, 0)
-  if halted() { return Err("upkeep cancelled") }
-  match res {
-    Ok((text, _)) => match base_codec::json_parse(text) {
-      Ok(obj) => Ok(parse_tar_refused(obj))
-      Err(e) => {
-        let _ = remove_tree_under_root(rm_root, stage)
-        Err("invalid tar.unpack reply: " + e)
-      }
-    }
+  match shell_work(t, "tar.unpack", fields, on_work=on_work) {
+    Ok(obj) => Ok(parse_tar_refused(obj))
     Err(e) => {
-      let _ = remove_tree_under_root(rm_root, stage)
+      if !host_runtime::cancelled(t) { let _ = remove_tree_under_root_cancellable(w, t, rm_root, stage, 60000) }
       Err(e)
     }
   }
@@ -346,7 +332,7 @@ fn empty_workspace_with(w : World, t : host_runtime::CancelToken, data : String,
     if stat(stage).kind != 0 { rm_tree(rm_root, stage)? }
     match station_sys::mkdir_mode(stage, 448) { Ok => (); _ => return Err("cannot create " + stage) }
     if !station_sys::chmod(stage, 448) { return Err("cannot set mode on " + stage) }
-    let _ = unpack_archive_native(t, rm_root, archive, stage, prefix=Some("uploads"), leave_on_stop=true)?
+    let _ = unpack_archive_native(w, t, rm_root, archive, stage, prefix=Some("uploads"))?
     take_uploads_dir(stage, ws_dir)?
     if !station_sys::unlink(archive) && stat(archive).kind != 0 { return Err("cannot remove " + archive) }
     rm_tree(rm_root, stage)?
@@ -394,8 +380,9 @@ fn empty_workspace_with(w : World, t : host_runtime::CancelToken, data : String,
 
 // The workspace taken out of `workspace.tar.zst` whole, with what was written beside it since it was packed laid over it
 // (an interrupted packing's `workspace.retiring`, an interrupted restore's `workspace.restored-old`, the live tree), then
-// put at its path; only then are the archive and the trees beside it removed. An interrupted restore is done again from
-// the start, losing nothing. The caller holds the room's lease and its `archive.lock`.
+// put at its path; only then are the archive and the trees beside it removed. `workspace.restoring` is what a restore cut
+// short had made so far, never read as a workspace: the archive is there as long as it is, so the room still says it is
+// cold (`room_cold`) and the restore is done again from the start, losing nothing. The caller holds the room's lease and its `archive.lock`.
 pub fn restore_workspace(w : World, t : host_runtime::CancelToken, data : String, room : String, rooms : Array[String]) -> Result[Unit,String] {
   // (what a pack told to stop left of its check: `verify_archive_tree`)
   let verify = room + "/workspace.verify"
@@ -407,7 +394,7 @@ pub fn restore_workspace(w : World, t : host_runtime::CancelToken, data : String
     rooms,
     fn(archive : String, stage : String) -> Result[Array[(String, String)],String] {
       let trusted = real(data).unwrap_or(data)
-      match unpack_archive_native(t, trusted, archive, stage) {
+      match unpack_archive_native(w, t, trusted, archive, stage) {
         Ok(refused) => Ok(refused)
         Err(e) => Err("restoring the archived workspace: " + e)
       }
@@ -460,8 +447,17 @@ fn restore_workspace_body(
       Err(_) => return Err("cannot stat " + live)
     }
   }
-  if stat(old).kind != 0 { rm_tree_fn(trusted,old)? }
-  if stat(ws).kind != 0 && !rename_fn(ws,old) { return Err("cannot move the workspace aside for its restore") }
+  // (a restore cut short left the live tree at `old`. With no tree at its path, `old` is the only one that holds what was
+  // written since the packing, and it stays until the restored one is in place. With one there, that is laid over `old`
+  // before it goes.)
+  if stat(ws).kind != 0 {
+    if stat(old).kind == 0 {
+      if !rename_fn(ws,old) { return Err("cannot move the workspace aside for its restore") }
+    } else {
+      overlay_dir(t,ws,old,Map::new(),link_fn=link_fn,chmod_fn=chmod_fn)?
+      rm_tree_fn(trusted,ws)?
+    }
+  }
   if !rename_fn(stage,ws) { return Err("cannot put the restored workspace in place") }
   // (the links refused on the way, at their final path now: a link, or a copy standing in; a dangling one is not
   // restored; never discard stand-in errors before deleting retiring/old/archive)
@@ -654,8 +650,8 @@ fn decompress_transcript_native(
   t : host_runtime::CancelToken,
   source : String,
   temp : String,
+  on_work : (base_codec::Json) -> Unit = fn(_id : base_codec::Json) -> Unit { () },
 ) -> Result[Unit,String] {
-  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
   let fields : Array[(String, base_codec::Json)] = [
     ("path", base_codec::json_str(source)),
     ("into", base_codec::json_str(temp)),
@@ -675,14 +671,9 @@ fn decompress_transcript_native(
     }
     _ => ()
   }
-  // Wait synchronously for the in-process Rust `zstd.check` blocking task to finish (wake=-1, ms=0)
-  // so cancellation never returns and unlinks `temp` or releases the archive lock while writes are still in flight.
-  let res = host_native::shell_run("zstd.check", base_codec::json_stringify(base_codec::json_obj(fields)), None, -1, 0)
-  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
-  match res {
-    Ok(_) => Ok(())
-    Err(e) => Err(e)
-  }
+  // (stopped, it answers once nothing writes `temp` any more: the caller unlinks it and lets the transcript's lock go)
+  let _ = shell_work(t, "zstd.check", fields, on_work=on_work)?
+  Ok(())
 }
 
 // A transcript put away as `<file>.zst` written back whole where it was (archive.ts `restoreFile`): never over a newer

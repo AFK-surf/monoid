@@ -154,6 +154,7 @@ struct FailoverState {
   pending_model_handoff : Map[String,PendingModelHandoff]
   model_probe : Map[String,(String,String)]
   handoff_in_flight : Map[String, Int64]
+  handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
   handoff_prepared : Map[String, Bool]
@@ -282,6 +283,7 @@ fn FailoverState::new() -> FailoverState {
     pending_model_handoff: Map::new(),
     model_probe: Map::new(),
     handoff_in_flight: Map::new(),
+    handoff_stages: Map::new(),
     handoff_cancels: Map::new(),
     handoff_active_jobs: Map::new(),
     handoff_prepared: Map::new(),

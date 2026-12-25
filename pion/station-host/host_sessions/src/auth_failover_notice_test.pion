@@ -141,3 +141,102 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "auth_failover_notice: chained open failure keeps original account label in runAccountChanged" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("auth-chain-label")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"codex\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"Two\",\"runtime\":\"codex\",\"home\":\"homes/p2\",\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p3\",\"name\":\"Three\",\"runtime\":\"codex\",\"home\":\"homes/p3\",\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes()), "write config")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  owner.failover.on_recheck_profile = Some(fn(_id : String, _force : Bool, _reason : String) -> String { "login" })
+
+  fo_seed_session(db, "s-chain", "codex", "p1", 0, "NULL", "gpt-6.2-astra")
+  r2_seed_turn(db, "s-chain", "t-chain", "p1", "input", 10L)
+  fo_set_status(db, "p1", "{\"state\":\"ok\",\"models\":[\"gpt-6.2-astra\"]}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")
+  fo_set_status(db, "p2", "{\"state\":\"ok\",\"models\":[\"gpt-6.2-astra\"]}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")
+  fo_set_status(db, "p3", "{\"state\":\"ok\",\"models\":[\"gpt-6.2-astra\"]}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")
+
+  let calls : Array[String] = []
+  let ok = handle_auth_failure_ended(
+    None, None, engine, db, owner, "s-chain", r2_make_run("p1", "t-chain", ["p1"]), "auth: sign-in expired", 100L,
+    Some(fn(row, turn, _prompt, tried) {
+      let id = text_column(row, "profile")
+      calls.push(id)
+      if id == "p2" {
+        Err("session profile disabled")
+      } else {
+        owner.active.set("s-chain", r2_make_run(id, turn, tried))
+        Ok(())
+      }
+    }),
+    TurnFailKind::Auth,
+  )
+  debug_assert(ok && calls == ["p2", "p3"], "chained failover switched from p2 to p3")
+  debug_assert(fo_session_profile(db, "s-chain") == "p3", "session settled on p3")
+  let notices = fo_notices(db, "s-chain")
+  debug_assert(notices.length() == 1, "one switch notice emitted")
+  debug_assert(notices[0].1.contains("station.notice.runAccountChanged"), "runAccountChanged notice emitted")
+  debug_assert(notices[0].1.contains("One") && notices[0].1.contains("Three") && !notices[0].1.contains("Two"), "notice names One -> Three: " + notices[0].1)
+
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "auth_failover_notice: reassign_session and retry_failed_checked accept auth failures while is_retryable_turn stays false" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(!station_sessions::is_retryable_turn(Some("failed"), None, Some("auth: 401")), "is_retryable_turn stays false for auth: 401")
+  let dir0 = scratch("auth-actions")
+  let h1 = dir0 + "/homes/p1"
+  let h2 = dir0 + "/homes/p2"
+  debug_assert(station_sys::mkdir_p(h1) && station_sys::mkdir_p(h2), "homes")
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h1 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"Two\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h2 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let (dir, engine, db) = rpf_station("auth-actions", cfg)
+  let now = 1800000000000L
+  debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('p1','{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',?1,'{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}',?1)", [sql_db::int64_to_json(now)]).is_ok(), "p1 status")
+  debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('p2','{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',?1,'{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}',?1)", [sql_db::int64_to_json(now)]).is_ok(), "p2 status")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let clock = ActorClock::new(now, 100L)
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: false }) }
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+
+    // 1) reassign_session accepts auth: failure, moves to p2, and resumes with GO_ON_AFTER_AUTH.
+    rpf_insert_session(db, dir, "s-ra-auth", 1L, "p1", 0)
+    debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n) VALUES('t1','s-ra-auth',1,'message',1799999999000,1799999999999,'failed','auth: sign-in expired',1,2)").is_ok(), "seed auth turn")
+    debug_assert(reassign_session(w, s, engine, db, owner, "s-ra-auth", "{\"thread\":1,\"seq\":2}").is_ok(), "reassign auth ok")
+    debug_assert(fo_session_profile(db, "s-ra-auth") == "p2", "reassign switched to p2")
+    let got_ra = bpr_launched(launched)
+    debug_assert(got_ra.length() == 1 && got_ra[0].contains(station_drivers::GO_ON_AFTER_AUTH), "reassign launched with GO_ON_AFTER_AUTH: " + got_ra.join("|"))
+    let _ = owner.active.remove("s-ra-auth")
+
+    // 2) reassign_session still ignores non-limit / non-auth failures.
+    rpf_insert_session(db, dir, "s-ra-other", 2L, "p1", 0)
+    debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n) VALUES('t2','s-ra-other',2,'message',1799999999000,1799999999999,'failed','other: boom',2,2)").is_ok(), "seed other turn")
+    debug_assert(reassign_session(w, s, engine, db, owner, "s-ra-other", "{\"thread\":2,\"seq\":2}").is_ok(), "reassign other ok")
+    debug_assert(fo_session_profile(db, "s-ra-other") == "p1" && bpr_launched(launched).length() == 0, "reassign ignored other failure")
+
+    // 3) retry_failed_checked accepts auth: failure and resumes with GO_ON_AFTER_AUTH.
+    rpf_insert_session(db, dir, "s-rt-auth", 3L, "p1", 0)
+    debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n) VALUES('t3','s-rt-auth',3,'message',1799999999000,1799999999999,'failed','auth: 401',3,2)").is_ok(), "seed retry auth turn")
+    debug_assert(retry_failed_checked(w, s, engine, db, owner, "s-rt-auth", "{\"thread\":3,\"seq\":2}").is_ok(), "retry auth ok")
+    let got_rt = bpr_launched(launched)
+    debug_assert(got_rt.length() == 1 && got_rt[0].contains(station_drivers::GO_ON_AFTER_AUTH), "retry launched with GO_ON_AFTER_AUTH: " + got_rt.join("|"))
+    let _ = owner.active.remove("s-rt-auth")
+
+    launches.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir0)
+}

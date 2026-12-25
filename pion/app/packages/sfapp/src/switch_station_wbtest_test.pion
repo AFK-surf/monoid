@@ -1,7 +1,9 @@
+import "codec"
 import "collections"
 import "settings"
 import "sfbase"
 import "sfdesk"
+import "sffixture"
 import "sfpages"
 import "signals"
 import "ui"
@@ -205,4 +207,128 @@ test "station-chats-batch panel multi-select, batch switch, batch unlock across 
   let ts = batch_panel_tester(calls_s, 320.0, 568.0, 2)
   let as_ = ts.audit().join("; ")
   if as_ != "" { panic("320x568 station-chats-batch audit: " + as_) }
+}
+
+///|
+test "switch dialog shows handoffStage words while running and fits 390, 320, 1.3x, and English" {
+  for lang in ["zh", "en"] {
+    for size in [("phone", 390.0, 844.0, 2, ""), ("small", 320.0, 568.0, 2, "")] {
+      for scale in [1.0, 1.3] {
+        let t = screen_in("chat-stuck-switching", size, lang, font_scale=scale, loc="src/sfapp/switch_station_wbtest_test.pion:218@stillfail")
+        let at = lang + " " + size.0 + " \{scale}"
+        stuck_press(t, if lang == "zh" { "在其他 station 继续" } else { "Use another station" })
+        let expected = if lang == "zh" { "正在传输记录（1/2）…" } else { "Transferring chat (1/2)…" }
+        if t.find(expected) is Some(_) { panic(at + ": stage shown before clicking switch") }
+        stuck_press(t, if lang == "zh" { "切换并继续" } else { "Switch and continue" })
+        if !(t.find(expected) is Some(_)) { panic(at + ": missing stage text: " + expected + " in " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+        let faults = t.audit().join("; ")
+        if faults != "" { panic(at + " running: " + faults) }
+        stuck_faults(t, at + " running")
+      }
+    }
+  }
+}
+
+///|
+test "switch dialog falls back to preparing, updates stages live, prevents regression, stays steady, and toasts on 202 activating" {
+  let stage : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let held : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let base = fixture_app("chat-stuck")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let top = (base.topic_read)(name, params)
+      if name == "chat" {
+        match (top.value, stage.get()) {
+          (Some(codec::Json::Object(m)), Some(st)) => {
+            let o = m.copy()
+            o.set("handoffStage", st)
+            sfbase::Topic::{ ..top, value: Some(codec::Json::Object(o)) }
+          }
+          _ => top
+        }
+      } else {
+        top
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "session.handoff" {
+        held.v = Some(done)
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let word_y = fn(t : ui::Tester, s : String) -> Double {
+    match t.find(s) {
+      Some((_, y)) => y
+      Option::None => panic("missing word for y check: " + s)
+    }
+  }
+  open_fixture_over("chat-stuck", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/switch_station_wbtest_test.pion:260@stillfail")
+  t.run_for(ui::move_most_ms)
+  stuck_press(t, "在其他 station 继续")
+  let title_idle_y = word_y(t, "在其他 station 继续")
+  stuck_press(t, "切换并继续")
+  let title_run_y = word_y(t, "在其他 station 继续")
+  if (title_run_y - title_idle_y).abs() > 0.5 {
+    panic("dialog jumped on click: idle=\{title_idle_y} run=\{title_run_y}")
+  }
+  // No server handoffStage yet -> fallback to preparing.
+  if !(t.find("正在准备切换…") is Some(_)) { panic("missing preparing fallback") }
+  // Stage updates live across contacting / transferring (no total & with total).
+  let mk = fn(s : String, d : Int, tot : Int, nm : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("stage", codec::Json::String(s)),
+      ("done", codec::Json::Number(d.to_double(), Option::None)),
+      ("total", codec::Json::Number(tot.to_double(), Option::None)),
+      ("toName", codec::Json::String(nm)),
+    ]))
+  }
+  stage.set(Some(mk("contacting", 0, 0, "Maple")))
+  t.draw()
+  if !(t.find("正在联系「Maple」…") is Some(_)) { panic("missing contacting stage") }
+  stage.set(Some(mk("transferring", 0, 0, "Maple")))
+  t.draw()
+  if !(t.find("正在传输记录…") is Some(_)) { panic("missing transferring stage without total") }
+  stage.set(Some(mk("transferring", 1, 2, "Maple")))
+  t.draw()
+  if !(t.find("正在传输记录（1/2）…") is Some(_)) { panic("missing transferringProgress stage") }
+  // Clearing summary or receiving activating before 202/error does not regress to preparing.
+  stage.set(Option::None)
+  t.draw()
+  if !(t.find("正在传输记录（1/2）…") is Some(_)) { panic("stage regressed after summary cleared mid-flight") }
+  stage.set(Some(mk("activating", 2, 2, "Maple")))
+  t.draw()
+  if !(t.find("正在传输记录（1/2）…") is Some(_)) { panic("activating must not clobber last_stage in running dialog") }
+  // Error hides stage text, resets last_stage, shows error message with 0dp jump.
+  match held.v {
+    Some(done) => {
+      held.v = Option::None
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("target unreachable"))]))))
+    }
+    Option::None => panic("missing held session.handoff callback for error")
+  }
+  t.draw()
+  let title_err_y = word_y(t, "在其他 station 继续")
+  if (title_err_y - title_idle_y).abs() > 0.5 {
+    panic("dialog jumped on error: idle=\{title_idle_y} err=\{title_err_y}")
+  }
+  if t.find("正在传输记录（1/2）…") is Some(_) { panic("stage text must hide on error") }
+  if !(t.find("target unreachable") is Some(_)) { panic("error message missing after handoff failure") }
+  // Retry after clearing summary falls back to preparing (last_stage was reset on error).
+  stage.set(Option::None)
+  stuck_press(t, "切换并继续")
+  if !(t.find("正在准备切换…") is Some(_)) { panic("last_stage must reset on error/retry") }
+  match held.v {
+    Some(done) => {
+      held.v = Option::None
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True), ("activating", codec::Json::True)]))))
+    }
+    Option::None => panic("missing held session.handoff callback for 202")
+  }
+  t.run_for(ui::move_most_ms)
+  if t.find("切换并继续") is Some(_) { panic("dialog did not close on 202 activating") }
+  if !(t.find("正在切换到「Maple」…") is Some(_)) { panic("missing activating toast after 202: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
 }

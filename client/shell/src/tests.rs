@@ -849,6 +849,34 @@ fn packs_a_syncs_pieces_checking_each_files_id() {
 }
 
 #[test]
+fn work_told_to_stop_is_refused_after_it_and_leaves_what_it_would_make_unmade() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
+    let at = |p: &str| dir.path().join(p).display().to_string();
+    let call = |n: u64, op: &str, a: Value| {
+        shell.call(n, op.into(), a.to_string().as_bytes(), None);
+        let (json, error, _) = answer(n);
+        (serde_json::from_str::<Value>(&json).unwrap_or(Value::Null), error)
+    };
+    std::fs::write(at("f.zst"), zstd::encode_all(&b"content"[..], 3).unwrap()).unwrap();
+    std::fs::create_dir(at("dest")).unwrap();
+    let work = call(9301, "work.open", json!({})).0["id"].as_u64().unwrap();
+    let check = |n: u64| call(n, "zstd.check", json!({ "path": at("f.zst"), "into": at("out"), "work": work }));
+    let (checked, e) = check(9302);
+    assert_eq!((checked["size"].clone(), e.as_str()), (json!(7), ""));
+    std::fs::remove_file(at("out")).unwrap();
+    assert_eq!(call(9303, "work.stop", json!({ "id": work })).1, "");
+    assert_eq!(check(9304).1, "stopped");
+    assert!(!dir.path().join("out").exists());
+    assert_eq!(call(9305, "tar.unpack", json!({ "path": at("f.zst"), "dest": at("dest"), "work": work })).1, "stopped");
+    assert_eq!(std::fs::read_dir(at("dest")).unwrap().count(), 0);
+    assert_eq!(call(9306, "work.close", json!({ "id": work })).1, "");
+    // (let go: a call of it is of no work known here, never one that cannot be stopped)
+    assert_ne!(check(9307).1, "");
+    assert!(!dir.path().join("out").exists());
+}
+
+#[test]
 fn unpacks_zstd_whole_up_to_its_bound() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
