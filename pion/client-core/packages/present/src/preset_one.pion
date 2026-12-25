@@ -78,6 +78,14 @@ fn preset_strings(v : base_codec::Json, k : String) -> core_bus::Rows[String] {
   core_bus::Rows::of(out)
 }
 
+/// The count `v` says as `k`: none where it is no number, below none or past what an `Int` holds.
+fn preset_count(v : base_codec::Json, k : String) -> Option[Int] {
+  match cj_num(v, k) {
+    Some(n) if n >= 0.0 && n <= 2147483647.0 => Some(n.to_int())
+    _ => None
+  }
+}
+
 /// A preset's model as its record names it: a runtime this core does not know too, as saving it writes it back.
 fn preset_model_view(m : base_codec::Json) -> Option[core_bus::TypedPresetModel] {
   if !cj_is_obj(m) { return None }
@@ -88,7 +96,7 @@ fn preset_model_view(m : base_codec::Json) -> Option[core_bus::TypedPresetModel]
     fast: cj_bool(m, "fast"),
     tui: cj_bool(m, "tui"),
     speed: cj_string(m, "speed"),
-    context: match cj_num(m, "context") { Some(n) => Some(n.to_int()); None => None },
+    context: preset_count(m, "context"),
     profile: cj_string(m, "profile"),
     profiles: if cj_at(m, "profiles") is base_codec::Json::Arr(_) { Some(preset_strings(m, "profiles")) } else { None },
   })
@@ -130,7 +138,7 @@ pub fn station_presets_view(said : base_codec::Json) -> core_bus::TypedPresetsVi
       path: cj_string(c, "path").unwrap_or(""),
       name: cj_string(c, "name").unwrap_or(""),
       repo: cj_string(c, "repo"),
-      chats: cj_num(c, "chats").unwrap_or(0.0).to_int(),
+      chats: preset_count(c, "chats").unwrap_or(0),
       place: cj_string(c, "where"),
       icon: cj_string(c, "icon"),
     })

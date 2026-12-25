@@ -67,3 +67,16 @@ test "what a station offers as it is sent is the shape the contract declares, wh
   pos_is("StationPresets", core_bus::TypedView::Presets(odd), "fields of another type")
   if odd.candidates.items[0].path != "" || odd.candidates.items[0].repo is Some(_) || odd.candidates.items[0].chats != 0 || odd.clones.items[0].error != "" { panic("their type's default") }
 }
+
+test "a count below none, past an Int or not finite is none: a model's context, a folder's chats" {
+  for n in [-5.0, 2147483648.0, 1.0e300, 0.0 / 0.0, 1.0 / 0.0] {
+    let context = preset_one_view(base_codec::json_obj([("model", base_codec::json_obj([("context", base_codec::json_num(n))]))]), "", Map::new(), "en", None)
+    match context.model { Some(m) if m.context is None => (); _ => panic("context " + n.to_string()) }
+    let v = station_presets_view(base_codec::json_obj([("candidates", base_codec::json_arr([base_codec::json_obj([("chats", base_codec::json_num(n))])]))]))
+    if v.candidates.items[0].chats != 0 { panic("chats " + n.to_string()) }
+  }
+  match preset_one_view(ov_test_json("{\"model\":{\"context\":2147483647}}"), "", Map::new(), "en", None).model {
+    Some(m) if m.context == Some(2147483647) => ()
+    _ => panic("the most an Int holds")
+  }
+}
