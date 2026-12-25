@@ -116,19 +116,31 @@ struct OpenLocalOptions {
 struct OpenLocalErr {
   key : String
   args : Array[(String, String)]
+  // (arguments that are lists, parted as the reader's language does)
+  lists : Array[(String, Array[String])]
   raw : String
 }
 
-fn open_err_coded(key : String, args~ : Array[(String, String)] = []) -> OpenLocalErr {
-  OpenLocalErr::{ key, args, raw: "" }
+fn open_err_coded(key : String, args~ : Array[(String, String)] = [], lists~ : Array[(String, Array[String])] = []) -> OpenLocalErr {
+  OpenLocalErr::{ key, args, lists, raw: "" }
 }
 
 fn open_err_raw(raw : String) -> OpenLocalErr {
-  OpenLocalErr::{ key: "", args: [], raw }
+  OpenLocalErr::{ key: "", args: [], lists: [], raw }
 }
 
 fn open_err_reply(words : host_upkeep::Words, e : OpenLocalErr) -> host_http::Reply {
-  if e.key != "" { said_coded(words, 400, e.key, args=e.args) } else { said(400, e.raw) }
+  if e.key != "" { said_coded(words, 400, e.key, args=open_err_args(words.lang, e)) } else { said(400, e.raw) }
+}
+
+fn open_err_args(lang : station_ops::Lang, e : OpenLocalErr) -> Array[(String, String)] {
+  let args = e.args.copy()
+  for l in e.lists { args.push((l.0, l.1.join(station_ops::tr(lang, "station.list.separator", [])))) }
+  args
+}
+
+fn open_err_text(lang : station_ops::Lang, e : OpenLocalErr) -> String {
+  if e.key != "" { station_ops::tr(lang, e.key, open_err_args(lang, e)) } else { e.raw }
 }
 
 fn open_local_preset_refusal(
@@ -147,24 +159,8 @@ fn open_local_preset_refusal(
       return Some(open_err_coded("station.presets.modelBound", args=[("preset", name), ("model", bound_model)]))
     }
   }
-  let named : Array[String] = []
-  let single_st = field(p, "station").trim()
-  if single_st != "" {
-    named.push(single_st)
-  } else {
-    for s in string_items(prop(p, "stations")) {
-      let t = s.trim()
-      if t != "" { named.push(t) }
-    }
-  }
-  if here_station != "" && named.length() > 0 {
-    let mut ok = false
-    for s in named {
-      if s == here_station || s.ends_with("/" + here_station) { ok = true; break }
-    }
-    if !ok {
-      return Some(open_err_coded("station.presets.stationBound", args=[("preset", name)]))
-    }
+  if preset_station_refusal(p, here_station).is_some() {
+    return Some(open_err_coded("station.presets.stationBound", args=[("preset", name)]))
   }
   None
 }
@@ -342,7 +338,7 @@ fn apply_open_local_options(
         Some(wr) => text_column(wr, "workspace")
         None => ""
       }
-      if ws_dir == "" || !station_sys::write_file_atomic(ws_dir + "/.stillfail-preset.json", (base_codec::json_stringify(p) + "\n").to_bytes()) {
+      if !preset_keep(ws_dir, p) {
         return Err(reject("could not save the chat preset"))
       }
     }
@@ -429,7 +425,10 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     mode,
     asked,
     fn(pid : String) -> Option[base_codec::Json] {
-      match presets_place { Ok(at) => preset_named(at, pid); Err(_) => None }
+      match presets_place {
+        Ok(at) => match preset_named(at, pid) { Some(p) => Some(preset_dirs_named(p, station_names_of(w, owner.data))); None => None }
+        Err(_) => None
+      }
     },
     req_model=req.model,
     choosing_profile=true,
@@ -507,7 +506,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     let cap = prop(asked,"context")
     if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
   }
-  let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let effort = match req.effort { Some(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }
+  if new_effort_refusal(db, cfg, mode, req.model, jtext(effort), wanted, ws.unwrap_or(""), home_ws.unwrap_or("")) is Some(why) { return said(400, why) }
   let pin_at = sql_db::int64_to_json(owner.wall_ms(w))
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
     let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?

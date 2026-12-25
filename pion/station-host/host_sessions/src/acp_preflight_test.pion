@@ -1,0 +1,95 @@
+// An account is checked before it is written (profiles_pace.pion `profile_create_preflight`), and one turned off is
+// checked by hand: its CLI is asked by the account as given, never by what config.json says of its id.
+
+import "base_codec"
+import "host_runtime"
+import "net"
+import "station_sys"
+
+let APF_AGY_OPEN : String = "say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"gemini-4-neon-high\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-high\"}]}}'"
+let APF_KIRO_OPEN : String = "say '{\"sessionId\":\"s1\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"b\",\"options\":[{\"value\":\"b\",\"_meta\":{\"kiro\":{\"hasEffort\":true,\"effortLevels\":[\"low\",\"high\"],\"defaultEffortLevel\":\"high\"}}}]}]}'"
+let APF_KIRO_ARGS : String = "case \"$1\" in whoami) echo '{\"email\":\"lin@example.com\"}'; exit 0 ;; chat) exit 1 ;; esac\n"
+let APF_VERTEX : String = "{\"type\":\"service_account\",\"project_id\":\"demo-project\",\"client_email\":\"demo@example.com\",\"private_key\":\"k\"}"
+
+fn apf_start(open : String) -> Array[(String, String)] {
+  [("initialize", "say '{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"hermes\",\"version\":\"99.0.0\"}}'"), ("session/new", open)]
+}
+
+fn apf_provider(provider : String, key : String) -> base_codec::Json {
+  base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str(provider)), ("key", base_codec::json_str(key))])
+}
+
+// Whether an account not in config.json yet passes the check before it is made: "" where it does, else why not.
+fn AcatRig::made(self : AcatRig, w : World, runtime : String, access : base_codec::Json) -> String {
+  debug_assert(station_sys::mkdir_p(self.dir + "/homes/new-1"), "home")
+  let candidate = base_codec::json_obj([("id", base_codec::json_str("new-1")), ("name", base_codec::json_str("Mine")), ("runtime", base_codec::json_str(runtime)), ("home", base_codec::json_str("homes/new-1")), ("access", access)])
+  match profile_create_preflight(w, host_runtime::CancelToken::new(), self.dir, field(access, "kind"), candidate, access) { Ok(_) => ""; Err(e) => e }
+}
+
+test "an Antigravity account on a Gemini key or a Vertex service account is made once its CLI answers" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let r = acat_rig(w, "apf-agy", "claude", "")
+  r.cli("agy", apf_start(APF_AGY_OPEN))
+  let vertex = r.made(w, "agy", apf_provider("google-vertex", APF_VERTEX))
+  debug_assert(vertex == "" && r.asked("session/new") == 1, "Vertex: " + vertex)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let _ = setenv("STILLFAIL_GEMINI_API".as_cstr(), ("http://127.0.0.1:" + tcp_local_port(w, lfd).to_string()).as_cstr(), 1)
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      let cfd = tcp_accept(w2, lfd)
+      if cfd >= 0 {
+        let _ = tcp_read(w2, cfd, 4096)
+        let body = "{\"data\":[{\"id\":\"gemini-4-neon\"}]}"
+        let _ = tcp_write(w2, cfd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+        let _ = tcp_close(w2, cfd)
+      }
+    })
+    let key = r.made(w, "agy", apf_provider("google", "demo-key"))
+    debug_assert(key == "" && r.asked("session/new") == 2, "a Gemini key: " + key)
+  })
+  let _ = tcp_close(w, lfd)
+  let _ = unsetenv("STILLFAIL_GEMINI_API".as_cstr())
+  // One whose CLI does not start is refused with why.
+  r.cli("agy", [("initialize", "exit 3")])
+  debug_assert(r.made(w, "agy", apf_provider("google-vertex", APF_VERTEX)) != "", "refused")
+  r.end()
+}
+
+test "a Hermes and a Kiro account are asked what they offer before they are made" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let r = acat_rig(w, "apf-acp", "claude", "")
+  let sub = base_codec::json_obj([("kind", base_codec::json_str("subscription"))])
+  r.cli("hermes", apf_start("say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"m-1\",\"availableModels\":[{\"modelId\":\"m-1\"}]}}'"))
+  let hermes = r.made(w, "hermes", sub)
+  debug_assert(hermes == "" && r.asked("session/new") == 1, "Hermes: " + hermes)
+  r.cli("kiro-cli", apf_start(APF_KIRO_OPEN), before=APF_KIRO_ARGS)
+  let kiro = r.made(w, "kiro", sub)
+  debug_assert(kiro == "" && r.asked("session/new") == 2, "Kiro: " + kiro)
+  r.end()
+}
+
+test "an account turned off is checked by hand as one turned on is" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  for of in [("agy", "agy", APF_AGY_OPEN, "gemini-4-neon"), ("hermes", "hermes", "say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"m-1\",\"availableModels\":[{\"modelId\":\"m-1\"}]}}'", "m-1"), ("kiro", "kiro-cli", APF_KIRO_OPEN, "b")] {
+    let (runtime, program, open, model) = of
+    let r = acat_rig(w, "apf-off-" + runtime, runtime, ",\"enabled\":false")
+    r.cli(program, apf_start(open), before=if runtime == "kiro" { APF_KIRO_ARGS } else { "" })
+    let check = r.check(w, None)
+    debug_assert(field(check, "state") == "ok" && string_items(prop(check, "models")).contains(model), runtime + ": " + acat_said(check))
+    r.end()
+  }
+}
+
+test "Mistral Vibe and fx are asked by the account as given too" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let r = acat_rig(w, "apf-more", "claude", "")
+  for runtime in ["vibe", "fx"] {
+    r.cli(runtime, [("initialize", "exit 3")])
+    let p = base_codec::json_obj([("id", base_codec::json_str("new-1")), ("runtime", base_codec::json_str(runtime)), ("home", base_codec::json_str("homes/new-1")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+    let stop = host_runtime::CancelToken::new()
+    let why = match (if runtime == "vibe" { vibe_catalog(w, stop, r.dir, p) } else { fx_catalog(w, stop, r.dir, p) }) { Ok(_) => ""; Err(e) => e }
+    debug_assert(!why.contains("unknown profile"), runtime + ": " + why)
+  }
+  r.end()
+}

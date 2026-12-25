@@ -361,7 +361,7 @@ fn cap_account_state(
     let rt = field(p, "runtime")
     let pr = match parse_profile_config(cfg, owner.data, pid, rt) { Ok(v) => v; Err(_) => continue }
     if snap.resolve_account_key(pr) != target_acc { continue }
-    let local_cap = match prop(p, "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => Some(n.to_int()); _ => None }
+    let local_cap = match prop(host_upkeep::pool_run_profile(p), "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => Some(n.to_int()); _ => None }
     let rem_cap = host_upkeep::remote_cap_in(view, p)
     for c_opt in [local_cap, rem_cap] {
       match c_opt {
@@ -385,7 +385,7 @@ fn cap_words_from_cfg(cfg : base_codec::Json) -> host_upkeep::Words {
 
 fn cap_any_configured(view : Map[String,String], cfg : base_codec::Json) -> Bool {
   for p in values(prop(cfg, "profiles")) {
-    match prop(p, "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => return true; _ => () }
+    match prop(host_upkeep::pool_run_profile(p), "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => return true; _ => () }
     if host_upkeep::remote_cap_in(view, p).is_some() { return true }
   }
   false
