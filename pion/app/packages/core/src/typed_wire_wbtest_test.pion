@@ -359,22 +359,31 @@ test "station and stationPart keep, rekey, sanitize kept values, and evict sensi
     ("station", base_codec::json_str("ws1/st1")),
     ("id", base_codec::json_str("st1")),
     ("name", base_codec::json_str("Willow")),
+    ("summary", base_codec::json_str("")),
     ("online", base_codec::json_bool(true)),
+    ("stateText", base_codec::json_str("idle")),
     ("overview", base_codec::json_obj([
-      ("machineLogins", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("offered", base_codec::json_bool(true))])])),
+      ("machineLogins", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("installed", base_codec::json_bool(true)), ("loggedIn", base_codec::json_bool(true)), ("usable", base_codec::json_bool(true)), ("offered", base_codec::json_bool(true))])])),
       ("profiles", base_codec::json_arr([base_codec::json_obj([
         ("id", base_codec::json_str("p1")),
         ("name", base_codec::json_str("Work")),
+        ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+        ("home", base_codec::json_str("/h/p1")),
+        ("homeExists", base_codec::json_bool(true)),
         ("login", base_codec::json_obj([("profile", base_codec::json_str("p1")), ("state", base_codec::json_str("needs_code")), ("startedAt", base_codec::json_int(1)), ("expiresAt", base_codec::json_int(2))])),
       ])])),
     ])),
   ])
-  let st_snap = core_bus::typed_station_from_base(st_raw)
+  let st_snap = match core_bus::view_read("station", base_codec::json_stringify(st_raw)) {
+    Some(core_bus::TypedView::Station(sv)) => sv
+    _ => panic("station view_read failed")
+  }
   let st_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Station(st_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
   if !c.receive(st_mark) { panic("first station") }
   guard s.value is Some(st_head) && typed_of(st_head) is Some(core_bus::TypedView::Station(sv)) else { panic("first station typed") }
-  if !physical_equal(sv, st_snap) || st_head.stringify() != "{}" { panic("station head: " + st_head.stringify()) }
-  guard sv.overview is Some(sov) && sov.machine_logins.length() == 1 && sov.profiles[0].login is Some(_) else { panic("live station must keep login fields") }
+  if !physical_equal(sv, st_snap) || !st_head.stringify().starts_with("\"view ") { panic("station head: " + st_head.stringify()) }
+  guard sv.overview is Some(sov) && sov.machine_logins.items.length() == 1 && sov.profiles.items[0].login is Some(_) else { panic("live station must keep login fields") }
   let rebuilt = codec::Json::Object(collections::ordered_map_new())
   typed_rekey(st_head, rebuilt)
   if typed_of(st_head) is Some(_) { panic("old station head still indexed") }
@@ -386,7 +395,7 @@ test "station and stationPart keep, rekey, sanitize kept values, and evict sensi
   let s_again = c.subscribe("station", params=st_params)
   guard s_again.value is Some(st_kept) && typed_of(st_kept) is Some(core_bus::TypedView::Station(kw)) else { panic("kept station") }
   if s_again.version != -2 || kw.name != "Willow" { panic("kept station fields") }
-  guard kw.overview is Some(kov) && kov.machine_logins.length() == 0 && kov.profiles[0].login is None else { panic("kept station must strip machineLogins and login") }
+  guard kw.overview is Some(kov) && kov.machine_logins.items.length() == 0 && kov.profiles.items[0].login is None else { panic("kept station must strip machineLogins and login") }
   // stationPart("profiles") live-present vs kept-stripped
   let p_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1")), ("part", codec::Json::String("profiles"))])
   let ps = c.subscribe("stationPart", params=p_params)

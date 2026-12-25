@@ -38,7 +38,7 @@ fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : c
     _ => panic("not JSON: " + text)
   }
   let view = if topic == "station" {
-    if v is codec::Json::Object(_) { Some(core_bus::TypedView::Station(core_bus::typed_station_from_base(base))) } else { Option::None }
+    if v is codec::Json::Object(_) { core_bus::view_read("station", text) } else { Option::None }
   } else {
     match part {
       "archiving" => collections::opt_map(core_bus::archiving_of(base), fn(a) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Archiving(a)) })
@@ -236,7 +236,7 @@ test "a station's archiving: still connecting until its part comes, an older sta
 ///|
 test "a joined station's home said empty is a name, one not said is another workspace's" {
   sf::set_words(sfbase::fill)
-  let of = fn(kv : Array[(String, codec::Json)]) { joined_text(typed_station_of(settings::obj(kv))) }
+  let of = fn(kv : Array[(String, codec::Json)]) { joined_text(Some(typed_station_fill(settings::obj(kv)))) }
   let joined = ("joined", codec::Json::True)
   if of([joined, ("home", settings::str(""))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "")]) { panic("home said empty") }
   if of([joined, ("home", settings::str("Maple"))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "Maple")]) { panic("home named") }
