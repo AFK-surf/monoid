@@ -262,9 +262,10 @@ globalStyle(`${probeItems} dd`, { margin: "0", fontSize: vars.textUi, lineHeight
 globalStyle(`${probeItems} dd[data-tone=amber]`, { color: vars.amber });
 globalStyle(`${probeItems} dd[data-tone=red]`, { color: vars.red });
 
-// A series' colour, by its place in the chart (the first blue, the second the accent), for its line, wash and key.
+// A series' colour, by its place in the chart, for its line, wash and key.
 export const seriesFirst = style({ vars: { "--series": vars.blue } });
 export const seriesSecond = style({ vars: { "--series": vars.accent } });
+export const seriesThird = style({ vars: { "--series": vars.green } });
 /** The charts after the first, side by side where the card has the width (a lone one takes all of it). */
 export const relayCharts = style({ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "18px 32px", minWidth: "0" });
 export const loadChart = style({ margin: "0", display: "grid", gap: "8px", minWidth: "0" });

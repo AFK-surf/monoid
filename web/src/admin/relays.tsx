@@ -118,8 +118,8 @@ function RelayCard({ relay, onRemove, onRename }: { relay: Relay; onRemove?: (ur
   );
 }
 
-/** Each series' line, in a fixed order (the first blue, the second the accent): the same series the same colour in every chart. */
-const SERIES = [css.seriesFirst, css.seriesSecond];
+/** Keep colours in a fixed order even when one of the three latency series has no samples. */
+const SERIES = [css.seriesFirst, css.seriesSecond, css.seriesThird];
 
 /**
  * One chart of a relay's load: a line for each series (a lone one with a faint wash under it: two washes over each
