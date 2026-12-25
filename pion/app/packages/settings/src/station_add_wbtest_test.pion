@@ -1359,8 +1359,16 @@ test "first_station_steps_node with has_cloud folds local command on web until e
     if t.find("curl https://still.fail/i | sh -s K7M-4X2") is Some(_) {
       panic("pairing command must stay folded initially")
     }
-    t.click(.Button, label=tr("android-settings.station.addOwn"))
+    match t.query(.Link, label=tr("android-settings.station.addOwn")) {
+      Some(row) if row.expanded == Some(false) => ()
+      _ => panic("addOwn row must expose Role::Link with expanded=false initially")
+    }
+    t.click(.Link, label=tr("android-settings.station.addOwn"))
     t.run_for(ui::move_most_ms)
+    match t.query(.Link, label=tr("android-settings.station.addOwn")) {
+      Some(row) if row.expanded == Some(true) => ()
+      _ => panic("addOwn row must expose Role::Link with expanded=true after clicking")
+    }
     if pair_calls.length() != 1 {
       panic("expanding addOwn must call station.pair once, got " + pair_calls.length().to_string())
     }
