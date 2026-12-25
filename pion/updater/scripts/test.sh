@@ -6,6 +6,9 @@
 #    - 4a: Atomic swap happy path (apply-mac + env nonce + ppid default + backup cleanup + lkg.json)
 #    - 4a': A trial that commits its health and quits at once is committed, not taken for a crash
 #    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
+#    - 4b': A new build macOS refuses to open is asked for again; refused every time (or never answered for, with nothing
+#           of it run), it is given back, never quarantined,
+#           recorded with a longer hold each time, and the old build is opened; one that also crashes is quarantined
 #    - 4c: Real TS `release-sign.ts` (desktop + station) -> `verify-manifest` -> `stage` -> `launch-slot` -> `commit-health` + GC
 #    - 4d: Immutable slot crash (fast reap) + hung trial child termination -> rollback + quarantine
 #    - 4d': A slot that crashes once is launched again within its attempts and committed, not quarantined
@@ -13,6 +16,7 @@
 #    - 4e: `recover` under unwritable target parent preserves backup & state, then recovers idempotently
 #    - 4f: `apply-mac` refuses in-flight `Trial` without destroying existing backup
 #    - 4g: Crash mid-`Swapping` after RENAME_SWAP before backup rename -> `recover` restores OLD without blacklisting candidate
+#    - 4g': Giving a refused build back, cut short -> `recover` restores OLD without blacklisting candidate
 #    - 4h: Crash mid-`RollingBack` after rollback swap -> `recover` does NOT double-swap BAD back
 #    - 4i: `commit-health` rejects invalid/self PID and missing nonce during watched trial
 #    - 4i': (macOS) a nonce-less `commit-health` adopts the trial only for the trial's process inside the target bundle
@@ -20,6 +24,7 @@
 #    - 4i''': (macOS) a process of the replaced build, started by LaunchServices from the target, is never the trial's
 #    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
 #    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
+#    - 4m': (macOS) a build that crashes as it starts is quarantined, one the kernel would not run is only given back
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -174,6 +179,76 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 grep -q 'OLD-200' "$T2/launched.log"
 echo "E2E 4b PASS: crashed new build reaped fast, rolled back, quarantined 201, and relaunched OLD-200"
+
+# 4b'. The system refuses to open the new build (nothing of it ran), told from a build that crashes.
+T2R="$work/e2e-swap-refused"
+mkdir -p "$T2R/state"
+cat > "$T2R/open.sh" <<EOF
+#!/bin/sh
+ver=\$(cat "\$1/version.txt")
+echo "\$ver" >> "$T2R/launched.log"
+[ "\$ver" = NEW-211 ] && "$BIN" commit-health --state-dir "\$2" --build 211 && sleep 1
+[ "\$ver" = CRASH-213 ] && exit 134
+exit 0
+EOF
+chmod +x "$T2R/open.sh"
+refused_update() { # <refusals> <version text> <build> <launch-cmd>
+  rm -rf "$T2R/target" "$T2R/staged"
+  : > "$T2R/launched.log"
+  mkdir -p "$T2R/target" "$T2R/staged"
+  printf 'OLD-210' > "$T2R/target/version.txt"
+  printf '%s' "$2" > "$T2R/staged/version.txt"
+  STILLFAIL_UPDATER_TEST_REFUSE_OPENS="$1" "$BIN" apply-mac --target "$T2R/target" --staged "$T2R/staged" \
+    --state-dir "$T2R/state" --build "$3" --prev-build 210 --reopen 1 --health-timeout-ms 6000 \
+    --skip-mac-bundle-check 1 --launch-cmd "$4"
+}
+given_back() { # <build>: the old build is back, the new one kept for later and not called bad
+  [ "$(cat "$T2R/target/version.txt")" = "OLD-210" ]
+  grep -q '"phase":"idle"' "$T2R/state/state.json"
+  grep -q '"currentBuild":210' "$T2R/state/state.json"
+  grep -q '"badBuilds":\[\]' "$T2R/state/state.json"
+  ! grep -q "$1" "$T2R/launched.log" || { echo "FAIL: build $1 ran though it was refused" >&2; exit 1; }
+}
+record_field() { sed -n 's/.*"'"$1"'":\([0-9a-z]*\).*/\1/p' "$T2R/state/open-failures.json"; }
+# (nothing the system can start at all: neither build opens, and the new one is not to blame)
+if refused_update 0 GONE-212 212 "$T2R/no-such-program"; then
+  echo "FAIL: apply-mac should exit non-zero when the new build does not open" >&2
+  exit 1
+fi
+given_back 212
+[ "$(record_field build) $(record_field opened) $(record_field count) $(record_field tries)" = "212 false 1 7" ]
+[ $(($(record_field retryAt) - $(record_field at))) = 1800 ]
+# (the same build again: held longer; the old build is refused twice too, and opened all the same)
+if refused_update 9 GONE-212 212 "$T2R/open.sh"; then
+  echo "FAIL: apply-mac should exit non-zero when the new build does not open" >&2
+  exit 1
+fi
+given_back 212
+[ "$(record_field count)" = 2 ]
+[ $(($(record_field retryAt) - $(record_field at))) = 7200 ]
+wait_file_eq "$T2R/launched.log" "OLD-210" 20 0.05
+# (the system never answers and runs nothing: the health wait ends, and the new build is not to blame either)
+if refused_update unanswered WAIT-214 214 "$T2R/open.sh"; then
+  echo "FAIL: apply-mac should exit non-zero when the new build does not open" >&2
+  exit 1
+fi
+given_back 214
+[ "$(record_field build) $(record_field opened) $(record_field count)" = "214 false 1" ]
+# (refused, then it crashes both times it runs: quarantined, as any crash is)
+if refused_update 1 CRASH-213 213 "$T2R/open.sh"; then
+  echo "FAIL: apply-mac should exit non-zero on rollback" >&2
+  exit 1
+fi
+[ "$(cat "$T2R/target/version.txt")" = "OLD-210" ]
+grep -q '"badBuilds":\[213\]' "$T2R/state/state.json"
+[ "$(grep -c CRASH-213 "$T2R/launched.log")" = 2 ]
+# (refused twice, then it opens: committed, and told as opened)
+refused_update 2 NEW-211 211 "$T2R/open.sh"
+[ "$(cat "$T2R/target/version.txt")" = "NEW-211" ]
+grep -q '"phase":"committed"' "$T2R/state/state.json"
+[ "$(grep -c NEW-211 "$T2R/launched.log")" = 1 ]
+[ "$(record_field build) $(record_field opened) $(record_field tries) $(record_field retryAt)" = "211 true 3 0" ]
+echo "E2E 4b' PASS: a refused build is asked for again, given back without quarantine and held longer each time; a crash still quarantines"
 
 # 4c. Full TS release-sign.ts -> verify-manifest (desktop + station) -> stage --slot-root -> launch-slot -> commit-health + GC
 # NOTE: releases/301 is NOT pre-created; `stage --slot-root` itself verifies the signed tar.gz and extracts it atomically!
@@ -457,6 +532,19 @@ grep -q '"phase":"idle"' "$T7/state/state.json"
 grep -q '"currentBuild":700' "$T7/state/state.json"
 grep -q '"badBuilds":\[\]' "$T7/state/state.json"
 echo "E2E 4g PASS: post-swap/pre-rename Swapping crash recovered OLD-700 from staged without blacklisting 701"
+
+# 4g'. The same phase with the old build already in the backup, as a give-back of a refused build cut short leaves it.
+T7R="$work/e2e-recover-give-back"
+mkdir -p "$T7R/target" "$T7R/state/backup/710/prev.bundle"
+printf '711\n' > "$T7R/target/.updater-build"
+printf '710\n' > "$T7R/state/backup/710/prev.bundle/.updater-build"
+printf '{"schemaVersion":1,"phase":"swapping","currentBuild":710,"previousBuild":710,"pendingBuild":0,"trialBuild":711,"trialNonce":"","trialPid":0,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T7R/staged" "$T7R/state/backup/710/prev.bundle" "$T7R/target" > "$T7R/state/state.json"
+"$BIN" recover --state-dir "$T7R/state" --skip-mac-bundle-check 1
+grep -q '710' "$T7R/target/.updater-build"
+grep -q '"phase":"idle"' "$T7R/state/state.json"
+grep -q '"badBuilds":\[\]' "$T7R/state/state.json"
+echo "E2E 4g' PASS: a give-back cut short recovers the old build without blacklisting the new one"
 
 # 4h. Interrupted RollingBack AFTER rollback swap already restored OLD-750 to target -> recover must NOT double-swap!
 T8="$work/e2e-double-swap-guard"
@@ -929,6 +1017,41 @@ EOF
   fi
   wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
   echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
+
+  # Case 3: LaunchServices answers "no error, no process" both of a build that crashes as it starts and of one the kernel
+  # does not let run. The first is quarantined after its two starts, the second only given back.
+  mkdir -p "$T15/NewCrash.app/Contents/MacOS" "$T15/NewKilled.app/Contents/MacOS" "$T15/state3" "$T15/state4"
+  make_mac_plist "$T15/NewCrash.app" 1203
+  make_mac_plist "$T15/NewKilled.app" 1204
+  printf '#include <stdlib.h>\nint main(void) { abort(); }\n' > "$T15/crash.c"
+  printf 'const char mark[] = "signed-page-mark";\nint main(void) { return 0; }\n' > "$T15/killed.c"
+  cc -O2 "$T15/crash.c" -o "$T15/NewCrash.app/Contents/MacOS/stillfail"
+  cc -O2 "$T15/killed.c" -o "$T15/NewKilled.app/Contents/MacOS/stillfail"
+  codesign --force --deep -s - "$T15/NewCrash.app" "$T15/NewKilled.app" 2>/dev/null
+  # (a page changed after it was signed: the kernel kills the program as it reads it)
+  perl -pi -e 's/signed-page-mark/altered-page-mrk/' "$T15/NewKilled.app/Contents/MacOS/stillfail"
+  cp -a "$T15/Old.app" "$T15/Target3.app"
+  cp -a "$T15/Old.app" "$T15/Target4.app"
+  rm -f "$T15/old_ran.txt"
+  if TEST_OLD_MARKER="$T15/old_ran.txt" "$BIN" apply-mac --target "$T15/Target3.app" --staged "$T15/NewCrash.app" \
+    --state-dir "$T15/state3" --build 1203 --prev-build 1200 --reopen 1 --health-timeout-ms 20000 --require-signed 0; then
+    echo "FAIL: apply-mac should roll back a macOS build that crashes as it starts" >&2
+    exit 1
+  fi
+  grep -q '"badBuilds":\[1203\]' "$T15/state3/state.json" || { cat "$T15/state3/updater.log" >&2; exit 1; }
+  wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
+  rm -f "$T15/old_ran.txt"
+  if TEST_OLD_MARKER="$T15/old_ran.txt" "$BIN" apply-mac --target "$T15/Target4.app" --staged "$T15/NewKilled.app" \
+    --state-dir "$T15/state4" --build 1204 --prev-build 1200 --reopen 1 --health-timeout-ms 20000 --require-signed 0; then
+    echo "FAIL: apply-mac should give back a macOS build the system does not let run" >&2
+    exit 1
+  fi
+  grep -q '"currentBuild":1200' "$T15/state4/state.json"
+  grep -q '"badBuilds":\[\]' "$T15/state4/state.json" || { cat "$T15/state4/updater.log" >&2; exit 1; }
+  grep -q '"count":1' "$T15/state4/open-failures.json"
+  grep -q '1200' "$T15/Target4.app/Contents/Info.plist"
+  wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
+  echo "E2E 4m' PASS: macOS quarantines a build that crashes as it starts and only gives back one the kernel would not run"
 
   echo "=== [4p] macOS E2E: post-accept running-bundle grace window (transient child vs persistent Dock reopen) ==="
   T17="$work/e2e-mac-grace"

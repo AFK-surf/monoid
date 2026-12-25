@@ -112,6 +112,10 @@ fn lkg_path(state_dir : String) -> String {
   join_path(state_dir, "lkg.json")
 }
 
+fn open_failures_path(state_dir : String) -> String {
+  join_path(state_dir, "open-failures.json")
+}
+
 fn lock_path(state_dir : String) -> String {
   join_path(state_dir, "updater.lock")
 }
@@ -1511,11 +1515,76 @@ fn launch_target_app(
   state_dir : String,
   nonce : String,
   build : Int64,
-  open_timeout_ms : Int64 = 8000L,
-) -> Result[Int64, String] {
+  open_timeout_ms : Int64,
+) -> updater_sys::MacOpen {
+  // (a test: the system refuses this many opens yet, or gives no answer and runs nothing)
+  let refuse = match updater_sys::getenv("STILLFAIL_UPDATER_TEST_REFUSE_OPENS") {
+    Some("unanswered") => return updater_sys::MacOpen::Pending
+    Some(v) => parse_nonneg_i64(v).unwrap_or(0L)
+    None => 0L
+  }
+  if refuse > 0L {
+    let _ = updater_sys::setenv("STILLFAIL_UPDATER_TEST_REFUSE_OPENS", (refuse - 1L).to_string())
+    return updater_sys::MacOpen::Refused("refused by a test")
+  }
   match launch_cmd {
-    Some(cmd) => updater_sys::spawn_detached(cmd, [cmd, target, state_dir])
-    None => updater_sys::mac_open_app(target, nonce=nonce, build=build, state_dir=state_dir, timeout_ms=open_timeout_ms, env_prefix=ENV_PREFIX)
+    Some(cmd) => match updater_sys::spawn_detached(cmd, [cmd, target, state_dir]) {
+      Ok(pid) => updater_sys::MacOpen::Running(pid)
+      Err(why) => updater_sys::MacOpen::Refused(why)
+    }
+    None => updater_sys::mac_open(target, nonce=nonce, build=build, state_dir=state_dir, timeout_ms=open_timeout_ms, env_prefix=ENV_PREFIX)
+  }
+}
+
+/// `launch_target_app`, asked again while the system refuses it (`open_asking`). LaunchServices is asked for the app's
+/// one run each time, so one the person opened meanwhile is the one answered.
+fn open_target_app(
+  target : String,
+  launch_cmd : Option[String],
+  state_dir : String,
+  nonce : String,
+  build : Int64,
+  open_timeout_ms : Int64 = 8000L,
+) -> OpenAsked {
+  let asked = open_asking(
+    fn() { launch_target_app(target, launch_cmd, state_dir, nonce, build, open_timeout_ms) },
+    fn(ms) {
+      if updater_sys::getenv("STILLFAIL_UPDATER_TEST_REFUSE_OPENS").is_none() {
+        updater_sys::sleep_ms(ms)
+      }
+    },
+    fn() { updater_sys::mono_ms() },
+  )
+  if asked.refusal.length() > 0 {
+    let end = match asked.end {
+      OpenEnd::Opened(_) => "opened"
+      OpenEnd::Crashed(how) => "ended as it started (" + how + ")"
+      OpenEnd::Refused(_) => "not opened"
+    }
+    log_msg(state_dir, "open: build=" + build.to_string() + " refused by the system (" + asked.refusal + "); " + end + " after tries=" + asked.tries.to_string())
+  }
+  asked
+}
+
+/// The app at `target` opened again where an update ends without the new build (a rollback, a swap that did not happen).
+/// The person had it open: one refusal must not leave them without any.
+fn reopen_app(target : String, launch_cmd : Option[String], state_dir : String, build : Int64) -> Unit {
+  let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
+  let _ = open_target_app(target, launch_cmd, state_dir, "", build, open_timeout_ms=5000L)
+}
+
+fn load_open_record(state_dir : String) -> Option[OpenRecord] {
+  match updater_sys::read_file_text(open_failures_path(state_dir)) {
+    Some(text) => open_record_of(text)
+    None => None
+  }
+}
+
+/// Keeps what the app reports and holds the build by (`OpenRecord`): an update whose new build the system refused.
+fn record_open(state_dir : String, build : Int64, from : Int64, opened : Bool, tries : Int, reason : String) -> Unit {
+  let r = open_recorded(load_open_record(state_dir), build, from, opened, tries, reason, updater_sys::wall_unix())
+  if !write_text(open_failures_path(state_dir), open_record_text(r)) {
+    log_msg(state_dir, "open: failed to write open-failures.json")
   }
 }
 
@@ -1738,7 +1807,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
       log_msg(state_dir, "apply-mac: target bundle still has running processes (" + still_running.to_string() + ") after 3s grace; aborting swap safely")
       if still_running < 0 && reopen && wait_pid > 0L && !updater_sys::pid_alive(wait_pid) {
         log_msg(state_dir, "apply-mac: relaunching untouched previous app after process-count error")
-        let _ = launch_target_app(target, launch_cmd, state_dir, "", prev_build, open_timeout_ms=5000L)
+        reopen_app(target, launch_cmd, state_dir, prev_build)
       }
       let _ = updater_sys::lock_release(lock_handle)
       updater_sys::write_stderr("apply-mac: target bundle still in use\n")
@@ -1750,7 +1819,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   if !save_state(state_dir, st) {
     log_msg(state_dir, "apply-mac: failed to persist swapping WAL")
     if reopen && wait_pid > 0L && !updater_sys::pid_alive(wait_pid) {
-      let _ = launch_target_app(target, launch_cmd, state_dir, "", prev_build, open_timeout_ms=5000L)
+      reopen_app(target, launch_cmd, state_dir, prev_build)
     }
     let _ = updater_sys::lock_release(lock_handle)
     return 1
@@ -1766,7 +1835,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
       let _ = save_state(state_dir, cleaned)
       if reopen && wait_pid > 0L && !updater_sys::pid_alive(wait_pid) {
         log_msg(state_dir, "apply-mac: relaunching untouched previous app after atomic_swap failure")
-        let _ = launch_target_app(target, launch_cmd, state_dir, "", prev_build, open_timeout_ms=5000L)
+        reopen_app(target, launch_cmd, state_dir, prev_build)
       }
       let _ = updater_sys::lock_release(lock_handle)
       updater_sys::write_stderr("apply-mac: atomic_swap failed: " + why + "\n")
@@ -1817,8 +1886,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
         let _ = save_state(state_dir, restored)
         log_msg(state_dir, "apply-mac: restored previous build=" + prev_build.to_string() + " after post-swap WAL failure")
         if reopen && (wait_pid <= 0L || !updater_sys::pid_alive(wait_pid)) {
-          let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-          let _ = launch_target_app(target, launch_cmd, state_dir, "", prev_build, open_timeout_ms=5000L)
+          reopen_app(target, launch_cmd, state_dir, prev_build)
         }
       }
       Err(re) => {
@@ -1843,8 +1911,12 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   let _ = updater_sys::setenv("STILLFAIL_UPDATER_STATE_DIR", state_dir)
 
   let mut launch_err = ""
+  // Why the system never got the new build to run, "" where it did.
+  let mut not_opened = ""
+  let mut open_tries = 0
   let mut launched_pid = 0L
-  let mut health_deadline = updater_sys::mono_ms() + health_timeout_ms
+  let mut health_deadline = 0L
+  let mut to_open = true
   let open_timeout = if health_timeout_ms / 2L < 1000L {
     1000L
   } else if health_timeout_ms / 2L > 8000L {
@@ -1852,114 +1924,130 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   } else {
     health_timeout_ms / 2L
   }
-  match launch_target_app(target, launch_cmd, state_dir, nonce, build, open_timeout_ms=open_timeout) {
-    Ok(cpid) => {
-      launched_pid = cpid
-      if cpid > 0L {
-        st = set_trial_pid(st, cpid)
-        if !save_state(state_dir, st) {
-          log_msg(state_dir, "apply-mac: failed to persist trial_pid=" + cpid.to_string())
-          launch_err = "failed to persist trial_pid"
-        }
-      } else {
-        // trial_pid is already persisted as -1L before launch_target_app.
-        log_msg(state_dir, "apply-mac: NSWorkspace launch pending check-in; continuing health wait by nonce")
-      }
-    }
-    Err(e) => {
-      launch_err = e
-    }
-  }
 
   let mut committed = false
   let mut premature_exit = false
-  if launch_err.length() == 0 {
-    while true {
-      // Liveness first, then the receipt: a trial that commits its health and quits at once (`updater.lock` is held
-      // here, so its own `commit-health` never commits) has left its receipt on disk by the time it is seen gone.
-      let exited = launched_pid > 0L && !updater_sys::pid_alive(launched_pid)
-      let receipt_opt = if exited {
-        read_exited_trial_health(state_dir, build, nonce, launched_pid)
-      } else {
-        read_matching_health(state_dir, build, nonce, launched_pid)
-      }
-      match receipt_opt {
-        Some(receipt) => {
-          let pid_verified = if st.trial_pid < 0L {
-            receipt.pid > 0L && (skip_bundle_check || pid_runs_from(receipt.pid, st.target_path))
-          } else {
-            true
+  // Whether any process of the new build was seen. An open the system has not answered yet may be waiting for a scan of
+  // the bundle or for the person (a prompt of the system's), with nothing of the build run.
+  let mut seen_running = false
+  while true {
+    let mut crashed_opening = false
+    if to_open {
+      to_open = false
+      let asked = open_target_app(target, launch_cmd, state_dir, nonce, build, open_timeout_ms=open_timeout)
+      health_deadline = asked.asked_at + health_timeout_ms
+      open_tries = asked.tries
+      match asked.end {
+        OpenEnd::Opened(cpid) => {
+          launched_pid = cpid
+          if asked.refusal.length() > 0 {
+            record_open(state_dir, build, prev_build, true, asked.tries, asked.refusal)
           }
-          if !pid_verified {
-            log_msg(state_dir, "apply-mac: rejected pending receipt from pid=" + receipt.pid.to_string() + " outside target bundle")
-          } else {
-            let check_st = if st.trial_pid < 0L {
-              set_trial_pid(st, receipt.pid)
-            } else {
-              st
-            }
-            match confirm_health(check_st, receipt, updater_sys::wall_unix()) {
-              Ok(done_st) => {
-                if save_state(state_dir, done_st) {
-                  st = done_st
-                  let _ = save_lkg(state_dir, build)
-                  forget_bundle(active_backup)
-                  log_msg(state_dir, "apply-mac: health confirmed for build=" + build.to_string() + " pid=" + receipt.pid.to_string() + "; committed and cleaned backup")
-                  committed = true
-                  break
-                } else {
-                  log_msg(state_dir, "apply-mac: failed to persist committed state; retaining backup")
-                }
-              }
-              Err(_) => ()
-            }
-          }
-        }
-        None => ()
-      }
-      if exited {
-        // (exited before its health commit: opened again while its attempts last, as `watch_slot_trial` does)
-        let next_nonce = make_nonce()
-        match next_trial_attempt(st, next_nonce, TRIAL_EXITED_EARLY, updater_sys::wall_unix()) {
-          TrialDecision::Retry(ns) => {
-            let _ = updater_sys::rm_rf(health_path(state_dir))
-            let pending = set_trial_pid(ns, -1L)
-            if save_state(state_dir, pending) {
-              st = pending
-              nonce = next_nonce
-              log_msg(state_dir, "apply-mac: trial build=" + build.to_string() + " exited before its health commit; opening it again attempt=" + st.trial_attempts.to_string())
-              let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", nonce)
-              launched_pid = 0L
-              health_deadline = updater_sys::mono_ms() + health_timeout_ms
-              match launch_target_app(target, launch_cmd, state_dir, nonce, build, open_timeout_ms=open_timeout) {
-                Ok(cpid) => {
-                  launched_pid = cpid
-                  if cpid > 0L {
-                    st = set_trial_pid(st, cpid)
-                    if !save_state(state_dir, st) {
-                      log_msg(state_dir, "apply-mac: failed to persist trial_pid=" + cpid.to_string())
-                    }
-                  }
-                  continue
-                }
-                Err(e) => {
-                  launch_err = e
-                  break
-                }
+          if cpid > 0L {
+            st = set_trial_pid(st, cpid)
+            if !save_state(state_dir, st) {
+              log_msg(state_dir, "apply-mac: failed to persist trial_pid=" + cpid.to_string())
+              if st.trial_attempts <= 1 {
+                launch_err = "failed to persist trial_pid"
+                break
               }
             }
-            log_msg(state_dir, "apply-mac: failed to persist the trial's next attempt; rolling back")
+          } else {
+            // trial_pid is already persisted as -1L before the app is opened.
+            log_msg(state_dir, "apply-mac: NSWorkspace launch pending check-in; continuing health wait by nonce")
           }
-          TrialDecision::Rollback(_) => ()
         }
-        premature_exit = true
-        break
+        OpenEnd::Crashed(how) => {
+          log_msg(state_dir, "apply-mac: trial build=" + build.to_string() + " ended as it started: " + how)
+          crashed_opening = true
+        }
+        OpenEnd::Refused(why) => {
+          if !skip_bundle_check && updater_sys::mac_bundle_running_count(target) > 0 {
+            // (the person got it open after the last ask: its health is waited for as that of one opened here)
+            log_msg(state_dir, "apply-mac: refused, yet running; continuing health wait")
+          } else {
+            // A build that crashed at its first start and is then refused did run: it is judged by the crash.
+            if st.trial_attempts <= 1 { not_opened = why } else { launch_err = why }
+            break
+          }
+        }
       }
-      if updater_sys::mono_ms() >= health_deadline {
-        break
-      }
-      updater_sys::sleep_ms(50L)
     }
+    // Liveness first, then the receipt: a trial that commits its health and quits at once (`updater.lock` is held
+    // here, so its own `commit-health` never commits) has left its receipt on disk by the time it is seen gone.
+    let exited = crashed_opening || launched_pid > 0L && !updater_sys::pid_alive(launched_pid)
+    let receipt_opt = if exited {
+      read_exited_trial_health(state_dir, build, nonce, launched_pid)
+    } else {
+      read_matching_health(state_dir, build, nonce, launched_pid)
+    }
+    match receipt_opt {
+      Some(receipt) => {
+        let pid_verified = if st.trial_pid < 0L {
+          receipt.pid > 0L && (skip_bundle_check || pid_runs_from(receipt.pid, st.target_path))
+        } else {
+          true
+        }
+        if !pid_verified {
+          log_msg(state_dir, "apply-mac: rejected pending receipt from pid=" + receipt.pid.to_string() + " outside target bundle")
+        } else {
+          let check_st = if st.trial_pid < 0L {
+            set_trial_pid(st, receipt.pid)
+          } else {
+            st
+          }
+          match confirm_health(check_st, receipt, updater_sys::wall_unix()) {
+            Ok(done_st) => {
+              if save_state(state_dir, done_st) {
+                st = done_st
+                let _ = save_lkg(state_dir, build)
+                forget_bundle(active_backup)
+                log_msg(state_dir, "apply-mac: health confirmed for build=" + build.to_string() + " pid=" + receipt.pid.to_string() + "; committed and cleaned backup")
+                committed = true
+                break
+              } else {
+                log_msg(state_dir, "apply-mac: failed to persist committed state; retaining backup")
+              }
+            }
+            Err(_) => ()
+          }
+        }
+      }
+      None => ()
+    }
+    if exited {
+      // (exited before its health commit: opened again while its attempts last, as `watch_slot_trial` does)
+      let next_nonce = make_nonce()
+      match next_trial_attempt(st, next_nonce, TRIAL_EXITED_EARLY, updater_sys::wall_unix()) {
+        TrialDecision::Retry(ns) => {
+          let _ = updater_sys::rm_rf(health_path(state_dir))
+          let pending = set_trial_pid(ns, -1L)
+          if save_state(state_dir, pending) {
+            st = pending
+            nonce = next_nonce
+            log_msg(state_dir, "apply-mac: trial build=" + build.to_string() + " exited before its health commit; opening it again attempt=" + st.trial_attempts.to_string())
+            let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", nonce)
+            launched_pid = 0L
+            to_open = true
+            continue
+          }
+          log_msg(state_dir, "apply-mac: failed to persist the trial's next attempt; rolling back")
+        }
+        TrialDecision::Rollback(_) => ()
+      }
+      premature_exit = true
+      break
+    }
+    if !seen_running {
+      seen_running = launched_pid > 0L || updater_sys::mac_bundle_running_count(target) > 0
+    }
+    if updater_sys::mono_ms() >= health_deadline {
+      if !seen_running && st.trial_attempts <= 1 {
+        not_opened = "no answer, no process"
+      }
+      break
+    }
+    updater_sys::sleep_ms(50L)
   }
 
   if committed {
@@ -1968,7 +2056,9 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
 
   // 13. Health gate FAILED -> Terminate hung/pre-check-in trial processes -> Atomic RENAME_SWAP rollback + quarantine -> Relaunch old!
-  let fail_reason = if launch_err.length() > 0 {
+  let fail_reason = if not_opened.length() > 0 {
+    "not opened by the system: " + not_opened
+  } else if launch_err.length() > 0 {
     "launch failed: " + launch_err
   } else if premature_exit {
     TRIAL_EXITED_EARLY
@@ -1997,7 +2087,10 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
     log_msg(state_dir, "apply-mac: terminated " + killed_bundle.to_string() + " running/pre-check-in bundle process(es)")
   }
 
-  st = begin_rollback(st, fail_reason, updater_sys::wall_unix())
+  // Nothing of the new build ever ran: it is given back as a swap that did not happen is, its number not called bad. The
+  // journal says so before the bundles move, so an updater that ends meanwhile leaves `recover` the same to do.
+  let give_back = not_opened.length() > 0
+  st = if give_back { swap_undone(st) } else { begin_rollback(st, fail_reason, updater_sys::wall_unix()) }
   if !save_state(state_dir, st) {
     log_msg(state_dir, "apply-mac: CRITICAL failed to persist begin_rollback WAL (preserving backup & target)")
     let _ = updater_sys::lock_release(lock_handle)
@@ -2008,13 +2101,20 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   let want_good = if st.previous_build > 0L { st.previous_build } else { prev_build }
   match restore_bundle_idempotent(state_dir, st, want_good, build) {
     Ok(_) => {
-      st = finish_rollback(st, fail_reason, updater_sys::wall_unix())
+      st = if give_back {
+        abort_swap_rollback(st, fail_reason, updater_sys::wall_unix())
+      } else {
+        finish_rollback(st, fail_reason, updater_sys::wall_unix())
+      }
+      if give_back {
+        record_open(state_dir, build, st.current_build, false, open_tries, not_opened)
+      }
       if !save_state(state_dir, st) {
         log_msg(state_dir, "apply-mac: CRITICAL restored bundle but failed to persist finish_rollback WAL")
       } else {
-        log_msg(state_dir, "apply-mac: rollback succeeded; restored build=" + st.current_build.to_string() + " and quarantined build=" + build.to_string())
-        let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-        let _ = launch_target_app(target, launch_cmd, state_dir, "", st.current_build, open_timeout_ms=5000L)
+        let what = if give_back { " and kept build=" + build.to_string() + " for later" } else { " and quarantined build=" + build.to_string() }
+        log_msg(state_dir, "apply-mac: rollback succeeded; restored build=" + st.current_build.to_string() + what)
+        reopen_app(target, launch_cmd, state_dir, st.current_build)
       }
     }
     Err(rerr) => {
@@ -3328,8 +3428,7 @@ fn cmd_recover(args : Array[String]) -> Int {
           } else {
             log_msg(state_dir, "recover: cold-trial rolled back to build=" + rb1.current_build.to_string() + " and quarantined build=" + wst.trial_build.to_string())
             if wst.target_path.length() > 0 {
-              let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-              let _ = launch_target_app(wst.target_path, launch_cmd, state_dir, "", rb1.current_build, open_timeout_ms=5000L)
+              reopen_app(wst.target_path, launch_cmd, state_dir, rb1.current_build)
             }
           }
         }
@@ -3429,8 +3528,7 @@ fn cmd_recover(args : Array[String]) -> Int {
             } else {
               log_msg(state_dir, "recover: restored good build=" + ns.current_build.to_string() + " without blacklisting candidate")
               if handoff_reopen && st.target_path.length() > 0 {
-                let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-                let _ = launch_target_app(st.target_path, launch_cmd, state_dir, "", ns.current_build, open_timeout_ms=5000L)
+                reopen_app(st.target_path, launch_cmd, state_dir, ns.current_build)
               }
             }
           }
@@ -3478,8 +3576,7 @@ fn cmd_recover(args : Array[String]) -> Int {
             } else {
               log_msg(state_dir, "recover: restored backup and finalized rollback to build=" + ns.current_build.to_string())
               if handoff_reopen && st.target_path.length() > 0 {
-                let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-                let _ = launch_target_app(st.target_path, launch_cmd, state_dir, "", ns.current_build, open_timeout_ms=5000L)
+                reopen_app(st.target_path, launch_cmd, state_dir, ns.current_build)
               }
             }
           }
@@ -3582,8 +3679,7 @@ fn cmd_recover(args : Array[String]) -> Int {
                     } else {
                       log_msg(state_dir, "recover: rolled back uncommitted trial to build=" + rb_done.current_build.to_string())
                       if handoff_reopen && st.target_path.length() > 0 {
-                        let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-                        let _ = launch_target_app(st.target_path, launch_cmd, state_dir, "", rb_done.current_build, open_timeout_ms=5000L)
+                        reopen_app(st.target_path, launch_cmd, state_dir, rb_done.current_build)
                       }
                     }
                   }

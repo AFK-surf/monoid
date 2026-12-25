@@ -855,6 +855,39 @@ static void sf_mirrored_add(NSMutableDictionary *state, NSArray<NSString *> *ids
   state[@"mirrored"] = told;
 }
 
+#if !TARGET_OS_IPHONE
+/// The longest the updater holds a build it could not open (`pion/updater`'s `OPEN_HOLDS_S`), in seconds.
+static const double SF_OPEN_HOLD_MOST = 86400;
+
+static double sf_open_number(NSDictionary *record, NSString *key) {
+  id v = record[key];
+  return [v isKindOfClass:NSNumber.class] ? [v doubleValue] : 0;
+}
+
+/// Whether build `build` is not to be fetched by itself yet, by the updater's `open-failures.json` (`record`): macOS
+/// refused to open it, and its hold still runs at `now` (Unix seconds). A hold longer than any the updater gives is a
+/// clock put back since, and holds nothing.
+static BOOL sf_update_open_held(NSDictionary *record, int64_t build, double now) {
+  double until = sf_open_number(record, @"retryAt");
+  return build > 0 && sf_open_number(record, @"build") == (double)build && ![record[@"opened"] isEqual:@YES] &&
+         until > now && until - now <= SF_OPEN_HOLD_MOST;
+}
+
+/// What the record says for Cloud Trace: the builds, how often macOS was asked and why it refused (error domains and
+/// codes). Nil for no record. `key` names this one update, which is told once.
+static NSString *sf_update_open_detail(NSDictionary *record, NSString **key) {
+  double build = sf_open_number(record, @"build");
+  if (build <= 0) return nil;
+  *key = [NSString stringWithFormat:@"%.0f@%.0f", build, sf_open_number(record, @"at")];
+  NSString *reason = sf_string(record[@"reason"]) ?: @"";
+  if (reason.length > 200) reason = [reason substringToIndex:200];
+  return [NSString stringWithFormat:@"outcome=%@ build=%.0f from=%.0f tries=%.0f count=%.0f reason=%@",
+                                    [record[@"opened"] isEqual:@YES] ? @"opened" : @"gave_up", build,
+                                    sf_open_number(record, @"from"), sf_open_number(record, @"tries"),
+                                    sf_open_number(record, @"count"), reason];
+}
+#endif
+
 static const int64_t SF_MIB = 1024LL * 1024LL;
 
 /// A snapshot's count of bytes (or blocks) under `key`, and whether it has one.
@@ -2216,6 +2249,31 @@ static int32_t sf_scan_crash_pending_mask(void) {
   return mask;
 }
 
+#if !TARGET_OS_IPHONE
+/// The updater's record of the last update macOS refused to open at least once (its state is `updater/` beside the
+/// app's files, as invar's host keeps it), nil for none.
+static NSDictionary *sf_update_open_record(void) {
+  NSData *d = [NSData dataWithContentsOfFile:[sf_files_dir() stringByAppendingPathComponent:@"updater/open-failures.json"]];
+  return d ? sf_dict([NSJSONSerialization JSONObjectWithData:d options:0 error:nil]) : nil;
+}
+
+/// That record's detail, once each: taken as told, and not said, while reporting is off. Told is kept a while after, as
+/// `crash_pending`'s reports are, so that an app gone before its spans went says it again.
+static NSString *sf_take_update_open(void) {
+  if (!sf_app_bundle()) return nil;
+  NSString *key = nil;
+  NSString *detail = sf_update_open_detail(sf_update_open_record(), &key);
+  if (!detail || [state_read()[@"update_open"] isEqual:key]) return nil;
+  BOOL on = sf_reporting();
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, on ? SF_MEM_LIVE_CLEAR_DELAY_SEC * NSEC_PER_SEC : 0), reports_queue, ^{
+    state_change(^(NSMutableDictionary *state) {
+      state[@"update_open"] = key;
+    });
+  });
+  return on ? detail : nil;
+}
+#endif
+
 // borrowed UTF-8 `(ptr, len)`, not NUL-terminated, as a string of its own ("" for none or for bytes not UTF-8)
 static NSString *sf_ns_utf8(const void *p, int64_t len) {
   if (!p || len <= 0) return @"";
@@ -2254,6 +2312,12 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
   }
   if ([what isEqual:@"bar_switch_ready"]) return sf_app_bundle() ? 1 : 0;
   if ([what isEqual:@"crash_pending"]) return sf_scan_crash_pending_mask();
+#if !TARGET_OS_IPHONE
+  // whether the build `n` waits before it is fetched by itself again (updates.pion's `update_held`)
+  if ([what isEqual:@"update_open_held"]) {
+    return sf_app_bundle() && sf_update_open_held(sf_update_open_record(), n, NSDate.date.timeIntervalSince1970) ? 1 : 0;
+  }
+#endif
   // what a hang summary says of the system (reports.pion's hang_summary_metric_params): its major version, whether
   // Low Power Mode is on (which may hold the display at 60 Hz), and its thermal state
   if ([what isEqual:@"os_major"]) return sf_os_major(NSProcessInfo.processInfo.operatingSystemVersion);
@@ -2275,6 +2339,9 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
 }
 
 static NSString *sf_take_detail(NSString *what) {
+#if !TARGET_OS_IPHONE
+  if ([what isEqual:@"update_open"]) return sf_take_update_open();
+#endif
   BOOL crash = [what isEqual:@"native_crash"];
   if (crash || [what isEqual:@"watchdog_hang"]) {
     @synchronized(state_lock) {

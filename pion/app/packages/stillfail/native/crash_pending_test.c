@@ -7,7 +7,7 @@ void pion_stillfail_set_tell_fn(int64_t (*)(const void *, int64_t, const void *,
                                            const void *, int64_t, int64_t, int64_t));
 void pion_stillfail_set_detail_fn(char *(*)(const void *, int64_t));
 
-static int mask, allowed, reads;
+static int mask, allowed, reads, update_detail;
 
 static int64_t tell(const void *what, int64_t len, const void *a, int64_t alen,
                     const void *b, int64_t blen, int64_t n, int64_t m) {
@@ -21,6 +21,7 @@ static int64_t tell(const void *what, int64_t len, const void *a, int64_t alen,
 }
 
 static char *detail(const void *what, int64_t len) {
+  if (len == 11 && !memcmp(what, "update_open", 11)) return update_detail ? strdup("outcome=gave_up build=17699") : NULL;
   if (len != 12 || memcmp(what, "native_crash", 12)) return NULL;
   char *s = malloc(sizeof "host detail");
   if (s) memcpy(s, "host detail", sizeof "host detail");
@@ -33,6 +34,7 @@ void sf_test_crash_begin(int pending, int reporting, int with_detail) {
   reads = 0;
   pion_stillfail_set_tell_fn(tell);
   pion_stillfail_set_detail_fn(with_detail ? detail : NULL);
+  update_detail = with_detail == 2;
 }
 
 int sf_test_crash_end(void) {

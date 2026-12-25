@@ -79,6 +79,13 @@ test "crash_pending respects reporting, the crash bit, host details and other pl
 }
 
 ///|
+test "an update macOS would not open is reported with what the updater kept of it, and not at all where reports are off" {
+  check_crash_pending(3, 0, 1, 2, [("update_open", "outcome=gave_up build=17699")])
+  check_crash_pending(3, 0, 1, 1, [])
+  check_crash_pending(3, 0, 0, 2, [])
+}
+
+///|
 test "a value the app could not read is reported by its topic and field, and not at all where reports are off" {
   for on in [true, false] {
     let t = ui::Tester::new(fn(_) { () }, w=390.0, h=844.0, platform=2)
