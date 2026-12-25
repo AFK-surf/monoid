@@ -678,7 +678,7 @@ test "parity(accounts-routes): Claude subscriptions share a Jev retry and keep t
     }
     let _ = door.pool.held.fetch_add(-1)
     match job.work {
-      Check(id,_,false,_,generation,prev,retry) => {
+      Check(id,_,false,_,generation,prev,retry,_) => {
         ar_must(generation == door.check_generation(id),"login generation preserved")
         let before = if prev == "" { None } else { Some(sched_j(prev)) }
         let c = attach_decision_to_check_with(root,p,sched_j("{\"state\":\"ok\"}"),before,retry,discover)

@@ -387,7 +387,7 @@ fn ProfileDoor::recheck_quota_over(
   match profile {
     Some(p) if over && !said_login && !is_borrowed(p) => {
       let rt = field(p, "runtime")
-      if field(prop(p, "access"), "kind") == "subscription" && (rt == "codex" || rt == "agy" || rt == "claude") { return false }
+      if field(prop(p, "access"), "kind") == "subscription" && (rt == "codex" || rt == "agy") { return false }
       // (the one way a check is asked: profiles_member.pion `submit_check_any`)
       self.submit_check_any(id, base_codec::json_stringify(p), true, "", prev_check_json_of(db, id), from="profiles_quota_apply:105")
     }

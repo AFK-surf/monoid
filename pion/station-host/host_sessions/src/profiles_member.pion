@@ -1127,9 +1127,9 @@ fn login_generation(w : World, home : String) -> String {
 fn ProfileDoor::check_generation(self : ProfileDoor, id : String) -> String { "gen:" + self.tokens.login_generation_of(id).to_string() }
 
 // Profile `id`'s login (in `home`) checked, its allowance asked after where `then`: whether the pool took it.
-fn ProfileDoor::check(self : ProfileDoor, id : String, home : String, then : Bool, prev_check_json : String, now~ : Int64 = host_shim::wall_ms()) -> Bool {
+fn ProfileDoor::check(self : ProfileDoor, id : String, home : String, then : Bool, prev_check_json : String, now~ : Int64 = host_shim::wall_ms(), background~ : Bool = false) -> Bool {
   let (ticket,before) = self.tokens.begin_check(id,now=now)
-  if self.submit(Check(id,home,then,ticket,self.check_generation(id),prev_check_json,false),None) { return true }
+  if self.submit(Check(id,home,then,ticket,self.check_generation(id),prev_check_json,false,background),None) { return true }
   self.tokens.undo_check(id,before)
   false
 }

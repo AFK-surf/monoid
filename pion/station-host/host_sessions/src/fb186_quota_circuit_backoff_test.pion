@@ -88,6 +88,8 @@ test "FB-186: signedOut login and blocked profiles pause routine round polling a
   debug_assert(door.quota_polling_paused(db, "blk"), "blk paused after 403 blocked")
   debug_assert(door.quota_polling_paused(db, "restr"), "restr paused after restricted blocked")
 
+  // Drain the single follow-up CheckAny triggered by Claude signedOut before testing subsequent routine rounds.
+  let _ = ajq_drain_pool_jobs(pool)
   // Subsequent 6 routine rounds must dispatch ZERO quota jobs.
   for _ in 0..<6 {
     now += QUOTA_EVERY_MS
@@ -123,7 +125,7 @@ test "FB-186: signedOut login and blocked profiles pause routine round polling a
   // (the allowances alone: its check, kept at the world's clock an hour before this test's, has its models asked
   // again beside them, models_refresh.pion)
   let resumed : Array[ProfileJob] = []
-  for pj in ajq_drain_pool_jobs(pool) { match pj.work { CheckAny(_, _, _, _, _, _, _) | Check(_, _, _, _, _, _, _) => (); _ => resumed.push(pj) } }
+  for pj in ajq_drain_pool_jobs(pool) { match pj.work { CheckAny(_, _, _, _, _, _, _) | Check(_, _, _, _, _, _, _, _) => (); _ => resumed.push(pj) } }
   debug_assert(resumed.length() == 1, "only recovered cc polled: " + resumed.length().to_string())
   match resumed[0].work {
     QuotaAny(id, _, _, _) => debug_assert(id == "cc", "expected cc, got " + id)

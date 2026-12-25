@@ -105,7 +105,7 @@ fn ProfileDoor::refresh_models_of(self : ProfileDoor, db : sql_db::Db, p : base_
   self.tokens.models_asked_at.set(id, now)
   let before = prev_check_opt_json(status_in(statuses, db, id).0)
   if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
-    self.check(id, home_of_profile(self.data, p), false, before, now=now)
+    self.check(id, home_of_profile(self.data, p), false, before, now=now, background=true)
   } else {
     self.submit_check_any(id, base_codec::json_stringify(p), false, "", before, from="models_refresh", now=now)
   }

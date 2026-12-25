@@ -3781,10 +3781,9 @@ export class Accounts {
       } else if (planChanged && !signedOut) {
         this.checkTier(profile);
       } else if (signedOut && this.checks.get(id)?.state !== "login") {
-        if ((profile.runtime === "agy" || profile.runtime === "claude") && accessKind(profile) === "subscription") {
-          // Agy (`agy -p /usage`) and Claude (`claudeWithRefresh`) already attempted token refresh and were refused;
-          // avoid a redundant `check(recheck=true)` that would hit `/v1/oauth/token` or `agy acp` again. Mark the
-          // login expired directly while preserving known models for the pool.
+        if (profile.runtime === "agy" && accessKind(profile) === "subscription") {
+          // Agy (`agy -p /usage`) already attempted token refresh and was refused; `agy acp` cannot renew it and
+          // answers an empty catalog. Mark the login expired directly while preserving known models for the pool.
           const before = this.checks.get(id);
           this.keepCheck(id, {
             ...(before ?? { models: null, checkedAt: 0 }),

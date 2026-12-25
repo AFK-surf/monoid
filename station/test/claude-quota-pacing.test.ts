@@ -297,12 +297,14 @@ test("CHECK_ON_START skips quotaPollingPaused accounts and staggers multiple Cla
   assert.ok(!checked.some((c) => c.id === "cc-paused" || c.id === "cc-blocked"), "paused accounts still skipped");
 });
 
-test("Claude signedOut on quota marks login directly without triggering a redundant check(recheck=true)", async (t) => {
+test("Claude signedOut on quota checks once to mark login and does not re-check on subsequent signedOut reads", async (t) => {
   let checkCalls = 0;
+  let signedOut = false;
   const { accounts, time, now } = makeRig(t, {
     profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
     check: async () => {
       checkCalls++;
+      if (signedOut) return { state: "login", detail: "expired", models: ["claude-opus-5-5"], checkedAt: now() };
       return { state: "ok", detail: "ok", models: ["claude-opus-5-5"], checkedAt: now() };
     },
     quota: async () => ({
@@ -319,11 +321,16 @@ test("Claude signedOut on quota marks login directly without triggering a redund
   assert.equal(checkCalls, 1);
   assert.deepEqual(accounts.health("cc").check?.models, ["claude-opus-5-5"]);
 
+  signedOut = true;
   await accounts.refreshQuota("cc");
   await settle();
-  assert.equal(checkCalls, 1, "no follow-up check(recheck=true) after Claude quota signedOut");
+  assert.equal(checkCalls, 2, "first signedOut checks once to confirm login");
   assert.equal(accounts.health("cc").check?.state, "login");
   assert.deepEqual(accounts.health("cc").check?.models, ["claude-opus-5-5"], "kept models preserved");
+
+  await accounts.refreshQuota("cc");
+  await settle();
+  assert.equal(checkCalls, 2, "subsequent signedOut while already login does not re-check");
 });
 
 test("disableClaudeGrove marker is bound to account fingerprint, invalidates on swap, and clears on re-login", async () => {
@@ -424,12 +431,14 @@ test("following() === true sleep/DarkWake jump re-staggers due Claude accounts i
   assert.ok(atWake.length <= 1, `expected at most 1 immediate hit on DarkWake jump, got ${atWake.length}`);
 });
 
-test("recheckProfile skips redundant check(recheck=true) when Claude readQuota already marked login", async (t) => {
+test("recheckProfile skips redundant second check(recheck=true) when Claude readQuota already marked login", async (t) => {
   let checkCalls = 0;
+  let signedOut = false;
   const { accounts, time, now } = makeRig(t, {
     profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
     check: async () => {
       checkCalls++;
+      if (signedOut) return { state: "login", detail: "expired", models: ["claude-opus-5-5"], checkedAt: now() };
       return { state: "ok", detail: "ok", models: ["claude-opus-5-5"], checkedAt: now() };
     },
     quota: async () => ({
@@ -445,8 +454,9 @@ test("recheckProfile skips redundant check(recheck=true) when Claude readQuota a
   await accounts.check("cc");
   assert.equal(checkCalls, 1);
 
+  signedOut = true;
   await accounts.recheckProfile("cc", false);
-  assert.equal(checkCalls, 1, "recheckProfile must not call check(recheck=true) after Claude quota signedOut");
+  assert.equal(checkCalls, 2, "readQuota checks once on signedOut, and recheckProfile must not call a second check(recheck=true)");
   assert.equal(accounts.health("cc").check?.state, "login");
 });
 
