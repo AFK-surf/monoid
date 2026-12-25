@@ -8,6 +8,11 @@ import type { Frame, ScreenVideo } from "./source.ts";
 type Size = { width: number; height: number };
 type Picture = { data: Buffer; ts: number };
 type Pending = { resolve: (frame: Frame | null) => void; submitted: boolean; ts: number };
+export type X11Spawn = (
+  command: string,
+  args: readonly string[],
+  options: { env: NodeJS.ProcessEnv; stdio: ["pipe", "pipe", "pipe"] },
+) => ChildProcessWithoutNullStreams;
 const MAX_PACKET = 16 * 1024 * 1024;
 const OPEN_TIMEOUT = 10_000;
 const RESTART_MS = 4_000;
@@ -17,8 +22,8 @@ const MAX_RATE = 60_000_000;
 /// ffmpeg may be blocked waiting for another raw picture; closing its input lets it observe termination.
 function stopEncoder(child: ChildProcessWithoutNullStreams | null) {
   if (!child) return;
-  child.stdin?.destroy();
-  child.kill();
+  try { child.stdin?.destroy(); } catch {}
+  try { child.kill(); } catch {}
 }
 
 export class X11H264 {
@@ -27,7 +32,8 @@ export class X11H264 {
   readonly #env: NodeJS.ProcessEnv;
   readonly #size: Size;
   readonly #fps: number;
-  readonly #capture: ChildProcessWithoutNullStreams;
+  readonly #spawn: X11Spawn;
+  readonly #capture: ChildProcessWithoutNullStreams | null = null;
   readonly #gone: () => void;
   readonly #rawSize: number;
   readonly #pool: Buffer[] = [];
@@ -50,34 +56,52 @@ export class X11H264 {
   #closed = false;
   #failure = "X11 H.264 capture ended";
   #stderr = "";
-  #timer: () => void;
+  #timer: () => void = () => {};
 
-  constructor(ffmpeg: string, env: NodeJS.ProcessEnv, screen: Size, picture: Size, fps: number, bitrate: number | undefined, gone: () => void) {
+  constructor(
+    ffmpeg: string,
+    env: NodeJS.ProcessEnv,
+    screen: Size,
+    picture: Size,
+    fps: number,
+    bitrate: number | undefined,
+    gone: () => void,
+    spawnFn: X11Spawn = spawn,
+  ) {
     this.#ffmpeg = ffmpeg;
     this.#env = env;
     this.#size = picture;
     this.#fps = fps;
+    this.#spawn = spawnFn;
     this.#gone = gone;
-    this.#requested = Math.min(MAX_RATE, Math.max(MIN_RATE, bitrate ?? 1_500_000));
+    const initialRate = bitrate !== undefined && Number.isFinite(bitrate) ? bitrate : 1_500_000;
+    this.#requested = Math.min(MAX_RATE, Math.max(MIN_RATE, initialRate));
     this.#rawSize = picture.width * picture.height * 3 / 2;
     this.#building = Buffer.allocUnsafe(this.#rawSize);
     const args = ["-nostdin", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "1", "-framerate", String(fps),
       "-video_size", `${screen.width}x${screen.height}`, "-i", env.DISPLAY!, "-vf", `scale=${picture.width}:${picture.height}:flags=fast_bilinear`,
       "-pix_fmt", "yuv420p", "-threads", "1", "-f", "rawvideo", "pipe:1"];
-    this.#capture = spawn(ffmpeg, args, { env, stdio: ["pipe", "pipe", "pipe"] });
-    // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
-    this.#capture.on("error", (error) => this.#end(error.message));
-    this.#capture.on("close", () => this.#end(this.#stderr || "X11 capture ended"));
-    this.#capture.stdin?.end();
-    this.#capture.stderr?.on("data", (data: Buffer) => this.#errorText(data));
-    this.#capture.stdout?.on("data", (data: Buffer) => this.#raw(data));
-    this.#timer = wall.after(OPEN_TIMEOUT, () => this.#end("X11 H.264 capture did not produce a frame"));
+    try {
+      const capture = this.#spawn(ffmpeg, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+      this.#capture = capture;
+      // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
+      capture.on("error", (error) => this.#end(error.message));
+      capture.on("close", () => this.#end(this.#stderr || "X11 capture ended"));
+      capture.stdin?.on("error", () => {});
+      capture.stdin?.end();
+      capture.stderr?.on("data", (data: Buffer) => this.#errorText(data));
+      capture.stdout?.on("data", (data: Buffer) => this.#raw(data));
+      this.#timer = wall.after(OPEN_TIMEOUT, () => this.#end("X11 H.264 capture did not produce a frame"));
+    } catch (error) {
+      this.#end(error instanceof Error ? error.message : String(error));
+    }
     // Open waits for an actual encoded frame, so a missing encoder or inaccessible display is reported to the viewer.
     this.ready = this.#acquire().then((frame) => {
       if (!frame || this.#ended) throw new Error(this.#failure);
       this.#first = frame;
       this.#timer();
     });
+    this.ready.catch(() => {});
   }
 
   #errorText(data: Buffer) { this.#stderr = (this.#stderr + data.toString()).slice(-2000).trim(); }
@@ -120,7 +144,13 @@ export class X11H264 {
       "-pix_fmt", "yuv420p", "-g", "999999", "-b:v", String(this.#encoding), "-maxrate", String(maxrate),
       "-bufsize", String(bufsize), "-qmax", String(maxQp), "-x264-params", `vbv-init=0.5:qpmax=${maxQp}:qpmin=18:scenecut=0`,
       "-threads", "1", "-flvflags", "no_duration_filesize", "-flush_packets", "1", "-f", "flv", "pipe:1"];
-    const encoder = spawn(this.#ffmpeg, args, { env: this.#env, stdio: ["pipe", "pipe", "pipe"] });
+    let encoder: ChildProcessWithoutNullStreams;
+    try {
+      encoder = this.#spawn(this.#ffmpeg, args, { env: this.#env, stdio: ["pipe", "pipe", "pipe"] });
+    } catch (error) {
+      this.#end(error instanceof Error ? error.message : String(error));
+      return;
+    }
     this.#encoder = encoder;
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     encoder.on("error", (error) => { if (this.#encoder === encoder) this.#end(error.message); });
@@ -139,21 +169,35 @@ export class X11H264 {
     const down = this.#requested <= this.#encoding * 0.65 && elapsed >= RESTART_MS;
     const up = this.#requested >= this.#encoding * 1.8 && elapsed >= RESTART_MS * 2;
     if (!this.#encoder || this.#force || down || up) this.#startEncoder();
+    if (this.#ended) return;
+    const stdin = this.#encoder?.stdin;
+    if (!stdin || stdin.destroyed || !stdin.writable) {
+      this.#end("H.264 encoder closed before taking a frame");
+      return;
+    }
     const picture = this.#latest;
     this.#latest = null;
     pending.ts = picture.ts;
     pending.submitted = true;
-    this.#encoder?.stdin?.write(picture.data, () => this.#recycle(picture.data));
+    try {
+      stdin.write(picture.data, () => this.#recycle(picture.data));
+    } catch (error) {
+      this.#end(error instanceof Error ? error.message : String(error));
+    }
   }
 
   #flv(chunk: Buffer) {
     if (this.#ended) return;
+    if (this.#carry.length + chunk.length > MAX_PACKET) return this.#end("H.264 packet is too large");
     this.#carry = this.#carry.length ? Buffer.concat([this.#carry, chunk]) : chunk;
     if (!this.#header) {
       if (this.#carry.length < 9) return;
       const offset = this.#carry.readUInt32BE(5);
-      if (this.#carry.toString("ascii", 0, 3) !== "FLV" || offset < 9 || offset > 1024) return this.#end("invalid H.264 stream header");
+      if (this.#carry.toString("ascii", 0, 3) !== "FLV" || this.#carry[3] !== 1 || offset < 9 || offset > 1024) {
+        return this.#end("invalid H.264 stream header");
+      }
       if (this.#carry.length < offset + 4) return;
+      if (this.#carry.readUInt32BE(offset) !== 0) return this.#end("invalid H.264 stream header");
       this.#carry = this.#carry.subarray(offset + 4);
       this.#header = true;
     }
@@ -163,11 +207,18 @@ export class X11H264 {
       if (length > MAX_PACKET) return this.#end("H.264 packet is too large");
       const total = 11 + length + 4;
       if (this.#carry.length < total) return;
+      if (this.#carry.readUInt32BE(11 + length) !== 11 + length) return this.#end("invalid FLV previous tag size");
       const payload = this.#carry.subarray(11, 11 + length);
       this.#carry = this.#carry.subarray(total);
       if (type !== 9 || payload.length < 5 || (payload[0]! & 15) !== 7) continue;
-      if (payload[1] === 0) { this.#description = Uint8Array.from(payload.subarray(5)); continue; }
+      if (payload[1] === 0) {
+        const desc = Uint8Array.from(payload.subarray(5));
+        if (desc.length < 7) return this.#end("invalid H.264 configuration record");
+        this.#description = desc;
+        continue;
+      }
       if (payload[1] !== 1) continue;
+      if (payload.length <= 5) return this.#end("empty H.264 video payload");
       const pending = this.#pending;
       if (!pending?.submitted) return this.#end("unexpected H.264 frame");
       const key = (payload[0]! >> 4) === 1;
@@ -206,10 +257,12 @@ export class X11H264 {
     this.#failure = reason.trim();
     this.#closed = closed;
     this.#timer();
-    this.#capture.kill();
+    try { this.#capture?.stdin?.destroy(); } catch {}
+    try { this.#capture?.kill(); } catch {}
     const encoder = this.#encoder;
     this.#encoder = null;
     stopEncoder(encoder);
+    this.#first = null;
     this.#latest = null;
     this.#pool.length = 0;
     this.#carry = Buffer.alloc(0);
