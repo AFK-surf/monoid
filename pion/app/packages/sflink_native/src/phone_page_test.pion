@@ -137,7 +137,7 @@ fn spp_open_room(t : ui::Tester) -> Unit {
     None => panic("a room in the plugin's list")
   }
   t.run_for(ui::move_most_ms)
-  spp_must(t.find("补充一句") is Some(_) && t.find(spp_list) is None, "the room is open")
+  spp_must(t.find("跟两边说一句") is Some(_) && t.find(spp_list) is None, "the room is open")
 }
 
 test "monoid.link phone page: the plugin's bar is the only one, under the status bar once" {
@@ -173,7 +173,7 @@ test "monoid.link phone page: back closes the plugin's room, then leaves the pag
     spp_open_room(t)
     t.back()
     t.run_for(ui::move_most_ms)
-    spp_must(spp_on() && t.find("补充一句") is None && t.find(spp_list) is Some(_), "the first back shows the list, platform \{platform}")
+    spp_must(spp_on() && t.find("跟两边说一句") is None && t.find(spp_list) is Some(_), "the first back shows the list, platform \{platform}")
     t.back()
     t.run_for(ui::move_most_ms)
     spp_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1, "the second leaves the page, platform \{platform}")
@@ -184,8 +184,8 @@ test "monoid.link phone page: back closes the plugin's room, then leaves the pag
 test "monoid.link phone page: the swipe from the edge closes the plugin's room, then leaves the page" {
   let (t, src) = spp_open(1)
   spp_open_room(t)
-  spp_must(spp_swipe(t, "补充一句") == 0.0, "the room's page stays under the finger")
-  spp_must(spp_on() && t.find("补充一句") is None && t.find(spp_list) is Some(_), "the first swipe shows the list")
+  spp_must(spp_swipe(t, "跟两边说一句") == 0.0, "the room's page stays under the finger")
+  spp_must(spp_on() && t.find("跟两边说一句") is None && t.find(spp_list) is Some(_), "the first swipe shows the list")
   let carried = spp_swipe(t, spp_list)
   spp_must(carried > 180.0, "the list's page follows the finger: \{carried}")
   spp_must(sfbase::app.nav.top() == .Home, "the second leaves the page")
@@ -311,7 +311,7 @@ test "monoid.link phone page: the plugin's colours follow the app's in place, it
   t.run_for(ui::move_most_ms)
   let dark = ground()
   spp_must(sf::theme().dark && dark != light, "the plugin's ground in the dark: \{dark}, was \{light}")
-  spp_must(t.find("补充一句") is Some(_), "the room stays open through it")
+  spp_must(t.find("跟两边说一句") is Some(_), "the room stays open through it")
   spp_appearance(src, "light")
   t.run_for(ui::move_most_ms)
   spp_must(ground() == light, "and light again")
