@@ -130,7 +130,7 @@ test "a long pick, a finger's: scrolling what is found keeps its search the focu
   let open = signals::signal(false)
   let opener : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let choices = collections::arr_makei(30, fn(i) {
-    Choice::{ key: "c\{i}", label: "选择 \{i}", note: "", value: "", icon: "", mark: Option::None, disabled: false }
+    Choice::{ key: "c\{i}", label: "选择 \{i}", note: "", value: "", icon: "", mark: Option::None, disabled: false, needs_tick: "" }
   })
   let t = skt_tester(fn(root) {
     opener.v = Some(root.box(fn(o) {

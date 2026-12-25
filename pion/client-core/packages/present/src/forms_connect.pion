@@ -764,7 +764,7 @@ pub fn fm_flow_view(
     ("error", cj_at(comma_v, "error")),
   ]))
   set("group", fm_group_view(if cj_none(v("group")) { fm_group_blank() } else { v("group") }, lang))
-  set("modeWords", fm_mode_words(if feishu { Some("feishu") } else if weixin { Some("weixin") } else if telegram { Some("telegram") } else if group { Some("group") } else { None }, lang))
+  set("modeWords", mode_words_json(fm_mode_words(if feishu { Some("feishu") } else if weixin { Some("weixin") } else if telegram { Some("telegram") } else if group { Some("group") } else { None }, lang)))
   set("sections", fm_slack_sections(lang))
   base_codec::json_obj(fields)
 }

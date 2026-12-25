@@ -235,6 +235,30 @@ fn TokenQuotas::claude_earliest(self : TokenQuotas, limit : Int64) -> Int64 {
   at
 }
 
+// Passive `rate_limit_event` fallback polling window for local OAuth Claude subscriptions: 6h ± 1h ([5h, 7h]).
+let CLAUDE_PASSIVE_FALLBACK_EVERY_MS : Int64 = 21600000L
+let CLAUDE_PASSIVE_FALLBACK_JITTER_MS : Int64 = 3600000L
+let CLAUDE_PASSIVE_FALLBACK_MIN_MS : Int64 = 18000000L
+let CLAUDE_PASSIVE_WRITE_THROTTLE_MS : Int64 = 60000L
+
+fn TokenQuotas::defer_claude_passive_due(
+  self : TokenQuotas,
+  id : String,
+  now : Int64,
+  random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
+) -> Unit {
+  let current_due = self.claude_due.get(id).unwrap_or(0L)
+  let backoff_until = match self.quota_backoff.get(id) { Some((_, retry_at)) => retry_at; None => 0L }
+  let effective = if current_due > backoff_until { current_due } else { backoff_until }
+  if effective >= now + CLAUDE_PASSIVE_FALLBACK_MIN_MS { return }
+  let span = 2L * CLAUDE_PASSIVE_FALLBACK_JITTER_MS
+  let unit = random()
+  let clamped = if unit < 0.0 { 0.0 } else if unit > 1.0 { 1.0 } else { unit }
+  let jitter = (clamped * span.to_double()).to_int64() - CLAUDE_PASSIVE_FALLBACK_JITTER_MS
+  let fallback = now + CLAUDE_PASSIVE_FALLBACK_EVERY_MS + jitter
+  self.claude_due.set(id, if effective > fallback { effective } else { fallback })
+}
+
 fn TokenQuotas::reschedule_claude_quota(self : TokenQuotas, id : String, now : Int64, paused : Bool, random~ : () -> Double = fn() -> Double { crypto_rand_unit() }) -> Unit {
   if paused {
     let _ = self.claude_due.remove(id)

@@ -116,3 +116,30 @@ test "organize preview: desktop scrolls to the last chat above Apply" {
 test "organize preview: phone scrolls to the last chat above Apply" {
   check_organize_preview(390.0, 844.0, 2, 40)
 }
+
+///|
+/// Applied, the plan waits for the core: its foot's 关闭 leaves it, what is applied going on.
+test "organize preview: closed while it is applied, which goes on" {
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  organize_reset()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/folder_organize_wbtest_test.pion:150@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/folder_organize_wbtest_test.pion:148@stillfail")
+  og().ws.set("ws1")
+  organize_load(sfbase::OrganizePlan::{ new_folders: [], moves: [{ station: "ws1/st1", thread: 1.0, name: "Folder", title: "Chat" }] })
+  organize_preview(sfbase::made_source(), "ws1", .Unanchored)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.folders.cancel")) is None { panic("Cancel before it is applied") }
+  og().stage.set(.Applying)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.folders.cancel")) is Some(_) { panic("no Cancel once it is applied: closing takes nothing back") }
+  // (the words at its foot: its head's × is called the same)
+  t.tap_text(sf::t("common.close"))
+  t.run_for(ui::move_most_ms)
+  if sf::presenting() || og().panel.v != 0 { panic("closed while it is applied") }
+  if !(og().stage.untracked() is .Applying) { panic("what is applied goes on") }
+  sf::presenters_reset()
+  organize_reset()
+}

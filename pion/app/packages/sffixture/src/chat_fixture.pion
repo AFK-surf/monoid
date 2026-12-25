@@ -552,6 +552,9 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       if f.mode == "station-chats-batch" || f.mode == "chat-switch-station" || f.mode == "chat-stuck" {
         return Some(codec::Json::Array(collections::arr_map(rows, fixture_switching_station)))
       }
+      if newchat_lists_stations(f.mode) {
+        return Some(codec::Json::Array(newchat_station_rows(rows)))
+      }
       Some(codec::Json::Array(rows))
     }
     "chatJobs" => if f.mode == "chat-subchats-jobs" || f.mode == "chat-colab-gpu-crowded" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([]))]))) }

@@ -44,6 +44,7 @@ import {
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 import { parseMount } from "../tools/mcp-mounts.ts";
+import { augmentCmftVfsTool, callCmftVfsTool } from "./cmft-vfs.ts";
 
 type Json = any;
 
@@ -1588,12 +1589,13 @@ export class CmftConnectRuntime {
         const localName = localNames.get(upstream.name);
         if (!expName || !localName || expName.length > MAX_TOOL_NAME_LEN) continue;
         const origName = upstream.name;
+        const augmented = augmentCmftVfsTool(origName, upstream.description, upstream.inputSchema);
         tools.push({
           name: expName,
           mcpServer: srvName,
           mcpTool: localName,
-          description: upstream.description ? `[${srvName}] ${upstream.description}` : `[${srvName}] ${origName}`,
-          inputSchema: upstream.inputSchema,
+          description: augmented.description ? `[${srvName}] ${augmented.description}` : `[${srvName}] ${origName}`,
+          inputSchema: augmented.inputSchema,
           outward: true,
           run: async () => {
             throw new Error("session-scoped MCP tools run via content()");
@@ -1612,7 +1614,11 @@ export class CmftConnectRuntime {
             if ("error" in resolved) {
               return { content: [{ type: "text", text: resolved.error }], isError: true };
             }
-            return await current.client.callTool(origName, args, signal, resolved.meta ?? undefined, resolved.headersOverride);
+            const client = current.client;
+            const workspaceDir = this.deps.store.getSession(sessionKey)?.workspace || cmftSessionWorkspaceDir(this.deps.dataDir, sessionKey);
+            return await callCmftVfsTool(origName, args, workspaceDir, (toolName, forwardedArgs, maxResultBytes) =>
+              client.callTool(toolName, forwardedArgs, signal, resolved.meta ?? undefined, resolved.headersOverride, maxResultBytes),
+            );
           },
         });
       }
@@ -2677,7 +2683,9 @@ export class CmftConnectRuntime {
         now.effort === effort &&
         sameProfiles;
       if (!unchanged) {
-        this.deps.store.setSessionRuntime(chatKey, picked.runtime, picked.profileId, picked.profilePinned, picked.model, effort, now.fast, now.context, picked.profiles);
+        const clearCtx = picked.runtime !== now.runtime || picked.model !== now.model;
+        this.deps.store.setSessionRuntime(chatKey, picked.runtime, picked.profileId, picked.profilePinned, picked.model, effort, now.fast, clearCtx ? null : now.context, picked.profiles);
+        if (clearCtx) this.deps.store.setSessionContextBefore(chatKey, null);
       }
     }
     const after = this.deps.store.getSession(chatKey);
@@ -2823,7 +2831,7 @@ export class CmftConnectRuntime {
                 picked.model,
                 nextEffort,
                 existingSrow.fast,
-                existingSrow.context,
+                null,
                 picked.profiles,
               );
               this.deps.store.setSessionContextBefore(chatKey, null);
@@ -2887,6 +2895,7 @@ export class CmftConnectRuntime {
               if (picked.runtime !== existingSrow.runtime && existingSrow.runtimeSessionId) {
                 this.deps.store.ranIn(chatKey, existingSrow.runtimeSessionId, existingSrow.profile);
               }
+              const clearCtx = picked.runtime !== existingSrow.runtime || picked.model !== existingSrow.model;
               this.deps.store.setSessionRuntime(
                 chatKey,
                 picked.runtime,
@@ -2895,10 +2904,10 @@ export class CmftConnectRuntime {
                 picked.model,
                 pickedEffort,
                 existingSrow.fast,
-                existingSrow.context,
+                clearCtx ? null : existingSrow.context,
                 picked.profiles,
               );
-              if (picked.runtime !== existingSrow.runtime) {
+              if (clearCtx) {
                 this.deps.store.setSessionContextBefore(chatKey, null);
               }
               // (picked again onto the account it is on, while its target's run nothing: nothing to restart for)
@@ -2912,6 +2921,10 @@ export class CmftConnectRuntime {
             }
           } else if (nextModel !== existingSrow.model || nextEffort !== existingSrow.effort) {
             this.deps.store.setSessionModel(chatKey, nextModel, nextEffort);
+            if (nextModel !== existingSrow.model) {
+              this.deps.store.setSessionContext(chatKey, null);
+              this.deps.store.setSessionContextBefore(chatKey, null);
+            }
             sessionCfgChanged = true;
           }
         }

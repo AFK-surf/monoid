@@ -152,7 +152,7 @@ fn grant_access(db : sql_db::Db, l : Listed, v : GrantViewer) -> (Bool, Bool, ba
   let email = jscase::lower(v.email)
   match v.lock { Some(s) if s.ws != l.ws => return (false, false, base_codec::json_null()); _ => () }
   if l.plain {
-    let own = field(l.request, "owner") == email
+    let own = email != "" && field(l.request, "owner") == email
     return (own, own, base_codec::json_null())
   }
   let state = match v.lock { Some(s) => s; None => return (false, false, base_codec::json_null()) }

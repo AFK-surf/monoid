@@ -42,7 +42,14 @@ export type McpClient = {
   readonly toolsTruncated?: boolean;
   connect(signal?: AbortSignal): Promise<UpstreamTool[]>;
   listTools(signal?: AbortSignal): Promise<UpstreamTool[]>;
-  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>, headersOverride?: Record<string, string>): Promise<ToolReply>;
+  callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    headersOverride?: Record<string, string>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply>;
   updateHeaders?(headers: Record<string, string>): void;
   close(): Promise<void>;
 };
@@ -96,13 +103,13 @@ async function listPagedTools(
   return { tools: all, truncated: true };
 }
 
-function parseCallResult(result: unknown): ToolReply {
+function parseCallResult(result: unknown, maxResultBytes?: number): ToolReply {
   const r = result as { content?: unknown; isError?: unknown } | null;
   const rawContent: Content[] = Array.isArray(r?.content)
     ? (r!.content.filter((c): c is Content => c !== null && typeof c === "object") as Content[])
     : [{ type: "text", text: result === undefined ? "" : JSON.stringify(result) }];
   return {
-    content: truncateContent(rawContent),
+    content: truncateContent(rawContent, maxResultBytes),
     ...(r?.isError === true ? { isError: true } : {}),
   };
 }
@@ -271,9 +278,16 @@ export class StdioMcpClient implements McpClient {
     return tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    _headersOverride?: Record<string, string>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply> {
     const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
-    return parseCallResult(result);
+    return parseCallResult(result, maxResultBytes);
   }
 
   async close(): Promise<void> {
@@ -489,10 +503,17 @@ export class RemoteMcpClient implements McpClient {
     return tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>, headersOverride?: Record<string, string>): Promise<ToolReply> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    headersOverride?: Record<string, string>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply> {
     const snap = this.cfg.type === "http" && headersOverride ? { ...headersOverride } : undefined;
     const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal, true, snap);
-    return parseCallResult(result);
+    return parseCallResult(result, maxResultBytes);
   }
 
   async close(): Promise<void> {

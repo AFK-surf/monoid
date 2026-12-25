@@ -239,8 +239,8 @@ fn ts_chat(core : ClientCore, st : String, id : String, archived : Int, session 
   }
 }
 
-/// What a statement of `(station, the ID or session)` answers, each row's columns joined, as a set.
-fn ts_rows(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -> Array[String] {
+/// What a statement of `(station, the ID or session)` answers, each row's columns joined, in returned order.
+fn ts_rows_raw(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
   match core.db.all(stmt, params=params) {
     sql::SqlResult::Ok(rows) => {
@@ -250,6 +250,12 @@ fn ts_rows(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -
     }
     sql::SqlResult::Err(e) => panic("read bounds: read: " + e.message)
   }
+  out
+}
+
+/// What a statement of `(station, the ID or session)` answers, each row's columns joined, as a set.
+fn ts_rows(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -> Array[String] {
+  let out = ts_rows_raw(core, stmt, params)
   out.sort()
   out
 }
@@ -273,22 +279,26 @@ test "read bounds: the chats of an ID or a session read as many of SQLite's step
     ts_chat(core, st, "arch-listed", 0, "arch")
     ts_chat(core, st, "dup", 0, "dup-own")
     ts_chat(core, st, "dup", 1, "dup-own-2")
+    match core.db.run("INSERT INTO chat (station, archived, id, ord, session, json) VALUES (?, 0, 'null-sess', 0, NULL, '{\"id\":\"null-sess\"}')", params=[base_codec::json_str(st)]) {
+      sql::SqlResult::Err(e) => panic("read bounds: null-sess: " + e.message)
+      _ => ()
+    }
     let mut sum = 0L
     let mut was_sum = 0L
-    for key in ["same", "two", "arch", "dup", "c7", "s9", "none"] {
+    for key in ["same", "two", "arch", "dup", "null-sess", "c7", "s9", "none"] {
       let _ = ts_steps(s)
       let now = ts_rows(core, CHAT_OF_ID_OR_SESSION, [base_codec::json_str(st), base_codec::json_str(key)])
-      let now_keys = ts_rows(core, CHAT_KEYS_OF_ID_OR_SESSION, [base_codec::json_str(st), base_codec::json_str(key)])
+      let now_keys_ordered = ts_rows_raw(core, CHAT_KEYS_OF_ID_OR_SESSION, [base_codec::json_str(st), base_codec::json_str(key)])
       let (n, _) = ts_steps(s)
       sum += n
       let then = ts_rows(core, was, [base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(key)])
-      let then_keys = ts_rows(core, was_keys, [base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(key)])
+      let then_keys_ordered = ts_rows_raw(core, was_keys + " ORDER BY archived, id", [base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(key)])
       let (w, _) = ts_steps(s)
       was_sum += w
-      ts_must(now.length() == then.length() && now_keys.length() == then_keys.length(), st + " " + key + ": " + now.length().to_string() + " rows vs " + then.length().to_string())
+      ts_must(now.length() == then.length() && now_keys_ordered.length() == then_keys_ordered.length(), st + " " + key + ": " + now.length().to_string() + " rows vs " + then.length().to_string())
       for i in 0..<now.length() {
         ts_must(now[i] == then[i], st + " " + key + ": " + now[i] + " vs " + then[i])
-        ts_must(now_keys[i] == then_keys[i], st + " " + key + ": " + now_keys[i] + " vs " + then_keys[i])
+        ts_must(now_keys_ordered[i] == then_keys_ordered[i], st + " " + key + " order: " + now_keys_ordered[i] + " vs " + then_keys_ordered[i])
       }
       let want = if key == "two" || key == "arch" || key == "dup" { 2 } else if key == "none" { 0 } else { 1 }
       ts_must(now.length() == want, st + " " + key + ": " + now.length().to_string() + " rows")
@@ -303,6 +313,9 @@ test "read bounds: the chats of an ID or a session read as many of SQLite's step
   let plan = ts_rows(core, "EXPLAIN QUERY PLAN " + CHAT_OF_ID_OR_SESSION, [base_codec::json_str("ws/large"), base_codec::json_str("two")])
   let told = plan.join(" ")
   ts_must(told.contains("sqlite_autoindex_chat_1 (station=? AND archived=? AND id=?)") && told.contains("(station=? AND session=?)"), told)
+  let keys_plan = ts_rows(core, "EXPLAIN QUERY PLAN " + CHAT_KEYS_OF_ID_OR_SESSION, [base_codec::json_str("ws/large"), base_codec::json_str("two")])
+  let keys_told = keys_plan.join(" ")
+  ts_must(keys_told.contains("sqlite_autoindex_chat_1 (station=? AND archived=? AND id=?)") && keys_told.contains("(station=? AND session=?)"), keys_told)
   // (an open that dropped `chat_session` to make it again later: the same rows, the station's chats walked)
   match core.db.exec("DROP INDEX chat_session") {
     sql::SqlResult::Err(e) => panic("read bounds: drop: " + e.message)

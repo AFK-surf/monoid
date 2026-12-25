@@ -368,48 +368,6 @@ fn codex_missing_host(w : World, stop : host_runtime::CancelToken, found : Found
   })
 }
 
-extern "C" fn host_hardlink(src : Ptr, dst : Ptr) -> Int
-
-/// Atomically restores `backup` to `dest` without ever overwriting an existing entry (codex-repair.ts `restoreEntry`):
-/// symlinks via `symlink(readlink(backup), dest)` and regular files via `link(backup, dest)` (both fail EEXIST if dest
-/// exists), unlinking `backup` only after the atomic restore succeeds.
-fn restore_codex_backup_safe(backup : String, dest : String) -> Bool {
-  let meta = match station_sys::lstat_raw(backup) { Some(s) => s; None => return false }
-  let ok = if meta.starts_with("link|") {
-    match station_sys::readlink(backup) {
-      Some(target) => station_sys::symlink(target, dest)
-      None => false
-    }
-  } else {
-    host_hardlink(backup.as_cstr(), dest.as_cstr()) == 0
-  }
-  if ok { let _ = station_sys::unlink(backup) }
-  ok
-}
-
-/// Atomically swaps `found.on_path` to `launcher` only if its captured `(lstat, stat, realpath)` identity is unchanged
-/// and its parent directory stays inside `home` (codex-repair.ts:153).
-fn switch_codex_checked(found : Found, captured_lstat : String, captured_stat : String, launcher : String, home : String, os : String, backup : String) -> Result[String, String] {
-  if !can_switch_codex_in_home(found, home, os) { return Err("Codex command is not writable in HOME") }
-  if station_sys::lstat_raw(found.on_path) != Some(captured_lstat) || station_sys::stat_raw(found.on_path) != Some(captured_stat) || station_sys::realpath(found.on_path) != Some(found.real) {
-    return Err("Codex command changed while repairing it")
-  }
-  if !station_sys::rename(found.on_path, backup) { return Err("cannot back up Codex command") }
-  if station_sys::lstat_raw(backup) != Some(captured_lstat) || station_sys::stat_raw(backup) != Some(captured_stat) {
-    if !restore_codex_backup_safe(backup, found.on_path) {
-      return Err("Codex command could not be restored; its backup is " + backup)
-    }
-    return Err("Codex command changed during backup")
-  }
-  if !station_sys::symlink(launcher, found.on_path) {
-    if !restore_codex_backup_safe(backup, found.on_path) {
-      return Err("Codex command could not be restored; its backup is " + backup)
-    }
-    return Err("cannot symlink repaired Codex launcher")
-  }
-  Ok(backup)
-}
-
 /// `readRuntime` (`readSdk` for Cursor's and Copilot's SDKs).
 fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, data : String, app : String, kind : String) -> Seen {
   let path = path_with_own_nodes(logins.command_path(w, kind_command(kind)), data)
@@ -518,7 +476,7 @@ fn finish_runtime_barrier(w : World, actor_stop : host_runtime::CancelToken, pre
 }
 
 /// `updateRuntime` / `uninstallRuntime` on a worker: `how` run to its end, each line's step said; then read again.
-fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen : Int, task_stop : host_runtime::CancelToken, prev_done : Option[host_runtime::CancelToken], done : host_runtime::CancelToken, plan : How, removal : Bool) -> Unit {
+fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen : Int, task_stop : host_runtime::CancelToken, prev_done : Option[host_runtime::CancelToken], done : host_runtime::CancelToken, plan : How, removal : Bool, heal : Bool = false) -> Unit {
   let data = self.data
   let app = self.app
   let door = self.door
@@ -556,10 +514,14 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
       return
     }
     let path = path_with_own_nodes(base_path, data)
+    note_removing(data, kind, removal)
+    // (an npm package installed beside the one in place, and put there once it runs)
+    let side = if removal { None } else { side_plan(w, task_stop, plan, kind, path) }
     // (an npm package's builds fetched here first, measured; `plan` pinned to them)
-    let asked = plan
+    let asked = match side { Some(x) => x.how; None => plan }
     let fetched = if removal { None } else { fetch_npm_builds(w, s, task_stop, door, works, kind, gen, asked, path) }
     if host_runtime::cancelled(task_stop) {
+      match side { Some(x) => x.drop(); None => () }
       host_runtime::cancel(done)
       works.put(door, Work::RuntimeEnded(kind, gen, None, Some(read_runtime(w, actor_stop, logins, data, app, kind)), removal, true))
       return
@@ -597,6 +559,13 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
       _ => (ok, said_text, code)
     }
     host_runtime::cancel(watch_stop)
+    let unplaced = match side {
+      Some(x) if ok => x.place(w, task_stop, data, kind, path, heal)
+      Some(x) => { x.drop(); None }
+      None => None
+    }
+    // (ended by itself: nothing of it is half done)
+    if removal && (ok || code > 0) { note_removing(data, kind, false) }
     host_runtime::cancel(done)
     if host_runtime::cancelled(task_stop) {
       works.put(door, Work::RuntimeEnded(kind, gen, None, Some(read_runtime(w, actor_stop, logins, data, app, kind)), removal, true))
@@ -605,7 +574,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
     let words = host_upkeep::config_lang(w, data)
     let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
       match plan.no_update { Some(n) if n == code => Some(said("station.updates.noApplicableUpdate", [("program", no_update_program_label(plan.program)), ("said", tail_said(said_text, words))])); _ => Some(host_upkeep::Said::Text(tail_said(said_text, words))) }
-    } else { None }
+    } else { unplaced }
     works.put(door, Work::RuntimeEnded(kind, gen, failed, Some(read_runtime(w, actor_stop, logins, data, app, kind)), removal, false))
   }) })
 }
@@ -693,19 +662,18 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
     } else if captured_lstat == "" || captured_stat == "" {
       Some(said("station.updates.codexRepairIncomplete", []))
     } else {
-      let ver_how = How::{ program: launcher, args: ["--version"].to_imm(), node: plan.node, no_update: None }
-      let (ver_ok, ver_out, _) = run_lines(w, task_stop, ver_how, path, [], 20000L, fn(_line : String) -> Unit { () })
+      let runs = side_runs(w, task_stop, launcher, plan.node, path)
       if host_runtime::cancelled(task_stop) {
         cleanup_prefix()
         host_runtime::cancel(done)
         works.put(door, Work::RuntimeEnded("codex", gen, None, Some(read_runtime(w, actor_stop, logins, data, app, "codex")), false, true))
         return
       }
-      if ver_ok && host_upkeep::version_in(ver_out) is Some(_) && codex_host_runs(w, task_stop, launcher, plan.node, path) {
+      if runs && codex_host_runs(w, task_stop, launcher, plan.node, path) {
         let suffix = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
         let backup = found.on_path + ".stillfail-backup-" + suffix
-        match switch_codex_checked(found, captured_lstat, captured_stat, launcher, home, os, backup) {
-          Ok(_) => { let (kept, why) = codex_switched(path, found.on_path, launcher, backup); switched = kept; if why is None { works.put(door, Work::Repaired(gen, backup)) }; why }
+        match switch_codex_checked(w, found, captured_lstat, captured_stat, launcher, home, os, backup) {
+          Ok(_) => { let (kept, why) = codex_switched(w, path, found.on_path, launcher, backup); switched = kept; if why is None { works.put(door, Work::Repaired(gen, backup)) }; why }
           Err(_) => Some(said("station.updates.codexRepairIncomplete", []))
         }
       } else {

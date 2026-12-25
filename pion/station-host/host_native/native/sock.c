@@ -128,21 +128,6 @@ int64_t host_sock_dial(const char *host, int port, int wake, int ms) {
   return run_id(&j, NULL, 0, 0, "tcp.dial", wake, ms);
 }
 
-// A TLS connection to `host`:`port` checked for `name` against Mozilla's roots and `ca_pem` ("": none).
-int64_t host_sock_tls_dial(const char *host, int port, const char *name, const char *ca_pem, int wake, int ms) {
-  hn_buf j = { 0 };
-  hn_puts(&j, "{\"host\":");
-  hn_put_str(&j, host, strlen(host));
-  hn_puts(&j, ",\"port\":");
-  hn_put_int(&j, port);
-  hn_puts(&j, ",\"sni\":");
-  hn_put_str(&j, name, strlen(name));
-  if (ca_pem && *ca_pem) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, ca_pem, strlen(ca_pem)); }
-  if (ms > 0) { hn_puts(&j, ",\"timeoutMs\":"); hn_put_int(&j, ms); }
-  hn_puts(&j, "}");
-  return run_id(&j, NULL, 0, 0, "tls.connect", wake, ms);
-}
-
 // The server side of TLS on accepted connection `conn` (taken: its handle is gone either way), `pre` the bytes of the
 // ClientHello already read; HTTP/1.1 offered by ALPN. The new handle or -1.
 int64_t host_sock_tls_accept(int64_t conn, const char *cert, const char *key, const void *pre, int pre_len, int wake,

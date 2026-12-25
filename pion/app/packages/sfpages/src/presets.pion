@@ -1216,11 +1216,135 @@ struct PresetEditing {
 }
 
 ///|
+/// The stations a preset's dialog and its steps offer: the workspace's own (`stations`), as they are said while it is
+/// open. Never the new chat's (`newChat`'s `stations`): those are narrowed to what the preset picked there binds.
+/// Once a step lists them (`keep_places`), one that comes up comes last and one that goes down stays where it is, so
+/// that no row moves from under the hand.
+struct PresetStations {
+  // the workspace's, up or not: what names one
+  all : signals::Computed[Array[codec::Json]]
+  rows : signals::Computed[Array[PresetStationRow]]
+  // those the preset edited names (an id or an address each): shown though they are down
+  named : signals::Signal[Array[String]]
+  held : signals::Ref[Array[PresetStationRow]]
+  keeps : signals::Ref[Bool]
+}
+
+///|
+/// A station a preset's dialog shows, and whether it was up while the dialog was open (`up`): its folders are offered.
+struct PresetStationRow {
+  station : codec::Json
+  up : Bool
+}
+
+///|
+/// Whether two rows of the same station show the same in a preset's dialog: its machine's readings, said every few
+/// seconds, make nothing there again.
+fn preset_station_alike(a : codec::Json, b : codec::Json) -> Bool {
+  physical_equal(a, b) ||
+  collections::arr_iter(["station", "id", "name", "emoji", "icon", "summary", "online", "acceptAutoChats", "consoleManaged", "profileMode"]).all(fn(k) {
+    settings::field(Some(a), k) == settings::field(Some(b), k)
+  })
+}
+
+///|
+fn preset_stations(src : sfbase::Source, scope_ : String, first : Array[codec::Json]) -> PresetStations {
+  let said : signals::Ref[Array[codec::Json]] = signals::ref_new(first)
+  let named : signals::Signal[Array[String]] = signals::signal([])
+  let held : signals::Ref[Array[PresetStationRow]] = signals::ref_new([])
+  let keeps = signals::ref_new(false)
+  let all = signals::computed_by(fn(_) -> Array[codec::Json] {
+    // (not said yet, or being confirmed again: those said last)
+    match src.topic("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(pairs) })).get().value {
+      Some(codec::Json::Array(a)) => said.v = a
+      _ => ()
+    }
+    said.v
+  }, same=fn(a, b) {
+    a.length() == b.length() && collections::arr_iter(collections::arr_makei(a.length(), fn(i) { i })).all(fn(i) { preset_station_alike(a[i], b[i]) })
+  }, loc="src/sfpages/presets.pion@stillfail")
+  let rows = signals::computed_by(fn(_) -> Array[PresetStationRow] {
+    let now = all.get()
+    let names = named.get()
+    let by_at : Map[String, codec::Json] = Map::new()
+    for s in now {
+      by_at.set(settings::text(Some(s), "station"), s)
+    }
+    let out : Array[PresetStationRow] = []
+    let placed : Map[String, Bool] = Map::new()
+    if keeps.v {
+      for h in held.v {
+        let at = settings::text(Some(h.station), "station")
+        let station = match by_at.get(at) {
+          Some(s) => s
+          None => preset_station_gone(h.station)
+        }
+        out.push(PresetStationRow::{ station, up: h.up || settings::flag(Some(station), "online") })
+        placed.set(at, true)
+      }
+    }
+    for s in now {
+      let up = settings::flag(Some(s), "online")
+      let at = settings::text(Some(s), "station")
+      if !placed.contains(at) && (up || names.contains(at) || names.contains(settings::text(Some(s), "id"))) {
+        out.push(PresetStationRow::{ station: s, up })
+      }
+    }
+    held.v = out
+    out
+  }, same=fn(a, b) {
+    a.length() == b.length() &&
+    collections::arr_iter(collections::arr_makei(a.length(), fn(i) { i })).all(fn(i) { a[i].up == b[i].up && preset_station_alike(a[i].station, b[i].station) })
+  }, loc="src/sfpages/presets.pion@stillfail")
+  PresetStations::{ all, rows, named, held, keeps }
+}
+
+///|
+/// Station `s`, no more the workspace's: as it was, away.
+fn preset_station_gone(s : codec::Json) -> codec::Json {
+  match s {
+    codec::Json::Object(o) => {
+      let m = o.copy()
+      m.set("online", codec::Json::False)
+      codec::Json::Object(m)
+    }
+    _ => s
+  }
+}
+
+///|
+/// The workspace's stations, up or not.
+fn PresetStations::listed(self : PresetStations) -> Array[codec::Json] {
+  self.all.get()
+}
+
+///|
+/// Those a preset is put on: up, or named by it already.
+fn PresetStations::shown(self : PresetStations) -> Array[codec::Json] {
+  collections::arr_map(self.rows.get(), fn(r) { r.station })
+}
+
+///|
+/// Those whose folders are offered, browsed and cloned onto.
+fn PresetStations::up(self : PresetStations) -> Array[codec::Json] {
+  collections::arr_filter_map(self.rows.get(), fn(r) { if r.up { Some(r.station) } else { Option::None } })
+}
+
+///|
+/// Each shown now keeps its place from here on.
+fn PresetStations::keep_places(self : PresetStations) -> Unit {
+  if !self.keeps.v {
+    self.held.v = signals::untracked(fn() { self.rows.get() })
+    self.keeps.v = true
+  }
+}
+
+///|
 /// A preset made (`id` "") or changed (the station's of that id) in a dialog: its folders (a row each: its mark, its
 /// name over where it is, its ×; a clone under way as one, 正在克隆…; 添加目录 under them), its name (the first
 /// folder's until one is typed), what people want of its chats; at its foot 删除 for one there, 取消, 创建 or 保存
 /// (not while a clone of it is under way: its folder is not there yet). Made, it is the one picked for the station's
-/// new chats. `stations`: the workspace's up now (the `newChat` view's), whose folders are offered too;
+/// new chats. `stations`: the page's own as it is pressed, shown till the workspace's are said (PresetStations);
 /// `browse_station`: the one its folders are browsed and cloned on at first (the composer's). `then`: the step gone on
 /// to as it opens (a fixture's screen of each); `clones`: those under way as it opens (one); `held`: what was asked of it
 /// before it opened (its copy's whole), held while it shows.
@@ -1258,10 +1382,11 @@ fn preset_dialog(src : sfbase::Source, w : sfbase::Workspace, address : String, 
     initial_folder: signals::ref_new(Option::None),
     created_id: signals::signal("", same=fn(a, b) { a == b }),
   }
+  let all = preset_stations(src, w.id, stations)
   let title = if id == "" { sf::t("web-main.preset.new") } else { sf::t("web-main.preset.edit") }
   sf::panel_nodes(title, fn(v, close) {
     collections::arr_each(held, fn(l) { l.bind_to(v) })
-    preset_fields(v, src, w.id, address, id, stations, e, close)
+    preset_fields(v, src, w.id, address, id, all, e, close)
   }, from=.Unanchored, foot=fn(v, close) { preset_foot(v, src, w, address, id, e, close) })
   let d = sf::panel_depth()
   if d > 0 {
@@ -1295,7 +1420,7 @@ fn preset_dir_held(d : codec::Json, address : String) -> codec::Json {
 ///|
 /// The step asked as the dialog opened (a fixture's screen: `then`), gone on to from it: it closes, the step a step
 /// further in from it.
-fn preset_then(src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing, close : () -> Unit) -> Unit {
+fn preset_then(src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing, close : () -> Unit) -> Unit {
   let then = e.then.untracked()
   guard then != "" else { return }
   e.then.set("")
@@ -1313,7 +1438,7 @@ fn preset_then(src : sfbase::Source, address : String, stations : Array[codec::J
 
 ///|
 /// What the dialog holds, in node `v` (its body's): 目录, 名字, 指令.
-fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address : String, id : String, stations : Array[codec::Json], e : PresetEditing, close : () -> Unit) -> Unit {
+fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address : String, id : String, stations : PresetStations, e : PresetEditing, close : () -> Unit) -> Unit {
   // (one changed: what it is, once the core has said it)
   v.reacts(fn() { !e.filled.get() && preset_was(src, scope_, id) is Some(_) }, fn(ready) {
     guard ready else { return }
@@ -1325,6 +1450,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
     e.auto_station.set(settings::flag(Some(p), "autoStation"))
     e.station.set(settings::text(Some(p), "station"))
     e.stations.set(collections::arr_filter_map(settings::items(Some(p), "stations"), fn(s) { if s is codec::Json::String(str) && str != "" { Some(str) } else { Option::None } }))
+    stations.named.set(if e.station.untracked() != "" { [e.station.untracked()] } else { e.stations.untracked() })
     e.model.set(settings::field(Some(p), "model"))
     let init_proj : Option[String] = match settings::field(Some(p), "folder") {
       Some(codec::Json::String(pr)) => Some(pr)
@@ -1507,7 +1633,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
 ///|
 /// The preset's folders in node `v`, by station (its name over them only where they are of more than one, or of
 /// another than the preset's), the clones under way among them, then 添加目录 (a step further in).
-fn preset_dirs_node(v : view::View, src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing, close : () -> Unit) -> Unit {
+fn preset_dirs_node(v : view::View, src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing, close : () -> Unit) -> Unit {
   // (its rows, each with what it is made of as it is made: by station, a station's head where it is said, its folders,
   // its clones under way; 添加目录 last)
   let rows = fn() {
@@ -1556,7 +1682,7 @@ fn preset_dirs_node(v : view::View, src : sfbase::Source, address : String, stat
   v.box(fn(list) {
     // (what the stations offer by folder once, while it has any: each folder's row reads its own, told only as that one
     // changes)
-    let offered_by = list.keyed_by(fn() { if e.dirs.get().is_empty() { [] } else { offered_dirs(src, address, stations) } }, fn(o) { dir_key(Some(o)) })
+    let offered_by = list.keyed_by(fn() { if e.dirs.get().is_empty() { [] } else { offered_dirs(src, address, stations.up()) } }, fn(o) { dir_key(Some(o)) })
     list.each(rows, PresetDirsRow::key, fn(row, item) {
       match item.untracked() {
         .DirsAdd =>
@@ -1564,7 +1690,7 @@ fn preset_dirs_node(v : view::View, src : sfbase::Source, address : String, stat
           close()
           preset_add_open(src, address, stations, e)
         })
-        .DirsHead(s, saved) => sf::panel_heading_node(row, fn() { preset_station_name(s, saved, stations) }, loc="src/sfpages/presets.pion@stillfail")
+        .DirsHead(s, saved) => sf::panel_heading_node(row, fn() { preset_station_name(s, saved, stations.listed()) }, loc="src/sfpages/presets.pion@stillfail")
         .DirsDir(at, was) => {
           // (what it shows as: as its station offers it, where it does)
           let one = fn() {
@@ -1637,7 +1763,7 @@ fn clone_why(error : String) -> String {
 ///|
 /// A clone done: no more among the clones its station tells, and among its folders by its repository; that folder as
 /// a preset's folder takes it (another station's marked with it).
-fn clone_done(src : sfbase::Source, address : String, stations : Array[codec::Json], k : PresetClone) -> Option[codec::Json] {
+fn clone_done(src : sfbase::Source, address : String, stations : PresetStations, k : PresetClone) -> Option[codec::Json] {
   let v = presets_of(src, k.station)
   guard v is Some(_) else { return Option::None }
   if collections::arr_iter(settings::items(v, "clones")).any(fn(x) { settings::text(Some(x), "id") == k.id }) {
@@ -1652,12 +1778,12 @@ fn clone_done(src : sfbase::Source, address : String, stations : Array[codec::Js
 ///|
 /// A folder `o` a station `at` offers, as a preset of `address` takes it: as it is there, marked with its station where
 /// that is another.
-fn dir_of_station(o : codec::Json, at : String, address : String, stations : Array[codec::Json]) -> codec::Json {
+fn dir_of_station(o : codec::Json, at : String, address : String, stations : PresetStations) -> codec::Json {
   match o {
     codec::Json::Object(m) if at != address => {
       let marked = m.copy()
       marked.set("station", codec::Json::String(at))
-      marked.set("stationName", codec::Json::String(preset_station_name(at, "", stations)))
+      marked.set("stationName", codec::Json::String(preset_station_name(at, "", stations.listed())))
       codec::Json::Object(marked)
     }
     _ => o
@@ -1960,7 +2086,7 @@ fn open_station_dir_picker(src : sfbase::Source, ws : String, on_pick : (String,
       (sfbase::folder_pick_asked.v)(src, sfbase::FolderPick::{
         title: sf::t("web-main.preset.pickFolder"),
         note: "",
-        stations: preset_station_choices(sts),
+        stations: fn() { preset_station_choices(stations()) },
         station: addr,
         at: "",
         action: fn(name) { sf::t("web-main.preset.choose", args=[("name", name)]) },
@@ -2054,24 +2180,25 @@ fn open_station_dir_picker(src : sfbase::Source, ws : String, on_pick : (String,
 /// whatever is typed, then the folders the workspace's stations found and not in the preset yet, as they come (each
 /// station's said as it is; those read before shown meanwhile), by station, those their chats worked in first, each
 /// where it is and how many chats used it. One picked, back to the dialog with it among the folders.
-fn preset_add_open(src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing) -> Unit {
+fn preset_add_open(src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing) -> Unit {
   e.q.set("")
+  stations.keep_places()
   sf::panel_nodes(sf::t("web-main.preset.add"), fn(v, close) { preset_add_node(v, src, address, stations, e, close) }, from=.Unanchored, tall=preset_steps_tall)
 }
 
 ///|
 /// 添加目录's rows' keys: its two ways first, then each station's name over the folders it offers that are not the
 /// preset's yet and have what is typed in their name, repository, place or station.
-fn preset_add_keys(src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing) -> Array[String] {
+fn preset_add_keys(src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing) -> Array[String] {
   let q = utf16::to_lower(utf16::trim(e.q.text(), chars=" "))
   let dirs = e.dirs.get()
   let out = ["a\nbrowse", "a\nclone"]
   let mut shown = ""
-  for o in offered_dirs(src, address, stations) {
+  for o in offered_dirs(src, address, stations.up()) {
     let one = Some(o)
     let k = dir_key(one)
     let station = dir_station(one, address)
-    let station_name = preset_station_name(station, settings::text(one, "stationName"), stations)
+    let station_name = preset_station_name(station, settings::text(one, "stationName"), stations.listed())
     let (name, repo) = (settings::text(one, "name"), settings::text(one, "repo"))
     if dirs_hold(dirs, k) ||
     (q != "" && !utf16::to_lower(name).contains(q) && !utf16::to_lower(repo).contains(q) && !utf16::to_lower(settings::text(one, "where")).contains(q) && !utf16::to_lower(station_name).contains(q)) {
@@ -2090,7 +2217,7 @@ fn preset_add_keys(src : sfbase::Source, address : String, stations : Array[code
 
 ///|
 /// What 添加目录 holds in node `v`: the line to find by, standing still, and its rows scrolling under it.
-fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing, close : () -> Unit) -> Unit {
+fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing, close : () -> Unit) -> Unit {
   let browse = fn(at : Option[String]) {
     close()
     preset_browse(src, address, stations, e, at)
@@ -2117,15 +2244,15 @@ fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stati
     } else if k.starts_with("h\n") {
       let s = utf16::exact_view(k, start=2)
       let saved = signals::untracked(fn() {
-        match collections::arr_iter(offered_dirs(src, address, stations)).find_first(fn(o) { dir_station(Some(o), address) == s }) {
+        match collections::arr_iter(offered_dirs(src, address, stations.up())).find_first(fn(o) { dir_station(Some(o), address) == s }) {
           Some(o) => settings::text(Some(o), "stationName")
           None => ""
         }
       })
-      sf::panel_heading_node(r, fn() { preset_station_name(s, saved, stations) }, loc="src/sfpages/presets.pion@stillfail")
+      sf::panel_heading_node(r, fn() { preset_station_name(s, saved, stations.listed()) }, loc="src/sfpages/presets.pion@stillfail")
     } else {
       let at = utf16::exact_view(k, start=2)
-      let find = fn() { collections::arr_iter(offered_dirs(src, address, stations)).find_first(fn(o) { dir_key(Some(o)) == at }) }
+      let find = fn() { collections::arr_iter(offered_dirs(src, address, stations.up())).find_first(fn(o) { dir_key(Some(o)) == at }) }
       guard signals::untracked(find) is Some(was) else { return }
       let one = fn() { Some(find().unwrap_or(was)) }
       preset_dir_row(r, fn() { settings::text(one(), "name") }, fn() { settings::text(one(), "repo") }, fn() { settings::text(one(), "icon") }, fn() { dir_note(one(), true) }, press=fn() {
@@ -2151,11 +2278,12 @@ fn preset_station_choices(stations : Array[codec::Json]) -> Array[sfbase::Statio
 /// `at` (its home where None), its stations the workspace's up now; switching starts at that station's home. The folder
 /// chosen goes among the preset's (on another station than the preset's, with it: its repository where that station
 /// offers it so), back in the dialog.
-fn preset_browse(src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing, at : Option[String]) -> Unit {
+fn preset_browse(src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing, at : Option[String]) -> Unit {
+  stations.keep_places()
   (sfbase::folder_pick_asked.v)(src, sfbase::FolderPick::{
     title: sf::t("web-main.preset.pickFolder"),
     note: "",
-    stations: preset_station_choices(stations),
+    stations: fn() { preset_station_choices(stations.up()) },
     station: e.browse_station.untracked(),
     at: at.unwrap_or(""),
     action: fn(name) { sf::t("web-main.preset.choose", args=[("name", name)]) },
@@ -2171,7 +2299,7 @@ fn preset_browse(src : sfbase::Source, address : String, stations : Array[codec:
           Some(o) => settings::field(Some(o), "repo").unwrap_or(codec::Json::Null)
           None => codec::Json::Null
         }
-        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(here)), ("repo", repo), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(preset_station_name(station, "", stations)))]; collections::ordered_map_from_array(pairs) }))
+        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(here)), ("repo", repo), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(preset_station_name(station, "", stations.listed())))]; collections::ordered_map_from_array(pairs) }))
       }
       if !dirs_hold(e.dirs.untracked(), dir_key(Some(d))) {
         e.dirs.set(({ let out : Array[codec::Json] = []; let rest : Array[codec::Json] = e.dirs.untracked(); for x in rest { out.push(x) }; out.push(d); out }))
@@ -2186,8 +2314,9 @@ fn preset_browse(src : sfbase::Source, address : String, stations : Array[codec:
 /// the keys' as it opens); at its foot the station it is cloned onto (the one browsed; another where there are others)
 /// and 克隆, which asks it of that station (`preset.clone`): one it has already among the preset's folders, one under way
 /// remembered by the dialog, back in the dialog either way; why not under the field.
-fn preset_clone_open(src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing) -> Unit {
+fn preset_clone_open(src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing) -> Unit {
   e.url.set("")
+  stations.keep_places()
   e.clone_error.set("")
   e.clone_busy.set(false)
   e.clone_station.set(e.browse_station.untracked())
@@ -2227,10 +2356,10 @@ fn preset_clone_open(src : sfbase::Source, address : String, stations : Array[co
     }, loc="src/sfpages/presets.pion@stillfail")
     |> ignore
   }, from=.Unanchored, live=fn() {
-    (sf::t("web-main.preset.cloneTitle"), "", sf::t("web-main.preset.cloneWhere", args=[("station", preset_station_name(e.clone_station.get(), "", stations))]))
+    (sf::t("web-main.preset.cloneTitle"), "", sf::t("web-main.preset.cloneWhere", args=[("station", preset_station_name(e.clone_station.get(), "", stations.listed()))]))
   }, foot=fn(v, _) {
     // (the station it is cloned onto at its start: another where there are others; round as the buttons beside it)
-    sfbase::station_choice_node(v, fn() { preset_station_choices(stations) }, fn() { e.clone_station.get() }, fn(at) { e.clone_station.set(at) }, title=sf::t("android-misc.files.lendOn"), label=fn(name) { sf::t("android-misc.files.lendOn") + ": " + name }, round=true, loc="src/sfpages/presets.pion@stillfail")
+    sfbase::station_choice_node(v, fn() { preset_station_choices(stations.up()) }, fn() { e.clone_station.get() }, fn(at) { e.clone_station.set(at) }, title=sf::t("android-misc.files.lendOn"), label=fn(name) { sf::t("android-misc.files.lendOn") + ": " + name }, round=true, loc="src/sfpages/presets.pion@stillfail")
     |> ignore
     sf::foot_spacer_node(v, loc="src/sfpages/presets.pion@stillfail")
     sf::button_node(v, fn() { sf::t("web-main.preset.cloneGo") }, go, tone=.Primary, busy=fn() { e.clone_busy.get() }, disabled=fn() {
@@ -2542,7 +2671,7 @@ fn preset_pick_source(src : sfbase::Source, address : String, e : PresetEditing)
 
 ///|
 /// Station 与模型：一行双胶囊，支持不限（不选）或指定 Station（单选/多选自动分配）与模型。
-fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing) -> Unit {
+fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String, stations : PresetStations, e : PresetEditing) -> Unit {
   let has_station = fn() {
     e.auto_station.get() || e.station.get() != "" || e.stations.get().length() > 0
   }
@@ -2551,13 +2680,7 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
       Option::None
     } else {
       let sid = e.station.get()
-      for let mut i = 0; i < stations.length(); i = i + 1 {
-        let s = stations[i]
-        if settings::text(Some(s), "id") == sid || settings::text(Some(s), "station") == sid {
-          return Some(s)
-        }
-      }
-      Option::None
+      collections::arr_find_first(stations.listed(), fn(s) { settings::text(Some(s), "id") == sid || settings::text(Some(s), "station") == sid })
     }
   }
   let station_words = fn() {
@@ -2742,11 +2865,12 @@ fn preset_station_id(s : codec::Json) -> String {
 }
 
 ///|
-fn preset_station_open(src : sfbase::Source, _address : String, stations : Array[codec::Json], e : PresetEditing, from : sf::Anchor) -> Unit {
-  let all_ids = collections::arr_filter(collections::arr_map(stations, preset_station_id), fn(id) { id != "" })
+fn preset_station_open(src : sfbase::Source, _address : String, stations : PresetStations, e : PresetEditing, from : sf::Anchor) -> Unit {
+  stations.keep_places()
+  let all_ids = fn() { collections::arr_filter(collections::arr_map(stations.shown(), preset_station_id), fn(id) { id != "" }) }
   let current_selected = fn() -> Array[String] {
     if e.auto_station.get() {
-      all_ids
+      all_ids()
     } else if e.station.get() != "" {
       [e.station.get()]
     } else {
@@ -2754,6 +2878,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
     }
   }
   let apply_selected = fn(next : Array[String]) {
+    let most = signals::untracked(all_ids).length()
     if next.length() == 0 {
       e.auto_station.set(false)
       e.station.set("")
@@ -2762,7 +2887,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
       e.auto_station.set(false)
       e.station.set(next[0])
       e.stations.set([])
-    } else if all_ids.length() > 1 && next.length() >= all_ids.length() {
+    } else if most > 1 && next.length() >= most {
       e.auto_station.set(true)
       e.station.set("")
       e.stations.set([])
@@ -2776,7 +2901,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
     !e.auto_station.get() && e.station.get() == "" && e.stations.get().length() == 0
   }
   let all_checked = fn() {
-    e.auto_station.get() || (all_ids.length() > 1 && e.stations.get().length() >= all_ids.length())
+    e.auto_station.get() || (all_ids().length() > 1 && e.stations.get().length() >= all_ids().length())
   }
   let some_checked = fn() {
     !unrestricted() && !all_checked()
@@ -2794,7 +2919,9 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
   }
   // (不限 and 自动分配 first, then each station: in a popover as rows, or past `station_table_from` in the new
   // chat's searchable table (不限 and 自动分配 beside its search), each row led by its check box)
-  let allowlisted_count = collections::arr_filter(stations, fn(s) { settings::flag(Some(s), "acceptAutoChats") }).length()
+  let allowlisted_count = fn() {
+    collections::arr_filter(stations.up(), fn(s) { settings::flag(Some(s), "online") && settings::flag(Some(s), "acceptAutoChats") }).length()
+  }
   let auto_press = fn() {
     if all_checked() {
       apply_selected([])
@@ -2810,16 +2937,16 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
       close()
     }, loc="src/sfpages/presets.pion@stillfail")
     sf::choice_row_node(n, fn() { sf::t("web-main.preset.autoStation") }, fn() { false }, compact=true, lead=fn(l) { sf::check_mark_node(l, all_checked, mixed=some_checked, loc="src/sfpages/presets.pion@stillfail") }, note=fn() {
-      if allowlisted_count > 0 {
-        sf::t("web-main.preset.autoStationAllowlistHint", args=[("n", allowlisted_count.to_string())])
+      if allowlisted_count() > 0 {
+        sf::t("web-main.preset.autoStationAllowlistHint", args=[("n", allowlisted_count().to_string())])
       } else {
         sf::t("web-main.preset.autoStationEmptyHint")
       }
     }, press=auto_press, loc="src/sfpages/presets.pion@stillfail")
   }
-  if stations.length() >= station_table_from {
+  if signals::untracked(fn() { stations.shown() }).length() >= station_table_from {
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-      let list = station_pick_list(src, stations)
+      let list = station_pick_list(src, fn() { stations.shown() })
       let role : StationPickRole = StationPickRole::{
         many: true,
         chosen: fn(en) { checked(preset_station_id(en.station)) },
@@ -2833,8 +2960,8 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
             close()
           })
           sp_pill_node(top, fn() {
-            if allowlisted_count > 0 {
-              sf::t("web-main.newChat.stationAutoCount", args=[("n", allowlisted_count.to_string())])
+            if allowlisted_count() > 0 {
+              sf::t("web-main.newChat.stationAutoCount", args=[("n", allowlisted_count().to_string())])
             } else {
               sf::t("web-main.preset.autoStation")
             }
@@ -2847,18 +2974,29 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
     return
   }
   sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-    modes(n, close)
-    for s in stations {
-      let sid = preset_station_id(s)
-      let sname = preset_station_name(settings::text(Some(s), "station"), settings::text(Some(s), "name"), stations)
-      let emoji = settings::text(Some(s), "emoji")
-      let icon = settings::text(Some(s), "icon")
-      sf::choice_row_node(n, fn() { sname }, fn() { false }, compact=true, lead=fn(l) {
-        l.gap(.Is(8.0), loc="src/sfpages/presets.pion@stillfail") |> ignore
-        sf::check_mark_node(l, fn() { checked(sid) }, loc="src/sfpages/presets.pion@stillfail")
-        preset_station_mark_node(l, settings::text(Some(s), "station"), emoji, icon, sfbase::StationMarkAt::Row, fn() { sf::theme().p.muted })
-      }, note=fn() { settings::text(Some(s), "summary") }, press=fn() { toggle(sid) }, loc="src/sfpages/presets.pion@stillfail")
+    let all_rows = fn(b : view::View) {
+      modes(b, close)
+      b.each(fn() { stations.shown() }, preset_station_id, fn(r, item) {
+        let s = fn() { Some(item.get()) }
+        let sid = preset_station_id(item.untracked())
+        let at = signals::untracked(fn() { settings::text(s(), "station") })
+        sf::choice_row_node(r, fn() { preset_station_name(at, "", [item.get()]) }, fn() { false }, compact=true, lead=fn(l) {
+          l.gap(.Is(8.0), loc="src/sfpages/presets.pion@stillfail") |> ignore
+          sf::check_mark_node(l, fn() { checked(sid) }, loc="src/sfpages/presets.pion@stillfail")
+          l.pick(fn() { (settings::text(s(), "emoji"), settings::text(s(), "icon")) }, at_once=true, fn(m, mark) {
+            preset_station_mark_node(m, at, mark.0, mark.1, sfbase::StationMarkAt::Row, fn() { sf::theme().p.muted })
+          }, loc="src/sfpages/presets.pion@stillfail")
+        }, note=fn() { settings::text(s(), "summary") }, press=fn() { toggle(sid) }, loc="src/sfpages/presets.pion@stillfail")
+      }, loc="src/sfpages/presets.pion@stillfail")
     }
+    if !sf::in_small_panel_node(n) {
+      // (a sheet grows from its foot: its rows stay as tall as they are while one more comes under them)
+      let rows : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let most = station_rows_held(n, rows, fn() { stations.shown().length() }, asked=fn() { "" }, when=fn(_) { true })
+      rows.v = Some(sf::capped_node(n, fn() { most.get().unwrap_or(n.window_h()) }, bleed=false, all_rows, loc="src/sfpages/presets.pion@stillfail"))
+      return
+    }
+    all_rows(n)
   }, from=from)
 }
 

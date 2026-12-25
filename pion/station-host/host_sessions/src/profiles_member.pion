@@ -317,6 +317,7 @@ fn ProfileDoor::submit(self : ProfileDoor, work : ProfileWork, ask : Option[host
 // subscription's is asked of its host (accounts/index.ts `checkBorrowed`), never of this station's CLI, which holds no
 // login of it and would call it signed out. Whether it was taken.
 fn ProfileDoor::submit_check_any(self : ProfileDoor, id : String, profile_json : String, recheck : Bool, generation : String, prev_check_json : String, ask~ : Option[host_mesh::MemberAsk] = None, from~ : String = "", now~ : Int64 = host_shim::wall_ms()) -> Bool {
+  if ask.is_none() && (match self.share { Some(sh) => sh.is_profile_moving(id); None => false }) { return false }
   let prof = if profile_json != "" { match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_null() } } else { profile_from_config(None, self.data, id).unwrap_or(base_codec::json_null()) }
   if is_borrowed(prof) && field(prop(prof, "access"), "kind") == "subscription" { return self.submit_ask_host(id, true, ask) }
   let (ticket, before) = self.tokens.begin_check(id,now=now)
@@ -1137,6 +1138,7 @@ fn ProfileDoor::check(self : ProfileDoor, id : String, home : String, then : Boo
 // Profile `id`'s allowance asked off-actor, stamped with a monotonic ticket (> 0) and logical login generation
 // so out-of-order or stale-credential results cannot overwrite a fresh sign-in while routine OAuth refresh succeeds.
 fn ProfileDoor::submit_quota(self : ProfileDoor, id : String, p : base_codec::Json, ask : Option[host_mesh::MemberAsk]) -> Bool {
+  if ask.is_none() && (match self.share { Some(sh) => sh.is_profile_moving(id); None => false }) { return false }
   let is_agy = local_agy_subscription(p)
   let is_claude = local_claude_subscription(p)
   let paced = is_agy || is_claude

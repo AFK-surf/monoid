@@ -1,0 +1,193 @@
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+let PM_SRC_ST : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let PM_DST_ST : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let PM_BAD_ST : String = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+
+fn pm_temp(name : String) -> String {
+  let root = station_sys::tmpdir() + "/pool-move-test-" + name + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/homes"), "mkdir test root")
+  root
+}
+
+fn pm_sharing(root : String, station : String, home : String) -> Sharing {
+  let r = parse_rosters(share_json("{\"current\":true,\"station\":\"" + station + "\",\"home\":\"" + home + "\",\"workspaces\":[{\"workspace\":\"" + home + "\",\"stations\":[\"" + station + "\"]}]}"))
+  Sharing::{ ..sp_sharing(root), rosters: r }
+}
+
+fn pm_write_claude_profile(root : String, pid : String, email : String, token : String) -> Unit {
+  let dir = root + "/homes/" + pid
+  debug_assert(station_sys::mkdir_p(dir), "mkdir profile home")
+  let cj = "{\"oauthAccount\":{\"emailAddress\":\"" + email + "\"}}"
+  let cr = "{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\"}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/.claude.json", cj.to_bytes(), mode=384), "write .claude.json")
+  debug_assert(station_sys::write_file_atomic(dir + "/.credentials.json", cr.to_bytes(), mode=384), "write .credentials.json")
+  let existing = match station_sys::read_file_strict(root + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => pool_array(j, "profiles"); Err(_) => [] }
+    Err(_) => []
+  }
+  existing.push(share_json("{\"id\":\"" + pid + "\",\"name\":\"Synthetic " + pid + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/" + pid + "\",\"env\":{}}"))
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr(existing)), ("connects", base_codec::json_arr([]))])
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+}
+
+fn pm_take_request(move_id : String, pid : String, email : String, token : String, as_ws : String) -> base_codec::Json {
+  let cj = base_codec::base64_encode(("{\"oauthAccount\":{\"emailAddress\":\"" + email + "\"}}").to_bytes())
+  let cr = base_codec::base64_encode(("{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\"}}").to_bytes())
+  let fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("share.poolTake")),
+    ("move_id", base_codec::json_str(move_id)),
+    ("profileId", base_codec::json_str(pid)),
+    ("profile", share_json("{\"runtime\":\"claude\",\"name\":\"Moved\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"HTTPS_PROXY\":\"http://old-proxy\"}}")),
+    ("email", base_codec::json_str(email)),
+    ("credentials", base_codec::json_obj([
+      (".claude.json", base_codec::json_str(cj)),
+      (".credentials.json", base_codec::json_str(cr)),
+    ])),
+  ]
+  if as_ws != "" {
+    fields.push(("from", base_codec::json_str(as_ws)))
+    fields.push(("as", base_codec::json_str(as_ws)))
+  }
+  base_codec::json_obj(fields)
+}
+
+test "parse_pool_config validates move_accepts and move_ops" {
+  // Non-pool role rejects move_accepts and move_ops.
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"none\",\"leases\":[],\"trusted_hosts\":[],\"move_accepts\":[{\"id\":\"m1\",\"from_station\":\"" + PM_SRC_ST + "\",\"from_workspace\":\"ws-a\",\"source_profile_id\":\"claude-1\"}]}") is Err(_), "move_accepts rejected off pool")
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"consumer\",\"leases\":[],\"trusted_hosts\":[],\"move_ops\":[{\"id\":\"m1\",\"profile_id\":\"claude-1\",\"to_station\":\"" + PM_DST_ST + "\",\"to_workspace\":\"ws-b\"}]}") is Err(_), "move_ops rejected off pool")
+  // Duplicate ids rejected.
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"move_ops\":[{\"id\":\"m1\",\"profile_id\":\"p1\",\"to_station\":\"" + PM_DST_ST + "\",\"to_workspace\":\"ws-b\"},{\"id\":\"m1\",\"profile_id\":\"p2\",\"to_station\":\"" + PM_DST_ST + "\",\"to_workspace\":\"ws-b\"}]}") is Err(_), "duplicate move_op id rejected")
+  // Bad station hex rejected.
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"move_accepts\":[{\"id\":\"m1\",\"from_station\":\"bad\",\"from_workspace\":\"ws-a\",\"source_profile_id\":\"claude-1\"}]}") is Err(_), "bad from_station rejected")
+  // Bad egress rejected.
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"move_accepts\":[{\"id\":\"m1\",\"from_station\":\"" + PM_SRC_ST + "\",\"from_workspace\":\"ws-a\",\"source_profile_id\":\"claude-1\",\"egress\":{\"source_ip\":\"not-an-ip\"}}]}") is Err(_), "bad move_accept egress rejected")
+  // Valid config with move_accepts + egress and move_ops accepted.
+  let ok = parse_pool_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"move_accepts\":[{\"id\":\"mv_1\",\"from_station\":\"" + PM_SRC_ST + "\",\"from_workspace\":\"ws-a\",\"source_profile_id\":\"claude-1\",\"runtime\":\"claude\",\"egress\":{\"source_ip\":\"10.0.0.2\"}}],\"move_ops\":[{\"id\":\"mv_2\",\"profile_id\":\"claude-2\",\"to_station\":\"" + PM_DST_ST + "\",\"to_workspace\":\"ws-b\"}]}")
+  match ok {
+    Ok(cfg) => {
+      debug_assert(pool_array(cfg, "move_accepts").length() == 1, "one accept")
+      debug_assert(pool_array(cfg, "move_ops").length() == 1, "one op")
+      debug_assert(jstr(jget(pool_array(cfg, "move_accepts")[0], "egress"), "source_ip") == "10.0.0.2", "egress parsed")
+    }
+    Err(e) => panic("expected valid move config: " + e)
+  }
+}
+
+test "serve_pool_take: cross-ws auth, idempotent replay preserves refreshed tokens, duplicate email refused, strict egress pre-install and carry-forward" (w : World) {
+  station_sys::set_world(w)
+  let root = pm_temp("target")
+  let sh = pm_sharing(root, PM_DST_ST, "ws-dst")
+  let q = ShareEventQueue::new()
+  sh.lending.events = Some(q)
+  let plane = host_mesh::PlaneInbox::new()
+
+  // Strict egress without accept.egress fails permanently; with egress pre-installs before config.json.
+  let cfg_strict = sp_config("{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"leases\":[],\"trusted_hosts\":[],\"move_accepts\":[{\"id\":\"mv_no_eg\",\"from_station\":\"" + PM_SRC_ST + "\",\"from_workspace\":\"ws-src\",\"source_profile_id\":\"claude-1\",\"runtime\":\"claude\"},{\"id\":\"mv_ok\",\"from_station\":\"" + PM_SRC_ST + "\",\"from_workspace\":\"ws-src\",\"source_profile_id\":\"claude-1\",\"runtime\":\"claude\",\"egress\":{\"source_ip\":\"10.0.0.9\"}}]}")
+  debug_assert(sh.put_pool_config(Some(w), cfg_strict).is_ok(), "put strict config")
+
+  // Unauthorized peer is refused (transient).
+  let bad_peer = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local("ws-dst", PM_BAD_ST, "{}", plane), outside: true }
+  match sh.serve_pool_take(Some(w), bad_peer, pm_take_request("mv_ok", "claude-1", "lin@example.com", "tok-1", "ws-src")) {
+    Err(e) => debug_assert(!pool_move_is_perm(e), "unarmed peer error is transient: " + e)
+    Ok(_) => panic("unauthorized peer must fail")
+  }
+
+  // Strict egress without binding fails permanently.
+  let src_req = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local("ws-dst", PM_SRC_ST, "{}", plane), outside: true }
+  match sh.serve_pool_take(Some(w), src_req, pm_take_request("mv_no_eg", "claude-1", "lin@example.com", "tok-1", "ws-src")) {
+    Err(e) => debug_assert(pool_move_is_perm(e) && e.contains("egress_strict"), "strict egress permanent refusal: " + e)
+    Ok(_) => panic("strict egress without binding must fail")
+  }
+
+  // Valid cross-ws take succeeds, writes profile and egress, and emits PoolProfileAdded.
+  let ok_res = sh.serve_pool_take(Some(w), src_req, pm_take_request("mv_ok", "claude-1", "lin@example.com", "tok-1", "ws-src"))
+  let local_id = match ok_res {
+    Ok(v) => {
+      debug_assert(jtrue(v, "taken"), "taken true")
+      jstr(v, "profile_id")
+    }
+    Err(e) => panic("expected move take ok: " + e)
+  }
+  debug_assert(local_id == "claude-1", "kept source profile id: " + local_id)
+  debug_assert(jstr(jget(jget(sh.pool, "account_egress"), local_id), "source_ip") == "10.0.0.9", "egress pre-installed")
+  let prof = match profile_by_id_disk(root, local_id) { Some(p) => p; None => panic("profile written") }
+  debug_assert(base_codec::json_stringify(jget(prof, "env")) == "{}", "env reset for non-copilot")
+  let evs = q.drain()
+  debug_assert(evs.length() == 1 && (match evs[0] { ShareEvent::PoolProfileAdded(id) => id == local_id; _ => false }), "emitted PoolProfileAdded")
+
+  // Simulate token refresh on target, then replay mv_ok: MUST succeed idempotently without overwriting token.
+  let refreshed = "{\"claudeAiOauth\":{\"accessToken\":\"tok-refreshed\"}}"
+  debug_assert(station_sys::write_file_atomic(root + "/homes/" + local_id + "/.credentials.json", refreshed.to_bytes(), mode=384), "refresh token")
+  match sh.serve_pool_take(Some(w), src_req, pm_take_request("mv_ok", "claude-1", "lin@example.com", "tok-1", "ws-src")) {
+    Ok(v) => debug_assert(jtrue(v, "taken") && jstr(v, "profile_id") == local_id, "idempotent replay")
+    Err(e) => panic("replay must succeed: " + e)
+  }
+  let after_cred = match station_sys::read_file_strict(root + "/homes/" + local_id + "/.credentials.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  debug_assert(after_cred.contains("tok-refreshed"), "replay preserved refreshed token")
+
+  // Carry-forward: unrelated config update omitting account_egress still keeps target egress binding.
+  let cfg_next = sp_config("{\"revision\":2,\"role\":\"pool\",\"egress_strict\":true,\"leases\":[],\"trusted_hosts\":[]}")
+  debug_assert(sh.put_pool_config(Some(w), cfg_next).is_ok(), "put next config")
+  debug_assert(jstr(jget(jget(sh.pool, "account_egress"), local_id), "source_ip") == "10.0.0.9", "egress carried forward")
+
+  // Duplicate email check refuses permanently.
+  let cfg_dup = sp_config("{\"revision\":3,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"move_accepts\":[{\"id\":\"mv_dup\",\"from_station\":\"" + PM_SRC_ST + "\",\"from_workspace\":\"ws-src\",\"source_profile_id\":\"claude-2\"}]}")
+  debug_assert(sh.put_pool_config(Some(w), cfg_dup).is_ok(), "put dup accept")
+  match sh.serve_pool_take(Some(w), src_req, pm_take_request("mv_dup", "claude-2", "LIN@EXAMPLE.COM", "tok-2", "ws-src")) {
+    Err(e) => debug_assert(pool_move_is_perm(e) && e.contains("already has an account"), "duplicate email perm error: " + e)
+    Ok(_) => panic("duplicate email must fail")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "source side: moving locks block lending, cancel-while-in-flight still removes source on taken:true, perm error unlocks" (w : World) {
+  station_sys::set_world(w)
+  let root = pm_temp("source")
+  pm_write_claude_profile(root, "claude-move", "kai@example.com", "tok-kai")
+  let sh = pm_sharing(root, PM_SRC_ST, "ws-src")
+  let q = ShareEventQueue::new()
+  sh.lending.events = Some(q)
+
+  let cfg1 = sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"move_ops\":[{\"id\":\"mv_src_1\",\"profile_id\":\"claude-move\",\"to_station\":\"" + PM_DST_ST + "\",\"to_workspace\":\"ws-dst\"}]}")
+  debug_assert(sh.put_pool_config(Some(w), cfg1).is_ok(), "put source move config")
+  debug_assert(sh.is_profile_moving_now("claude-move"), "profile locked while move open")
+  let st = sh.pool_state(Some(w))
+  debug_assert(jtrue(st, "pool_move_supported"), "pool_move_supported true")
+  let acc0 = pool_array(st, "accounts")[0]
+  debug_assert(!jtrue(acc0, "lendable") && jstr(acc0, "refusal").contains("being moved"), "moving profile not lendable")
+
+  // Simulate transient error: stays locked, retries scheduled.
+  let op = PoolMoveOp::{ id: "mv_src_1", profile_id: "claude-move", to_station: PM_DST_ST, to_workspace: "ws-dst" }
+  sh.pool_moves_inflight.set("mv_src_1", true)
+  sh.pool_move_answered(Some(w), op, Err("dial timeout"), true)
+  debug_assert(sh.is_profile_moving_now("claude-move"), "stays locked after transient error")
+  debug_assert(sh.pool_move_retries.contains("mv_src_1"), "retry scheduled")
+
+  // Cancel move op in config while request is in flight, then receive taken:true -> MUST STILL remove source!
+  let cfg_cancel = sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[]}")
+  debug_assert(sh.put_pool_config(Some(w), cfg_cancel).is_ok(), "cancel in config")
+  let ok_ans = host_mesh::PeerAnswer::of(share_json("{\"taken\":true,\"profile_id\":\"claude-move-2\"}"), None)
+  sh.pool_move_answered(Some(w), op, Ok(ok_ans), false)
+  debug_assert(profile_by_id_disk(root, "claude-move").is_none(), "source profile removed after taken:true despite cancel")
+  debug_assert(!sh_exists(Some(w), root + "/homes/claude-move"), "source home removed")
+  let mres = pool_array(sh.pool_state(Some(w)), "move_results")
+  debug_assert(mres.length() == 1 && jstr(mres[0], "state") == "done" && jstr(mres[0], "target_profile_id") == "claude-move-2", "move result done")
+  let evs = q.drain()
+  debug_assert(evs.length() == 1 && (match evs[0] { ShareEvent::PoolProfileRemoved(id) => id == "claude-move"; _ => false }), "emitted PoolProfileRemoved")
+
+  // Permanent failure unlocks a second profile without deleting it.
+  pm_write_claude_profile(root, "claude-keep", "maya@example.com", "tok-maya")
+  let cfg_perm = sp_config("{\"revision\":3,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"move_ops\":[{\"id\":\"mv_perm\",\"profile_id\":\"claude-keep\",\"to_station\":\"" + PM_DST_ST + "\",\"to_workspace\":\"ws-dst\"}]}")
+  debug_assert(sh.put_pool_config(Some(w), cfg_perm).is_ok(), "put perm op")
+  debug_assert(sh.is_profile_moving_now("claude-keep"), "locked before perm error")
+  let op_perm = PoolMoveOp::{ id: "mv_perm", profile_id: "claude-keep", to_station: PM_DST_ST, to_workspace: "ws-dst" }
+  sh.pool_move_answered(Some(w), op_perm, Err(pool_move_perm_err("target pool already has an account for maya@example.com")), false)
+  debug_assert(!sh.is_profile_moving_now("claude-keep"), "unlocked after perm error")
+  debug_assert(profile_by_id_disk(root, "claude-keep").is_some(), "profile preserved after perm error")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

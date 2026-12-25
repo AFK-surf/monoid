@@ -42,7 +42,7 @@ const ALLOC_BUDGET = readBudget();
 const TOPIC_SHAPE = {
   station: "StationView", chats: "ChatsView", projects: "ProjectsView", project: "ProjectDetailView", tags: "TagsView",
   chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
-  modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView",
+  modelCache: "ModelCacheView",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
   history: "HistoryView", agentCard: "AgentCardView",
   agentRates: "AgentRatesView", fleet: "FleetView", stationUpdates: "StationUpdates", workspaceMarks: "WorkspaceMarksView",

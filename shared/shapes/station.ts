@@ -789,6 +789,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["name", "String", { said: true }],
     ["free", "String", { said: true, doc: "Its room on disk, in words (none: not said)." }],
     ["why", "String", { said: true, doc: "Why it cannot be chosen now and what makes it one, in words (offline, too old, moving off\nthere); none: it can." }],
+    ["light", opt("String"), { said: true, doc: "Why the chat asked (`item`) cannot go there light now, in words (no account there runs its model, its\nquota used up, too old to take one), only where it cannot." }],
   ]),
   MoveNow: struct([
     ["module", "String"],

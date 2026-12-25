@@ -254,6 +254,7 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   let kinds : Array[(String, Int)] = []
   if runtimes { for k in self.kinds { if k != "station" { kinds.push((k, self.runtime_gen.get(k).unwrap_or(0))) } } }
   let stop = self.stop
+  let first = self.checked_at is None
   spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_check", fn() -> Unit {
     let kinds_here = move kinds
     scope(w, fn(inner : Scope) -> Unit {
@@ -261,7 +262,11 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
       if runtimes { spawn(inner, fn() -> Unit { works.put(door, Work::MarRead(probe_mar(w, stop, app))) }) }
       for entry in kinds_here {
         let (kind, gen) = entry
-        spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, gen, read_runtime(w, stop, logins, data, app, kind))) })
+        spawn(inner, fn() -> Unit {
+          let seen = read_runtime(w, stop, logins, data, app, kind)
+          works.put(door, Work::RuntimeRead(kind, gen, seen))
+          match look_beside(w, logins, data, app, kind, seen, first) { Some(plan) => works.put(door, Work::HalfInstalled(kind, gen, plan)); None => () }
+        })
       }
     })
     works.put(door, Work::Checked)
@@ -398,6 +403,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         _ => ()
       }
     }
+    HalfInstalled(kind, gen, plan) => self.heal(w, s, kind, gen, plan)
     Repaired(gen, backup) => self.repaired = Some((gen, backup))
     OldCodexRead(gen, seen) => self.old_codex_read(w, s, gen, seen)
     RuntimeEnded(kind, gen, failed, read, removal, cancelled) => self.runtime_ended(w, s, kind, gen, failed, read, removal, cancelled)

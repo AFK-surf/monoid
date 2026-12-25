@@ -3043,7 +3043,7 @@ test "a chat goes to the station of the model picked at one press, what stays sa
       }
       t.click(.Button, label="GPT-6")
       t.run_for(ui::move_most_ms)
-      cl_must(t.find("对话会迁到这台 station 继续，文件和执行历史留在原 station。").is_some() && t.find("Maple").is_some(), "\{win.0}: said where it goes and what stays")
+      cl_must(t.find("对话会迁到这台 station 继续。文件和执行历史留在原 station，文件长期没人用会自动清理。").is_some() && t.find("Maple").is_some(), "\{win.0}: said where it goes and what stays")
       cl_must(model_calls(calls, "pick.borrow").is_empty(), "\{win.0}: not moved as it is picked")
       t.click(.Button, label="迁移并使用")
       t.run_for(ui::move_most_ms)

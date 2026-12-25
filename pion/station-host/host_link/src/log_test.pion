@@ -224,6 +224,31 @@ test "an agent told that its room stands still is woken as it goes on, with noth
   })
 }
 
+test "an agent woken as its room goes on, who speaks without reading, is woken for the answer" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  let right = held(served.answers)
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.answers_at(key_log_path(MAYA_ID), json::Json::obj([("entries", rows_of([Bytes::new(3)], "seq"))]))
+      served.dirty(w)
+      let _ = st.hears("stopped untrusted")
+      debug_assert(st.sends(2L, "Done").starts_with("refused 2 "), "not sent")
+      served.answers.update(fn(_ : String) -> String { right })
+      served.dirty(w)
+      debug_assert(st.hears("wake ") == "wake " + news_words("en"), "it can speak again")
+      debug_assert(st.sends(3L, "Done") == "tool 3 " + answer_words("en", Answer::Sent), st.heard.join(" | "))
+      served.follows(room)
+      served.says(room, room.lin, "Thanks, one more thing")
+      served.dirty(w)
+      debug_assert(st.hears("wake ") == "wake " + news_words("en") && st.wakes() == 2, st.heard.join(" | "))
+      debug_assert(st.reads(4L).contains("one more thing"), "there to read")
+    })
+  })
+}
+
 test "a first word let go of as the room stopped is said again as it goes on" (w : World) {
   let data = a_dir(w)
   let task = "Line up the fields"

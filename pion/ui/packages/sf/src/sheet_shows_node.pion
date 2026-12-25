@@ -411,7 +411,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
   let make_row = fn(cell : view::View, k : String) {
     match collections::ordered_map_get_mapkey(by_key, k) {
       Some(x) =>
-      sheet_row_node(cell, fn() { x.label }, fn() { x.key == chosen }, fn() { go(x.key) }, note=x.note, value=x.value, icon=fn() { x.icon }, mark?=collections::opt_map(x.mark, fn(m) { fn(b, size) { choice_mark_node(b, m, size, loc="src/controls/sheet_shows_node.pion@ui") } }), disabled=fn() { x.disabled }, loc="src/controls/sheet_shows_node.pion@ui")
+      sheet_row_node(cell, fn() { x.label }, fn() { x.key == chosen }, fn() { go(x.key) }, note=x.note, note_by?=if x.needs_tick != "" { Some(fn() { x.noted(tick) }) } else { Option::None }, value=x.value, icon=fn() { x.icon }, mark?=collections::opt_map(x.marked(tick), fn(m) { fn(b, size) { choice_mark_node(b, m, size, loc="src/controls/sheet_shows_node.pion@ui") } }), disabled=fn() { x.off(tick) }, loc="src/controls/sheet_shows_node.pion@ui")
       Option::None => ()
     }
   }
@@ -437,7 +437,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
       all.box(fn(s) {
         style_node(s, fn() { sheet_search_in() }, loc="src/controls/sheet_shows_node.pion@ui")
         input_node(s, line, placeholder_by=fn() { t("common.search") }, submitted=fn(_) {
-          match collections::arr_iter(signals::untracked(found)).find_first(fn(x) { !x.disabled }) {
+          match collections::arr_iter(signals::untracked(found)).find_first(fn(x) { !signals::untracked(fn() { x.off(tick) }) }) {
             Some(x) => go(x.key)
             None => ()
           }
@@ -454,7 +454,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
       // (the rest of the sheet, scrolling)
       let list = view::Scroll::new()
       let place : view::ListPlace[String] = view::ListPlace::new()
-      let has_notes = collections::arr_iter(choices).any(fn(x) { x.note != "" })
+      let has_notes = collections::arr_iter(choices).any(fn(x) { x.note != "" || x.needs_tick != "" })
       let row_est = fn() {
         let t = theme()
         if has_notes { t.rows.pick + t.t.meta_line } else { t.rows.pick }

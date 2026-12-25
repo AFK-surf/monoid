@@ -337,6 +337,30 @@ test "link room: a turn the room alone woke leaves the chat as it stood; one a p
   s.over(w)
 }
 
+test "link room: a turn the room alone woke with nothing to stand on ends done, never as one that stopped by itself" (w : World) {
+  let s = lk_station(w, "nudge-first")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  let key = room.session
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  let _ = s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang)))
+  let upto = s.owner.notices.pending[key][0].id
+  let ends = fn(turn : String, at : Int) -> String {
+    s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','" + turn + "','chat'," + at.to_string() + ");")
+    link_took(s.owner, key, turn, PendingInput::{ deliveries: [], notices_upto: upto, choices: [], widgets: [], moved: false, newest: "" }, true)
+    debug_assert(!link_turn_owes(s.db, s.owner, key, turn, LK_NOW), "owes none: " + turn)
+    match s.db.first("SELECT declared FROM turns WHERE id='" + turn + "'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => panic(turn) }
+  }
+  debug_assert(ends("t1", 100) == "all_done", "the chat's first turn")
+  for before in ["failed", "aborted"] {
+    s.exec("DELETE FROM turns; INSERT INTO turns(session_key,id,kind,started_at,ended_at,outcome) VALUES('" + key + "','t0','chat',100,200,'" + before + "');")
+    debug_assert(ends("t2", 300) == "all_done", "after one " + before)
+  }
+  s.exec("DELETE FROM turns; INSERT INTO turns(session_key,id,kind,started_at,ended_at,outcome) VALUES('" + key + "','t0','chat',100,200,'completed');")
+  debug_assert(ends("t3", 300) == "", "one that owed its state and said none is not covered up")
+  s.over(w)
+}
+
 test "link room: after a restart a room goes on where it stood; one out, handed on, archived or deleted does not" (w : World) {
   let s = lk_station(w, "restart")
   let keys : Map[String, String] = Map::new()

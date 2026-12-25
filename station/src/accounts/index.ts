@@ -67,7 +67,7 @@ import { LOGIN_BROWSER_FILE, type LoginCommands, type LoginJob, LoginManager } f
 import { codexAccountIdentity, codexClaimsIn, type MachineLogin, MachineLogins } from "./machine.ts";
 import { catalog, facts } from "./catalog.ts";
 import { uncheckOutdated } from "./models.ts";
-import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
+import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLogin, claudeTokenLoginIn } from "./oauth.ts";
 import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claude-token.ts";
 import { ULTRA_PLAN, noteUltraAccount, resolveUltraAccount, ultraAccountFile, ultraHarness, ultraOf } from "./ultra.ts";
 import { accessKinds, checkProfile, clearClaudeGroveDisabled, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
@@ -149,6 +149,36 @@ function localClaude(p: Profile): boolean {
   return p.runtime === "claude" && accessKind(p) === "subscription" && !borrowed(p);
 }
 
+/// Compares two quota window arrays ignoring sub-minute `resetsAt` jitter away from `now`.
+function samePassiveClaudeWindows(a: ProfileQuota["windows"] | undefined, b: ProfileQuota["windows"] | undefined, now: number): boolean {
+  const wa = a ?? [];
+  const wb = b ?? [];
+  if (wa.length !== wb.length) return false;
+  for (let i = 0; i < wa.length; i++) {
+    const x = wa[i]!;
+    const y = wb[i]!;
+    if (
+      x.label !== y.label ||
+      x.usedPercent !== y.usedPercent ||
+      normalizeQuotaResetStamp(x.resetsAt ?? null, now) !== normalizeQuotaResetStamp(y.resetsAt ?? null, now) ||
+      (x.scope ?? "") !== (y.scope ?? "")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Compares effective passive Claude OAuth usage fields (ignoring `checkedAt` and sub-minute `resetsAt` jitter) for
+/// the 60s same-value write throttle.
+function samePassiveClaudeQuota(a: ProfileQuota | undefined, b: ProfileQuota, now: number): boolean {
+  if (!a || a.state !== "ok" || b.state !== "ok") return false;
+  if (a.extraUsage !== b.extraUsage) return false;
+  if ((a.restricted === true) !== (b.restricted === true)) return false;
+  if (!samePassiveClaudeWindows(a.windows, b.windows, now)) return false;
+  return samePassiveClaudeWindows(a.scoped, b.scoped, now);
+}
+
 /// Fisher-Yates shuffles `ids` and assigns per-slot jittered delays across `windowMs` (first entry fires at 0).
 function staggerIds(ids: string[], windowMs: number, random: () => number): { id: string; delay: number }[] {
   const copy = [...ids];
@@ -169,6 +199,12 @@ const QUOTA_EVERY_MS = 5 * 60_000;
 const CLAUDE_QUOTA_EVERY_MS = 45 * 60_000;
 const CLAUDE_QUOTA_JITTER_MS = 15 * 60_000;
 const CLAUDE_QUOTA_MIN_MS = CLAUDE_QUOTA_EVERY_MS - CLAUDE_QUOTA_JITTER_MS;
+/// Passive `rate_limit_event` fallback polling window for local OAuth Claude subscriptions: 6h ± 1h ([5h, 7h]).
+const CLAUDE_PASSIVE_FALLBACK_EVERY_MS = 6 * 60 * 60_000;
+const CLAUDE_PASSIVE_FALLBACK_JITTER_MS = 60 * 60_000;
+const CLAUDE_PASSIVE_FALLBACK_MIN_MS = CLAUDE_PASSIVE_FALLBACK_EVERY_MS - CLAUDE_PASSIVE_FALLBACK_JITTER_MS;
+/// Minimum interval between identical passive OAuth `rate_limit_event` SQLite writes / broadcasts (urgent & changed bypass).
+const CLAUDE_PASSIVE_WRITE_THROTTLE_MS = 60_000;
 /// Claude OAuth 429/5xx exponential backoff ladder: 30m -> 60m -> 120m -> 240m -> 360m (6h cap), with ±20% jitter.
 const CLAUDE_QUOTA_BACKOFF_STEPS_MS = [30 * 60_000, 60 * 60_000, 120 * 60_000, 240 * 60_000, 360 * 60_000] as const;
 const CLAUDE_QUOTA_BACKOFF_CAP_MS = 360 * 60_000;
@@ -2587,6 +2623,8 @@ export class Accounts {
       this.codexLogin(id, false);
       // Which account it is on now, for the pool's next pick.
       void this.codexAccountRead(profile, true).catch(() => {});
+    } else if (profile?.runtime === "claude" && accessKind(profile) === "subscription" && !borrowed(profile)) {
+      this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
     }
     // Its copies on other stations take the new sign-in (share/index.ts `loginUpdated`).
     if (profile && accessKind(profile) === "subscription" && !borrowed(profile)) this.deps.shared?.loginUpdated?.(id);
@@ -3477,20 +3515,77 @@ export class Accounts {
   }
 
   /// What `claude -p` told of its account's allowance as a turn on profile `id` ran (its `rate_limit_event`'s
-  /// `rate_limit_info`, agents/claude.ts): the allowance of a local login that cannot ask it (`claude setup-token`'s,
-  /// claude-token.ts), kept as read now. Any other login's is asked as ever (/api/oauth/usage says more: a model's own
-  /// week, the resets), and a borrowed one's is its host's.
-  async claudeRateLimit(id: string, info: Json): Promise<void> {
+  /// `rate_limit_info` together with the process's active access token, agents/claude.ts): applied to local
+  /// non-borrowed Claude subscriptions whose current `.credentials.json` `accessToken` matches `token` (`setup-token`
+  /// keeps its existing `seenAt` / `#toldBy` contract; normal OAuth losslessly merges standard windows while
+  /// preserving `/api/oauth/usage`-only fields, throttles identical writes to 60s, and defers active fallback polling
+  /// to 6h ± 1h).
+  async claudeRateLimit(id: string, info: Json, token?: string | null): Promise<void> {
+    if (!token) return;
     const profile = this.profile(id);
     if (!profile || profile.enabled === false || profile.runtime !== "claude" || accessKind(profile) !== "subscription" || profile.machine === true || borrowed(profile)) return;
     const generation = this.loginGeneration.get(id) ?? 0;
-    if (!(await claudeTokenLoginIn(profile.home).catch(() => false))) return;
+    let oauth: Json;
+    try {
+      oauth = JSON.parse(await readFile(join(profile.home, ".credentials.json"), "utf8"))?.claudeAiOauth;
+    } catch {
+      return;
+    }
     if ((this.loginGeneration.get(id) ?? 0) !== generation || this.profile(id) === undefined) return;
+    const accessToken = typeof oauth?.accessToken === "string" ? oauth.accessToken : "";
+    if (!accessToken || accessToken !== token) return;
+    const isSetupToken = claudeTokenLogin(oauth);
     const before = this.quotas.get(id);
     // (one the provider restricted stays so until signed in anew or checked by hand: blockRestricted)
     if (before?.restricted === true) return;
-    const told = claudeRateLimitQuota(info, this.#reading(id, generation) ?? null);
-    if (told !== null) this.#keepTold(id, generation, told, true);
+    // Never overwrite terminal signed-out accounts (`login` / `authRevoked`) with passive events.
+    if (this.checks.get(id)?.state === "login" || this.authRevoked.has(id)) return;
+    if (isSetupToken) {
+      const told = claudeRateLimitQuota(info, this.#reading(id, generation) ?? null);
+      if (told !== null) this.#keepTold(id, generation, told, true);
+      return;
+    }
+    const now = this.background.now();
+    const merged = claudeRateLimitQuota(info, before ?? null, true, now);
+    if (merged === null) return;
+    const read: ProfileQuota = { ...merged, checkedAt: now };
+    const full = (q: ProfileQuota | undefined) => q?.state === "ok" && q.windows.some((w) => w.usedPercent >= 100);
+    const fullChanged = full(before) !== full(read);
+    const sameEffective = samePassiveClaudeQuota(before, read, now);
+    const lastCheckedAt = before?.checkedAt ?? 0;
+    const elapsed = now - lastCheckedAt;
+    const shouldWrite =
+      before?.state !== "ok" ||
+      !sameEffective ||
+      fullChanged ||
+      lastCheckedAt <= 0 ||
+      elapsed < 0 ||
+      elapsed >= CLAUDE_PASSIVE_WRITE_THROTTLE_MS;
+    this.quotaUnanswered.delete(id);
+    if (shouldWrite) {
+      const wasBlocked = before?.state === "blocked";
+      this.quotas.set(id, read);
+      this.#keepQuota(id, read);
+      if (wasBlocked) this.deps.loginBack?.(id);
+      this.changed();
+      if (before?.state !== "ok" || fullChanged) this.deps.shared?.statusUpdated?.(id);
+    }
+    this.deferClaudePassiveDue(id, now);
+  }
+
+  /// Pushes active fallback `/api/oauth/usage` polling for a local OAuth Claude account out to `6h ± 1h` ([5h, 7h])
+  /// without re-rolling if already >= `now + 5h` and never shortening a longer `Retry-After` / backoff deadline.
+  private deferClaudePassiveDue(id: string, now: number) {
+    if (this.closed || this.quotaPollingPaused(id)) return;
+    const currentDue = this.claudeDue.get(id) ?? 0;
+    const backoffUntil = this.quotaBackoff.get(id)?.retryAt ?? 0;
+    const effective = Math.max(currentDue, backoffUntil);
+    if (effective >= now + CLAUDE_PASSIVE_FALLBACK_MIN_MS) return;
+    const span = 2 * CLAUDE_PASSIVE_FALLBACK_JITTER_MS;
+    const jitter = Math.min(span, Math.floor((this.deps.random ?? Math.random)() * (span + 1))) - CLAUDE_PASSIVE_FALLBACK_JITTER_MS;
+    const fallbackDue = now + CLAUDE_PASSIVE_FALLBACK_EVERY_MS + jitter;
+    this.claudeDue.set(id, Math.max(effective, fallbackDue));
+    if (this.deps.following?.() ?? false) this.armClaudeTimer();
   }
 
   /// The allowance told of a `claude setup-token` login (`told`: over what was told of it before, claudeRateLimitQuota)

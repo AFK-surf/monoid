@@ -1,5 +1,5 @@
 // A new connect's platform chosen first, where it runs after (connect_wizard.pion), on the settings' made-up core:
-// stations online and the Hub as each case says, what each station offers (`stationPlatforms`), the calls made kept.
+// stations online and the Hub as each case says, what each station offers (`offered`), the calls made kept.
 
 ///|
 /// 连接 at `w` wide (`platform` the host's), with Willow (`ws1/st1`) and Maple (`ws1/st2`) online as `online` says, the
@@ -49,19 +49,13 @@ fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(Str
         Some(codec::Json::Object(m)) if name == "connects" => {
           let o = m.copy()
           if hub {
-            o.set("hubConnectorsAvailable", codec::Json::True)
             o.set("hubCanManage", codec::Json::True)
           } else {
-            o.remove("hubConnectorsAvailable")
             o.remove("hubCanManage")
           }
           o.remove("noProfile")
           if offers.length() > 0 {
-            let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-            for x in offers {
-              by.set(x.0, codec::Json::Array(collections::arr_map(x.1, fn(p) { codec::Json::String(p) })))
-            }
-            o.set("stationPlatforms", codec::Json::Object(by))
+            o.set("offered", codec::Json::Array(collections::arr_map(offers, fn(x) { settings::obj([("station", settings::str(x.0)), ("platforms", codec::Json::Array(collections::arr_map(x.1, settings::str)))]) })))
           }
           sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
         }

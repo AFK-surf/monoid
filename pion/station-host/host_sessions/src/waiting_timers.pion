@@ -651,6 +651,12 @@ fn defer_due_waiting_if_blocked(owner : TurnOwner, key : String, secs : Int64, n
   }
 }
 
+// How long one `fire_due_waiting` starts turns, and how many chats' pending messages it gives, before it leaves the rest
+// to the actor's next round: many waits are over at once as a station starts, and people's requests are answered in
+// between.
+let DUE_WAITS_STEP_MS : Int64 = 100L
+let DUE_WAITS_GIVEN_MOST : Int = 4
+
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let _ = poll_mid_turn_waits(db, owner, now_mono_ms, home=fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, now_wall_ms=owner.wall_ms(w))
   fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
@@ -668,16 +674,28 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let again = net_redeliver_due(owner, now_mono_ms)
   for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { again.push(k) }
   if again.length() > 0 { match deliver_pending(w, s, e, db, owner, only_keys=Some(again)) { Err(err) => io_eprintln(w, err); _ => () } }
-  if owner.waiting.length() == 0 { return }
+  // (what waits in the store as the station begins to serve goes before the waits that are over, and before nothing else here)
+  if owner.waiting.length() == 0 || owner.failover.catch_up.before_waits() { return }
+  let began = owner.mono_ms()
   let due : Array[(String, WaitingTimer)] = []
   for key in owner.waiting.keys() {
     if owner.rooms.held(key) || moving_here(owner,key) { continue }
     let timer = owner.waiting[key]
-    if timer.due_mono_ms <= now_mono_ms { due.push((key, timer)) }
+    if timer.due_mono_ms <= now_mono_ms {
+      // (the one longest over first, so none is left to the next round for ever)
+      let mut at = due.length()
+      due.push((key, timer))
+      while at > 0 && due[at - 1].1.due_mono_ms > timer.due_mono_ms { due[at] = due[at - 1]; at = at - 1 }
+      due[at] = (key, timer)
+    }
   }
   let mut drain = false
   let untaken : Array[String] = []
+  let mut tried = 0
   for item in due {
+    // (the rest stay due in `owner.waiting`, so the actor's loop comes back for them at once: `waiting_delay_ms`)
+    if tried > 0 && (owner.mono_ms() - began >= DUE_WAITS_STEP_MS || untaken.length() >= DUE_WAITS_GIVEN_MOST) { break }
+    tried = tried + 1
     let (key, timer) = item
     if owner.rooms.held(key) || moving_here(owner,key) { continue }
     // Fire-once: clear before starting the follow-up turn so it can never repeat.

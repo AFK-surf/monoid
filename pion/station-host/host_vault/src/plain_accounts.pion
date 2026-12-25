@@ -51,7 +51,7 @@ fn seen_accounts(data : String) -> Result[Seen, sql_db::SqlError] {
     Err(_) => return Err(sql_db::sql_error(-1, SEEN_UNREAD))
   }
   // (looked for after the file was read: whoever set it aside meanwhile did so before)
-  match station_sys::read_file_strict(path + ".corrupt") { Err(NotFound) => (); _ => lost = true }
+  match station_sys::lstat_raw_err(path + ".corrupt") { Err(-2) => (); _ => lost = true }
   for r in rows {
     let ws = field(r, "workspace")
     let sub = field(r, "sub")

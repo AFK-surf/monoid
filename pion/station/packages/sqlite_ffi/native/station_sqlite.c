@@ -748,6 +748,7 @@ extern int sqlite3_close_v2(sqlite3 *db);
 #ifndef STQ_USE_SF_SQLITE3
 extern int sqlite3_db_config(sqlite3 *db, int op, ...);
 #define STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE 1006
+#define STQ_SQLITE_DBCONFIG_ENABLE_QPSG 1007
 #endif
 extern int sqlite3_busy_timeout(sqlite3 *db, int ms);
 extern int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg);
@@ -2260,6 +2261,22 @@ int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable) {
     int mode = enable ? 1 : 0;
     int out = 0;
     int rc = sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, mode, &out);
+    if (rc != 0) return (int32_t)rc;
+    return out == mode ? 0 : 1; // SQLITE_ERROR
+#endif
+}
+
+int32_t stq_set_qpsg(int64_t db_h, int32_t enable) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    (void)enable;
+    return 1; // The app does not expose sqlite3_db_config (bundled 3.51.3).
+#else
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) return STQ_SQLITE_MISUSE;
+    int mode = enable ? 1 : 0;
+    int out = 0;
+    int rc = sqlite3_db_config(db, STQ_SQLITE_DBCONFIG_ENABLE_QPSG, mode, &out);
     if (rc != 0) return (int32_t)rc;
     return out == mode ? 0 : 1; // SQLITE_ERROR
 #endif

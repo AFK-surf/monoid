@@ -172,7 +172,7 @@ test "draw opened batch reads: every statement new or changed searches its prima
   let named = dob_plan_ok(db, store::sql_chat_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
   dob_must(named.contains("SEARCH c USING COVERING INDEX chat_named_id") && named.contains("SEARCH c USING COVERING INDEX chat_session"), "named by id and session: " + named)
   let files = dob_plan_ok(db, FILE_KEPT_HAS_MANY, [base_codec::json_str("[[\"parent-0\",\"a.png\"]]"), base_codec::json_str(CO_ST)])
-  dob_must(files.contains("SEARCH f USING "), "files by key: " + files)
+  dob_must(files.contains("SEARCH f USING ") || files.contains("SEARCH f EXISTS USING COVERING INDEX sqlite_autoindex_file_kept_1"), "files by key: " + files)
   s.dispose()
 }
 

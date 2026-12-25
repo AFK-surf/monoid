@@ -1,10 +1,11 @@
 import "base_codec"
 import "station_tools"
 
-// The agents' station_task and station_file calls that wait for another station. A stop answers each at once, as the
-// agents' doors close: such a wait has no end of its own, and one left to the end of the doors' grace was refused with a
-// 503, which Claude Code and Codex both show their agent as a failed call and never ask again. So the answer is a tool's
-// own, never an error, and says what is known: whether anything was sent, and that the same key takes up what is there.
+// The agents' station_task and station_file calls that wait for another station or a sandbox. A stop answers each at
+// once, as the agents' doors close: such a wait has no end of its own, and one left to the end of the doors' grace was
+// refused with a 503, which Claude Code and Codex both show their agent as a failed call and never ask again. So the
+// answer is a tool's own, never an error, and says what is known: whether anything was sent, and that the same key takes
+// up what is there.
 
 struct PeerToolCalls {
   mut next : Int64
@@ -41,10 +42,10 @@ fn PeerToolCalls::close(self : PeerToolCalls) -> Unit {
   }
 }
 
-// Whether a call goes to another station: not to a sandbox of this station's own, nor to this station by its id.
+// Whether a call waits for another machine: not for this station, by its id either. A sandbox is one, whichever station
+// gives it: the wait is for its connection.
 fn asks_other_station(args : base_codec::Json, own : String) -> Bool {
   let station = field(args, "station").trim()
-  if station.starts_with("sandbox:") { return remote_colab_id(station) is Some(_) }
   station != "self" && (own == "" || station != own)
 }
 

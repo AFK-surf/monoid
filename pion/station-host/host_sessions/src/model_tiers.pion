@@ -719,18 +719,18 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
 
 /// Whether session `key` runs on `target` now (cmft_dispatch.pion's read back after converging).
 fn cmft_tier_landed(db : sql_db::Db, key : String, target : CmftTarget) -> Bool {
-  match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => cmft_row_landed(db, r, target)
-    _ => false
-  }
+  match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => cmft_row_landed(db, r, target); _ => false }
 }
 
-/// A platform thread's session put on its tier's run: its runtime, account and the accounts it keeps to (pinned where
-/// one), model and effort, as it was made with them (hub.ts `createSession`).
+/// A platform thread's session put on its tier's run (hub.ts `createSession`).
 fn tier_apply_connect(db : sql_db::Db, row : Map[String, base_codec::Json], run : InboundRun) -> Bool {
-  // (its Fast and context cap as made, its speed and TUI let go of: store.ts `setSessionRuntime`, as cmft.ts puts a
-  // dispatched chat on its tier's run)
-  station_store::set_session_runtime(db, text_column(row, "key"), run.runtime, run.profile, run.pinned, run.model, json_opt_text(run.effort), row_flag(row, "fast"), row_whole(row, "context"), profiles=Some(json_profiles(run.profiles))).is_ok()
+  let key = text_column(row, "key")
+  let keep_ctx = run.runtime == text_column(row, "runtime") && run.model == optional(text_column(row, "model"))
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = station_store::set_session_runtime(t, key, run.runtime, run.profile, run.pinned, run.model, json_opt_text(run.effort), row_flag(row, "fast"), if keep_ctx { row_whole(row, "context") } else { None }, profiles=Some(json_profiles(run.profiles)))?
+    if !keep_ctx { let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1", [base_codec::json_str(key)])? }
+    Ok(())
+  }).is_ok()
 }
 
 /// A connect's bind as a CMFT dispatch reads it (`cmftBindOf`): its accounts sorted, each once.

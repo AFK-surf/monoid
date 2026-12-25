@@ -197,9 +197,9 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   let mut connects_count = 0
   match connects {
     Some(cv) => {
-      connects_count = cv.items.length()
-      for x in cv.items {
-        if x.connect is Some(c) && c.presence == "error" {
+      connects_count = cv.items.items.length()
+      for x in cv.items.items {
+        if x.connect.presence == "error" {
           failing += 1
         }
       }
@@ -679,11 +679,10 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let a : Array[(String, String, settings::Route, String)] = []
       match sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value) {
         Some(cv) => {
-          for x in cv.items {
-            if x.connect is Some(c) {
-              if x.station != "" && c.id != "" && c.name != "" {
-                a.push(("cn/" + x.station + "/" + c.id, c.name, .Connect(x.station, c.id), c.kind + " 连接 机器人 connect bot"))
-              }
+          for x in cv.items.items {
+            let c = x.connect
+            if x.station != "" && c.id != "" && c.name != "" {
+              a.push(("cn/" + x.station + "/" + c.id, c.name, .Connect(x.station, c.id), c.kind + " 连接 机器人 connect bot"))
             }
           }
         }
