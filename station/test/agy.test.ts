@@ -1634,7 +1634,7 @@ test("queued agy takeover steers resolve true only once written and resolve fals
     await s.dispose();
   }
 
-  // 4. Turn ends before steering drains (active prompt finishes first, then superseded finishes): resolves false and never writes steer-second.
+  // 4. Turn ends immediately while steering is still non-empty (JSON-RPC error reply on active prompt): resolves false and never writes steer-second.
   {
     const run = setup();
     const w = waiter();
@@ -1647,11 +1647,35 @@ test("queued agy takeover steers resolve true only once written and resolve fals
     assert.equal(await s.steer("steer-slow-ack"), true);
     await slowAckSeen;
     const queued = s.steer("steer-second");
-    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-held" }));
-    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/ack-superseded" }));
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/fail-held" }));
     await done;
     assert.equal(await queued, false, "turnEnded before flush must resolve queued takeover false");
+    assert.equal(ended(run.events)[0]?.outcome.kind, "failed");
     assert.deepEqual(rpc(run.dump).filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack"]);
+    await s.dispose();
+  }
+
+  // 5. Out-of-order owner reply promotes the superseded prompt back to owner (turn stays busy with steering=[]): queued steer-second flushes and resolves true.
+  {
+    const run = setup();
+    const w = waiter();
+    const started = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+    const slowAckSeen = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+    const steerSecondDelta = w.seen((e) => e.type === "live" && e.event.kind === "delta" && typeof e.event.text === "string" && e.event.text.includes("steer-second"));
+    const done = w.seen((e) => e.type === "turnEnded");
+    const s = await run.driver.open({ ...run.options, model: "gemini-3.1-pro" }, (e) => w.push(run.events, e));
+    await s.prompt("hold");
+    await started;
+    assert.equal(await s.steer("steer-slow-ack"), true);
+    await slowAckSeen;
+    const queued = s.steer("steer-second");
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-held" }));
+    assert.equal(await queued, true, "out-of-order owner reply clears steering while turn stays busy and flushes queued takeover");
+    await steerSecondDelta;
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/ack-superseded" }));
+    await done;
+    assert.deepEqual(ended(run.events)[0], { type: "turnEnded", outcome: { kind: "completed" } });
+    assert.deepEqual(rpc(run.dump).filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack", "steer-second"]);
     await s.dispose();
   }
 });
