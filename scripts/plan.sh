@@ -93,6 +93,22 @@ linux_plan() {
   check_linux_bounded=$bounded
 }
 
+# Whether the change to .github/ reaches check-station or check-station-pr: an action they or the jobs they need use
+# (test/station-ci-plan.test.ts holds this list to the jobs), or what pipeline.yml says of those jobs, its two commits
+# compared. When they cannot be, it does. Their checkout leaves out every other file there but pion-station-main.yml,
+# which a test reads and its own workflow checks.
+station_ci() {
+  if has '^\.github/actions/(natives|node|pion-cas|setup|setup-native-linux)/'; then return 0; fi
+  if ! has '^\.github/workflows/pipeline\.yml$'; then return 1; fi
+  # (main itself runs neither job)
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ -n "${PLAN_SOURCE:-}" ]; then return 0; fi
+  if ! [[ ${range:-} =~ ^([0-9a-f]{40})\.\.([0-9a-f]{40})$ ]]; then return 0; fi
+  local dir=${_plan_check_sh%/*} verdict
+  # (the base's file is fetched here when the checkout left it out)
+  verdict=$(bash "$dir/with-timeout.sh" 20 ruby --disable-gems "$dir/pipeline-closure.rb" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}") || return 0
+  [ "$verdict" != same ]
+}
+
 decide() {
   # The agents' rules (AGENTS.md, CLAUDE.md) are built into nothing, and kept true by small changes of their own: one
   # deploys and releases nothing (the TypeScript core's AGENTS.md alone once put out the web, the admin and three apps'
@@ -197,7 +213,7 @@ decide() {
   # The app's Windows shell, prebuilt: fetched and its tests run (windows-natives), for a change to what it is made of.
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi
-  # Standalone workflows and actions that never affect launcher-windows, check-station, or check-mac.
+  # Standalone workflows and actions that never affect launcher-windows or check-mac.
   local standalone_wf='^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|release-link-cli\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)'
   # The screen's tests on Windows (launcher-windows: the screen's service pipe and view), for a change to the screen
   # or to CI's own files.
@@ -205,12 +221,14 @@ decide() {
   if has '^station/native/screen/' || has_but '^\.github/' "$standalone_wf"; then launcher_windows=true; fi
   # The station's tests (check-station: scripts/check.sh's station-tests, in slices on Linux runners): for a change to
   # what they read, as check.sh says it (its station_paths, read from there: said once), to the check itself, or to
-  # CI's own files (which make every check run whole: pipeline.yml).
+  # what CI runs them with (station_ci).
   station_tests=false
   station_tests_pr=false
   station_paths=$_plan_station_paths
   station_paths_but=$_plan_station_paths_but
-  if has_but "$station_paths" "$station_paths_but" || has '^scripts/check\.sh$' || has_but '^\.github/' "$standalone_wf"; then station_tests=true; fi
+  local station_ci_changed=false
+  if station_ci; then station_ci_changed=true; fi
+  if [ "$station_ci_changed" = true ] || has_but "$station_paths" "$station_paths_but" || has '^scripts/check\.sh$'; then station_tests=true; fi
   # The Pion core's scale gate (pipeline.yml's pion-scale-gate, a branch's alone: on main its corpus is made by
   # scale-corpus.yml): for a change to the Pion core or what it is built on, to the gate's own files and the rig its
   # corpus is made by (test/scale, by the Pion core alone), or to how it runs.
@@ -348,7 +366,7 @@ decide() {
     station_win_arm64_tests=false
     win_installer_test=false
     if [ "$station_tests" = true ]; then
-      if has '^(scripts/(check\.sh|station-slice\.sh|scale-gate\.ts)|station/test/(run-files|setup-env)\.mjs)$' || has_but '^\.github/' "$standalone_wf"; then
+      if has '^(scripts/(check\.sh|station-slice\.sh|scale-gate\.ts)|station/test/(run-files|setup-env)\.mjs)$' || [ "$station_ci_changed" = true ]; then
         station_tests=true
         station_tests_pr=false
       else
