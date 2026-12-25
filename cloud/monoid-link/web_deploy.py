@@ -8,7 +8,8 @@ builds it in a job without secrets, and deploys it in one that has the Cloudflar
   size and SHA-256 of every file. The same commit gives the same manifest, so the manifest's own SHA-256 says which build
   somebody tried.
 - `deploy` takes only what the manifest names, under the names allowed here, and writes the Wrangler config from CONFIG.
-  The source chooses no Worker, host, binding or log: `check-source` stops the build when its config is not CONFIG.
+  The source chooses no Worker, host, binding or log: `check-source` stops the build when its config is not CONFIG. It
+  does not loosen its page either: PAGE_HEADERS are the deployed ones, word for word.
 - After a deployment every file is read back and compared with the bundle. The page holds people's keys, so whatever
   is added to it on the way (Cloudflare can rewrite a page of a zone) would read their chats.
 """
@@ -21,6 +22,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -65,11 +67,25 @@ CONFIG: dict[str, Any] = {
 # Keys that only a deployment needs: the source may leave them out.
 ONLY_HERE = {"workers_dev", "preview_urls", "no_bundle"}
 
+# What the source's Worker says with each page. Code from elsewhere on it would read people's chats.
+PAGE_HEADERS = {
+    "content-security-policy": (
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; "
+        f"connect-src 'self' wss://{HOST}; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; "
+        "base-uri 'self'; frame-ancestors 'none'"
+    ),
+    "strict-transport-security": "max-age=31536000",
+    # The secret of a link is after `#`, which no browser sends. The rest of the address stays here too.
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+}
+
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 # No name starts with `.` or `_`: Wrangler gives such files of a site a meaning (`.assetsignore`, `_redirects`,
-# `_worker.js`). `_headers` is the one that this site has.
-_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+# `_worker.js`). `_headers` is the one that this site has. None ends with `.`, which some systems leave out.
+_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?"
 FILE_RE = re.compile(rf"worker/index\.js|site/_headers|site/(?:{_NAME}/)*{_NAME}")
 NEEDED = {"worker/index.js", "site/index.html", "site/join.html"}
 
@@ -117,6 +133,13 @@ def pack(dist: Path, worker: Path, commit: str, out: Path) -> Bundle:
     return read_bundle(out)
 
 
+def unpacked(data: bytes) -> bytes:
+    """What a browser makes of a `.br` file, or nothing (Python has no Brotli, and Node is here for Wrangler)."""
+    script = 'process.stdout.write(require("zlib").brotliDecompressSync(require("fs").readFileSync(0)))'
+    env = {"PATH": os.environ.get("PATH", "")}
+    return subprocess.run(["node", "-e", script], input=data, env=env, capture_output=True, check=False).stdout
+
+
 def read_bundle(root: Path, expected_manifest: str = "") -> Bundle:
     files = files_under(root)
     raw = files.pop("manifest.json", None)
@@ -133,6 +156,8 @@ def read_bundle(root: Path, expected_manifest: str = "") -> Bundle:
         fail(f"the manifest and the bundle do not name the same files: {sorted(set(named) ^ set(files))}")
     if not NEEDED <= set(files):
         fail(f"missing from the bundle: {sorted(NEEDED - set(files))}")
+    if len({rel.lower() for rel in files}) != len(files):
+        fail("two names in the bundle differ only in case")
     for rel, data in files.items():
         if not FILE_RE.fullmatch(rel):
             fail(f"a file of this name is not deployed: {rel}")
@@ -140,6 +165,12 @@ def read_bundle(root: Path, expected_manifest: str = "") -> Bundle:
             fail(f"an empty file: {rel}")
         if not shared.strict_equal(named[rel], {"bytes": len(data), "sha256": sha256(data)}):
             fail(f"not what the manifest says: {rel}")
+        # Browsers get the packed file, and people read the plain one.
+        if rel.endswith(".br") and unpacked(data) != files.get(rel.removesuffix(".br")):
+            fail(f"not the plain file, packed: {rel}")
+    for name, value in PAGE_HEADERS.items():
+        if value.encode() not in files["worker/index.js"]:
+            fail(f"the Worker does not say {name}: {value}")
     return Bundle(commit, sha256(raw), files)
 
 
@@ -174,14 +205,18 @@ def deploy(bundle: Bundle, *, dry_run: bool) -> None:
             token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
             config["account_id"] = shared.cf_account_id(token)
             env |= {"CLOUDFLARE_API_TOKEN": token, "CLOUDFLARE_ACCOUNT_ID": config["account_id"]}
-            until_right([server_is_up], seconds=0)
+            until_right([server_is_up], seconds=0, now="Nothing was deployed.")
         (stage / "wrangler.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         print(shared.run_wrangler(args, cwd=stage, env=env), flush=True)
     if not dry_run:
         # timer: a new name takes some seconds to be in DNS, and a resolver asked before that says for half an hour that
         # there is none. So nothing here asks for monoid.link until then.
         time.sleep(NAME_SECONDS)
-        until_right([server_is_up, *site_checks(bundle.files)], seconds=READY_SECONDS)
+        until_right(
+            [server_is_up, *site_checks(bundle.files)],
+            seconds=READY_SECONDS,
+            now="The new version is online all the same. To go back, deploy the commit that was there before.",
+        )
 
 
 class Wrong(Exception):
@@ -206,20 +241,20 @@ def get(url: str, encoding: str = "identity") -> tuple[int, http.client.HTTPMess
         return answer.status, answer.headers, answer.read()
 
 
-def until_right(checks: list[Callable[[], None]], *, seconds: float) -> None:
-    """Runs each check until it passes. A new host has no certificate for some minutes, and a new version takes some
-    seconds to reach every place, so all checks together have `seconds` for that."""
+def until_right(checks: list[Callable[[], None]], *, seconds: float, now: str) -> None:
+    """Runs all checks, from the first one again after each wrong answer, until they pass in one go. For `seconds`: a new
+    host has no certificate for some minutes, and while a new version spreads, the old one answers now and then."""
     deadline = time.monotonic() + seconds
-    for check in checks:
-        while True:
-            try:
+    while True:
+        try:
+            for check in checks:
                 check()
-                break
-            except (Wrong, OSError, http.client.HTTPException) as err:
-                if time.monotonic() >= deadline:
-                    fail(f"{err}. To go back, deploy the commit that was there before.")
-                # timer: Cloudflare does not say when a host or a version has reached every place
-                time.sleep(RETRY_SECONDS)
+            return
+        except (Wrong, OSError, http.client.HTTPException) as err:
+            if time.monotonic() >= deadline:
+                fail(f"{err}. {now}")
+        # timer: Cloudflare does not say when a host or a version has reached every place
+        time.sleep(RETRY_SECONDS)
 
 
 def server_is_up() -> None:
@@ -247,28 +282,6 @@ ANSWERS = (
     ("/SKILL.md", 404),
 )
 
-PAGE_HEADERS = {
-    # The secret of a link is after `#`, which no browser sends. The rest of the address stays here too.
-    "referrer-policy": "no-referrer",
-    "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
-}
-CSP_HAS = ("default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "object-src 'none'", "frame-ancestors 'none'")
-CSP_HAS_NOT = ("'unsafe-inline'", "'unsafe-eval'", "http:", "https:", "*")
-
-
-def check_page_headers(path: str, headers: http.client.HTTPMessage) -> None:
-    for name, value in PAGE_HEADERS.items():
-        if headers.get(name) != value:
-            raise Wrong(f"{path} has {name}: {headers.get(name)}, not {value}")
-    age = re.search(r"max-age=(\d+)", headers.get("strict-transport-security", ""))
-    if not age or int(age.group(1)) < 180 * 86400:
-        raise Wrong(f"{path} does not keep browsers on https for half a year")
-    policy = headers.get("content-security-policy", "")
-    directives = [part.strip() for part in policy.split(";")]
-    if any(part not in directives for part in CSP_HAS) or any(part in policy for part in CSP_HAS_NOT):
-        raise Wrong(f"{path} has a content-security-policy that is too weak: {policy}")
-
 
 def site_checks(files: dict[str, bytes]) -> list[Callable[[], None]]:
     def answers(path: str, expected: int) -> Callable[[], None]:
@@ -288,7 +301,9 @@ def site_checks(files: dict[str, bytes]) -> list[Callable[[], None]]:
             if status != 200 or got != encoding or body != data:
                 raise Wrong(f"{path} ({encoding}) answered {status} with {len(body)} bytes ({got}) that are not {rel}")
             if rel in ("index.html", "join.html"):
-                check_page_headers(path, headers)
+                for name, value in PAGE_HEADERS.items():
+                    if headers.get_all(name) != [value]:
+                        raise Wrong(f"{path} has {name}: {headers.get_all(name)}, not {value}")
 
         return check
 

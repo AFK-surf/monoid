@@ -19,40 +19,31 @@ SPEC.loader.exec_module(web)
 
 COMMIT = "a" * 40
 ACCOUNT = "0" * 32
-WORKER = b"export default { fetch: (request, env) => env.ASSETS.fetch(request) };\n"
+WORKER = f"const HEADERS = {json.dumps(web.PAGE_HEADERS)};\nexport default {{}};\n".encode()
+JS, JS_BR = "assets/0123abcd/host.js", "assets/0123abcd/host.js.br"
 DIST = {
     "index.html": b"<!doctype html><title>monoid.link</title>",
     "join.html": b"<!doctype html><title>join</title>",
     "_headers": b"/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n",
-    "assets/0123abcd/host.js": b"start();",
-    "assets/0123abcd/host.js.br": b"\x0b\x03\x80start();\x03",
-}
-PAGE_HEADERS = {
-    "referrer-policy": "no-referrer",
-    "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
-    "strict-transport-security": "max-age=31536000",
-    "content-security-policy": (
-        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://monoid.link; "
-        "object-src 'none'; frame-ancestors 'none'"
-    ),
+    JS: b"start();",
+    JS_BR: b"\x8b\x03\x80start();\x03",
 }
 
 
-def pack(root: Path, dist: dict[str, bytes] = DIST, commit: str = COMMIT):
+def pack(root: Path, dist: dict[str, bytes] = DIST, commit: str = COMMIT, worker: bytes = WORKER):
     source = root / "source"
     for rel, data in dist.items():
         (source / "dist" / rel).parent.mkdir(parents=True, exist_ok=True)
         (source / "dist" / rel).write_bytes(data)
-    (source / "index.js").write_bytes(WORKER)
+    (source / "index.js").write_bytes(worker)
     return web.pack(source / "dist", source / "index.js", commit, root / "bundle")
 
 
 class Site:
     """The site as it should answer, with some answers replaced."""
 
-    def __init__(self, files, **changed):
-        self.changed = changed
+    def __init__(self, files, changed=None):
+        self.changed = changed or {}
         self.asked = []
         self.asked_at = {}
         self.answers = {(web.SERVER_HEALTH, "identity"): (200, {}, b'{"ok":true}')}
@@ -61,7 +52,7 @@ class Site:
         for rel, data in files.items():
             if rel.startswith("site/") and rel != "site/_headers":
                 path, encoding = web.address(rel.removeprefix("site/"))
-                headers = dict(PAGE_HEADERS) if path in ("/", "/join") else {}
+                headers = dict(web.PAGE_HEADERS) if path in ("/", "/join") else {}
                 if encoding != "identity":
                     headers["content-encoding"] = encoding
                 self.answers[web.SITE + path, encoding] = (200, headers, data)
@@ -70,9 +61,9 @@ class Site:
     def get(self, url, encoding="identity"):
         self.asked.append(url)
         self.asked_at.setdefault(url, web.time.monotonic())
-        status, headers, body = self.changed.get("answers", {}).get((url, encoding)) or self.answers[url, encoding]
+        status, headers, body = self.changed.get((url, encoding)) or self.answers[url, encoding]
         message = Message()
-        for name, value in headers.items():
+        for name, value in headers.items() if isinstance(headers, dict) else headers:
             message[name] = value
         return status, message, body
 
@@ -103,8 +94,9 @@ class WebDeployTests(unittest.TestCase):
         other = pack(self.root / "four", {**DIST, "index.html": b"<!doctype html>"})
         self.assertNotEqual(first.manifest_sha256, other.manifest_sha256)
 
-    def test_a_build_with_a_file_that_wrangler_acts_on_is_refused(self):
-        for index, name in enumerate(("_redirects", "_worker.js", ".assetsignore", ".env", "assets/.x/host.js", "a b.js")):
+    def test_a_build_with_a_file_of_another_name_is_refused(self):
+        names = ("_redirects", "_worker.js", ".assetsignore", ".env", "assets/.x/host.js", "a b.js", "host.js.", "assets./a.js")
+        for index, name in enumerate(names):
             with self.subTest(name=name):
                 self.refused(lambda: pack(self.root / str(index), {**DIST, name: b"x"}), "a file of this name")
 
@@ -112,6 +104,25 @@ class WebDeployTests(unittest.TestCase):
         without = {rel: data for rel, data in DIST.items() if rel != "join.html"}
         self.refused(lambda: pack(self.root / "one", without), r"missing from the bundle: \['site/join.html'\]")
         self.refused(lambda: pack(self.root / "two", {**DIST, "index.html": b""}), "an empty file: site/index.html")
+
+    def test_what_a_browser_unpacks_is_the_plain_file(self):
+        packed = {
+            "other code": {**DIST, JS_BR: b"\x8b\x03\x80other();\x03"},
+            "nothing": {**DIST, JS_BR: b"\x3b"},
+            "not Brotli": {**DIST, JS_BR: DIST[JS]},
+            "cut": {**DIST, JS_BR: DIST[JS_BR][:-2]},
+            "no plain file": {rel: data for rel, data in DIST.items() if rel != JS},
+        }
+        for name, dist in packed.items():
+            with self.subTest(name=name):
+                self.refused(lambda: pack(self.root / name, dist), f"not the plain file, packed: site/{JS_BR}")
+
+    def test_names_that_differ_only_in_case_are_refused(self):
+        self.refused(lambda: pack(self.root, {**DIST, "assets/0123abcd/Host.js": DIST[JS]}), "differ only in case")
+
+    def test_a_worker_with_another_policy_is_refused(self):
+        loose = WORKER.replace(b"script-src 'self'", b"script-src 'self' https:")
+        self.refused(lambda: pack(self.root, worker=loose), "the Worker does not say content-security-policy")
 
     def test_a_bundle_that_changed_after_it_was_packed_is_refused(self):
         def changed(change, said):
@@ -220,48 +231,41 @@ class WebDeployTests(unittest.TestCase):
 
     def test_a_server_that_is_down_stops_the_deployment(self):
         bundle = pack(self.root)
-        site = Site(bundle.files, answers={(web.SERVER_HEALTH, "identity"): (503, {}, b"")})
+        site = Site(bundle.files, {(web.SERVER_HEALTH, "identity"): (503, {}, b"")})
         with mock.patch.object(web.shared, "run_wrangler") as wrangler:
             with mock.patch.object(web.shared, "cf_account_id", return_value=ACCOUNT), \
                     mock.patch.object(web, "get", side_effect=site.get):
-                self.refused(lambda: web.deploy(bundle, dry_run=False), "answered 503")
+                self.refused(lambda: web.deploy(bundle, dry_run=False), "answered 503.*Nothing was deployed")
             wrangler.assert_not_called()
 
-    def checked(self, bundle, answers):
-        with mock.patch.object(web, "get", side_effect=Site(bundle.files, answers=answers).get):
-            web.until_right(web.site_checks(bundle.files), seconds=web.READY_SECONDS)
+    def until_right(self, bundle, get):
+        with mock.patch.object(web, "get", side_effect=get):
+            web.until_right(web.site_checks(bundle.files), seconds=web.READY_SECONDS, now="It is online.")
 
     def test_each_wrong_answer_of_the_site_is_found(self):
         bundle = pack(self.root)
-        self.checked(bundle, {})
-        page, js = f"{web.SITE}/", f"{web.SITE}/assets/0123abcd/host.js"
-        body = DIST["index.html"]
-
-        def page_with(**headers):
-            said = {**PAGE_HEADERS, **{name.replace("_", "-"): value for name, value in headers.items()}}
-            return 200, {name: value for name, value in said.items() if value}, body
-
-        policy = PAGE_HEADERS["content-security-policy"]
+        self.until_right(bundle, Site(bundle.files).get)
+        page, js = f"{web.SITE}/", f"{web.SITE}/{JS}"
+        body, headers = DIST["index.html"], web.PAGE_HEADERS
         wrong = {
-            "script added": ((page, "identity"), (200, PAGE_HEADERS, body + b"<script src=//x></script>"), "/ .* are not index.html"),
+            "script added": ((page, "identity"), (200, headers, body + b"<script src=//x></script>"), "/ .* not index.html"),
             "old asset": ((js, "identity"), (200, {}, b"old();"), "host.js .* are not assets"),
-            "not compressed": ((js, "br"), (200, {}, DIST["assets/0123abcd/host.js"]), r"host.js \(br\)"),
-            "no referrer rule": ((page, "identity"), page_with(referrer_policy=None), "referrer-policy"),
-            "framed": ((page, "identity"), page_with(x_frame_options="SAMEORIGIN"), "x-frame-options"),
-            "http stays": ((page, "identity"), page_with(strict_transport_security="max-age=60"), "https for half a year"),
-            "no policy": ((page, "identity"), page_with(content_security_policy=None), "too weak"),
-            "inline": (
-                (page, "identity"),
-                page_with(content_security_policy=policy + "; style-src 'unsafe-inline'"),
-                "too weak",
-            ),
+            "not compressed": ((js, "br"), (200, {}, DIST[JS]), r"host.js \(br\)"),
             "commands": ((f"{web.SITE}/cli/", "identity"), (200, {}, b"#!/bin/sh"), "/cli/ answered 200, not 404"),
             "no server": ((f"{web.SITE}/healthz", "identity"), (404, {}, b""), "/healthz answered 404, not 200"),
             "plain http": (("http://monoid.link/join", "identity"), (200, {}, body), "not to https"),
         }
+        for name, value in headers.items():
+            sent = {
+                "without": {other: headers[other] for other in headers if other != name},
+                "longer": {**headers, name: f"{value}; more"},
+                "twice": [*headers.items(), (name, value)],
+            }
+            for how, answered in sent.items():
+                wrong[f"{name} {how}"] = ((page, "identity"), (200, answered, body), f"/ has {name}: ")
         for name, (asked, answer, said) in wrong.items():
             with self.subTest(name=name):
-                self.refused(lambda: self.checked(bundle, {asked: answer}), said)
+                self.refused(lambda: self.until_right(bundle, Site(bundle.files, {asked: answer}).get), f"{said}.*It is online")
 
     def test_a_new_host_has_five_minutes_in_all(self):
         bundle = pack(self.root)
@@ -272,15 +276,24 @@ class WebDeployTests(unittest.TestCase):
                 raise OSError("no certificate yet")
             return site.get(url, encoding)
 
-        with mock.patch.object(web, "get", side_effect=later):
-            web.until_right(web.site_checks(bundle.files), seconds=web.READY_SECONDS)
+        self.until_right(bundle, later)
         self.assertEqual(self.clock["now"], 290)
 
-        never = mock.Mock(side_effect=OSError("no certificate yet"))
-        with mock.patch.object(web, "get", never):
-            checks = web.site_checks(bundle.files)
-            self.refused(lambda: web.until_right(checks, seconds=web.READY_SECONDS), "no certificate yet")
+        never = OSError("no certificate yet")
+        self.refused(lambda: self.until_right(bundle, never), "no certificate yet")
         self.assertEqual(self.clock["now"], 290 + 300)
+
+    def test_the_site_is_right_when_everything_is_right_in_one_go(self):
+        bundle = pack(self.root)
+        site = Site(bundle.files)
+        first, last = web.SITE + web.ANSWERS[0][0], "http://monoid.link/join"
+
+        def spreading(url, encoding="identity"):
+            answer = site.get(url, encoding)
+            return (404, {}, b"") if url == last and site.asked.count(last) == 1 else answer
+
+        self.until_right(bundle, spreading)
+        self.assertEqual((site.asked.count(first), site.asked.count(last)), (2, 2))
 
 
 if __name__ == "__main__":
