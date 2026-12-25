@@ -187,53 +187,96 @@ test("cloud_inputs selects only cloud-consumed i18n files", () => {
   assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/en/web-pages.json"), false);
 });
 
-test("a commit's check keeps its steps' git from the repository committed to", () => {
-  const unset = check.match(/^unset GIT_DIR .*$/m)![0];
-  const step = check.match(/^step\(\) \{\n[\s\S]*?^\}\n/m)![0];
-  const prep = check.match(/^prep\(\) \{\n[\s\S]*?^\}\n/m)![0];
-  const timersAt = check.indexOf('    case "$mode" in\n      commit) git diff --cached -U0 "$against" --');
-  const timers = check.slice(timersAt, check.indexOf("\n  fi", timersAt));
-  assert.ok(timersAt > 0 && timers.includes("scripts/timers.ts"));
+// check.sh whole, run by a real commit's hook in a worktree of a throwaway repository. What it starts is stood in for:
+// `node` notes what git tells it there, and a test does what tests do, a repository of its own; one check is the real one.
+test("a commit's check reads what is committed, and its tests' git stays out of the repository", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-hook-"));
   try {
-    const main = join(dir, "main"), wt = join(dir, "wt"), tmp = join(dir, "tmp");
+    // (a quote in the path: the index's is handed on whole)
+    const main = join(dir, "it's"), wt = join(dir, "it's too"), bin = join(dir, "bin"), log = join(dir, "log");
+    const env = { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}`, STILLFAIL_CHECK_PART: "", STILLFAIL_NO_PREP: "" };
     const git = (cwd: string, ...a: string[]) =>
-      execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-    mkdirSync(join(main, "station/src"), { recursive: true });
-    mkdirSync(join(main, "scripts"));
-    mkdirSync(tmp);
-    git(main, "init", "-q", "-b", "main");
-    writeFileSync(join(main, "station/src/a.ts"), "1\n");
-    writeFileSync(join(main, "scripts/timers.ts"), `console.log(require("node:child_process").execFileSync("git", ["show", ":station/src/a.ts"], { encoding: "utf8" }));`);
+      execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...a], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const put = (at: string, file: string, text: string) => { mkdirSync(dirname(join(at, file)), { recursive: true }); writeFileSync(join(at, file), text); };
+    const structure = "pion/client-core/scripts/check-structure.mjs", bounds = "pion/client-core/scripts/engine-bounds.mjs";
+    const engine = readFileSync(join(root, structure), "utf8");
+    const named = readFileSync(join(root, bounds), "utf8");
+    const bound = "pion/client-core/test/core-alloc-budget.txt";
+    assert.ok(named.includes(bound));
+    mkdirSync(bin);
+    mkdirSync(log);
+    writeFileSync(join(bin, "node"), `#!/bin/sh
+own=$(mktemp -d '${dir}/own.XXXXXX')
+case " $* " in
+  *" --test "*) (cd "$own" && git init -q && echo x > x && git add x && git -c user.name=t -c user.email=t@example.com commit -qm own); kind=test ;;
+  *) kind=run ;;
+esac
+{ echo "$*"; echo "dir=\${GIT_DIR-none} index=\${GIT_INDEX_FILE:+given}"; git show :station/src/a.ts; git ls-files station/src; } > '${log}'/$kind.$$
+case "$*" in *engine-bounds.mjs*--staged*) '${process.execPath}' "$@" ;; esac
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh\n{ echo "pnpm $*"; echo "dir=\${GIT_DIR-none} index=\${GIT_INDEX_FILE:+given}"; } > '${log}'/test.$$\n`, { mode: 0o755 });
+    for (const tool of ["python3", "cargo"]) writeFileSync(join(bin, tool), "#!/bin/sh\n", { mode: 0o755 });
+    git(dir, "init", "-q", "-b", "main", main);
+    put(main, "scripts/check.sh", check);
+    put(main, bounds, named);
+    put(main, structure, engine);
+    put(main, bound, "1\n");
+    put(main, "station/src/a.ts", "1\n");
+    put(main, "station/src/gone.ts", "1\n");
+    put(main, "station/test/a.test.ts", "1\n");
     git(main, "add", "-A");
     git(main, "commit", "-qm", "1");
     git(main, "worktree", "add", "-q", "-b", "topic", wt);
-    // What a test does with a repository of its own.
-    const own = `sh -c 'mkdir "$0" && cd "$0" && git init -q && echo x > x && git add x && git -c user.name=t -c user.email=t@example.com commit -qm own'`;
-    writeFileSync(join(main, ".git/hooks/pre-commit"), `#!/bin/sh
-set -eu
-${unset}
-mode=commit against=HEAD n=0 light="" tmp='${tmp}'
-record_root_tests() { :; }
-ready() { :; }
-parsed() { step "$@"; }
-${step}${prep}
-prep one ${own} '${join(dir, "prep")}'
-step two ${own} '${join(dir, "step")}'
-${timers}
-wait
-`, { mode: 0o755 });
-    // (`commit -a` names an index of its own, which alone holds the change)
-    writeFileSync(join(wt, "station/src/a.ts"), "2\n");
+    writeFileSync(join(main, ".git/hooks/pre-commit"), `#!/bin/sh\nsh scripts/check.sh commit > '${dir}/out' 2>&1 || echo "$?" > '${dir}/failed'\n`, { mode: 0o755 });
+    // `commit -a` names an index of its own: git's still lists the file taken away, and holds what was.
+    put(wt, "station/src/a.ts", "2\n");
+    rmSync(join(wt, "station/src/gone.ts"));
+    put(wt, "station/test/a.test.ts", "2\n");
+    put(wt, bound, "2\n");
+    put(wt, structure, engine.replace(/(const R25_ENGINE = \{[\s\S]*?sqlite: ")[^"]+"/, '$19.9.9"'));
     git(wt, "commit", "-qam", "2");
+
+    const out = readFileSync(join(dir, "out"), "utf8");
     assert.equal(git(main, "config", "core.bare"), "false");
     assert.equal(git(wt, "log", "--format=%s"), "2\n1");
-    assert.equal(git(wt, "ls-tree", "-r", "--name-only", "HEAD"), "scripts/timers.ts\nstation/src/a.ts");
-    for (const d of ["prep", "step"]) assert.equal(git(join(dir, d), "log", "--format=%s"), "own", d);
-    assert.equal(readFileSync(join(tmp, "step.2.log"), "utf8").trim(), "2", "the timers' step reads what is staged");
+    assert.equal(git(wt, "show", "--name-status", "--format=", "HEAD"), `M\t${structure}\nM\t${bound}\nM\tstation/src/a.ts\nD\tstation/src/gone.ts\nM\tstation/test/a.test.ts`);
+    const runs = readdirSync(log).map((f) => ({ test: f.startsWith("test."), said: readFileSync(join(log, f), "utf8") }));
+    const of = (script: string) => runs.filter((r) => !r.test && r.said.split("\n")[0]!.includes(script));
+    for (const what of ["--test ", "pnpm install"]) assert.ok(runs.some((r) => r.test && r.said.includes(what)), out);
+    for (const r of runs) assert.match(r.said, r.test ? /\ndir=none index=\n/ : /\ndir=none index=/);
+    for (const script of ["agents-paths.ts", "orphan-tests.ts", "check-listeners.ts", "timers.ts", "test-sleeps.ts", "pion-station-gaps.ts", "features-check.ts"]) {
+      const [run, ...more] = of(script);
+      assert.ok(run && !more.length, `${script} once: ${out}`);
+      assert.match(run.said, /\ndir=none index=given\n2\nstation\/src\/a\.ts\n$/, script);
+    }
+    assert.match(out, /no bound moved beside another SQLite … FAILED/);
+    assert.match(of("engine-bounds.mjs --self-test")[0]!.said, /index=\n/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("each step that reads the index says so, and no test is given it", () => {
+  // What reads it with no need of the commit's: said here with why.
+  const without: Record<string, string> = {
+    "engine-bounds.mjs --self-test": "it reads a repository of its own",
+    "secret-scan-plan.py": "its self-test's repositories are its own",
+    "scripts/native.ts": "it runs tests and builds, which are not given the index",
+  };
+  const reads = /ls-files|--cached|--staged|git show :|"show",\s*(?:staged \? )?[`"]:/;
+  const isTest = /--test\b|test_\w+\.py|[-_]test\.\w+|test\.sh|unittest|pnpm test/;
+  const steps = check.replaceAll("\\\n", " ").split("\n").filter((l) => !/^\s*#/.test(l)).flatMap((l) => l.split(/(?=\b(?:step|parsed|remembered) (?:--inline )?")/).slice(1));
+  assert.ok(steps.length > 150, `${steps.length} steps read`);
+  let given = 0;
+  for (const s of steps) {
+    const says = /^\w+ (?:--inline )?"(?:[^"\\]|\\.)*"(?: after \w+)* index /.test(s);
+    if (says) given++;
+    if (isTest.test(s.replace(/^\w+ (?:--inline )?"(?:[^"\\]|\\.)*"/, ""))) { assert.ok(!says, `a test is given the commit's index: ${s}`); continue; }
+    if (Object.keys(without).some((w) => s.includes(w))) { assert.ok(!says, s); continue; }
+    const files = [...s.matchAll(/[\w./-]+\.(?:ts|mjs|js|py|sh)\b/g)].map((m) => join(root, m[0])).filter(existsSync);
+    if (reads.test(s) || files.some((f) => reads.test(readFileSync(f, "utf8")))) assert.ok(says, `say \`index\` before the command (or why not, here): ${s}`);
+  }
+  assert.ok(given >= 15, `${given} say index`);
 });
 
 // Exercise the actual selection, with dependencies and commands recorded instead of launched.
@@ -312,6 +355,7 @@ test("standalone root test/*.test.ts edits run only changed files without trigge
       if [ "$1" = --inline ]; then shift; fi
       _name=$1; shift
       while [ "$1" = after ]; do shift 2; done
+      if [ "$1" = index ]; then shift; fi
       if [ "$1" = heavy ]; then shift; fi
       record_root_tests "$@"
       echo "STEP:$_name:$*"
