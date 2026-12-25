@@ -136,8 +136,10 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
   let handed = codex_hand_over(account, state, run, io.write, on_log~)
   // (an idle one is ended: the next station would end one no turn is on as nobody's, hub.ts `endOrphans`)
   let left = handed.length() > 0
-  if left { link.leave(w) } else { let _ = link.close(w) }
+  // (seen to have ended, or its runner gone, which ends it)
+  let over = if left { link.leave(w); false } else { link.close(w) || wait_pid_exited(link.pid, 0L).is_ok() }
   codex_actor_cleanup(account, state, handed=handed, result=result)
+  if over { codex_strays_over(state) }
   (result, left)
 }
 
@@ -163,6 +165,7 @@ fn codex_spawned(w : World, data : String, account : AccountRunner, spec : stati
   if !left {
     let _ = proc::child_kill_tree(w, child)
     let _ = proc::child_wait(w, child)
+    codex_strays_over(state)
     forget_who(runners, id)
   }
   proc::child_close(w, child)

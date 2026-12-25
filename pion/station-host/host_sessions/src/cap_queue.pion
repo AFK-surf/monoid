@@ -826,7 +826,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
     if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
     let info = cap_restored_pause(db, key, text_column(row, "profile"), row)
     if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
-      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), station_drivers::RESUME_AFTER_RESTART, true, None, text_column(prev, "id")))
+      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), cut_off_words(db, key), true, None, text_column(prev, "id")))
     } else {
       if !wait_outcome_eligible(prev) || (!is_rate_limit_refill(prev) && text_column(prev, "declared") != "waiting") { continue }
       let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))

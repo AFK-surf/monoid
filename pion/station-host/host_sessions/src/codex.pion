@@ -978,7 +978,7 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
     let (k, v) = pair
     env.set(k, v)
   }
-  codex_actor_with_spawn(
+  let ended = codex_actor_with_spawn(
     fn(run : (AgentIo) -> Result[Unit, String]) -> Result[Unit, String] {
       host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: spec.cwd, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
         run(child_io(w, child, 50, account.stop))
@@ -989,6 +989,8 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
     first,
     on_log=fn(msg : String) -> Unit { io_eprintln(w, msg) },
   )
+  codex_strays_over(state)
+  ended
 }
 
 // Record the actual runner at launch, before the next turn's settings
