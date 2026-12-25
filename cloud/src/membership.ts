@@ -13,18 +13,21 @@ import type { Env } from "./env";
 export type MemberGiven = { at: number; ws: string[]; aud: string };
 /** What a presence socket is to be given, the latest asked (`gen`). */
 export type MemberWant = { gen: number; ws: string[]; aud: string };
-export type MemberAttachment = { station: string; member?: MemberGiven; memberWant?: MemberWant };
+export type MemberAttachment = { station: string; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant };
 
 /** A socket's token is given again once half its life has gone. */
 export const MEMBERSHIP_RENEW_MS = (MEMBERSHIP_TTL_SEC * 1000) / 2;
 
+const sameWorkspaces = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((w, i) => w === b[i]);
+
 /** Whether a socket is due a token at `now` whatever its state says: none given (one from before tokens too), half its
  * life gone, or one asked for that was not given (its signing failed or came back late). */
 export function membershipDue(att: MemberAttachment, now: number): boolean {
+  if (att.dropped) return false;
   const had = att.member;
   if (had === undefined || now - had.at >= MEMBERSHIP_RENEW_MS) return true;
   const want = att.memberWant;
-  return want !== undefined && (want.aud !== had.aud || want.ws.join(",") !== had.ws.join(","));
+  return want !== undefined && (want.aud !== had.aud || !sameWorkspaces(want.ws, had.ws));
 }
 
 /**
@@ -33,21 +36,23 @@ export function membershipDue(att: MemberAttachment, now: number): boolean {
  * it fail or late).
  */
 export async function giveMembership(env: Env, ws: WebSocket, frame: string | null, now: number, sign = membershipFrame): Promise<void> {
-  if (frame === null) return;
+  if (frame === null || ws.readyState !== WebSocket.OPEN) return;
   const workspaces = wholeWorkspacesOf(frame);
   if (workspaces === null) return;
   let aud: string;
   try {
-    aud = String((JSON.parse(frame) as { origin?: unknown }).origin ?? env.PUBLIC_ORIGIN);
+    const parsed = JSON.parse(frame) as { origin?: unknown } | null;
+    aud = typeof parsed?.origin === "string" && parsed.origin ? parsed.origin : env.PUBLIC_ORIGIN;
   } catch {
     return;
   }
-  const att = ws.deserializeAttachment() as MemberAttachment;
+  const att = ws.deserializeAttachment() as MemberAttachment | null;
+  if (!att || att.dropped) return;
   const had = att.member;
-  if (had !== undefined && had.aud === aud && had.ws.join(",") === workspaces.join(",") && now - had.at < MEMBERSHIP_RENEW_MS) {
+  if (had !== undefined && had.aud === aud && sameWorkspaces(had.ws, workspaces) && now - had.at < MEMBERSHIP_RENEW_MS) {
     // (the state back to what was given: a signing asked meanwhile for another list is dropped as it comes back)
     const want = att.memberWant;
-    if (want !== undefined && (want.aud !== aud || want.ws.join(",") !== workspaces.join(","))) ws.serializeAttachment({ ...att, memberWant: { gen: want.gen + 1, ws: workspaces, aud } } satisfies MemberAttachment);
+    if (want !== undefined && (want.aud !== aud || !sameWorkspaces(want.ws, workspaces))) ws.serializeAttachment({ ...att, memberWant: { gen: want.gen + 1, ws: workspaces, aud } } satisfies MemberAttachment);
     return;
   }
   const gen = (att.memberWant?.gen ?? 0) + 1;
@@ -60,12 +65,13 @@ export async function giveMembership(env: Env, ws: WebSocket, frame: string | nu
     return;
   }
   if (ws.readyState !== WebSocket.OPEN) return;
-  const now2 = ws.deserializeAttachment() as MemberAttachment;
-  if (now2.memberWant?.gen !== gen) return;
-  ws.serializeAttachment({ ...now2, member: { at: now, ws: workspaces, aud } } satisfies MemberAttachment);
+  const now2 = ws.deserializeAttachment() as MemberAttachment | null;
+  if (!now2 || now2.dropped || now2.memberWant?.gen !== gen) return;
   try {
     ws.send(token);
   } catch {
     // Closing already: it is given one as it connects again.
+    return;
   }
+  ws.serializeAttachment({ ...now2, member: { at: now, ws: workspaces, aud } } satisfies MemberAttachment);
 }

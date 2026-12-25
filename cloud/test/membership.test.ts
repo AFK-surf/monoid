@@ -157,6 +157,78 @@ test("a membership token goes by the state as it is now: a late signing never se
   assert.equal(MEMBERSHIP_TTL_SEC, 600, "ten minutes: the most a station cut off can show an old one");
 });
 
+test("giveMembership skips dropped or closed sockets and never records delivery when ws.send throws", async () => {
+  const env = { PUBLIC_ORIGIN: "https://cloud.example.test" } as unknown as Env;
+  const station = "b".repeat(64);
+  const frame = (...ws: string[]) => JSON.stringify({ type: "state", workspace: ws[0], origin: env.PUBLIC_ORIGIN, workspaces: ws.slice(1).map((w) => ({ workspace: w })) });
+  const sign = async (_e: Env, _aud: string, _st: string, ws: string[]) => JSON.stringify({ type: "membership", ws });
+  const at = 1_000_000_000_000;
+
+  const makeSocket = (opts: { readyState?: number; dropped?: boolean; failSend?: boolean } = {}) => {
+    let att: any = { station, ...(opts.dropped ? { dropped: true } : {}) };
+    const sent: string[] = [];
+    let failSend = opts.failSend === true;
+    const ws = {
+      readyState: opts.readyState ?? WebSocket.OPEN,
+      deserializeAttachment: () => att,
+      serializeAttachment: (v: unknown) => (att = structuredClone(v)),
+      send: (f: string) => {
+        if (failSend) throw new Error("socket send failed");
+        sent.push(f);
+      },
+    } as unknown as WebSocket;
+    return {
+      sent,
+      att: () => att,
+      markDropped: () => (att = { ...att, dropped: true }),
+      setFailSend: (v: boolean) => (failSend = v),
+      ws,
+    };
+  };
+
+  // 1. If ws.send throws, member must NOT be recorded as delivered and membershipDue must stay true.
+  const sFail = makeSocket();
+  await giveMembership(env, sFail.ws, frame("a", "b"), at, sign);
+  sFail.setFailSend(true);
+  await giveMembership(env, sFail.ws, frame("a"), at + 1000, sign);
+  assert.deepEqual(sFail.att().member.ws, ["a", "b"], "failed ws.send must not advance delivered member");
+  assert.deepEqual(sFail.att().memberWant.ws, ["a"]);
+  assert.equal(membershipDue(sFail.att(), at + 2000), true, "failed ws.send must keep membership due");
+
+  // 2. A socket marked dropped while sign() is pending (even if readyState is still OPEN) must not send or record member.
+  const sDropMid = makeSocket();
+  let release = () => {};
+  const pending = giveMembership(
+    env,
+    sDropMid.ws,
+    frame("a"),
+    at,
+    (e, aud, st, ws) => new Promise((resolve) => (release = () => resolve(sign(e, aud, st, ws)))),
+  );
+  sDropMid.markDropped();
+  release();
+  await pending;
+  assert.deepEqual(sDropMid.sent, [], "dropped socket must never receive a late membership frame");
+  assert.equal(sDropMid.att().member, undefined, "dropped socket must not record member after sign");
+
+  // 3. Already-dropped or non-OPEN sockets must skip signing and attachment writes, and membershipDue must be false when dropped.
+  let signCalls = 0;
+  const countingSign = async (e: Env, aud: string, st: string, ws: string[]) => {
+    signCalls++;
+    return sign(e, aud, st, ws);
+  };
+  const sDropped = makeSocket({ dropped: true });
+  assert.equal(membershipDue(sDropped.att(), at), false, "dropped socket is never due a membership token");
+  await giveMembership(env, sDropped.ws, frame("a"), at, countingSign);
+  assert.equal(signCalls, 0, "dropped socket must not trigger signing");
+  assert.equal(sDropped.att().memberWant, undefined, "dropped socket must not mutate memberWant");
+
+  const sClosing = makeSocket({ readyState: WebSocket.CLOSING });
+  await giveMembership(env, sClosing.ws, frame("a"), at, countingSign);
+  assert.equal(signCalls, 0, "closing socket must not trigger signing");
+  assert.equal(sClosing.att().memberWant, undefined, "closing socket must not mutate memberWant");
+});
+
 test("a station whose socket was given no token (one from before them) is given one at the heartbeat's check", async () => {
   const h = await harness();
   try {
