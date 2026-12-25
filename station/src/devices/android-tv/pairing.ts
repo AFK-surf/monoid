@@ -79,6 +79,8 @@ type Session = {
   pairedProtocols: AndroidTvProtocol[];
   credentials: AndroidTvCredentials;
   completed: boolean;
+  cancelled: boolean;
+  inFlight: Promise<unknown> | null;
   stopTtl: () => void;
 };
 
@@ -86,17 +88,31 @@ export class AndroidTvPairingManager {
   readonly #adapter: AndroidTvAdapter;
   readonly #ttlMs: number;
   readonly #sessions = new Map<string, Session>();
+  readonly #starting = new Map<string, Promise<unknown>>();
+  #closed = false;
 
   constructor(adapter: AndroidTvAdapter, opts?: { ttlMs?: number }) {
     this.#adapter = adapter;
     this.#ttlMs = opts?.ttlMs ?? DEFAULT_TTL_MS;
   }
 
+  #expiredError(): AndroidTvError {
+    return new AndroidTvError("invalid_pair_id", "pairing session not found or expired");
+  }
+
+  #isAlive(s: Session): boolean {
+    return !this.#closed && !s.cancelled && this.#sessions.get(s.pairId) === s;
+  }
+
   #scheduleTtl(s: Session): void {
     s.stopTtl();
+    s.stopTtl = () => {};
+    if (!this.#isAlive(s)) return;
     // timer: expire abandoned Android TV pairing session and close TLS pairing socket
     s.stopTtl = wall.after(this.#ttlMs, () => {
-      if (this.#sessions.get(s.pairId) !== s) return;
+      if (!this.#isAlive(s)) return;
+      s.cancelled = true;
+      s.stopTtl = () => {};
       this.#sessions.delete(s.pairId);
       const token = s.pairToken;
       s.pairToken = null;
@@ -107,8 +123,22 @@ export class AndroidTvPairingManager {
   }
 
   async start(input: AndroidTvPairStartInput): Promise<AndroidTvPairStepResponse> {
+    if (this.#closed) throw this.#expiredError();
     const identifier = input.identifier.trim();
     if (!identifier) throw new AndroidTvError("invalid_params", "identifier is required");
+    const deviceKey = `${input.ws}\0${identifier.toLowerCase()}`;
+    const prev = this.#starting.get(deviceKey) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.#startLocked(input, identifier));
+    this.#starting.set(deviceKey, run);
+    try {
+      return await run;
+    } finally {
+      if (this.#starting.get(deviceKey) === run) this.#starting.delete(deviceKey);
+    }
+  }
+
+  async #startLocked(input: AndroidTvPairStartInput, identifier: string): Promise<AndroidTvPairStepResponse> {
+    if (this.#closed) throw this.#expiredError();
     const protocols: AndroidTvProtocol[] = [];
     for (const p of input.protocols) {
       if (ANDROID_TV_PROTOCOLS.includes(p) && !protocols.includes(p)) protocols.push(p);
@@ -129,6 +159,8 @@ export class AndroidTvPairingManager {
         pairedProtocols: [],
         credentials: {},
         completed: true,
+        cancelled: false,
+        inFlight: null,
         stopTtl: () => {},
       };
       this.#sessions.set(pairId, s);
@@ -137,14 +169,24 @@ export class AndroidTvPairingManager {
     }
 
     const first = protocols[0]!;
-    const started = await this.#adapter.pairStart({
-      identifier,
-      ...(input.address ? { address: input.address } : {}),
-      protocol: first,
-      ...(input.pairPort !== undefined ? { pairPort: input.pairPort } : {}),
-      ...(input.adbPort !== undefined ? { adbPort: input.adbPort } : {}),
-      ...(input.adbMode !== undefined ? { adbMode: input.adbMode } : {}),
-    });
+    let started;
+    try {
+      started = await this.#adapter.pairStart({
+        identifier,
+        ...(input.address ? { address: input.address } : {}),
+        protocol: first,
+        ...(input.pairPort !== undefined ? { pairPort: input.pairPort } : {}),
+        ...(input.adbPort !== undefined ? { adbPort: input.adbPort } : {}),
+        ...(input.adbMode !== undefined ? { adbMode: input.adbMode } : {}),
+      });
+    } catch (err) {
+      if (this.#closed) throw this.#expiredError();
+      throw err;
+    }
+    if (this.#closed) {
+      await this.#adapter.pairCancel({ pairToken: started.pairToken }).catch(() => {});
+      throw this.#expiredError();
+    }
     const s: Session = {
       pairId,
       ws: input.ws,
@@ -162,6 +204,8 @@ export class AndroidTvPairingManager {
       pairedProtocols: [],
       credentials: {},
       completed: false,
+      cancelled: false,
+      inFlight: null,
       stopTtl: () => {},
     };
     this.#sessions.set(pairId, s);
@@ -186,9 +230,27 @@ export class AndroidTvPairingManager {
     opts: { pin?: string; skip?: boolean; pairPort?: number; adbPort?: number },
   ): Promise<AndroidTvPairStepResponse> {
     const s = this.#sessions.get(pairId);
-    if (s === undefined || s.ws !== ws) {
-      throw new AndroidTvError("invalid_pair_id", "pairing session not found or expired");
+    if (s === undefined || s.ws !== ws || !this.#isAlive(s)) {
+      throw this.#expiredError();
     }
+    const prev = s.inFlight ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.#finishLocked(s, opts));
+    s.inFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (s.inFlight === run) s.inFlight = null;
+    }
+  }
+
+  async #finishLocked(
+    s: Session,
+    opts: { pin?: string; skip?: boolean; pairPort?: number; adbPort?: number },
+  ): Promise<AndroidTvPairStepResponse> {
+    if (!this.#isAlive(s)) {
+      throw this.#expiredError();
+    }
+    const { pairId } = s;
     if (s.completed) {
       return {
         pairId,
@@ -207,55 +269,82 @@ export class AndroidTvPairingManager {
       if (token !== null) {
         await this.#adapter.pairCancel({ pairToken: token }).catch(() => {});
       }
+      if (!this.#isAlive(s)) throw this.#expiredError();
     } else {
       let activeToken = token;
       if (activeToken === null) {
-        const restarted = await this.#adapter.pairStart({
-          identifier: s.identifier,
-          ...(s.address ? { address: s.address } : {}),
-          protocol: currentProto,
-          ...(s.pairPort !== undefined ? { pairPort: s.pairPort } : {}),
-          ...(s.adbPort !== undefined ? { adbPort: s.adbPort } : {}),
-          ...(s.adbMode !== undefined ? { adbMode: s.adbMode } : {}),
-        });
+        let restarted;
+        try {
+          restarted = await this.#adapter.pairStart({
+            identifier: s.identifier,
+            ...(s.address ? { address: s.address } : {}),
+            protocol: currentProto,
+            ...(s.pairPort !== undefined ? { pairPort: s.pairPort } : {}),
+            ...(s.adbPort !== undefined ? { adbPort: s.adbPort } : {}),
+            ...(s.adbMode !== undefined ? { adbMode: s.adbMode } : {}),
+          });
+        } catch (err) {
+          if (!this.#isAlive(s)) throw this.#expiredError();
+          throw err;
+        }
+        if (!this.#isAlive(s)) {
+          await this.#adapter.pairCancel({ pairToken: restarted.pairToken }).catch(() => {});
+          throw this.#expiredError();
+        }
         activeToken = restarted.pairToken;
         s.pairToken = activeToken;
       }
       // Keep s.pairToken on retryable errors (invalid_pin, adb_unauthorized) so user can retry immediately.
+      let res;
       try {
-        const res = await this.#adapter.pairFinish({
+        res = await this.#adapter.pairFinish({
           pairToken: activeToken,
           ...(opts.pin !== undefined ? { pin: opts.pin } : {}),
           ...(opts.pairPort !== undefined ? { pairPort: opts.pairPort } : {}),
           ...(opts.adbPort !== undefined ? { adbPort: opts.adbPort } : {}),
         });
-        s.pairToken = null;
-        if (currentProto === "atv_remote") {
-          s.credentials.atv_remote = res.credentials as AndroidTvRemoteCredentials;
-        } else {
-          s.credentials.adb = res.credentials as AndroidTvAdbCredentials;
-        }
-        if (res.model && !s.model) s.model = res.model;
-        if (!s.pairedProtocols.includes(currentProto)) s.pairedProtocols.push(currentProto);
       } catch (err) {
+        if (!this.#isAlive(s)) {
+          if (s.pairToken === activeToken) s.pairToken = null;
+          throw this.#expiredError();
+        }
         if (!(err instanceof AndroidTvError && (err.code === "invalid_pin" || err.code === "adb_unauthorized"))) {
-          s.pairToken = null;
+          if (s.pairToken === activeToken) s.pairToken = null;
         }
         throw err;
       }
+      if (s.pairToken === activeToken) s.pairToken = null;
+      if (!this.#isAlive(s)) throw this.#expiredError();
+      if (currentProto === "atv_remote") {
+        s.credentials.atv_remote = res.credentials as AndroidTvRemoteCredentials;
+      } else {
+        s.credentials.adb = res.credentials as AndroidTvAdbCredentials;
+      }
+      if (res.model && !s.model) s.model = res.model;
+      if (!s.pairedProtocols.includes(currentProto)) s.pairedProtocols.push(currentProto);
     }
 
     s.index++;
     if (s.index < s.protocols.length) {
       const nextProto = s.protocols[s.index]!;
-      const started = await this.#adapter.pairStart({
-        identifier: s.identifier,
-        ...(s.address ? { address: s.address } : {}),
-        protocol: nextProto,
-        ...(s.pairPort !== undefined ? { pairPort: s.pairPort } : {}),
-        ...(s.adbPort !== undefined ? { adbPort: s.adbPort } : {}),
-        ...(s.adbMode !== undefined ? { adbMode: s.adbMode } : {}),
-      });
+      let started;
+      try {
+        started = await this.#adapter.pairStart({
+          identifier: s.identifier,
+          ...(s.address ? { address: s.address } : {}),
+          protocol: nextProto,
+          ...(s.pairPort !== undefined ? { pairPort: s.pairPort } : {}),
+          ...(s.adbPort !== undefined ? { adbPort: s.adbPort } : {}),
+          ...(s.adbMode !== undefined ? { adbMode: s.adbMode } : {}),
+        });
+      } catch (err) {
+        if (!this.#isAlive(s)) throw this.#expiredError();
+        throw err;
+      }
+      if (!this.#isAlive(s)) {
+        await this.#adapter.pairCancel({ pairToken: started.pairToken }).catch(() => {});
+        throw this.#expiredError();
+      }
       s.pairToken = started.pairToken;
       s.deviceProvidesPin = started.deviceProvidesPin;
       this.#scheduleTtl(s);
@@ -288,7 +377,9 @@ export class AndroidTvPairingManager {
   async cancel(ws: string, pairId: string): Promise<void> {
     const s = this.#sessions.get(pairId);
     if (s === undefined || s.ws !== ws) return;
+    s.cancelled = true;
     s.stopTtl();
+    s.stopTtl = () => {};
     this.#sessions.delete(pairId);
     const token = s.pairToken;
     s.pairToken = null;
@@ -299,7 +390,7 @@ export class AndroidTvPairingManager {
 
   peekCredentials(ws: string, pairId: string): CompletedAndroidTvPairing | null {
     const s = this.#sessions.get(pairId);
-    if (s === undefined || s.ws !== ws || !s.completed) return null;
+    if (s === undefined || s.ws !== ws || !this.#isAlive(s) || !s.completed) return null;
     return {
       identifier: s.identifier,
       ...(s.address ? { address: s.address } : {}),
@@ -312,19 +403,24 @@ export class AndroidTvPairingManager {
 
   consumeCredentials(ws: string, pairId: string): boolean {
     const s = this.#sessions.get(pairId);
-    if (s === undefined || s.ws !== ws || !s.completed) return false;
+    if (s === undefined || s.ws !== ws || !this.#isAlive(s) || !s.completed) return false;
+    s.cancelled = true;
     s.stopTtl();
+    s.stopTtl = () => {};
     this.#sessions.delete(pairId);
     s.credentials = {};
     return true;
   }
 
   async close(): Promise<void> {
+    this.#closed = true;
     const all = [...this.#sessions.values()];
     this.#sessions.clear();
     await Promise.all(
       all.map(async (s) => {
+        s.cancelled = true;
         s.stopTtl();
+        s.stopTtl = () => {};
         const token = s.pairToken;
         s.pairToken = null;
         if (token !== null) {

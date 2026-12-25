@@ -62,6 +62,8 @@ type Session = {
   pairedProtocols: AirPlayProtocol[];
   credentials: AirPlayCredentials;
   completed: boolean;
+  cancelled: boolean;
+  inFlight: Promise<unknown> | null;
   stopTtl: () => void;
 };
 
@@ -69,17 +71,31 @@ export class AirPlayPairingManager {
   readonly #adapter: AirPlayAdapter;
   readonly #ttlMs: number;
   readonly #sessions = new Map<string, Session>();
+  readonly #starting = new Map<string, Promise<unknown>>();
+  #closed = false;
 
   constructor(adapter: AirPlayAdapter, opts?: { ttlMs?: number }) {
     this.#adapter = adapter;
     this.#ttlMs = opts?.ttlMs ?? DEFAULT_TTL_MS;
   }
 
+  #expiredError(): AirPlayError {
+    return new AirPlayError("invalid_pair_id", "pairing session not found or expired");
+  }
+
+  #isAlive(s: Session): boolean {
+    return !this.#closed && !s.cancelled && this.#sessions.get(s.pairId) === s;
+  }
+
   #scheduleTtl(s: Session): void {
     s.stopTtl();
+    s.stopTtl = () => {};
+    if (!this.#isAlive(s)) return;
     // timer: expire abandoned airplay pairing session and dismiss on-screen TV PIN dialog
     s.stopTtl = wall.after(this.#ttlMs, () => {
-      if (this.#sessions.get(s.pairId) !== s) return;
+      if (!this.#isAlive(s)) return;
+      s.cancelled = true;
+      s.stopTtl = () => {};
       this.#sessions.delete(s.pairId);
       const token = s.pairToken;
       s.pairToken = null;
@@ -90,8 +106,22 @@ export class AirPlayPairingManager {
   }
 
   async start(input: PairStartInput): Promise<PairStepResponse> {
+    if (this.#closed) throw this.#expiredError();
     const identifier = input.identifier.trim();
     if (!identifier) throw new AirPlayError("invalid_params", "identifier is required");
+    const deviceKey = `${input.ws}\0${identifier.toLowerCase()}`;
+    const prev = this.#starting.get(deviceKey) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.#startLocked(input, identifier));
+    this.#starting.set(deviceKey, run);
+    try {
+      return await run;
+    } finally {
+      if (this.#starting.get(deviceKey) === run) this.#starting.delete(deviceKey);
+    }
+  }
+
+  async #startLocked(input: PairStartInput, identifier: string): Promise<PairStepResponse> {
+    if (this.#closed) throw this.#expiredError();
     const protocols: AirPlayProtocol[] = [];
     for (const p of input.protocols) {
       if (AIRPLAY_PROTOCOLS.includes(p) && !protocols.includes(p)) protocols.push(p);
@@ -112,6 +142,8 @@ export class AirPlayPairingManager {
         pairedProtocols: [],
         credentials: {},
         completed: true,
+        cancelled: false,
+        inFlight: null,
         stopTtl: () => {},
       };
       this.#sessions.set(pairId, s);
@@ -120,11 +152,21 @@ export class AirPlayPairingManager {
     }
 
     const first = protocols[0]!;
-    const started = await this.#adapter.pairStart({
-      identifier,
-      ...(input.address ? { address: input.address } : {}),
-      protocol: first,
-    });
+    let started;
+    try {
+      started = await this.#adapter.pairStart({
+        identifier,
+        ...(input.address ? { address: input.address } : {}),
+        protocol: first,
+      });
+    } catch (err) {
+      if (this.#closed) throw this.#expiredError();
+      throw err;
+    }
+    if (this.#closed) {
+      await this.#adapter.pairCancel({ pairToken: started.pairToken }).catch(() => {});
+      throw this.#expiredError();
+    }
     const s: Session = {
       pairId,
       ws: input.ws,
@@ -139,6 +181,8 @@ export class AirPlayPairingManager {
       pairedProtocols: [],
       credentials: {},
       completed: false,
+      cancelled: false,
+      inFlight: null,
       stopTtl: () => {},
     };
     this.#sessions.set(pairId, s);
@@ -156,9 +200,24 @@ export class AirPlayPairingManager {
 
   async finish(ws: string, pairId: string, opts: { pin?: string; skip?: boolean }): Promise<PairStepResponse> {
     const s = this.#sessions.get(pairId);
-    if (s === undefined || s.ws !== ws) {
-      throw new AirPlayError("invalid_pair_id", "pairing session not found or expired");
+    if (s === undefined || s.ws !== ws || !this.#isAlive(s)) {
+      throw this.#expiredError();
     }
+    const prev = s.inFlight ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.#finishLocked(s, opts));
+    s.inFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (s.inFlight === run) s.inFlight = null;
+    }
+  }
+
+  async #finishLocked(s: Session, opts: { pin?: string; skip?: boolean }): Promise<PairStepResponse> {
+    if (!this.#isAlive(s)) {
+      throw this.#expiredError();
+    }
+    const { pairId } = s;
     if (s.completed) {
       return { pairId, done: true, protocols: [...s.protocols], pairedProtocols: [...s.pairedProtocols] };
     }
@@ -171,22 +230,42 @@ export class AirPlayPairingManager {
       if (token !== null) {
         await this.#adapter.pairCancel({ pairToken: token }).catch(() => {});
       }
+      if (!this.#isAlive(s)) throw this.#expiredError();
     } else {
       let activeToken = token;
       if (activeToken === null) {
-        const restarted = await this.#adapter.pairStart({
-          identifier: s.identifier,
-          ...(s.address ? { address: s.address } : {}),
-          protocol: currentProto,
-        });
+        let restarted;
+        try {
+          restarted = await this.#adapter.pairStart({
+            identifier: s.identifier,
+            ...(s.address ? { address: s.address } : {}),
+            protocol: currentProto,
+          });
+        } catch (err) {
+          if (!this.#isAlive(s)) throw this.#expiredError();
+          throw err;
+        }
+        if (!this.#isAlive(s)) {
+          await this.#adapter.pairCancel({ pairToken: restarted.pairToken }).catch(() => {});
+          throw this.#expiredError();
+        }
         activeToken = restarted.pairToken;
         s.pairToken = activeToken;
       }
-      s.pairToken = null;
-      const res = await this.#adapter.pairFinish({
-        pairToken: activeToken,
-        ...(opts.pin !== undefined ? { pin: opts.pin } : {}),
-      });
+      // Keep s.pairToken set while pairFinish is in flight so cancel()/close()/TTL can abort it.
+      let res;
+      try {
+        res = await this.#adapter.pairFinish({
+          pairToken: activeToken,
+          ...(opts.pin !== undefined ? { pin: opts.pin } : {}),
+        });
+      } catch (err) {
+        if (s.pairToken === activeToken) s.pairToken = null;
+        if (!this.#isAlive(s)) throw this.#expiredError();
+        throw err;
+      }
+      if (s.pairToken === activeToken) s.pairToken = null;
+      if (!this.#isAlive(s)) throw this.#expiredError();
       s.credentials[currentProto] = res.credentials;
       if (!s.pairedProtocols.includes(currentProto)) s.pairedProtocols.push(currentProto);
     }
@@ -194,11 +273,21 @@ export class AirPlayPairingManager {
     s.index++;
     if (s.index < s.protocols.length) {
       const nextProto = s.protocols[s.index]!;
-      const started = await this.#adapter.pairStart({
-        identifier: s.identifier,
-        ...(s.address ? { address: s.address } : {}),
-        protocol: nextProto,
-      });
+      let started;
+      try {
+        started = await this.#adapter.pairStart({
+          identifier: s.identifier,
+          ...(s.address ? { address: s.address } : {}),
+          protocol: nextProto,
+        });
+      } catch (err) {
+        if (!this.#isAlive(s)) throw this.#expiredError();
+        throw err;
+      }
+      if (!this.#isAlive(s)) {
+        await this.#adapter.pairCancel({ pairToken: started.pairToken }).catch(() => {});
+        throw this.#expiredError();
+      }
       s.pairToken = started.pairToken;
       s.deviceProvidesPin = started.deviceProvidesPin;
       this.#scheduleTtl(s);
@@ -227,7 +316,9 @@ export class AirPlayPairingManager {
   async cancel(ws: string, pairId: string): Promise<void> {
     const s = this.#sessions.get(pairId);
     if (s === undefined || s.ws !== ws) return;
+    s.cancelled = true;
     s.stopTtl();
+    s.stopTtl = () => {};
     this.#sessions.delete(pairId);
     const token = s.pairToken;
     s.pairToken = null;
@@ -239,7 +330,7 @@ export class AirPlayPairingManager {
   /// Inspect a completed pairing session without consuming it (so validation retries keep the pairId).
   peekCredentials(ws: string, pairId: string): CompletedPairing | null {
     const s = this.#sessions.get(pairId);
-    if (s === undefined || s.ws !== ws || !s.completed) return null;
+    if (s === undefined || s.ws !== ws || !this.#isAlive(s) || !s.completed) return null;
     return {
       identifier: s.identifier,
       ...(s.address ? { address: s.address } : {}),
@@ -253,8 +344,10 @@ export class AirPlayPairingManager {
   /// Consume and wipe a completed pairing session after persistence succeeds.
   consumeCredentials(ws: string, pairId: string): boolean {
     const s = this.#sessions.get(pairId);
-    if (s === undefined || s.ws !== ws || !s.completed) return false;
+    if (s === undefined || s.ws !== ws || !this.#isAlive(s) || !s.completed) return false;
+    s.cancelled = true;
     s.stopTtl();
+    s.stopTtl = () => {};
     this.#sessions.delete(pairId);
     s.credentials = {};
     return true;
@@ -269,11 +362,14 @@ export class AirPlayPairingManager {
   }
 
   async close(): Promise<void> {
+    this.#closed = true;
     const all = [...this.#sessions.values()];
     this.#sessions.clear();
     await Promise.all(
       all.map(async (s) => {
+        s.cancelled = true;
         s.stopTtl();
+        s.stopTtl = () => {};
         const token = s.pairToken;
         s.pairToken = null;
         if (token !== null) {
