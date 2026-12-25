@@ -1661,6 +1661,10 @@ pub fn open_chat(r : ChatRef) -> Unit {
 
 ///|
 fn open_page_inner(p : Page, note_full : Bool) -> Unit {
+  if p == .Place("monoid-link") && monoid_link_windowed() {
+    monoid_link_window_open() |> ignore
+    return
+  }
   if window_front(p) {
     return
   }
@@ -1741,6 +1745,10 @@ pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, codec
 /// Page `p` opened from the page in view (a chat's link in a message): over it, back coming to it again, where the
 /// layout has it (Shell's `open_over`).
 pub fn open_page_over(p : Page) -> Unit {
+  if p == .Place("monoid-link") && monoid_link_windowed() {
+    monoid_link_window_open() |> ignore
+    return
+  }
   if window_front(p) {
     return
   }

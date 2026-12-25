@@ -91,6 +91,7 @@ fn spp_answering(fails : Option[link_ui::AiTrouble], makes : Bool) -> Unit {
         room_statuses: None,
         ai_sessions: None,
         window_keys: None,
+        own_window: None,
         language: fn() { "zh" },
       }
       signals::untracked(fn() { link_ui::mount_link_plugin(parent, hosted_in(host, src, frame), worker, is_mobile=frame.is_mobile, initial_dark=sf::theme().dark, initial_snapshot=link_ui::demo_mobile_snapshot()) })
@@ -101,6 +102,8 @@ fn spp_answering(fails : Option[link_ui::AiTrouble], makes : Bool) -> Unit {
     active_runtimes: fn() { 0 },
     link_waits: fn() { () },
     reports_allowed: fn(_) { () },
+    window_made: fn(_wid) { () },
+    window_keys_middle: fn() { 36.0 },
   })
 }
 

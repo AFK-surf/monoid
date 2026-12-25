@@ -1300,6 +1300,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       ("", "", "")
     }
   }, fn(snap) {
+    // (another's, or nobody's: the last one's window closed first, nothing of theirs left in view)
+    if link_as.v != "" && snap.0 != link_as.v { sfbase::monoid_link_window_close() }
     link_as.v = snap.0
     if sfbase::monoid_link_available() {
       sfbase::monoid_link_account_changed(snap.0, snap.1, snap.2)
@@ -1857,6 +1859,7 @@ fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::
         .Waiting => Some((sfbase::Page::Chat(r), 1))
         .Denied => Some((sfbase::Page::Chat(r), 2))
       }
+      Some(.Place("monoid-link")) if sfbase::monoid_link_available() => Some((.Place("monoid-link"), 0))
       _ => None
     }
   }, fn(q, shown) {
@@ -1922,6 +1925,8 @@ fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::
         })
         |> ignore
       }
+      // (monoid.link: its page is the window's whole, its own row at the top in line with the window's buttons)
+      Some((.Place("monoid-link"), _)) => sfbase::monoid_link_mount_node(q, src, false, window=wid)
       // (a page of the open web: its bar the window's top row, its 移回主窗口 at its end (the window's own buttons' where
       // they are the app's: lone_dock); the window's title its page's, as the page says it: sfpages' web_page_node)
       Some((.WebPage(at), _)) => sfpages::web_page_node(q, at, sfpages::WebPageIn::Lone, fn() { "" }, fn() { lone_closed(q) }, fn() { ui::system_bars().top })
@@ -1977,6 +1982,8 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     // faces and lines its words are set in are the run's, told by the first window's (app_looks_told's `words_set`))
     app_looks_told(root, src, words_set=false)
     sfbase::lone_page.v = sfbase::window_here_page(wid)
+    // (monoid.link's own, its page saying where the window's buttons stand)
+    let of_link = sfbase::lone_page.v == Some(.Place("monoid-link"))
     // (the library's words and their language as the first window's tree says them: app_tree's)
     sf::set_words(sfbase::fill)
     root.reacts(fn() {
@@ -2047,7 +2054,11 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       // (its own buttons, a Mac's, on the look's line: as the first window's frame has them, pane_view)
       // (said of this window by its id, whichever window is in place as the look changes: a window over all (a notice
       // kept on top) never moves the first's, nor is this one's left where the look moved it)
-      ui::window_buttons_down_for(wid, sfdesk::window_buttons_base(), 0.0)
+      if of_link {
+        sfbase::monoid_link_window_made(wid)
+      } else {
+        ui::window_buttons_down_for(wid, sfdesk::window_buttons_base(), 0.0)
+      }
       v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(v) }), loc="src/sfapp/app.pion@stillfail") |> ignore
       sfnoel::recap_register_backdrop_node(v)
       lone_tree(v, src)
@@ -2071,7 +2082,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src, toast_tall.get()) } }, tall=toast_tall) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
-    sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
+    sf::window_keys_node(root, line=fn() { if of_link { .At(sfbase::monoid_link_window_keys_middle()) } else { .Bar } }, dark=fn() {
       if sfbase::preview_video_dark(root) || sfnoel::noel_open() || sfnoel::recap_open() {
         true
       } else if sfbase::preview_open() {
