@@ -971,19 +971,18 @@ test("the Windows installer renames what it just filled again when a program the
     const result = await runSharedPs(powershell!, { command: `
 $ErrorActionPreference = 'Stop'
 ${fn}
-$script:now = [DateTime]'2026-01-01'; $script:tries = 0; $script:open = 3; $script:there = $true
+$script:now = [DateTime]'2026-01-01'; $script:tries = 0; $script:open = 3; $script:there = @('a.part')
 function Get-Date { $script:now }
 function Start-Sleep { param([int]$Milliseconds) $script:now = $script:now.AddMilliseconds($Milliseconds) }
-function Test-Path { param($LiteralPath) $script:there }
+function Test-Path { param($LiteralPath) $LiteralPath -in $script:there }
 function Move-Item { [CmdletBinding()] param($LiteralPath, $Destination) $script:tries++; if ($script:tries -le $script:open) { throw (New-Object IO.IOException 'in use') } }
 MoveNew 'a.part' 'a'
 "moved at $($script:tries)"
 $script:tries = 0; $script:open = 1000000
 try { MoveNew 'a.part' 'a'; 'moved' } catch { "refused: $($_.Exception.Message), $($script:tries -gt 10), $(($script:now - [DateTime]'2026-01-01').TotalSeconds -lt 20)" }
-$script:tries = 0; $script:there = $false
-try { MoveNew 'a.part' 'a'; 'moved' } catch { "gone at $($script:tries)" }
+foreach ($there in @(), @('a.part', 'a')) { $script:tries = 0; $script:there = $there; try { MoveNew 'a.part' 'a'; 'moved' } catch { "left at $($script:tries)" } }
 ` });
-    assert.deepEqual(result.stdout.trim().split(/\r?\n/), ["moved at 4", "refused: in use, True, True", "gone at 1"], result.stderr);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), ["moved at 4", "refused: in use, True, True", "left at 1", "left at 1"], result.stderr);
   }
 });
 

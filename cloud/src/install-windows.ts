@@ -640,12 +640,13 @@ try { $arch = (Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\
 if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE; if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 } }
 if ($env:STILLFAIL_ARCH) { $arch = $env:STILLFAIL_ARCH }
 # A directory just filled, renamed. Windows refuses while a program in it is open, as one just run or being scanned for
-# viruses is for a moment: tried again for 15 s.
+# viruses is for a moment: tried again for 15 s. Never onto what is there (a copy to another drive cut off half way): it
+# would be put inside.
 function MoveNew([string]$from, [string]$to) {
   $deadline = (Get-Date).AddSeconds(15)
   while ($true) {
     try { Move-Item -LiteralPath $from -Destination $to -ErrorAction Stop; return }
-    catch { if ((Get-Date) -ge $deadline -or -not (Test-Path -LiteralPath $from)) { throw }; Start-Sleep -Milliseconds 250 }
+    catch { if ((Get-Date) -ge $deadline -or -not (Test-Path -LiteralPath $from) -or (Test-Path -LiteralPath $to)) { throw }; Start-Sleep -Milliseconds 250 }
   }
 }
 # A station updating itself (STILLFAIL_RELEASE_SHA256: the build it chose, by the architecture it runs as) keeps the
