@@ -127,6 +127,17 @@ test("a notification's text is one line of at most 140 characters, made by its k
   assert.equal(line("x".repeat(140)), "x".repeat(140));
 });
 
+test("a message notice keeps a flag whole at the 140-code-point limit", () => {
+  const lead = "a".repeat(133);
+  const text = lead + "🇯🇵!";
+  assert.equal(noticeBody("message", text, undefined, "en"), text);
+  assert.equal(noticeBody("message", text, "Lee", "en"), "Lee: " + lead + "…");
+  const fits = "a".repeat(138) + "🇯🇵";
+  assert.equal(line(fits), fits);
+  assert.equal(line("a".repeat(137) + "🇯🇵!!"), "a".repeat(137) + "🇯🇵…");
+  assert.equal(line("a".repeat(138) + "e\u0301!"), "a".repeat(138) + "…");
+});
+
 test("a notification says what was said as plain words, Markdown's marks out, as a chat's row shows it", () => {
   assert.equal(noticeBody("done", "## 结论\n- 改成 `tsgo` 了，**快**很多\n- 看 [PR #12](https://github.com/a/b/pull/12)", "Claude"), "Claude: 结论 改成 tsgo 了，快很多 看 PR #12");
   assert.equal(noticeBody("message", "![](shot.png) https://x.dev/a", "Bob"), "Bob: [图片] [链接]");
