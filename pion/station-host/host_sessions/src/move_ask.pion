@@ -1,0 +1,113 @@
+// What a move asks of another station. In a turn (`PlaneInbox::in_turn`) a station found gone is asked nothing more
+// until it ends, every step toward it failing at once in the same words (move/station.ts `#asked`): else each chat of
+// a whole move would wait out a station that is down.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+enum MoveAsked {
+  Said(host_mesh::PeerReply)
+  // Not answered in time.
+  Late
+  // This station stops: nothing is known of the ask.
+  Leaving
+  // Found gone in this turn (its name).
+  Gone(String)
+}
+
+// `ask` in the turn of `plane`, asked again where the other's process stopped as it was asked, and once a turn a
+// station where its connection was gone (every request of a move is taken again as the same). `resend`: false for one
+// whose bytes were read as they went.
+fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method : String, ask : () -> MoveAsked, resend~ : Bool = true) -> MoveAsked {
+  let turn = match plane.turn { Some(t) => t; None => return ask() }
+  if let Some(name) = turn.gone_for(peer, method) { return MoveAsked::Gone(name) }
+  let gone = fn() -> MoveAsked {
+    let name = match station_of(plane, ws, peer) { Some(p) if p.1 != "" => p.1; _ => peer.slice(0, 12) }
+    turn.found_gone(peer, name)
+    MoveAsked::Gone(name)
+  }
+  let mut stopping_again = false
+  while true {
+    let end = ask()
+    match end {
+      Late => return gone()
+      Said(r) if r.result is Err(_) => {
+        if r.stopping {
+          if !resend || stopping_again { return end }
+          stopping_again = true
+          continue
+        }
+        if !r.unreached || r.result is Err("station mesh stopped") { return end }
+        if r.result is Err("peer request timed out") { return gone() }
+        if !turn.send_again(peer) { return gone() }
+        if !resend { return end }
+      }
+      _ => return end
+    }
+  }
+  MoveAsked::Leaving
+}
+
+fn gone_words(lang : host_upkeep::Words, name : String) -> String { move_words(lang, "station.move.gone", [("station", name)]) }
+
+fn ask_once(plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[String], stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> MoveAsked {
+  let queue = host_mesh::ReplyQueue::new(1)
+  let raw = match bytes { Some(b) => Some(b.to_bytes()); None => None }
+  let _ = plane.ask_to(Some(ws), peer, request, raw, host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
+  match queue.recv_until(stop, 75000L) {
+    Got(r) => MoveAsked::Said(r)
+    Closed | Stopped => MoveAsked::Leaving
+    Late => MoveAsked::Late
+  }
+}
+
+// What station `peer` answers `request`: a failure as `stop` is cancelled first, the ask having gone all the same.
+fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[String], stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, String] {
+  match ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked { ask_once(plane, ws, peer, request, bytes, stop=stop) }) {
+    Said(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { move_words(lang, "station.move.why.unanswered", []) } else { e }) }
+    Leaving => Err(move_words(lang, "station.move.why.stopping", []))
+    Late => Err(move_words(lang, "station.move.why.unanswered", []))
+    Gone(name) => Err(gone_words(lang, name))
+  }
+}
+
+// `ask_station` saying beside its failure whether the other station refused it (`true`: answered so, never taken
+// there), apart from one it may have taken but did not answer (unreached, not in time, stopping).
+fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, (String, Bool)] {
+  match ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked { ask_once(plane, ws, peer, request, None) }) {
+    Said(r) => match r.result {
+      Ok(a) => Ok(a.json())
+      Err(e) => if r.unreached || r.stopped || r.stopping { Err((if r.unreached { move_words(lang, "station.move.why.unanswered", []) } else { e }, false)) } else { Err((e, true)) }
+    }
+    Leaving => Err((move_words(lang, "station.move.why.stopping", []), false))
+    Late => Err((move_words(lang, "station.move.why.unanswered", []), false))
+    Gone(name) => Err((gone_words(lang, name), false))
+  }
+}
+
+// `ask_station` with the bytes of `file` after the request, read as they go (a hand-over's files): not answered, said
+// as a sending of files that did not go (handover.ts `carryUnanswered`).
+fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+  let mut sent = false
+  let end = ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked {
+    sent = true
+    MoveAsked::Said(plane.ask_file(Some(ws), peer, request, file))
+  }, resend=false)
+  if !sent { let _ = file.close() }
+  match end {
+    Said(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { move_words(lang, "station.move.why.carryUnanswered", []) } else { e }) }
+    Gone(_) | Late | Leaving => Err(move_words(lang, "station.move.why.carryUnanswered", []))
+  }
+}
+
+// A request asked of station `peer` in workspace `ws`, how it failed told apart: refused there, or not answered.
+fn ask_peer(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+  match ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked { ask_once(plane, ws, peer, request, None) }) {
+    Said(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { host_upkeep::PeerFail::Unreached(move_words(lang, "station.move.why.unanswered", [])) } else { host_upkeep::PeerFail::Refused(e) }) }
+    Leaving => Err(host_upkeep::PeerFail::Unreached(move_words(lang, "station.move.why.stopping", [])))
+    Late => Err(host_upkeep::PeerFail::Unreached(move_words(lang, "station.move.why.unanswered", [])))
+    Gone(name) => Err(host_upkeep::PeerFail::Unreached(gone_words(lang, name)))
+  }
+}

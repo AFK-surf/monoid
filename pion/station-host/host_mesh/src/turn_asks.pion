@@ -1,0 +1,50 @@
+// What a move's turn found of the stations it asks (move/station.ts `#gone`, `#suspect`, `#sentAgain`, `#dropAsked`):
+// carried by the `PlaneInbox` its asks go through, forgotten with the turn.
+
+struct TurnAskState {
+  // The stations found gone, by id: their names.
+  gone : Map[String, String]
+  // Those a request was sent to again, once a turn a station.
+  again : Map[String, Bool]
+  // Those found gone and asked to drop a hand-over all the same, once a turn a station.
+  dropped : Map[String, Bool]
+}
+
+pub struct TurnAsks {
+  state : Mutex[TurnAskState]
+}
+
+pub fn TurnAsks::new() -> TurnAsks {
+  TurnAsks::{ state: Mutex::new(TurnAskState::{ gone: Map::new(), again: Map::new(), dropped: Map::new() }) }
+}
+
+// This inbox for one turn's asks: a station found gone in it is asked nothing more until the turn ends.
+pub fn PlaneInbox::in_turn(self : PlaneInbox) -> PlaneInbox { PlaneInbox::{ ..self, turn: Some(TurnAsks::new()) } }
+
+// The name of `peer` where `method` is not to be asked of it: it was found gone. (What undoes a hand-over there is
+// asked once all the same: a station only slow to answer takes it.)
+pub fn TurnAsks::gone_for(self : TurnAsks, peer : String, method : String) -> Option[String] {
+  let mut out : Option[String] = None
+  self.state.with_lock(fn(s) {
+    out = s.gone.get(peer)
+    if out.is_some() && method == "handover.drop" && !s.dropped.contains(peer) {
+      s.dropped.set(peer, true)
+      out = None
+    }
+  })
+  out
+}
+
+// Whether a request that found no connection to `peer` may be sent again: once a turn a station.
+pub fn TurnAsks::send_again(self : TurnAsks, peer : String) -> Bool {
+  let mut first = false
+  self.state.with_lock(fn(s) {
+    first = !s.again.contains(peer)
+    s.again.set(peer, true)
+  })
+  first
+}
+
+pub fn TurnAsks::found_gone(self : TurnAsks, peer : String, name : String) -> Unit {
+  self.state.with_lock(fn(s) { s.gone.set(peer, name) })
+}

@@ -112,37 +112,6 @@ fn move_error(status : Int, why : String) -> host_http::Reply { move_reply(statu
 
 fn move_words(lang : host_upkeep::Words, key : String, args : Array[(String,String)]) -> String { lang.tr(key,args) }
 
-// What station `peer` answers `request`: a failure as `stop` is cancelled first, the ask having gone all the same.
-fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[String], stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json,String] {
-  let queue = host_mesh::ReplyQueue::new(1)
-  let raw = match bytes { Some(b) => Some(b.to_bytes()); None => None }
-  let _ = plane.ask_to(Some(ws),peer,request,raw,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_until(stop,75000L) {
-    Got(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { move_words(lang,"station.move.why.unanswered",[]) } else { e }) }
-    Closed | Stopped => Err(move_words(lang,"station.move.why.stopping",[]))
-    Late => Err(move_words(lang,"station.move.why.unanswered",[]))
-  }
-}
-
-// `ask_station` saying beside its failure whether the other station refused it (`true`: answered so, never taken
-// there), apart from one it may have taken but did not answer (unreached, not in time, stopping).
-fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, (String, Bool)] {
-  let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_timeout(75000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.json()); Err(e) => if r.unreached || r.stopped || r.stopping { Err((if r.unreached { move_words(lang,"station.move.why.unanswered",[]) } else { e }, false)) } else { Err((e, true)) } }
-    Ok(None) => Err((move_words(lang,"station.move.why.stopping",[]), false))
-    Err(_) => Err((move_words(lang,"station.move.why.unanswered",[]), false))
-  }
-}
-
-// `ask_station` with the bytes of `file` after the request, read as they go (a hand-over's files): not answered, said
-// as a sending of files that did not go (handover.ts `carryUnanswered`).
-fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-  let r = plane.ask_file(Some(ws),peer,request,file)
-  match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { move_words(lang,"station.move.why.carryUnanswered",[]) } else { e }) }
-}
-
 fn plane_answer(plane : host_mesh::PlaneInbox, roster : Bool, ws : String) -> base_codec::Json {
   let queue = host_mesh::ReplyQueue::new(1)
   let to = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
@@ -1070,6 +1039,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer)
       Some(Pending) | None => ()
     }
+    let plane = match next { None | Some(Pending) => plane; _ => plane.in_turn() }
     match next {
       None => break
       Some(Go(to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light)) => {
