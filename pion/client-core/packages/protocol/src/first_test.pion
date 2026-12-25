@@ -1,6 +1,7 @@
 // `first_event` / `from_delta` (`store.ts` `#first` / `#firstFrom`) and the router answering by them.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -752,4 +753,81 @@ test "router: a hidden subscription whose last frame was a refusal waits for a p
   ft_must(!r.stage_refresh(1L), "hidden, what changed after a refusal is held back")
   let shown = r.set_in_view(true)
   ft_must(shown.length() == 1, "it goes out as a page is in view: " + shown.length().to_string())
+}
+
+test "kept_values: remember_view strips stationPart(profiles).login, rejects machineLogins/logins, and take_view drops sensitive" {
+  let fake = ProtoFakeDb::new()
+  let kv = KeptValues::new(fake.shell)
+  let t_prof = Topic::{ name: "stationPart", params: [("scope", ft_str("ws1")), ("station", ft_str("ws1/st")), ("part", ft_str("profiles"))] }
+  let t_ml = Topic::{ name: "stationPart", params: [("scope", ft_str("ws1")), ("station", ft_str("ws1/st")), ("part", ft_str("machineLogins"))] }
+  let t_lg = Topic::{ name: "stationPart", params: [("scope", ft_str("ws1")), ("station", ft_str("ws1/st")), ("part", ft_str("logins"))] }
+  let t_up = Topic::{ name: "stationPart", params: [("scope", ft_str("ws1")), ("station", ft_str("ws1/st")), ("part", ft_str("updates"))] }
+
+  let prof_live = core_bus::TypedView::StationPart(core_bus::TypedStationPart::Profiles(core_bus::profiles_of(ft_parse(
+    "[{\"id\":\"p1\",\"name\":\"Work\",\"login\":{\"profile\":\"p1\",\"state\":\"verifying\",\"startedAt\":1,\"expiresAt\":2,\"url\":\"https://example.com/secret\"}}]"
+  ))))
+  let tok_prof = kv.remember_view(t_prof, prof_live, 1L, 0L)
+  ft_must(tok_prof.length() > 0, "profiles returns keep token")
+  // Stored entry must have login stripped even before take_view.
+  let (_, stored_text) = match kv.take_view(t_prof, Some(tok_prof), 1L, 0L) {
+    Some(v) => core_bus::view_text(v)
+    None => panic("first: kept profiles missing")
+  }
+  ft_must(!stored_text.contains("https://example.com/secret") && !stored_text.contains("\"verifying\""), "kept profiles leaked login: " + stored_text)
+  ft_must(stored_text.contains("\"login\":null") && stored_text.contains("\"Work\""), "kept profiles lost name or failed to null login: " + stored_text)
+
+  // Sensitive parts must return "" and store nothing.
+  let ml_view = core_bus::TypedView::StationPart(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(ft_parse(
+    "[{\"runtime\":\"claude\",\"email\":\"lin@example.com\",\"offered\":true}]"
+  ))))
+  let lg_view = core_bus::TypedView::StationPart(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(ft_parse(
+    "[{\"id\":\"l1\",\"runtime\":\"claude\",\"job\":{\"profile\":\"p1\",\"state\":\"waiting\",\"url\":\"https://example.com/login\",\"startedAt\":1,\"expiresAt\":2}}]"
+  ))))
+  ft_must(kv.remember_view(t_ml, ml_view, 1L, 0L) == "" && kv.length() == 0, "machineLogins must never be kept")
+  ft_must(kv.remember_view(t_lg, lg_view, 1L, 0L) == "" && kv.length() == 0, "logins must never be kept")
+  // Even if a sensitive view is paired with a keepable topic, remember_view refuses it.
+  ft_must(kv.remember_view(t_up, ml_view, 1L, 0L) == "" && kv.length() == 0, "sensitive view under keepable topic refused")
+  ft_must(kv.remember_view(t_up, lg_view, 1L, 0L) == "" && kv.length() == 0, "logins view under keepable topic refused")
+  // Even if a sensitive view were somehow placed inside KeptValues, take_view removes and returns None.
+  let fake_key = topic_key(t_up)
+  kv.put(fake_key, KeptValue::{ topic: t_up, token: "k:fake", value: base_codec::json_arr([]), view: Some(ml_view), auth_gen: 1L, vault_gen: 0L })
+  ft_must(kv.take_view(t_up, Some("k:fake"), 1L, 0L) is None && kv.length() == 0, "take_view must drop sensitive entry")
+
+  // Router unsubscribe+resubscribe with `have` leaks zero login fields and never keeps machineLogins/logins.
+  let fake_r = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake_r.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+  r.set_topic_evaluator(fn(id : Int64, t : Topic) -> Option[CoreEvent] {
+    match t.param("part") {
+      Some(base_codec::Json::Str("profiles")) => Some(CoreEvent::View(id, prof_live))
+      Some(base_codec::Json::Str("machineLogins")) => Some(CoreEvent::View(id, ml_view))
+      Some(base_codec::Json::Str("logins")) => Some(CoreEvent::View(id, lg_view))
+      _ => None
+    }
+  })
+  let _ = r.handle(CoreRequest::Subscribe(1L, t_prof, false, None, None, SubGen::none()))
+  let p_tok = match r.handle(CoreRequest::Unsubscribe(1L, true, true)) {
+    Some(CoreEvent::Unsubscribed(_, Some(tok))) => tok
+    _ => panic("first: expected keep token for profiles view")
+  }
+  match r.handle(CoreRequest::Subscribe(2L, t_prof, false, None, Some(p_tok), SubGen::none())) {
+    Some(CoreEvent::View(_, v)) => {
+      // Kept value stripped login while live value has login, so router must not reply Same.
+      let (_, txt) = core_bus::view_text(v)
+      ft_must(txt.contains("verifying"), "live profiles returned whole on resubscribe")
+    }
+    _ => panic("first: expected full View after sanitized kept mismatch")
+  }
+  let _ = r.handle(CoreRequest::Subscribe(3L, t_ml, false, None, None, SubGen::none()))
+  match r.handle(CoreRequest::Unsubscribe(3L, true, true)) {
+    Some(CoreEvent::Unsubscribed(_, None)) => ()
+    _ => panic("first: machineLogins must not return keep token")
+  }
+  let _ = r.handle(CoreRequest::Subscribe(4L, t_lg, false, None, None, SubGen::none()))
+  match r.handle(CoreRequest::Unsubscribe(4L, true, true)) {
+    Some(CoreEvent::Unsubscribed(_, None)) => ()
+    _ => panic("first: logins must not return keep token")
+  }
+  ft_must(r.kept_count() == 0, "sensitive parts left nothing in router kept cache")
 }

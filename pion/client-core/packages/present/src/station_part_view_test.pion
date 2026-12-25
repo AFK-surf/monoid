@@ -1,0 +1,96 @@
+// Round-trip (`view_text` -> `view_read`) and `shared/shapes` conformance across all 6 `stationPart` views.
+// Checks finite numbers, empty lists, `null`, unknown part, wrong shape, and `copies` S3 flag preservation.
+
+import "base_codec"
+import "core_bus"
+
+fn spv_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("station_part_view_test: " + msg) }
+}
+
+fn spv_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+test "all 6 stationPart views round-trip via view_text/view_read and conform to Overview shapes" {
+  let c = PresentClock::{ now: 1795442400000L, offset_min: 0, lang: "zh", origin: "https://app.still.fail" }
+  let raw = spv_parse(
+    "{\"viewer\":{\"via\":\"local\"},\"connects\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"sharing\":true," +
+    "\"archiving\":{\"days\":7,\"slackDays\":3,\"canEdit\":true}," +
+    "\"updates\":[{\"id\":\"station\",\"name\":\"old\",\"installed\":true,\"version\":\"1.0.0\",\"latest\":\"1.1.0\",\"newer\":true,\"updatable\":true,\"state\":\"idle\"}]," +
+    "\"copies\":{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"R2\",\"endpoint\":\"https://r2.example.com\",\"region\":\"auto\",\"bucket\":\"b\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false,\"to\":10,\"at\":null,\"error\":null,\"reason\":null,\"statusLine\":\"ok\",\"level\":\"ok\"}],\"settingsSummary\":\"auto\"}}," +
+    "\"logins\":[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]," +
+    "\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude /login\",\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\",\"plan\":\"max_20x\",\"detail\":\"\",\"checkedAt\":1795442340},\"quota\":{\"state\":\"ok\",\"checkedAt\":1795442340,\"windows\":[{\"label\":\"5h\",\"usedPercent\":25}]}}]," +
+    "\"machineLogins\":[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"plan\":\"max_20x\",\"email\":\"lin@example.com\"}]}"
+  )
+  let parts = ["archiving", "updates", "copies", "logins", "profiles", "machineLogins"]
+  let shown = overview_shown(raw, c, "ws1/st1")
+  for part in parts {
+    let sp = match station_part_from_shown_view(shown, part, c, conform=true) {
+      Some(p) => p
+      None => panic("missing part " + part)
+    }
+    let (vname, text) = core_bus::view_text(core_bus::TypedView::StationPart(sp))
+    spv_must(vname == "stationPart " + part, "name " + part + ": " + vname)
+    spv_must(!text.contains("NaN") && !text.contains("Infinity"), "finite numbers " + part)
+    let decoded = match core_bus::view_read(vname, text) {
+      Some(core_bus::TypedView::StationPart(again)) => again
+      _ => panic("view_read failed for " + part + ": " + text)
+    }
+    spv_must(decoded == sp, "round-trip equality " + part)
+    let wire_json = spv_parse(text)
+    match shape_field_of("Overview", part) {
+      Some(ty) => {
+        spv_must(conform_ty(ty, wire_json) is Some(_), "conforms to Overview." + part + ": " + text)
+      }
+      None => panic("no Overview field " + part)
+    }
+    if part == "copies" {
+      guard sp is core_bus::TypedStationPart::Copies(cp) && cp.backup is Some(cb) && cb.s3.length() == 1 else { panic("copies backup") }
+      spv_must(cb.s3.items[0].force_path_style == Some(false), "forcePathStyle=false preserved")
+      spv_must(cb.s3.items[0].include_transcripts == Some(false), "includeTranscripts=false preserved")
+      spv_must(text.contains("\"forcePathStyle\":false") && text.contains("\"includeTranscripts\":false"), "s3 explicit false on wire")
+    }
+    if part == "profiles" {
+      guard sp is core_bus::TypedStationPart::Profiles(ps) && ps.length() == 1 else { panic("profiles") }
+    }
+  }
+  // Empty lists, null, unknown part, wrong shape
+  let empty_raw = spv_parse("{\"updates\":[],\"logins\":[],\"profiles\":[],\"machineLogins\":[]}")
+  for part in ["updates", "logins", "machineLogins"] {
+    guard readable_station_part_view(empty_raw, part, c) is Some(sp) else { panic("empty " + part) }
+    let (vname, text) = core_bus::view_text(core_bus::TypedView::StationPart(sp))
+    spv_must(text == "[]", "empty wire " + part + ": " + text)
+    spv_must(match core_bus::view_read(vname, text) { Some(core_bus::TypedView::StationPart(again)) => again == sp; _ => false }, "empty round-trip " + part)
+  }
+  guard station_part_from_shown_view(empty_raw, "profiles", c) is Some(empty_profs) else { panic("empty profiles") }
+  let (ep_name, ep_text) = core_bus::view_text(core_bus::TypedView::StationPart(empty_profs))
+  spv_must(ep_text == "[]", "empty wire profiles: " + ep_text)
+  spv_must(match core_bus::view_read(ep_name, ep_text) { Some(core_bus::TypedView::StationPart(again)) => again == empty_profs; _ => false }, "empty round-trip profiles")
+  spv_must(readable_station_part_view(spv_parse("{}"), "__unknown__", c) is None, "unknown part rejected")
+  spv_must(station_part_from_shown_view(spv_parse("{}"), "__unknown__", c) is None, "unknown shown rejected")
+  spv_must(station_part_from_shown_view(base_codec::Json::Null, "archiving", c) is None, "null overview rejected")
+  spv_must(core_bus::view_read("stationPart __unknown__", "{}") is None, "unknown wire rejected")
+  spv_must(core_bus::view_read("stationPart archiving", "null") is None, "null archiving rejected")
+  spv_must(core_bus::view_read("stationPart profiles", "{}") is None, "obj profiles rejected")
+  spv_must(core_bus::view_read("stationPart copies", "[]") is None, "arr copies rejected")
+}
+
+test "copies S3 None optional flags stay absent on present_copies JSON and explicit false stays false" {
+  let c = PresentClock::{ now: 1795442400000L, offset_min: 0, lang: "en", origin: "" }
+  let raw = spv_parse(
+    "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":false,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"R2\",\"endpoint\":\"https://r2.example.com\",\"region\":\"auto\",\"bucket\":\"b\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false,\"to\":10}],\"settingsSummary\":\"manual\"}}"
+  )
+  guard present_copies(raw, c) is Some(j) else { panic("present_copies") }
+  let s3 = cj_arr(cj_at(j, "backup"), "s3")
+  spv_must(s3.length() == 1, "one s3 target")
+  spv_must(cj_get(s3[0], "forcePathStyle") is Some(base_codec::Json::Bool(false)), "forcePathStyle false")
+  spv_must(cj_get(s3[0], "includeTranscripts") is Some(base_codec::Json::Bool(false)), "includeTranscripts false")
+  spv_must(cj_get(s3[0], "at") is Some(base_codec::Json::Null), "at null")
+  spv_must(cj_get(s3[0], "error") is Some(base_codec::Json::Null), "error null")
+  spv_must(cj_get(s3[0], "reason") is Some(base_codec::Json::Null), "reason null")
+  spv_must(cj_get(s3[0], "othersHeld") is None, "othersHeld omitted")
+}

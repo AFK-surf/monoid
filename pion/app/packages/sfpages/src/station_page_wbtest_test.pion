@@ -764,7 +764,7 @@ test "forceRemovePending is offered per refused station in workspace backup sett
 }
 
 fn snapshot_backup_target(id : String, name : String) -> codec::Json {
-  settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("endpoint", settings::str("https://objects.example.test")), ("region", settings::str("auto")), ("bucket", settings::str(id)), ("prefix", settings::str("")), ("forcePathStyle", codec::Json::True), ("includeTranscripts", codec::Json::True)])
+  settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("endpoint", settings::str("https://objects.example.test")), ("region", settings::str("auto")), ("bucket", settings::str(id)), ("prefix", settings::str("")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", settings::str("****")), ("keyFingerprint", settings::str("fp-" + id)), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(0.0, None)), ("statusLine", settings::str("Synced")), ("level", settings::str("ok"))])
 }
 
 fn snapshot_backup_conflict(message : String) -> Result[codec::Json, codec::Json] {

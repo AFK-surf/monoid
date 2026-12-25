@@ -64,11 +64,11 @@ test "pool account workspace and station rows preserve status and quota" {
   let row = pl_test_quota_account("pool:sh1", "claude", "Claude", "Pool subscription", "Max", 82.0, 65.0)
   let state = pool_test_json("{\"text\":\"额度查询失败\",\"tone\":\"amber\"}")
   let parent = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true}")
-  let profile = pool_test_with(settings::field(Some(row), "profile").unwrap_or(codec::Json::Null), [
+  let profile = pl_test_station_profile(pool_test_with(settings::field(Some(row), "profile").unwrap_or(codec::Json::Null), [
     ("enabled", codec::Json::True), ("serves", codec::Json::True),
     ("group", settings::str("claude")), ("groupTitle", settings::str("Claude")),
     ("share", pool_test_json("{\"id\":\"sh1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"reachable\":true}")),
-  ])
+  ]))
   let station = pool_test_with(parent, [
     ("profileStates", settings::obj([("pool:sh1", state)])),
   ])

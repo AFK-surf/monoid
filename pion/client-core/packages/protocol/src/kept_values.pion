@@ -93,9 +93,13 @@ fn KeptValues::put(self : KeptValues, key : String, entry : KeptValue) -> Unit {
 
 /// `remember`, of a topic's value made as a struct.
 pub fn KeptValues::remember_view(self : KeptValues, topic : Topic, view : core_bus::TypedView, ag : Int64, vg : Int64) -> String {
+  if !topic_allows_keep(topic) || core_bus::view_is_sensitive(view) {
+    return ""
+  }
+  let kept = core_bus::view_kept(view)
   let value = base_codec::json_arr([])
   let token = self.token(value)
-  self.put(topic_key(topic), KeptValue::{ topic, token, value, view: Some(view), auth_gen: ag, vault_gen: vg })
+  self.put(topic_key(topic), KeptValue::{ topic, token, value, view: Some(kept), auth_gen: ag, vault_gen: vg })
   token
 }
 
@@ -105,7 +109,11 @@ pub fn KeptValues::take_view(self : KeptValues, topic : Topic, token : Option[St
   match self.values.get(key) {
     Some(entry) => {
       self.remove(key)
-      if token == Some(entry.token) && ag == entry.auth_gen && vg == entry.vault_gen { entry.view } else { None }
+      if !topic_allows_keep(topic) { return None }
+      match entry.view {
+        Some(v) if !core_bus::view_is_sensitive(v) && token == Some(entry.token) && ag == entry.auth_gen && vg == entry.vault_gen => Some(v)
+        _ => None
+      }
     }
     None => None
   }
