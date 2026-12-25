@@ -546,7 +546,9 @@ fn Catalog::split_page(self : Catalog, prefix : String, rows : Map[String,String
   Ok(())
 }
 
-fn Catalog::sweep(self : Catalog, now : Int64) -> Result[Map[String,Bool],String] {
+fn Catalog::sweep(self : Catalog, now : Int64,
+  cached_heads : Option[Map[String,LiveHead]] = None,
+  prelisted : Option[SweepPrelist] = None) -> Result[Map[String,Bool],String] {
   catalog_note_sweep(self.client.target, self.ws, self.origin)
   let held : Map[String,Bool] = Map::new()
   for p in self.pages.keys() { held.set(self.path(self.pages.get(p).unwrap_or("")),true) }
@@ -556,7 +558,7 @@ fn Catalog::sweep(self : Catalog, now : Int64) -> Result[Map[String,Bool],String
     live.set(h.key,true)
     for batch in h.logs.keys() { live.set(h.logs[batch],true) }
     Ok(())
-  })?
+  },cached_heads=cached_heads)?
   for k in live.keys() { held.set(k,true) }
   self.scan("p:",fn(k,v) {
     let path = k.slice(2,k.length())
@@ -567,33 +569,67 @@ fn Catalog::sweep(self : Catalog, now : Int64) -> Result[Map[String,Bool],String
   })?
   for k in self.previous { if held.contains(k) { return Err(catalog_bad) } }
   for k in self.retired.keys() { if live.contains(k) { return Err(catalog_bad) } }
-  let seen : Map[String,Bool] = Map::new()
-  for dir in ["idx","objects"] {
-    let mut failure = ""
-    let complete = catalog_s3(station_replica::sink_list_prefix_pages(self.sink,self.base+"/"+dir+"/",fn(keys) {
-      for k in keys {
-        if !self.valid_object(k) { failure = catalog_bad; return false }
-        let _ = live.remove(k)
-        if held.contains(k) { continue }
-        let mark = "z:"+k
-        seen.set(mark,true)
-        let res = match self.get(mark) {
-          Err(e) => Err(e)
-          Ok(None) => self.set(mark,Some(now.to_string()))
-          Ok(Some(v)) => if now - base_codec::parse_int64_str(v).unwrap_or(now) >= 86400000L {
-            self.retired.set(k,true)
-            if !self.live_object(k) { self.archive_mutated = true }
-            self.set(mark,None)
-          } else { Ok(()) }
-        }
-        match res { Err(e) => { failure = e; return false }; Ok(_) => () }
+  let unheld : Array[String] = []
+  let take_key = fn(k : String) -> Result[Unit,String] {
+    if !self.valid_object(k) { return Err(catalog_bad) }
+    let _ = live.remove(k)
+    if !held.contains(k) { unheld.push(k) }
+    Ok(())
+  }
+  let matched_prelist = if legacy.length() > 0 { None } else {
+    match (prelisted, self.state) {
+      (Some(pl), Some(cs)) => match cs.root {
+        Some(r) if pl.base == self.base && cs.pin.revision == pl.rev && cs.pin.hash == pl.hash && r == pl.root => Some(pl)
+        _ => None
       }
-      true
-    }))?
-    if failure != "" { return Err(failure) }
-    if !complete { return Err("Incomplete S3 copy listing") }
+      _ => None
+    }
+  }
+  match matched_prelist {
+    Some(pl) => {
+      for k in pl.idx_keys { take_key(k)? }
+      for k in pl.object_keys { take_key(k)? }
+    }
+    None => {
+      for dir in ["idx","objects"] {
+        let mut failure = ""
+        let complete = catalog_s3(station_replica::sink_list_prefix_pages(self.sink,self.base+"/"+dir+"/",fn(keys) {
+          for k in keys {
+            if let Err(e) = take_key(k) { failure = e; return false }
+          }
+          true
+        }))?
+        if failure != "" { return Err(failure) }
+        if !complete { return Err("Incomplete S3 copy listing") }
+      }
+    }
   }
   if live.length() != 0 { return Err(catalog_bad) }
+  let seen : Map[String,Bool] = Map::new()
+  let groups : Map[String,Array[String]] = Map::new()
+  for k in unheld {
+    let mark = "z:"+k
+    if seen.contains(mark) { continue }
+    seen.set(mark,true)
+    let prefix = self.bucket(mark)
+    let group = groups.get(prefix).unwrap_or([])
+    group.push(k)
+    groups.set(prefix,group)
+  }
+  let now_str = now.to_string()
+  for prefix in station_replica::sort_strings(groups.keys()) {
+    for k in groups.get(prefix).unwrap_or([]) {
+      let mark = "z:"+k
+      match self.get(mark)? {
+        None => self.set(mark,Some(now_str))?
+        Some(v) => if now - base_codec::parse_int64_str(v).unwrap_or(now) >= 86400000L {
+          self.retired.set(k,true)
+          if !self.live_object(k) { self.archive_mutated = true }
+          self.set(mark,None)?
+        }
+      }
+    }
+  }
   let old = self.entries("z:")?
   for pair in old { if !seen.contains(pair.0) { self.set(pair.0,None)? } }
   Ok(legacy)

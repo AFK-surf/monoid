@@ -122,25 +122,40 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     let defer_shared = self.has_unverified_recovery(db,t)?
     if defer_shared && self.has_unverified_recovery(db,t,allow_partial=true)? { return Err("Archive recovery is incomplete") }
     let origin = if first.origin=="" { self.cfg.origin } else { first.origin }
+    let warm = if try_only && catalog_is_write_locked(t,first.ws,origin) {
+      DeleteWarmup::{ cat: None, cached_heads: None }
+    } else {
+      dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs)?
+    }
     let stopping = fn() { self.is_stopping() }
-    with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
+    let lock_res = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
       let cat = self.catalog(db,t,first.ws,origin)?
-      self.display=None
-      let texts : Map[String,String] = Map::new()
-      let mut ready = cat.ready_deletes(jobs,failed,texts)?
-      if failed.length()>0 {
-        // A transfer can depend on a failed predecessor even without a shared name.
-        let deferred : Map[String,String] = Map::new()
-        ready=[]
-        for job in jobs {
-          if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
-          match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
-        }
+      cat.loaded_limit = DCU_LOADED_LIMIT
+      if let Some(wc) = warm.cat {
+        cat.seed_unchanged_leaves(wc)
+        wc.release_caches()
       }
-      if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
-      self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
-      Ok(())
-    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")?
+      let run = fn() -> Result[Unit,String] {
+        self.display=None
+        let texts : Map[String,String] = Map::new()
+        let mut ready = cat.ready_deletes(jobs,failed,texts)?
+        if failed.length()>0 {
+          // A transfer can depend on a failed predecessor even without a shared name.
+          let deferred : Map[String,String] = Map::new()
+          ready=[]
+          for job in jobs {
+            if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
+            match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
+          }
+        }
+        if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
+        self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared,cached_heads=warm.cached_heads)
+      }()
+      cat.release_caches()
+      run
+    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")
+    if let Some(wc) = warm.cat { wc.release_caches() }
+    lock_res?
     // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
     // stay is marked pending (`Catalog::pending_work`, `compact_needed_locally`) and compacted once due by the archive
     // thread's next round (`compact_due`): never under a second hold of the catalog from here.
@@ -166,22 +181,81 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       if (workspace!="" && workspace!=pair.0) || !station_replica::reads_ws(t,pair.0) { continue }
       if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
       if !force && !compact_needed_locally(db, t, pair.0, pair.1, now)? { continue }
+      // `upkeep` runs `compact_due` at the same `now` right after `evict_round` sets `last_evict_at`;
+      // avoid calling `yield_asks` after evictions in that round have started.
+      let allow_yield = force || self.last_evict_at != Some(now)
+      let warm = if !force && catalog_is_write_locked(t, pair.0, pair.1) {
+        dcu_empty_compact()
+      } else {
+        match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, allow_yield=allow_yield) {
+          Ok(w) => w
+          Err(e) => {
+            if dcu_is_cancel(self, e) { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
+            failure = Some(e)
+            continue
+          }
+        }
+      }
+      if warm.skip_attempted { continue }
+      let adopted_uploads : Array[String] = []
+      let unpublished_pages : Array[String] = []
+      let mut commit_uncertain = false
+      let mut locked_cat : Option[Catalog] = None
       let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,pair.0,pair.1)?
-        if cat.root_rows.contains("v:pending") {
-          let domain = delete_target_scope(t)+"\n"+cat.base
-          if attempted.contains(domain) { return Ok(()) }
-          attempted.set(domain,true)
+        locked_cat = Some(cat)
+        cat.loaded_limit = DCU_LOADED_LIMIT
+        if let Some(wc) = warm.cat {
+          cat.seed_unchanged_leaves(wc)
+          wc.release_caches()
         }
-        let sweep = !force && sweep_due(db,cat,now)?
-        if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
-        self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None })?
-        if self.is_stopping() { return Err("Backup cleanup stopped") }
-        cat.compact_bundles(now,force)?
-        if cat.changed() { cat.commit([],now)? }
-        if sweep { record_sweep(db,cat,now)? }
-        Ok(())
+        let run = fn() -> Result[Unit,String] {
+          if cat.root_rows.contains("v:pending") {
+            let domain = delete_target_scope(t)+"\n"+cat.base
+            if attempted.contains(domain) { return Ok(()) }
+            attempted.set(domain,true)
+          }
+          let sweep = !force && sweep_due(db,cat,now)?
+          if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
+          self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
+            cached_heads=warm.cached_heads,prelisted=warm.prelisted)?
+          if self.is_stopping() { return Err("Backup cleanup stopped") }
+          dcu_apply_staged_compacts(cat,warm.staged,adopted_uploads)?
+          cat.unpublished = Some([])
+          let finish = fn() -> Result[Unit,String] {
+            cat.compact_bundles(now,force)?
+            if cat.changed() { cat.commit([],now)? }
+            if sweep { record_sweep(db,cat,now)? }
+            Ok(())
+          }()
+          if finish.is_err() {
+            if cat.unpublished.is_none() {
+              commit_uncertain = true
+            } else if let Some(pages) = cat.unpublished {
+              for p in pages { unpublished_pages.push(p) }
+              cat.unpublished = None
+            }
+          } else {
+            cat.unpublished = None
+          }
+          finish
+        }()
+        cat.release_caches()
+        run
       },try_only=!force,on_wait=self.cfg.yield_asks,op="compact")
+      if let Some(wc) = warm.cat { wc.release_caches() }
+      let cleanup_paths = match result {
+        Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
+        Err(_) if commit_uncertain => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
+        Err(_) => {
+          let all : Array[String] = []
+          for p in warm.all_uploaded { all.push(p) }
+          for p in unpublished_pages { all.push(p) }
+          all
+        }
+      }
+      let cleanup_cat = match locked_cat { Some(c) => Some(c); None => warm.cat }
+      dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, cleanup_cat, cleanup_paths)
       match result { Err(e) => failure=Some(e); Ok(_) => () }
     }
   }
@@ -200,9 +274,13 @@ fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bo
 }
 
 fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalog,items : Array[station_store::CloudDeleteItem],
-  sweep_at : Option[Int64] = None,texts : Map[String,String] = Map::new(),defer_shared : Bool = false) -> Result[Unit,String] {
+  sweep_at : Option[Int64] = None,texts : Map[String,String] = Map::new(),defer_shared : Bool = false,
+  cached_heads : Option[Map[String,LiveHead]] = None,prelisted : Option[SweepPrelist] = None) -> Result[Unit,String] {
   let t = cat.client.target
-  let roots = match sweep_at { Some(at) => cat.sweep(at)?; None => live_roots(cat.client,cat.ws,cat.origin,cat)? }
+  let roots = match sweep_at {
+    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted)?
+    None => live_roots(cat.client,cat.ws,cat.origin,cat,cached_heads=cached_heads)?
+  }
   let receipts : Map[String,station_store::CloudReceipt] = Map::new()
   let binding = delete_target_scope(t)
   let ids = catalog_sql(db.all("SELECT DISTINCT target_id FROM cloud_archives WHERE target_scope=?1 OR (target_scope='' AND target_id=?2)",
