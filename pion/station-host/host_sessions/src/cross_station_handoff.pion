@@ -325,7 +325,8 @@ fn handoff_connect_is_routed(
 ) -> Bool {
   if cid == "" || cid == "chat" || cid == "ember" { return false }
   let kind_routed = fn(k : String, mode : String) -> Bool {
-    (k == "slack" || k == "feishu") && mode != "single-session"
+    let nk = hub_kind_norm(k)
+    (nk == "slack" || nk == "feishu") && mode != "single-session"
   }
   let (kid, korg) = connect_known_of(cid, here)
   let mut claim_removed = false
@@ -347,13 +348,18 @@ fn handoff_connect_is_routed(
     if removed_claim_routed == Some(false) { return false }
     if surface != "" {
       let colon = surface.index_of(":")
-      let raw_k = if colon > 0 { surface.slice(0, colon) } else { surface }
+      let raw_k = if colon > 0 {
+        surface.slice(0, colon)
+      } else {
+        let at = surface.index_of("@")
+        if at > 0 { surface.slice(0, at) } else { surface }
+      }
       let nk = hub_kind_norm(raw_k)
       return nk == "feishu" || nk == "slack"
     }
     if removed_claim_routed == Some(true) { return true }
     let low = station_common::ascii_lower(cid)
-    low.starts_with("feishu") || low.starts_with("slack")
+    low.starts_with("feishu") || low.starts_with("slack") || low.starts_with("lark")
   }
   if !claim_removed {
     match local_connect_entry(data, cid) {
