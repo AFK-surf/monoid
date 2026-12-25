@@ -119,7 +119,7 @@ export class Rig {
       onClose: () => this.#onCloudClose(),
       onFrame: (frame, send) => this.#onCloudRevokeFrame(frame, send),
     };
-    if (cloud.presenceSend !== null) this.#onCloudOpen(cloud.presenceSend);
+    if (typeof cloud.presenceSend === "function") this.#onCloudOpen(cloud.presenceSend);
     if (deps.beforeServe !== undefined) {
       const ready = Promise.race([deps.beforeServe, this.#closing.promise])
         .catch((error) => log.warn("rig", "the process before this one was not waited for", { error: (error as Error).message }))

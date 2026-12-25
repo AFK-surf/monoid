@@ -407,7 +407,7 @@ export const RigsLive = Layer.effectDiscard(
       onClose: () => cloudRevokes.onClose(),
       onAck: (frame) => cloudRevokes.onAck(frame),
     };
-    if (cloud.presenceSend !== null) cloudRevokes.onOpen(cloud.presenceSend);
+    if (typeof cloud.presenceSend === "function") cloudRevokes.onOpen(cloud.presenceSend);
     yield* Effect.addFinalizer(() => Effect.sync(() => {
       cloud.rigRevokeSender = null;
       cloudRevokes.close();
