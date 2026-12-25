@@ -590,27 +590,26 @@ if part ts; then
   # Every test file has something that runs it, or a reason beside its name. Any change may take its runner away.
   step --inline "every test file has a runner" node scripts/orphan-tests.ts
   if [ $tests_ran = 0 ] && touches '^scripts/orphan-tests\.ts$|^test/orphan-tests\.test\.ts$'; then
-    step "every test file has a runner: the check's own test" node --test test/orphan-tests.test.ts
+    step --inline "every test file has a runner: the check's own test" node --test test/orphan-tests.test.ts
   fi
-  # Tests of a script or of sources read as text: Node alone, under a second each.
+  # Tests of a script or of sources read as text: Node or Python stdlib alone, no package install.
   if touches '^pion/station-host/tests/run-node-http-blackbox(\.test)?\.mjs$|^pion/station-host/tests/e2e/blackbox-http-|^pion/station-host/e2e/blackbox-suites\.json$'; then
-    step "the Pion station's black-box runner's own test" node --test pion/station-host/tests/run-node-http-blackbox.test.mjs
+    step --inline "the Pion station's black-box runner's own test" node --test pion/station-host/tests/run-node-http-blackbox.test.mjs
   fi
   if touches '^pion/station-host/(host_connects/src/chrome_screen_mic_hook\.pion|tests/browser_mic\.test\.mjs)$'; then
-    step "the browser microphone's page hook" node --test pion/station-host/tests/browser_mic.test.mjs
+    step --inline "the browser microphone's page hook" node --test pion/station-host/tests/browser_mic.test.mjs
   fi
   if touches '^client/i18n/catalog/.*/station\.refused\.json$|^pion/client-core/(packages/i18n/src/catalog_gen|test/refusal-matcher-fragments\.test\.mjs$)|^scripts/gen-pion-i18n\.mjs$'; then
-    step "a station refusal's words are taken by no other matcher" node --test pion/client-core/test/refusal-matcher-fragments.test.mjs
+    step --inline "a station refusal's words are taken by no other matcher" node --test pion/client-core/test/refusal-matcher-fragments.test.mjs
   fi
   if touches '^station/src/api/routes/changed\.ts$|^pion/client-core/(packages/sync/src/sync_scheduler\.pion|test/parity-b6c1-sync\.test\.mjs)$'; then
-    prep station deps station
-    step "what the core asks of a station's changed rows" after station node --test pion/client-core/test/parity-b6c1-sync.test.mjs
+    step --inline "what the core asks of a station's changed rows" node --test pion/client-core/test/parity-b6c1-sync.test.mjs
   fi
-  if touches '^pion/app/scripts/(bench-android|test_bench_android)\.py$'; then
-    step "Android bench script's own test" python3 pion/app/scripts/test_bench_android.py
+  if touches '^pion/app/scripts/(bench-android\.sh|test_bench_android\.py)$'; then
+    step --inline "Android bench script's own test" python3 pion/app/scripts/test_bench_android.py
   fi
   if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
-    step "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
+    step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
