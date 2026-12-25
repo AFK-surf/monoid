@@ -248,7 +248,7 @@ fn read_matching_health(
   }
 }
 
-/// The receipt of a watched trial process `trial_pid` the caller launched and has already seen exit. Its liveness is
+/// The receipt of a watched trial process `trial_pid` the caller has already seen exit. Its liveness is
 /// not asked: the receipt names this attempt's fresh nonce and this pid, and a process that wrote one and quit (or
 /// wrote one while `updater.lock` was held, so its `commit-health` could not commit itself) did come up healthy.
 /// Callers check the process gone BEFORE reading, so a receipt it wrote before exiting is already on disk.
@@ -2707,8 +2707,16 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     st = finish_rollback(st, "recovered interrupted rollback", updater_sys::wall_unix())
     let _ = save_state(state_dir, st)
   } else if st.phase == updater::UpdatePhase::Trial {
-    // First check if the trial already committed a valid live health receipt.
-    match read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
+    // The previous watcher may have stopped after commit-health wrote health.json but before it committed the trial.
+    // If the process exited during the live check, read again after observing its exit, as in watch_slot_trial.
+    let live = read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+    let running = st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid)
+    let receipt = if live.is_none() && st.trial_pid > 0L && !running {
+      read_exited_trial_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+    } else {
+      live
+    }
+    match receipt {
       Some(r) => match confirm_health(st, r, updater_sys::wall_unix()) {
         Ok(done_st) => {
           if save_state(state_dir, done_st) {
@@ -2722,7 +2730,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
       }
       None => {
         // If the trial process is STILL ALIVE, do NOT overwrite trial_nonce or burn a retry attempt!
-        let trial_alive = (st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid)) ||
+        let trial_alive = running ||
         (st.trial_pid == 0L && run_dir_name.length() > 0 && any_active_exe_in_use(root, st.trial_build, rel_exe, run_dir_name))
         if trial_alive {
           log_msg(state_dir, "launch-slot: trial build=" + st.trial_build.to_string() + " pid=" + st.trial_pid.to_string() + " is already running; leaving state untouched")
