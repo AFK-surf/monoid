@@ -268,13 +268,16 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
   protocol::CoreError::{ code: eff_code, message: said }
 }
 
-/// What a station from before these refusals had a code says of them, in the reader's words; None for any other.
+/// What a station from before these refusals had a code says of them, in the reader's words; None for any other. A
+/// session's own (`retry`, `compact`) are said with 409 alone.
 fn uncoded_said(said : String, lang : String, status : Int) -> Option[String] {
   match said {
     "no usable account on target station" | "no usable subscription account on target station" => Some(i18n::tr(lang, "station.refused.chat.noAccountThere"))
+    _ if status != 409 => None
     "session is busy" => Some(i18n::tr(lang, "station.refused.session.busy"))
-    "turn is not retryable" | "notice is not the latest failed turn" => Some(i18n::tr(lang, "station.refused.session.nothingToRetry"))
-    "the account's login is being lent by its station; retry again in a moment" => Some(i18n::tr(lang, "station.refused.busy", [("status", status.to_string())]))
+    "no failed turn to retry" | "turn is not retryable" | "notice is not the latest failed turn" => Some(i18n::tr(lang, "station.refused.session.nothingToRetry"))
+    "session has pending messages" => Some(i18n::tr(lang, "station.refused.session.hasPending"))
+    "the account's login is being lent by its station; retry again in a moment" | "the account's login is being lent by its station; compact again in a moment" => Some(i18n::tr(lang, "station.refused.session.notLentYet"))
     _ => None
   }
 }

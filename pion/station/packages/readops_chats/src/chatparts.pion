@@ -373,11 +373,19 @@ pub fn latest_turn(r : Map[String, base_codec::Json]) -> base_codec::Json {
 }
 
 /// Whether a start that failed (`process` `warmFailed` or `coldFailed`) is left for a person, as a device is told
-/// (`startFailed`). Never one its station tries again by itself, its last turn failed and waiting (nothing else ends a
-/// turn so): its message is held for that try, and a device told it failed shows it as given up on.
+/// (`startFailed`). Never one its station tries again by itself: its message is held for that try, and a device told it
+/// failed shows it as given up on.
 pub fn start_left_failed(process : String, last_turn : base_codec::Json) -> Bool {
-  let said = fn(k : String) -> String { readops_core::js_text(readops_core::json_val_or_null(last_turn, k)) }
-  (process == "warmFailed" || process == "coldFailed") && !(said("outcome") == "failed" && said("declared") == "waiting")
+  (process == "warmFailed" || process == "coldFailed") && !tried_again_by_itself(last_turn)
+}
+
+/// Whether a session's last turn waits for its station's own try: failed and waiting, its model service not reached or at
+/// capacity or its borrowed login not lent (host_sessions `is_retrying_wait`). One that said it waits and then failed of
+/// anything else is over.
+fn tried_again_by_itself(last_turn : base_codec::Json) -> Bool {
+  let said = fn(k : String) -> String { match readops_core::json_val_or_null(last_turn, k) { base_codec::Json::Str(v) => v; _ => "" } }
+  let why = said("detail")
+  said("outcome") == "failed" && said("declared") == "waiting" && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:"))
 }
 
 /// `store.ts` `lastTurn` (from `chatmarks.mbt:34-42`): a session's latest turn with its id.

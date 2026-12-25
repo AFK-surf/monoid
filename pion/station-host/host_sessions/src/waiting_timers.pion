@@ -400,9 +400,10 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 }
 
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
-// resurrects on crash recovery or `Pion -> Node` handover.
-fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false) -> Bool {
-  match db.run_outflow_session("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')) OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })], key) {
+// resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
+// failed one: the station does no more by itself, and its notice offers 重试, which gives the message.
+fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false, held~ : Bool = false) -> Bool {
+  match db.run_outflow_session("UPDATE turns SET outcome=?3, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')) OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L }), base_codec::json_str(if held { "failed" } else { "aborted" })], key) {
     Ok(n) => n > 0
     Err(_) => false
   }
@@ -762,8 +763,9 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       _ => { borrow_abandon(owner, key); continue }
     }
     if overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
-    if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
-      // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
+    if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) && !held_unanswered(owner, key) {
+      // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds. What
+      // a turn given up on left is handed in the turn this wait takes up again, as a person's 重试 hands it)
       untaken.push(key)
       continue
     }

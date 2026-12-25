@@ -47,7 +47,7 @@ fn no_route(method : String, path : String, text : String) -> host_http::Reply {
 /// The refusal of a session's action (`stop`, `cancel-retry`, `reassign`, `clear`, `compact`, `retry`: `Err((status,
 /// words))`), coded by what the words say: a session that is not there (`chat.gone`) or is at work (`session.busy`), a
 /// retry of what is no failed turn or not its last (`session.nothingToRetry`) or with messages still to deliver
-/// (`session.hasPending`), a login not lent yet (`busy`). Any other answer stays text only.
+/// (`session.hasPending`), a login not lent yet (`session.notLentYet`). Any other answer stays text only.
 fn said_refusal(status : Int, words : String) -> host_http::Reply {
   if status == 404 && words.starts_with("unknown session") {
     return coded(404, words, "station.refused.chat.gone")
@@ -57,7 +57,7 @@ fn said_refusal(status : Int, words : String) -> host_http::Reply {
     "session is busy" => coded(409, words, "station.refused.session.busy")
     "no failed turn to retry" | "turn is not retryable" | "notice is not the latest failed turn" => coded(409, words, "station.refused.session.nothingToRetry")
     "session has pending messages" => coded(409, words, "station.refused.session.hasPending")
-    "the account's login is being lent by its station; retry again in a moment" | "the account's login is being lent by its station; compact again in a moment" => coded(409, words, "station.refused.busy", args=[("status", base_codec::json_int(409))])
+    "the account's login is being lent by its station; retry again in a moment" | "the account's login is being lent by its station; compact again in a moment" => coded(409, words, "station.refused.session.notLentYet")
     _ => said(409, words)
   }
 }

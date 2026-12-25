@@ -1,27 +1,35 @@
 import "base_codec"
 import "sessions_actors"
+import "sql_db"
+import "station_store"
 
-// A person's 重试 where messages are held, or on a turn the station tries again by itself (`retry_failed_checked`).
+// A person's 重试 where messages are held, or on a turn the station tries again by itself (`retry_pressed`).
 // - Messages held as a start failed, or as a turn failed without reading them, are held for a person's word, and the
-//   press is that word: they are given again now, as that try. What a turn given up on left is handed in the turn the
-//   press takes up again (`held_unanswered`).
+//   press is that word: they are given now, however their turn ended, as what is said now would be (at a full account
+//   queued, their chat told how to start them at once). What a turn given up on left is handed in the turn the press
+//   takes up again, as its prompt is written (`held_unanswered`, held_said.pion).
 // - A turn that waits for the station's own try (`is_retrying_wait`: its model service not reached or at capacity, its
-//   borrowed login not lent) is tried now as any 重试 is. What holds the station's own tries back (another chat's try at
-//   that model, a full account, an open circuit, a Team account's limit) holds no person's.
-// - The station's own try stays armed until the press began its turn. A press that began none (its login gone, the store
-//   not written) must not be the end of it: the chat would say for ever that it is tried again by itself.
+//   borrowed login not lent) with nothing held is tried now as any 重试 is. What holds the station's own tries back
+//   (another chat's try at that model, a full account, an open circuit, a Team account's limit) holds no person's.
+// - A press that began no turn (its login gone, its account full, the store not written) is not the end of the station's
+//   own try: the chat would say for ever that it is tried again by itself. That try is armed as it was, or again.
 
-// What is held for `key`, given now. None: nothing there to give, so its turn is gone on with.
-fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json]) -> Option[Result[RetryFailedOutcome, RetryFailedErr]] {
+// `replayed`: a press kept for its login, asked again as that came (`replay_parked`).
+fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[RetryFailedOutcome, RetryFailedErr] {
+  let pressed = retry_pressed(w, s, e, db, owner, key, raw_body, hub_action_key, replayed)
+  keep_own_try(db, owner, key)
+  pressed
+}
+
+// What is held for `key`, given now. None: nothing the press gives by itself, so its turn is gone on with.
+fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Result[RetryFailedOutcome, RetryFailedErr]] {
   // (it goes to another station, or a process may act on what it holds yet: the station's own try waits for that too)
   if begins_held(owner, key) || moving_here(owner, key) { return Some(Err(RetryFailedErr::RetryBusy(409, "session is busy"))) }
-  // (its host asked for the login again, but an answer that came since that turn is this press's own)
-  borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at"))
-  if held_unanswered(owner, key) { return None }
+  let left = held_unanswered(owner, key) || (owner.failover.held_said.contains(key) && !owner.failed_input.contains(key))
+  if left || !has_pending_delivery(db, key, notices=Some(owner.notices)) { return None }
   // (what a turn given up on may have read is given again too: held_said.pion)
   let _ = owner.failover.held_said.remove(key)
   clear_failed_input(owner, key)
-  if !can_give(db, owner, key) { return None }
   own_try_over(owner, key)
   match deliver_pending(w, s, e, db, owner, only_keys=Some([key])) {
     Ok(_) => Some(Ok(RetryFailedOutcome::ViaDeliverPending))
@@ -45,16 +53,17 @@ fn own_try_over(owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.turn_ends.starts.remove(key)
 }
 
-// The station's own try after a press on a turn that waits came to `asked`. (`Waiting`: the press is kept for its login,
-// and asked again.)
-fn own_try_after(owner : TurnOwner, key : String, asked : Result[ResumeTurnOutcome, (Int, String)]) -> Unit {
-  match asked {
-    Ok(ResumeTurnOutcome::Started) => own_try_over(owner, key)
-    Ok(ResumeTurnOutcome::Waiting) => ()
-    // (armed still, but where it came due while the press waited for its login: `fire_due_waiting` lets such a one go)
-    Ok(ResumeTurnOutcome::TerminalNotice) | Err(_) => if !owner.waiting.contains(key) {
-      let secs = sessions_actors::retry_after(0).to_int64()
-      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: owner.mono_ms() + secs * 1000L, seconds: secs })
-    }
+// The station's own try of a turn that waits, armed again where nothing will make it: a press let go of it and began
+// nothing, or it came due while a press was kept for its login (`fire_due_waiting` lets such a one go).
+fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  if owner.active.contains(key) || owner.waiting.contains(key) || net_redeliver_held(owner, key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some() { return }
+  match db.first("SELECT outcome,declared,detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(last)) if is_retrying_wait(last) => ()
+    // (not read now: read again as that try is due)
+    Err(_) => ()
+    Ok(_) => return
   }
+  // timer: backoff.
+  let secs = sessions_actors::retry_after(0).to_int64()
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: owner.mono_ms() + secs * 1000L, seconds: secs })
 }

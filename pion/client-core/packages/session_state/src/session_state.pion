@@ -153,13 +153,15 @@ pub fn failed_start(s : RawSession) -> Bool {
   }
 }
 
-/// Whether its last turn failed and says it waits: only its station's own retry (a model service not reached,
-/// overloaded, a login lent elsewhere) ends a turn so.
+/// Whether its last turn waits for its station's own try: failed and waiting, its model service not reached or at
+/// capacity or its borrowed login not lent. One that said it waits and then failed of anything else is over.
 fn is_tried_again_by_itself(s : RawSession) -> Bool {
-  match j_get_opt(base_codec::json_get(s.json, "lastTurn"), "outcome") {
-    Some(base_codec::Json::Str("failed")) => opt_str_is_cv(session_ending(s), "waiting")
-    _ => false
+  let turn = match base_codec::json_get(s.json, "lastTurn") {
+    Some(t) => t
+    None => return false
   }
+  let why = j_str(turn, "detail")
+  j_str(turn, "outcome") == "failed" && opt_str_is_cv(session_ending(s), "waiting") && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:"))
 }
 
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {

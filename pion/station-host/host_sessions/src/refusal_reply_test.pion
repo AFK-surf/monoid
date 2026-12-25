@@ -60,7 +60,7 @@ test "said_refusal codes a session gone or busy, nothing to retry, messages pend
   rr_same(said_refusal(409, "session is busy").body, "{\"error\":\"session is busy\",\"errorCode\":{\"key\":\"station.refused.session.busy\"}}")
   for again in ["retry", "compact"] {
     let words = "the account's login is being lent by its station; " + again + " again in a moment"
-    rr_same(said_refusal(409, words).body, "{\"error\":\"" + words + "\",\"errorCode\":{\"key\":\"station.refused.busy\",\"args\":{\"status\":409}}}")
+    rr_same(said_refusal(409, words).body, "{\"error\":\"" + words + "\",\"errorCode\":{\"key\":\"station.refused.session.notLentYet\"}}")
   }
   rr_same(said_refusal(409, "the chat is on its way to another station").body, "{\"error\":\"the chat is on its way to another station\"}")
   // (its words under another status are another refusal's)

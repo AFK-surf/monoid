@@ -1,7 +1,8 @@
 // Hand-kept since #12693 deleted its generator (`pion/client-core/scripts/gen-refusal-vectors.mjs`) with the TypeScript
 // core: a row is added by hand for each scenario of `station/test/fixtures/refusal-routes.json`, as the TypeScript
 // core said it (`client/core-ts/src/station/requests.ts`, `git show fc6fef1bae`).
-// A station's refusal said as the TypeScript core says it, in each of the five languages.
+// A station's refusal said as the TypeScript core says it, in each of the five languages. (A retry's two that came with
+// no code are said in the reader's words since: `uncoded_said`.)
 
 /// `(lang, status, body, the message the TypeScript core says)`.
 let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
@@ -46,7 +47,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("zh", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\",\"errorCode\":{\"key\":\"station.runtime.disabled\",\"args\":{\"runtime\":\"Claude Code\"}}}", "这台 Station 已停用 Claude Code，可以在 Station 设置的「软件与更新」里重新启用"),
   ("zh", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\"}", "Claude Code is turned off on this station. Turn it back on in Station settings under Software."),
   ("zh", 409, "{\"error\":\"session has pending messages\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}", "这个对话还有消息没送到 agent；等送到后再重试"),
-  ("zh", 409, "{\"error\":\"session has pending messages\"}", "session has pending messages"),
+  ("zh", 409, "{\"error\":\"session has pending messages\"}", "这个对话还有消息没送到 agent；等送到后再重试"),
   ("zh", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "文件不存在"),
   ("zh", 500, "{\"error\":\"No such file or directory (os error 2)\"}", "No such file or directory (os error 2)"),
   ("zh", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "文件不存在"),
@@ -62,7 +63,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("zh", 400, "{\"error\":\"held: each held row's digest by its id\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}", "这台 station 拒绝了这个请求（400）；请把 app 和 station 都更新到最新后再试"),
   ("zh", 400, "{\"error\":\"held: each held row's digest by its id\"}", "held: each held row's digest by its id"),
   ("zh", 409, "{\"error\":\"no failed turn to retry\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}", "这个对话里没有失败的回合可以重试；请刷新查看最新状态"),
-  ("zh", 409, "{\"error\":\"no failed turn to retry\"}", "no failed turn to retry"),
+  ("zh", 409, "{\"error\":\"no failed turn to retry\"}", "这个对话里没有失败的回合可以重试；请刷新查看最新状态"),
   ("zh", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "这台 station 还没有这个 workspace 的安全模式；请打开「设置 › 安全」，然后重试"),
   ("zh", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"code\":\"vault_needs_lock\"}", "the vault needs the workspace's security mode (its lock) pinned on this station"),
   ("zh", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "这台 station 还没有这个 workspace 的安全模式；请打开「设置 › 安全」，然后重试"),
@@ -228,7 +229,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("zh-TW", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\",\"errorCode\":{\"key\":\"station.runtime.disabled\",\"args\":{\"runtime\":\"Claude Code\"}}}", "這台 Station 已停用 Claude Code，可以在 Station 設定的「軟體與更新」裡重新啟用"),
   ("zh-TW", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\"}", "Claude Code is turned off on this station. Turn it back on in Station settings under Software."),
   ("zh-TW", 409, "{\"error\":\"session has pending messages\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}", "這個對話還有訊息沒送到 agent；等送到後再重試"),
-  ("zh-TW", 409, "{\"error\":\"session has pending messages\"}", "session has pending messages"),
+  ("zh-TW", 409, "{\"error\":\"session has pending messages\"}", "這個對話還有訊息沒送到 agent；等送到後再重試"),
   ("zh-TW", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "檔案不存在"),
   ("zh-TW", 500, "{\"error\":\"No such file or directory (os error 2)\"}", "No such file or directory (os error 2)"),
   ("zh-TW", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "檔案不存在"),
@@ -244,7 +245,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("zh-TW", 400, "{\"error\":\"held: each held row's digest by its id\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}", "這台 station 拒絕了這個請求（400）；請把 app 和 station 都更新到最新後再試"),
   ("zh-TW", 400, "{\"error\":\"held: each held row's digest by its id\"}", "held: each held row's digest by its id"),
   ("zh-TW", 409, "{\"error\":\"no failed turn to retry\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}", "這個對話裡沒有失敗的回合可以重試；請重新整理查看最新狀態"),
-  ("zh-TW", 409, "{\"error\":\"no failed turn to retry\"}", "no failed turn to retry"),
+  ("zh-TW", 409, "{\"error\":\"no failed turn to retry\"}", "這個對話裡沒有失敗的回合可以重試；請重新整理查看最新狀態"),
   ("zh-TW", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "這台 station 還沒有這個 workspace 的安全模式；請開啟「設定 › 安全」，然後重試"),
   ("zh-TW", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"code\":\"vault_needs_lock\"}", "the vault needs the workspace's security mode (its lock) pinned on this station"),
   ("zh-TW", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "這台 station 還沒有這個 workspace 的安全模式；請開啟「設定 › 安全」，然後重試"),
@@ -410,7 +411,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("en", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\",\"errorCode\":{\"key\":\"station.runtime.disabled\",\"args\":{\"runtime\":\"Claude Code\"}}}", "Claude Code is turned off on this station. Turn it back on in Station settings under Software."),
   ("en", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\"}", "Claude Code is turned off on this station. Turn it back on in Station settings under Software."),
   ("en", 409, "{\"error\":\"session has pending messages\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}", "This chat has messages not yet delivered to the agent; retry once they are"),
-  ("en", 409, "{\"error\":\"session has pending messages\"}", "session has pending messages"),
+  ("en", 409, "{\"error\":\"session has pending messages\"}", "This chat has messages not yet delivered to the agent; retry once they are"),
   ("en", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "No such file"),
   ("en", 500, "{\"error\":\"No such file or directory (os error 2)\"}", "No such file or directory (os error 2)"),
   ("en", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "No such file"),
@@ -426,7 +427,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("en", 400, "{\"error\":\"held: each held row's digest by its id\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}", "This station refused the request (400); update the app and the station, then try again"),
   ("en", 400, "{\"error\":\"held: each held row's digest by its id\"}", "held: each held row's digest by its id"),
   ("en", 409, "{\"error\":\"no failed turn to retry\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}", "There's no failed turn to retry in this chat; refresh to see its latest state"),
-  ("en", 409, "{\"error\":\"no failed turn to retry\"}", "no failed turn to retry"),
+  ("en", 409, "{\"error\":\"no failed turn to retry\"}", "There's no failed turn to retry in this chat; refresh to see its latest state"),
   ("en", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "This station doesn't have the workspace's security mode yet; open Settings › Security, then try again"),
   ("en", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"code\":\"vault_needs_lock\"}", "the vault needs the workspace's security mode (its lock) pinned on this station"),
   ("en", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "This station doesn't have the workspace's security mode yet; open Settings › Security, then try again"),
@@ -592,7 +593,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("ja", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\",\"errorCode\":{\"key\":\"station.runtime.disabled\",\"args\":{\"runtime\":\"Claude Code\"}}}", "この Station では Claude Code が無効になっています。Station 設定の「ソフトウェアと更新」から再度有効にできます"),
   ("ja", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\"}", "Claude Code is turned off on this station. Turn it back on in Station settings under Software."),
   ("ja", 409, "{\"error\":\"session has pending messages\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}", "このチャットにはまだ agent に届いていないメッセージがあります。届いてから再試行してください"),
-  ("ja", 409, "{\"error\":\"session has pending messages\"}", "session has pending messages"),
+  ("ja", 409, "{\"error\":\"session has pending messages\"}", "このチャットにはまだ agent に届いていないメッセージがあります。届いてから再試行してください"),
   ("ja", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "ファイルが見つかりません"),
   ("ja", 500, "{\"error\":\"No such file or directory (os error 2)\"}", "No such file or directory (os error 2)"),
   ("ja", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "ファイルが見つかりません"),
@@ -608,7 +609,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("ja", 400, "{\"error\":\"held: each held row's digest by its id\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}", "この station はリクエストを拒否しました（400）。アプリと station を最新に更新してから再試行してください"),
   ("ja", 400, "{\"error\":\"held: each held row's digest by its id\"}", "held: each held row's digest by its id"),
   ("ja", 409, "{\"error\":\"no failed turn to retry\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}", "このチャットには再試行できる失敗したターンがありません。更新して最新の状態を確認してください"),
-  ("ja", 409, "{\"error\":\"no failed turn to retry\"}", "no failed turn to retry"),
+  ("ja", 409, "{\"error\":\"no failed turn to retry\"}", "このチャットには再試行できる失敗したターンがありません。更新して最新の状態を確認してください"),
   ("ja", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "この station にはまだワークスペースのセキュリティモードがありません。「設定 › セキュリティ」を開いてから、もう一度お試しください"),
   ("ja", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"code\":\"vault_needs_lock\"}", "the vault needs the workspace's security mode (its lock) pinned on this station"),
   ("ja", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "この station にはまだワークスペースのセキュリティモードがありません。「設定 › セキュリティ」を開いてから、もう一度お試しください"),
@@ -774,7 +775,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("ko", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\",\"errorCode\":{\"key\":\"station.runtime.disabled\",\"args\":{\"runtime\":\"Claude Code\"}}}", "이 Station에서 Claude Code 런타임이 꺼져 있습니다. Station 설정의 ‘소프트웨어 및 업데이트’에서 다시 켤 수 있습니다."),
   ("ko", 400, "{\"error\":\"Claude Code is turned off on this station. Turn it back on in Station settings under Software.\"}", "Claude Code is turned off on this station. Turn it back on in Station settings under Software."),
   ("ko", 409, "{\"error\":\"session has pending messages\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}", "이 대화에 아직 agent에게 전달되지 않은 메시지가 있습니다. 전달된 뒤 다시 시도하세요"),
-  ("ko", 409, "{\"error\":\"session has pending messages\"}", "session has pending messages"),
+  ("ko", 409, "{\"error\":\"session has pending messages\"}", "이 대화에 아직 agent에게 전달되지 않은 메시지가 있습니다. 전달된 뒤 다시 시도하세요"),
   ("ko", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "파일이 존재하지 않습니다"),
   ("ko", 500, "{\"error\":\"No such file or directory (os error 2)\"}", "No such file or directory (os error 2)"),
   ("ko", 500, "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}", "파일이 존재하지 않습니다"),
@@ -790,7 +791,7 @@ let REFUSAL_VECTORS : Array[(String, Int, String, String)] = [
   ("ko", 400, "{\"error\":\"held: each held row's digest by its id\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}", "이 station이 요청을 거부했습니다(400). 앱과 station을 최신으로 업데이트한 뒤 다시 시도하세요"),
   ("ko", 400, "{\"error\":\"held: each held row's digest by its id\"}", "held: each held row's digest by its id"),
   ("ko", 409, "{\"error\":\"no failed turn to retry\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}", "이 대화에는 다시 시도할 실패한 턴이 없습니다. 새로고침해 최신 상태를 확인하세요"),
-  ("ko", 409, "{\"error\":\"no failed turn to retry\"}", "no failed turn to retry"),
+  ("ko", 409, "{\"error\":\"no failed turn to retry\"}", "이 대화에는 다시 시도할 실패한 턴이 없습니다. 새로고침해 최신 상태를 확인하세요"),
   ("ko", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "이 station에는 아직 워크스페이스의 보안 모드가 없습니다. '설정 › 보안'을 연 후 다시 시도하세요"),
   ("ko", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"code\":\"vault_needs_lock\"}", "the vault needs the workspace's security mode (its lock) pinned on this station"),
   ("ko", 409, "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "이 station에는 아직 워크스페이스의 보안 모드가 없습니다. '설정 › 보안'을 연 후 다시 시도하세요"),
@@ -1211,24 +1212,28 @@ test "station_no_route says each shared body as the TypeScript core's noRoute do
 
 test "a refusal a station from before its code says is said in the reader's words" {
   let before = [
+    ("no failed turn to retry", "station.refused.session.nothingToRetry"),
     ("turn is not retryable", "station.refused.session.nothingToRetry"),
     ("notice is not the latest failed turn", "station.refused.session.nothingToRetry"),
+    ("session has pending messages", "station.refused.session.hasPending"),
     ("session is busy", "station.refused.session.busy"),
-    ("the account's login is being lent by its station; retry again in a moment", "station.refused.busy"),
+    ("the account's login is being lent by its station; retry again in a moment", "station.refused.session.notLentYet"),
+    ("the account's login is being lent by its station; compact again in a moment", "station.refused.session.notLentYet"),
     ("no usable account on target station", "station.refused.chat.noAccountThere"),
     ("no usable subscription account on target station", "station.refused.chat.noAccountThere"),
   ]
   for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
     for b in before {
       let e = station_http_error(lang, 409, ("{\"error\":\"" + b.0 + "\"}").to_bytes())
-      let want = i18n::tr(lang, b.1, [("status", "409")])
+      let want = i18n::tr(lang, b.1)
       if e.message != want || e.message == b.0 || e.message == b.1 { panic(lang + " " + b.0 + ": " + e.message) }
       if e.code != "http_409" { panic(b.0 + ": code " + e.code) }
     }
   }
-  // (the whole of what it says, never a part of another refusal's)
-  let other = "session is busy with a move"
-  if station_http_error("zh", 409, ("{\"error\":\"" + other + "\"}").to_bytes()).message != other { panic("words that only begin so are said as they came") }
+  // (the whole of what it says, never a part of another refusal's, nor of one with another status)
+  for other in [("session is busy with a move", 409), ("session is busy", 503)] {
+    if station_http_error("zh", other.1, ("{\"error\":\"" + other.0 + "\"}").to_bytes()).message != other.0 { panic(other.0 + ": said as it came") }
+  }
 }
 
 test "a station that cannot take a request just now is said in the reader's words, though it gave no code" {

@@ -64,6 +64,10 @@ test "a start its station tries again by itself waits, never failed; one given u
   }
   let given_up = held("\"outcome\":\"failed\",\"detail\":\"network: the model service could not be reached\"")
   ss_must(failed_start(given_up) && session_status(given_up) == "failed", "its tries spent: failed")
+  let failed_since = held("\"outcome\":\"failed\",\"detail\":\"model: it went silent\",\"declared\":\"waiting\"")
+  ss_must(failed_start(failed_since) && session_status(failed_since) == "failed", "it said it waits, then failed of what is not tried again: failed")
+  let cancelled = held("\"outcome\":\"failed\",\"detail\":\"other: stopped while waiting\"")
+  ss_must(failed_start(cancelled) && session_status(cancelled) == "failed", "its station's own try cancelled: failed")
   let after_wait = held("\"outcome\":\"completed\",\"declared\":\"waiting\"")
   ss_must(failed_start(after_wait) && session_status(after_wait) == "failed", "a start refused after a turn that waited on its own work: failed")
 }
