@@ -30,6 +30,7 @@ pub fn link_rooms_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedLinkRoo
     out.push(core_bus::TypedLinkRoom::{
       channel: settings::text(r, "channel"), waiting: texts("waiting"), done: texts("done"), open: texts("open"),
       at: settings::number(r, "at").to_int64(), up_to: settings::number(r, "upTo").to_int64(),
+      station: settings::text(r, "station"), session: settings::text(r, "session"),
     })
   }
   out.take_imm()
