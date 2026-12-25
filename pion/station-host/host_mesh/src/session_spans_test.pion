@@ -5,6 +5,7 @@ fn span_attrs_text(row : base_codec::Json) -> String {
 }
 
 test "a turn's and a process's spans are kept with what they say of it, and nothing of its chat" (w : World) {
+  station_sys::set_world(w)
   let tr = Traces::new(true, tail_only=true, slow_ms=1000)
   let said = fn(name : String, attrs : Array[(String, base_codec::Json)], failed : Bool) -> Unit {
     record_trace_payload(Some(tr), base_codec::json_obj([

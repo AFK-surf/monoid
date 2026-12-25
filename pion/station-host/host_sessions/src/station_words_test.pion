@@ -123,7 +123,8 @@ test "a restart no launcher can do, or no manager asked, is refused in words" (w
   debug_assert(member.status == 403 && error_of(member) == "只有管理员可以重启 station", member.body)
 }
 
-test "a read-only member's clone, and a chat an older app cannot show, are refused in the asker's words" {
+test "a read-only member's clone, and a chat an older app cannot show, are refused in the asker's words" (w : World) {
+  station_sys::set_world(w)
   let at = PresetsAt::{ home: rl_temp_dir("clone-read-only") + "/agent/ws", me: "st1", address: "w1/st1" }
   for ask in [("POST", "/presets/clone"), ("DELETE", "/presets/clones/c1")] {
     match presets_route(at, "", ask.0, ask.1, "{}", "u1", "lin@example.com", true, 1L, "", lang="zh") {
