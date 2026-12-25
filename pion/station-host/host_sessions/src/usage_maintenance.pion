@@ -82,7 +82,7 @@ fn usage_maint_install_all(db : sql_db::Db, now_ms : Int64) -> Result[Bool, sql_
   db.has_schema("table", "usage_chat_progress")? &&
   db.has_schema("table", "usage_contexts")? &&
   db.has_schema("table", "usage_totals")? &&
-  db.has_schema("table", "usage_15m_meta")? &&
+  station_store::has_usage_15m_gen(db)? &&
   db.has_schema("table", "usage_files_session_meta")? &&
   db.has_schema("table", "agent_writers_letters_meta")? &&
   station_store::has_compact_usage(db)? &&

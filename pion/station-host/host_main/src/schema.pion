@@ -470,6 +470,10 @@ fn open_schema_db_detail(
           t.exec(station_store::TURN_SYNC_SEQ_DDL)
         })
       }
+      // (a v13 store from before `usage_15m` gen_ms/gen_output triggers, or one poisoned without them:
+      // upgraded in place here when unlocked, and again by host_sessions' usage maintenance while a hot
+      // handover holds the write lock; no write once current)
+      let _ = station_store::install_usage_15m(db, now_ms)
       // (a v13 store from before `usage_cache_dirty (since_at, rev)`: upgraded in place here when unlocked, and again by
       // host_sessions' usage maintenance while a hot handover holds the write lock; no write once current)
       let _ = station_store::install_usage_cache(db, now_ms)
