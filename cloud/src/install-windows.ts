@@ -86,8 +86,8 @@ $forceRestart = [bool]($env:STILLFAIL_FORCE_RESTART -and $env:STILLFAIL_FORCE_RE
 # for by Windows PowerShell through every module of the machine, 10 s to 40 s where it keeps no list of them. One that
 # is not here or does not load is left to that.
 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'CimCmdlets', 'ScheduledTasks' | ForEach-Object { try { Import-Module $_ -ErrorAction SilentlyContinue } catch {} }
-# What Get-Command finds by that name, $null for none: a name it does not find, Get-Command looks for in every module.
-function FindProgram([string]$name) { @($ExecutionContext.InvokeCommand.GetCommands($name, 'Alias, Function, Application, ExternalScript', $false))[0] }
+# The first Get-Command finds by that name, nothing for none: a name it does not find, Get-Command looks for in every module.
+function FindProgram([string]$name) { foreach ($found in $ExecutionContext.InvokeCommand.GetCommands($name, 'Alias, Function, Application, ExternalScript', $false)) { return $found } }
 Remove-Item -LiteralPath 'Env:STILLFAIL_FORCE_RESTART' -ErrorAction SilentlyContinue
 $origin = '__ORIGIN__'
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a task

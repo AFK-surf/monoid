@@ -426,7 +426,7 @@ test("the Windows installer searches no modules for its cmdlets or for a program
   const find = script.match(/^function FindProgram\(.*$/m)![0];
   // Loaded before the first cmdlet, and every program looked for by FindProgram.
   assert.ok(script.indexOf(load) < script.indexOf("Remove-Item"));
-  assert.equal(script.match(/^(?!#).*Get-Command/gm), null);
+  assert.equal(script.match(/^(?!\s*#).*Get-Command/gm), null);
   const dir = mkdtempSync(join(tmpdir(), "install-modules-"));
   try {
     // A module of the machine with a command of that name: found by who looks through the modules. And one that throws.
@@ -442,25 +442,26 @@ test("the Windows installer searches no modules for its cmdlets or for a program
     const file = join(dir, "run.ps1");
     writeFileSync(file, "\ufeff" + [
       "$ErrorActionPreference = 'Stop'",
-      "$env:PATH = (Join-Path $env:TEST_DIR 'bin') + [IO.Path]::PathSeparator + $env:PATH",
+      // (no cmdlet before the load, nor between it and what it loaded: one would load its own module)
+      "$env:PATH = [IO.Path]::Combine($env:TEST_DIR, 'bin') + [IO.Path]::PathSeparator + $env:PATH",
       "$env:PSModulePath = $env:TEST_DIR + [IO.Path]::PathSeparator + $env:PSModulePath",
       load.replace("'Microsoft.PowerShell.Management'", "'Probe.NotThere', 'Probe.Broken', 'Microsoft.PowerShell.Management'"),
+      "'loaded ' + [bool](Get-Module Microsoft.PowerShell.Management) + ' ' + [bool](Get-Module Microsoft.PowerShell.Utility)",
       find,
       // (from here on the machine's modules are these two alone: Get-Command below takes no scan of the rest)
       "$env:PSModulePath = $env:TEST_DIR",
-      "'loaded ' + [bool](Get-Module Microsoft.PowerShell.Management)",
       "'cmd ' + (Split-Path -Leaf (FindProgram probe-cmd.cmd).Source)",
       "'ps1 ' + (Split-Path -Leaf (FindProgram probe-ps1).Source)",
       "Set-Alias probe-alias probe-ps1",
       "'alias ' + (FindProgram probe-alias).Name",
       "if ($IsWindows -ne $false) { 'bare ' + (Split-Path -Leaf (FindProgram probe-cmd).Source) }",
-      "'program ' + [bool](FindProgram stillfail-probe)",
+      "'program ' + [bool](& { Set-StrictMode -Version Latest; FindProgram stillfail-probe })",
       "'module ' + [bool](Get-Command stillfail-probe -ErrorAction SilentlyContinue)",
     ].join("\n"));
     const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], { env: { ...process.env, TEST_DIR: dir } });
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
     assert.equal(ran.stderr, "");
-    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["loaded True", "cmd probe-cmd.cmd", "ps1 probe-ps1.ps1", "alias probe-alias", ...(process.platform === "win32" ? ["bare probe-cmd.cmd"] : []), "program False", "module True"]);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["loaded True True", "cmd probe-cmd.cmd", "ps1 probe-ps1.ps1", "alias probe-alias", ...(process.platform === "win32" ? ["bare probe-cmd.cmd"] : []), "program False", "module True"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
