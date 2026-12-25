@@ -5,10 +5,12 @@ import "base64"
 import "station_common"
 import "base_codec"
 import "crypto"
+import "crypto_accel"
 import "flate"
 import "nodepath"
 import "station_ops"
 import "station_rules_bridge"
+import "station_sys"
 
 // ── Trusted release signing keys (`shared/release-keys.ts`) ──
 
@@ -1174,35 +1176,152 @@ fn ChunkReader::finish(self : ChunkReader) -> Result[Unit, String] {
 
 // What a delta's old blob and its output move through memory a piece at a time: never either one whole.
 let DELTA_IO_BYTES : Int64 = 1048576L
+// Cap on simultaneously open read-only old files when `native_io` is enabled.
+let OLD_FD_CAP : Int = 16
 
-/// The old blob a delta patches (`h.files` concatenated), read from the installed files a window at a time
-/// (`OpsFs::read_range`): bspatch reads it forward with jumps, so one window serves the most of it.
+fn close_ro_handles(handles : Array[Option[station_sys::ReadOnlyFile]]) -> Unit {
+  for i in 0..<handles.length() {
+    match handles[i] {
+      Some(ro) => {
+        let _ = ro.close()
+        handles[i] = None
+      }
+      None => ()
+    }
+  }
+}
+
+/// The old blob a delta patches (`h.files` concatenated), read from the installed files a window at a time.
 struct OldBlob {
   fs : station_ops::OpsFs
   paths : Array[String]
   starts : Array[Int64]
+  sizes : Array[Int64]
   size : Int64
   io : Int64
+  native_io : Bool
+  ro_handles : Array[Option[station_sys::ReadOnlyFile]]
+  ro_used : Array[Int64]
+  mut ro_open : Int
+  mut ro_tick : Int64
   mut win : Bytes
   mut win_at : Int64
+  mut win_len : Int
 }
 
-fn OldBlob::open(fs : station_ops::OpsFs, app : String, files : Array[String], sep : String, io : Int64, check_deadline : () -> Result[Unit, String]) -> Result[OldBlob, String] {
+fn OldBlob::open(
+  fs : station_ops::OpsFs,
+  app : String,
+  files : Array[String],
+  sep : String,
+  io : Int64,
+  check_deadline : () -> Result[Unit, String],
+  native_io : Bool = false,
+) -> Result[OldBlob, String] {
   let paths : Array[String] = []
   let starts : Array[Int64] = []
+  let sizes : Array[Int64] = []
+  let ro_handles : Array[Option[station_sys::ReadOnlyFile]] = []
+  let ro_used : Array[Int64] = []
+  let mut ro_open = 0
+  let mut ro_tick = 0L
   let mut total = 0L
   for f in files {
-    check_deadline()?
+    match check_deadline() {
+      Ok(_) => ()
+      Err(e) => {
+        close_ro_handles(ro_handles)
+        return Err(e)
+      }
+    }
     let full = nodepath::join(sep, [app, f])
-    let size = match (fs.lstat)(full) {
-      Ok(meta) => if meta.is_file { meta.size } else { return Err("the old file " + f + " is not there") }
-      Err(_) => return Err("the old file " + f + " is not there")
+    let size = if native_io {
+      match station_sys::file_open_ro(full) {
+        Ok(ro) => {
+          let sz = ro.size
+          if ro_open < OLD_FD_CAP {
+            ro_handles.push(Some(ro))
+            ro_open = ro_open + 1
+          } else {
+            let _ = ro.close()
+            ro_handles.push(None)
+          }
+          ro_tick = ro_tick + 1L
+          ro_used.push(ro_tick)
+          sz
+        }
+        Err(_) => {
+          close_ro_handles(ro_handles)
+          return Err("the old file " + f + " is not there")
+        }
+      }
+    } else {
+      ro_handles.push(None)
+      ro_used.push(0L)
+      match (fs.lstat)(full) {
+        Ok(meta) => if meta.is_file { meta.size } else { return Err("the old file " + f + " is not there") }
+        Err(_) => return Err("the old file " + f + " is not there")
+      }
     }
     paths.push(full)
     starts.push(total)
+    sizes.push(size)
     total = total + size
   }
-  Ok(OldBlob::{ fs, paths, starts, size: total, io, win: Bytes::new(0), win_at: 0L })
+  let win = if native_io { Bytes::new(io.to_int()) } else { Bytes::new(0) }
+  Ok(OldBlob::{ fs, paths, starts, sizes, size: total, io, native_io, ro_handles, ro_used, ro_open, ro_tick, win, win_at: 0L, win_len: 0 })
+}
+
+fn OldBlob::close(self : OldBlob) -> Unit {
+  close_ro_handles(self.ro_handles)
+  self.ro_open = 0
+}
+
+fn OldBlob::ensure_ro(self : OldBlob, i : Int) -> Result[station_sys::ReadOnlyFile, String] {
+  match self.ro_handles[i] {
+    Some(ro) => {
+      self.ro_tick = self.ro_tick + 1L
+      self.ro_used[i] = self.ro_tick
+      return Ok(ro)
+    }
+    None => ()
+  }
+  if self.ro_open >= OLD_FD_CAP {
+    let mut victim = -1
+    let mut oldest = 0L
+    for j in 0..<self.ro_handles.length() {
+      match self.ro_handles[j] {
+        Some(_) => {
+          if victim < 0 || self.ro_used[j] < oldest {
+            victim = j
+            oldest = self.ro_used[j]
+          }
+        }
+        None => ()
+      }
+    }
+    if victim >= 0 {
+      match self.ro_handles[victim] {
+        Some(old_ro) => { let _ = old_ro.close() }
+        None => ()
+      }
+      self.ro_handles[victim] = None
+      self.ro_open = self.ro_open - 1
+    }
+  }
+  let ro = match station_sys::file_open_ro(self.paths[i]) {
+    Ok(v) => v
+    Err(_) => return Err("the old file " + self.paths[i] + " cannot be read")
+  }
+  if ro.size != self.sizes[i] {
+    let _ = ro.close()
+    return Err("the old file " + self.paths[i] + " changed while the delta was applied")
+  }
+  self.ro_handles[i] = Some(ro)
+  self.ro_tick = self.ro_tick + 1L
+  self.ro_used[i] = self.ro_tick
+  self.ro_open = self.ro_open + 1
+  Ok(ro)
 }
 
 // The file holding byte `at` (0 <= at < size).
@@ -1216,40 +1335,49 @@ fn OldBlob::file_of(self : OldBlob, at : Int64) -> Int {
   lo
 }
 
-// The window from `at`: as much of `at`'s file as `io` allows. A file shorter than its size said when the
-// blob was opened (changed meanwhile) is refused, never read as zeros.
-fn OldBlob::load(self : OldBlob, at : Int64) -> Result[Unit, String] {
+// Reads from `at` up to `min(max_want, io)` bytes within `at`'s file (never crossing a file boundary).
+// A file shorter than its size when opened (changed meanwhile) is refused, never read as zeros.
+fn OldBlob::load_for(self : OldBlob, at : Int64, max_want : Int64) -> Result[Unit, String] {
   let i = self.file_of(at)
   let end = if i + 1 < self.starts.length() { self.starts[i + 1] } else { self.size }
-  let want = if end - at < self.io { end - at } else { self.io }
-  let got = match (self.fs.read_range)(self.paths[i], at - self.starts[i], want) {
-    Ok(b) => b
-    Err(_) => return Err("the old file " + self.paths[i] + " cannot be read")
+  let cap1 = if max_want < self.io { max_want } else { self.io }
+  let cap2 = if cap1 < 1L { 1L } else { cap1 }
+  let want = if end - at < cap2 { end - at } else { cap2 }
+  if self.native_io {
+    let ro = self.ensure_ro(i)?
+    let got_n = match ro.pread_into(at - self.starts[i], self.win, want.to_int()) {
+      Ok(n) => n
+      Err(_) => return Err("the old file " + self.paths[i] + " cannot be read")
+    }
+    if got_n.to_int64() != want {
+      return Err("the old file " + self.paths[i] + " changed while the delta was applied")
+    }
+    self.win_at = at
+    self.win_len = got_n
+  } else {
+    let got = match (self.fs.read_range)(self.paths[i], at - self.starts[i], want) {
+      Ok(b) => b
+      Err(_) => return Err("the old file " + self.paths[i] + " cannot be read")
+    }
+    if got.length().to_int64() != want {
+      return Err("the old file " + self.paths[i] + " changed while the delta was applied")
+    }
+    self.win = got
+    self.win_at = at
+    self.win_len = got.length()
   }
-  if got.length().to_int64() != want {
-    return Err("the old file " + self.paths[i] + " changed while the delta was applied")
-  }
-  self.win = got
-  self.win_at = at
   Ok(())
-}
-
-// Byte `at` of the old blob; 0 outside it (bspatch's `old[p]` past either end).
-fn OldBlob::byte(self : OldBlob, at : Int64) -> Result[Int, String] {
-  if at < 0L || at >= self.size { return Ok(0) }
-  if at < self.win_at || at >= self.win_at + self.win.length().to_int64() { self.load(at)? }
-  Ok(self.win[(at - self.win_at).to_int()].to_int() & 0xFF)
 }
 
 // The SHA-256 of the whole old blob, read through once.
 fn OldBlob::sha256_hex(self : OldBlob, check_deadline : () -> Result[Unit, String]) -> Result[String, String] {
-  let digest = crypto::Sha256::new()
+  let digest = crypto_accel::Sha256Accel::new()
   let mut at = 0L
   while at < self.size {
     check_deadline()?
-    self.load(at)?
-    digest.update(self.win)
-    at = at + self.win.length().to_int64()
+    self.load_for(at, self.io)?
+    digest.update_slice(self.win, 0, self.win_len)
+    at = at + self.win_len.to_int64()
   }
   Ok(digest.finalize_hex())
 }
@@ -1260,44 +1388,36 @@ pub struct DeltaMade {
   pub sha256 : String
 }
 
-// Output buffered up to `DELTA_IO_BYTES`, then hashed and handed to `emit`.
+// Output buffered up to `DELTA_IO_BYTES`, then hashed and handed to `emit_slice`.
 struct MadeSink {
-  emit : (Bytes) -> Result[Unit, String]
-  digest : crypto::Sha256
+  emit_slice : (Bytes, Int) -> Result[Unit, String]
+  digest : crypto_accel::Sha256Accel
   buf : Bytes
   mut len : Int
   mut total : Int64
 }
 
-fn MadeSink::new(emit : (Bytes) -> Result[Unit, String], io : Int64) -> MadeSink {
-  MadeSink::{ emit, digest: crypto::Sha256::new(), buf: Bytes::new(io.to_int()), len: 0, total: 0L }
+fn MadeSink::new(emit_slice : (Bytes, Int) -> Result[Unit, String], io : Int64) -> MadeSink {
+  MadeSink::{ emit_slice, digest: crypto_accel::Sha256Accel::new(), buf: Bytes::new(io.to_int()), len: 0, total: 0L }
 }
 
 fn MadeSink::flush(self : MadeSink) -> Result[Unit, String] {
   if self.len == 0 { return Ok(()) }
-  let piece = station_common::bytes_slice(self.buf, 0, self.len)
-  self.digest.update(piece)
-  (self.emit)(piece)?
+  self.digest.update_slice(self.buf, 0, self.len)
+  (self.emit_slice)(self.buf, self.len)?
   self.total = self.total + self.len.to_int64()
   self.len = 0
   Ok(())
 }
 
-fn MadeSink::put(self : MadeSink, b : Int) -> Result[Unit, String] {
-  if self.len == self.buf.length() { self.flush()? }
-  self.buf[self.len] = (b & 0xFF) as Byte
-  self.len = self.len + 1
-  Ok(())
-}
-
 /// Apply `SFDELTA1` bspatch stream (`patch` in `shared/delta.ts`) with full Int64 bounds validation and lazy
-/// per-chunk decompression, reading `old` a window at a time and handing what it makes to `emit` a piece at a time
-/// (never the whole output in memory). Answers the output's size and SHA-256.
+/// per-chunk decompression, reading `old` a window at a time and handing what it makes to `emit_slice` a piece at a
+/// time (never the whole output in memory). Answers the output's size and SHA-256.
 fn apply_delta_patch(
   h : DeltaHeader,
   old : OldBlob,
   d : Bytes,
-  emit : (Bytes) -> Result[Unit, String],
+  emit_slice : (Bytes, Int) -> Result[Unit, String],
   max_output : Int64 = MAX_DELTA_OUTPUT,
   deadline_ms : Option[Int64] = None,
   now_ms : () -> Int64 = fn() -> Int64 { 0L },
@@ -1317,7 +1437,7 @@ fn apply_delta_patch(
   // Tight upper bound on decompressed stream bytes (diff+extra <= made_size, plus control overhead).
   let max_stream = made64 * 2L + 1048576L
   let reader = ChunkReader::new(d, h.payload, max_stream)
-  let sink = MadeSink::new(emit, old.io)
+  let sink = MadeSink::new(emit_slice, old.io)
   let ctrl = Bytes::new(24)
   let mut o = 0L
   let mut p_old = 0L
@@ -1326,11 +1446,7 @@ fn apply_delta_patch(
     let mut got = 0
     while got < 24 {
       let k = reader.take(24 - got)?
-      let mut i = 0
-      while i < k {
-        ctrl[got + i] = reader.buf[reader.pos + i]
-        i = i + 1
-      }
+      reader.buf.blit_to(ctrl, reader.pos, got, k)
       reader.pos = reader.pos + k
       got = got + k
     }
@@ -1345,29 +1461,65 @@ fn apply_delta_patch(
     }
     let mut left_x = x
     while left_x > 0L {
-      let want = if left_x > DELTA_CHUNK.to_int64() { DELTA_CHUNK } else { left_x.to_int() }
-      let k = reader.take(want)?
-      let mut i = 0
-      while i < k {
-        let old_b = old.byte(p_old + i.to_int64())?
-        let diff_b = reader.buf[reader.pos + i].to_int() & 0xFF
-        sink.put(diff_b + old_b)?
-        i = i + 1
+      if sink.len == sink.buf.length() {
+        check_deadline()?
+        sink.flush()?
       }
-      reader.pos = reader.pos + k
-      o = o + k.to_int64()
-      p_old = p_old + k.to_int64()
-      left_x = left_x - k.to_int64()
+      let sink_avail = sink.buf.length() - sink.len
+      let want_x = if left_x < sink_avail.to_int64() { left_x.to_int() } else { sink_avail }
+      let k = reader.take(want_x)?
+      if p_old < 0L {
+        let run = if p_old < -(k.to_int64()) { k } else { (-p_old).to_int() }
+        reader.buf.blit_to(sink.buf, reader.pos, sink.len, run)
+        sink.len = sink.len + run
+        reader.pos = reader.pos + run
+        o = o + run.to_int64()
+        p_old = p_old + run.to_int64()
+        left_x = left_x - run.to_int64()
+      } else if p_old >= old.size {
+        reader.buf.blit_to(sink.buf, reader.pos, sink.len, k)
+        sink.len = sink.len + k
+        reader.pos = reader.pos + k
+        o = o + k.to_int64()
+        p_old = p_old + k.to_int64()
+        left_x = left_x - k.to_int64()
+      } else {
+        let max_old = old.size - p_old
+        let k2 = if k.to_int64() < max_old { k } else { max_old.to_int() }
+        if p_old < old.win_at || p_old >= old.win_at + old.win_len.to_int64() {
+          old.load_for(p_old, left_x)?
+        }
+        let woff = (p_old - old.win_at).to_int()
+        let wavail = old.win_len - woff
+        let run = if k2 < wavail { k2 } else { wavail }
+        let rbuf = reader.buf
+        let wbuf = old.win
+        let sbuf = sink.buf
+        let rpos = reader.pos
+        let slen = sink.len
+        let mut i = 0
+        while i < run {
+          sbuf[slen + i] = (((rbuf[rpos + i].to_int() & 0xFF) + (wbuf[woff + i].to_int() & 0xFF)) & 0xFF) as Byte
+          i = i + 1
+        }
+        sink.len = slen + run
+        reader.pos = rpos + run
+        o = o + run.to_int64()
+        p_old = p_old + run.to_int64()
+        left_x = left_x - run.to_int64()
+      }
     }
     let mut left_y = y
     while left_y > 0L {
-      let want = if left_y > DELTA_CHUNK.to_int64() { DELTA_CHUNK } else { left_y.to_int() }
-      let k = reader.take(want)?
-      let mut j = 0
-      while j < k {
-        sink.put(reader.buf[reader.pos + j].to_int())?
-        j = j + 1
+      if sink.len == sink.buf.length() {
+        check_deadline()?
+        sink.flush()?
       }
+      let sink_avail = sink.buf.length() - sink.len
+      let want_y = if left_y < sink_avail.to_int64() { left_y.to_int() } else { sink_avail }
+      let k = reader.take(want_y)?
+      reader.buf.blit_to(sink.buf, reader.pos, sink.len, k)
+      sink.len = sink.len + k
       reader.pos = reader.pos + k
       o = o + k.to_int64()
       left_y = left_y - k.to_int64()
@@ -1382,6 +1534,7 @@ fn apply_delta_patch(
 /// Apply `SFDELTA1` delta file to installed directory `app`, writing output to `out_path` (cleaning up on failure):
 /// the old files are read a window at a time and the output written a piece at a time as it is made, so neither is
 /// ever whole in memory. Answers what was written (its size and SHA-256), so a caller need not read it back.
+/// Set `native_io=true` only when `app` and `out_path` reside on the real OS filesystem so file handles are reused.
 pub fn apply_delta_file(
   fs : station_ops::OpsFs,
   app : String,
@@ -1392,6 +1545,7 @@ pub fn apply_delta_file(
   deadline_ms : Option[Int64] = None,
   now_ms : () -> Int64 = fn() -> Int64 { 0L },
   io_bytes : Int64 = DELTA_IO_BYTES,
+  native_io : Bool = false,
 ) -> Result[DeltaMade, String] {
   let check_deadline = fn() -> Result[Unit, String] {
     match deadline_ms {
@@ -1425,29 +1579,69 @@ pub fn apply_delta_file(
   if h.old_size < 0L || h.old_size > MAX_DELTA_OUTPUT {
     return Err("the delta's old_size exceeds allowed limit")
   }
-  let old = OldBlob::open(fs, app, h.files, sep, io, check_deadline)?
+  let old = OldBlob::open(fs, app, h.files, sep, io, check_deadline, native_io=native_io)?
   if old.size != h.old_size {
+    old.close()
     return Err("the old files are " + old.size.to_string() + " bytes, the delta's old blob " + h.old_size.to_string())
   }
-  if old.sha256_hex(check_deadline)? != h.old_sha256 {
+  let old_sha = match old.sha256_hex(check_deadline) {
+    Ok(s) => s
+    Err(e) => {
+      old.close()
+      return Err(e)
+    }
+  }
+  if old_sha != h.old_sha256 {
+    old.close()
     return Err("the old blob's sha256 is not the delta's")
   }
-  check_deadline()?
-  let _ = (fs.remove)(out_path)
-  let made = apply_delta_patch(h, old, d, fn(piece : Bytes) -> Result[Unit, String] {
-    match (fs.append_bytes)(out_path, piece, 420) {
-      Ok(_) => Ok(())
-      Err(e) => Err(station_ops::fs_err_msg(e))
+  match check_deadline() {
+    Ok(_) => ()
+    Err(e) => {
+      old.close()
+      return Err(e)
     }
-  }, max_output=max_out, deadline_ms=deadline_ms, now_ms=now_ms)
-  // (an empty output is still a file, as one written whole was)
-  let written = match made {
-    Ok(m) if m.size == 0L => match (fs.write_bytes)(out_path, Bytes::new(0), 420) {
-      Ok(_) => Ok(m)
-      Err(e) => Err(station_ops::fs_err_msg(e))
-    }
-    other => other
   }
+  let _ = (fs.remove)(out_path)
+  let written = if native_io {
+    let out_fd = match station_sys::file_create_excl(out_path, mode=420) {
+      Ok(fd) => fd
+      Err(_) => {
+        old.close()
+        return Err("cannot create " + out_path)
+      }
+    }
+    let out_off : Array[Int64] = [0L]
+    let made = apply_delta_patch(h, old, d, fn(buf : Bytes, n : Int) -> Result[Unit, String] {
+      let data = if n == buf.length() { buf } else { station_common::bytes_slice(buf, 0, n) }
+      match station_sys::file_pwrite(out_fd, out_off[0], data) {
+        Ok(_) => {
+          out_off[0] = out_off[0] + n.to_int64()
+          Ok(())
+        }
+        Err(_) => Err("cannot write " + out_path)
+      }
+    }, max_output=max_out, deadline_ms=deadline_ms, now_ms=now_ms)
+    let _ = station_sys::file_rw_close(out_fd)
+    made
+  } else {
+    let made = apply_delta_patch(h, old, d, fn(buf : Bytes, n : Int) -> Result[Unit, String] {
+      let piece = if n == buf.length() { buf } else { station_common::bytes_slice(buf, 0, n) }
+      match (fs.append_bytes)(out_path, piece, 420) {
+        Ok(_) => Ok(())
+        Err(e) => Err(station_ops::fs_err_msg(e))
+      }
+    }, max_output=max_out, deadline_ms=deadline_ms, now_ms=now_ms)
+    // (an empty output is still a file, as one written whole was)
+    match made {
+      Ok(m) if m.size == 0L => match (fs.write_bytes)(out_path, Bytes::new(0), 420) {
+        Ok(_) => Ok(m)
+        Err(e) => Err(station_ops::fs_err_msg(e))
+      }
+      other => other
+    }
+  }
+  old.close()
   match written {
     Ok(m) => Ok(m)
     Err(e) => {

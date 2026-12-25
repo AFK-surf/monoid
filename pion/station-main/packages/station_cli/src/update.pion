@@ -549,19 +549,51 @@ fn download_verified(
   Err(url + ": failed")
 }
 
+/// Outcome of `take_delta_with_report`: installer env vars plus structured outcome for logging.
+pub struct DeltaReport {
+  pub env : Array[(String, String)]
+  pub used : Bool
+  pub from : Option[Int64]
+  pub delta_bytes : Int64
+  pub archive_bytes : Int64
+  pub reason : String
+  pub why : String
+  pub ms : Int64
+  pub download_ms : Int64
+  pub apply_ms : Int64
+}
+
+fn nonneg_ms(start : Int64, end : Int64) -> Int64 {
+  let d = end - start
+  if d < 0L { 0L } else { d }
+}
+
 /// Try to apply `plan.delta` if present; returns extra env vars (`STILLFAIL_ARCHIVE`, `STILLFAIL_RELEASE_SHA256`)
-/// or empty array on any failure (cleaning up the entire exclusive temp directory so installer falls back cleanly).
-pub fn take_delta(
+/// and structured timing/failure details (cleaning up the exclusive temp directory on any failure).
+pub fn take_delta_with_report(
   plan : UpdatePlan,
   app : String,
   ports : CliPorts,
   deadline_ms : Option[Int64] = None,
   retry : Bool = true,
-) -> Array[(String, String)] {
+  native_io : Bool = false,
+) -> DeltaReport {
   let d = match plan.delta {
     Some(ds) => ds
-    None => return []
+    None => return DeltaReport::{
+      env: [],
+      used: false,
+      from: None,
+      delta_bytes: 0L,
+      archive_bytes: 0L,
+      reason: "none",
+      why: "no delta in update plan",
+      ms: 0L,
+      download_ms: 0L,
+      apply_ms: 0L,
+    }
   }
+  let t0 = (ports.now_ms)()
   let hex = (ports.random_hex)(16)
   let is_win = cli_installer_ext(ports.platform_os) == "ps1"
   let dir_name = if is_win { "stillfail-handed-" + hex } else { "stillfail-handed." + hex }
@@ -571,44 +603,148 @@ pub fn take_delta(
   let made = nodepath::join(ports.sep, [dir, archive_name])
   match mkdir_exclusive_0700(ports, dir) {
     Ok(_) => ()
-    Err(_) => return []
+    Err(e) => return DeltaReport::{
+      env: [],
+      used: false,
+      from: Some(d.from),
+      delta_bytes: d.size,
+      archive_bytes: 0L,
+      reason: "mkdir",
+      why: e,
+      ms: nonneg_ms(t0, (ports.now_ms)()),
+      download_ms: 0L,
+      apply_ms: 0L,
+    }
   }
   match download_verified(d.url, d.sha256, d.size, delta_file, "delta", DELTA_TIMEOUT_MS, ports, deadline_ms=deadline_ms, retry=retry) {
     Ok(_) => ()
-    Err(_) => {
+    Err(e) => {
+      let t_dl = (ports.now_ms)()
+      let timed_out = match deadline_ms {
+        Some(dl) => t_dl >= dl || e == "timed out"
+        None => e == "timed out"
+      }
       remove_tree_best_effort(ports, dir)
-      return []
+      return DeltaReport::{
+        env: [],
+        used: false,
+        from: Some(d.from),
+        delta_bytes: d.size,
+        archive_bytes: 0L,
+        reason: if timed_out { "timeout" } else { "download" },
+        why: e,
+        ms: nonneg_ms(t0, t_dl),
+        download_ms: nonneg_ms(t0, t_dl),
+        apply_ms: 0L,
+      }
     }
   }
+  let t_dl = (ports.now_ms)()
+  let dl_ms = nonneg_ms(t0, t_dl)
   match deadline_ms {
-    Some(dl) if (ports.now_ms)() >= dl => {
+    Some(dl) if t_dl >= dl => {
       remove_tree_best_effort(ports, dir)
-      return []
+      return DeltaReport::{
+        env: [],
+        used: false,
+        from: Some(d.from),
+        delta_bytes: d.size,
+        archive_bytes: 0L,
+        reason: "timeout",
+        why: "deadline expired before delta apply",
+        ms: dl_ms,
+        download_ms: dl_ms,
+        apply_ms: 0L,
+      }
     }
     _ => ()
   }
   // (what was written is told as it was made, its size and SHA-256: never read back whole)
-  let written = match apply_delta_file(ports.fs, app, delta_file, made, sep=ports.sep, expected_raw_size=Some(d.raw_size), deadline_ms=deadline_ms, now_ms=ports.now_ms) {
+  let written = match apply_delta_file(ports.fs, app, delta_file, made, sep=ports.sep, expected_raw_size=Some(d.raw_size), deadline_ms=deadline_ms, now_ms=ports.now_ms, native_io=native_io) {
     Ok(w) => w
-    Err(_) => {
+    Err(e) => {
+      let t_ap = (ports.now_ms)()
+      let timed_out = match deadline_ms {
+        Some(dl) => t_ap >= dl || e == "delta apply timed out"
+        None => e == "delta apply timed out"
+      }
       remove_tree_best_effort(ports, dir)
-      return []
+      return DeltaReport::{
+        env: [],
+        used: false,
+        from: Some(d.from),
+        delta_bytes: d.size,
+        archive_bytes: 0L,
+        reason: if timed_out { "timeout" } else { "apply" },
+        why: e,
+        ms: nonneg_ms(t0, t_ap),
+        download_ms: dl_ms,
+        apply_ms: nonneg_ms(t_dl, t_ap),
+      }
     }
   }
   let _ = (ports.fs.remove)(delta_file)
+  let t_ap = (ports.now_ms)()
+  let ap_ms = nonneg_ms(t_dl, t_ap)
+  let total_ms = nonneg_ms(t0, t_ap)
   match deadline_ms {
-    Some(dl) if (ports.now_ms)() >= dl => {
+    Some(dl) if t_ap >= dl => {
       remove_tree_best_effort(ports, dir)
-      return []
+      return DeltaReport::{
+        env: [],
+        used: false,
+        from: Some(d.from),
+        delta_bytes: d.size,
+        archive_bytes: 0L,
+        reason: "timeout",
+        why: "deadline expired after delta apply",
+        ms: total_ms,
+        download_ms: dl_ms,
+        apply_ms: ap_ms,
+      }
     }
     _ => ()
   }
   if written.size == d.raw_size && written.sha256 == d.raw_sha256 {
-    [("STILLFAIL_ARCHIVE", made), ("STILLFAIL_RELEASE_SHA256", d.raw_sha256)]
+    DeltaReport::{
+      env: [("STILLFAIL_ARCHIVE", made), ("STILLFAIL_RELEASE_SHA256", d.raw_sha256)],
+      used: true,
+      from: Some(d.from),
+      delta_bytes: d.size,
+      archive_bytes: written.size,
+      reason: "",
+      why: "",
+      ms: total_ms,
+      download_ms: dl_ms,
+      apply_ms: ap_ms,
+    }
   } else {
     remove_tree_best_effort(ports, dir)
-    []
+    DeltaReport::{
+      env: [],
+      used: false,
+      from: Some(d.from),
+      delta_bytes: d.size,
+      archive_bytes: written.size,
+      reason: "verify",
+      why: "output size or sha256 mismatch",
+      ms: total_ms,
+      download_ms: dl_ms,
+      apply_ms: ap_ms,
+    }
   }
+}
+
+/// Try to apply `plan.delta` if present; returns extra env vars (`STILLFAIL_ARCHIVE`, `STILLFAIL_RELEASE_SHA256`)
+/// or empty array on any failure (cleaning up the entire exclusive temp directory so installer falls back cleanly).
+pub fn take_delta(
+  plan : UpdatePlan,
+  app : String,
+  ports : CliPorts,
+  deadline_ms : Option[Int64] = None,
+  retry : Bool = true,
+) -> Array[(String, String)] {
+  take_delta_with_report(plan, app, ports, deadline_ms=deadline_ms, retry=retry).env
 }
 
 // ── `--replace-*` subcommands (`station/src/updates/replace.ts`) ──

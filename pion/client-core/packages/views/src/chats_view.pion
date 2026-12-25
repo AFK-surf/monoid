@@ -123,6 +123,8 @@ pub struct StationBrief {
   pub icon : Option[String]
   pub online : Bool
   pub updating : Bool
+  /// Not reached since its update, past what one takes (`update_late`): `offline_text` says so on its rows' second line.
+  pub late : Bool
   pub offline_text : Option[String]
   pub reconnecting_text : Option[String]
   pub running : Int

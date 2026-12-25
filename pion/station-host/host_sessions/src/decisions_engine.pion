@@ -268,14 +268,14 @@ fn parse_decision_response(config : DecisionConfig, question : ChoiceQuestion, r
   Ok(ChoiceResult::{ probabilities: probs, selected: selected, model: model, source: source, retained_mass: mass })
 }
 
-fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json, timeout_ms : Int = 12000, data~ : String = "") -> Result[ChoiceResult, String] {
+fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json, timeout_ms : Int = 12000, data~ : String = "", profile_id~ : String = "") -> Result[ChoiceResult, String] {
   validate_decision_config(config)?
-  let raw = decision_post(w, stop, config, decision_request_json(config, question, state)?, timeout_ms, data=data)?
+  let raw = decision_post(w, stop, config, decision_request_json(config, question, state)?, timeout_ms, data=data, profile_id=profile_id)?
   parse_decision_response(config, question, raw)
 }
 
 /// One request to the provider (decision.ts `post`), its JSON answer read within bounds; never what it said back.
-fn decision_post(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, req_json : base_codec::Json, timeout_ms : Int, data~ : String = "") -> Result[base_codec::Json, String] {
+fn decision_post(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, req_json : base_codec::Json, timeout_ms : Int, data~ : String = "", profile_id~ : String = "") -> Result[base_codec::Json, String] {
   let body = base_codec::json_stringify(req_json)
   if body.to_bytes().length() > 96000 {
     return Err("decision context too large; no evidence was silently truncated")
@@ -283,7 +283,7 @@ fn decision_post(w : World, stop : host_runtime::CancelToken, config : DecisionC
   let hdrs : Array[(String, String)] = [("content-type", "application/json")]
   if config.api_key != "" { hdrs.push(("authorization", "Bearer " + config.api_key)) }
   if config.session_header { hdrs.push(("x-opencode-session", station_sys::random_hex(16).unwrap_or("0000000000000000"))) }
-  let (status, text, _) = match profile_http_request(w, stop, data, "POST", config.endpoint, hdrs, body, timeout_ms) {
+  let (status, text, _) = match profile_http_request(w, stop, data, "POST", config.endpoint, hdrs, body, timeout_ms, profile_id=profile_id) {
     Ok(v) => v
     Err(_) => return Err("decision request failed or timed out")
   }
@@ -571,12 +571,12 @@ fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, dat
     profile,
     check,
     fn(m, u, h, b, t) {
-      let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+      let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=field(profile, "id"))?
       Ok((st, body))
     },
     fn(cfg, q, ev) {
       if clock_now_ms(w) >= until || host_runtime::cancelled(stop) { return Err("deadline") }
-      decide_http(w, stop, cfg, q, ev, data=data)
+      decide_http(w, stop, cfg, q, ev, data=data, profile_id=field(profile, "id"))
     },
   )
 }

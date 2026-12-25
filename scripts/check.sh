@@ -1352,6 +1352,16 @@ if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHEC
   fi
 fi
 
+# Host-only changes can skip check-linux and never run 8-shard check-station. Run the two refusal-code guards inline
+# (pure Node, no natives or node_modules) whenever non-test Pion/Node station sources, station refusal catalogs, or
+# the guard files themselves change.
+refusal_guard_paths='^pion/(station|station-main|station-host)/.*\.pion$|^station/src/.*\.ts$|^client/i18n/catalog/[^/]+/station(\.refused)?\.json$|^station/test/(refusal-codes\.test\.ts|pion-refusal-calls\.test\.ts|refusal-fixtures\.ts|fixtures/refusal-routes\.json)$|^scripts/check\.sh$'
+refusal_guard_but='_test\.pion$|_codec_gen\.pion$|(^|/)(i18n_catalog|catalog_gen[^/]*)\.pion$|^pion/(station|station-main|station-host)/(.*/)?(tests|integration|scripts)/|^station/src/.*\.test\.ts$'
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+   touches_but "$refusal_guard_paths" "$refusal_guard_but"; then
+  step --inline "station: refusal codes and Pion refusal calls" node --test --test-timeout=60000 station/test/refusal-codes.test.ts station/test/pion-refusal-calls.test.ts
+fi
+
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not
 # check-linux): there beside the root's tests the two shared its four vCPUs, 181 s together where each took 125 and 60
 # alone, and a run that changed CI (every test: range=all) passed check-linux's five minutes six times in eleven

@@ -727,7 +727,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 107, "all 107 notes 121..227 present")
+  expect(notes.length() == 108, "all 108 notes 121..228 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -761,7 +761,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[102].0 == 223 && station_common::str_contains(notes[102].1, "New tool folders_organize"), "note 223 present")
   expect(notes[105].0 == 226 && station_common::str_contains(notes[105].1, "never with a background command"), "note 226 present")
   expect(notes[106].0 == 227 && station_common::str_contains(notes[106].1, "scheduling_policy"), "note 227 present")
-  expect(latest_told(true) == 227, "latest_told(true) == 227")
+  expect(notes[107].0 == 228 && station_common::str_contains(notes[107].1, "small-task slot for at most 30 seconds"), "note 228 present")
+  expect(latest_told(true) == 228, "latest_told(true) == 228")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")

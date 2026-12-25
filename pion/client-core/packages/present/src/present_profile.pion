@@ -168,7 +168,8 @@ fn pp_served_name(p : base_codec::Json) -> String {
 }
 
 /// `profileTrouble`: a provider's or a check's state, with a safe next step; none where all is well.
-pub fn profile_trouble(p : base_codec::Json, lang : String) -> base_codec::Json {
+/// `may_set`: whether the viewer may change its station's settings, so may be told to set a proxy there.
+pub fn profile_trouble(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> base_codec::Json {
   let check = cj_at(p, "check")
   let quota = cj_at(p, "quota")
   let tr = fn(k : String) -> String { i18n::tr(lang, k) }
@@ -216,6 +217,17 @@ pub fn profile_trouble(p : base_codec::Json, lang : String) -> base_codec::Json 
     return pp_issue(title, why, tr("core-views.present.trouble.check_next"), "check", tr("core-views.present.trouble.check_label"))
   }
   if cj_string(quota, "state") == Some("unavailable") {
+    // Its provider not reached at all, asked from this station (a lent one's allowance is what its host said): the
+    // setting to look at is all there is to say, by the name the station's settings give it.
+    if may_set && cj_true(quota, "unreachable") && cj_string(cj_at(p, "share"), "role") != Some("user") {
+      return pp_issue(
+        tr("core-views.present.trouble.unavailable"),
+        i18n::tr(lang, "core-views.present.trouble.unreachable_proxy", [("setting", tr("web-pages.stations.agentEnv"))]),
+        "",
+        "quota",
+        tr("core-views.present.trouble.quota_again"),
+      )
+    }
     return pp_issue(
       tr("core-views.present.trouble.unavailable"),
       pp_detail(quota, tr("core-views.present.trouble.unavailable_detail")),
@@ -425,8 +437,9 @@ fn pp_decision_reason(reason : String, n : Int, lang : String) -> Option[String]
 /// `profile`: a profile with its last check in words, its models' makers and series, what it can do, and its trouble.
 pub fn exact_model_key(model : String) -> String { views::js_lower(views::js_trim(model)) }
 
-pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json {
-  present_profile_core(p, lang, true, false)
+/// `may_set`: `profile_trouble`'s.
+pub fn present_profile(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> base_codec::Json {
+  present_profile_core(p, lang, true, false, may_set~)
 }
 
 /// Shape-fit profile decoration: preserves every field that can affect `SH_Profile` conformance
@@ -448,7 +461,7 @@ fn pp_index_set(fields : Array[(String, base_codec::Json)], index : Map[String, 
 }
 
 /// The list only needs the account fields. The detail page also needs the model catalog.
-fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false, catalogs : Option[ProfileCatalogs] = None, listed_only : Bool = false) -> base_codec::Json {
+fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false, catalogs : Option[ProfileCatalogs] = None, listed_only : Bool = false, may_set~ : Bool = false) -> base_codec::Json {
   let fields = match p { base_codec::Json::Obj(fs) => fs.copy(); _ => return p }
   let index : Map[String, Int] = Map::new()
   for i in 0..<fields.length() {
@@ -505,7 +518,7 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
   }
   put("checkText", base_codec::json_str(text))
   put("checkTone", base_codec::json_str(tone))
-  put("trouble", if disabled_profile { base_codec::Json::Null } else { profile_trouble(o, lang) })
+  put("trouble", if disabled_profile { base_codec::Json::Null } else { profile_trouble(o, lang, may_set~) })
   if !listed_only {
     let group = profile_group(o)
     put("group", base_codec::json_str(group))

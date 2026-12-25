@@ -59,7 +59,7 @@ test "pool-asks-stop: a move's request the mover does not answer ends as the sta
         Some(MoveAsk::Size(_, _, done)) => held.push(done)
         Some(Start(_, _, _, _, done)) => held.push(done)
         Some(MoveAsk::Pause(_, _, _, done)) => held.push(done)
-        Some(MoveAsk::Stop(_, _, done)) => held.push(done)
+        Some(MoveAsk::Stop(_, _, _, done)) => held.push(done)
         Some(MoveAsk::Retire(_, _, done)) => held.push(done)
         Some(MoveAsk::Takeover(_, _, _, done)) => held.push(done)
         Some(MoveAsk::Drain(_, _, done)) => held.push(done)

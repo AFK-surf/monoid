@@ -308,7 +308,7 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   let ctx = parse_json_or_null(tail)
   if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(0) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
-    emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, offline_text: None, reconnecting_text: None, running: 0}
+    emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0}
   // (the workspace's members the key was made with, as its view lists them now: none else)
   let members = members(match station.index_of("/") { -1 => station; at => station.slice(0, at) })
   let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)]).with_member_index(members)

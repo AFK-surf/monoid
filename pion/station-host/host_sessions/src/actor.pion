@@ -1061,23 +1061,31 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if remoting.account_summary_tick(w,owner,box.waiting() && owner.mono_ms() - summary_at < ACCOUNT_SUMMARY_REST_MS,phase~) { summary_at = owner.mono_ms() }
         identity_looks.pump(waits, data, box)
         watch.at_sub(SUB_TIMERS)
+        watch.at_phase(PHASE_TIMERS_BACKGROUND)
         settle_background(w,s,db,owner)
-        let warm = trim_warm(w,owner)
+        watch.at_phase(PHASE_TIMERS_WARM)
+        let held_due = written_held_tick(db,owner,fn(job : HeldEndJob) -> Bool { waits.submit(Job::HeldEnd(job)) },fn(e : String) -> Unit { io_eprintln(w,e) })
+        let idle_due = trim_warm(w,owner)
+        let warm = if held_due >= 0L && (idle_due < 0L || held_due < idle_due) { held_due } else { idle_due }
+        watch.at_phase(PHASE_TIMERS_REMOTE)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
         let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
+        watch.at_phase(PHASE_TIMERS_JOBS)
         let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due },on_adopted_ended=Some(fn() -> Unit { remoting.resume_jobs_queue() }))
         flush_pending_move_stops(jobs, pending_move_stops)
         match jobs.next_ending_group_ms(now_tick) {
           Some(end_ms) if end_ms >= 0L && (wait_ms < 0L || end_ms < wait_ms) => wait_ms = end_ms
           _ => ()
         }
+        watch.at_phase(PHASE_TIMERS_SCHEDULES)
         // (the next schedule due, what is due fired first: job_schedules.pion)
         let told_before = notices.serial
         let sched_ms = schedules_wait(db, jobs, notices, clock_now_ms(w), cache=Some(schedule_due_cache), mono_ms=owner.mono_ms())
         if sched_ms >= 0L && (wait_ms < 0L || sched_ms < wait_ms) { wait_ms = sched_ms }
         // (a schedule's agent told just now: its notice handed on at once, never after the next wake's wait)
         if notices.serial != told_before { wait_ms = 0L }
+        watch.at_phase(PHASE_TIMERS_AUTO)
         match profiles.kimi_renew_delay(now_tick) {
           Some(kimi_due_ms) if kimi_due_ms >= 0L && (wait_ms < 0L || kimi_due_ms < wait_ms) => wait_ms = kimi_due_ms
           _ => ()
@@ -1089,8 +1097,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let auto_due = auto_sched.wait_delay_ms(serving, auto_iv, now_tick, release_gen=Some(owner.rooms.release_gen()))
         if auto_due >= 0L && (wait_ms < 0L || auto_due < wait_ms) { wait_ms = auto_due }
+        watch.at_phase(PHASE_TIMERS_SIGNINS)
         let signins_wait = signins.delay(w,db,now_tick,box)
         if wait_ms < 0L || signins_wait < wait_ms { wait_ms = signins_wait }
+        watch.at_phase(PHASE_TIMERS_CARDS)
         let (next_outcomes, card_wait) = actor_card_tick(Some(s), db, data + "/stillfail.db", now_tick, serving, card_outcomes_ready, card_worker, stop, box)
         card_outcomes_ready = next_outcomes
         if serving {
@@ -1098,6 +1108,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           release_active_read_index_handover(data + "/stillfail.db")
           if wait_ms < 0L || card_wait < wait_ms { wait_ms = card_wait }
         }
+        watch.at_phase(PHASE_TIMERS_PROFILES)
         let signin_due = signin_values_delay(owner,now_tick)
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
         let status_ms = profiles.status_writes_delay(owner.mono_ms())
@@ -1110,6 +1121,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_ms >= 0L && (wait_ms < 0L || starter_ms < wait_ms) { wait_ms = starter_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
+        watch.at_phase(PHASE_TIMERS_OWED)
         // timer: a retry with a backoff (owed_ends.pion)
         let owed_ms = engine.owed.delay(owner.mono_ms())
         if owed_ms >= 0L && (wait_ms < 0L || owed_ms < wait_ms) { wait_ms = owed_ms }
@@ -1118,9 +1130,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if owed_acks_ms >= 0L && (wait_ms < 0L || owed_acks_ms < wait_ms) { wait_ms = owed_acks_ms }
         let cmft_wait_ms = owner.cmft.delay(owner.mono_ms())
         if cmft_wait_ms >= 0L && (wait_ms < 0L || cmft_wait_ms < wait_ms) { wait_ms = cmft_wait_ms }
+        watch.at_phase(PHASE_TIMERS_IDLE)
         // (a deadline: the soonest a session's servers idle past their grace are let go, cmft_idle.pion)
         let cmft_idle_ms = owner.cmft.sweep_idle_servers(owner.mono_ms(), fn(k : String) -> Bool { cmft_session_busy(owner, k) })
         if cmft_idle_ms >= 0L && (wait_ms < 0L || cmft_idle_ms < wait_ms) { wait_ms = cmft_idle_ms }
+        watch.at_phase(PHASE_TIMERS_WAITS)
         let catch_up_ms = catch_up.delay(owner.mono_ms())
         if catch_up_ms >= 0L && (wait_ms < 0L || catch_up_ms < wait_ms) { wait_ms = catch_up_ms }
         if serving && !catch_up.before_waits() {
@@ -1128,12 +1142,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
         if serving && (wait_ms < 0L || system_cards.delay(now_tick) < wait_ms) { wait_ms = system_cards.delay(now_tick) }
+        watch.at_phase(PHASE_TIMERS_ONCE)
         // (a deadline: the earliest kept send's end, those past it swept from the store a few at a time)
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
+        watch.at_phase(PHASE_TIMERS_CALLS)
         // (a deadline: a call that keeps a new message from the agent goes to the background, message_first.pion)
         let held_ms = move_held_calls(w, owner, owner.mono_ms())
         if held_ms >= 0L && (wait_ms < 0L || held_ms < wait_ms) { wait_ms = held_ms }
+        watch.at_phase(PHASE_TIMERS_LIVE)
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
         // timer: one-shot trailing data_version check after coalesced wakeups
         let card_delay_now = owner.mono_ms()
@@ -1144,6 +1161,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: one-shot trailing data_version check after coalesced wakeups
         let telegram_dv_ms = telegram_shown.delay(card_delay_now)
         if telegram_dv_ms >= 0L && (wait_ms < 0L || telegram_dv_ms < wait_ms) { wait_ms = telegram_dv_ms }
+        watch.at_phase(PHASE_TIMERS_MOVES)
         match moves {
           Some(m) => {
             let (delay,due) = m.shown.progress_delay(clock_monotonic_us() / 1000L)
@@ -1155,12 +1173,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           None => ()
         }
+        watch.at_phase(PHASE_TIMERS_BORROWED)
         let cap_delay = borrowed_cap_delay(owner, clock_now_ms(w))
         if cap_delay == 0L {
           settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
           continue
         }
         if cap_delay > 0L && (wait_ms < 0L || cap_delay < wait_ms) { wait_ms = cap_delay }
+        watch.at_phase(PHASE_TIMERS_LINKS)
         if devices.is_some() {
           let rigs_wait_ms = rigs_refresh.delay(owner.mono_ms())
           if rigs_wait_ms >= 0L && (wait_ms < 0L || rigs_wait_ms < wait_ms) { wait_ms = rigs_wait_ms }
@@ -1168,6 +1188,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let link_wait = link_check_delay(owner, owner.mono_ms())
         if link_wait == 0L { link_recheck(w,db,owner,profiles,remoting,""); continue }
         if link_wait > 0L && (wait_ms < 0L || link_wait < wait_ms) { wait_ms = link_wait }
+        watch.at_phase(PHASE_TIMERS_DEADLINES)
         // (a start that takes too long, open_deadline.pion; an end whose account's allowance was asked, limit_after.pion)
         let open_wait = open_deadline_delay(db, owner, owner.mono_ms())
         if open_wait == 0L {
@@ -1188,12 +1209,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           continue
         }
         if auth_recheck_wait > 0L && (wait_ms < 0L || auth_recheck_wait < wait_ms) { wait_ms = auth_recheck_wait }
+        watch.at_phase(PHASE_TIMERS_HUB)
         let hub_act_wait = hub_actions_delay_ms(owner.data, clock_now_ms(w))
         if hub_act_wait == 0L {
           replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
         }
         let hub_act_wait2 = hub_actions_delay_ms(owner.data, clock_now_ms(w))
         if hub_act_wait2 >= 0L && (wait_ms < 0L || hub_act_wait2 < wait_ms) { wait_ms = hub_act_wait2 }
+        watch.at_phase(PHASE_TIMERS_HANDOFF)
         if owner.failover.handoff_batch_queue.length() > 0 && owner.failover.handoff_batch_retry_next_mono > 0L {
           let batch_left = owner.failover.handoff_batch_retry_next_mono - owner.mono_ms()
           let batch_wait = if batch_left > 0L { batch_left } else { 0L }
@@ -1367,7 +1390,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 continue
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
-              let ask = match admit_member_write(db, owner, ask) { Some(a) => a; None => { actor_read_done(owner.data, db, read_mark); continue } }
+              let ask = match admit_member_write(w, db, owner, ask) { Some(a) => a; None => { actor_read_done(owner.data, db, read_mark); continue } }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               let _ = profiles.flush_status_writes(db, owner.mono_ms())
               run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
@@ -1481,6 +1504,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let res = handle_relay_commit_target_req(w,db,owner,connects_door.relay_claims,home_workspace(w,data).unwrap_or(""),req)
                 if res.is_ok() { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               }
+              Some(KeptWrite(receipt,step)) => kept_write_step(Some(w),db,receipt,step)
               Some(RelayOriginPosted(req)) => { let _ = req.reply.send(keep_relay_origin(w,db,req)) }
               Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
               Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
@@ -2129,6 +2153,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = finish_archived_session_job_stops(db, jobs, key, at, stopped_csv)
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              Some(HeldEnded(key,id,over)) => if written_held_ended(db,owner,key,id,over,fn(e : String) -> Unit { io_eprintln(w,e) }) { match deliver_pending(w,s,engine,db,owner,only_keys=Some([key])) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(TaskPlaced(p)) => remoting.task_placed(p)
               Some(SchedCompared(c)) => sched_compared(w,db,owner,c)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)
@@ -2408,7 +2433,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { host_shim::wait(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
       for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
       box.stop()
-      while true { match box.receive() { Some(req) => refuse_stopping(req, data=owner.data); None => break } }
+      while true { match box.receive() { Some(req) => settle_or_refuse_stopping(Some(w), db, req, data=owner.data); None => break } }
       if let Some(lane) = mcp_lane {
         lane.close()
         while true { match lane.ch.try_recv() { Ok(Some(req)) => refuse_stopping(req, data=owner.data); _ => break } }

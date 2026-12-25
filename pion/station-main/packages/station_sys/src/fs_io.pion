@@ -260,7 +260,34 @@ pub fn ReadOnlyFile::pread(self : ReadOnlyFile, offset : Int64, len : Int64) -> 
   result
 }
 
+pub fn ReadOnlyFile::pread_into(self : ReadOnlyFile, offset : Int64, buf : Bytes, len : Int) -> Result[Int, Int] {
+  if self.handle <= 0L || len < 0 || len > buf.length() || !valid_span(offset, len.to_int64()) { return Err(-6) }
+  if len == 0 { return Ok(0) }
+  let stream = match borrow_file(self.handle, false) { Some(v) => v; None => return Err(-2) }
+  let result = stream.with_lock(fn(s) {
+    match checked(fs::seek(s.world, s.file, offset, fs::Whence::Start)) {
+      Err(c) => return Err(c)
+      Ok(_) => ()
+    }
+    let mut done = 0
+    while done < len {
+      let n = checked(fs::read_into(s.world, s.file, buf, done, len - done))?
+      if n == 0 { return Ok(done) }
+      done = done + n
+    }
+    Ok(done)
+  })
+  let _ = release_file(self.handle, false, false)
+  result
+}
+
 pub fn ReadOnlyFile::close(self : ReadOnlyFile) -> Bool { release_file(self.handle, false, true) }
+
+pub fn file_create_excl(path : String, mode : Int = 420) -> Result[Int64, Int] {
+  let w = require_world()
+  let f = checked(fs::open(w, path, exclusive_opts(file_mode(mode))))?
+  Ok(register_file(w, f, true))
+}
 
 pub fn file_pwrite(handle : Int64, offset : Int64, data : Bytes) -> Result[Unit, Int] {
   if handle <= 0L || !valid_span(offset, data.length().to_int64()) { return Err(-6) }

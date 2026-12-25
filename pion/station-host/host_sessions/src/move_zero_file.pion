@@ -128,6 +128,8 @@ enum LightMoveSendResult {
 
 enum LightMoveOutcome {
   Moved
+  // Asked to stop before it was sent: no failure.
+  Stopped
   Failed(String)
   Unknown(String)
 }
@@ -216,12 +218,12 @@ fn run_light_move_outcome(
   stopping~ : () -> Bool = fn() -> Bool { false },
 ) -> LightMoveOutcome {
   match check() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
-  if stopping() { return LightMoveOutcome::Failed(light_failed(lang, "move stopped")) }
+  if stopping() { return LightMoveOutcome::Stopped }
   match hold() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
   held()
   if stopping() {
     release()
-    return LightMoveOutcome::Failed(light_failed(lang, "move stopped"))
+    return LightMoveOutcome::Stopped
   }
   // (no answer that says it stayed: settled by where the chat is, and by nothing where that could not be read)
   let settled = fn(e : String, stayed : LightMoveOutcome) -> LightMoveOutcome {
@@ -234,14 +236,18 @@ fn run_light_move_outcome(
   let sent = send()
   let out = match sent {
     Replied(rep) => match light_move_error(rep) {
-      // (a station stopping answers so after the chat went too; any other refusal is of one that stayed)
       Some(e) => {
-        let failed = LightMoveOutcome::Failed(light_failed(lang, e))
-        if rep.status >= 500 { settled(e, failed) } else { failed }
+        if stopping() {
+          settled(e, LightMoveOutcome::Stopped)
+        } else {
+          // (a station stopping answers so after the chat went too; any other refusal is of one that stayed)
+          let failed = LightMoveOutcome::Failed(light_failed(lang, e))
+          if rep.status >= 500 { settled(e, failed) } else { failed }
+        }
       }
       None => LightMoveOutcome::Moved
     }
-    Failed(e) => settled(e, LightMoveOutcome::Failed(light_failed(lang, e)))
+    Failed(e) => settled(e, if stopping() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(light_failed(lang, e)) })
     Unknown(e) => settled(e, LightMoveOutcome::Unknown(unmoved_words(lang, e)))
   }
   release()
@@ -271,6 +277,7 @@ fn run_light_move_with(
     release,
   ) {
     Moved => Ok(())
+    Stopped => Err("move stopped")
     Failed(e) | Unknown(e) => Err(e)
   }
 }
@@ -321,6 +328,7 @@ fn MoveHandle::run_light_go(
     stopping=is_stopping,
   )
   let (done, failed) = match r {
+    Stopped => ([], base_codec::json_null())
     Moved => {
       self.shown.stage(id, "show", 0L, 0L)
       ([named_item("chats", item)], base_codec::json_null())
@@ -339,5 +347,5 @@ fn MoveHandle::run_light_go(
     }
   }
   self.shown.end(id)
-  self.ended(w, data, ws, "move", to, by, item, done, failed, [], wait_done=wait_done)
+  self.ended(w, data, ws, "move", to, by, item, done, failed, [], wait_done=wait_done, stopped=if r is Stopped { [named_item("chats", item)] } else { [] })
 }

@@ -223,7 +223,7 @@ class CoreReachTest(unittest.TestCase):
                 return [{"sha": c, "parents": [{"sha": p} for p in ps]} for c, ps in self.parents.items()]
             return {**self.runs[int(path.removeprefix(f"/repos/{REPO}/actions/runs/"))], **run}
 
-        return ci_core_reach.take(self.dest, REPO, sha, "", "token", "https://api.example.com", mac=name, get=get,
+        return ci_core_reach.take(self.dest, REPO, sha, "", "token", "https://api.example.com", host=name, get=get,
                                   download=lambda url, token, out, deadline: out.write_bytes(self.zip))
 
     def left_mac(self, run, sha, name=MAC, **change):
@@ -255,9 +255,23 @@ class CoreReachTest(unittest.TestCase):
         self.artifacts[0]["name"] = MAC
         self.assertIsNone(self.take())
         self.assert_kept()
-        for name in ("", "client-core-reach-" + PIN, "host-sessions-reach-linux-x64-" + "1" * 64, MAC[:-1], MAC + "1", MAC + "\n"):
+        for name in ("", "client-core-reach-" + PIN, "host-sessions-reach-linux-arm64-" + "1" * 64, MAC[:-1], MAC + "1", MAC + "\n"):
             with self.subTest(name), self.assertRaises(SystemExit):
                 ci_core_reach.main(["take", str(self.dest), name])
+
+    def test_linux_takes_its_own_and_never_a_macs(self):
+        linux = MAC.replace("darwin-arm64", "linux-x64")
+        self.left_mac(8, SHA)
+        self.assertIsNone(self.take_mac(linux))
+        self.assert_kept()
+        self.left_mac(6, OLD, name=linux)
+        self.assertEqual(self.take_mac(linux), (6, OLD))
+        self.assert_took(SHA, OLD)
+        # (the Mac's is of a nearer commit, and is the Mac's still)
+        self.assertEqual(self.take_mac(), (8, SHA))
+        for name in (linux, MAC):
+            with self.subTest(name), mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(ci_core_reach.main(["take", str(self.dest), name]), 0)
 
     def test_the_mac_takes_nothing_from_another_run(self):
         self.artifacts.clear()

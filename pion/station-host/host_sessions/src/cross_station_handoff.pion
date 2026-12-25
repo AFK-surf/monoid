@@ -529,12 +529,14 @@ fn handoff_admit_local(
   ws : String,
   // (asked `subscriptionOnly`: a station left with billed-per-use keys alone refuses, so its asker tries the next)
   subscription_only~ : Bool = false, exact~ : Bool = false,
+  // (a person moved it here: what a full station or a crowded account holds back is an automatic move, not theirs)
+  by_person~ : Bool = false,
   speed~ : String = "",
   // (what the chat was refused by before it came: none of it is a way for it here)
   refused~ : Array[RefusedAccount] = [],
 ) -> Result[(String, station_drivers::Profile), String] {
-  // A model change waits in cap_queue on its next turn.
-  if !exact {
+  // A model change waits in cap_queue on its next turn, and so does a chat a person moved here.
+  if !exact && !by_person {
     let (pending_total, _) = connect_pending_starts(db, owner)
     match station_sessions_full(cfg, owner.active.length() + pending_total) {
       Some(why) => return Err("station session limit reached: " + why)
@@ -549,10 +551,19 @@ fn handoff_admit_local(
     }
   }
   match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~, refused~) {
-    Ok((rt, prof)) => Ok((rt, prof))
-    Err(_) if subscription_only => Err(NO_SUBSCRIPTION_THERE)
-    Err(_) => Err(NO_ACCOUNT_THERE)
+    Ok((rt, prof)) => return Ok((rt, prof))
+    Err(_) => ()
   }
+  // (then one an automatic move leaves its room to, then one at its cap, where the chat waits in its queue)
+  if by_person {
+    for uncapped in [false, true] {
+      match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=false, uncapped~, snap~, speed~, refused~) {
+        Ok((rt, prof)) => return Ok((rt, prof))
+        Err(_) => ()
+      }
+    }
+  }
+  Err(if subscription_only { NO_SUBSCRIPTION_THERE } else { NO_ACCOUNT_THERE })
 }
 
 /// Whether the account session `key` runs on is billed per use (`station_drivers::billed_per_use`, the one judgment of

@@ -748,8 +748,8 @@ fn finder_key(line : FindLine) -> String {
 }
 
 ///|
-/// A line's height, as the list first takes it (the theme's: one line, two, a heading, quiet words; `stacked`: who,
-/// where and when under its words, two).
+/// A line's height, as the list first takes it (the theme's: one line, two, a heading, quiet words; `stacked`:
+/// finder_two's).
 fn finder_h(l : FindLine, f : sf::Found, stacked : Bool) -> Double {
   match l {
     FindLine::Head(_) | .RecentHead => f.head_h
@@ -795,25 +795,24 @@ fn FoundGrown::at(f : sf::Found, scale : Double) -> FoundGrown {
 
 ///|
 /// Whether a line says something under its first line (a message its chat, an item its line with the words, a chat the
-/// words found in it; `stacked`: who, where and when under the words of a chat or an item).
+/// words found in it, and who, where and when under the words of each at any width; `stacked`: a command's keys).
 fn finder_two(l : FindLine, stacked : Bool) -> Bool {
   match l {
     .Message(_) => true
-    FindLine::Item(it) => it.text != "" || (stacked && (it.ago != "" || (it.kind != "station" && finder.several && it.station_name != "")))
-    FindLine::Chat(ch) => ch.found is Some(_) || (stacked && (ch.outside != "" || ch.archived || ch.item.hidden == Some(true) || (finder.several && ch.item.station_name != "") || ch.item.ago != ""))
+    FindLine::Item(it) => it.text != "" || it.ago != "" || (it.kind != "station" && finder.several && it.station_name != "")
+    FindLine::Chat(ch) => ch.found is Some(_) || ch.outside != "" || ch.archived || ch.item.hidden == Some(true) || (finder.several && ch.item.station_name != "") || ch.item.ago != ""
     .Command(_, o) => stacked && o.keys != ""
     _ => false
   }
 }
 
 ///|
-/// Narrower than this, a line says who, where and when under its first line (beside where it is, where it says one):
-/// its first line all its words' (a chat's title, the words found), one line or two (as a file's row puts its size and
-/// time under its name narrower than its row_stack_below).
+/// Narrower than this, a command says its keys under its name (as a file's row puts its size and time under its name
+/// narrower than its row_stack_below). What is found says who, where and when under its words at any width.
 // moved to 00_init_order.pion: found_stack_below
 
 ///|
-/// Whether a line in a list `width` wide says who, where and when under its words.
+/// Whether a command in a list `width` wide says its keys under its name.
 pub fn found_stacked(width : Double) -> Bool {
   width < found_stack_below
 }
@@ -945,7 +944,7 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
 /// `idle_chats`. `most()`: as tall as its lines up to so much (⌘K's panel), else the room it is given. A line chosen by
 /// ↑ / ↓ (finder_combobox_node, on what holds its field) or by the pointer over it where the screen has keys, shown so,
 /// opened by Enter or a press (what the frame does as one opens the combobox's `close`: ⌘K closes; the phone's page
-/// stays under the chat). `stacked()`: who, where and when said under a line's words (its list narrow: found_stacked). `at`:
+/// stays under the chat). `stacked()`: a command's keys said under its name (its list narrow: found_stacked). `at`:
 /// where its list stands (a panel's, ⌘K's, as a side column's; the phone's search across the whole screen), its lines
 /// in and rounded so. `foot_in`: room after its last line (⌘K's panel). Each line a block of the list by its key, made
 /// only while it shows (View::scrolls_window), what it shows told it by that key (View::keyed_by). Its list the listbox
@@ -1455,7 +1454,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
         })
         None => None
       }
-    }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { (if stacked() { theme().found.two_h } else { theme().found.row_h }) + finder_apart(at) }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
+    }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { theme().found.two_h + finder_apart(at) }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
       // A new reply can rebuild unchanged lines. Compare only mounted blocks, and
       // always keep their pick index current. Activation reads the live list.
       let held = signals::computed_by(fn(_) { collections::ordered_map_get_mapkey(of_key.get(), k()) }, same=fn(a, b) {
@@ -1680,8 +1679,9 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
 ///|
 /// A line of what was found (found_line's, as nodes) in block `b`, by the key `k()` it shows now, `first` the line it
 /// was made for and `line()` it as it is now: its mark, then what it is, or the words found in it (they bold, stroked
-/// under: @sf.found_words_node), with who, where and when at its first line's end, or under it where `stacked()`; where
-/// it is under that (its chat; an item's line with the words) where it says one. A chat its agent's maker, a message
+/// under: @sf.found_words_node), with who, where and when under it, the time at the end; a command's keys at its line's
+/// end, or under it where `stacked()`; where it is (its chat; an item's line with the words) in that line under it too,
+/// where it says one. A chat its agent's maker, a message
 /// its chat's; a station its mark; something else its kind's icon; a command its icon, its keys at its end; 查看更多 in the link's ink. Chosen (`lit(k())`, where the screen has keys: the pointer over it chooses it too),
 /// on the words' tint; an option of `combo`'s: pressed, rippled and opened as finder_combobox_node opens it.
 /// `several()`: more than one station, so where is said.
@@ -1720,8 +1720,8 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
     }
     collections::arr_filter(all, fn(p) { p != "" })
   }, loc="src/sfpages/switcher.pion@stillfail")
-  // (where the line is narrow, who, where and when under its words, its first line all theirs)
-  let under_meta = fn() { stacked() && parts.get().length() > 0 }
+  // (who, where and when under its words, its first line all theirs; a command's keys only where the line is narrow)
+  let under_meta = fn() { (stacked() || !(first is FindLine::Command(_, _))) && parts.get().length() > 0 }
   let has_under = signals::computed(fn(_) {
     match now() {
       .Message(_) => true
@@ -1907,8 +1907,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       }
     }, loc="src/sfpages/switcher.pion@stillfail")
     |> ignore
-    // its words: the first line, and under it where there is one; who, where and when at the first line's end where
-    // the line is wide enough to leave the words theirs, else at the end of the line under it
+    // its words: the first line, and under it where there is one, who, where and when
     row.box(fn(col) {
       sf::style_node(col, fn() { f().column }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
       col.min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore

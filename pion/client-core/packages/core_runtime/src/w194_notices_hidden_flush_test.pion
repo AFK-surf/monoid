@@ -1,6 +1,6 @@
 // Wave 194 end-to-end `core_runtime` tests:
-//   - foreground notice waits beyond 5s with 0 `noticesHistory` SQL writes
-//   - `client.focus` (`visible: false, focused: false`) flushes `noticesHistory` inside the same single `flush_soon()`
+//   - foreground notice waits beyond 5s with 0 `notices` SQL writes
+//   - `client.focus` (`visible: false, focused: false`) flushes `notices` inside the same single `flush_soon()`
 //     COMMIT alongside other staged prefs (0 extra COMMITs), immediately readable from real SQLite
 //   - advancing 60s after hide writes 0 duplicates; repeated hide with no new notice writes 0 SQL
 //   - read-only DB under hide performs 0 SQL writes and emits no error; writable recovery persists cleanly
@@ -11,18 +11,25 @@ import "store"
 import "sync"
 
 fn w194_is_notices_insert(q : String) -> Bool {
-  q.contains("INSERT INTO workspace_pref")
+  q.contains("INSERT INTO notice_item")
+}
+
+fn w194_kept(db : sql::Sql, ws : String) -> String {
+  match store::notice_items_kept(db, ws) {
+    sql::SqlResult::Ok(xs) => base_codec::json_stringify(base_codec::json_arr(xs))
+    sql::SqlResult::Err(e) => panic("read kept: " + e.message)
+  }
 }
 
 fn w194_count_commits(s : sqlite_shell::SqliteShell, from : Int) -> Int {
   pf_count(s, from, fn(q : String) -> Bool { q == "COMMIT" })
 }
 
-fn w194_count_pref_inserts(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+fn w194_count_notice_inserts(s : sqlite_shell::SqliteShell, from : Int) -> Int {
   pf_count(s, from, w194_is_notices_insert)
 }
 
-test "w194 core_runtime hide flushes noticesHistory inside single flush_soon commit with zero repeat writes" {
+test "w194 core_runtime hide flushes notices inside single flush_soon commit with zero repeat writes" {
   let f = pf_open(1)
   let st = pf_address(1)
   let db = f.sess.core.db
@@ -33,15 +40,18 @@ test "w194 core_runtime hide flushes noticesHistory inside single flush_soon com
   wc_after(f, 100)
   let _ = db.flush_soon()
 
-  // New chat notice arrives in foreground: at +5s, 0 workspace_pref writes.
+  // (the notices' table stands already: making it the first time is a transaction of its own)
+  pf_must(db.exec(store::NOTICE_ITEM_DDL) is sql::SqlResult::Ok(_), "table made")
+
+  // New chat notice arrives in foreground: at +5s, 0 notice writes.
   let fg_start = f.s.ran.length()
   rn_listed(f.sess, st, "[" + rn_row("s-1", 7, 4, "s-1", "agent") + "]")
   wc_after(f, 5000)
   pf_must(f.sess.core.notices_items(Some(IT_WS1)).length() == 1, "notice immediately visible in memory")
-  pf_must(w194_count_pref_inserts(f.s, fg_start) == 0, "0 pref inserts at foreground t+5s")
-  pf_must(store::get_workspace_pref(db, IT_WS1, "noticesHistory") is sql::SqlResult::Ok(None), "not yet persisted at t+5s")
+  pf_must(w194_count_notice_inserts(f.s, fg_start) == 0, "0 notice inserts at foreground t+5s")
+  pf_must(w194_kept(db, IT_WS1) == "[]", "not yet persisted at t+5s")
 
-  // Stage an unrelated preference so soon_tx is already open; hide must merge noticesHistory into that single COMMIT.
+  // Stage an unrelated preference so soon_tx is already open; hide must merge notices into that single COMMIT.
   let schedule = fn(_cb : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
   match store::pref_put_soon_staged(db, IT_WS1, "links", "[[\"t\",\"l\"]]", schedule) {
     sql::SqlResult::Err(e) => panic("stage links: " + e.message)
@@ -51,11 +61,8 @@ test "w194 core_runtime hide flushes noticesHistory inside single flush_soon com
   let hide_start = f.s.ran.length()
   wc_hide(9401)
   pf_must(w194_count_commits(f.s, hide_start) == 1, "expected 1 COMMIT on hide, got " + w194_count_commits(f.s, hide_start).to_string())
-  pf_must(w194_count_pref_inserts(f.s, hide_start) == 1, "expected 1 multi-row pref INSERT on hide, got " + w194_count_pref_inserts(f.s, hide_start).to_string())
-  match store::get_workspace_pref(db, IT_WS1, "noticesHistory") {
-    sql::SqlResult::Ok(Some(raw)) => pf_must(raw.contains("s-1"), "noticesHistory persisted on hide: " + raw)
-    _ => panic("noticesHistory missing after hide")
-  }
+  pf_must(w194_count_notice_inserts(f.s, hide_start) == 1, "expected 1 notice INSERT on hide, got " + w194_count_notice_inserts(f.s, hide_start).to_string())
+  pf_must(w194_kept(db, IT_WS1).contains("s-1"), "notices persisted on hide: " + w194_kept(db, IT_WS1))
   match store::get_workspace_pref(db, IT_WS1, "links") {
     sql::SqlResult::Ok(Some(raw)) => pf_must(raw == "[[\"t\",\"l\"]]", "co-staged links committed in same tx")
     _ => panic("links missing after hide")
@@ -64,13 +71,13 @@ test "w194 core_runtime hide flushes noticesHistory inside single flush_soon com
   // Advancing 60s after hide performs 0 duplicate writes.
   let after_hide = f.s.ran.length()
   wc_after(f, sync::NOTICES_SAVE_COALESCE_MS)
-  pf_must(w194_count_pref_inserts(f.s, after_hide) == 0, "0 duplicate writes 60s after hide")
+  pf_must(w194_count_notice_inserts(f.s, after_hide) == 0, "0 duplicate writes 60s after hide")
 
-  // Hiding again with no new notice performs 0 SQL pref writes and 0 commits.
+  // Hiding again with no new notice performs 0 SQL notice writes and 0 commits.
   wc_show(9402)
   let second_hide = f.s.ran.length()
   wc_hide(9403)
-  pf_must(w194_count_pref_inserts(f.s, second_hide) == 0 && w194_count_commits(f.s, second_hide) == 0, "second hide with no new notice writes 0")
+  pf_must(w194_count_notice_inserts(f.s, second_hide) == 0 && w194_count_commits(f.s, second_hide) == 0, "second hide with no new notice writes 0")
 
   // Read-only DB under hide performs 0 SQL writes and emits no error, retaining dirty notice until writable again.
   wc_show(9404)
@@ -80,18 +87,15 @@ test "w194 core_runtime hide flushes noticesHistory inside single flush_soon com
   pion_rt_test_emitted_clear()
   let ro_start = f.s.ran.length()
   wc_hide(9405)
-  pf_must(w194_count_pref_inserts(f.s, ro_start) == 0 && w194_count_commits(f.s, ro_start) == 0, "read-only hide writes 0 SQL")
+  pf_must(w194_count_notice_inserts(f.s, ro_start) == 0 && w194_count_commits(f.s, ro_start) == 0, "read-only hide writes 0 SQL")
   pf_must(emitted("\"err\"") == 0, "read-only hide emits no error: " + emitted_text())
   wc_after(f, sync::NOTICES_SAVE_COALESCE_MS)
-  pf_must(w194_count_pref_inserts(f.s, ro_start) == 0, "read-only timer writes 0 SQL")
+  pf_must(w194_count_notice_inserts(f.s, ro_start) == 0, "read-only timer writes 0 SQL")
 
   db.set_read_only(false)
   wc_show(9406)
   wc_hide(9407)
-  match store::get_workspace_pref(db, IT_WS1, "noticesHistory") {
-    sql::SqlResult::Ok(Some(raw)) => pf_must(raw.contains("said 5"), "dirty notice persisted after exiting read-only: " + raw)
-    _ => panic("dirty notice lost across read-only hide")
-  }
+  pf_must(w194_kept(db, IT_WS1).contains("said 5"), "dirty notice persisted after exiting read-only: " + w194_kept(db, IT_WS1))
 
   // First arrival while DB is already read-only (clean dirty_ws) must still be retained and persisted once writable.
   // Deliver via `notices_rows_changed` directly because SQLite rejects `chat` writes while read-only.
@@ -105,15 +109,12 @@ test "w194 core_runtime hide flushes noticesHistory inside single flush_soon com
     _ => panic("parse rn_row")
   }
   wc_hide(9409)
-  pf_must(w194_count_pref_inserts(f.s, ro_first) == 0 && w194_count_commits(f.s, ro_first) == 0, "first read-only arrival writes 0 SQL on hide")
+  pf_must(w194_count_notice_inserts(f.s, ro_first) == 0 && w194_count_commits(f.s, ro_first) == 0, "first read-only arrival writes 0 SQL on hide")
   pf_must(emitted("\"err\"") == 0, "first read-only arrival emits no error: " + emitted_text())
   db.set_read_only(false)
   wc_show(9410)
   wc_hide(9411)
-  match store::get_workspace_pref(db, IT_WS1, "noticesHistory") {
-    sql::SqlResult::Ok(Some(raw)) => pf_must(raw.contains("said 6"), "first read-only arrival persisted after writable hide: " + raw)
-    _ => panic("first read-only arrival lost")
-  }
+  pf_must(w194_kept(db, IT_WS1).contains("said 6"), "first read-only arrival persisted after writable hide: " + w194_kept(db, IT_WS1))
 
   pf_close(f, "w194 hidden flush")
 }

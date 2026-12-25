@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_store"
 
@@ -13,6 +14,20 @@ let WRITTEN_STEERS_DDL : String = "CREATE TABLE IF NOT EXISTS written_steers (se
 let WRITTEN_KINDS : Array[(String, String)] = [("deliveries", "delivered_at"), ("letter_deliveries", "delivered_at"), ("card_choices", "told_at")]
 
 fn written_steers_kept(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] { db.has_schema("table", "written_steers") }
+
+fn written_ref_key(session : base_codec::Json, kind : Int, row : Map[String, base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr([session, base_codec::json_int(kind), sql_db::row_val(row, "thread"), sql_db::row_val(row, "n")]))
+}
+
+// Every message a runner of `held` has unread (`written_ref_key`): none is put into a batch. `only`: this session's.
+fn written_steers_with(db : sql_db::Db, held : Map[String, HeldRunner], only~ : Option[base_codec::Json] = None) -> Result[Map[String, Bool], sql_db::SqlError] {
+  let out : Map[String, Bool] = Map::new()
+  let keys = match only { Some(Str(k)) => if held.contains(k) { [k] } else { [] }; _ => held.keys() }
+  for key in keys {
+    for r in db.all("SELECT session,kind,thread,n FROM written_steers WHERE session=?1", [base_codec::json_str(key)])? { out.set(written_ref_key(sql_db::row_val(r, "session"), int_column(r, "kind").to_int(), r), true) }
+  }
+  Ok(out)
+}
 
 // What `p` holds, by kind: a message 0, a letter 1, a choice on a card 2.
 fn written_refs(p : PendingInput) -> Array[(Int, base_codec::Json, base_codec::Json)] {
@@ -61,8 +76,8 @@ fn written_steers_let_go(t : sql_db::Db, key : String, upto~ : Option[station_st
 }
 
 // The turn is over, or its process gone, with these never read: undelivered, to be given again. `undeliver` false: only
-// forgotten.
-fn written_steers_back(db : sql_db::Db, key : String, turn : String, undeliver~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
+// forgotten. `held`: undelivered, but still with their process, so not given yet (written_held.pion).
+fn written_steers_back(db : sql_db::Db, key : String, turn : String, undeliver~ : Bool = true, held~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   if !written_steers_kept(db)? { return Ok(()) }
   let whose = [base_codec::json_str(key), base_codec::json_str(turn)]
   if db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_none() { return Ok(()) }
@@ -73,9 +88,15 @@ fn written_steers_back(db : sql_db::Db, key : String, turn : String, undeliver~ 
         let _ = t.run("UPDATE " + table + " SET " + mark + "=NULL WHERE session=?1 AND " + mark + " IS NOT NULL AND (thread,n) IN (SELECT thread,n FROM written_steers WHERE session=?1 AND turn=?2 AND kind=" + kind.to_string() + ")", whose)?
       }
     }
-    let _ = t.run("DELETE FROM written_steers WHERE session=?1 AND turn=?2", whose)?
+    if !held { let _ = t.run("DELETE FROM written_steers WHERE session=?1 AND turn=?2", whose)? }
     Ok(())
   })
+}
+
+// Its session is deleted.
+fn written_steers_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
+  if written_steers_kept(t)? { let _ = t.run("DELETE FROM written_steers WHERE session=?1", [base_codec::json_str(key)])? }
+  Ok(())
 }
 
 fn written_steers_ended(db : sql_db::Db, key : String, turn : String, log_err : (String) -> Unit) -> Unit {
@@ -100,17 +121,32 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
   Ok(())
 }
 
-// As the station starts, the turns left on a runner taken up: every other turn's process is gone. One another station
-// saw to its end meanwhile had its messages read there.
+// As the station starts, the turns left on a runner taken up: every other turn is over here. What its process held is
+// given again once that process is seen to be over too, and held till then (written_held.pion). One another station saw
+// to its end meanwhile had its messages read there, and its process is let be, unless one of them still waits. Those of
+// a session archived are held as any other's, for it may be back at once; a deleted one's are forgotten.
 fn written_steers_left(db : sql_db::Db, owner : TurnOwner, log_err : (String) -> Unit) -> Unit {
   if !written_steers_kept(db).unwrap_or(false) { return }
-  let rows = match db.all("SELECT DISTINCT w.session, w.turn, t.id IS NOT NULL AND (t.ended_at IS NULL OR t.detail='other: cut off by restart') AS cut FROM written_steers w LEFT JOIN turns t ON t.id=w.turn AND t.session_key=w.session", []) {
+  let mut waits = ""
+  for kind in 0..<WRITTEN_KINDS.length() {
+    let (table, mark) = WRITTEN_KINDS[kind]
+    waits = waits + " OR (w.kind=" + kind.to_string() + " AND EXISTS (SELECT 1 FROM " + table + " d WHERE d.session=w.session AND d.thread=w.thread AND d.n=w.n AND d." + mark + " IS NULL))"
+  }
+  let rows = match db.all("SELECT w.session, w.turn, MAX(t.id IS NOT NULL AND (t.ended_at IS NULL OR t.detail='other: cut off by restart')" + waits + ") AS cut, MAX(s.key IS NULL) AS gone FROM written_steers w LEFT JOIN turns t ON t.id=w.turn AND t.session_key=w.session LEFT JOIN sessions s ON s.key=w.session GROUP BY w.session, w.turn", []) {
     Ok(rows) => rows
     Err(e) => { log_err("messages not read not looked at: " + e.message); return }
   }
+  let over : Map[String, Bool] = Map::new()
   for r in rows {
-    let (key, turn) = (text_column(r, "session"), text_column(r, "turn"))
+    let (key, turn, cut) = (text_column(r, "session"), text_column(r, "turn"), int_column(r, "cut") > 0L)
     match owner.active.get(key) { Some(run) if run.turn == turn => continue; _ => () }
-    match written_steers_back(db, key, turn, undeliver=int_column(r, "cut") > 0L) { Ok(_) => (); Err(e) => log_err("messages not read not given back: " + e.message) }
+    // (Claude Code's alone are kept here: `SteerQueue::exact`)
+    let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+    if cut && !over.contains(key) {
+      let who = host_upkeep::runner_named(station_drivers::runners_dir(owner.data, "/"), id)
+      over.set(key, int_column(r, "gone") > 0L || written_holder_over(owner, key, id))
+      if !over[key] { written_hold(owner, key, id, who) }
+    }
+    match written_steers_back(db, key, turn, undeliver=cut, held=cut && !over[key]) { Ok(_) => (); Err(e) => log_err("messages not read not given back: " + e.message) }
   }
 }

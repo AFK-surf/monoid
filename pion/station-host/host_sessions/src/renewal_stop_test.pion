@@ -74,7 +74,7 @@ fn rsv_renew(w : World, kind : String, dir : String, p : RsvProvider, stop : hos
     "claude" => claude_oauth_token_detailed(w, stop, p.url + "/token", dir, false, "", "2.1.0", data=dir, leaving~).is_ok()
     "vibe" => vibe_oauth_renew(w, stop, dir, dir, leaving~) == ""
     // (an hour on each time, so what the last one gave is due)
-    _ => renew_kimi_profile_core(dir, p.url, clock_now_ms(w) + p.live.load().to_int64() * 3600000L, kimi_renewal_http_fn(w, stop, leaving~)) is Ok(true)
+    _ => renew_kimi_profile_core(dir, p.url, clock_now_ms(w) + p.live.load().to_int64() * 3600000L, kimi_renewal_http_fn(w, stop, dir, "", leaving~)) is Ok(true)
   }
 }
 

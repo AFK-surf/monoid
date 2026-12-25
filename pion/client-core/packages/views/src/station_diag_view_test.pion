@@ -50,7 +50,7 @@ fn sdv_input(
 }
 
 fn sdv_link(state : String, cause : Option[String] = None, message : Option[String] = None) -> DiagLink {
-  DiagLink::{ state, cause, message, last: None }
+  DiagLink::{ state, cause, message, last: None, late: 0 }
 }
 
 fn sdv_hops(v : base_codec::Json) -> String {
@@ -204,11 +204,20 @@ test "station diag: without the mesh's record nothing of it is said; a link down
     "degraded, nothing made up: " + s,
   )
   // a link said `connecting` after `offline` is down too
-  let again = project_station_diag(sdv_input(DiagLink::{ state: "connecting", cause: None, message: None, last: Some("offline") }))
+  let again = project_station_diag(sdv_input(DiagLink::{ state: "connecting", cause: None, message: None, last: Some("offline"), late: 0 }))
   sdv_must(j_str(again, "cause") == "station", "connecting after offline")
   // retries counted with no time to say
   let misses = project_station_diag(
     sdv_input(sdv_link("offline"), link_diag=Some(LinkDiag::{ misses: 2, slow_backoff: false, retry_at: None, last_end: None, cloud_down: false })),
   )
   sdv_must(j_str(misses, "retryText") == "已连续失败 2 次", "misses: " + j_str(misses, "retryText"))
+}
+
+test "station diag: not back since its update says for how long; no relay reached, it is this device's side" {
+  let link = DiagLink::{ state: "offline", cause: Some("update_late"), message: None, last: None, late: 3 }
+  let v = project_station_diag(sdv_input(link))
+  sdv_must(j_str(v, "cause") == "update_late" && j_str(v, "summary") == "更新后还没连上，已经 3 分钟。看看那台机器是否开着、能不能上网", "summary: " + j_str(v, "summary"))
+  sdv_must(j_str(v, "hopsSummary") == "本机已连上中继 · Willow 更新后还没连上", "chain: " + j_str(v, "hopsSummary"))
+  let relays_down = project_station_diag(sdv_input(link, peer=Some(PeerDiag::{ relays: [("https://relay-tyo.still.fail", false)], lan: [], tailnet: [], attempts: [] })))
+  sdv_must(!j_str(relays_down, "hopsSummary").contains("本机已连上中继"), "no relay: " + j_str(relays_down, "hopsSummary"))
 }

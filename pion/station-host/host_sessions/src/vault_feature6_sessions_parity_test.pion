@@ -28,7 +28,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     if given == "orchard" { Ok(Some(("st-orchard", "orchard"))) } else { Err("no station " + given) }
   }
   let saved_args : Array[base_codec::Json] = []
-  let fake_save = fn(final_args : base_codec::Json) -> Result[host_vault::MutationCard, String] {
+  let fake_save = fn(final_args : base_codec::Json, _captured : Option[host_vault::CapturedSave]) -> Result[host_vault::MutationCard, String] {
     saved_args.push(final_args)
     Ok(host_vault::MutationCard::{ request_id: "r_cap1", owner: "bob@example.test", text: "save", card_json: "{}", reply_text: "ok" })
   }

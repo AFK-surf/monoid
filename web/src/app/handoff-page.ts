@@ -4,16 +4,21 @@
 //   go on in the browser (signing in there, where nobody is), or let go of the desktop app for later links.
 // - `offer`: nobody is signed in and the link could open in the desktop app: open it there (remembered, as the app's
 //   own offer is: link-handoff.ts), or sign in on the web.
+// - a monoid.link chat's link (`showJoin`): what it is, the desktop app to open it in, and where that is had; on a phone,
+//   the link to copy.
 // Its look is still.fail's stand-alone pages' (web/ui/src/standPage.tsx, cloud/src/page.ts: the illustration on the
 // bare paper ground, centred title and lead, compact pill buttons in a row, quiet link under them), its colours from
 // web/ui/src/palette.ts, light or dark and motion as app.html's first scripts set the root, the safe area by its vars,
 // its words the catalog's web-boot part (gpu.ts `bootText`).
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
-import { NAME } from "../channel.ts";
-import { handoffWords, type HandoffState, langFor, type Lang } from "./gpu.ts";
+import { NAME, PRODUCT } from "../channel.ts";
+import { copied } from "./copied.ts";
+import type { JoinPlan } from "./link-handoff.ts";
+import { handoffWords, joinWords, type HandoffState, langFor, type Lang } from "./gpu.ts";
 
 // (A title or a button in Japanese breaks between phrases, not mid-word: `word-break: auto-phrase`, where the browser
-// has it; a lead of several lines fills them.)
+// has it; in Korean, at its spaces. A lead whose words break the line themselves is not balanced: only one whose lines are
+// each short enough does.)
 const STYLE = `
 @font-face { font-family: "Inter"; src: url("${interLatin}") format("woff2"); font-weight: 100 900; font-display: swap; }
 #handoff {
@@ -50,7 +55,9 @@ const STYLE = `
 }
 #handoff .lead {
   margin: 8px 0 0; max-width: 30em; font-size: 14px; line-height: 22px; color: var(--muted); text-wrap: balance;
+  white-space: pre-line;
 }
+#handoff:lang(ko) * { word-break: keep-all; }
 #handoff .actions {
   display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 24px;
 }
@@ -114,6 +121,40 @@ export function showHandoff(state: HandoffState, acts: HandoffActs): void {
   // (the product this host is, by its channel's name: the test channel's desktop app is the one its scheme opens,
   // link-handoff.ts appScheme)
   const w = handoffWords(state, l, NAME);
+  stand(l, w.title, w.lead, [{ words: w.primary, act: acts.open }, { words: w.secondary, act: acts.web }], w.quiet === null ? null : { words: w.quiet, act: acts.stay });
+}
+
+/** The page of a monoid.link chat's link: on a computer, opening it in the desktop app and where to have that; on a
+ *  phone, that a computer opens it, and the link to copy there. */
+export function showJoin(plan: JoinPlan): void {
+  const l = lang();
+  const w = joinWords(l, PRODUCT.id === "monoid" ? "Monoid" : PRODUCT.name);
+  const { openUrl, downloadUrl, copyUrl } = plan;
+  const buttons: Button[] = [];
+  if (openUrl !== null) buttons.push({ words: w.open, act: () => location.assign(openUrl) });
+  // (in a tab of its own: this page stays, to come back to once the app is there)
+  if (downloadUrl !== null) buttons.push({ words: w.download, act: () => void window.open(downloadUrl, "_blank", "noopener") });
+  if (copyUrl !== null) {
+    let back = 0;
+    buttons.push({
+      words: w.copy,
+      act: (b) => void copied(copyUrl).then((ok) => {
+        b.textContent = ok ? w.copied : w.notCopied;
+        clearTimeout(back);
+        back = window.setTimeout(() => { b.textContent = w.copy; }, 1600); // (the words back once they were seen)
+      }),
+    });
+  }
+  stand(l, w.title, openUrl === null ? w.onComputer : w.lead, buttons, null);
+}
+
+interface Button {
+  readonly words: string;
+  readonly act: (button: HTMLButtonElement) => void;
+}
+
+/** The page put up with these words and buttons, the first the one most want. */
+function stand(l: Lang, title: string, lead: string, buttons: readonly Button[], quiet: Button | null): void {
   document.documentElement.lang = l === "zh" ? "zh-CN" : l;
   if (!document.getElementById("handoff-style")) {
     const style = el("style");
@@ -130,21 +171,21 @@ export function showHandoff(state: HandoffState, acts: HandoffActs): void {
   const body = el("div", "body");
   body.setAttribute("role", "status");
   body.innerHTML = ILLUS;
-  body.append(el("h1", "", w.title), el("p", "lead", w.lead));
+  body.append(el("h1", "", title), el("p", "lead", lead));
   const actions = el("div", "actions");
-  const button = (into: HTMLElement, cls: string, text: string, act: () => void) => {
+  const button = (into: HTMLElement, cls: string, text: string, act: (button: HTMLButtonElement) => void) => {
     const b = el("button", cls, text);
     b.type = "button";
-    b.onclick = act;
+    b.setAttribute("aria-live", "polite");
+    b.onclick = () => act(b);
     into.append(b);
     return b;
   };
-  button(actions, "primary", w.primary, acts.open);
-  button(actions, "secondary", w.secondary, acts.web);
-  body.append(actions);
-  if (w.quiet !== null) {
+  buttons.forEach((b, i) => button(actions, i === 0 ? "primary" : "secondary", b.words, b.act));
+  if (buttons.length > 0) body.append(actions);
+  if (quiet !== null) {
     const foot = el("div", "foot");
-    button(foot, "quiet", w.quiet, acts.stay);
+    button(foot, "quiet", quiet.words, quiet.act);
     body.append(foot);
   }
   page.replaceChildren(body);

@@ -40,6 +40,7 @@ test "a value made a moment past the minute makes what said the minute before ag
     down_at: Some(rt.now()),
     let_go: false,
     net_only: false,
+    late: 0,
     opening: false,
   })
   core.keep_time()
@@ -81,6 +82,7 @@ fn mm_shown(rt : effect::Runtime) -> ClientCore {
     down_at: Some(rt.now()),
     let_go: false,
     net_only: false,
+    late: 0,
     opening: false,
   })
   core.keep_time()

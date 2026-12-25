@@ -365,6 +365,31 @@ fn helper_drive_remove(
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
+// Whether what a removal names is there (`drive_op_still_there`): the root looked at first, so one that is no folder
+// now (a disk taken out, a file in its place) is refused, never taken for its content gone.
+fn helper_drive_still_there(
+  backend : HelperBackend,
+  prot : Array[String],
+  place : HelperPlace,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[Bool, DriveErr] {
+  if place.clean_rel == "" { return Err(d_err(400, "invalid_request", "the root itself is not removed")) }
+  let roots = [place.root_scope]
+  if path_within(place.top_real, place.root_scope) {
+    let top = hf.fs_stat(backend, place.top_real, true, roots, prot, words)?
+    if !top.is_dir { return Err(d_err(409, "not_a_directory", "that is not a folder")) }
+  } else if path_realpath_opt(place.top_real).is_none() {
+    // (the root holds the protected folder and is in none: the Helper is asked within that folder alone)
+    return Err(d_err(404, "not_found", "root not found"))
+  }
+  match hf.fs_stat(backend, place.entry, false, roots, prot, words) {
+    Ok(_) => Ok(true)
+    Err(e) if e.code == "not_found" => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
 fn plan_zip_files_helper(
   backend : HelperBackend,
   hf : HelperFiles,

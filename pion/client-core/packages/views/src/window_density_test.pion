@@ -112,7 +112,7 @@ fn wd_briefs(n : Int) -> Array[StationBrief] {
     let addr = "ws/st-" + i.to_string()
     out.push(StationBrief::{
       address: addr, id: "st-" + i.to_string(), name: "Station " + i.to_string(),
-      emoji: None, icon: None, online: true, updating: false,
+      emoji: None, icon: None, online: true, updating: false, late: false,
       offline_text: None, reconnecting_text: None, running: 0,
     })
   }

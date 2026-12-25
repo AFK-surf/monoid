@@ -284,11 +284,8 @@ fn suspend_workspace_actors_in_actor(
     if matched_set.contains(owner.left[id].key) { left_ids.push(id) }
   }
   for id in left_ids {
-    if owner.data == "" {
-      owner.left_drop(id)
-    } else if end_left_on_actor(station_drivers::runners_dir(owner.data, "/"), id).kept().is_none() {
-      owner.left_drop(id)
-    }
+    // (one that does not end, or holds messages, is kept as it was: `trim_left_runners`)
+    if owner.data == "" { owner.left_drop(id) } else { let _ = owner.end_left_one(id) }
   }
   Ok(matched)
 }

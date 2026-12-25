@@ -1,0 +1,31 @@
+// What the plugin asks of the person's station, as the core is asked it, and what comes back.
+
+import "codec"
+import "link_ui"
+
+fn sat_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("sflink_native station ask test failed: " + msg) }
+}
+
+fn sat_json(text : String) -> codec::Json {
+  match codec::parse_json(text) { Ok(j) => j, Err(_) => panic("not JSON: " + text) }
+}
+
+test "each ask names its workspace and request, and carries only what it is for" {
+  let room = link_ui::StationRoom::{ request: "req-0001", inviter: true, task: "Plan the trip", inviter_name: "Lin", again: false }
+  let made = station_params(link_ui::StationAsk::Prepare(room), "ws1").stringify()
+  sat_must(made == "{\"workspace\":\"ws1\",\"action\":\"prepare\",\"request\":\"req-0001\",\"role\":\"inviter\",\"task\":\"Plan the trip\",\"inviterName\":\"Lin\",\"again\":false}", made)
+  let entered = station_params(link_ui::StationAsk::Enter("req-0001", "invite-1"), "ws1").stringify()
+  sat_must(entered == "{\"workspace\":\"ws1\",\"action\":\"enter\",\"request\":\"req-0001\",\"token\":\"invite-1\"}", entered)
+  let gone = station_params(link_ui::StationAsk::Cancel("req-0001"), "ws1").stringify()
+  sat_must(gone == "{\"workspace\":\"ws1\",\"action\":\"cancel\",\"request\":\"req-0001\"}", gone)
+}
+
+test "a station's answer goes back as it is, and what reached none is no answer" {
+  let refused = station_answered(Ok(sat_json("{\"status\":400,\"body\":{\"errorCode\":{\"key\":\"station.refused.link.quota\",\"args\":{\"name\":\"Claude\"}}},\"ai\":\"Claude Code\"}")))
+  sat_must(refused.status == 400 && refused.ai == "Claude Code" && refused.body == "{\"errorCode\":{\"key\":\"station.refused.link.quota\",\"args\":{\"name\":\"Claude\"}}}", refused.body)
+  let lost = station_answered(Ok(sat_json("{\"status\":0,\"body\":null,\"ai\":\"Claude Code\"}")))
+  sat_must(lost.status == 0 && lost.body == "", "no answer has no body")
+  let core = station_answered(Err(sat_json("{\"code\":\"forbidden\"}")))
+  sat_must(core.status == 0 && core.body == "" && core.ai == "", "a refusal of the core's own reached no station")
+}

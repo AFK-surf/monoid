@@ -49,9 +49,17 @@ export const routes = ({ config, cloud, changed, restart }: { config: ConfigFile
     const go = (await restart?.()) ?? null;
     if (go === null) return error(409, tr(r.lang, "station.restart.cannot"));
     log.info("restart", "asked from the station's page", { by: r.viewer.email });
-    // The old process serves on (this answer too) until the new one has taken over.
-    await go();
-    return json(202, JSON.stringify({ restarting: true }));
+    // The old process serves on (this answer too) until the new one has taken over. Kept under its key first: told and
+    // not kept, a retry to the new one would start it again.
+    const answer = JSON.stringify({ restarting: true });
+    r.kept?.put(202, answer);
+    try {
+      await go();
+    } catch (e) {
+      r.kept?.drop();
+      throw e;
+    }
+    return json(202, answer);
   },
 }, {
   // Switch a legacy still.fail station's cloud origin to monoid (`app.monoid.build`), persisting cloud.json

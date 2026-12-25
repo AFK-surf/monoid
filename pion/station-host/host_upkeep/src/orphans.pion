@@ -179,6 +179,14 @@ fn runner_sweep_end(key : String) -> Unit {
   })
 }
 
+/// Runs `f` while no runner `id` of `dir` is started or swept here; one to be started waits for it. None: one is.
+pub fn runner_alone[T](dir : String, id : String, f : () -> T) -> Option[T] {
+  let key = match runner_sweep_try_begin(dir, id) { Some(k) => k; None => return None }
+  let out = f()
+  runner_sweep_end(key)
+  Some(out)
+}
+
 fn read_runner_identity(path : String) -> Option[(Int, Int64)] {
   let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return None }
   match base_codec::json_parse(raw) { Ok(Obj(fs)) => runner_identity(base_codec::json_obj(fs)); _ => None }

@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "present"
 import "protocol"
 import "shell"
@@ -1522,5 +1523,31 @@ test "overview profile readings w2-143 r3-2: transient profiled SQL failure neve
     opr_must(opr_profile_left(opr_find_profile(part_a, "p-3")) == want_left, tag + ": first stationPart recovered left=" + want_left.to_string())
     opr_must(opr_profile_left(opr_find_profile(part_b, "p-3")) == want_left, tag + ": second stationPart recovered left=" + want_left.to_string())
     o.sh.dispose()
+  }
+}
+
+test "an account's page names the proxy setting only to who may change its station's settings" {
+  let (o, _) = opr_open("acct-opr-unreached", 2)
+  let st = och_st()
+  let lost = present::cj_with(
+    opr_profile(1, 20, 1797228600000L, 1797228600000L),
+    "quota",
+    base_codec::json_obj([
+      ("state", base_codec::json_str("unavailable")),
+      ("windows", base_codec::json_arr([])),
+      ("detail", base_codec::json_str("station's words")),
+      ("checkedAt", base_codec::json_int64(1797228600000L)),
+      ("unreachable", base_codec::json_bool(true)),
+    ]),
+  )
+  owf_event(o.core, "overview-patch", sab_profiles_patch(lost))
+  o.turns()
+  for _ in 0..<16 { o.core.pc_settle(CH_WS) }
+  for x in [("owner", true), ("admin", true), ("member", false), ("viewer", false)] {
+    o.core.viewer_role = x.0
+    let page = o.value(och_topic("profileDetail", [("scope", CH_WS), ("station", st), ("id", "p-1")]))
+    let said = present::cj_string(present::cj_at(present::cj_at(page, "profile"), "trouble"), "detail").unwrap_or("none")
+    let named = said.contains(i18n::tr(o.core.lang, "web-pages.stations.agentEnv"))
+    opr_must(named == x.1 && (named || said == "station's words"), x.0 + ": " + said)
   }
 }

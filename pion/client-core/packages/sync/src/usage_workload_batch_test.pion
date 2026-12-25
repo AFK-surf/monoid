@@ -13,7 +13,7 @@ fn uwb_ok[T](r : sql::SqlResult[T]) -> T {
 }
 
 fn uwb_brief(address : String) -> views::StationBrief {
-  views::StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+  views::StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
 }
 
 fn uwb_check(db : sql::Sql, ran : Array[String]) -> Unit {
