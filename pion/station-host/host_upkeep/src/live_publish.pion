@@ -443,11 +443,14 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
 /// while it follows beta, and a pass that commits only at its end then sends the same files again each time, for ever,
 /// holding the catalog from the archive all along.
 let LIVE_STEP_MS : Int64 = 60000L
+/// How much of small files a pass stages before it commits: they are only sent, in bundles, as it commits, so its time
+/// alone would not see them.
+let LIVE_STEP_STAGED : Int64 = 16777216L
 
 /// The generation's published head with what this pass has sent so far claimed too: the next pass, or the next process,
 /// finds it there. The head says nothing new of the chats, and the whole publication that follows drops any claim not its
 /// own.
-fn live_claimed(old : LiveHead, tf : Map[String,Int64],
+fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,Int64],
   sent : Map[String,station_replica::FileMeta], present : Map[String,Bool]) -> (station_replica::Head,Map[String,station_replica::FileMeta]) {
   let files = old.head.files.copy()
   let meta = old.meta.copy()
@@ -457,8 +460,16 @@ fn live_claimed(old : LiveHead, tf : Map[String,Int64],
   }
   let chunks : Map[String,Int64] = match old.head.transcript_files { Some(m) => m.copy(); None => Map::new() }
   for hash in tf.keys() { if present.contains(hash) { chunks.set(hash,tf[hash]) } }
+  let light = match (old.head.light_files,head.light_files) {
+    (Some(had),Some(now)) => {
+      let all = had.copy()
+      for hash in sent.keys() { if now.contains(hash) { all.set(hash,sent[hash].orig_size) } }
+      Some(all)
+    }
+    (had,_) => had
+  }
   let named = if chunks.length() == 0 { old.head.transcript_files } else { Some(chunks) }
-  (station_replica::Head::{..old.head,files:files,transcript_files:named},meta)
+  (station_replica::Head::{..old.head,files:files,light_files:light,transcript_files:named},meta)
 }
 
 fn live_publish(
@@ -468,6 +479,7 @@ fn live_publish(
   published : (Int64) -> Unit, retire : Bool, seen : (String) -> Unit,
   prior : Option[LiveReceipt], stamp : String, remember : (LiveReceipt) -> Unit, complete : () -> Unit = fn() {},
   settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }, step_ms : Int64 = LIVE_STEP_MS,
+  step_staged : Int64 = LIVE_STEP_STAGED,
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -585,6 +597,7 @@ fn live_publish(
         let mut missing = 0
         let mut small = 0
         let mut sent = 0
+        let mut staged = 0L
         let mut stepped = false
         let mut files_left = false
         let steps = match current { Some(h) => !h.legacy && h.head.transcript_manifest.is_none(); None => true }
@@ -600,7 +613,7 @@ fn live_publish(
               if small == 2 { break }
             }
           }
-          if steps && sent > 0 && clock_monotonic_us() >= step_at { stepped = true; files_left = i < attachments; break }
+          if steps && sent > 0 && (staged >= step_staged || clock_monotonic_us() >= step_at) { stepped = true; files_left = i < attachments; break }
           let hash = need[i]
           let attachment = i < attachments
           let chunk = tf.contains(hash)
@@ -646,6 +659,7 @@ fn live_publish(
               let again = fn() -> Result[Option[String],String] { Ok(sources([hash])?.get(hash)) }
               let m = s3_step("pack",fn() { view.send_file(inv,path,hash,b,attachment,pack_chunks=small >= 2,written=written,resolve=if chunk { Some(again) } else { None }) })?
               sent += 1
+              if cat.pending.contains("b:s:"+m.stored_sha256) { staged += m.stored_size }
               if attachment { meta.set(hash,m) }
             }
             None if tf.contains(hash) => return Err("Missing local transcript chunk")
@@ -664,7 +678,7 @@ fn live_publish(
         }
         match current {
           Some(old) if stepped && !old.head.partial => {
-            let (claimed,claims) = live_claimed(old,tf,meta,inv.present)
+            let (claimed,claims) = live_claimed(old,head,tf,meta,inv.present)
             s3_step("head",fn() { view.publish(heads,claimed,claims,false,logs=old.logs,keep_ledger=true,settled=settled) })?
             for hash in inv.present.keys() { proven.set(hash,true) }
             return Ok(None)

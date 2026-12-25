@@ -16,6 +16,8 @@ struct LpsRig {
   /// Sources asked for, by hash; asking for a hash in `cut` fails, as a stop there would.
   asked : Array[String]
   cut : Map[String,Bool]
+  /// Looks at stored files (HEAD, a listing or a bundle's ranges).
+  looks : Array[String]
 }
 
 fn LpsRig::new() -> LpsRig {
@@ -24,10 +26,16 @@ fn LpsRig::new() -> LpsRig {
   debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
   let bucket = CaBucket::new()
   let t = test_s3_target()
-  let client = station_replica::S3Client::new(t,fn() { 1700000000000L },bucket.send(t.bucket))
+  let looks : Array[String] = []
+  let send = bucket.send(t.bucket)
+  let client = station_replica::S3Client::new(t,fn() { 1700000000000L },fn(method,url,headers,body) {
+    let named = ca_unquote(url)
+    if (method == "GET" || method == "HEAD") && (named.contains("/objects/cas/") || named.contains("/objects/bundle/")) { looks.push(method+" "+url) }
+    send(method,url,headers,body)
+  })
   let key = live_ok(ca_key_bytes(t))
   let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
-  LpsRig::{root:root,bucket:bucket,target:t,client:client,level:level,paths:Map::new(),asked:[],cut:Map::new()}
+  LpsRig::{root:root,bucket:bucket,target:t,client:client,level:level,paths:Map::new(),asked:[],cut:Map::new(),looks:looks}
 }
 
 /// `n` files named by `what`, each 600 KiB so it is an object of its own, or a few bytes so they are bundled.
@@ -51,12 +59,16 @@ fn lps_head(to : Int64, files : Map[String,Int64], chunks : Map[String,Int64]) -
   station_replica::Head::{..test_head(to,[S3_BATCH],files),transcript_files:Some(chunks)}
 }
 
+fn LpsRig::open(self : LpsRig) -> Catalog {
+  let access = CatalogAccess::{owner:ORIGIN,formerly:false,pin:None,check:fn(){ Ok(()) },save:fn(_,_){ Ok(()) },replay:empty_catalog_replay}
+  live_ok(Catalog::open(self.client,"w1",ORIGIN,Some(access)))
+}
+
 fn LpsRig::publish(self : LpsRig, head : station_replica::Head, step_ms : Int64, on_open : () -> Unit = fn() {},
-  published : (Int64) -> Unit = fn(_) {}) -> Result[Int,String] {
+  published : (Int64) -> Unit = fn(_) {}, step_staged : Int64 = LIVE_STEP_STAGED) -> Result[Int,String] {
   live_publish(self.level,self.root,head,fn() {
     on_open()
-    let access = CatalogAccess::{owner:ORIGIN,formerly:false,pin:None,check:fn(){ Ok(()) },save:fn(_,_){ Ok(()) },replay:empty_catalog_replay}
-    Catalog::open(self.client,"w1",ORIGIN,Some(access))
+    Ok(self.open())
   },fn(hashes) {
     let found : Map[String,String] = Map::new()
     for h in hashes {
@@ -65,7 +77,7 @@ fn LpsRig::publish(self : LpsRig, head : station_replica::Head, step_ms : Int64,
       found.set(h,self.paths[h])
     }
     Ok(found)
-  },published,false,fn(_) { () },None,"",fn(_) { () },step_ms=step_ms)
+  },published,false,fn(_) { () },None,"",fn(_) { () },step_ms=step_ms,step_staged=step_staged)
 }
 
 fn LpsRig::held(self : LpsRig) -> (LiveView,LiveHead) { live_ok(live_restore(self.client,"w1",ORIGIN,GEN)) }
@@ -142,16 +154,107 @@ test "Live drops claims a later export no longer names" (w : World) {
   brd_rm_rf(rig.root)
 }
 
-test "Live checks what it sent once, not again at each step" (w : World) {
+test "Live looks at no file again that it sent itself, at any step" (w : World) {
+  station_sys::set_world(w)
+  for small in [false,true] {
+    let rig = LpsRig::new()
+    let head = lps_head(2L,Map::new(),rig.parts("chunk",6,small=small))
+    let mut opened = 0
+    let _ = live_ok(rig.publish(head,0L,on_open=fn() { opened += 1 }))
+    debug_assert(opened == 7,"the chats, five steps and the end, not "+opened.to_string())
+    debug_assert(rig.looks.length() == 0,"looked again: "+rig.looks.length().to_string())
+    rig.check_whole(head)
+    brd_rm_rf(rig.root)
+  }
+}
+
+test "Live commits by how much it staged: small files are sent only as it commits" (w : World) {
   station_sys::set_world(w)
   let rig = LpsRig::new()
-  let head = lps_head(2L,Map::new(),rig.parts("chunk",6,small=true))
+  let chunks = rig.parts("chunk",7,small=true)
   let mut opened = 0
-  let _ = live_ok(rig.publish(head,0L,on_open=fn() { opened += 1 }))
-  debug_assert(opened == 7,"the chats, five steps and the end, not "+opened.to_string())
-  debug_assert(rig.asked.length() <= 6 * 6,"each step asks for what is left")
-  rig.check_whole(head)
+  let _ = live_ok(rig.publish(lps_head(2L,Map::new(),chunks),3600000L,on_open=fn() { opened += 1 },step_staged=chunks[chunks.keys()[0]] * 3L))
+  debug_assert(opened == 4,"the chats, three, three and one, not "+opened.to_string())
+  rig.check_whole(lps_head(2L,Map::new(),chunks))
   brd_rm_rf(rig.root)
+}
+
+test "Live keeps the ledger a whole copy was exported under while it claims more for it" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpsRig::new()
+  let deletes = fn(name : String) {
+    let cat = rig.open()
+    let tag = live_ok(catalog_s3(cat.fence.session_tag(name,1L)))
+    live_ok(cat.commit([station_replica::S3Tombstone::{session_tag:tag,deleted_at:1700000001000L,archive_id:None}]))
+  }
+  deletes("chat:first")
+  let _ = live_ok(rig.publish(lps_head(2L,Map::new(),rig.parts("old",1)),0L))
+  let under = live_ledger(rig.open())
+  debug_assert(under != "" && live_ok(rig.open().get("g:"+GEN)) == Some(under),"exported under the first deletion")
+  deletes("chat:second")
+  let now = live_ledger(rig.open())
+  let chunks = rig.parts("new",3)
+  let last = chunks.keys()[2]
+  rig.cut.set(last,true)
+  let next = lps_head(3L,Map::new(),chunks)
+  debug_assert(rig.publish(next,0L).is_err() && rig.held().1.chunks.length() == 3,"cut short, two claimed")
+  debug_assert(now != under && live_ok(rig.open().get("g:"+GEN)) == Some(under),"the old copy does not pass for one made after the second deletion")
+  let _ = rig.cut.remove(last)
+  debug_assert(live_ok(rig.publish(next,0L)) == 0 && live_ok(rig.open().get("g:"+GEN)) == Some(now),"the new one is made under it")
+  brd_rm_rf(rig.root)
+}
+
+test "An archive sealed between two steps and the live copy stand in one catalog" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1",1L,1000L,"rt-1")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  let level = S3Level::{client:cloud.client_of(t),key:live_ok(ca_key_bytes(t)),base:station_replica::s3_known_base(t.prefix,live_ok(ca_key_bytes(t)),"ws",CA_ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
+  let logs = rig.root+"/replica/own/ws/"+GEN+"/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  let paths : Map[String,String] = Map::new()
+  let chunks : Map[String,Int64] = Map::new()
+  for b in lcb_parts(4) {
+    let hash = crypto::sha256_hex(b)
+    debug_assert(station_sys::write_file_mode(rig.root+"/"+hash,b),"write chunk")
+    paths.set(hash,rig.root+"/"+hash)
+    chunks.set(hash,b.length().to_int64())
+  }
+  let head = station_replica::Head::{..test_head(2L,[S3_BATCH],Map::new()),workspace:"ws",origin:CA_ORIGIN,transcript_files:Some(chunks)}
+  let mut told = 0
+  let mut sealed = 0
+  let count = live_ok(live_publish(level,rig.root,head,fn() { cloud.catalog(rig.db,t,"ws",CA_ORIGIN) },fn(_) { Ok(paths) },fn(_) {
+    told += 1
+    if told == 2 { sealed = live_ok(cloud.upkeep(rig.db,rig.now_ref[0])).sealed }
+  },false,fn(_) { () },None,"",fn(_) { () },step_ms=0L))
+  debug_assert(count == 0 && sealed == 1 && told >= 4,"sealed amid the steps")
+  let (view,held) = live_ok(live_restore(level.client,"ws",CA_ORIGIN,GEN))
+  for h in chunks.keys() { debug_assert(crypto::sha256_hex(live_ok(view.read(held,"",h)).unwrap_or(Bytes::new(0))) == h,"chunk") }
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  debug_assert(live_ok(cloud.upkeep(rig.db,rig.now_ref[0])).evicted == 1,"the archive verifies whole and is let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "A round of letting go keeps other writers out of the catalog from its first check to the last" (w : World) {
+  station_sys::set_world(w)
+  let (rig,_) = ca_round_sealed(2)
+  let holder : Array[CloudArchive] = []
+  let mut looked = 0
+  let mut let_in = 0
+  let cloud = rig.cloud(yield_asks=fn() {
+    if holder.length() == 0 || holder[0].check_until.is_none() { return }
+    looked += 1
+    if with_catalog_write_lock(holder[0].targets(false)[0],"ws",CA_ORIGIN,fn() { false },fn() { Ok(()) },try_only=true).is_ok() { let_in += 1 }
+  })
+  holder.push(cloud)
+  let done = live_ok(cloud.upkeep(rig.db,rig.now_ref[0]))
+  debug_assert(done.evicted == 2 && looked > 0 && let_in == 0,"checked with no other writer")
+  debug_assert(catalog_write_locks_held() == 0,"let go after")
+  rig.db.close()
+  ca_cleanup(rig.root)
 }
 
 test "An archive waiting for the catalog gets its turn between two steps" (w : World) {
