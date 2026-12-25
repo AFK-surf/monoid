@@ -12,6 +12,9 @@ pub let TEXT_PART : Int = 8388608
 
 let ZSTD_PIECE : Int = 262144
 
+/// Early-stop target when `lines == false` on `.zst` streams: yields decoded chunks without doubling into 8-16 MiB buffers.
+let ZSTD_RAW_YIELD : Int = 524288
+
 /// The most a reader holds (a line longer is refused): its buffer's length stays an `Int`.
 let TEXT_MOST : Int = 1610612736
 
@@ -35,6 +38,10 @@ struct TextReader {
   mut failed : Bool
   /// The most it holds (`TEXT_MOST`).
   most : Int
+  /// Remaining `.zst` bytes hinted by initial `file_metadata` (0 when unknown or exhausted).
+  mut zst_hint : Int64
+  /// Adaptive read buffer size when probing past `zst_hint` (EOF or growing file).
+  mut zst_probe : Int
   /// Its file closed (by `text.close` or a stop).
   mut closed : Bool
 }
@@ -104,7 +111,19 @@ fn TextReader::fill(self : TextReader, w : World, z : Codec, want : Int) -> Unit
         break
       }
       let n = if self.left < more.to_int64() { self.left.to_int() } else { more }
-      if !self.room(n) {
+      if self.held() == 0 && self.buf.length() == 0 && n > 0 {
+        if n.to_int64() > self.most.to_int64() {
+          self.too_long = true
+          self.done = true
+          self.buf = Bytes::new(0)
+          self.start = 0
+          self.end = 0
+          break
+        }
+        self.buf = Bytes::new(n)
+        self.start = 0
+        self.end = 0
+      } else if !self.room(n) {
         break
       }
       match fs::read_into(w, self.file, self.buf, self.end, n) {
@@ -126,8 +145,13 @@ fn TextReader::fill(self : TextReader, w : World, z : Codec, want : Int) -> Unit
       let input = if self.more {
         Bytes::new(0)
       } else {
-        let piece = Bytes::new(ZSTD_PIECE)
-        let got = match fs::read_into(w, self.file, piece, 0, ZSTD_PIECE) {
+        let want_in = if self.zst_hint > 0L {
+          if self.zst_hint < ZSTD_PIECE.to_int64() { self.zst_hint.to_int() } else { ZSTD_PIECE }
+        } else {
+          self.zst_probe
+        }
+        let piece = Bytes::new(want_in)
+        let got = match fs::read_into(w, self.file, piece, 0, want_in) {
           Ok(n) => n
           Err(_) => {
             self.failed = true
@@ -139,17 +163,41 @@ fn TextReader::fill(self : TextReader, w : World, z : Codec, want : Int) -> Unit
           self.done = true
           break
         }
-        if got == ZSTD_PIECE { piece } else { piece.slice(0, got) }
+        if self.zst_hint > 0L {
+          let rem = self.zst_hint - got.to_int64()
+          self.zst_hint = if rem > 0L { rem } else { 0L }
+        } else {
+          let grown = self.zst_probe * 2
+          self.zst_probe = if grown > ZSTD_PIECE { ZSTD_PIECE } else { grown }
+        }
+        if got == want_in { piece } else { piece.slice(0, got) }
       }
       match (z.push)(self.zid, input) {
         Ok((out, more)) => {
           self.more = more
           if out.length() > 0 {
-            if !self.room(out.length()) {
+            if self.held() == 0 && out.length() >= self.buf.length() {
+              if out.length().to_int64() > self.most.to_int64() {
+                self.too_long = true
+                self.done = true
+                self.buf = Bytes::new(0)
+                self.start = 0
+                self.end = 0
+                break
+              }
+              self.buf = out
+              self.start = 0
+              self.end = out.length()
+            } else {
+              if !self.room(out.length()) {
+                break
+              }
+              out.blit_to(self.buf, 0, self.end, out.length())
+              self.end = self.end + out.length()
+            }
+            if !self.lines && self.held() >= ZSTD_RAW_YIELD {
               break
             }
-            out.blit_to(self.buf, 0, self.end, out.length())
-            self.end = self.end + out.length()
           }
         }
         Err(_) => {
@@ -262,6 +310,8 @@ fn new_reader(f : fs::File, left : Int64, zid : Int64, lines : Bool) -> TextRead
     too_long: false,
     failed: false,
     most: TEXT_MOST_NOW.load(),
+    zst_hint: 0L,
+    zst_probe: 4096,
     closed: false,
   }
 }
@@ -347,7 +397,13 @@ pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Op
     match fs::open_read(w, path + ".zst") {
       Ok(f) =>
       match (z.open)() {
-        Ok(zid) => new_reader(f, -1L, zid, lines)
+        Ok(zid) => {
+          let hint = match fs::file_metadata(w, f) {
+            Ok(m) => if m.size > 0L { m.size } else { 0L }
+            Err(_) => 0L
+          }
+          TextReader::{ ..new_reader(f, -1L, zid, lines), zst_hint: hint }
+        }
         Err(_) => {
           let _ = fs::close(w, f)
           return Ok(None)
