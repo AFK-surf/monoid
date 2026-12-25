@@ -38,9 +38,15 @@ let CLOUD_EVICT_CHECK_MS : Int64 = 120000L
 /// How long a round of letting go waits for the catalog's writer. The live copy lets it go every `LIVE_STEP_MS`; behind
 /// one that does not, the round goes on without it, since nothing is committed meanwhile.
 let CLOUD_EVICT_WAIT_MS : Int64 = 120000L
-/// Where a sealing batch is committed (cloud-archive.ts `SEAL_BATCH_BYTES`; a soft bound: the conversation that reaches
-/// it is in the batch): a workspace's conversations of a round go in as many batches as they need.
+/// Where a sealing batch is committed (cloud-archive.ts `SEAL_BATCH_BYTES`; soft bounds: the conversation that reaches
+/// one is in the batch): a workspace's conversations of a round go in as many batches as they need. A commit sends some
+/// twenty catalog pages one after another, whatever it holds, about half a minute: one every 8 MiB took more time than
+/// the archives did. So a batch goes on past that for `CLOUD_SEAL_STEP_MS`, as the live copy's does, to
+/// `CLOUD_SEAL_BATCH_MOST`, or to `LIVE_STEP_STAGED` of small files: they are only sent as it commits, which answers no
+/// ask meanwhile, and its time does not see them.
 let CLOUD_SEAL_BATCH_BYTES : Int64 = 8388608L
+let CLOUD_SEAL_BATCH_MOST : Int64 = 67108864L
+let CLOUD_SEAL_STEP_MS : Int64 = 60000L
 /// How long a seal waits for the catalog's writer before it is put off to a later round. The live copy lets the catalog
 /// go every `LIVE_STEP_MS`, so this ends only the wait for one that does not.
 let CLOUD_SEAL_WAIT_MS : Int64 = 600000L
@@ -175,6 +181,8 @@ struct CloudArchiveConfig {
   seal_most : Int
   /// `CLOUD_SEAL_WAIT_MS`; 0 or less: a seal never waits for the catalog's writer.
   seal_wait_ms : Int64
+  /// `CLOUD_SEAL_STEP_MS`; 0 or less: a batch is committed as it reaches `CLOUD_SEAL_BATCH_BYTES`.
+  seal_step_ms : Int64
   evict_most : Int
   /// `CLOUD_EVICT_EVERY_MS`; 0 or less: every round may let conversations go.
   evict_every_ms : Int64
@@ -994,6 +1002,7 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
   let writer = ArchiveWriter::{ db:db,cat:cat,seen:Map::new() }
   let staged : Array[(station_store::CloudConversation,station_store::CloudReceipt)] = []
   let receipts : Array[station_store::CloudReceipt] = []
+  let step_ends = clock_monotonic_us() + self.cfg.seal_step_ms * 1000L
   let mut bytes = 0L
   let mut took = anchors.length()
   let mut i = 0
@@ -1008,7 +1017,12 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
     let r = result?
     staged.push((conv,r))
     bytes += r.bytes_transcripts + r.bytes_uploads + r.bytes_chat
-    if bytes >= CLOUD_SEAL_BATCH_BYTES { took = i; break }
+    let mut small = 0L
+    for id in cat.pending.keys() { small += cat.pending[id].raw_size.to_int64() }
+    if bytes >= CLOUD_SEAL_BATCH_MOST || small >= LIVE_STEP_STAGED || (bytes >= CLOUD_SEAL_BATCH_BYTES && clock_monotonic_us() >= step_ends) {
+      took = i
+      break
+    }
   }
   if staged.length()==0 { return Ok((receipts,took)) }
   let check = fn() -> Result[Unit,String] {
