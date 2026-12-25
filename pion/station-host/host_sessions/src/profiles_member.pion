@@ -796,9 +796,9 @@ fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64, followed~ : Bool = 
 // Whether routine background quota polling is paused for local profile `id`: terminal auth expiry (`login`,
 // `auth_revoked`, `codexRevoked`) or provider block (`blocked`, including `restricted`). Cleared on sign-in,
 // explicit user check/quota, or editing/re-enabling the profile (accounts/index.ts `quotaPollingPaused`).
-fn ProfileDoor::quota_polling_paused(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
+fn ProfileDoor::quota_polling_paused(self : ProfileDoor, db : sql_db::Db, id : String, statuses~ : Option[ModelStatuses] = None) -> Bool {
   if self.tokens.borrowed.auth_revoked.contains(id) { return true }
-  let (chk, q) = self.status_of_with_pending(db, id)
+  let (chk, q) = self.overlay_status(id, status_in(statuses, db, id))
   match chk {
     Some(c) if field(c, "state") == "login" || prop(c, "codexRevoked") is Bool(true) => return true
     _ => ()
