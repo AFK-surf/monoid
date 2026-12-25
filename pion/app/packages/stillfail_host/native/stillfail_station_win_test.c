@@ -1,4 +1,4 @@
-// Which station home a Windows app looks after (stillfail_station_win.c's local_resolve_target), told its product as an
+// What a person who stops the station ends of it (local_end_held), and which station home a Windows app looks after (stillfail_station_win.c's local_resolve_target), told its product as an
 // installed app is: by the program's own INVAR_ENV resource, never by the process's environment. Run in a profile of its
 // own under %TEMP%; the Task Scheduler is never asked.
 //   clang -Wall -Wno-unused-function -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native pion/app/packages/stillfail_host/native/stillfail_station_win_test.c \
@@ -93,6 +93,67 @@ static void gone(const WCHAR *at) {
   RemoveDirectoryW(at);
 }
 
+// a program that waits until it is ended, `exe` its file
+static PROCESS_INFORMATION waits(const WCHAR *exe) {
+  WCHAR line[MAX_PATH * 3];
+  STARTUPINFOW si = {sizeof si};
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  _snwprintf(line, MAX_PATH * 3, L"\"%ls\" -n 600 127.0.0.1", exe);
+  if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    bad = 1;
+    printf("cannot start a program: %lu\n", (unsigned long)GetLastError());
+  }
+  return pi;
+}
+
+static void runner_file(const WCHAR *data, const WCHAR *name, DWORD runner, DWORD agent, ULONGLONG at) {
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\runners\\%ls.json", data, name);
+  FILE *f = _wfopen(path, L"wb");
+  // (longer than what is read of it, as one with an agent's long arguments)
+  fprintf(f, "{\"id\":\"a\",\"runner\":%lu,\"pid\":%lu,\"pgid\":%lu,\"startedAt\":%llu,\"program\":\"x\",\"args\":[\"%05000d\"]}\n",
+          (unsigned long)runner, (unsigned long)agent, (unsigned long)agent, at, 0);
+  fclose(f);
+}
+
+static void ended(const char *what, HANDLE h, int want) {
+  if ((WaitForSingleObject(h, 0) == WAIT_OBJECT_0) == want) return;
+  bad = 1;
+  printf("%s: %s\n", what, want ? "still runs" : "was ended");
+}
+
+// a station stopped by a person: its runners and their agents end, what only has a pid of one's does not
+static void stopped(void) {
+  WCHAR data[MAX_PATH], ping[MAX_PATH], runner[MAX_PATH];
+  profile();
+  dir(L".monoid\\run\\runners");
+  _snwprintf(data, MAX_PATH, L"%ls\\.monoid", home);
+  GetSystemDirectoryW(ping, MAX_PATH - 16);
+  wcscat(ping, L"\\ping.exe");
+  _snwprintf(runner, MAX_PATH, L"%ls\\stillfail-runner.exe", home);
+  CopyFileW(ping, runner, FALSE);
+  PROCESS_INFORMATION r = waits(runner), a = waits(ping), other = waits(runner), plain = waits(ping);
+  runner_file(data, L"now", r.dwProcessId, a.dwProcessId, local_began(a.hProcess));
+  runner_file(data, L"reused", other.dwProcessId, a.dwProcessId, local_began(other.hProcess) - 5000);
+  runner_file(data, L"no-runner", plain.dwProcessId, a.dwProcessId, local_began(plain.hProcess));
+  local_held held[LOCAL_HELD_MOST];
+  int n = local_runners(data, held);
+  if (n != 2) {
+    bad = 1;
+    printf("a station's runners: %d processes, not 2\n", n);
+  }
+  local_end_held(held, n);
+  ended("the runner", r.hProcess, 1);
+  ended("its agent", a.hProcess, 1);
+  ended("a runner that has another's pid", other.hProcess, 0);
+  ended("a program that has a runner's pid", plain.hProcess, 0);
+  TerminateProcess(other.hProcess, 1);
+  TerminateProcess(plain.hProcess, 1);
+  WaitForSingleObject(other.hProcess, INFINITE);
+  WaitForSingleObject(plain.hProcess, INFINITE);
+}
+
 int main(void) {
   WCHAR tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);
@@ -143,7 +204,9 @@ int main(void) {
   dir(L".monoid\\app");
   is("both installed", L".monoid", L"monoid station");
 
+  stopped();
+
   gone(root);
-  if (!bad) printf("stillfail_station_win_test: which home each app looks after\n");
+  if (!bad) printf("stillfail_station_win_test: which home each app looks after, and what a stopped station leaves\n");
   return bad;
 }

@@ -5,7 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,6 +15,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
 use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_SYNCHRONIZE, TerminateProcess,
     WaitForSingleObject,
@@ -139,7 +143,9 @@ impl Runner {
         done
     }
 
+    /// Waits for the runner to end, and gives the exit code of the process that started it.
     fn exited(&mut self) -> i32 {
+        ends(self.pid("runner"));
         self.child.as_mut().unwrap().wait().unwrap().code().unwrap_or(-1)
     }
 }
@@ -248,7 +254,7 @@ impl Client {
 
 #[test]
 fn the_ready_line_says_where_everything_is() {
-    let runner = Runner::start("ready", "set /p x=");
+    let mut runner = Runner::start("ready", "set /p x=");
     let info = &runner.info;
     let dir = runner.dir.to_str().unwrap();
     assert_eq!(info["id"], "a");
@@ -257,7 +263,8 @@ fn the_ready_line_says_where_everything_is() {
     assert!(socket.starts_with(r"\\.\pipe\stillfail-runner-") && socket.ends_with("-a"), "{socket}");
     assert_eq!(info["out"], format!(r"{dir}\a.out"));
     assert_eq!(info["err"], format!(r"{dir}\a.err"));
-    assert_eq!(info["runner"].as_u64().unwrap(), runner.child.as_ref().unwrap().id() as u64);
+    // It left the process that was started, which has ended by now.
+    assert_ne!(info["runner"].as_u64().unwrap(), runner.child.as_ref().unwrap().id() as u64);
     assert_eq!(info["pid"], info["pgid"]);
     assert_ne!(info["pid"], info["runner"]);
     let mut on_disk: Value = serde_json::from_str(&fs::read_to_string(runner.dir.join("a.json")).unwrap()).unwrap();
@@ -265,6 +272,8 @@ fn the_ready_line_says_where_everything_is() {
     assert_eq!(&on_disk, info);
     // The pipe is no file of the directory.
     assert_eq!(runner.files(), ["a.err", "a.json", "a.out"]);
+    assert_eq!(runner.child.as_mut().unwrap().wait().unwrap().code(), Some(0));
+    assert!(alive(runner.pid("runner")) && alive(runner.pid("pid")));
 }
 
 #[test]
@@ -551,6 +560,63 @@ fn the_runner_and_its_agent_outlive_the_process_that_started_it() {
     let ([out, _], exit) = client.until_exit([0, 0]);
     assert_eq!(out, b"got hi\r\n");
     assert_eq!(exit["code"], 0);
+}
+
+/// A job that ends what is in it as its handle closes and lets out what asks to leave, as std/proc gives each child of a
+/// station.
+fn station_job() -> OwnedHandle {
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert!(!job.is_null());
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let size = std::mem::size_of_val(&limits) as u32;
+        assert_ne!(SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size), 0);
+        OwnedHandle::from_raw_handle(job as _)
+    }
+}
+
+#[test]
+fn the_runner_and_its_agent_outlive_the_job_a_station_started_it_in() {
+    let dir = tmpdir("station-job");
+    let job = station_job();
+    // (it waits for its first line before it starts the runner, so that it is in the job by then)
+    let mut station = Command::new("cmd")
+        .args(["/d", "/c"])
+        .raw_arg(format!("\"set /p go=& \"{}\" --dir {} --id a -- cmd /d /c \"set /p x=& call echo got %x%\"\"", bin(), dir.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_ne!(unsafe { AssignProcessToJobObject(job.as_raw_handle() as _, station.as_raw_handle() as _) }, 0);
+    station.stdin.take().unwrap().write_all(b"go\r\n").unwrap();
+    let info = ready_line(station.stdout.take().unwrap());
+    drop(job);
+    station.wait().unwrap();
+    let runner = Runner { dir, info, child: None };
+    let mut client = runner.connect();
+    client.send(json!({"op": "attach"}));
+    client.write(b"hi\r\n");
+    let ([out, _], exit) = client.until_exit([0, 0]);
+    assert_eq!(out, b"got hi\r\n");
+    assert_eq!(exit["code"], 0);
+}
+
+#[test]
+fn the_agent_and_what_it_started_end_with_a_runner_that_is_killed() {
+    let (runner, _client, grandchild) = agent_with_grandchild("killed");
+    kill(runner.pid("runner"));
+    ends(runner.pid("pid"));
+    ends(grandchild);
+}
+
+#[test]
+fn a_silent_agent_no_station_comes_back_for_is_ended_with_its_runner() {
+    let agent = [helper_exe().to_str().unwrap().to_owned(), "grandchild-wait".into()];
+    let mut runner = Runner::start_with("forsaken", &["--linger-ms", "300"], &agent);
+    assert_eq!(runner.exited(), 0);
+    ends(runner.pid("pid"));
+    assert!(runner.files().is_empty(), "{:?}", runner.files());
 }
 
 #[test]

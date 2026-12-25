@@ -1,0 +1,56 @@
+name: zz-turns (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-turns]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      - uses: ./.github/actions/setup-native-linux
+        with: { parts: "station-pion:win32-x64 runner:win32-x64" }
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: natives-win32-x64 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir out
+          for p in station-pion runner; do cp "$(node scripts/native.ts file $p win32-x64 | tail -1)" out/; done
+          ls -la out
+      - uses: actions/upload-artifact@v7
+        with: { name: new, path: out }
+  turns:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix: { which: [old, new] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: pion/station-host/tests }
+      - uses: ./.github/actions/node
+        if: false
+      - run: |
+          curl -fsSL --retry 3 -o st.zip https://app.monoid.build/releases/stillfail-station-win32-x64.zip
+          mkdir rel && 7z x -orel st.zip > /dev/null
+          cat rel/stillfail/BUILD rel/stillfail/VERSION; node --version
+      - uses: actions/download-artifact@v8
+        if: matrix.which == 'new'
+        with: { name: new, path: new }
+      - run: |
+          s=rel/stillfail/station
+          if [ ${{ matrix.which }} = new ]; then cp new/* $s/; fi
+          node pion/station-host/tests/windows_turns.mjs "$(cygpath -w "$PWD/$s/stillfail-station-pion.exe")" "$(cygpath -w "$PWD/$s/stillfail-runner.exe")"

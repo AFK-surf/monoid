@@ -71,9 +71,15 @@ static void drop(HANDLE *h) {
 static uint64_t epoch(FILETIME ft) {
   return ((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 10000) - 11644473600000ULL;
 }
+// 0: since the machine started. 1: the wall's. 2: as 0, but only while the machine was awake.
 uint64_t rr_now(int wall) {
   if (!wall)
     return GetTickCount64();
+  if (wall == 2) {
+    ULONGLONG awake = 0;
+    QueryUnbiasedInterruptTime(&awake);
+    return awake / 10000;
+  }
   FILETIME ft;
   GetSystemTimeAsFileTime(&ft);
   return epoch(ft);
@@ -95,6 +101,23 @@ int rr_live(int pid, uint64_t start) {
   drop(&p);
   return live;
 }
+// What the one that started this one again gave it (win_apart): the event that says it is ready, and that one's process.
+// Taken before the handles nobody named are closed, and never the agent's to hold.
+#define APART L"STILLFAIL_RUNNER_APART"
+static HANDLE up, starter;
+static bool arrive(void) {
+  wchar_t said[64];
+  unsigned long long a = 0, b = 0;
+  DWORD n = GetEnvironmentVariableW(APART, said, 64);
+  if (!n)
+    return true;
+  SetEnvironmentVariableW(APART, NULL);
+  if (n >= 64 || swscanf(said, L"%llu:%llu", &a, &b) != 2)
+    return false;
+  up = (HANDLE)(uintptr_t)a;
+  starter = (HANDLE)(uintptr_t)b;
+  return SetHandleInformation(up, HANDLE_FLAG_INHERIT, 0) && SetHandleInformation(starter, HANDLE_FLAG_INHERIT, 0);
+}
 int rr_session(void) {
   typedef struct {
     HANDLE h;
@@ -105,6 +128,8 @@ int rr_session(void) {
     ULONG_PTR count, unused;
     Entry entries[];
   } Snapshot;
+  if (!arrive())
+    return -1;
   ULONG size = 32768, need = 0;
   for (;;) {
     Snapshot *p = calloc(1, size);
@@ -128,6 +153,73 @@ int rr_session(void) {
     free(p);
     return 0;
   }
+}
+// The runner leaves the process a station started, as fork and setsid do in runner_unix.c: that one starts itself again
+// out of the job it is in, holds the new one until it is ready, and ends. A job a station keeps its children in ends
+// them as the station does (std/proc's), and the scheduled task's own may too: a runner left in one ended with the
+// station, while its agent, which breaks away, went on with nobody to read it and the next station started another.
+// Until it is ready it is in a job that ends it, and the agent with it, as the first one ends: a station that gives up
+// on a start ends that one alone.
+// Takes the kill-on-close limit off `j`.
+static bool let_live(HANDLE j) {
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+  if (!QueryInformationJobObject(j, JobObjectExtendedLimitInformation, &limits, sizeof limits, NULL))
+    return false;
+  limits.BasicLimitInformation.LimitFlags &= ~(DWORD)JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  return SetInformationJobObject(j, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+}
+// 0: this is the one apart, to go on. Else this is the one started, and its exit code and one: 1 once the other is ready.
+int win_apart(void) {
+  wchar_t said[64], self[32768];
+  if (up)
+    return 0;
+  SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  HANDLE me = GetCurrentProcess(), held = CreateJobObjectW(NULL, NULL);
+  up = CreateEventW(&sa, TRUE, FALSE, NULL);
+  DWORD n = GetModuleFileNameW(NULL, self, 32768);
+  if (!held || !up || !n || n >= 32768 || !DuplicateHandle(me, me, me, &starter, SYNCHRONIZE, TRUE, 0) ||
+      !SetInformationJobObject(held, JobObjectExtendedLimitInformation, &limits, sizeof limits))
+    return 2;
+  swprintf(said, 64, L"%llu:%llu", (unsigned long long)(uintptr_t)up, (unsigned long long)(uintptr_t)starter);
+  if (!SetEnvironmentVariableW(APART, said))
+    return 2;
+  STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  HANDLE std[] = {si.hStdInput, si.hStdOutput, si.hStdError};
+  for (size_t i = 0; i < 3; i++)
+    if (std[i] && std[i] != INVALID_HANDLE_VALUE)
+      SetHandleInformation(std[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+  PROCESS_INFORMATION pi = {0};
+  for (int attempt = 0; attempt < 2 && !pi.hProcess; attempt++) {
+    wchar_t *line = _wcsdup(GetCommandLineW());
+    if (!line)
+      return 2;
+    // (a job that lets nobody leave keeps it, as it kept a runner before)
+    BOOL ok = CreateProcessW(self, line, NULL, NULL, TRUE,
+                             CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW |
+                                 (attempt ? 0 : CREATE_BREAKAWAY_FROM_JOB),
+                             NULL, NULL, &si, &pi);
+    DWORD e = GetLastError();
+    free(line);
+    if (!ok && e != ERROR_ACCESS_DENIED)
+      break;
+  }
+  if (!pi.hProcess)
+    return 2;
+  if (!AssignProcessToJobObject(held, pi.hProcess) || ResumeThread(pi.hThread) == (DWORD)-1) {
+    TerminateProcess(pi.hProcess, 1);
+    return 2;
+  }
+  HANDLE first[] = {up, pi.hProcess};
+  if (WaitForMultipleObjects(2, first, FALSE, INFINITE) == WAIT_OBJECT_0)
+    return let_live(held) ? 1 : 2;
+  DWORD ended_with = 1;
+  GetExitCodeProcess(pi.hProcess, &ended_with);
+  return ended_with ? (int)ended_with + 1 : 2;
 }
 const char *rr_path(void) { return pathbuf; }
 int rr_dir(const char *dir) {
@@ -295,7 +387,7 @@ int rr_ready(const char *path, const char *meta, const char *line) {
   wchar_t *a = wide(tmp), *b = wide(path);
   free(tmp);
   // Flushed, unlike in runner_unix.c: a station here has no other way to tell whether a runner whose file a power cut cut
-  // short runs, and refuses its chat. Late, the runner is ended whole: it never leaves the process the station started.
+  // short runs, and refuses its chat. Late, the runner is ended whole with the process the station started (win_apart).
   int bad = f == INVALID_HANDLE_VALUE || writeall(f, meta, strlen(meta)) || !FlushFileBuffers(f);
   drop(&f);
   if (bad || !a || !b || !MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING))
@@ -306,6 +398,11 @@ int rr_ready(const char *path, const char *meta, const char *line) {
   free(b);
   if (bad)
     return -1;
+  // Let go of before a station hears that it is ready: from then on it outlives whatever started it.
+  if (!SetEvent(up) || WaitForSingleObject(starter, INFINITE) != WAIT_OBJECT_0)
+    return -1;
+  drop(&up);
+  drop(&starter);
   writeall(GetStdHandle(STD_OUTPUT_HANDLE), line, strlen(line));
   for (DWORD i = STD_INPUT_HANDLE; i >= STD_ERROR_HANDLE; i--) {
     HANDLE h = GetStdHandle(i);
@@ -321,6 +418,9 @@ static void remove_file(const char *s) {
   free(p);
 }
 void rr_clean(const char *meta, const char *out, const char *err) {
+  // Ending as it should, it leaves what its agent left running, as on Unix.
+  if (job)
+    let_live(job);
   if (files[0] && files[0] != INVALID_HANDLE_VALUE) {
     drop(&files[0]);
     drop(&files[1]);
@@ -481,7 +581,9 @@ int win_launch(const char *line, const char *cwd, int c, int r, int kind, const 
   bool wrapper = kind == 1;
   int fail = wrapper ? 127 : -1;
   job = CreateJobObjectW(NULL, NULL);
-  if (!job || !sf_job_memory_fence(job, wrapper ? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0, limit))
+  // What it starts ends with it, however it ends: an agent nobody can reach any more works on beside the next one. (On a
+  // terminal's relay the console ends it.)
+  if (!job || !sf_job_memory_fence(job, kind == 2 ? 0 : JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, limit))
     return fail;
   HANDLE port = NULL, rd = NULL, wr = NULL, err = NULL;
   STARTUPINFOEXW si = {0};

@@ -718,6 +718,106 @@ typedef struct {
   int decide;      // open, start, stop, restart: what is run found on the act's thread (local_decide)
 } local_job;
 
+// What a station's runners hold as a person stops the station: each runner and its agent, by handles that keep their pids
+// from being given out again.
+typedef struct {
+  HANDLE h;
+  DWORD pid;
+} local_held;
+enum { LOCAL_HELD_MOST = 512 };
+
+static ULONGLONG local_began(HANDLE h) {
+  FILETIME c, e, k, u;
+  if (!GetProcessTimes(h, &c, &e, &k, &u)) return 0;
+  return (((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime) / 10000 - 11644473600000ULL;
+}
+
+// The process `pid` where it began between `from` and `to` (ms, the wall's) and is still there, as a runner's file says
+// of it; a runner's by its program's name too. NULL: another's, or none.
+static HANDLE local_hold(double pid, ULONGLONG from, ULONGLONG to, int runner) {
+  if (pid < 8 || pid > 4294967295.0) return NULL;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
+  if (!h) return NULL;
+  ULONGLONG at = local_began(h);
+  WCHAR image[MAX_PATH * 2];
+  DWORD n = MAX_PATH * 2;
+  int its = at >= from && at <= to && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+  if (its && runner) {
+    its = QueryFullProcessImageNameW(h, 0, image, &n) != 0;
+    const WCHAR *name = its ? wcsrchr(image, L'\\') : NULL;
+    its = name && !_wcsnicmp(name + 1, L"stillfail-runner", 16);
+  }
+  if (its) return h;
+  CloseHandle(h);
+  return NULL;
+}
+
+// The number after `key` in the head of a runner's file, which is written with it before the agent's arguments
+// (pion/runner main.pion): these may be longer than what is read here.
+static double local_runner_number(const char *head, const char *key) {
+  const char *at = strstr(head, key);
+  return at ? strtod(at + strlen(key), NULL) : 0;
+}
+
+// The runners of the station of `data` and their agents that run now, put in `out`; how many.
+static int local_runners(const WCHAR *data, local_held *out) {
+  static const WCHAR *const dirs[] = {L"runners", L"terminals", L"model-runners"};
+  int n = 0;
+  for (int i = 0; i < 3; i++) {
+    WCHAR path[MAX_PATH * 2];
+    WIN32_FIND_DATAW e;
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\%ls\\*.json", data, dirs[i]);
+    HANDLE f = FindFirstFileW(path, &e);
+    if (f == INVALID_HANDLE_VALUE) continue;
+    do {
+      char head[1024];
+      DWORD got = 0;
+      _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\%ls\\%ls", data, dirs[i], e.cFileName);
+      HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+      if (h == INVALID_HANDLE_VALUE) continue;
+      BOOL ok = ReadFile(h, head, sizeof head - 1, &got, NULL);
+      CloseHandle(h);
+      if (!ok || n + 2 > LOCAL_HELD_MOST) continue;
+      head[got] = 0;
+      double said = local_runner_number(head, "\"startedAt\":"), pid = local_runner_number(head, "\"runner\":");
+      if (said < 60000) continue;
+      ULONGLONG at = (ULONGLONG)said;
+      // (it says the time as it begins, and starts its agent right after)
+      HANDLE runner = local_hold(pid, at - 60000, at + 1000, 1);
+      if (!runner) continue;
+      out[n++] = (local_held){runner, (DWORD)pid};
+      pid = local_runner_number(head, "\"pid\":");
+      HANDLE agent = local_hold(pid, at - 1000, at + 60000, 0);
+      if (agent) out[n++] = (local_held){agent, (DWORD)pid};
+    } while (FindNextFileW(f, &e));
+    FindClose(f);
+  }
+  return n;
+}
+
+// Ends those of `held` that still run, each with all it started, and lets go of them: a station's runners outlive it, for
+// the next one, so whoever stops it for good ends them too.
+static void local_end_held(local_held *held, int n) {
+  for (int i = 0; i < n; i++) {
+    if (WaitForSingleObject(held[i].h, 0) == WAIT_TIMEOUT) {
+      WCHAR line[64];
+      STARTUPINFOW si = {sizeof si};
+      PROCESS_INFORMATION pi;
+      _snwprintf(line, 64, L"taskkill.exe /PID %lu /T /F", (unsigned long)held[i].pid);
+      if (CreateProcessW(NULL, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 10000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+      }
+      if (WaitForSingleObject(held[i].h, 5000) != WAIT_OBJECT_0) {
+        fprintf(stdout, "win: process %lu of the station stopped has not ended\n", (unsigned long)held[i].pid);
+        fflush(stdout);
+      }
+    }
+    CloseHandle(held[i].h);
+  }
+}
+
 // The station the app runs itself where this machine has none (station_own.h is the Mac's and Linux's twin, its head
 // comment both's): the release carried beside the app's program (station.zip and station.build) unpacked once into
 // <data>\\bundled\\<build>, or the installer's own (<data>\\app) where that is as new; run as the app's child
@@ -1037,7 +1137,14 @@ static DWORD WINAPI local_thread(void *arg) {
   local_job *j = (local_job *)arg;
   WCHAR *failed = j->join ? local_join(j) : j->decide ? local_decide(j) : NULL;
   if (!failed && j->command) {
+    // (noted before: a runner of a release from before ends with its station, its agent does not)
+    local_held *held = !strcmp(j->verb, "stop") ? (local_held *)calloc(LOCAL_HELD_MOST, sizeof *held) : NULL;
+    int n = held ? local_runners(j->data, held) : 0;
     failed = local_run(j->command, j->channel, j->data);
+    if (!failed) local_end_held(held, n);
+    else
+      for (int i = 0; i < n; i++) CloseHandle(held[i].h);
+    free(held);
     if (!failed && !strcmp(j->verb, "open")) own_door_wait(j->data, 60000, 0);
   }
   // what it did looked at at once, on this thread, before it is said done (station_snap.h)
