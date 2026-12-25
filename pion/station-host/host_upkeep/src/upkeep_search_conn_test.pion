@@ -196,8 +196,8 @@ test "p1d upkeep worker reuses SearchReadConn, hits verified sidecar, and closes
   // Verify direct `dispatch_upkeep_route` reuses the same SearchReadConn & closes cleanly.
   let journal_db = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   let rc = SearchReadConn::new()
-  let mut tok1 = 0
-  let mut tok2 = 0
+  let mut tok1 = 0L
+  let mut tok2 = 0L
   let req = UpkeepRequest::Search(viewer, raw_ask)
   let _ = dispatch_upkeep_route(journal_db, db_path, req, fn(cur : sql_db::Db, _r : UpkeepRequest) -> Result[String, String] {
     tok1 = cur.conn_token()
@@ -209,7 +209,7 @@ test "p1d upkeep worker reuses SearchReadConn, hits verified sidecar, and closes
     tok2 = cur.conn_token()
     Ok("{}")
   }, read_conn=Some(rc))
-  debug_assert(tok1 != 0 && tok1 == tok2, "SearchReadConn reused same Db conn_token")
+  debug_assert(tok1 != 0L && tok1 == tok2, "SearchReadConn reused same Db conn_token")
   let _ = dispatch_upkeep_route(journal_db, db_path, req, fn(_cur : sql_db::Db, _r : UpkeepRequest) -> Result[String, String] {
     Err("simulated failure")
   }, read_conn=Some(rc))
