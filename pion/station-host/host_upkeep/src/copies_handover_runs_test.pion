@@ -78,7 +78,7 @@ test "a copy written anew there and further on holds one written anew here, with
   debug_assert(!holds(anew(10L, "bbbbbbbb", named), Lists::Done), "an older one")
 }
 
-test "a head further on holds the copy whatever this one names besides, as long as all it names itself is there" {
+test "a head further on holds the copy whatever this one names besides once chats were deleted, as long as all it names itself is there" {
   let (file, more, run) = (rw3_str_repeat("1", 64), rw3_str_repeat("2", 64), rw3_str_repeat("3", 64))
   let of = fn(names : Array[String]) -> Map[String, Int64] { let m : Map[String, Int64] = Map::new(); for n in names { m.set(n, 1L) }; m }
   let held = fn(h : station_replica::Head, files : Array[String]) -> station_replica::Held { station_replica::Held::{ ..hrt_held(h), files: files } }
@@ -87,9 +87,18 @@ test "a head further on holds the copy whatever this one names besides, as long 
   let given = fn(theirs : station_replica::Held, lists : Lists) -> Bool { holds_all_kept_with(held(old, [file, more, run]), Comparing::new().held(theirs), inline_transcripts, inline_transcripts, lists=lists) }
   let holds = fn(theirs : station_replica::Held) -> Bool { given(theirs, Lists::Done) }
   debug_assert(holds(held(on, [])), "let go by its station since")
-  debug_assert(!given(held(on, []), Lists::Clean), "its batches are looked for where neither was written anew")
-  debug_assert(given(held(station_replica::Head::{ ..on, batches: old.batches }, []), Lists::Clean), "those there, its files are not")
-  debug_assert(!given(held(station_replica::Head::{ ..on, batches: old.batches, partial: true }, []), Lists::Clean), "those there, itself not whole")
+  // (its files and thumbnails gone there, all its batches there)
+  let near = station_replica::Head::{ ..on, batches: old.batches }
+  debug_assert(given(held(near, []), Lists::Owing(true)) && given(held(near, []), Lists::Owing(false)), "let go, one of them not written anew yet")
+  debug_assert(!given(held(near, []), Lists::Clean), "nothing was ever deleted: a file not there keeps this one")
+  debug_assert(!given(held(near, []), Lists::Before), "one from before the lists: the same")
+  debug_assert(!given(held(on, []), Lists::Owing(false)), "its batches are looked for where not both were written anew")
+  debug_assert(!given(held(station_replica::Head::{ ..near, partial: true }, []), Lists::Owing(false)), "those there, itself not whole")
+  debug_assert(!given(held(station_replica::Head::{ ..near, runs: hrt_head(12L, [("aaaaaaaa", 1L)]).runs }, []), Lists::Owing(false)), "those there, of another run")
+  let none = Comparing::new()
+  let went = fn(mine : station_replica::Held) -> Bool { all_gone_on(mine, inline_transcripts, none.held(held(near, [])), none, Lists::Owing(false)) }
+  debug_assert(went(held(old, [file, more, run])), "gone on there")
+  debug_assert(!went(station_replica::Held::{ ..held(old, [file, more, run]), has_unverified_head: true }), "a head here that does not read")
   debug_assert(!holds(held(station_replica::Head::{ ..on, files: of([file]) }, [])), "a file it names is not there")
   debug_assert(!holds(held(station_replica::Head::{ ..on, light_files: Some(of([more])) }, [])), "a thumbnail it names is not there")
   debug_assert(!holds(held(station_replica::Head::{ ..on, transcript_files: Some(of([run])) }, [])), "a transcript it names is not there")
@@ -102,5 +111,5 @@ test "a head further on holds the copy whatever this one names besides, as long 
   // (one more generation here, no head of it yet: its files are looked for)
   let two = held(old, [file, more, run])
   two.gens.push(station_replica::Holding::{ gen: "2-00000002", head: None, batches: [] })
-  debug_assert(!holds_all_kept(two, held(station_replica::Head::{ ..on, batches: old.batches }, [])), "a newer one still coming here")
+  debug_assert(!went(two), "a newer one still coming here")
 }

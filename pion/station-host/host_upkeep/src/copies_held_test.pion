@@ -28,7 +28,7 @@ fn cht_held(gens : Array[station_replica::Holding], files : Array[String]) -> st
   station_replica::Held::{ gens: gens, files: files, has_unverified_head: false, unverified_gens: [] }
 }
 
-// The comparison a name at a time: each looked for through the whole list.
+// The comparison as it was: each name looked for through the whole list.
 fn cht_unfinished_before(g : station_replica::Holding, theirs : station_replica::Held) -> Bool {
   if g.batches.length() == 0 { return true }
   let mut found : Option[station_replica::Holding] = None
@@ -42,10 +42,8 @@ fn cht_unfinished_before(g : station_replica::Holding, theirs : station_replica:
 
 fn cht_held_before(mine : station_replica::Held, theirs : station_replica::Held) -> Bool {
   if mine.has_unverified_head { return false }
-  // (files are looked for only where some generation did not go on there: `all_gone_on`)
-  let mut on = mine.gens.length() > 0
   for g in mine.gens {
-    let mh = match g.head { None => { if !cht_unfinished_before(g, theirs) { return false }; on = false; continue }; Some(h) => h }
+    let mh = match g.head { None => { if !cht_unfinished_before(g, theirs) { return false }; continue }; Some(h) => h }
     let mut found : Option[station_replica::Holding] = None
     for tg in theirs.gens { if tg.gen == g.gen { found = Some(tg); break } }
     let tg = match found { Some(x) => x; None => return false }
@@ -56,7 +54,6 @@ fn cht_held_before(mine : station_replica::Held, theirs : station_replica::Held)
     if th.to > mh.to && !goes_on_from(th, mh) { return false }
     if th.to > mh.to && th.transcript_manifest is Some(_) && inline_transcripts(th) is None { return false }
     if th.to == mh.to {
-      on = false
       if !station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files) { return false }
       match (inline_transcripts(mh), inline_transcripts(th)) {
         (Some(a), Some(b)) => if !station_replica::is_subset_file_map(a, b) { return false }
@@ -64,7 +61,6 @@ fn cht_held_before(mine : station_replica::Held, theirs : station_replica::Held)
       }
     }
   }
-  if on { return true }
   for f in mine.files { if !theirs.files.contains(f) { return false } }
   true
 }

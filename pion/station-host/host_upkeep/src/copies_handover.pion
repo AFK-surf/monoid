@@ -176,8 +176,11 @@ fn holds_all_kept(mine : station_replica::Held, theirs : station_replica::Held) 
   holds_all_kept_with(mine, Comparing::new().held(theirs), inline_transcripts, inline_transcripts)
 }
 
-// Whether every generation of the copy here went on there (`gone_on`): none of its files is looked for there then.
+// Whether every generation of the copy here went on there (`gone_on`): none of its files is looked for there then. Only
+// where chats were deleted: a file its station let go is sent again and again only to one that takes it out again.
 fn all_gone_on(mine : station_replica::Held, theirs_tf : (station_replica::Head) -> Option[Map[String, Int64]], theirs : HeldNames, by : Comparing, lists : Lists) -> Bool {
+  if mine.has_unverified_head { return false }
+  match lists { Done => (); Owing(_) => (); _ => return false }
   for g in mine.gens {
     let on = match (g.head, theirs.gens.get(g.gen)) { (Some(mh), Some((tg, _))) => match tg.head { Some(th) => gone_on(mh, th, theirs_tf, theirs, by, lists); None => false }; _ => false }
     if !on { return false }
