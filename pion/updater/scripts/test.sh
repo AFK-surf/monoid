@@ -24,7 +24,7 @@
 #    - 4i''': (macOS) a process of the replaced build, started by LaunchServices from the target, is never the trial's
 #    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
 #    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
-#    - 4m': (macOS) a build that crashes as it starts is quarantined, one the kernel would not run is only given back
+#    - 4m': (macOS) a build that crashes as it starts is quarantined, one ended as the system ends an app it refuses (SIGKILL) is only given back
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -1018,18 +1018,18 @@ EOF
   wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
   echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
 
-  # Case 3: LaunchServices answers "no error, no process" both of a build that crashes as it starts and of one the kernel
+  # Case 3: LaunchServices answers "no error, no process" both of a build that crashes as it starts and of one the system
   # does not let run. The first is quarantined after its two starts, the second only given back.
   mkdir -p "$T15/NewCrash.app/Contents/MacOS" "$T15/NewKilled.app/Contents/MacOS" "$T15/state3" "$T15/state4"
   make_mac_plist "$T15/NewCrash.app" 1203
   make_mac_plist "$T15/NewKilled.app" 1204
   printf '#include <stdlib.h>\nint main(void) { abort(); }\n' > "$T15/crash.c"
-  printf 'const char mark[] = "signed-page-mark";\nint main(void) { return 0; }\n' > "$T15/killed.c"
+  # (ended by SIGKILL, as the system ends an app it does not let run. An app of an altered page would leave it to the
+  # machine: the macOS 26 runners run one. invar's own updater_sys test covers the kernel's refusal)
+  printf '#include <signal.h>\nint main(void) { return raise(SIGKILL); }\n' > "$T15/killed.c"
   cc -O2 "$T15/crash.c" -o "$T15/NewCrash.app/Contents/MacOS/stillfail"
   cc -O2 "$T15/killed.c" -o "$T15/NewKilled.app/Contents/MacOS/stillfail"
   codesign --force --deep -s - "$T15/NewCrash.app" "$T15/NewKilled.app" 2>/dev/null
-  # (a page changed after it was signed: the kernel kills the program as it reads it)
-  perl -pi -e 's/signed-page-mark/altered-page-mrk/' "$T15/NewKilled.app/Contents/MacOS/stillfail"
   cp -a "$T15/Old.app" "$T15/Target3.app"
   cp -a "$T15/Old.app" "$T15/Target4.app"
   rm -f "$T15/old_ran.txt"
@@ -1051,7 +1051,7 @@ EOF
   grep -q '"count":1' "$T15/state4/open-failures.json"
   grep -q '1200' "$T15/Target4.app/Contents/Info.plist"
   wait_file_grep "$T15/old_ran.txt" 'old-1200' 20 0.1
-  echo "E2E 4m' PASS: macOS quarantines a build that crashes as it starts and only gives back one the kernel would not run"
+  echo "E2E 4m' PASS: macOS quarantines a build that crashes as it starts and only gives back one ended by SIGKILL"
 
   echo "=== [4p] macOS E2E: post-accept running-bundle grace window (transient child vs persistent Dock reopen) ==="
   T17="$work/e2e-mac-grace"
