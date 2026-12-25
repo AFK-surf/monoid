@@ -1023,7 +1023,7 @@ fn StationEvents::wait_or_wake_k(
   self.woke.waiting_offline = offline
   self.woke.back_waiting = Some(back)
   let wait_health_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
-  if !self.woke.hub_watched_last && self.woke.costly_streak <= 1 {
+  if (!self.woke.hub_watched_last || self.next_hub_bypass) && self.woke.costly_streak <= 1 {
     match self.woke.mesh_health_k {
       Some(hk) => {
         wait_health_fiber[0] = Some(
