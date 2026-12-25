@@ -435,6 +435,46 @@ pub fn fix_meter(short : String, left : Int, level : String, big : String, unit 
 }
 
 ///|
+/// Whether a new chat's page of `mode` says its stations (fix_new_chat): the workspace's list then says the same ones up.
+fn newchat_lists_stations(mode : String) -> Bool {
+  mode.starts_with("newchat") && mode != "newchat-first" && !mode.starts_with("newchat-noneup") && !mode.starts_with("newchat-local")
+}
+
+///|
+/// The workspace's stations (`rows`, the `stations` topic's) as the new chat's page has them, which the core makes of
+/// that list: each it can start on up, with the same name, mark and summary.
+fn newchat_station_rows(rows : Array[codec::Json]) -> Array[codec::Json] {
+  let of_page = if new_fix.station_many {
+    fix_station_many()
+  } else if new_fix.station_console_only {
+    [fix_station("st1"), fix_station("st2"), fix_station("st3")]
+  } else {
+    [fix_station("st1"), fix_station("st2")]
+  }
+  collections::arr_map(of_page, fn(one) {
+    let row = collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == settings::text(Some(one), "station") })
+    let m : collections::OrderedMap[String, codec::Json] = match row {
+      Some(codec::Json::Object(o)) => o.copy()
+      _ => collections::ordered_map_from_array([("stateText", codec::Json::String(""))])
+    }
+    for k in ["station", "id", "name", "icon", "summary", "online", "acceptAutoChats", "consoleManaged"] {
+      match settings::field(Some(one), k) {
+        Some(v) => m.set(k, v)
+        Option::None => ()
+      }
+    }
+    if settings::flag(Some(one), "online") {
+      m.set("problems", codec::Json::Array([]))
+      if row is Some(r) && !settings::flag(Some(r), "online") { m.set("stateText", codec::Json::String("")) }
+    }
+    for k in ["host", "overview"] {
+      if !m.contains(k) && settings::field(Some(one), k) is Some(v) { m.set(k, v) }
+    }
+    codec::Json::Object(m)
+  })
+}
+
+///|
 /// Helper to build one station entry for `newchat-station-many`.
 fn fix_many_one(id : String, name : String, icon : String, online : Bool, summary : String, running : Int, meters : Array[codec::Json]) -> codec::Json {
   let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/" + id)), ("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("icon", codec::Json::String(icon)), ("summary", codec::Json::String(summary)), ("online", (if online { codec::Json::True } else { codec::Json::False })), ("acceptAutoChats", (if online { codec::Json::True } else { codec::Json::False })), ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", codec::Json::Array(meters))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(running.to_double(), Option::None))])))])))]
