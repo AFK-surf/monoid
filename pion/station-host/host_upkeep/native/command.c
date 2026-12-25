@@ -200,29 +200,53 @@ char *upkeep_exe_dir(int *length) {
     return out;
 }
 
+/* Append one argument inside double quotes for `cmd.exe /d /s /c ""shim" "arg" ..."`.
+   Rejects quotes, %, CR, and LF (interpreted by cmd.exe even inside quotes), and doubles trailing
+   backslashes so CommandLineToArgvW in a child process cannot treat the closing quote as escaped. */
+static int cmd_append_batch_arg(char **buf, size_t *len, size_t *cap, const char *arg) {
+    if (!arg || strpbrk(arg, "\"%\r\n")) return 0;
+    size_t alen = strlen(arg);
+    size_t trailing = 0;
+    while (trailing < alen && arg[alen - 1 - trailing] == '\\') trailing++;
+    if (!cmd_buf_append(buf, len, cap, "\"", 1)) return 0;
+    if (!cmd_buf_append(buf, len, cap, arg, alen)) return 0;
+    for (size_t b = 0; b < trailing; ++b) {
+        if (!cmd_buf_append(buf, len, cap, "\\", 1)) return 0;
+    }
+    return cmd_buf_append(buf, len, cap, "\"", 1);
+}
+
 /* POSIX env(1)'s front as the callers write it, Windows having no env program:
    `env [-i] [-u NAME]... [NAME=VALUE]... program args... [2>&1]`, the last word a shell's merging of errors. The
    program is found on the PATH it is given (else this process's) as an .exe, else an npm shim (.cmd, .bat), which
-   runs under cmd.exe with words that need no quoting of cmd's. */
+   runs under cmd.exe with each argument quoted (refusing quotes, %, CR, and LF). */
 static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
+    if (argc <= 1) return 0;
     int clear = 0, i = 1;
-    const char *unset[32];
-    const char *set[32];
-    int nu = 0, ns = 0;
+    const char **unset = (const char **)malloc((size_t)argc * sizeof(*unset));
+    const char **set = (const char **)malloc((size_t)argc * sizeof(*set));
+    wchar_t **wnames = NULL;
+    wchar_t *block = NULL;
+    int nu = 0, ns = 0, nn = 0;
+    if (!unset || !set) goto fail_env;
     while (i < argc) {
         if (strcmp(argv[i], "-i") == 0) { clear = 1; ++i; }
-        else if (strcmp(argv[i], "-u") == 0 && i + 1 < argc && nu < 32) { unset[nu++] = argv[i + 1]; i += 2; }
-        else if (argv[i][0] != '=' && strchr(argv[i], '=') && ns < 32) { set[ns++] = argv[i++]; }
+        else if (strcmp(argv[i], "-u") == 0 && i + 1 < argc) { unset[nu++] = argv[i + 1]; i += 2; }
+        else if (argv[i][0] != '=' && strchr(argv[i], '=')) { set[ns++] = argv[i++]; }
         else break;
     }
-    if (i >= argc) return 0;
+    if (i >= argc) goto fail_env;
     if (argc - i >= 2 && strcmp(argv[argc - 1], "2>&1") == 0) { l->merge_err = 1; --argc; }
 
     /* The environment: this process's (none with -i), less what -u names and what is set, then what is set. */
     size_t cap = 1024, used = 0;
-    wchar_t *block = (wchar_t *)malloc(cap * sizeof(wchar_t));
-    wchar_t *wnames[64];
-    int nn = 0;
+    block = (wchar_t *)malloc(cap * sizeof(wchar_t));
+    if (!block) goto fail_env;
+    size_t total_names = (size_t)nu + (size_t)ns;
+    if (total_names > 0) {
+        wnames = (wchar_t **)calloc(total_names, sizeof(*wnames));
+        if (!wnames) goto fail_env;
+    }
     for (int k = 0; k < nu; ++k) wnames[nn++] = cmd_wide(unset[k]);
     for (int k = 0; k < ns; ++k) {
         wchar_t *w = cmd_wide(set[k]);
@@ -230,7 +254,6 @@ static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
         wnames[nn++] = w;
     }
     for (int k = 0; k < nn; ++k) if (!wnames[k]) goto fail_env;
-    if (!block) goto fail_env;
     wchar_t *mine = clear ? NULL : GetEnvironmentStringsW();
     for (wchar_t *e = mine; e && *e; e += wcslen(e) + 1) {
         int drop = 0;
@@ -266,6 +289,9 @@ static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
     block[used++] = 0;
     if (used == 1) block[used++] = 0;
     for (int k = 0; k < nn; ++k) free(wnames[k]);
+    free(wnames);
+    free(unset);
+    free(set);
     l->env = block;
 
     /* The program. */
@@ -290,14 +316,14 @@ static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
         l->line = cmd_build_wide_cmdline(argv + i, argc - i);
         return l->app && l->line;
     }
-    /* cmd.exe /d /s /c ""<shim>" words": a word cmd would read anew (quotes, %, ^, &, |, <, >, !) is refused. */
+    /* cmd.exe /d /s /c ""<shim>" "<arg>" ...": each word is quoted; quotes, %, CR, and LF are refused. */
     char *line = NULL;
     size_t len = 0, lcap = 0;
-    if (strchr(found, '"') || strchr(found, '%') || !cmd_buf_append(&line, &len, &lcap, "cmd.exe /d /s /c \"\"", strlen("cmd.exe /d /s /c \"\"")) ||
-        !cmd_buf_append(&line, &len, &lcap, found, fl) || !cmd_buf_append(&line, &len, &lcap, "\"", 1)) { free(line); return 0; }
+    if (!cmd_buf_append(&line, &len, &lcap, "cmd.exe /d /s /c \"", strlen("cmd.exe /d /s /c \"")) ||
+        !cmd_append_batch_arg(&line, &len, &lcap, found)) { free(line); return 0; }
     for (int k = i + 1; k < argc; ++k) {
-        if (strpbrk(argv[k], "\"%^&|<>!\r\n") || !cmd_buf_append(&line, &len, &lcap, " ", 1) ||
-            !cmd_buf_append(&line, &len, &lcap, argv[k], strlen(argv[k]))) { free(line); return 0; }
+        if (!cmd_buf_append(&line, &len, &lcap, " ", 1) ||
+            !cmd_append_batch_arg(&line, &len, &lcap, argv[k])) { free(line); return 0; }
     }
     if (!cmd_buf_append(&line, &len, &lcap, "\"", 1)) { free(line); return 0; }
     wchar_t comspec[MAX_PATH];
@@ -314,7 +340,10 @@ static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
 
 fail_env:
     for (int k = 0; k < nn; ++k) free(wnames[k]);
+    free(wnames);
     free(block);
+    free(unset);
+    free(set);
     return 0;
 }
 
