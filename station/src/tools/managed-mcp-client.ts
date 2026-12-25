@@ -114,20 +114,35 @@ function parseCallResult(result: unknown, maxResultBytes?: number): ToolReply {
   };
 }
 
-function combineSignals(timeoutMs: number, caller?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+function abortError(reason: unknown, fallback = "aborted"): Error {
+  return reason instanceof Error ? reason : new Error(String(reason ?? fallback));
+}
+
+function cancelBody(res: Response): void {
+  void res.body?.cancel().catch(() => {});
+}
+
+function combineSignals(timeoutMs: number, caller?: AbortSignal, owner?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController();
-  const onAbort = () => controller.abort(caller?.reason ?? new Error("aborted"));
   if (caller?.aborted) {
-    controller.abort(caller.reason ?? new Error("aborted"));
+    controller.abort(abortError(caller.reason));
     return { signal: controller.signal, dispose: () => {} };
   }
-  caller?.addEventListener("abort", onAbort, { once: true });
+  if (owner?.aborted) {
+    controller.abort(abortError(owner.reason));
+    return { signal: controller.signal, dispose: () => {} };
+  }
+  const onCallerAbort = () => controller.abort(abortError(caller?.reason));
+  const onOwnerAbort = () => controller.abort(abortError(owner?.reason));
+  caller?.addEventListener("abort", onCallerAbort, { once: true });
+  owner?.addEventListener("abort", onOwnerAbort, { once: true });
   const stopTimer = wall.after(timeoutMs, () => controller.abort(new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`))); // timer: a timeout or deadline (MCP request timeout)
   return {
     signal: controller.signal,
     dispose: () => {
       stopTimer();
-      caller?.removeEventListener("abort", onAbort);
+      caller?.removeEventListener("abort", onCallerAbort);
+      owner?.removeEventListener("abort", onOwnerAbort);
     },
   };
 }
@@ -143,45 +158,97 @@ async function readSseStream(
   let buf = "";
   let eventName = "message";
   let dataLines: string[] = [];
+  let eventBytes = 0;
+  let finished = false;
+
+  const onAbort = () => {
+    void reader.cancel(signal?.reason).catch(() => {});
+  };
+  if (signal?.aborted) {
+    onAbort();
+    reader.releaseLock();
+    return;
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
 
   const flush = async () => {
     if (dataLines.length === 0) {
       eventName = "message";
+      eventBytes = 0;
       return;
     }
     const data = dataLines.join("\n");
     const ev = eventName;
     eventName = "message";
     dataLines = [];
+    eventBytes = 0;
     await onEvent(ev, data);
+  };
+
+  const processLine = async (rawLine: string) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line === "") {
+      await flush();
+    } else if (line.startsWith(":")) {
+      return;
+    } else if (line.startsWith("event:")) {
+      eventName = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      const rest = line.slice(5);
+      const piece = rest.startsWith(" ") ? rest.slice(1) : rest;
+      const added = Buffer.byteLength(piece, "utf8") + (dataLines.length > 0 ? 1 : 0);
+      if (eventBytes + added > MAX_FRAME_BYTES) throw new Error("SSE frame exceeded 12 MiB limit");
+      eventBytes += added;
+      dataLines.push(piece);
+    }
   };
 
   try {
     for (;;) {
       if (signal?.aborted) break;
       const { value, done } = await reader.read();
-      if (done) break;
+      if (signal?.aborted) break;
+      if (done) {
+        finished = true;
+        break;
+      }
       buf += decoder.decode(value, { stream: true });
-      if (buf.length > MAX_FRAME_BYTES) throw new Error("SSE frame exceeded 12 MiB limit");
       let idx: number;
       while ((idx = buf.indexOf("\n")) !== -1) {
-        let line = buf.slice(0, idx);
+        const line = buf.slice(0, idx);
         buf = buf.slice(idx + 1);
-        if (line.endsWith("\r")) line = line.slice(0, -1);
-        if (line === "") {
-          await flush();
-        } else if (line.startsWith(":")) {
-          continue;
-        } else if (line.startsWith("event:")) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          const rest = line.slice(5);
-          dataLines.push(rest.startsWith(" ") ? rest.slice(1) : rest);
+        if (eventBytes + Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
+          throw new Error("SSE frame exceeded 12 MiB limit");
         }
+        await processLine(line);
+      }
+      if (eventBytes + Buffer.byteLength(buf, "utf8") > MAX_FRAME_BYTES) {
+        throw new Error("SSE frame exceeded 12 MiB limit");
       }
     }
-    await flush();
+    if (finished && !signal?.aborted) {
+      buf += decoder.decode();
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (eventBytes + Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
+          throw new Error("SSE frame exceeded 12 MiB limit");
+        }
+        await processLine(line);
+      }
+      if (buf !== "") {
+        if (eventBytes + Buffer.byteLength(buf, "utf8") > MAX_FRAME_BYTES) {
+          throw new Error("SSE frame exceeded 12 MiB limit");
+        }
+        await processLine(buf);
+        buf = "";
+      }
+      await flush();
+    }
   } finally {
+    signal?.removeEventListener("abort", onAbort);
+    if (!finished) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -204,6 +271,7 @@ export class StdioMcpClient implements McpClient {
   private stderrBuf = "";
   private closed = false;
   private exited = false;
+  private closePromise: Promise<void> | null = null;
   toolsTruncated = false;
 
   constructor(name: string, cfg: StdioMcpServerConfig, events: McpClientEvents = {}) {
@@ -217,6 +285,8 @@ export class StdioMcpClient implements McpClient {
   }
 
   async connect(signal?: AbortSignal): Promise<UpstreamTool[]> {
+    if (this.closed) throw new Error(`MCP server ${this.name} is closed`);
+    if (signal?.aborted) throw abortError(signal.reason);
     const env = { ...startEnv(), ...(this.cfg.env ?? {}) };
     const detached = platform.os !== "windows";
     const child = spawn(this.cfg.command, this.cfg.args ?? [], {
@@ -225,11 +295,14 @@ export class StdioMcpClient implements McpClient {
       detached,
     });
     this.child = child;
+    child.stdin?.on("error", () => {});
 
     let stdoutBuf: Buffer = Buffer.alloc(0);
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (this.closed || this.exited) return;
       stdoutBuf = stdoutBuf.length === 0 ? chunk : Buffer.concat([stdoutBuf, chunk]);
       if (stdoutBuf.length > MAX_FRAME_BYTES) {
+        stdoutBuf = Buffer.alloc(0);
         this.failAll(new Error(`stdio server ${this.name}: stdout line exceeded 12 MiB limit`));
         void this.close();
         return;
@@ -239,6 +312,7 @@ export class StdioMcpClient implements McpClient {
         const line = stdoutBuf.subarray(0, nl).toString("utf8").trim();
         stdoutBuf = stdoutBuf.subarray(nl + 1);
         if (line !== "") this.onLine(line);
+        if (this.closed || this.exited) return;
       }
     });
 
@@ -260,14 +334,19 @@ export class StdioMcpClient implements McpClient {
       this.handleExit(new Error(detail ? `${why}: ${detail.slice(-300)}` : why));
     });
 
-    await this.request("initialize", {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "still.fail", version: "0.0.0" },
-    }, HANDSHAKE_TIMEOUT_MS, signal);
+    try {
+      await this.request("initialize", {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "still.fail", version: "0.0.0" },
+      }, HANDSHAKE_TIMEOUT_MS, signal);
 
-    this.notify("notifications/initialized", {});
-    return await this.listTools(signal);
+      this.notify("notifications/initialized", {});
+      return await this.listTools(signal);
+    } catch (err) {
+      await this.close().catch(() => {});
+      throw err;
+    }
   }
 
   async listTools(signal?: AbortSignal): Promise<UpstreamTool[]> {
@@ -291,33 +370,41 @@ export class StdioMcpClient implements McpClient {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.failAll(new Error(`MCP server ${this.name} closed`));
     const child = this.child;
-    if (!child || this.exited) return;
-    try {
-      child.stdin?.end();
-    } catch {}
-    await new Promise<void>((resolve) => {
-      if (this.exited || child.exitCode !== null || child.signalCode !== null) {
-        resolve();
-        return;
-      }
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        stopKill();
-        resolve();
-      };
-      child.once("exit", done);
-      this.signalGroup(child, "SIGTERM");
-      const stopKill = wall.after(STDIO_GRACE_MS, () => { // timer: a timeout or deadline (stdio MCP graceful shutdown)
-        this.signalGroup(child, "SIGKILL");
-        done();
+    if (!child || this.exited || child.exitCode !== null || child.signalCode !== null) {
+      this.closePromise = Promise.resolve();
+      return this.closePromise;
+    }
+    this.closePromise = (async () => {
+      try {
+        child.stdin?.end();
+      } catch {}
+      await new Promise<void>((resolve) => {
+        if (this.exited || child.exitCode !== null || child.signalCode !== null) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        let stopKill: (() => void) | null = null;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          stopKill?.();
+          child.off("exit", done);
+          resolve();
+        };
+        child.once("exit", done);
+        stopKill = wall.after(STDIO_GRACE_MS, () => { // timer: a timeout or deadline (stdio MCP graceful shutdown)
+          this.signalGroup(child, "SIGKILL");
+          done();
+        });
+        this.signalGroup(child, "SIGTERM");
       });
-    });
+    })();
+    return this.closePromise;
   }
 
   private signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
@@ -360,8 +447,10 @@ export class StdioMcpClient implements McpClient {
   }
 
   private notify(method: string, params: Record<string, unknown>): void {
-    if (!this.child?.stdin?.writable) return;
-    this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+    if (this.closed || this.exited || !this.child?.stdin?.writable) return;
+    try {
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`, () => {});
+    } catch {}
   }
 
   private request(method: string, params: Record<string, unknown>, timeoutMs: number, caller?: AbortSignal): Promise<unknown> {
@@ -375,13 +464,11 @@ export class StdioMcpClient implements McpClient {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
         dispose();
-        const reason = signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted"));
-        reject(reason);
+        reject(abortError(signal.reason));
       };
       if (signal.aborted) {
         dispose();
-        const reason = signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted"));
-        reject(reason);
+        reject(abortError(signal.reason));
         return;
       }
       signal.addEventListener("abort", onAbort, { once: true });
@@ -393,13 +480,19 @@ export class StdioMcpClient implements McpClient {
           dispose();
         },
       });
-      try {
-        this.child!.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-      } catch (err) {
+      const failWrite = (err: unknown) => {
+        const p = this.pending.get(id);
+        if (!p) return;
         this.pending.delete(id);
-        signal.removeEventListener("abort", onAbort);
-        dispose();
-        reject(err instanceof Error ? err : new Error(String(err)));
+        p.dispose();
+        p.reject(err instanceof Error ? err : new Error(String(err)));
+      };
+      try {
+        this.child!.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`, (err) => {
+          if (err) failWrite(err);
+        });
+      } catch (err) {
+        failWrite(err);
       }
     });
   }
@@ -440,6 +533,8 @@ export class RemoteMcpClient implements McpClient {
   private needsReinit = false;
   private reinitPromise: Promise<void> | null = null;
   private closed = false;
+  private readonly closeAbort = new AbortController();
+  private closePromise: Promise<void> | null = null;
   private sseEndpoint: string | null = null;
   private sseAbort: AbortController | null = null;
   private ssePending = new Map<number, PendingRpc>();
@@ -465,22 +560,31 @@ export class RemoteMcpClient implements McpClient {
   }
 
   async connect(signal?: AbortSignal): Promise<UpstreamTool[]> {
-    if (this.cfg.type === "sse") {
-      await this.openSse(signal);
+    if (this.closed) throw new Error(`MCP server ${this.name} is closed`);
+    if (signal?.aborted) throw abortError(signal.reason);
+    try {
+      if (this.cfg.type === "sse") {
+        await this.openSse(signal);
+      }
+      await this.request("initialize", {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "still.fail", version: "0.0.0" },
+      }, HANDSHAKE_TIMEOUT_MS, signal);
+      if (this.cfg.type === "http") await this.initialized(signal);
+      else await this.notify("notifications/initialized", {}, signal);
+      return await this.listTools(signal);
+    } catch (err) {
+      if (this.cfg.type === "sse") {
+        await this.close().catch(() => {});
+      }
+      throw err;
     }
-    await this.request("initialize", {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "still.fail", version: "0.0.0" },
-    }, HANDSHAKE_TIMEOUT_MS, signal);
-    if (this.cfg.type === "http") await this.initialized(signal);
-    else await this.notify("notifications/initialized", {}, signal);
-    return await this.listTools(signal);
   }
 
   // A Streamable HTTP session's `notifications/initialized`: taken (a 2xx), or the session does not count as open.
   private async initialized(caller?: AbortSignal): Promise<void> {
-    const { signal, dispose } = combineSignals(HANDSHAKE_TIMEOUT_MS, caller);
+    const { signal, dispose } = combineSignals(HANDSHAKE_TIMEOUT_MS, caller, this.closeAbort.signal);
     try {
       const res = await this.fetchImpl(this.cfg.url, {
         method: "POST",
@@ -517,18 +621,28 @@ export class RemoteMcpClient implements McpClient {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
-    this.sseAbort?.abort();
+    const closeErr = new Error(`MCP server ${this.name} closed`);
+    this.closeAbort.abort(closeErr);
+    this.sseAbort?.abort(closeErr);
     for (const [, p] of this.ssePending) {
       p.dispose();
-      p.reject(new Error(`MCP server ${this.name} closed`));
+      p.reject(closeErr);
     }
     this.ssePending.clear();
-    if (this.cfg.type === "http" && this.sessionId) {
-      const headers: Record<string, string> = { ...this.headers, "mcp-session-id": this.sessionId };
-      await this.fetchImpl(this.cfg.url, { method: "DELETE", headers, signal: AbortSignal.timeout(this.closeTimeoutMs) }).catch(() => {});
-    }
+    this.closePromise = (async () => {
+      if (this.cfg.type === "http" && this.sessionId) {
+        const headers: Record<string, string> = { ...this.headers, "mcp-session-id": this.sessionId };
+        const res = await this.fetchImpl(this.cfg.url, {
+          method: "DELETE",
+          headers,
+          signal: AbortSignal.timeout(this.closeTimeoutMs),
+        }).catch(() => null);
+        if (res) cancelBody(res);
+      }
+    })();
+    return this.closePromise;
   }
 
   private baseHeaders(headersOverride?: Record<string, string>): Record<string, string> {
@@ -542,9 +656,14 @@ export class RemoteMcpClient implements McpClient {
   }
 
   private async openSse(caller?: AbortSignal): Promise<void> {
-    const { signal, dispose } = combineSignals(HANDSHAKE_TIMEOUT_MS, caller);
+    const { signal, dispose } = combineSignals(HANDSHAKE_TIMEOUT_MS, caller, this.closeAbort.signal);
     const streamAbort = new AbortController();
     this.sseAbort = streamAbort;
+    if (signal.aborted) {
+      streamAbort.abort(signal.reason);
+      dispose();
+      throw abortError(signal.reason, "SSE connect aborted");
+    }
     const onHandshakeAbort = () => streamAbort.abort(signal.reason);
     signal.addEventListener("abort", onHandshakeAbort, { once: true });
 
@@ -561,13 +680,20 @@ export class RemoteMcpClient implements McpClient {
       throw err;
     }
     if (!res.ok || !res.body) {
+      cancelBody(res);
       signal.removeEventListener("abort", onHandshakeAbort);
       dispose();
       throw new Error(`SSE connect failed: HTTP ${res.status}`);
     }
 
     const endpointReady = Promise.withResolvers<string>();
-    const onAbortWait = () => endpointReady.reject(signal.reason instanceof Error ? signal.reason : new Error("SSE connect aborted"));
+    endpointReady.promise.catch(() => {});
+    let endpointSettled = false;
+    const onAbortWait = () => {
+      if (endpointSettled) return;
+      endpointSettled = true;
+      endpointReady.reject(abortError(signal.reason, "SSE connect aborted"));
+    };
     signal.addEventListener("abort", onAbortWait, { once: true });
 
     // Background SSE reader loop; exits cleanly on close or triggers onExit on unexpected drop.
@@ -578,9 +704,17 @@ export class RemoteMcpClient implements McpClient {
           try {
             const resolved = new URL(data.trim(), this.cfg.url).toString();
             this.sseEndpoint = resolved;
-            endpointReady.resolve(resolved);
+            if (!endpointSettled) {
+              endpointSettled = true;
+              endpointReady.resolve(resolved);
+            }
           } catch (err) {
-            endpointReady.reject(err instanceof Error ? err : new Error(String(err)));
+            const error = err instanceof Error ? err : new Error(String(err));
+            if (!endpointSettled) {
+              endpointSettled = true;
+              endpointReady.reject(error);
+            }
+            throw error;
           }
           return;
         }
@@ -589,16 +723,30 @@ export class RemoteMcpClient implements McpClient {
       streamAbort.signal,
     )
       .then(() => {
-        if (!this.closed) this.handleSseDrop(new Error("SSE stream closed by server"));
+        const error = new Error("SSE stream closed by server");
+        if (!endpointSettled) {
+          endpointSettled = true;
+          endpointReady.reject(error);
+          return;
+        }
+        if (!this.closed) this.handleSseDrop(error);
       })
       .catch((err) => {
         const error = err instanceof Error ? err : new Error(String(err));
-        endpointReady.reject(error);
+        if (!endpointSettled) {
+          endpointSettled = true;
+          endpointReady.reject(error);
+          return;
+        }
         if (!this.closed) this.handleSseDrop(error);
       });
 
     try {
       await endpointReady.promise;
+    } catch (err) {
+      this.closed = true;
+      streamAbort.abort(err);
+      throw err;
     } finally {
       signal.removeEventListener("abort", onHandshakeAbort);
       signal.removeEventListener("abort", onAbortWait);
@@ -607,6 +755,10 @@ export class RemoteMcpClient implements McpClient {
   }
 
   private handleSseDrop(error: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeAbort.abort(error);
+    this.sseAbort?.abort(error);
     for (const [, p] of this.ssePending) {
       p.dispose();
       p.reject(error);
@@ -644,16 +796,18 @@ export class RemoteMcpClient implements McpClient {
   private async notify(method: string, params: Record<string, unknown>, caller?: AbortSignal): Promise<void> {
     const url = this.cfg.type === "sse" ? this.sseEndpoint : this.cfg.url;
     if (!url) return;
-    const { signal, dispose } = combineSignals(HANDSHAKE_TIMEOUT_MS, caller);
+    const { signal, dispose } = combineSignals(HANDSHAKE_TIMEOUT_MS, caller, this.closeAbort.signal);
     try {
-      await this.fetchImpl(url, {
+      const res = await this.fetchImpl(url, {
         method: "POST",
         headers: this.baseHeaders(),
         body: JSON.stringify({ jsonrpc: "2.0", method, params }),
         signal,
       }).catch((err) => {
         log.warn("mcp", "remote MCP notification failed", { server: this.name, method, error: String(err) });
+        return null;
       });
+      if (res) cancelBody(res);
     } finally {
       dispose();
     }
@@ -673,17 +827,17 @@ export class RemoteMcpClient implements McpClient {
 
     if (this.cfg.type === "sse") {
       if (!this.sseEndpoint) throw new Error(`SSE server ${this.name} has no endpoint`);
-      const { signal, dispose } = combineSignals(timeoutMs, caller);
+      const { signal, dispose } = combineSignals(timeoutMs, caller, this.closeAbort.signal);
       if (signal.aborted) {
         dispose();
-        throw signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted"));
+        throw abortError(signal.reason);
       }
       const reply = new Promise<unknown>((resolve, reject) => {
         const onAbort = () => {
           if (!this.ssePending.has(id)) return;
           this.ssePending.delete(id);
           dispose();
-          reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted")));
+          reject(abortError(signal.reason));
         };
         signal.addEventListener("abort", onAbort, { once: true });
         this.ssePending.set(id, {
@@ -715,6 +869,7 @@ export class RemoteMcpClient implements McpClient {
         cancelPending();
         throw err;
       }
+      cancelBody(res);
       if (!res.ok) {
         cancelPending();
         throw new Error(`HTTP ${res.status} from ${this.name}`);
@@ -727,7 +882,7 @@ export class RemoteMcpClient implements McpClient {
     // (every request but an opening's own goes with the id `acquireSession` gives it, its retry after a 404 too)
     const { sid: sentSid, gen: sentGen } = method !== "initialize" ? await this.acquireSession(caller) : { sid: this.sessionId ?? "", gen: this.sessionGen };
     let retryAfter404 = false;
-    const { signal, dispose } = combineSignals(timeoutMs, caller);
+    const { signal, dispose } = combineSignals(timeoutMs, caller, this.closeAbort.signal);
     try {
       const headers = this.baseHeaders(headersOverride);
       delete headers["mcp-session-id"];
@@ -770,6 +925,7 @@ export class RemoteMcpClient implements McpClient {
             },
             signal,
           );
+          if (signal.aborted) throw abortError(signal.reason);
           if (!matched) throw new Error(`no JSON-RPC response for id ${id} in SSE stream`);
           const m = matched as { result?: unknown; error?: { message?: string } };
           if (m.error) throw new Error(typeof m.error?.message === "string" ? m.error.message : JSON.stringify(m.error));
@@ -831,15 +987,18 @@ export class RemoteMcpClient implements McpClient {
 
   private async waitOpened(opening: Promise<void> | null, caller?: AbortSignal): Promise<void> {
     if (!opening) return;
-    if (!caller) return await opening;
-    if (caller.aborted) throw caller.reason instanceof Error ? caller.reason : new Error(String(caller.reason ?? "aborted"));
+    if (caller?.aborted) throw abortError(caller.reason);
+    if (this.closeAbort.signal.aborted) throw abortError(this.closeAbort.signal.reason);
     const aborted = Promise.withResolvers<never>();
-    const onAbort = () => aborted.reject(caller.reason instanceof Error ? caller.reason : new Error(String(caller.reason ?? "aborted")));
-    caller.addEventListener("abort", onAbort, { once: true });
+    const onCallerAbort = () => aborted.reject(abortError(caller?.reason));
+    const onCloseAbort = () => aborted.reject(abortError(this.closeAbort.signal.reason));
+    caller?.addEventListener("abort", onCallerAbort, { once: true });
+    this.closeAbort.signal.addEventListener("abort", onCloseAbort, { once: true });
     try {
       await Promise.race([opening, aborted.promise]);
     } finally {
-      caller.removeEventListener("abort", onAbort);
+      caller?.removeEventListener("abort", onCallerAbort);
+      this.closeAbort.signal.removeEventListener("abort", onCloseAbort);
     }
   }
 }
