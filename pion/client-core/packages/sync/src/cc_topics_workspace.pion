@@ -350,6 +350,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
         link_state: state,
         link_last: None,
         link_cause: cause,
+        link_late: self.station_late(address),
         link_message: ask.link_message,
         legacy_lock_wait: ask.legacy,
         link_retrying: false,

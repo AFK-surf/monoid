@@ -82,7 +82,7 @@ test "link: a side too old kept of a link its stream said nothing of yet: the ch
   let core = lt_core(rt, st)
   // (known of the host's link alone, `told: false`, answered 426 as its stream opened: the chat's own `link` with
   // what is kept of why, `cause` and `old`)
-  core.station_links.set(DL_ST, StationLinkSeen::{ state: "error", last: None, cause: None, message: Some("client too old"), old: Some("app"), retrying: false, told: false, misses: 1, retry_at: None, down_at: None, let_go: false, net_only: false, opening: false })
+  core.station_links.set(DL_ST, StationLinkSeen::{ state: "error", last: None, cause: None, message: Some("client too old"), old: Some("app"), retrying: false, told: false, misses: 1, retry_at: None, down_at: None, let_go: false, net_only: false, late: 0, opening: false })
   let shown = lt_chat(core, 1)
   lt_must(shown.contains("\"old\":\"app\""), "which side is too old on the chat's link: " + shown)
 }

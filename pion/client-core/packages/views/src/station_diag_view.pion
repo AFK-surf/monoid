@@ -16,6 +16,8 @@ pub struct DiagLink {
   pub message : Option[String]
   /// Its state before (`connecting` after `offline` is down).
   pub last : Option[String]
+  /// Of `update_late`: the minutes it has not been reached for.
+  pub late : Int
 }
 
 /// The link's own record (`client/core-ts/src/station/link.ts` `LinkDiag`).
@@ -65,7 +67,7 @@ pub struct StationDiagInput {
 
 /// `down`: the link is down (gone for its update from the moment it goes).
 pub fn diag_link_down(link : DiagLink) -> Bool {
-  if link.state != "online" && link.cause == Some("updating") {
+  if link.state != "online" && (link.cause == Some("updating") || link.cause == Some("update_late")) {
     return true
   }
   link.state == "offline" || (link.state == "connecting" && link.last == Some("offline"))
@@ -120,7 +122,10 @@ fn sd_relay_host(url : String) -> String {
   if host.length() > 0 { host } else { url }
 }
 
-fn sd_cause_summary(lang : String, cause : String, brand : String) -> String {
+fn sd_cause_summary(lang : String, cause : String, brand : String, late : Int) -> String {
+  if cause == "update_late" {
+    return i18n::tr(lang, "core-views.station.diag.summary.update_late", args=[("n", late.to_string())])
+  }
   let key = match cause {
     "network" => "core-views.station.diag.summary.network"
     "unreached" => "core-views.station.diag.summary.unreached"
@@ -138,6 +143,7 @@ fn sd_chain(lang : String, chain : String, station : String) -> String {
     "network" => "core-views.station.diag.chain.network"
     "relays_down" => "core-views.station.diag.chain.relays_down"
     "updating" => "core-views.station.diag.chain.updating"
+    "update_late" => "core-views.station.diag.chain.update_late"
     "lock" => "core-views.station.diag.chain.lock"
     "error" => "core-views.station.diag.chain.error"
     "station" => "core-views.station.diag.chain.station"
@@ -218,7 +224,7 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
   let is_down = diag_link_down(link)
   let cause = if is_down {
     match link.cause {
-      Some(c) => if c == "network" || c == "unreached" || c == "station" || c == "lock" || c == "updating" { c } else if input.cloud_down { "network" } else { "station" }
+      Some(c) => if c == "network" || c == "unreached" || c == "station" || c == "lock" || c == "updating" || c == "update_late" { c } else if input.cloud_down { "network" } else { "station" }
       None => if input.cloud_down { "network" } else { "station" }
     }
   } else if link.state == "error" {
@@ -226,7 +232,7 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
   } else {
     "silent"
   }
-  let summary = sd_cause_summary(lang, cause, input.brand)
+  let summary = sd_cause_summary(lang, cause, input.brand, link.late)
   let detail : Option[String] = match link.message {
     Some(m) => if m != "" { Some(m) } else { None }
     None => None
@@ -332,7 +338,7 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
     }
   }
   let all_onto_failed = not_interrupted > 0 && all_onto_failed
-  let relays_unreachable = (cause == "unreached" || cause == "station") &&
+  let relays_unreachable = (cause == "unreached" || cause == "station" || cause == "update_late") &&
   ((relays_total > 0 && relays_up == 0) || (relays_up == 0 && all_onto_failed))
   let hop1_down = cause == "network" || relays_unreachable
   let relay_node_text = if cause == "network" {
@@ -347,6 +353,8 @@ pub fn project_station_diag(input : StationDiagInput) -> base_codec::Json {
     (("unknown", sd_hop_label(lang, "untested")), if cause == "network" { "network" } else { "relays_down" })
   } else if cause == "updating" {
     (("wait", sd_hop_label(lang, "updating")), "updating")
+  } else if cause == "update_late" {
+    (("error", sd_hop_label(lang, "unreachable")), "update_late")
   } else if cause == "lock" {
     (("warn", sd_hop_label(lang, "blocked")), "lock")
   } else if cause == "error" {

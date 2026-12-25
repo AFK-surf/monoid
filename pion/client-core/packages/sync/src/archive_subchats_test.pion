@@ -28,7 +28,7 @@ fn asub_db(name : String) -> sql::Sql {
 fn asub_brief(addr : String, name : String) -> views::StationBrief {
   views::StationBrief::{
     address: addr, id: name, name: name, emoji: None, icon: None,
-    online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0,
+    online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0,
   }
 }
 

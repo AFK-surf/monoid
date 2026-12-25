@@ -692,6 +692,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.looks.failing.network本机网络不可用 · 尚未读取会话本機網路無法使用 · 尚未讀取對話No network connection · no chats loaded yetネットワーク未接続 · チャット未読み込み네트워크 연결 없음 · 아직 대화를 불러오지 않음
   #|core-logic.looks.failing.offline{name} 离线 · 尚未读取会话{name} 離線 · 尚未讀取對話{name} offline · no chats loaded yet{name} はオフライン · チャット未読み込み{name} 오프라인 · 아직 대화를 불러오지 않음
   #|core-logic.looks.failing.retrying无法连接「{name}」，正在重试無法連線「{name}」，正在重試Can't reach “{name}”, retrying「{name}」に接続できません。再試行中“{name}”에 연결할 수 없음, 재시도 중
+  #|core-logic.looks.failing.updateLate{name} 更新后还没连上，已经 {n} 分钟 · 尚未读取会话{name} 更新後還沒連上，已經 {n} 分鐘 · 尚未讀取對話{name} not back since its update, {n} min · no chats loaded yet{name} はアップデート後まだ未接続（{n} 分）· チャット未読み込み{name} 업데이트 후 {n}분째 연결되지 않음 · 아직 대화를 불러오지 않음
   #|core-logic.looks.failing.updating{name} 正在更新 · 尚未读取会话{name} 正在更新 · 尚未讀取對話{name} is updating · no chats loaded yet{name} はアップデート中 · チャット未読み込み{name} 업데이트 중 · 아직 대화를 불러오지 않음
   #|core-logic.looks.link.down无法连接 station無法連線 stationStation unreachablestation に接続できませんstation에 연결할 수 없음
   #|core-logic.looks.link.down.named无法连接「{name}」無法連線「{name}」Can't reach “{name}”「{name}」に接続できません“{name}”에 연결할 수 없음
@@ -703,6 +704,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.looks.link.oldStation.named「{name}」版本过旧，请先更新这台 station「{name}」版本過舊，請先更新這台 station“{name}” is too old for this app: update that station「{name}」のバージョンが古すぎます。この station をアップデートしてください“{name}” 버전이 오래되었습니다. 이 station을 업데이트하세요
   #|core-logic.looks.link.reconnecting正在重新连接 station正在重新連線 stationReconnecting to stationstation に再接続中station에 다시 연결하는 중
   #|core-logic.looks.link.reconnecting.named正在重新连接「{name}」正在重新連線「{name}」Reconnecting to “{name}”「{name}」に再接続中“{name}”에 다시 연결하는 중
+  #|core-logic.looks.link.updateLatestation 更新后还没连上，已经 {n} 分钟。看看那台机器是否开着、能不能上网station 更新後還沒連上，已經 {n} 分鐘。看看那台機器是否開著、能不能上網The station is not back since its update, {n} min. Check that the machine is on and has internet.station はアップデート後まだ接続されていません（{n} 分）。そのマシンの電源とネットワーク接続を確認してくださいstation이 업데이트 후 {n}분째 연결되지 않았습니다. 해당 기기가 켜져 있고 인터넷에 연결되어 있는지 확인하세요
+  #|core-logic.looks.link.updateLate.named「{name}」更新后还没连上，已经 {n} 分钟。看看那台机器是否开着、能不能上网「{name}」更新後還沒連上，已經 {n} 分鐘。看看那台機器是否開著、能不能上網“{name}” is not back since its update, {n} min. Check that the machine is on and has internet.「{name}」はアップデート後まだ接続されていません（{n} 分）。そのマシンの電源とネットワーク接続を確認してください“{name}” station이 업데이트 후 {n}분째 연결되지 않았습니다. 해당 기기가 켜져 있고 인터넷에 연결되어 있는지 확인하세요
   #|core-logic.looks.link.updatingstation 正在更新，完成后自动重连station 正在更新，完成後自動重新連線The station is updating and will reconnect by itselfstation をアップデート中です。完了後に自動で再接続しますstation 업데이트 중이며 완료되면 자동으로 다시 연결됩니다
   #|core-logic.looks.link.updating.named「{name}」正在更新，完成后自动重连「{name}」正在更新，完成後自動重新連線“{name}” is updating and will reconnect by itself「{name}」をアップデート中です。完了後に自動で再接続します“{name}” 업데이트 중이며 완료되면 자동으로 다시 연결됩니다
   #|core-logic.looks.moving正在迁移到「{station}」，迁完前暂不能发送正在遷移至「{station}」，遷完前暫時無法傳送Moving to “{station}”: you can send once it is there「{station}」へ移行中です。完了するまで送信できません“{station}”(으)로 이전 중: 완료되면 메시지를 보낼 수 있습니다

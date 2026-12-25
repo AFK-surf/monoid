@@ -224,6 +224,7 @@ pub struct TypedStationSaid {
   pub offline : Option[String]
   pub reconnecting : Option[String]
   pub updating : Bool
+  pub late : Bool
 }
 
 /// A chat a restart cut off (sfbase `InterruptedChat`).
@@ -872,7 +873,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
   for st in stations {
     let sv = Some(st)
     if bfield(sv, "offline") is Some(_) || bfield(sv, "reconnecting") is Some(_) {
-      said.push(TypedStationSaid::{ station: btext(sv, "station"), offline: bopt_text(sv, "offline"), reconnecting: bopt_text(sv, "reconnecting"), updating: bflag(sv, "updating") })
+      said.push(TypedStationSaid::{ station: btext(sv, "station"), offline: bopt_text(sv, "offline"), reconnecting: bopt_text(sv, "reconnecting"), updating: bflag(sv, "updating"), late: bflag(sv, "late") })
     }
   }
   TypedChatsView::{

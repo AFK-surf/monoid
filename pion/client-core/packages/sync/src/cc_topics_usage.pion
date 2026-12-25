@@ -40,6 +40,7 @@ fn ClientCore::briefs_or_overview_fallback(self : ClientCore, ws_scope : String,
             emoji: present::cj_string(ov, "emoji"),
             icon: present::cj_string(ov, "icon"),
             updating: false,
+            late: false,
             offline_text: None,
             reconnecting_text: None,
           })

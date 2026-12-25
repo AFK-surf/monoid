@@ -3,6 +3,8 @@
 
 import "base_codec"
 import "effect"
+import "sql"
+import "store"
 
 fn sud_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -287,4 +289,109 @@ test "station update down: a reconnect says whether the station was updating as 
   sud_is(said[1], "stillfail.previous.updating", base_codec::json_bool(false), "not updating")
   sud_is(said[1], "stillfail.down_ms", base_codec::json_int(3000), "not updating")
   sud_must(base_codec::json_get(said[2], "stillfail.previous.updating").is_none() && base_codec::json_get(said[2], "stillfail.down_ms").is_none(), "nothing known")
+}
+
+// ── what the pages say meanwhile ──
+
+/// Why `sid` is down as every page reads it, with the minutes: `updating`, `update_late 3`, none while up.
+fn SudEnv::cause(e : SudEnv, sid : String) -> String {
+  match e.core.station_link_json(ch_st(sid), untold=true) {
+    Some(link) => match base_codec::json_get(link, "late") {
+      Some(base_codec::Json::Num(n, _)) => j_str(link, "cause") + " " + n.to_int().to_string()
+      _ => j_str(link, "cause")
+    }
+    None => "no link"
+  }
+}
+
+fn SudEnv::shows(e : SudEnv, sid : String, want : String, msg : String) -> Unit {
+  let got = e.cause(sid)
+  sud_must(got == want, msg + ": " + got + ", not " + want)
+}
+
+/// What the chats' list says of `sid`.
+fn SudEnv::listed(e : SudEnv, sid : String) -> String {
+  for b in e.core.station_briefs_for_scope(CH_WS, lang=Some("zh")) {
+    if b.address == ch_st(sid) { return b.offline_text.unwrap_or("up") }
+  }
+  "not listed"
+}
+
+test "station update late: shown not back past a minute, each minute counted, at once as before when it is reached; the same with reports off" {
+  for consent in [Some(true), Some(false)] {
+    let e = sud_env(effect::Runtime::new(), consent~)
+    e.update_takes_down("st1")
+    e.pass(59000)
+    e.shows("st1", "updating", "within a minute")
+    sud_must(e.listed("st1") == "Maple 正在更新", "the list within a minute: " + e.listed("st1"))
+    e.pass(2000)
+    e.shows("st1", "update_late 1", "past a minute")
+    sud_must(e.listed("st1") == "更新后还没连上，已经 1 分钟", "the list past a minute: " + e.listed("st1"))
+    e.pass(120000)
+    e.shows("st1", "update_late 3", "minutes later, nothing told meanwhile")
+    // tried again: the same
+    e.core.note_station_link(ch_st("st1"), ConnectionState::Connecting)
+    e.shows("st1", "update_late 3", "being tried")
+    e.down("st1")
+    e.shows("st1", "update_late 3", "failed again")
+    // back from the background: still not reached
+    e.core.start_station_back(ch_st("st1"), e.core.events, 5000L, false, false)
+    e.shows("st1", "update_late 3", "the app shown again")
+    e.up("st1")
+    e.shows("st1", "", "reached")
+    sud_must(e.listed("st1") == "up", "the list as it is reached: " + e.listed("st1"))
+    // the same update, gone once more: a minute of its own
+    e.down("st1")
+    e.shows("st1", "updating", "gone again")
+    e.pass(61000)
+    e.shows("st1", "update_late 1", "a minute more")
+    if consent == Some(false) { e.counts(0, 0, "reports off: nothing said to the cloud") }
+  }
+}
+
+test "station update late: this device off its network is never the station's; the minute counted anew on it" {
+  let e = sud_env(effect::Runtime::new(), consent=Some(false))
+  e.up("st2")
+  e.update_takes_down("st1")
+  e.pass(30000)
+  e.down("st2")
+  e.core.status_socket_down("gone", 0L)
+  e.pass(120000)
+  e.down("st1")
+  e.shows("st1", "network", "off the network")
+  e.core.status_socket_up()
+  e.pass(59000)
+  e.shows("st1", "updating", "on it for less than a minute")
+  e.pass(2000)
+  e.shows("st1", "update_late 3", "on it for a minute")
+  // off it once late: its own network again, and the count begun anew after
+  e.core.status_socket_down("gone", 0L)
+  e.core.recause_station_links()
+  e.shows("st1", "network", "off it once late")
+  e.core.status_socket_up()
+  e.pass(1000)
+  e.shows("st1", "updating", "on it again")
+}
+
+test "station update late: longer than an update may take it is down as any other, by the time alone; the app started again counts from when it was last heard" {
+  let e = sud_env(effect::Runtime::new())
+  e.update_takes_down("st1")
+  e.pass(1200000)
+  e.shows("st1", "update_late 20", "at the most")
+  e.pass(61000)
+  e.shows("st1", "unreached", "past it")
+  let heard = fn(ago_s : Int64) -> SudEnv {
+    let f = sud_env(effect::Runtime::new(), slept=[1000000000L])
+    f.overview("st1", SUD_UPDATING)
+    match store::upsert_station_doc(f.core.db, ch_st("st1"), "memory\nlastSeen", (f.core.choose_now() / 1000L - ago_s).to_string(), confirmed=Some(1000L)) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(_) => sud_must(false, "last heard kept")
+    }
+    f.down("st1")
+    f.shows("st1", "updating", "found down")
+    f.pass(61000)
+    f
+  }
+  heard(300L).shows("st1", "update_late 6", "heard five minutes before the start")
+  heard(86400L).shows("st1", "unreached", "heard a day before")
 }
