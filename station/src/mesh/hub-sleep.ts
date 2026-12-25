@@ -50,7 +50,7 @@ export class HubSleep {
     this.#now = opts.now ?? wall.now;
     this.#stops.push(
       hub.onDisconnected(() => {
-        if (this.#state !== "draining") return;
+        if (this.#state !== "draining" || this.#unknown) return;
         // (asked, not answered: the hub may have let it sleep, and a later session of it may be woken)
         this.#unknown = true;
         hub.nextEpoch();
@@ -110,6 +110,7 @@ export class HubSleep {
       this.#hub.reconnect();
       return this.#state;
     }
+    if (this.#unknown) return this.#state;
     if (answer.ok && !this.#o.idle()) {
       // (something began here while it asked: awake, said to the hub as a later session of it)
       log.info("hub", "work began as this station asked to sleep; staying awake", { sleepSeq: answer.sleepSeq });
