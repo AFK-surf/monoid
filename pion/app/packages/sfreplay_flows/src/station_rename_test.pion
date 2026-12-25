@@ -14,6 +14,8 @@ test "35-station-rename" {
     f.see("端到端测试", loc="src/sfreplay/flows/station_rename_test.mbt:9:5-9:19@stillfail")
     f.tap("icon:settings", loc="src/sfreplay/flows/station_rename_test.mbt:10:5-10:27@stillfail")
     f.run_for(ui::move_most_ms)
+    // (the settings open on the person's own: the workspace's are the segment beside it)
+    f.tap("=Workspace")
     f.tap("=Station", loc="src/sfreplay/flows/station_rename_test.mbt:12:5-12:22@stillfail")
     f.run_for(ui::move_most_ms)
     f.tap("=willow", loc="src/sfreplay/flows/station_rename_test.mbt:14:5-14:21@stillfail")

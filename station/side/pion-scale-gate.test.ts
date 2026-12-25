@@ -1,5 +1,5 @@
 // G4 Scale Latency Budget Harness: 20,000 transcriptManifest chunks + 5,000-file host-I/O tree.
-// Spawns real Rust Launcher + Node station (`engine: "node"`) and Pion station (`engine: "pion"`),
+// Spawns real Rust Launcher + the Node station (in the Pion one's place) and the Pion station,
 // seeds a station that already chunked a Claude session's 200 real transcripts into 20,000 chunks
 // (files under `transcripts/claude/`, `export.db` naming each as found on disk, real sha256(content)
 // == chunk hash) + a 5k-file workspace tree (concurrent host disk-I/O contention; station-side
@@ -42,6 +42,7 @@ import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { encodeTranscriptManifest } from "../src/replica/manifest.ts";
 import { Store } from "../src/store/store.ts";
+import { installEngine, nodeEngine } from "../test/node-engine.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const mainTs = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -908,7 +909,9 @@ async function runEngineScaleBaseline(
   engine: "node" | "pion",
   appDir: string,
   launcherBin: string,
+  program: string,
 ): Promise<ScaleMetrics> {
+  installEngine(appDir, program);
   const ws = "test-ws-01";
   const dataDir = freshDir(`data-${engine}`);
   const driveRoot = join(dataDir, "drive");
@@ -1289,8 +1292,8 @@ test(
     installReleaseDir(appDir, pionBin, pionReaderBin, runnerBin);
 
     const only = process.env.STILLFAIL_SCALE_ENGINE;
-    const nodeMetrics = only === "pion" ? null : await runEngineScaleBaseline("node", appDir, launcherBin);
-    const pionMetrics = only === "node" ? null : await runEngineScaleBaseline("pion", appDir, launcherBin);
+    const nodeMetrics = only === "pion" ? null : await runEngineScaleBaseline("node", appDir, launcherBin, nodeEngine);
+    const pionMetrics = only === "node" ? null : await runEngineScaleBaseline("pion", appDir, launcherBin, pionBin);
 
     console.log("SCALE_GATE_BASELINE=" + JSON.stringify({ node: nodeMetrics, pion: pionMetrics }, null, 2));
 

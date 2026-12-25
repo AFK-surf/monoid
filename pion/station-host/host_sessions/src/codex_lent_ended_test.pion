@@ -16,13 +16,13 @@ test "codex lent: a new app-server asks for its login though the one before went
 }
 
 test "a lent login says how long its host waited to renew it, where the host says so" (w : World) {
-  bpr_run(w, "lent-waited", ["s1"], fn(_, _, _, owner, _) {
-    for said in [("{\"expiresAt\":9,\"waitedMs\":7400}", Some(7400L)), ("{\"expiresAt\":9}", None)] {
-      let _ = owner.borrow.lent.remove(bpr_loan())
-      debug_assert(owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS), "asked")
-      let answer = match base_codec::json_parse(said.0) { Ok(j) => j; Err(e) => panic(e) }
-      host_mesh::Reply::{ queue: owner.borrow.replies, token: owner.borrow.next, wake: MESH_WAKE }.tell(Ok(host_mesh::PeerAnswer::of(answer, None)))
-      debug_assert(owner.borrow.drain(w) && owner.borrow.lent_waited.get(bpr_loan()) == said.1, said.0)
-    }
-  })
+  // (no share actor here: a real one answers the same ask itself, and whichever answer comes first is the one heard)
+  let asked = Borrowing::new(None)
+  for said in [("{\"expiresAt\":9,\"waitedMs\":7400}", Some(7400L)), ("{\"expiresAt\":9}", None)] {
+    asked.next += 1L
+    asked.asked.set(asked.next, bpr_loan())
+    let answer = match base_codec::json_parse(said.0) { Ok(j) => j; Err(e) => panic(e) }
+    host_mesh::Reply::{ queue: asked.replies, token: asked.next, wake: MESH_WAKE }.tell(Ok(host_mesh::PeerAnswer::of(answer, None)))
+    debug_assert(asked.drain(w) && asked.lent_waited.get(bpr_loan()) == said.1, said.0)
+  }
 }

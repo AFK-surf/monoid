@@ -2,8 +2,8 @@ import "sfapp"
 import "sfreplay"
 import "ui"
 
-// 37-workspace-members (e2e/traces/workspace-members.trace): Settings → the workspace's card (Dev): its name, its people (alice, 你), as
-// still.fail cloud has them.
+// 37-workspace-members (e2e/traces/workspace-members.trace): Settings → Workspace → 成员: the workspace's people (alice, 你), as still.fail cloud has
+// them.
 
 ///|
 test "37-workspace-members" {
@@ -12,8 +12,10 @@ test "37-workspace-members" {
     f.see("端到端测试", loc="src/sfreplay/flows/workspace_members_test.mbt:8:5-8:19@stillfail")
     f.tap("icon:settings", loc="src/sfreplay/flows/workspace_members_test.mbt:9:5-9:27@stillfail")
     f.run_for(ui::move_most_ms)
-    f.see("=Dev", loc="src/sfreplay/flows/workspace_members_test.mbt:11:5-11:18@stillfail")
-    f.tap("=Dev", loc="src/sfreplay/flows/workspace_members_test.mbt:12:5-12:18@stillfail")
+    // (the settings open on the person's own: the workspace's are the segment beside it)
+    f.tap("=Workspace")
+    f.see("=成员", loc="src/sfreplay/flows/workspace_members_test.mbt:11:5-11:18@stillfail")
+    f.tap("=成员", loc="src/sfreplay/flows/workspace_members_test.mbt:12:5-12:18@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("alice@example.test", loc="src/sfreplay/flows/workspace_members_test.mbt:14:5-14:32@stillfail")
     f.see("成员", loc="src/sfreplay/flows/workspace_members_test.mbt:15:5-15:16@stillfail")

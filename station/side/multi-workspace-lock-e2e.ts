@@ -13,6 +13,7 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stationProgram } from "../test/node-engine.ts";
 const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
@@ -78,7 +79,7 @@ async function api(who: Account, method: string, path: string, body?: unknown): 
   return text ? JSON.parse(text) : null;
 }
 
-const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
+const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram, STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
 const dir = join(WORK, "station");
 const data = join(dir, "data");
 const app = join(dir, "app");

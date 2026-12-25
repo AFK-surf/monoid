@@ -403,7 +403,7 @@ fn handle_tools_unheard_turn_end(
     owner.failover.tools.reset_restarts(key)
     return ToolsNotUnheard
   }
-  if owner.rooms.held(key) || owner.leaving() || replied_since(db, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "started_at")) {
+  if begins_held(owner, key) || owner.leaving() || replied_since(db, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "started_at")) {
     owner.failover.tools.reset_restarts(key)
     return ToolsNotUnheard
   }

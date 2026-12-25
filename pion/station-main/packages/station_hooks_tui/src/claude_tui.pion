@@ -150,38 +150,131 @@ pub fn tui_digest(text : String) -> String {
   crypto::sha256_hex(text.to_bytes())
 }
 
-/// Strip `<pasted_content id="...">\n...\n</pasted_content>` wrapper, matching the regex in `claude-tui.mjs`.
+/// Strip `<pasted_content id="..." ...>\n...\n</pasted_content>` (including Claude Code 2.1.358's
+/// leading/trailing newlines, extra open-tag attributes, and matching closing `id="..."`),
+/// matching `unpasted` in `claude-tui.mjs`.
 pub fn tui_unpasted(prompt : String) -> String {
+  let n = prompt.length()
+  let mut start = 0
+  while start < n && prompt.code_unit_at(start) == 10 {
+    start = start + 1
+  }
   let open = "<pasted_content id=\""
-  let close = "\n</pasted_content>"
-  if !starts_with_str(prompt, open) || !ends_with_str(prompt, close) {
+  let open_len = open.length()
+  if start + open_len > n || prompt.slice(start, start + open_len) != open {
     return prompt
   }
-  let n = prompt.length()
-  let open_len = open.length()
-  let close_len = close.length()
-  // Find `">\n` after `open` with at least 1 non-`"` char for the id.
-  let mut i = open_len
-  let mut id_end = -1
-  while i + 2 < n {
+  let id_start = start + open_len
+  let mut i = id_start
+  while i < n {
     let c = prompt.code_unit_at(i)
-    if c == 34 {
-      if prompt.code_unit_at(i + 1) == 62 && prompt.code_unit_at(i + 2) == 10 {
-        id_end = i
-      }
+    if c == 34 || c == 10 || c == 62 {
       break
     }
     i = i + 1
   }
-  if id_end <= open_len {
+  if i == id_start || i >= n || prompt.code_unit_at(i) != 34 {
     return prompt
   }
-  let body_start = id_end + 3
-  let body_end = n - close_len
-  if body_end < body_start {
+  let id = prompt.slice(id_start, i)
+  i = i + 1
+  if i < n && prompt.code_unit_at(i) == 32 {
+    i = i + 1
+    while i < n {
+      let c = prompt.code_unit_at(i)
+      if c == 62 || c == 10 {
+        break
+      }
+      i = i + 1
+    }
+  }
+  if i + 1 >= n || prompt.code_unit_at(i) != 62 || prompt.code_unit_at(i + 1) != 10 {
+    return prompt
+  }
+  let body_start = i + 2
+  let mut end = n
+  while end > body_start && prompt.code_unit_at(end - 1) == 10 {
+    end = end - 1
+  }
+  let close_with_id = "\n</pasted_content id=\"" + id + "\">"
+  let close_plain = "\n</pasted_content>"
+  let body_end = if end >= body_start + close_with_id.length() &&
+  prompt.slice(end - close_with_id.length(), end) == close_with_id {
+    end - close_with_id.length()
+  } else if end >= body_start + close_plain.length() &&
+  prompt.slice(end - close_plain.length(), end) == close_plain {
+    end - close_plain.length()
+  } else {
     return prompt
   }
   prompt.slice(body_start, body_end)
+}
+
+fn is_ascii_word_byte(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+fn matches_pasted_content_ci(s : String, pos : Int) -> Bool {
+  let target = "pasted_content"
+  let tlen = target.length()
+  if pos + tlen > s.length() {
+    return false
+  }
+  for k in 0..<tlen {
+    let mut c = s.code_unit_at(pos + k)
+    if c >= 65 && c <= 90 {
+      c = c + 32
+    }
+    if c != target.code_unit_at(k) {
+      return false
+    }
+  }
+  if pos + tlen < s.length() && is_ascii_word_byte(s.code_unit_at(pos + tlen)) {
+    return false
+  }
+  true
+}
+
+/// Idempotently normalize Claude Code 2.1.358's inner `<pasted_content` / `</pasted_content`
+/// backslash escapes (`<\pasted_content` -> `<pasted_content`, `<\/pasted_content` -> `</pasted_content`),
+/// matching `normalizePasted` in `claude-tui.mjs`.
+pub fn tui_normalize_pasted(text : String) -> String {
+  let n = text.length()
+  let mut i = 0
+  let mut copied = 0
+  let mut sb : Option[StringBuilder] = None
+  while i + 1 < n {
+    if text.code_unit_at(i) == 60 && text.code_unit_at(i + 1) == 92 {
+      let mut tag_pos = i + 2
+      if tag_pos < n && text.code_unit_at(tag_pos) == 47 {
+        tag_pos = tag_pos + 1
+      }
+      if matches_pasted_content_ci(text, tag_pos) {
+        let b = match sb {
+          Some(existing) => existing
+          None => {
+            let fresh = StringBuilder::new()
+            sb = Some(fresh)
+            fresh
+          }
+        }
+        b.write_string(text.slice(copied, i + 1))
+        copied = i + 2
+        i = tag_pos + 14
+        continue
+      }
+    }
+    i = i + 1
+  }
+  match sb {
+    None => text
+    Some(b) => {
+      if copied < n {
+        b.write_string(text.slice(copied, n))
+      }
+      b.to_string()
+    }
+  }
 }
 
 fn hex_lower_digit(v : Int) -> Byte {
@@ -307,7 +400,7 @@ pub fn eval_claude_tui_hook(
         Some(base_codec::Json::Null) => ""
         Some(v) => js_string_of_json(v)
       }
-      fields.push(("prompt", base_codec::json_str(tui_digest(tui_unpasted(prompt)))))
+      fields.push(("prompt", base_codec::json_str(tui_digest(tui_normalize_pasted(tui_unpasted(prompt))))))
     } else if ev == "StopFailure" {
       fields.push(("error", base_codec::json_str(tui_failure_reason(h))))
     }
@@ -528,7 +621,7 @@ fn TuiBridgeMachine::deliver(self : TuiBridgeMachine, fx : Array[TuiEffect]) -> 
   } else {
     "<station_message>\n" + tui_literal(p) + "\n</station_message>"
   }
-  self.expected_prompt = Some(tui_digest(text))
+  self.expected_prompt = Some(tui_digest(tui_normalize_pasted(text)))
   let payload = "\x1b[200~" + text + "\x1b[201~\r"
   fx.push(TuiEffect::PtyWrite(payload.to_bytes()))
   self.submitted = true

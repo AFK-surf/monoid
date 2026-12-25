@@ -84,8 +84,10 @@ fn attachment_win(n : Int, baseline : Int) -> Bool {
   n.to_int64() * 10L <= baseline.to_int64() * 9L
 }
 
+/// `recode` false: only a general compressor tried, no image encoded anew (that is some 100 KB a second).
 pub fn pack_attachment(
   plain : Bytes, compress : (Bytes) -> Result[Bytes,String], unpack : (Bytes,Int) -> Result[Bytes,String],
+  recode : Bool = true,
 ) -> PackedAttachment {
   let hash = transcript_io::sha256_bytes_hex(plain)
   let size = plain.length()
@@ -102,6 +104,7 @@ pub fn pack_attachment(
     }
     _ => ()
   }
+  if !recode { return best }
   let config = precomp2::EncodeConfig::{
     max_depth:4, max_expand_ratio:16.0, max_total_output:268435456UL,
     enable_png_webp:true, max_webp_pixels:8300000UL,

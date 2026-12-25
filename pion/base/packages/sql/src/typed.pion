@@ -268,10 +268,19 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
   match self.trace_reads { Some(trace) => trace(sql); None => () }
   let f = the_driver().query_each
   let q = self.as_built(sql)
-  let r = self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
-    f(self.id, q, params, on_row)
-  })
+  let b = self.read_budget()
+  let read = fn(own : Option[Budget]) -> Result[Unit, shell::ShellError] {
+    self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
+      f(self.id, q, params, on_row, own)
+    })
+  }
+  // (one refused read no row yet)
+  let r = match read(b) {
+    Err(e) if b.is_some() && read_refused(e) => read(None)
+    done => done
+  }
   match r {
+    Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
     Ok(_) => {
       self.note_tx_sql(q, allow_multi=false)
       SqlResult::Ok(())

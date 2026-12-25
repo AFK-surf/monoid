@@ -7,8 +7,8 @@ test "folderSort: a time either way or by status kept, the statuses' order besid
     fo_must(folder_sort_text(fo_ok(on, "{\"folderSort\":\"" + good + "\"}")) == good, good)
   }
   let by_status = fo_ok(on, "{\"folderSort\":\"status\"}")
-  fo_must(folder_sort_text(by_status) == "status:done,wait,alert,busy,waiting,idle", "its order was kept: " + folder_sort_text(by_status))
-  fo_must(folder_sort_text(fo_ok(empty, "{\"folderSort\":\"status\"}")) == "status:wait,alert,done,busy,waiting,idle", "the order before one is moved")
+  fo_must(folder_sort_text(by_status) == "status:done,wait,alert,busy,waiting,watch,idle,settled", "its order was kept: " + folder_sort_text(by_status))
+  fo_must(folder_sort_text(fo_ok(empty, "{\"folderSort\":\"status\"}")) == "status:wait,alert,done,busy,waiting,watch,idle,settled", "the order before one is moved")
   for bad in ["\"\"", "true", "\"name\"", "\"created\"", "\"created:up\"", "\"status:busy\""] {
     match fo_set(on, "{\"folderSort\":" + bad + "}") {
       Ok(_) => panic("kept " + bad)
@@ -24,9 +24,9 @@ test "folderSort: a time either way or by status kept, the statuses' order besid
   fo_must(folder_sort_text(fo_ok(on, "{\"folderSort\":null}")) == "", "null: by hand again")
 }
 
-test "folderSort: a status it does not name goes after those it does" {
+test "folderSort: a status it does not name goes after the one it comes after unmoved" {
   match folder_sort_parse("status:idle,done") {
-    Status(xs) => fo_must(xs == ["idle", "done", "wait", "alert", "busy", "waiting"], xs.join(","))
+    Status(xs) => fo_must(xs == ["wait", "alert", "idle", "settled", "done", "busy", "waiting", "watch"], xs.join(","))
     _ => panic("not read")
   }
 }

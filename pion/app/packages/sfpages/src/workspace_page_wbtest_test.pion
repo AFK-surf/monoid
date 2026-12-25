@@ -11,18 +11,59 @@ import "ui"
 import "utf16"
 import "view"
 
-// The workspace's page (workspace_page.mbt) alone, at each width, with a finger and with a mouse: its people, its
-// relays, leaving it asked first; a person pressed on a phone.
+// The workspace's page (workspace_page.mbt) alone, at each width, with a finger and with a mouse: its
+// relays, what is on for everyone in it; its people on their own page (members_node), one pressed on a phone.
 
 ///|
-test "the workspace, at each width and with either hand: its name, its people and those waiting, leaving it asked first" {
+test "the workspace, at each width and with either hand: its name, what is on for everyone in it; its people on their own page" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(.Workspace, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:10: " + at) }
-    if !(t.find("lin@example.com") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:11: " + at) }
+    if !(t.find("lin@example.com") is Option::None) { panic("its people are 成员's: " + at) }
+    if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("what is on for everyone: " + at) }
     if sf::presenting() { panic("assertion failed at workspace_page_wbtest.mbt:12: " + at) }
+  }
+}
+
+///|
+test "成员, at each width and with either hand: those in it, then those still to come, each under how many; adding at the title's end; its managers' alone" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Members, w, platform=platform, h=1200.0)
+    let y = fn(words : String) -> Double { match t.find(words) { Some(p) => p.1; Option::None => panic("no \{words}: \{at}: " + t.drawn_text()) } }
+    if !(y("已加入 3") < y("ana@example.com") && y("ana@example.com") < y("待加入 2") && y("待加入 2") < y("he@example.com")) { panic("in their parts: " + at) }
+    if !(t.find("添加成员") is Some(_)) { panic("adding: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + at) }
+    let calls : Array[(String, codec::Json)] = []
+    let m = setting_tester(.Members, w, platform=platform, h=1200.0, over=fn(s) { ws_changing(s, calls, workspace=fn(v) { ws_said(v, "role", codec::Json::String("member")) }) })
+    if !(m.find("已加入 3") is Some(_)) { panic("a member sees who is in it: " + at) }
+    if !(m.find("he@example.com") is Option::None && m.find("添加成员") is Option::None) { panic("those to come and adding are its managers': " + at) }
+    // (not read yet: people in their bones, never an empty page)
+    let r = setting_tester(.Members, w, platform=platform, h=1200.0, over=fn(s) { ws_changing(s, calls, workspace=fn(_) { Option::None }) })
+    if !(r.find("已加入 3") is Option::None) { panic("nothing said before it is read: " + at) }
+  }
+}
+
+///|
+test "Antigravity's file input on the workspace's page: its managers turn it for everyone in it, the others see it as it is" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    for manager in [true, false] {
+      let calls : Array[(String, codec::Json)] = []
+      let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) { ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } }) })
+      let sw = t.get(.Switch, label="Antigravity 消息走文件读取")
+      if !(sw.disabled == !manager && sw.check == Some(view::Check::Off)) { panic("manager \{manager}: " + at) }
+      if !((t.find("对这个 workspace 的所有人生效，只有管理员能改") is Some(_)) == !manager) { panic("who may: \{manager}: " + at) }
+      ws_press(t, .Switch, "Antigravity 消息走文件读取")
+      t.frame()
+      let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
+      if !(asked.length() == (if manager { 1 } else { 0 })) { panic("asked \{asked.length()}: \{manager}: " + at) }
+      if manager && !(settings::text(Some(asked[0].1), "workspace") == "ws1" && settings::flag(Some(asked[0].1), "agyFileInput")) { panic("this workspace's, on: " + at) }
+    }
   }
 }
 
@@ -52,7 +93,7 @@ test "the workspace's ways its devices reach its stations, at each width: one ro
 
 ///|
 test "the workspace on a phone: a person pressed, what can be done about them in a sheet; moving them out asked first" {
-  let t = setting_tester(.Workspace, 390.0, platform=2)
+  let t = setting_tester(.Members, 390.0, platform=2)
   if sf::presenting() { panic("assertion failed at workspace_page_wbtest.mbt:43: expected false") }
   t.tap_text("ana@example.com")
   t.frame()
@@ -142,11 +183,11 @@ fn ws_said(v : Option[codec::Json], key : String, value : codec::Json) -> Option
 // moved to 00_init_order_test.pion: ws_screens
 
 ///|
-/// The workspace's page on `screen` over the made-up core `over` makes, `words` pressed on it and the panel it opens at
+/// The workspace's page (its people's where a person is pressed) on `screen` over the made-up core `over` makes, `words` pressed on it and the panel it opens at
 /// its rest.
 fn ws_opened(screen : (String, Int, Double, Double), words : String, over : (sfbase::Source) -> sfbase::Source) -> ui::Tester {
   let (_, platform, w, h) = screen
-  let t = setting_tester(.Workspace, w, platform=platform, h=h, over=over)
+  let t = setting_tester(if words.contains("@") { .Members } else { .Workspace }, w, platform=platform, h=h, over=over)
   t.tap_text(words)
   t.run_for(ui::move_most_ms)
   t
@@ -716,7 +757,7 @@ test "the lock signing ana a member while the cloud says admin, on every screen:
     let calls : Array[(String, codec::Json)] = []
     let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"me\":{\"waiting\":false},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}") }
     let (_, platform, w, h) = screen
-    let t = setting_tester(.Workspace, w, platform=platform, h=h, over=fn(s) { ws_changing(s, calls, lock=lock) })
+    let t = setting_tester(.Members, w, platform=platform, h=h, over=fn(s) { ws_changing(s, calls, lock=lock) })
     if !(t.find("成员（待同步）") is Some(_)) { panic("the row says out of sync: " + at + ": " + t.drawn_text()) }
     t.tap_text("ana@example.com")
     t.run_for(ui::move_most_ms)
@@ -746,7 +787,7 @@ test "the lock signing ana an admin while the cloud says member: the lower shown
   }
   let higher = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"admin\"}]}") }
   let calls : Array[(String, codec::Json)] = []
-  let t = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=member, lock=higher) })
+  let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=member, lock=higher) })
   if !(t.find("成员（待同步）") is Some(_)) { panic("the lower, marked: " + t.drawn_text()) }
   t.tap_text("ana@example.com")
   t.run_for(ui::move_most_ms)
@@ -758,7 +799,7 @@ test "the lock signing ana an admin while the cloud says member: the lower shown
   sf::presenters_reset()
   for l in ["{\"locked\":false,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}", "{\"locked\":true,\"me\":{\"waiting\":true},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}"] {
     let quiet : Array[(String, codec::Json)] = []
-    let t = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, quiet, lock=fn(_v) { ws_lock_of(l) }) })
+    let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, quiet, lock=fn(_v) { ws_lock_of(l) }) })
     if t.find("管理员（待同步）") is Some(_) || t.find("成员（待同步）") is Some(_) { panic("nothing said: " + l) }
     t.tap_text("ana@example.com")
     t.run_for(ui::move_most_ms)
@@ -773,7 +814,7 @@ test "an admin opening a member whose lock and cloud roles differ: the two said 
   let calls : Array[(String, codec::Json)] = []
   let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}") }
   let admin = fn(v : Option[codec::Json]) { ws_said(v, "role", codec::Json::String("admin")) }
-  let t = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=admin, lock=lock) })
+  let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=admin, lock=lock) })
   t.tap_text("ana@example.com")
   t.run_for(ui::move_most_ms)
   if !(t.find("云端为管理员，安全模式中为成员，当前按较低权限生效。") is Some(_)) { panic("the two said: " + t.drawn_text()) }

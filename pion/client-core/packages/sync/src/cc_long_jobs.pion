@@ -16,6 +16,8 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
+  // (`summary`: the bell's, `lit` and `ids` of the view whole: no row made, and a chat read only to tell whose a job is)
+  let summary = !every && topic.param("summary") is Some(base_codec::Json::Bool(true))
   let now_ms = self.rt.now()
   let now_d = now_ms.to_double()
   let topic_key = protocol::topic_key(topic)
@@ -56,7 +58,6 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
   }
   self.preload_station_memory_kept(["terminals", "screens"], online)
-  let mut has_jobs = false
   let held : Array[LongJobsHeld] = []
   let remote_sources : Map[String, (String, String)] = Map::new()
   for b in briefs {
@@ -70,8 +71,9 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       if !present::is_long_job_candidate(j, filter_now_d, every) {
         continue
       }
-      has_jobs = true
       kept_jobs.push(j)
+      // (every job in a workspace of one's own is the viewer's, but one its station says is not)
+      if summary && !multi && present::jb_mine(j) { continue }
       let sess = present::cj_string(j, "session").unwrap_or("")
       match base_codec::json_get(j, "chat") {
         Some(base_codec::Json::Obj(_)) => if multi { job_chats.want(addr, present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")) }
@@ -92,32 +94,68 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
         continue
       }
       kept_tm.push(item)
-      job_chats.want(addr, present::cj_string(item, "chat").unwrap_or(""))
+      if !summary { job_chats.want(addr, present::cj_string(item, "chat").unwrap_or("")) }
     }
     held.push(LongJobsHeld::{ brief: b, raw_jobs, kept_jobs, held_tm, kept_tm })
   }
   job_chats.read()
-  let slack_at = if multi && has_jobs {
-    let slack_addrs : Map[String, Bool] = Map::new()
+  // (the viewer's Slack identities as each of those stations says them, read once, as the first chat a Slack person
+  // began is met)
+  let slack_read : Array[Map[String, Array[String]]] = []
+  let slack_at = fn(station : String) -> Array[String] {
+    if slack_read.length() == 0 { slack_read.push(self.long_jobs_slack_users(briefs, held, remote_sources)) }
+    slack_read[0].get(station).unwrap_or(self.viewer_marks.selves)
+  }
+  // (the members by the name shown of them, each its first email and how many have that name: read only where a long
+  // terminal names its opener by name alone)
+  let by_display : Array[Map[String, (String, Int)]] = []
+  let terminal_mine = fn(item : base_codec::Json) -> Bool {
+    if !multi { return true }
+    if viewer_em.length() == 0 { return false }
+    let opener = match present::cj_string(item, "byEmail") {
+      Some(r_em) => r_em
+      None => {
+        let by = present::cj_string(item, "by").unwrap_or("")
+        if by.length() == 0 { return false }
+        if by_display.length() == 0 {
+          let read : Map[String, (String, Int)] = Map::new()
+          long_jobs_members_by_display(members, read)
+          by_display.push(read)
+        }
+        match by_display[0].get(by) {
+          Some((em, 1)) => em
+          _ => ""
+        }
+      }
+    }
+    opener.length() > 0 && present::mn_lower(opener) == viewer_em
+  }
+  let clock = present::PresentClock::{ now: now_ms, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
+  let (bell_on, seen_ids) = self.long_jobs_bell(ws_scope)
+  let deadline_key = long_jobs_deadline_key(ws_scope, topic)
+  if summary {
+    let own_jobs : Array[(String, base_codec::Json)] = []
+    let raw_list : Array[(String, Option[String], Array[base_codec::Json])] = []
+    let screens : Array[present::HeldScreens] = []
+    let terminals : Array[present::HeldTerminals] = []
+    let raw_terminals : Array[present::HeldTerminals] = []
     for h in held {
-      if h.kept_jobs.length() > 0 { slack_addrs.set(h.brief.address, true) }
-    }
-    // A remote job may still belong to a chat on an offline station.
-    for sess in remote_sources.keys() {
-      match remote_sources.get(sess) {
-        Some((owner_st, _)) => slack_addrs.set(owner_st, true)
-        None => ()
+      let addr = h.brief.address
+      for j in h.kept_jobs {
+        if self.long_job_mine(addr, j, multi, job_chats, brief_names, remote_sources, slack_at) { own_jobs.push((addr, j)) }
       }
+      raw_list.push((addr, None, h.raw_jobs))
+      screens.push(present::HeldScreens::{ address: addr, name: None, screens: self.station_memory_effective_list("screens", addr), own: !multi })
+      let whose : Array[base_codec::Json] = []
+      for item in h.kept_tm { whose.push(present::cj_with(item, "mine", base_codec::json_bool(terminal_mine(item)))) }
+      terminals.push(present::HeldTerminals::{ address: addr, name: None, terminals: whose })
+      raw_terminals.push(present::HeldTerminals::{ address: addr, name: None, terminals: h.held_tm })
     }
-    let slack_briefs : Array[views::StationBrief] = []
-    for b in briefs {
-      if slack_addrs.contains(b.address) {
-        slack_briefs.push(b)
-        slack_addrs.remove(b.address)
-      }
-    }
-    self.viewer_slack_users_at(slack_briefs)
-  } else { Map::new() }
+    self.note_long_jobs_next(deadline_key, now_ms, present::long_next(raw_list, screens, now_d, terminals=raw_terminals, summary=true))
+    self.station_usage.long_jobs_reads_chat.set(topic_key, job_chats.has_asked())
+    let value = present::long_jobs_summary(own_jobs, clock, bell_on, seen_ids, screens, terminals)
+    return Some(protocol::CoreEvent::Value(id, present::as_shaped("LongJobsView", value), None))
+  }
   // (which of the chats the shown jobs and terminals are in are at work now, those alone, read together once: kept as
   // the chat table stands, carried over the writes told, so a build again reads none)
   let at_work_asked : Array[(String, String)] = []
@@ -177,12 +215,8 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       _ => ()
     }
     let sess = present::cj_string(j, "session").unwrap_or("")
-    // A local sandbox has no source station in its session. Resolve it here,
-    // before the shared from_fn cache keyed only by session.
-    let local_key = match task_owner(addr, sess) {
-      Some((owner, key, sandbox)) if owner == addr && sandbox != "" => key
-      _ => sess
-    }
+    // (resolved here, before the shared from_fn cache keyed only by session)
+    let local_key = long_job_local_key(addr, sess)
     let found = job_chats.of(addr, local_key)
     let mine = !multi || self.long_job_found_mine(addr, found, slack_at)
     let fields : Array[(String, base_codec::Json)] = []
@@ -208,11 +242,6 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let screens_list : Array[present::HeldScreens] = []
   let terminals_list : Array[present::HeldTerminals] = []
   let next_terminals_list : Array[present::HeldTerminals] = []
-  // (the members by the name shown of them, each its first email and how many have that name: read only where a long
-  // terminal names its opener by name alone)
-  let by_display : Map[String, (String, Int)] = Map::new()
-  let mut by_display_read = false
-
   for h in held {
     let b = h.brief
     let addr = b.address
@@ -240,28 +269,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     for item in h.kept_tm {
       let chat_id = present::cj_string(item, "chat").unwrap_or("")
       let found_c = job_chats.of(addr, chat_id)
-      let recorded = present::cj_string(item, "byEmail")
-      let by = present::cj_string(item, "by")
-      let opener : Option[String] = match recorded {
-        Some(r_em) => if r_em.length() > 0 { Some(r_em) } else { None }
-        None => match by {
-          Some(by_s) => if by_s.length() > 0 {
-            if !by_display_read {
-              by_display_read = true
-              long_jobs_members_by_display(members, by_display)
-            }
-            match by_display.get(by_s) {
-              Some((em, n)) => if n == 1 { Some(em) } else { None }
-              None => None
-            }
-          } else {
-            None
-          }
-          None => None
-        }
-      }
-      let mine_tm = !multi || (viewer_em.length() > 0 && match opener { Some(op_em) => present::mn_lower(op_em) == viewer_em; None => false })
-      let mut t_out = present::cj_with(item, "mine", base_codec::json_bool(mine_tm))
+      let mut t_out = present::cj_with(item, "mine", base_codec::json_bool(terminal_mine(item)))
       match found_c {
         Some((fc_id, fc_title, fc_arch, _, _)) => {
           let cf : Array[(String, base_codec::Json)] = [
@@ -288,45 +296,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     })
   }
 
-  let prefs = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => j
-    sql::SqlResult::Err(_) => base_codec::json_obj([])
-  }
-  let bell_on = match base_codec::json_get(present::cj_at(prefs, "badgeKinds"), "services") {
-    Some(base_codec::Json::Bool(false)) => false
-    _ => true
-  }
-  let seen_ids : Array[String] = []
-  match base_codec::json_get(prefs, "jobsSeen") {
-    Some(base_codec::Json::Obj(js_map)) => {
-      for kv in js_map {
-        if kv.0 == ws_scope {
-          match kv.1 {
-            base_codec::Json::Arr(xs) => {
-              for x in xs {
-                match x {
-                  base_codec::Json::Str(s) => seen_ids.push(s)
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-  // (keyed apart: the bell's and 后台任务's next moments differ, so neither's drops the other's)
-  let deadline_key = long_jobs_deadline_key(ws_scope, every)
-  match present::long_next(next_open_list, screens_list, now_d, terminals=next_terminals_list, every=every) {
-    Some(wait_d) => {
-      let delay_ms = if wait_d <= 0.0 { 1L } else if wait_d > 2147483647.0 { 2147483647L } else { wait_d.ceil().to_int64() }
-      self.station_usage.long_jobs_deadlines.set(deadline_key, now_ms + delay_ms)
-    }
-    None => self.station_usage.long_jobs_deadlines.remove(deadline_key)
-  }
-  self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(deadline_key))
+  self.note_long_jobs_next(deadline_key, now_ms, present::long_next(next_open_list, screens_list, now_d, terminals=next_terminals_list, every=every))
 
   // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
   let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
@@ -367,7 +337,6 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
   }
 
-  let clock = present::PresentClock::{ now: now_ms, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
   // (its words of the moment its view was last made: made again of now only as what it reads changes, the workspace's
   // members among it, or as it is asked again at its next deadline (`#againIn`); in any minute, `present.ts` `NO_TICK`)
   let input = LongJobsInput::{
@@ -389,6 +358,89 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   // (whether it read any chat: one that read none is not made again as chats commit, `chat_tally_refresh`)
   self.station_usage.long_jobs_reads_chat.set(topic_key, job_chats.has_asked())
   Some(protocol::CoreEvent::Value(id, res, None))
+}
+
+/// Whose a long job is, as the view whole says it (`named_job`, `ran_from_of`), with no row made of it.
+fn ClientCore::long_job_mine(
+  self : ClientCore, addr : String, j : base_codec::Json, multi : Bool, job_chats : JobChats,
+  brief_names : Map[String, String], remote_sources : Map[String, (String, String)], slack_at : (String) -> Array[String],
+) -> Bool {
+  let raw = present::jb_mine(j)
+  if !multi && raw { return true }
+  let chat = present::cj_at(j, "chat")
+  if present::cj_is_obj(chat) {
+    return multi && self.long_job_found_mine(addr, job_chats.of(addr, present::cj_string(chat, "id").unwrap_or("")), slack_at)
+  }
+  let sess = present::cj_string(j, "session").unwrap_or("")
+  let found = job_chats.of(addr, long_job_local_key(addr, sess))
+  if found.is_some() { return raw && self.long_job_found_mine(addr, found, slack_at) }
+  match remote_sources.get(sess) {
+    Some((owner_st, owner_sess)) if brief_names.contains(owner_st) =>
+    !multi || self.long_job_found_mine(owner_st, job_chats.of(owner_st, owner_sess), slack_at)
+    _ => false
+  }
+}
+
+/// The key of the chat on `addr` a job's session is of: a local sandbox has no source station in its session.
+fn long_job_local_key(addr : String, sess : String) -> String {
+  match task_owner(addr, sess) {
+    Some((owner, key, sandbox)) if owner == addr && sandbox != "" => key
+    _ => sess
+  }
+}
+
+/// The viewer's Slack identities at each station with a long job or a chat one ran from
+/// (`viewer_slack_users_at`): a remote job may still belong to a chat on an offline station.
+fn ClientCore::long_jobs_slack_users(
+  self : ClientCore, briefs : Array[views::StationBrief], held : Array[LongJobsHeld], remote_sources : Map[String, (String, String)],
+) -> Map[String, Array[String]] {
+  let addrs : Map[String, Bool] = Map::new()
+  for h in held {
+    if h.kept_jobs.length() > 0 { addrs.set(h.brief.address, true) }
+  }
+  for sess in remote_sources.keys() {
+    match remote_sources.get(sess) {
+      Some((owner_st, _)) => addrs.set(owner_st, true)
+      None => ()
+    }
+  }
+  let asked : Array[views::StationBrief] = []
+  for b in briefs {
+    if addrs.contains(b.address) {
+      asked.push(b)
+      addrs.remove(b.address)
+    }
+  }
+  self.viewer_slack_users_at(asked)
+}
+
+/// Whether what is left up long lights the bell (`badgeKinds.services`), and which of `ws`'s are seen (`jobsSeen`).
+fn ClientCore::long_jobs_bell(self : ClientCore, ws : String) -> (Bool, Array[String]) {
+  let prefs = match self.current_prefs_doc() {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(_) => base_codec::json_obj([])
+  }
+  let bell_on = !(base_codec::json_get(present::cj_at(prefs, "badgeKinds"), "services") is Some(base_codec::Json::Bool(false)))
+  let seen_ids : Array[String] = []
+  for x in present::cj_arr(present::cj_at(prefs, "jobsSeen"), ws) {
+    match x {
+      base_codec::Json::Str(s) => seen_ids.push(s)
+      _ => ()
+    }
+  }
+  (bell_on, seen_ids)
+}
+
+/// Keeps the moment a `longJobs` view just made changes by the clock alone, and wakes for the first of them all.
+fn ClientCore::note_long_jobs_next(self : ClientCore, key : String, now_ms : Int64, next : Option[Double]) -> Unit {
+  match next {
+    Some(wait_d) => {
+      let delay_ms = if wait_d <= 0.0 { 1L } else if wait_d > 2147483647.0 { 2147483647L } else { wait_d.ceil().to_int64() }
+      self.station_usage.long_jobs_deadlines.set(key, now_ms + delay_ms)
+    }
+    None => self.station_usage.long_jobs_deadlines.remove(key)
+  }
+  self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(key))
 }
 
 /// Keep both trees in the topic's MadeEntry. The clock compares the full value before the wire shape drops fields.
@@ -587,9 +639,11 @@ fn long_jobs_members_by_display(members : Array[base_codec::Json], out : Map[Str
   }
 }
 
-/// Where a `longJobs` subscription's next moment is kept: its workspace, and apart from it 后台任务's (`every`).
-fn long_jobs_deadline_key(ws : String, every : Bool) -> String {
-  if every { ws + "\u{1}every" } else { ws }
+/// Where a `longJobs` subscription's next moment is kept: its workspace's, and apart from it 后台任务's (`every`) and the
+/// bell's (`summary`), whose next moments differ, so none drops another's.
+fn long_jobs_deadline_key(ws : String, topic : protocol::Topic) -> String {
+  if topic.param("every") is Some(base_codec::Json::Bool(true)) { ws + "\u{1}every" }
+  else if topic.param("summary") is Some(base_codec::Json::Bool(true)) { ws + "\u{1}summary" } else { ws }
 }
 
 fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, keep_scope : Option[String] = None) -> Unit {
@@ -604,7 +658,7 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
     if t.name == "longJobs" {
       active_keys.set(protocol::topic_key(t), true)
       let sc = topic_text(t, "scope")
-      let eff = long_jobs_deadline_key(if sc.length() > 0 { sc } else { self.workspace }, t.param("every") is Some(base_codec::Json::Bool(true)))
+      let eff = long_jobs_deadline_key(if sc.length() > 0 { sc } else { self.workspace }, t)
       if !active_scopes.contains(eff) {
         active_scopes.push(eff)
       }

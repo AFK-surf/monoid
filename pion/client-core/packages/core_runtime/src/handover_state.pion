@@ -81,7 +81,8 @@ struct HandoverDevice {
   mut offered : Option[sync::HandoverIntent]
   mut making : Bool
   mut joining : Bool
-  /// Why monoid's side stopped, for the page: "refused", "fallback", "login", "join", "read"; "" where it did not.
+  /// Why monoid's side stopped, for the page: "refused", "fallback", "too_many_sessions", "login", "join",
+  /// "read"; "" where it did not.
   mut said : String
 }
 

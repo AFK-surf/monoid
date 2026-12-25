@@ -228,7 +228,9 @@ fn kept_answered_since(
   let f = match answered { Some(f) if kept_asking.length() > 0 => f; _ => return }
   let asked : Array[(String, Int, Int)] = []
   for k in kept_asking { asked.push((k.0.station, k.1, k.2)) }
+  if memo.stops() { return }
   match ahead { Some(a) => a(asked); None => () }
+  if memo.stops() { return }
   for k in kept_asking {
     if f(k.0.station, k.1, k.2) {
       let dk = memo_key(k.0.station, k.0.id)
@@ -257,6 +259,7 @@ fn listed_ahead(selected : Array[(store::ChatWindowRow, Bool, String)], kept : M
   let read_ahead = match (answered, ahead) { (Some(_), Some(a)) => a; _ => return parsed }
   let asked : Array[(String, Int, Int)] = []
   for item in selected {
+    if memo.stops() { return parsed }
     let wr = item.0
     let dk = memo_key(wr.station, wr.id)
     if kept.contains(dk) { continue }
@@ -271,6 +274,6 @@ fn listed_ahead(selected : Array[(store::ChatWindowRow, Bool, String)], kept : M
     }
     match (thread, seq) { (Some(th), Some(n)) => asked.push((wr.station, th, n)); _ => () }
   }
-  read_ahead(asked)
+  if !memo.stops() { read_ahead(asked) }
   parsed
 }

@@ -19,6 +19,7 @@ fn cm_menu(full_only : Bool, full : signals::Signal[Bool]) -> Array[Option[sf::M
       ("allThere", codec::Json::False), ("allMove", codec::Json::Null), ("allBack", codec::Json::Null),
       ("modules", codec::Json::Array([])), ("nothing", codec::Json::String("")),
       ("fullOnly", if full_only { codec::Json::True } else { codec::Json::False }),
+      ("canSkipModules", codec::Json::False),
       ("size", codec::Json::Null),
     ]))
   })

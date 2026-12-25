@@ -215,7 +215,7 @@ pub fn open_found_chat(src : Source, ch : FoundChat) -> Unit {
 
 ///|
 /// Opens what was found where the core says it opens (SearchItem.open: search-open.ts `openOf`): a service its chat and
-/// its page over it, a task or anything else in a chat that chat; a station its page; a member the workspace's page; a
+/// its page over it, a task or anything else in a chat that chat; a station its page; a member the workspace's people; a
 /// file its place in its station's files (a text read, a video or a song played, else its folder shown). Nothing where
 /// it opens nowhere.
 pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
@@ -229,7 +229,7 @@ pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
   }
   match o.to {
     "station" => open_page(.Setting(settings::Route::Station(o.station)))
-    "members" => open_page(.Setting(settings::Workspace))
+    "members" => open_page(.Setting(settings::Members))
     "files" => {
       let at : DriveAt = DriveAt::{ station: o.station, root: o.root, path: o.path }
       open_page(match o.how {

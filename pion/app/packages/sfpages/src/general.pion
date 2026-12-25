@@ -7,7 +7,7 @@ import "ui"
 import "view"
 
 // 通用 (Route::General), one page in every frame: how this device behaves whatever it looks like: its language, what a
-// file dragged in from outside is sent as (where files can be), whether a finger's swipe left archives a chat's row
+// file dragged in from outside is sent as (where files can be), whether a chat done with is shown so, whether a finger's swipe left archives a chat's row
 // (on every platform as 震动 is), whether it starts as the person signs in (a computer's: macOS, Windows, Linux), and clearing its built-in browser's data (where the app has a browser of its own). 外观
 // keeps what is about how it looks alone. Its rows on one card (wide, a list card; narrow, a group), each as 外观's are
 // (appearance_setting), so the two pages read alike.
@@ -30,6 +30,7 @@ fn general_keys() -> Array[String] {
   if ui::takes_drops() {
     k.push("drop")
   }
+  k.push("archiveHint")
   k.push("swipeArchive")
   if sfbase::web_browser_here() {
     k.push("webData")
@@ -122,6 +123,10 @@ pub fn general_node(
               sfbase::toast_later(sf::t("web-pages.general.autoLaunch.failed"))
             }
           }, note=fn() { sf::t("web-pages.general.autoLaunch.description") }, loc="src/sfpages/general.pion@stillfail")
+          // a chat done with, read and waiting on nobody fainter in the list, so it is seen to be ready to archive (on
+          // unless turned off; `reviewed`, the archive review's, which a device from before kept: on, as unsaid)
+          "archiveHint" =>
+          sf::card_switch_node(r, fn() { sf::t("web-pages.appearance.archive.title") }, fn() { settings::pref(core, "archiveHint") != "off" }, fn(on) { settings::set_pref(core, "archiveHint", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.appearance.archive.note") }, loc="src/sfpages/general.pion@stillfail")
           // a finger's swipe left on a chat's row archiving it (on unless turned off: chat_row_node's swipe_archive_on)
           "swipeArchive" =>
           sf::card_switch_node(r, fn() { sf::t("web-pages.general.swipeArchive.title") }, fn() { settings::pref(core, "swipeArchive") != "off" }, fn(on) { settings::set_pref(core, "swipeArchive", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.general.swipeArchive.description") }, loc="src/sfpages/general.pion@stillfail")

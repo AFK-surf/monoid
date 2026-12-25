@@ -205,15 +205,18 @@ static void q_expect(const char *want) {
     size_t n = 0;
     got[0] = '\0';
     pthread_mutex_lock(&g_lock);
-    int count = 0;
+    int count = 0, opens = 0;
     for (core_msg_node_t *cur = g_head; cur != NULL; cur = cur->next) {
         count += 1;
+        opens += cur->prio == CORE_MSG_PRIO_CHAT_SUB;
         if (cur->next == NULL) assert(g_tail == cur);
         n += (size_t)snprintf(got + n, sizeof(got) - n, "%s%s%lld", n ? "," : "", cur->has_bytes ? "b" : "",
                               (long long)id_said(cur->json));
     }
-    assert(count == (int)mb_core_queued());
+    assert(count == (int)mb_core_queued() && opens == (int)mb_core_open_waiting());
+    assert(*mb_core_open_waiting_word() == opens);
     drain_queue_locked();
+    assert(mb_core_queued() == 0 && mb_core_open_waiting() == 0);
     pthread_mutex_unlock(&g_lock);
     if (strcmp(got, want) != 0) {
         fprintf(stderr, "queue order: got %s, want %s\n", got, want);

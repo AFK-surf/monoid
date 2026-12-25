@@ -555,13 +555,59 @@ pub fn station_move_all_confirm(core : settings::Core, address : String, v : Opt
       station_info_from_core(core, to_addr, to_name, role=sf::t("common.confirmFact.targetStation"), show=StationInfoShow::target()),
     ]
   }
+  let skipped : signals::Signal[Array[String]] = signals::signal([])
+  let movable : Array[core_bus::TypedMoveModule] = []
+  for m in v.modules.items {
+    if m.action == "move" { movable.push(m) }
+  }
+  let can_skip = !back && v.can_skip_modules && !movable.is_empty()
   sf::confirm(action, summary, action, fn() {
     if back {
       settings::act(core, sf::t("web-pages.stations.move.allBack"), "move.back", settings::obj([("station", settings::str(address)), ("from", settings::str(to)), ("all", codec::Json::True)]))
     } else {
-      settings::act(core, sf::t("web-pages.stations.move.all"), "move.start", settings::obj([("station", settings::str(address)), ("to", settings::str(to)), ("all", codec::Json::True)]))
+      let skip = if can_skip { signals::untracked(fn() { skipped.get() }) } else { [] }
+      if can_skip && skip.length() >= movable.length() { return }
+      let params : Array[(String, codec::Json)] = [("station", settings::str(address)), ("to", settings::str(to)), ("all", codec::Json::True)]
+      if !skip.is_empty() {
+        params.push(("skipModules", codec::Json::Array(collections::arr_map(skip, fn(id) { settings::str(id) }))))
+      }
+      settings::act(core, sf::t("web-pages.stations.move.all"), "move.start", settings::obj(params))
     }
-  }, facts=facts, body=fn(w) { station_info_card_node(w, stations, inset_out=false, loc="src/sfpages/station_move_node.pion@stillfail") })
+  }, facts=facts, disabled=fn() { can_skip && skipped.get().length() >= movable.length() }, body=fn(w) {
+    station_info_card_node(w, stations, inset_out=false, loc="src/sfpages/station_move_node.pion@stillfail")
+    if can_skip {
+      w.box(fn(sec) {
+        sec
+        .margin(.Is((0.0, ui::Space::S3.px(), 0.0, 0.0)), loc="src/sfpages/station_move_node.pion@stillfail")
+        .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_move_node.pion@stillfail")
+        |> ignore
+        sf::words_node(sec, fn() { sf::t("web-pages.stations.move.modulesToMove") }, fn() { sf::theme().rows.note }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        sf::dialog_group_node(sec, fn(g) {
+          for m in movable {
+            let mid = m.id
+            let is_accounts = mid == "accounts"
+            sf::check_row_node(
+              g,
+              fn() { sf::t("web-pages.stations.move.module." + mid) },
+              fn() { !skipped.get().contains(mid) },
+              fn(on) {
+                let next : Array[String] = []
+                for x in signals::untracked(fn() { skipped.get() }) {
+                  if x != mid { next.push(x) }
+                }
+                if !on { next.push(mid) }
+                skipped.set(next)
+              },
+              note=fn() { if is_accounts { sf::t("web-pages.stations.move.anthropicWarn") } else { "" } },
+              note_warn=is_accounts,
+              loc="src/sfpages/station_move_node.pion@stillfail",
+            )
+          }
+        }, inset_out=false, loc="src/sfpages/station_move_node.pion@stillfail")
+      }, loc="src/sfpages/station_move_node.pion@stillfail")
+      |> ignore
+    }
+  })
 }
 
 ///|

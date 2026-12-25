@@ -91,8 +91,8 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
     // (in view while it is the page on top: what changes under another page is as it is as it is come back to)
     watched: watched,
   }
-  // (what is left up long asked with the lists from the start, not once they have come: Home opens on both,
-  // home_opens; its bell's dot reads it)
+  // (what its bell's dot reads of those left up long asked with the lists from the start, not once they have come: Home
+  // opens on both, home_opens)
   sfbase::long_jobs_read(v, src, workspace)
   // (a search the app starts with open: sfpages' search.mbt)
   sfpages::search_start_now()
@@ -144,14 +144,14 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
 
 ///|
 /// What Home of workspace `ws` (home_node) opens on, asked of `ask` (sfbase's opens_answered): its chats' list as it is
-/// filtered (sfbase's list_opens) and what is left up long after its rows.
+/// filtered (sfbase's list_opens) and what its bell reads of those left up long (none where `inbox` is on).
 /// Whether all of it is answered: Home opening waits for it (app.mbt's page_ready), a workspace switched on 小屏 too
 /// (narrow_shell: sfbase's workspace_switch_node). Not the core's marks its bar's 待处理 dot shows: the app's first
 /// page would wait for every workspace's marks, made after the list (40 ms after it in Hermes on a Mac Studio at a
 /// workspace of real size, 2026-11-11), for a dot.
 fn home_opens_with(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState, wait_long~ : Bool) -> Bool {
   let list = sfbase::list_opens(src, ws, ask)
-  let long = sfbase::opens_answered(ask("longJobs", sfbase::long_jobs_asked(ws)))
+  let long = sfbase::inbox_on(src) || sfbase::opens_answered(ask("longJobs", sfbase::long_jobs_summary_asked(ws)))
   // (and what the narrow shell round it reads as it is first built, asked with it and not waited for: Home shows,
   // and the splash goes, as it did before they were asked here: sfbase's shell_opens)
   sfbase::shell_opens(src, ws, ask) |> ignore

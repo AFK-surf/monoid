@@ -170,6 +170,9 @@ enum RefreshLeft {
   DirtyPages
   /// These readers, not yet made (their `unseen_change` as it was).
   Readers(Map[Int64, Bool])
+  /// A chat list given up part way through for a chat being opened (`gives_way`): its reader and those after it, and
+  /// what of the rows marked it had taken (none where it had not begun).
+  GaveWay(Map[Int64, Bool], Option[sync::ChatsOwed])
 }
 
 fn emit_topic_refresh(
@@ -202,7 +205,8 @@ fn emit_topic_refresh(
 
 /// `topic_name` said again. With `should_yield`, it gives way between its dirty pages and between its readers once one
 /// of either was made and `should_yield` says the turn is spent, and answers what it left: never a reader skipped, a
-/// reader not made keeps its `unseen_change`. `only_sub_ids` and `skip_core_deltas` take up what one left.
+/// reader not made keeps its `unseen_change`. A chat list gives way as `gives_way` says so, before it is made and part
+/// way through: nothing of what was made is said, and it is made anew later. `only_sub_ids` and `skip_core_deltas` take up what one left.
 fn emit_topic_refresh_sliced(
   sess : RuntimeSession,
   topic_name : String,
@@ -219,6 +223,7 @@ fn emit_topic_refresh_sliced(
   skip_core_deltas : Bool = false,
   should_yield : Option[() -> Bool] = None,
   why : Option[String] = None,
+  gives_way : Option[() -> Bool] = None,
 ) -> RefreshLeft {
   // (a slot let go of says nothing more, whatever answer of before reaches it: what it held is another's, or
   // waiting, now)
@@ -323,8 +328,7 @@ fn emit_topic_refresh_sliced(
         continue
       }
     }
-    // (one made and the turn spent: this reader and those after it left for a later turn, as they are)
-    if made > 0 && spent() {
+    let rest_from = fn() -> Map[Int64, Bool] {
       let left : Map[Int64, Bool] = Map::new()
       for j in k..<readers.length() {
         let rest = readers[j]
@@ -333,8 +337,16 @@ fn emit_topic_refresh_sliced(
         }
         left.set(rest.id, true)
       }
+      left
+    }
+    // (one made and the turn spent: this reader and those after it left for a later turn, as they are)
+    if made > 0 && spent() {
       sess.core.finish_chat_list_work(chat_work)
-      return RefreshLeft::Readers(left)
+      return RefreshLeft::Readers(rest_from())
+    }
+    if gives_way is Some(waits) && waits() {
+      sess.core.finish_chat_list_work(chat_work)
+      return RefreshLeft::GaveWay(rest_from(), None)
     }
     made += 1
     if deferred_only && topic_name == "chat" && sub.unseen_focus_val is Some(pending) &&
@@ -345,6 +357,7 @@ fn emit_topic_refresh_sliced(
       emit_runtime_chat_patched(sess, sub, prev_val, pending)
       continue
     }
+    let unseen = sub.unseen_change
     sub.unseen_focus_val = None
     sub.unseen_change = false
     let began = sess.sh.rt.now()
@@ -352,7 +365,22 @@ fn emit_topic_refresh_sliced(
     mark.sample_opening(sub.opening)
     // (a chat's page made again for what changed in it: how long, by part, `report_chat_update`)
     let parts_from = if topic_name == "chat" && sub.opening.is_none() { Some(sess.core.chat_update_parts_now()) } else { None }
-    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work, opening=sub.opening)
+    let make = fn() -> Option[protocol::CoreEvent] {
+      evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work, opening=sub.opening)
+    }
+    let got = match gives_way {
+      Some(waits) => {
+        let turn = sess.core.chats_may_give_way(waits)
+        let got = shell_native::with_waiting(mb_core_open_waiting_word(), make)
+        if sess.core.chats_gave_way(turn) is Some(owed) {
+          sub.unseen_change = unseen
+          sess.core.finish_chat_list_work(chat_work)
+          return RefreshLeft::GaveWay(rest_from(), Some(owed))
+        }
+        got
+      }
+      None => make()
+    }
     match parts_from {
       Some(from) => sess.core.report_chat_update(sess.sh.rt.now() - began, from)
       None => ()

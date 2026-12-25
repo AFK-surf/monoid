@@ -1,7 +1,25 @@
+import "station_sys"
+
 test "job_cli_candidates: STILLFAIL_CLI first, then beside the station host" {
   let posix = job_cli_candidates(Some("/opt/cli"), Some("/app/station"), false)
   debug_assert(posix.length() == 2 && posix[0] == "/opt/cli" && posix[1] == "/app/station/stillfail-cli", "posix")
   let win = job_cli_candidates(Some(""), Some("C:\\app\\station"), true)
   debug_assert(win.length() == 1 && win[0] == "C:\\app\\station\\stillfail-cli.exe", "windows, empty env skipped")
   debug_assert(job_cli_candidates(None, None, false).length() == 0, "none")
+}
+
+test "exe_dir resolves the running executable directory on POSIX" {
+  if station_sys::os_name() == "win32" { return }
+  let dir = match exe_dir() {
+    Some(d) => d
+    None => {
+      debug_assert(false, "exe_dir returned None on POSIX")
+      return
+    }
+  }
+  debug_assert(dir != "", "exe_dir non-empty")
+  debug_assert(dir.starts_with("/"), "exe_dir starts with /")
+  debug_assert(station_sys::stat_raw(dir).is_some(), "exe_dir exists")
+  let candidates = job_cli_candidates(None, exe_dir(), false)
+  debug_assert(candidates.length() == 1 && candidates[0] == dir + "/stillfail-cli", "candidates")
 }

@@ -1386,6 +1386,11 @@ pub fn Replay::has_marks_summary(self : Replay) -> Bool {
   self.has_summary("workspaceMarks")
 }
 
+/// Whether the bell and what lists those left up long have separate subscriptions in this recording.
+pub fn Replay::has_long_jobs_summary(self : Replay) -> Bool {
+  self.has_summary("longJobs")
+}
+
 pub fn Replay::has_opened_summary(self : Replay) -> Bool {
   self.has_summary("chat", field="openedSummary")
 }

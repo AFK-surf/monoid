@@ -25,7 +25,8 @@ export function stationFeature(id: FeatureId, raw: unknown, app: string, registr
 /// - `stationMove`: on every channel since 2026-11-21
 /// - `memberMentions`: on every channel since 2026-12-17
 /// - `mergedEntry`: GET /threads/:id/entries heeds `merged=1`; one from before reads such a request behind its bulk reads
-export const GRADUATED_SAID = ["terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry"] as const;
+/// - `moveSkipModules`: POST /move and station_move honor `skipModules` on whole-station moves; older stations ignore unknown body fields and would move skipped accounts anyway
+export const GRADUATED_SAID = ["terminal", "projects", "folders", "stationMove", "memberMentions", "mergedEntry", "moveSkipModules"] as const;
 
 /// Those on here, as the overview's `features` says them.
 export function stationFeatures(raw: unknown, app: string, registry: Record<string, FeatureSpec> = FEATURES): string[] {

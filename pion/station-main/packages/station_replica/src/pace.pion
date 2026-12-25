@@ -6,6 +6,8 @@ pub let pace_burst_ms : Double = 250.0
 pub let pace_target_ms : Double = 60.0
 pub let pace_adjust_ms : Double = 250.0
 pub let pace_base_ms : Double = 10.0 * 60000.0
+/// How long a connection is heard before its delay counts beside older ones: first heard on a full line, it says none.
+pub let pace_warm_ms : Double = 15000.0
 pub let pace_floor : Double = 32768.0
 pub let pace_down : Double = 0.75
 pub let pace_up : Double = 0.02
@@ -20,6 +22,7 @@ pub struct RttSample {
 }
 
 struct RttBase {
+  mut first : Double
   mut half : Int64
   mut least : Double
   mut before : Double
@@ -57,12 +60,16 @@ pub fn bytes_per_second(mbps : Double) -> Double {
   if mbps > 0.0 { mbps * 1000000.0 / 8.0 } else { 0.0 }
 }
 
-/// Queuing delay over each connection's 10-minute least RTT: the lower median across connections (None if none), so
-/// one far peer or relay whose own path queues does not hold this machine's uplink at the floor, while a queue at that
-/// uplink, showing on most connections, still does.
+/// How long this machine's uplink queues: the least any connection's round trip is over its 10-minute least (None if no
+/// connection). A queue at the uplink delays them all; however many are delayed more than the rest, that is on their own
+/// paths (a relay's, a far station's). One new here counts only where there is no older one (`pace_warm_ms`).
 pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option[Double] {
   let half = math_floor(now / (pace_base_ms / 2.0)).to_int64()
-  let delays : Array[Double] = []
+  let mut warm : Option[Double] = None
+  let mut warm_told = 0
+  let mut fresh : Option[Double] = None
+  let mut fresh_told = 0
+  self.last_max_delay = -1.0
   for i in 0..<rtts.length() {
     let sample = rtts[i]
     let ms = sample.ms
@@ -71,13 +78,19 @@ pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option
     }
     let b = match self.bases.get(sample.key) {
       None => {
-        let nb = RttBase::{ half: half, least: ms, before: ms }
+        let nb = RttBase::{ first: now, half: half, least: ms, before: ms }
         self.bases.set(sample.key, nb)
         nb
       }
       Some(existing) => {
         if existing.half != half {
-          existing.before = if existing.half == half - 1.to_int64() { existing.least } else { ms }
+          if existing.half == half - 1.to_int64() {
+            existing.before = existing.least
+          } else {
+            // (not heard for a whole half: its base is learnt anew, so it is new again)
+            existing.before = ms
+            existing.first = now
+          }
           existing.half = half
           existing.least = ms
         } else if ms < existing.least {
@@ -87,7 +100,15 @@ pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option
       }
     }
     let base_min = if b.least < b.before { b.least } else { b.before }
-    delays.push(ms - base_min)
+    let over = ms - base_min
+    if over > self.last_max_delay { self.last_max_delay = over }
+    if now - b.first >= pace_warm_ms {
+      warm_told += 1
+      warm = Some(match warm { Some(m) if m < over => m; _ => over })
+    } else {
+      fresh_told += 1
+      fresh = Some(match fresh { Some(m) if m < over => m; _ => over })
+    }
   }
   // Evict connections not seen for > 1 half-window.
   let bkeys = self.bases.keys()
@@ -98,23 +119,8 @@ pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option
       None => ()
     }
   }
-  self.last_samples = delays.length()
-  if delays.length() == 0 {
-    self.last_max_delay = -1.0
-    return None
-  }
-  // (insertion sort: a station keeps a few dozen connections at most, and `Array::sort` takes no `Double`)
-  for i in 1..<delays.length() {
-    let v = delays[i]
-    let mut j = i - 1
-    while j >= 0 && delays[j] > v {
-      delays[j + 1] = delays[j]
-      j = j - 1
-    }
-    delays[j + 1] = v
-  }
-  self.last_max_delay = delays[delays.length() - 1]
-  Some(delays[(delays.length() - 1) / 2])
+  self.last_samples = if warm_told > 0 { warm_told } else { fresh_told }
+  if warm_told > 0 { warm } else { fresh }
 }
 
 /// Effective bytes/sec under `ceiling`: backs off by `pace_down` past `pace_target_ms` down to `pace_floor`,
@@ -182,8 +188,8 @@ pub fn Pace::current_rate(self : Pace) -> Option[Double] { self.cur_rate }
 /// The queuing delay the last adjustment went by (-1.0: none told) and how many round trips it was of.
 pub fn Pace::last_delay(self : Pace) -> (Double, Int) { (self.last_delay, self.last_samples) }
 
-/// The queuing delay the last adjustment went by (the connections' lower median), the most of any connection (both
-/// -1.0: none told), and how many round trips it was of.
+/// The queuing delay the last adjustment went by (the least of the connections kept a while), the most of any connection
+/// (both -1.0: none told), and how many round trips it was of.
 pub fn Pace::last_delay_stats(self : Pace) -> (Double, Double, Int) {
   (self.last_delay, self.last_max_delay, self.last_samples)
 }
@@ -230,7 +236,7 @@ pub fn Pace::try_take(self : Pace, n : Int, ceiling : Double, now : Double, rtts
   let bases : Map[String,RttBase] = Map::new()
   for key in self.bases.keys() {
     let b = self.bases[key]
-    bases.set(key,RttBase::{half:b.half,least:b.least,before:b.before})
+    bases.set(key,RttBase::{first:b.first,half:b.half,least:b.least,before:b.before})
   }
   let trial = Pace::{ ..self, bases: bases }
   if trial.take_wait_ms(n,ceiling,now,rtts) > 0.0 { return false }

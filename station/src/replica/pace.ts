@@ -19,6 +19,8 @@ export const TARGET_MS = 60;
 export const ADJUST_MS = 250;
 /// How long a connection's least round trip counts as its base: a line that changed comes to a new base within it.
 export const BASE_MS = 10 * 60_000;
+/// How long a connection is heard before its delay counts beside older ones: first heard on a full line, it says none.
+export const WARM_MS = 15_000;
 /// The least a backup goes at while it gives way (bytes a second), so it still gets on.
 export const FLOOR = 32 * 1024;
 /// What is kept of the rate at each adjustment past the target.
@@ -37,7 +39,7 @@ export type PaceDeps = {
 };
 
 /// A connection's least round trip over the last BASE_MS, in two halves so an old least goes.
-type Base = { half: number; least: number; before: number };
+type Base = { first: number; half: number; least: number; before: number };
 
 export class Pace {
   readonly #d: PaceDeps;
@@ -57,28 +59,33 @@ export class Pace {
     return this.#d.rate() > 0;
   }
 
-  /// How long each connection's round trip is over its base now, the lower median of them (null: none told): one far
-  /// peer or relay whose own path queues does not hold this machine's uplink at the floor, while a queue at that uplink,
-  /// showing on most connections, still does.
+  /// How long this machine's uplink queues now: the least any connection's round trip is over its base (null: none told).
+  /// A queue at the uplink delays them all; however many are delayed more than the rest, that is on their own paths (a
+  /// relay's, a far station's). One new here counts only where there is no older one (WARM_MS).
   delay(now: number): number | null {
-    const delays: number[] = [];
+    let warm = Number.POSITIVE_INFINITY;
+    let fresh = Number.POSITIVE_INFINITY;
     const half = Math.floor(now / (BASE_MS / 2));
     for (const { key, ms } of this.#d.rtts?.() ?? []) {
       if (!(ms > 0) || !Number.isFinite(ms)) continue;
       let b = this.#bases.get(key);
-      if (b === undefined) this.#bases.set(key, (b = { half, least: ms, before: ms }));
+      if (b === undefined) this.#bases.set(key, (b = { first: now, half, least: ms, before: ms }));
       else if (b.half !== half) {
-        b.before = b.half === half - 1 ? b.least : ms;
+        // (not heard for a whole half: its base is learnt anew, so it is new again)
+        const kept = b.half === half - 1;
+        b.before = kept ? b.least : ms;
+        if (!kept) b.first = now;
         b.half = half;
         b.least = ms;
       } else b.least = Math.min(b.least, ms);
-      delays.push(ms - Math.min(b.least, b.before));
+      const over = ms - Math.min(b.least, b.before);
+      if (now - b.first >= WARM_MS) warm = Math.min(warm, over);
+      else fresh = Math.min(fresh, over);
     }
     // (a connection gone a while: its base with it; one that comes again soon keeps it, not learnt anew on a full line)
     for (const [key, b] of this.#bases) if (b.half < half - 1) this.#bases.delete(key);
-    if (delays.length === 0) return null;
-    delays.sort((a, b) => a - b);
-    return delays[(delays.length - 1) >> 1]!;
+    const least = warm < Number.POSITIVE_INFINITY ? warm : fresh;
+    return least < Number.POSITIVE_INFINITY ? least : null;
   }
 
   /// Bytes a second it goes at now, under `ceiling`: down by DOWN each ADJUST_MS the delay is past TARGET_MS, up by a

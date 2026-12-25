@@ -316,7 +316,7 @@ fn profile_may_take(p : base_codec::Json, runtime : String, model : String) -> B
 /// Whether a full move of a chat whose agent is `agent` brings `to_profiles`' station an account to run it on
 /// (`lend_for_chat`): the one it runs on at `from_profiles`' station, lent there where it can be, is not there yet and
 /// has some allowance left. False only where nothing would surely come; what is not read yet may.
-fn full_move_lends(from_profiles : Option[Array[base_codec::Json]], to_profiles : Array[base_codec::Json], agent : base_codec::Json, ws : String, now_ms : Double) -> Bool {
+fn full_move_lends(from_profiles : Option[Array[base_codec::Json]], to_profiles : Array[base_codec::Json], agent : base_codec::Json, ws : String, now_ms : Double, to_station~ : String = "") -> Bool {
   let id = cj_string(agent, "profile").unwrap_or("")
   guard from_profiles is Some(ps) && id != "" else { return true }
   for p in ps {
@@ -326,10 +326,20 @@ fn full_move_lends(from_profiles : Option[Array[base_codec::Json]], to_profiles 
     if present::ch_strings(present::cj_arr(p, "withheld")).contains(ws) { return false }
     let state = cj_string(present::cj_at(p, "check"), "state").unwrap_or("")
     if state == "failed" || state == "login" { return false }
-    let share = cj_string(present::cj_at(p, "share"), "id").unwrap_or("")
-    if share != "" {
-      for q in to_profiles { if cj_string(present::cj_at(q, "share"), "id") == Some(share) { return false } }
+    let share_obj = present::cj_at(p, "share")
+    let share = cj_string(share_obj, "id").unwrap_or("")
+    // Matches station PR 1: unshared profiles are never auto-shared on a move, and restricted allow lists are never widened.
+    if share == "" || present::cj_true(share_obj, "borrowed") { return false }
+    if to_station != "" {
+      let auto_allow = present::cj_true(share_obj, "allowAuto")
+      match base_codec::json_get(share_obj, "allow") {
+        Some(base_codec::Json::Arr(allowed)) => {
+          if !present::ch_strings(allowed).contains(to_station) { return false }
+        }
+        _ => if auto_allow { return false }
+      }
     }
+    for q in to_profiles { if cj_string(present::cj_at(q, "share"), "id") == Some(share) { return false } }
     return !account_rules::quota_exhausted(present::profile_quota(p), cj_string(agent, "model").unwrap_or(""), now_ms)
   }
   true
@@ -357,7 +367,8 @@ fn ClientCore::move_chat_why(self : ClientCore, st : String, to : String, agent 
   let none = if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.account") }
   // (one whose accounts Monoid Console manages borrows none: host_upkeep share_serve.pion)
   let managed = there is Some(o) && cj_string(o, "profileMode") == Some("console_only")
-  if !managed && full_move_lends(self.choose_readable_profiles(st), profiles, a, present::choose_scope_of(st), now_ms) { return ("", if old != "" { old } else { none }) }
+  let to_id = if to.contains("/") { to.slice(to.index_of("/") + 1, to.length()) } else { to }
+  if !managed && full_move_lends(self.choose_readable_profiles(st), profiles, a, present::choose_scope_of(st), now_ms, to_station=to_id) { return ("", if old != "" { old } else { none }) }
   (none, none)
 }
 
@@ -425,8 +436,10 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   }
   let role = self.choose_role(ws)
   // (as the move itself is refused by, `light_move_gate`; its overview not read yet says nothing of it)
-  let full_only = match self.choose_overview(st) { Some(ov) => !store::station_has_capability(ov, "lightMove"); None => false }
-  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", full_only, size: self.move_size_value(topic) }
+  let ov_opt = self.choose_overview(st)
+  let full_only = match ov_opt { Some(ov) => !store::station_has_capability(ov, "lightMove"); None => false }
+  let can_skip_modules = match ov_opt { Some(ov) => store::station_has_capability(ov, "moveSkipModules"); None => false }
+  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", full_only, can_skip_modules, size: self.move_size_value(topic) }
   core_bus::TypedView::StationMove(present::move_shown(raw, asked, self.lang))
 }
 

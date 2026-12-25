@@ -39,6 +39,7 @@ export const MOVE_TOOL = {
       arriveStopped: { type: "boolean" },
       history: { type: "string", enum: ["with", "without"] },
       all: { type: "boolean" },
+      skipModules: { type: "array", items: { type: "string" }, description: "When all is true, module ids to leave here (accounts, connects, repos, vault, settings, chats, jobs)." },
       station: { type: "string" },
       wait: { type: "boolean" },
       after: { type: "string" },
@@ -52,7 +53,19 @@ export const MOVE_TOOL = {
 /// An all-moving asked, waiting for its card's choice.
 /// `confirm`: the label of the option that confirms it, as its card was posted (in the station's language then).
 /// `history`: as station_move said it (a chat's execution history going along or not).
-type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; confirm?: string; history?: "with" | "without"; module?: string; item?: string; back?: boolean; withNeeds?: boolean; arriveStopped?: boolean; wait?: boolean };
+const MOVE_MODULES = new Set(["accounts", "connects", "repos", "vault", "settings", "chats", "jobs"]);
+function parseSkipModules(raw: unknown, allow: boolean): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new Refused("skipModules must be an array of module ids");
+  const out: string[] = [];
+  for (const x of raw) {
+    if (typeof x !== "string" || !MOVE_MODULES.has(x)) throw new Refused(`unknown module in skipModules: ${String(x)}`);
+    if (!out.includes(x)) out.push(x);
+  }
+  if (out.length > 0 && !allow) throw new Refused("skipModules only applies to whole-station moves (action: move, all: true)");
+  return out.length > 0 ? out : undefined;
+}
+type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; confirm?: string; confirmNoAccounts?: string; skipModules?: string[]; history?: "with" | "without"; module?: string; item?: string; back?: boolean; withNeeds?: boolean; arriveStopped?: boolean; wait?: boolean };
 
 export type MoveAsksDeps = {
   data: string;
@@ -180,7 +193,9 @@ export class MoveAsks {
   async toolIn(ws: string, session: string | null, args: Json, callerBy?: string): Promise<Json> {
     this.#d.setWait?.(args.wait !== false);
     const actorBy = session ?? callerBy ?? null;
-    const sel: Selection = { module: typeof args.module === "string" ? args.module : undefined, item: typeof args.item === "string" ? args.item : undefined, withNeeds: args.withNeeds === true, all: args.all === true, arriveStopped: args.arriveStopped === true, askHistory: true, ...(args.history === "with" || args.history === "without" ? { history: args.history } : {}) };
+    const modArg = typeof args.module === "string" && args.module !== "" ? args.module : undefined;
+    const skipModules = parseSkipModules(args.skipModules, args.action === "move" && args.all === true && modArg === undefined);
+    const sel: Selection = { module: typeof args.module === "string" ? args.module : undefined, item: typeof args.item === "string" ? args.item : undefined, withNeeds: args.withNeeds === true, all: args.all === true, arriveStopped: args.arriveStopped === true, askHistory: true, ...(skipModules !== undefined ? { skipModules } : {}), ...(args.history === "with" || args.history === "without" ? { history: args.history } : {}) };
     switch (args.action) {
       case "plan":
       case "status": {
@@ -193,7 +208,7 @@ export class MoveAsks {
         if (why) throw new Refused(why);
         if (sel.all === true) {
           if (session === null) throw new Refused("moving all of a station is confirmed on a card in a chat on it");
-          return await this.#askAll(session, ws, to, sel.history);
+          return await this.#askAll(session, ws, to, sel.history, sel.skipModules);
         }
         if (sel.module === undefined || sel.item === undefined) throw new Refused("move: name the module and the item (station_move plan lists them), or all");
         if (sel.module === "accounts") {
@@ -252,26 +267,31 @@ export class MoveAsks {
     return { summary: { ...summaryOf(plan, this.#d.scheduler.stopped()), ...(room !== null ? { room } : {}) }, say: `${planWords(plan, to?.name ?? "", status)}${room !== null ? ` ${roomWords(room)}` : ""}` };
   }
 
-  async #askAll(session: string, ws: string, to: { id: string; name: string }, history?: "with" | "without"): Promise<Json> {
+  async #askAll(session: string, ws: string, to: { id: string; name: string }, history?: "with" | "without", skipModules?: string[]): Promise<Json> {
     const plan = await this.#d.scheduler.plan(ws, to.id);
     const lang = stationLang();
-    const a: Ask = { id: `m_${randomBytes(6).toString("hex")}`, session, ws, to: to.id, toName: to.name, state: "asked", thread: null, ts: null, by: null, ...(history !== undefined ? { history } : {}) };
+    const a: Ask = { id: `m_${randomBytes(6).toString("hex")}`, session, ws, to: to.id, toName: to.name, state: "asked", thread: null, ts: null, by: null, ...(skipModules !== undefined && skipModules.length > 0 ? { skipModules } : {}), ...(history !== undefined ? { history } : {}) };
     const confirm = tr(lang, "station.move.card.confirm");
+    const noAccounts = tr(lang, "station.move.card.confirmNoAccounts");
+    const options = [
+      { id: "confirm", label: confirm, detail: tr(lang, "station.move.card.confirmDetail"), action: "close", recommended: true },
+      ...(skipModules?.includes("accounts") ? [] : [{ id: "confirm-no-accounts", label: noAccounts, detail: tr(lang, "station.move.card.confirmNoAccountsDetail"), action: "close" }]),
+      { id: "decline", label: tr(lang, "station.move.card.decline"), detail: tr(lang, "station.move.card.declineDetail"), action: "close" },
+    ];
     const card = {
       type: "options",
-      options: [
-        { id: "confirm", label: confirm, detail: tr(lang, "station.move.card.confirmDetail"), action: "close", recommended: true },
-        { id: "decline", label: tr(lang, "station.move.card.decline"), detail: tr(lang, "station.move.card.declineDetail"), action: "close" },
-      ],
+      options,
       move: { ask: a.id, to: to.id, toName: to.name },
     };
-    const posted = await this.#d.cards.post(session, tr(lang, "station.move.card.title", { to: to.name, n: String(plan.items.filter((x) => x.state !== "there").length) }), card);
+    const count = plan.items.filter((x) => x.state !== "there" && !(skipModules?.includes(x.module))).length;
+    const posted = await this.#d.cards.post(session, tr(lang, "station.move.card.title", { to: to.name, n: String(count) }), card);
     a.thread = posted?.thread ?? null;
     a.ts = posted?.ts ?? null;
     a.confirm = confirm;
+    a.confirmNoAccounts = noAccounts;
     this.#asks = [...this.#asks.filter((x) => !(x.session === session && x.state === "asked")), a].slice(-20);
     await this.#save();
-    return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of the workspace confirms it (${confirm}) in the still.fail app; nothing moves until then. You are told what came of it. The plan: ${planWords(plan, to.name, false)}` };
+    return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of the workspace confirms it (${confirm}) in the ${productName()} app; nothing moves until then. You are told what came of it. The plan: ${planWords(plan, to.name, false)}` };
   }
 
   async #askAccount(session: string, ws: string, to: { id: string; name: string }, sel: Selection, back: boolean, wait: boolean): Promise<Json> {
@@ -323,13 +343,19 @@ export class MoveAsks {
     a.by = viewer.email;
     const isItem = a.module === "accounts" && a.item !== undefined;
     const defaultConfirm = tr(stationLang(), isItem ? (a.back ? "station.move.card.accountBackConfirm" : "station.move.card.accountConfirm") : "station.move.card.confirm");
-    const confirmed = choiceConfirms(option, a.confirm ?? defaultConfirm, optionId);
+    const noAccountsLabel = a.confirmNoAccounts ?? tr(stationLang(), "station.move.card.confirmNoAccounts");
+    const optId = optionId?.trim() ?? "";
+    const skipAccountsChoice = !isItem && (optId !== "" ? optId === "confirm-no-accounts" : option.trim() === noAccountsLabel.trim());
+    const confirmed = skipAccountsChoice || choiceConfirms(option, a.confirm ?? defaultConfirm, optionId);
     if (!confirmed) {
       a.state = "declined";
       void this.#save();
       this.#d.notify(a.session, `${viewer.email} chose ${option.trim()} on the card: nothing was moved.`);
       return;
     }
+    const skipModules = [...(a.skipModules ?? [])];
+    if (skipAccountsChoice && !skipModules.includes("accounts")) skipModules.push("accounts");
+    const follow = skipModules.includes("jobs") ? undefined : ["jobs"];
     a.state = "confirmed";
     void this.#save();
     if (isItem) {
@@ -347,7 +373,7 @@ export class MoveAsks {
       );
       return;
     }
-    this.#running = this.#d.scheduler.move(a.ws, a.to, { all: true, follow: ["jobs"], askHistory: true, ...(a.history !== undefined ? { history: a.history } : {}) }, viewer.email).then(
+    this.#running = this.#d.scheduler.move(a.ws, a.to, { all: true, ...(skipModules.length > 0 ? { skipModules } : {}), ...(follow !== undefined ? { follow } : {}), askHistory: true, ...(a.history !== undefined ? { history: a.history } : {}) }, viewer.email).then(
       (out) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}. ${outcomeWords(out, "moved to", a.toName)}`),
       (e) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}, but it did not begin: ${(e as Error).message}`),
     );

@@ -221,6 +221,8 @@ pub enum Request {
   TaskPlaced(TaskPlaced)
   // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
   SchedCompared(SchedCompared)
+  // Labels and shares: a card to post, a confirmed card's change to make, or its agent told (label_share_card.pion).
+  LabelShare(LabelShareSaid)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
   // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in
@@ -238,6 +240,9 @@ pub enum Request {
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.
   FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
+  // A turn of this station's own ended with its runner closed first (warm.pion `warm_session_run`) and not seen to exit,
+  // the connection to it broken: its key, turn, its slot's stamp, and its error and fail kind.
+  LostEnded(String,String,String,Option[String],TurnFailKind)
   AccountClosed(String,Int)
   SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)

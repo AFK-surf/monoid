@@ -227,6 +227,9 @@ let att_link_on : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=
 // origin: attention_node.mbt:11:1:34:46
 let attention_shown : signals::Ref[Int] = signals::ref_new(0)
 
+// What gives up 待处理's panel while it waits for what it lists (attention_open_now), none while nothing waits.
+let attention_opening : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
 // origin: attention_node.mbt:16:1:41:60
 let side_attention : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 

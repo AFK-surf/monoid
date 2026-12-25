@@ -566,7 +566,7 @@ test "归档 and 一台 station 的归档 made once on a large screen and on the
     let _ = large_about_tester(true, platform, scale=scale, w=w, mode="settings-archiving")
     if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Archiving)) { panic("assertion failed at large_about_test.mbt:539: " + at) }
     let own = tree_words_drawn()
-    for words in ["Willow", sf::t("web-pages.appearance.archive.title"), sf::t("web-pages.archiving.auto.title")] {
+    for words in ["Willow", sf::t("web-pages.archiving.auto.title")] {
       if !(collections::arr_iter(own).any(fn(o) { o.contains(words) })) { panic("assertion failed at large_about_test.mbt:542: 归档's \{words} the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
     let _ = large_about_tester(true, platform, scale=scale, w=w, mode="settings-archiving:ws1/st1")

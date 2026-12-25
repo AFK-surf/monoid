@@ -623,7 +623,7 @@ fn Live::answer(self : Live, ask : RoomAsk) -> Unit {
 fn Live::not_taken(self : Live, text : String) -> Unit {
   match self.kept { Some(k) => k.rung = false; None => () }
   // (its first word, said again once the room goes on)
-  if text != news_words(self.saved.lang) { self.saved.opened = false; let _ = self.keep() }
+  if !is_news(self.saved.lang, text) { self.saved.opened = false; let _ = self.keep() }
 }
 
 /// Answers what waits. False once the station lets go of the room.

@@ -390,8 +390,9 @@ fn Sharing::pool_link_of(self : Sharing, host : String, id~ : String = "", as_ws
   None
 }
 
-// What a consumer shows an account pool with each ask: its unexpired membership proof and `accept_auto_chats`
-// (index.ts `poolProof`).
+// What a consumer shows an account pool with each ask: its unexpired membership proof, `accept_auto_chats` (whether it
+// is on its workspace's whitelist: the label `WHITELIST_LABEL`, as `tell_auto` says it, never `acceptAutoChats`) and
+// its scheduling (index.ts `poolProof`).
 fn Sharing::pool_proof_fields(self : Sharing) -> Array[(String, base_codec::Json)] {
   if self.pool_console_only() { return [] }
   let out : Array[(String, base_codec::Json)] = []
@@ -406,9 +407,15 @@ fn Sharing::pool_proof_fields(self : Sharing) -> Array[(String, base_codec::Json
       Err(_) => false
     }
   } else {
-    false
+    // (not told yet this run: the whitelist label as config.json says it now, as `tell_auto` will say it)
+    match sh_read_json(None, self.data + "/config.json") { Ok(cfg) => on_whitelist(scheduling_said(cfg)) && !self.rosters.rig; Err(_) => false }
   }
   out.push(("accept_auto_chats", base_codec::json_bool(accept)))
+  // (its labels and egress group, which a pool lends a profile with a share selector by: none said, none lent)
+  let said = if self.auto_said != "" { match base_codec::json_parse(self.auto_said) { Ok(j) => jget(j, "scheduling"); Err(_) => base_codec::json_null() } } else {
+    match sh_read_json(None, self.data + "/config.json") { Ok(cfg) => scheduling_said(cfg); Err(_) => base_codec::json_null() }
+  }
+  out.push(("scheduling", said))
   out
 }
 

@@ -320,7 +320,9 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
     sharing.run(Some(w),h)
   }) })
   let _ = ready.recv()
-  let _ = plane.serve(["share."],base_codec::json_obj([("shares",base_codec::json_int(1))]),h.peers,0L)
+  // (`shareSelector`: it reads share selectors, and is on the workspace whitelist by its label alone: share_serve.pion
+  // `auto_describe_answered`)
+  let _ = plane.serve(["share."],base_codec::json_obj([("shares",base_codec::json_int(1)),("shareSelector",base_codec::json_bool(true))]),h.peers,0L)
   let _ = plane.watch_rosters_latch(h.roster_latch)
   h
 }
@@ -384,6 +386,7 @@ fn Sharing::login_updated(self : Sharing, w : Option[World], profile : String) -
 }
 
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
+  self.migrate_whitelist_label(w)
   self.pass(w)
   if self.slots.hosted.length() > 0 { self.local_active_changed(sh_now(w)) }
   while true {
@@ -646,7 +649,8 @@ fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_co
         h
       }
     }
-    let hash = profile_hash(w,self.data,p,self.shared_in(p))
+    // (a selector changed is a new version too, so each copy's record says it as its host has it; none: as before)
+    let hash = profile_hash(w,self.data,p,self.shared_in(p)) + (if has_selector(p) { ":" + base_codec::json_stringify(jget(jget(p,"share"),"selector")) } else { "" })
     let model_hash = model_hashes.get(jstr(p, "id")).unwrap_or("")
     let models_changed = model_hash != "" && model_hash != jstr(base_codec::json_obj(hosted), "modelsHash")
     if jstr(base_codec::json_obj(hosted),"hash") != hash || jstr(base_codec::json_obj(hosted),"name") != name || models_changed {
@@ -771,6 +775,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
           let name = jstr(base_codec::json_obj(hosted),"name")
           let req_fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(id)),("kind",base_codec::json_str("profile")),("name",base_codec::json_str(name)),("version",version),("allow",allow)]
           if auto { req_fields.push(("allowAuto",base_codec::json_bool(true))) }
+          said_selector(req_fields,p)
           self.outstanding += 1
           self.ask(peer,Some(ws),base_codec::json_obj(req_fields),Tell(id,peer,version))
         }
@@ -1153,6 +1158,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   base_codec::json_obj_set(had,"version",num_or0(jget(got,"version")))
   base_codec::json_obj_set(had,"allow",allow_of(jget(got,"allow")))
   if jtrue(got,"allowAuto") { base_codec::json_obj_set(had,"allowAuto",base_codec::json_bool(true)) } else { remove_key(had,"allowAuto") }
+  keep_said_selector(had,got)
   base_codec::json_obj_set(had,"quotaRevision",num_or0(jget(got,"quotaRevision")))
   base_codec::json_obj_set(had,"stale",base_codec::json_bool(false))
   let epoch = jstr(got,"slotEpoch")

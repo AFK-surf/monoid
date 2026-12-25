@@ -1,0 +1,81 @@
+// A chat list made again gives way part way through (`RowsMemo.pause`): held only while a refresh that may stop is made
+// (`sync`'s `chats_may_give_way`), so a list made for any other reason never stops. Between its reads and its rows it
+// asks whether what it gives way to waits (`stops`), and its reads run under a budget that gives way (`reading`). Once
+// one of them stopped, all that comes after is let go of: whatever is answered from there on is no list (its error, a
+// part of its rows), and whoever began the pause asks `pause_end` before it reads any of it. The list being made then
+// drops what it read, as its next making begins anew; the rows made (`MemoEntry`) stand, each checked as it is taken.
+
+import "sql"
+import "shell"
+
+struct ListPause {
+  waits : () -> Bool
+  /// Whether it stopped: from then on every check says so at once, and no more is read.
+  mut gave : Bool
+  /// The list being made: its reads are half of two makings if it stops here.
+  mut list : Option[ListReads]
+}
+
+/// The lists made from here on, until `pause_end`, stop as soon as `waits` says so.
+pub fn RowsMemo::pause_begin(self : RowsMemo, waits : () -> Bool) -> Unit {
+  self.pause = Some(ListPause::{ waits, gave: false, list: None })
+}
+
+/// Whether a list made since `pause_begin` stopped. Its half-made reads are let go of here.
+pub fn RowsMemo::pause_end(self : RowsMemo) -> Bool {
+  let p = match self.pause { Some(v) => v; None => return false }
+  self.pause = None
+  if p.gave && p.list is Some(list) {
+    list.drop_reads()
+    list.made = None
+    list.known = None
+    // (read of `meta` under the same budget: one stopped says nothing of the tags)
+    list.tags_checked = false
+    list.tags_ready = false
+  }
+  p.gave
+}
+
+/// Whether the list being made is to stop here.
+pub fn RowsMemo::stops(self : RowsMemo) -> Bool {
+  match self.pause {
+    Some(p) => {
+      if !p.gave && (p.waits)() { p.gave = true }
+      p.gave
+    }
+    None => false
+  }
+}
+
+/// What a list that stopped answers. Nobody reads it: `pause_end` says it is none.
+pub fn RowsMemo::stopped[T](_self : RowsMemo) -> sql::SqlResult[T] {
+  sql::SqlResult::Err(shell::ShellError::{ message: "the list gave way" })
+}
+
+/// `read`'s statements of `db`, each given up where what the list gives way to comes while it runs. A read here must
+/// keep nothing of a statement that failed but in the list being made.
+pub fn RowsMemo::reading[T](self : RowsMemo, db : sql::Sql, read : () -> T) -> T {
+  match self.pause {
+    Some(p) => {
+      let (got, preempted) = db.giving_way(read)
+      if preempted { p.gave = true }
+      got
+    }
+    None => read()
+  }
+}
+
+/// Whether a list made since `pause_begin` stopped, asking nothing anew: what is whole by now stays so.
+pub fn RowsMemo::gave_way(self : RowsMemo) -> Bool {
+  match self.pause { Some(p) => p.gave; None => false }
+}
+
+/// `list` is the one being made from here on.
+fn RowsMemo::making(self : RowsMemo, list : ListReads) -> Unit {
+  match self.pause { Some(p) => p.list = Some(list); None => () }
+}
+
+/// The list projected last is whole: what stops after it leaves its reads as they are.
+pub fn RowsMemo::list_whole(self : RowsMemo) -> Unit {
+  match self.pause { Some(p) if !p.gave => p.list = None; _ => () }
+}

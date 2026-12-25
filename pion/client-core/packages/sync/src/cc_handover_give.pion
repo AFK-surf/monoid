@@ -290,6 +290,7 @@ fn HandoverGiving::approve(self : HandoverGiving) -> Unit {
       // (approved before, and taken since: signed in, nobody of theirs asked to be let in the lock by it)
       HandoverSaid::Used => self.answer(HandoverEnd::SignedInOnly)
       HandoverSaid::Gone | HandoverSaid::Cancelled => self.answer(HandoverEnd::Refused)
+      HandoverSaid::Refused("too_many_sessions") => self.answer(HandoverEnd::TooManySessions)
       HandoverSaid::Unauthorized | HandoverSaid::NotApprover | HandoverSaid::Refused(_) => self.answer(HandoverEnd::Fallback)
       HandoverSaid::Unanswered(why) => self.end(HandoverOutcome::Later(why))
     }

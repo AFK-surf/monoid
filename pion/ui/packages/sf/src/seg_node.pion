@@ -33,8 +33,9 @@ fn node_fitted(v : view::View, labels : Array[String], room : Double, base : Dou
 ///|
 /// Comma's segmented control (`ButtonGroup(variant="segmented")`): 8pt neutral track (`card2` light / `canvas` dark),
 /// 2pt pad, 6pt raised thumb (`raised` + `shadow-xs`) sliding on `comma_spring_unit()`, calm primary/muted ink.
-fn comma_segmented_node(parent : view::View, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit, pad : Double, gap : Double, widths : () -> Array[Double], height_by : () -> Double, text_size : () -> Double, said : String, render_item? : Option[(view::View, Int, () -> Bool) -> Unit], loc~ : String = "") -> view::View {
+fn comma_segmented_node(parent : view::View, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit, pad : Double, gap : Double, widths : () -> Array[Double], height_by : () -> Double, text_size : () -> Double, said : String, render_item? : Option[(view::View, Int, () -> Bool) -> Unit], on_side? : Bool, loc~ : String = "") -> view::View {
   let render_item = match render_item { Some(v) => v, None => Option::None }
+  let on_side = match on_side { Some(v) => v, None => false }
   let count = signals::untracked(labels).length()
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   comma_ui::segmented_control_node(parent, fn() { said }, chosen, choose, fn(i) { "\{i}" },
@@ -45,7 +46,13 @@ fn comma_segmented_node(parent : view::View, labels : () -> Array[String], chose
     track_radius=comma_control_corner,
     track_ground=fn() {
       let t = theme()
-      if t.dark { t.p.canvas } else { t.p.card2 }
+      // (on a sidebar's ground, which is as light as card2 and as dark as canvas: a step off it, so the track is seen)
+      match (on_side, t.dark) {
+        (true, true) => t.p.bg
+        (true, false) => t.p.chip
+        (false, true) => t.p.canvas
+        (false, false) => t.p.card2
+      }
     },
     on_view=fn(g) { made.v = Some(g) }, loc=loc, fn(g, rg, indicator) {
       g
@@ -280,9 +287,9 @@ pub fn SegThumb::new(owner : view::View, chosen : () -> Int) -> SegThumb {
 /// reader or its pick chooses (the caller says it chosen then: `chosen` follows it); `said` what a screen reader calls
 /// it. As wide as where it is laid out, its words at the system's size of words, in the language as it is, as those
 /// change. `labels()` says how many options there are once, as it is made: their words may change (another language),
-/// their number not.
+/// their number not. `on_side`: it stands on a sidebar's ground, its track a step off that.
 
-pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit, said? : String, thumb? : SegThumb, loc~ : String = "") -> view::View {
+pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit, said? : String, thumb? : SegThumb, on_side? : Bool, loc~ : String = "") -> view::View {
   let said = match said { Some(v) => v, None => "" }
 
   let labels_now = signals::computed(fn(_) { labels() }, loc="src/controls/seg_node.pion@ui")
@@ -355,7 +362,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
         let base = words_size().0
         let k = smaller()
         if k == 1.0 { base } else { node_sp_of(inner, node_sp(inner, base) * k) }
-      }, said, loc=loc)
+      }, said, on_side?=on_side, loc=loc)
     } else {
       glass::liquid_segmented_node(inner, labels, chosen, choose, drag=thumb.dd, glass_track=false, pad=seg_inset, gap=0.0, widths=item_widths, height_by=track_h, kind=.Radio, said=said, shown=fn() { !menu() }, render_item=fn(opt, idx, _is_chosen) {
         let idx_f = idx.to_double()

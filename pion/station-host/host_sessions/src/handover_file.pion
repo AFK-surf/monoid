@@ -1233,6 +1233,9 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       }
       None => { host_runtime::cancel(run.stop); (Some("station stopped"), TurnFailKind::Other) }
     }
+    // (over here: what its process was not said to have read waits again, a turn taken up having had it as delivered, its
+    // rows left for the next station, which gives it once that process is over: written_steers.pion `written_steers_left`)
+    match written_steers_back(db, key, run.turn, held=true) { Ok(_) => (); Err(err) => log_err("handover: messages not read not given back: " + err.message) }
     if owner.stopping.get(key) == Some(run.turn) {
       host_runtime::cancel(run.stop)
       let _ = told.remove(key)

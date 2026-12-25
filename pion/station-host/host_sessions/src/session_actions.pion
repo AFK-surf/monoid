@@ -481,7 +481,7 @@ fn stop_remote_connect_sessions(
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key)
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key) || resume_put_off(owner, key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -548,6 +548,7 @@ fn stop_remote_connect_sessions(
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
+      let _ = stop_put_off_resume(owner, key)
       match suspended_turn {
         Some(_) => {
           let _ = take_suspended_turn(owner, key)
@@ -732,7 +733,7 @@ fn stop_quietly(db : sql_db::Db, owner : TurnOwner, key : String, mark : (String
 // The turn `stop_for_switch_now` stopped, ended: the work goes on at once on the new run (GO_ON_AFTER_SWITCH), unless a message
 // waiting already started the next turn, or the chat was archived or handed over meanwhile.
 fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, unread~ : Bool = false) -> Unit {
-  if thread <= 0L || owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
+  if thread <= 0L || owner.active.contains(key) || begins_held(owner, key) || has_suspended_turn(owner, key) { return }
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return
@@ -747,7 +748,7 @@ fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owne
 // the new conversation, which reads it back (GO_ON_AFTER_AFRESH), unless a message waiting already started the next
 // turn, or the chat was archived or handed over meanwhile (`switched_go_on`; sessions_actors `afresh_go_on_k`).
 fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, unread~ : Bool = false) -> Unit {
-  if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
+  if owner.active.contains(key) || begins_held(owner, key) || has_suspended_turn(owner, key) { return }
   // (a turn a notice or a letter began has no thread of its own: gone on with in the one it is told in)
   let thread = afresh_thread(db, key, thread)
   if thread <= 0L { return }

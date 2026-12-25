@@ -270,9 +270,9 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     const late = await waitFor("t2's first turn", () => ran().find((t) => t.prompt.includes("SLOW")), 30_000);
     assert.equal(late.model, "claude-sonnet-4-5", "on medium");
     assert.ok(late.at - asked.at >= 3_500, `held till its deadline: ${late.at - asked.at} ms`);
+    assert.equal(asked.answeredAt, undefined, "let go at its deadline, before the answer came");
     asked.release();
     await waitFor("t2's late answer", () => asked.answeredAt, 10_000);
-    assert.ok(late.at < asked.answeredAt!, "let go at its deadline, before the answer came");
     await new Promise((r) => setTimeout(r, 500));
     const t2 = row("channel:c:cm:cmft:worker:t2");
     assert.equal(inbound("channel:c:cm:cmft:worker:t2"), 1, "a frame sent again is kept once");

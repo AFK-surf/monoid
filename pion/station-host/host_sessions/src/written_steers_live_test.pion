@@ -12,12 +12,12 @@ import "station_store"
 import "station_sys"
 
 // A runner whose agent writes down each line it reads, after `who`. `busy`: it reads nothing till `s.gate` is opened, as
-// one at work.
-fn wl_start(w : World, s : Stuck, who : String, busy : Bool, id : String) -> RunnerSocket {
+// one at work. `says`: a line it says before.
+fn wl_start(w : World, s : Stuck, who : String, busy : Bool, id : String, says~ : String = "") -> RunnerSocket {
   let _ = station_sys::unlink(s.data + "/agent")
   let (argv, options) = s.launch(false, id=Some(id))
   let said = s.data + "/agent"
-  argv[argv.length() - 1] = "echo $$ $$ > '" + said + ".new'; mv '" + said + ".new' '" + said + "'; " + (if busy { "read x < '" + s.gate + "'; " } else { "" }) + "while IFS= read -r l; do echo \"" + who + " $l\" >> '" + s.data + "/got'; done"
+  argv[argv.length() - 1] = "echo $$ $$ > '" + said + ".new'; mv '" + said + ".new' '" + said + "'; " + (if says != "" { "echo '" + says + "'; " } else { "" }) + (if busy { "read x < '" + s.gate + "'; " } else { "" }) + "while IFS= read -r l; do echo \"" + who + " $l\" >> '" + s.data + "/got'; done"
   let (child, outcome) = match runner_spawn_attach(w, "", s.runners, id, argv, options, host_runtime::CancelToken::new(), fn() -> Bool { true }) { Ok(r) => r; Err(e) => panic("spawn: " + e) }
   let link = match outcome { Attached(l) => l; _ => panic("not attached") }
   let _ = proc::child_wait(w, child)

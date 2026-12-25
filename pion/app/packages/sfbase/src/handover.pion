@@ -18,8 +18,9 @@ import "ui"
 
 ///|
 /// Whether this app hands an account over on `platform`. On in the test version alone, where a host can look at whose app
-/// the other is: macOS, Android, Windows. The released version stays off till the cloud stops still.fail's pushes as
-/// monoid registers for them: before that every message is told twice, once by each app.
+/// the other is: macOS, Android, Windows. The cloud keeps still.fail's pushes quiet where the same person has monoid, so
+/// nothing is told twice. The released version stays off till the test version was seen going through it whole on a real
+/// device of each of the three.
 pub fn handover_here(platform : Int, test_channel : Bool) -> Bool {
   test_channel && (platform == 0 || platform == 2 || platform == 3)
 }
@@ -425,6 +426,7 @@ pub fn handover_take_heard(src : Source) -> Unit {
         handover_run.asking.set(false)
         match r {
           Ok(a) if settings::text(Some(a), "end") == "fallback" => toast_later(sf::t("web-main.monoidHint.once"))
+          Ok(a) if settings::text(Some(a), "end") == "too_many_sessions" => toast_later(sf::t("web-main.monoidHint.tooManySessions"))
           Ok(_) => ()
           Err(why) => toast_later(error_words(why))
         }

@@ -148,7 +148,7 @@ fn pictures_in(waits : (String) -> Bool, urls : Array[String]) -> Bool {
 }
 
 ///|
-/// What the settings' list reads (sfpages' settings_parts_of: 小屏's settings page, the settings' sidebar on 中屏 and
+/// What the settings' list reads (sfpages' settings_rows_of: 小屏's settings page, the settings' sidebar on 中屏 and
 /// 大屏): the workspace, its stations' rows, its connects, its vaults, its accounts (its lock is every shell's).
 pub fn settings_list_asks(ws : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   let of = codec::Json::String(ws)
@@ -197,7 +197,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .Fonts => reads_of([("fonts", collections::ordered_map_new())])
     // (how its members' devices reach its stations, by the workspace's id as its view says it: sfpages workspace_page)
     // (how its members' devices reach its stations, by the workspace's id as its view says it: sfpages workspace_page)
-    .Workspace => {
+    .Workspace | .Members => {
       let view : (String, collections::OrderedMap[String, codec::Json]) = ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))
       OpenReads::{
         asks: [view],

@@ -100,6 +100,7 @@ fn stall(w : World, s : State, a : Child, t : Int64, step : String) -> Bool {
   save_stalls(s)
   s.stalls = []
   s.heal_retry_delay = doubled(s.times.heal_retry, s.stall_trips, heal_retry_cap(s))
+  s.healed_at = never
   let wait = stall_wait(s)
   let extra = ",\"cause\":\"stall\",\"stalls\":" + stall_limit.to_string() + ",\"step\":" + quote(step) + ",\"delayMs\":" + wait.to_string() + ",\"retryAtMs\":" + (clock_now_ms(w) + wait).to_string()
   trip(w, s, a, "station kept stalling: " + stall_limit.to_string() + " times within 30 minutes", [], extra)

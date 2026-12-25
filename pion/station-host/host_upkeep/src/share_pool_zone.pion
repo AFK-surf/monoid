@@ -51,9 +51,81 @@ fn pool_concrete(pool : base_codec::Json, lease : base_codec::Json) -> Array[(St
 
 // Whether `lease` lends to `station` of workspace `ws` now, as `pool_concrete` lists it, without listing the whole
 // workspace (index.ts `poolLends`).
+// A lease of a profile with a share selector lends only to a target the selector lends it to (`pool_selects`).
 fn Sharing::pool_lends(self : Sharing, lease : base_codec::Json, ws : String, station : String) -> Bool {
+  self.pool_lends_named_or_zone(lease, ws, station) && self.pool_selects(lease, ws, station)
+}
+
+fn Sharing::pool_lends_named_or_zone(self : Sharing, lease : base_codec::Json, ws : String, station : String) -> Bool {
   for t in pool_array(lease, "targets") { if !pool_is_zone(t) && jstr(t, "workspace") == ws && jstr(t, "station") == station { return true } }
   self.pool_zone_lends(lease, ws, station)
+}
+
+// Whether lease `lease`'s profile, where it has a share selector, is lent to `station` of `ws` by it: judged over
+// what that station said of its scheduling (labels, egress group) with its asks this run (`pool_heard_scheduling`), as
+// in its own workspace (share_selector.pion). Fails closed: a station that said none (one from before) or was not
+// heard from this run is not lent to.
+// A lease whose profile is not here lends to none.
+fn Sharing::pool_selects(self : Sharing, lease : base_codec::Json, ws : String, station : String) -> Bool {
+  self.pool_selects_by(profile_by_id_disk(self.data, jstr(lease, "profile_id")), ws, station)
+}
+
+// `pool_selects` with the lease's profile read (None: not here).
+fn Sharing::pool_selects_by(self : Sharing, p : Option[base_codec::Json], ws : String, station : String) -> Bool {
+  match p {
+    Some(p) if has_selector(p) => match self.sel.pool.get(pool_target_key(ws, station)) { Some(said) => share_selector_lends(p, said); None => false }
+    Some(_) => true
+    None => false
+  }
+}
+
+// Whether a target waits for its word on its scheduling before lease `lease`'s profile, shared by a selector, is told
+// it or told it is gone: not heard from this run (a restart forgets it), as a station of the workspace is.
+fn Sharing::pool_awaits(self : Sharing, lease : base_codec::Json, ws : String, station : String) -> Bool {
+  if self.sel.pool.contains(pool_target_key(ws, station)) { return false }
+  match profile_by_id_disk(self.data, jstr(lease, "profile_id")) { Some(p) => has_selector(p); None => false }
+}
+
+// `pool_concrete` of `lease` as it lends now: those its profile's selector does not lend to left out.
+fn Sharing::pool_concrete_selected(self : Sharing, lease : base_codec::Json) -> Array[(String, String)] { self.pool_selected_of(self.pool, lease) }
+
+// `pool_concrete` of `lease` in pool config `pool` (the one kept, or one about to be), as its profile's selector lends it.
+fn Sharing::pool_selected_of(self : Sharing, pool : base_codec::Json, lease : base_codec::Json) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let p = profile_by_id_disk(self.data, jstr(lease, "profile_id"))
+  for t in pool_concrete(pool, lease) { if self.pool_selects_by(p, t.0, t.1) { out.push(t) } }
+  out
+}
+
+// What a consumer says of its scheduling with an ask as workspace `as_ws` (`scheduling`: its labels and egress group,
+// null where it sets none; not said by one from before), kept for this run; a change brings what the pool lends it
+// in line at once: owed its `gone` of what it may have no longer, its `gone` no longer owed of what it may.
+fn Sharing::pool_heard_scheduling(self : Sharing, w : Option[World], peer : String, as_ws : String, request : base_codec::Json) -> Unit {
+  let key = pool_target_key(as_ws, peer)
+  let now = match base_codec::json_obj_get(obj_fields(request), "scheduling") { Some(s) => Some(scheduling_fields(s)); None => None }
+  let was = self.sel.pool.get(key)
+  let same = match (was, now) {
+    (Some(a), Some(b)) => base_codec::json_stringify(a) == base_codec::json_stringify(b)
+    (None, None) => true
+    _ => false
+  }
+  if same { return }
+  match now {
+    Some(s) => {
+      // (at most `POOL_HEARD_MOST` kept: one more forgets another, which is lent nothing until it asks again)
+      if was.is_none() && self.sel.pool.length() >= POOL_HEARD_MOST { let ks = self.sel.pool.keys(); if ks.length() > 0 { let _ = self.sel.pool.remove(ks[0]) } }
+      self.sel.pool.set(key, s)
+    }
+    None => { let _ = self.sel.pool.remove(key) }
+  }
+  if self.pool_role() != "pool" { return }
+  self.pool_withdraw(as_ws, peer, self.pool_had_by(as_ws, peer))
+  for l in self.pool_leases() {
+    let id = jstr(l, "share_id")
+    if self.pool_allows(id, as_ws, peer) { pool_unowe(self.pool, id, key) }
+  }
+  self.save_pool(w)
+  if !self.passing { self.pass(w) }
 }
 
 // Whether a whole workspace's target of `lease` lends to `station` of `ws` now (index.ts `poolZoneLends`): heard, its
@@ -404,7 +476,7 @@ fn Sharing::pool_settle_lent(self : Sharing) -> Unit {
     for key in had {
       match pool_target_of(key) {
         Some((ws, st)) => {
-          if lendable && self.pool_lends(l, ws, st) { continue }
+          if lendable && self.pool_lends_named_or_zone(l, ws, st) && (self.pool_selects(l, ws, st) || self.pool_awaits(l, ws, st)) { continue }
           pool_owe(self.pool, id, key)
           match base_codec::json_obj_get(pool_section(self.pool, "told"), id) { Some(Obj(t)) => remove_key(t, key); _ => () }
           self.drop_pool_slots(id, st, ws)

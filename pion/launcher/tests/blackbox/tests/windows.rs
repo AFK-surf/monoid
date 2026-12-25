@@ -1,13 +1,10 @@
 #![cfg(windows)]
 
-//! The no-Node tests run the launcher directly or through stillfail-station-w with a Rust stand-in for the Pion station.
-//! The Node tests cover the launcher run as Windows' scheduled task runs it (stillfail-station-w, its child stillfail-station), with the
-//! stand-in for the station's Node side (fixtures/main.js) on a real Node ($STILLFAIL_NODE, else `node` on PATH): an
-//! update whose release has another launcher, handed over to it (run_windows.rs `renew`) as the installer does it
-//! (install-windows.ts: the release moved aside, the new one put in its place, `handover` asked on the launcher's
-//! pipe). What these tests decide is the code's, not the machine's speed's: they wait for what the processes do.
+//! The launcher run directly, or as Windows' scheduled task runs it (stillfail-station-w, its child stillfail-station), with a
+//! Rust stand-in for the Pion station and no Node in the release. What these tests decide is the code's, not the
+//! machine's speed's: they wait for what the processes do.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -28,12 +25,7 @@ fn wrapper() -> String {
         .expect("STILLFAIL_LAUNCHER_TEST_BIN_W must be set to the stillfail-station-w binary")
 }
 
-fn node() -> String {
-    std::env::var("STILLFAIL_NODE").unwrap_or_else(|_| "node".to_string())
-}
-
-/// A test's directory: data, and a release (app) with the stand-in and the launchers built, `extra` bytes after the
-/// launcher's (another launcher to the one before it, as an update's).
+/// A test's directory: data, and a release (app).
 struct Station {
     dir: PathBuf,
     data: PathBuf,
@@ -41,24 +33,7 @@ struct Station {
     wrapper: Option<Child>,
 }
 
-fn release(app: &Path, extra: &[u8]) {
-    std::fs::create_dir_all(app.join("station")).unwrap();
-    std::fs::create_dir_all(app.join(IN_APP)).unwrap();
-    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/main.js"), app.join("station/main.js")).unwrap();
-    let mut launcher = std::fs::read(launcher()).unwrap();
-    // (bytes past a program's end are its own: another program to a hash, the same to Windows)
-    launcher.extend_from_slice(extra);
-    std::fs::write(app.join(IN_APP).join("stillfail-station.exe"), launcher).unwrap();
-    std::fs::copy(wrapper(), app.join(IN_APP).join("stillfail-station-w.exe")).unwrap();
-}
-
 impl Station {
-    fn new(name: &str) -> Station {
-        let station = Self::empty(name);
-        release(&station.app, b"");
-        station
-    }
-
     fn empty(name: &str) -> Station {
         let dir = std::env::temp_dir().join(format!("launcher-win-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -66,21 +41,6 @@ impl Station {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("config.json"), r#"{"http":{"port":0}}"#).unwrap();
         Station { dir, data, app, wrapper: None }
-    }
-
-    /// stillfail-station-w, as the scheduled task starts it.
-    fn start(&mut self) {
-        let child = Command::new(self.app.join(IN_APP).join("stillfail-station-w.exe"))
-            .args(["run", "--app", self.app.to_str().unwrap(), "--data", self.data.to_str().unwrap(), "--port", "0"])
-            .env("STILLFAIL_NODE", node())
-            .env_remove("STILLFAIL_STATION_ENGINE")
-            .env_remove("STILLFAIL_STATION_ENGINE_STRICT")
-            .env_remove("STILLFAIL_STATION_PION")
-            .env_remove("STILLFAIL_DATA")
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
-        self.wrapper = Some(child);
     }
 
     fn file(&self, rel: &str) -> String {
@@ -96,7 +56,7 @@ impl Station {
         let started = Instant::now();
         while !f(self) {
             if started.elapsed() > Duration::from_secs(120) {
-                panic!("{what}: not so\nstillfail.log:\n{}\nfake.log:\n{}", self.file("stillfail.log"), self.file("fake.log"));
+                panic!("{what}: not so\nstillfail.log:\n{}", self.file("stillfail.log"));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -110,14 +70,6 @@ impl Station {
     fn request(pid: u64, op: &str) -> std::io::Result<()> {
         let mut pipe = std::fs::OpenOptions::new().write(true).open(format!(r"\\.\pipe\stillfail-launcher-{pid}"))?;
         writeln!(pipe, "{{\"op\":\"{op}\"}}")
-    }
-
-    /// The launcher's own ports (`--launcher-ports` as Node was given them): the MCP endpoint's, the loopback port's.
-    fn ports(&self) -> (u16, u16) {
-        let log = self.file("fake.log");
-        let given = log.split_whitespace().skip_while(|w| *w != "--launcher-ports").nth(1).unwrap().to_string();
-        let mut ports = given.split(',').map(|p| p.parse::<u16>().unwrap());
-        (ports.next().unwrap(), ports.next().unwrap())
     }
 }
 
@@ -154,96 +106,6 @@ fn answer(port: u16) -> String {
 fn alive(pid: u64) -> bool {
     let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
-}
-
-#[test]
-fn an_update_with_another_launcher_hands_it_the_ports_the_node_and_the_lock_and_the_task_s_process_follows_it() {
-    let mut station = Station::new("renew");
-    station.start();
-    station.until("the station serving", |s| s.said().is_some_and(|j| j["version"] == "0.1.0"));
-    let first = station.said().unwrap()["pid"].as_u64().unwrap();
-    let (mcp, admin) = station.ports();
-    let node_before = answer(admin);
-    assert!(node_before.ends_with(" admin"), "{node_before}");
-
-    // The update, as install-windows.ts does it: the release moved aside (its launcher runs on from there), the new
-    // one in its place, with another launcher, and a Node that says another version.
-    std::fs::rename(&station.app, station.dir.join("app.old-1")).unwrap();
-    release(&station.app, b"another launcher");
-    std::fs::write(station.data.join("fake.conf"), "version=0.2.0\n").unwrap();
-    station.ask(first, "handover");
-
-    station.until("handed over through the release's launcher", |s| s.said().is_some_and(|j| j["version"] == "0.2.0"));
-    let said = station.said().unwrap();
-    let second = said["pid"].as_u64().unwrap();
-    assert_ne!(second, first, "another launcher: {said}");
-    assert_eq!(said["renewedFrom"].as_u64(), Some(first), "{said}");
-    // The same ports, now carried by the new launcher to the new Node.
-    let node_after = answer(admin);
-    assert_ne!(node_after, node_before);
-    assert!(answer(mcp).ends_with(" mcp"));
-    // The launcher before ended (RENEWED), the task's process following the new one.
-    station.until("the launcher before gone", |_| !alive(first));
-    let wrapper = station.wrapper.as_mut().unwrap();
-    assert!(wrapper.try_wait().unwrap().is_none(), "the task's process follows the new launcher");
-    // The data directory's lock is the new one's: another launcher on it is refused.
-    let held = Command::new(launcher())
-        .args(["run", "--app", station.app.to_str().unwrap(), "--data", station.data.to_str().unwrap(), "--port", "0"])
-        .env("STILLFAIL_NODE", node())
-        .env_remove("STILLFAIL_STATION_ENGINE")
-        .env_remove("STILLFAIL_STATION_ENGINE_STRICT")
-        .env_remove("STILLFAIL_STATION_PION")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert_eq!(held.code(), Some(3), "held by the new launcher");
-
-    // A stop asked of the new launcher: it ends 0, and the task's process with it.
-    station.ask(second, "stop");
-    let wrapper = station.wrapper.as_mut().unwrap();
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = wrapper.try_wait().unwrap() {
-            break status;
-        }
-        assert!(started.elapsed() < Duration::from_secs(120), "the task's process did not end\n{}", station.file("stillfail.log"));
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0), "{}", station.file("stillfail.log"));
-    let lines: Vec<String> = BufReader::new(station.file("stillfail.log").as_bytes()).lines().map_while(Result::ok).collect();
-    assert!(lines.iter().any(|l| l.contains("takes the place of launcher")), "{lines:?}");
-}
-
-#[test]
-fn under_a_task_s_process_that_does_not_follow_a_launcher_hands_over_as_before() {
-    let mut station = Station::new("norenew");
-    // (stillfail-station alone, as a stillfail-station-w from before runs it: not FOLLOWED)
-    let child = Command::new(station.app.join(IN_APP).join("stillfail-station.exe"))
-        .args(["run", "--app", station.app.to_str().unwrap(), "--data", station.data.to_str().unwrap(), "--port", "0"])
-        .env("STILLFAIL_NODE", node())
-        .env_remove("STILLFAIL_STATION_ENGINE")
-        .env_remove("STILLFAIL_STATION_ENGINE_STRICT")
-        .env_remove("STILLFAIL_STATION_PION")
-        .env_remove("STILLFAIL_LAUNCHER_FOLLOWED")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(std::fs::OpenOptions::new().create(true).append(true).open(station.data.join("stillfail.log")).unwrap())
-        .spawn()
-        .unwrap();
-    station.wrapper = Some(child);
-    station.until("the station serving", |s| s.said().is_some_and(|j| j["version"] == "0.1.0"));
-    let first = station.said().unwrap()["pid"].as_u64().unwrap();
-    std::fs::rename(&station.app, station.dir.join("app.old-1")).unwrap();
-    release(&station.app, b"another launcher");
-    std::fs::write(station.data.join("fake.conf"), "version=0.2.0\n").unwrap();
-    station.ask(first, "handover");
-    station.until("handed over", |s| s.said().is_some_and(|j| j["version"] == "0.2.0"));
-    let said = station.said().unwrap();
-    assert_eq!(said["pid"].as_u64(), Some(first), "the same launcher: {said}");
-    assert!(said.get("renewedFrom").is_none(), "{said}");
-    station.ask(first, "stop");
 }
 
 const BREAKER: &str = "run/engine-circuit-breaker.json";
@@ -387,6 +249,7 @@ impl Station {
         self.pion_release_with(build, b"");
     }
 
+    /// `extra`: bytes after the launcher's own, another launcher to a hash and the same to Windows, as an update's.
     fn pion_release_with(&self, build: u32, extra: &[u8]) {
         std::fs::create_dir_all(self.app.join("station")).unwrap();
         std::fs::create_dir_all(self.app.join(IN_APP)).unwrap();
@@ -609,6 +472,25 @@ fn windows_new_pion_that_exits_before_it_took_over_is_said_failed_and_the_releas
 }
 
 #[test]
+fn windows_a_release_put_back_with_another_launcher_is_left_to_that_one() {
+    let mut s = Station::empty("give-back");
+    s.pion_release(16817);
+    std::fs::write(s.data.join("exit-ready-16818"), "1").unwrap();
+    let pid = s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,rollback=3000");
+    s.await_pion_serving("the first release serving", pid, "0.1.16817");
+    s.pion_update(pid);
+    s.await_handoff_failed();
+    // The release before goes back, and its launcher is not the one running.
+    std::fs::rename(&s.app, s.dir.join("app.failed")).unwrap();
+    s.pion_release_with(16817, b"the launcher before");
+    // The scheduled task starts that one after a failure.
+    let status = s.wrapper.as_mut().unwrap().wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{}", s.file("stillfail.log"));
+    assert_eq!(s.file("starts"), "16817\n16818\n", "this launcher starts it no station");
+    assert!(s.file("stillfail.log").contains("the release has another launcher"), "{}", s.file("stillfail.log"));
+}
+
+#[test]
 fn windows_default_pion_dual_slot_fallback_without_node() {
     let mut s = Station::upgraded("dual-slot");
     let pid = s.start_pion();
@@ -654,6 +536,34 @@ fn windows_no_node_same_version_transient_recovery() {
         .map(|e| e["at"].as_u64().unwrap()).collect();
     assert!(trials.len() >= 2 && trials[1] >= trials[0] + failure["delayMs"].as_u64().unwrap() - 1, "{trials:?}");
     assert!(!s.data.join(BREAKER).try_exists().unwrap());
+    s.stop_pion();
+}
+
+// An older launcher's breaker fell back to Node, and config.json names Node too: this launcher waits as with `none`, tries
+// the same release again by itself, and serves.
+#[test]
+fn windows_a_breaker_latched_at_node_heals_itself() {
+    let mut s = Station::upgraded("old-node-record");
+    for build in [16817, 16818] {
+        std::fs::write(s.data.join(format!("crash-{build}")), "1").unwrap();
+    }
+    let wait = "backoff=10,backoff_max=20,stable=200,heal_backoff=60000,heal_backoff_max=60000,heal_retry=60000,heal_retry_max=60000";
+    s.start_pion_with_times(wait);
+    s.until("no engine available", |s| s.event("engine_self_heal_waiting").is_some());
+    s.stop_pion();
+    let mut record = s.json(BREAKER);
+    assert_eq!(record["fallbackEngine"], "none");
+    record["fallbackEngine"] = "node".into();
+    std::fs::write(s.data.join(BREAKER), record.to_string()).unwrap();
+    std::fs::write(s.data.join("config.json"), r#"{"http":{"port":0},"engine":"node"}"#).unwrap();
+    let starts = s.file("starts");
+    std::fs::remove_file(s.data.join("crash-16818")).unwrap();
+    let pid = s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,heal_backoff=60000,heal_backoff_max=60000,heal_retry=300");
+    s.until("the same release stable", |s| s.serving(pid, "0.1.16818") && s.event("engine_self_heal_recovered").is_some());
+    assert_eq!(s.events().iter().filter(|e| e["kind"] == "engine_self_heal_waiting").count(), 2, "it waited first");
+    assert_eq!(s.file("starts"), format!("{starts}16818\n"), "one try");
+    assert!(!s.data.join(BREAKER).try_exists().unwrap());
+    assert!(s.file("stillfail.log").contains("the setting that picks the station engine \"node\" no longer does anything; starting Pion"));
     s.stop_pion();
 }
 
