@@ -609,7 +609,7 @@ fn Sharing::came_home(self : Sharing, w : Option[World], share : String, from : 
 fn Sharing::link_home(self : Sharing, w : Option[World], p : base_codec::Json) -> Unit {
   if w.is_none() { return }
   let stopping = self.agy.stopping
-  let _ = link_profile_home(self.data,p,fn(said : String) -> Unit { sh_log(w,said) },stopped=fn() -> Bool { host_runtime::cancelled(stopping) })
+  let _ = link_profile_home(self.data,p,fn(said : String) -> Unit { sh_log(w,said) },stopped=fn() -> Bool { host_runtime::cancelled(stopping) }, waits=Some(stopping))
 }
 // The moves of a profile's host under way from here (`<data>/move/hosts-moving.json`, by profile): kept from before
 // the other is asked until all of it is done here, whatever the profile here is meanwhile, so that one stopped
