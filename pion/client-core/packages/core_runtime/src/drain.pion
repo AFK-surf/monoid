@@ -1176,8 +1176,15 @@ fn drain_slot_frame(
   if clean_archive_out is Some(out) && out.length() > 0 {
     out[0] = clean_archive
   }
-  if !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST {
+  let run_now = !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST
+  if run_now {
     let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first)
+  }
+  // (after the frame's own refreshes: a page they made said its count already. Left to the turn that comes at once after
+  // this one, so what they gave way to goes first; made here only down to what may wait)
+  if sess.core.take_letter_counts_moved() is Some(threads) {
+    refresh_later(sess, "chat", touched_threads=Some(threads))
+    if sess.refreshes.left() > FRAME_REFRESHES_MOST { let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first) }
   }
   if targets.length() > 0 { sess.core.end_focus_bindings() }
   true

@@ -17,20 +17,20 @@ fn member_overview_projection(viewer : host_mesh::Viewer, lang : String) -> Stri
   ]))
 }
 
-// Two streams may share a document but disagree on the baseline after a reconnect.
-// Share work for one pair only, and only for the duration of this publication.
-fn overview_change(changes : Map[String, Map[String, OverviewChange]], before : String, after : String, now : Option[Int64]) -> OverviewChange {
-  let previous = match changes.get(after) {
+// Two streams may share a document but disagree on the baseline after a reconnect. `view` is what the document is made
+// for (`member_overview_projection`): the document itself, long as it is, is not looked up by.
+fn OverviewCompare::change(self : OverviewCompare, view : String, before : String, after : String) -> OverviewChange {
+  let previous = match self.views.get(view) {
     Some(entries) => entries
     None => {
-      let entries : Map[String, OverviewChange] = Map::new()
-      changes.set(after, entries)
+      let entries : Array[(String, OverviewChange)] = []
+      self.views.set(view, entries)
       entries
     }
   }
-  match previous.get(before) { Some(change) => return change; None => () }
-  let change = if overview_stands(before, after, now) { OverviewChange::none(true) } else { compare_overview(before, after, now) }
-  previous.set(before, change)
+  for entry in previous { if entry.0 == before { return entry.1 } }
+  let change = self.compare(before, after)
+  previous.push((before, change))
   change
 }
 
@@ -340,6 +340,28 @@ fn batch_catalog_index(models : base_codec::Json, batch : Option[OverviewBatch])
     }
     None => None
   }
+}
+
+// Who makes the accounts' models and how much context each takes, the same for every viewer shown the same accounts
+// (`key`, `profiles_key`): hundreds of models looked up, so once for all of them.
+fn batch_model_facts(data : String, profiles : Array[base_codec::Json], key : String, batch : Option[OverviewBatch]) -> (base_codec::Json, base_codec::Json) {
+  match batch {
+    Some(b) => match b.model_facts.get(key) { Some(facts) => return facts; None => () }
+    None => ()
+  }
+  let makers = match batch_cold_catalog_models(data, batch) { Some(models) => catalog_model_makers_from(models, profiles, index=batch_catalog_index(models, batch)); None => base_codec::json_obj([]) }
+  let models = batch_catalog_models(data, batch)
+  let caps = catalog_context_caps_from(models, profiles, index=match models { Some(all) => batch_catalog_index(all, batch); None => None })
+  match batch { Some(b) => b.model_facts.set(key, (makers, caps)); None => () }
+  (makers, caps)
+}
+
+// The accounts of `key` as they are written, once for every viewer shown the same.
+fn OverviewBatch::table_of(self : OverviewBatch, key : String, profiles : Array[base_codec::Json]) -> String {
+  match self.tables.get(key) { Some(text) => return text; None => () }
+  let text = base_codec::json_stringify(base_codec::json_arr(profiles))
+  self.tables.set(key, text)
+  text
 }
 
 // The copies depend on the workspace and on whether the viewer manages it, never on who they are.

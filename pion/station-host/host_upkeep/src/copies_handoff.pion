@@ -36,17 +36,18 @@ pub fn CopiesHandle::newest_kept(self : CopiesHandle, data : String, plane : hos
   let held = if station == here { kept_held(kept_root(real_data(data)), ws, origin) } else {
     match place_held(plane, self.stop, ws, station, origin) { Ok(h) => h; Err(_) => return None }
   }
+  let by = Comparing::new(stopped=fn() -> Bool { self.stop.load() != 0 })
   let mut newest : Option[(Int64, Int64)] = None
   for g in held.gens {
     match g.head {
       Some(h) if h.gen == g.gen && h.origin == origin && h.workspace == ws => {
-        let mut whole = true
-        for b in h.batches { if !g.batches.contains(b) { whole = false } }
-        if whole { newest = Some((h.made, h.to)) }
+        if by.whole(h, g) { newest = Some((h.made, h.to)) }
       }
       _ => ()
     }
   }
+  // (the station stops: which is the newest whole one was not found out)
+  if by.over() { return None }
   newest
 }
 

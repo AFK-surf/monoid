@@ -48,6 +48,9 @@ pub struct QueuedRetry {
   pub codex_retried : Bool
   pub passive : Bool
   pub fresh : Bool
+  /// A person's 重试 of a turn given up on: had before what waited with that turn, which follows it in the same turn
+  /// (`start_kept_retry_k`). Any other gives way to what came since.
+  pub held : Bool
 }
 
 pub struct DeferredEnd {
@@ -283,6 +286,10 @@ pub struct Actor {
   pub mut recovery_deferred : Bool
   pub mut start_failures : Int
   pub mut failed_handed : String
+  // (what was held as its turn was given up on that may be at work still, `unanswered`: the messages, "" for none, and
+  // how many notices; none since more was said, or a turn took them, `hold_unanswered_k`)
+  pub mut held_handed : Option[String]
+  pub mut held_notices : Int
   pub mut paused_cap : Bool
   pub mut force_session_cap : Bool
   pub mut cap_wait_notified : Bool
@@ -864,6 +871,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         recovery_deferred: false,
         start_failures: 0,
         failed_handed: "",
+        held_handed: None,
+        held_notices: 0,
         paused_cap: false,
         force_session_cap: false,
         cap_wait_notified: false,
