@@ -5,24 +5,19 @@ import enStation from "../../../client/i18n/catalog/en/station.json" with { type
 import enRefused from "../../../client/i18n/catalog/en/station.refused.json" with { type: "json" };
 import type { NoticeArg, NoticeCode } from "../../../client/i18n/notice-code.ts";
 import { type Lang, Said, stationLang, tr } from "./i18n.ts";
+import { KEY, MAX_DEPTH, MAX_TEXT, NESTED, TOP, codesOf } from "../../test/support/ops/notice-code.ts";
 
 export type { NoticeArg, NoticeCode };
 
 /// (with what a request is refused, station.refused.json: a refusal's code is one too)
 const EN = { ...enStation, ...enRefused } as Record<string, string | Record<string, string>>;
-const placeholders = new Map<string, string[]>();
+const rules = codesOf(EN);
 
 /// The `{names}` the en words of `key` take, in their order (a plural's every form), each once.
-export function placeholdersOf(key: string): string[] {
-  let names = placeholders.get(key);
-  if (names === undefined) {
-    const value = EN[key];
-    const texts = value === undefined ? [] : typeof value === "string" ? [value] : Object.values(value);
-    names = [...new Set(texts.flatMap((s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]!)))];
-    placeholders.set(key, names);
-  }
-  return names;
-}
+export const placeholdersOf = (key: string): string[] => rules.placeholdersOf(key);
+
+/// Whether `v` is a code a client takes (test/support/ops/notice-code.ts), by the station catalog's en words.
+export const validCode = (v: unknown): v is NoticeCode => rules.validCode(v);
 
 /// The code of `key` with `args`: those its words name, in their order, the rest left out (a value given for one form
 /// and not another is never asked of a client).
@@ -88,48 +83,6 @@ export const quote = (said: string): string => unitsCut(said, MAX_TEXT);
 /// `Said` of no code's from before codes).
 export const reasonOf = (error: unknown): NoticeArg =>
   error instanceof Said && error.code !== null ? error.code : quote((error as Error)?.message ?? String(error));
-
-const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
-const MAX_TEXT = 4000;
-const MAX_LIST = 100;
-/// How many codes deep one may be (the code itself the first): the clients' rule (client/core-ts/src/notice-code.ts).
-const MAX_DEPTH = 4;
-const TOP = new Set(["key", "args", "failed", "restAt"]);
-const NESTED = new Set(["key", "args"]);
-
-/// Whether `v` is a code a client takes (client/i18n/notice-code.ts; Pion station_ops `valid_code` is the same rule; the
-/// core's `validCode` in client/core-ts/src/notice-code.ts is looser on `restAt`: stations take only a finite number,
-/// a core drops a bad one at render): its key the station catalog's, its values exactly the names its en
-/// words take (none: no `args`), each a string of at most 4,000 units, a finite number, a list of at most 100 such
-/// strings or a code by the same rule, at most four codes deep; `failed` (true) and `restAt` (a finite number: a client
-/// checks it against the text and drops it where it is not a place in it) only on the outermost. What another station or the
-/// program sends is taken only so; else it is words of no code.
-export function validCode(v: unknown, depth = 1): v is NoticeCode {
-  if (depth > MAX_DEPTH || v === null || typeof v !== "object" || Array.isArray(v)) return false;
-  const c = v as Record<string, unknown>;
-  if (typeof c.key !== "string" || !KEY.test(c.key) || EN[c.key] === undefined) return false;
-  const members = depth === 1 ? TOP : NESTED;
-  if (Object.keys(c).some((m) => !members.has(m))) return false;
-  if (c.failed !== undefined && c.failed !== true) return false;
-  if (c.restAt !== undefined && !(typeof c.restAt === "number" && Number.isFinite(c.restAt))) return false;
-  const names = placeholdersOf(c.key);
-  if (c.args === undefined) return names.length === 0;
-  if (c.args === null || typeof c.args !== "object" || Array.isArray(c.args)) return false;
-  const given = Object.keys(c.args);
-  if (given.length === 0 || given.length !== names.length || given.some((n) => !names.includes(n))) return false;
-  return given.every((n) => validArg((c.args as Record<string, unknown>)[n], depth + 1));
-}
-
-function validArg(v: unknown, depth: number): boolean {
-  if (typeof v === "string") return v.length <= MAX_TEXT;
-  if (typeof v === "number") return Number.isFinite(v);
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
-  if (Object.prototype.hasOwnProperty.call(v, "list")) {
-    const list = (v as { list: unknown }).list;
-    return Object.keys(v).length === 1 && Array.isArray(list) && list.length <= MAX_LIST && list.every((s) => typeof s === "string" && s.length <= MAX_TEXT);
-  }
-  return validCode(v, depth);
-}
 
 /// What a push keeps of a code and takes of one (the Pion station's `notice_for_push`, readops_chats `notices.pion`, has the
 /// same numbers): at most 280 UTF-16 units of a string value (one taken may be 4,000), the first 20 items of a list (100),

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { askTab } from "../../../station/src/browser/farview-agent.ts";
+import { askTab } from "../../../station/test/support/browser/farview-agent.ts";
 import { FarviewTabs } from "../../../station/src/browser/farview.ts";
 
 const [binary, archive] = process.argv.slice(2);
