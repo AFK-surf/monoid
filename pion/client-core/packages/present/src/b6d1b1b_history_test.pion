@@ -1,13 +1,20 @@
 import "base_codec"
 import "views"
 
+fn hv_json(v : core_bus::TypedHistoryView) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::History(v)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("invalid history view text")
+  }
+}
+
 fn stream_context() -> HistoryContext {
   HistoryContext::{
     threads: [], members: views::Members::none(), slack_users: [], bot_user_id: None, bot_name: "bot",
     slack_names: [], runtime: "claude", started: true, offset_min: 480,
     workspaces: [], now: Some(1770000000000.0), stations: [], chat_title: None,
     agy_text: None, turn_open: false, lang: "zh", brand: "still.fail",
-    md_of: fn(text : String) -> (base_codec::Json, String) { (base_codec::json_str(text), text) },
+    md_of: fn(text : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: base_codec::json_stringify(base_codec::json_str(text)) }, text) },
   }
 }
 
@@ -43,14 +50,14 @@ test "history-perf: live steps keep all shown items and a growing 600-entry hist
     let activity = base_codec::json_obj([("id", base_codec::json_str(i.to_string())), ("step", base_codec::json_str("tool")), ("tool", base_codec::json_str("Bash"))])
     let streamed = cj_with(cj_with(step, "steps", base_codec::json_arr([activity])), "usage", base_codec::json_obj([("modelCalls", base_codec::json_int(i + 1))]))
     let updated = present_history(streamed, cx, memo=Some(memo))
-    if !physical_equal(hw_arr(updated, "items"), hw_arr(original, "items")) || memo.made != first { panic("live steps rebuilt history") }
+    if !physical_equal(updated.items.items, original.items.items) || memo.made != first { panic("live steps rebuilt history") }
   }
   let plus_one = timeline.copy()
   plus_one.push(stream_entry(540))
   let appended = cj_with(live, "timeline", base_codec::json_arr(plus_one))
   let grown = present_history(appended, cx, memo=Some(memo))
-  let prior_items = hw_arr(original, "items")
-  let new_items = hw_arr(grown, "items")
+  let prior_items = original.items.items
+  let new_items = grown.items.items
   let mut reused = 0
   for i in 0..<prior_items.length() {
     if i < new_items.length() && physical_equal(prior_items[i], new_items[i]) { reused += 1 }
@@ -62,13 +69,13 @@ test "history-perf: live steps keep all shown items and a growing 600-entry hist
     timeline.push(stream_entry(541 + k * 2))
     let current = cj_with(live, "timeline", base_codec::json_arr(timeline))
     let kept = present_history(current, cx, memo=Some(memo))
-    if !base_codec::json_eq(kept, present_history(current, cx)) { panic("history differs at " + k.to_string()) }
+    if !base_codec::json_eq(hv_json(kept), hv_json(present_history(current, cx))) { panic("history differs at " + k.to_string()) }
     if memo.made - was > 3 { panic("unchanged items rendered at " + k.to_string()) }
   }
   let en = HistoryContext::{ ..cx, lang: "en" }
   let translated = present_history(appended, en, memo=Some(memo))
-  if !base_codec::json_eq(translated, present_history(appended, en)) { panic("translated history differs") }
-  if base_codec::json_eq(base_codec::json_arr(hw_arr(translated, "items")), base_codec::json_arr(new_items)) { panic("old language survived") }
+  if !base_codec::json_eq(hv_json(translated), hv_json(present_history(appended, en))) { panic("translated history differs") }
+  if base_codec::json_eq(base_codec::json_arr(hw_arr(hv_json(translated), "items")), base_codec::json_arr(hw_arr(hv_json(grown), "items"))) { panic("old language survived") }
 }
 
 test "history-perf: changing the page, day, members, station names and a Markdown reading gives the fresh history at every step" {
@@ -84,10 +91,10 @@ test "history-perf: changing the page, day, members, station names and a Markdow
     let cx = HistoryContext::{ ..base, now: Some(1770000000000.0 + (step / 13).to_double() * 86400000.0),
       stations: [("st", "Build " + (step / 15).to_string())],
       members: views::Members::of([base_codec::json_obj([("name", base_codec::json_str((step / 17).to_string()))])]),
-      md_of: fn(text : String) -> (base_codec::Json, String) { (base_codec::json_str(text + reading.to_string()), text) },
+      md_of: fn(text : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: base_codec::json_stringify(base_codec::json_str(text + reading.to_string())) }, text) },
     }
     let live = base_codec::json_obj([("first", base_codec::json_int(first)), ("timeline", base_codec::json_arr(timeline))])
-    if !base_codec::json_eq(present_history(live, cx, memo=Some(memo)), present_history(live, cx)) {
+    if !base_codec::json_eq(hv_json(present_history(live, cx, memo=Some(memo))), hv_json(present_history(live, cx))) {
       panic("history differs at " + step.to_string())
     }
   }
@@ -190,7 +197,7 @@ test "history-scan: TimelineScan scans only newly appended entries and matches u
     ])
     let cached_hist = present_history(live, make_cx(), memo=Some(memo))
     let plain_hist = present_history(live, make_cx())
-    if !base_codec::json_eq(cached_hist, plain_hist) {
+    if !base_codec::json_eq(hv_json(cached_hist), hv_json(plain_hist)) {
       panic("present_history mismatch at " + tag)
     }
     let base = history_activity_timeline(timeline, stations, "en", scan=Some(act_scan))

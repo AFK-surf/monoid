@@ -91,6 +91,10 @@ const execFileAsync = promisify(execFile);
 const q = (s: string) => s.replaceAll("'", "''");
 const psValue = (v: string | undefined) => (v === undefined || v === "" ? "$null" : `'${q(v)}'`);
 
+// First in a script a new PowerShell runs. Windows PowerShell finds the module of a cmdlet it has not loaded by reading
+// every module of the machine, unless a cache of them is there: 17-33 s on GitHub's Windows. By name it reads none.
+const loadCmdlets = "Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility";
+
 type PsResult = { status: number; stdout: string; stderr: string };
 
 async function runPs(
@@ -115,8 +119,7 @@ async function runPs(
   }
 }
 
-// One persistent PowerShell per executable avoids paying cold CLR and
-// Microsoft.PowerShell.Management module-load cost (~22-30 s on Windows ARM64) per test.
+// One persistent PowerShell per executable, so that its start is paid once and not per test.
 type SharedPsWorker = {
   dir: string;
   proc: ReturnType<typeof spawn>;
@@ -141,6 +144,7 @@ function getSharedWorker(exe: string): SharedPsWorker {
     "\ufeff" +
       [
         "$ErrorActionPreference = 'Stop'",
+        loadCmdlets,
         "while ($null -ne ($__job = [Console]::In.ReadLine())) {",
         "  if ($__job -eq 'EXIT') { break }",
         "  try { & $__job } catch { [Console]::Error.WriteLine($_.ToString()) }",
@@ -1469,7 +1473,7 @@ test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves n
         return `& {\n$data = '${q(data)}'\n$nodeDir = ${nodeDirExpr}\n$old = {}\n${fn}\nCleanupOld\n}`;
       });
       const psFile = join(root, "cleanup.ps1");
-      writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + each.join("\n") + "\n");
+      writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + loadCmdlets + "\n" + each.join("\n") + "\n");
       const env: Record<string, string> = { STILLFAIL_DATA: decoy };
       for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
         if (process.env[k]) env[k] = process.env[k]!;
@@ -1540,6 +1544,7 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
       "\ufeff" +
         [
           "$ErrorActionPreference = 'Stop'",
+          loadCmdlets,
           extractFn,
           expandFn,
           `if (-not (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/install.en.ps1' '${q(single)}')) { throw 'missing member' }`,

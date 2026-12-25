@@ -293,7 +293,7 @@ fn mkst_list(core : ClientCore, memo : views::RowsMemo) -> String {
     offline_text: None, reconnecting_text: None, running: 0,
   }
   match views::project_chats(core.db, OPS_WS, [brief], 9000L, memo, views::ViewerMarks::new("me@example.com"), window_limit=50, lang=core.lang) {
-    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Ok(j) => core_bus::chats_view_to_json(j)
     sql::SqlResult::Err(e) => panic("marks_kept_state_test: list: " + e.message)
   }
 }

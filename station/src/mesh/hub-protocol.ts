@@ -10,6 +10,9 @@
 // - `ask` / `fanout.ask`: requests answered now by stations online;
 // - `sleep.*` / `wake.*`: a serverless station sleeping without losing a message told it meanwhile.
 // Bytes (`BYTES`, mesh/bus.ts), files asked whole, screens, terminals and port forwards stay on iroh (mesh/peer.ts).
+import { hubHelloSignMessage } from "../../test/support/mesh/hub-hello.ts";
+
+export { HUB_MLDSA87_PUBLIC_KEY_BYTES, hubHelloSignMessage } from "../../test/support/mesh/hub-hello.ts";
 
 export const HUB_PROTOCOL = 1;
 /// The hub as the stations' sync sees it (mesh/hub-sync.ts): one more station of each workspace, whose id is no
@@ -41,16 +44,6 @@ export type KickReason = (typeof KICK_REASONS)[number];
 export const SLEEP_REJECT_REASONS = ["inbox_advanced", "ask_inflight", "epoch_mismatch"] as const;
 
 type Json = any;
-
-/// ML-DSA-87 (FIPS 204 / CNSA 2.0) raw public key and signature lengths in bytes.
-export const HUB_MLDSA87_PUBLIC_KEY_BYTES = 2592;
-export const HUB_MLDSA87_SIGNATURE_BYTES = 4627;
-
-/// Canonical UTF-8 string signed by a station's ML-DSA-87 key over the Hub's challenge nonce.
-export function hubHelloSignMessage(nonce: string, station: string, epoch: number, workspaces: string[]): string {
-  const ws = [...new Set(workspaces)].sort().join(",");
-  return `monoid-hub:v1:${nonce}:${station}:${epoch}:${ws}`;
-}
 
 /// Canonical UTF-8 string signed by a user client's ML-DSA-87 key over the Hub's challenge nonce (`epoch = 0`).
 export function hubClientHelloSignMessage(nonce: string, clientId: string, workspaces: string[]): string {

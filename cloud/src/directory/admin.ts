@@ -126,12 +126,9 @@ export class DirectoryAdmin {
 
   /** Each of `tables` made what another cloud's moveExport said, in one transaction (its rows taken out first); what
    * a table here does not have of a row's columns refuses the whole. How many rows each now has. */
-  moveImport(tables: Record<string, Row[]>): Record<string, number> {
-    this.#host.resetFixesMarked();
-    this.#host.resetDevicesSeen();
-    this.#lastKeptAt = null;
+  async moveImport(tables: Record<string, Row[]>): Promise<Record<string, number>> {
     const here = new Set(this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name as string));
-    return this.#db.ctx.storage.transactionSync(() => {
+    const counts = this.#db.ctx.storage.transactionSync(() => {
       const counts: Record<string, number> = {};
       for (const [table, rows] of Object.entries(tables)) {
         if (table === "lock_aside") continue;
@@ -148,6 +145,17 @@ export class DirectoryAdmin {
       if ("feedback" in tables) backfillFeedbackChatWorkspace(this.#db);
       return counts;
     });
+    this.#host.resetFixesMarked();
+    this.#host.resetDevicesSeen();
+    this.#host.resetRelays();
+    this.#host.resetLocks();
+    this.#operatorsSeen.clear();
+    this.#lastKeptAt = null;
+    const nextActivity = this.#db.one("SELECT MIN(expires) AS at FROM activity_push")?.at;
+    if (typeof nextActivity === "number") await this.#host.scheduleAlarm(nextActivity);
+    const nextOrgExpiry = this.#db.enterprise.earliestExpiry(this.#db);
+    if (typeof nextOrgExpiry === "number") await this.#host.scheduleExpiry(nextOrgExpiry);
+    return counts;
   }
 
   /** The accounts there are (moving each one's object: move.ts). */

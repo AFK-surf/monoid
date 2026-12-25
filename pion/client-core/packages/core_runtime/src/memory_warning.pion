@@ -1,7 +1,7 @@
 // The device short of memory (`client.memoryWarning`: iOS's memory warning, which the app hears on its system channel
 // as `memory_warning`): every account's slot lets go of what it keeps in memory only to read faster and makes again
 // as it is next asked, and the runtime gives its freed memory back to the system. Nothing kept is written or deleted,
-// no subscription's baseline is touched (`RuntimeSub`'s `last_typed`, `chats_memo`, `chat_memo` stay: they are what
+// no subscription's baseline is touched (`RuntimeSub`'s `last_typed_chat`, `chat_memo` stay: they are what
 // the next change is told against, and hold only what is on screen), and nothing the app shows changes.
 
 import "base_codec"

@@ -1212,6 +1212,9 @@ pub fn HubSleepState::answered(self : HubSleepState, let_sleep : Bool, idle_now 
 /// The connection lost: while draining, what the hub decided is not known (a later epoch is said at the next hello).
 /// Whether the epoch is to go up.
 pub fn HubSleepState::disconnected(self : HubSleepState) -> Bool {
+  if self.unknown {
+    return false
+  }
   match self.phase {
     HubSleepPhase::Draining => {
       self.unknown = true

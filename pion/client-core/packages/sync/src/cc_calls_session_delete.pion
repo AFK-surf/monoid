@@ -28,6 +28,19 @@ let SD_DEPTH_MOST : Int = 16
 /// How many sub-chats a plan holds at most across all stations (`NODES_MOST`).
 let SD_NODES_MOST : Int = 512
 
+let SD_INT_MAX : Int = 2147483647
+let SD_INT_MAX_F : Double = 2147483647.0
+
+fn sd_add(a : Int, b : Int) -> Int {
+  if b <= 0 {
+    a
+  } else if a >= SD_INT_MAX - b {
+    SD_INT_MAX
+  } else {
+    a + b
+  }
+}
+
 /// `session.deletePreview`, and `session.delete` with `cascade` (`core/calls.ts` `kind: "sessionDelete"`).
 fn is_session_delete_call(call_name : String, params : base_codec::Json) -> Bool {
   call_name == "session.deletePreview" || (call_name == "session.delete" && j_bool(params, "cascade"))
@@ -101,10 +114,15 @@ struct SdSplit {
   mut left : Int
 }
 
-/// A count a station said (`count`): a whole number above 0, else 0.
+/// A count a station said (`count`): a whole number above 0 (clamped to Int32 max), else 0.
 fn sd_count(v : Option[base_codec::Json]) -> Int {
   match v {
-    Some(base_codec::Json::Num(n, _)) => if n > 0.0 && n == n.floor() { n.to_int() } else { 0 }
+    Some(base_codec::Json::Num(n, _)) =>
+    if n.is_finite() && n > 0.0 && n == n.floor() {
+      if n >= SD_INT_MAX_F { SD_INT_MAX } else { n.to_int() }
+    } else {
+      0
+    }
     _ => 0
   }
 }
@@ -215,7 +233,7 @@ fn sd_targets_of(lang : String, params : base_codec::Json, ws : String) -> Resul
     }
     let hop : Option[Int] = match base_codec::json_get(g, "hop") {
       None | Some(base_codec::Json::Null) => None
-      Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n.floor() => Some(n.to_int())
+      Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= SD_INT_MAX_F && n == n.floor() => Some(n.to_int())
       _ => return Err(missing)
     }
     let keys : Array[base_codec::Json] = []
@@ -332,13 +350,13 @@ fn ClientCore::sd_hop(self : ClientCore, w : SdWalk, n : Int, asks : Array[(Stri
     return
   }
   if n > SD_HOPS_MOST {
-    for a in asks { w.truncated += a.1.length() }
+    for a in asks { w.truncated = sd_add(w.truncated, a.1.length()) }
     (w.then)(w)
     return
   }
   let remaining_nodes = SD_NODES_MOST - w.nodes
   if remaining_nodes <= 0 {
-    for a in asks { w.truncated += a.1.length() }
+    for a in asks { w.truncated = sd_add(w.truncated, a.1.length()) }
     (w.then)(w)
     return
   }
@@ -412,7 +430,7 @@ fn sd_consume_items(w : SdWalk, at : String, hop : Int, entries : Array[SdAskEnt
                 continue
               }
               if w.nodes >= SD_NODES_MOST {
-                w.truncated += 1
+                w.truncated = sd_add(w.truncated, 1)
                 continue
               }
               w.emitted.set(emit_key, true)
@@ -430,18 +448,18 @@ fn sd_consume_items(w : SdWalk, at : String, hop : Int, entries : Array[SdAskEnt
       if bucket.groups.get(at).is_none() { bucket.order.push(at) }
       bucket.groups.set(at, group)
     }
-    w.running += sd_count(base_codec::json_get(item, "runningCount"))
-    w.unarchived += sd_count(base_codec::json_get(item, "unarchivedCount"))
+    w.running = sd_add(w.running, sd_count(base_codec::json_get(item, "runningCount")))
+    w.unarchived = sd_add(w.unarchived, sd_count(base_codec::json_get(item, "unarchivedCount")))
     match base_codec::json_get(item, "protected") {
-      Some(kept) => w.protected += sd_count(base_codec::json_get(kept, "held")) + sd_count(base_codec::json_get(kept, "moving"))
+      Some(kept) => w.protected = sd_add(w.protected, sd_add(sd_count(base_codec::json_get(kept, "held")), sd_count(base_codec::json_get(kept, "moving"))))
       None => ()
     }
-    w.independent += sd_count(base_codec::json_get(item, "independentCount"))
-    let trunc_n = sd_count(base_codec::json_get(item, "truncatedCount")) + sd_count(base_codec::json_get(item, "truncated"))
+    w.independent = sd_add(w.independent, sd_count(base_codec::json_get(item, "independentCount")))
+    let trunc_n = sd_add(sd_count(base_codec::json_get(item, "truncatedCount")), sd_count(base_codec::json_get(item, "truncated")))
     if trunc_n > 0 {
-      w.truncated += trunc_n
+      w.truncated = sd_add(w.truncated, trunc_n)
     } else if j_bool(item, "truncated") {
-      w.truncated += 1
+      w.truncated = sd_add(w.truncated, 1)
     }
     match base_codec::json_get(item, "remote") {
       Some(base_codec::Json::Arr(rs)) => {
@@ -458,11 +476,11 @@ fn sd_consume_items(w : SdWalk, at : String, hop : Int, entries : Array[SdAskEnt
           }
           let raw_step = sd_count(base_codec::json_get(r, "depth"))
           let step = if raw_step > 0 { raw_step } else { 1 }
-          let next_depth = base_depth + step
-          if next_depth >= SD_DEPTH_MOST {
-            w.truncated += 1
+          if step >= SD_DEPTH_MOST - base_depth {
+            w.truncated = sd_add(w.truncated, 1)
             continue
           }
+          let next_depth = base_depth + step
           w.asked.set(ask_key, true)
           let mut placed = false
           for x in 0..<next.length() {
@@ -697,7 +715,6 @@ struct SdCascade {
 fn ClientCore::sd_cascade(self : ClientCore, id : Int64, station : String, key : String, targets : Array[SdGroup], kept_by_preview : Bool) -> Unit {
   let own : Array[base_codec::Json] = []
   let by_hop : Map[Int, Array[SdGroup]] = Map::new()
-  let mut max_hop = 0
   for g in targets {
     let h_opt = g.hop
     let is_root_hop = g.station == station && (match h_opt { None => true; Some(h) => h == 0 })
@@ -705,20 +722,21 @@ fn ClientCore::sd_cascade(self : ClientCore, id : Int64, station : String, key :
       for k in g.keys { own.push(k) }
     } else if g.keys.length() > 0 {
       let h = match h_opt { Some(x) if x > 0 => x; _ => 1 }
-      if h > max_hop { max_hop = h }
       let list = match by_hop.get(h) { Some(xs) => xs; None => [] }
       list.push(g)
       by_hop.set(h, list)
     }
   }
+  let hops = by_hop.keys()
+  hops.sort()
   let waves : Array[Array[SdGroup]] = []
-  let mut h = max_hop
-  while h >= 1 {
-    match by_hop.get(h) {
+  let mut i = hops.length()
+  while i > 0 {
+    i -= 1
+    match by_hop.get(hops[i]) {
       Some(xs) if xs.length() > 0 => waves.push(xs)
       _ => ()
     }
-    h -= 1
   }
   let c = SdCascade::{ id, station, key, own, waves, wave_idx: 0, kept_by_preview, left_in_wave: 0, deleted: 0, left: 0 }
   self.sd_cascade_next_wave(c)

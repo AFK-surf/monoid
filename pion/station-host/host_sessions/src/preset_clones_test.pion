@@ -44,6 +44,21 @@ fn pc_read_stdout_until_eof(w : World, child : proc::Child) -> String {
   sb.to_string()
 }
 
+/// The first pkt-line git sends, whole: its length word and its words may come in separate reads.
+fn pc_read_pkt_line(w : World, fd : Int) -> String {
+  let mut got = ""
+  let mut size = 4
+  while got.length() < size {
+    let part = tcp_read(w, fd, size - got.length())
+    if part == "" { panic("git closed before its whole pkt-line: " + got) }
+    got = got + part
+    if size == 4 && got.length() == 4 {
+      size = match parse_hex_int(got) { Some(n) if n > 4 => n; _ => panic("not a pkt-line: " + got) }
+    }
+  }
+  got
+}
+
 test "preset clones: shutdown stop kills active clone promptly and cleans temp without marking failed" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
@@ -72,7 +87,7 @@ test "preset clones: shutdown stop kills active clone promptly and cleans temp w
     }
     accepted_fd = tcp_accept(w, lfd)
     debug_assert(accepted_fd >= 0, "git clone should connect to local git:// listener")
-    let req = tcp_read(w, accepted_fd, 256)
+    let req = pc_read_pkt_line(w, accepted_fd)
     debug_assert(req.contains("git-upload-pack"), "expected git-upload-pack request: " + req)
     let temp = nodepath::join("/", [data + "/repos", CLONE_TEMP_PREFIX + clone_id])
     debug_assert(station_sys::lstat_raw(temp).is_some(), "temp clone directory should exist before stop")

@@ -548,8 +548,8 @@ pub fn ClientCore::cc_to(self : ClientCore, station : String, thread : Int) -> A
   for k in self.chat_cc {
     if k.starts_with(prefix) {
       match base_codec::parse_int64_str(k.slice(prefix.length(), k.length())) {
-        Some(n) => out.push(n.to_int())
-        None => ()
+        Some(n) if n >= 0L && n <= 2147483647L => out.push(n.to_int())
+        _ => ()
       }
     }
   }
@@ -610,12 +610,18 @@ fn ClientCore::call_chat_cc(self : ClientCore, id : Int64, params : base_codec::
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
+  let th = match p.get("thread") {
+    Some(base_codec::Json::Num(n, _)) if n <= 2147483647.0 => n.to_int()
+    _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "thread")]))))
+  }
+  let to = match p.get("to") {
+    Some(base_codec::Json::Num(n, _)) if n <= 2147483647.0 => n.to_int()
+    _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "to")]))))
+  }
   match self.write_refused(st) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  let th = match p.get("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
-  let to = match p.get("to") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
   self.set_cc(st, th, to, cw_param_true(p, "on"))
   Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
 }
@@ -642,7 +648,7 @@ fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station 
   let out : Array[base_codec::Json] = []
   for o in present::cj_arr(summary, "cc") {
     let to = match base_codec::json_get(o, "thread") {
-      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 { n.to_int() } else { continue }
+      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n == n.floor() && n <= 2147483647.0 { n.to_int() } else { continue }
       _ => continue
     }
     let surface = cc_text(o, "surface")

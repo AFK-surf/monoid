@@ -59,7 +59,6 @@ struct AdminLazyState {
 struct AdminPool {
   queue : Channel[AdminTask]
   held : AtomicInt
-  search_cache : Mutex[Map[String, (Int64, String)]]
   threads : Int
   most : Int
   lazy : Mutex[AdminLazyState]
@@ -69,7 +68,6 @@ fn AdminPool::new(threads : Int, most : Int) -> AdminPool {
   AdminPool::{
     queue: Channel::new(most),
     held: AtomicInt::new(0),
-    search_cache: Mutex::new(Map::new()),
     threads: threads,
     most: most,
     lazy: Mutex::new(AdminLazyState::{
@@ -159,7 +157,6 @@ fn AdminPool::run_worker(
 ) -> Unit {
   let queue = self.queue
   let held = self.held
-  let search_cache = self.search_cache
   let lazy = self.lazy
   let local_ctx = UiAskCtx::{
     data: ui_ctx.data,
@@ -218,7 +215,7 @@ fn AdminPool::run_worker(
         if host_runtime::cancelled(stop) {
           reply_admin_task_cancelled(task)
         } else {
-          run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, search_cache, read_conn, task)
+          run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, read_conn, task)
         }
         lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
         let _ = held.fetch_add(-1)
@@ -322,7 +319,6 @@ fn run_admin_task(
   ui_ctx : UiAskCtx,
   stop : host_runtime::CancelToken,
   make_owner : () -> host_upkeep::SessionMaintenance,
-  search_cache : Mutex[Map[String, (Int64, String)]],
   read_conn : host_upkeep::SearchReadConn,
   task : AdminTask,
 ) -> Unit {
@@ -444,7 +440,7 @@ fn run_admin_task(
       let _ = done.send(execute_profile_check(w, stop, data, id, assets=assets, share=share))
     }
     Search(req, done) => {
-      let _ = done.send(execute_search_http(w, data, stop, search_cache, read_conn, req))
+      let _ = done.send(execute_search_http(w, data, stop, read_conn, req))
     }
     Drive(viewer, action, params_imm, body_raw, done) => {
       let pmap : Map[String, String] = Map::new()
@@ -487,10 +483,6 @@ fn run_admin_task(
   }
 }
 
-fn search_cache_key(typist : String, query : String, viewer : host_upkeep::UpkeepViewer, limit : Int) -> String {
-  typist + "\n" + viewer.workspace + "\n" + viewer.home.to_string() + "\n" + query + "\n" + viewer.scopes.to_array().join(",") + "\n" + limit.to_string()
-}
-
 fn search_http_query_json(req : AdminSearchReq) -> String {
   let ks = req.kinds.to_array()
   let qfields : Array[(String, base_codec::Json)] = [
@@ -515,41 +507,32 @@ fn execute_search_http(
   w : World,
   data : String,
   stop : host_runtime::CancelToken,
-  search_cache : Mutex[Map[String, (Int64, String)]],
   read_conn : host_upkeep::SearchReadConn,
   req : AdminSearchReq,
+  run_search~ : Option[(sql_db::Db, String, String) -> Result[String, String]] = None,
 ) -> host_http::Reply {
-  let ks = req.kinds.to_array()
-  let only_files = req.has_kinds && ks.length() == 1 && ks[0] == "file"
-  let cache_key = search_cache_key(req.typist, req.query, req.viewer, req.limit)
-  let now = clock_now_ms(w)
-  if req.again && only_files && req.typist != "" {
-    let cached = search_cache.with_lock(fn(m) {
-      let cached = m.get(cache_key)
-      cached
-    })
-    match cached {
-      Some((ts, body)) if now - ts < 5000L => return host_http::Reply::{ status: 200, body: body }
-      _ => ()
-    }
-  }
+  // Forward typist and again straight into run_local_search so host_upkeep's config-keyed,
+  // bounded GLOBAL_FILE_SEARCH and GLOBAL_SEARCH_AGAIN_CACHE own all reuse.
   let raw = search_http_query_json(req)
   let source = if req.again { "admin_again" } else { "admin_typing" }
   let res = match read_conn.acquire(data + "/stillfail.db") {
     Ok(db) => {
-      let r = host_upkeep::run_local_search(
-        w,
-        db,
-        data,
-        stop,
-        req.viewer,
-        raw,
-        typing_seq=req.typing_seq,
-        source=source,
-        conn_verified=read_conn.is_verified(),
-        expected_file_id=read_conn.verified_file_id(),
-        read_conn=Some(read_conn),
-      )
+      let r = match run_search {
+        Some(f) => f(db, raw, source)
+        None => host_upkeep::run_local_search(
+          w,
+          db,
+          data,
+          stop,
+          req.viewer,
+          raw,
+          typing_seq=req.typing_seq,
+          source=source,
+          conn_verified=read_conn.is_verified(),
+          expected_file_id=read_conn.verified_file_id(),
+          read_conn=Some(read_conn),
+        )
+      }
       read_conn.after_search(r.is_ok())
       r
     }
@@ -559,14 +542,7 @@ fn execute_search_http(
     }
   }
   match res {
-    Ok(body) => {
-      if only_files && req.typist != "" {
-        search_cache.with_lock(fn(m) {
-          m.set(cache_key, (now, body))
-        })
-      }
-      host_http::Reply::{ status: 200, body: body }
-    }
+    Ok(body) => host_http::Reply::{ status: 200, body: body }
     Err(e) => parts_err(400, e)
   }
 }

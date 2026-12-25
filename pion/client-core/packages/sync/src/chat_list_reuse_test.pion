@@ -3,6 +3,7 @@
 // what it answers is always what a list made of nothing held answers.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -60,7 +61,7 @@ fn lr_read(
   failed : Map[String, Map[Int, String]] = Map::new(),
 ) -> String {
   match views::project_chats(db, "ws", [lr_brief()], 9000L, memo, marks, window_limit=rows, failed_sends=failed) {
-    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Ok(j) => core_bus::chats_view_to_json(j)
     sql::SqlResult::Err(e) => panic("chat list reuse: read: " + e.message)
   }
 }
@@ -252,22 +253,23 @@ test "chat list reuse: openers are named again on every read, the body made agai
   let marks = views::ViewerMarks::new("me@example.com")
   let name : Array[String] = ["First"]
   let named : Array[Int] = [0]
-  let openers = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let openers = fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] {
     named[0] += 1
     for i in 0..<rows.length() {
-      match base_codec::json_get(rows[i], "id") {
-        Some(base_codec::Json::Str(id)) if id == "c-45" => rows[i] = base_codec::json_obj([
-          ("id", base_codec::json_str(id)),
-          ("opener", base_codec::json_obj([("station", base_codec::json_str(LR_ST)), ("session", base_codec::json_str("c-1")), ("title", base_codec::json_str(name[0]))])),
-        ])
-        _ => ()
+      if rows[i].id == "c-45" {
+        rows[i] = core_bus::TypedChatItem::{
+          ..rows[i],
+          opener: Some(core_bus::TypedOpener::{
+            station: LR_ST, session: "c-1", title: name[0], archived: None, note: None, text: "", led: None,
+          }),
+        }
       }
     }
     rows
   }
   let read = fn(memo : views::RowsMemo) -> String {
     match views::project_chats(db, "ws", [lr_brief()], 9000L, memo, marks, window_limit=40, row_openers=Some(openers)) {
-      sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+      sql::SqlResult::Ok(j) => core_bus::chats_view_to_json(j)
       sql::SqlResult::Err(e) => panic("chat list reuse: read: " + e.message)
     }
   }

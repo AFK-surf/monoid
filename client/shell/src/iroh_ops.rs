@@ -29,6 +29,75 @@ fn dht() -> n0_mainline::DhtBuilder {
     dht
 }
 
+/// Normalized TLS handshake failure category from an iroh relay `last_error` chain.
+/// Classifies only TLS-stage resets and premature EOFs (`ConnectError::Tls`); TCP-stage errors
+/// such as `ConnectionRefused` (`ConnectError::Dial`) intentionally return `None`. Never returns
+/// raw error text (which may contain addresses).
+fn relay_error_kind(err: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(iroh_relay::client::ConnectError::Tls { source, .. }) =
+            e.downcast_ref::<iroh_relay::client::ConnectError>()
+        {
+            return match source.kind() {
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted => {
+                    Some("tls_reset")
+                }
+                std::io::ErrorKind::UnexpectedEof => Some("tls_eof"),
+                _ => None,
+            };
+        }
+        cur = e.source();
+    }
+    None
+}
+
+/// Per-relay TLS reset failure counter observed from `Endpoint::home_relay_status()`.
+/// Uses the `AnyError` pointer identity (`iroh` allocates a fresh `Arc<AnyError>` on each new
+/// failure and clears it while `Connecting`) so callers can count strictly NEW failures during
+/// a single wait without mistaking stale backoff errors for fresh resets.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RelayErrorTrack {
+    last_err_ptr: usize,
+    pub(crate) tls_reset_count: u64,
+    pub(crate) other_event_seq: u64,
+}
+
+fn observe_relay_statuses_locked(
+    map: &mut HashMap<String, RelayErrorTrack>,
+    statuses: &[iroh::endpoint::RelayStatus],
+) {
+    for s in statuses {
+        let key = s.url().to_string();
+        let entry = map.entry(key).or_default();
+        if s.is_connected() {
+            if entry.last_err_ptr != 0 {
+                entry.last_err_ptr = 0;
+                entry.other_event_seq += 1;
+            }
+            continue;
+        }
+        match s.last_error() {
+            Some(err) => {
+                let ptr = err as *const _ as usize;
+                if ptr != entry.last_err_ptr {
+                    entry.last_err_ptr = ptr;
+                    if relay_error_kind(err).is_some() {
+                        entry.tls_reset_count += 1;
+                    } else {
+                        entry.other_event_seq += 1;
+                    }
+                }
+            }
+            None => {
+                // Transitioned to `Connecting` (or initial `Disconnected { None }`): clear pointer
+                // so a subsequent error allocated at the same address still counts as a new attempt.
+                entry.last_err_ptr = 0;
+            }
+        }
+    }
+}
+
 /// The connections coming to an endpoint whose handshakes are done, as each finishes (`iroh.accept`), once one was
 /// first asked for.
 pub(crate) type Accepted = Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Connection>>>>;
@@ -77,6 +146,10 @@ pub(crate) struct Kept {
     pub(crate) accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The watches of its connections kept for the core (`keep_conn`), each letting its connection go once it closes.
     pub(crate) conns: Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>,
+    /// Per-relay TLS reset & non-TLS event counters fed by `home_relay_status()` watcher.
+    pub(crate) relay_errors: Arc<Mutex<HashMap<String, RelayErrorTrack>>>,
+    /// Background task watching `home_relay_status()` (holds no `Endpoint` clone; ends on `closing`).
+    pub(crate) relay_watch_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Kept {
@@ -97,6 +170,10 @@ impl Kept {
             task.abort();
         }
         let accepting = self.accept_task.lock().unwrap().take();
+        let relay_watch = self.relay_watch_task.lock().unwrap().take();
+        if let Some(task) = &relay_watch {
+            task.abort();
+        }
         // `endpoint.accept()` answers None from here, ending the accepting task, which ends its handshakes.
         endpoint.close().await;
         drop(endpoint);
@@ -104,6 +181,9 @@ impl Kept {
             dht.off();
         }
         if let Some(task) = accepting {
+            let _ = task.await;
+        }
+        if let Some(task) = relay_watch {
             let _ = task.await;
         }
         for task in keepers {
@@ -910,6 +990,33 @@ impl Inner {
         };
         let endpoint = bind_again_closed(bind_addr, || async { builder().map_err(|e| (false, e))?.bind().await.map_err(|e| (in_use(&e), err(e))) }).await?;
         forget_closed(&endpoint.bound_sockets());
+        {
+            let mut watcher = endpoint.home_relay_status();
+            let tracker = kept.relay_errors.clone();
+            let mut closing = kept.closing.subscribe();
+            {
+                let mut map = tracker.lock().unwrap();
+                let statuses = watcher.get();
+                observe_relay_statuses_locked(&mut map, &statuses);
+            }
+            let task = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = closing.wait_for(|c| *c) => break,
+                        res = watcher.updated() => match res {
+                            Ok(_) => {
+                                let mut map = tracker.lock().unwrap();
+                                let statuses = watcher.get();
+                                observe_relay_statuses_locked(&mut map, &statuses);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            });
+            *kept.relay_watch_task.lock().unwrap() = Some(task);
+        }
         Ok(Answer::json(json!({ "id": self.keep(Handle::Endpoint(endpoint, kept)) })))
     }
 
@@ -1416,7 +1523,36 @@ impl Inner {
                 Ok(chosen.map(|i| json!(if ways[i].is_relay() { "relay" } else { "direct" })).unwrap_or(Value::Null))
             }
             ("conn.via", Handle::Gone { .. }) => Ok(Value::Null),
-            ("iroh.relayStatus", Handle::Endpoint(e, _)) => Ok(Value::Array(e.home_relay_status().get().iter().map(|s| json!({ "url": s.url().to_string(), "connected": s.is_connected(), "access": s.access_url().to_string(), "conflict": s.same_endpoint_id_connected() })).collect())),
+            ("iroh.relayStatus", Handle::Endpoint(e, kept)) => {
+                let mut map = kept.relay_errors.lock().unwrap();
+                let statuses = e.home_relay_status().get();
+                observe_relay_statuses_locked(&mut map, &statuses);
+                Ok(Value::Array(
+                    statuses
+                        .iter()
+                        .map(|s| {
+                            let url_str = s.url().to_string();
+                            let track = map.get(&url_str).copied().unwrap_or_default();
+                            let mut obj = json!({
+                                "url": url_str,
+                                "connected": s.is_connected(),
+                                "access": s.access_url().to_string(),
+                                "conflict": s.same_endpoint_id_connected(),
+                                "tlsResetCount": track.tls_reset_count,
+                                "otherEventSeq": track.other_event_seq,
+                            });
+                            if !s.is_connected() {
+                                if let Some(kind) =
+                                    s.last_error().and_then(|err| relay_error_kind(err))
+                                {
+                                    obj["lastErrorKind"] = json!(kind);
+                                }
+                            }
+                            obj
+                        })
+                        .collect(),
+                ))
+            }
             ("conn.alpn", Handle::Conn(c)) => Ok(json!(hex::encode(c.alpn()))),
             ("conn.remoteId", Handle::Conn(c)) => Ok(json!(hex::encode(c.remote_id().as_bytes()))),
             ("conn.closeReason", Handle::Conn(c)) => Ok(c.close_reason().map(|e| close_info(&e)).unwrap_or(Value::Null)),

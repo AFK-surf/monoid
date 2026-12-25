@@ -94,9 +94,10 @@ test "密钥, at each width and with either hand, this device to be verified onc
     if !(t.find("去安全设置") is Option::None) { panic("assertion failed at vault_wbtest.mbt:85: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at vault_wbtest.mbt:87: " + at + ": " + faults.join(" | ")) }
-    (match tap_words(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    let (x, y) = (match words_middle(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.tap(x, y)
     t.frame()
-    (match tap_words(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.tap(x, y)
     t.run_for(ui::move_most_ms)
     if !(asked.length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:92: " + at) }
     if !(asked[0].1 == codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))) { panic("assert_eq failed at vault_wbtest.mbt:93: " + at) }

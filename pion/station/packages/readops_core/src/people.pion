@@ -582,6 +582,14 @@ pub fn Known::accounts(self : Known) -> Result[Accounts, ReadError] {
   }
 }
 
+/// The email `viewer`'s rows are said by (`Accounts::viewer`), without reading `account_emails` when `viewer.sub`
+/// does not name an account.
+pub fn Known::viewer_email(self : Known, viewer : base_codec::Json) -> Result[String, ReadError] {
+  let (email, sub) = viewer_email_and_sub(viewer)
+  if !names_account(sub) { return Ok(email) }
+  Ok(self.accounts()?.viewer(viewer))
+}
+
 /// `reference` as `Accounts::name` says it, of a row written at `at`; `session`: the one it is `created_by` of.
 pub fn Known::named(
   self : Known,

@@ -2,7 +2,7 @@ import { ulid } from "ulid";
 import { isAdmin, normalizeCode } from "../admin";
 import { clock, nowSeconds, type EmailProof, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
-import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
+import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceOrgRef, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
 import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import { readWorkspaceGarden } from "./garden";
@@ -697,23 +697,24 @@ export class DirectoryWorkspaces {
     this.#db.enterprise.checkWorkspaceWritable(id);
     if (!Array.isArray(input) || input.length > MAX_RELAYS) fail(400, "invalid_relays");
     const currentRelays = this.#db.relays(this.#host.meshRelays());
-    const ours = relayUrls(currentRelays).map(sameUrl);
+    // Include temporarily quarantined official relays so custom-relay updates never adopt them or drop their `ways_off` state.
+    const allOurs = allRelayUrls(currentRelays).map(sameUrl);
     const insecure = this.#db.env.PUBLIC_ORIGIN.startsWith("http:");
     const list: string[] = [];
     for (const raw of input as unknown[]) {
       const url = typeof raw === "string" && URL.canParse(raw.trim()) ? new URL(raw.trim()) : null;
       if (!url || !(url.protocol === "https:" || (insecure && url.protocol === "http:")) || url.username || url.password || url.search || url.hash) fail(400, "invalid_relay");
       const clean = url!.href.replace(/\/+$/, "");
-      if (!ours.includes(sameUrl(clean)) && !list.some((u) => sameUrl(u) === sameUrl(clean))) list.push(clean);
+      if (!allOurs.includes(sameUrl(clean)) && !list.some((u) => sameUrl(u) === sameUrl(clean))) list.push(clean);
     }
     // A relay of its own taken away is no longer among those turned off either; if none of its relays would stay on,
     // still.fail's come back on.
     const off = parseRelays(this.#db.one("SELECT ways_off FROM workspaces WHERE id = ?", id)?.ways_off);
     const ways = waysOf(currentRelays, list, []).map((w) => sameUrl(w.id));
-    const filtered = off.filter((o) => o === "ours" || ways.includes(sameUrl(o)));
+    const filtered = off.filter((o) => o === "ours" || allOurs.includes(sameUrl(o)) || ways.includes(sameUrl(o)));
     const kept = waysOf(currentRelays, list, filtered).some((w) => w.kind === "relay" && w.on)
       ? filtered
-      : filtered.filter((o) => o !== "ours" && !ours.includes(sameUrl(o)));
+      : filtered.filter((o) => o !== "ours" && !allOurs.includes(sameUrl(o)));
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("UPDATE workspaces SET relays = ? WHERE id = ?", list.length ? JSON.stringify(list) : null, id);
       this.#db.run("UPDATE workspaces SET ways_off = ?, ways_at = ?, ways_station = '' WHERE id = ?", kept.length ? JSON.stringify(kept) : null, clock.now(), id);
@@ -736,28 +737,46 @@ export class DirectoryWorkspaces {
     const own = parseRelays(row.relays);
     const nowOff = parseRelays(row.ways_off);
     const currentRelays = this.#db.relays(this.#host.meshRelays());
-    const ours = relayUrls(currentRelays).map(sameUrl);
+    const allOurs = allRelayUrls(currentRelays);
+    const isOurRelay = (u: string) => allOurs.some((o) => sameUrl(o) === sameUrl(u));
+    const valid = (o: string) => o === "ours" || isOurRelay(o) || own.some((u) => sameUrl(u) === sameUrl(o)) || (WAY_KINDS as readonly string[]).includes(o);
     let off: string[];
     if (way === "ours") {
-      off = nowOff.filter((o) => o !== "ours" && !ours.includes(sameUrl(o)));
+      off = nowOff.filter((o) => valid(o) && o !== "ours" && !isOurRelay(o));
       if (!on) off.push("ours");
     } else {
       const ways = waysOf(currentRelays, own, nowOff);
       const target = ways.find((w) => sameUrl(w.id) === sameUrl(way as string)) ?? fail(400, "invalid_way");
-      off = ways.filter((w) => (w === target ? !on : !w.on)).map((w) => w.id);
+      const targetIsOurs = target.kind === "relay" && !target.own && isOurRelay(target.id);
+      if (targetIsOurs && nowOff.includes("ours")) {
+        if (on) {
+          // Turning one official relay back on while `ours` is off expands `ours` onto the remaining official relays.
+          const rest = nowOff.filter((o) => valid(o) && o !== "ours" && !isOurRelay(o));
+          off = [...allOurs.filter((u) => sameUrl(u) !== sameUrl(target.id)), ...rest];
+        } else {
+          // Already covered by `ours`: preserve the sentinel so future official relays stay off too.
+          off = nowOff.filter((o) => valid(o) && !isOurRelay(o));
+        }
+      } else {
+        off = nowOff.filter((o) => valid(o) && sameUrl(o) !== sameUrl(target.id));
+        if (!on) off.push(target.id);
+      }
     }
     if (!waysOf(currentRelays, own, off).some((w) => w.kind === "relay" && w.on)) fail(409, "last_relay");
     this.#db.run("UPDATE workspaces SET ways_off = ?, ways_at = ?, ways_station = '' WHERE id = ?", off.length ? JSON.stringify(off) : null, clock.now(), id);
     return this.view(sub, id, this.changed(id, true));
   }
 
-  /** Fails unless the caller manages the workspace, or owns the named rig (before a picture it sends is kept: api.ts). */
+  /** Fails unless the caller manages the workspace, or owns the named rig, and any named station belongs to it (before a picture it sends is kept: api.ts). */
   manages(sub: string, id: string, station?: string): void {
     if (
       !MANAGERS.includes(this.#db.role(sub, id))
       && (!station || !this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?", station, id, sub))
     ) {
       fail(403, "forbidden");
+    }
+    if (station && !this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ?", station, id)) {
+      fail(404, "station_not_found");
     }
   }
 

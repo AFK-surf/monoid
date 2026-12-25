@@ -301,10 +301,7 @@ pub fn chats_more(src : Source, scope_ : String, filter : String) -> Int {
 /// How many rows list `q` of workspace `scope` has past those the core sent (its `more`).
 pub fn chats_more_query(src : Source, scope_ : String, q : ListQuery) -> Int {
   let (params, said) = chats_asked_said_query(scope_, q)
-  match settings::field(src.topic_said("chats", params, said).get().value, "more") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => 0
-  }
+  chats_more_of(src.topic_said("chats", params, said).get().value)
 }
 
 ///|
@@ -487,7 +484,7 @@ fn chats_read_work(v : codec::Json, was : Option[ChatsRead]) -> ChatsRead {
         Option::None => chats_typed_last.v
       })
       chats_typed_last.v = typed
-      chats_scale_seen.v = (snap.stations, snap.rows + snap.more)
+      chats_scale_seen.v = (snap.stations.length(), typed.length() + snap.more.unwrap_or(0L).to_int())
       return ChatsRead::{ view, read: [], typed, from_val: Some(v) }
     }
     Option::None => ()
@@ -1286,22 +1283,26 @@ pub fn stations_at_glance(src : Source, ws : String) -> (sf::GlyphCounts, String
 /// The stations at a glance as the topics say them now (stations_at_glance's getter).
 fn stations_at_glance_now(src : Source, ws : String) -> (sf::GlyphCounts, String) {
   let chats = chats_topic(src, ws)
-  let g = settings::field(chats.value, "glyph")
   let status = src.topic("status", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value
-  let asleep = settings::flag(g, "asleep")
-  let glyph : sf::GlyphCounts = sf::GlyphCounts::{
-    online: count(g, "online"),
-    dim: count(g, "dim"),
-    failing: count(g, "failing"),
-    working: count(g, "working"),
-    connecting: count(g, "connecting"),
-    asleep: asleep,
+  let empty_glyph = sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, connecting: 0, asleep: false }
+  let (glyph, label) = match chats.value {
+    Some(v) => match chats_typed_of(v) {
+      Some(s) => match s.glyph {
+        Some(g) => (sf::GlyphCounts::{ online: g.online.to_int(), dim: g.dim.to_int(), failing: g.failing.to_int(), working: g.working.to_int(), connecting: g.connecting.unwrap_or(0L).to_int(), asleep: g.asleep.unwrap_or(false) }, g.label)
+        None => (empty_glyph, "")
+      }
+      None => {
+        let g = settings::field(chats.value, "glyph")
+        (sf::GlyphCounts::{ online: count(g, "online"), dim: count(g, "dim"), failing: count(g, "failing"), working: count(g, "working"), connecting: count(g, "connecting"), asleep: settings::flag(g, "asleep") }, settings::text(g, "label"))
+      }
+    }
+    None => (empty_glyph, "")
   }
-  let said = if asleep && settings::text(status, "text") != "" { settings::text(status, "text") } else { settings::text(g, "label") }
-  let words = match settings::field(chats.value, "trouble") {
+  let said = if glyph.asleep && settings::text(status, "text") != "" { settings::text(status, "text") } else { label }
+  let words = match chats_trouble_of(chats.value) {
     _ if said == "" => ""
-    trouble if (match trouble { Some(codec::Json::Object(_)) => true, _ => false }) => sf::t("android-chat.home.stations.trouble", args=[("said", said), ("trouble", settings::text(trouble, "text"))])
-    _ => sf::t("android-chat.home.stations", args=[("said", said)])
+    Some((t, _)) => sf::t("android-chat.home.stations.trouble", args=[("said", said), ("trouble", t)])
+    None => sf::t("android-chat.home.stations", args=[("said", said)])
   }
   (glyph, words)
 }

@@ -1182,3 +1182,26 @@ test "a chat taken into a folder keeps its place there though another chat's row
   gp_must(fr_order(core, "b").starts_with("X,"), "X first in b as its rows come")
   gp_must(fr_changing(core) == 0, "X settled: " + fr_changing(core).to_string())
 }
+
+test "restoreOrder indices above 32-bit Int::MAX keep strict ascending order in folder_order_filed_all" {
+  let rows = [fr_chat("A", "a", 1), fr_chat("B", "a", 2), fr_chat("C", "a", 3)]
+  let (core, _) = ok_core(effect::Runtime::new(), rows)
+  let mk = fn(id : String, idx : Int64) -> Option[views::RestoreOrder] {
+    views::restore_order_of(base_codec::json_obj([
+      ("key", fr_s(fr_k(id))),
+      ("index", base_codec::json_int64(idx)),
+    ]))
+  }
+  let ra = mk("A", 1L)
+  let rb = mk("B", 2147483648L)
+  let rc = mk("C", 2147483649L)
+  gp_must(ra.is_some() && rb.is_some() && rc.is_some(), "all restoreOrder entries parsed")
+  // Pass C (2147483649) before B (2147483648) before A (1): if 32-bit truncation wraps or saturates,
+  // stable insertion sort either places B/C before A or fails to swap C behind B.
+  let _ = core.folder_order_filed_all(OPS_WS, [
+    FolderMoved::{ station: DL_ST, thread: 3, project: "a", prev_project: "b", restore: rc },
+    FolderMoved::{ station: DL_ST, thread: 2, project: "a", prev_project: "b", restore: rb },
+    FolderMoved::{ station: DL_ST, thread: 1, project: "a", prev_project: "b", restore: ra },
+  ])
+  gp_must(fr_order(core, "a") == "C,B,A", "expected A->B->C insertion at first yielding C,B,A, got: " + fr_order(core, "a"))
+}

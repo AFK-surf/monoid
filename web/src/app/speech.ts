@@ -158,7 +158,12 @@ export class SpeechInput {
   #native(open: Open, locale: string): void {
     const Rec = recognitionOf();
     if (Rec === null) return this.#end(open, { event: "error", code: "unavailable", message: "" });
-    const rec = new Rec();
+    let rec: Recognition;
+    try {
+      rec = new Rec();
+    } catch {
+      return this.#end(open, { event: "error", code: "unavailable", message: "" });
+    }
     open.rec = rec;
     rec.continuous = true;
     rec.interimResults = true;
@@ -206,8 +211,12 @@ export class SpeechInput {
     if (open === null || open.ended) return;
     if (open.rec !== null && commit) {
       open.committing = true;
-      open.rec.stop();
-      return;
+      try {
+        open.rec.stop();
+        return;
+      } catch {
+        // (not started yet or already ended: finish now so voice input does not wedge)
+      }
     }
     this.#end(open, { event: "ended" });
   }
@@ -217,9 +226,20 @@ export class SpeechInput {
     const open = this.#open;
     this.#open = null;
     if (open === null) return;
-    open.stream?.getTracks().forEach((t) => t.stop());
-    void open.ctx?.close().catch(() => undefined);
+    open.stream?.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {
+        // (already stopped)
+      }
+    });
+    try {
+      void open.ctx?.close()?.catch(() => undefined);
+    } catch {
+      // (already closed)
+    }
     if (open.rec !== null) {
+      open.rec.onstart = null;
       open.rec.onresult = null;
       open.rec.onerror = null;
       open.rec.onend = null;

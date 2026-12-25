@@ -1,6 +1,7 @@
 // The declared window and count reads of chat-reads.ts, kept by their arguments.
 // Only committed changes of the columns each reads invalidate its result.
 import "base_codec"
+import "core_bus"
 import "store"
 import "sql"
 import "i18n"
@@ -19,7 +20,7 @@ struct MemoEntry {
   meta_fp : String
   raw_json : String
   db_unread : Option[Int]
-  row : base_codec::Json
+  row : core_bus::TypedChatItem
   pinned_at : Option[Int64]
   created_at : Int64
   last_active : Int64
@@ -42,7 +43,7 @@ struct ListReads {
   mut slim : Map[String, Int] // (its body's filed chats that are stubs: `filed_rows.pion`)
   mut arc_threads : Array[String]
   mut arc_sessions : Array[String]
-  mut body : Option[base_codec::Json]
+  mut body : Option[core_bus::TypedChatsView]
   mut moves : base_codec::Json
   mut expires : Int64
   mut group_by_project : Bool
@@ -86,7 +87,7 @@ struct ListReads {
   /// window's (`open_extra`), put in a group (`open_injected`), the rows a group shown does not show (`open_hidden`).
   mut open_extra : Bool
   mut open_injected : Bool
-  mut open_hidden : Array[base_codec::Json]
+  mut open_hidden : Array[core_bus::TypedChatItem]
   mut open_read : Option[OpenRead]
   slack_users : Map[String, Array[String]]
   /// What `body` was made of, for a list asked again with no rows told (`ListMade`).
@@ -1180,9 +1181,9 @@ fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindo
   sql::SqlResult::Ok(())
 }
 
-fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String], out_working : Array[String], members : Int = 0) -> base_codec::Json {
+fn list_with_header(body : core_bus::TypedChatsView, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String], out_working : Array[String], members : Int = 0) -> core_bus::TypedChatsView {
   // Station states & glyph summary
-  let station_states : Array[base_codec::Json] = []
+  let station_states : Array[core_bus::TypedStationState] = []
   let mut online_n = 0
   let mut dim_n = 0
   let mut working_n = 0
@@ -1191,50 +1192,56 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
     let st = stations[i]
     let working = list.counts.get(st.address).unwrap_or((0, 0)).1 > 0
     if working { out_working.push(st.address) }
-    let sf : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st.address))]
     if !st.online {
       dim_n += 1
       let off_txt = match st.offline_text {
         Some(t) => t
         None => i18n::tr(lang, "core-views.station.offline", args=[("name", st.name)])
       }
-      sf.push(("offline", base_codec::json_str(off_txt)))
-      if st.updating || st.late {
-        sf.push((if st.updating { "updating" } else { "late" }, base_codec::json_bool(true)))
-      }
+      station_states.push(core_bus::TypedStationState::{
+        station: st.address,
+        folders: None,
+        offline: Some(off_txt),
+        updating: if st.updating { Some(true) } else { None },
+        late: if !st.updating && st.late { Some(true) } else { None },
+        reconnecting: None,
+      })
     } else {
       online_n += 1
-      push_opt_str(sf, "reconnecting", st.reconnecting_text)
       if working { working_n += 1 }
       running_n += st.running
+      station_states.push(core_bus::TypedStationState::{
+        station: st.address,
+        folders: None,
+        offline: None,
+        updating: None,
+        late: None,
+        reconnecting: st.reconnecting_text,
+      })
     }
-    station_states.push(base_codec::json_obj(sf))
   }
 
-  let glyph = base_codec::json_obj([
-    ("online", base_codec::json_int(online_n)),
-    ("dim", base_codec::json_int(dim_n)),
-    ("failing", base_codec::json_int(0)),
-    ("working", base_codec::json_int(working_n)),
-    ("running", base_codec::json_int(running_n)),
-    ("summary", base_codec::json_str(i18n::tr(lang, "core-logic.looks.online", args=[("n", online_n.to_string())]))),
-    ("label", base_codec::json_str(if running_n > 0 { i18n::tr(lang, "core-views.station.running_agents", args=[("n", running_n.to_string())]) } else { i18n::tr(lang, "core-logic.looks.none_running") })),
-  ])
-
-  let view_fields = match body { base_codec::Json::Obj(fs) => fs.copy(); _ => [] }
-  // (how many people the scope has, where its workspace's members are known: `#chatsOf`'s `members`)
-  if members > 0 {
-    view_fields.push(("members", base_codec::json_int(members)))
+  let glyph = core_bus::TypedStationsGlyph::{
+    online: online_n.to_int64(),
+    dim: dim_n.to_int64(),
+    connecting: None,
+    failing: 0L,
+    working: working_n.to_int64(),
+    asleep: None,
+    summary: i18n::tr(lang, "core-logic.looks.online", args=[("n", online_n.to_string())]),
+    label: if running_n > 0 { i18n::tr(lang, "core-views.station.running_agents", args=[("n", running_n.to_string())]) } else { i18n::tr(lang, "core-logic.looks.none_running") },
+    running: Some(running_n.to_int64()),
+    now: None,
+    unit: None,
   }
-  view_fields.push(("leading", base_codec::json_str("agents")))
-  view_fields.push(("stations",base_codec::json_arr(station_states)))
-  view_fields.push(("glyph",glyph))
-  // (while what changed since the device was last with the stations is still being brought: `#chatsOf`'s `syncing`)
-  match syncing {
-    Some(s) => view_fields.push(("syncing", base_codec::json_str(s)))
-    None => ()
+  core_bus::TypedChatsView::{
+    ..body,
+    members: if members > 0 { Some(members.to_int64()) } else { body.members },
+    leading: Some("agents"),
+    stations: core_bus::Rows::of(station_states),
+    glyph: Some(glyph),
+    syncing: match syncing { Some(s) => Some(s); None => body.syncing },
   }
-  base_codec::json_obj(view_fields)
 }
 
 fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, day : Int64) -> String {

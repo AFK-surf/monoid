@@ -34,15 +34,13 @@ struct RuntimeSub {
   // what it was asked with (`have`, `from`) while its first value has not gone yet (it went `Waiting`), taken as
   // that value goes (`store.ts` `#have` / `#from` till `#first`); let go of by a refusal, a boundary or a switch
   mut asked : Option[(Option[String], Option[Int64])]
-  // where its values go typed (`bus_out.pion` `typed_sub`): each row as last read, by its key, with the JSON it was
-  // read of (`core_bus::typed_chats_from_base`), and the view that went last (none where the app holds no value of it)
-  mut chats_memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)]
-  mut last_typed : Option[core_bus::TypedChatsView]
-  // the same of a `chat`'s messages (`core_bus::typed_chat_from_base`), each by its seq and what it was sent as
+  // where a `chat`'s values go typed (`bus_out.pion` `typed_sub`): each message by its seq and what it was sent as
   mut chat_memo : core_bus::ChatMemo
   mut last_typed_chat : Option[core_bus::TypedChatView]
   // what went last of a topic made as a struct (`core_bus::is_view_topic`)
   mut last_view : Option[core_bus::TypedView]
+  // last typed view materialized into `last_val` for off-bus `wire_delta_view` topics
+  mut wire_from : Option[core_bus::TypedView]
 }
 
 struct DesiredMeshStation {
@@ -485,6 +483,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   for sub in sess.runtime_subs.all() {
     sub.last_val = None
     sub.last_view = None
+    sub.wire_from = None
     if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
     sub.kept_token = None
     sub.last_err = None

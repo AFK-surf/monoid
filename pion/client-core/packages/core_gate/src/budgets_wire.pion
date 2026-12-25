@@ -1,6 +1,7 @@
 // Wire limits cover the complete UTF-8 frame. The shared account grows throughout
 // the outline, changelog, live and chat scenarios.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -251,8 +252,14 @@ fn budget_view_work(args : base_codec::Json, sess : BudgetDb) -> Result[Array[ba
   let topic = match protocol::parse_topic(j_get(args, "topic")) { Some(t) => t; None => return Err("invalid topic") }
   let own = core.own_topic_host()
   let host = sync::TopicHost::{ now_ms: j_i64(args, "now"), utc_offset_min: 0, lang: own.lang, viewer_email: own.viewer_email, is_online: own.is_online }
+  let mut prev_pair : Option[(core_bus::TypedView, base_codec::Json)] = None
   let project = fn(keys : Option[Array[(String, String)]]) -> base_codec::Json {
     match core.answer_chats_topic(1L, topic, host, changed_keys=keys) {
+      Some(protocol::CoreEvent::View(_, view)) => {
+        let j = protocol::view_as_json_from(prev_pair, view)
+        prev_pair = Some((view, j))
+        j
+      }
       Some(protocol::CoreEvent::Value(_, value, _)) => value
       _ => base_codec::Json::Null
     }

@@ -2,6 +2,13 @@
 // (pion/app/scripts/ios-product-test.sh).
 #import "share_said.h"
 
+// A provider can supply a compatible JPEG under the original photo's HEIC name.
+BOOL mb_share_needs_jpeg_name(NSString *name, UTType *encoded) {
+  if (![encoded isEqual:UTTypeJPEG]) return NO;
+  NSString *ext = name.pathExtension.lowercaseString;
+  return [ext isEqualToString:@"heic"] || [ext isEqualToString:@"heif"];
+}
+
 void mb_share_load_file(NSItemProvider *p, void (^loaded)(NSURL *, UTType *, NSError *)) {
   // A file representation of public.file-url or public.url holds the address as text. Take the
   // provider's first document representation instead, while its temporary copy still exists.

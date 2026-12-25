@@ -512,7 +512,13 @@ pub fn feishu_user_info(
   }
   let parsed = feishu_check_json_response(st, resp, "Feishu user lookup")?
   let d = base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null())
-  Ok(base_codec::json_get(d, "user").unwrap_or(base_codec::json_null()))
+  let user = base_codec::json_get(d, "user").unwrap_or(base_codec::json_null())
+  let union_id = j_str(user, "union_id").trim()
+  let tenant_key = feishu_tenant_of(connect_id)
+  if union_id != "" && tenant_key != "" {
+    let _ = feishu_unions_note(data, cfg.feishu_domain, tenant_key, open_id, union_id, now_ms=clock_now_ms(w))
+  }
+  Ok(user)
 }
 
 /// Looks up a Feishu chat by `chat_id` (`GET /open-apis/im/v1/chats/:id`).

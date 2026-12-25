@@ -126,10 +126,10 @@ fn w190_read_grouped(
 ) -> base_codec::Json {
   let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: true }
   let pg = views::group_paging_of("", None, rows_map, expand_all=expand_all, folder_order=folder_order)
-  w190_ok(
+  stv_chats_json(w190_ok(
     views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=limit, filter=filter, paging=Some(pg), lang="en"),
     "project_chats grouped",
-  )
+  ))
 }
 
 fn w190_count_sql(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
@@ -611,15 +611,15 @@ test "w190 warm MemoEntry with 20 active asked rows reuses all rows and tracks a
   let memo = views::RowsMemo::new()
   let ans_none = w190_ans_fn([])
 
-  let v0 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_none), "warm")
+  let v0 = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_none), "warm"))
   w190_must(w190_count_wait_rows(v0) == 20, "20 waiting rows initially")
 
   // Force bypass of body_again by toggling pin on plain0; all 20 asking rows must hit warm kept_entries.
   marks.set_pin("ws/st0", "plain0", Some(1795400002000L))
   memo.reset_counters()
   let at = sh.ran.length()
-  let v1 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_none), "refresh")
-  let cold1 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=30, lang="en", answered=ans_none), "cold1")
+  let v1 = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_none), "refresh"))
+  let cold1 = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=30, lang="en", answered=ans_none), "cold1"))
   w190_must(base_codec::json_stringify(v1) == base_codec::json_stringify(cold1), "warm asking refresh matches cold")
   w190_must(memo.rows_reused == 20 && memo.rows_made == 1 && memo.json_reads == 0,
     "expected 20 reused (all asking) + 1 made (plain0), got reused=" + memo.rows_reused.to_string() + " made=" + memo.rows_made.to_string() + " json=" + memo.json_reads.to_string())
@@ -628,7 +628,7 @@ test "w190 warm MemoEntry with 20 active asked rows reuses all rows and tracks a
   // Verify list.asking remained intact: answering thread 105 must invalidate body_again immediately.
   memo.reset_counters()
   let ans_105 = w190_ans_fn([105])
-  let v2 = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_105), "answered 105")
+  let v2 = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_105), "answered 105"))
   w190_must(w190_count_wait_rows(v2) == 19, "list.asking caught thread 105 answer, wait rows=" + w190_count_wait_rows(v2).to_string())
   sh.dispose()
 }
@@ -645,8 +645,8 @@ test "w190 warm asking rows single decision.answer rebuilds 1 row with zero payl
   memo.reset_counters()
   let at = sh.ran.length()
   let ans_one = w190_ans_fn([107])
-  let got = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_one), "answer 107")
-  let cold = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=30, lang="en", answered=ans_one), "cold")
+  let got = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans_one), "answer 107"))
+  let cold = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=30, lang="en", answered=ans_one), "cold"))
   w190_must(base_codec::json_stringify(got) == base_codec::json_stringify(cold), "single answer parity")
   w190_must(w190_count_wait_rows(got) == 19, "19 wait rows left")
   w190_must(memo.rows_reused == 20 && memo.rows_made == 1 && memo.json_reads == 0,
@@ -662,15 +662,15 @@ test "w190 optimistic decision.answer rollback fails closed and restores origina
   let marks = views::ViewerMarks::new("lin@example.com")
   let memo = views::RowsMemo::new()
 
-  let initial = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "initial")
+  let initial = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "initial"))
   w190_must(w190_count_wait_rows(initial) == 4, "4 cards initially")
 
-  let answered_v = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([101])), "optimistic answer")
+  let answered_v = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([101])), "optimistic answer"))
   w190_must(w190_count_wait_rows(answered_v) == 3, "3 cards after optimistic answer")
 
   // Optimistic answer rejected / rolled back: answered returns false again.
-  let rolled_v = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "rollback")
-  let cold_v = w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "cold")
+  let rolled_v = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "rollback"))
+  let cold_v = stv_chats_json(w190_ok(views::project_chats(db, "ws", stations, 1795400001000L, views::RowsMemo::new(), marks, window_limit=10, lang="en", answered=w190_ans_fn([])), "cold"))
   w190_must(w190_count_wait_rows(rolled_v) == 4, "card restored after rollback")
   w190_must(base_codec::json_stringify(rolled_v) == base_codec::json_stringify(initial), "matches initial byte-for-byte")
   w190_must(base_codec::json_stringify(rolled_v) == base_codec::json_stringify(cold_v), "matches cold byte-for-byte")
@@ -897,7 +897,7 @@ fn w190b_run_grouped_archive(arm : String, scenario : String, per_group : Int, l
   let read = fn() -> String {
     let pg = views::group_paging_of("", None, rows_map)
     match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=limit, filter=filter, paging=Some(pg), lang="en") {
-      sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+      sql::SqlResult::Ok(v) => core_bus::chats_view_to_json(v)
       sql::SqlResult::Err(e) => panic("w190b read: " + e.message)
     }
   }
@@ -962,7 +962,7 @@ test "w190 bench real sqlite (W190_BENCH=1)" {
     for i in 0..<20 {
       marks.set_pin("ws/st0", "plain0", Some(1795400002000L + i.to_int64()))
       let out = match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans) {
-        sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+        sql::SqlResult::Ok(v) => core_bus::chats_view_to_json(v)
         sql::SqlResult::Err(e) => panic("w190b c step: " + e.message)
       }
       let (h1, b1) = w190b_fnv_feed(h, out)
@@ -1003,7 +1003,7 @@ test "w190 bench real sqlite (W190_BENCH=1)" {
       let sql0 = sh.ran.length()
       let t0 = clock_monotonic_us()
       let out = match views::project_chats(db, "ws", stations, 1795400001000L, memo, marks, window_limit=30, lang="en", answered=ans1) {
-        sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+        sql::SqlResult::Ok(v) => core_bus::chats_view_to_json(v)
         sql::SqlResult::Err(e) => panic("w190b d ans: " + e.message)
       }
       total_us += clock_monotonic_us() - t0

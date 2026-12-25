@@ -949,6 +949,42 @@ test "screen and job links use Core routes and stop requires a second key" {
   require(stop.length() == 1 && stop[0] is SurfaceEffect::Call("job.stop", _), "confirmed stop did not reach Core")
 }
 
+fn finished_job_log() -> JobLog {
+  let log = JobLog::new("example/station-a", "build", "Build", "")
+  let lines : Array[codec::Json] = []
+  for n in 1..<81 {
+    let run = obj([("text", str("output-" + n.to_string()))])
+    lines.push(obj([("n", num(n)), ("runs", codec::Json::Array([run]))]))
+  }
+  log.receive(obj([("state", str("done")), ("lines", codec::Json::Array(lines))]))
+  log
+}
+
+test "pausing a job log keeps the visible output after following the tail" {
+  say(tui_words::Lang::En)
+  let log = finished_job_log()
+  log.handle(press(102), 24) |> ignore
+  let paused = scene_roundtrip(Surface::Log(log), 100, 24)
+  require(paused.contains("Paused") && paused.contains("output-61") && paused.contains("output-80"), "pause moved off the tail")
+  log.handle(press(57354), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-42"), "Page Up did not start at the paused page")
+  log.handle(press(102), 24) |> ignore
+  log.handle(press(102), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-80"), "pause restored an old page")
+}
+
+test "job log navigation starts at the visible row after a resize" {
+  say(tui_words::Lang::En)
+  let log = finished_job_log()
+  log.handle(press(57357), 10) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-61"), "the resized page missed the tail")
+  log.handle(press(57352), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-60"), "the first Up did not move")
+  log.handle(press(57357), 10) |> ignore
+  log.handle(press(57354), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-42"), "Page Up started at the old height")
+}
+
 test "safe mode submits the exact six digits and rechecks device ownership" {
   say(tui_words::Lang::En)
   let settings = Settings::new(Route::Security, test_context(140, 42).settings)
@@ -975,6 +1011,41 @@ test "safe mode submits the exact six digits and rechecks device ownership" {
     "{\"members\":[{\"you\":false,\"sub\":\"other\",\"groups\":[{\"devices\":[{\"id\":\"phone\",\"nameText\":\"Other phone\",\"removable\":true}]}]}]}"
   )) |> ignore
   require(settings.handle(press(121), 140, 42).is_empty(), "device removal survived a change in ownership")
+}
+
+test "safe mode accepts typed pairing digits, backspace, and ctrl-u clear" {
+  say(tui_words::Lang::En)
+  let settings = Settings::new(Route::Security, test_context(140, 42).settings)
+  settings.receive("lock", decode(
+    "{\"me\":{\"waiting\":true,\"pair\":{\"state\":\"code\"}},\"members\":[]}"
+  )) |> ignore
+  // Type digits one key at a time, including a rejected non-digit and a corrected typo via Backspace.
+  for code in [48, 49, 97, 50, 51, 57, 127, 52, 53] {
+    settings.handle(press(code), 140, 42) |> ignore
+  }
+  require(settings.pair_code == "012345", "typed pair code did not keep edits: " + settings.pair_code)
+  // A 7th digit is ignored, Backspace trims from 6 to 5, and Ctrl+U clears the field.
+  settings.handle(press(54), 140, 42) |> ignore
+  require(settings.pair_code == "012345", "typed pair code exceeded six digits")
+  settings.handle(press(127), 140, 42) |> ignore
+  require(settings.pair_code == "01234", "backspace did not shorten six-digit code")
+  settings.handle(input::Event::Key(117, 4, 1), 140, 42) |> ignore
+  require(settings.pair_code == "", "ctrl-u did not clear pair code")
+  // Partial entry cannot submit. Retyping all six digits submits the exact code.
+  for code in [48, 49, 50] {
+    settings.handle(press(code), 140, 42) |> ignore
+  }
+  require(settings.handle(press(13), 140, 42).is_empty(), "short pair code submitted")
+  for code in [51, 52, 53] {
+    settings.handle(press(code), 140, 42) |> ignore
+  }
+  require(!scene_roundtrip(Surface::Configuration(settings), 140, 42).contains("012345"), "typed pair code was painted in clear text")
+  let effects = settings.handle(press(13), 140, 42)
+  require(effects.length() == 1, "typed pair code did not submit")
+  match effects[0] {
+    SurfaceEffect::Call("lock.pairCode", args) => require(field(args, "code") == "012345", "typed pairing lost a leading zero")
+    _ => panic("wrong safe mode operation")
+  }
 }
 
 test "exact integers survive without a decimal text round trip" {

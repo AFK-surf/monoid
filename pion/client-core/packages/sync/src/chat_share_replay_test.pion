@@ -25,7 +25,7 @@ test "chat-shared replay keeps one SQLite row and sends no second list delta" {
   let stations = core.confirmed_station_briefs("ws")
   let read = fn(memo : views::RowsMemo) -> base_codec::Json {
     match views::project_chats(core.db, "ws", stations, rt.now(), memo, core.viewer_marks, changed_keys=Some([(TS_ST, "c-beta")])) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => stv_chats_json(j)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }

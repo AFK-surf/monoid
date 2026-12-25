@@ -5,9 +5,11 @@ const SPEED = [50e3, 100e3, 250e3, 500e3, 1e6, 2e6, 5e6, 10e6, 25e6, 50e6, 100e6
 export const MAX_VALID_FRAME_MS = 60_000;
 const MAX_CLOCK_JUMP_MS = 3_600_000;
 const MAX_BACK_MS = 30_500;
+// Preserve stored bucket indices. Wake samples in the 30–45s bucket can only reach MAX_BACK_MS.
+const BACK_LATENCY = [...SYNC_LATENCY.filter((ms) => ms < MAX_BACK_MS), MAX_BACK_MS, Infinity];
 export const HISTOGRAMS = {
   first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, interaction: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
-  first_page_ready: SYNC_LATENCY, back_contact: SYNC_LATENCY, station_open: SYNC_LATENCY,
+  first_page_ready: SYNC_LATENCY, back_contact: BACK_LATENCY, station_open: SYNC_LATENCY,
   look_warm: SYNC_LATENCY, look_cold: SYNC_LATENCY, link_connect: SYNC_LATENCY, link_catch: SYNC_LATENCY,
   push_delivery: SYNC_LATENCY, push_bring: SYNC_LATENCY,
 };
@@ -399,7 +401,7 @@ export function extractClientMetrics(
             for (const row of [dimension("network", network, false), dimension("platform", platform, false), dimension("version", version, false)]) {
               row.sync_n = sum(row.sync_n ?? 0, 1);
               if (unreached) row.sync_fail = sum(row.sync_fail ?? 0, 1);
-              if (validOpened !== undefined) observe(row.sync ??= [], SYNC_LATENCY, validOpened);
+              if (validOpened !== undefined) observe(row.sync ??= [], HISTOGRAMS.back_contact, validOpened);
             }
             break;
           }

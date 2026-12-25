@@ -318,12 +318,18 @@ fn Catalog::flush_bundles(self : Catalog, at : Int64,
       }
       _ => ()
     }
-    if !use_precheck {
+    if use_precheck {
+      self.last_stats.precheck = "hit"
+      self.last_stats.scan_a_ms = 0L
+    } else {
+      self.last_stats.precheck = if archive_releases.is_some() { "miss" } else { "none" }
+      let t_scan0 = clock_monotonic_us() / 1000L
       self.scan("a:",fn(k,v) {
         let m = self.manifest(k,v)?
         for ref in catalog_refs(m) { let _ = self.released.remove(ref) }
         Ok(())
       })?
+      self.last_stats.scan_a_ms = clock_monotonic_us() / 1000L - t_scan0
     }
     let packs : Map[String,Bool] = Map::new()
     let groups : Map[String,Array[String]] = Map::new()

@@ -1867,3 +1867,230 @@ fn iroh_standby_remove_all_relays_and_reinsert_connects_relay_only() {
     runtime.block_on(relay_b.shutdown()).unwrap();
     runtime.block_on(relay_a.shutdown()).unwrap();
 }
+
+/// Real local TCP sockets: fake relay that accepts TCP, reads TLS ClientHello, and immediately
+/// sends TCP RST (`set_linger(Some(0))`), fake relay that cleanly closes after ClientHello (EOF),
+/// closed TCP port (`ConnectionRefused`), and a healthy loopback relay.
+#[test]
+fn iroh_relay_status_classifies_tls_reset_and_eof_without_leaking_addr() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let spawn_fake_tls_relay = |rst: bool| -> (String, Arc<AtomicBool>, Arc<AtomicUsize>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop_t = stop.clone();
+        let hits_t = hits.clone();
+        let addr = runtime.block_on(async move {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    if stop_t.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(accepted) = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await else {
+                        continue;
+                    };
+                    let Ok((mut stream, _)) = accepted else { break };
+                    let hits_c = hits_t.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        if let Ok(Ok(mut total)) =
+                            tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await
+                        {
+                            // TLS record 0x16 (Handshake), version 0x03 (TLS 1.x ClientHello).
+                            // Drain the full record (PQ ClientHello > 512 B) so clean FIN does not
+                            // leave unread bytes in the kernel recv buffer (which would emit RST).
+                            if total >= 5 && buf[0] == 0x16 && buf[1] == 0x03 {
+                                hits_c.fetch_add(1, Ordering::Relaxed);
+                                let target = (5 + usize::from(u16::from_be_bytes([buf[3], buf[4]])))
+                                    .min(buf.len());
+                                while total < target {
+                                    match tokio::time::timeout(
+                                        Duration::from_millis(200),
+                                        stream.read(&mut buf[total..]),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(m)) if m > 0 => total += m,
+                                        _ => break,
+                                    }
+                                }
+                            }
+                        }
+                        if rst {
+                            #[allow(deprecated)]
+                            let _ = stream.set_linger(Some(Duration::ZERO));
+                            drop(stream);
+                        } else {
+                            let _ = stream.shutdown().await;
+                            let mut drain = [0u8; 64];
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(200),
+                                stream.read(&mut drain),
+                            )
+                            .await;
+                            drop(stream);
+                        }
+                    });
+                }
+            });
+            addr
+        });
+        (format!("https://{addr}/"), stop, hits)
+    };
+
+    let (rst_url, rst_stop, rst_hits) = spawn_fake_tls_relay(true);
+    let (eof_url, eof_stop, eof_hits) = spawn_fake_tls_relay(false);
+    let closed_addr = runtime.block_on(async {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        l.local_addr().unwrap()
+    });
+    let refused_url = format!("https://{closed_addr}/");
+
+    let mut native = Native::start();
+    let mut bind_one = |seed: u8, url: &str| {
+        native
+            .call_bytes(
+                "iroh.bind",
+                json!({ "relayOnly": true, "relayUrls": [url], "alpns": [], "dht": false }),
+                &[seed; 32],
+            )
+            .unwrap()
+            .0["id"]
+            .as_u64()
+            .unwrap()
+    };
+
+    let ep_rst = bind_one(0x91, &rst_url);
+    let ep_eof = bind_one(0x92, &eof_url);
+    let ep_refused = bind_one(0x93, &refused_url);
+
+    let poll_kind = |native: &Native, ep: u64, want: &str| -> (Value, Duration) {
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(5);
+        loop {
+            let status = native.call_sync("iroh.relayStatus", json!({ "id": ep })).unwrap();
+            if let Some(arr) = status.as_array() {
+                if let Some(item) = arr.first() {
+                    if item.get("lastErrorKind").and_then(Value::as_str) == Some(want) {
+                        return (item.clone(), started.elapsed());
+                    }
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for lastErrorKind={want}, last={status:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let (rst_item, _rst_detect) = poll_kind(&native, ep_rst, "tls_reset");
+    assert!(rst_hits.load(Ordering::Relaxed) >= 1, "fake relay must have received TLS ClientHello");
+    assert_eq!(rst_item.get("connected").and_then(Value::as_bool), Some(false));
+    assert!(rst_item.get("lastError").is_none(), "must not expose raw lastError text");
+    let first_rst_count = rst_item
+        .get("tlsResetCount")
+        .and_then(Value::as_u64)
+        .expect("tlsResetCount must be reported");
+    assert!(first_rst_count >= 1, "expected tlsResetCount >= 1, got {first_rst_count}");
+
+    // Verify tlsResetCount monotonically increases on subsequent real retries so callers can
+    // distinguish fresh resets during a wait from a stale pre-wait error in long backoff.
+    let count_deadline = Instant::now() + Duration::from_secs(5);
+    let mut later_rst_count = first_rst_count;
+    while Instant::now() < count_deadline {
+        let status = native.call_sync("iroh.relayStatus", json!({ "id": ep_rst })).unwrap();
+        if let Some(c) = status[0].get("tlsResetCount").and_then(Value::as_u64) {
+            later_rst_count = c;
+            if c > first_rst_count {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        later_rst_count > first_rst_count,
+        "expected tlsResetCount to increment across retries: first={first_rst_count}, later={later_rst_count}"
+    );
+
+    let (eof_item, _eof_detect) = poll_kind(&native, ep_eof, "tls_eof");
+    assert!(eof_hits.load(Ordering::Relaxed) >= 1, "fake EOF relay must have received TLS ClientHello");
+    assert_eq!(eof_item.get("connected").and_then(Value::as_bool), Some(false));
+    assert!(eof_item.get("lastError").is_none(), "must not expose raw lastError text");
+    assert!(
+        eof_item.get("tlsResetCount").and_then(Value::as_u64).unwrap_or(0) >= 1,
+        "expected tlsResetCount >= 1 on tls_eof: {eof_item:?}"
+    );
+
+    // TCP ConnectionRefused (non-TLS stage) must NOT be classified as tls_reset or tls_eof,
+    // and must NOT increment tlsResetCount. Wait until the non-TLS error is actually observed
+    // (`otherEventSeq >= 1`) before asserting.
+    let refused_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let refused_item = loop {
+        let refused_status = native
+            .call_sync("iroh.relayStatus", json!({ "id": ep_refused }))
+            .unwrap();
+        let item = refused_status.as_array().unwrap()[0].clone();
+        if item.get("otherEventSeq").and_then(Value::as_u64).unwrap_or(0) >= 1 {
+            break item;
+        }
+        assert!(
+            std::time::Instant::now() < refused_deadline,
+            "timed out waiting for ConnectionRefused observation on ep_refused: {item:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(refused_item.get("connected").and_then(Value::as_bool), Some(false));
+    assert!(
+        refused_item.get("lastErrorKind").is_none(),
+        "TCP ConnectionRefused must not be classified as TLS reset/eof: {refused_item:?}"
+    );
+    assert_eq!(
+        refused_item.get("tlsResetCount").and_then(Value::as_u64),
+        Some(0),
+        "TCP ConnectionRefused must not increment tlsResetCount: {refused_item:?}"
+    );
+    assert!(refused_item.get("lastError").is_none(), "must not expose raw lastError text");
+
+    // Connected relay must NOT report lastErrorKind.
+    let mut cfg = iroh_relay::server::ServerConfig::default();
+    cfg.relay = Some(iroh_relay::server::RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
+    let healthy_relay = runtime.block_on(iroh_relay::server::Server::spawn(cfg)).unwrap();
+    let healthy_url = format!("http://{}/", healthy_relay.http_addr().unwrap());
+    let ep_healthy = native
+        .call_bytes(
+            "iroh.bind",
+            json!({ "relayOnly": true, "relayUrls": [healthy_url], "alpns": [], "dht": false }),
+            &[0x95u8; 32],
+        )
+        .unwrap()
+        .0["id"]
+        .as_u64()
+        .unwrap();
+    native.call("iroh.online", json!({ "id": ep_healthy })).unwrap();
+    let healthy_status = native
+        .call_sync("iroh.relayStatus", json!({ "id": ep_healthy }))
+        .unwrap();
+    assert_eq!(healthy_status[0].get("connected").and_then(Value::as_bool), Some(true));
+    assert!(
+        healthy_status[0].get("lastErrorKind").is_none(),
+        "connected relay must not carry lastErrorKind"
+    );
+
+    for ep in [ep_rst, ep_eof, ep_refused, ep_healthy] {
+        native.call("iroh.close", json!({ "id": ep, "forget": true })).unwrap();
+    }
+    rst_stop.store(true, Ordering::Relaxed);
+    eof_stop.store(true, Ordering::Relaxed);
+    runtime.block_on(healthy_relay.shutdown()).unwrap();
+}

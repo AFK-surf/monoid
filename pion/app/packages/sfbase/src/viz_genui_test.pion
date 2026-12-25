@@ -479,3 +479,36 @@ test "widgets: a tabs of more than two said `beside` shows one at a time, howeve
   let said = collections::arr_map(t.drawn(), fn(d) { d.words })
   genui_must(said.contains("in b") && !said.contains("in a") && !said.contains("in c"), "the one picked alone: " + said.join("|"))
 }
+
+test "viz_fmt_num handles 64-bit whole numbers, large doubles, and non-finite inputs" {
+  // Whole numbers beyond signed 32-bit Int bounds must not clamp to 2147483647 / -2147483648.
+  genui_must(viz_fmt_num(3_000_000_000.0, "") == "3000000000", "3B got " + viz_fmt_num(3_000_000_000.0, ""))
+  genui_must(viz_fmt_num(-3_000_000_000.0, "") == "-3000000000", "-3B got " + viz_fmt_num(-3_000_000_000.0, ""))
+  genui_must(viz_fmt_num(2_147_483_648.0, "") == "2147483648", "2^31 got " + viz_fmt_num(2_147_483_648.0, ""))
+  genui_must(viz_fmt_num(-2_147_483_649.0, "") == "-2147483649", "-2^31-1 got " + viz_fmt_num(-2_147_483_649.0, ""))
+  genui_must(viz_fmt_num(1_700_000_000_000.0, "ms") == "1700000000000ms", "unix ms got " + viz_fmt_num(1_700_000_000_000.0, "ms"))
+
+  // Very large finite doubles (>= 1e15) fall back to shortest double formatting without overflowing Int64 or v * 10.
+  let huge = viz_fmt_num(1.0e20, "")
+  genui_must(huge != "" && huge != "2147483647" && !huge.contains("Inf") && !huge.contains("NaN"), "1e20 got " + huge)
+  let near_max = viz_fmt_num(1.0e307, "")
+  genui_must(near_max != "" && !near_max.contains("Inf") && !near_max.contains("NaN"), "1e307 got " + near_max)
+
+  // Non-finite inputs return empty string even when a unit is provided.
+  let nan = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  genui_must(viz_fmt_num(nan, "") == "", "NaN got " + viz_fmt_num(nan, ""))
+  genui_must(viz_fmt_num(nan, "ms") == "", "NaN ms got " + viz_fmt_num(nan, "ms"))
+  genui_must(viz_fmt_num(pos_inf, "") == "", "+Inf got " + viz_fmt_num(pos_inf, ""))
+  genui_must(viz_fmt_num(pos_inf, "ms") == "", "+Inf ms got " + viz_fmt_num(pos_inf, "ms"))
+  genui_must(viz_fmt_num(neg_inf, "") == "", "-Inf got " + viz_fmt_num(neg_inf, ""))
+  genui_must(viz_fmt_num(neg_inf, "ms") == "", "-Inf ms got " + viz_fmt_num(neg_inf, "ms"))
+
+  // Existing small/fractional and unit formatting remains unchanged.
+  genui_must(viz_fmt_num(0.0, "") == "0", "0")
+  genui_must(viz_fmt_num(-0.001, "") == "0", "-0.001 rounds to 0")
+  genui_must(viz_fmt_num(42.0, "%") == "42%", "42%")
+  genui_must(viz_fmt_num(123.45, "") == "123.5", "123.45")
+  genui_must(viz_fmt_num(12.345, "kg") == "12.35 kg", "12.35 kg")
+}

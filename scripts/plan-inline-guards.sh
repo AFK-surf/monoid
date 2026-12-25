@@ -36,19 +36,25 @@ plan_guards_start() {
   _ig_cleaned=0 _ig_pids="" _ig_tree="" _ig_stable="" _ig_undone="" _ig_changelog=""
   # Fetch only the tree's missing objects into .git/objects/ while natives runs (no index, ref,
   # HEAD, FETCH_HEAD or working-tree writes). sparse-checkout disable waits for plan_guards_finish.
+  # Each attempt has a limit of its own: now and then git waits for GitHub's answer for minutes, its low-speed limit
+  # not ending it, and held plan until its job was cut. The whole step takes some 25 s, its fetch less.
   if [ "$check_linux" = "false" ]; then
     (
       cpid=""
       trap 'if [ -n "$cpid" ]; then case "$cpid" in ""|*[!0-9]*|0) ;; *) kill "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true ;; esac; fi; exit 143' TERM INT
       for i in 1 2 3; do
+        rc=0
         tree_sha=$(git rev-parse 'HEAD^{tree}') || exit 1
-        git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$tree_sha" &
+        timeout -k 5 45 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$tree_sha" &
         cpid=$!
-        if wait "$cpid"; then
-          cpid=""
-          exit 0
-        fi
+        wait "$cpid" || rc=$?
         cpid=""
+        [ "$rc" -ne 0 ] || exit 0
+        if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+          echo "tree-fetch: attempt $i of 3 was still running after 45 s: stopped"
+        else
+          echo "tree-fetch: attempt $i of 3 failed (exit $rc)"
+        fi
         [ "$i" -lt 3 ] || exit 1
         sleep $((i * 2)) &
         cpid=$!
@@ -73,9 +79,15 @@ plan_guards_start() {
   fi
 }
 
+# Says what plan waits for, so that the log of a job that is cut ends with its name.
+_ig_waiting() {
+  if kill -0 "$2" 2>/dev/null; then echo "plan guards: waiting for $1"; fi
+}
+
 _ig_collect() {
   local name="$1" pid="$2" log="$3" rc=0
   [ -n "$pid" ] || return 0
+  _ig_waiting "$name" "$pid"
   wait "$pid" || rc=$?
   if [ -s "$log" ]; then
     echo "=== $name (exit $rc) ==="
@@ -92,10 +104,14 @@ plan_guards_finish() {
   _ig_collect undone "$_ig_undone" "$RUNNER_TEMP/plan-guard-undone.log"
   if [ -n "$_ig_tree" ]; then
     rc=0
+    _ig_waiting tree-fetch "$_ig_tree"
     wait "$_ig_tree" || rc=$?
-    if [ "$rc" -ne 0 ]; then
+    # (one that came only at a later attempt says so too)
+    if [ "$rc" -ne 0 ] || [ -s "$RUNNER_TEMP/plan-guard-tree.log" ]; then
       echo "=== tree-fetch (exit $rc) ==="
       cat "$RUNNER_TEMP/plan-guard-tree.log"
+    fi
+    if [ "$rc" -ne 0 ]; then
       _ig_failed=1
     else
       rc=0
@@ -106,6 +122,7 @@ plan_guards_finish() {
         _ig_failed=1
       else
         rc=0
+        echo "plan guards: running check-ts"
         sh scripts/check.sh full "$range" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 || rc=$?
         if [ -s "$RUNNER_TEMP/plan-guard-check.log" ]; then
           echo "=== check-ts (exit $rc) ==="

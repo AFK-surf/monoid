@@ -324,7 +324,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
     self.live_thread = mark.thread
     self.trigger_ts = seen
   }
-  if self.person.is_none() && !mark.letter && text_column(row,"incoming_kind") == "person" {
+  if self.person.is_none() && !mark.letter && text_column(row,"incoming_kind") == "person" && int_column(row,"incoming_from_bot") == 0L {
     let author = text_column(row,"incoming_author")
     if author != "" {
       let surface = text_column(row,"incoming_surface")

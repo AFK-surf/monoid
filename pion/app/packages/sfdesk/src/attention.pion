@@ -301,7 +301,7 @@ fn station_trouble_words(src : sfbase::Source, w : sfbase::Workspace) -> String 
 
 ///|
 fn chats_trouble_words(chats : Option[codec::Json]) -> String {
-  settings::text(settings::field(chats, "trouble"), "text")
+  match sfbase::chats_trouble_of(chats) { Some((t, _)) => t; None => "" }
 }
 
 ///|

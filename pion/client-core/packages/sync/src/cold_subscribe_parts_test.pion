@@ -251,7 +251,7 @@ fn csp_brief(name : String) -> views::StationBrief {
 
 fn csp_list(db : sql::Sql, memo : views::RowsMemo, marks : views::ViewerMarks, name : String) -> String {
   match views::project_chats(db, "ws", [csp_brief(name)], 9000L, memo, marks, window_limit=50) {
-    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Ok(j) => core_bus::chats_view_to_json(j)
     sql::SqlResult::Err(e) => panic("cold subscribe parts: list: " + e.message)
   }
 }
@@ -347,7 +347,7 @@ fn csp_briefs(stations : Array[String], name : String) -> Array[views::StationBr
 
 fn csp_wide(db : sql::Sql, memo : views::RowsMemo, marks : views::ViewerMarks, briefs : Array[views::StationBrief], rows : Int) -> String {
   match views::project_chats(db, "ws", briefs, 9000L, memo, marks, window_limit=rows) {
-    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Ok(j) => core_bus::chats_view_to_json(j)
     sql::SqlResult::Err(e) => panic("cold subscribe parts: wide list: " + e.message)
   }
 }

@@ -3,6 +3,7 @@
 // `station/src/sessions/actor.ts` `formatDelivery`/`handedWithChoices` author fallback).
 
 import "base_codec"
+import "host_connects"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
@@ -111,10 +112,19 @@ fn RemoteMetaSurface::call_meta(self : RemoteMetaSurface, op : String, arg : Str
     ("args", base_codec::json_arr([base_codec::json_str(arg)])),
   ])
   match (self.ask)(self.station, req) {
-    Ok(got) =>
-    match prop(got, "result") {
-      Str(s) if s != "" => Some(s)
-      _ => None
+    Ok(got) => {
+      if self.kind == "feishu" && (op == "userEmail" || op == "person") {
+        let uid = field(got, "unionId")
+        let tk = field(got, "tenantKey")
+        let plat = field(got, "platform")
+        if uid != "" && tk != "" && plat != "" {
+          let _ = host_connects::feishu_unions_note(self.data, plat, tk, arg, uid)
+        }
+      }
+      match prop(got, "result") {
+        Str(s) if s != "" => Some(s)
+        _ => None
+      }
     }
     // PeerGone or any transient RPC error degrades to None and is never negatively cached.
     Err(_) => None
@@ -300,6 +310,11 @@ let REMOTE_META_KNOWN_ROUTES : Mutex[Map[String, Map[String, Bool]]] = Mutex::ne
 // Short negative cache (STARTER_EMAIL_MISS_TTL_MS) for `userEmail` `Ok(null)` (e.g. Feishu user with no email),
 // never populated on `PeerGone` / transport errors.
 let REMOTE_EMAIL_MISS_UNTIL : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn remote_meta_inflight_has(connect : String, op : String, arg : String) -> Bool {
+  let fk = remote_meta_flight_key(connect, op, arg)
+  REMOTE_META_INFLIGHT.with_lock(fn(m) { m.contains(fk) })
+}
 
 fn remote_email_miss_active(connect : String, user : String, now_ms : Int64) -> Bool {
   let fk = remote_meta_flight_key(connect, "userEmail", user)

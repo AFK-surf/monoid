@@ -175,11 +175,11 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
           // (the row in its slot: as tall as a fact's at least, by what it holds)
           x.box(fn(f) {
             sf::style_node(f, fn() { details_figure() }, loc="src/sfapp/history.pion@stillfail")
-            sf::words_node(f, fn() { settings::text(one(), "label") }, fn() { details_figure_label }, loc="src/sfapp/history.pion@stillfail")
+            sf::words_node(f, fn() { match one() { Some(u) => u.label; Option::None => "" } }, fn() { details_figure_label }, loc="src/sfapp/history.pion@stillfail")
             .width(.By(fn() { Some(label_w(f)) }), loc="src/sfapp/history.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfapp/history.pion@stillfail")
             |> ignore
-            said(fn() { settings::text(one(), "value") })(f)
+            said(fn() { match one() { Some(u) => u.value; Option::None => "" } })(f)
           }, loc="src/sfapp/history.pion@stillfail")
           |> ignore
         }, loc="src/sfapp/history.pion@stillfail")

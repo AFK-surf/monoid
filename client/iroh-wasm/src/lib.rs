@@ -488,12 +488,179 @@ impl Connection {
     }
 }
 
-/// The halves of a stream, and the reads waiting on it: `reset` wakes them first, so the receiving half is let go.
-struct Halves {
-    send: Mutex<Option<SendStream>>,
-    recv: Mutex<Option<RecvStream>>,
+trait SendHalf {
+    type Stopped: Future<Output = Option<u64>>;
+
+    fn write_all(&mut self, bytes: &[u8]) -> impl Future<Output = Result<(), String>>;
+    fn finish(&mut self) -> Result<(), String>;
+    fn stopped(&self) -> Self::Stopped;
+    fn reset(&mut self, code: u32);
+}
+
+trait RecvHalf {
+    fn read(&mut self, buf: &mut [u8]) -> impl Future<Output = Result<Option<usize>, String>>;
+    fn stop(&mut self, code: u32);
+}
+
+impl SendHalf for SendStream {
+    type Stopped = std::pin::Pin<Box<dyn Future<Output = Option<u64>>>>;
+
+    async fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
+        SendStream::write_all(self, bytes).await.map_err(|e| e.to_string())
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        SendStream::finish(self).map_err(|e| e.to_string())
+    }
+
+    fn stopped(&self) -> Self::Stopped {
+        let stopped = SendStream::stopped(self);
+        Box::pin(async move {
+            match stopped.await {
+                Ok(Some(code)) => Some(code.into_inner()),
+                _ => None,
+            }
+        })
+    }
+
+    fn reset(&mut self, code: u32) {
+        let _ = SendStream::reset(self, code.into());
+    }
+}
+
+impl RecvHalf for RecvStream {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, String> {
+        RecvStream::read(self, buf).await.map_err(|e| e.to_string())
+    }
+
+    fn stop(&mut self, code: u32) {
+        let _ = RecvStream::stop(self, code.into());
+    }
+}
+
+/// The halves of a stream, and the operations waiting on it: `reset` wakes them first, so both halves are let go.
+struct Halves<S = SendStream, R = RecvStream> {
+    send: Mutex<Option<S>>,
+    recv: Mutex<Option<R>>,
     reset: RefCell<bool>,
     waiting: RefCell<Vec<oneshot::Sender<()>>>,
+}
+
+async fn lock_or_reset<'a, T>(
+    mutex: &'a Mutex<Option<T>>,
+    reset: &RefCell<bool>,
+    wake: &mut oneshot::Receiver<()>,
+) -> Option<futures::lock::MutexGuard<'a, Option<T>>> {
+    let guard = match futures::future::select(wake, mutex.lock()).await {
+        futures::future::Either::Left(_) => return None,
+        futures::future::Either::Right((guard, _)) => guard,
+    };
+    if *reset.borrow() {
+        return None;
+    }
+    Some(guard)
+}
+
+impl<S, R> Halves<S, R> {
+    fn new(send: Option<S>, recv: Option<R>) -> Self {
+        Self { send: Mutex::new(send), recv: Mutex::new(recv), reset: RefCell::new(false), waiting: RefCell::default() }
+    }
+
+    fn waiter(&self) -> Option<oneshot::Receiver<()>> {
+        if *self.reset.borrow() {
+            return None;
+        }
+        let (woken, wake) = oneshot::channel();
+        // Those of operations done are let go.
+        self.waiting.borrow_mut().retain(|w| !w.is_canceled());
+        self.waiting.borrow_mut().push(woken);
+        Some(wake)
+    }
+}
+
+impl<S: SendHalf, R: RecvHalf> Halves<S, R> {
+    async fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        let Some(mut wake) = self.waiter() else {
+            return Ok(None);
+        };
+        let Some(mut recv) = lock_or_reset(&self.recv, &self.reset, &mut wake).await else {
+            return Ok(None);
+        };
+        let Some(recv) = recv.as_mut() else { return Ok(None) };
+        let mut buf = vec![0u8; 64 * 1024];
+        let read = match futures::future::select(wake, Box::pin(recv.read(&mut buf))).await {
+            futures::future::Either::Left(_) => Ok(None),
+            futures::future::Either::Right((read, _)) => read,
+        };
+        match read {
+            Ok(Some(n)) => {
+                buf.truncate(n);
+                Ok(Some(buf))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        let Some(mut wake) = self.waiter() else {
+            return Err("stream reset".to_string());
+        };
+        let Some(mut send) = lock_or_reset(&self.send, &self.reset, &mut wake).await else {
+            return Err("stream reset".to_string());
+        };
+        let send = send.as_mut().ok_or_else(|| "no sending half".to_string())?;
+        match futures::future::select(wake, Box::pin(send.write_all(bytes))).await {
+            futures::future::Either::Left(_) => Err("stream reset".to_string()),
+            futures::future::Either::Right((res, _)) => res,
+        }
+    }
+
+    async fn finish(&self) -> Result<(), String> {
+        let Some(mut wake) = self.waiter() else {
+            return Err("stream reset".to_string());
+        };
+        let Some(mut send) = lock_or_reset(&self.send, &self.reset, &mut wake).await else {
+            return Err("stream reset".to_string());
+        };
+        if let Some(send) = send.as_mut() {
+            send.finish()?;
+        }
+        Ok(())
+    }
+
+    async fn stopped(&self) -> Option<u64> {
+        let Some(mut wake) = self.waiter() else {
+            return None;
+        };
+        // Taken under the lock and awaited without it, so writes go on meanwhile.
+        let stopped = {
+            let Some(send) = lock_or_reset(&self.send, &self.reset, &mut wake).await else {
+                return None;
+            };
+            match send.as_ref() {
+                Some(send) => send.stopped(),
+                None => return None,
+            }
+        };
+        match futures::future::select(wake, Box::pin(stopped)).await {
+            futures::future::Either::Left(_) => None,
+            futures::future::Either::Right((code, _)) => code,
+        }
+    }
+
+    async fn reset(&self, code: u32) {
+        *self.reset.borrow_mut() = true;
+        for wake in self.waiting.borrow_mut().drain(..) {
+            let _ = wake.send(());
+        }
+        if let Some(send) = self.send.lock().await.as_mut() {
+            send.reset(code);
+        }
+        if let Some(recv) = self.recv.lock().await.as_mut() {
+            recv.stop(code);
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -503,7 +670,7 @@ pub struct Stream {
 
 impl Stream {
     fn new(send: Option<SendStream>, recv: Option<RecvStream>) -> Stream {
-        Stream { halves: Rc::new(Halves { send: Mutex::new(send), recv: Mutex::new(recv), reset: RefCell::new(false), waiting: RefCell::default() }) }
+        Stream { halves: Rc::new(Halves::new(send, recv)) }
     }
 }
 
@@ -513,22 +680,8 @@ impl Stream {
     pub fn read(&self) -> Promise {
         let halves = self.halves.clone();
         future_to_promise(async move {
-            if *halves.reset.borrow() {
-                return Ok(JsValue::NULL);
-            }
-            let (woken, wake) = oneshot::channel();
-            // Those of reads done are let go.
-            halves.waiting.borrow_mut().retain(|w| !w.is_canceled());
-            halves.waiting.borrow_mut().push(woken);
-            let mut recv = halves.recv.lock().await;
-            let Some(recv) = recv.as_mut() else { return Ok(JsValue::NULL) };
-            let mut buf = vec![0u8; 64 * 1024];
-            let read = match futures::future::select(Box::pin(recv.read(&mut buf)), wake).await {
-                futures::future::Either::Left((read, _)) => read,
-                futures::future::Either::Right(_) => Ok(None),
-            };
-            match read {
-                Ok(Some(n)) => Ok(Uint8Array::from(&buf[..n]).into()),
+            match halves.read().await {
+                Ok(Some(buf)) => Ok(Uint8Array::from(&buf[..]).into()),
                 Ok(None) => Ok(JsValue::NULL),
                 Err(e) => Err(failed(e)),
             }
@@ -538,9 +691,11 @@ impl Stream {
     pub fn write(&self, bytes: Uint8Array) -> Promise {
         let halves = self.halves.clone();
         future_to_promise(async move {
-            let mut send = halves.send.lock().await;
-            let send = send.as_mut().ok_or_else(|| failed("no sending half"))?;
-            send.write_all(&bytes.to_vec()).await.map_err(failed)?;
+            if *halves.reset.borrow() {
+                return Err(failed("stream reset"));
+            }
+            let bytes = bytes.to_vec();
+            halves.write(&bytes).await.map_err(failed)?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -548,9 +703,7 @@ impl Stream {
     pub fn finish(&self) -> Promise {
         let halves = self.halves.clone();
         future_to_promise(async move {
-            if let Some(send) = halves.send.lock().await.as_mut() {
-                send.finish().map_err(failed)?;
-            }
+            halves.finish().await.map_err(failed)?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -559,14 +712,9 @@ impl Stream {
     pub fn stopped(&self) -> Promise {
         let halves = self.halves.clone();
         future_to_promise(async move {
-            // Taken under the lock and awaited without it, so writes go on meanwhile.
-            let stopped = match halves.send.lock().await.as_mut() {
-                Some(send) => send.stopped(),
-                None => return Ok(JsValue::NULL),
-            };
-            Ok(match stopped.await {
-                Ok(Some(code)) => JsValue::from_f64(code.into_inner() as f64),
-                _ => JsValue::NULL,
+            Ok(match halves.stopped().await {
+                Some(code) => JsValue::from_f64(code as f64),
+                None => JsValue::NULL,
             })
         })
     }
@@ -575,16 +723,7 @@ impl Stream {
     pub fn reset(&self, code: u32) -> Promise {
         let halves = self.halves.clone();
         future_to_promise(async move {
-            *halves.reset.borrow_mut() = true;
-            for wake in halves.waiting.borrow_mut().drain(..) {
-                let _ = wake.send(());
-            }
-            if let Some(send) = halves.send.lock().await.as_mut() {
-                let _ = send.reset(code.into());
-            }
-            if let Some(recv) = halves.recv.lock().await.as_mut() {
-                let _ = recv.stop(code.into());
-            }
+            halves.reset(code).await;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -604,5 +743,334 @@ mod relay_token_tests {
         assert_eq!(config.auth_token.as_deref(), Some("tok"));
         assert_eq!(config.entries, vec![entry]);
         assert_eq!(relay_config(&relay, &entries, None).auth_token, None);
+    }
+}
+
+#[cfg(test)]
+mod stream_reset_tests {
+    use super::*;
+    use futures::executor::LocalPool;
+    use futures::task::LocalSpawnExt;
+
+    #[derive(Default)]
+    struct SendState {
+        block_write: bool,
+        block_stopped: bool,
+        stopped_code: Option<u64>,
+        write_calls: usize,
+        written: Vec<u8>,
+        finish_calls: usize,
+        stopped_calls: usize,
+        reset_code: Option<u32>,
+    }
+
+    struct MockSend {
+        state: Rc<RefCell<SendState>>,
+    }
+
+    impl SendHalf for MockSend {
+        type Stopped = std::pin::Pin<Box<dyn Future<Output = Option<u64>>>>;
+
+        async fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
+            let block = {
+                let mut state = self.state.borrow_mut();
+                state.write_calls += 1;
+                state.block_write
+            };
+            if block {
+                futures::future::pending::<()>().await;
+            }
+            self.state.borrow_mut().written.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn finish(&mut self) -> Result<(), String> {
+            self.state.borrow_mut().finish_calls += 1;
+            Ok(())
+        }
+
+        fn stopped(&self) -> Self::Stopped {
+            let (block, code) = {
+                let mut state = self.state.borrow_mut();
+                state.stopped_calls += 1;
+                (state.block_stopped, state.stopped_code)
+            };
+            if block {
+                Box::pin(futures::future::pending())
+            } else {
+                Box::pin(async move { code })
+            }
+        }
+
+        fn reset(&mut self, code: u32) {
+            self.state.borrow_mut().reset_code = Some(code);
+        }
+    }
+
+    #[derive(Default)]
+    struct RecvState {
+        block_read: bool,
+        next_chunk: Option<Vec<u8>>,
+        read_calls: usize,
+        stop_code: Option<u32>,
+    }
+
+    struct MockRecv {
+        state: Rc<RefCell<RecvState>>,
+    }
+
+    impl RecvHalf for MockRecv {
+        async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, String> {
+            let (block, chunk) = {
+                let mut state = self.state.borrow_mut();
+                state.read_calls += 1;
+                (state.block_read, state.next_chunk.take())
+            };
+            if block {
+                futures::future::pending::<()>().await;
+            }
+            match chunk {
+                Some(bytes) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(Some(n))
+                }
+                None => Ok(None),
+            }
+        }
+
+        fn stop(&mut self, code: u32) {
+            self.state.borrow_mut().stop_code = Some(code);
+        }
+    }
+
+    #[test]
+    fn reset_unblocks_pending_write_and_notifies_both_halves() {
+        let send_state = Rc::new(RefCell::new(SendState { block_write: true, ..Default::default() }));
+        let recv_state = Rc::new(RefCell::new(RecvState::default()));
+        let halves = Rc::new(Halves::new(
+            Some(MockSend { state: send_state.clone() }),
+            Some(MockRecv { state: recv_state.clone() }),
+        ));
+
+        let mut pool = LocalPool::new();
+        let spawner = pool.spawner();
+
+        let write_out = Rc::new(RefCell::new(None));
+        {
+            let halves = halves.clone();
+            let write_out = write_out.clone();
+            spawner
+                .spawn_local(async move {
+                    *write_out.borrow_mut() = Some(halves.write(b"stalled").await);
+                })
+                .unwrap();
+        }
+        pool.run_until_stalled();
+        assert_eq!(send_state.borrow().write_calls, 1);
+        assert!(write_out.borrow().is_none(), "write should be stalled while holding send lock");
+
+        let reset_done = Rc::new(RefCell::new(false));
+        {
+            let halves = halves.clone();
+            let reset_done = reset_done.clone();
+            spawner
+                .spawn_local(async move {
+                    halves.reset(42).await;
+                    *reset_done.borrow_mut() = true;
+                })
+                .unwrap();
+        }
+        pool.run_until_stalled();
+
+        assert_eq!(*write_out.borrow(), Some(Err("stream reset".to_string())));
+        assert!(*reset_done.borrow(), "reset must complete without deadlocking behind blocked write");
+        assert_eq!(send_state.borrow().reset_code, Some(42));
+        assert_eq!(recv_state.borrow().stop_code, Some(42));
+    }
+
+    #[test]
+    fn reset_unblocks_queued_write_finish_and_stopped_waiting_on_send_lock() {
+        let send_state = Rc::new(RefCell::new(SendState { block_write: true, ..Default::default() }));
+        let recv_state = Rc::new(RefCell::new(RecvState::default()));
+        let halves = Rc::new(Halves::new(
+            Some(MockSend { state: send_state.clone() }),
+            Some(MockRecv { state: recv_state.clone() }),
+        ));
+
+        let mut pool = LocalPool::new();
+        let spawner = pool.spawner();
+
+        let write1_out = Rc::new(RefCell::new(None));
+        let write2_out = Rc::new(RefCell::new(None));
+        let finish_out = Rc::new(RefCell::new(None));
+        let stopped_out = Rc::new(RefCell::new(None));
+        {
+            let halves = halves.clone();
+            let out = write1_out.clone();
+            spawner.spawn_local(async move { *out.borrow_mut() = Some(halves.write(b"first").await); }).unwrap();
+        }
+        pool.run_until_stalled();
+        {
+            let halves = halves.clone();
+            let out = write2_out.clone();
+            spawner.spawn_local(async move { *out.borrow_mut() = Some(halves.write(b"second").await); }).unwrap();
+        }
+        {
+            let halves = halves.clone();
+            let out = finish_out.clone();
+            spawner.spawn_local(async move { *out.borrow_mut() = Some(halves.finish().await); }).unwrap();
+        }
+        {
+            let halves = halves.clone();
+            let out = stopped_out.clone();
+            spawner.spawn_local(async move { *out.borrow_mut() = Some(halves.stopped().await); }).unwrap();
+        }
+        pool.run_until_stalled();
+        assert!(write2_out.borrow().is_none());
+        assert!(finish_out.borrow().is_none());
+        assert!(stopped_out.borrow().is_none());
+
+        let reset_done = Rc::new(RefCell::new(false));
+        {
+            let halves = halves.clone();
+            let done = reset_done.clone();
+            spawner
+                .spawn_local(async move {
+                    halves.reset(7).await;
+                    *done.borrow_mut() = true;
+                })
+                .unwrap();
+        }
+        pool.run_until_stalled();
+
+        assert_eq!(*write1_out.borrow(), Some(Err("stream reset".to_string())));
+        assert_eq!(*write2_out.borrow(), Some(Err("stream reset".to_string())));
+        assert_eq!(*finish_out.borrow(), Some(Err("stream reset".to_string())));
+        assert_eq!(*stopped_out.borrow(), Some(None));
+        assert!(*reset_done.borrow());
+        assert_eq!(send_state.borrow().write_calls, 1);
+        assert_eq!(send_state.borrow().finish_calls, 0);
+        assert_eq!(send_state.borrow().stopped_calls, 0);
+        assert_eq!(send_state.borrow().reset_code, Some(7));
+        assert_eq!(recv_state.borrow().stop_code, Some(7));
+    }
+
+    #[test]
+    fn reset_unblocks_in_flight_read_write_and_stopped_together() {
+        let send_state = Rc::new(RefCell::new(SendState { block_write: true, block_stopped: true, ..Default::default() }));
+        let recv_state = Rc::new(RefCell::new(RecvState { block_read: true, ..Default::default() }));
+        let halves = Rc::new(Halves::new(
+            Some(MockSend { state: send_state.clone() }),
+            Some(MockRecv { state: recv_state.clone() }),
+        ));
+
+        let mut pool = LocalPool::new();
+        let spawner = pool.spawner();
+
+        let stopped_out = Rc::new(RefCell::new(None));
+        let read_out = Rc::new(RefCell::new(None));
+        let write_out = Rc::new(RefCell::new(None));
+        // Start `stopped` before `write` so it acquires `Stopped` and releases `halves.send`, then stalls awaiting it.
+        {
+            let halves = halves.clone();
+            let out = stopped_out.clone();
+            spawner.spawn_local(async move { *out.borrow_mut() = Some(halves.stopped().await); }).unwrap();
+        }
+        pool.run_until_stalled();
+        assert_eq!(send_state.borrow().stopped_calls, 1);
+        assert!(stopped_out.borrow().is_none());
+
+        {
+            let halves = halves.clone();
+            let out = read_out.clone();
+            spawner.spawn_local(async move { *out.borrow_mut() = Some(halves.read().await); }).unwrap();
+        }
+        {
+            let halves = halves.clone();
+            let out = write_out.clone();
+            spawner.spawn_local(async move { *out.borrow_mut() = Some(halves.write(b"data").await); }).unwrap();
+        }
+        pool.run_until_stalled();
+        assert!(read_out.borrow().is_none());
+        assert!(write_out.borrow().is_none());
+
+        let reset_done = Rc::new(RefCell::new(false));
+        {
+            let halves = halves.clone();
+            let done = reset_done.clone();
+            spawner
+                .spawn_local(async move {
+                    halves.reset(9).await;
+                    *done.borrow_mut() = true;
+                })
+                .unwrap();
+        }
+        pool.run_until_stalled();
+
+        assert_eq!(*read_out.borrow(), Some(Ok(None)));
+        assert_eq!(*write_out.borrow(), Some(Err("stream reset".to_string())));
+        assert_eq!(*stopped_out.borrow(), Some(None));
+        assert!(*reset_done.borrow());
+        assert_eq!(send_state.borrow().reset_code, Some(9));
+        assert_eq!(recv_state.borrow().stop_code, Some(9));
+    }
+
+    #[test]
+    fn operations_after_reset_reject_or_end_without_touching_halves() {
+        let send_state = Rc::new(RefCell::new(SendState::default()));
+        let recv_state = Rc::new(RefCell::new(RecvState { next_chunk: Some(b"late".to_vec()), ..Default::default() }));
+        let halves = Rc::new(Halves::new(
+            Some(MockSend { state: send_state.clone() }),
+            Some(MockRecv { state: recv_state.clone() }),
+        ));
+
+        let mut pool = LocalPool::new();
+        pool.run_until(async {
+            halves.reset(11).await;
+            assert_eq!(halves.write(b"after").await, Err("stream reset".to_string()));
+            assert_eq!(halves.finish().await, Err("stream reset".to_string()));
+            assert_eq!(halves.read().await, Ok(None));
+            assert_eq!(halves.stopped().await, None);
+        });
+
+        assert_eq!(send_state.borrow().reset_code, Some(11));
+        assert_eq!(recv_state.borrow().stop_code, Some(11));
+        assert_eq!(send_state.borrow().write_calls, 0);
+        assert_eq!(send_state.borrow().finish_calls, 0);
+        assert_eq!(send_state.borrow().stopped_calls, 0);
+        assert_eq!(recv_state.borrow().read_calls, 0);
+    }
+
+    #[test]
+    fn normal_write_finish_read_and_stopped_succeed_without_reset() {
+        let send_state = Rc::new(RefCell::new(SendState { stopped_code: Some(99), ..Default::default() }));
+        let recv_state = Rc::new(RefCell::new(RecvState { next_chunk: Some(b"hello".to_vec()), ..Default::default() }));
+        let halves = Rc::new(Halves::new(
+            Some(MockSend { state: send_state.clone() }),
+            Some(MockRecv { state: recv_state.clone() }),
+        ));
+
+        let mut pool = LocalPool::new();
+        pool.run_until(async {
+            assert_eq!(halves.write(b"abc").await, Ok(()));
+            assert_eq!(halves.finish().await, Ok(()));
+            assert_eq!(halves.read().await, Ok(Some(b"hello".to_vec())));
+            assert_eq!(halves.read().await, Ok(None));
+            assert_eq!(halves.stopped().await, Some(99));
+        });
+
+        assert_eq!(send_state.borrow().written, b"abc");
+        assert_eq!(send_state.borrow().finish_calls, 1);
+        assert_eq!(send_state.borrow().reset_code, None);
+        assert_eq!(recv_state.borrow().stop_code, None);
+
+        let uni_none: Halves<MockSend, MockRecv> = Halves::new(None, None);
+        pool.run_until(async {
+            assert_eq!(uni_none.write(b"x").await, Err("no sending half".to_string()));
+            assert_eq!(uni_none.finish().await, Ok(()));
+            assert_eq!(uni_none.read().await, Ok(None));
+            assert_eq!(uni_none.stopped().await, None);
+        });
     }
 }
