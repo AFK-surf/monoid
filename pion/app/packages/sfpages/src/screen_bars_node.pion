@@ -76,10 +76,14 @@ fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> U
     center_open(pg, .Node(b), "center")
   }, in_bar=in_bar)
   screen_asked(b, pg, ["center", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
-  // (how its station is reached, kept read while the screen is live: in hand as the panel opens, whichever bar this
-  // is in, never first asked by the press and its 连接 line changed once the answer comes)
+  // (how its station is reached, read once as the screen comes live and then let go of, what it said kept: in hand as
+  // the panel opens, whichever bar this is in, its 连接 line never changed by a first answer. The panel reads it on
+  // while it is open)
   let s = pg.s
-  b.reacts(fn() { s.phase_now() == "live" && screen_net(s) is Some(_) }, fn(_) { })
+  b.reacts(fn() { s.phase_now() == "live" }, fn(live) { if !live { s.net_told.set(Option::None) } })
+  b.reacts(fn() {
+    if s.phase_now() != "live" || s.net_told.get() is Some(_) { Option::None } else { screen_net_said(s) }
+  }, fn(told) { if told is Some(codec::Json::Object(_)) { s.net_told.set(told) } })
 }
 
 ///|

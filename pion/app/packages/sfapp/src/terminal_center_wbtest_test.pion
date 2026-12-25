@@ -3,7 +3,9 @@ import "collections"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 /// A terminal's page as wide as a desktop's window, just opened: what its station has (its screens, its terminals and
@@ -110,4 +112,40 @@ test "a terminal's 控制中心 whose station never answers: 新建终端 and �
   t.run_for(10000.0)
   if terminal_center_rows(t) != opened { panic("rows came, went or moved in the open panel") }
   terminal_center_acts(t, false, "never answered")
+}
+
+test "a remote desktop's 控制中心 opens with its latency in it, read once as the picture came and followed only while the panel is open" {
+  new_run()
+  let held : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let asked = signals::ref_new(0)
+  let heard = fn(h : String) {
+    guard h.starts_with("out ") else { return }
+    guard codec::parse_json(utf16::exact_view(h, start=4)) is Ok(codec::Json::Object(m)) else { return }
+    guard collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::Number(n, _)) else { return }
+    if collections::ordered_map_get_mapkey(m, "unsubscribe") is Some(.True) { held.remove(n.to_int()) }
+    guard collections::ordered_map_get_mapkey(m, "subscribe") is Some(.Object(sub)) else { return }
+    if collections::ordered_map_get_mapkey(sub, "topic") is Some(.String("stationNet")) {
+      held.set(n.to_int(), true)
+      asked.v += 1
+    }
+  }
+  let src = sffixture::round_trip_again(sffixture::round_trip(fixture_app("place-remote"), 400.0), 0.0, heard=heard, late=fn(_, _) { 400.0 })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/terminal_center_wbtest_test.pion:134@stillfail")
+  t.draw()
+  t.run_for(8000.0)
+  if asked.v == 0 || held.length() != 0 { panic("before the press: asked \{asked.v} times, \{held.length()} still held") }
+  t.click(.Button, label=sf::t("web-pages.screen.panel"))
+  t.run_for(ui::move_most_ms)
+  let opened = terminal_center_rows(t)
+  if !collections::arr_iter(opened).any(fn(r) { r.0.contains("ms") }) { panic("no latency as the panel opens") }
+  if held.length() == 0 { panic("not followed while the panel is open") }
+  t.run_for(3000.0)
+  // (the time connected runs on beside the latency, in its place)
+  let still = fn(rows : Array[(String, Double)]) {
+    collections::arr_map(rows, fn(r) { (if r.0.contains(" ms · ") { "ms" } else { r.0 }, r.1) })
+  }
+  if still(terminal_center_rows(t)) != still(opened) { panic("the panel's words changed after it opened") }
+  t.key(ui::key_escape)
+  t.run_for(3000.0)
+  if held.length() != 0 { panic("still followed once the panel is closed") }
 }
