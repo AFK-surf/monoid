@@ -20,6 +20,11 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
+    inputs:
+      release_smoke:
+        description: Build the web and Mac release without publishing, whatever the branch changed (not on main)
+        type: boolean
+        default: false
 # Cancel stale PR and queue runs. Let each main deployment finish. The next one covers all changes since deployed/beta.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pipeline-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pipeline-mq-{0}', github.ref) || format('pipeline-{0}', github.ref)) }}
@@ -154,6 +159,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SMOKE: ${{ inputs.release_smoke }}
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             base=$(python3 scripts/deployed-marker.py get deployed/beta --fallback-tag deployed/beta)
