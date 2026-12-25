@@ -26,6 +26,9 @@ fn mgt_mesh(s : Scope, plane : host_mesh::PlaneInbox, asked : Channel[String], s
         // (not answered, and not known whether it was sent)
         "unsure" => to.tell_unreached("the Hub is not connected")
         "refused" => to.tell_refused("no such chat")
+        // (this station's own failures, nothing said of the other: its mesh stopped, its stream cut short here)
+        "stopped-here" => to.tell(Err("station mesh stopped"))
+        "cut" => to.tell(Err("stream cancelled"))
         _ => to.tell(ok("{\"done\":true}"))
       }
       n += 1

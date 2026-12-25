@@ -919,28 +919,30 @@ fn MoveHandle::told_for(self : MoveHandle, id : String) -> host_upkeep::Handover
   }
 }
 
-fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {
-  // (a turn waits for this one, so its asks end as a turn's do: a station found gone holds it up once, not once for
-  // each hand-over owed it; the turn after begins with none found gone, as Node's)
-  let plane = plane.in_turn()
+fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String, order~ : host_upkeep::SettleOrder = host_upkeep::SettleOrder::new()) -> Unit {
+  // (a turn waits for this one, so its asks end as a turn's do: a station found gone holds it up once for the hand-overs
+  // owed it, once for the connects' moves and once for what is lent it, not once for each, one kind never keeping the
+  // next from being asked; the turn after begins with none found gone, as Node's)
+  let base = plane
   // (one that went and is not shown there yet, as a process before left it too: said moving till it is)
-  settle(w,data,plane,box,only,kept_sends=Some(self.kept_sends_fn()),told=Some(host_upkeep::OutsTold::{
+  settle(w,data,base.in_turn(),box,only,order=order,kept_sends=Some(self.kept_sends_fn()),told=Some(host_upkeep::OutsTold::{
     unshown: fn(id : String, ws : String, to : String, to_name : String, keys : Array[String]) -> Unit { self.shown.unshown(id,ws,to,to_name,keys) },
     settled: fn(id : String) -> Unit { self.shown.end(id) },
   }))
   self.wake_usage_sync(only)
+  let plane = base.in_turn()
   // (the connect directory in line with config.json, and with the station settled with: before a move of its kept is
   // taken for one that never went (move/connects.ts: H→S lost, S→T, H must not run it again))
   self.refresh_directory(w,data,plane,box)
   if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
-  settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) })
+  settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) },order=order)
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let r = host_upkeep::lent_recover(w,data,db); db.close(); match r { Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e); Ok(_) => () } }
     Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e.message)
   }
   // (and the logins lent for nothing more: taken back where nothing there runs on them)
-  self.lent_looked(w,data,plane,"",only,"")
+  self.lent_looked(w,data,base.in_turn(),"",only,"",order=order)
   // (recover chats waiting in stopped.log whose needed account is now locally available)
   let (_,home) = here_of(plane)
   settle_arrived(data,home,box)
@@ -1013,7 +1015,8 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
   // never re-install holds from a stale stopped.log snapshot here or a concurrent `move.arrived` could be re-locked)
   let (here,_) = here_of(plane)
   let _ = here
-  self.settle_all(w,data,plane,box,"")
+  let order = host_upkeep::SettleOrder::new()
+  self.settle_all(w,data,plane,box,"",order=order)
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L
   let mut settle_at = clock_now_ms(w) + wait
@@ -1026,7 +1029,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       Ok(n) => n
       Err(_) => {
         if clock_now_ms(w) >= settle_at {
-          self.settle_all(w,data,plane,box,"")
+          self.settle_all(w,data,plane,box,"",order=order)
           wait = if wait < 900000L { wait * 2L } else { 900000L }
           settle_at = clock_now_ms(w) + wait
         }
@@ -1038,8 +1041,8 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     match next { Some(Pending) => (); _ => { wait = 60000L; settle_at = clock_now_ms(w) + wait } }
     let lang = host_upkeep::config_lang(w,data)
     match next {
-      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to)
-      Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer)
+      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to,order=order)
+      Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer,order=order)
       Some(Pending) | None => ()
     }
     let plane = match next { None | Some(Pending) => plane; _ => plane.in_turn() }

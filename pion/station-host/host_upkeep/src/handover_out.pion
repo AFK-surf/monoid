@@ -611,9 +611,10 @@ fn restarted_midway(o : HandOut) -> String {
 // start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
 // says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
 // workspace; a station that does not answer is asked again next time (`only`: the one station a turn goes to).
-pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[OutsTold] = None) -> Unit {
+pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[OutsTold] = None, order~ : SettleOrder = SettleOrder::new()) -> Unit {
   let dir = handover_dir(data) + "/out"
-  for name in fs_list_dir(w,dir) {
+  let round = order.round("out")
+  for name in round.sorted(fs_list_dir(w,dir),fn(n : String) -> String { n }) {
     if !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length() - 5)
     if !valid_handover_id(id) { continue }
@@ -635,7 +636,9 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
         base_codec::json_obj_set(fields,"id",base_codec::json_str(id))
         base_codec::json_obj_set(fields,"workspace",base_codec::json_str(o.ws))
         base_codec::json_obj_set(fields,"origin",base_codec::json_str(here))
-        ask0(base_codec::json_obj(fields),bytes)
+        let r = ask0(base_codec::json_obj(fields),bytes)
+        round.asked(name,o.to,r is Ok(_))
+        r
       }
       let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => return }
       // (stopped as it was deciding: whether it went is what the store says)

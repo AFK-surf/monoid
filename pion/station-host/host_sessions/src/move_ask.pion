@@ -26,7 +26,10 @@ enum MoveAsked {
 // again, and says the station gone only where it left a request unanswered before. `bytes`: its bytes were read as they
 // went, so it is `Again` for its asker instead.
 fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method : String, ask : () -> MoveAsked, bytes~ : Bool = false) -> MoveAsked {
-  let turn = match plane.turn { Some(t) => t; None => return ask() }
+  let turn = match plane.turn {
+    Some(t) => t
+    None => return match ask() { Said(r, _) if r.stopped_here() => MoveAsked::Leaving; end => end }
+  }
   if let Some(name) = turn.gone_for(peer, method) { return MoveAsked::Gone(name, false) }
   let name = fn() -> String { match station_of(plane, ws, peer) { Some(p) if p.1 != "" => p.1; _ => peer.slice(0, 12) } }
   let gone = fn(ran : Bool) -> MoveAsked {
@@ -43,13 +46,14 @@ fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method
       end => return end
     }
     if r.result is Ok(_) { turn.answered(peer); return MoveAsked::Said(r, may_run) }
-    if r.stopped_here() { return MoveAsked::Said(r, may_run) }
+    if r.stopped_here() { return MoveAsked::Leaving }
     if r.stopping && !stopping_again {
       stopping_again = true
     } else if r.timed_out() {
       return gone(may_run)
     } else if !r.unreached {
-      turn.answered(peer)
+      // (a failure of this station's own says nothing of the other)
+      if r.refused { turn.answered(peer) }
       return MoveAsked::Said(r, may_run)
     } else if !(r.gone() && turn.send_again(peer)) {
       return if r.gone() || turn.suspects(peer) { gone(may_run) } else { MoveAsked::Said(r, may_run) }
@@ -60,8 +64,9 @@ fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method
 }
 
 // Whether the request `r` answers may have run there though it was not answered (peer.ts `mayHaveRun`): all but one the
-// other refused and one no connection came for.
-fn may_have_run(r : host_mesh::PeerReply) -> Bool { r.result is Err(_) && !r.never_sent() && (r.unreached || r.stopped || r.stopping || r.timed_out()) }
+// other refused, one no connection came for, and one whose bytes that station cannot take. One cut short here (its
+// stream cancelled, the roster changed) may have.
+fn may_have_run(r : host_mesh::PeerReply) -> Bool { r.result is Err(_) && !r.refused && !r.no_bytes && !r.never_sent() }
 
 fn gone_words(lang : host_upkeep::Words, name : String) -> String { move_words(lang, "station.move.gone", [("station", name)]) }
 
@@ -147,10 +152,16 @@ fn send_repo_bundle(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws
   })
 }
 
-// A request asked of station `peer` in workspace `ws`, how it failed told apart: refused there, or not answered.
+// A request asked of station `peer` in workspace `ws`, how it failed told apart: refused there with no ask of it before
+// that may have run there, so it surely did not; or anything else, in the other's own words where it refused it asked
+// again.
 fn ask_peer(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
   match ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked { ask_once(plane, ws, peer, request, None) }) {
-    Said(r, _) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { host_upkeep::PeerFail::Unreached(move_words(lang, "station.move.why.unanswered", [])) } else { host_upkeep::PeerFail::Refused(e) }) }
+    Said(r, may_run) => match r.result {
+      Ok(a) => Ok(a.json())
+      Err(e) if r.refused && !may_run => Err(host_upkeep::PeerFail::Refused(e))
+      Err(e) => Err(host_upkeep::PeerFail::Unreached(if r.unreached { move_words(lang, "station.move.why.unanswered", []) } else { e }))
+    }
     Leaving => Err(host_upkeep::PeerFail::Unreached(move_words(lang, "station.move.why.stopping", [])))
     Late | Again(_) => Err(host_upkeep::PeerFail::Unreached(move_words(lang, "station.move.why.unanswered", [])))
     Gone(name, _) => Err(host_upkeep::PeerFail::Unreached(gone_words(lang, name)))
