@@ -412,11 +412,6 @@ fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,In
   (station_replica::Head::{..old.head,files:files,light_files:light,transcript_files:named},meta)
 }
 
-enum LivePlanOutcome {
-  Planned(LivePlan)
-  LegacyDone(Option[LivePass])
-}
-
 let LIVE_MAX_COMMIT_RETRIES : Int = 8
 
 fn live_publish(
@@ -446,110 +441,72 @@ fn live_publish(
   // (each pass but the last sends something, or is the one that publishes the chats alone)
   while true {
     pass += 1
-    // Phase 1A: short lock to open/snapshot the catalog and build the upload plan.
-    // The rare v1 legacy migration path (`legacy.length() > 0`) keeps `recover_attachment`
-    // and `verify_legacy_reuse` under lock; all v2 object I/O runs unlocked in Phase 1B.
-    let planned = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
-      fn() -> Result[LivePlanOutcome,String] { s3_step("publish",fn() {
+    // Phase 1A: short lock solely to open the catalog snapshot and record `(mod_seq, sweep_seq)`.
+    let init = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
+      fn() -> Result[LiveInit,String] { s3_step("publish",fn() {
         let cat = s3_step("catalog",open_catalog)?
         let view = LiveView::new(level.client,ws,head.origin,cat)?
-        let verified = if !retire && pass == 0 { s3_step("heads",fn() { view.previous_head(head,prior,stamp) })? } else { None }
-        let base = match verified { Some(h) if live_append(h,head,tf) => verified; _ => None }
-        let heads = match base {
-          Some(h) => {
-            let map : Map[String,LiveHead] = Map::new()
-            map.set(gen,h)
-            map
-          }
-          None => s3_step("heads",fn() { view.all_heads(verified=verified) })?
-        }
-        let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
-        let gens : Array[station_replica::Holding] = []
-        let legacy : Array[LiveHead] = []
-        for g in heads.keys() {
-          seen(g)
-          let h = heads[g]
-          gens.push(station_replica::Holding::{gen:g,head:Some(h.head),batches:[]})
-          if h.legacy { legacy.push(h) }
-        }
-        let held = station_replica::Held::{gens:gens,files:[],has_unverified_head:false,unverified_gens:[]}
-        if behind(head,held) || cat.get("h:"+gen)? == Some("-") { return Err("S3 already holds a newer generation") }
-        if legacy.length() > 0 {
-          return Ok(LegacyDone(live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged)?))
-        }
-        let current = heads.get(gen)
-        let mut previous : Map[String,station_replica::FileMeta] = Map::new()
-        match current {
-          Some(h) => {
-            if h.head.to > head.to { return Err("S3 already holds a newer generation") }
-            if h.head.to == head.to {
-              if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
-              for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
-            }
-            previous = if originals { h.meta } else { h.meta.copy() }
-          }
-          None => ()
-        }
-        if !originals {
-          for g in heads.keys() {
-            let prior = heads[g]
-            if prior.legacy || g == gen { continue }
-            for hash in prior.meta.keys() {
-              if head.files.contains(hash) && !previous.contains(hash) { previous.set(hash,prior.meta[hash]) }
-            }
-          }
-        }
-        let wanted : Map[String,Bool] = Map::new()
-        for hash in head.files.keys() {
-          match previous.get(hash) { Some(m) => wanted.set(m.stored_sha256,true); None => wanted.set(hash,true) }
-        }
-        for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash,true) } }
-        let existing : Map[String,Bool] = if originals && base.is_some() { view.refs(heads).stored } else { Map::new() }
-        if proven.length() > 0 {
-          for hash in view.refs(heads).stored.keys() { if proven.contains(hash) { existing.set(hash,true) } }
-        }
-        for hash in existing.keys() { let _ = wanted.remove(hash) }
-        let inv = s3_step("inventory",fn() { view.inventory(wanted) })?
-        for hash in existing.keys() { inv.present.set(hash,true) }
-        let meta : Map[String,station_replica::FileMeta] = Map::new()
-        let need : Array[String] = []
-        for hash in head.files.keys() {
-          if !originals && !light.contains(hash) && !tf.contains(hash) {
-            match previous.get(hash) { Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash,m); _ => () }
-            continue
-          }
-          match previous.get(hash) {
-            Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash,m)
-            _ => need.push(hash)
-          }
-        }
-        let pending : Array[String] = []
-        for hash in tf.keys() { if !head.files.contains(hash) && !inv.present.contains(hash) { pending.push(hash) } }
-        let partial = pass == 0 && pending.length() > 0 && current.is_none()
-        let attachments = need.length()
-        let local : Array[String] = []
-        let shared : Array[String] = []
-        for hash in need { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
-        if !partial { for hash in pending { need.push(hash) } }
-        let hot = base.is_some()
-        let steps = match current { Some(h) => !h.legacy && h.head.transcript_manifest.is_none(); None => true }
-        let retire_planned = retire && !head.partial && !partial
-        let (old_logs,log_prefix,log_check,log_required,prior_objects) = live_plan_logs(head,heads,base,retire_planned)?
-        Ok(Planned(LivePlan::{
-          cat:cat,view:view,base:base,heads:heads,current:current,single:single,inv:inv,meta:meta,
-          need:need,pending:pending,partial:partial,attachments:attachments,local:local,shared:shared,
-          hot:hot,steps:steps,retire_planned:retire_planned,prior_objects:prior_objects,old_logs:old_logs,log_prefix:log_prefix,
-          log_check:log_check,log_required:log_required,
+        Ok(LiveInit::{
+          cat:cat,
+          view:view,
           mod_seq:catalog_mod_seq(level.client.target,ws,head.origin),
           sweep_seq:catalog_sweep_seq(level.client.target,ws,head.origin),
-        }))
+        })
       }) },op="live_publish_plan") })?
+    // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
+    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init)?
     let passed = match planned {
-      LegacyDone(d) => d
+      PlanRetry(clear_proven) => {
+        if clear_proven { proven.clear() }
+        retries += 1
+        if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+        pass -= 1
+        None
+      }
+      LegacyFallback => {
+        // Rare v1 legacy migration path: re-acquire lock with fresh `cat` and `heads`.
+        let leg = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
+          fn() -> Result[Option[LivePass],String] { s3_step("publish",fn() {
+            let cat = s3_step("catalog",open_catalog)?
+            let view = LiveView::new(level.client,ws,head.origin,cat)?
+            let verified = if !retire && pass == 0 { s3_step("heads",fn() { view.previous_head(head,prior,stamp) })? } else { None }
+            let base = match verified { Some(h) if live_append(h,head,tf) => verified; _ => None }
+            let heads = match base {
+              Some(h) => {
+                let map : Map[String,LiveHead] = Map::new()
+                map.set(gen,h)
+                map
+              }
+              None => s3_step("heads",fn() { view.all_heads(verified=verified) })?
+            }
+            let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
+            let gens : Array[station_replica::Holding] = []
+            let legacy : Array[LiveHead] = []
+            for g in heads.keys() {
+              seen(g)
+              let h = heads[g]
+              gens.push(station_replica::Holding::{gen:g,head:Some(h.head),batches:[]})
+              if h.legacy { legacy.push(h) }
+            }
+            let held = station_replica::Held::{gens:gens,files:[],has_unverified_head:false,unverified_gens:[]}
+            if behind(head,held) || cat.get("h:"+gen)? == Some("-") { return Err("S3 already holds a newer generation") }
+            if legacy.length() == 0 { return Ok(None) }
+            live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged)
+          }) },op="live_publish_legacy") })?
+        match leg {
+          Some(d) => { retries = 0; Some(d) }
+          None => {
+            retries += 1
+            if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+            pass -= 1
+            None
+          }
+        }
+      }
       Planned(plan) => {
-        // Phase 1B: unlocked file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
+        // Phase 1B (cont.): unlocked file reads, compression, encryption, log checks, and immutable S3 PUTs (+ pacing).
         let stager = live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged)?
-        // Phase 2: short lock to re-verify/merge if contended and commit the head.
+        // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small) and commit.
         let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
           fn() -> Result[LiveCommitOutcome,String] {
             if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
@@ -558,7 +515,8 @@ fn live_publish(
         match outcome {
           Committed(d) => { retries = 0; carry.clear(); Some(d) }
           Stepped => { retries = 0; None }
-          Retry => {
+          Retry(clear_proven) => {
+            if clear_proven { proven.clear() }
             retries += 1
             if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
             pass -= 1

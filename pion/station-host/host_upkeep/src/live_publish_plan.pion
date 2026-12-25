@@ -1,0 +1,533 @@
+// Phase 1B unlocked catalog planning, in-place snapshot refresh, and Phase 2 contended
+// dependency verification for `live_publish`.
+// Keeps `with_catalog_write_lock` in `live_publish_plan` to opening the initial snapshot and
+// recording `(mod_seq, sweep_seq)`. All `previous_head`, `all_heads`, `inventory` (leaf reads,
+// S3 LIST/HEAD, and `verify_small`), and `live_plan_logs` run outside the write lock.
+// When a concurrent commit rotates a catalog leaf page, head, or bundle pack (S3 404 while
+// `catalog_mod_seq != snapshot_mod_seq`), `LiveSnapshot` refreshes in place under a short
+// lock without modifying the original `plan.mod_seq`, ensuring Phase 2 still observes contention.
+import "host_runtime"
+import "station_replica"
+
+let LIVE_MAX_SNAPSHOT_REFRESHES : Int = 8
+
+struct LiveInit {
+  cat : Catalog
+  view : LiveView
+  mod_seq : Int
+  sweep_seq : Int
+}
+
+struct LiveSnapshot {
+  mut cat : Catalog
+  mut view : LiveView
+  mut mod_seq : Int
+  level : S3Level
+  ws : String
+  origin : String
+  open_catalog : () -> Result[Catalog, String]
+}
+
+enum LivePlanOutcome {
+  Planned(LivePlan)
+  LegacyFallback
+  PlanRetry(Bool)
+}
+
+fn live_is_stale_read_error(e : String) -> Bool {
+  e == s3_error_text(station_replica::S3ErrorKind::NotFound) || e == "Missing S3 copy head"
+}
+
+fn live_bundle_path(cat : Catalog, locator : String) -> Result[String, String] {
+  let fields = locator.split(" ")
+  if fields.length() != 4 || !station_replica::is_hash(fields[0]) || !station_replica::is_hash(fields[1]) {
+    return Err("Invalid S3 bundle reference")
+  }
+  Ok(cat.base + "/objects/bundle/" + fields[0] + ".enc")
+}
+
+fn LiveSnapshot::has_changed(self : LiveSnapshot) -> Bool {
+  catalog_mod_seq(self.level.client.target, self.ws, self.origin) != self.mod_seq
+}
+
+fn LiveSnapshot::refresh(self : LiveSnapshot) -> Result[Unit, String] {
+  let (fresh, view, seq) = s3_step("fence", fn() {
+    with_catalog_write_lock(
+      self.level.client.target,
+      self.ws,
+      self.origin,
+      fn() { host_runtime::cancelled(self.level.stop) },
+      fn() -> Result[(Catalog, LiveView, Int), String] {
+        let cat = s3_step("catalog", self.open_catalog)?
+        let view = LiveView::new(self.level.client, self.ws, self.origin, cat)?
+        Ok((cat, view, catalog_mod_seq(self.level.client.target, self.ws, self.origin)))
+      },
+      op="live_publish_refresh",
+    )
+  })?
+  self.cat = fresh
+  self.view = view
+  self.mod_seq = seq
+  Ok(())
+}
+
+fn LiveSnapshot::read_cat_get(self : LiveSnapshot, key : String) -> Result[Option[String], String] {
+  let mut attempts = 0
+  while true {
+    if host_runtime::cancelled(self.level.stop) { return Err(S3_STOPPED) }
+    match self.cat.get(key) {
+      Ok(v) => return Ok(v)
+      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && self.has_changed() && attempts < LIVE_MAX_SNAPSHOT_REFRESHES => {
+        attempts += 1
+        self.refresh()?
+        continue
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  Err(s3_error_text(station_replica::S3ErrorKind::NotFound))
+}
+
+fn live_recheck_bundle_hash(
+  snap : LiveSnapshot,
+  hash : String,
+  inv : LiveInventory,
+  verified_cas : Map[String, String],
+  verified_small : Map[String, String],
+) -> Result[Unit, String] {
+  let mut attempts = 0
+  while true {
+    if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
+    match snap.read_cat_get("c:" + hash)? {
+      Some(k) if k == "b:s:" + hash => {
+        match snap.read_cat_get("b:s:" + hash)? {
+          Some(new_loc) => {
+            let new_path = live_bundle_path(snap.cat, new_loc)?
+            if !live_exists_sink(snap.cat.sink, new_path)? {
+              let _ = inv.present.remove(hash)
+              inv.broken.set(hash, true)
+              return Ok(())
+            }
+            match snap.cat.open_pack(new_loc) {
+              Ok(pack) => {
+                let mut found = false
+                for e in pack.dir.entries {
+                  if catalog_logical(e.hash, e.stored) == "b:s:" + hash { found = true; break }
+                }
+                if !found { return Err(catalog_bad) }
+                verified_small.set(hash, new_loc)
+                inv.present.set(hash, true)
+                return Ok(())
+              }
+              Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && snap.has_changed() && attempts < LIVE_MAX_SNAPSHOT_REFRESHES => {
+                attempts += 1
+                snap.refresh()?
+                continue
+              }
+              Err(e) => return Err(e)
+            }
+          }
+          None => {
+            let _ = inv.present.remove(hash)
+            inv.broken.set(hash, true)
+            return Ok(())
+          }
+        }
+      }
+      Some(k) => {
+        let cas_path = live_key(snap.cat, "cas", k)?
+        if live_exists_sink(snap.cat.sink, cas_path)? {
+          verified_cas.set(hash, cas_path)
+          inv.present.set(hash, true)
+        } else {
+          let _ = inv.present.remove(hash)
+          inv.broken.set(hash, true)
+        }
+        return Ok(())
+      }
+      None => {
+        let _ = inv.present.remove(hash)
+        return Ok(())
+      }
+    }
+  }
+  Ok(())
+}
+
+// Unlocked inventory with leaf-page 404 in-place snapshot refresh.
+// Records the exact verified physical CAS paths and bundle locators for Phase 2 contention checks.
+fn live_inventory_verified(
+  snap : LiveSnapshot,
+  wanted : Map[String, Bool],
+) -> Result[(LiveInventory, Map[String, String], Map[String, String]), String] {
+  let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  let verified_cas : Map[String, String] = Map::new()
+  let verified_small : Map[String, String] = Map::new()
+  let objects : Map[String, String] = Map::new()
+  let small : Map[String, String] = Map::new()
+  let small_locators : Map[String, String] = Map::new()
+  let bundled : Array[String] = []
+  for hash in live_by_page(snap.cat, "c:", wanted.keys()) {
+    let key = match snap.read_cat_get("c:" + hash)? { Some(k) => k; None => continue }
+    if key == "b:s:" + hash { bundled.push(hash) }
+    else { objects.set(hash, live_key(snap.cat, "cas", key)?) }
+  }
+  let ordered = live_by_page(snap.cat, "b:s:", bundled)
+  for hash in ordered {
+    let locator = snap.read_cat_get("b:s:" + hash)?.unwrap_or("")
+    let path = live_bundle_path(snap.cat, locator)?
+    small_locators.set(hash, locator)
+    small.set(hash, path)
+  }
+  let keys = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/cas/", objects)?
+  for hash in objects.keys() {
+    let path = objects[hash]
+    if keys.contains(path) {
+      inv.present.set(hash, true)
+      verified_cas.set(hash, path)
+    } else {
+      inv.broken.set(hash, true)
+    }
+  }
+  let packs = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/bundle/", small)?
+  let groups : Map[String, Array[String]] = Map::new()
+  for hash in ordered {
+    if packs.contains(small[hash]) {
+      let locator = small_locators[hash]
+      let g = groups.get(locator).unwrap_or([])
+      g.push(hash)
+      groups.set(locator, g)
+      inv.present.set(hash, true)
+    } else {
+      inv.broken.set(hash, true)
+    }
+  }
+  for locator in groups.keys() {
+    if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
+    let hashes = groups[locator]
+    match snap.cat.open_pack(locator) {
+      Ok(pack) => {
+        let missing : Map[String, Bool] = Map::new()
+        for hash in hashes { missing.set("b:s:" + hash, true) }
+        for e in pack.dir.entries { let _ = missing.remove(catalog_logical(e.hash, e.stored)) }
+        if missing.length() != 0 { return Err(catalog_bad) }
+        for hash in hashes { verified_small.set(hash, locator) }
+      }
+      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && snap.has_changed() => {
+        snap.refresh()?
+        for hash in hashes {
+          live_recheck_bundle_hash(snap, hash, inv, verified_cas, verified_small)?
+        }
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  Ok((inv, verified_cas, verified_small))
+}
+
+// Phase 1B planning outside the catalog write lock.
+// Never modifies `init.mod_seq` / `init.sweep_seq` so Phase 2 observes any concurrent commit.
+fn live_build_plan(
+  level : S3Level,
+  head : station_replica::Head,
+  originals : Bool,
+  light : Map[String, Int64],
+  tf : Map[String, Int64],
+  retire : Bool,
+  seen : (String) -> Unit,
+  open_catalog : () -> Result[Catalog, String],
+  prior : Option[LiveReceipt],
+  stamp : String,
+  proven : Map[String, Bool],
+  pass : Int,
+  init : LiveInit,
+) -> Result[LivePlanOutcome, String] {
+  let gen = head.gen
+  let ws = head.workspace
+  let snap = LiveSnapshot::{
+    cat: init.cat,
+    view: init.view,
+    mod_seq: init.mod_seq,
+    level: level,
+    ws: ws,
+    origin: head.origin,
+    open_catalog: open_catalog,
+  }
+  let mut verified : Option[LiveHead] = None
+  let mut base : Option[LiveHead] = None
+  let mut heads : Map[String, LiveHead] = Map::new()
+  let mut head_attempts = 0
+  while true {
+    if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+    let prev_res : Result[Option[LiveHead], String] = if !retire && pass == 0 {
+      s3_step("heads", fn() { snap.view.previous_head(head, prior, stamp) })
+    } else {
+      Ok(None)
+    }
+    verified = match prev_res {
+      Ok(v) => v
+      Err(e) if live_is_stale_read_error(e) && snap.has_changed() => {
+        if head_attempts < LIVE_MAX_SNAPSHOT_REFRESHES {
+          head_attempts += 1
+          snap.refresh()?
+          continue
+        }
+        return Ok(PlanRetry(false))
+      }
+      Err(e) => return Err(e)
+    }
+    base = match verified { Some(h) if live_append(h, head, tf) => verified; _ => None }
+    let heads_res : Result[Map[String, LiveHead], String] = match base {
+      Some(h) => {
+        let map : Map[String, LiveHead] = Map::new()
+        map.set(gen, h)
+        Ok(map)
+      }
+      None => s3_step("heads", fn() { snap.view.all_heads(verified=verified) })
+    }
+    match heads_res {
+      Ok(hs) => { heads = hs; break }
+      Err(e) if live_is_stale_read_error(e) && snap.has_changed() => {
+        if head_attempts < LIVE_MAX_SNAPSHOT_REFRESHES {
+          head_attempts += 1
+          snap.refresh()?
+          continue
+        }
+        return Ok(PlanRetry(false))
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
+  let gens : Array[station_replica::Holding] = []
+  let mut has_legacy = false
+  for g in heads.keys() {
+    seen(g)
+    let h = heads[g]
+    gens.push(station_replica::Holding::{ gen: g, head: Some(h.head), batches: [] })
+    if h.legacy { has_legacy = true }
+  }
+  let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
+  if behind(head, held) || snap.read_cat_get("h:" + gen)? == Some("-") {
+    return Err("S3 already holds a newer generation")
+  }
+  if has_legacy { return Ok(LegacyFallback) }
+  let current = heads.get(gen)
+  let mut previous : Map[String, station_replica::FileMeta] = Map::new()
+  match current {
+    Some(h) => {
+      if h.head.to > head.to { return Err("S3 already holds a newer generation") }
+      if h.head.to == head.to {
+        if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
+        for hash in h.head.files.keys() {
+          if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") }
+        }
+      }
+      previous = if originals { h.meta } else { h.meta.copy() }
+    }
+    None => ()
+  }
+  if !originals {
+    for g in heads.keys() {
+      let p = heads[g]
+      if p.legacy || g == gen { continue }
+      for hash in p.meta.keys() {
+        if head.files.contains(hash) && !previous.contains(hash) { previous.set(hash, p.meta[hash]) }
+      }
+    }
+  }
+  let wanted : Map[String, Bool] = Map::new()
+  for hash in head.files.keys() {
+    match previous.get(hash) { Some(m) => wanted.set(m.stored_sha256, true); None => wanted.set(hash, true) }
+  }
+  for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash, true) } }
+  let existing : Map[String, Bool] = if originals && base.is_some() { snap.view.refs(heads).stored } else { Map::new() }
+  if proven.length() > 0 {
+    for hash in snap.view.refs(heads).stored.keys() {
+      if proven.contains(hash) { existing.set(hash, true) }
+    }
+  }
+  for hash in existing.keys() { let _ = wanted.remove(hash) }
+  let (inv, verified_cas, verified_small) = s3_step("inventory", fn() { live_inventory_verified(snap, wanted) })?
+  for hash in existing.keys() { inv.present.set(hash, true) }
+  let meta : Map[String, station_replica::FileMeta] = Map::new()
+  let need : Array[String] = []
+  for hash in head.files.keys() {
+    if !originals && !light.contains(hash) && !tf.contains(hash) {
+      match previous.get(hash) {
+        Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash, m)
+        _ => ()
+      }
+      continue
+    }
+    match previous.get(hash) {
+      Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash, m)
+      _ => need.push(hash)
+    }
+  }
+  let pending : Array[String] = []
+  for hash in tf.keys() { if !head.files.contains(hash) && !inv.present.contains(hash) { pending.push(hash) } }
+  let partial = pass == 0 && pending.length() > 0 && current.is_none()
+  let attachments = need.length()
+  let local : Array[String] = []
+  let shared : Array[String] = []
+  for hash in need { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
+  if !partial { for hash in pending { need.push(hash) } }
+  let hot = base.is_some()
+  let steps = match current { Some(h) => !h.legacy && h.head.transcript_manifest.is_none(); None => true }
+  let retire_planned = retire && !head.partial && !partial
+  let (old_logs, log_prefix, log_check, log_required, prior_objects) = live_plan_logs(head, heads, base, retire_planned)?
+  Ok(Planned(LivePlan::{
+    cat: snap.cat, view: snap.view, base: base, heads: heads, current: current, single: single, inv: inv,
+    meta: meta, need: need, pending: pending, partial: partial, attachments: attachments, local: local,
+    shared: shared, hot: hot, steps: steps, retire_planned: retire_planned, prior_objects: prior_objects,
+    old_logs: old_logs, log_prefix: log_prefix, log_check: log_check, log_required: log_required,
+    verified_cas: verified_cas, verified_small: verified_small, existing: existing,
+    mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
+  }))
+}
+
+// Verify Phase 1B-relied entries under the contended Phase 2 write lock without bulk S3 LIST/HEAD/verify_small.
+// Groups lookups by catalog leaf page (`live_by_page`) and rejects entries that disappeared, changed
+// path/locator, or landed in `cat.previous`. Returns `Ok(None)` when a required entry needs unlocked retry.
+fn live_verify_contended_deps(
+  cat : Catalog,
+  view : LiveView,
+  heads : Map[String, LiveHead],
+  head : station_replica::Head,
+  originals : Bool,
+  light : Map[String, Int64],
+  tf : Map[String, Int64],
+  plan : LivePlan,
+  prev_set : Map[String, Bool],
+  proven : Map[String, Bool],
+) -> Result[Option[(LiveInventory, Map[String, station_replica::FileMeta])], String] {
+  let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  let required : Map[String, Bool] = Map::new()
+  let all_check : Map[String, Bool] = Map::new()
+  for hash in head.files.keys() {
+    match plan.meta.get(hash) {
+      Some(m) => {
+        let s = m.stored_sha256
+        all_check.set(s, true)
+        if originals || light.contains(hash) || tf.contains(hash) {
+          required.set(s, true)
+        }
+      }
+      None => ()
+    }
+  }
+  for hash in tf.keys() {
+    if !head.files.contains(hash) && plan.inv.present.contains(hash) {
+      all_check.set(hash, true)
+      required.set(hash, true)
+    }
+  }
+  let fresh_refs = view.refs(heads)
+  let check_small_verified : Array[String] = []
+  let check_small_existing : Array[String] = []
+  for hash in live_by_page(cat, "c:", all_check.keys()) {
+    let cur = cat.get("c:" + hash)?
+    match plan.verified_cas.get(hash) {
+      Some(expected) => {
+        if cur == Some(expected) && !prev_set.contains(expected) {
+          inv.present.set(hash, true)
+        } else if required.contains(hash) {
+          return Ok(None)
+        }
+      }
+      None => match plan.verified_small.get(hash) {
+        Some(_) => {
+          if cur == Some("b:s:" + hash) {
+            check_small_verified.push(hash)
+          } else if required.contains(hash) {
+            return Ok(None)
+          }
+        }
+        None => if plan.existing.contains(hash) {
+          if !fresh_refs.stored.contains(hash) || cat.get("f:" + hash)?.is_none() {
+            if required.contains(hash) {
+              let _ = proven.remove(hash)
+              return Ok(None)
+            }
+            continue
+          }
+          match cur {
+            Some(v) if v == "b:s:" + hash => check_small_existing.push(hash)
+            Some(v) if cat.valid_object(v) && !prev_set.contains(v) => inv.present.set(hash, true)
+            _ => if required.contains(hash) {
+              let _ = proven.remove(hash)
+              return Ok(None)
+            }
+          }
+        } else if required.contains(hash) {
+          return Ok(None)
+        }
+      }
+    }
+  }
+  for hash in live_by_page(cat, "b:s:", check_small_verified) {
+    let expected_loc = plan.verified_small[hash]
+    let bundle_path = live_bundle_path(cat, expected_loc)?
+    if cat.get("b:s:" + hash)? == Some(expected_loc) && !prev_set.contains(bundle_path) {
+      inv.present.set(hash, true)
+    } else if required.contains(hash) {
+      return Ok(None)
+    }
+  }
+  for hash in live_by_page(cat, "b:s:", check_small_existing) {
+    match cat.get("b:s:" + hash)? {
+      Some(loc) => {
+        let bundle_path = live_bundle_path(cat, loc)?
+        if !prev_set.contains(bundle_path) {
+          inv.present.set(hash, true)
+        } else if required.contains(hash) {
+          let _ = proven.remove(hash)
+          return Ok(None)
+        }
+      }
+      None => if required.contains(hash) {
+        let _ = proven.remove(hash)
+        return Ok(None)
+      }
+    }
+  }
+  let meta : Map[String, station_replica::FileMeta] = Map::new()
+  for hash in head.files.keys() {
+    match plan.meta.get(hash) {
+      Some(m) if inv.present.contains(m.stored_sha256) => meta.set(hash, m)
+      _ => ()
+    }
+  }
+  Ok(Some((inv, meta)))
+}
+
+fn live_small_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Bool {
+  if !contended && inv.present.contains(stored) { return true }
+  if !contended && inv.broken.contains(stored) { return false }
+  cat.verify_small([prior]).is_ok()
+}
+
+fn live_cas_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Result[Bool, String] {
+  if !contended && inv.present.contains(stored) { return Ok(true) }
+  if !contended && inv.broken.contains(stored) { return Ok(false) }
+  live_exists_sink(cat.sink, live_key(cat, "cas", prior)?)
+}
+
+fn live_small_prior_ok(
+  cat : Catalog,
+  inv : LiveInventory,
+  stored : String,
+  prior : String,
+  contended : Bool,
+  prev_set : Map[String, Bool],
+) -> Result[Bool, String] {
+  match cat.get(prior)? {
+    Some(loc) => {
+      let bundle_path = live_bundle_path(cat, loc)?
+      if prev_set.contains(bundle_path) { return Ok(false) }
+    }
+    None => return Ok(false)
+  }
+  Ok(inv.present.contains(stored) || live_small_ok(cat, inv, stored, prior, contended))
+}
