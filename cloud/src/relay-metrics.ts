@@ -2,16 +2,39 @@
 /** What the relay process has counted since it started (its Prometheus metrics). */
 export type Counters = { bytes: number; frames: number; accepts: number; disconnects: number };
 
-/** Reads iroh-relay's metrics (text exposition) into the counters the budget uses. */
-export function relayCounters(text: string): Counters {
-  const value = (name: string) => Number(new RegExp(`^relayserver_${name}_total (\\S+)$`, "m").exec(text)?.[1] ?? 0) || 0;
+const FRAME_COUNTERS = ["send_packets_sent", "send_packets_recv", "other_packets_sent", "other_packets_recv", "got_ping", "sent_pong"] as const;
+
+/** Reads valid non-negative finite unlabeled metric lines (spaces/tabs, trailing whitespace, optional numeric timestamp). */
+function readSamples(text: string): Map<string, number> {
+  const samples = new Map<string, number>();
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^([a-zA-Z_:][a-zA-Z0-9_:]*)[ \t]+(\S+)(?:[ \t]+(\S+))?$/.exec(line);
+    if (!m) continue;
+    if (m[3] !== undefined && !Number.isFinite(Number(m[3]))) continue;
+    const v = Number(m[2]);
+    if (!Number.isFinite(v) || v < 0) continue;
+    if (!samples.has(m[1]!)) samples.set(m[1]!, v === 0 ? 0 : v);
+  }
+  return samples;
+}
+
+function countersFrom(samples: ReadonlyMap<string, number>): Counters {
+  const value = (name: string) => samples.get(`relayserver_${name}_total`) ?? 0;
+  const frames = FRAME_COUNTERS.reduce((sum, name) => sum + value(name), 0);
   return {
     // Only what it sent: Cloudflare charges Containers for egress alone.
     bytes: value("bytes_sent"),
-    frames: ["send_packets_sent", "send_packets_recv", "other_packets_sent", "other_packets_recv", "got_ping", "sent_pong"].reduce((sum, name) => sum + value(name), 0),
+    frames: Number.isFinite(frames) ? frames : 0,
     accepts: value("accepts"),
     disconnects: value("disconnects"),
   };
+}
+
+/** Reads iroh-relay's metrics (text exposition) into the counters the budget uses. */
+export function relayCounters(text: string): Counters {
+  return countersFrom(readSamples(text));
 }
 
 /**
@@ -94,11 +117,9 @@ export function hasMetricSample(text: string): boolean {
 
 /** Whether `text` has at least one `relayserver_*_total` counter parsed by `relayLoad`/`relayCounters` (including 0). */
 export function hasRelayCounterSample(text: string): boolean {
-  for (const raw of text.split("\n")) {
-    const m = /^relayserver_([a-z_]+)_total (\S+)$/.exec(raw.trim());
-    if (!m || !RELAY_COUNTER_NAMES.has(m[1]!)) continue;
-    const v = Number(m[2]);
-    if (Number.isFinite(v) && v >= 0) return true;
+  const samples = readSamples(text);
+  for (const name of RELAY_COUNTER_NAMES) {
+    if (samples.has(`relayserver_${name}_total`)) return true;
   }
   return false;
 }
@@ -127,11 +148,11 @@ function readSendCounters(text: string, load: Load): void {
 }
 
 export function relayLoad(text: string): Load {
-  const value = (name: string) => Number(new RegExp(`^${name} (\\S+)$`, "m").exec(text)?.[1] ?? NaN);
-  const counter = (name: string) => value(`relayserver_${name}_total`) || 0;
-  const counters = relayCounters(text);
+  const samples = readSamples(text);
+  const counter = (name: string) => samples.get(`relayserver_${name}_total`) ?? 0;
+  const counters = countersFrom(samples);
   const load: Load = {
-    sent: counter("bytes_sent"),
+    sent: counters.bytes,
     recv: counter("bytes_recv"),
     frames: counters.frames,
     packets: counter("send_packets_sent"),
@@ -141,19 +162,19 @@ export function relayLoad(text: string): Load {
   };
   readSendCounters(text, load);
   // (an iroh-relay from before them says none of these lines: no `tokens` then)
-  if (/^relayserver_access_token_valid_total /m.test(text)) {
+  if (samples.has("relayserver_access_token_valid_total")) {
     load.tokens = { valid: counter("access_token_valid"), missing: counter("access_token_missing"), invalid: counter("access_token_invalid"), denied: counter("access_token_denied") };
   }
   // (nor these, from an iroh-relay from before them: no `closed`, no `sizes` then)
-  if (/^relayserver_conns_closed_lt1s_fwd_total /m.test(text)) {
+  if (samples.has("relayserver_conns_closed_lt1s_fwd_total")) {
     load.closed = Object.fromEntries(LIVES.flatMap((life) => (["fwd", "idle"] as const).map((k) => [`${life}_${k}`, counter(`conns_closed_${life}_${k}`)]))) as ClosedCounts;
   }
-  if (/^relayserver_recv_frames_le128_total /m.test(text)) {
+  if (samples.has("relayserver_recv_frames_le128_total")) {
     load.sizes = Object.fromEntries(SIZES.flatMap((size) => (["frames", "bytes"] as const).map((k) => [`${k}_${size}`, counter(`recv_${k}_${size}`)]))) as SizeCounts;
   }
   for (const key of ["rx", "tx", "load1", "time"] as const) {
-    const v = value(`node_${key}`);
-    if (Number.isFinite(v) && v >= 0) load[key] = v;
+    const v = samples.get(`node_${key}`);
+    if (v !== undefined) load[key] = v;
   }
   return load;
 }

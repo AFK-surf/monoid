@@ -403,3 +403,145 @@ test("a relay that buckets its connections and datagrams says them each minute; 
   const view = relayLoadView("https://r.example", [{ at: 1_800_000_000, load: before }, { at: 1_800_000_060, load: after }], 1_800_000_060);
   assert.deepEqual(view.now, { sent: 0, recv: 0, dropped: null, rx: null, tx: null });
 });
+
+test("relayCounters, relayLoad, and hasRelayCounterSample accept CRLF, tabs, trailing spaces, and Prometheus timestamps", () => {
+  const crlf = [
+    "# HELP relayserver_bytes_sent_total x",
+    "relayserver_bytes_sent_total 1000  ",
+    "relayserver_bytes_recv_total\t2000 1700000000000",
+    "relayserver_send_packets_sent_total 90",
+    "relayserver_send_packets_recv_total\t95",
+    "relayserver_send_packets_dropped_total 10 1700000000000",
+    "relayserver_accepts_total 7",
+    "relayserver_disconnects_total 2",
+    "relayserver_access_token_valid_total 11",
+    "relayserver_access_token_missing_total 3",
+    "relayserver_access_token_invalid_total 2",
+    "relayserver_access_token_denied_total 1",
+    "relayserver_conns_closed_lt1s_fwd_total 4",
+    "relayserver_recv_frames_le128_total 8",
+    "node_rx 500",
+    "node_tx\t600",
+    "node_load1 0.25 1700000000000",
+    "node_time 1800000000",
+  ].join("\r\n") + "\r\n";
+
+  assert.equal(hasRelayCounterSample(crlf), true);
+  assert.equal(hasRelayCounterSample("relayserver_bytes_sent_total\t5\r\n"), true);
+  assert.equal(hasRelayCounterSample("relayserver_bytes_sent_total 5 1700000000000\n"), true);
+  assert.equal(hasRelayCounterSample("relayserver_bytes_sent_total 5 garbage\n"), false);
+
+  assert.deepEqual(relayCounters(crlf), { bytes: 1000, frames: 185, accepts: 7, disconnects: 2 });
+  const parsed = relayLoad(crlf);
+  assert.equal(parsed.sent, 1000);
+  assert.equal(parsed.recv, 2000);
+  assert.equal(parsed.frames, 185);
+  assert.equal(parsed.packets, 90);
+  assert.equal(parsed.dropped, 10);
+  assert.equal(parsed.accepts, 7);
+  assert.equal(parsed.disconnects, 2);
+  assert.equal(parsed.rx, 500);
+  assert.equal(parsed.tx, 600);
+  assert.equal(parsed.load1, 0.25);
+  assert.equal(parsed.time, 1_800_000_000);
+  assert.deepEqual(parsed.tokens, { valid: 11, missing: 3, invalid: 2, denied: 1 });
+  assert.equal(parsed.closed?.lt1s_fwd, 4);
+  assert.equal(parsed.sizes?.frames_le128, 8);
+  assert.equal(relayLoad("relayserver_bytes_sent_total 1000 garbage\n").sent, 0);
+});
+
+test("relayCounters and relayLoad ignore non-finite and negative counter values and omit invalid optional groups", () => {
+  const poisoned = [
+    "relayserver_bytes_sent_total Infinity",
+    "relayserver_bytes_recv_total -500",
+    "relayserver_send_packets_sent_total 1e1000",
+    "relayserver_send_packets_recv_total -Infinity",
+    "relayserver_send_packets_dropped_total -1",
+    "relayserver_accepts_total NaN",
+    "relayserver_disconnects_total -0",
+    "relayserver_access_token_valid_total Infinity",
+    "relayserver_conns_closed_lt1s_fwd_total -2",
+    "relayserver_recv_frames_le128_total NaN",
+  ].join("\n");
+
+  const counters = relayCounters(poisoned);
+  assert.deepEqual(counters, { bytes: 0, frames: 0, accepts: 0, disconnects: 0 });
+  assert.equal(Object.is(counters.disconnects, 0), true, "negative zero must normalize to +0");
+
+  const parsed = relayLoad(poisoned);
+  assert.deepEqual(parsed, { sent: 0, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0 });
+  assert.equal(Object.is(parsed.disconnects, 0), true);
+  assert.equal(parsed.tokens, undefined);
+  assert.equal(parsed.closed, undefined);
+  assert.equal(parsed.sizes, undefined);
+
+  // A valid line after a corrupted line for the same counter is still read, and summed frames overflow guards to 0.
+  const recovered = relayLoad("relayserver_bytes_sent_total Infinity\nrelayserver_bytes_sent_total 420\n");
+  assert.equal(recovered.sent, 420);
+  const overflowed = relayCounters("relayserver_send_packets_sent_total 1e308\nrelayserver_send_packets_recv_total 1e308\n");
+  assert.equal(overflowed.frames, 0);
+});
+
+test("POST /v1/relays/load preserves formatted Prometheus samples and rejects Infinity or negative counter poisoning in rollups", async () => {
+  const relay = "https://203.0.113.7";
+  const h = await harness({ relayUrls: relay });
+  try {
+    const push = (body: string) =>
+      h.fetch("/v1/relays/load", {
+        method: "POST",
+        headers: { "x-stillfail-relay": relay, "cf-connecting-ip": "203.0.113.7" },
+        body,
+      });
+    const t0 = h.now() - 60;
+    const t1 = h.now();
+    const s1 = [
+      "relayserver_bytes_sent_total\t1000  ",
+      "relayserver_bytes_recv_total 2000 1700000000000",
+      "relayserver_send_packets_sent_total 10",
+      "relayserver_accepts_total 5",
+      "relayserver_disconnects_total 1",
+      `node_time ${t0}`,
+    ].join("\r\n") + "\r\n";
+    const s2 = [
+      "relayserver_bytes_sent_total\t7000  ",
+      "relayserver_bytes_recv_total 8000 1700000060000",
+      "relayserver_send_packets_sent_total 40",
+      "relayserver_accepts_total 6",
+      "relayserver_disconnects_total 1",
+      `node_time ${t1}`,
+    ].join("\r\n") + "\r\n";
+    assert.equal((await push(s1)).status, 200);
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 1 }) });
+    assert.equal((await push(s2)).status, 200);
+
+    const admin = h.as(await h.login("alice"), "admin");
+    const before = (await (await admin("GET", "/v1/admin/relays")).json()) as {
+      relays: { url: string; open: number | null; now: { sent: number; recv: number } | null; today: { bytes: number; frames: number } }[];
+    };
+    const r = before.relays.find((x) => x.url === relay)!;
+    assert.equal(r.open, 5);
+    assert.equal(r.now?.sent, 100);
+    assert.equal(r.now?.recv, 100);
+    assert.equal(r.today.bytes, 6000);
+
+    // A later sample carrying Infinity or negative values must not poison totals or charts with null/NaN/negative numbers.
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 60 }) });
+    const bad = [
+      "relayserver_bytes_sent_total Infinity",
+      "relayserver_bytes_recv_total -500",
+      "relayserver_send_packets_sent_total 50",
+      "relayserver_accepts_total 8",
+      "relayserver_disconnects_total 2",
+      `node_time ${h.now()}`,
+    ].join("\n");
+    assert.equal((await push(bad)).status, 200);
+    const after = (await (await admin("GET", "/v1/admin/relays")).json()) as {
+      relays: { url: string; today: { bytes: number; frames: number } }[];
+    };
+    const rAfter = after.relays.find((x) => x.url === relay)!;
+    assert.equal(Number.isFinite(rAfter.today.bytes), true);
+    assert.equal(rAfter.today.bytes, 6000);
+  } finally {
+    await h.close();
+  }
+});
