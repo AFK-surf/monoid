@@ -44,6 +44,7 @@ import {
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 import { parseMount } from "../tools/mcp-mounts.ts";
+import { augmentCmftVfsTool, callCmftVfsTool } from "./cmft-vfs.ts";
 
 type Json = any;
 
@@ -1588,12 +1589,13 @@ export class CmftConnectRuntime {
         const localName = localNames.get(upstream.name);
         if (!expName || !localName || expName.length > MAX_TOOL_NAME_LEN) continue;
         const origName = upstream.name;
+        const augmented = augmentCmftVfsTool(origName, upstream.description, upstream.inputSchema);
         tools.push({
           name: expName,
           mcpServer: srvName,
           mcpTool: localName,
-          description: upstream.description ? `[${srvName}] ${upstream.description}` : `[${srvName}] ${origName}`,
-          inputSchema: upstream.inputSchema,
+          description: augmented.description ? `[${srvName}] ${augmented.description}` : `[${srvName}] ${origName}`,
+          inputSchema: augmented.inputSchema,
           outward: true,
           run: async () => {
             throw new Error("session-scoped MCP tools run via content()");
@@ -1612,7 +1614,11 @@ export class CmftConnectRuntime {
             if ("error" in resolved) {
               return { content: [{ type: "text", text: resolved.error }], isError: true };
             }
-            return await current.client.callTool(origName, args, signal, resolved.meta ?? undefined, resolved.headersOverride);
+            const client = current.client;
+            const workspaceDir = this.deps.store.getSession(sessionKey)?.workspace || cmftSessionWorkspaceDir(this.deps.dataDir, sessionKey);
+            return await callCmftVfsTool(origName, args, workspaceDir, (toolName, forwardedArgs, maxResultBytes) =>
+              client.callTool(toolName, forwardedArgs, signal, resolved.meta ?? undefined, resolved.headersOverride, maxResultBytes),
+            );
           },
         });
       }
