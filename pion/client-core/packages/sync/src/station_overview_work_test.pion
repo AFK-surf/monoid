@@ -96,10 +96,7 @@ test "station updates read links once" {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  match base_codec::json_get(v, "items") {
-    Some(base_codec::Json::Arr(items)) => pcs_must(items.length() == 2, "offline station omitted: " + base_codec::json_stringify(v))
-    _ => panic("missing updates")
-  }
+  pcs_must(v.items.items.length() == 2, "offline station omitted: " + v.items.items.length().to_string())
   let after = s.ran.length()
   pcs_must(pcs_asked(s, before, after, store::sql_station_doc_by_ws_kind()) == 1, "one workspace query")
   let _ = views::project_station_updates(core.db, OPS_WS, 1L, is_online=Some(fn(_st : String) -> Bool { false }))

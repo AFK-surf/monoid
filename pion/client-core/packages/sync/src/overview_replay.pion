@@ -256,6 +256,7 @@ fn StationEvents::retell_overview(self : StationEvents, events : Array[(String, 
     }
     if event.0 == "overview" {
       pace = true
+      self.rd.held.heard_whole(self.db.id, self.station)
     } else {
       match base_codec::json_get(event.1, "profilesPatch") {
         Some(base_codec::Json::Obj(_)) => { pace = true; pace_force = true }

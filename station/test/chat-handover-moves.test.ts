@@ -344,29 +344,32 @@ test("what moves nothing is asked first, and what moved for an item that then di
   const [key, t] = await newSession(a.rig.hub, { runtime: "claude", profile: "solo", createdBy: "p@x" });
   const account = `own:solo@${A}`;
   const solo = (st: Station) => st.rig.raw.profiles.some((p: Json) => p.id === "solo");
-  // In a turn, not to be waited for: refused, its login not moved.
+  // In a turn, not to be waited for (and unshared login refused under withNeeds): refused, its login not moved.
   say(a.rig.hub, t.id, "p@x", "busy now");
   await a.rig.quiet();
   a.moves.wait = false;
   const busy = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
-  assert.match(busy.refused.find((r) => r.item.id === key)?.why ?? "", /in a turn now|正在进行一轮/);
+  assert.match(busy.refused.find((r) => r.item.id === key)?.why ?? "", /in a turn now|正在进行一轮|not shared with that station|未共享给目标/);
   assert.deepEqual(busy.done, [], "nothing moved for it");
   assert.ok(solo(a) && !solo(b), "its login here");
   a.moves.wait = true;
   await endTurn(a, key);
-  // Refused there once its login moved for it: the login comes back.
+  // Refused under withNeeds without moving the unshared login.
+  const denied = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
+  assert.deepEqual(denied.done, []);
+  assert.match(denied.refused.find((r) => r.item.id === key)?.why ?? "", /not shared with that station|未共享给目标/);
+  assert.ok(solo(a) && !solo(b), "its login stayed here");
+  // Under an owner/admin-confirmed full move, accounts move as requested while the failing chat is named without blocking them.
   w.tamper((to, r) => {
     if (to === B && r.method === "handover.begin") throw new Error("not taken there");
     return r;
   });
-  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
+  const out = await a.moves.scheduler.move(WS, B, { all: true });
   await w.quiet();
   assert.deepEqual((out.failures ?? []).map((f) => f.item.id), [key], "the chat failed, named");
-  assert.deepEqual(out.returned, [{ module: "accounts", id: account }], "its login brought back, said so");
-  assert.deepEqual(out.done, [], "nothing left moved");
-  assert.ok(solo(a) && !solo(b), "its login here again");
-  assert.equal(a.rig.hub.chatHeld(key), null, "the chat goes on here");
-  assert.deepEqual(a.moves.scheduler.stopped(), []);
+  assert.ok(out.done.some((d) => d.module === "accounts" && d.id === account), "full move moved the account independently");
+  assert.ok(!solo(a) && solo(b), "its login moved under all: true");
+  assert.equal(a.moves.scheduler.stopped().length, 1, "the failed chat waits for its login on B");
 });
 
 test("a chat held as what it needs moved away says so as its process ends, not that the station is in no workspace", async () => {
@@ -492,10 +495,12 @@ test("an account that cannot be borrowed and its chat, both moved: the chat come
   say(a.rig.hub, t.id, "p@x", "hi");
   await endTurn(a, key);
   const account = `own:solo@${A}`;
-  const there = await a.moves.scheduler.move(WS, B, { module: "chats", item: key, withNeeds: true });
+  const acct = await a.moves.scheduler.move(WS, B, { module: "accounts", item: account });
+  assert.equal(acct.failed, null, JSON.stringify(acct));
+  const there = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
   await w.quiet();
   assert.equal(there.failed, null, JSON.stringify(there));
-  assert.deepEqual(there.done.map((d) => d.module), ["accounts", "chats"]);
+  assert.deepEqual(there.done.map((d) => d.module), ["chats"]);
   // the chat first: it comes back stopped, waiting for its account
   const chat = await a.moves.scheduler.back(WS, B, { module: "chats", item: key });
   await w.quiet();

@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "present"
 import "protocol"
 import "shell"
@@ -307,14 +308,22 @@ test "overview profile readings: profiles_quota_only accepts volatile edits and 
   opr_must(!profiles_quota_only(Some(arr(opr_profile(1, 20, 0L, 1000L, plan=Some("max"), check_plan=Some("max")))), arr(base)), "check.checkedAt from 0")
   let login_old = opr_profile(1, 20, 1000L, 1000L, state="login", plan=Some("max"), check_plan=Some("max"))
   let login_new = opr_profile(1, 20, 2000L, 1000L, state="login", plan=Some("max"), check_plan=Some("max"))
-  opr_must(!profiles_quota_only(Some(arr(login_old)), arr(login_new)), "login alert checkedAt fails open")
+  opr_must(profiles_quota_only(Some(arr(login_old)), arr(login_new)), "one signed out checked again allowed")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(login_old)), "signed out fails open")
+  opr_must(!profiles_quota_only(Some(arr(login_new)), arr(base)), "signed in again fails open")
   let reauth_old = present::cj_with(base, "reauthAt", base_codec::json_int64(9999L))
   let reauth_new = present::cj_with(vol_c, "reauthAt", base_codec::json_int64(9999L))
-  opr_must(!profiles_quota_only(Some(arr(reauth_old)), arr(reauth_new)), "reauthAt alert checkedAt fails open")
+  opr_must(profiles_quota_only(Some(arr(reauth_old)), arr(reauth_new)), "one due to sign in again checked again allowed")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(reauth_new)), "reauthAt set fails open")
   opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 1000L, 1000L, quota_state="blocked", plan=Some("max"), check_plan=Some("max")))), "quota.state blocked")
   opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 1000L, 1000L, plan=Some("pro"), check_plan=Some("max")))), "quota.plan change")
   let gpu_m = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("gpu1"))])])
-  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"), machines=Some(gpu_m)))), "non-empty machines")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"), machines=Some(gpu_m)))), "machines come fail open")
+  let gpu_was = opr_profile(1, 20, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"), machines=Some(gpu_m))
+  opr_must(profiles_quota_only(Some(arr(gpu_was)), arr(opr_profile(1, 31, 2000L, 2000L, plan=Some("max"), check_plan=Some("max"), machines=Some(gpu_m)))), "same machines allowed")
+  let gpu_n = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("gpu2"))])])
+  opr_must(!profiles_quota_only(Some(arr(gpu_was)), arr(opr_profile(1, 20, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"), machines=Some(gpu_n)))), "other machines fail open")
+  opr_must(!profiles_quota_only(Some(arr(gpu_was)), arr(base)), "machines gone fail open")
   opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 100, 1000L, 1000L, plan=Some("max"), check_plan=Some("max")))), "<100 to >=100")
   opr_must(!profiles_quota_only(Some(arr(opr_profile(1, 100, 1000L, 1000L, plan=Some("max"), check_plan=Some("max")))), arr(base)), ">=100 to <100")
   opr_must(!profiles_quota_only(Some(arr(exh_a)), arr(opr_profile(1, 100, 1000L, 1000L, resets_at=1797400000000L))), "exhausted resetsAt changed")
@@ -407,7 +416,7 @@ test "overview profile readings: lossless views, quiet chat, mixed overlay, flus
   opr_must(opr_slot(o.core, 3) == p3_old && opr_slot(o.core, 4).contains("\"usedPercent\":5") && !opr_slot(o.core, 4).contains("\"usedPercent\":37"), "volatile slots stay at disk baseline: s3=" + opr_slot(o.core, 3) + " s4=" + opr_slot(o.core, 4))
   opr_check_all_views(o, "p-3", 68, 1797235800000L, "selective flush keeps p-3")
   opr_check_all_views(o, "p-4", 37, 1797232200000L, "selective flush keeps p-4")
-  // Tagged whole overview (overview_tag) flushes volatile profile atomically and clears overlay
+  // Tagged whole overview (overview_tag) with volatile-only change is held as an untagged one is
   let p3_tag = opr_profile(3, 72, 1797243000000L, 1797243000000L, borrowed=true)
   owf_event(o.core, "overview-patch", sab_profiles_patch(p3_tag))
   opr_must(o.core.overview_readings.has_station_profiles(db.id, st), "held before tag")
@@ -418,15 +427,18 @@ test "overview profile readings: lossless views, quiet chat, mixed overlay, flus
   tag_ps[5] = p5_struct
   let tag_fs = och_fields(tag_ps, och_counts(3, 1, 0))
   tag_fs.push(("builtAt", base_codec::json_int(42)))
+  let at_tag = o.sh.ran.length()
+  db.clear_wal_dirty_writes()
   let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     o.core.events.write_overview(b, base_codec::json_obj(tag_fs), [], overview_tag=Some(("\"etag-opr\"", "scope-opr")))
   }))
-  opr_must(!o.core.overview_readings.has_any_profiles(db.id), "tagged whole cleared profile_slots")
-  opr_must(opr_slot(o.core, 3).contains("\"usedPercent\":75"), "tagged whole persisted p-3=75")
+  opr_must(opr_sql_writes(o.sh, at_tag) == 0 && db.wal_dirty_bytes() == 0L, "tagged whole volatile writes 0")
+  opr_must(opr_slot(o.core, 3) == p3_old, "tagged whole leaves the slot at its baseline")
+  opr_check_all_views(o, "p-3", 75, 1797246600000L, "tagged whole updates p-3")
   // Reverting a volatile patch back to DB baseline drops profile_slots
   owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(3, 76, 1797250200000L, 1797250200000L, borrowed=true)))
   opr_must(o.core.overview_readings.has_station_profiles(db.id, st), "held 76")
-  owf_event(o.core, "overview-patch", sab_profiles_patch(tag_ps[3]))
+  owf_event(o.core, "overview-patch", ops_patch_many([o.ps[3], o.ps[4]]))
   opr_must(!o.core.overview_readings.has_station_profiles(db.id, st), "revert dropped profile_slots")
   // drop_stations clears profile_slots and bumps profiles_rev
   owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(3, 77, 1797253800000L, 1797253800000L, borrowed=true)))
@@ -1522,5 +1534,31 @@ test "overview profile readings w2-143 r3-2: transient profiled SQL failure neve
     opr_must(opr_profile_left(opr_find_profile(part_a, "p-3")) == want_left, tag + ": first stationPart recovered left=" + want_left.to_string())
     opr_must(opr_profile_left(opr_find_profile(part_b, "p-3")) == want_left, tag + ": second stationPart recovered left=" + want_left.to_string())
     o.sh.dispose()
+  }
+}
+
+test "an account's page names the proxy setting only to who may change its station's settings" {
+  let (o, _) = opr_open("acct-opr-unreached", 2)
+  let st = och_st()
+  let lost = present::cj_with(
+    opr_profile(1, 20, 1797228600000L, 1797228600000L),
+    "quota",
+    base_codec::json_obj([
+      ("state", base_codec::json_str("unavailable")),
+      ("windows", base_codec::json_arr([])),
+      ("detail", base_codec::json_str("station's words")),
+      ("checkedAt", base_codec::json_int64(1797228600000L)),
+      ("unreachable", base_codec::json_bool(true)),
+    ]),
+  )
+  owf_event(o.core, "overview-patch", sab_profiles_patch(lost))
+  o.turns()
+  for _ in 0..<16 { o.core.pc_settle(CH_WS) }
+  for x in [("owner", true), ("admin", true), ("member", false), ("viewer", false)] {
+    o.core.viewer_role = x.0
+    let page = o.value(och_topic("profileDetail", [("scope", CH_WS), ("station", st), ("id", "p-1")]))
+    let said = present::cj_string(present::cj_at(present::cj_at(page, "profile"), "trouble"), "detail").unwrap_or("none")
+    let named = said.contains(i18n::tr(o.core.lang, "web-pages.stations.agentEnv"))
+    opr_must(named == x.1 && (named || said == "station's words"), x.0 + ": " + said)
   }
 }

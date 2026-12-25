@@ -524,6 +524,9 @@ pub fn fixture_app(mode : String) -> sfbase::Source {
 /// what is put up reading through `src` (open_fixture_src). The one way a mode is opened: sffix's, the films', the
 /// screens' and the tests' alike.
 pub fn open_fixture_over(mode : String, src : sfbase::Source) -> Unit {
+  // (the app's words told first, as the app tells them once as it starts: a panel takes its title and lead as it opens,
+  // so a mode opened first in its process showed the words' keys)
+  sf::set_words(sfbase::fill)
   open_fixture_mode(mode)
   open_fixture_src(mode, src)
 }

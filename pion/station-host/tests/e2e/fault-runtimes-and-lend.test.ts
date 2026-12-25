@@ -720,7 +720,7 @@ const claudeLogin = (ms: number) => JSON.stringify({ claudeAiOauth: { accessToke
 
 // ── 3. a chat moved with its login: lent, not moved ──
 
-test("an own Claude login of three chats, one chat moved with what it needs: the login lent, not moved (hosted here, shared with the two stations alone, borrowed there, its token used there); the other two chats go on; the chat back alone, the lending undone", { skip, timeout: 180_000 }, async () => {
+test("an own Claude login of three chats, unshared move refused; once explicitly shared with the two stations, one chat moved with what it needs uses the borrowed token there, the other two go on, and the chat back keeps the explicit share", { skip, timeout: 180_000 }, async () => {
   const MAX = { id: "max", name: "Claude Max", runtime: "claude", access: { kind: "subscription" }, home: "homes/max", models: ["claude-opus-5-5"] };
   const w = await twoStations([MAX], [], { claude: fakeClaude }, (a) => {
     mkdirSync(join(a, "homes", "max"), { recursive: true });
@@ -741,17 +741,21 @@ test("an own Claude login of three chats, one chat moved with what it needs: the
   assert.equal(plan.state, "here", JSON.stringify(plan));
   await given("the chat movable to beta", async () => itemOf(await w.page(), "chats", one.key)?.state === "here", async () => JSON.stringify(await w.page()));
 
-  // ── moved with what it needs ──
-  const last = await moved(w, "move", { module: "chats", item: one.key, withNeeds: true });
-  assert.equal(last.failed, null, JSON.stringify(last));
-  assert.deepEqual(last.done, [`chats ${one.key}`], `the chat alone moved: ${JSON.stringify(last)}`);
-  assert.deepEqual(last.lent, [`accounts ${account}`], `its login lent for it: ${JSON.stringify(last)}`);
-  assert.deepEqual(last.stopped, [], "nothing stopped");
-  assert.equal(handedTo(a.data, one.key)?.station, b.id);
-  // hosted here, shared with the two stations alone; borrowed there, no login file there
+  // ── unshared login: single-chat move with withNeeds is refused and never auto-shares ──
+  const refused = await moved(w, "move", { module: "chats", item: one.key, withNeeds: true });
+  assert.ok(refused.failed !== null, JSON.stringify(refused));
+  assert.match(String(refused.failed.error), /not shared/i, JSON.stringify(refused));
+  assert.deepEqual(refused.done, [], JSON.stringify(refused));
+  assert.deepEqual(refused.lent ?? [], [], JSON.stringify(refused));
+  assert.equal(handedTo(a.data, one.key), null);
+  assert.equal((configOf(a.data).profiles as any[]).find((p) => p.id === "max")?.share, undefined, "never auto-shared");
+  assert.equal(((configOf(b.data).profiles ?? []) as any[]).length, 0, "no copy on beta");
+
+  // ── explicitly shared with [alpha, beta]: wait for beta to borrow it, then move the chat with what it needs ──
+  const shared = await http(alpha.door, "/admin-api/profiles/max/share", { body: { on: true, allow: [a.id, b.id] } });
+  assert.equal(shared.status, 200, shared.text);
   const here = (configOf(a.data).profiles as any[]).find((p) => p.id === "max");
-  assert.ok(here?.share?.id, JSON.stringify(here));
-  assert.equal(here.share.borrowed, undefined, "hosted here");
+  assert.equal(here.share?.borrowed, undefined);
   assert.deepEqual([...here.share.allow].sort(), [a.id, b.id].sort(), "the two stations alone");
   assert.equal(JSON.parse(readFileSync(join(a.data, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "rt-alpha", "its login here");
   const share = here.share.id as string;
@@ -759,8 +763,14 @@ test("an own Claude login of three chats, one chat moved with what it needs: the
   assert.equal(copy.share.borrowed, true, JSON.stringify(copy));
   assert.equal(copy.share.host, a.id);
   assert.equal(existsSync(join(b.data, copy.home ?? "", ".credentials.json")), false, "no login file there");
-  const lentItem = itemOf(await w.page(), "accounts", `share:${share}`);
-  assert.deepEqual([lentItem?.state, lentItem?.lentTo], ["here", "beta"], JSON.stringify(lentItem));
+
+  const last = await moved(w, "move", { module: "chats", item: one.key, withNeeds: true });
+  assert.equal(last.failed, null, JSON.stringify(last));
+  assert.deepEqual(last.done, [`chats ${one.key}`], `the chat alone moved: ${JSON.stringify(last)}`);
+  assert.deepEqual(last.lent ?? [], [], `already shared and borrowed on beta: ${JSON.stringify(last)}`);
+  assert.deepEqual(last.stopped, [], "nothing stopped");
+  assert.equal(handedTo(a.data, one.key)?.station, b.id);
+  assert.equal(JSON.parse(readFileSync(join(a.data, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "rt-alpha", "its login here");
 
   // the chat answers there on the token lent; the two here go on, nothing said in them of the move
   const storeB = openStore(b.data);
@@ -776,12 +786,12 @@ test("an own Claude login of three chats, one chat moved with what it needs: the
     assert.ok(!(await said(alpha.door, c.thread, true)).some((t) => /moved|stopped/i.test(t)), "nothing said of the move");
   }
 
-  // ── the chat back alone, the last it was lent for: the login this station's own again, beta keeping no copy ──
+  // ── the chat back alone: the login stays explicitly shared with [alpha, beta] ──
   const back = await moved(w, "back", { module: "chats", item: one.key });
   assert.equal(back.failed, null, JSON.stringify(back));
   assert.equal(handedTo(a.data, one.key), null);
-  await given("not shared any more", () => (configOf(a.data).profiles as any[]).find((p) => p.id === "max")?.share === undefined, () => `${JSON.stringify(configOf(a.data).profiles)}; ${both()}`);
-  await given("beta keeps no copy", () => !((configOf(b.data).profiles ?? []) as any[]).some((p) => p.share?.id === share), () => `${JSON.stringify(configOf(b.data).profiles)}; ${both()}`);
+  assert.equal((configOf(a.data).profiles as any[]).find((p) => p.id === "max")?.share?.id, share, "explicit share persists");
+  assert.ok(((configOf(b.data).profiles ?? []) as any[]).some((p) => p.share?.id === share), "beta keeps its borrowed copy");
   assert.equal(JSON.parse(readFileSync(join(a.data, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "rt-alpha");
   await send(alpha.door, one.thread, "home again");
   await given("answered home again", async () => (await said(alpha.door, one.thread)).includes("alpha-reply-3"), both);

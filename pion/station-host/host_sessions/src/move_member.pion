@@ -124,10 +124,14 @@ fn write_targets(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk,
   Ok(targets)
 }
 
-fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
+fn admit_member_write(w : World, db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
   let path = path_of(raw)
   let ask = match owner.once.take(raw, path, project=Some(once_compat_project)) { Some(a) => a; None => return None }
   if ask.method == "GET" || ask.method == "HEAD" { return Some(ask) }
+  if let Some(r) = outcome_unknown_before(w, owner.data, ask, path) {
+    ask.answer(r.status, "application/json", r.body)
+    return None
+  }
   let targets = match write_targets(db,owner,ask,path) {
     Ok(ks) => ks
     Err(e) => {

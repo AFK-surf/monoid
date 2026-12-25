@@ -160,7 +160,8 @@ pub struct MonoidLinkFrame {
 pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool, top? : () -> Double) -> Unit {
   let frame = monoid_link_frame(parent, is_mobile, match top { Some(f) => f, None => fn() { 0.0 } })
   match monoid_link_hooks.v {
-    Some(h) => (h.mount)(parent, src, frame)
+    // (what it reads as it is mounted is how it begins: it follows its host by its own reactions)
+    Some(h) => signals::untracked(fn() { (h.mount)(parent, src, frame) })
     Option::None => {
       parent.grow(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
       monoid_link_waiting_node(parent, frame)
@@ -270,11 +271,16 @@ pub fn monoid_link_active_runtimes() -> Int {
 /// Pick `(sub, label, name)` for `principal` from the raw `accounts` topic value.
 /// When `principal != ""` and no row matches, returns `("", "", "")` (never falls back to another account).
 /// When `principal == ""`, uses the sole row only when `rows.length() == 1`.
+/// This device's own space (`local`, local_space.pion) is no account: left out, and where it is `principal` the first
+/// account signed in beside it is taken.
 pub fn monoid_link_pick_account(raw : Option[codec::Json], principal : String) -> (String, String, String) {
   match raw {
-    Some(codec::Json::Array(rows)) => {
+    Some(codec::Json::Array(all)) => {
+      let rows = collections::arr_filter(all, fn(row) { settings::text(Some(row), "sub") != "local" })
       let mut picked : Option[codec::Json] = Option::None
-      if principal != "" {
+      if principal == "local" {
+        picked = collections::arr_get(rows, 0)
+      } else if principal != "" {
         for row in rows {
           if settings::text(Some(row), "sub") == principal {
             picked = Some(row)
@@ -302,11 +308,31 @@ pub fn monoid_link_pick_account(raw : Option[codec::Json], principal : String) -
   }
 }
 
-/// Read `(sub, label, name)` of the active Monoid account from the `accounts` topic,
-/// tracking both `accounts` and `account_principal_sig` so active-account switches re-run callers.
-pub fn monoid_link_account_snapshot(src : Source) -> (String, String, String) {
+/// Read `(sub, label, name)` of the account monoid.link is used as: the one whose workspace is in view, the first
+/// signed in where this device's own space is. While the core has not said whose the workspace in view is, `was` (the
+/// one it is used as now) stays as long as it is signed in, else the first. Tracks all it reads.
+pub fn monoid_link_account_snapshot(src : Source, was? : String) -> (String, String, String) {
   let raw = src.topic("accounts", collections::ordered_map_new()).get().value
   let principal = account_principal_sig.get()
+  workspace_owners_version.get() |> ignore
+  match workspace_in_view(src).0 {
+    Some(w) if w.id == local_workspace => return monoid_link_pick_account(raw, "local")
+    Some(w) => match workspace_explicit_owner_of(w.id) {
+      Some(owner) => {
+        let picked = monoid_link_pick_account(raw, owner)
+        if picked.0 != "" { return picked }
+      }
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  match was {
+    Some(sub) if sub != "" => {
+      let kept = monoid_link_pick_account(raw, sub)
+      if kept.0 == sub { return kept }
+    }
+    _ => ()
+  }
   monoid_link_pick_account(raw, principal)
 }
 

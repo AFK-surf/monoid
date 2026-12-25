@@ -1,0 +1,52 @@
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+// Whether what a removal names is still there, asked of the Helper (`helper_drive_still_there`), over the stand-in of
+// helper_files_app_grants_test.pion.
+
+test "drive: whether a removal's entry is still there, by the Helper: a root gone or the root itself is refused" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let tmp = station_sys::tmpdir() + "/still-there-helper-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(tmp), "tmp")
+  let base = path_realpath_opt(tmp).unwrap_or(tmp)
+  let data = base + "/data"
+  let home = base + "/home"
+  let docs = home + "/Documents"
+  let root = docs + "/project"
+  debug_assert(station_sys::mkdir_p(data) && station_sys::mkdir_p(root + "/sub"), "folders")
+  debug_assert(write_atomic_bytes(root + "/sub/a.txt", "a".to_bytes()), "a file")
+  debug_assert(write_atomic_bytes(docs + "/file", "f".to_bytes()), "a file for a root")
+  write_test_roots_cfg(data, [root, docs + "/gone", docs + "/file", home, home + "-gone"])
+  let helper = DesktopHelper::with_hooks(data, make_release_bundle_fs(base + "/release", "bin-v1", "<plist/>", "sig-v1"), test_now=Some(1000000L))
+  let hf = HelperFiles::new(helper, home)
+  let backend = FakeHelperRig::new(home, helper).backend()
+  let prot = protected_dirs_in_data(data, "")
+  let viewer = DriveViewer::member("ws1", true, true, true, "lin@example.com", "en")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let there = fn(r : String, rel : String) -> String {
+    let place = match helper_place_for(backend, data, prot, viewer, r, rel, true, hf, words) {
+      Ok(Some(p)) => p
+      Ok(None) => panic("not the Helper's: " + r + " " + rel)
+      Err(e) => return e.code
+    }
+    match helper_drive_still_there(backend, prot, place, hf, words) { Ok(b) => b.to_string(); Err(e) => e.status.to_string() + " " + e.code }
+  }
+  debug_assert(there(root, "sub/a.txt") == "true" && there(root, "sub") == "true", "there")
+  debug_assert(there(root, "sub/b.txt") == "false" && there(root, "none/a.txt") == "false", "gone, or its folder")
+  debug_assert(there(root, "") == "400 invalid_request", "the root itself: " + there(root, ""))
+  debug_assert(there(docs + "/gone", "a.txt") == "404 not_found", "a root gone: " + there(docs + "/gone", "a.txt"))
+  for rel in ["sub/a.txt", "a.txt"] {
+    debug_assert(there(docs + "/file", rel) == "409 not_a_directory", "a file for a root: " + there(docs + "/file", rel))
+  }
+  // A root that holds the protected folder and is in none: looked at here, what is in the folder by the Helper.
+  debug_assert(there(home, "Documents/project/sub/a.txt") == "true" && there(home, "Documents/none.txt") == "false", "by the home")
+  // The place of a root taken out between the two looks.
+  let place = match helper_place_for(backend, data, prot, viewer, home, "Documents/none.txt", true, hf, words) { Ok(Some(p)) => p; _ => panic("a place") }
+  match helper_drive_still_there(backend, prot, HelperPlace::{ ..place, top_real: home + "-gone" }, hf, words) {
+    Err(e) => debug_assert(e.status == 404 && e.code == "not_found", "a root outside the folder gone: " + e.code)
+    Ok(b) => panic("a root gone was answered " + b.to_string())
+  }
+  let _ = remove_path_tree_strict(base, [])
+}

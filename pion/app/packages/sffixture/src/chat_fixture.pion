@@ -403,7 +403,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           match with_flag(rich_chat(f.older), "offline") {
             codec::Json::Object(m) => {
               let o = m.copy()
-              o.set("offlineNote", codec::Json::String(if network { "本机网络不可用：当前显示的是之前读取的内容，发出的消息会在连上后送达「Willow」" } else { "暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达" }))
+              let late = fix_away_cause.v == "update_late"
+              o.set("offlineNote", codec::Json::String(if late { away_late_note } else if network { "本机网络不可用：当前显示的是之前读取的内容，发出的消息会在连上后送达「Willow」" } else { "暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达" }))
               o.set("link", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("offline")), ("cause", codec::Json::String(if fix_away_cause.v != "" { fix_away_cause.v } else if network { "network" } else { "unreached" }))])))
               codec::Json::Object(o)
             }
@@ -1419,8 +1420,6 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     "chat.relay" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
     "chat.skills" => Some(Ok(fix_chat_skills(p)))
     "chat.suggest" => Some(Ok(fixture_suggested(f.mode)))
-    "suggest.preference" => Some(Ok(settings::obj([("available", codec::Json::True), ("enabled", codec::Json::True)])))
-    "suggest.setPreference" => Some(Ok(settings::obj([("available", codec::Json::True), ("enabled", if settings::flag(p, "enabled") { codec::Json::True } else { codec::Json::False })])))
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     "chat.cc" => {

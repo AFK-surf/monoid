@@ -350,6 +350,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
         link_state: state,
         link_last: None,
         link_cause: cause,
+        link_late: self.station_late(address),
         link_message: ask.link_message,
         legacy_lock_wait: ask.legacy,
         link_retrying: false,
@@ -917,7 +918,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       Some(n) if n > 0.0 => Some(n)
       _ => None
     }
-    if windows.length() == 0 && reauth_at.is_none() {
+    if windows.length() == 0 && reauth_at.is_none() && !present::cj_is_obj(present::cj_at(quota, "last")) {
       let shaped_row = match kept.shaped_rows.get(row_key) {
         Some((was_refills, was_row)) if was_refills.length() == 0 => was_row
         _ => {
@@ -937,6 +938,8 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       refill_sig.push(present::cj_string(sw, "refills").unwrap_or(""))
       refill_sig.push(present::cj_string(sw, "refillShort").unwrap_or(""))
     }
+    let said_quota = present::quota_row_last_said(quota, clock, refill_sig)
+    let has_last = !physical_equal(said_quota, quota)
     let reauth_str = match reauth_at {
       Some(at) => {
         let rt = present::reauth_text(at, clock)
@@ -951,8 +954,8 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       Some((was_refills, was_row)) if pr_same_strings(was_refills, refill_sig) => was_row
       _ => {
         let mut next_profile = profile
-        if windows.length() > 0 {
-          next_profile = present::cj_with(next_profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown)))
+        if windows.length() > 0 || has_last {
+          next_profile = present::cj_with(next_profile, "quota", present::cj_with(said_quota, "windows", base_codec::json_arr(shown)))
         }
         match reauth_str {
           Some((rt, rs)) => next_profile = present::cj_with(present::cj_with(next_profile, "reauthText", base_codec::json_str(rt)), "reauthShort", base_codec::json_str(rs))
@@ -1352,7 +1355,8 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
       // (how the person's agents are asked for progress: theirs, the newest of every workspace of theirs, and this
       // run's publication of it, `views.ts` `progressOf`)
       let (minutes, strength, during_turn, seq) = self.progress_shown(if scope_ok { ws_scope } else { "" })
-      let shown = present::cj_with(present::cj_with(present::cj_with(present::cj_with(j, "progressMinutes", base_codec::json_int64(minutes)), "progressStrength", base_codec::json_str(strength)), "progressDuringTurn", base_codec::json_bool(during_turn)), "progressSeq", base_codec::json_int64(seq))
+      let (rs_on, rs_seq) = self.reply_suggest_shown(if scope_ok { ws_scope } else { "" })
+      let shown = present::cj_with(present::cj_with(present::cj_with(present::cj_with(present::cj_with(present::cj_with(j, "progressMinutes", base_codec::json_int64(minutes)), "progressStrength", base_codec::json_str(strength)), "progressDuringTurn", base_codec::json_bool(during_turn)), "progressSeq", base_codec::json_int64(seq)), "replySuggest", base_codec::json_bool(rs_on)), "replySuggestSeq", base_codec::json_int64(rs_seq))
       return Some(protocol::CoreEvent::Value(id, shown, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -1375,7 +1379,7 @@ fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, top
     lang=self.lang,
     shown_software=Some(fn(st : String, sw : base_codec::Json) -> base_codec::Json { self.put_over(st, PutAt::Item("updates", "station"), self.overview_readings.software_over(self.db.id, st, sw)) }),
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationUpdates(j)))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

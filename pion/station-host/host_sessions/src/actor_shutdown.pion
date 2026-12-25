@@ -81,6 +81,8 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     }
     RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
     RelayCommitTarget(req) => { let _ = req.reply.send(Err("station stopping")) }
+    KeptWrite(_,Begin(ch)) => { let _ = ch.send(false) }
+    KeptWrite(_,Answer(ask,h)) => answer_headed(ask,h)
     RelayOriginPosted(req) => { let _ = req.reply.send(Err("station stopping")) }
     HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
     HandoffLocalRouteCas(_,_,_,_,_,ch) => { let _ = ch.send(Err("station stopping")) }
@@ -128,7 +130,17 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }
-    _ => refuse_stopping(req, data=owner.data)
+    _ => settle_or_refuse_stopping(w, db, req, data=owner.data)
+  }
+}
+
+// As `refuse_stopping`, but what a keyed write came to is still kept while the store is open: it was done already, and
+// not kept, the next process would only say it may have been. One not begun yet is refused as the rest.
+fn settle_or_refuse_stopping(w : Option[World], db : sql_db::Db, req : Request, data : String = "") -> Unit {
+  match req {
+    KeptWrite(r, Answer(ask, h)) => kept_write_step(w, db, r, KeptWriteStep::Answer(ask, h))
+    KeptWrite(r, Drop) => kept_write_step(w, db, r, KeptWriteStep::Drop)
+    _ => refuse_stopping(req, data=data)
   }
 }
 

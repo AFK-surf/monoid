@@ -179,6 +179,8 @@ struct MoveToolAsk {
   args_raw : String
   // ("": answered as it ends; else answered `under` already, its end reported via `move.told`)
   told : String
+  // Audit identity recorded as `by` (never used for cards or notifications).
+  caller_by : String
   hold : host_runtime::UpdateHold
 }
 
@@ -190,6 +192,10 @@ fn MoveHandle::peer_tool_ask(self : MoveHandle, req : host_mesh::PeerRequest) ->
   let args_json = match base_codec::json_get(request,"args") { Some(Obj(fs)) => strip_station_arg(base_codec::json_obj(fs)); _ => base_codec::json_obj([]) }
   let args_raw = base_codec::json_stringify(args_json)
   let told = match base_codec::json_get(request,"told") { Some(Str(t)) => t; _ => "" }
+  let peer_short = if req.peer.length() > 12 { req.peer.slice(0,12) } else { req.peer }
+  let raw_by = field(request,"by").trim()
+  let trimmed_by = if raw_by.length() > 120 { raw_by.slice(0,120) } else { raw_by }
+  let caller_by = if trimmed_by != "" { peer_short + ":" + trimmed_by } else { peer_short }
   if told.length() > TOLD_KEY_MOST { req.answer(Err("move.tool: a step's key is too long")); return None }
   if told != "" {
     let step = self.get(step_at(req.peer,told))
@@ -203,7 +209,7 @@ fn MoveHandle::peer_tool_ask(self : MoveHandle, req : host_mesh::PeerRequest) ->
     req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None)))
   }
   // Acquire UpdateHold before handing it on so the executing station holds off updates for the whole step (told.ts).
-  Some(MoveToolAsk::{ req: req, ws: req.workspace, args_raw: args_raw, told: told, hold: host_runtime::UpdateHold::acquire() })
+  Some(MoveToolAsk::{ req: req, ws: req.workspace, args_raw: args_raw, told: told, caller_by: caller_by, hold: host_runtime::UpdateHold::acquire() })
 }
 
 // The step ran (`r`): answered, or its end told (`on_told_end`), and updates let go.
@@ -240,7 +246,7 @@ fn MoveHandle::peer_tool(self : MoveHandle, w : World, s : Scope, data : String,
   let mb = Some(box)
   match self.peer_tool_ask(req) {
     Some(a) => spawn(s, fn() -> Unit { host_mesh::owner_thread("move_peer_tool", fn() -> Unit {
-      let r = self.tool_in(w,lang,data,plane,"",a.ws,a.args_raw,true,box=mb)
+      let r = self.tool_in(w,lang,data,plane,"",a.ws,a.args_raw,true,box=mb,by=a.caller_by)
       a.finish(r,fn(peer : String, ws : String, told : String, r : Result[String,String]) -> Unit { self.tool_ended(w,lang,plane,peer,ws,told,r) })
     }) })
     None => ()

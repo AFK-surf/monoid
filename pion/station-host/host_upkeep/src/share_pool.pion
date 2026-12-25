@@ -4,6 +4,7 @@ import "host_mesh"
 import "jscase"
 import "sql_db"
 import "station_common"
+import "url"
 
 // An account pool across workspaces, this station its pool (station/src/share/pool.ts, share/index.ts
 // `putPoolConfig`, `poolState`, `handleOutside`'s `askedAsPool`, `tellPoolOnce`): the leases the machine's agent puts on
@@ -295,6 +296,27 @@ pub fn pool_egress_clear_tcp_hub() -> Unit {
   let _ = POOL_EGRESS_TCP_HUB_CH.lock()
   POOL_EGRESS_TCP_HUB_CH.set(None)
   POOL_EGRESS_TCP_HUB_CH.unlock()
+}
+
+fn pool_egress_host_matches(raw_host : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  let mut h = jscase::ascii_lower(raw_host)
+  if h.starts_with("[") && h.ends_with("]") && h.length() >= 2 { h = h.slice(1, h.length() - 1) }
+  if h.ends_with(".") && h.length() >= 1 { h = h.slice(0, h.length() - 1) }
+  if h == "" { return false }
+  for pat in hosts {
+    if h == pat || h.ends_with("." + pat) { return true }
+  }
+  false
+}
+
+/// Whether `raw_url` is of one of the hosts a pool egress binding names (none named: all).
+pub fn pool_egress_url_matches_hosts(raw_url : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  match url::Url::parse(raw_url) {
+    Ok(u) => pool_egress_host_matches(u.hostname(), hosts)
+    Err(_) => false
+  }
 }
 
 fn pool_egress_ensure_bind_proxy(source_ip : String, hosts : Array[String]) -> Result[String, String] {

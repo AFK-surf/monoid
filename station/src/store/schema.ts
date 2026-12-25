@@ -404,6 +404,11 @@ CREATE TABLE IF NOT EXISTS kept_chats (
 -- \`takeUpKeptSends\`) and let go past its ten minutes (\`dropKeptSendsPast\`): never written here.
 CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));
 CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);
+-- Members' keyed writes whose effect must not come twice (api/kept-writes.ts; host_mesh member_writes_store.pion, the
+-- same text as station_store KEPT_WRITES_DDL), written and read by both stations: \`status\` 0 is one begun and not
+-- answered, let go past its ten minutes (\`dropKeptWritesPast\`). Never what was sent, nor a credential.
+CREATE TABLE IF NOT EXISTS kept_writes (viewer TEXT NOT NULL, workspace TEXT NOT NULL, path TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, path, key));
+CREATE INDEX IF NOT EXISTS kept_writes_at ON kept_writes(at);
 -- A card closed by its viewer or withdrawn by its author.
 CREATE TABLE IF NOT EXISTS closed_cards (
   thread INTEGER NOT NULL,
@@ -591,6 +596,14 @@ CREATE TABLE IF NOT EXISTS progress_prefs (
   PRIMARY KEY (ws, sub)
 );
 CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);
+-- Whether a person is offered reply suggestions in chats, carried across devices and workspaces as progress_prefs is
+-- (api/routes/reply-suggest.ts): one row per person per workspace.
+CREATE TABLE IF NOT EXISTS reply_suggest_prefs (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  json TEXT NOT NULL,
+  PRIMARY KEY (ws, sub)
+);
 -- Per-person inbox triage state (dismissed alerts/failures and snoozed items) carried across devices
 -- (api/routes/inbox-state.ts; InboxState JSON of core-ts/src/inbox-state.ts): one row per person per workspace.
 CREATE TABLE IF NOT EXISTS inbox_state (

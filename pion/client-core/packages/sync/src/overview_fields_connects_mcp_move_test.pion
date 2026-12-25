@@ -139,18 +139,24 @@ test "overview_fields_connects_mcp_move held readings and tagged snapshots" {
   ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field IN ('updates','disk')") == 0, "only move persisted")
   for key in ["disk", "connects", "mcpServers"] {
     let at = sh.ran.length()
-    let doc = match occ_json(ocs_overview_json(b.db)) { base_codec::Json::Obj(fs) => fs; _ => panic("overview shape") }
+    let was = ocs_overview_json(b.db)
+    let doc = match occ_json(was) { base_codec::Json::Obj(fs) => fs; _ => panic("overview shape") }
     let value = if key == "disk" { or_disk(503) } else if key == "connects" { w162_connects(0, 5) } else { base_codec::json_arr([base_codec::json_str("tagged")]) }
     for i in 0..<doc.length() { if doc[i].0 == key { doc[i] = (key, value) } }
     let _ = pcb_ok(sql::Burst::new(b.db).in_tx(fn(burst : sql::Burst) -> sql::SqlResult[Int] {
       b.events.write_overview(burst, base_codec::json_obj(doc), [], overview_tag=Some((key, "scope")))
     }))
-    ocs_must(b.events.rd.held.of(b.db.id, OR_ST).length() == 0, "tag released held readings")
-    if key == "disk" {
-      ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field='disk' AND present=1") == 1, "tagged disk field persisted")
+    // (a reading is held as told, alone, and the row left as it was; what is none is written with the tag)
+    let held = b.events.rd.held.of(b.db.id, OR_ST)
+    if key == "mcpServers" {
+      ocs_must(held.length() == 0, "tag released held readings")
+      ocs_must(b.events.read_sync_tag("overview") == Some((key, "scope")), "tag " + key)
+      ocs_must(base_codec::json_stringify(base_codec::json_obj(doc)) == ocs_overview_json(b.db), "durable tagged snapshot")
+    } else {
+      ocs_must(held.length() == 1 && held[0].0 == key && oph_text(Some(held[0].1)) == base_codec::json_stringify(value), "held alone " + key)
+      ocs_must(b.events.read_sync_tag("overview").is_none() && ocs_overview_json(b.db) == was, "row as it was " + key)
     }
-    ocs_must(b.events.read_sync_tag("overview") == Some((key, "scope")) && ocs_station_writes(sh, at) == 0, "tag " + key)
-    ocs_must(base_codec::json_stringify(base_codec::json_obj(doc)) == ocs_overview_json(b.db), "durable tagged snapshot")
+    ocs_must(ocs_station_writes(sh, at) == 0, "no station row " + key)
   }
   or_patch(b, [("connects", w162_connects(0, 8)), ("disk", or_disk(502))])
   for key in ["connects", "disk"] {

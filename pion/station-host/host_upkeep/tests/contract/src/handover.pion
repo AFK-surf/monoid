@@ -240,7 +240,8 @@ fn handover_case_held(w : World, root : String, a : String, b : String, case : S
   }
   if case == "gone-answer-lost" || case == "not-gone" {
     // (a login lent for the chat as the mover lends it, then its hand-over failing: as the mover ends it)
-    fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\"}]}")?
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-0123456789ab\",\"allow\":[\"A\",\"B\"]}}]}")?
+    fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-0123456789ab\",\"borrowed\":true,\"host\":\"A\"}}]}")?
     let db = match sql_db::Db::attach(a + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
     let share = "sh-0123456789ab"
     let l = host_upkeep::lend_for_chat(w,a,db,"A","w1","w1","B",KEY,fn(_ : base_codec::Json) -> Result[base_codec::Json,String] { Ok(base_codec::json_obj([])) },fn(_ : String) -> Result[host_upkeep::LentShare,String] { Ok(host_upkeep::LentShare::{share:share,made:true,widened:false}) },fn(_ : host_upkeep::LentShare) -> Bool { true })?

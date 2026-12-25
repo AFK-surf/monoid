@@ -181,26 +181,6 @@ fn profile_proxy_mode_for_url(w : World, data : String, url : String, entry~ : b
   }
 }
 
-fn pool_egress_host_matches(raw_host : String, hosts : Array[String]) -> Bool {
-  if hosts.length() == 0 { return true }
-  let mut h = jscase::ascii_lower(raw_host)
-  if h.starts_with("[") && h.ends_with("]") && h.length() >= 2 { h = h.slice(1, h.length() - 1) }
-  if h.ends_with(".") && h.length() >= 1 { h = h.slice(0, h.length() - 1) }
-  if h == "" { return false }
-  for pat in hosts {
-    if h == pat || h.ends_with("." + pat) { return true }
-  }
-  false
-}
-
-fn pool_egress_url_matches_hosts(raw_url : String, hosts : Array[String]) -> Bool {
-  if hosts.length() == 0 { return true }
-  match url::Url::parse(raw_url) {
-    Ok(u) => pool_egress_host_matches(u.hostname(), hosts)
-    Err(_) => false
-  }
-}
-
 fn no_proxy_covers_any_host(raw_entry : String, hosts : Array[String]) -> Bool {
   let mut pat = jscase::ascii_lower(jscase::trim(raw_entry))
   if pat == "" || pat == "*" { return true }
@@ -779,7 +759,7 @@ pub fn profile_http_request(
     }
     match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
       host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
-        if pool_egress_url_matches_hosts(url, hosts) {
+        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
           return host_connects::http_request_cancel_proxy(
             w,
             stop,
@@ -794,7 +774,7 @@ pub fn profile_http_request(
         }
       }
       host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
-        if pool_egress_url_matches_hosts(url, hosts) {
+        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
           return host_connects::http_request_cancel_bound(
             w,
             stop,

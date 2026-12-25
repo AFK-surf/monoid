@@ -429,7 +429,7 @@ fn ProfileDoor::apply_quota_checked(
   } else {
     self.tokens.clear_quota_backoff(id)
   }
-  let clean_quota = strip_quota_internal(quota)
+  let clean_quota = with_last_reading(stored, strip_quota_internal(quota), signed_out, now)
   let stands_ms = if is_claude { CLAUDE_QUOTA_STANDS_MS } else { QUOTA_STANDS_MS }
   let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now, stands_ms=stands_ms)
   let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check, now)

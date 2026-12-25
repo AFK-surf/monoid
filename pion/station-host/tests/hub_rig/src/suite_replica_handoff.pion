@@ -190,7 +190,7 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
         }
       }
     })
-    let mv_b = host_sessions::MoveHandle::start(w, s, data_b, plane_b, box_b)
+    let mv_b = host_sessions::MoveHandle::start(w, s, s, data_b, plane_b, box_b)
     let qb = match qb_ch.recv_timeout(4000L) { Ok(Some(q)) => q; _ => panic("expected B PeerQueue") }
     let _ = qb_slot.send(qb)
     let _ = qb_ready.send(qb)
@@ -229,7 +229,7 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
         }
       }
     })
-    let mv_a = host_sessions::MoveHandle::start(w, s, data_a, plane_a, box_a)
+    let mv_a = host_sessions::MoveHandle::start(w, s, s, data_a, plane_a, box_a)
     let qa = match qa_ch.recv_timeout(4000L) { Ok(Some(q)) => q; _ => panic("expected A PeerQueue") }
     let _ = qa_slot.send(qa)
     let _ = qa_ready.send(qa)

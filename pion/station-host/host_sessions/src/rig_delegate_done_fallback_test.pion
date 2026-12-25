@@ -1,0 +1,320 @@
+// Tests for cross-station `station_use { done: true, chat }` unreachable fallback vs permanent refusal.
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+import "host_runtime"
+import "sqlite_ffi"
+import "station_jobs"
+import "station_sys"
+
+let G2F_RIG : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let G2F_PARENT : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let G2F_CHILD : String = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+fn g2f_j(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+}
+
+fn g2f_run_done(
+  s : Scope,
+  svc : host_devices::DevicesService,
+  plane : host_mesh::PlaneInbox,
+  roster_raw : String,
+  open_rows : ImmArray[(String, String, String)],
+  answer_fn : (host_mesh::Reply) -> Unit,
+) -> (base_codec::Json, Int) {
+  let done : Channel[String] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let said = fn(_x : host_devices::StationUseSaid) -> base_codec::Json {
+      text_result("unused", false)
+    }
+    let rows : Array[(String, String, String)] = []
+    for row in open_rows {
+      rows.push(row)
+    }
+    let out = run_delegated_station_use_worker(
+      plane,
+      svc,
+      stop,
+      said,
+      g2f_j(roster_raw),
+      "ws-g2",
+      "parent-s",
+      "build-box",
+      true,
+      None,
+      "{}",
+      G2F_CHILD,
+      "child-s",
+      "Child Chat",
+      "ws-g2",
+      rows,
+    )
+    let _ = done.send(base_codec::json_stringify(out))
+  })
+  let mut asks = 0
+  while true {
+    match done.try_recv() {
+      Ok(Some(v)) => return (g2f_j(v), asks)
+      _ => ()
+    }
+    match plane.recv_next(20L) {
+      Ok(Some(host_mesh::PlaneMessage::Ask(ws, peer, req, _, _, reply))) => {
+        debug_assert(
+          ws == Some("ws-g2") && peer == G2F_CHILD && req.contains("rig.delegate.release"),
+          "expected rig.delegate.release to child: " + req,
+        )
+        asks = asks + 1
+        answer_fn(reply)
+      }
+      _ => ()
+    }
+  }
+  (base_codec::json_null(), asks)
+}
+
+fn g2f_outbox_rows(db_path : String, ws : String, peer : String) -> Array[(String, String)] {
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let out : Array[(String, String)] = []
+  match db.prepare("SELECT kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY n ASC") {
+    Ok(stmt) => {
+      let _ = stmt.bind_text(1, ws)
+      let _ = stmt.bind_text(2, peer)
+      while stmt.step() == sqlite_ffi::SQLITE_ROW {
+        out.push((stmt.column_text(0), stmt.column_text(1)))
+      }
+      let _ = stmt.finalize()
+    }
+    Err(_) => ()
+  }
+  let _ = db.close()
+  out
+}
+
+fn g2f_req_status(db_path : String, id : String) -> String {
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let mut st = ""
+  match db.prepare("SELECT status FROM rig_requests WHERE id = ?1") {
+    Ok(stmt) => {
+      let _ = stmt.bind_text(1, id)
+      if stmt.step() == sqlite_ffi::SQLITE_ROW {
+        st = stmt.column_text(0)
+      }
+      let _ = stmt.finalize()
+    }
+    Err(_) => ()
+  }
+  let _ = db.close()
+  st
+}
+
+test "station_use done for cross-station child: unreachable queues delegate.release + warns; permanent refusal fails without queuing" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("g2f-done-fallback")
+  let db_path = root + "/stillfail.db"
+  let init_db = ucp_open(db_path)
+  let body1 = "{\"id\":\"rq-g2f-1\",\"ws\":\"ws-g2\",\"session\":\"child-s\",\"chat\":\"CHAT/child-s\",\"rig\":\"" + G2F_RIG + "\",\"rigName\":\"build-box\",\"owner\":\"pat\",\"ownerEmail\":\"pat@example.com\",\"reason\":\"build\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"at\":1700000000,\"status\":\"granted\",\"title\":\"Child Chat\",\"by\":\"lee@example.com\",\"delivered\":true,\"cardSession\":\"parent-s\",\"targetStation\":\"" + G2F_CHILD + "\"}"
+  let seed_sql = "CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" + "INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('rq-g2f-1', 'ws-g2', 'child-s', '" + G2F_RIG + "', 'pat', 'granted', '" + body1 + "');"
+  match init_db.exec(seed_sql) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = init_db.close()
+
+  let roster_raw = "{\"self\":\"" + G2F_PARENT + "\",\"rigs\":[{\"id\":\"" + G2F_RIG + "\",\"name\":\"build-box\",\"owner\":\"pat\",\"owner_email\":\"pat@example.com\"}]}"
+
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{
+        db_path: db_path,
+        home_workspace: "ws-g2",
+        self_pid: 0,
+      },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let plane = host_mesh::PlaneInbox::new()
+
+    // 1. Permanent refusal from child station -> returns isError: true, keeps row granted, queues nothing.
+    let (res_perm, asks_perm) = g2f_run_done(
+      s,
+      svc,
+      plane,
+      roster_raw,
+      [("rq-g2f-1", G2F_RIG, "granted")].to_imm(),
+      fn(reply) {
+        reply.tell_refused("this station is not the parent station of this child chat")
+      },
+    )
+    debug_assert(asks_perm == 1, "asked child once for permanent refusal")
+    debug_assert(prop(res_perm, "isError") is Bool(true), "permanent refusal must return isError=true")
+    debug_assert(g2f_outbox_rows(db_path, "ws-g2", G2F_CHILD).length() == 0, "permanent refusal must not queue outbox")
+    debug_assert(g2f_req_status(db_path, "rq-g2f-1") == "granted", "permanent refusal keeps local row granted")
+
+    // 2. Tracked granted row + child station unreachable -> marks row ended, queues delegate.release, returns warning.
+    let (res_unreach, asks_unreach) = g2f_run_done(
+      s,
+      svc,
+      plane,
+      roster_raw,
+      [("rq-g2f-1", G2F_RIG, "granted")].to_imm(),
+      fn(reply) {
+        reply.tell_unreached("peer offline")
+      },
+    )
+    debug_assert(asks_unreach == 1, "asked child once before queuing")
+    debug_assert(!(prop(res_unreach, "isError") is Bool(true)), "unreachable fallback must succeed with warning")
+    let warn1 = base_codec::json_stringify(res_unreach)
+    debug_assert(
+      warn1.contains("temporarily unreachable") && warn1.contains("Queued handback in the background") && warn1.contains("signed revoke"),
+      "warning text: " + warn1,
+    )
+    debug_assert(g2f_req_status(db_path, "rq-g2f-1") == "ended", "parent row marked ended")
+    let ob1 = g2f_outbox_rows(db_path, "ws-g2", G2F_CHILD)
+    debug_assert(ob1.length() == 1 && ob1[0].0 == "delegate.release" && ob1[0].1.contains("rq-g2f-1"), "queued tracked delegate.release")
+
+    // 3. Untracked (no local open row) + child station unreachable -> queues raw delegate.release, returns warning.
+    let (res_raw, asks_raw) = g2f_run_done(
+      s,
+      svc,
+      plane,
+      roster_raw,
+      [].to_imm(),
+      fn(reply) {
+        reply.tell_unreached("peer offline")
+      },
+    )
+    debug_assert(asks_raw == 1, "asked child once for untracked done")
+    debug_assert(!(prop(res_raw, "isError") is Bool(true)), "untracked unreachable fallback must succeed with warning")
+    let warn2 = base_codec::json_stringify(res_raw)
+    debug_assert(
+      warn2.contains("temporarily unreachable") && warn2.contains("signed revoke"),
+      "untracked warning: " + warn2,
+    )
+    let ob2 = g2f_outbox_rows(db_path, "ws-g2", G2F_CHILD)
+    debug_assert(ob2.length() == 2 && ob2[1].0 == "delegate.release" && ob2[1].1.contains("\"session\":\"child-s\""), "queued raw delegate.release")
+
+    // 4. Already-expired / missing row (released == 0) + child unreachable -> must NOT claim "Queued handback in the background".
+    let (res_zero, asks_zero) = g2f_run_done(
+      s,
+      svc,
+      plane,
+      roster_raw,
+      [("rq-g2f-already-expired", G2F_RIG, "granted")].to_imm(),
+      fn(reply) {
+        reply.tell_unreached("peer offline")
+      },
+    )
+    debug_assert(asks_zero == 1, "asked child once for stale row")
+    let zero_txt = base_codec::json_stringify(res_zero)
+    debug_assert(
+      !zero_txt.contains("Queued handback in the background") && zero_txt.contains("holds no grant"),
+      "released==0 must not falsely report queued handback: " + zero_txt,
+    )
+    debug_assert(g2f_outbox_rows(db_path, "ws-g2", G2F_CHILD).length() == 2, "released==0 must not append outbox row")
+
+    svc.stop()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "rig.delegate.release RPC rejects >128-byte rig/request ids and maps child persistence failure to transient station busy" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("g2f-rpc-entry")
+  let db_path = root + "/stillfail.db"
+  let db = ucp_open(db_path)
+  let setup = "CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+  "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at,title,created_by) VALUES ('child-s','c','s','claude','p','/w','t1',1,1,'ws-g2',NULL,'Child','a@example.com');" +
+  "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, title, link, led, created_at) VALUES ('','child-s','" + G2F_PARENT + "','parent-s','k1','Child','',1,1);" +
+  "CREATE TRIGGER fail_rr BEFORE INSERT ON rig_requests BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+  match db.exec(setup) { Ok(_) => (); Err(e) => panic("setup: " + e.message) }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws-g2", self_pid: 0 },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let plane = host_mesh::PlaneInbox::new()
+    let waits = WaitPool::new(1, 4)
+
+    let sb = StringBuilder()
+    for _i in 0..<140 { sb.write_byte(97.to_byte()) }
+    let long_s = sb.to_string()
+
+    // 1. Entry check at rig_delegate.pion:242 (>128 rig id) returns permanent "invalid rig id".
+    let bad_rig_j = base_codec::json_obj([
+      ("method", base_codec::json_str("rig.delegate.release")),
+      ("session", base_codec::json_str("child-s")),
+      ("rig", base_codec::json_str(long_s)),
+      ("request", base_codec::json_str("rq-ok")),
+    ])
+    let bad_rig_req = host_mesh::PeerRequest::local("ws-g2", G2F_PARENT, base_codec::json_stringify(bad_rig_j), plane)
+    debug_assert(handle_rig_delegate_peer_rpc(db, Some(svc), waits, "ws-g2", bad_rig_req, bad_rig_j), "handled >128 rig id")
+    match plane.recv_next(50L) {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => {
+        debug_assert(e == "invalid rig id" && !host_devices::is_transient_rig_rpc_err(e), "expected permanent invalid rig id, got: " + e)
+      }
+      _ => panic("expected PeerReply Err for >128 rig id")
+    }
+
+    // 2. Entry check at rig_delegate.pion:245 (>128 request id) returns permanent "invalid request id".
+    let bad_req_j = base_codec::json_obj([
+      ("method", base_codec::json_str("rig.delegate.release")),
+      ("session", base_codec::json_str("child-s")),
+      ("rig", base_codec::json_str(G2F_RIG)),
+      ("request", base_codec::json_str(long_s)),
+    ])
+    let bad_req_req = host_mesh::PeerRequest::local("ws-g2", G2F_PARENT, base_codec::json_stringify(bad_req_j), plane)
+    debug_assert(handle_rig_delegate_peer_rpc(db, Some(svc), waits, "ws-g2", bad_req_req, bad_req_j), "handled >128 request id")
+    match plane.recv_next(50L) {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => {
+        debug_assert(e == "invalid request id" && !host_devices::is_transient_rig_rpc_err(e), "expected permanent invalid request id, got: " + e)
+      }
+      _ => panic("expected PeerReply Err for >128 request id")
+    }
+
+    // 3. Real child SQLite write failure inside run_rig_delegate_job maps to transient "station busy".
+    let persist_fail_req = host_mesh::PeerRequest::local("ws-g2", G2F_PARENT, "{\"method\":\"rig.delegate.release\"}", plane)
+    run_rig_delegate_job(RigDelegateJob::{
+      kind: "release",
+      svc: svc.clone(),
+      workspace: "ws-g2",
+      raw_request: "",
+      child_session: "child-s",
+      rig_opt: Some(G2F_RIG),
+      request_id_opt: Some("rq-tomb-fail"),
+      req: persist_fail_req,
+    })
+    match plane.recv_next(50L) {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => {
+        debug_assert(e == "station busy" && host_devices::is_transient_rig_rpc_err(e), "child persist failure must map to transient station busy, got: " + e)
+      }
+      _ => panic("expected transient PeerReply Err on child tombstone write failure")
+    }
+
+    svc.stop()
+  })
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

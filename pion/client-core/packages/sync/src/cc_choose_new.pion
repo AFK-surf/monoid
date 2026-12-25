@@ -743,13 +743,18 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let entry = match r.entry { Some(e) => e; None => base_codec::Json::Null }
   let entry_spent = present::cj_at(entry, "spent")
   // Under automatic assignment the words speak of the pool, back with its first account. A bound model goes by the
-  // accounts the preset allows, any other by its own.
+  // accounts the preset allows, any other by its own: those on the runtime, terminal and speed shown, whichever
+  // account it is kept to (another station's has another id).
   let pool_pm = if !auto_mode {
     None
   } else if binds_model.is_some() {
     binds_model
   } else if present::cj_is_obj(entry_spent) {
-    Some(base_codec::json_obj([("model", present::cj_at(entry, "model"))]))
+    let pm : Array[(String, base_codec::Json)] = [("model", present::cj_at(entry, "model"))]
+    match r.runtime { Some(rt) => pm.push(("runtime", base_codec::json_str(rt))); None => () }
+    if r.tui { pm.push(("tui", base_codec::json_bool(true))) }
+    match r.speed { Some(s) => pm.push(("speed", base_codec::json_str(s))); None => () }
+    Some(base_codec::json_obj(pm))
   } else {
     None
   }
@@ -846,7 +851,11 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
       ("station", base_codec::json_str(at)),
       ("stationName", base_codec::json_str(station_name)),
     ]
-    present::preset_meta(fields, p, station_names, lang, title=self.preset_model_title(at, p))
+    let meta = present::preset_meta(p, station_names, lang, title=self.preset_model_title(at, p))
+    if let Some(id) = meta.maker { fields.push(("maker", base_codec::json_obj([("id", base_codec::json_str(id))]))) }
+    for said in [("summary", meta.summary), ("runtime", meta.runtime), ("dirName", meta.dir_name), ("dirRepo", meta.dir_repo)] {
+      if let Some(x) = said.1 { fields.push((said.0, base_codec::json_str(x))) }
+    }
     match projects.get(pid) {
       Some(entry) => {
         for key in ["project", "folder"] {

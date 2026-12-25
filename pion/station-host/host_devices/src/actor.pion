@@ -113,7 +113,8 @@ enum DeviceCommand {
   GetRigs(String, Channel[Result[String, String]])
   AskStationUse(rig_use_proto::StationUseRequest, String, Channel[Result[String, String]])
   AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Option[(String, String, String, String)], Option[DelegateTarget], Channel[Result[StationUseSaid, String]])
-  ReleaseStationUseMcp(String, Option[String], Option[String], Option[String], Option[String], Bool, Channel[Result[String, String]])
+  ReleaseStationUseMcp(String, Option[String], Option[String], Option[String], Option[String], Option[String], Bool, Channel[Result[String, String]])
+  QueueDelegateRelease(String, String, String, Option[String], Channel[Result[Unit, String]])
   AdoptDelegatedRigGrant(String, String, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
@@ -138,6 +139,7 @@ enum DeviceCommand {
   RigDescribeDone(String, String, Result[String, String])
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
   RigAccess(String, String, String, Option[String], Channel[Result[String, String]])
+  RigCloudRevoke(RigCloudRevokeEvent)
 }
 
 pub fn DevicesService::share_phone(
@@ -582,7 +584,8 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::ReleaseStationUseMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReleaseStationUseMcp(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::QueueDelegateRelease(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AdoptDelegatedRigGrant(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -607,6 +610,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::RigDescribeDone(_, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RigAccess(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigCloudRevoke(_) => ()
   }
 }
 
@@ -619,6 +623,7 @@ fn run_devices_actor(
   clock : Option[DevicesClock] = None,
   external_card_outbox : Bool = false,
   rig_unsent : host_runtime::RigUnsent = host_runtime::RigUnsent::new(),
+  rig_outbox_peers : Mutex[Map[String, Bool]] = Mutex::new(Map::new()),
 ) -> Unit {
   let store = match DevicesStore::open(cfg.db_path, cfg.home_workspace) {
     Ok(st) => st
@@ -629,6 +634,7 @@ fn run_devices_actor(
   }
   store.external_card_outbox = external_card_outbox
   store.rig_unsent = rig_unsent
+  store.rig_outbox_peers = rig_outbox_peers
   rig_unsent_load(store)
   store.words = Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) })
   let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
@@ -671,7 +677,7 @@ fn run_devices_actor(
   if store.card_outcome_heads_count().unwrap_or(0) > 0 { store.flush_card_outbox(event_subs, now_ms_fn()) }
   let _ = ready.send(Ok(()))
   scope(w, fn(s : Scope) -> Unit {
-    install_async_rig_release(s, mailbox, store, rig_reqs)
+    install_async_rig_release(s, mailbox, store, rig_reqs, now_ms_fn)
     let phone_displays = make_actor_phone_displays(w, s, cfg, store, event_subs, mailbox, token)
     let mut has_active_tunnels = false
     let live = DevicesLive::new()
@@ -683,11 +689,15 @@ fn run_devices_actor(
       let link_wait = next_phone_link_wait_ms(phones, wall)
       let phone_wait = if has_active_tunnels { 250 } else { link_wait }
       let cap = if rig_wait < phone_wait { rig_wait } else { phone_wait }
-      // timer: expire signed rig grants even while no peer is asking this station.
-      let wait_ms = match rig_mod.grants.deadline() {
+      // timer: expire signed rig grants and retry cloud revokes even while no peer is asking this station.
+      let grant_wait = match rig_mod.grants.deadline() {
         Some(at) if at <= wall => 0
         Some(at) if at - wall < cap.to_int64() => (at - wall).to_int()
         _ => cap
+      }
+      let wait_ms = match rig_cloud_revoke_next_wait_ms(rig_reqs.cloud_revokes, wall) {
+        Some(rem) if rem < grant_wait.to_int64() => rem.to_int()
+        _ => grant_wait
       }
       let batch = match reactor.wait(w, wait_ms) { Ok(b) => b; Err(_) => break }
       let mut stop = false
@@ -715,6 +725,14 @@ fn run_devices_actor(
       match rig_mod.grants.deadline() { Some(at) if at <= t_ms => rig_mod.grants.tick(); _ => () }
       if rig_tunnels.length() > 0 { let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L) }
       handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
+      rig_cloud_revoke_tick_with(store, rigs, rig_mod, rig_reqs.cloud_revokes, t_ms, fn(f) { rig_cloud_send_frame(store, f) })
+      match rig_reqs.cloud_revokes.last_db_err {
+        Some(err) => {
+          io_eprintln(w, "WARN rigs: cloud revocation sqlite error: " + err)
+          rig_reqs.cloud_revokes.last_db_err = None
+        }
+        None => ()
+      }
       tick_phone_links(w, s, store, mailbox, phones, retired_phones, event_subs, tcp_asked, product, t_ms)
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)
@@ -724,7 +742,6 @@ fn run_devices_actor(
     live.forget()
     mailbox.stop()
     rig_reqs.outbox.async_flush = None
-    rig_reqs.outbox.async_delegate_release = None
     for k in rig_reqs.outbox.flush_waiters.keys() {
       finish_rig_flush(store, rig_reqs.outbox, k, Err("devices actor shutting down"))
     }

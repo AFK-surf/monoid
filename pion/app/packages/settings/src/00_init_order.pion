@@ -285,6 +285,8 @@ let fx_mcp_changes : signals::Ref[Array[String]] = signals::ref_new([])
 // origin: fixture.mbt:577:1:43:55
 let fx_progress : signals::Ref[(Double, String, Bool)] = signals::ref_new((10.0, "require", false))
 
+let fx_reply_suggest : signals::Ref[Bool] = signals::ref_new(true)
+
 // origin: fixture.mbt:583:1:44:63
 let fx_group_typed : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
@@ -488,7 +490,7 @@ let profile_row_fields : Array[String] = ["key", "group", "groupTitle", "station
 let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "providerMark", "checkText", "checkTone", "usesText", "kindText", "planText", "reauthText", "reauthShort", "quota", "labels"]
 
 // origin: fixture_profiles.mbt:26:1:40:40
-let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText"]
+let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "last"]
 
 // origin: fixture_stations.mbt:12:1:34:34
 let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "profileMode", "consoleManaged", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
@@ -512,7 +514,7 @@ let page_connect_fields : Array[String] = ["id", "name", "team", "presence", "st
 let page_profile_dropped : Array[String] = ["home", "homeExists", "models", "groupTitle", "usesText"]
 
 // origin: fixture_stations.mbt:129:1:36:36
-let quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "resetCount", "resets", "machines", "time"]
+let quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "resetCount", "resets", "machines", "time", "last"]
 
 // origin: fixture_stations.mbt:133:1:43:43
 let quota_window_fields : Array[String] = ["label", "scope", "mark", "left", "level", "refills", "refillShort"]

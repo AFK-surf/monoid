@@ -7,8 +7,8 @@
 // - Only the item `station`: a runtime's install is read by forms and pages of the row itself, and is rare.
 // - Shown, it is as told: every reader takes the readings held over the row (`puts_overview_shown`, `software_over`,
 //   `overview_held_now`).
-// - No overview's tag is kept while such a state is held: the row does not say what the tag was given for, so the next
-//   read must bring it whole (`write_overview`). A tag kept before stands, as it says the row as it is.
+// - The tag an overview was read under is not kept while such a state is held: the row does not say what it was given
+//   for (`overview_tag.pion`). A tag kept before stands, as it says the row as it is.
 // - An app stopped meanwhile opens on the item settled, until its station tells its overview again.
 
 import "base_codec"
@@ -115,8 +115,28 @@ fn OverviewReadings::hold_updates(self : OverviewReadings, db_id : Int, station 
 }
 
 /// `station`'s overview written (`write_overview_as`), its own update's passing state held over it in memory: the row
-/// says it settled, and no tag is kept beside a row that does not say all its overview does.
+/// says it settled, and no tag is kept beside a row that does not say all its overview does. The tag it was read under is
+/// held in memory with what is held (`hold_overview_tag`).
 fn StationEvents::write_overview(
+  self : StationEvents,
+  b : sql::Burst,
+  value : base_codec::Json,
+  events : Array[CoreEvent],
+  edited : Option[Map[String, Option[base_codec::Json]]] = None,
+  prev_fields : Option[Array[(String, base_codec::Json)]] = None,
+  overview_tag : Option[(String, String)] = None,
+  raw : Option[String] = None,
+  hold_readings : Bool = false,
+) -> sql::SqlResult[Int] {
+  let wrote = self.write_overview_settled(b, value, events, edited~, prev_fields~, overview_tag~, raw~, hold_readings~)
+  match (wrote, overview_tag) {
+    (sql::SqlResult::Ok(_), Some(tag)) => self.hold_overview_tag(b.db, tag)
+    _ => ()
+  }
+  wrote
+}
+
+fn StationEvents::write_overview_settled(
   self : StationEvents,
   b : sql::Burst,
   value : base_codec::Json,
@@ -149,18 +169,6 @@ fn StationEvents::write_overview(
     _ => ()
   }
   self.write_overview_as(b, value, events, edited~, prev_fields~, overview_tag~, raw~, hold_readings~)
-}
-
-/// The overview read again is as its row keeps it (`304`): a passing state held over it is over.
-fn StationEvents::updates_unchanged(self : StationEvents) -> Unit {
-  match self.rd.held.updates_station_of(self.db.id, self.station) {
-    Some(item) if updates_item_passing(item) => ()
-    _ => return
-  }
-  self.readings_batch_begun()
-  if self.rd.held.hold_updates(self.db.id, self.station, None) { self.rd.told = 2 }
-  self.readings_batch_ended(true)
-  self.tell_readings(false, updates=self.overview_updates_kept())
 }
 
 /// The software `station`'s overview row says now: of what is kept parsed of it only where that is still the row

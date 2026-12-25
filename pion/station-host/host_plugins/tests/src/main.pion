@@ -1,5 +1,6 @@
 // `pionc run pion/station-host/host_plugins/tests` (from the repository's root): a plugin's agent tool over real TLS,
-// then the plugins' gates on a lock that changes (gates.pion) and a connect plugin's WebSocket (connect.pion).
+// then the plugins' gates on a lock that changes (gates.pion), a sync short of a slot (slots.pion) and a connect plugin's
+// WebSocket (connect.pion).
 // The real `tool_linear_demo` module is installed in a temporary workspace and its tool called through
 // `PluginTools`; the tracker is a TLS server on this machine whose certificate for `api.linear.app` a test CA made
 // here signed. The resolver answers a public address, which `check_resolved` passes as any; the dialer takes that
@@ -179,7 +180,7 @@ pub fn main(world : World) -> Int {
   host_plugins::set_station_alpha_for_test(Some(true))
   let (ok, said) = match run(world) {
     Ok(a) =>
-    match (match gates_e2e(world) { Ok(_) => connect_e2e(world); Err(e) => Err("gates: " + e) }) {
+    match (match (match gates_e2e(world) { Ok(_) => slots_e2e(world); Err(e) => Err("gates: " + e) }) { Ok(_) => connect_e2e(world); Err(e) => Err("slots: " + e) }) {
       Ok(c) => (true, ("answer", proto::js(a + "\n" + c)))
       Err(e) => (false, ("error", proto::js("connect: " + e)))
     }

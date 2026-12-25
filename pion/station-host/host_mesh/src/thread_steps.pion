@@ -1,7 +1,7 @@
 import "base_codec"
 import "host_shim"
 
-// What one thread of the `owners` scope is at as the station stops: which of its steps a stop waited for.
+// What one thread is at as the station stops: which of its steps a stop waited for.
 
 // What a step took of a stop in stretches each too short to be said: how many, how long in all, when the last ended.
 struct StepSpent {
@@ -74,7 +74,7 @@ fn StepsAt::count(self : StepsAt, stop_us : Int64, now_us : Int64) -> Option[Slo
 // (said with no lock held)
 fn ThreadSteps::say_one(self : ThreadSteps, s : SlowStep) -> Unit {
   station_line(host_shim::wall_ms(), "stop step", [
-    ("step", base_codec::json_str("owner:" + self.name(s.name))), ("ms", base_codec::json_int(s.ms.to_int())),
+    ("step", base_codec::json_str(self.names().prefix + ":" + self.name(s.name))), ("ms", base_codec::json_int(s.ms.to_int())),
     ("took", base_codec::json_int(s.took.to_int())), ("times", base_codec::json_int(s.times)),
   ])
 }

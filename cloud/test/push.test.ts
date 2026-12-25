@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { pushNoticeCode } from "../src/pushCode.ts";
 import { APNS_MAX_BYTES, apnsAlertJson } from "../src/apns.ts";
 import { workerScripts } from "./bundles.ts";
+import { appProduct, supersededBy } from "../src/pushProduct.ts";
 import { line, noticeBody, noticeBodyFor, shown, showsOf } from "../src/noticeText.ts";
 import { encrypt, fromB64url, senderKeys, toB64url, vapidAuthorization } from "../src/webpush.ts";
 
@@ -1607,6 +1608,271 @@ test("a code is kept nowhere: not logged, not in what activities, events or dism
     assert.equal(between("async function updateActivities", "\n}\n").includes("noticeCode"), false, "not in Live Activities");
     assert.equal(/noticeCode/.test(between("interface Dismiss", "\n}\n")), false, "not in dismissals");
     assert.equal((source.match(/console\.(log|warn|error)[^\n]*noticeCode/g) ?? []).length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+// ── still.fail's app beside monoid's ──────────────────────────────────────
+
+const GUEST = "https://app.still.fail";
+const FORWARD = "s".repeat(40);
+/** A made-up iPhone's token of each product's app: `sf` still.fail's, `mo` monoid's. */
+const IPHONE = { sf: "a1".repeat(32), mo: "b2".repeat(32) };
+
+/**
+ * monoid's cloud answering as still.fail too, pushing to both products' apps as the services do: a token starting `sf-`
+ * is still.fail's Firebase project's and `mo-` monoid's (IPHONE for APNs), another's credential refused. `heard`: the
+ * alerts taken since it was last asked, by token; `cleared`: the dismissals; a token in `gone` is one no longer there.
+ */
+async function bothProducts(more: { telemetry?: (request: Request) => Promise<Response>; slow?: true } = {}) {
+  const pem = await exportPKCS8((await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }))).privateKey);
+  const account = (project: string) => JSON.stringify({ type: "service_account", project_id: project, client_email: `push@${project}.iam.gserviceaccount.com`, private_key: pem, token_uri: "https://oauth.example/token" });
+  const p8 = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+  const apnsKey = (topic: string, keyId: string) => JSON.stringify({ keyId, teamId: "TEAM123456", key: p8, topic });
+  const vapid = await vapidKeys();
+  const gone = new Set<string>();
+  let alerts: string[] = [], dismissals: string[] = [];
+  let h!: Harness;
+  h = await harness({
+    origin: "https://app.monoid.build",
+    guests: [{ origin: GUEST, beta: "https://app.youdid.wtf" }],
+    forwardSecret: FORWARD,
+    vapid,
+    fcm: account("monoid-build"),
+    fcmMore: account("stillfail"),
+    apns: apnsKey("build.monoid.iphone", "KEYMONOID1"),
+    apnsMore: apnsKey("fail.still.iphone", "KEYSTILLF1"),
+    telemetry: more.telemetry,
+    push: async (request) => {
+      if (more.slow) await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 }) });
+      if (request.url === "https://oauth.example/token") return { status: 200, body: JSON.stringify({ access_token: "access", expires_in: 3600, token_type: "Bearer" }) };
+      const text = () => JSON.parse(new TextDecoder().decode(request.body));
+      if (request.url.endsWith("messages:send")) {
+        const { token, data } = text().message;
+        if (request.url.includes("/monoid-build/") !== token.startsWith("mo-")) return { status: 403, body: JSON.stringify({ error: { code: 403, status: "PERMISSION_DENIED", details: [{ errorCode: "SENDER_ID_MISMATCH" }] } }) };
+        if (gone.has(token)) return { status: 404, body: JSON.stringify({ error: { code: 404, status: "NOT_FOUND", details: [{ errorCode: "UNREGISTERED" }] } }) };
+        (data.type === "dismiss" ? dismissals : alerts).push(token);
+        return { status: 200, body: "{}" };
+      }
+      if (request.url.includes("push.apple.com")) {
+        const token = request.url.split("/").at(-1)!;
+        if ((request.headers["apns-topic"] === "build.monoid.iphone") !== (token === IPHONE.mo)) return { status: 400, body: JSON.stringify({ reason: "DeviceTokenNotForTopic" }) };
+        if (gone.has(token)) return { status: 410, body: JSON.stringify({ reason: "Unregistered" }) };
+        (request.headers["apns-push-type"] === "background" ? dismissals : alerts).push(token);
+        return { status: 200, body: "" };
+      }
+      alerts.push(request.url);
+      return { status: 201 };
+    },
+  });
+  const heard = () => { const was = alerts.sort(); alerts = []; return was; };
+  const cleared = () => { const was = dismissals.sort(); dismissals = []; return was; };
+  /** Registers as each product's app does: monoid's on this cloud's origin, still.fail's forwarded from its own. */
+  const on = (product: "sf" | "mo", tokens: { access_token: string }, value: Record<string, unknown>) =>
+    h.fetch("/v1/push", {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json", ...(product === "sf" ? { "x-stillfail-forwarded-origin": GUEST, "x-stillfail-forward-secret": FORWARD } : {}) },
+      body: JSON.stringify(value),
+    }).then((r) => assert.equal(r.status, 204));
+  const directory: any = await h.object("DIRECTORY", "primary");
+  const rows = async () => Object.fromEntries((await directory.sqlRows("SELECT token, endpoint, product, app FROM push")).map((r: any) => [r.token ?? r.endpoint, [r.product, r.app]]));
+  return { h, gone, heard, cleared, on, directory, rows };
+}
+
+const ALICE = ["alice@example.test"], BOB = ["bob@example.test"];
+
+test("a registration keeps the product whose origin it came on, and the credential that took it when registered again", async () => {
+  const { h, heard, on, rows } = await bothProducts();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("sf", aliceTokens, { kind: "web", endpoint: "https://push.example/alice", keys: { p256dh: ua.p256dh, auth: ua.auth } });
+    await on("mo", bobTokens, { kind: "fcm", token: "mo-bob" });
+    await on("mo", bobTokens, { kind: "apns", token: IPHONE.mo });
+    assert.deepEqual(await rows(), { "sf-alice": ["stillfail", null], "https://push.example/alice": ["stillfail", null], "mo-bob": ["monoid", null], [IPHONE.mo]: ["monoid", null] });
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.equal(heard().length, 4);
+    // Registered again (its settings changed): the credential that took each is still known.
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice", kinds: {}, preview: false });
+    await on("mo", bobTokens, { kind: "apns", token: IPHONE.mo, kinds: {}, preview: false });
+    const kept = await rows();
+    assert.deepEqual([kept["sf-alice"], kept[IPHONE.mo]], [["stillfail", "stillfail"], ["monoid", "build.monoid.iphone"]]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("still.fail's app is silent where the same account has monoid's on the same platform: never another platform's, a browser, or another account's", async () => {
+  const { h, heard, on } = await bothProducts();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    const web = "https://push.example/alice";
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("sf", aliceTokens, { kind: "apns", token: IPHONE.sf });
+    await on("sf", aliceTokens, { kind: "web", endpoint: web, keys: { p256dh: ua.p256dh, auth: ua.auth } });
+    await on("sf", bobTokens, { kind: "fcm", token: "sf-bob" });
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.deepEqual(heard(), [IPHONE.sf, web, "sf-alice", "sf-bob"].sort(), "no monoid yet: all of them");
+
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.deepEqual(heard(), [IPHONE.sf, web, "mo-alice", "sf-bob"].sort(), "Android moved: the iPhone, the browser and Bob hear as before");
+
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo });
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), [IPHONE.mo, web, "mo-alice"].sort());
+    // What goes to the workspace's managers (Alice) by their role, no one named: the same.
+    await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.deepEqual(heard(), [IPHONE.mo, web, "mo-alice"].sort());
+
+    // A phone signed in as both: Bob, named too, has no monoid, so his still.fail is told, whichever row comes last.
+    await on("sf", bobTokens, { kind: "fcm", token: "sf-alice" });
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      await notify(h, station, [notice(to)]);
+      assert.deepEqual(heard(), [IPHONE.mo, web, "mo-alice", "sf-alice", "sf-bob"].sort());
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("a safe-mode request and a dismissal reach still.fail's app beside monoid's", async () => {
+  const { h, heard, cleared, on } = await bothProducts();
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    for (const [product, fcm] of [["sf", "sf-alice"], ["mo", "mo-alice"]] as const) {
+      await on(product, aliceTokens, { kind: "fcm", token: fcm });
+      await on(product, aliceTokens, { kind: "apns", token: IPHONE[product] });
+    }
+    const all = [IPHONE.sf, IPHONE.mo, "sf-alice", "mo-alice"].sort();
+    await notify(h, station, [notice(ALICE, { kind: "approve" })]);
+    assert.deepEqual(heard(), all, "a station's safe-mode request");
+    await notify(h, station, [notice(ALICE, { kind: "wait" })]);
+    assert.deepEqual(heard(), [IPHONE.mo, "mo-alice"].sort(), "any other that waits on them: monoid alone");
+    await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
+    assert.deepEqual([heard(), cleared()], [[], all], "what still.fail showed before the move is taken off");
+    // A newcomer's device waiting to be let in (`lockRequestPush`).
+    const genesis = await signer("alice").genesis(id);
+    assert.equal((await h.as(aliceTokens)("POST", `/v1/workspaces/${id}/lock`, { entries: [genesis] })).status, 200);
+    const asked = (await (await h.as(bobTokens)("POST", `/v1/workspaces/${id}/lock/requests`, { base: "ab".repeat(32), kind: "app", label: "Bob's Mac" })).json()) as any;
+    assert.equal(asked.notified, 4);
+    assert.deepEqual(heard(), all);
+  } finally {
+    await h.close();
+  }
+});
+
+test("monoid resting, muted or not showing a kind keeps it quiet: still.fail's app never says it instead", async () => {
+  const { h, heard, on } = await bothProducts();
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    const quiet = [{ kinds: {}, preview: true, dndUntil: h.now() * 1000 + 3_600_000 }, { kinds: {}, preview: true, muted: [id] }, { kinds: { done: "off" }, preview: true }];
+    for (const shows of quiet) {
+      await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", ...shows });
+      assert.deepEqual(await (await notify(h, station, [notice(ALICE)])).json(), { sent: 0 }, JSON.stringify(shows));
+      assert.deepEqual(heard(), []);
+    }
+    // At a desktop: neither.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", kinds: {}, preview: true });
+    const desktop = await h.login("alice");
+    assert.equal((await presence(h, desktop, { focused: true, app: "desktop", workspace: id, chat: null })).status, 204);
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test("still.fail's app hears again once monoid is signed out, lets its registration go, or is uninstalled", async () => {
+  const { h, gone, heard, on } = await bothProducts();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("sf", aliceTokens, { kind: "apns", token: IPHONE.sf });
+    const says = async () => (await notify(h, station, [notice(ALICE)]), heard());
+
+    const monoid = await h.login("alice");
+    await on("mo", monoid, { kind: "fcm", token: "mo-alice" });
+    assert.deepEqual(await says(), [IPHONE.sf, "mo-alice"].sort());
+    assert.equal((await h.fetch("/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${monoid.refresh_token}`, "content-type": "application/json" }, body: '{"all":false}' })).status, 200);
+    assert.deepEqual(await says(), [IPHONE.sf, "sf-alice"].sort(), "signed out");
+
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    assert.deepEqual(await says(), [IPHONE.sf, "mo-alice"].sort());
+    assert.equal((await register(h, aliceTokens, "DELETE", { token: "mo-alice" })).status, 204);
+    assert.deepEqual(await says(), [IPHONE.sf, "sf-alice"].sort(), "unregistered");
+
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo });
+    assert.deepEqual(await says(), [IPHONE.mo, "mo-alice"].sort());
+    gone.add("mo-alice").add(IPHONE.mo);
+    assert.deepEqual(await says(), [], "the push that finds monoid gone");
+    assert.deepEqual(await says(), [IPHONE.sf, "sf-alice"].sort(), "the next one");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a registration from before products were kept goes by the credential that took it, and one nothing tells of is never silenced", async () => {
+  const { h, heard, on, directory } = await bothProducts();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    const says = async () => (await notify(h, station, [notice(ALICE)]), heard());
+    await directory.sqlRun("UPDATE push SET product = NULL, app = NULL");
+    assert.deepEqual(await says(), ["mo-alice", "sf-alice"], "neither known: both told");
+    assert.deepEqual(await says(), ["mo-alice"], "what took each says whose it is");
+    // still.fail's not known, monoid's is: told.
+    await directory.sqlRun("UPDATE push SET app = NULL WHERE token = 'sf-alice'");
+    assert.deepEqual(await says(), ["mo-alice", "sf-alice"]);
+    // The other way round: monoid's not known, still.fail's told.
+    await directory.sqlRun("UPDATE push SET app = NULL WHERE token = 'mo-alice'");
+    assert.deepEqual(await says(), ["mo-alice", "sf-alice"]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("whose app a registration is: what took its token, then the origin it registered on, else not known", () => {
+  const phone = (kind: "fcm" | "apns", more: { app?: string; product?: string; sub?: string }) => ({ id: "1", lang: "zh" as const, shows: null, token: "t", sub: "alice", ...(kind === "apns" ? { kind, sandbox: false } : { kind }), ...more });
+  assert.equal(appProduct(phone("fcm", { app: "stillfail" })), "stillfail");
+  assert.equal(appProduct(phone("fcm", { app: "monoid-build" })), "monoid");
+  assert.equal(appProduct(phone("apns", { app: "fail.still.iphone" })), "stillfail");
+  assert.equal(appProduct(phone("apns", { app: "build.monoid.iphone" })), "monoid");
+  assert.equal(appProduct(phone("fcm", { app: "stillfail", product: "monoid" })), "stillfail", "the token's own app over the origin said");
+  assert.equal(appProduct(phone("fcm", { app: "someone-elses", product: "monoid" })), "monoid");
+  for (const kind of ["fcm", "apns"] as const) for (const app of ["someone-elses", "monoid", "build.monoidish.iphone", ""]) assert.equal(appProduct(phone(kind, { app })), null, `${kind} ${app}`);
+  assert.equal(appProduct(phone("fcm", {})), null);
+  assert.equal(appProduct({ id: "1", lang: "zh", shows: null, kind: "web", endpoint: "https://push.example/a", p256dh: "", auth: "", product: "stillfail" }), null);
+  // No account said, no account's.
+  const nobody = [phone("fcm", { product: "monoid", sub: undefined }), phone("fcm", { product: "stillfail", sub: undefined })];
+  assert.equal(supersededBy(nobody)(nobody[1]!), false);
+});
+
+test("the notices still.fail's app is not told are counted on the cloud.push.notify span", async () => {
+  let told!: (span: any) => void;
+  const span = new Promise<any>((done) => (told = done));
+  const { h, on } = await bothProducts({
+    slow: true,
+    telemetry: async (request) => {
+      const body = JSON.parse(await request.text());
+      for (const rs of body.resourceSpans ?? []) for (const ss of rs.scopeSpans ?? []) for (const s of ss.spans ?? []) if (s.name === "cloud.push.notify") told(s);
+      return new Response("{}", { status: 200 });
+    },
+  });
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice" });
+    assert.deepEqual(await (await notify(h, station, [notice(ALICE), notice(ALICE, { kind: "approve" })])).json(), { sent: 3 });
+    const said = new Map<string, any>((await span).attributes.map((a: any) => [a.key, a.value.intValue]));
+    assert.equal(said.get("stillfail.push.skipped_superseded"), "1");
+    assert.equal(said.get("stillfail.push.skipped_muted"), "0");
   } finally {
     await h.close();
   }

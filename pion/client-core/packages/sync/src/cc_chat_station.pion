@@ -205,7 +205,7 @@ fn ClientCore::with_chat_station(
       match self.station_links.get(station) {
         Some(seen) => {
           let caused = match seen.cause {
-            Some(c) => present::cj_with(said_link, "cause", base_codec::json_str(c))
+            Some(c) => present::cj_with(present::cj_with(said_link, "cause", base_codec::json_str(c)), "late", base_codec::json_int(seen.late))
             None => said_link
           }
           match seen.old {

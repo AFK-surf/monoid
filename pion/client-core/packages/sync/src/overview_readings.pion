@@ -43,10 +43,13 @@ pub struct OverviewReadings {
   writes : Map[String, Int]
   build_writes : Map[String, (Int, Int, Int)]
   profile_diffs : Map[String, Int]
+  /// The tag each station's overview was last read under, and which had it whole this run (`overview_tag.pion`).
+  tags : Map[String, OverviewTagHeld]
+  whole_heard : Map[String, Bool]
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {
-  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), reachable_dirty: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
+  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), reachable_dirty: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new(), tags: Map::new(), whole_heard: Map::new() }
 }
 
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0
@@ -97,6 +100,8 @@ pub struct StationReadings {
   // table written by this station's burst alone, from one generation to another (`chat`, `shared_mark`): the other
   // stations' rows and marks held across bursts carried over it (`ClientCore::carry_other_stations`).
   mut told_any_gen : Int64
+  // While an overview told ("W") or read ("T") whole is written as a patch of it is: what it came of (`note_write`).
+  mut whole_from : String
   mut on_written_alone : (String, String, Int64, Int64) -> Unit
   // The database, its `meta` generation and what `SHARED_ROWS_LANG_META_KEY` said at it ('' for none), as last read or
   // written here (`station_shared_row.pion`): a rollback or any write to `meta` moves the generation, so it is read again.
@@ -104,7 +109,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, on_updates_held: fn(_st : String, _updates : Array[base_codec::Json]) -> Unit {}, told_profiles: false, told_other: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, on_profiles_changed: fn(_st : String) -> Unit {}, before: None, before_reachable_dirty: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, on_updates_held: fn(_st : String, _updates : Array[base_codec::Json]) -> Unit {}, told_profiles: false, told_other: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, on_profiles_changed: fn(_st : String) -> Unit {}, before: None, before_reachable_dirty: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, whole_from: "", on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -837,6 +842,8 @@ pub fn OverviewReadings::drop_stations(self : OverviewReadings, owns : (String) 
   for st in self.by.keys() {
     if owns(st) { self.by.remove(st) }
   }
+  for st in self.tags.keys() { if owns(st) { self.tags.remove(st) } }
+  for st in self.whole_heard.keys() { if owns(st) { self.whole_heard.remove(st) } }
   self.drop_profile_slots(owns)
 }
 

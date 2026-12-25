@@ -37,6 +37,8 @@ struct FailoverState {
   mut owed : OwedEnds
   // Turn input and steer acknowledgements whose store write failed (owed_acks.pion).
   owed_acks : OwedAcks
+  // The runners not seen to be over that hold messages unread, by session (written_held.pion).
+  held_runners : Map[String, HeldRunner]
   // profile_id -> transient 402 strike state
   credit_strikes : Map[String, CreditStrike]
   // account_key (or profile_id fallback), or that and "\0" + a model group (`spent_key`: Antigravity's "gemini" / "3p",
@@ -211,6 +213,7 @@ fn FailoverState::new() -> FailoverState {
     turn_ends: TurnEnds::new(),
     owed: OwedEnds::new(),
     owed_acks: OwedAcks::new(),
+    held_runners: Map::new(),
     credit_strikes: Map::new(),
     spent_at: Map::new(),
     spent_until: Map::new(),

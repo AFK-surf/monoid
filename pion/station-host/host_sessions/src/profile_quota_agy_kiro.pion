@@ -426,9 +426,7 @@ pub fn agy_quota_of_output(stdout : String, stderr : String, words : host_upkeep
         return base_codec::json_obj(fs)
       }
       if agy_network_failure(detail) {
-        let fs = make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now)
-        fs.push(("unanswered", base_codec::json_bool(true)))
-        return base_codec::json_obj(fs)
+        return quota_unreachable(words, now)
       }
       match agy_trouble_status(detail) {
         Some(st) => {
@@ -504,7 +502,7 @@ fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, h
       }
       agy_quota_of_output(stdout, stderr, words, now, company=agy_company_sign_in(w, home))
     }
-    None => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    None => quota_unreachable(words, now)
   }
 }
 

@@ -87,9 +87,16 @@ pub fn agent_scope_probe(w : World, data : String, stop : host_runtime::CancelTo
     xs[0] = AgentScopeState::{ ..st, probing: true, probed_at: host_shim::wall_ms() }
   })
   if !run_here { return if kept == "" { None } else { Some(kept) } }
-  let said = station_jobs::probe_agent_scope(live_agent_scope_io(w, stop))
+  let io = live_agent_scope_io(w, stop)
+  let said = station_jobs::probe_agent_scope(io)
   match said.systemd_run {
-    Some(_) => io_eprintln(w, "agents: agents' processes start in cgroup scopes slice=" + station_jobs::AGENTS_SLICE)
+    Some(run) => {
+      let weight = match station_jobs::set_background_weight((io.env)("STILLFAIL_BACKGROUND_CPU_WEIGHT"), io.find, io.run, io.read, station_jobs::agent_scope_argv(run, said.keep_words)) {
+        Ok(n) => " backgroundCpuWeight=" + n.to_string()
+        Err(why) => " noBackgroundCpuWeight=" + why
+      }
+      io_eprintln(w, "agents: agents' processes start in cgroup scopes slice=" + station_jobs::AGENTS_SLICE + weight)
+    }
     None => io_eprintln(w, "agents: agents' processes start in the station's cgroup: " + said.why)
   }
   let found = said.systemd_run.unwrap_or("")

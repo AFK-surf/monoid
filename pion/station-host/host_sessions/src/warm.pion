@@ -60,11 +60,10 @@ fn warm_policy(w : World, data : String) -> (Int,Int64) {
 fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
   let mut soonest = -1L
   for id in owner.left.keys() {
+    if written_held_by(owner, id) { continue }
     let due = owner.left[id].due
     if due <= now {
-      if end_left_on_actor(station_drivers::runners_dir(owner.data,"/"),id).kept().is_none() {
-        owner.left_drop(id)
-      } else {
+      if !owner.end_left_one(id) {
         owner.keep_left(id, now + 1000L)
         if soonest < 0L || 1000L < soonest { soonest = 1000L }
       }
@@ -532,6 +531,15 @@ fn TurnOwner::keep_left(self : TurnOwner, id : String, due : Int64) -> Unit {
   self.left_put(id, LeftRunner::{ due: due, key: key, agent: agent })
 }
 
+// Runner `id` left running ended by the sessions actor, which wants nothing of it but that it goes: whether it is kept
+// no longer. One that holds messages is ended by its own tries alone (written_held.pion), one a station is connected to
+// by none: both are kept.
+fn TurnOwner::end_left_one(self : TurnOwner, id : String) -> Bool {
+  if written_held_by(self, id) || end_left_on_actor(station_drivers::runners_dir(self.data, "/"), id).kept().is_some() { return false }
+  self.left_drop(id)
+  true
+}
+
 fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_left : Bool) -> Unit {
   let _ = background_ended(owner,key,Some(stamp))
   match owner.warm.get(key) {
@@ -553,11 +561,10 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
 fn end_left_of(owner : TurnOwner, key : String) -> Unit {
   let ids : Array[String] = []
   for id in owner.left.keys() { if owner.left[id].key == key { ids.push(id) } }
-  let runners = station_drivers::runners_dir(owner.data,"/")
   let now = owner.mono_ms()
   let mut all_ended = true
   for id in ids {
-    if end_left_on_actor(runners,id).kept().is_none() { owner.left_drop(id) } else { owner.keep_left(id,now); all_ended = false }
+    if !owner.end_left_one(id) { owner.keep_left(id,now); all_ended = false }
   }
   // (no process of it left: no reopen owed)
   if all_ended && !owner.warm.contains(key) { let _ = owner.cmft.reopen_on_end.remove(key) }
@@ -706,7 +713,8 @@ pub fn reap_left_runners_in_dir(data : String) -> Array[String] {
     for name in names {
       if !name.ends_with(".json") { continue }
       let id = name.slice(0, name.length() - 5)
-      match end_left_runner_hard(runners, id) {
+      // (a data directory of the harness's own: whoever is still connected goes with it)
+      match end_left_runner_hard(runners, id, unless_connected=false) {
         Ok(()) => ()
         Err(e) => {
           // In-process mock runners in tests record `runner: getpid()` and tear down their own socket.
@@ -910,7 +918,10 @@ enum LeftAdopt[T] {
   SpawnFresh
 }
 
+// The runner left for the next process of its session: taken up, or out of its way. One that holds messages is neither
+// connected to nor ended here: nothing of its id starts until it is seen to be over (written_held.pion).
 fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String, now : Int64, unheld : Bool, matches_spec : () -> Bool, attach : (String,Int) -> Result[T,String]) -> Result[LeftAdopt[T],String] {
+  if written_held_by(owner, id) { return Err("runner " + id + " may still act on messages not read") }
   let found = match read_left_runner(runners,id,unheld) {
     Ok(v) => v
     Err(e) => {

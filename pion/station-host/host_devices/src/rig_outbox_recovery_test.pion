@@ -22,16 +22,16 @@ test "parity(rig-bootstrap-admission): rig_outbox RIG_ADD_NEEDS_PIN invokes Drop
 
   let drops : Array[(String, String, String)] = []
   let on_drop = fn(dw : String, dr : String, ds : String) -> Unit { drops.push((dw, dr, ds)) }
-  let fake_rpc = fn(_w : String, _r : String, fs : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  let fake_rpc = fn(_w : String, _r : String, fs : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
     let raw = base_codec::json_stringify(base_codec::json_obj(fs))
     if raw.contains("\"pin\"") {
-      Err(station_rig::RIG_ADD_NEEDS_PIN)
+      Err(RigRpcError::{ message: station_rig::RIG_ADD_NEEDS_PIN, refused: true })
     } else if raw.contains("\"rolling\"") {
-      Err("a rig does not serve outside workspaces")
+      Err(RigRpcError::{ message: "a rig does not serve outside workspaces", refused: true })
     } else if raw.contains("\"handover\"") {
-      Err("this rig is stopping: ask again once it is back")
+      Err(RigRpcError::{ message: "this rig is stopping: ask again once it is back", refused: true })
     } else {
-      Err(station_rig::RIG_ADD_NEEDS_PIN)
+      Err(RigRpcError::{ message: station_rig::RIG_ADD_NEEDS_PIN, refused: true })
     }
   }
 
@@ -72,20 +72,20 @@ test "parity(rig-bootstrap-admission): rig_outbox RIG_ADD_NEEDS_PIN invokes Drop
     dispatched.push(rows.length())
   }
   let rep1 : Channel[Result[Bool, String]] = Channel::new(1)
-  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, fake_dispatch, Some(rep1))
+  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, 1700000000000L, fake_dispatch, Some(rep1))
   debug_assert(rep1.recv() == Some(Ok(true)), "first recovery enqueue returns Ok(true)")
   debug_assert(dispatched.length() == 1 && dispatched[0] == 1, "first recovery enqueue dispatches outbox")
   debug_assert(rig_outbox_has_added(store.db, ws, rig_id), "rig_outbox_has_added is true after enqueue")
 
   let rep2 : Channel[Result[Bool, String]] = Channel::new(1)
-  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, fake_dispatch, Some(rep2))
+  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, 1700000000000L, fake_dispatch, Some(rep2))
   debug_assert(rep2.recv() == Some(Ok(false)), "second recovery enqueue is idempotent Ok(false)")
   debug_assert(dispatched.length() == 1, "second recovery enqueue does not re-dispatch")
 
   // 4. P2-5: `rig.hello`/`rig.changed` missing-proof healing deduplicates by `ws\0rig\0boot` via `RigHostOp::HealMissingProof`.
   let heal_bridge : Channel[RigHostOp] = Channel::new(4)
   store.rig_host_bridge = Some(heal_bridge)
-  let _ = rig_outbox_drain_rows_with(store, ws, rig_id, fn(_w : String, _r : String, _fs : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([])) })
+  let _ = rig_outbox_drain_rows_with(store, ws, rig_id, fn(_w : String, _r : String, _fs : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] { Ok(base_codec::json_obj([])) })
   let snap_b1 = base_codec::json_obj([
     ("boot", base_codec::json_str("boot-1")),
     ("rev", base_codec::json_int(1)),

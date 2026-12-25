@@ -19,8 +19,8 @@ fn movable(data : String, home : String, ws : String, key : String) -> Result[Un
 }
 
 // Logins chat `key` of workspace `ws` needs lent to station `to` before it goes (accounts.ts `lend`).
-fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, home : String, ws : String, to : String, key : String) -> Result[host_upkeep::ChatLend,String] {
-  let share = match self.share { Some(sh) => sh; None => return Ok(host_upkeep::ChatLend::{names:[],fresh:[],added:[]}) }
+fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, home : String, ws : String, to : String, key : String, defer_unshared~ : Bool = false) -> Result[host_upkeep::ChatLend,String] {
+  let share = match self.share { Some(sh) => sh; None => return Ok(host_upkeep::ChatLend::{names:[],fresh:[],added:[],deferred:false}) }
   let (here,_) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -32,7 +32,7 @@ fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : h
       match ch.recv_timeout(90000L) { Ok(Some(r)) => r; Ok(None) => Err(move_words(lang,"station.move.why.stopping",[])); Err(_) => Err(move_words(lang,"station.move.why.unanswered",[])) }
     },
     fn(l : host_upkeep::LentShare) -> Bool { unlend_now(share,l,to) },
-    lang=Some(lang))
+    lang=Some(lang), defer_unshared=defer_unshared)
   db.close()
   r
 }

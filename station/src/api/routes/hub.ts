@@ -13,6 +13,7 @@ import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal, codedError, codedRefusal, saidRefusal, genericError } from "../request.ts";
 import { errorCodeOf, validCode } from "../../ops/notice-code.ts";
 import { withEvent } from "./marks.ts";
+import { beginWrite, outcomeUnknown } from "../kept-writes.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -36,9 +37,9 @@ import {
   say,
 } from "../../sessions/lifecycle.ts";
 import { deleteCascade, listSubchats } from "../../sessions/delete-tree.ts";
-import { relay, relayPeople, relayPlaces } from "../../sessions/relay.ts";
+import { RelayNotKept, RelayUnknown, relay, relayPeople, relayPlaces } from "../../sessions/relay.ts";
 import { cc } from "../../sessions/cc.ts";
-import { shown } from "../../jobs/jobs.ts";
+import { outputAt, shown, shownNow } from "../../jobs/jobs.ts";
 import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
 import { resolveSessionUploadsDir, sessionUploadSearchDirs } from "../../sessions/uploads-dir.ts";
@@ -887,7 +888,10 @@ export const routes = (tools: Tools): Route[] => {
           if (row === null) throw new Refused(404, "no such job");
           if (row.kind !== "schedule") throw new Refused(400, "this job runs on no schedule");
           if (row.state !== "running" && row.state !== "paused") throw new Refused(409, `this job is ${row.state}`);
-          const job = a.jobs.manageSchedule(row.id, action as "pause" | "resume" | "trigger");
+          // (a run now asked with a key: its answer kept with the run, api/kept-writes.ts)
+          const at = r.kept === undefined ? null : await outputAt(row.log);
+          const kept = r.kept === undefined ? undefined : () => r.kept!.put(200, JSON.stringify(shownNow(s, s.getJob(row.id)!, at)));
+          const job = a.jobs.manageSchedule(row.id, action as "pause" | "resume" | "trigger", {}, kept);
           log.info("admin", "schedule changed from the admin page", { job: job.id, action, by: r.viewer.email });
           return ok(await shown(s, job));
         }),
@@ -999,7 +1003,20 @@ export const routes = (tools: Tools): Route[] => {
           if (link === "" && (connect === "" || channel === "")) throw saidRefusal(r.lang, 400, "station.relay.pick");
           const by = { name: r.viewer.name.trim() || r.viewer.email, email: r.viewer.email };
           const join = i.join === true;
-          return ok(await as(400, () => relay(a.hub, t, by, link !== "" ? { link, ...(connect !== "" ? { connect } : {}) } : { connect, channel, ...(join ? { join } : {}) }, chars(text(i.note), 2000))));
+          try {
+            return ok(await relay(a.hub, t, by, link !== "" ? { link, ...(connect !== "" ? { connect } : {}) } : { connect, channel, ...(join ? { join } : {}) }, chars(text(i.note), 2000), {
+              begin: () => beginWrite(r),
+              kept: (relayed) => r.kept?.put(200, JSON.stringify(relayed)),
+            }));
+          } catch (e) {
+            // (perhaps posted there, or posted and not kept here: never a refusal to ask again after)
+            if (e instanceof RelayUnknown) {
+              log.warn("hub", "a relay's outcome is not known", { thread: t.id, error: e.message });
+              return outcomeUnknown(r.lang, "station.outcomeUnknown.relay", 504, { stage: "begin" });
+            }
+            if (e instanceof RelayNotKept) return json(500, JSON.stringify({ error: e.message, stage: "local_commit_failed", ...e.there, doNotRetry: true }));
+            throw thrownRefusal(e, 400);
+          }
         }),
     },
     // A chat archived or shown again: with its session when it is that session's own.

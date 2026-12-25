@@ -24,12 +24,16 @@ pub let INBOX_ITEM_DROP : String = "DELETE FROM inbox_item WHERE ws = ? AND sub 
 
 pub let INBOX_ITEMS_DROP_WS : String = "DELETE FROM inbox_item WHERE ws = ?"
 
-/// `sql_pref_many` (`?1` the keys, `?2` the workspace) and the workspace's inbox rows, as one more row of its own name:
+// `sql_pref_many` (`?1` the keys, `?2` the workspace) and `sql_pref_many_workspaces`, their parameters numbered.
+let PREF_MANY_NUMBERED : String = "SELECT m.key, m.json FROM json_each(?1) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = ?2 AND m.key = k.value"
+let PREF_MANY_WORKSPACES_NUMBERED : String = "SELECT w.key, m.key, m.json FROM json_each(?1) AS w CROSS JOIN json_each(w.value) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = w.key AND m.key = k.value"
+
+/// `sql_pref_many` and the workspace's inbox rows, as one more row of its own name:
 /// each row's own JSON put in as it stands, so the whole is parsed once (`json` would fail every key on one malformed).
-pub let PREF_MANY_WITH_INBOX : String = "SELECT m.key, m.json FROM json_each(?1) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = ?2 AND m.key = k.value UNION ALL SELECT 'inbox_item', '['||coalesce(group_concat('['||json_quote(i.sub)||','||json_quote(i.kind)||','||json_quote(i.key)||','||i.json||']'), '')||']' FROM inbox_item AS i WHERE i.ws = ?2"
+pub let PREF_MANY_WITH_INBOX : String = PREF_MANY_NUMBERED + " UNION ALL SELECT 'inbox_item', '['||coalesce(group_concat('['||json_quote(i.sub)||','||json_quote(i.kind)||','||json_quote(i.key)||','||i.json||']'), '')||']' FROM inbox_item AS i WHERE i.ws = ?2"
 
 /// `sql_pref_many_workspaces` and the inbox rows of each workspace whose keys name the inbox's, a row a workspace.
-pub let PREF_MANY_WORKSPACES_WITH_INBOX : String = "SELECT w.key, m.key, m.json FROM json_each(?1) AS w CROSS JOIN json_each(w.value) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = w.key AND m.key = k.value UNION ALL SELECT w.key, 'inbox_item', (SELECT '['||coalesce(group_concat('['||json_quote(i.sub)||','||json_quote(i.kind)||','||json_quote(i.key)||','||i.json||']'), '')||']' FROM inbox_item AS i WHERE i.ws = w.key) FROM json_each(?1) AS w CROSS JOIN json_each(w.value) AS k WHERE k.value = 'inboxState'"
+pub let PREF_MANY_WORKSPACES_WITH_INBOX : String = PREF_MANY_WORKSPACES_NUMBERED + " UNION ALL SELECT w.key, 'inbox_item', (SELECT '['||coalesce(group_concat('['||json_quote(i.sub)||','||json_quote(i.kind)||','||json_quote(i.key)||','||i.json||']'), '')||']' FROM inbox_item AS i WHERE i.ws = w.key) FROM json_each(?1) AS w CROSS JOIN json_each(w.value) AS k WHERE k.value = 'inboxState'"
 
 /// Rows put over what is kept of them, one the same writing nothing (`?3` a JSON array of `[kind, key, json]`).
 pub let INBOX_ITEMS_PUT : String = "INSERT INTO inbox_item (ws, sub, kind, key, json) SELECT ?1, ?2, json_extract(r.value, '$[0]'), json_extract(r.value, '$[1]'), json_extract(r.value, '$[2]') FROM json_each(?3) AS r WHERE true ON CONFLICT(ws, sub, kind, key) DO UPDATE SET json = excluded.json WHERE inbox_item.json IS NOT excluded.json"

@@ -2697,7 +2697,7 @@ test "remote_row_close re-verifies live target existence and capability at invoc
 ///|
 test "preset_others_content reactively updates as otherPresets topic changes" {
   let state : signals::Signal[Option[sfbase::TopicState]] = signals::signal(Some(sfbase::TopicState::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String("app"))]))]))]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("stationName", codec::Json::String("Willow")), ("summary", codec::Json::String("app"))]))]))]))),
     error: Option::None,
     version: 1,
     waiting: false,
@@ -2711,7 +2711,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
 
   // Late station answer arrives: Beta Preset appears reactively without reopening the panel.
   state.set(Some(sfbase::TopicState::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String("app"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("summary", codec::Json::String("lib"))]))]))]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("stationName", codec::Json::String("Willow")), ("summary", codec::Json::String("app"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("stationName", codec::Json::String("Maple")), ("summary", codec::Json::String("lib"))]))]))]))),
     error: Option::None,
     version: 2,
     waiting: false,
@@ -2722,7 +2722,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
 
   // Same-ID rename & summary clear updates row reactively in place.
   state.set(Some(sfbase::TopicState::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Renamed")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("summary", codec::Json::String("lib"))]))]))]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Renamed")), ("whose", codec::Json::String("Bob")), ("stationName", codec::Json::String("Willow")), ("summary", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("stationName", codec::Json::String("Maple")), ("summary", codec::Json::String("lib"))]))]))]))),
     error: Option::None,
     version: 3,
     waiting: false,

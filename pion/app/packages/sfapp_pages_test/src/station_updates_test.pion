@@ -33,13 +33,13 @@ test "the stations' newer releases, in a wide window and a phone's: their key sa
     }, loc="src/sfapp_pages_test/station_updates_test.mbt:17:13-19:7@stillfail")
     t.run_for(ui::move_most_ms)
     // (what the made-up core lists, asked of it as the key asks it: answered as the asking is over)
-    let read = fn() { sfpages::station_updates_now(collections::opt_unwrap(core.v), "ws1") }
+    let read = fn() { sfpages::station_updates_listed(collections::opt_unwrap(core.v), "ws1") }
     ignore(read())
     t.frame()
-    let listed = settings::items(read(), "items")
-    if !(listed.length() > 0) { panic("assertion failed at station_updates_test.mbt:26: \{at}: \{match (read()) { Some(o) => repr_some(o.stringify()), None => "None" }}") }
+    let listed = read()
+    if !(listed.length() > 0) { panic("assertion failed at station_updates_test.mbt:26: \{at}: none listed") }
     // (those to press: one under way is not counted)
-    let waiting = collections::arr_filter(listed, fn(s) { settings::text(Some(s), "state") != "updating" }).length()
+    let waiting = collections::arr_filter(listed, fn(s) { s.state != "updating" }).length()
     let label = "\{waiting} 台 station 有新版本"
     let key = t.query(.Button, label=label)
     if !(key is Some(_)) { panic("assertion failed at station_updates_test.mbt:31: " + (at + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))) }
@@ -51,7 +51,7 @@ test "the stations' newer releases, in a wide window and a phone's: their key sa
     if !(t.find("Station 更新") is Some(_)) { panic("assertion failed at station_updates_test.mbt:37: " + at) }
     if t.find(label) is Option::None { panic("missing station summary") }
     for s in listed {
-      if !(t.find(settings::text(Some(s), "name")) is Some(_)) { panic("assertion failed at station_updates_test.mbt:39: \{at}: \{settings::text(Some(s), "name")}") }
+      if !(t.find(s.name) is Some(_)) { panic("assertion failed at station_updates_test.mbt:39: \{at}: \{s.name}") }
     }
     // (but the dialog's own ×, a pixel over the body of a dialog with no line under its title: the presenter's,
     // panel_centred_node.mbt, where its × stands: the presenter's layout, not what this one holds)
@@ -61,7 +61,7 @@ test "the stations' newer releases, in a wide window and a phone's: their key sa
     t.frame()
     let asked = collections::arr_filter(calls, fn(c) { c.name == "software.update" })
     if !(asked.length() == 1) { panic("assert_eq failed at station_updates_test.mbt:48: " + at) }
-    if !(collections::arr_iter(listed).any(fn(s) { settings::text(Some(s), "station") == settings::text(Some(asked[0].params), "station") })) { panic("assertion failed at station_updates_test.mbt:49: " + at) }
+    if !(collections::arr_iter(listed).any(fn(s) { s.station == settings::text(Some(asked[0].params), "station") })) { panic("assertion failed at station_updates_test.mbt:49: " + at) }
     if !(settings::text(Some(asked[0].params), "id") == "station") { panic("assert_eq failed at station_updates_test.mbt:50: " + at) }
   }
 }
@@ -155,13 +155,13 @@ test "全部更新 updates every updatable station at once, skips those already 
     let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" })
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_updates_test.mbt:144:13-144:91@stillfail")
     t.run_for(ui::move_most_ms)
-    let read = fn() { sfpages::station_updates_now(core, "ws1") }
+    let read = fn() { sfpages::station_updates_listed(core, "ws1") }
     ignore(read())
     t.frame()
-    let listed = settings::items(read(), "items")
-    let expected = collections::arr_map(collections::arr_filter(listed, fn(s) { settings::flag(Some(s), "canUpdate") }), fn(s) { settings::text(Some(s), "station") })
+    let listed = read()
+    let expected = collections::arr_map(collections::arr_filter(listed, fn(s) { s.can_update }), fn(s) { s.station })
     if !(expected.length() >= 2) { panic("assertion failed at station_updates_test.mbt:151: \{at}: expected at least 2 updatable stations, got \{repr_array(collections::arr_map(expected, fn(x) { utf16::debug_quote(x) }))}") }
-    let waiting = collections::arr_filter(listed, fn(s) { settings::text(Some(s), "state") != "updating" }).length()
+    let waiting = collections::arr_filter(listed, fn(s) { s.state != "updating" }).length()
     let key = collections::opt_unwrap(t.query(.Button, label="\{waiting} 台 station 有新版本"))
     let (kx, ky, kw, kh) = key.rect
     t.tap(kx + kw / 2.0, ky + kh / 2.0)

@@ -1,0 +1,78 @@
+// What /proc says of a station the launcher (872), its unit's main process, started; `stat` in place of its own.
+fn beside(cgroup : String, stat : String) -> (String) -> Result[Option[String], String] {
+  fn(path : String) -> Result[Option[String], String] { Ok(Some(if path == "/proc/self/cgroup" { "0::" + cgroup + "\n" } else { stat })) }
+}
+
+let TEST_UNIT : String = "/user.slice/user-1000.slice/user@1000.service/app.slice/stillfail-station.service"
+
+let TEST_STAT : String = "4242 (a (b) c) S 872 4242 4242 0\n"
+
+// A user manager where `program` fails and the rest say `said`.
+fn refuses(program : String, said : String) -> (Array[String]) -> Result[String, String] {
+  fn(argv : Array[String]) -> Result[String, String] { if argv.contains("MainPID") { Ok("872\n") } else if argv[0] == program { Err("Failed: " + program + "\nmore") } else { Ok(said) } }
+}
+
+test "background weight: 20, its override a whole number from 0 to 10000" {
+  for c in [("", 20), ("100", 100), (" 1\n", 1), ("10000", 10000), ("0", 0), ("10001", 20), ("-5", 20), ("2.5", 20), ("much", 20)] {
+    if background_cpu_weight(c.0) != c.1 { panic(c.0 + ": " + background_cpu_weight(c.0).to_string()) }
+  }
+}
+
+test "background weight: set on the slice above both, and in effect only where a scope below reads it back" {
+  let within = agent_scope_argv("/usr/bin/systemd-run", true)
+  let found = fn(name : String) -> Option[String] { Some("/usr/bin/" + name) }
+  let asked : Array[Array[String]] = []
+  let set = set_background_weight("", found, fn(argv : Array[String]) -> Result[String, String] {
+    asked.push(argv)
+    Ok(if argv.contains("MainPID") { "872\n" } else if argv[0] == "/usr/bin/systemctl" { "" } else { "20\n" })
+  }, beside(TEST_UNIT, TEST_STAT), within)
+  if set != Ok(20) || asked.length() != 3 { panic("set") }
+  if asked[1].join(" ") != "/usr/bin/systemctl --user set-property --runtime stillfail.slice CPUWeight=20" { panic(asked[1].join(" ")) }
+  if asked[2].join("|") != with_arguments(within, ["/bin/sh", "-c", BACKGROUND_WEIGHT_SCRIPT]).join("|") { panic(asked[2].join(" ")) }
+  if asked[0].join(" ") != "/usr/bin/systemctl --user show -p MainPID --value stillfail-station.service" { panic(asked[0].join(" ")) }
+  // (0: the slice left as it is, nothing run)
+  asked.clear()
+  let left = set_background_weight("0", found, fn(argv : Array[String]) -> Result[String, String] {
+    asked.push(argv)
+    Ok("")
+  }, beside(TEST_UNIT, TEST_STAT), within)
+  if left != Err("STILLFAIL_BACKGROUND_CPU_WEIGHT=0") || asked.length() != 0 { panic("0") }
+  // (each way it does not hold: said why, nothing more run)
+  let cases : Array[(String, Result[Int, String], String)] = [
+    ("no systemctl", set_background_weight("", fn(_ : String) -> Option[String] { None }, refuses("", "20"), beside(TEST_UNIT, TEST_STAT), within), "no systemctl"),
+    ("set-property fails", set_background_weight("", found, refuses("/usr/bin/systemctl", "20"), beside(TEST_UNIT, TEST_STAT), within), "Failed: /usr/bin/systemctl"),
+    ("the scope fails", set_background_weight("", found, refuses("/usr/bin/systemd-run", "20"), beside(TEST_UNIT, TEST_STAT), within), "Failed: /usr/bin/systemd-run"),
+    ("another weight", set_background_weight("", found, refuses("", "100\n"), beside(TEST_UNIT, TEST_STAT), within), "cpu.weight reads 100, not 20"),
+    ("no cpu controller", set_background_weight("50", found, refuses("", ""), beside(TEST_UNIT, TEST_STAT), within), "cpu.weight reads nothing, not 50"),
+  ]
+  for c in cases {
+    match c.1 {
+      Err(why) => if why != c.2 { panic(c.0 + ": " + why) }
+      Ok(_) => panic(c.0 + ": in effect")
+    }
+  }
+}
+
+test "background weight: only the station its user manager runs sets it" {
+  let found = fn(name : String) -> Option[String] { Some("/usr/bin/" + name) }
+  // (its unit's main process; started by it; a test's in an agent's shell beside the station; in a job's scope, which
+  // has no main process; none said; no unit; no stat)
+  let cases : Array[(String, String, String, Bool)] = [
+    ("4242\n", TEST_UNIT, TEST_STAT, true),
+    ("872\n", TEST_UNIT, TEST_STAT, true),
+    ("9\n", TEST_UNIT, TEST_STAT, false),
+    ("0\n", TEST_UNIT, "4242 (x) S 0 1 1 0\n", false),
+    ("\n", TEST_UNIT, TEST_STAT, false),
+    ("872\n", "", TEST_STAT, false),
+    ("872\n", TEST_UNIT, "", false),
+  ]
+  for c in cases {
+    let mut set = false
+    let got = set_background_weight("", found, fn(argv : Array[String]) -> Result[String, String] {
+      if argv.contains("set-property") { set = true }
+      Ok(if argv.contains("MainPID") { c.0 } else { "20\n" })
+    }, beside(c.1, c.2), agent_scope_argv("/usr/bin/systemd-run", true))
+    if set != c.3 || (got == Ok(20)) != c.3 { panic(c.0 + c.1 + c.2) }
+    if !c.3 && got != Err("not the station this user manager runs") { panic("why") }
+  }
+}

@@ -31,14 +31,36 @@ fn joined_in(cloud : base_codec::Json) -> Array[String] {
 
 /// All the workspaces this station is in, its home first; none known: cloud.json is not read, or it was removed.
 fn station_workspaces(data : String) -> Option[Array[String]] {
-  let cloud = match host_native::cloud_snapshot(data) {
-    Ok(s) => match base_codec::json_parse(s.raw) { Ok(j) => j; Err(_) => return None }
-    Err(_) => return None
+  match cloud_said(data) { Some(cloud) => workspaces_of(cloud); None => None }
+}
+
+// cloud.json as it is now; None where there is none, or it does not read.
+fn cloud_said(data : String) -> Option[base_codec::Json] {
+  match host_native::cloud_snapshot(data) {
+    Ok(s) => match base_codec::json_parse(s.raw) { Ok(j) => Some(j); Err(_) => None }
+    Err(_) => None
   }
+}
+
+fn workspaces_of(cloud : base_codec::Json) -> Option[Array[String]] {
   let home = jstr(cloud, "workspace")
   if home == "" || !(jget(cloud, "removed_at") is Null) { return None }
   let out = [home]
   for ws in joined_in(cloud) { if !out.contains(ws) { out.push(ws) } }
+  Some(out)
+}
+
+/// Whose copies this station keeps: `takes`, those it takes members of now, and every other it is in still (one whose lock is
+/// not pinned here yet: copies.ts `within`). None: which it is in is not known (no cloud.json, one that does not read or
+/// names no workspace), and none is let go of. One it was removed from is left.
+fn kept_workspaces(data : String, takes : Array[String]) -> Option[Array[String]] {
+  // (read once: what it is in, and whether it was removed, are said by the same file)
+  let cloud = match cloud_said(data) { Some(j) => j; None => return None }
+  let out = match workspaces_of(cloud) {
+    Some(all) => all
+    None => if jget(cloud, "removed_at") is Null { return None } else { [] }
+  }
+  for ws in takes { if !out.contains(ws) { out.push(ws) } }
   Some(out)
 }
 

@@ -640,6 +640,13 @@ pub fn switch_carried(sw : ChatSwitchStation, count : Int, at : (Int) -> Option[
 }
 
 ///|
+/// Whether a trailing failed retry notice already represents agent `a`'s indeterminate wait, so the duplicate working row
+/// right beneath it stays hidden until a newer message arrives (the notice pill renders the live elapsed clock).
+pub fn retry_notice_hides_working(m : Message, a : Agent) -> Bool {
+  m.system && m.notice_failed && m.notice_retry_session == a.key && a.wait is Some((_, Option::None, _))
+}
+
+///|
 fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   if v.newer {
     out.push(Entry::Newer)
@@ -654,9 +661,17 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
     }
   }
   if !v.newer {
+    let trailing = if v.outbox.is_empty() && v.messages.length() > 0 {
+      Some(v.messages[v.messages.length() - 1])
+    } else {
+      Option::None
+    }
     for a in v.agents {
       if at_work(a) {
-        out.push(.Working(a))
+        match trailing {
+          Some(m) if retry_notice_hides_working(m, a) => continue
+          _ => out.push(.Working(a))
+        }
       }
     }
   }
@@ -1803,6 +1818,13 @@ pub fn chat_away(v : ChatView) -> Bool {
 /// `Entry::Empty`.
 pub fn chat_hides_empty(v : ChatView) -> Bool {
   chat_away(v) || v.updating || v.archived || v.moving is Some(_)
+}
+
+///|
+/// What chat view `v` says of its station not back since its update (the core's `link.cause` `update_late`): for how
+/// long, and what to look at. None of one away for anything else.
+pub fn chat_away_late(v : ChatView) -> Option[String] {
+  if v.link_cause == Some("update_late") { v.offline_note } else { Option::None }
 }
 
 ///|

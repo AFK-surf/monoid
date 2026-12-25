@@ -57,6 +57,8 @@ impl collections::MapKey for BoardKey {
 ///|
 /// The board's own: the field 新待办 is written in, the station it goes to.
 struct BoardOwn {
+  /// Unique identity of this mounted board instance (`tree_id:at:gen`), so cards never fly across separate board mounts.
+  mount_id : String
   src : sfbase::Source
   ws : () -> String
   group : () -> String
@@ -399,7 +401,10 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
 
   }, loc="src/sfpages/board_node.pion@stillfail")
   let me_now = signals::computed(fn(_) { sfbase::board_me_of(items()) }, loc="src/sfpages/board_node.pion@stillfail")
+  let nid = v.id()
+  let mount_id = v.tree_id().to_string() + ":" + nid.at.to_string() + ":" + nid.gen.to_string()
   let own : BoardOwn = BoardOwn::{
+    mount_id: mount_id,
     src: src,
     ws: ws,
     group: fn() { sfbase::board_group_of(src, ws()) },
@@ -2943,10 +2948,10 @@ fn card_state_done() -> ui::TextStyle {
 // moved to 00_init_order.pion: lane_count_look
 
 ///|
-/// The key a card is one thing by (View::shared): its chat's (or its draft's, the chat it becomes), within how the board is
-/// grouped (another grouping's columns another board, nothing flying between them); by person, within its column too (a
-/// chat in each of its people's).
+/// The key a card is one thing by (View::shared): its chat's (or its draft's, the chat it becomes), scoped to this
+/// board mount and how it is grouped (another mount on a shell switch or window, or another grouping's columns, is
+/// another board with nothing flying between them); by person, within its column too (a chat in each of its people's).
 fn board_shared(own : BoardOwn, lane : String, id : String) -> String {
   let group = signals::untracked(own.group)
-  "board/" + group + "/" + (if lane.starts_with("person:") { lane + "/" } else { "" }) + id
+  "board/" + own.mount_id + "/" + group + "/" + (if lane.starts_with("person:") { lane + "/" } else { "" }) + id
 }

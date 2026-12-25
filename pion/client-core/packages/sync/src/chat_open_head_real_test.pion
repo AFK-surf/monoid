@@ -136,8 +136,8 @@ test "chat open head: plans, separate reads, missing rows and pending preference
   let heard = store::heard_pref_key(CO_ST)
   s.ran.clear()
   ow_must(store::read_chat_open_head(db, CO_ST, 17, [], place_ws=ws, place_key=heard).is_some(), "read with staged cursor")
-  ow_must(pcb_ok(store::get_workspace_pref(db, ws, heard)) == Some("\"new\"") && s.ran.length() == 1 &&
-    s.ran[0] == store::SQL_CHAT_OPEN_HEAD_3, "pending cursor kept")
+  ow_must(store::heard_read(db, ws, CO_ST) == Some("new") && s.ran.length() == 1 &&
+    s.ran[0] == store::SQL_CHAT_OPEN_HEAD_4, "pending cursor kept, never taken for the preference")
   let _ = pcb_ok(db.flush_soon())
   db.set_read_only(true)
   ow_must(store::read_chat_open_head(db, CO_ST, 17, []).is_none(), "untrusted handle")

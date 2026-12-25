@@ -1,0 +1,96 @@
+// Presets as the core makes them and the app reads them, whole (`view_pipe.pion`): `presets`, what a station offers for
+// a new one; `preset`, one whole; `otherPresets`, the other members'. The names are `shared/shapes/presets.ts`' own, and
+// so is what each field says.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedPresetCandidate {
+  pub path : String
+  pub name : String
+  pub repo : Option[String]
+  #json(default = 0)
+  pub chats : Int
+  #json(rename = "where")
+  pub place : Option[String]
+  pub icon : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedPresetClone {
+  pub id : String
+  pub state : String
+  #json(default = "")
+  pub error : String
+}
+
+#derive(Eq, Json)
+pub struct TypedPresetsView {
+  pub candidates : Rows[TypedPresetCandidate]
+  #json(default = Rows::of([]))
+  pub clones : Rows[TypedPresetClone]
+}
+
+/// How a preset runs its chats' model.
+#derive(Eq, Json)
+pub struct TypedPresetModel {
+  pub model : String
+  pub runtime : Option[String]
+  pub effort : Option[String]
+  pub fast : Option[Bool]
+  pub tui : Option[Bool]
+  pub speed : Option[String]
+  pub context : Option[Int]
+  pub profile : Option[String]
+  pub profiles : Option[Rows[String]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPresetDir {
+  pub path : String
+  #json(default = "")
+  pub repo : String
+  pub station : String
+  pub station_name : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPresetOne {
+  pub name : String
+  pub dirs : Rows[TypedPresetDir]
+  pub instructions : String
+  #json(default = false)
+  pub auto_station : Bool
+  #json(default = "")
+  pub station : String
+  #json(default = Rows::of([]))
+  pub stations : Rows[String]
+  pub model : Option[TypedPresetModel]
+  pub folder : Option[String]
+  pub summary : Option[String]
+  pub maker : Option[TypedMaker]
+  pub whose : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedOtherPreset {
+  pub id : String
+  pub name : String
+  pub whose : String
+  pub station : String
+  pub station_name : String
+  pub summary : Option[String]
+  pub maker : Option[TypedMaker]
+  pub runtime : Option[String]
+  pub dir_name : Option[String]
+  pub dir_repo : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedOtherPresetsView {
+  pub reading : Bool
+  pub presets : Rows[TypedOtherPreset]
+}

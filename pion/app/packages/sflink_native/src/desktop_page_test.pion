@@ -1,0 +1,32 @@
+// The real plugin on the app's desktop page, over its offline fixture view: the board and the field at its foot turn
+// about one centre, as the app's own chat does, so that its pictures are taken with their corners checked.
+
+import "link_ui"
+import "sf_assets_native"
+import "sfapp"
+import "sfapp_assets_native"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+test "monoid.link desktop page: every corner of an open chat is a step's, and turns with what is round it" {
+  for dark in [false, true] {
+    sf_assets_native::install_native_assets()
+    sfapp_assets_native::register_all()
+    sfapp::new_run()
+    install_fixture(fn(_) { link_ui::demo_snapshot() })
+    let src = sffixture::fixture("home")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sflink_native/desktop_page_test.pion:18:13@stillfail")
+    sfbase::monoid_link_feature.set(true)
+    spp_appearance(src, if dark { "dark" } else { "light" })
+    sfbase::open_page(.Place("monoid-link"))
+    t.run_for(ui::move_most_ms)
+    let field = t.all(.TextField, label="跟两边说一句").length()
+    let faults = t.corner_faults()
+    let on = if dark { "dark" } else { "light" }
+    spp_must(spp_on() && field == 1, "the chat is open with its field, \{on}")
+    spp_must(faults.length() == 0, "corners, \{on}: " + faults.join("; "))
+    spp_done()
+    t.dispose()
+  }
+}

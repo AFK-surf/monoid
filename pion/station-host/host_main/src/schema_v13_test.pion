@@ -314,6 +314,7 @@ fn v13_legacy_baseline_ddl() -> String {
     "CREATE TABLE IF NOT EXISTS device_builds_since ( one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS model_stars ( ws TEXT NOT NULL, sub TEXT NOT NULL, stars TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS progress_prefs ( ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
+    "CREATE TABLE IF NOT EXISTS reply_suggest_prefs ( ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS inbox_state ( ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub))",
     "CREATE TABLE IF NOT EXISTS workspace_settings ( ws TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS scheduling_policy ( ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL, json TEXT NOT NULL)",
@@ -666,9 +667,9 @@ test "v13 reopen repairs each missing index even when its table exists" (w : Wor
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-v13-reopen-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".sqlite"
   debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create store")
-  let tables = ["thread_mentions", "session_compactions", "signin_asks", "moved_in_sessions", "cut_off_let_be", "cap_admitted", "profile_spent", "inbox_state", "sidebar_orders", "kept_sends", "session_read_back", "session_stations", "station_home_ws", "turn_sync_seq", "turn_sync_seq_meta"]
-  let indexes = ["kept_sends_at", "profile_spent_until", "signin_asks_by_session", "turn_sync_seq_thread", "turn_sync_seq_session", "turn_sync_seq_hist"]
-  for missing in ["kept_sends_at", "profile_spent_until", "signin_asks_by_session", ""] {
+  let tables = ["thread_mentions", "session_compactions", "signin_asks", "moved_in_sessions", "cut_off_let_be", "cap_admitted", "profile_spent", "inbox_state", "sidebar_orders", "kept_sends", "kept_writes", "session_read_back", "session_stations", "station_home_ws", "turn_sync_seq", "turn_sync_seq_meta"]
+  let indexes = ["kept_sends_at", "kept_writes_at", "profile_spent_until", "signin_asks_by_session", "turn_sync_seq_thread", "turn_sync_seq_session", "turn_sync_seq_hist"]
+  for missing in ["kept_sends_at", "kept_writes_at", "profile_spent_until", "signin_asks_by_session", ""] {
     if missing != "" {
       let before = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
       debug_assert(before.exec("DROP INDEX " + missing).is_ok(), "drop " + missing)
@@ -692,6 +693,7 @@ test "v13 reopen repairs each missing index even when its table exists" (w : Wor
       for line in ran {
         if line.contains("CREATE INDEX IF NOT EXISTS " + missing) ||
         (missing == "kept_sends_at" && line.starts_with(sql_db::fingerprint_of(station_store::KEPT_SENDS_DDL))) ||
+        (missing == "kept_writes_at" && line.starts_with(sql_db::fingerprint_of(station_store::KEPT_WRITES_DDL))) ||
         (missing == "profile_spent_until" && line.starts_with(sql_db::fingerprint_of(station_store::PROFILE_SPENT_DDL))) {
           repaired = true
         }

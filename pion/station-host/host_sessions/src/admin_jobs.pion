@@ -295,8 +295,8 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
 
 // `POST /admin-api/jobs/:id/{pause,resume,trigger}` (and the members' `/jobs/:id/…`): a schedule paused, resumed or
 // run now, its view answered (Node's routes/hub.ts, as job_manage does).
-fn admin_manage_schedule(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, id : String, action : String, now : Int64) -> host_http::Reply {
-  match schedule_manage(db, jobs, notices, id, action, base_codec::json_obj([]), now) {
+fn admin_manage_schedule(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, id : String, action : String, now : Int64, receipt~ : Option[host_mesh::WriteReceipt] = None) -> host_http::Reply {
+  match schedule_manage(db, jobs, notices, id, action, base_codec::json_obj([]), now, receipt=receipt) {
     Ok(v) => reply(200, base_codec::json_stringify(v))
     Err((code, e)) => reply(code, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }

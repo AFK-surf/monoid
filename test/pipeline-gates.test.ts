@@ -429,13 +429,7 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   const budgetStep = job.steps!.find((s) => s.name === "Check host_sessions reach save budget (main / workflow_dispatch)")!;
   const run = String(testStep.run ?? "");
   const budget = String(budgetStep.run ?? "");
-  assert.match(run, /^set -euo pipefail$/m, "test step fails loudly on missing find paths");
-  assert.match(
-    run,
-    /\[ -s "\$reach_in" \] && \[ -s "\$ext_in" \] && \[ "\$\(cat "\$ext_in"\)" = "\$ext_now" \]/,
-    "affected-from requires both reach.json and matching ext.sha256",
-  );
-  assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)/, "affected-from is set only with matching ext.sha256");
+  assert.match(run, /^set -euo pipefail$/m, "test step fails loudly");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
   assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
@@ -456,27 +450,34 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(guards, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
 });
 
-test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run's first attempt, and takes the nearest", () => {
-  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!;
+for (const mac of [true, false]) test(`pipeline: ${mac ? "the Mac" : "Linux"}'s host_sessions leaves a snapshot only from a queue run's first attempt, and takes the nearest`, () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs![mac ? "station-host-macos-sessions" : "station-host-sessions"]!.steps!;
   const named = (name: string) => steps.find((s) => s.name === name)!;
   const upload = named("Keep the host_sessions reach snapshot for later runs (merge_group)");
   const save = named("Check host_sessions reach save budget (main / workflow_dispatch)");
-  for (const [step, event] of [[upload, "merge_group"], [save, "workflow_dispatch"]] as const) {
+  for (const [step, event] of [[upload, "github.event_name == 'merge_group'"], [save, mac ? "github.event_name == 'workflow_dispatch'"
+    : "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"]] as const) {
     const wants = String(step.if).split(" && ");
-    for (const want of [`github.event_name == '${event}'`, "steps.test.outcome == 'success'", "steps.test.outputs.keep_reach == 'true'",
+    for (const want of [event, ...step === save ? ["github.ref == 'refs/heads/main'"] : [], "steps.test.outcome == 'success'", "steps.test.outputs.keep_reach == 'true'",
       "github.run_attempt == 1"]) assert.ok(wants.includes(want), `${step.name}: ${want}`);
-    assert.doesNotMatch(String(step.if), /\|\|/, step.name);
+    assert.doesNotMatch(String(step.if).replace(event, ""), /\|\|/, step.name);
   }
+  // What a run off main leaves is an artifact of one day, never a cache.
+  assert.equal(upload.uses, "actions/upload-artifact@v7");
+  assert.equal(Number((upload as { with?: Record<string, unknown> }).with?.["retention-days"]), 1);
+  assert.deepEqual(steps.filter((s) => /^actions\/cache(\/save)?@/.test(String(s.uses)) && !String(s.if).includes("github.ref == 'refs/heads/main'")), []);
   assert.equal(String((upload as { with?: Record<string, unknown> }).with?.name), "${{ steps.queue-reach.outputs.name }}");
 
-  const run = String(named("Run macOS host_sessions unit tests").run);
+  const run = String(named(`Run ${mac ? "macOS" : "Linux"} host_sessions unit tests`).run);
   assert.ok(String(upload.if).includes("steps.queue-reach.outputs.name != ''"));
-  assert.equal(steps.find((s) => s.id === "queue-reach")!.if, "runner.environment != 'self-hosted'");
-  const chooses = /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source /.exec(run)?.[1];
+  const taking = steps.find((s) => s.id === "queue-reach")!;
+  assert.equal(taking.if, mac ? "runner.environment != 'self-hosted'" : undefined);
+  assert.match(String(taking.run), mac ? /\nname="host-sessions-reach-darwin-arm64-\$\(/ : /\nname="host-sessions-reach-linux-x64-\$\(/);
+  const chooses = (mac ? /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source / : /\n(made_with=[\s\S]*?)# Keep SQLite /).exec(run)?.[1];
   assert.ok(chooses, "the part that chooses a snapshot");
   const keeps = /\n(keep=true\n[\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
   assert.ok(keeps, "the part that says whether the snapshot is kept");
-  const dir = mkdtempSync(join(tmpdir(), "mac-reach-"));
+  const dir = mkdtempSync(join(tmpdir(), "hs-reach-"));
   const bash = (script: string, env: Record<string, string>) => {
     const r = spawnSync("bash", ["-c", `set -euo pipefail\n${script}`], {
       cwd: new URL("..", import.meta.url), encoding: "utf8", env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, ...env },
@@ -494,12 +495,12 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
       mkdirSync(main, { recursive: true });
       put({ "queue-reach.pid": "", "queue-reach.log": "", "host-sessions-made-with": "now\n", ...files });
       const said = bash(`reach_in=${main}/reach.json ext_in=${main}/ext.sha256 reach_out=${dir}/out.json ext_out=${dir}/ext\n` +
-        `${chooses}\nprintf 'ARGS %s\\n' "$use_aff \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "1", RUNNER_ENVIRONMENT: "github-hosted", ...more });
+        `${chooses}\ncase "\${reach_args[*]-}" in *--affected-from*) aff=1 ;; *) aff=0 ;; esac\nprintf 'ARGS %s\\n' "\${use_aff-$aff} \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "1", RUNNER_ENVIRONMENT: "github-hosted", ...more });
       return /^ARGS (.*)$/m.exec(said)![1]!.replaceAll(dir, "").trim();
     };
     const mains = { "main/reach.json": "{}", "main/ext.sha256": "now\n", "main/commit": `${near}\n` };
     const queues = { "queue-reach.json": "{}", "queue-reach.commits": `${near}\n${far}\n` };
-    for (const event of ["pull_request", "merge_group"]) {
+    for (const event of ["pull_request", "merge_group", ...mac ? [] : ["schedule"]]) {
       assert.equal(chosen(event, {}), "0 --write-reach /out.json");
       assert.equal(chosen(event, mains), "1 --affected-from /main/reach.json --write-reach /out.json");
       assert.equal(chosen(event, { ...mains, "main/commit": far, ...queues }), "1 --affected-from /queue-reach.json --write-reach /out.json");
@@ -511,24 +512,30 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
       assert.equal(chosen(event, { "queue-reach.commits": `${near}\n` }), "0 --write-reach /out.json");
       assert.equal(chosen(event, { ...mains, "main/commit": "", ...queues, "queue-reach.commits": "" }), "1 --affected-from /queue-reach.json --write-reach /out.json");
       // A run attempted again tests everything, and so does a self-hosted Mac, which has none of the queue's files.
+      if (!mac) assert.match(String(taking.run), /\nif \[ "\$GITHUB_EVENT_NAME" = workflow_dispatch \] \|\| \[ "\$GITHUB_RUN_ATTEMPT" != 1 \]; then exit 0; fi\n/);
       assert.equal(chosen(event, { ...mains, ...queues }, { GITHUB_RUN_ATTEMPT: "2" }), "0 --write-reach /out.json");
-      assert.equal(chosen(event, { ...mains, ...queues }, { RUNNER_ENVIRONMENT: "self-hosted" }), "0");
+      if (mac) assert.equal(chosen(event, { ...mains, ...queues }, { RUNNER_ENVIRONMENT: "self-hosted" }), "0");
     }
     // A run by hand (main's among them) tests everything, whatever snapshot is there.
     assert.equal(chosen("workflow_dispatch", { ...mains, ...queues }), "0 --write-reach /out.json");
-    assert.equal(chosen("push", { ...mains, ...queues }), "0");
+    if (mac) assert.equal(chosen("schedule", { ...mains, ...queues }), "0");
 
     // Main's snapshot is taken only where all it was made with stands: one part changed alone, and it is not.
     const bin = join(dir, "..", `${basename(dir)}-bin`);
     mkdirSync(bin);
     try {
-      const parts: Record<string, string> = { uname: "arm64", sw_vers: "27.0", "xcode-select": "/X/Contents/Developer", plutil: "27A1",
-        xcrun: "26A1", node: "v24", runner: "r1", cli: "c1" };
+      const own: Record<string, string> = mac
+        ? { sw_vers: "27.0", "xcode-select": "/X/Contents/Developer", plutil: "27A1", xcrun: "26A1" }
+        : { cat: "24.04", ldd: "2.39", cc: "13.3", git: "2.51", python3: "3.12", sqlite3: "3.45" };
+      const keys: Record<string, string> = { ...mac ? {} : { "shell-station": "s1" }, runner: "r1", cli: "c1" };
+      const parts: Record<string, string> = { uname: "arch", node: "v24", ...own, ...keys };
       const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
       const madeWith = (change: Record<string, string> = {}, fails = "") => {
         const said = { ...parts, ...change };
-        for (const name of ["uname", "sw_vers", "xcode-select", "plutil", "xcrun"]) stub(name, name === fails ? "exit 1" : `echo ${said[name]}`);
-        stub("node", `case "$*" in -v) ${fails === "node" ? "exit 1" : `echo ${said.node}`} ;; *"key runner"*) ${fails === "runner" ? "exit 1" : `echo ${said.runner}`} ;; *"key cli"*) ${fails === "cli" ? "exit 1" : `echo ${said.cli}`} ;; *) exit 9 ;; esac`);
+        for (const name of Object.keys(own)) stub(name, name === fails ? "exit 1" : `echo ${said[name]}`);
+        stub("uname", `case "$*" in -s) echo ${mac ? "Darwin" : "Linux"} ;; *) ${fails === "uname" ? "exit 1" : `echo ${said.uname}`} ;; esac`);
+        const answers = Object.keys(keys).map((k) => `"scripts/native.ts key ${k} ${mac ? "darwin-arm64" : "linux-x64"}") ${fails === k ? "exit 1" : `echo ${said[k]}`} ;;`);
+        stub("node", `case "$*" in -v) ${fails === "node" ? "exit 1" : `echo ${said.node}`} ;; ${answers.join(" ")} *) exit 9 ;; esac`);
         return spawnSync("bash", ["scripts/host-sessions-made-with.sh"], { cwd: new URL("..", import.meta.url), encoding: "utf8",
           env: { PATH: `${bin}:${process.env.PATH}` } });
       };
@@ -542,6 +549,8 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
         if (part === "xcode-select") continue; // (where Xcode is, not which it is)
         const other = madeWith({ [part]: "other" }).stdout;
         assert.match(other, /^[0-9a-f]{64}\n$/);
+        assert.notEqual(other, now, part);
+        if (!mac) continue; // (how a run chooses by that hash is asked above)
         const files = { ...mains, "host-sessions-made-with": now };
         assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": now }), "1 --affected-from /main/reach.json --write-reach /out.json");
         assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": other }), "0 --write-reach /out.json", `another ${part}`);
@@ -563,6 +572,25 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
     assert.equal(kept(false, 3), "keep_reach=false");
     assert.equal(kept(false, 60, line({ isolated_reruns: 1 })), "keep_reach=false");
     assert.equal(kept(false, 60, line({ filtered_out: 1 })), "keep_reach=false", "the main run never filters tests out");
+    if (!mac) {
+      // Main saves the CAS: with no test left to run, it builds the tests all the same; no other run does.
+      const builds = /\n(if \[ "\$GITHUB_REF" = refs\/heads\/main \] && grep [\s\S]*?\nfi\n)/.exec(run)?.[1];
+      assert.ok(builds, "the part that builds the tests where none is left to run");
+      const built = (ref: string, selection: string, rc = 0) => {
+        put({ "hs.out": `{"ok":true,"total":1,"passed":1${selection}}\n` });
+        rmSync(join(dir, "host-sessions-build.out"), { force: true });
+        const r = spawnSync("bash", ["-c", `set -euo pipefail\nenv() { shift; "$@"; }\npionc() { echo "$*"; return ${rc}; }\nhs_out=${dir}/hs.out\n${builds}`],
+          { encoding: "utf8", env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, GITHUB_REF: ref } });
+        return [r.status, existsSync(join(dir, "host-sessions-build.out")) ? readFileSync(join(dir, "host-sessions-build.out"), "utf8").trim() : ""];
+      };
+      const selected = (n: number) => `,"selection":{"mode":"affected","packages":[{"package":"host_sessions","fallback_reason":null,"candidates":10,"selected":${n},"skipped":${10 - n}}]}`;
+      const build = "test --json --no-run --package host_sessions pion/station-host --jobs 8";
+      assert.deepEqual(built("refs/heads/main", selected(0)), [0, build]);
+      assert.deepEqual(built("refs/heads/main", selected(0), 1), [1, build], "a build that fails fails the job");
+      for (const [ref, selection] of [["refs/heads/main", selected(1)], ["refs/heads/main", selected(10)], ["refs/heads/main", ""],
+        ["refs/pull/1/merge", selected(0)], ["refs/heads/gh-readonly-queue/main/pr-1-a", selected(0)]] as const) assert.deepEqual(built(ref, selection), [0, ""], `${ref} ${selection}`);
+      return; // (only the Mac runs guards beside)
+    }
     assert.equal(kept(true, 60, line({}), line({ filtered_out: 4987, isolated_reruns: 1 })), "keep_reach=false", "a guard that passed only by itself");
     assert.equal(kept(true, 60, line({}), line({})), "keep_reach=false", "guards without filtered_out");
   } finally {
@@ -4571,6 +4599,36 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
     const checkout = psmJobs[name]!.steps!.find((s) => s.id === "checkout")!;
     assert.equal(checkout.uses, "actions/checkout@v7", `pion-station-main/${name} stays unseeded`);
   }
+  // pion-main-unit's own checkout stays small; only its later expansion takes the seed, where there is one.
+  const mainUnit = psmJobs["pion-main-unit"]!.steps!;
+  const expandAt = mainUnit.findIndex((s) => s.name === "Expand working tree when station jobs are planned");
+  const expand = mainUnit[expandAt]!;
+  const expandSeed = mainUnit[expandAt - 1]!;
+  assert.equal(expandSeed.uses, "actions/cache/restore@v6");
+  assert.equal(expandSeed.with?.path, ".git-pack-seed");
+  assert.equal(expandSeed.with?.["restore-keys"], "pion-git-pack-seed-v1-");
+  assert.equal(expandSeed["continue-on-error"], true);
+  assert.equal(expandSeed["timeout-minutes"], 1);
+  assert.equal(expandSeed.if, expand.if);
+
+  // The anti-drift grep reads the station's sources: every plan with a station job runs it once, in station-host where
+  // that is planned (its checkout has them), else in pion-main-unit. A plan with none of them expands nothing.
+  const drift = "-k test_ignored_shared_client_and_github_files_anti_drift";
+  const driftSteps = psmJobs["station-host"]!.steps!.filter((s) => s.run?.includes(drift));
+  assert.equal(driftSteps.length, 1);
+  assert.equal(driftSteps[0]!.if, undefined);
+  assert.ok(psmJobs["station-host"]!.if!.includes("needs.pion-main-unit.outputs.host_unit == 'true'"));
+  const inMainUnit = expand.run!.match(/if \[ "\$\{\{ steps\.plan\.outputs\.host_unit \}\}" != true \]; then\n([^\n]*)\nfi\n?$/)?.[1];
+  assert.ok(inMainUnit?.includes(drift), "the expansion ends in the grep, for a plan without station-host");
+  const planned = ["main_unit", "c_shims", "test_harness", "host_unit", "host_upkeep", "host_engines", "host_token", "host_e2e",
+    "host_portable_x64", "host_portable_arm64", "host_rows_parity", "host_linux_bin_cache"];
+  const outputs = (...on: string[]) => Object.fromEntries(planned.map((k) => [`plan.outputs.${k}`, String(on.includes(k))]));
+  assert.equal(stepRuns(expand.if, {}, outputs()), false);
+  assert.equal(stepRuns(expand.if, {}, outputs("host_unit")), false);
+  for (const key of planned.filter((k) => k !== "host_unit")) {
+    assert.equal(stepRuns(expand.if, {}, outputs(key)), true, key);
+    assert.equal(stepRuns(expand.if, {}, outputs(key, "host_unit")), key === "main_unit" || key === "c_shims", `${key} beside host_unit`);
+  }
 
   // Regression: trailing /** overrides /* + !/*/* in non-cone sparse-checkout (plain /station/ and /bin/ do not).
   const sparseMatch = buildScript.match(/cat <<'SPARSE'\n([\s\S]*?)\nSPARSE/);
@@ -4625,9 +4683,9 @@ test("pipeline station-host-sessions uses linux-linker before pion-cas and inlin
   assert.equal(steps.filter((s) => s.uses === "./.github/actions/linux-linker").length, 1);
   const testRun = steps.find((s) => s.id === "test")!.run!;
   const testCmds = testRun.split("\n").filter((l) => /pionc test /.test(l));
-  assert.equal(testCmds.length, 2, "expected host_sessions and host_static_guards test commands");
+  assert.equal(testCmds.length, 3, "expected host_sessions, its build with none to run, and host_static_guards");
   for (const line of testCmds) {
-    assert.match(line, /^env PION_NO_PROVENANCE=1 /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+    assert.match(line, /^\s*env PION_NO_PROVENANCE=1 /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
   }
   assert.doesNotMatch(testRun, /export PION_NO_PROVENANCE/);
   assert.ok(

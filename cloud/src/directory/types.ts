@@ -116,8 +116,11 @@ export type PushDevice =
   | { kind: "web"; endpoint: string; p256dh: string; auth: string }
   | { kind: "fcm"; token: string; app?: string }
   | { kind: "apns"; token: string; sandbox: boolean; app?: string };
-/** A device registered, with the language its notifications are said in (Chinese for one registered before languages). */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string };
+/**
+ * A device registered, with the language its notifications are said in (Chinese for one registered before languages) and
+ * the product whose origin it registered on (`Product.id`; none for one registered before that was kept).
+ */
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string };
 
 /** What the console shows of the directory's own load (adminLoad). */
 export type DirectoryLoad = {
@@ -137,7 +140,7 @@ export const FAMILIES: Record<string, string> = {
   accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
   me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
   isBeta: "beta",
-  seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets",
+  seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets", rigRevokeAuthorize: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
   enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations", addFeedback: "stations", fixedForStation: "stations", fixedUntold: "stations", reporterReply: "stations", toldFixed: "stations", markFixed: "stations",
   registerActivity: "push", advanceActivities: "push", dropActivity: "push",

@@ -74,7 +74,7 @@ fn cloud_json_for(w_opt : Option[World], data : String) -> Option[base_codec::Js
   }
 }
 
-fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> String {
+fn borrowed_host_label(w_opt : Option[World], data : String, id : String) -> String {
   let prof = match profile_from_config(w_opt, data, id) { Some(p) => p; None => return "" }
   let share = prop(prof, "share")
   let explicit = field(share, "hostName")
@@ -97,7 +97,13 @@ fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> Stri
     }
     None => ()
   }
-  host_id
+  ""
+}
+
+fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> String {
+  let label = borrowed_host_label(w_opt, data, id)
+  if label != "" { return label }
+  match profile_from_config(w_opt, data, id) { Some(p) => field(prop(p, "share"), "host"); None => "" }
 }
 
 fn ProfileDoor::on_ask_host_dropped(self : ProfileDoor, req : PendingHostAsk) -> Unit {
