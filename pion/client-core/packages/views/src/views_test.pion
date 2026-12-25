@@ -213,7 +213,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
 
-  if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" ||
+  if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)" ||
   stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)" {
     let st = vt_param_str(p, 0)
     for i in 0..<self.chats.length() {
@@ -230,7 +230,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
-  if stmt == "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)" {
+  if stmt == "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND ((coalesce(c.led, 0) = 0 AND c.tone IS NOT NULL) OR c.asks = 1)" {
     // (`marks_preload.pion` `MarksMemo::read_cold_stations`: the marked chats of the stations `?1` names, a station's
     // together, in the order it names them)
     match base_codec::json_parse(vt_param_str(p, 0)) {
@@ -256,7 +256,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
-  if stmt == "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)" {
+  if stmt == "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND ((coalesce(c.led, 0) = 0 AND c.tone IS NOT NULL) OR c.asks = 1)" {
     let wanted : Map[String, Bool] = Map::new()
     match base_codec::json_parse(vt_param_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {

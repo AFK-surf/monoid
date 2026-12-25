@@ -565,7 +565,7 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_station_active", "chat", chat_station_active_ddl),
     ("chat_listed_id", "chat", CHAT_LISTED_ID_INDEX),
     ("chat_at_work", "chat", CHAT_AT_WORK_INDEX),
-    ("chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"),
+    ("chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)"),
     ("chat_origin_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"),
     ("chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator)"),
     ("chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark, creator)"),
@@ -675,7 +675,7 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
     "chat_archive" => chat_index_covers(Some(ddl), ["station"])
     "chat_tag_archive" => chat_index_covers(Some(ddl), ["archived_mark"])
     "chat_recent" => ddl.contains("WHERE archived = 0")
-    "chat_marks" => ddl.contains("coalesce(led, 0) = 0")
+    "chat_marks" => ddl.contains("((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)")
     _ => true
   }
 }

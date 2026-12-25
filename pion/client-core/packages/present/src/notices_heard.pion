@@ -679,10 +679,8 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on
   // its person or went wrong for them, notices.ts `connected`)
   let watching = !mine_row && session_state::has_active_watch(session_state::raw_sessions_of_row(row))
-  // (a chat an agent leads tells its leader, not its people: decisions.led)
-  if views::is_led_subchat(row) {
-    return None
-  }
+  // (a chat an agent leads tells its leader, except for cards only a person can decide)
+  let led = views::is_led_subchat(row)
   let now = notice_seen_of(row)
   let then = match then_seen {
     Some(s) => s
@@ -707,7 +705,12 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   }
   // (not the viewer's: asked of them by name (`decisions.ts` `named`), or, while it keeps watch, as whom it decides
   // (its assignee, else whoever started it); never where it names no one, which in a chat of theirs is theirs)
-  let asks_me = if mine_row {
+  let asks_me = if led {
+    match decider {
+      Some(d) => notice_is_viewer(me, d, slack_users)
+      None => false
+    }
+  } else if mine_row {
     match decider {
       Some(d) => notice_is_viewer(me, d, slack_users)
       None => true
@@ -728,6 +731,10 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   }
   match card {
     Some(c) => if now.decision.is_some() && now.decision != then.decision {
+      let card_obj = base_codec::json_get(c, "card").unwrap_or(base_codec::Json::Null)
+      if led && !views::is_person_only_card(card_obj) {
+        return None
+      }
       if !asks_me {
         return None
       }
@@ -745,6 +752,9 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
       return Some(("wait", notice_body("wait", "", shown, lang)))
     }
     None => ()
+  }
+  if led {
+    return None
   }
   let last = base_codec::json_get(row, "last")
   let has_last = nh_is_obj(last)

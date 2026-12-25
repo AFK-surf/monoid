@@ -341,6 +341,10 @@ fn cloud_notify_is_led(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
+fn cloud_notify_is_block_declared(declared : String) -> Bool {
+  declared == "block" || declared == "need_help" || declared == "need_human" || declared == "need_decision"
+}
+
 fn cloud_notify_words_json(lang_str : String) -> base_codec::Json {
   let w = host_upkeep::words_for(lang_str)
   base_codec::json_obj([
@@ -455,9 +459,8 @@ fn CloudNotifier::on_session_changed(
   deadline_fn : (String) -> Option[Int64],
   names~ : Array[(String, String)] = [],
 ) -> Unit {
-  if cloud_notify_is_led(db, key) { return }
-  let ended_at = match db.first("SELECT ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => match r.get("ended_at") { Some(Num(n, _)) => n.to_int64(); _ => return }
+  let (ended_at, declared) = match db.first("SELECT ended_at, declared FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match r.get("ended_at") { Some(Num(n, _)) => (n.to_int64(), text_column(r, "declared")); _ => return }
     _ => return
   }
   if ended_at < self.since { return }
@@ -466,6 +469,7 @@ fn CloudNotifier::on_session_changed(
     _ => ()
   }
   self.ended.set(key, ended_at)
+  if cloud_notify_is_led(db, key) && !cloud_notify_is_block_declared(declared) { return }
   let raw = cloud_notify_gather_turn_notices_json(db, data, key, self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names)
   if raw == "" { return }
   match base_codec::json_parse(raw) {
@@ -667,20 +671,21 @@ fn cloud_notify_apply_ready(
 /// Production hook called from `actor_handle_ended_with` (`actor.pion`) after a turn finishes.
 /// Dispatches `readops_chats::turn_notices` off-actor onto `owner.cmft.pool` when running on a live station.
 fn cloud_notify_turn_ended(w_opt : Option[World], db : sql_db::Db, data : String, owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
-  if data == "" || cloud_notify_is_led(db, key) { return }
+  if data == "" { return }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w, data)
     None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
   }
   match owner.cmft.pool {
     Some(pool) => {
-      let ended_at = match db.first("SELECT ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-        Ok(Some(r)) => match r.get("ended_at") { Some(Num(n, _)) => n.to_int64(); _ => return }
+      let (ended_at, declared) = match db.first("SELECT ended_at, declared FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+        Ok(Some(r)) => match r.get("ended_at") { Some(Num(n, _)) => (n.to_int64(), text_column(r, "declared")); _ => return }
         _ => return
       }
       if ended_at < owner.failover.cloud_notifier.since { return }
       match owner.failover.cloud_notifier.ended.get(key) { Some(prev) if prev == ended_at => return; _ => () }
       owner.failover.cloud_notifier.ended.set(key, ended_at)
+      if cloud_notify_is_led(db, key) && !cloud_notify_is_block_declared(declared) { return }
       let names = cloud_notify_names_snapshot(owner.names).take_imm()
       let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherTurnNotices(key, owner.failover.cloud_notifier.since, now_ms, cloud_notify_lang_str(words), names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L }))
     }

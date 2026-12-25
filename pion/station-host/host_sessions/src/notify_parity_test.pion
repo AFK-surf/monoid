@@ -648,3 +648,75 @@ test "a led chat's ⚠️ is pushed to no person, a chat opened for a person sti
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "led chat pushes once for a pending person-only approval card and stays silent for leader asks" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-notify-led-card-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let cloud_str = "{\"provider\":\"stillfail\",\"origin\":\"http://127.0.0.1:9999\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"joined\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_str.to_bytes()), "write cloud.json")
+  let cloud = match base_codec::json_parse(cloud_str) { Ok(j) => j; Err(e) => panic(e) }
+  let db = su_open_db(dir + "/stillfail.db")
+  let seed_led = fn(key : String, tid : Int64, title : String) -> Unit {
+    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES(?1,'ember',?1,'claude','cc',?2,?3,1,1,'ada@example.com','ws-home')", [base_codec::json_str(key), base_codec::json_str(dir), base_codec::json_str("tok-" + key)]).is_ok(), "sess " + key)
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(?1,'chat','CHAT',?2,?3,?4,'ada@example.com',1)", [sql_db::int64_to_json(tid), base_codec::json_str(tid.to_string() + ".1"), base_codec::json_str(key), base_codec::json_str(title)]).is_ok(), "thread " + key)
+    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [sql_db::int64_to_json(tid), base_codec::json_str(key)]).is_ok(), "ts " + key)
+    debug_assert(db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,'','parent',?2,?3,1,1)", [base_codec::json_str(key), base_codec::json_str("k-" + key), base_codec::json_str(title)]).is_ok(), "opened " + key)
+  }
+
+  // 1) Led chat with pending vault approval card: notifies assignee once on first block, not again on second block.
+  seed_led("s-led-vault", 10L, "Save Secret")
+  let vault_card = "{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"label\":\"Approve\"}],\"vault\":{\"request\":\"vr-1\",\"name\":\"API Key\",\"mode\":\"save\"}}"
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(10,1,'10.1','message','agent','s-led-vault','Approve saving API Key',?1,1010)", [base_codec::json_str(vault_card)]).is_ok(), "vault card")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t-v1','s-led-vault','input',1005,1020,'completed','need_help','Approve saving API Key')", []).is_ok(), "vault turn 1")
+
+  // 2) Led chat with pending login card: notifies assignee once.
+  seed_led("s-led-login", 11L, "CLI Login")
+  let login_card = "{\"type\":\"login\",\"login\":\"lg-1\",\"assignee\":\"alice@example.com\"}"
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(11,1,'11.1','message','agent','s-led-login','Sign in to gh',?1,1012)", [base_codec::json_str(login_card)]).is_ok(), "login card")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t-l1','s-led-login','input',1006,1022,'completed','need_help','Sign in to gh')", []).is_ok(), "login turn")
+
+  // 3) Led chat with conversational options card: leader-only, zero pushes.
+  seed_led("s-led-opt", 12L, "Pick Option")
+  let opt_card = "{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}"
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(12,1,'12.1','message','agent','s-led-opt','Pick A or B',?1,1014)", [base_codec::json_str(opt_card)]).is_ok(), "opt card")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t-o1','s-led-opt','input',1007,1024,'completed','need_help','Pick A or B')", []).is_ok(), "opt turn")
+
+  // 4) Led chat with plain need_human (no card): leader-only, zero pushes.
+  seed_led("s-led-need", 13L, "Plain Need")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(13,1,'13.1','message','agent','s-led-need','Should I continue?',1016)", []).is_ok(), "need msg")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t-n1','s-led-need','input',1008,1026,'completed','need_help','Should I continue?')", []).is_ok(), "need turn")
+
+  let owner = wt_test_owner(dir)
+  owner.failover.cloud_notifier.since = 1000L
+  let t0 = host_shim::wall_ms()
+  cloud_notify_turn_ended(None, db, dir, owner, "s-led-vault", t0)
+  cloud_notify_turn_ended(None, db, dir, owner, "s-led-login", t0 + 1L)
+  cloud_notify_turn_ended(None, db, dir, owner, "s-led-opt", t0 + 2L)
+  cloud_notify_turn_ended(None, db, dir, owner, "s-led-need", t0 + 3L)
+
+  let batches = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 2000L)
+  debug_assert(batches.length() == 1, "one batch emitted")
+  let notices = batches[0].1
+  debug_assert(notices.length() == 2, "only vault and login cards pushed: " + notices.length().to_string())
+  let mut saw_vault = false
+  let mut saw_login = false
+  for n in notices {
+    let sess = field(n, "session")
+    let kind = field(n, "kind")
+    let to_s = base_codec::json_stringify(prop(n, "to"))
+    debug_assert(kind == "block" && to_s == "[\"alice@example.com\"]", "block push to assignee: " + base_codec::json_stringify(n))
+    if sess == "s-led-vault" { saw_vault = true }
+    if sess == "s-led-login" { saw_login = true }
+  }
+  debug_assert(saw_vault && saw_login, "both vault and login led cards pushed")
+
+  // Second block turn on the same waiting vault card must NOT re-push.
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t-v2','s-led-vault','input',1030,1040,'completed','need_help','Still waiting')", []).is_ok(), "vault turn 2")
+  cloud_notify_turn_ended(None, db, dir, owner, "s-led-vault", t0 + 2500L)
+  let second = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 4000L)
+  debug_assert(second.length() == 0, "repeat block turn for same led card emits zero duplicate pushes")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

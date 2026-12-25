@@ -221,8 +221,9 @@ fn marks_kept_state_text_of_parsed(id : String, raw : base_codec::Json, unread_c
 }
 
 fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : Option[Int], lang : String) -> MarksKeptState {
-  if json_is_archived(raw) || j_bool(raw, "muted") || is_led_subchat(raw) { return marks_kept_skipped() }
-  let mine = j_bool(raw, "mine")
+  let led = is_led_subchat(raw)
+  if json_is_archived(raw) || j_bool(raw, "muted") || (led && !has_person_only_card(raw)) { return marks_kept_skipped() }
+  let mine = if led { false } else { j_bool(raw, "mine") }
   let deciders : Array[String] = if mine {
     []
   } else {

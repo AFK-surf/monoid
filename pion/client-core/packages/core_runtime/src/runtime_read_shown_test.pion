@@ -129,7 +129,7 @@ test "runtime: a read the focus asks is said at once to the chats list and the w
     if stmt == store::sql_chat_counts() {
       return Some([base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(0)])])
     }
-    if stmt.contains("(tone IS NOT NULL OR asks = 1)") || stmt.contains("(c.tone IS NOT NULL OR c.asks = 1)") {
+    if stmt.contains("tone IS NOT NULL) OR asks = 1)") || stmt.contains("c.tone IS NOT NULL) OR c.asks = 1)") {
       return if tone[0].is_some() {
         Some([base_codec::json_arr([base_codec::json_str("k1"), base_codec::json_int64(1790000000000L), base_codec::json_str(chat_json()), base_codec::json_int(unread[0])])])
       } else {

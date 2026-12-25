@@ -239,7 +239,7 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   let held = match cached {
     Some(rows) => rows
     None => match store::rows_typed(db,
-      "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)",
+      "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND ((coalesce(c.led, 0) = 0 AND c.tone IS NOT NULL) OR c.asks = 1)",
       [sql::SqlParam::Text(arg)],
       fn(r : sql::SqlRow) -> ColdMarkRow {
         ColdMarkRow::{ station: r.col_text(0), id: r.col_text(1), last_active: r.col_int64(2), text: r.col_text(3), parsed: None, unread: r.col_opt_int64(4) }

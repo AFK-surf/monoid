@@ -180,6 +180,29 @@ fn is_system_card(card : base_codec::Json) -> Bool {
   j_is_obj(base_codec::json_get(card, "folderOrganize"))
 }
 
+/// Whether a card can only be decided by a person (never an agent leading the chat):
+/// system cards (`is_system_card`) and station approval cards (`system_card_kind`).
+pub fn is_person_only_card(card : base_codec::Json) -> Bool {
+  is_system_card(card) || system_card_kind(card).is_some()
+}
+
+/// Whether `row` has an open (undecided, non-dismissed) card that only a person can decide.
+pub fn has_undecided_person_only_card(row : base_codec::Json) -> Bool {
+  match card_of_row(row) {
+    Some(c) if !is_dismissed_card(c) =>
+    is_person_only_card(base_codec::json_get(c, "card").unwrap_or(base_codec::Json::Null))
+    _ => false
+  }
+}
+
+/// Whether `row` carries a card (even if dismissed) that only a person can decide.
+pub fn has_person_only_card(row : base_codec::Json) -> Bool {
+  match card_of_row(row) {
+    Some(c) => is_person_only_card(base_codec::json_get(c, "card").unwrap_or(base_codec::Json::Null))
+    None => false
+  }
+}
+
 fn is_dismissed_card(card : base_codec::Json) -> Bool {
   match base_codec::json_get(card, "dismissed") {
     Some(base_codec::Json::Bool(true)) => true
@@ -236,16 +259,17 @@ pub fn undecided_of_row(row : base_codec::Json) -> Array[base_codec::Json] {
 
 /// `decisions.ts forViewer(row, me)`.
 pub fn decision_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Option[base_codec::Json] {
-  if is_led_subchat(row) {
-    return None
-  }
-  let d = match asked_of_row(row) {
+  let led = is_led_subchat(row)
+  let d = match if led { card_of_row(row) } else { asked_of_row(row) } {
     Some(x) => if is_dismissed_card(x) { return None } else { x }
     None => return None
   }
   let card_obj = match base_codec::json_get(d, "card") {
     Some(c) => c
     None => base_codec::json_null()
+  }
+  if led && !is_person_only_card(card_obj) {
+    return None
   }
   let creator = match base_codec::json_get(row, "creator") {
     Some(c) => c
@@ -258,18 +282,19 @@ pub fn decision_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Opt
 }
 
 /// Decider of the row's current asked card/decision/need (ignoring `dismissed: true` so an assigned-only viewer who
-/// dismissed or marked read stays eligible for inbox kept projection). Rejects led sub-chats.
+/// dismissed or marked read stays eligible for inbox kept projection). Led sub-chats only surface person-only cards.
 pub fn asked_decider_of_row(row : base_codec::Json) -> Option[String] {
-  if is_led_subchat(row) {
-    return None
-  }
-  let d = match asked_of_row(row) {
+  let led = is_led_subchat(row)
+  let d = match if led { card_of_row(row) } else { asked_of_row(row) } {
     Some(x) => x
     None => return None
   }
   let card_obj = match base_codec::json_get(d, "card") {
     Some(c) => c
     None => base_codec::json_null()
+  }
+  if led && !is_person_only_card(card_obj) {
+    return None
   }
   let creator = match base_codec::json_get(row, "creator") {
     Some(c) => c
@@ -343,7 +368,7 @@ pub fn needs_viewer(
   unsent_opt : Option[Bool] = None,
 ) -> Bool {
   if is_led_subchat(row) {
-    return false
+    return decision_for_viewer(row, me).is_some()
   }
   let unsent_flag = match unsent_opt {
     Some(true) => true

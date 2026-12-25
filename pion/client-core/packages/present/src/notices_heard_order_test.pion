@@ -75,3 +75,46 @@ test "notices: NoticesHeard::value(None) keeps the latest KEEP across workspaces
     }
   }
 }
+
+test "notices: led subchat notifies once for a person-only card and ignores leader asks" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let me = parse("{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\"}")
+  let members = views::Members::none()
+  let vault_row = parse("{\"id\":\"c-v\",\"mine\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"vault\":{\"request\":\"vr-1\"}},\"message\":{\"seq\":5,\"text\":\"Approve secret\"}}}")
+  let login_row = parse("{\"id\":\"c-l\",\"mine\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":6,\"card\":{\"type\":\"login\",\"login\":\"lg-1\",\"assignee\":\"lin@example.com\"},\"message\":{\"seq\":6,\"text\":\"Sign in\"}}}")
+  let other_vault_row = parse("{\"id\":\"c-o\",\"mine\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"assignee\":\"ana@example.com\",\"vault\":{\"request\":\"vr-2\"}},\"message\":{\"seq\":7,\"text\":\"Approve secret\"}}}")
+  let conv_row = parse("{\"id\":\"c-c\",\"mine\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":8,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]},\"message\":{\"seq\":8,\"text\":\"Pick\"}}}")
+  let done_row = parse("{\"id\":\"c-d\",\"mine\":true,\"opener\":{\"led\":true},\"last\":{\"seq\":9,\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Finished\"},\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"outcome\":\"ok\",\"ending\":\"final\",\"endedAt\":100}}]}")
+  let failed_row = parse("{\"id\":\"c-f\",\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"opener\":{\"led\":true},\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":100}}]}")
+
+  match noticed(vault_row, None, me, [], members, "en") {
+    Some((kind, _)) => nho_eq_str(kind, "wait", "vault card fires wait notice")
+    None => panic("expected wait notice for led vault card")
+  }
+  // Repeat with same decision seq must not notify again.
+  let seen_vault = notice_seen_of(vault_row)
+  if noticed(vault_row, Some(seen_vault), me, [], members, "en").is_some() {
+    panic("expected no duplicate notice for same led vault card")
+  }
+  match noticed(login_row, None, me, [], members, "en") {
+    Some((kind, _)) => nho_eq_str(kind, "wait", "login card fires wait notice")
+    None => panic("expected wait notice for led login card")
+  }
+  if noticed(other_vault_row, None, me, [], members, "en").is_some() {
+    panic("expected no notice for led vault card assigned to another viewer")
+  }
+  if noticed(conv_row, None, me, [], members, "en").is_some() {
+    panic("expected no notice for led conversational options card")
+  }
+  if noticed(done_row, None, me, [], members, "en").is_some() {
+    panic("expected no notice for led chat completion")
+  }
+  if noticed(failed_row, None, me, [], members, "en").is_some() {
+    panic("expected no notice for led chat failure")
+  }
+}

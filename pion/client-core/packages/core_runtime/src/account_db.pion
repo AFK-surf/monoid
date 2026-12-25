@@ -296,7 +296,7 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
   let recent = objects.get("chat_recent").unwrap_or("")
   let marks_sql = objects.get("chat_marks").unwrap_or("")
   if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
-  marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
+  marks_sql.contains("((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)") && !objects.get("chat_marked").is_some() {
     acct.db.verified_tables.set("chat_marks", true)
     return Ok((acct.db, false))
   }
@@ -332,7 +332,7 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       let known : Map[String, Bool] = Map::new()
       if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
       if objects.get("chat_client").is_some() { known.set("chat_client", true) }
-      if marks_sql.contains("coalesce(led, 0) = 0") { known.set("chat_marks", true) }
+      if marks_sql.contains("((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)") { known.set("chat_marks", true) }
       let _ = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
       }, known=Some(known))

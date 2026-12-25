@@ -617,7 +617,9 @@ fn StationEvents::apply_one_sse_event_untimed(
               _ => ()
             }
           }
-          let new_asks = if views::is_led_subchat(updated) { 0 } else if views::undecided_of_row(updated).length() > 0 { 1 } else { 0 }
+          let new_asks = if views::is_led_subchat(updated) {
+            if views::has_undecided_person_only_card(updated) { 1 } else { 0 }
+          } else if views::undecided_of_row(updated).length() > 0 { 1 } else { 0 }
           match put_chat_edit(b, self.station, cid, 0, updated, store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
             [
               sql::SqlParam::Int(new_asks),

@@ -500,13 +500,14 @@ fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> B
     }
     let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
     let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
+    let is_card = card_of_row(row).is_some()
     let mine = match decider_of(card, creator) {
-      Some(who) => !is_led_subchat(row) && is_viewer_match(me, who)
+      Some(who) => (!is_led_subchat(row) || (is_card && is_person_only_card(card))) && is_viewer_match(me, who)
       None => false
     }
     out.push(base_codec::json_obj([
       ("seq", base_codec::json_int(seq)),
-      ("card", base_codec::json_bool(card_of_row(row).is_some())),
+      ("card", base_codec::json_bool(is_card)),
       ("mine", base_codec::json_bool(mine)),
       ("text", base_codec::json_str(text)),
     ]))

@@ -29,7 +29,7 @@ fn cmw_payload(i : Int, at : Int64, unread : Bool) -> base_codec::Json {
 
 fn cmw_check(db : sql::Sql, st : String, n : Int) -> Unit {
   let station = base_codec::json_str(st)
-  let rows = mt_rows_p(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)", [station])
+  let rows = mt_rows_p(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)", [station])
   mt_must(rows.length() == n && cmr_count(db) == n, "one persisted row per mark")
   for c in rows {
     let kept = mt_rows_p(db, "SELECT json, last_active, unread FROM chat_marks_row WHERE station = ? AND id = ?", [station, c[0]])
@@ -131,5 +131,40 @@ test "unmarked, led, archived and unverified writes skip marks and rollback rest
   cmw_check(db, TS_ST, 1)
   b.rollback()
   mt_must(cmr_count(db) == 0 && ctu_snapshot_state(db, TS_ST, 0, "c-1") == before, "atomic rollback")
+  s.dispose()
+}
+
+test "led chat with person-only approval card writes chat_marks_row and surfaces in workspaceMarks" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "marks-led-person-card")
+  let db = core.db
+  cmr_index(db)
+  let _ = pcb_ok(store::upsert_workspace(db, "ws", "{\"id\":\"ws\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"a\",\"name\":\"Station A\"}]}", confirmed=Some(1000L)))
+
+  let vault_card = nr_json("{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Approve\"}],\"vault\":{\"request\":\"vr-1\"}},\"message\":{\"seq\":5,\"text\":\"Approve secret\"}}")
+  let led_vault = j_set_field(j_set_field(j_set_field(ctu_base_payload(thread=41, session="c-led-vault", led=true, unread=Some(true)), "id", base_codec::json_str("c-led-vault")), "card", vault_card), "title", base_codec::json_str("Led Vault"))
+  let opt_card = nr_json("{\"seq\":6,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]},\"message\":{\"seq\":6,\"text\":\"Leader?\"}}")
+  let led_opt = j_set_field(j_set_field(j_set_field(ctu_base_payload(thread=42, session="c-led-opt", led=true, unread=Some(true)), "id", base_codec::json_str("c-led-opt")), "card", opt_card), "title", base_codec::json_str("Led Opt"))
+
+  let _ = ctu_upsert(core, TS_ST, led_vault)
+  let _ = ctu_upsert(core, TS_ST, led_opt)
+  cmw_check(db, TS_ST, 1)
+
+  let cols = mt_rows_p(db, "SELECT id, asks, tone, led FROM chat WHERE station = ? ORDER BY id", [base_codec::json_str(TS_ST)])
+  mt_must(cols.length() == 2, "two led rows written")
+  mt_must(sql::col_text(cols[0], 0) == "c-led-opt" && sql::col_int(cols[0], 1) == 0 && sql::col_int(cols[0], 3) == 1, "conversational led card has asks=0")
+  mt_must(sql::col_text(cols[1], 0) == "c-led-vault" && sql::col_int(cols[1], 1) == 1 && (cols[1][2] is base_codec::Json::Null) && sql::col_int(cols[1], 3) == 1, "vault led card has asks=1 and tone=NULL")
+
+  let marks = match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", lang="en") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let ws_m = base_codec::json_get(base_codec::json_get(marks, "workspaces").unwrap_or(base_codec::Json::Null), "ws").unwrap_or(base_codec::Json::Null)
+  let items = match base_codec::json_get(ws_m, "items") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  mt_must(items.length() == 1 && j_str(items[0], "session") == "c-led-vault" && j_str(items[0], "kind") == "wait", "workspaceMarks lists only the led vault card: " + base_codec::json_stringify(ws_m))
   s.dispose()
 }
