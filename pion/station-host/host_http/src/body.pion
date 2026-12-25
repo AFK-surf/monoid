@@ -94,6 +94,8 @@ pub struct Pending {
   named : Option[Mutex[String]]
   // Where the work's answer goes once its caller was answered before it (`moved`).
   behind : Option[Behind]
+  // What a tool's refusal ends with (`takes`).
+  takes : Option[String]
 }
 
 struct Behind { said : Mutex[Option[String]]; bell : host_runtime::WakeBell }
@@ -126,11 +128,11 @@ fn Pending::kept(self : Pending, a : Answered) -> Option[Bool] {
 
 pub struct Answered { client : Int; serial : Int64; reply : Reply; headers : ImmArray[(String, String)] }
 
-pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:None,cancel:None,observe:None,once:None,named:None,behind:None} }
+pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:None,cancel:None,observe:None,once:None,named:None,behind:None,takes:None} }
 
-pub fn Pending::waiting_with_gone(ch : Channel[Reply], gone : AtomicInt) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:Some(gone),cancel:None,observe:None,once:None,named:None,behind:None} }
+pub fn Pending::waiting_with_gone(ch : Channel[Reply], gone : AtomicInt) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:Some(gone),cancel:None,observe:None,once:None,named:None,behind:None,takes:None} }
 
-pub fn Pending::headed(ch : Channel[Headed]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:None,headed:Some(ch),inline:None,gone:None,cancel:None,observe:None,once:None,named:None,behind:None} }
+pub fn Pending::headed(ch : Channel[Headed]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:None,headed:Some(ch),inline:None,gone:None,cancel:None,observe:None,once:None,named:None,behind:None,takes:None} }
 
 fn reply_is_mcp_error(status : Int, body : String) -> Bool {
   if status >= 400 { return true }
@@ -148,6 +150,38 @@ fn reply_is_mcp_error(status : Int, body : String) -> Bool {
 
 pub fn Pending::with_observer(self : Pending, obs : TraceObserver, tool : String, runtime : String, start_wall_ns : Int64, start_mono_ns : Int64) -> Pending {
   Pending::{..self, observe: Some((obs, tool, runtime, start_wall_ns, start_mono_ns))}
+}
+
+/// This request, of a tool reached through `station_tool`: `said`, what the tool takes, goes with its refusal.
+pub fn Pending::takes(self : Pending, said : String) -> Pending { Pending::{..self, takes: Some(said)} }
+
+/// A tool's answer as JSON-RPC, with `said` after the first text of a refusal (`isError`); any other as it is.
+pub fn refusal_said(body : String, said : String) -> String {
+  let doc = match base_codec::json_parse(body) { Ok(d) => d; Err(_) => return body }
+  let result = match base_codec::json_get(doc, "result") { Some(r) => r; None => return body }
+  if !(base_codec::json_get(result, "isError") is Some(Bool(true))) { return body }
+  let items = match base_codec::json_get(result, "content") { Some(Arr(a)) => a; _ => [] }
+  let content : Array[base_codec::Json] = []
+  let mut added = false
+  for item in items {
+    match (item, base_codec::json_get(item, "type"), base_codec::json_get(item, "text")) {
+      (Obj(_), Some(Str("text")), Some(Str(t))) if !added => {
+        content.push(with_field(item, "text", base_codec::json_str(t + said)))
+        added = true
+      }
+      _ => content.push(item)
+    }
+  }
+  if !added { content.push(base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(said.trim()))])) }
+  base_codec::json_stringify(with_field(doc, "result", with_field(result, "content", base_codec::json_arr(content))))
+}
+
+// `j`, an object, with its field `key` said as `v`, the others and their order kept.
+fn with_field(j : base_codec::Json, key : String, v : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match j { Obj(fs) => { for f in fs { out.push(if f.0 == key { (key, v) } else { f }) } }; _ => return j }
+  if !base_codec::json_get(j, key).is_some() { out.push((key, v)) }
+  base_codec::json_obj(out)
 }
 
 pub fn Pending::once(self : Pending) -> Pending { Pending::{..self, once: Some(AtomicInt::new(0))} }
@@ -227,6 +261,7 @@ pub fn Pending::send_raw(self : Pending, status : Int, headers : Array[(String, 
 fn Pending::end(self : Pending, r : Reply, headers : Array[(String, String)]) -> Bool {
   let before = match self.once { Some(n) => n.fetch_add(1); None => 0 }
   if before != 0 && before != MOVED_ON { return false }
+  let r = match self.takes { Some(said) => Reply::{ ..r, body: refusal_said(r.body, said) }; None => r }
   if let Some((obs, tool, runtime, start_wall_ns, start_mono_ns)) = self.observe {
     let _ = obs.push(TraceSample::{
       tool,
@@ -328,7 +363,7 @@ fn held_later(c : Client, answers : host_runtime::Mailbox[Answered], serial : In
   c.cancel = Some(cancel)
   let named : Mutex[String] = Mutex::new("")
   c.named = Some(named)
-  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,headed:None,inline:Some((count, slot)),gone:Some(gone),cancel:Some(cancel),observe:None,once:None,named:Some(named),behind:None})
+  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,headed:None,inline:Some((count, slot)),gone:Some(gone),cancel:Some(cancel),observe:None,once:None,named:Some(named),behind:None,takes:None})
   // (a reply counted before the return is in the channel, or about to be: a send into a channel of one left empty)
   if count.fetch_add(INLINE_SHUT) == 0 { return }
   match slot.recv() {

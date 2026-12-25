@@ -538,6 +538,8 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
     Some(r) if r.stamp == stamp => {
       owner.warm_drop(key)
       sync_owner_read_procs(owner)
+      // (one that ended before it opened, with no turn to say so)
+      owner.failover.spans.open_failed(key, "rpc")
       // (its process gone for good, not left for a turn to take up: no reopen owed it)
       if !retry_left { let _ = owner.cmft.reopen_on_end.remove(key) }
       finish_warm_closed(owner, r.id, key, retry_left)
@@ -1110,6 +1112,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   // turn above owes it still)
   let _ = owner.cmft.reopen_on_end.remove(key)
   owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), adopted is Adopted(_))
+  owner.failover.spans.opening(key, first.input.turn, text_column(row, "runtime"), text_column(row, "model"), if is_adopted { "recover" } else if first.warm_only { "warm" } else { "kick" })
   let data = owner.data
   let vibe_share = owner.borrow.share
   let vibe_ws = text_column(row, "workspace")
@@ -1167,7 +1170,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         Err(e) => (Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave))), false, first)
         Ok(link) => {
           let env = match left_agent_env(runners,id) { Some((_,e)) => e; None => [] }
-          match warm_agent(w,spec,id,link,first,stop,leave,true,said,env,!(spec.runtime is Claude) || env_value(env,CLAUDE_TOKEN_VAR) == spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or(""),profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,expires~) {
+          match agent_opened(first, warm_agent(w,spec,id,link,first,stop,leave,true,said,env,!(spec.runtime is Claude) || env_value(env,CLAUDE_TOKEN_VAR) == spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or(""),profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,expires~)) {
             Ok(agent) => {
               let (ws, _left, ex) = warm_session(w,stamp,link,stop,leave,box,first,agent,told)
               match ws {
@@ -1223,7 +1226,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
                 let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
                 let (ws, ex) = spawned(w,stamp,data,runners,id,move argv,move options,stop,leave,box,queued,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
                   match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-                  warm_agent(w,attempt_spec,id,link,queued,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~)
+                  agent_opened(queued, warm_agent(w,attempt_spec,id,link,queued,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~))
                 },retry_open=can_retry)
                 match ws {
                   Done(Err(e)) => {
@@ -1243,7 +1246,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
           let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
           spawned(w,stamp,data,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
             match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-            warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~)
+            agent_opened(turn, warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~))
           },retry_open=can_retry)
         },
         fn() -> Option[String] {

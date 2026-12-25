@@ -1,0 +1,12 @@
+// What the station says of a preview's address no WebSocket can be asked for (jobs/preview.ts `badAddress`).
+
+test "a preview's address that cannot be asked for is refused in the asker's words" (w : World) {
+  station_sys::set_world(w)
+  let zh = host_upkeep::words_for("zh")
+  let before = zh.tr("station.preview.badAddress", [("error", "")])
+  match open_preview_ws([], 1, "/a\r\nb", zh, -1) {
+    Err((400, said)) => debug_assert(said.starts_with(before.slice(0, 6)), said)
+    Err((n, said)) => panic(n.to_string() + " " + said)
+    Ok(c) => { host_native::sock_close(c.conn); panic("opened") }
+  }
+}

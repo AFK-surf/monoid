@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_upkeep"
 import "sql_db"
 import "station_ops"
@@ -334,6 +335,72 @@ fn opening_chat_name(title : String, link : String, surface : String = "chat") -
 
 fn opening_named(lang : host_upkeep::Words, title : String, link : String, surface : String = "chat") -> String {
   lang.tr("station.session.from",[("from",opening_chat_name(title,link,surface=surface))])
+}
+
+// What heads a letter kept here (messages.ts `header`, `keptOut`): the station's words, and where its chats are linked.
+struct LetterHeads {
+  words : host_upkeep::Words
+  cloud : base_codec::Json
+  home : String
+}
+
+fn letter_heads(data : String, home~ : String = "") -> LetterHeads {
+  let cloud = match host_native::cloud_snapshot(data) { Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => base_codec::json_null() }; Err(_) => base_codec::json_null() }
+  LetterHeads::{ words: host_upkeep::words_at(data), cloud: cloud, home: if home != "" { home } else { field(cloud, "workspace") } }
+}
+
+// The link of session `key`'s chat, "" while the station is in no workspace (`Hub.link`).
+fn LetterHeads::link(self : LetterHeads, db : sql_db::Db, key : String) -> Result[String, sql_db::SqlError] {
+  let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)])? { Some(r) => text_column(r, "ws"); None => return Ok("") }
+  let ws = if ws == "" { self.home } else { ws }
+  Ok(if ws == "" { "" } else { peer_chat_link(self.cloud, ws, key) })
+}
+
+fn LetterHeads::came(self : LetterHeads, surface : String, title : String, link : String, text : String) -> String {
+  opening_named(self.words, title, link, surface~) + "\n\n" + text
+}
+
+fn LetterHeads::went(self : LetterHeads, surface : String, title : String, link : String, text : String) -> String {
+  self.words.tr("station.session.to", [("to", chat_named(surface, title, optional(link)))]) + "\n\n" + text
+}
+
+// What a session here wrote a chat of another station, kept in its own chat as a letter going out (messages.ts
+// `keptOut`): apart from what is said there, delivered to no one. A session without a chat keeps none.
+fn keep_letter_out(db : sql_db::Db, heads : LetterHeads, sent : base_codec::Json, now : Int64) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+  let key = field(sent, "session")
+  db.tx(fn(t : sql_db::Db) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+    let told : Array[base_codec::Json] = []
+    match t.first("SELECT id,surface FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)])? {
+      Some(own) => {
+        let (title, link) = (field(sent, "title"), field(sent, "link"))
+        let n = append_letter(t, sql_db::row_val(own, "id"), key, heads.went(text_column(own, "surface"), title, link, field(sent, "text")), "out", title, now, link=link)?
+        letter_change_in_tx(t, sql_db::row_val(own, "id"), n, told)?
+      }
+      None => ()
+    }
+    Ok(told)
+  })
+}
+
+fn letter_went(db : sql_db::Db, owner : TurnOwner, data : String, raw : String, now : Int64) -> Unit {
+  let sent = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return }
+  match (keep_letter_out(db, letter_heads(data), sent, now), owner_rows_sink(owner)) {
+    (Ok(told), Some(tell)) if told.length() > 0 => tell(told)
+    _ => ()
+  }
+}
+
+// How a message of session `key`, titled `title`, is headed in a chat of workspace `to_ws` (messages.ts `headedAs`):
+// in another workspace than its own by the one chat shared with that workspace, else by its key alone.
+fn headed_as(db : sql_db::Db, key : String, title : String, own_ws : String, to_ws : String, now : Int64) -> Result[String, sql_db::SqlError] {
+  if own_ws == "" || to_ws == "" || own_ws == to_ws { return Ok(title) }
+  match station_store::chat_share(db, key, now)? {
+    Some(share) if share.with(to_ws) => match db.first("SELECT th.title FROM chat_shares c JOIN threads th ON th.id=c.thread WHERE c.session=?1", [base_codec::json_str(key)])? {
+      Some(r) if text_column(r, "title") != "" => Ok(text_column(r, "title"))
+      _ => Ok(key)
+    }
+    _ => Ok(key)
+  }
 }
 
 fn opening_from(lang : host_upkeep::Words, title : String, link : String, led : base_codec::Json, surface : String = "chat") -> String {

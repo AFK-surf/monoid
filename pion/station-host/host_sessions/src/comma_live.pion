@@ -353,7 +353,7 @@ fn handle_comma_invite(
     Some(rt) if rt != "" => {
       let models = comma_task_models_for_actor(data, eff_ws, home_ws, db)
       if models.get(rt).is_none() {
-        return Err("runtime \"" + rt + "\" is not configured on this station")
+        return Err(host_upkeep::config_lang(w, data).tr("station.comma.noRuntime", [("runtime", rt)]))
       }
     }
     _ => ()
@@ -545,7 +545,7 @@ fn handle_comma_put(
         ("agent", "agent:" + (if raw_id != "" { raw_id } else { "comma" }))
       }
       // (comma/surface.ts `learn`: who said each message heard, a person by their email + persisted in comma-names.json)
-      comma_learn_author(connect_id, aid, author_obj, data=data, now=now)
+      comma_learn_author(connect_id, aid, author_obj, data=data, now=now, member=host_upkeep::config_lang(w, data).tr("station.comma.member", []))
       let mts = host_connects::comma_seq_ts(seq)
       let dup = t.first(
         "SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",
@@ -967,10 +967,8 @@ fn comma_stands_at(
   }
   let words = if need_text.trim() != "" {
     need_text.trim()
-  } else if comma_decl == "all_done" {
-    "done"
   } else {
-    "waiting for input"
+    host_upkeep::config_lang(w, data).tr(if comma_decl == "all_done" { "station.comma.done" } else { "station.comma.need" }, [])
   }
   let post_key = match station_sys::random_hex(16) { Ok(h) => h; Err(_) => "stands-" + clock_now_ms(w).to_string() }
   let reply_ch : Channel[Result[String, String]] = Channel::new(1)

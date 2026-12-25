@@ -3,9 +3,11 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_sessions"
+import "host_upkeep"
 import "json"
 import "sql_db"
 import "station_common"
+import "station_ops"
 
 fn parse_jval(body : json::JsonValue) -> base_codec::Json {
   match base_codec::json_parse(json::stringify(body)) {
@@ -84,7 +86,7 @@ fn register_admin_handover(
     routes.add("POST", "/admin-api/station/restart", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
         if control_fd < 0 {
-          return host_http::Reply::{ status: 409, body: "{\"error\":\"not launched by launcher\"}" }
+          return host_http::Reply::{ status: 409, body: station_ops::refusal_body(host_upkeep::words_at(data).tr("station.restart.cannot", []), Some(station_ops::notice_code("station.restart.cannot"))) }
         }
         let msg = "{\"restartFront\":true}\n"
         if tcp_write(w, control_fd, msg) != msg.length() {

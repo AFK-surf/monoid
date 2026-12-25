@@ -46,10 +46,10 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   debug_assert(field(opts1[1], "id") == "decline" && field(opts1[1], "label") == "先不迁", "decline option id+zh label")
 
   // Authorization: non-owner/admin and wrong workspace are refused; owner in ws1 is allowed.
-  debug_assert(move_card_may(dir, card1, "member", Some("ws1"), 42L, "ts-1").is_some(), "member refused")
-  debug_assert(move_card_may(dir, card1, "owner", Some("ws2"), 42L, "ts-1").is_some(), "wrong ws refused")
-  debug_assert(move_card_may(dir, card1, "owner", Some("ws1"), 42L, "ts-1").is_none(), "owner in ws1 allowed")
-  debug_assert(move_card_may(dir, card1, "admin", Some("ws1"), 42L, "ts-1").is_none(), "admin in ws1 allowed")
+  debug_assert(move_card_may(dir, en, card1, "member", Some("ws1"), 42L, "ts-1").is_some(), "member refused")
+  debug_assert(move_card_may(dir, en, card1, "owner", Some("ws2"), 42L, "ts-1").is_some(), "wrong ws refused")
+  debug_assert(move_card_may(dir, en, card1, "owner", Some("ws1"), 42L, "ts-1").is_none(), "owner in ws1 allowed")
+  debug_assert(move_card_may(dir, en, card1, "admin", Some("ws1"), 42L, "ts-1").is_none(), "admin in ws1 allowed")
 
   // 2. Choosing the confirm label with option_id = Some("decline") MUST decline (option_id wins over label).
   let mut confirmed_count = 0
@@ -63,7 +63,7 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   debug_assert(confirmed_count == 0, "option_id=decline overrides confirm label")
   debug_assert(notes.length() == 1 && notes[0].contains("nothing was moved"), "decline notice sent")
   // Already decided card refuses further clicks.
-  debug_assert(move_card_may(dir, card1, "owner", Some("ws1"), 42L, "ts-1").is_some(), "already decided card refused")
+  debug_assert(move_card_may(dir, en, card1, "owner", Some("ws1"), 42L, "ts-1").is_some(), "already decided card refused")
 
   // 3. Post a second card in zh-CN, switch station language to en (simulating restart by reloading asks.json),
   //    and confirm via legacy label-only click ("全部迁走", option_id=None) -> MUST confirm.

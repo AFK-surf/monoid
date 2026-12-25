@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "js_json"
 
 // CommaBridge sends requests to workers and keeps changes for the index keeper.
@@ -58,7 +59,7 @@ pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd :
   match ch_opt {
     Some(ch) => if ch.send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
     None if connect_id.contains("@") => if self.relayed_out.send(CommaRelayedOut::{ connect_id: connect_id, cmd: move cmd }) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
-    None => Err("comma connect " + connect_id + " is not connected")
+    None => Err(host_upkeep::words_at(self.data).tr("station.comma.notConnected", []))
   }
 }
 
@@ -73,7 +74,7 @@ pub fn CommaBridge::try_send_outbound(self : CommaBridge, connect_id : String, c
     Some(ch) => if ch.try_send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " queue is full") }
     // (a relayed connect's station takes no notice: comma_relay.pion relays none)
     None if connect_id.contains("@") => Err("comma relayed connect " + connect_id + " does not accept notices")
-    None => Err("comma connect " + connect_id + " is not connected")
+    None => Err(host_upkeep::words_at(self.data).tr("station.comma.notConnected", []))
   }
 }
 

@@ -294,7 +294,9 @@ fn SessionEngine::end_turn(
     args.push(match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() })
     args.push(base_codec::json_bool(quiet))
   }
-  self.store("endTurn", args)
+  self.store("endTurn", args)?
+  match self.hooks.spans { Some(spans) => spans.turn_ended(id, status, detail); None => () }
+  Ok(())
 }
 
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):
@@ -401,6 +403,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     // (codex.ts `prompt`: the tier its turn asks, as its launch worked it out: station_drivers `codex_service_tier`)
     let tier = dl.spec.codex_turn_tier.unwrap_or("")
     let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop,service_tier:tier}
+    if !owner.accounts.contains(dl.profile_id) { owner.failover.spans.opening(dl.key, dl.turn, "codex", text_column(dl.row, "model"), "kick") }
     match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
     owner.active_put(dl.key,dl.run)
@@ -420,6 +423,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   let spec = dl.spec
   let profile_id = dl.profile_id
   owner.failover.tools.note_process_opened(key, text_column(dl.row, "runtime"))
+  owner.failover.spans.opening(key, turn, text_column(dl.row, "runtime"), text_column(dl.row, "model"), "kick")
   if dl.pending_long { owner.long_chat_pending.set(key, turn) }
   owner.active_put(key,dl.run)
   sync_owner_read_procs(owner)
@@ -590,6 +594,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   owner.failover.cloud_notifier.resumed(text_column(row, "ws"), key, owner.wall_ms(w))
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
+  if !compact { turn_span_started(db, owner, key, turn, text_column(row, "runtime"), text_column(row, "model")) }
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
@@ -605,6 +610,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
         owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
+        owner.failover.spans.opening(key, turn, text_column(row, "runtime"), text_column(row, "model"), "kick")
         owner.active_put(key,run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)

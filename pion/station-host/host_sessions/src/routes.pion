@@ -258,6 +258,10 @@ pub enum Request {
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
   SharesChanged(String)
+  // A letter another station took, for its sender's own chat to keep: `{session,title,link,text}` (`letter_went`).
+  LetterWent(String)
+  // The process of this session answered as it opened (run_spans.pion).
+  AgentOpened(String)
   // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
   // them up, as it does after any request it takes.
   StoreChanged

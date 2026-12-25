@@ -469,6 +469,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
       }
       r.clear_steer_written()
       acknowledge(db, owner, key, r, at_ms)?
+      owner.failover.spans.opened(key)
       borrow_forget(owner, key)
       // (a compaction hands nothing on)
       if !(r.compact && owner.failover.given_up.contains(key)) { clear_failed_input(owner, key) }

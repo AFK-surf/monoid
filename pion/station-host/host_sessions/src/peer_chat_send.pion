@@ -119,7 +119,19 @@ fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud :
     match call.xshare { Some(x) => x.sent(grant,false,stop=call.stop); None => () }
     return Err(asked_unheard(READ_STOPPED))
   }
-  Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(where),station:there.station,request:base_codec::json_stringify(asked),answer:AnswerSent(to,grant)}))
+  Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(where),station:there.station,request:base_codec::json_stringify(asked),answer:AnswerSent(to,there.key,grant)}))
+}
+
+// Tells the sessions actor of a letter that went, for the sender's chat to keep: named as the station it went to says, one
+// from before that says no link by the one it was sent to.
+fn letter_kept(call : StationTool, to : String, key : String, answer : base_codec::Json) -> Unit {
+  let args = match base_codec::json_parse(call.args) { Ok(args) => args; Err(_) => base_codec::json_null() }
+  let sent = base_codec::json_obj([
+    ("session",base_codec::json_str(call.session)),("text",base_codec::json_str(field(args,"text").trim())),
+    ("title",base_codec::json_str(optional(field(answer,"title")).unwrap_or(key))),
+    ("link",base_codec::json_str(optional(field(answer,"link")).unwrap_or(to))),
+  ])
+  match call.box { Some(b) => if b.send(Request::LetterWent(base_codec::json_stringify(sent))) { wake() }; None => () }
 }
 
 fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[ToolStep,String] {
