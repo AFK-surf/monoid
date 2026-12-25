@@ -204,7 +204,7 @@ function pagePriority(op: "entries" | "letters", params: unknown): Asked["priori
   if (!pairs.some((p) => Array.isArray(p) && (p[0] === "after" || p[0] === "from" || p[0] === "to"))) return "interactive";
   if (pairs.length < 2 || pairs.length > 3) return "bulk";
   const page = new Map<string, number>();
-  let around = false;
+  let around = false, merged = false;
   for (const pair of pairs) {
     if (!Array.isArray(pair) || pair.length !== 2) return "bulk";
     const [key, value] = pair;
@@ -212,6 +212,12 @@ function pagePriority(op: "entries" | "letters", params: unknown): Asked["priori
     if (key === "aroundTs") {
       if (op !== "entries" || around || typeof value !== "string" || value === "") return "bulk";
       around = true;
+      continue;
+    }
+    // One message with its latest edit (a link's card): one more read by key.
+    if (key === "merged") {
+      if (op !== "entries" || merged || value !== "1") return "bulk";
+      merged = true;
       continue;
     }
     if (key !== "after" && key !== "limit" && key !== "from" && key !== "to") return "bulk";

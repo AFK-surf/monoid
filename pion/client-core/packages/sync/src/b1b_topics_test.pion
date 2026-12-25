@@ -63,6 +63,31 @@ test "B1b messagePeek: read as its card shows it, who said it and its words in b
   ch_must(f.contains("\"author\":\"Lin\"") && f.contains("\"text\":\"（文件）\"") && !f.contains("\"time\""), "file: " + f)
 }
 
+test "B1b messagePeek: a station that says mergedEntry is asked the message as it reads now, again each time the card opens" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", "{\"features\":[\"mergedEntry\"]}")
+  let path = "/threads/7/entries?from=3&to=3&merged=1"
+  let said = fn(text : String) -> String {
+    "{\"entries\":[{\"kind\":\"message\",\"text\":\"" + text + "\",\"authorKind\":\"person\",\"author\":\"local\",\"at\":1000}]}"
+  }
+  let _ = ch_topic(core, 1, bt_peek(7, 3))
+  let _ = rt.run_ready()
+  st1.answer("GET", path, 200, said("first words"))
+  let _ = rt.run_ready()
+  ch_must(bt_told(core, 1).contains("first words"), "as it read then")
+  let _ = ch_wire(core, "{\"id\":1,\"unsubscribe\":true}")
+  // edited since, the card opened again: what was kept at once, then as it reads now
+  let kept = bc_s(ch_topic(core, 2, bt_peek(7, 3)))
+  ch_must(kept.contains("first words"), "kept: " + kept)
+  let _ = rt.run_ready()
+  st1.answer("GET", path, 200, said("edited words"))
+  let _ = rt.run_ready()
+  let told = bt_told(core, 2)
+  ch_must(told.contains("edited words") && !told.contains("first words"), "told: " + told)
+}
+
 fn bt_move(to : String, more : String) -> String {
   "{\"topic\":\"stationMove\",\"station\":\"" + ch_st("st1") + "\",\"to\":\"" + to + "\"" + more + "}"
 }
