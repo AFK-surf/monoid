@@ -703,6 +703,76 @@ test "opened on several lines, a folded notice's ×11 and 重试 stay on its fir
 }
 
 ///|
+test "long multi-paragraph retry notice folds body behind 详情 and keeps 重试 visible on 390pt" {
+  let head = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发布的消息）；回复即可继续："
+  let rest = "> Your turn ended without a state, so nobody knows where the chat stands.\n> - all_done: nothing in the chat is left unfinished at all.\n> - need_human: a person has to give, do, decide, confirm or verify something.\n> - waiting: only work you started that will bring you back on its own.\n> - Otherwise: continue the work."
+  let full = head + "\n\n" + rest
+  let span = fn(s : Int, e : Int) -> codec::Json {
+    codec::Json::Array([codec::Json::Number(s.to_double(), Option::None), codec::Json::Number(e.to_double(), Option::None)])
+  }
+  let md_ast = codec::Json::Array([
+    codec::Json::Array([codec::Json::String("p"), codec::Json::Array([span(0, utf16::len(head))])]),
+    codec::Json::Array([
+      codec::Json::String("quote"),
+      codec::Json::Array([
+        codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("Your turn ended without a state, so nobody knows where the chat stands.")])]),
+        codec::Json::Array([
+          codec::Json::String("list"),
+          codec::Json::Array([
+            codec::Json::Array([codec::Json::String("li"), codec::Json::Array([codec::Json::String("all_done: nothing in the chat is left unfinished at all.")])]),
+            codec::Json::Array([codec::Json::String("li"), codec::Json::Array([codec::Json::String("need_human: a person has to give, do, decide, confirm or verify something.")])]),
+          ]),
+        ]),
+      ]),
+    ]),
+  ])
+  let t = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=full, md=Some(md_ast), failed=true, again=true) })
+  t.run_for(ui::move_most_ms)
+  let r_btn = t.get(.Button, label="重试").rect
+  if !(r_btn.0 >= 0.0 && r_btn.0 + r_btn.2 <= 390.0 && r_btn.1 + r_btn.3 < 260.0) {
+    panic("collapsed long notice must keep 重试 compact and visible on 390pt, got rect=(\{r_btn.0},\{r_btn.1},\{r_btn.2},\{r_btn.3})")
+  }
+  if t.find("Your turn ended without a state") is Some(_) {
+    panic("forwarded quote body must start folded behind 详情")
+  }
+  if t.find("> Your turn ended") is Some(_) {
+    panic("raw markdown quote marker must not leak on card face")
+  }
+  if t.get(.Button, label="详情").expanded != Some(false) {
+    panic("details toggle must start collapsed")
+  }
+  t.click(.Button, label="详情")
+  t.run_for(ui::move_most_ms)
+  if t.get(.Button, label="详情").expanded != Some(true) {
+    panic("details toggle must report expanded")
+  }
+  if !(t.find("Your turn ended without a state") is Some(_)) {
+    panic("folded quote body must show once expanded")
+  }
+  if t.find("> Your turn ended") is Some(_) {
+    panic("expanded quote body must render as Markdown, not raw > syntax")
+  }
+  if !(t.find("复制") is Some(_)) {
+    panic("copy action must show inside expanded details")
+  }
+  let single = "A very long single-paragraph failure message from an upstream service explaining why the turn could not be completed automatically without any blank line break anywhere in the text so the collapsed card still bounds its height cleanly."
+  let ts = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=single, failed=true, again=true) })
+  ts.run_for(ui::move_most_ms)
+  let sr = ts.get(.Button, label="重试").rect
+  if !(sr.1 + sr.3 < 260.0) {
+    panic("single-paragraph long notice must clamp height while collapsed, got 重试 bottom=\{sr.1 + sr.3}")
+  }
+  if ts.get(.Button, label="详情").expanded != Some(false) {
+    panic("single-paragraph long notice must offer collapsed 详情 toggle")
+  }
+  ts.click(.Button, label="详情")
+  ts.run_for(ui::move_most_ms)
+  if ts.get(.Button, label="详情").expanded != Some(true) {
+    panic("single-paragraph long notice must expand 详情")
+  }
+}
+
+///|
 test "one failure, then two, then eleven said alike: the same pill, ×2 then ×11 after its words, its words on their line, whole" {
   let count = signals::signal(1)
   let lost = "与模型服务的连接中断，回复即可重试"
