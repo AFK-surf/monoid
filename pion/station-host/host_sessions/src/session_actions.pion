@@ -160,7 +160,7 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
   // input, including a batch that was waiting for its write when the turn failed.
   if all || run.queue.written.length() > 0 {
     match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }) {
-      Ok(Some(newest)) => fail_input(owner, key, newest)
+      Ok(Some(newest)) => { fail_input(owner, key, newest); if all { owner.failover.given_up.set(key, newest) } }
       Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
       _ => ()
     }

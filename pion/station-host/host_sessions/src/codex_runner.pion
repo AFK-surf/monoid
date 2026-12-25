@@ -130,8 +130,8 @@ fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, 
 
 // The app-server on `link` the profile's until it ends or is let go: left running where a turn goes on in it, else ended.
 fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : Option[CodexTurn], link : RunnerSocket, run : CodexRun, runners : String) -> (Result[Unit,String], Bool) {
-  let watch = CodexLink::new(state)
-  let io = watch.over(link_io(w, link), link, state)
+  let watch = CodexLink::{ lost: false, closed: false }
+  let io = watch.over(link_io(w, link), link)
   let on_log = fn(msg : String) -> Unit { io_eprintln(w, msg) }
   let result = codex_actor_loop_on(io, account, state, first, run, on_log~)
   // (its connection lost as it was let go: its turns go on in it for the next process all the same)

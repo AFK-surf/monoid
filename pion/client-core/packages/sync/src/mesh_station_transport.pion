@@ -571,15 +571,16 @@ fn MeshStationTransport::note_ordinary_lock_refusal(self : MeshStationTransport,
       }
       // Linear refusals may omit the bound person's log and only moved refusals carry `left`.
       let approved_behind = policy.approved && (!policy.moved || base_codec::json_get(adm.raw, "left").is_some())
-      let retry_at = if (policy.live || approved_behind) && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
+      let retry_at = if (policy.live || policy.off || approved_behind) && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
         self.ordinary_lock_tries += 1
         Some(self.sh.rt.now() + 3000L * self.ordinary_lock_tries.to_int64())
       } else {
         None
       }
       // A moved lock's roster can advance on another member's log without any push this device can read.
+      // Safe mode turned off is the lock's last word here: nothing more of it moves to wake a parked stream.
       // Let the event stream use its normal reconnect backoff once fast catch-up is exhausted.
-      self.ordinary_lock_refusal = if policy.moved && different_lock_at.is_none() && retry_at.is_none() {
+      self.ordinary_lock_refusal = if (policy.moved || policy.off) && different_lock_at.is_none() && retry_at.is_none() {
         None
       } else {
         Some(OrdinaryLockRefusal::{ error: e, retry_at, different_lock_at })
@@ -642,37 +643,7 @@ fn MeshStationTransport::events_dial_k(
     match result {
       // (a catch-up retry still due is waited out by the stream before it opens again, `wait_ordinary_lock_k`: never
       // within this opening, whose span and `STREAM_IDLE_MS` it would outlast)
-      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) => {
-        let origin = match self.config.get_lock_carry {
-          Some(carry) => (carry()).cloud_origin
-          None => ""
-        }
-        k(effect::Exit::Failed(lock_link_other(name, origin)))
-      }
-      effect::Exit::Failed(err) if effect_error_text(err).starts_with("lock_unconfirmed:") => {
-        let has_coded = match station_mesh_refusal_json(err) {
-          Some(said) => match valid_error_code(said) {
-            Some(coded) if !is_no_route_code(coded) => true
-            _ => false
-          }
-          None => false
-        }
-        if has_coded {
-          k(result)
-        } else {
-          let context = match self.config.get_lock_carry {
-            Some(carry) => (carry()).refusal_context
-            None => None
-          }
-          match context {
-            Some(words) => {
-              let (name, code, own) = words()
-              k(effect::Exit::Failed(lock_link_unconfirmed(name, code, own)))
-            }
-            None => k(result)
-          }
-        }
-      }
+      effect::Exit::Failed(err) => k(effect::Exit::Failed(self.stream_refusal(err)))
       _ => k(result)
     }
   }, traceparent=traceparent, trace_fence=trace, said=said, asker=asker)

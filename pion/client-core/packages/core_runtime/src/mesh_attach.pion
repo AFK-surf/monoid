@@ -487,7 +487,7 @@ fn runtime_attach_mesh_station(
     }),
     event_stream=Some(record_station_events(endpoint.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
-    mesh_lock_wait_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.wait_ordinary_lock_k(k) }),
+    mesh_lock_wait_k=Some(fn(refused : (effect::EffectError, Option[Int]) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.wait_ordinary_lock_k(refused, k) }),
     hub_alive=Some(fn() -> Bool { endpoint.hub_alive() }),
     hub_established=Some(fn() -> Unit { endpoint.note_events_established() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {

@@ -95,8 +95,10 @@ fn cl_runner(c : ClRig) -> Int {
   }
 }
 
-// Three chats on one app-server: "alpha" given and not answered, "long" at work, "delta" with its thread not open yet.
-// Then the runner is stopped and "long" is told more than a socket holds, which fails.
+// Three chats on one app-server: "alpha" given and not answered, "long" at work and told more that it did not say it
+// read, "delta" with its thread not open yet. Then the runner is stopped and "long" is told more than a socket holds,
+// which fails. Its app-server ended, "alpha" goes on by itself, told to read the chat, "delta" begins again, and "long"
+// is left for a person: by itself, it would be told again what it may have read.
 fn suite_codex_link_lost_live(w : World) -> Unit {
   if station_sys::os_name() == "win32" { return }
   match station_sys::env_get("STILLFAIL_RUNNER") {
@@ -136,8 +138,11 @@ fn suite_codex_link_lost_live(w : World) -> Unit {
     let others : Array[String] = []
     for p in cl_given(c, "") { if p != first[0] { others.push(p) } }
     let went = cl_given(c, "delta: count")
-    rig_assert(went.length() == 1 && others.length() == 1 && others[0] == went[0], "only delta, never given, is tried again: " + others.length().to_string())
-    te_said_are(rig, alpha_t, ["station.notice.startUnanswered"], "alpha is left for a person")
+    let on_alone = cl_given(c, "read the chat first")
+    rig_assert(went.length() == 1 && went[0] != first[0], "delta, never given, begins again: " + went.join(","))
+    rig_assert(on_alone.length() == 1 && on_alone[0] != first[0], "alpha goes on, told to read the chat: " + on_alone.join(","))
+    rig_assert(others.length() == 2, "nothing else is given by itself: " + others.length().to_string())
+    te_said_are(rig, alpha_t, ["station.notice.networkRetrying", "station.notice.noResult"], "alpha goes on by itself (this Codex then says nothing)")
     te_said_are(rig, long_t, ["station.notice.startUnanswered"], "long is left for a person")
     rig_assert(ended, "the runner that took no more was ended")
     // (a person says more, and what waited goes with it)

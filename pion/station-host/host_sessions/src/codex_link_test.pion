@@ -175,11 +175,11 @@ fn clk_more(inbox : host_runtime::Mailbox[String]) -> Unit {
   debug_assert(inbox.send(big.to_string()), "more said")
 }
 
-test "link: a runner that takes no input is ended, and the turn at work on it is left for a person" (w : World) {
+test "link: a runner that takes no input is ended, and the turn at work on it goes on by itself" (w : World) {
   let r = match clk_runner(w, "codex-late") { Some(r) => r; None => return }
   r.signal(CLK_STOP)
   let got = clk_hosted(w, r, fn(_ : AccountRunner, inbox : host_runtime::Mailbox[String]) -> Unit { clk_more(inbox) })
-  debug_assert(got.end is Some((_, TurnFailKind::Unanswered)), "never given again by itself")
+  debug_assert(got.end is Some((_, TurnFailKind::Network)), "nothing is left at work beside it")
   debug_assert(got.handed.length() == 0 && !r.alive(), "its runner ended")
   debug_assert(station_sys::stat_raw_err(r.runners + "/" + r.id + ".json").is_err(), "its files gone")
   r.over()
@@ -193,10 +193,11 @@ test "link: a runner another process is not proved to be is not signalled" (w : 
   let write = fn(s : String) -> Unit { debug_assert(station_sys::write_file_atomic(path, s.to_bytes()), "written") }
   // (its pid used again since: that process began at another time)
   write(info.replace("\"startedAt\":" + at.to_string(), "\"startedAt\":" + (at - 60000L).to_string()))
-  debug_assert(end_runner_by_pid(r.runners, r.id, r.ready.runner).is_err() && r.alive(), "one that began at another time")
+  debug_assert(old_app_server_gone(r.runners, r.id, r.ready.runner, true).is_err() && r.alive(), "one that began at another time")
   write(info)
-  debug_assert(end_runner_by_pid(r.runners, r.id, host_shim::pid()).is_err() && r.alive(), "one of another pid")
-  debug_assert(end_runner_by_pid(r.runners, r.id, r.ready.runner).is_ok() && !r.alive(), "itself")
+  debug_assert(old_app_server_gone(r.runners, r.id, host_shim::pid(), true).is_err() && r.alive(), "one of another pid")
+  debug_assert(old_app_server_gone(r.runners, r.id, r.ready.runner, false).is_err() && r.alive(), "one that hears its socket")
+  debug_assert(old_app_server_gone(r.runners, r.id, r.ready.runner, true).is_ok() && !r.alive(), "itself")
   r.over()
 }
 
@@ -239,44 +240,113 @@ test "link: another station taking the runner over leaves it to that station, an
   r.over()
 }
 
-test "link: only a prompt that certainly never arrived is given again" (w : World) {
-  // (the write that failed: the turn's own prompt, or what came after it)
-  for case in [("own", true, false), ("own", false, true), ("answer", true, true), ("stopped", true, true)] {
-    let (what, unsent, held) = case
+fn clk_turn(input : RunnerInput, turn_id : String) -> ThreadTurn {
+  ThreadTurn::{ request: handover_codex_request(input), turn_id, cancel_at: -1L, interrupt_sent: false, thread_id: input.resume, restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new() }
+}
+
+// What was told of the turn of `input`, in order: its words given but perhaps unread ("out"), its end's kind.
+fn clk_told(input : RunnerInput) -> (Array[String], String) {
+  let told : Array[String] = []
+  let mut why = ""
+  for q in rdl_drain_requests(input.sessions) {
+    match q {
+      WordsOut(_, _) => told.push("out")
+      Written(_, _) => told.push("given")
+      Ended(_, _, e, k) => {
+        why = e.unwrap_or("")
+        told.push(match k { Network => "network"; Unanswered => "unanswered"; _ => "other" })
+      }
+      _ => ()
+    }
+  }
+  (told, why)
+}
+
+test "link: a prompt whose write failed is given again only where it certainly never arrived" (w : World) {
+  // (the write that failed: the turn's own prompt, or what came after it; nothing says that its app-server is gone)
+  for case in [("own", true, "network"), ("own", false, "out,unanswered"), ("answer", true, "out,unanswered"), ("stopped", true, "out,other")] {
+    let (what, unsent, want) = case
     let account = arh_account()
     let a = warm_input("thr-a")
     let state = arh_codex_state(a)
     state.next_id = 9
-    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: a.resume, restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new() }
+    let turn = clk_turn(a, "")
     state.turns.set(a.key, turn)
     if what == "stopped" { host_runtime::cancel(a.stop) }
     let link = unheard_link(w)
-    let heard = CodexLink::new(state)
+    let heard = CodexLink::{ lost: false, closed: false }
     let io = heard.over(AgentIo::{
-      write: fn(_ : String) -> Result[Unit, String] { link.broke = Some(RunnerBreak::{ unsent, cut: true, late: false }); Err("gone") },
+      write: fn(_ : String) -> Result[Unit, String] {
+        let broke = RunnerBreak::{ unsent, cut: true, late: false }
+        link.broke = Some(broke)
+        Err(broke.error())
+      },
       read: fn() -> Result[AgentOutput, String] { Ok(Idle) },
       consumed: fn(_ : Int64) -> Unit { () },
       pid: 0,
-    }, link, state)
+    }, link)
     if what == "own" {
       debug_assert(codex_send(io.write, state, "turn/start", base_codec::json_obj([]), Answer::Started(turn)).is_err(), "its prompt fails")
     } else {
       state.pending.set(8, Answer::Started(turn))
       debug_assert((io.write)("{\"id\":3}\n").is_err(), "an answer to Codex fails")
     }
+    debug_assert(heard.lost, what + ": its connection is lost")
     let result = codex_link_lost(w, account, state, CodexRun::none(), link, heard, "", Err("gone"))
     codex_actor_cleanup(account, state, result~)
-    let mut given = false
-    let mut kind = TurnFailKind::Other
-    let mut why = ""
-    for q in rdl_drain_requests(a.sessions) {
-      match q { Written(_, _) => given = true; Ended(_, _, e, k) => { kind = k; why = e.unwrap_or("") }; _ => () }
-    }
-    debug_assert(given == held, what + ": told as given or not")
+    let (told, why) = clk_told(a)
+    debug_assert(told.join(",") == want, what + " " + unsent.to_string() + ": " + told.join(","))
     if what == "stopped" { debug_assert(why == "agent stopped", "a stopped turn is stopped") }
-    else if held { debug_assert(kind is TurnFailKind::Unanswered, what + ": left for a person") }
-    else { debug_assert(kind is TurnFailKind::Network, what + ": begins again, by its kind") }
     link.reactor.close(w)
   }
   debug_assert(codex_not_started(CODEX_LINK_LOST, false).1 is TurnFailKind::Network, "one not ready yet begins again too")
+}
+
+test "link: turns go on by themselves once their app-server is known to be gone, and only then" (w : World) {
+  // (its runner takes nothing and is ended; it was killed; it takes nothing and is not proved to be itself)
+  for how in ["late", "killed", "unproved"] {
+    let r = match clk_runner(w, "codex-gone-" + how) { Some(r) => r; None => return }
+    let account = AccountRunner::{ ..arh_account(), id: r.id }
+    let asked = warm_input("thr-asked")
+    let state = arh_codex_state(asked)
+    let link = match runner_link(w, r.ready.socket, r.ready.runner, account.stop) { Ok(l) => l; Err(e) => panic(e) }
+    let heard = CodexLink::{ lost: false, closed: false }
+    let io = heard.over(link_io(w, link), link)
+    // One whose prompt was not answered, one at work, one at work told more that it did not say it read.
+    let working = RunnerInput::{ ..warm_input("thr-working"), key: "chat:working", turn: "t-2" }
+    let steered = RunnerInput::{ ..warm_input("thr-steered"), key: "chat:steered", turn: "t-3" }
+    let told_more = clk_turn(steered, "tu-3")
+    for t in [clk_turn(asked, ""), clk_turn(working, "tu-2"), told_more] { state.turns.set(t.request.input.key, t) }
+    debug_assert(codex_send(io.write, state, "turn/start", base_codec::json_obj([]), Answer::Started(state.turns[asked.key])).is_ok(), "its prompt goes")
+    state.pending.set(700, Answer::Accepted(told_more, "more", 1))
+    if how == "killed" {
+      r.signal(station_sys::SIG_KILL)
+      while !heard.closed { debug_assert((io.read)().is_ok(), "read to its end") }
+    } else {
+      if how == "unproved" {
+        let path = r.runners + "/" + r.id + ".json"
+        let info = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("its metadata") }
+        debug_assert(station_sys::write_file_atomic(path, info.replace("\"startedAt\":", "\"startedAt\":1").to_bytes()), "written")
+      }
+      r.signal(CLK_STOP)
+      let big = StringBuilder::new()
+      for _ in 0..<200000 { big.write_string("words ") }
+      debug_assert((io.write)(big.to_string() + "\n").is_err(), "it takes no more")
+    }
+    let result = codex_link_lost(w, account, state, CodexRun::none(), link, heard, r.runners, Err("gone"))
+    codex_actor_cleanup(account, state, result~)
+    let end = if how == "unproved" { "unanswered" } else { "network" }
+    debug_assert(r.alive() == (how == "unproved"), how + ": its runner")
+    // (its words told as out before its end: a turn whose words are not is given them again)
+    debug_assert(clk_told(asked).0.join(",") == "out," + end, how + ": its prompt is never given again")
+    debug_assert(clk_told(working).0.join(",") == end, how + ": the turn at work")
+    debug_assert(clk_told(steered).0.join(",") == "unanswered", how + ": what it may have read is not said again by itself")
+    let _ = link.close(w)
+    if how == "unproved" {
+      let path = r.runners + "/" + r.id + ".json"
+      let info = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("its metadata") }
+      debug_assert(station_sys::write_file_atomic(path, info.replace("\"startedAt\":1", "\"startedAt\":").to_bytes()), "put back")
+    }
+    r.over()
+  }
 }

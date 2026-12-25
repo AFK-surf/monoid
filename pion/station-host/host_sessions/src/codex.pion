@@ -205,6 +205,7 @@ enum Answer {
   StillThere(ThreadTurn, Int64)
   LateOpen(String)
   LateStart(String)
+  Probe
 }
 
 struct CodexState {
@@ -223,7 +224,10 @@ fn codex_send(write : (String) -> Result[Unit,String], state : CodexState, metho
   let id = state.next_id
   state.next_id = id+1
   state.pending.set(id,answer)
-  write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
+  let sent = write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
+  // (words that never arrived are not out: codex_patience.pion `codex_words_out`; those that may have are waited on still)
+  if sent is Err(why) && why != RUNNER_MAY_HAVE_IT && (answer is Started(_) || answer is Steer(_, _, _, _)) { let _ = state.pending.remove(id) }
+  sent
 }
 
 fn codex_station_tools_failed(frame : base_codec::Json) -> Bool {
@@ -298,7 +302,7 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
       if t.request.input.turn == input.turn {
         match codex_late_answer(state.pending[id]) { Some(late) => state.pending.set(id,late); None => { let _ = state.pending.remove(id) } }
       }
-      Let(_) | Renew | RateLimits(_, _) | LateOpen(_) | LateStart(_) => ()
+      Let(_) | Renew | RateLimits(_, _) | LateOpen(_) | LateStart(_) | Probe => ()
     }
   }
   let _ = state.turns.remove(input.key)
@@ -535,7 +539,7 @@ fn codex_dispatch_single_frame_for_turn(
 }
 
 fn codex_opened(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Result[Unit,String] {
-  if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+  if host_runtime::cancelled(turn.request.stop) { codex_stopped_open(state,turn,tid); return Ok(()) }
   let input = turn.request.input
   if rollout_path != "" && input.profile_home != "" {
     let _ = host_upkeep::remember_codex_rollout(input.profile_home,tid,rollout_path)
@@ -580,7 +584,7 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
     return codex_opened(write,state,turn,tid,rollout_path,now_ms~)
     StillThere(turn, heard) => codex_still_there(state,turn,heard,frame)
     LateOpen(tid) => if tid != "" { return codex_write_untracked(write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(tid))])) }
-    LateStart(_) => ()
+    LateStart(_) | Probe => ()
     Open(turn) | OpenRetried(turn) | Release(turn) | ReleaseForTools(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
   }
   Ok(())
@@ -678,6 +682,7 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
     StillThere(turn, heard) => { codex_still_there(state,turn,heard,frame); Ok(()) }
     LateOpen(_) => codex_late_open(write,state,frame)
     LateStart(tid) => { codex_late_start(state,tid,frame); Ok(()) }
+    Probe => Ok(())
   }
 }
 
@@ -723,6 +728,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       on_log(codex_waited_out(state.profile, "initialize", "", clock.at - began))
       return Err(CODEX_LET_GO)
     }
+    if codex_hung(state, on_log) { return Err(CODEX_LET_GO) }
     // (one taken up as being replaced, or drained after profile settings changed: ended once its active turns are done)
     // (a turn given it before it was drained is still run here)
     let leaving = run.stale || account.draining.load() != 0
@@ -803,6 +809,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       if codex_wait_over(io.write,state,turn,on_log)? {
         // (nobody else is on it: another app-server answers better than one this quiet)
         if state.turns.length() == 0 { return Err(CODEX_LET_GO) }
+        codex_probe(io.write,state)?
         continue
       }
       // Only an inherited switch waits for turn/started before cancelling. A person's stop
@@ -837,10 +844,12 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         on_log(codex_diag_format_ended(state.profile, turn, if stopping { "aborted" } else { "failed" }, now_turn))
         codex_leave(state, turn, if stopping { None } else { gave_up })
         if state.turns.length() == 0 { return Err("Codex did not acknowledge cancellation") }
+        codex_probe(io.write,state)?
       }
     }
     match (io.read)() {
       Ok(Out(bytes)) => {
+        state.waits.probe_at = -1L
         let at = (run.at)()
         let (lines, taken) = scanner.push(bytes)
         for line in lines {
@@ -925,10 +934,12 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   }
   for key in state.turns.keys() {
     match state.turns.get(key) {
-      Some(t) => if host_runtime::cancelled(t.request.stop) {
-        codex_finish(state, t, Some("agent stopped"))
-      } else {
-        codex_finish(state, t, Some(why), fail_kind=exit_kind)
+      Some(t) => {
+        codex_words_out(state, t)
+        if host_runtime::cancelled(t.request.stop) { codex_finish(state, t, Some("agent stopped")) }
+        // (at work as it was let go of: ended with it, as one that exited)
+        else if exit_kind is TurnFailKind::OpenTimeout && t.wait.asked >= 0L { codex_finish(state, t, Some("exited: " + CODEX_LET_GO), fail_kind=TurnFailKind::Exited) }
+        else { codex_finish(state, t, Some(why), fail_kind=exit_kind) }
       }
       None => ()
     }

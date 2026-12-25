@@ -293,9 +293,9 @@ pub fn ClientCore::answer_chat_topic(
   if !page_read { deps.reading = None }
   // (the workspace's record read once while the page is made and shaped, `workspace_doc`)
   let answer_from = self.spent_begin()
-  let out = self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
-    self.answer_chat_topic_made(id, topic, host, for_sub, attend_session, read_parent, raw_md_bus, page_read)
-  })
+  let made = fn() -> Option[protocol::CoreEvent] { self.answer_chat_topic_made(id, topic, host, for_sub, attend_session, read_parent, raw_md_bus, page_read) }
+  let out = self.workspace_docs_while(made)
+  if for_sub && out is Some(protocol::CoreEvent::Err(_, _)) { self.letter_count_failed(id) }
   deps.reading = outer
   self.spent_end("chat.answer", answer_from)
   out
@@ -584,7 +584,7 @@ fn ClientCore::answer_chat_view(
       let carded = if page_read { shown } else { self.with_password_cards(self.with_vault_cards(shown, final_st), final_st) }
       self.spent_end("chat.cards", cards_from)
       let share_from = self.spent_begin()
-      let shared = if page_read { carded } else { self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang, held=Some(held)), final_st, eff_th, host.lang, overview=part, held=Some(held)) }
+      let shared = if page_read { carded } else { self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang, held=Some(held)), final_st, eff_th, host.lang, overview=part, held=Some(held), sub=if projection.for_sub { Some(id) } else { None }) }
       // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
       let asked_by = if th_opt.is_none() { sess_opt } else { None }
       let attend_sess = match attend_session {

@@ -81,10 +81,22 @@ fn runner_ack(out_from : Int64, taken : Int64, err : Int64, keep~ : Int64 = -1L)
   match ack { Obj(fields) if keep >= 0L => { base_codec::json_obj_set(fields,"keep",base_codec::json_int64(keep)); base_codec::json_stringify(base_codec::json_obj(fields))+"\n" }; _ => base_codec::json_stringify(ack)+"\n" }
 }
 
+// What a write that failed says where its line may have arrived all the same (`RunnerBreak.unsent` is false): the one
+// place that tells. Any other failure means that it certainly did not. (In the words of the other, which is read as a
+// connection lost: failover_notices.pion)
+let RUNNER_MAY_HAVE_IT : String = "runner connection closed, its last line perhaps taken"
+
+fn RunnerBreak::error(self : RunnerBreak) -> String {
+  if self.unsent { "runner connection closed" } else { RUNNER_MAY_HAVE_IT }
+}
+
 fn RunnerSocket::send(self : RunnerSocket, line : String) -> Result[Unit,String] {
   let cut = match self.broke { Some(b) => b.cut; None => false }
   self.broke = runner_sent(self.fd,line,cut)
-  if self.broke.is_some() { Err("runner connection closed") } else { Ok(()) }
+  match self.broke {
+    Some(b) => Err(b.error())
+    None => Ok(())
+  }
 }
 
 // `line` written after what went before it, `cut` short or not: how it failed, None where it went.

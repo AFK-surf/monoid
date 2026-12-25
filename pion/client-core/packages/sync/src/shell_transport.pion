@@ -319,6 +319,8 @@ pub fn carry_bytes_limit() -> Int {
 struct MeshLockRetry {
   root : String
   live : Bool
+  /// Safe mode is off by the lock held and verified here: no device is refused for it once the station has heard.
+  off : Bool
   moved : Bool
   approved : Bool
 }
@@ -397,7 +399,7 @@ fn mesh_entry_time(entry : form::Json) -> Double {
 fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : LockWas) -> MeshLockRetry {
   let root = match held.head {
     Some(h) => h.genesis
-    None => return MeshLockRetry::{ root: "", live: false, moved: false, approved: false }
+    None => return MeshLockRetry::{ root: "", live: false, off: false, moved: false, approved: false }
   }
   let sub = self.membership.effective_sub()
   let live = match self.held_effective_lock(ws) {
@@ -414,7 +416,11 @@ fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : Loc
     Some(reads) => reads.approved_root == Some(root) && self.lock_uses_person_approval(ws)
     None => false
   }
-  MeshLockRetry::{ root, live, moved: held.moved, approved }
+  let off = match self.held_effective_lock(ws) {
+    Some(e) => if e.moved { e.on == "off" } else { held.off }
+    None => held.off
+  }
+  MeshLockRetry::{ root, live, off, moved: held.moved, approved }
 }
 
 /// Build a fresh lock carry for the station hello; its person's own chain is independent of the workspace's approval.
