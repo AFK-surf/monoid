@@ -207,7 +207,7 @@ let MEET_CONCURRENCY : Int = 8
 
 enum RigBridgeWork {
   Heal(host_devices::DevicesService, String)
-  Forward(String, Channel[Result[String, String]])
+  Forward(String, Channel[Result[String, host_devices::RigRpcError]])
 }
 
 fn spawn_rig_bridge_work(s : Scope, plane : host_mesh::PlaneInbox, permits : Channel[Unit], ws : String, rig_id : String, work : RigBridgeWork) -> Unit {
@@ -227,9 +227,10 @@ fn spawn_rig_bridge_work(s : Scope, plane : host_mesh::PlaneInbox, permits : Cha
           Some(Str(m)) if m == "rig.describe" || m == "rig.proof" || m == "rig.log" => host_mesh::RIG_ASK_TIMEOUT_MS
           _ => 15000L
         }
-        let res = match plane.ask_rig(Some(ws), rig_id, req_j, timeout_ms=timeout_ms) {
+        let rep = plane.ask_rig_reply(Some(ws), rig_id, req_j, timeout_ms=timeout_ms)
+        let res = match rep.result {
           Ok(ans) => Ok(ans.result)
-          Err(e) => Err(e)
+          Err(e) => Err(host_devices::RigRpcError::{ message: e, refused: rep.refused })
         }
         let _ = permits.send(())
         let _ = reply.send(res)
@@ -263,6 +264,15 @@ fn spawn_rig_host_bridge(
   plane.set_rig_unsent(devices.rig_unsent())
   let dev_bring = devices.clone()
   spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_unsent", fn() -> Unit { carry_rig_notes(move dev_bring, plane) }) })
+  let roster_latch = host_mesh::RosterLatch::new()
+  let _ = plane.watch_rosters_latch(roster_latch)
+  let dev_roster = devices.clone()
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_outbox_roster", fn() -> Unit {
+    let dev = move dev_roster
+    while roster_latch.wait() {
+      dev.kick_all_rig_outbox_peers()
+    }
+  }) })
   let permits : Channel[Unit] = Channel::new(MEET_CONCURRENCY)
   for _i in 0..<MEET_CONCURRENCY { let _ = permits.send(()) }
   let dev_heal = devices.clone()
@@ -270,7 +280,7 @@ fn spawn_rig_host_bridge(
     let dev = move dev_heal
     while true {
       match ch.recv() {
-        None => break
+        None => { roster_latch.close(); break }
         Some(host_devices::RigHostOp::PersistPendingLock(ws, hash, reply)) => {
           let _ = reply.send(plane.persist_rig_pending_lock(ws, hash))
         }

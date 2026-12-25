@@ -854,6 +854,8 @@ export const RigsLive = Layer.effectDiscard(
       assertParentPeer(peer, ws, childSession, true);
       const reqId = typeof request?.request === "string" && request.request !== "" ? request.request : null;
       const rigId = typeof request?.rig === "string" && request.rig !== "" ? request.rig : null;
+      if (reqId !== null && reqId.length > 128) throw new PeerRefused("invalid request id");
+      if (rigId !== null && rigId.length > 128) throw new PeerRefused("invalid rig id");
       if (reqId !== null) {
         const one = requests.releaseById(childSession, reqId);
         if (one === null && rigId !== null) {

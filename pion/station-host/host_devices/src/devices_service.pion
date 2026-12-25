@@ -86,6 +86,22 @@ pub fn DevicesService::kick_rig_outbox_peer(self : DevicesService, ws : String, 
   }
 }
 
+/// Immediately trigger delivery for every peer currently tracked in `rig_outbox_peers` (e.g. on roster reconnect).
+pub fn DevicesService::kick_all_rig_outbox_peers(self : DevicesService) -> Unit {
+  let pairs : Array[(String, String)] = []
+  self.rig_outbox_peers.with_lock(fn(m) {
+    for k in m.keys() {
+      let idx = k.index_of("\u{0000}")
+      if idx > 0 && idx + 1 < k.length() {
+        pairs.push((own_str(k.slice(0, idx)), own_str(k.slice(idx + 1, k.length()))))
+      }
+    }
+  })
+  for pair in pairs {
+    let _ = self.mailbox.send(DeviceCommand::RigHeard(pair.0, pair.1, ""))
+  }
+}
+
 pub fn DevicesService::stop(self : DevicesService) -> Unit {
   host_runtime::cancel(self.token)
   self.mailbox.stop()

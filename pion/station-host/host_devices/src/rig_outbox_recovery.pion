@@ -28,6 +28,12 @@ pub fn is_transient_rig_rpc_err(msg : String) -> Bool {
   lc.contains("did not answer")
 }
 
+/// Only a genuine peer refusal whose error is not a transient startup/waiting refusal drops a queued outbox row
+/// (1:1 with Node `carry.ts:264`: `!(error instanceof PeerRefused) || isTransientRigRefusal(error.message)`).
+pub fn is_permanent_rig_rpc_refusal(err : RigRpcError) -> Bool {
+  err.refused && !is_transient_rig_rpc_err(err.message)
+}
+
 fn rig_outbox_queue(db : sqlite_ffi::Db, ws : String, rig : String, kind : String, body_json : String) -> Bool {
   ensure_rig_outbox_schema(db)
   if kind == "settings" || kind == "added" {

@@ -155,6 +155,7 @@ export function isTransientRigRefusal(message: string): boolean {
     || message === "station is starting"
     || message === "station busy"
     || message === "station stopping"
+    || message === "devices unavailable"
     || message === "this rig is stopping: ask again once it is back"
     || message === "the rig is starting";
 }

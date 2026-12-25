@@ -24,7 +24,7 @@ test "record_released_tombstone hides from active queries and makes delayed adop
       Ok(now_s + 3600L)
     },
     unreached: fn(_r : RigRequest) -> Unit {},
-    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {},
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_s : String, msg : String) -> Unit { notified.push(msg) },
     told: fn(r : RigRequest) -> Unit { told_rows.push(r.id) },
   })

@@ -105,7 +105,7 @@ pub struct RequestsDeps {
   pub bring : (RigRequest) -> Result[Int64, BringError]
   /// A grant approved did not reach its rig this time: it is brought again later (`RigRetries`).
   pub unreached : (RigRequest) -> Unit
-  pub release_remote : (RigRequest, Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit
+  pub release_remote : (RigRequest, Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool
   pub notify : (String, String) -> Unit
   pub told : (RigRequest) -> Unit
 }
@@ -640,7 +640,9 @@ pub fn RigRequests::revoke(
   if b.sub != sub || b.ws != r.ws || b.rig != r.rig || b.request != r.id {
     return Some("signed for something else than this grant")
   }
-  self.end_req(r, rig_ended("revoked"), false, true, Some((s, signed_val, chain)))
+  if !self.end_req(r, rig_ended("revoked"), false, true, Some((s, signed_val, chain))) {
+    return Some("failed to persist rig_outbox item")
+  }
   None
 }
 
@@ -684,8 +686,9 @@ pub fn RigRequests::release(
       }
     }
     if rig_ok && dev_ok && station_common::opt_str_eq(r.target_station, target_station) && self.live(r) {
-      self.end_req(r, rig_ended("released"), tell, false, None)
-      ended.push(r)
+      if self.end_req(r, rig_ended("released"), tell, false, None) {
+        ended.push(r)
+      }
     }
     i = i + 1
   }
@@ -702,11 +705,19 @@ pub fn RigRequests::release_by_id(
 ) -> Option[RigRequest] {
   match self.get(id) {
     Some(r) if r.session == session && station_common::opt_str_eq(r.target_station, target_station) && self.live(r) => {
-      self.end_req(r, rig_ended("released"), tell, false, None)
-      Some(r)
+      if self.end_req(r, rig_ended("released"), tell, false, None) {
+        Some(r)
+      } else {
+        None
+      }
     }
     _ => None
   }
+}
+
+///| Remove an in-memory record (used to roll back an unpersisted tombstone on SQLite write failure).
+pub fn RigRequests::remove_record(self : RigRequests, id : String) -> Unit {
+  let _ = self.records.remove(id)
 }
 
 ///| Record a released tombstone when `rig.delegate.release` arrives before `rig.delegate.grant`
@@ -761,8 +772,9 @@ pub fn RigRequests::on_session_archived(self : RigRequests, session : String) ->
     if r.target_station is None {
       match r.status {
         RequestStatus::Pending | RequestStatus::Granted => {
-          self.end_req(r, rig_ended("archived"), true, false, None)
-          ended.push(r)
+          if self.end_req(r, rig_ended("archived"), true, false, None) {
+            ended.push(r)
+          }
         }
         _ => ()
       }
@@ -773,8 +785,9 @@ pub fn RigRequests::on_session_archived(self : RigRequests, session : String) ->
   for j in 0..<all.length() {
     let r = all[j]
     if r.status is RequestStatus::Pending && r.card_session == Some(session) {
-      self.end_req(r, rig_ended("archived"), false, false, None)
-      ended.push(r)
+      if self.end_req(r, rig_ended("archived"), false, false, None) {
+        ended.push(r)
+      }
     }
   }
   ended
@@ -787,21 +800,24 @@ fn RigRequests::end_req(
   tell : Bool,
   notify : Bool,
   revoke : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])],
-) -> Unit {
+) -> Bool {
   let was_pending = match r.status {
     RequestStatus::Pending => true
     RequestStatus::Granted => false
-    _ => return
+    _ => return false
   }
-  r.why = Some(why)
   let has_revoke = match revoke {
     Some(_) => true
     None => false
   }
   if !was_pending && (tell || has_revoke) {
-    (self.deps.release_remote)(r, revoke)
+    if !(self.deps.release_remote)(r, revoke) {
+      return false
+    }
   }
+  r.why = Some(why)
   self.settle(r, if was_pending { RequestStatus::Denied } else { RequestStatus::Ended }, notify)
+  true
 }
 
 ///| The rig reported this grant ended (idle/fixed expiry, revoked, or no longer listed in `rig.describe`).
@@ -809,7 +825,7 @@ pub fn RigRequests::ended_there(self : RigRequests, id : String, why : String) -
   match self.get(id) {
     Some(r) if r.status is RequestStatus::Granted => {
       let reason_key = if why != "" { why } else { "over" }
-      self.end_req(r, rig_ended(reason_key), false, true, None)
+      let _ = self.end_req(r, rig_ended(reason_key), false, true, None)
     }
     _ => ()
   }

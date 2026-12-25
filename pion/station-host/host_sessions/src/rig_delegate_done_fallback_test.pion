@@ -209,6 +209,25 @@ test "station_use done for cross-station child: unreachable queues delegate.rele
     let ob2 = g2f_outbox_rows(db_path, "ws-g2", G2F_CHILD)
     debug_assert(ob2.length() == 2 && ob2[1].0 == "delegate.release" && ob2[1].1.contains("\"session\":\"child-s\""), "queued raw delegate.release")
 
+    // 4. Already-expired / missing row (released == 0) + child unreachable -> must NOT claim "Queued handback in the background".
+    let (res_zero, asks_zero) = g2f_run_done(
+      s,
+      svc,
+      plane,
+      roster_raw,
+      [("rq-g2f-already-expired", G2F_RIG, "granted")].to_imm(),
+      fn(reply) {
+        reply.tell_unreached("peer offline")
+      },
+    )
+    debug_assert(asks_zero == 1, "asked child once for stale row")
+    let zero_txt = base_codec::json_stringify(res_zero)
+    debug_assert(
+      !zero_txt.contains("Queued handback in the background") && zero_txt.contains("holds no grant"),
+      "released==0 must not falsely report queued handback: " + zero_txt,
+    )
+    debug_assert(g2f_outbox_rows(db_path, "ws-g2", G2F_CHILD).length() == 2, "released==0 must not append outbox row")
+
     svc.stop()
   })
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)

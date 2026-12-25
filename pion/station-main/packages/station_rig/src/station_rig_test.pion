@@ -3188,9 +3188,10 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
       }
     },
     unreached: fn(r : RigRequest) -> Unit { unreached.push(r.id) },
-    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
+    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool {
       let is_rev = match rev { Some(_) => true; None => false }
       released.push((r.id, is_rev))
+      true
     },
     notify: fn(_s : String, text : String) -> Unit { notified.push(text) },
     told: fn(_r : RigRequest) -> Unit {},
@@ -3463,7 +3464,7 @@ test "delegated child chat request: same-station, cross-station target_station, 
     next_id: fn() -> String { seq[0] = seq[0] + 1; "rq_del_" + seq[0].to_string() },
     bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Ok(now_s + 3600L) },
     unreached: fn(_r : RigRequest) -> Unit {},
-    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {},
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(s : String, msg : String) -> Unit { notified.push((s, msg)) },
     told: fn(_r : RigRequest) -> Unit {},
   })

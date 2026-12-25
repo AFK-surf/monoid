@@ -239,8 +239,10 @@ fn handle_rig_delegate_peer_rpc(
     Ok(_) => ()
   }
   let rig_s = field(request, "rig").trim()
+  if rig_s.length() > 128 { req.answer(Err("invalid rig id")); return true }
   let rig_opt : Option[String] = if rig_s == "" { None } else { Some(rig_s) }
   let req_s = field(request, "request").trim()
+  if req_s.length() > 128 { req.answer(Err("invalid request id")); return true }
   let req_opt : Option[String] = if req_s == "" { None } else { Some(req_s) }
   let job = RigDelegateJob::{
     kind: "release",
@@ -360,7 +362,13 @@ fn run_delegated_station_use_worker(
               }
             }
             match svc.release_station_use_delegated_mcp_json(child_session, Some(r_rig), dev_opt, Some(rs), request_id_opt=Some(rid), tell=true) {
-              Ok(_) => queued.push(named + " (" + rid + ")")
+              Ok(body) => {
+                let n = match base_codec::json_parse(body) {
+                  Ok(j) => match base_codec::json_get(j, "released") { Some(Num(v, _)) => v.to_int(); _ => 0 }
+                  Err(_) => 0
+                }
+                if n > 0 { queued.push(named + " (" + rid + ")") }
+              }
               Err(e) => return text_result("could not queue handback for grant " + rid + ": " + e, true)
             }
           }

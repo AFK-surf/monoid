@@ -20,7 +20,7 @@ fn spawn_rig_work(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], bri
           ("workspace", base_codec::json_str(ws)),
         ]) {
           Ok(desc) => Ok(base_codec::json_stringify(desc))
-          Err(e) => Err(e)
+          Err(e) => Err(e.message)
         }
         let _ = mailbox.send(DeviceCommand::RigDescribeDone(ws, rig, res))
       }

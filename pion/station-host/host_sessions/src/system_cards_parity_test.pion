@@ -76,7 +76,7 @@ test "parity(rig-card-deadline): RigRequests::expire_due denies unattended reque
     next_id: fn() -> String { seq[0] = seq[0] + 1; "r" + seq[0].to_string() },
     bring: fn(_ : station_rig::RigRequest) -> Result[Int64, station_rig::BringError] { Err(station_rig::BringError::Unavailable("away")) },
     unreached: fn(_ : station_rig::RigRequest) -> Unit { () },
-    release_remote: fn(_ : station_rig::RigRequest, _ : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    release_remote: fn(_ : station_rig::RigRequest, _ : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_ : String, text : String) -> Unit { told.push(text) },
     told: fn(_ : station_rig::RigRequest) -> Unit { () },
   }

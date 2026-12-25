@@ -455,32 +455,32 @@ pub fn is_rig_retryable_method(method : String) -> Bool {
 // Bounded [50, 150, 300] ms handover retry for idempotent rig reads and owner-signed statements (`station/src/rigs/module.ts` `askRig`).
 // Retries strictly on typed `PeerReply.stopping == true` (explicit handover `PeerStopped`, never ordinary timeout/dial failure/busy);
 // never retries `rig.full`, `rig.join`, or `remote.start`.
-pub fn ask_rig_with_retry(
+pub fn ask_rig_reply_with_retry(
   method : String,
   ask_once : () -> PeerReply,
   sleep_ms : (Int) -> Unit,
-) -> Result[PeerAnswer, String] {
+) -> PeerReply {
   let retryable = is_rig_retryable_method(method)
   let mut attempt = 0
   while true {
     let rep = ask_once()
     match rep.result {
-      Ok(v) => return Ok(v)
-      Err(e) => {
+      Ok(_) => return rep
+      Err(_) => {
         if !retryable || !rep.stopping || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
-          return Err(e)
+          return rep
         }
         sleep_ms(RIG_HANDOVER_BACKOFF_MS[attempt])
         attempt = attempt + 1
       }
     }
   }
-  Err("unreachable")
+  PeerReply::{ token: 0L, result: Err("unreachable"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
 }
 
-pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, timeout_ms : Int64 = 75000L) -> Result[PeerAnswer, String] {
+pub fn PlaneInbox::ask_rig_reply(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, timeout_ms : Int64 = 75000L) -> PeerReply {
   let method = match base_codec::json_get(request, "method") { Some(Str(m)) => m; _ => "" }
-  ask_rig_with_retry(
+  ask_rig_reply_with_retry(
     method,
     fn() -> PeerReply { self.ask_reply(ws, peer, request, None, allow_rig=true, timeout_ms=timeout_ms) },
     fn(ms : Int) -> Unit {
@@ -488,6 +488,10 @@ pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String
       let _ = q.recv_timeout(ms.to_int64())
     },
   )
+}
+
+pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, timeout_ms : Int64 = 75000L) -> Result[PeerAnswer, String] {
+  self.ask_rig_reply(ws, peer, request, timeout_ms=timeout_ms).result
 }
 
 // The workspace's stations as the control plane lists them (peer.ts `roster`): `{workspace, stations, current}`.

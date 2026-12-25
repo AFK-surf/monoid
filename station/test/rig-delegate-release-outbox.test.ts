@@ -271,6 +271,7 @@ test("cross-station done fallback: transient error queues delegate.release while
   // Permanent refusal from child station (e.g. authorization mismatch) is NOT transient.
   const perm = new PeerRefused("this station is not the parent station of this child chat");
   assert.equal(isTransientRigRefusal(perm.message), false);
+  assert.equal(isTransientRigRefusal("devices unavailable"), true);
 
   // Untracked fallback path queues raw delegate.release without marking hasEnd.
   outbox.queue(WS, CHILD, "delegate.release", { session: "child-s", rig: RIG.id } as unknown as Json);
