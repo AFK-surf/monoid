@@ -806,13 +806,16 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
 }
 
 // The normal wait index follows the last turn and excludes cap notices.
-// Range-scan just the cap: ids, in notice order even when clocks tie.
+// Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
+// them all from a cold disk held a start for seconds. In notice order even when clocks tie.
+let RESTORE_CAP_WAITS_SQL : String =
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"WHERE t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND (t.profile=s.profile OR COALESCE(t.profile,'')='') AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
+"AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
+"ORDER BY t.started_at,t.rowid"
+
 fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], mono : Int64) -> Unit {
-  let rows = match db.all(
-    "SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM turns t JOIN sessions s ON s.key=t.session_key LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
-    "WHERE t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND (t.profile=s.profile OR COALESCE(t.profile,'')='') AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
-    "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
-    "AND t.id=(SELECT id FROM turns WHERE session_key=s.key AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY t.started_at,t.rowid", []) {
+  let rows = match db.all(RESTORE_CAP_WAITS_SQL, []) {
     Ok(xs) => xs
     Err(_) => return
   }

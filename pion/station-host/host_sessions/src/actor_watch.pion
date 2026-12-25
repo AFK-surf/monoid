@@ -90,6 +90,17 @@ let SUB_AUX_DEVICES : Int = 54
 let SUB_AUX_RIGS : Int = 55
 let SUB_AUX_SCREENS : Int = 56
 let SUB_AUX_SUMMARY : Int = 57
+let SUB_START_OPEN : Int = 60
+let SUB_START_RECOVER : Int = 61
+let SUB_START_RUNNERS : Int = 62
+let SUB_START_MCP : Int = 63
+let SUB_START_TRANSCRIPTS : Int = 64
+let SUB_START_ACCOUNTS : Int = 65
+let SUB_START_MODELS : Int = 66
+let SUB_START_TURNS : Int = 67
+let SUB_START_WAITS : Int = 68
+let SUB_START_INBOX : Int = 69
+let SUB_START_WORKERS : Int = 70
 
 // The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent, the accounts' summary).
 let PHASE_PUBLISH_FLUSH : Int = 1
@@ -104,14 +115,13 @@ let PHASE_ROUND_MODELS : Int = 9
 let PHASE_ROUND_LENT : Int = 10
 let PHASE_ROUND_QUOTAS : Int = 11
 let PHASE_BORROW_RENEW : Int = 12
-let PHASE_BORROW_HOMES : Int = 13
-let PHASE_BORROW_STATUSES : Int = 14
-let PHASE_BORROW_EVENTS : Int = 15
-let PHASE_BORROW_DRAIN : Int = 16
-let PHASE_BORROW_REPLAY : Int = 17
-let PHASE_SUMMARY_CONFIG : Int = 18
-let PHASE_SUMMARY_ACCOUNTS : Int = 19
-let PHASE_SUMMARY_WORKSPACES : Int = 20
+let PHASE_BORROW_STATUSES : Int = 13
+let PHASE_BORROW_EVENTS : Int = 14
+let PHASE_BORROW_DRAIN : Int = 15
+let PHASE_BORROW_REPLAY : Int = 16
+let PHASE_SUMMARY_CONFIG : Int = 17
+let PHASE_SUMMARY_ACCOUNTS : Int = 18
+let PHASE_SUMMARY_WORKSPACES : Int = 19
 
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
@@ -205,6 +215,18 @@ fn sub_step_name(step : Int, sub : Int) -> String {
     if sub == SUB_STOP_TAR_WAITERS { return "tar_waiters" }
     if sub == SUB_STOP_FINISH_ACTIVE { return "finish_active" }
     if sub == SUB_STOP_SCOPE_JOIN { return "scope_join" }
+  } else if step == STEP_STARTING {
+    if sub == SUB_START_OPEN { return "open" }
+    if sub == SUB_START_RECOVER { return "recover" }
+    if sub == SUB_START_RUNNERS { return "runners" }
+    if sub == SUB_START_MCP { return "managed_mcp" }
+    if sub == SUB_START_TRANSCRIPTS { return "transcripts" }
+    if sub == SUB_START_ACCOUNTS { return "accounts" }
+    if sub == SUB_START_MODELS { return "model_servers" }
+    if sub == SUB_START_TURNS { return "turns" }
+    if sub == SUB_START_WAITS { return "waits" }
+    if sub == SUB_START_INBOX { return "inbox" }
+    if sub == SUB_START_WORKERS { return "workers" }
   }
   ""
 }
@@ -222,7 +244,6 @@ fn phase_name(phase : Int) -> String {
   else if phase == PHASE_ROUND_LENT { "lent_health" }
   else if phase == PHASE_ROUND_QUOTAS { "quotas" }
   else if phase == PHASE_BORROW_RENEW { "renew" }
-  else if phase == PHASE_BORROW_HOMES { "homes" }
   else if phase == PHASE_BORROW_STATUSES { "statuses" }
   else if phase == PHASE_BORROW_EVENTS { "events" }
   else if phase == PHASE_BORROW_DRAIN { "drain" }
