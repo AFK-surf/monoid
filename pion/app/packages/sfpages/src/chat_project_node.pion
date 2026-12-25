@@ -12,6 +12,7 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
   let ws = settings::workspace_of(station)
   let chain = sfbase::FolderListChain::new(ws)
   chain.bind(body, src)
+  let in_folder = folder.unwrap_or("") != ""
   let keys = fn() {
     let snap = chain.read(src)
     let out = ["top"]
@@ -19,7 +20,7 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
     if snap.has_more { out.push("more") }
     if snap.error.is_some() { out.push("retry") }
     out.push("new")
-    if pinned || folder.is_some() { out.push("unpin") }
+    if pinned || in_folder { out.push("unpin") }
     out
   }
   let change = fn(on : Bool, id : String) {
@@ -32,14 +33,14 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
   let move_to = fn(id : String) { change(true, id) }
   sf::panel_list_node(body, keys, est=36.0, fills=true, fn(row, k) {
     match k {
-      "top" => proj_picker_item_row(row, fn() { sf::t("web-main.chat.pin") }, fn() { pinned && folder.is_none() }, fn() { close(); move_to("") })
+      "top" => proj_picker_item_row(row, fn() { sf::t("web-main.chat.pin") }, fn() { pinned && !in_folder }, fn() { close(); move_to("") })
       "more" => proj_picker_action_row(row, "chevron-down", fn() { sf::t("web-pages.projects.load_more") }, fn() { chain.load_more(src) })
       "retry" => proj_picker_action_row(row, "refresh", fn() { sf::t("web-main.projects.save_failed") }, fn() { chain.retry(src) })
       "new" => proj_picker_action_row(row, "folder-plus", fn() { sf::t("web-main.folders.new") }, fn() {
         close()
         open_folder_editor(src, ws, None, from=.Unanchored, on_saved=move_to)
       })
-      "unpin" => proj_picker_action_row(row, "pin-off", fn() { sf::t("web-main.chat.unpin") }, fn() {
+      "unpin" => proj_picker_action_row(row, if in_folder { "folder-minus" } else { "pin-off" }, fn() { sf::t(if in_folder { "web-pages.remote.folders.moveOut" } else { "web-main.chat.unpin" }) }, fn() {
         close()
         change(false, "")
       })

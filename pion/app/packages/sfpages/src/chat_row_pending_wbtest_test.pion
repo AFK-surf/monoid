@@ -1,7 +1,10 @@
 import "codec"
 import "collections"
+import "settings"
 import "sf"
 import "sfbase"
+import "ui"
+import "view"
 
 // A chat asked for here that its station never made (its first message did not go) has a menu of one item, 归档, done
 // on the device alone; one still being made has none, as the core refuses archiving it till it is made.
@@ -168,22 +171,88 @@ test "a chat's row's menu in a browser offers 在新标签页打开 (a tab where
   if !(sfbase::chat_link("ws1/st1", "s-c1").ends_with("/o/ws1/st1/s-c1")) { panic("chat_link no longer its origin and path") }
 }
 
-test "a folder pin has the same quick action, protection, board order and icon as a top pin" {
+test "a folder pin shows Remove from folder with folder-minus while keeping top-pin protection, board order and icon" {
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
-  let src = sfbase::Source::{ ..sfbase::sample_source, read_only: false }
+  let calls : Array[(String, codec::Json)] = []
+  let src = sfbase::Source::{ ..sfbase::sample_source, read_only: false, call: fn(name, params, _) { calls.push((name, params)) } }
   let loose = sfbase::ChatItem::{ ..sample_chat(0), station: "ws1/st1", pinned: Some(false), pin_folder: None, thread: Some(1.0), kept: false }
   let top = sfbase::ChatItem::{ ..loose, session: "top", id: "top", pinned: Some(true) }
   let filed = sfbase::ChatItem::{ ..loose, session: "filed", id: "filed", pin_folder: Some("blue") }
-  for item in [loose, top, filed] {
-    let pinned = item.session == "top" || item.session == "filed"
-    let labels = collections::arr_filter_map(chat_menu_items(src, item, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { collections::opt_map(i, fn(m) { m.label }) })
-    if labels.contains(sf::t("web-main.chat.unpin")) != pinned || labels.contains(sf::t("web-main.chat.pin")) == pinned { panic("pin action: " + item.session) }
+  let filed_also_pinned = sfbase::ChatItem::{ ..filed, session: "filed2", id: "filed2", pinned: Some(true) }
+  if !sf::icon_known("folder-minus") { panic("folder-minus icon must be registered") }
+  for item in [loose, top, filed, filed_also_pinned] {
+    let in_folder = item.pin_folder.unwrap_or("") != ""
+    let pinned = item.session != "sample/0"
+    let menu = chat_menu_items(src, item, share_from=fn() { sf::at_point(0.0, 0.0) })
+    let labels = collections::arr_filter_map(menu, fn(i) { collections::opt_map(i, fn(m) { m.label }) })
+    let want_label = if in_folder { sf::t("web-pages.remote.folders.moveOut") } else if pinned { sf::t("web-main.chat.unpin") } else { sf::t("web-main.chat.pin") }
+    let want_icon = if in_folder { "folder-minus" } else if pinned { "pin-off" } else { "pin" }
+    guard menu[0] is Some(first) && first.quick && first.label == want_label && first.icon == want_icon else {
+      panic("pin quick action mismatch for " + item.session)
+    }
+    if labels.contains(sf::t("web-pages.remote.folders.moveOut")) != in_folder { panic("moveOut visibility: " + item.session) }
+    if labels.contains(sf::t("web-main.chat.unpin")) != (pinned && !in_folder) { panic("unpin visibility: " + item.session) }
+    if labels.contains(sf::t("web-main.chat.pin")) == pinned { panic("pin visibility: " + item.session) }
     if labels.contains(sf::t("web-main.chat.keep")) == pinned { panic("pin protection: " + item.session) }
     if labels.contains(sf::t("web-main.chat.organize")) { panic("old station offered folders") }
     if card_head_of(Some(item)).pinned != pinned { panic("board pin icon") }
+    if item.session == "filed" {
+      calls.clear()
+      (first.select)()
+      if calls.length() != 1 || calls[0].0 != "chat.pin" || settings::flag(Some(calls[0].1), "pinned") || settings::has(Some(calls[0].1), "folder") {
+        panic("moveOut did not unpin and clear folder: " + calls[0].1.stringify())
+      }
+    }
   }
   let cards = board_cards("station:ws1/st1", [loose, filed, top], [], fn() { "" })
   if cards != [BoardKey::ChatKey(sfbase::row_name(filed)), BoardKey::ChatKey(sfbase::row_name(top)), BoardKey::ChatKey(sfbase::row_name(loose))] { panic("pin order") }
+}
+
+///|
+test "pin_picker shows Remove from folder with folder-minus for folder chats and Unpin with pin-off for top-level pins" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let move_out = sf::t("web-pages.remote.folders.moveOut")
+  let unpin = sf::t("web-main.chat.unpin")
+  let cases : Array[(String, Bool, Option[String], Option[(String, String)])] = [
+    ("loose", false, None, None),
+    ("top", true, None, Some((unpin, "/icon/pin-off/"))),
+    ("filed", false, Some("blue"), Some((move_out, "/icon/folder-minus/"))),
+    ("filed_pinned", true, Some("blue"), Some((move_out, "/icon/folder-minus/"))),
+  ]
+  for c in cases {
+    let (tag, pinned, folder, want) = c
+    let calls : Array[(String, codec::Json)] = []
+    let src = sfbase::Source::{ ..sfbase::sample_source, read_only: false, call: fn(name, params, _) { calls.push((name, params)) } }
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.width(.Is(Some(268.0)), loc="src/sfpages/chat_row_pending_wbtest_test.pion@stillfail")
+      .height(.Is(Some(320.0)), loc="src/sfpages/chat_row_pending_wbtest_test.pion@stillfail")
+      |> ignore
+      pin_picker(root, fn() { }, src, "ws1/st1", tag, pinned, folder)
+    }, w=268.0, h=320.0, loc="src/sfpages/chat_row_pending_wbtest_test.pion:pin_picker@stillfail")
+    t.draw()
+    match want {
+      None => {
+        if t.find(move_out) is Some(_) || t.find(unpin) is Some(_) { panic("\{tag}: loose chat must offer neither moveOut nor unpin") }
+      }
+      Some((want_label, want_icon)) => {
+        let other = if want_label == move_out { unpin } else { move_out }
+        if t.find(want_label) is None { panic("\{tag}: missing \{want_label}") }
+        if t.find(other) is Some(_) { panic("\{tag}: unexpected \{other}") }
+        let tree = collections::opt_unwrap(ui::view_tree())
+        if !collections::arr_iter(tree.drawn()).any(fn(d) { d.alpha > 0.5 && tree.drawn_name(d.id) == want_icon }) {
+          panic("\{tag}: missing drawn icon \{want_icon}")
+        }
+        t.tap_text(want_label)
+        if calls.length() != 1 || calls[0].0 != "chat.pin" || settings::flag(Some(calls[0].1), "pinned") || settings::has(Some(calls[0].1), "folder") {
+          panic("\{tag}: picker action did not clear pin and folder")
+        }
+      }
+    }
+    t.dispose()
+  }
 }
