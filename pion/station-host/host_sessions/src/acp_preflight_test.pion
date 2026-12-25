@@ -3,7 +3,9 @@
 
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "net"
+import "station_ops"
 import "station_sys"
 
 let APF_AGY_OPEN : String = "say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"gemini-4-neon-high\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-high\"}]}}'"
@@ -23,7 +25,8 @@ fn apf_provider(provider : String, key : String) -> base_codec::Json {
 fn AcatRig::made(self : AcatRig, w : World, runtime : String, access : base_codec::Json) -> String {
   debug_assert(station_sys::mkdir_p(self.dir + "/homes/new-1"), "home")
   let candidate = base_codec::json_obj([("id", base_codec::json_str("new-1")), ("name", base_codec::json_str("Mine")), ("runtime", base_codec::json_str(runtime)), ("home", base_codec::json_str("homes/new-1")), ("access", access)])
-  match profile_create_preflight(w, host_runtime::CancelToken::new(), self.dir, field(access, "kind"), candidate, access) { Ok(_) => ""; Err(e) => e }
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  match profile_create_preflight(w, host_runtime::CancelToken::new(), self.dir, field(access, "kind"), candidate, access, words) { Ok(_) => ""; Err(e) => e }
 }
 
 test "an Antigravity account on a Gemini key or a Vertex service account is made once its CLI answers" (w : World) {
