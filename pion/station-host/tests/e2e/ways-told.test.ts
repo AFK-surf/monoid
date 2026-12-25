@@ -12,7 +12,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import type { WebSocket } from "ws";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, closers, fresh, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 

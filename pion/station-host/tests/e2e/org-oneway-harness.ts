@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, stationDir } from "./fault-replica-retire-harness.ts";
 

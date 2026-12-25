@@ -511,7 +511,7 @@ def _is_host_token_pr_direct(path: str) -> bool:
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
         or _is_launcher_runtime(path)
-        or path.startswith("station/src/vault/")
+        or path.startswith(("station/src/vault/", "station/test/support/vault/"))
         or path in (
             "cloud/test/dev.ts",
             "cloud/test/harness.ts",
@@ -601,7 +601,7 @@ UPKEEP_CONTRACTS = (
     "pion/station-host/tests/hub_rig/",
 )
 
-LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
+LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/(src|test/support)/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
 
 
 def plan_paths(
@@ -824,9 +824,9 @@ def plan_paths(
         if matched_exact:
             continue
 
-        # Note: `station/src/` and `cloud/src/` are not in `on.push.paths`;
+        # Note: `station/src/` (outside its vault) and `cloud/src/` are not in `on.push.paths`;
         # these rules apply when such files change alongside a workflow-triggering path on the same branch.
-        if p == "station/test/mb-harness.ts" or p.startswith("station/src/"):
+        if p == "station/test/mb-harness.ts" or p.startswith(("station/src/", "station/test/support/")):
             out["host_unit"] = True
             out["host_portable_x64"] = True
             out["host_e2e"] = True

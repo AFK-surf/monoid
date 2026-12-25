@@ -17,12 +17,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /// The base. A file is added once it is so; none is taken out to let an import in.
 const BASE = [
   "station/src/mesh/wire.ts",
+  "station/test/support/mesh/wire.ts",
   "station/src/mesh/door.ts",
   "station/src/mesh/accept.ts",
   "station/src/mesh/reply-watch.ts",
   // (mesh/native.ts was here until its endpoint was this file: what is left of it is the station's addon, the
   // thumbnails, the file locks, where STILLFAIL_MESH_NATIVE says it is, and nothing here imports it.)
   "station/src/mesh/endpoint.ts",
+  "station/test/support/mesh/endpoint.ts",
   "station/src/mesh/compress.ts",
   "station/src/mesh/storms.ts",
   "station/src/mesh/superseded.ts",

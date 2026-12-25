@@ -2482,7 +2482,7 @@ test("station/src and station/native Rust keep check-linux (timers/listeners nee
     "station/src/store/usage-cache.ts",
     "station/src/api/routes/chats.ts",
     "station/src/mesh/cred.ts",
-    "station/src/vault/crypto.ts",
+    "station/test/support/vault/crypto.ts",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan(p, { GITHUB_EVENT_NAME: ev }, (out) => {

@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadMesh } from "../../../../station/src/mesh/native.ts";
+import { loadMesh } from "../../../../station/test/support/mesh/native.ts";
 import { door } from "../../../../station/src/mesh/door.ts";
-import { send } from "../../../../station/src/mesh/wire.ts";
+import { send } from "../../../../station/test/support/mesh/wire.ts";
 import { ImServer } from "../../../../station/test/group-im.ts";
 
 type Json = any;

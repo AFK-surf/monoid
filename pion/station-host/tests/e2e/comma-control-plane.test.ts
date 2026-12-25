@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon, type Connection, type Stream } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection, type Stream } from "../../../../station/test/support/mesh/endpoint.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { endRunners } from "./end-runners.ts";
 

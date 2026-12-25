@@ -26,6 +26,7 @@ on:
       - "pion/client-core/test/fb241-core-node-e2e.test.mjs"
       - "pion/client-core/test/fb241-core-pion-e2e.test.mjs"
       - "station/src/vault/**"
+      - "station/test/support/**"
       - "station/src/api/routes/vault.ts"
       - "station/src/cloud/vault-lock.ts"
       - "pion/plugin_registry/packages/plugin_registry/**"
@@ -1066,13 +1067,12 @@ jobs:
             station/assets
             station/native
             station/src/ops
-            station/src/secret-run/seal.ts
-            station/src/vault/crypto.ts
             station/test/archive-rs
             station/test/front-wire-golden.json
             station/test/replica-patch-golden.json
             station/test/fake
             station/test/fixtures
+            station/test/support
             station/tools/load
             /libs/**
             /vendor/**
@@ -1717,10 +1717,9 @@ jobs:
         /pion/plugin_registry/
         /pion/plugin_sdk/
         /pion/tools/codecgen/
-        # fb241_pion_bridge emitter and its two station/ imports for station-host-linux-bin
+        # fb241_pion_bridge emitter and what it imports from station/ for station-host-linux-bin
         /pion/client-core/test/fb241-core-pion-e2e.test.mjs
-        /station/src/vault/crypto.ts
-        /station/src/secret-run/seal.ts
+        /station/test/support/
         # Shared process-inspection helper imported by lifecycle.mjs and runner_cleanup.mjs (zero pnpm deps)
         /station/test/child-processes.ts
       HOST_E2E_PATHS: |
@@ -3004,6 +3003,7 @@ jobs:
             /station/test/archive-rs/
             /station/test/fake/
             /station/test/fixtures/
+            /station/test/support/
             /station/tools/load/
             /libs/
             /vendor/
@@ -4588,10 +4588,10 @@ jobs:
           chmod -R u+w .git-pack-seed 2>/dev/null || true
           rm -rf .git-pack-seed
           if [[ "${{ steps.plan.outputs.main_unit }}" == false && "${{ steps.plan.outputs.c_shims }}" == false ]]; then
-            bash scripts/git-sparse-expand.sh add /station/src/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/
+            bash scripts/git-sparse-expand.sh add /station/src/ /station/test/support/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/
           else
             bash scripts/git-sparse-expand.sh add \
-              /station/src/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
+              /station/src/ /station/test/support/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
               /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json
           fi
           if [ "${{ steps.plan.outputs.host_unit }}" != true ]; then

@@ -14,14 +14,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { type Entry, entryHash, genesis, signedBytes as lockBytes } from "../../../../shared/lock.ts";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import {
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
   passwordGrantContext,
   seal,
   signedBytes,
-} from "../../../../station/src/passwords/crypto.ts";
+} from "../../../../station/test/support/passwords/crypto.ts";
 import { LineReader, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
