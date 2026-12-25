@@ -32,6 +32,8 @@ struct RunnerSocket {
   // Its runner keeps nothing more of what the agent says (its error `RUNNER_KEEPS_NOTHING`): the agent goes on unheard,
   // and stops at its next write once its pipe is full.
   mut unheard : Bool
+  // A send to its runner failed: nothing more is said to it on this connection (`send`).
+  mut cut : Bool
 }
 
 // What a runner says once it stopped keeping, or handing on, its agent's output for good (native/runner `serve`). A
@@ -65,8 +67,14 @@ fn runner_ack(out_from : Int64, taken : Int64, err : Int64, keep~ : Int64 = -1L)
   match ack { Obj(fields) if keep >= 0L => { base_codec::json_obj_set(fields,"keep",base_codec::json_int64(keep)); base_codec::json_stringify(base_codec::json_obj(fields))+"\n" }; _ => base_codec::json_stringify(ack)+"\n" }
 }
 
+// Said to the runner, until one send fails: each waits up to 2 s for a runner that takes nothing in, once a line where
+// every one was tried again, and the first may have left half a line there, which the next would be read as the end of.
+// What is acknowledged stays where it stood, a line's start, so the next process reads on from there.
 fn RunnerSocket::send(self : RunnerSocket, line : String) -> Result[Unit,String] {
-  runner_send(self.fd,line)
+  if self.cut { return Err("runner connection closed") }
+  let sent = runner_send(self.fd,line)
+  if sent.is_err() { self.cut = true }
+  sent
 }
 
 fn runner_send(fd : Int, line : String) -> Result[Unit,String] {
@@ -85,7 +93,7 @@ struct RunnerLinked {
 fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
-  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false}
+  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,cut:false}
   if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err("cannot attach to agent runner") }
   Ok(link)
 }
@@ -232,11 +240,12 @@ fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,Stri
 // Let go of the runner, its agent left running (the station stops: the next process takes it up).
 fn RunnerSocket::leave(self : RunnerSocket, w : World) -> Unit {
   self.reactor.close(w)
-  runner_leave_fds(w,self.fd,self.exit_handle)
+  // (one that takes nothing in is let go of as a crash would: the connection closed says the same)
+  runner_leave_fds(w,self.fd,self.exit_handle,told=!self.cut)
 }
 
-fn runner_leave_fds(w : World, fd : Int, exit_handle : Int) -> Unit {
-  let _ = runner_send(fd,RunnerCommand::{op:"leave",signal:None,group:None}.to_json()+"\n")
+fn runner_leave_fds(w : World, fd : Int, exit_handle : Int, told~ : Bool = true) -> Unit {
+  if told { let _ = runner_send(fd,RunnerCommand::{op:"leave",signal:None,group:None}.to_json()+"\n") }
   tcp_close(w,fd)
   // (its exit is not waited for: its handle let go too)
   if exit_handle >= 0 { tcp_close(w,exit_handle) }
@@ -244,13 +253,19 @@ fn runner_leave_fds(w : World, fd : Int, exit_handle : Int) -> Unit {
 
 fn RunnerSocket::close(self : RunnerSocket, w : World) -> Bool {
   self.reactor.close(w)
-  runner_close_fds(w,self.pid,self.fd,self.exit_handle)
+  runner_close_fds(w,self.pid,self.fd,self.exit_handle,cut=self.cut)
 }
 
-fn runner_close_fds(w : World, pid : Int, fd : Int, exit_handle : Int) -> Bool {
+// Its process group killed and nothing more read. After a cut (`RunnerSocket::send`) it is tried even so, the agent having
+// to end, the half line left there ended first, or it would take the signal.
+fn runner_end_words(cut : Bool) -> String {
   let signal = RunnerCommand::{op:"signal",signal:Some("KILL"),group:Some(true)}
   let done = RunnerCommand::{op:"done",signal:None,group:None}
-  let wrote_ok = runner_send(fd,signal.to_json()+"\n"+done.to_json()+"\n").is_ok()
+  (if cut { "\n" } else { "" })+signal.to_json()+"\n"+done.to_json()+"\n"
+}
+
+fn runner_close_fds(w : World, pid : Int, fd : Int, exit_handle : Int, cut~ : Bool = false) -> Bool {
+  let wrote_ok = runner_send(fd,runner_end_words(cut)).is_ok()
   if wrote_ok {
     host_runner_wait_exit(exit_handle)
   } else if exit_handle >= 0 {

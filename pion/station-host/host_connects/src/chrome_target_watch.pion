@@ -53,11 +53,7 @@ fn BrowserManager::watch_chrome_targets(self : BrowserManager, w : World, childr
 }
 
 fn run_chrome_target_watch(w : World, address : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[BrowserCmd]) -> Unit {
-  let conn = hc_ws_connect(address.as_cstr(),3000)
-  let _ = address.length()
-  if conn == 0L { return }
-  let wake = host_runtime::subscribe(stop)
-  if wake < 0 { hc_ws_close(conn); return }
+  let (conn,wake) = match ws_open_until(w,stop,address,3000) { Ok(opened) => opened; Err(_) => return }
   let heard = fn(doc : base_codec::Json) -> Unit {
     if let Some(event) = ChromeTargetNotice::of(doc) { let _ = box.try_send(ChromeTargets(address,event)) }
   }

@@ -422,7 +422,7 @@ fn run_session_peek(w : World, stop : host_runtime::CancelToken, found : base_co
     } else if !has_git && size <= 26214400L {
       // > 256 KiB disk image: box thumbnail via shell `image.thumb` (Node `sessions.ts:356`).
       match read_file_head(path, size) {
-        Ok(raw_img) => match host_native::shell_run("image.thumb", "{\"mode\":\"box\"}", Some(raw_img), -1, 10000) {
+        Ok(raw_img) => match host_runtime::with_wake(w, stop, fn(fd) { host_native::shell_run("image.thumb", "{\"mode\":\"box\"}", Some(raw_img), fd, 10000) }) {
           Ok((said_json, small)) if small.length() > 0 => {
             let mime = match base_codec::json_parse(said_json) {
               Ok(j) => { let m = field(j, "mime"); if m != "" { m } else { "image/jpeg" } }

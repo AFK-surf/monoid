@@ -137,7 +137,7 @@ fn handoff_handle_file_read(
           Ok(f) => f
           Err(_) => continue
         }
-        let thumb_got = open_session_image_thumb(actual, base, "preview", thumbs_dir, true)
+        let thumb_got = host_runtime::with_wake(w, stop, fn(fd) { open_session_image_thumb(actual, base, "preview", thumbs_dir, true, wake=fd) })
         let _ = orig_ro.close()
         match thumb_got {
           Some((thumb_ro, _, ct, version)) => {
@@ -163,7 +163,7 @@ fn handoff_handle_file_read(
       }
       match station_sys::read_under_nofollow(actual, base, 0L, HANDOFF_THUMB_MAX_SOURCE) {
         Some((raw_img, size)) if size <= HANDOFF_THUMB_MAX_SOURCE && raw_img.length().to_int64() == size => {
-          match host_native::shell_run("image.thumb", "{\"mode\":\"box\"}", Some(raw_img), -1, 10000) {
+          match host_runtime::with_wake(w, stop, fn(fd) { host_native::shell_run("image.thumb", "{\"mode\":\"box\"}", Some(raw_img), fd, 10000) }) {
             Ok((_, small)) if small.length() > 0 => {
               let ct = host_upkeep::cas_image_type(small)
               let preview = handoff_preview_version(small)

@@ -260,10 +260,10 @@ fn expired(r : base_codec::Json, now : Double) -> Bool {
   field(r,"state") != "waiting" && prop(r,"app") is Null && match prop(r,"expiresAt") { Num(n,_) => now >= n + 86400000.0; _ => false }
 }
 
-fn feishu_post(w : World, domain : String, form : Array[(String,String)]) -> Result[base_codec::Json,String] {
+fn feishu_post(w : World, stop : host_runtime::CancelToken, domain : String, form : Array[(String,String)]) -> Result[base_codec::Json,String] {
   let parts : Array[String] = []
   for p in form { parts.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
-  let (status,text,_) = host_connects::http_request("POST",feishu_accounts_base(w,domain) + "/oauth/v1/app/registration",[("Content-Type","application/x-www-form-urlencoded")],parts.join("&"),30000)?
+  let (status,text,_) = host_connects::http_request_cancel(w,stop,"POST",feishu_accounts_base(w,domain) + "/oauth/v1/app/registration",[("Content-Type","application/x-www-form-urlencoded")],parts.join("&"),30000)?
   match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("feishu registration: HTTP " + status.to_string() + " " + station_common::truncate_utf16(text,200)) }
 }
 
@@ -293,9 +293,9 @@ fn feishu_confirm_link(stand_in : Bool, uri : String, domain : String, user_code
 
 // One begun for `by` (`begin`): its link once Feishu gave it, kept before anyone is told; the asking is the caller's.
 // Feishu's accounts begin every scan, Lark's too, asked on there until the person's tenant says Lark (`tenant_brand`).
-fn begin_registration(w : World, regs : Registrations, by : String, domain : String, name : String, context : base_codec::Json, ws : String) -> Result[base_codec::Json,String] {
+fn begin_registration(w : World, stop : host_runtime::CancelToken, regs : Registrations, by : String, domain : String, name : String, context : base_codec::Json, ws : String) -> Result[base_codec::Json,String] {
   let stand_in = match env_get(w,"STILLFAIL_FEISHU_API") { Some(s) if s.trim() != "" => true; _ => false }
-  begin_registration_with(regs,by,domain,name,context,ws,clock_now_ms(w),stand_in,fn(d : String, form : Array[(String,String)]) -> Result[base_codec::Json,String] { feishu_post(w,d,form) })
+  begin_registration_with(regs,by,domain,name,context,ws,clock_now_ms(w),stand_in,fn(d : String, form : Array[(String,String)]) -> Result[base_codec::Json,String] { feishu_post(w,stop,d,form) })
 }
 
 fn begin_registration_with(regs : Registrations, by : String, domain : String, name : String, context : base_codec::Json, ws : String, now_ms : Int64, stand_in : Bool, post : (String,Array[(String,String)]) -> Result[base_codec::Json,String]) -> Result[base_codec::Json,String] {
@@ -338,9 +338,9 @@ fn update_registration_disk(regs : Registrations, id : String, f : (base_codec::
 // Registration `r` asked of Feishu once (`ask`'s one turn); whether what the overview shows of it changed (an app made,
 // an end, another domain): the app's id and secret kept in memory and retried until persisted (the only copy), a
 // refusal or end kept; `every` its interval as it stands then (slowed by Feishu's word).
-fn poll_registration(w : World, regs : Registrations, r : base_codec::Json) -> Bool {
+fn poll_registration(w : World, stop : host_runtime::CancelToken, regs : Registrations, r : base_codec::Json) -> Bool {
   poll_registration_with(regs,r,clock_now_ms(w),fn(domain : String, code : String) -> Result[base_codec::Json,String] {
-    feishu_post(w,domain,[("action","poll"),("device_code",code)])
+    feishu_post(w,stop,domain,[("action","poll"),("device_code",code)])
   },fn(m : String) { io_eprintln(w,m) })
 }
 

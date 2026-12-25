@@ -195,14 +195,7 @@ fn chrome_agent_page_info(link : ChromeAgentLink, wake : Int) -> Result[(String,
 }
 
 fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::CancelToken) -> Result[(ChromeAgentLink, String, String), String] {
-  let conn = hc_ws_connect(source.ws.as_cstr(), 5000)
-  let _ = source.ws.length()
-  if conn == 0L { return Err("the browser's DevTools did not answer") }
-  let wake = host_runtime::subscribe(stop)
-  if wake < 0 {
-    hc_ws_close(conn)
-    return Err("the browser is stopping")
-  }
+  let (conn, wake) = ws_open_until(w, stop, source.ws, 5000)?
   let opened : Result[(ChromeAgentLink, String, String), String] = (fn() -> Result[(ChromeAgentLink, String, String), String] {
     let attached = chrome_cdp_exchange(
       conn,

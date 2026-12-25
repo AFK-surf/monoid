@@ -1,0 +1,79 @@
+// A runner that takes nothing in: one send that fails is the last on that connection (each would wait 2 s, once a line),
+// and the lines not acknowledged by then are read by the next process from a line's start.
+
+import "base_codec"
+import "host_runtime"
+import "pieces"
+import "station_common"
+
+fn rcut_link(w : World, fd : Int) -> RunnerSocket {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  RunnerSocket::{pid:0,exit_handle:-1,fd,reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,cut:false}
+}
+
+// What the agent said from byte `at` on, handed over as its runner does.
+fn rcut_hand(w : World, link : RunnerSocket, at : Int64, text : String) -> Array[String] {
+  let attached = "{\"err\":0,\"keep\":null,\"op\":\"attached\",\"out\":" + at.to_string() + "}"
+  let out = "{\"at\":" + at.to_string() + ",\"data\":\"" + base_codec::base64_encode(text.to_bytes()) + "\",\"op\":\"out\",\"stream\":\"out\"}"
+  debug_assert(link.frame(w, attached.to_bytes()).is_ok() && link.frame(w, out.to_bytes()).is_ok(), "frames")
+  let read = match link.queue.pop() { Some(Out(b)) => b; _ => panic("no output") }
+  let (lines, _) = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES).push(read)
+  let said : Array[String] = []
+  for line in lines { match line { Whole(b) => said.push(b.to_string()); _ => panic("a line dropped") } }
+  said
+}
+
+fn rcut_drain(w : World, fd : Int) -> (String, Bool) {
+  let got = StringBuilder::new()
+  while true {
+    let n = tcp_read_nb(w, fd, got, 65536)
+    if n < 0 { return (got.to_string(), false) }
+    if n == 0 { return (got.to_string(), true) }
+  }
+  ("", true)
+}
+
+test "runner cut: one failed send is the last, and the next process reads on from the first line not acknowledged" (w : World) {
+  let (mine, theirs) = match host_runtime::socketpair(true) { Ok(p) => p; Err(e) => panic(e) }
+  let link = rcut_link(w, mine)
+  let from = 100L
+  let whole = "one\ntwo\nthree\nfour\n"
+  debug_assert(rcut_hand(w, link, from, "one\ntwo\nthr") == ["one", "two"], "read here")
+  link.consumed(4L)
+  let (acked, _) = rcut_drain(w, theirs)
+  let at = match base_codec::json_parse(acked.trim()) { Ok(j) => match prop(j, "out") { Num(n, _) => n.to_int64(); _ => panic("no ack") }; Err(e) => panic(e) }
+  debug_assert(at == from + 4L, "the first line acknowledged: " + acked)
+
+  // Its runner takes nothing in: the socket is full, half a line of the last one in it.
+  let block = ad_repeat("x", 4096)
+  while host_runner_write(mine, block.as_cstr(), 4096L) == 0 { () }
+  while host_runner_write(mine, "x".as_cstr(), 1L) == 0 { () }
+  link.consumed(4L)
+  debug_assert(link.cut, "one send failed")
+
+  // It takes in again: nothing more is said to it, an answer, an input or that it is let go.
+  let _ = rcut_drain(w, theirs)
+  link.consumed(6L)
+  debug_assert(link.send("{\"op\":\"write\"}\n") == Err("runner connection closed"), "an input is refused at once")
+  link.leave(w)
+  let (after, ended) = rcut_drain(w, theirs)
+  debug_assert(after == "" && ended, "nothing more was said: " + after)
+  tcp_close(w, theirs)
+
+  // The next process, handed on from what was acknowledged.
+  let (next, peer) = match host_runtime::socketpair(true) { Ok(p) => p; Err(e) => panic(e) }
+  let taker = rcut_link(w, next)
+  let rest = whole.slice((at - from).to_int(), whole.length())
+  debug_assert(rcut_hand(w, taker, at, rest) == ["two", "three", "four"], "every line not acknowledged, from its start")
+  debug_assert(taker.at() == at, "and counted from there")
+  taker.leave(w)
+  let (told, _) = rcut_drain(w, peer)
+  debug_assert(told.contains("\"leave\""), "one that hears is still told: " + told)
+  tcp_close(w, peer)
+}
+
+test "runner cut: the half line left there ends before the agent is told to end" {
+  debug_assert(runner_end_words(true).starts_with("\n{") && runner_end_words(true).trim() == runner_end_words(false).trim(), "after a cut")
+  debug_assert(runner_end_words(false).starts_with("{") && runner_end_words(false).split("\n").length() == 3, "two lines")
+}

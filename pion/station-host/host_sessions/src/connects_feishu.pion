@@ -107,7 +107,7 @@ fn feishu_begin(w : World, job : MemberConnects, asker : Asker, call : ConnectsC
       ("input",base_codec::json_obj([("bind",prop(input,"bind")),("mode",prop(input,"mode")),("requireMention",prop(input,"requireMention")),("feishu",base_codec::json_obj([("threads",base_codec::json_bool(prop(input,"threads") is Bool(true)))]))])),
     ])
   } else { base_codec::json_null() }
-  let made = match begin_registration(w,job.regs,asker.id(),domain_of(prop(input,"domain")),trimmed(input,"name"),context,v.workspace) {
+  let made = match begin_registration(w,job.stop,job.regs,asker.id(),domain_of(prop(input,"domain")),trimmed(input,"name"),context,v.workspace) {
     Ok(r) => r
     Err(e) => return Err(refusal(502,asker.tr("station.feishu.registerFailed",[("error",e)])))
   }
@@ -178,7 +178,7 @@ fn run_registrar(w : World, job : MemberConnects) -> Unit {
       if now < due.get(id).unwrap_or(0L) { continue }
       if field(r,"state") == "waiting" && field(r,"deviceCode") != "" {
         // (an app made or an end shown at once: register.ts `end`, `changed`)
-        if poll_registration(w,job.regs,r) {
+        if poll_registration(w,job.stop,job.regs,r) {
           let _ = due.remove(id)
           job.told(200,base_codec::json_obj([]),"*",false,"")
         } else {

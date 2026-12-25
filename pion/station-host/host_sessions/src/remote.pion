@@ -981,6 +981,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
 
 fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit {
   host_runtime::cancel(self.stop_tok)
+  host_runtime::cancel(self.clones.stop)
   self.abandon_upkeep()
   self.workspace_sizes.close()
   let _ = self.computer_views.close_all()

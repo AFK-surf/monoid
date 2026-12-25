@@ -150,6 +150,26 @@ fn ws_connect_cancel(url : String, timeout_ms : Int, cancel_fd : Int) -> Int64 {
   }
 }
 
+/// `url`'s WebSocket, and the wake that ends it as `stop` is cancelled, held before the connect so a stop ends that too.
+/// Without one: why, in `ws_open_until`'s own two words. Whoever opened it lets both go (`hc_ws_close`, `unsubscribe`).
+fn ws_open_until(
+  w : World,
+  stop : host_runtime::CancelToken,
+  url : String,
+  timeout_ms : Int,
+  quiet~ : String = "the browser's DevTools did not answer",
+  stopping~ : String = "the browser is stopping",
+) -> Result[(Int64, Int), String] {
+  if host_runtime::cancelled(stop) { return Err(stopping) }
+  let wake = host_runtime::subscribe(stop)
+  if wake < 0 { return Err(stopping) }
+  let conn = ws_connect_cancel(url, timeout_ms, wake)
+  if conn != 0L { return Ok((conn, wake)) }
+  let stopped = host_runtime::cancelled(stop)
+  host_runtime::unsubscribe(w, stop, wake)
+  Err(if stopped { stopping } else { quiet })
+}
+
 pub fn ws_connect_headers(
   url : String,
   headers : Array[(String, String)],

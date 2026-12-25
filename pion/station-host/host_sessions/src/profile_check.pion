@@ -564,7 +564,7 @@ fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String
       None => endpoint
     }
     match probe_url {
-      Some(u) => match provider_favicon(u) {
+      Some(u) => match host_runtime::with_wake(w, stop, fn(fd) { provider_favicon(u, LinkUntil::{ stop, wake: fd }) }) {
         Some(ic) => match res {
           Obj(fs) => {
             fs.push(("icon", base_codec::json_str(ic)))

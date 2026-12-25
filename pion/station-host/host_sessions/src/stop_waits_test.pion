@@ -1,0 +1,121 @@
+// What a stopping station no longer waits out, each told by what came first, never by a clock: the far end here takes a
+// request, stops the station and never answers, so a wait that ends only at its own limit says so.
+
+import "base_codec"
+import "host_http"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+import "url"
+
+
+// `ask` with the port of a server that cancels `stop` once it has the request and holds it open unanswered.
+fn sw_unanswered(w : World, stop : host_runtime::CancelToken, ask : (Int) -> Unit) -> Unit {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "listen")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, listener)
+      let mut request = ""
+      while !request.contains("\r\n\r\n") {
+        let chunk = tcp_read(w, peer, 4096)
+        if chunk == "" { break }
+        request = request + chunk
+      }
+      host_runtime::cancel(stop)
+      while tcp_read(w, peer, 4096) != "" { () }
+      tcp_close(w, peer)
+    })
+    ask(tcp_local_port(w, listener))
+  })
+  tcp_close(w, listener)
+}
+
+test "stop waits: a trace batch under way is given up" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("stop-trace")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir")
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = (i + 1).to_byte() }
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/secret.key", seed), "key")
+  let stop = host_runtime::CancelToken::new()
+  sw_unanswered(w, stop, fn(port) {
+    let doc = "{\"station\":\"st-test\",\"origin\":\"http://127.0.0.1:" + port.to_string() + "\",\"provider\":\"stillfail\"}"
+    debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", doc.to_bytes()), "cloud.json")
+    match trace_post_until(w, stop)(dir, "[{\"name\":\"GET /health\"}]", "0.1.0", 1_700_000_000_000L) {
+      Err(e) => debug_assert(e.contains("cancelled"), "ended by the stop: " + e)
+      Ok(_) => panic("answered")
+    }
+  })
+  uc_rm_rf(dir)
+}
+
+test "stop waits: a Feishu registration asked is given up" (w : World) {
+  station_sys::set_world(w)
+  let before = env_get(w, "STILLFAIL_FEISHU_API")
+  let dir = uc_tmp_dir("stop-feishu")
+  let stop = host_runtime::CancelToken::new()
+  sw_unanswered(w, stop, fn(port) {
+    let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+    match begin_registration(w, stop, Registrations::new(dir), "kai@example.com", "feishu", "", base_codec::json_null(), "") {
+      Err(e) => debug_assert(e.contains("cancelled"), "ended by the stop: " + e)
+      Ok(_) => panic("answered")
+    }
+  })
+  match before {
+    Some(v) => { let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  }
+  uc_rm_rf(dir)
+}
+
+test "stop waits: a link preview's fetch is given up, and none is begun after it" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let limit = BodyLimit::{ most: 1024, until_head: false }
+  let deadline = host_shim::wall_ms() + 60000L
+  sw_unanswered(w, stop, fn(port) {
+    let u = match url::Url::parse("http://127.0.0.1:" + port.to_string() + "/") { Ok(u) => u; Err(_) => panic("url") }
+    let got = host_runtime::with_wake(w, stop, fn(fd) { get_at(u, ["127.0.0.1"], "*/*", limit, deadline, fd) })
+    debug_assert(got is Err(_) && remaining_ms(deadline, host_shim::wall_ms()).is_ok(), "ended before its own limit")
+  })
+  debug_assert(fetch_public("https://example.com/", "*/*", limit, until=LinkUntil::{ stop, wake: -1 }) is Err("cancelled"), "none begun")
+}
+
+test "stop waits: a thumbnail asked is given up, and the picture itself is served" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("stop-thumb")
+  let png = mf_stored_png(360, 320)
+  debug_assert(station_sys::mkdir_p(dir + "/uploads") && station_sys::mkdir_p(dir + "/thumbs"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(dir + "/uploads/big.png", png), "write")
+  let stop = host_runtime::CancelToken::new()
+  let read = fn(fd : Int) -> String {
+    let (status, _, body) = read_session_upload_disk(dir + "/uploads", "big.png", "big.png", SessionFileKind::Whole, thumb="1", thumbs_dir=dir + "/thumbs", wake=fd)
+    debug_assert(status == 200, "served")
+    body
+  }
+  host_runtime::cancel(stop)
+  debug_assert(host_runtime::with_wake(w, stop, read).to_bytes() == png, "stopped: the picture as it is")
+  let small = host_runtime::with_wake(w, host_runtime::CancelToken::new(), read)
+  debug_assert(small.length() > 0 && small.length() < png.length(), "not stopped: its thumbnail")
+  uc_rm_rf(dir)
+}
+
+test "stop waits: a title's answer is waited for until the stop, and heard no more after it" (w : World) {
+  let reply : Channel[host_http::Reply] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let asked : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = asked.recv()
+      host_runtime::cancel(stop)
+    })
+    let _ = asked.send(true)
+    debug_assert(reply_or_stop(w, reply, stop, 600000L).is_none(), "stopped")
+  })
+  debug_assert(!reply.send(said(200, "late")), "whoever answers it is told")
+  let next : Channel[host_http::Reply] = Channel::new(1)
+  let _ = next.send(said(200, "kept"))
+  debug_assert(reply_or_stop(w, next, host_runtime::CancelToken::new(), 600000L) .map(fn(r : host_http::Reply) -> Int { r.status }) == Some(200), "answered")
+}

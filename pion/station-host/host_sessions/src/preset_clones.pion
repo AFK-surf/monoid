@@ -15,6 +15,7 @@ let CLONE_ERROR_MOST : Int = 300
 let CLONE_STDERR_HELD : Int = 8192
 let CLONE_TEMP_PREFIX : String = ".cloning-"
 let CLONE_TIMEOUT_MS : Int64 = 1800000L
+let CLONE_STOP_FILES_MOST : Int = 20000
 
 struct HeldClone {
   id : String
@@ -34,10 +35,12 @@ struct PresetClones {
   mut active : AtomicInt
   by_ws : Mutex[Map[String,Array[HeldClone]]]
   sweep_lock : Mutex[Array[Bool]]
+  // The station stopping: a clone under way ends with it, for a person to ask again of the next process.
+  stop : host_runtime::CancelToken
 }
 
 fn PresetClones::new() -> PresetClones {
-  PresetClones::{active:AtomicInt::new(0),by_ws:Mutex::new(Map::new()),sweep_lock:Mutex::new([false])}
+  PresetClones::{active:AtomicInt::new(0),by_ws:Mutex::new(Map::new()),sweep_lock:Mutex::new([false]),stop:host_runtime::CancelToken::new()}
 }
 
 fn clone_shown(c : HeldClone) -> base_codec::Json {
@@ -205,12 +208,14 @@ fn clone_dir_name(part : String) -> String {
   if name == "" { "repo" } else { name }
 }
 
-fn clone_rm_rf(path : String) -> Unit {
+fn clone_rm_rf(path : String, left~ : AtomicInt = AtomicInt::new(2147483647)) -> Unit {
   // Never follow symlinks: lstat_raw identifies symlinks as "link|..."/"symlink|..." so they are unlinked directly.
+  if left.fetch_add(-1) <= 0 { return }
   match station_sys::lstat_raw(path) {
     Some(st) if st.starts_with("dir|") => {
       for entry in station_sys::read_dir(path).unwrap_or([]) {
-        clone_rm_rf(nodepath::join("/",[path,entry]))
+        if left.load() <= 0 { return }
+        clone_rm_rf(nodepath::join("/",[path,entry]),left~)
       }
       let _ = station_sys::rmdir(path)
     }
@@ -329,9 +334,10 @@ fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String,
   let cname = clone_name
   let cowner = owner_part
   let active = self.active
+  let stop = self.stop
   let _ = active.fetch_add(1)
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("preset_clone", fn() -> Unit {
-    run_preset_clone(w,move by_ws,move sweep_lock,repos_dir,ws,cid,cname,url,cowner,told)
+    run_preset_clone(w,move by_ws,move sweep_lock,repos_dir,ws,cid,cname,url,cowner,told,stop)
     let _ = active.fetch_add(-1)
   }) })
   Ok(started_shown.unwrap_or(base_codec::json_obj([])))
@@ -398,7 +404,7 @@ fn clone_git_argv(url : String, temp : String) -> Array[String] {
   ]
 }
 
-fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], sweep_lock : Mutex[Array[Bool]], repos_dir : String, ws : String, clone_id : String, clone_name : String, url : String, owner : String, told : Option[host_runtime::Mailbox[Request]]) -> Unit {
+fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], sweep_lock : Mutex[Array[Bool]], repos_dir : String, ws : String, clone_id : String, clone_name : String, url : String, owner : String, told : Option[host_runtime::Mailbox[Request]], stop : host_runtime::CancelToken, argv_of~ : (String,String) -> Array[String] = clone_git_argv) -> Unit {
   let _ = station_sys::mkdir_p(repos_dir)
   sweep_cloning_once(sweep_lock,repos_dir)
   if is_clone_dropped_by_id(by_ws,ws,clone_id) { return }
@@ -407,7 +413,7 @@ fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], swee
   env.set("GIT_TERMINAL_PROMPT","0")
   env.set("GIT_SSH_COMMAND","ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new")
   let opts = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env }
-  let argv = clone_git_argv(url,temp)
+  let argv = argv_of(url,temp)
   let child = match proc::child_spawn(w,argv,opts) {
     Ok(c) => c
     Err(e) => { mark_clone_failed_by_id(by_ws,ws,clone_id,e.to_string(),told); return }
@@ -417,11 +423,14 @@ fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], swee
   let mut ok = false
   let mut late = false
   while true {
-    if is_clone_dropped_by_id(by_ws,ws,clone_id) {
+    let stopping = host_runtime::cancelled(stop)
+    if stopping || is_clone_dropped_by_id(by_ws,ws,clone_id) {
       let _ = proc::child_kill_tree(w,child)
       let _ = proc::child_wait(w,child)
       proc::child_close(w,child)
-      clone_rm_rf(temp)
+      // (a checkout of more files than the station stops for is left to the next process's `sweep_cloning_once`)
+      if stopping { clone_rm_rf(temp,left=AtomicInt::new(CLONE_STOP_FILES_MOST)) } else { clone_rm_rf(temp) }
+      if stopping { mark_clone_failed_by_id(by_ws,ws,clone_id,"the station is restarting; clone it again",told) }
       return
     }
     match proc::child_read_stderr_timeout(w,child,4096,100) {

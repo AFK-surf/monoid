@@ -244,19 +244,21 @@ fn stat_preview_version(path : String) -> Option[String] {
 // Resolves a cached/generated thumbnail (`thumb=1`) or viewer preview (`thumb=2`) via shell `image.thumb`
 // (`client/shell/src/image_thumb.rs`), matching `station/src/api/routes/sessions.ts` and `drive/thumbs.ts`.
 // Opens the output under `thumbs_dir` with `O_NOFOLLOW` + `fstat`; returns `None` to fall back to the original.
+// `wake` (here and below): a descriptor whose reading ends the wait for the shell (-1: none).
 fn open_session_image_thumb(
   uploads_dir : String,
   file_rel : String,
   mode : String,
   thumbs_dir : String,
   need_version : Bool,
+  wake~ : Int = -1,
 ) -> Option[(station_sys::ReadOnlyFile, String, String, String)] {
   let args = base_codec::json_stringify(base_codec::json_obj([
     ("mode", base_codec::json_str(mode)),
     ("path", base_codec::json_str(uploads_dir + "/" + file_rel)),
     ("dir", base_codec::json_str(thumbs_dir)),
   ]))
-  let (meta_json, _) = match host_native::shell_run("image.thumb", args, None, -1, 10000) {
+  let (meta_json, _) = match host_native::shell_run("image.thumb", args, None, wake, 10000) {
     Ok(r) => r
     Err(_) => return None
   }
@@ -289,6 +291,7 @@ fn read_session_upload_disk(
   kind : SessionFileKind,
   thumb : String = "",
   thumbs_dir : String = "",
+  wake~ : Int = -1,
 ) -> (Int, Array[(String, String)], String) {
   let ro = match station_sys::file_open_ro_under_nofollow(dir, file_rel) {
     Ok(f) => f
@@ -297,7 +300,7 @@ fn read_session_upload_disk(
   let mode = thumb_mode_for(kind, thumb)
   if mode != "" && thumbs_dir != "" && wanted_image_thumb(mime_name) {
     let need_version = kind is Part(_, _, true)
-    match open_session_image_thumb(dir, file_rel, mode, thumbs_dir, need_version) {
+    match open_session_image_thumb(dir, file_rel, mode, thumbs_dir, need_version, wake=wake) {
       Some((thumb_ro, thumb_name, mime, version)) => {
         let _ = ro.close()
         return read_session_ro_file(thumb_ro, thumb_name, kind, content_type=mime, preview_version=version)
@@ -326,7 +329,7 @@ fn restored_preview(db : sql_db::Db, data : String, key : String, ws : String, b
   None
 }
 
-fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
+fn MemberSessionFile::run(self : MemberSessionFile, w : World, stop : host_runtime::CancelToken) -> Unit {
   if self.thumb == "restored" {
     let version = stat_preview_version(self.uploads_dir+"/"+self.base).unwrap_or("1")
     match station_sys::file_open_ro_under_nofollow(self.uploads_dir,self.base) {
@@ -339,14 +342,9 @@ fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
     }
     return
   }
-  let (status, hdrs, body) = read_session_upload_disk(
-    self.uploads_dir,
-    self.base,
-    self.base,
-    self.kind,
-    thumb=self.thumb,
-    thumbs_dir=self.thumbs_dir,
-  )
+  let (status, hdrs, body) = host_runtime::with_wake(w, stop, fn(fd) {
+    read_session_upload_disk(self.uploads_dir, self.base, self.base, self.kind, thumb=self.thumb, thumbs_dir=self.thumbs_dir, wake=fd)
+  })
   self.ask.answer_headers(status, hdrs, body)
 }
 
@@ -358,6 +356,7 @@ fn read_session_archive_disk(
   mime_name : String,
   kind : SessionFileKind,
   thumb : String = "",
+  wake~ : Int = -1,
 ) -> (Int, Array[(String, String)], String) {
   let ro = match station_sys::file_open_ro_under_nofollow(room, out_name) {
     Ok(f) => f
@@ -369,7 +368,7 @@ fn read_session_archive_disk(
     match read_ro_slice(ro, 0L, ro.size) {
       Ok(raw_img) => {
         let args = base_codec::json_stringify(base_codec::json_obj([("mode", base_codec::json_str(mode))]))
-        match host_native::shell_run("image.thumb", args, Some(raw_img), -1, 10000) {
+        match host_native::shell_run("image.thumb", args, Some(raw_img), wake, 10000) {
           Ok((meta_json, small)) if small.length() > 0 => {
             let skipped = match base_codec::json_parse(meta_json) {
               Ok(meta) => prop(meta, "skipped") is Bool(true)
@@ -407,8 +406,10 @@ fn read_session_archive_disk(
   read_session_ro_file(ro, mime_name, kind)
 }
 
-fn MemberArchiveRead::run(self : MemberArchiveRead) -> Unit {
-  let (status, hdrs, body) = read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb)
+fn MemberArchiveRead::run(self : MemberArchiveRead, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let (status, hdrs, body) = host_runtime::with_wake(w, stop, fn(fd) {
+    read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb, wake=fd)
+  })
   let _ = station_sys::unlink(self.out_path)
   let _ = self.lock_h.unlock()
   self.ask.answer_headers(status, hdrs, body)

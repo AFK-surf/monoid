@@ -600,13 +600,14 @@ fn trace_err_cstr(buf : Ptr, cap : Int) -> String {
   bytes_from_ptr(buf, n).to_string().trim()
 }
 
-pub fn post_cloud_traces_json(data : String, spans_json : String, version : String, now_ms : Int64) -> Result[Unit, String] {
+/// `wake`: a descriptor whose reading gives the request up (`host_runtime::subscribe`; -1: none).
+pub fn post_cloud_traces_json(data : String, spans_json : String, version : String, now_ms : Int64, wake~ : Int = -1) -> Result[Unit, String] {
   post_cloud_traces_with(data, spans_json, version, now_ms, fn(url : String, headers : String, body : String) -> Result[Int, String] {
     let payload = body.to_bytes()
     let out = ptr_alloc(12L)
     let err_cap = 512
     let err_buf = ptr_alloc(err_cap.to_int64())
-    let raw = hn_http_full_err("POST".as_cstr(), url.as_cstr(), headers.as_cstr(), bytes_data_ptr(payload), payload.length(), -1, 5000, 16384, out, ptr_offset(out, 4L), ptr_offset(out, 8L), err_buf, err_cap)
+    let raw = hn_http_full_err("POST".as_cstr(), url.as_cstr(), headers.as_cstr(), bytes_data_ptr(payload), payload.length(), wake, 5000, 16384, out, ptr_offset(out, 4L), ptr_offset(out, 8L), err_buf, err_cap)
     let _ = payload.length()
     if ptr_is_null(raw) {
       let detail = trace_err_cstr(err_buf, err_cap)

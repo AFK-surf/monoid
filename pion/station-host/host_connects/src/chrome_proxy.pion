@@ -34,13 +34,10 @@ fn chrome_proxy(w : World, link : SocketStream, connects : ConnectsHandle, sessi
     Err(e) => return browser_upgrade_failure(w,link,"503 Service Unavailable","the station's browser could not be started: "+e)
   }
   let url = opened.ws
-  let con = hc_ws_connect(url.as_cstr(),5000)
-  let _ = url.length()
-  if con == 0L { return browser_upgrade_failure(w,link,"502 Bad Gateway","the browser's DevTools did not answer") }
-  let wake = host_runtime::subscribe(link.stop)
-  if wake < 0 {
-    hc_ws_close(con)
-    return Err("station stopping")
+  let (con,wake) = match ws_open_until(w,link.stop,url,5000) {
+    Ok(opened) => opened
+    Err(_) if host_runtime::cancelled(link.stop) => return Err("station stopping")
+    Err(why) => return browser_upgrade_failure(w,link,"502 Bad Gateway",why)
   }
   let result = match link.write(w,head) {
     Ok(_) => chrome_pass(w,link,opened,con,wake,initial,connects,session)
