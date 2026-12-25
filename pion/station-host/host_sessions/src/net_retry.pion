@@ -122,7 +122,7 @@ fn silent_failed(
       owner.retries.set_count(RetryCountKind::SilentRetries, key, tries + 1)
       owner.retries.set_silent_waiting(key, true)
       let s = net_seconds(secs)
-      net_tell(w_opt, db, owner, key, run.turn, now_ms)
+      net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.silentRetrying")
       engine.app.gen().counters.now = now_ms.to_double()
       let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
       engine.end_or_owe(key, run.turn, "failed", base_codec::json_str(unread_detail(owner, key, run, "network: " + error_msg)), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(s.to_double()))

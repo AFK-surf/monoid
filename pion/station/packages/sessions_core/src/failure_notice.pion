@@ -7,7 +7,7 @@ pub fn same_failure_notice(text : String, key : String, previous : String, previ
       (key == "station.notice.rateLimit" && (previous_key == key ||
         previous.starts_with("⚠️ 已达到额度或速率限制") || previous.starts_with("⚠️ Hit a usage or rate limit")))
     }
-    "station.notice.overloaded" | "station.notice.networkRetrying" => previous_key == key || previous == text
+    "station.notice.overloaded" | "station.notice.networkRetrying" | "station.notice.silentRetrying" => previous_key == key || previous == text
     _ => previous == text
   }
 }

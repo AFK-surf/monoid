@@ -92,7 +92,7 @@ test "silent retry: retries 2 times (30 s, 60 s) without NET_PROBES, leaves on 3
   debug_assert(silent_retries_of(owner, "s1") == 1 && net_failures_of(owner, "s1") == 0, "counted in SILENT_RETRIES only")
   debug_assert(is_silent_wait(owner, "s1"), "marked silent wait")
   debug_assert(!net_model_waited_on(owner, "agy"), "does not populate NET_PROBES")
-  debug_assert(sr_notices(db, "s1", "station.notice.networkRetrying") == 1, "retrying notice posted once")
+  debug_assert(sr_notices(db, "s1", "station.notice.silentRetrying") == 1, "retrying notice posted once")
 
   // net_waits_taken skips pure silent waits (must not populate NET_PROBES).
   net_waits_taken(db, owner)
@@ -109,7 +109,7 @@ test "silent retry: retries 2 times (30 s, 60 s) without NET_PROBES, leaves on 3
   let w2 = match owner.waiting.get("s1") { Some(t) => t; None => panic("missing 2nd wait") }
   debug_assert(w2.seconds == 60L, "2nd wait is 60 s")
   debug_assert(silent_retries_of(owner, "s1") == 2 && !net_model_waited_on(owner, "agy"), "2nd silent counted without NET_PROBES")
-  debug_assert(sr_notices(db, "s1", "station.notice.networkRetrying") == 1, "retrying notice still told once")
+  debug_assert(sr_notices(db, "s1", "station.notice.silentRetrying") == 1, "retrying notice still told once")
 
   // 3rd silent -> exhausted, left for a person with station.notice.network.
   let _ = owner.waiting.remove("s1")

@@ -601,7 +601,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.history.usage.line.rate（缓存 {rate}%）（快取 {rate}%） ({rate}% cached)（キャッシュ {rate}%） (캐시 {rate}%)
   #|core-logic.history.usage.output输出輸出Output出力출력
   #|core-logic.history.usage.unreported未报告未回報Not reported未報告보고되지 않음
-  #|core-logic.history.waited等待了 {waited}等待了 {waited}Waited {waited}{waited} 待機{waited} 대기함
+  #|core-logic.history.waited已等待 {waited}已等待 {waited}Waited {waited}{waited} 待機{waited} 대기함
   #|core-logic.history.waited_most等待了 {waited} / {most}等待了 {waited} / {most}Waited {waited} / {most}{waited} / {most} 待機{waited} / {most} 대기함
   #|core-logic.history.waiting等待中等待中Waiting待機中대기 중
   #|core-logic.history.waiting_most等待中，最长 {most}等待中，最長 {most}Waiting, up to {most}待機中（最長 {most}）대기 중, 최대 {most}
@@ -826,6 +826,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.mesh.lock_unconfirmed此设备尚未在 workspace 的安全模式中获批：{reason}此裝置尚未在 workspace 的安全模式中獲核准：{reason}This device isn't approved in the workspace's security mode yet: {reason}このデバイスはワークスペースのセキュリティモードでまだ承認されていません: {reason}이 기기는 아직 워크스페이스의 보안 모드에서 승인되지 않았습니다: {reason}
   #|core-logic.mesh.not_connected尚未连接此 station尚未連線至此 stationNot connected to this station yetこの station にはまだ接続されていません아직 이 station에 연결되지 않았습니다
   #|core-logic.mesh.timed_out连接超时連線逾時Timed out接続がタイムアウトしました연결 시간 초과
+  #|core-logic.notice.networkDisconnected与模型服务的连接中断與模型服務的連線中斷Connection lostモデルサービスとの接続が切断されました모델 서비스와의 연결이 끊겼습니다
   #|core-logic.notice.run.account账号：{change}帳號：{change}Account: {change}アカウント: {change}계정: {change}
   #|core-logic.notice.run.context上下文 {n}上下文 {n}context {n}コンテキスト {n}컨텍스트 {n}
   #|core-logic.notice.run.effort思考深度：{change}思考深度：{change}Effort: {change}思考の深さ: {change}사고 깊이: {change}
@@ -834,6 +835,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.notice.run.to换成 {now}換成 {now}Now {now}現在 {now}현재 {now}
   #|core-logic.notice.run.toLead换成換成Now現在현재
   #|core-logic.notice.run.was之前：{run}之前：{run}Before: {run}変更前: {run}이전: {run}
+  #|core-logic.notice.silentNoResponse助手长时间无响应助手長時間無回應No response from the agentエージェントから長時間応答がありません에이전트가 오랫동안 응답하지 않았습니다
   #|core-logic.refs.untitled对话對話Chatチャット대화
   #|core-logic.shareIn.error.empty没有要发的内容沒有要傳送的內容Nothing to send送信する内容がありません보낼 내용이 없습니다
   #|core-logic.shareIn.kept{site} 的链接上次发到这里{site} 的連結上次傳到這裡Links from {site} went here last time前回 {site} のリンクを送信した先{site}의 링크를 지난번에 여기로 보냈습니다

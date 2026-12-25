@@ -1438,3 +1438,100 @@ test "trailing borrow retry notice shows ticking elapsed clock and hides clock w
     panic("older retry notice must not duplicate clock once newer entry exists: " + drawn_older)
   }
 }
+
+///|
+test "notice_strip_reply_to_retry strips 5-locale retry suffixes across network, model, and openTimedOut catalog strings" {
+  // Exact values from client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json for station.notice.{network,model,openTimedOut}.
+  let cases = [
+    ("与模型服务的连接中断，回复即可重试", "与模型服务的连接中断"),
+    ("模型服务出错，回复即可重试", "模型服务出错"),
+    ("启动超时，回复即可重试", "启动超时"),
+    ("與模型服務的連線中斷，回覆即可重試", "與模型服務的連線中斷"),
+    ("模型服務發生錯誤，回覆即可重試", "模型服務發生錯誤"),
+    ("啟動逾時，回覆即可重試", "啟動逾時"),
+    ("Connection lost; reply to retry", "Connection lost"),
+    ("The model failed; reply to retry", "The model failed"),
+    ("Startup timed out; reply to retry", "Startup timed out"),
+    ("モデルサービスとの接続が切断されました。返信すると再試行します", "モデルサービスとの接続が切断されました"),
+    ("モデルサービスでエラーが発生しました。返信すると再試行します", "モデルサービスでエラーが発生しました"),
+    ("起動がタイムアウトしました。返信すると再試行します", "起動がタイムアウトしました"),
+    ("모델 서비스와의 연결이 끊겼습니다. 답장하면 다시 시도합니다", "모델 서비스와의 연결이 끊겼습니다"),
+    ("모델 서비스 오류가 발생했습니다. 답장하면 다시 시도합니다", "모델 서비스 오류가 발생했습니다"),
+    ("시작 시간이 초과되었습니다. 답장하면 다시 시도합니다", "시작 시간이 초과되었습니다"),
+    ("与模型服务的连接中断，正在自动重试", "与模型服务的连接中断，正在自动重试"),
+    ("启动超时，稍后自动重试", "启动超时，稍后自动重试"),
+  ]
+  for pair in cases {
+    let got = notice_strip_reply_to_retry(pair.0)
+    if got != pair.1 {
+      panic("notice_strip_reply_to_retry(\{pair.0}) = \{got}, want \{pair.1}")
+    }
+  }
+}
+
+///|
+test "chat_stuck_node preserves parent row left and right padding" {
+  let m = nt_msg(words="这个账号的额度已用完", failed=true, retry=true, cont=true, detail="rate_limit: weekly quota exhausted")
+  let src = nt_src(Option::None, [])
+  let view = nt_view()
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
+  let pad_side = 24.0
+  let w = 390.0
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let here : MessageNodeHere = MessageNodeHere::{
+      station: "ws1/st1",
+      session: "s1",
+      view: fn() { view },
+      width: fn() { w },
+      tips: tips,
+      stint: fn() { 0 },
+      jump: Option::None,
+      picture: Option::None,
+    }
+    root.box(fn(f) {
+      f.fills_across(.Is(true), loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail").padding(.Is((pad_side, 0.0, pad_side, 0.0)), loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail") |> ignore
+      chat_stuck_node(f, src, here, fn() { Some(m) }, fn() { Option::None }, opened, copied, width=fn() { w - pad_side * 2.0 })
+    }, loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail")
+  }, w=w, h=420.0, platform=2, loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let btn_r = t.get(.Button, label=sf::t("common.continue")).rect
+  if btn_r.0 + btn_r.2 > w - pad_side + 0.5 {
+    panic("chat_stuck_node cleared parent right padding: btn_right=\{btn_r.0 + btn_r.2} max=\{w - pad_side}")
+  }
+  let title_r = collections::opt_unwrap(t.rect_of("这个账号的额度已用完"))
+  if title_r.0 < pad_side - 0.5 {
+    panic("chat_stuck_node cleared parent left padding: title_left=\{title_r.0} min=\{pad_side}")
+  }
+}
+
+///|
+test "single-action notice card with details keeps compact side-by-side layout at 390pt and expands details below" {
+  let m = nt_msg(words="「lin@example.com」认证失败", failed=true, profile="p-lin", profile_action="重新登录", detail="Auth failed: invalid_grant", icon="key")
+  let t = nt_new(390.0, nt_src(Option::None, []), fn() { m }, platform=2)
+  t.run_for(ui::move_most_ms)
+  let title_r = collections::opt_unwrap(t.rect_of("「lin@example.com」认证失败"))
+  let btn_r = t.get(.Button, label="重新登录").rect
+  let toggle_r = t.get(.Button, label=sf::t("web-main.history.details")).rect
+  if btn_r.0 <= title_r.0 + title_r.2 - 1.0 {
+    panic("expected side-by-side button right of title at 390pt: title=\{title_r.0},\{title_r.2} btn=\{btn_r.0}")
+  }
+  if toggle_r.1 <= title_r.1 {
+    panic("expected details toggle below title: title_y=\{title_r.1} toggle_y=\{toggle_r.1}")
+  }
+  t.click(.Button, label=sf::t("web-main.history.details"))
+  t.run_for(ui::move_most_ms)
+  let detail_r = collections::opt_unwrap(t.rect_of("Auth failed: invalid_grant"))
+  if detail_r.1 <= btn_r.1 + btn_r.3 - 1.0 {
+    panic("expected expanded detail full-width below side-by-side row: btn_bottom=\{btn_r.1 + btn_r.3} detail_y=\{detail_r.1}")
+  }
+}
