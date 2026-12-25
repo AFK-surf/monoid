@@ -18,6 +18,8 @@ pub struct MonoidLinkHostHooks {
   pub shutdown : () -> Unit
   pub system_wake : () -> Unit
   pub active_runtimes : () -> Int
+  /// A chat's link to open in the plugin's page, once it is up (`monoid_link_waiting_take`).
+  pub link_waits : () -> Unit
 }
 
 // monoid-process-global: installed once by `stillfail_host` (or `sffilm`) before `run_app`.
@@ -41,6 +43,93 @@ pub fn monoid_link_clear_hooks() -> Unit {
 /// Whether hooks have been registered (tests).
 pub fn monoid_link_has_hooks() -> Bool {
   monoid_link_hooks.v is Some(_)
+}
+
+/// What a chat's link begins with, on whichever of the cloud's hosts it was opened.
+let monoid_link_join_prefix : String = "https://app.monoid.build/join#"
+
+// monoid-process-global: a chat's link not handed to the plugin yet. It holds a key: in memory alone, never logged.
+let monoid_link_waiting : signals::Ref[String] = signals::ref_new("")
+
+/// `url` as the plugin reads a chat's link, where it is one (`<cloud>/join#<its key>`).
+fn monoid_link_join_of(url : String) -> Option[String] {
+  if web_scheme_of(url) != Some("https") || !cloud_app_hosts.contains(web_host_name(url)) {
+    return None
+  }
+  match url.index_of("/join#") {
+    n if n >= 0 && url.slice(0, n) == "https://" + web_host(url) && url.length() > n + 6 => Some(monoid_link_join_prefix + url.slice(n + 6, url.length()))
+    _ => None
+  }
+}
+
+/// Opens `url` in the plugin's page where it is a chat's link. With the plugin off here, the person is asked first, and
+/// Open turns it on; on a channel without it they are told what they need. Until then nothing of it starts, and a link
+/// not opened is kept nowhere. Whether `url` is one, taken here: on the web none is, whose own page says it (`/join`).
+pub fn monoid_link_opens(src : Source, url : String) -> Bool {
+  match monoid_link_join_of(url) {
+    Some(link) if ui::platform() != 4 => {
+      if signals::untracked(monoid_link_available) {
+        monoid_link_open_now(link)
+      } else if monoid_link_offered(src) {
+        sf::confirm(sf::t("web-pages.experimental.monoidLink.ask.title"), sf::t("web-pages.experimental.monoidLink.ask.words"), sf::t("web-pages.experimental.monoidLink.ask.open"), fn() {
+          monoid_link_turn_on(src)
+          monoid_link_open_now(link)
+        })
+      } else {
+        toast_later(sf::t("web-pages.experimental.monoidLink.needsBeta"))
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn monoid_link_open_now(link : String) -> Unit {
+  monoid_link_waiting.v = link
+  go_place("monoid-link", kept=true) |> ignore
+  match monoid_link_hooks.v { Some(h) => (h.link_waits)(), Option::None => () }
+}
+
+/// Whether this channel has the plugin among its experiments (before the prefs are read, whether it is the test one).
+fn monoid_link_offered(src : Source) -> Bool {
+  signals::untracked(fn() {
+    let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+    if prefs is None { return is_test_channel() }
+    for item in settings::experimental_items_from(prefs) { if item.0 == "monoidLink" { return true } }
+    false
+  })
+}
+
+/// Its experiment's switch turned on, as pressed in the settings, and the page there at once: the frame that reads the
+/// prefs finds it told already. Refused by the core, that frame turns it off again.
+fn monoid_link_turn_on(src : Source) -> Unit {
+  let ws = signals::untracked(fn() { workspace_in_view(src).0 }).unwrap_or(Workspace::{ id: "", name: "", emoji: "", icon: "", email: "" })
+  settings::set_experimental(settings_core(src, ws), "monoidLink", true)
+  monoid_link_told.v = true
+  monoid_link_feature.set(true)
+}
+
+/// `text` as it is given to someone else: a chat's link on the host of this app's own channel, so that a browser hands
+/// it back to an app that has the plugin. Any other text, and a link where the cloud is one of its own, as it is.
+pub fn monoid_link_given(text : String) -> String {
+  let origin = browser_link_origin()
+  if web_scheme_of(origin) == Some("https") && cloud_app_hosts.contains(web_host_name(origin)) && text.starts_with(monoid_link_join_prefix) {
+    origin + "/join#" + text.slice(monoid_link_join_prefix.length(), text.length())
+  } else {
+    text
+  }
+}
+
+/// The link that waits, given once.
+pub fn monoid_link_waiting_take() -> Option[String] {
+  let link = monoid_link_waiting.v
+  monoid_link_waiting.v = ""
+  if link == "" { None } else { Some(link) }
+}
+
+/// `url` as the log may say it: without what is after its `#`, which holds a key in a link that lets someone in.
+fn link_logged(url : String) -> String {
+  match url.index_of("#") { n if n >= 0 => url.slice(0, n), _ => url }
 }
 
 /// How a mount of the plugin takes back. Both say the same of it: `can_go_back` what `back` would answer.
@@ -155,6 +244,7 @@ pub fn monoid_link_account_changed(sub : String, label : String, name : String) 
 
 /// Shut down any active native `monoid.link` runtime (preserves local identity and keystore files).
 pub fn monoid_link_shutdown() -> Unit {
+  monoid_link_waiting.v = ""
   match monoid_link_hooks.v {
     Some(h) => (h.shutdown)()
     Option::None => ()

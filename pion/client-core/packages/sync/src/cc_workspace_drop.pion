@@ -294,6 +294,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.plugin_modules_drop_workspace(ws)
   self.fill_drop_stations(stations)
   self.memberships.drop_workspace(ws, stations)
+  self.forget_update_downs(fn(st : String) -> Bool { st.starts_with(prefix) || station_set.contains(st) })
   let lks = self.station_links.keys()
   for i in 0..<lks.length() {
     if lks[i].starts_with(prefix) || station_set.contains(lks[i]) {

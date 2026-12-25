@@ -188,18 +188,20 @@ fn fl_nonempty(v : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-fn fl_model_said(name : String, tokens : Double, cost : Double, unpriced : Double, lang : String) -> base_codec::Json {
+/// Tokens as a whole number one in JSON can say, however many were counted.
+fn fl_whole(tokens : Double) -> Int64 {
+  if tokens < 9007199254740991.0 { js_round(tokens).to_int64() } else { 9007199254740991L }
+}
+
+fn fl_model_said(name : String, tokens : Double, cost : Double, unpriced : Double, lang : String) -> core_bus::TypedFleetModel {
   let tokens_text = usage_count_in(lang, tokens)
   let priced = cost > 0.0 || unpriced == 0.0
   let cost_text = if priced { (if unpriced > 0.0 { "≥" } else { "" }) + usage_money(cost) } else { "" }
-  base_codec::json_obj([
-    ("name", base_codec::json_str(name)),
-    ("tokens", pt_num(tokens)),
-    ("tokensText", base_codec::json_str(tokens_text)),
-    ("costText", base_codec::json_str(cost_text)),
-    ("lineText", base_codec::json_str(if priced { tokens_text + " · " + cost_text } else { tokens_text })),
-    ("of", base_codec::json_str(if priced { i18n::tr(lang, "core-logic.fleet.tokens_of", [("cost", cost_text)]) } else { i18n::tr(lang, "core-logic.fleet.tokens") })),
-  ])
+  core_bus::TypedFleetModel::{
+    name, tokens: fl_whole(tokens), tokens_text, cost_text,
+    line_text: if priced { tokens_text + " · " + cost_text } else { tokens_text },
+    of: if priced { i18n::tr(lang, "core-logic.fleet.tokens_of", [("cost", cost_text)]) } else { i18n::tr(lang, "core-logic.fleet.tokens") },
+  }
 }
 
 /// `fleet.ts` `spentOf`.
@@ -208,7 +210,7 @@ pub fn spent_of(
   stations : Array[FleetStation],
   days : Array[String],
   lang : String,
-) -> Array[base_codec::Json] {
+) -> Array[core_bus::TypedFleetSpent] {
   let account_of : Map[String, base_codec::Json] = Map::new()
   for p in profiles {
     for m in cj_arr(p, "members") {
@@ -235,7 +237,7 @@ pub fn spent_of(
         None => continue
       }
       let tokens = fl_num(row, "input") + fl_num(row, "cacheRead") + fl_num(row, "cacheWrite") + fl_num(row, "output")
-      if tokens <= 0.0 {
+      if !fr_finite_pos(tokens) {
         continue
       }
       let ks = match kinds.get(kind) {
@@ -285,24 +287,12 @@ pub fn spent_of(
       None => ()
     }
   }
-  for i in 1..<kind_list.length() {
-    let cur = kind_list[i]
-    let cr = profile_group_rank(Some(cur.kind))
-    let mut j = i - 1
-    while j >= 0 {
-      let prev = kind_list[j]
-      let pr = profile_group_rank(Some(prev.kind))
-      if prev.tokens < cur.tokens || (prev.tokens == cur.tokens && pr > cr) {
-        kind_list[j + 1] = prev
-        j -= 1
-      } else {
-        break
-      }
-    }
-    kind_list[j + 1] = cur
-  }
-  let out : Array[base_codec::Json] = []
-  for ks in kind_list {
+  let ranked_kinds = ps_stable_sort(kind_list, fn(a, b) {
+    if a.tokens != b.tokens { return if a.tokens < b.tokens { 1 } else { -1 } }
+    profile_group_rank(Some(a.kind)) - profile_group_rank(Some(b.kind))
+  })
+  let out : Array[core_bus::TypedFleetSpent] = []
+  for ks in ranked_kinds {
     let accounts_n = ks.accounts.length()
     let name = profile_group_title(ks.kind, lang)
     let lead = if ks.kind == "key" {
@@ -310,27 +300,22 @@ pub fn spent_of(
     } else {
       i18n::tr(lang, "core-logic.fleet.accounts_by", [("n", accounts_n.to_string()), ("kind", name)])
     }
-    let ranked : Array[ModelSpent] = []
+    let spent : Array[ModelSpent] = []
     for mk in ks.model_keys {
       match ks.models.get(mk) {
-        Some(m) => ranked.push(m)
+        Some(m) => spent.push(m)
         None => ()
       }
     }
-    for i in 1..<ranked.length() {
-      let cur = ranked[i]
-      let mut j = i - 1
-      while j >= 0 && (ranked[j].tokens < cur.tokens || (ranked[j].tokens == cur.tokens && protocol::compare_utf16(ranked[j].name, cur.name) > 0)) {
-        ranked[j + 1] = ranked[j]
-        j -= 1
-      }
-      ranked[j + 1] = cur
-    }
+    let ranked = ps_stable_sort(spent, fn(a, b) {
+      if a.tokens != b.tokens { return if a.tokens < b.tokens { 1 } else { -1 } }
+      protocol::compare_utf16(a.name, b.name)
+    })
     let named_len = if ranked.length() > FLEET_MODELS_NAMED + 1 { FLEET_MODELS_NAMED } else { ranked.length() }
-    let models_out : Array[base_codec::Json] = []
+    let models : Array[core_bus::TypedFleetModel] = []
     for i in 0..<named_len {
       let m = ranked[i]
-      models_out.push(fl_model_said(m.name, m.tokens, m.cost, m.unpriced, lang))
+      models.push(fl_model_said(m.name, m.tokens, m.cost, m.unpriced, lang))
     }
     if ranked.length() > named_len {
       let rest_n = ranked.length() - named_len
@@ -342,18 +327,12 @@ pub fn spent_of(
         r_cost += ranked[i].cost
         r_unp += ranked[i].unpriced
       }
-      models_out.push(fl_model_said(i18n::tr(lang, "core-logic.fleet.other_models", [("n", rest_n.to_string())]), r_tok, r_cost, r_unp, lang))
+      models.push(fl_model_said(i18n::tr(lang, "core-logic.fleet.other_models", [("n", rest_n.to_string())]), r_tok, r_cost, r_unp, lang))
     }
-    out.push(base_codec::json_obj([
-      ("kind", base_codec::json_str(ks.kind)),
-      ("name", base_codec::json_str(name)),
-      ("accounts", base_codec::json_int(accounts_n)),
-      ("accountsText", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.accounts", [("n", accounts_n.to_string())]))),
-      ("tokens", pt_num(ks.tokens)),
-      ("share", base_codec::json_num(if all_tokens > 0.0 { ks.tokens / all_tokens } else { 0.0 })),
-      ("lead", base_codec::json_str(lead)),
-      ("models", base_codec::json_arr(models_out)),
-    ]))
+    out.push(core_bus::TypedFleetSpent::{
+      kind: ks.kind, name, accounts: accounts_n, accounts_text: i18n::tr(lang, "core-logic.fleet.accounts", [("n", accounts_n.to_string())]),
+      tokens: fl_whole(ks.tokens), share: if fr_finite_pos(all_tokens) { ks.tokens / all_tokens } else { 0.0 }, lead, models: core_bus::Rows::of(models),
+    })
   }
   out
 }
@@ -372,7 +351,7 @@ pub fn fleet_view(
   now_ms : Int64 = 0L,
   offset_min : Int = 0,
   lang : String = "zh",
-) -> base_codec::Json {
+) -> core_bus::TypedFleetView {
   let online : Array[FleetStation] = []
   for s in stations {
     if s.online {
@@ -442,14 +421,11 @@ pub fn fleet_view(
   for i in 0..<7 {
     last7.push(usage_local_day(now_ms - i.to_int64() * 86400000L, offset_min))
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("at", base_codec::json_str(fl_date_clock(now_ms, offset_min, lang))),
-    ("spent", base_codec::json_arr(spent_of(profiles, online, last7, lang))),
-    ("chats", base_codec::json_int(chats)),
-    ("chatsText", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.chats", [("n", chats.to_string())]))),
-    ("where", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.machines", [("n", used.length().to_string())]))),
-    ("devices", base_codec::json_int(used.length())),
-  ]
+  let mut today : Option[core_bus::TypedFleetToday] = None
+  let mut week : Option[core_bus::TypedFleetWeek] = None
+  let mut tasks : Option[Int] = None
+  let mut tasks_text : Option[String] = None
+  let mut tasks_per : Option[String] = None
   match usage {
     Some(u) => {
       let tiles = u.tiles.items
@@ -498,60 +474,41 @@ pub fn fleet_view(
           }
           if any_ran && ran_sessions.length() > 0 {
             let avg10 = js_round((ran_n.to_double() / ran_sessions.length().to_double()) * 10.0) / 10.0
-            out.push(("tasks", base_codec::json_int(ran_n)))
-            out.push(("tasksText", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.tasks", [("n", ran_n.to_string())]))))
-            out.push(("tasksPer", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.tasks_per", [("n", ch_num_text(avg10))]))))
+            tasks = Some(ran_n)
+            tasks_text = Some(i18n::tr(lang, "core-logic.fleet.tasks", [("n", ran_n.to_string())]))
+            tasks_per = Some(i18n::tr(lang, "core-logic.fleet.tasks_per", [("n", ch_num_text(avg10))]))
           }
-          let arch_stat = fn(n : Int) -> base_codec::Json {
-            base_codec::json_obj([
-              ("label", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.archived"))),
-              ("value", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.archived_value", [("n", n.to_string())]))),
-            ])
+          let archived_text = fn(n : Int) -> String { i18n::tr(lang, "core-logic.fleet.archived_value", [("n", n.to_string())]) }
+          let arch_stat = fn(n : Int) -> core_bus::TypedFleetStat {
+            core_bus::TypedFleetStat::{ label: i18n::tr(lang, "core-logic.fleet.archived"), value: archived_text(n) }
           }
-          let tile_stat = fn(t : core_bus::TypedUsageTile) -> base_codec::Json {
-            base_codec::json_obj([
-              ("label", base_codec::json_str(t.label)),
-              ("value", base_codec::json_str(t.value)),
-            ])
-          }
-          out.push((
-            "today",
-            base_codec::json_obj([
-              ("title", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.today"))),
-              (
-                "stats",
-                base_codec::json_arr([
-                  arch_stat(on_day.get(today_entry.day).unwrap_or(0)),
-                  base_codec::json_obj([
-                    ("label", base_codec::json_str(tiles[0].label)),
-                    ("value", base_codec::json_str(today_entry.cost_text)),
-                  ]),
-                ]),
-              ),
+          let tile_stat = fn(t : core_bus::TypedUsageTile) -> core_bus::TypedFleetStat { core_bus::TypedFleetStat::{ label: t.label, value: t.value } }
+          today = Some(core_bus::TypedFleetToday::{
+            title: i18n::tr(lang, "core-logic.fleet.today"),
+            stats: core_bus::Rows::of([
+              arch_stat(on_day.get(today_entry.day).unwrap_or(0)),
+              core_bus::TypedFleetStat::{ label: tiles[0].label, value: today_entry.cost_text },
             ]),
-          ))
-          let week_days : Array[base_codec::Json] = []
+          })
+          let days : Array[core_bus::TypedFleetDay] = []
           for dj in daily {
             let c = on_day.get(dj.day).unwrap_or(0)
-            week_days.push(base_codec::json_obj([
-              ("label", base_codec::json_str(dj.label)),
-              ("share", pt_num(c.to_double() / most_arch.to_double())),
-              ("value", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.archived_value", [("n", c.to_string())]))),
-              ("today", base_codec::json_bool(dj.day == today_day)),
-            ]))
+            days.push(core_bus::TypedFleetDay::{ label: dj.label, share: c.to_double() / most_arch.to_double(), value: archived_text(c), today: dj.day == today_day })
           }
-          out.push((
-            "week",
-            base_codec::json_obj([
-              ("title", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.week"))),
-              ("stats", base_codec::json_arr([arch_stat(week_arch), tile_stat(tiles[2]), tile_stat(tiles[0])])),
-              ("days", base_codec::json_arr(week_days)),
-            ]),
-          ))
+          week = Some(core_bus::TypedFleetWeek::{
+            title: i18n::tr(lang, "core-logic.fleet.week"),
+            stats: core_bus::Rows::of([arch_stat(week_arch), tile_stat(tiles[2]), tile_stat(tiles[0])]),
+            days: core_bus::Rows::of(days),
+          })
         }
       }
     }
     None => ()
   }
-  base_codec::json_obj(out)
+  core_bus::TypedFleetView::{
+    at: fl_date_clock(now_ms, offset_min, lang), spent: core_bus::Rows::of(spent_of(profiles, online, last7, lang)), chats,
+    chats_text: i18n::tr(lang, "core-logic.fleet.chats", [("n", chats.to_string())]),
+    used_text: i18n::tr(lang, "core-logic.fleet.machines", [("n", used.length().to_string())]), devices: used.length(),
+    today, week, tasks_text, tasks, tasks_per,
+  }
 }

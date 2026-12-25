@@ -127,6 +127,7 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit], defer_marks_push : Bool) -> Option[protocol::CoreEvent] {
   let original = params
+  let params = self.made_chat_named(call_name, params)
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
   // kept till it is answered: cc_moving_gate.pion)
@@ -345,6 +346,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
+  }
+  if call_name == "linkRoom.ask" {
+    return self.call_link_room(id, params)
   }
   if is_form_call(call_name) {
     return self.call_form(id, call_name, params)

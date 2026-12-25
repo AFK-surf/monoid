@@ -474,6 +474,7 @@ fn move_sessions(item : base_codec::Json) -> Array[String] {
 /// for a stage not known.
 fn moving_stage_words(stage : String, held : Bool, lang : String) -> Option[String] {
   let key = match stage {
+    "queued" => "core-logic.looks.moving.stage.queued"
     "begin" => "core-logic.looks.moving.stage.begin"
     "gather" | "lacking" | "put" => if held { "core-logic.looks.moving.stage.syncHeld" } else { "core-logic.looks.moving.stage.sync" }
     "place" => "core-logic.looks.moving.stage.place"
@@ -559,7 +560,7 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
       ]
       if paused && !stopping { fs.push(("paused", base_codec::json_bool(true))) }
       if stopping { fs.push(("stopping", base_codec::json_bool(true))) }
-      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") {
+      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") && cl_str(c, "stage") != Some("queued") {
         fs.push(("canPause", base_codec::json_bool(true)))
       }
       match detail {

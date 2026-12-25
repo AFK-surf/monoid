@@ -355,3 +355,113 @@ test "W102 R3: narrow pushed page scrolled away from bottom does not jump when t
     panic("W102 R3: page scrolled away from bottom jumped on toast (before_y=\{before_anchor.1}, after_y=\{after_anchor.1})")
   }
 }
+
+///|
+test "a narrow chat's toast it would lie on stands over the card of its failed move, and one that clears it stays at the foot" {
+  let foot_of = fn(mode : String, words : String) -> (Double, Double, Option[(Double, Double)]) {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode=mode, w=390.0, h=844.0, platform=2)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    sfbase::toast_later(words)
+    t.frame()
+    t.run_for(motion::presence_in_ms)
+    let r = collections::opt_unwrap(t.query(.Status, label=words)).rect
+    let card = match t.find(sf::t("web-main.chat.moveFailedTitle", args=[("station", "Cedar")])) {
+      Some((_, title)) => Some((title, collections::opt_unwrap(t.find(sf::t("web-main.chat.moveFull"))).1))
+      Option::None => Option::None
+    }
+    (r.1, r.1 + r.3, card)
+  }
+  let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛"
+  let (_, plain, none) = foot_of("chat", long)
+  if none is Some(_) { panic("a card where none is") }
+  let (_, over, card) = foot_of("chat-move-failed", long)
+  match card {
+    Some((title, _)) => if over > title || over >= plain { panic("on the card: toast foot \{over}, title \{title}, plain \{plain}") }
+    Option::None => panic("no card to stand over")
+  }
+  let (_, short_plain, _) = foot_of("chat", "甲")
+  let (top, short, card) = foot_of("chat-move-failed", "甲")
+  match card {
+    Some((_, press)) => if (short - short_plain).abs() > 0.5 || top <= press { panic("one clear of it moved: \{short} against \{short_plain}, top \{top}, press \{press}") }
+    Option::None => panic("no card to clear")
+  }
+}
+
+///|
+test "a tall toast that would cross the top safe area stays at the foot instead of clipping above top_min" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-move-failed", w=390.0, h=600.0, platform=2)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":59,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // At h=600, bottom_safe=34, base=bar_room_for(390): plain_foot is 438, while lifting above the card would push top < top_min (67).
+  let tall_words = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12"
+  sfbase::toast_later(tall_words)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let r = collections::opt_unwrap(t.query(.Status, label=tall_words)).rect
+  let top_min = 59.0 + ui::Space::px(.S2)
+  let plain_foot = 600.0 - 34.0 - bar_room_for(390.0)
+  let card_top = collections::opt_unwrap(t.find(sf::t("web-main.chat.moveFailedTitle", args=[("station", "Cedar")]))).1
+  if !(card_top - ui::Space::px(.S2) - r.3 < top_min) {
+    panic("expected fixture geometry where lifting above card crosses top_min: card_top=\{card_top}, h=\{r.3}, top_min=\{top_min}")
+  }
+  if r.1 < top_min {
+    panic("toast clipped into top safe area: top=\{r.1} < top_min=\{top_min}, h=\{r.3}")
+  }
+  if ((r.1 + r.3) - plain_foot).abs() > 1.0 {
+    panic("toast that would clip top safe area should fall back to foot: foot=\{r.1 + r.3}, plain=\{plain_foot}")
+  }
+}
+
+///|
+test "after a tall toast lifted over a card disappears, the next short toast starts at the foot on its first frame" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-move-failed", w=390.0, h=844.0, platform=2)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛"
+  sfbase::toast_later(long)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let over_r = collections::opt_unwrap(t.query(.Status, label=long)).rect
+  let plain_foot = 844.0 - bar_room_for(390.0)
+  if !(over_r.1 + over_r.3 < plain_foot - 10.0) {
+    panic("expected long toast lifted over card: foot=\{over_r.1 + over_r.3}, plain=\{plain_foot}")
+  }
+  t.run_for(sf::toast_ms + motion::presence_out_ms + 50.0)
+  // Short toast immediately after dismissal: its foot on the very first laid-out frame must be at plain_foot (not lifted by stale tall).
+  sfbase::toast_later("甲")
+  t.frame()
+  let short_r = collections::opt_unwrap(t.query(.Status, label="甲")).rect
+  let rise = sf::toast_rise
+  if ((short_r.1 + short_r.3 - rise) - plain_foot).abs() > 1.5 && ((short_r.1 + short_r.3) - plain_foot).abs() > 1.5 {
+    panic("short toast lifted by stale height on first frame: top=\{short_r.1}, foot=\{short_r.1 + short_r.3}, plain=\{plain_foot}")
+  }
+  t.run_for(motion::presence_in_ms)
+  let settled_r = collections::opt_unwrap(t.query(.Status, label="甲")).rect
+  if ((settled_r.1 + settled_r.3) - plain_foot).abs() > 1.0 {
+    panic("short toast did not settle at plain foot: foot=\{settled_r.1 + settled_r.3}, plain=\{plain_foot}")
+  }
+}
+
+///|
+test "a narrow chat card obscured by a pushed page does not lift a long toast" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-move-failed", w=390.0, h=844.0, platform=2)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  sfbase::stack_open(sfbase::Page::Settings)
+  t.run_for(ui::move_most_ms)
+  let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛"
+  sfbase::toast_later(long)
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let r = collections::opt_unwrap(t.query(.Status, label=long)).rect
+  let plain_foot = 844.0 - sf::toast_bottom
+  if ((r.1 + r.3) - plain_foot).abs() > 1.0 {
+    panic("hidden chat card lifted toast on settings page: foot=\{r.1 + r.3}, plain=\{plain_foot}")
+  }
+}

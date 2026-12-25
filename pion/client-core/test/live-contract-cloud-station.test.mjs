@@ -501,6 +501,7 @@ class Loopback {
     // test)
     this.projectChats = null;
     this.linkRooms = [];
+    this.linkAsks = []; // what was asked for a monoid.link chat's AI: [path, body]
     // (a station keeping folders, its PROJECTS.jsonl: `features` says "projects"; off for every other test)
     this.projectFolders = null;
     this.projectsOld = false;
@@ -993,6 +994,16 @@ class Loopback {
     if (method === "GET" && p === "/sidebar-order") return this.#json(res, 200, { orders: {} }, headers);
     if (method === "GET" && p === "/ws-records") return this.#json(res, 200, { rev: 0, viewer: "", rows: [] }, headers);
     if (method === "GET" && p === "/link/rooms") return this.#json(res, 200, { ok: true, rooms: this.linkRooms }, headers);
+    // (an AI for a monoid.link chat: host_sessions' `link_routes`, what each has to say)
+    if (method === "POST" && (p === "/link/rooms" || p === "/link/rooms/enter" || p === "/link/rooms/cancel")) {
+      const body = JSON.parse(raw);
+      const fine = /^[0-9A-Za-z-]{8,64}$/.test(body.request) && (p.endsWith("/cancel") || (p.endsWith("/enter") ? typeof body.token === "string" && body.token !== ""
+        : ["inviter", "guest"].includes(body.role) && typeof body.task === "string" && typeof body.inviterName === "string" && typeof body.session?.runtime === "string"));
+      if (!fine || !req.headers["idempotency-key"]) return this.#refuse(res, `POST ${p}: not what a station takes`, 400, "bad_request");
+      this.linkAsks.push([p, body]);
+      if (p.endsWith("/enter")) return this.#json(res, 410, { error: "the invite is used", errorCode: { key: "station.refused.link.invite" } }, headers);
+      return this.#json(res, 200, { ok: true, request: body.request }, headers);
+    }
     if (method === "POST" && p === "/copies/compact") {
       if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
       return this.#json(res, 202, { accepted: true }, headers);
@@ -2136,6 +2147,57 @@ test("live contract: where a monoid.link chat stands is read as it shows, and ag
     station.pushSse("link_rooms", {}, "rc.0");
     await core.waitFor((m) => m.id === 10 && JSON.stringify(m).includes("哪天切过去"), "the chats read again");
     assert.equal(asked(), before + 1, "read once for one change");
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: an AI for a monoid.link chat is asked of the station a new chat goes to, and what it says comes back as it is", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.projectFolders = {}; // (its overview and its account said whole: one that is not is of a station too old)
+  station.stationProfiles = [{
+    id: "p1", name: "Work", email: "lin@example.com", runtime: "claude", runtimes: ["claude"], models: ["claude-opus-5-5"], access: { kind: "subscription", key: "" },
+    home: "/h/1", homeExists: true, env: [], usedBy: [], loginCommand: "claude", check: { state: "ok", detail: "", checkedAt: 1700000000000 },
+  }];
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-link-ask-"));
+  signedIn(dataDir, station);
+  let core = new Core(dataDir, "");
+  const state = { step: "keep the roster" };
+  try {
+    // (the workspace and its station kept from before, so the station attached is the workspace's by its name)
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dataDir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dataDir, station.origin);
+    onAbort(t, core, station, state);
+    state.step = "link ask";
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    core.send({ id: 9, subscribe: { topic: "workspace", workspace: WS } });
+    await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.stations?.length === 1, "the workspace's stations");
+    assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
+    core.send({ id: 10, subscribe: { topic: "newChat", scope: WS } });
+    await core.waitFor((m) => m.id === 10 && JSON.stringify(viewOf(core, 10) ?? null).includes("claude-opus-5-5"), "what a new chat can run on");
+    const ask = (id, action, more) => core.call(id, "linkRoom.ask", { workspace: WS, action, request: "req-0001", ...more });
+    const made = await ask(3, "prepare", { role: "guest", task: "Plan the trip", inviterName: "Lin", again: false });
+    assert.deepEqual(made.ok, { status: 200, body: { ok: true, request: "req-0001" }, ai: "Claude Code" }, JSON.stringify(made));
+    const entered = await ask(4, "enter", { token: "invite-1" });
+    assert.equal(entered.ok?.status, 410);
+    assert.equal(entered.ok.body.errorCode.key, "station.refused.link.invite");
+    assert.equal((await ask(5, "cancel", {})).ok?.status, 200);
+    assert.deepEqual(station.linkAsks.map(([p]) => p), ["/link/rooms", "/link/rooms/enter", "/link/rooms/cancel"]);
+    assert.equal(station.linkAsks[0][1].session.model, "claude-opus-5-5");
+    assert.ok(!JSON.stringify(core.messages).includes("invite-1"), "the invite is said by nobody again");
     assert.deepEqual(station.broken, []);
   } finally {
     state.ended = true;

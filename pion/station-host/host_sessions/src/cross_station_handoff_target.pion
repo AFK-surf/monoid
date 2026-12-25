@@ -360,7 +360,7 @@ fn handoff_handle_prepare(
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
   let refused = refused_of_json(prop(request, "refused"), now_ms)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change", refused~)?
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~)?
   let known = prop(sess, "knownConnect")
   let raw_known_id = field(known, "id")
   let raw_known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }

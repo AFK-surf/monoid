@@ -22,7 +22,7 @@ fn summary_diff_key(k : String) -> String {
     | "fast" | "afresh" | "runtimeSessionId" | "workspace" | "tui" | "speed" | "cwd" | "profiles" | "context" | "contextBefore"
     | "compactions" | "compactionTimes" | "running" | "createdAt" | "lastActiveAt" | "lastActive" | "archivedAt" | "archivedBy"
     | "shownAt" | "from" | "conv" | "boundTo" | "process" | "startFailed" | "turns" | "workMs" | "pending" | "firstText"
-    | "lastTurn" | "creator" | "participants" | "contextActions" | "watch" | "transcriptLength" | "usage" | "stationAuto" => k
+    | "lastTurn" | "creator" | "participants" | "contextActions" | "watch" | "transcriptLength" | "usage" | "stationAuto" | "handoffStage" => k
     _ => "other"
   }
 }

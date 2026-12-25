@@ -119,7 +119,7 @@ fn resume_failover(
       Ok(())
     }
     Err(err) => {
-      if handle_open_failure_failover(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried, fail_kind=if failure.length() > 0 { failure[0] } else { TurnFailKind::Other }) {
+      if handle_open_failure_failover(w, s, engine, db, owner, row, key, launch.turn, launch.prompt, err, launch.pending, launch.thread_id, launch.trigger_ts, now, on_start=launch.on_start, prior_tried=launch.tried, fail_kind=if failure.length() > 0 { failure[0] } else { TurnFailKind::Other }, unsupported_from=launch.unsupported_from) {
         return Ok(())
       }
       owner.release_slot(key)

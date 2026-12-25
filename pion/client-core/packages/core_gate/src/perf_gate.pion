@@ -591,6 +591,10 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   }
   let at = plan_of(store::STATION_HEARD_GET, [ws, ws])?
   ensure(at.contains("SEARCH station_heard USING PRIMARY KEY (ws=? AND station=?)"), "station_heard one: " + at)?
+  // (made as a notice is first kept: `notice_rows.pion`)
+  gs.exec(store::NOTICE_ITEM_DDL)?
+  let notices = plan_of(store::NOTICE_ITEMS_GET, [base_codec::json_str("ws")])?
+  ensure(notices.contains("SEARCH notice_item USING INDEX sqlite_autoindex_notice_item_1 (ws=?)") && !notices.contains("SCAN notice_item"), "notice_item: " + notices)?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
   // Both profile tables exist only while the open copies the old arrays.

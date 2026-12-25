@@ -23,8 +23,9 @@ pipeline_run() {
   local head="${PIPELINE_HEAD_SHA:-${GITHUB_SHA:-}}" query select_run
   query="actions/workflows/pipeline.yml/runs?head_sha=$head"
   if [ "$GITHUB_REF" = refs/heads/main ]; then
-    # Only a push publishes. A cancelled push lets the waiter look for a newer push on main.
-    query+="&event=push"
+    # Only the half-hourly run publishes, so most pushes have none and wait on main-natives-linux.yml. A cancelled one
+    # lets the waiter look for a newer run on main.
+    query+="&event=schedule"
     select_run='([.workflow_runs[]? | select(.conclusion != "cancelled")][0] // .workflow_runs[0])'
   elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && [[ "${GITHUB_REF:-}" == refs/heads/gh-readonly-queue/* ]]; then
     query+="&event=merge_group"
@@ -275,7 +276,7 @@ while :; do
     eff_natives_state="$natives_state"
     if [ -n "$pipe_run" ] && [ "$pipe_status" = completed ] && [ "$pipe_conclusion" = cancelled ]; then
       rc=0
-      fb_pipe_info="$(api "actions/workflows/pipeline.yml/runs?branch=main&event=push&per_page=5" \
+      fb_pipe_info="$(api "actions/workflows/pipeline.yml/runs?branch=main&event=schedule&per_page=5" \
         '[.workflow_runs[]? | select(.status != "completed")] | (map(select(.status == "in_progress"))[0] // .[0]) | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null)" || rc=$?
       [ "$rc" -eq 124 ] && break
       read -r fp_id fp_st fp_con <<< "${fb_pipe_info:-}"

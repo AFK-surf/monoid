@@ -113,10 +113,10 @@ fn choose_new_with(config : Option[DecisionConfig], text : String, tier : Bool, 
   }
 }
 
-fn choose_new(w : World, stop : host_runtime::CancelToken, config : Option[DecisionConfig], text : String, tier : Bool, listed : Bool, timeout_ms : Int = TIER_DECISION_MS) -> (String, Bool, String, Bool) {
+fn choose_new(w : World, stop : host_runtime::CancelToken, config : Option[DecisionConfig], text : String, tier : Bool, listed : Bool, timeout_ms : Int = TIER_DECISION_MS, data~ : String = "", profile_id~ : String = "") -> (String, Bool, String, Bool) {
   choose_new_with(config, text, tier, listed, fn(body : base_codec::Json) -> Result[base_codec::Json, String] {
     match config {
-      Some(c) => decision_post(w, stop, c, body, timeout_ms)
+      Some(c) => decision_post(w, stop, c, body, timeout_ms, data=data, profile_id=profile_id)
       None => Err("no decision model")
     }
   })
@@ -497,6 +497,9 @@ struct TierJob {
   listed : Bool
   held : Bool
   config : Option[DecisionConfig]
+  // (the account the model is asked of, and the station whose proxy settings it goes out by)
+  profile : String
+  data : String
   // (each tier's target, `cmft_targets_json`: what crosses threads is text)
   targets : String
   // (the chat its message began, kept out of the lists where so decided; 0: none, one joined already there)
@@ -531,7 +534,7 @@ fn TierJob::run(self : TierJob, w : World) -> Unit {
   // (what waited for a thread of the pool asks only for what is left of its deadline, none where none is)
   let left = self.remaining_ms()
   let (tier, decided, why, hidden) = if left <= 0L { ("medium", false, "deadline", false) } else {
-    choose_new(w, self.stop, self.config, self.text, self.tier, self.listed, timeout_ms=(if left < TIER_DECISION_MS.to_int64() { left.to_int() } else { TIER_DECISION_MS }))
+    choose_new(w, self.stop, self.config, self.text, self.tier, self.listed, timeout_ms=(if left < TIER_DECISION_MS.to_int64() { left.to_int() } else { TIER_DECISION_MS }), data=self.data, profile_id=self.profile)
   }
   let d = TierDecided::{ key: self.key, kind: self.kind, tier, decided, why, targets: self.targets, hidden, held: self.held, thread: self.thread, due_mono_ms: self.due_mono_ms }
   if self.box.send(Request::TierDecided(d)) { wake() }
@@ -550,32 +553,32 @@ fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : S
     None if listed => first_decision_model(dec_models_list(w, db, owner.data, ws=Some(ws)))
     None => return
   }
-  let mut config = if model == "" { None } else {
+  let mut asked = if model == "" { None } else {
     match dec_candidates(w, db, owner.data, model, ws=Some(ws)) {
-      xs if xs.length() > 0 => Some(xs[0].1)
+      xs if xs.length() > 0 => Some(xs[0])
       _ => None
     }
   }
-  if config.is_none() && remote && auto.is_some() {
+  if asked.is_none() && remote && auto.is_some() {
     let fb = first_decision_model(dec_models_list(w, db, owner.data, ws=Some(ws)))
     if fb != "" && fb != model {
       match dec_candidates(w, db, owner.data, fb, ws=Some(ws)) {
         xs if xs.length() > 0 => {
           io_eprintln(w, "hub: remote decision model unavailable locally; using local verified decision model session=" + key + " requested=" + model + " fallback=" + fb)
-          config = Some(xs[0].1)
+          asked = Some(xs[0])
         }
         _ => ()
       }
     }
   }
-  if config.is_none() {
+  let (profile, config) = match asked { Some(x) => x; None => {
     io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=no decision model")
     return
-  }
+  } }
   let pool = match owner.tiers.pool { Some(p) => p; None => return }
   let now = owner.mono_ms()
   let held = auto.is_some()
-  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets, effort~), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), clock: match owner.hooks { Some(h) => h.clock; None => None }, stop: owner.stop, box: owner.box }
+  let job = TierJob::{ key, kind, text, tier: held, listed, held, config: Some(config), profile, data: owner.data, targets: cmft_targets_json(targets, effort~), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), clock: match owner.hooks { Some(h) => h.clock; None => None }, stop: owner.stop, box: owner.box }
   if pool.submit(Job::Tier(job)) { if held { let _ = owner.tiers.hold(key, now) } } else {
     io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=busy")
   }

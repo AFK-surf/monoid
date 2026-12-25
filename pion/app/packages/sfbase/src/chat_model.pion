@@ -1245,6 +1245,30 @@ fn chat_switch_station_of(v : Option[codec::Json]) -> Option[ChatSwitchStation] 
 
 ///|
 #derive(Eq)
+pub struct ChatHandoffStage {
+  pub stage : String
+  pub done : Int
+  pub total : Int
+  pub to_name : String
+}
+
+///|
+fn chat_handoff_stage_of(v : Option[codec::Json]) -> Option[ChatHandoffStage] {
+  guard v is Some(codec::Json::Object(_)) else { return Option::None }
+  let stage = settings::text(v, "stage")
+  if stage == "" {
+    return Option::None
+  }
+  Some(ChatHandoffStage::{
+    stage,
+    done: settings::number(v, "done").to_int(),
+    total: settings::number(v, "total").to_int(),
+    to_name: settings::text(v, "toName"),
+  })
+}
+
+///|
+#derive(Eq)
 pub struct ChatView {
   pub title : String
   /// The thread belongs to a different station from the one the page opened on.
@@ -1278,6 +1302,7 @@ pub struct ChatView {
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub switch_station : Option[ChatSwitchStation]
+  pub handoff_stage : Option[ChatHandoffStage]
   /// When the quota it is stuck on is given again.
   pub refills_at : Option[Double]
   pub cache_cold : Option[(String, String, String, Bool)]
@@ -1447,6 +1472,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       _ => Option::None
     },
     switch_station: chat_switch_station_of(settings::field(s, "switchStation")),
+    handoff_stage: chat_handoff_stage_of(settings::field(s, "handoffStage")),
     refills_at: opt_number(s, "refillsAt"),
     cache_cold: match settings::field(s, "cacheCold") {
       cold if (match cold { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(cold, "session"), settings::text(cold, "status"), settings::text(cold, "detail"), settings::flag(cold, "afresh")))

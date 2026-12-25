@@ -477,7 +477,7 @@ test("plan and base together run each shared guard once", () => {
   const station = check.split("\n").find(l => l.includes("then parser_gates; fi"));
   assert.ok(station && host && gates);
   const script = [
-    check.match(/^touches\(\).*$/m)![0], check.match(/^part\(\).*$/m)![0],
+    check.match(/^touches\(\).*$/m)![0], check.match(/^touches_but\(\).*$/m)![0], check.match(/^part\(\).*$/m)![0],
     'mode=all tmp=$1 tests_ran=0 changed=$2',
     'parsed() { echo "$1"; }', 'step() { echo "$2"; }',
     gates, "if part ts; then parser_gates; fi", host, station,
@@ -499,6 +499,7 @@ test("plan and base together run each shared guard once", () => {
       "station Windows POSIX guard test",
       "station: what the Node station does and the Pion station does not",
       "Pion station gaps test",
+      "station: refusal codes and Pion refusal calls",
     ].sort();
     const calls = (output: string) => output.split("\n").filter(Boolean).sort();
     const delegated = run("ts", "true");
@@ -506,11 +507,70 @@ test("plan and base together run each shared guard once", () => {
     assert.equal(delegated, "");
     assert.deepEqual(calls(owner), expected);
     const combined = calls(delegated + owner);
-    assert.equal(combined.length, 9);
-    assert.equal(new Set(combined).size, 9);
+    assert.equal(combined.length, 10);
+    assert.equal(new Set(combined).size, 10);
     assert.deepEqual(calls(run("ts", "false")), expected);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("refusal code guards run for non-test Pion station sources and catalogs without triggering check-station", { skip: process.platform === "win32" }, () => {
+  const host = check.slice(check.indexOf("# Host-only changes"), check.indexOf("# The cloud's tests on their own"));
+  const gates = check.slice(check.indexOf("delegate=false"), check.indexOf("# What makes check-linux"));
+  const script = [
+    check.match(/^touches\(\).*$/m)![0], check.match(/^touches_but\(\).*$/m)![0], check.match(/^part\(\).*$/m)![0],
+    'mode=full tests_ran=0 changed=$1',
+    'step() { echo "$2"; }',
+    gates, host,
+  ].join("\n");
+  const select = (path: string, parts = "station core cloud-tests", linuxRuns = "0", event = "pull_request") =>
+    execFileSync("sh", ["-ec", script, "sh", path], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: event, STILLFAIL_CHECK_PART: parts, STILLFAIL_CHECK_LINUX_RUNS: linuxRuns },
+    }).split("\n").filter(Boolean);
+  const memberSuggest = "pion/station-host/host_sessions/src/member_suggest.pion";
+  // Planning a host-only .pion edit keeps 8-shard check-station off while check-base runs the refusal guard.
+  for (const event of ["pull_request", "merge_group"]) {
+    const planOut = execFileSync("bash", ["scripts/plan.sh"], {
+      input: `${memberSuggest}\n`,
+      encoding: "utf8",
+      cwd: root,
+      env: { ...process.env, GITHUB_REF: "refs/heads/feat/test", GITHUB_EVENT_NAME: event, range: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+    });
+    assert.match(planOut, /^station_tests=false$/m, `${event}: does not trigger 8-shard check-station`);
+    assert.match(planOut, /^check_base=true$/m, `${event}: check-base runs`);
+    assert.match(planOut, /^check_linux=false$/m, `${event}: check-linux skipped`);
+    assert.ok(select(memberSuggest, "station core cloud-tests", "0", event).includes("station: refusal codes and Pion refusal calls"), `${event}: check-base runs refusal guard`);
+  }
+  for (const path of [
+    memberSuggest,
+    "pion/station-main/packages/station_ops/src/a.pion",
+    "pion/station/packages/front/src/a.pion",
+    "station/src/api/routes/a.ts",
+    "client/i18n/catalog/en/station.refused.json",
+    "client/i18n/catalog/zh-TW/station.refused.json",
+    "station/test/refusal-codes.test.ts",
+    "station/test/pion-refusal-calls.test.ts",
+    "scripts/check.sh",
+  ]) {
+    assert.ok(select(path, "ts", "0").includes("station: refusal codes and Pion refusal calls"), `ts runs for ${path}`);
+    assert.ok(select(path, "station core cloud-tests", "0").includes("station: refusal codes and Pion refusal calls"), `base runs for ${path} when linux skipped`);
+    assert.ok(!select(path, "station core cloud-tests", "1").includes("station: refusal codes and Pion refusal calls"), `base skips ${path} when linux runs`);
+    assert.ok(!select(path, "station-tests", "0").includes("station: refusal codes and Pion refusal calls"), `station-tests skips ${path}`);
+  }
+  for (const path of [
+    "pion/station-host/host_sessions/src/member_suggest_test.pion",
+    "pion/station-main/packages/station_ops/src/a_test.pion",
+    "pion/station/packages/front/src/a_test.pion",
+    "pion/station-host/tests/e2e/a.pion",
+    "pion/station-host/host_mesh/integration/a.pion",
+    "pion/station-host/host_sessions/src/a_codec_gen.pion",
+    "station/test/other.test.ts",
+    "pion/app/packages/a/src/a.pion",
+  ]) {
+    assert.ok(!select(path, "ts", "0").includes("station: refusal codes and Pion refusal calls"), `ts skips ${path}`);
+    assert.ok(!select(path, "station core cloud-tests", "0").includes("station: refusal codes and Pion refusal calls"), `base skips ${path}`);
   }
 });
 

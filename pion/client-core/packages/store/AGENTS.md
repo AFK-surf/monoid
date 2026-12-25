@@ -108,6 +108,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   inbox's is, and counts only while the station's `heard:` key in `workspace_pref` holds the mark written with it. Never
   read the table without that key, nor write a row without its mark: an older app deletes the key as it begins to read
   the station afresh, which is all that says the row is older than what it kept.
+- A workspace's notices (`notice_rows.pion`) are a row each in as many places as it keeps, a new one over the oldest,
+  their table made as one is first kept: a read makes nothing, and neither rows nor the document from before that cannot
+  be read are written over.
 - An empty account database is made whole in one outer transaction, each install a savepoint of it so an optional one
   fails alone: no install begins a transaction of its own (a nested `BEGIN` fails).
 

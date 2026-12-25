@@ -467,7 +467,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   }
   db2.close()
   // (one chat comes in one hand-over at a time: another still coming of it is dropped first by its sender)
-  if self.has_coming_conflict(w, id, keys) { return Err(why_in(self.lang,"handingAlready",[])) }
+  if self.has_coming_conflict(w, id, keys) { return Err(why_in(self.lang,"chatHandingAlready",[])) }
   // Its accounts as they are here; one not here refused, named (a login of no station's, nowhere here either, is
   // no need of the chat's).
   let profiles = config_profiles(w,self.data)

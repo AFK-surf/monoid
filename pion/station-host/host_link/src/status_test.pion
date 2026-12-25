@@ -165,3 +165,83 @@ test "the status of a message that waited counts that message once it is out" (w
     })
   })
 }
+
+/// What `st` answers to a status with no words.
+fn Station::tells(self : Station, id : Int64, status : String) -> String { self.sends(id, "", status~) }
+
+test "a status alone asks the server nothing and wakes nobody, and counts what the agent read" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  let (one, two) = (status_with("one"), status_with("two"))
+  let told = fn(id : Int64, a : Answer) -> String { "tool " + id.to_string() + " " + answer_words("en", a) }
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      // Before it is in the room too.
+      debug_assert(st.tells(2L, one) == told(2L, Answer::Status) && told_of(data) == (one, 0L), "prepared: " + st.heard.join(" | "))
+      st.enters(token)
+      served.says(room, room.lin, "Hello")
+      served.dirty(w)
+      let _ = st.hears("wake ")
+      let before = clock_now_ms(w)
+      let quiet = fn(id : Int64, said : String, a : Answer, up_to : Int64) -> Unit {
+        let (asked, looks, wakes) = (held(served.asked), held(served.looks), st.wakes())
+        debug_assert(st.tells(id, said) == told(id, a), st.heard.join(" | "))
+        debug_assert(held(served.asked) == asked && held(served.looks) == looks && served.count() == 1, "the server is asked nothing: " + id.to_string())
+        debug_assert(st.wakes() == wakes, "nobody is woken")
+        debug_assert(told_of(data) == (said, up_to), "told: " + told_of(data).1.to_string())
+      }
+      quiet(3L, two, Answer::StatusNew, 0L)
+      let _ = st.reads(4L)
+      // What the reading showed is read, though the turn goes on.
+      quiet(5L, one, Answer::Status, 1L)
+      match saved_of(data, SESSION) { Some(s) => match s.status { Some(x) => debug_assert(x.at >= before && x.at <= clock_now_ms(w), "as it was told"); None => panic("none") }; None => panic("no file") }
+      quiet(6L, said_of("{\"waiting\":[]}").unwrap_or(""), Answer::Status, 1L)
+      debug_assert(st.heard.contains("status none"), "all of it taken back: " + st.heard.join(" | "))
+      // Its next message is no part of it: the status was told before.
+      quiet(7L, two, Answer::Status, 1L)
+      debug_assert(st.sends(8L, "Mine").starts_with("tool 8 "), "sent")
+      served.dirty(w)
+      debug_assert(st.reads(9L).starts_with("tool 9 ") && told_of(data) == (two, 1L), "the last one stays: " + told_of(data).1.to_string())
+      // The room stands still.
+      served.answers_at(key_log_path(MAYA_ID), json::Json::obj([("entries", rows_of([Bytes::new(3)], "seq"))]))
+      served.dirty(w)
+      let _ = st.hears("stopped untrusted")
+      debug_assert(st.tells(10L, one) == told(10L, Answer::Status) && told_of(data).0 == one, "stopped: " + st.heard.join(" | "))
+    })
+  })
+  let asked = held(served.asked)
+  debug_assert(!asked.contains("waiting") && opened_bodies(served).length() == 2, "nothing of it is there")
+}
+
+test "a status alone goes past a message that waits for the other side, and counts it once it is out" (w : World) {
+  let data = a_dir(w)
+  let room = lone_room()
+  let served = Served::new()
+  let token = room.token(LIN_LINK)
+  room.admit(room.lin, LIN_LINK)
+  served.shows(room, LIN_LINK)
+  served.alone.update(fn(_ : String) -> String { "{\"code\":\"waiting_for_peer\"}" })
+  debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, "Fields").keep(data), "kept")
+  let (one, two) = (status_with("one"), status_with("two"))
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("stands waiting")
+      debug_assert(st.tells(2L, one) == "tool 2 " + answer_words("en", Answer::Status) && told_of(data).0 == one, "nobody is in yet")
+      debug_assert(st.sends(3L, "Anyone there?") == "tool 3 " + answer_words("en", Answer::PeerNotIn), "it waits")
+      let asked = held(served.asked)
+      debug_assert(st.tells(4L, two) == "tool 4 " + answer_words("en", Answer::Status), st.heard.join(" | "))
+      debug_assert(told_of(data) == (two, 0L) && held(served.asked) == asked, "told, and the message is not tried again for it")
+      room.joins("Maya")
+      room.admit(room.maya, MAYA_LINK)
+      served.alone.update(fn(_ : String) -> String { "" })
+      served.shows(room, LIN_LINK)
+      served.dirty(w)
+      let _ = st.hears("stands connected")
+      served.dirty(w)
+      let _ = st.hears("status ")
+      debug_assert(told_of(data) == (two, 1L) && served.count() == 1, "the message went out once: " + st.heard.join(" | "))
+    })
+  })
+}

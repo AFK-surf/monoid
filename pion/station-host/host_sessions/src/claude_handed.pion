@@ -312,7 +312,7 @@ fn kimi_waiting_core(owner : TurnOwner, profile : String, home : String, base : 
   match owner.failover.kimi_asked.get(profile) { Some(at) if now - at < KIMI_ASK_AGAIN_MS => return false; _ => () }
   match owner.failover.waits {
     Some(pool) => {
-      let job = KimiHandedJob::{ profile: profile, home: home, base: base, box: owner.box, stop: owner.stop }
+      let job = KimiHandedJob::{ data: owner.data, profile: profile, home: home, base: base, box: owner.box, stop: owner.stop }
       if !pool.submit(Job::KimiHanded(job)) { return false }
       owner.failover.kimi_asked.set(profile, now)
       owner.failover.kimi_renewing.set(profile, true)

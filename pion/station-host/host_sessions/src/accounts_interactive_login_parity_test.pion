@@ -471,7 +471,7 @@ test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan 
   // Restore kr_2, verify transient 503 returns sanitized safe error code (no raw provider text).
   debug_assert(write_kimi(home, KimiLogin::{ access: "kt_2", refresh: "kr_2", expires_at: due_now + 1000L, life_ms: 900000L, device_id: dev_id, auth_base: None }).is_ok(), "restore due kimi")
   il_ctrl(http_fn, base, "{\"t503\":true}")
-  let scan_t = run_scan_renew_kimis_with(dir, base, due_now, [], http_fn)
+  let scan_t = run_scan_renew_kimis_with(dir, base, due_now, [], fn(_) { http_fn })
   debug_assert(scan_t.length() == 1 && scan_t[0].1 == "transient" && scan_t[0].2 == "HTTP 503", "off-actor scan strips raw 503 text")
   debug_assert(kimi_backoff_ms(1) == 60000L && kimi_backoff_ms(2) == 120000L && kimi_backoff_ms(10) == 900000L, "exponential backoff capped at 15m")
 

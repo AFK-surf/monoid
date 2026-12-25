@@ -20,6 +20,7 @@ fn request_name(req : Request) -> String {
     Request::ConnectRouteSettled(_, _, _, _, _, _, _) => "ConnectRouteSettled"
     Request::ConnectRouteChosen(_, _, _, _, _, _) => "ConnectRouteChosen"
     Request::CrossStationHandoffDone(_) => "CrossStationHandoffDone"
+    Request::NativeChatHandoffStage(_, _, _) => "NativeChatHandoffStage"
     Request::NativeChatHandoffPrepared(_) => "NativeChatHandoffPrepared"
     Request::HandoffChatActivateDone(_, _, _, _, _, _, _, _, _, _) => "HandoffChatActivateDone"
     Request::CancelHandoff(_) => "CancelHandoff"

@@ -503,9 +503,9 @@ let cloud_app_hosts : Array[String] = ["app.still.fail", "app.youdid.wtf", "embe
 
 ///|
 /// Whether `path` (before `?` and `#`) is an app route that `web/src/app/core.ts` hands back to the desktop app on
-/// initial load (`/o/…`, `/w/…`, `/invite`).
+/// initial load (`/o/…`, `/w/…`, `/invite`, `/join`).
 fn is_app_link_path(path : String) -> Bool {
-  path.starts_with("/o/") || path.starts_with("/w/") || path == "/invite"
+  path.starts_with("/o/") || path.starts_with("/w/") || path == "/invite" || path == "/join"
 }
 
 ///|
@@ -566,7 +566,7 @@ fn with_stay_in_web(rest : String) -> String {
 }
 
 ///|
-/// The URL handed to the system browser for `href`: for this cloud's own app routes (`/o/…`, `/w/…`, `/invite`),
+/// The URL handed to the system browser for `href`: for this cloud's own app routes (`/o/…`, `/w/…`, `/invite`, `/join`),
 /// rewrites shared cloud hosts to `browser_link_origin()` so beta and product users stay on their own web origin (for
 /// example `app.youdid.wtf` instead of `app.still.fail`), and adds `web=1` so the web page does not bounce back into
 /// the desktop app. Other links (external sites, marketing/download pages, other clouds) stay unchanged.
