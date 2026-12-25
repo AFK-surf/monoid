@@ -83,6 +83,9 @@ pub fn read_world(world : form::Json) -> ReadWorld {
   ReadWorld::{ targets, accounts, swarm: jfield(world, "swarmAssignments"), fair_usage: jfield(world, "fairShareUsage") }
 }
 
+///| The same world with another `fairShareUsage`, the one part of it that is the asker's: nothing else is read again.
+pub fn ReadWorld::with_fair_usage(self : ReadWorld, usage : form::Json) -> ReadWorld { ReadWorld::{ ..self, fair_usage: usage } }
+
 ///| One decision over a policy and a world read already: `decide_json_with_hooks`' bytes for the same input. A decision
 ///| changes neither, so a host that asks many requests of the same ones reads them once.
 pub fn decide_read(under : ReadPolicy, over : ReadWorld, req_json : form::Json, now_ms : Double, seed : String, hooks : PluginHooks) -> form::Json {

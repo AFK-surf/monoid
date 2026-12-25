@@ -11,7 +11,8 @@ cannot confirm for them, and there is no other way in: never ask for a token or 
 ## The way
 
 1. `scheduling_policy {action: "read"}`: the policy with its `hash`, the stations with what a rule can tell them by
-   (labels, os, arch, egress group), and `defaultPolicy` where the workspace keeps none in force.
+   (labels, os, arch, egress group), and `defaultPolicy` where the workspace keeps none in force. With `canPropose` false nobody here can confirm a change:
+   say `whyNot` and stop.
 2. Copy the whole policy and change only what was asked. With none kept (`policy` null) start from `defaultPolicy`. With
    one turned off, start from the policy itself with `mode` "enforce" and say in the chat that its other rules come back
    too.
@@ -32,7 +33,8 @@ consequence nobody asked about: a station that is alone in its pool takes no wor
   labels, then `expr` (`"target.os == 'linux'"`; os is `linux`, `darwin` or `win32`), and `members` (station ids) only when they mean that
   very machine.
 - **rules**: the first whose `match` fits decides. `match` narrows by lists: `kind` (`chat_placement` a new chat,
-  `compute_task` a station_task naming no station, `turn_account_route` the account a turn runs on, `session_handoff`),
+  `compute_task` a station_task naming no station, `turn_account_route` the account a turn runs on, `session_handoff` a chat going on at another station once its
+  account runs out; closing it is allowed, and the card says so),
   `source` (`chat`, `connect`), `connectId`, `runtime`, `model`, `project`, `requester`. Put a narrow rule before the wide
   one, and keep a wide last rule for each kind.
 - **tiers** of a rule: tried in order, each with a `pool` ("" for any) or a `split` by weight, `allowSleeping`,
@@ -46,7 +48,8 @@ consequence nobody asked about: a station that is alone in its pool takes no wor
 - "编译都放 Linux 那台，满了再用 Mac": a rule for `compute_task` with a Linux tier, then a Mac tier.
 - "这台别再接新对话": its pool leaves that station out in `chat_placement` rules, not in `turn_account_route` (chats
   already there go on running there).
-- "恢复默认" / "停用策略": the policy as it is with `mode` "off". "撤回刚才的改动": `{action: "revert"}`.
+- "恢复默认" / "停用策略": the policy as it is with `mode` "off". "撤回刚才的改动": `{action: "revert"}`: the policy this station kept
+  before. Each station remembers its own, so one that was offline may know an older one: say what the card says will change.
 
 ## When it is refused or void
 

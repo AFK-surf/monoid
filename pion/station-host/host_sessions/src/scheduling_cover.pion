@@ -11,6 +11,10 @@ let SCHED_CHAT_FIELDS : ImmArray[String] = ["source","connectId","presetId","pro
 let SCHED_TASK_FIELDS : ImmArray[String] = ["requester"]
 let SCHED_ROUTE_FIELDS : ImmArray[String] = ["model","speed"]
 
+// What `handoff_request` names of a chat that goes to another station: always whether it is a connect's.
+let SCHED_HANDOFF_FIELDS : ImmArray[String] = ["source","connectId","channel","model","speed"]
+let SCHED_HANDOFF_ALWAYS : ImmArray[(String,ImmArray[String])] = [("source",["chat","connect"])]
+
 let SCHED_DAY_MS : Int64 = 86400000L
 
 // Steps left to a search, one for each rule it looks at.
@@ -111,7 +115,8 @@ fn sched_past(vars : Array[(String,Array[String])], k : Int, ahead : Array[Sched
 }
 
 // Every request of `kind` to ask of both policies, for each of `runtimes`; None where that took more than `room`.
-fn sched_cover(before : base_codec::Json, after : base_codec::Json, kind : String, fields : ImmArray[String], runtimes : Array[String], now_minute : Int, room : SchedRoom) -> Option[Array[SchedAsk]] {
+// `always`: the fields every such request names, with the values there are.
+fn sched_cover(before : base_codec::Json, after : base_codec::Json, kind : String, fields : ImmArray[String], runtimes : Array[String], now_minute : Int, room : SchedRoom, always~ : ImmArray[(String,ImmArray[String])] = []) -> Option[Array[SchedAsk]] {
   let out : Array[SchedAsk] = []
   let was = sched_meets(before,kind,fields)
   let now = sched_meets(after,kind,fields)
@@ -143,6 +148,18 @@ fn sched_cover(before : base_codec::Json, after : base_codec::Json, kind : Strin
         }
         if !meets { continue }
         for l in a.lists { if l.0 != "runtime" && b.list(l.0) is None { vars.push(l) } }
+        for l in always {
+          let there : Array[String] = []
+          let mut named = false
+          for i in 0..<vars.length() {
+            if vars[i].0 != l.0 { continue }
+            named = true
+            for v in vars[i].1 { if l.1.contains(v) { there.push(v) } }
+            vars[i] = (l.0,there)
+          }
+          if !named { vars.push((l.0,l.1.to_array())) } else if there.length() == 0 { meets = false }
+        }
+        if !meets { continue }
         // (each model and speed is a request of its own: a decision reads them)
         let mut asked : Array[Array[(String,Array[String])]] = [[]]
         for v in vars {
@@ -167,7 +184,17 @@ fn sched_cover(before : base_codec::Json, after : base_codec::Json, kind : Strin
             }
             match sched_past(q,0,ahead,room) {
               Err(_) => return None
-              Ok(Some(named)) => { out.push(SchedAsk::{runtime:runtime,named:named,minute:if m == now_minute { None } else { Some(m) },before:b.id,after:a.id}); break }
+              Ok(Some(found)) => {
+                // (one of `always` that no rule here looks at says nothing of the request)
+                let named : Array[(String,String)] = []
+                for kv in found {
+                  let mut read = b.list(kv.0) is Some(_) || a.list(kv.0) is Some(_)
+                  for r in ahead { if r.list(kv.0) is Some(_) { read = true } }
+                  if read { named.push(kv) }
+                }
+                out.push(SchedAsk::{runtime:runtime,named:named,minute:if m == now_minute { None } else { Some(m) },before:b.id,after:a.id})
+                break
+              }
               Ok(None) => ()
             }
           }

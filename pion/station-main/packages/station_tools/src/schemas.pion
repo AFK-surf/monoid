@@ -991,7 +991,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
       "The workspace's scheduling policy: which station new chats, tasks and turns' accounts go to. read says it with the stations; propose or revert posts a card an owner or admin confirms, never you. Before propose, skill_read stillfail-scheduling.",
       s_obj(
         [
-          ("action", s_str_enum(["read", "propose", "revert", "cancel"], "revert proposes the policy before this one; cancel withdraws your card.")),
+          ("action", s_str_enum(["read", "propose", "revert", "cancel"], "revert proposes the policy this station kept before this one; cancel withdraws your card.")),
           ("policy", s_any_obj("propose: the whole policy, not only what changes. mode shadow only when asked for a trial.", true)),
           ("hash", s_str("propose: the hash read said (\"\" for none).")),
           ("note", s_str("One sentence for people: what it is for. Shown as yours.")),
