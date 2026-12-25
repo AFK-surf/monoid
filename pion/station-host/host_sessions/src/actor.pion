@@ -2296,17 +2296,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       drain_pausing_stopping(pausing)
       // Wait for any active archive/restore/command room leases to finish writing and release before returning.
       watch.at_sub(SUB_STOP_ACTIVE_LEASES)
-      while owner.rooms.has_active_leases() {
-        let mut progressed = false
-        while true {
-          match box.receive() {
-            Some(req) => { drain_stopping_request(Some(w), db, owner, req); progressed = true }
-            None => break
+      wait_rooms_let_go(
+        owner.rooms,
+        fn() -> Bool {
+          let mut progressed = false
+          while true {
+            match box.receive() {
+              Some(req) => { drain_stopping_request(Some(w), db, owner, req); progressed = true }
+              None => break
+            }
           }
-        }
-        if !owner.rooms.has_active_leases() { break }
-        if !progressed { let _ = host_shim::wait(20L) }
-      }
+          progressed
+        },
+        fn() -> Unit { let _ = host_shim::wait(20L) },
+        fn() -> Int64 { clock_monotonic_us() },
+        fn(fields : Array[(String,base_codec::Json)]) -> Unit { host_upkeep::station_log_warn(w, "station", "stop: rooms still in use", fields) },
+      )
       watch.at_sub(SUB_STOP_TAR_WAITERS)
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)

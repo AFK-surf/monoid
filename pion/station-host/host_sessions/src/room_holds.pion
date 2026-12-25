@@ -1,0 +1,106 @@
+import "base_codec"
+import "host_upkeep"
+
+// What holds each room (`RoomUses`) and since when, by the kind of work alone, so a stop that waits for them can say
+// what it waits for. A kind is a fixed word, never a chat, a path or a command.
+struct RoomHold {
+  what : String
+  since_us : Int64
+}
+
+struct RoomHolds {
+  held : Mutex[Map[String,Array[RoomHold]]]
+}
+
+// How long a stop waits for rooms in use before it says which work holds them.
+let ROOMS_SAID_AFTER_MS : Int64 = 1000L
+
+fn RoomHolds::new() -> RoomHolds {
+  RoomHolds::{ held: Mutex::new(Map::new()) }
+}
+
+fn RoomHolds::note(self : RoomHolds, key : String, what : String, since_us : Int64) -> Unit {
+  self.held.with_lock(fn(held) {
+    let hold = RoomHold::{ what, since_us }
+    match held.get(key) {
+      Some(list) => list.push(hold)
+      None => held.set(key, [hold])
+    }
+  })
+}
+
+// One of several that share `key` let go. Two of one kind there are not told apart: the older is taken for it.
+fn RoomHolds::let_go(self : RoomHolds, key : String, what : String) -> Unit {
+  self.held.with_lock(fn(held) {
+    match held.get(key) {
+      Some(list) => {
+        for i in 0..<list.length() {
+          if list[i].what == what { let _ = list.remove(i); break }
+        }
+        if list.length() == 0 { let _ = held.remove(key) }
+      }
+      None => ()
+    }
+  })
+}
+
+fn RoomHolds::clear(self : RoomHolds, key : String) -> Unit {
+  self.held.with_lock(fn(held) { let _ = held.remove(key) })
+}
+
+// Each kind of work holding rooms: how many it holds and how long it has held the oldest, in milliseconds.
+fn RoomHolds::said(self : RoomHolds, now_us : Int64) -> Array[(String,Int,Int64)] {
+  let kinds : Array[(String,Int,Int64)] = []
+  self.held.with_lock(fn(held) {
+    for key in held.keys() {
+      match held.get(key) {
+        Some(list) => {
+          for hold in list {
+            let ms = (now_us - hold.since_us) / 1000L
+            let mut found = false
+            for i in 0..<kinds.length() {
+              let (what, n, longest) = kinds[i]
+              if what == hold.what {
+                kinds[i] = (what, n + 1, if ms > longest { ms } else { longest })
+                found = true
+                break
+              }
+            }
+            if !found { kinds.push((hold.what, 1, ms)) }
+          }
+        }
+        None => ()
+      }
+    }
+  })
+  kinds
+}
+
+fn rooms_in_use_fields(kinds : Array[(String,Int,Int64)], waited_ms : Int64) -> Array[(String,base_codec::Json)] {
+  let uses : Array[base_codec::Json] = []
+  for kind in kinds {
+    uses.push(base_codec::json_obj([
+      ("what", base_codec::json_str(kind.0)),
+      ("count", base_codec::json_int(kind.1)),
+      ("heldMs", base_codec::json_int64(kind.2)),
+    ]))
+  }
+  [("waitedMs", base_codec::json_int64(waited_ms)), ("uses", base_codec::json_arr(uses))]
+}
+
+// A stop's wait until every room in use is let go. `take` does what the mailbox holds and says whether there was any,
+// `pause` waits for more. Past ROOMS_SAID_AFTER_MS it says once what still holds rooms, and goes on waiting.
+fn wait_rooms_let_go(rooms : RoomUses, take : () -> Bool, pause : () -> Unit, now_us : () -> Int64, say : (Array[(String,base_codec::Json)]) -> Unit) -> Unit {
+  let began = now_us()
+  let mut said = false
+  while rooms.has_active_leases() {
+    let progressed = take()
+    if !rooms.has_active_leases() { break }
+    let now = now_us()
+    if !said && now - began > ROOMS_SAID_AFTER_MS * 1000L {
+      said = true
+      say(rooms_in_use_fields(rooms.holds.said(now), (now - began) / 1000L))
+    }
+    if !progressed { pause() }
+  }
+}

@@ -1,0 +1,70 @@
+import "base_codec"
+import "host_runtime"
+
+// A stop's wait for `rooms` on a clock of its own: each pause is `step_ms`, and `over` lets go what it is told to, at
+// the pause it is told to. What was said, and how many pauses it took.
+fn stop_wait(rooms : RoomUses, step_ms : Int64, over : (Int) -> Unit) -> (Array[String], Int) {
+  let now = Mutex::new(5000000L)
+  let pauses = AtomicInt::new(0)
+  let said : Array[String] = []
+  wait_rooms_let_go(
+    rooms,
+    fn() -> Bool { false },
+    fn() -> Unit {
+      now.update(fn(v : Int64) -> Int64 { v + step_ms * 1000L })
+      over(pauses.fetch_add(1) + 1)
+    },
+    fn() -> Int64 { let v = now.lock(); now.unlock(); v },
+    fn(fields : Array[(String,base_codec::Json)]) -> Unit { said.push(base_codec::json_stringify(base_codec::json_obj(fields))) },
+  )
+  (said, pauses.load())
+}
+
+test "rooms in use at a stop: what holds them is said once, by its kind and how long, and the wait goes on" {
+  let rooms = RoomUses::new()
+  debug_assert(rooms.start("chat-one", true, what="empty", at_us=Some(1000000L)), "first")
+  debug_assert(rooms.start("/rooms/chat-one", true, what="empty_path", at_us=Some(1000000L)), "its path")
+  debug_assert(rooms.start("chat-two", true, what="empty", at_us=Some(4000000L)), "second")
+  let (said, pauses) = stop_wait(rooms, 400L, fn(n : Int) -> Unit {
+    if n == 50 { rooms.end("chat-one"); rooms.end("/rooms/chat-one"); rooms.end("chat-two") }
+  })
+  debug_assert(pauses == 50, "waited until they were let go: " + pauses.to_string())
+  debug_assert(said.length() == 1, "one line: " + said.length().to_string())
+  debug_assert(said[0].contains("\"waitedMs\":1200"), "as the wait passed a second: " + said[0])
+  debug_assert(said[0].contains("{\"what\":\"empty\",\"count\":2,\"heldMs\":5200}"), "both of a kind, by the older: " + said[0])
+  debug_assert(said[0].contains("{\"what\":\"empty_path\",\"count\":1,\"heldMs\":5200}"), "the other kind: " + said[0])
+  debug_assert(!said[0].contains("chat-") && !said[0].contains("/rooms"), "no chat and no path: " + said[0])
+}
+
+test "rooms in use at a stop: a wait of a second or less says nothing" {
+  let rooms = RoomUses::new()
+  debug_assert(rooms.start("chat-one", true, what="pack"), "held")
+  let (said, pauses) = stop_wait(rooms, 500L, fn(n : Int) -> Unit { if n == 3 { rooms.end("chat-one") } })
+  debug_assert(pauses == 3 && said.length() == 0, "a second is not over it: " + said.length().to_string())
+}
+
+test "rooms in use at a stop: of the commands that share a room, only those still running are named" (w : World) {
+  let rooms = RoomUses::new()
+  let made : Result[host_runtime::Mailbox[Request],String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(rooms.start("chat-one", false, what="secret_run", at_us=Some(1000000L)), "a secret's")
+  debug_assert(rooms.start("chat-one", false, what="password_run", at_us=Some(2000000L)), "a password's")
+  debug_assert(rooms.start("chat-one", false, what="enroll_run", at_us=Some(3000000L)), "an enrollment's")
+  // (each is let go on its pool's thread)
+  scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { release_room(box, rooms, "chat-one", "secret_run") }) })
+  match box.receive() { Some(Release(k)) => rooms.end(k); _ => debug_assert(false, "let go through the mailbox") }
+  rooms.end_shared("chat-one", "enroll_run")
+  let kinds = rooms.holds.said(6000000L)
+  debug_assert(kinds.length() == 1 && kinds[0].0 == "password_run" && kinds[0].1 == 1 && kinds[0].2 == 4000L, "the one left")
+  rooms.end_shared("chat-one", "password_run")
+  debug_assert(!rooms.has_active_leases() && rooms.holds.said(6000000L).length() == 0, "none left")
+}
+
+test "rooms in use at a stop: a restore is named, and a room let go leaves no name" {
+  let rooms = RoomUses::new()
+  debug_assert(rooms.start_restore("chat-one") && !rooms.start("chat-one", true, what="pack"), "held by the restore alone")
+  let kinds = rooms.holds.said(clock_monotonic_us())
+  debug_assert(kinds.length() == 1 && kinds[0].0 == "restore", "the restore")
+  rooms.end("chat-one")
+  debug_assert(rooms.holds.said(clock_monotonic_us()).length() == 0, "none left")
+}
