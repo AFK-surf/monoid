@@ -58,8 +58,11 @@ fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[statio
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[k])? { Some(_) => (); None => return Ok(false) }
   let handed = station_store::pending_handed_db(db, key, limit=1000, upto=upto)?
-  if handed.is_empty() { return Ok(false) }
-  let (marked, left) = station_store::mark_handed_delivered_with_pending_db(db, key, handed, at)?
+  let (marked, left) = db.tx(fn(t : sql_db::Db) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
+    let done = station_store::mark_handed_delivered_with_pending_db(t, key, handed, at)?
+    written_steers_let_go(t, key, upto=upto)?
+    Ok(done)
+  })?
   match (owner, left) { (Some(o), Some(n)) => told_session_pending(o, key, n); _ => () }
   Ok(marked > 0)
 }
@@ -302,7 +305,10 @@ fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool,
     None => return Ok((false, None))
   }
   let handed = station_store::pending_handed_db(t, key, limit=1000)?
-  if handed.is_empty() { return Ok((false, None)) }
+  if handed.is_empty() {
+    written_steers_let_go(t, key)?
+    return Ok((false, None))
+  }
   let now = sql_db::int64_to_json(at)
   let mut marked = 0
   for h in handed {
@@ -314,6 +320,7 @@ fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool,
     let params = [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), k]
     marked += if h.apart { t.run(sql, params)? } else { t.run_thread_entry(sql, params, h.thread)? }
   }
+  written_steers_let_go(t, key)?
   let left = station_store::count_pending_in_tx(t, key)?
   Ok((marked > 0, Some(left)))
 }

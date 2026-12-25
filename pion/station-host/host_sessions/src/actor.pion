@@ -508,10 +508,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if !stop_intents_ok {
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
       }
+      // (before any turn still open is taken for one cut off; one not written now is left to its retry)
+      engine.owed.take_up(handed.owed_ends)
+      settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
       let turns_open = turns_left(db)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
       starting.to(SUB_START_WAITS)
-      settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
+      settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms(),owed=Some(engine.owed))
       starting.to(SUB_START_INBOX)
       say_handover(w,db,owner,handed,turns_open)
       // Slots may already be free after a restart, with no future release to wake the queue.
@@ -910,6 +913,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             None => ()
           }
         }
+        settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
         if serving {
           for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
           if cmft_freed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
@@ -1096,6 +1100,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_ms >= 0L && (wait_ms < 0L || starter_ms < wait_ms) { wait_ms = starter_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
+        // timer: a retry with a backoff (owed_ends.pion)
+        let owed_ms = engine.owed.delay(owner.mono_ms())
+        if owed_ms >= 0L && (wait_ms < 0L || owed_ms < wait_ms) { wait_ms = owed_ms }
         let cmft_wait_ms = owner.cmft.delay(owner.mono_ms())
         if cmft_wait_ms >= 0L && (wait_ms < 0L || cmft_wait_ms < wait_ms) { wait_ms = cmft_wait_ms }
         // (a deadline: the soonest a session's servers idle past their grace are let go, cmft_idle.pion)
@@ -2222,7 +2229,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       watch.at_sub(SUB_STOP_HANDOVER_ONCE)
       owner.once.stopping()
       match owner.mcp { Some(m) => m.drain_writes(w, db, data); None => () }
-      let handed_leases = hand_over(w,data,db,owner,left_turns,told,watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
+      let handed_leases = hand_over(w,data,db,owner,left_turns,told,owed_ends=engine.owed.hand_on(),watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
       let _ = host_upkeep::stop_step(w, "sessions handover", lengths_done)
       watch.at_sub(SUB_STOP_POOLS)
       watch.at_sub(SUB_STOP_POOLS_LOGINS)
@@ -2456,6 +2463,8 @@ fn actor_handle_ended_with(
   match w_opt { Some(w) => run.input.release(w); None => () }
   owner.active_drop(key)
   owner.unclaim(key)
+  // (before anything reads what waits for the chat)
+  written_steers_ended(db, key, turn, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
   working_over(db, owner, key, run)
@@ -2628,8 +2637,15 @@ fn actor_handle_ended_with(
     return false
   }
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=opener_of_end(owner, key, turn, kept.is_some()), remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run)) {
-    Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
+  let opener = opener_of_end(owner, key, turn, kept.is_some())
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true) {
+    Err(e) => {
+      match engine.owed.by.get(key) {
+        Some(o) if o.turn == turn => { o.opener = Some(opener); o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }
+        // (its row was not even read, so nothing is owed: closed as the next turn or the next start finds it open)
+        _ => match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, and its row not read: " + e); None => () }
+      }
+    }
     _ => ()
   }
   surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)

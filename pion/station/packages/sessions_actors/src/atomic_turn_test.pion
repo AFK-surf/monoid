@@ -32,7 +32,10 @@ test "atomic turn lifecycle publishes only committed session and job changes" {
       assert(args[0] is Str("owed") && args[1] is Str("t") && sessions_core::int_of(Some(args[2])) == 17)
       writes.push("bind")
     }
-    if sql.starts_with("UPDATE turns SET ended_at") { writes.push("end") }
+    if sql.starts_with("UPDATE turns SET ended_at = started_at") {
+      assert(sql.contains("session_key = ?1 AND ended_at IS NULL") && args[0] is Str("s"))
+      writes.push("cut")
+    } else if sql.starts_with("UPDATE turns SET ended_at") { writes.push("end") }
     Ok(1)
   }
   let inner = StoreDb::new(all, run, fn(_ : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { panic("nested transaction") })
@@ -54,7 +57,7 @@ test "atomic turn lifecycle publishes only committed session and job changes" {
     assert(ctx.local_store("endTurn", [id, sessions_core::jstr("completed"), no, no, no, no, k]) is Ok(Some(_)))
   }
   assert(ctx.local_store("endTurn", [t, sessions_core::jstr("failed"), no, no, no, no, k, yes]) is Ok(Some(_)))
-  assert(transactions.length() == 4 && writes.join(",") == "end,stop,end,stop,end,stop")
+  assert(transactions.length() == 4 && writes.join(",") == "cut,end,stop,end,stop,end,stop")
   let changes : Array[String] = []
   for msg in parse_stdout(mem) {
     match base_codec::json_get(msg, "changes") {
