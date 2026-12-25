@@ -835,6 +835,7 @@ fn check_profile_checked(
       live_http("GET", u, h, "", 15000)
     }
     return check_copilot_profile_with(
+      w,
       clock_now_ms(w),
       words,
       data,
@@ -844,7 +845,7 @@ fn check_profile_checked(
       bridge_path,
       sdk_dir,
       api_ov,
-      station_drivers::env_merge(station_environment(), agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())), case_insensitive=station_drivers::env_is_case_insensitive(station_sys::os_name())),
+      station_environment(),
       35000L,
       lend_opt,
       Some(runner_fn),

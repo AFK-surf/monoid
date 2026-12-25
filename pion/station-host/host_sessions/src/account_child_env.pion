@@ -55,11 +55,7 @@ fn sign_in_env(data : String, scrubbed : (String) -> Bool, own_proxy~ : Array[(S
   let set : Map[String, String] = Map::new()
   let unset : Array[String] = []
   host_upkeep::account_env_over(station, keep(agent_env_of(cfg)), keep(own_proxy), set, unset)
-  let ci = station_drivers::env_is_case_insensitive(station_sys::os_name())
-  let mut env = station
-  for name in unset { env = station_drivers::env_delete(env, name, case_insensitive=ci) }
-  for name in set.keys() { env = station_drivers::env_set(env, name, set[name], case_insensitive=ci) }
-  env
+  host_upkeep::env_completed(station, set, unset)
 }
 
 /// The proxy variables of the profile whose home is `home` (a sign-in to it again).
