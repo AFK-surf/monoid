@@ -398,11 +398,14 @@ pub fn RigRequests::adopt(
       if existing.ws != ws || existing.session != session || existing.rig != rig.id {
         return Err("grant id belongs to another request")
       }
-      if existing.status is RequestStatus::Granted && !existing.delivered {
-        self.deliver(existing.id)
-        return Ok(self.get(existing.id).unwrap_or(existing))
+      match existing.status {
+        RequestStatus::Ended | RequestStatus::Denied => return Err("the grant was already released")
+        RequestStatus::Granted if !existing.delivered => {
+          self.deliver(existing.id)
+          return Ok(self.get(existing.id).unwrap_or(existing))
+        }
+        _ => return Ok(existing)
       }
-      return Ok(existing)
     }
     None => ()
   }
@@ -704,6 +707,48 @@ pub fn RigRequests::release_by_id(
     }
     _ => None
   }
+}
+
+///| Record a released tombstone when `rig.delegate.release` arrives before `rig.delegate.grant`
+///| so a delayed grant adoption for the same request id is permanently refused.
+pub fn RigRequests::record_released_tombstone(
+  self : RigRequests,
+  ws : String,
+  session : String,
+  rig : String,
+  id : String,
+) -> Option[RigRequest] {
+  if ws == "" || session == "" || rig == "" || id == "" { return None }
+  if self.get(id).is_some() { return None }
+  let r = RigRequest::{
+    id: id,
+    ws: ws,
+    session: session,
+    chat: session,
+    rig: rig,
+    rig_name: rig,
+    owner: "",
+    owner_email: "",
+    reason: "",
+    timeout: timeout_default(),
+    at: self.secs(),
+    status: RequestStatus::Ended,
+    why: Some(rig_ended("released")),
+    title: "",
+    by: "",
+    signed: None,
+    signed_json: None,
+    chain: None,
+    delivered: false,
+    until: None,
+    told_away: false,
+    device: None,
+    device_name: None,
+    card_session: None,
+    target_station: None,
+  }
+  self.records.set(r.id, r)
+  Some(r)
 }
 
 ///| End all open pending/granted rig requests for an archived or removed session.

@@ -38,7 +38,6 @@ let RIG_BOOTS_RETIRED : Int = 16
 
 struct RigOutboxState {
   mut async_flush : Option[(String, String) -> Unit]
-  mut async_delegate_release : Option[(String, String, String, String, String) -> Unit]
   carry : Map[String, RigCarryEntry]
   heard : Map[String, RigHeardEntry]
   order : Map[String, RigSnapshotOrderEntry]
@@ -52,7 +51,7 @@ struct RigOutboxState {
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ async_flush: None, async_delegate_release: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
+  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -134,14 +133,25 @@ fn rig_carry_schedule_startup(outbox : RigOutboxState, ws : String, rig : String
   }
 }
 
-fn rig_outbox_hydrate_carry(db : sqlite_ffi::Db, outbox : RigOutboxState, now_ms : Int64) -> Unit {
+fn rig_outbox_hydrate_carry(db : sqlite_ffi::Db, outbox : RigOutboxState, now_ms : Int64, peers : Option[Mutex[Map[String, Bool]]] = None) -> Unit {
   ensure_rig_outbox_schema(db)
   let stmt = match db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox") {
     Ok(s) => s
     Err(_) => return
   }
   while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    rig_carry_schedule_startup(outbox, stmt.column_text(0), stmt.column_text(1), now_ms)
+    let ws = stmt.column_text(0)
+    let rig = stmt.column_text(1)
+    rig_carry_schedule_startup(outbox, ws, rig, now_ms)
+    if ws != "" && rig != "" {
+      match peers {
+        Some(m) => {
+          let k = rig_pair_key(ws, rig)
+          m.with_lock(fn(map) { map.set(own_str(k), true) })
+        }
+        None => ()
+      }
+    }
   }
   stmt.finalize()
 }
@@ -335,6 +345,7 @@ fn dispatch_rig_outbox_async_with(
     None => return
   }
   let rows = rig_outbox_rows(store.db, ws, rig_id).to_imm()
+  if rows.length() == 0 { rig_outbox_peer_clear(store, ws, rig_id) }
   let grants = snapshot_undelivered_grants(rig_reqs, ws, rig_id)
   if rows.length() == 0 && grants.length() == 0 {
     rig_carry_clear(rig_reqs.outbox, ws, rig_id)
@@ -355,10 +366,11 @@ fn handle_session_archived_with(
   rig_reqs.defer_release_flush[0] = false
   let seen : Map[String, Bool] = Map::new()
   for r in ended {
-    let k = rig_pair_key(r.ws, r.rig)
+    let dest = r.target_station.unwrap_or(r.rig)
+    let k = rig_pair_key(r.ws, dest)
     if !seen.contains(k) {
       seen.set(k, true)
-      dispatch_rig_outbox_async_with(store, rig_reqs, r.ws, r.rig, dispatch_fn)
+      dispatch_rig_outbox_async_with(store, rig_reqs, r.ws, dest, dispatch_fn)
     }
   }
 }
@@ -449,6 +461,7 @@ fn handle_rig_outbox_async_done_with(
     }
   } else {
     let rem = rig_outbox_rows(store.db, ws, rig_id)
+    if rem.length() == 0 { rig_outbox_peer_clear(store, ws, rig_id) }
     let rem_grants = rig_reqs.reqs.undelivered(ws, rig_id)
     if rem.length() > 0 || rem_grants.length() > 0 {
       dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
@@ -509,6 +522,7 @@ fn rig_outbox_drain_rows_with(
       }
     }
   }
+  rig_outbox_peer_clear(store, ws, rig_id)
   true
 }
 

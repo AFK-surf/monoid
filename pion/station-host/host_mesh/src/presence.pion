@@ -445,7 +445,7 @@ pub let RIG_ASK_TIMEOUT_MS : Int64 = 5000L
 pub let RIG_HANDOVER_BACKOFF_MS : ImmArray[Int] = [50, 150, 300]
 
 let RIG_RETRYABLE_METHODS : ImmArray[String] = [
-  "rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added",
+  "rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added",
 ]
 
 pub fn is_rig_retryable_method(method : String) -> Bool {

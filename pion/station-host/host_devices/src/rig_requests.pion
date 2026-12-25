@@ -565,19 +565,18 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       r : station_rig::RigRequest,
       rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])],
     ) -> Unit {
-      match (r.target_station, rev) {
-        (Some(ts), None) => {
-          match outbox.async_delegate_release {
-            Some(send) => send(r.ws, ts, r.session, r.rig, r.id)
-            None => release_delegate(store.rig_host_bridge, r.ws, ts, r.session, r.rig, r.id)
-          }
-          return
-        }
-        _ => ()
-      }
       let now_ms = now_ms_fn()
-      let (kind, body_fields) : (String, Array[(String, base_codec::Json)]) = match rev {
-        Some((_, sj, ch_opt)) => {
+      let (dest, kind, body_fields) : (String, String, Array[(String, base_codec::Json)]) = match (r.target_station, rev) {
+        (Some(ts), None) => (
+          ts,
+          "delegate.release",
+          [
+            ("session", base_codec::json_str(r.session)),
+            ("rig", base_codec::json_str(r.rig)),
+            ("request", base_codec::json_str(r.id)),
+          ],
+        )
+        (_, Some((_, sj, ch_opt))) => {
           let fs : Array[(String, base_codec::Json)] = [
             ("signed", host_form_to_base(sj)),
           ]
@@ -589,18 +588,18 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
             }
             None => ()
           }
-          ("revoke", fs)
+          (r.rig, "revoke", fs)
         }
-        None => ("release", [("request", base_codec::json_str(r.id))])
+        (None, None) => (r.rig, "release", [("request", base_codec::json_str(r.id))])
       }
       let body_str = base_codec::json_stringify(base_codec::json_obj(body_fields))
-      let _ = rig_change_queue(store, r.ws, r.rig, kind, body_str)
+      let _ = rig_change_queue(store, r.ws, dest, kind, body_str)
       if defer_release_flush[0] {
-        rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
+        rig_carry_schedule_later(outbox, r.ws, dest, now_ms)
       } else if outbox.async_flush is Some(flush) && store.rig_host_bridge.is_some() {
-        flush(r.ws, r.rig)
-      } else if !rig_outbox_drain_rows(store, r.ws, r.rig) {
-        rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
+        flush(r.ws, dest)
+      } else if !rig_outbox_drain_rows(store, r.ws, dest) {
+        rig_carry_schedule_later(outbox, r.ws, dest, now_ms)
       }
     },
     // (hub.ts `notify`: the agent's station notice, never an entry of its chat)
@@ -647,7 +646,7 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
   let state = RigReqHostState::{ reqs: reqs, cards: cards, outbox: outbox, defer_release_flush: defer_release_flush, notice: notice, post_card: post_card, unposted: unposted, persist_err: persist_err }
   let boot_ms = now_ms_fn()
   hydrate_rig_requests_from_sql(store, state, boot_ms)
-  rig_outbox_hydrate_carry(store.db, state.outbox, boot_ms)
+  rig_outbox_hydrate_carry(store.db, state.outbox, boot_ms, peers=Some(store.rig_outbox_peers))
   state
 }
 
@@ -659,13 +658,27 @@ fn handle_release_station_use_mcp(
   device_opt : Option[String],
   target_station : Option[String],
   request_id_opt : Option[String],
+  ws_opt : Option[String],
   tell : Bool,
   reply : Channel[Result[String, String]],
 ) -> Unit {
   let ended = match request_id_opt {
     Some(req_id) if req_id != "" => match rig_reqs.reqs.release_by_id(session, req_id, target_station=target_station, tell=tell) {
       Some(r) => [r]
-      None => []
+      None => {
+        if target_station is None {
+          match (ws_opt, rig_id_opt) {
+            (Some(ws), Some(rig_id)) if ws != "" && rig_id != "" => {
+              match rig_reqs.reqs.record_released_tombstone(ws, session, rig_id, req_id) {
+                Some(tomb) => { let _ = persist_rig_req_host_sql(store, tomb, None) }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        []
+      }
     }
     _ => {
       let filter = match device_opt {
@@ -684,6 +697,30 @@ fn handle_release_station_use_mcp(
     ("released", base_codec::json_int(ended.length())),
     ("requests", base_codec::json_arr(arr)),
   ]))))
+}
+
+fn handle_queue_delegate_release(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  target_station : String,
+  session : String,
+  rig_id_opt : Option[String],
+  now_ms : Int64,
+  reply : Channel[Result[Unit, String]],
+) -> Unit {
+  let fs : Array[(String, base_codec::Json)] = [("session", base_codec::json_str(session))]
+  match rig_id_opt {
+    Some(rid) if rid != "" => fs.push(("rig", base_codec::json_str(rid)))
+    _ => ()
+  }
+  let body_str = base_codec::json_stringify(base_codec::json_obj(fs))
+  if !rig_change_queue(store, ws, target_station, "delegate.release", body_str) {
+    let _ = reply.send(Err("failed to persist rig_outbox item"))
+    return
+  }
+  rig_carry_schedule_later(rig_reqs.outbox, ws, target_station, now_ms)
+  let _ = reply.send(Ok(()))
 }
 
 fn handle_revoke_station_use_remote(

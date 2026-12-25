@@ -167,6 +167,9 @@ export class RigOutbox {
   readonly #onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void;
   readonly #flushing = new Map<string, Promise<boolean>>();
   readonly #end: StatementSync;
+  /// In-memory index of peers that currently have at least one queued `rig_outbox` row (peer -> workspaces),
+  /// so inbound peer traffic and `station_list` wakeups skip SQLite when nothing waits for that peer.
+  readonly #peers = new Map<string, Set<string>>();
 
   /// `failed`: a flush that did not get through (brought again later).
   constructor(
@@ -181,12 +184,45 @@ export class RigOutbox {
     this.#onRefused = onRefused;
     db.exec(SCHEMA);
     this.#end = db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? AND kind IN ('revoke', 'release') LIMIT 1");
+    for (const row of db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox").all() as { ws: string; rig: string }[]) {
+      this.#markPeer(row.ws, row.rig);
+    }
   }
 
-  queue(ws: string, rig: string, kind: "revoke" | "release" | "settings" | "added" | "device", body: Json): void {
+  #markPeer(ws: string, rig: string): void {
+    let set = this.#peers.get(rig);
+    if (set === undefined) {
+      set = new Set<string>();
+      this.#peers.set(rig, set);
+    }
+    set.add(ws);
+  }
+
+  #clearPeer(ws: string, rig: string): void {
+    const set = this.#peers.get(rig);
+    if (set === undefined) return;
+    set.delete(ws);
+    if (set.size === 0) this.#peers.delete(rig);
+  }
+
+  queue(ws: string, rig: string, kind: "revoke" | "release" | "delegate.release" | "settings" | "added" | "device", body: Json): void {
     // The settings are whole each time: only the latest are brought.
     if (kind === "settings") this.#db.prepare("DELETE FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = 'settings'").run(ws, rig);
     this.#db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?, ?, ?, ?)").run(ws, rig, kind, JSON.stringify(body));
+    this.#markPeer(ws, rig);
+  }
+
+  queuedPairs(): { ws: string; rig: string }[] {
+    const out: { ws: string; rig: string }[] = [];
+    for (const [rig, workspaces] of this.#peers) {
+      for (const ws of workspaces) out.push({ ws, rig });
+    }
+    return out;
+  }
+
+  workspacesFor(peer: string): string[] {
+    const set = this.#peers.get(peer);
+    return set === undefined ? [] : [...set];
   }
 
   has(ws: string, rig: string): boolean {
@@ -217,7 +253,10 @@ export class RigOutbox {
           // Deliver `added` ahead of other queued messages so a rig in `rig-pinning` or `waiting` (which only accepts
           // `rig.added`/`rig.proof`) is never deadlocked behind an earlier `settings`/`revoke`/`device`/`release` row.
           const row = this.#db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY (kind != 'added'), n LIMIT 1").get(ws, rig) as { n: number; kind: string; body: string } | undefined;
-          if (row === undefined) return true;
+          if (row === undefined) {
+            this.#clearPeer(ws, rig);
+            return true;
+          }
           const parsed = JSON.parse(row.body) as Json;
           try {
             await this.#ask(rig, { method: `rig.${row.kind}`, workspace: ws, ...parsed });

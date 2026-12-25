@@ -36,7 +36,7 @@ fn run_rig_delegate_job(job : RigDelegateJob) -> Unit {
     }
     return
   }
-  match job.svc.release_station_use_delegated_mcp_json(job.child_session, job.rig_opt, None, None, request_id_opt=job.request_id_opt, tell=true) {
+  match job.svc.release_station_use_delegated_mcp_json(job.child_session, job.rig_opt, None, None, request_id_opt=job.request_id_opt, ws_opt=Some(job.workspace), tell=true) {
     Ok(raw) => match base_codec::json_parse(raw) {
       Ok(j) => job.req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
       Err(_) => job.req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("released", base_codec::json_int(0))]), None)))
@@ -316,9 +316,11 @@ fn run_delegated_station_use_worker(
           Err(e) => return text_result(e, true)
         }
         Some(rs) => {
-          let mut released_count = 0
+          let who = if child_title != "" { child_title } else { child_session }
           let gone : Array[String] = []
+          let queued : Array[String] = []
           let mut matched_any = false
+          let mut unreachable = false
           for row in open_remote_rows {
             let (rid, r_rig, r_status) = row
             let rig_ok = match ro { None => true; Some(want) => r_rig == want }
@@ -327,30 +329,44 @@ fn run_delegated_station_use_worker(
             let named = match resolve_station_use_from_roster(roster_j, r_rig) { Ok(Some((_, n, _, _))) if n != "" => n; _ => r_rig }
             if r_status == "pending" {
               let _ = svc.release_station_use_delegated_mcp_json(child_session, Some(r_rig), dev_opt, Some(rs), request_id_opt=Some(rid), tell=false)
-              released_count = released_count + 1
               gone.push(named + " (" + rid + ")")
               continue
             }
-            let q = host_mesh::ReplyQueue::new(1)
-            let req_body = base_codec::json_obj([
-              ("method", base_codec::json_str("rig.delegate.release")),
-              ("workspace", base_codec::json_str(ws)),
-              ("session", base_codec::json_str(child_session)),
-              ("rig", base_codec::json_str(r_rig)),
-              ("request", base_codec::json_str(rid)),
-            ])
-            let _ = p.ask_to(Some(ws), rs, req_body, None, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
-            match q.recv_timeout(15000L) {
-              Ok(Some(r)) => match r.result {
-                Ok(_) => {
-                  let _ = svc.release_station_use_delegated_mcp_json(child_session, Some(r_rig), dev_opt, Some(rs), request_id_opt=Some(rid), tell=false)
-                  released_count = released_count + 1
-                  gone.push(named + " (" + rid + ")")
+            if !unreachable {
+              let q = host_mesh::ReplyQueue::new(1)
+              let req_body = base_codec::json_obj([
+                ("method", base_codec::json_str("rig.delegate.release")),
+                ("workspace", base_codec::json_str(ws)),
+                ("session", base_codec::json_str(child_session)),
+                ("rig", base_codec::json_str(r_rig)),
+                ("request", base_codec::json_str(rid)),
+              ])
+              let _ = p.ask_to(Some(ws), rs, req_body, None, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
+              match q.recv_timeout(15000L) {
+                Ok(Some(r)) => match r.result {
+                  Ok(_) => {
+                    let _ = svc.release_station_use_delegated_mcp_json(child_session, Some(r_rig), dev_opt, Some(rs), request_id_opt=Some(rid), tell=false)
+                    gone.push(named + " (" + rid + ")")
+                    continue
+                  }
+                  Err(e) => {
+                    if r.refused && !host_devices::is_transient_rig_rpc_err(e) {
+                      return text_result("could not release grant " + rid + " on child station: " + e, true)
+                    }
+                    unreachable = true
+                  }
                 }
-                Err(e) => return text_result("could not release grant " + rid + " on child station: " + e, true)
+                _ => { unreachable = true }
               }
-              _ => return text_result("could not reach the child chat's station to hand back grant " + rid, true)
             }
+            match svc.release_station_use_delegated_mcp_json(child_session, Some(r_rig), dev_opt, Some(rs), request_id_opt=Some(rid), tell=true) {
+              Ok(_) => queued.push(named + " (" + rid + ")")
+              Err(e) => return text_result("could not queue handback for grant " + rid + ": " + e, true)
+            }
+          }
+          if queued.length() > 0 {
+            let done_part = if gone.length() > 0 { "Handed back: " + gone.join(", ") + ". " } else { "" }
+            return text_result(done_part + "Child station for " + who + " is temporarily unreachable. Queued handback in the background for " + queued.join(", ") + "; it will be delivered automatically when the child station reconnects. Until then, the child chat may still use the grant — to block access immediately, have the rig's owner revoke it with a signed revoke.", false)
           }
           if !matched_any {
             let q = host_mesh::ReplyQueue::new(1)
@@ -364,12 +380,22 @@ fn run_delegated_station_use_worker(
             match q.recv_timeout(15000L) {
               Ok(Some(r)) => match r.result {
                 Ok(a) => return text_result(child_handed_back_words(child_title, child_session, released_of(base_codec::json_stringify(a.json()))), false)
-                Err(e) => return text_result(e, true)
+                Err(e) => {
+                  if r.refused && !host_devices::is_transient_rig_rpc_err(e) {
+                    return text_result(e, true)
+                  }
+                }
               }
-              _ => return text_result("the child chat's station did not answer", true)
+              _ => ()
+            }
+            match svc.queue_delegate_release(ws, rs, child_session, ro) {
+              Ok(_) => {
+                let target_part = if target != "" { " (" + target + ")" } else { "" }
+                return text_result("Child station for " + who + " is temporarily unreachable. Queued handback in the background for child chat " + who + target_part + "; it will be delivered automatically when the child station reconnects. Until then, the child chat may still use any active grant — to block access immediately, have the rig's owner revoke it with a signed revoke.", false)
+              }
+              Err(e) => return text_result("could not queue handback for child chat " + who + ": " + e, true)
             }
           }
-          let _ = released_count
           return text_result(child_handed_back_words(child_title, child_session, gone), false)
         }
       }

@@ -5,7 +5,6 @@ import "host_runtime"
 enum RigWork {
   Flush(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])
   Describe
-  DelegateRelease(String, String, String)
 }
 
 fn spawn_rig_work(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], bridge : Channel[RigHostOp], ws : String, rig : String, work : RigWork) -> Unit {
@@ -25,29 +24,13 @@ fn spawn_rig_work(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], bri
         }
         let _ = mailbox.send(DeviceCommand::RigDescribeDone(ws, rig, res))
       }
-      RigWork::DelegateRelease(session, id, request) => release_delegate(Some(bridge), ws, rig, session, id, request)
     }
   })
-}
-
-fn release_delegate(bridge : Option[Channel[RigHostOp]], ws : String, target : String, session : String, rig : String, request : String) -> Unit {
-  let _ = forward_rig_rpc_raw(bridge, ws, target, [
-    ("method", base_codec::json_str("rig.delegate.release")),
-    ("workspace", base_codec::json_str(ws)),
-    ("session", base_codec::json_str(session)),
-    ("rig", base_codec::json_str(rig)),
-    ("request", base_codec::json_str(request)),
-  ])
 }
 
 fn install_async_rig_release(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], store : DevicesStore, rig_reqs : RigReqHostState) -> Unit {
   rig_reqs.outbox.async_flush = Some(fn(ws : String, rig : String) -> Unit {
     dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, spawn_rig_outbox_dispatch(s, mailbox))
-  })
-  rig_reqs.outbox.async_delegate_release = Some(fn(ws : String, target : String, session : String, rig : String, request : String) -> Unit {
-    if store.rig_host_bridge is Some(bridge) {
-      spawn_rig_work(s, mailbox, bridge, ws, target, RigWork::DelegateRelease(session, rig, request))
-    }
   })
 }
 

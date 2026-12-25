@@ -113,7 +113,8 @@ enum DeviceCommand {
   GetRigs(String, Channel[Result[String, String]])
   AskStationUse(rig_use_proto::StationUseRequest, String, Channel[Result[String, String]])
   AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Option[(String, String, String, String)], Option[DelegateTarget], Channel[Result[StationUseSaid, String]])
-  ReleaseStationUseMcp(String, Option[String], Option[String], Option[String], Option[String], Bool, Channel[Result[String, String]])
+  ReleaseStationUseMcp(String, Option[String], Option[String], Option[String], Option[String], Option[String], Bool, Channel[Result[String, String]])
+  QueueDelegateRelease(String, String, String, Option[String], Channel[Result[Unit, String]])
   AdoptDelegatedRigGrant(String, String, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
@@ -582,7 +583,8 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::ReleaseStationUseMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReleaseStationUseMcp(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::QueueDelegateRelease(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AdoptDelegatedRigGrant(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -619,6 +621,7 @@ fn run_devices_actor(
   clock : Option[DevicesClock] = None,
   external_card_outbox : Bool = false,
   rig_unsent : host_runtime::RigUnsent = host_runtime::RigUnsent::new(),
+  rig_outbox_peers : Mutex[Map[String, Bool]] = Mutex::new(Map::new()),
 ) -> Unit {
   let store = match DevicesStore::open(cfg.db_path, cfg.home_workspace) {
     Ok(st) => st
@@ -629,6 +632,7 @@ fn run_devices_actor(
   }
   store.external_card_outbox = external_card_outbox
   store.rig_unsent = rig_unsent
+  store.rig_outbox_peers = rig_outbox_peers
   rig_unsent_load(store)
   store.words = Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) })
   let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
@@ -724,7 +728,6 @@ fn run_devices_actor(
     live.forget()
     mailbox.stop()
     rig_reqs.outbox.async_flush = None
-    rig_reqs.outbox.async_delegate_release = None
     for k in rig_reqs.outbox.flush_waiters.keys() {
       finish_rig_flush(store, rig_reqs.outbox, k, Err("devices actor shutting down"))
     }
