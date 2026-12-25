@@ -1,0 +1,27 @@
+name: zz-task-name (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-dup-agent]
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [dup]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: zz
+          sparse-checkout-cone-mode: false
+      - name: The release
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o zz/st.zip https://app.monoid.build/releases/stillfail-station-win32-x64.zip
+          ls -la zz
+      - name: The installers on this Windows
+        shell: cmd
+        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File zz\e2e.ps1 zz ${{ matrix.part }}
