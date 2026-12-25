@@ -115,11 +115,10 @@ A file's Node source is its head comment's to say.
   saying none of it (lent by a station from before) is no account for a policy (`is_unsaid_borrowed`): left out of the
   summary, the world and the pick alike. One that may not run here (not to be borrowed, another egress group) is in no
   summary here.
-- A shared profile with a `share.selector` is lent by it alone, as `sched_core::matches_share_selector_json` judges
-  it over the labels and egress group each station said this run (none said: none, as the core reads a target), on
-  every way a login leaves (a copy, a move, a change of host): no valid selector lends to none, in the world too, and
-  a station not heard from is not lent to. Such an account changes host by `share.takeSelector` alone, which a
-  station reading no selector refuses.
+- A `share.selector` lends alone via `sched_core::matches_share_selector_json` over peers' labels/egress this run, on
+  every way out (copy, move, host change) and in the world (invalid/unheard: none; handover via `share.takeSelector`
+  alone). For pre-`shareSelector` peers taking auto-chats (`describe`/`share.autoChats`) the host adds
+  `WHITELIST_LABEL: "true"` only if absent (never over explicit values or for `shareSelector: true` peers).
 - The policies' table is made as the sessions actor starts (`sched_policy_ensure`; a Node-made store has none).
 - A move or connect claim is kept on disk before it is acted on, settled before asked again, never taken because a
   station went quiet. A connect moving is neither edited nor deleted (409).
