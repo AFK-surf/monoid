@@ -358,3 +358,119 @@ test "a copy placed while another thread links its home waits for that, or for a
   LINKING.with_lock(fn(m) { let _ = m.remove(at) })
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+fn at_three(data : String) -> String {
+  let entries : Array[String] = []
+  for id in ["p1","p2","p3"] {
+    at_must(station_sys::mkdir_p(data + "/homes/" + id + "/projects/" + id) && station_sys::write_file_atomic(data + "/homes/" + id + "/projects/" + id + "/a.jsonl", "{}\n".to_bytes()), "a home with a record")
+    entries.push("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\"}")
+  }
+  "{\"profiles\":[" + entries.join(",") + ",{\"id\":\"m\",\"runtime\":\"claude\",\"machine\":true}]}"
+}
+
+fn at_whole(data : String, id : String) -> Bool { kind_of(data + "/homes/" + id + "/projects") == "dir" && kind_of(data + "/homes/" + id + "/projects/" + id + "/a.jsonl") == "file" }
+
+test "as the station starts, a home a session waits for is linked before the others and told; naming them touches no disk" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-wanted")
+  let config = at_three(data)
+  let quiet = fn(s : String) -> Unit { panic(s) }
+  let homes = LinkedHomes::new()
+  homes.start(data, config)
+  for id in ["p1","p2","p3"] { at_must(at_whole(data, id), "as it was: " + id) }
+  at_must(kind_of(data + "/transcripts") == "", "no shared place made")
+  // (`last` is the one that would come last by itself, `then` the one before it)
+  let order = homes.starting.with_lock(fn(m) -> Array[String] { let ids : Array[String] = []; for id in m.keys() { ids.push(id) }; ids })
+  at_must(order.length() == 3, "each named once: " + order.join(","))
+  let (idle, then, last) = (order[0], order[1], order[2])
+  at_must(homes.wanted(last) && homes.wanted(last) && !homes.wanted("m") && !homes.wanted("none"), "only a home still to be linked is waited for")
+  // (config.json changing meanwhile: those still to come are left to the start)
+  homes.link(data, config, quiet)
+  at_must(at_whole(data, idle) && at_whole(data, last), "left to the start")
+  let told : Array[String] = []
+  homes.link_start(data, quiet, host_runtime::CancelToken::new(), fn(id : String) -> Unit {
+    told.push(id)
+    at_must(at_linked(data, id) && kind_of(data + "/transcripts/claude/" + id + "/a.jsonl") == "file" && !homes.wanted(id), "linked as it is told: " + id)
+    at_must(at_whole(data, idle), "the one nobody waits for comes last")
+    if id == last { at_must(at_whole(data, then) && homes.wanted(then), "one asked for meanwhile is next") }
+  })
+  at_must(told.join(",") == last + "," + then, "told only of those waited for: " + told.join(","))
+  at_must(at_linked(data, idle) && !homes.wanted(idle), "every home linked")
+  // (known to a change of config.json as linked)
+  at_must(station_sys::unlink(data + "/homes/" + idle + "/projects"), "its link taken away")
+  homes.link(data, config, quiet)
+  at_must(kind_of(data + "/homes/" + idle + "/projects") == "", "not looked at again")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a start told to stop between two homes, or as it waits for one, leaves the rest whole to the next start" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-start-stop")
+  let config = at_three(data)
+  let quiet = fn(s : String) -> Unit { panic(s) }
+  let first = LinkedHomes::new()
+  first.start(data, config)
+  at_must(first.wanted("p1") && first.wanted("p2"), "both waited for")
+  let leaving = host_runtime::CancelToken::new()
+  let told : Array[String] = []
+  first.link_start(data, quiet, leaving, fn(id : String) -> Unit { told.push(id); host_runtime::cancel(leaving) })
+  at_must(told.length() == 1 && at_linked(data, told[0]), "stopped after the first")
+  let left = if told[0] == "p1" { "p2" } else { "p1" }
+  at_must(at_whole(data, left) && at_whole(data, "p3") && first.wanted(left), "the rest whole, and still waited for")
+  // (stopped as another thread is at its directory)
+  let second = LinkedHomes::new()
+  second.start(data, config)
+  at_must(second.wanted(left), "waited for")
+  let at = data + "/homes/" + left + "/projects"
+  LINKING.with_lock(fn(m) { m.set(at, Channel::new(1)) })
+  let again = host_runtime::CancelToken::new()
+  second.link_start(data, fn(_ : String) -> Unit { host_runtime::cancel(again) }, again, fn(id : String) -> Unit { panic("told of " + id) })
+  LINKING.with_lock(fn(m) { let _ = m.remove(at) })
+  at_must(at_whole(data, left) && at_whole(data, "p3") && second.wanted(left), "not told of as linked")
+  let third = LinkedHomes::new()
+  third.start(data, config)
+  third.link_start(data, quiet, host_runtime::CancelToken::new(), fn(id : String) -> Unit { panic("nobody waits for " + id) })
+  for id in ["p1","p2","p3"] { at_must(at_linked(data, id) && kind_of(data + "/transcripts/claude/" + id + "/a.jsonl") == "file", "the next start links it: " + id) }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a home that another thread is linking is not linked by the start too, and told only once it is linked" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-start-two")
+  let config = at_three(data)
+  let homes = LinkedHomes::new()
+  homes.start(data, config)
+  at_must(homes.wanted("p1"), "waited for")
+  let at = data + "/homes/p1/projects"
+  let held : Channel[Bool] = Channel::new(1)
+  LINKING.with_lock(fn(m) { m.set(at, held) })
+  let mut waited = 0
+  let mut told = 0
+  homes.link_start(data, fn(s : String) -> Unit {
+    at_must(s.contains("waits for another thread") && at_whole(data, "p1") && told == 0, s)
+    waited += 1
+    LINKING.with_lock(fn(m) { let _ = m.remove(at) })
+    held.close()
+  }, host_runtime::CancelToken::new(), fn(id : String) -> Unit { at_must(id == "p1" && at_linked(data, "p1"), "told before it was linked"); told += 1 })
+  at_must(waited == 1 && told == 1, "waited for, then told once")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a home the start cannot link is said, told to what waits for it, and does not hold up the others" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("transcripts-start-fails")
+  let data = dir + "/data"
+  // (a real directory of the person's own, outside the data directory: never moved)
+  let own = dir + "/own/projects"
+  at_must(station_sys::mkdir_p(data) && station_sys::mkdir_p(own + "/p"), "homes made")
+  let homes = LinkedHomes::new()
+  homes.start(data, "{\"profiles\":[{\"id\":\"own\",\"runtime\":\"claude\",\"home\":\"" + dir + "/own\"},{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"}]}")
+  at_must(homes.wanted("own") && homes.wanted("p1"), "both waited for")
+  let said : Array[String] = []
+  let told : Array[String] = []
+  homes.link_start(data, fn(s : String) -> Unit { said.push(s) }, host_runtime::CancelToken::new(), fn(id : String) -> Unit { told.push(id) })
+  at_must(told.length() == 2 && told.contains("own") && told.contains("p1"), "what waits goes on: " + told.join(","))
+  at_must(said.join("|").contains("not in the shared place: " + own), "said: " + said.join("|"))
+  at_must(!homes.wanted("own") && kind_of(own + "/p") == "dir" && kind_of(own) == "dir" && at_linked(data, "p1"), "left as it was, waited for no more, the other linked")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

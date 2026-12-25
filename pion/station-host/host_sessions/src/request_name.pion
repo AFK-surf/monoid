@@ -31,6 +31,7 @@ fn request_name(req : Request) -> String {
     Request::SubagentsCarried(_) => "SubagentsCarried"
     Request::ClaudeHanded(_, _, _) => "ClaudeHanded"
     Request::KimiHanded(_) => "KimiHanded"
+    Request::HomeLinked(_) => "HomeLinked"
     Request::CommitShared(_) => "CommitShared"
     Request::ReplayDeletion(_) => "ReplayDeletion"
     Request::DeleteSessionDone(_, _, _) => "DeleteSessionDone"

@@ -556,6 +556,8 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let (spec, home, instructions, mcp_mounts) = match preplanned {
     Some(p) => p
     None => {
+      // (before its login is taken, which a held start would have to take again)
+      if home_waiting(owner, plan_row) { return wait_login_start(e, owner, st) }
       let taken = match login {
         Some(LoginReady(t, renews)) => Ok((t, renews))
         Some(LoginRefused(why)) => Err(why)
@@ -1021,6 +1023,15 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
   // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
   if !fail_on_plan_err && owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) && park_for_loan(owner, text_column(srow, "profile"), text_column(srow, "ws"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
+  // (before its login is taken; the account is the one picked above, for an auto-resume too)
+  if home_waiting(owner, srow) {
+    if park_for_home(owner, srow, key, thread, restart_turn, fail_on_plan_err, park_work) { return Ok(ResumeTurnOutcome::Waiting) }
+    if fail_on_plan_err { return Err((500, HOME_WAITING)) }
+    return match post_retry_failure_notice_checked(w, db, key, thread, HOME_WAITING, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
+      Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+      Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+    }
+  }
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
   let (lent, renews) = match owner.borrow.take_login(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), tui=int_column(srow, "tui") == 1L) {
     Ok(v) => v

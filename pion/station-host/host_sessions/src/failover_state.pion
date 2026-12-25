@@ -183,6 +183,8 @@ struct FailoverState {
   // goes on and fails on the token as it is, never a held start asking again every round).
   kimi_renewing : Map[String, Bool]
   kimi_asked : Map[String, Int64]
+  // The profile homes linked to the shared transcripts, and those the start has still to link (home_waiting.pion).
+  homes : host_upkeep::LinkedHomes
   // session_key -> the account its runtime session was last opened on here (actor.ts `how.profile`: what
   // `starts_afresh_for` goes by where the runtime session it is in has none recorded).
   opened_on : Map[String, String]
@@ -249,6 +251,7 @@ fn FailoverState::new() -> FailoverState {
     login_holds: Map::new(),
     kimi_renewing: Map::new(),
     kimi_asked: Map::new(),
+    homes: host_upkeep::LinkedHomes::new(),
     opened_on: Map::new(),
     auth_reopens: Map::new(),
     pending_model_handoff: Map::new(),

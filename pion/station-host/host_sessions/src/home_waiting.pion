@@ -1,0 +1,35 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+
+// A session on a profile whose home the station's start has still to link to the shared transcripts (host_upkeep
+// agent_transcripts.pion). Most runtimes look for the session they go on with in that home as their launch is planned,
+// and start a new one where it is not found: so nothing is planned there before it is linked. What asks for it is held as
+// for a login being read (claude_handed.pion `wait_login_start`, `park_for_login`), and `Request::HomeLinked` goes on with it.
+
+// What is said where a session's place cannot be held meanwhile.
+let HOME_WAITING : String = "this account's earlier conversations are still being put in place; try again in a moment"
+
+// Whether `row`'s profile's home is still to be linked: it is the next one done then, and the actor told.
+fn home_waiting(owner : TurnOwner, row : Map[String,base_codec::Json]) -> Bool { owner.failover.homes.wanted(text_column(row, "profile")) }
+
+// A resume of `key` in `thread` kept for that: one of a turn a restart cut off (`restart_turn`) as its own entry keeps it,
+// another as `work`. False: not kept (its place not held, or one its caller wants the end of now).
+fn park_for_home(owner : TurnOwner, row : Map[String,base_codec::Json], key : String, thread : Int64, restart_turn : String, now_only : Bool, work : Parked) -> Bool {
+  let profile = text_column(row, "profile")
+  let kept = if restart_turn != "" { park_for_login(owner, profile, key, restart_turn, ParkedResume(key, ResumeAfterRestart(restart_turn, thread))) }
+  else { !now_only && park_for_login(owner, profile, key, "", work) }
+  // (counted on its account by the place it holds now)
+  if kept { owner.unclaim(key) }
+  kept
+}
+
+// The start's thread: the homes config.json names, then those it does not (nothing waits for them). `leaving` ends it; what
+// is not done then is whole where it was, and done at the next start.
+fn start_linking_homes(w : World, s : Scope, data : String, homes : host_upkeep::LinkedHomes, config : String, leaving : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("start_homes", fn() -> Unit {
+    let say = fn(said : String) -> Unit { io_eprintln(w, said) }
+    homes.link_start(data, say, leaving, fn(profile : String) -> Unit { if box.send(Request::HomeLinked(profile)) { wake() } })
+    host_upkeep::link_left_homes(data, config, fn() -> Bool { host_runtime::cancelled(leaving) }, say)
+  }) })
+}

@@ -14,13 +14,15 @@ import "station_sys"
 // own: left alone.
 //
 // When, and on which thread:
-// - a home that a profile of config.json names: as the station starts, before a turn is taken up (a session goes on from
-//   the transcript its runtime finds through the link); after that only one whose name is new there, on the wait pool
-//   (host_sessions agent_skills.pion);
+// - a home that a profile of config.json names: once as the station starts, on a thread of its own. No session starts or
+//   goes on in one before that (it goes on from the transcript its runtime finds through the link): what asks for one is
+//   held, that home is done next, and what was held goes on (host_sessions home_waiting.pion). After that only one whose
+//   name is new there, on the wait pool (host_sessions agent_skills.pion);
 // - one that the share actor makes or places again: on that actor's thread, that home alone, before config.json is
 //   written and without its lock (a directory may take long to move), and looked at once more after; where another thread
 //   is at that home, it waits for it, so that no turn runs on the account before its transcripts are there;
-// - the homes that no profile names: once as the station starts, on a thread of their own (nothing waits for them).
+// - the homes that no profile names: once as the station starts, on that same thread, after the others (nothing waits for
+//   them).
 
 // read/transcript.ts `transcriptDir`.
 fn transcript_dir(runtime : String) -> String {
@@ -58,12 +60,75 @@ fn real_or(path : String) -> String { station_sys::realpath(path).unwrap_or(path
 // The homes of config.json's profiles already linked by this process, each with the runtimes it had then.
 pub struct LinkedHomes {
   seen : Mutex[Map[String,Bool]]
+  // Those the start found named and has not come to yet, by profile (`start`, `link_start`).
+  starting : Mutex[Map[String,StartHome]]
 }
 
-pub fn LinkedHomes::new() -> LinkedHomes { LinkedHomes::{ seen: Mutex::new(Map::new()) } }
+struct StartHome {
+  // config.json's entry of the profile, as text, and what `seen` knows its home by
+  profile : String
+  key : String
+  // whether a session waits for it
+  wanted : Bool
+}
+
+pub fn LinkedHomes::new() -> LinkedHomes { LinkedHomes::{ seen: Mutex::new(Map::new()), starting: Mutex::new(Map::new()) } }
+
+fn home_key(p : base_codec::Json, home : String) -> String { home + "\n" + runtimes_of(p,home).join(",") }
+
+// The homes that config.json (`config`) names as the station starts, all to be linked by `link_start`. No disk is touched.
+pub fn LinkedHomes::start(self : LinkedHomes, data : String, config : String) -> Unit {
+  let cfg = match base_codec::json_parse(config) { Ok(j) => j; Err(_) => return }
+  match jget(cfg,"profiles") {
+    Arr(ps) => {
+      for p in ps {
+        match linked_home(data,p) {
+          Some(home) => {
+            let one = StartHome::{ profile: base_codec::json_stringify(p), key: home_key(p,home), wanted: false }
+            self.starting.with_lock(fn(m) { m.set(jstr(p,"id"),one) })
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+// Whether profile `id`'s home waits for its turn in `link_start`: it is done next then, and `linked` told of it.
+pub fn LinkedHomes::wanted(self : LinkedHomes, id : String) -> Bool {
+  self.starting.with_lock(fn(m) -> Bool {
+    match m.get(id) { Some(one) => { m.set(id,StartHome::{ ..one, wanted: true }); true }; None => false }
+  })
+}
+
+// Every home of `start` linked, one a session waits for (`wanted`) before the others; `linked` is told each such, whether
+// or not it could be linked. As `leaving` is cancelled the rest stays whole as it is, for the next start.
+pub fn LinkedHomes::link_start(self : LinkedHomes, data : String, say : (String) -> Unit, leaving : host_runtime::CancelToken, linked : (String) -> Unit) -> Unit {
+  let stopped = fn() -> Bool { host_runtime::cancelled(leaving) }
+  while !stopped() {
+    let next = self.starting.with_lock(fn(m) -> Option[(String,StartHome)] {
+      let mut first : Option[(String,StartHome)] = None
+      for id in m.keys() {
+        let one = m[id]
+        if one.wanted { return Some((id,one)) }
+        if first.is_none() { first = Some((id,one)) }
+      }
+      first
+    })
+    let (id, one) = match next { Some(n) => n; None => return }
+    let done = match base_codec::json_parse(one.profile) { Ok(p) => link_profile_home(data,p,say,stopped=stopped,waits=Some(leaving)); Err(_) => false }
+    if !done && stopped() { return }
+    if done { self.seen.with_lock(fn(m) { m.set(one.key,true) }) }
+    // (asked for since it was taken up, too)
+    let told = self.starting.with_lock(fn(m) -> Bool { let was = match m.get(id) { Some(h) => h.wanted; None => false }; let _ = m.remove(id); was })
+    if told { linked(id) }
+  }
+}
 
 // The homes that config.json (`config`) names linked (`linkTranscripts`), but for those linked before: a call after a
 // change of one profile reads that one's directories. What is left alone is said by `say`, and is tried again next time.
+// Those that `link_start` has still to come to are left to it.
 pub fn LinkedHomes::link(self : LinkedHomes, data : String, config : String, say : (String) -> Unit, stopped~ : () -> Bool = fn() -> Bool { false }) -> Unit {
   let cfg = match base_codec::json_parse(config) { Ok(j) => j; Err(_) => return }
   let now : Array[String] = []
@@ -72,8 +137,9 @@ pub fn LinkedHomes::link(self : LinkedHomes, data : String, config : String, say
       for p in ps {
         if stopped() { return }
         let home = match linked_home(data,p) { Some(h) => h; None => continue }
-        let key = home + "\n" + runtimes_of(p,home).join(",")
+        let key = home_key(p,home)
         now.push(key)
+        if self.starting.with_lock(fn(m) -> Bool { match m.get(jstr(p,"id")) { Some(one) => one.key == key; None => false } }) { continue }
         if self.seen.with_lock(fn(m) { m.contains(key) }) { continue }
         if link_profile_home(data,p,say,stopped=stopped) { self.seen.with_lock(fn(m) { m.set(key,true) }) }
       }

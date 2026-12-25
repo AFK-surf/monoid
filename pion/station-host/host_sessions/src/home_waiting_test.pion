@@ -1,0 +1,163 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// home_waiting.pion: a session on a home the start has still to link is held before its launch is planned, and goes on once
+// that home is linked. Its runtime is one whose launch cannot be planned here (its SDK missing): that it was planned shows.
+
+fn hw_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+fn hw_station(name : String) -> (String, SessionEngine, sql_db::Db, TurnOwner) {
+  let cfg = "{\"language\":\"zh\",\"profiles\":[{\"id\":\"cur\",\"runtime\":\"cursor\",\"name\":\"Cursor\",\"home\":\"homes/cur\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}]}"
+  // (made by itself: what `rpf_station` and `rpf_insert_session` write, they write in a debug build alone)
+  let dir = scratch(name)
+  hw_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config.json")
+  hw_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-hw\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  let _ = sched_policy_ensure(db)
+  let workdir = base_codec::json_str(dir + "/sessions/s")
+  hw_must(station_sys::mkdir_p(dir + "/sessions/s"), "workdir")
+  hw_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,workspace,token,created_at,last_active_at,ws) VALUES('s','ember','s','cursor','cur',1,?1,'tok-s',1,1,'W1')", [workdir]).is_ok(), "session")
+  hw_must(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','s.1','s',1)", []).is_ok(), "thread")
+  hw_must(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1)", []).is_ok(), "joined")
+  hw_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','lin@example.com','hi',1)", []).is_ok(), "entry")
+  // (what the account's earlier conversations are, in a directory of its own)
+  hw_must(station_sys::mkdir_p(dir + "/homes/cur/cursor/sessions/old"), "an earlier conversation")
+  let owner = wt_test_owner(dir)
+  owner.failover.homes.start(dir, cfg)
+  (dir, engine, db, owner)
+}
+
+fn hw_link(w : World, dir : String, owner : TurnOwner) -> Array[String] {
+  let told : Array[String] = []
+  owner.failover.homes.link_start(dir, fn(s : String) -> Unit { panic(s) }, host_runtime::CancelToken::new(), fn(id : String) -> Unit { told.push(id) })
+  hw_must(station_sys::realpath(dir + "/homes/cur/cursor/sessions/old").unwrap_or("none") == station_sys::realpath(dir + "/transcripts/cursor/old").unwrap_or(""), "its earlier conversation in the shared place")
+  told
+}
+
+fn hw_planned(db : sql_db::Db) -> Int64 { int_column(ma_row(db, "SELECT COUNT(*) AS n FROM entries WHERE notice LIKE '%station.notice.runtimeMissing%'"), "n") }
+
+test "a resume on an account whose home is still to be linked waits for that before its launch is planned" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db, owner) = hw_station("home-resume")
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
+  scope(w, fn(s : Scope) -> Unit {
+    match resume_turn(w, s, engine, db, owner, row, "s", 1L, "retry") { Ok(ResumeTurnOutcome::Waiting) => (); _ => panic("not held") }
+    hw_must(owner.active.contains("s") && owner.failover.login_holds.get("s") == Some("") && hw_planned(db) == 0L, "its place held, nothing planned")
+    hw_must(hw_link(w, dir, owner).join(",") == "cur", "the home it waits for told")
+    replay_parked(w, s, engine, db, owner, "cur")
+    hw_must(!owner.active.contains("s") && owner.borrow.parked.length() == 0 && hw_planned(db) == 1L, "planned once it is linked")
+  })
+  engine.close()
+  nce_rm(dir)
+}
+
+test "a turn a restart cut off, on an account whose home is still to be linked, is kept as its own and taken up after" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db, owner) = hw_station("home-restart")
+  hw_must(db.run("INSERT INTO turns(id,session_key,kind,profile,thread,started_at,ended_at,outcome) VALUES('t1','s','input','cur',1,10,20,'aborted')", []).is_ok(), "turn")
+  scope(w, fn(s : Scope) -> Unit {
+    launch_auto_resume_turn(w, s, engine, db, owner, "s", "t1", 1L)
+    hw_must(owner.failover.login_holds.get("s") == Some("t1") && owner.active.contains("s") && !owner.interrupted.contains("s"), "its place held for its turn")
+    hw_must(owner.failover.in_flight_claims.length() == 0, "counted once")
+    match owner.borrow.parked[0].1 { ParkedResume(key, ResumeAfterRestart(turn, tid)) => hw_must(key == "s" && turn == "t1" && tid == 1L, "as its entry"); _ => panic("not as its entry") }
+    let _ = hw_link(w, dir, owner)
+    replay_parked(w, s, engine, db, owner, "cur")
+    hw_must(owner.borrow.parked.length() == 0 && !owner.active.contains("s") && owner.interrupted.contains("s"), "taken up again: its launch planned, which fails here")
+  })
+  engine.close()
+  nce_rm(dir)
+}
+
+test "a turn's start on an account whose home is still to be linked is held, and goes on once it is" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db, owner) = hw_station("home-start")
+  hw_must(db.run("INSERT INTO turns(id,session_key,kind,profile,thread,started_at) VALUES('t1','s','input','cur',1,10)", []).is_ok(), "turn")
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
+  let st = LoginStart::{ row, key: "s", turn: "t1", given: "hi", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: row, prompt: "hi", pending_long: false }
+  let settled : Array[String] = []
+  let settle = fn(_k : String, _t : String, why : Option[String], _f : TurnFailKind) -> Unit { settled.push(why.unwrap_or("stopped")) }
+  scope(w, fn(s : Scope) -> Unit {
+    hw_must(start_runner_from_login(w, s, engine, db, owner, st, None, None).is_ok(), "held, not failed")
+    hw_must(owner.failover.login_starts.contains("s") && owner.active["s"].opening, "held as an opening run")
+    // (its login read meanwhile: held on)
+    resume_login_starts(w, s, engine, db, owner, Some("cur"), settle)
+    hw_must(owner.failover.login_starts.contains("s") && settled.length() == 0, "still held")
+    let _ = hw_link(w, dir, owner)
+    resume_login_starts(w, s, engine, db, owner, Some("cur"), settle)
+    hw_must(!owner.failover.login_starts.contains("s") && settled.length() == 1 && settled[0].contains("Cursor"), "its launch planned: " + settled.join(","))
+  })
+  engine.close()
+  nce_rm(dir)
+}
+
+test "the start's thread links the homes, tells the actor of one waited for, then does those no profile names" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, _, owner) = hw_station("home-thread")
+  hw_must(station_sys::mkdir_p(dir + "/homes/left/projects/p"), "a home no profile names")
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("profile", base_codec::json_str("cur"))
+  hw_must(home_waiting(owner, row), "still to be linked")
+  scope(w, fn(s : Scope) -> Unit {
+    start_linking_homes(w, s, dir, owner.failover.homes, "{\"profiles\":[{\"id\":\"cur\",\"runtime\":\"cursor\",\"home\":\"homes/cur\"}]}", host_runtime::CancelToken::new(), owner.box)
+  })
+  match owner.box.try_recv() { Ok(Some(Request::HomeLinked(id))) => hw_must(id == "cur", id); _ => panic("the actor not told") }
+  hw_must(!home_waiting(owner, row), "waited for no more")
+  hw_must(station_sys::realpath(dir + "/homes/left/projects/p") == station_sys::realpath(dir + "/transcripts/claude/p"), "the others linked too")
+  engine.close()
+  nce_rm(dir)
+}
+
+test "a turn and a resume held on an account whose home is still to be linked end as they are stopped, and nothing starts" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db, owner) = hw_station("home-stopped")
+  hw_must(db.run("INSERT INTO turns(id,session_key,kind,profile,thread,started_at) VALUES('t1','s','input','cur',1,10)", []).is_ok(), "turn")
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
+  let settled : Array[String] = []
+  let settle = fn(_k : String, _t : String, why : Option[String], _f : TurnFailKind) -> Unit { settled.push(why.unwrap_or("stopped")) }
+  scope(w, fn(s : Scope) -> Unit {
+    match resume_turn(w, s, engine, db, owner, row, "s", 1L, "retry") { Ok(ResumeTurnOutcome::Waiting) => (); _ => panic("not held") }
+    host_runtime::cancel(owner.active["s"].stop)
+    drain_waiting_login_starts(w, owner, settle)
+    hw_must(!owner.active.contains("s") && owner.borrow.parked.length() == 0 && owner.failover.login_holds.length() == 0, "the resume let go of")
+    let st = LoginStart::{ row, key: "s", turn: "t1", given: "hi", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: row, prompt: "hi", pending_long: false }
+    hw_must(start_runner_from_login(w, s, engine, db, owner, st, None, None).is_ok() && owner.failover.login_starts.contains("s"), "held")
+    host_runtime::cancel(owner.active["s"].stop)
+    drain_waiting_login_starts(w, owner, settle)
+    hw_must(settled.join(",") == "stopped" && owner.failover.login_starts.length() == 0, "the turn ended as stopped")
+    let _ = hw_link(w, dir, owner)
+    resume_login_starts(w, s, engine, db, owner, Some("cur"), settle)
+    replay_parked(w, s, engine, db, owner, "cur")
+    hw_must(settled.length() == 1 && hw_planned(db) == 0L, "nothing started once it is linked")
+  })
+  engine.close()
+  nce_rm(dir)
+}
+
+test "a Claude left running with work in its background is taken up at once, its account's home still to be linked or not" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let key = "print"
+  let (dir, engine, db) = ctu_station(w, "home-left", clock_now_ms(w) + 28800000L, false)
+  let left = ctu_leave(w, bin, dir, db, ctu_owner(w, dir, ""), key)
+  let after = ctu_owner(w, dir, "")
+  after.failover.homes.start(dir, "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
+  scope(w, fn(s : Scope) -> Unit {
+    ctu_found(w, db, after, key, left)
+    settle_background(w, s, db, after)
+    hw_must(after.failover.homes.wanted("cc"), "still to be linked")
+    hw_must(after.warm.contains(key) && after.left.length() == 0, "not taken up")
+    bgw_end(after, key)
+  })
+  engine.close()
+}

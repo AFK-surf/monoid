@@ -116,6 +116,8 @@ pub enum Request {
   // A start's Kimi sign-in made current on the wait pool, by profile (claude_handed.pion `kimi_waiting`; accounts_kimi.pion
   // `KimiHandedJob`): what waited on it goes on and reads the file as it is now.
   KimiHanded(String)
+  // A profile's home the start has linked and a session waited for, by profile (home_waiting.pion).
+  HomeLinked(String)
   CommitShared(SharedCommit)
   ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)

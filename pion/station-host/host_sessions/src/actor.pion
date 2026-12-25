@@ -298,15 +298,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     starting.to(SUB_START_TRANSCRIPTS)
-    // (each profile's home, here and before a turn is taken up: a session goes on from the transcript its runtime finds
-    // through the link. The homes no profile names are many and nothing waits for them: a thread of their own)
-    let homes = host_upkeep::LinkedHomes::new()
+    // (only which homes there are to link: what asks for a session in one of them from here on waits for it,
+    // home_waiting.pion. They are linked on a thread of their own, begun below)
+    let homes = owner.failover.homes
     let homes_config = host_native::station_text(w, data + "/config.json").unwrap_or("")
-    let homes_leaving = shutdown_started.unwrap_or(stop)
-    homes.link(data,homes_config,fn(said : String) -> Unit { io_eprintln(w,said) },stopped=fn() -> Bool { host_runtime::cancelled(homes_leaving) || host_runtime::cancelled(stop) })
-    spawn(outer, fn() -> Unit { host_upkeep::sessions_thread("left_homes", fn() -> Unit {
-      host_upkeep::link_left_homes(data,homes_config,fn() -> Bool { host_runtime::cancelled(homes_leaving) || host_runtime::cancelled(stop) },fn(said : String) -> Unit { io_eprintln(w,said) })
-    }) })
+    homes.start(data,homes_config)
     starting.to(SUB_START_ACCOUNTS)
     let counter = UsageCounter::new(hourly=Some(owner.failover.hourly_calls)); let lengths = remoting.events.transcript_lengths(); let skills_sync = AgentSkillsSyncer::new(homes=homes)
     let traces_cfg = telemetry_traces_cfg(w, data)
@@ -506,6 +502,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       let turns_open = turns_left(db)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
+      // (after the turns left running are taken up: that looks in their homes, and nothing is moved there meanwhile)
+      start_linking_homes(w,outer,data,homes,homes_config,host_runtime::CancelToken::any(shutdown_started.unwrap_or(stop),stop),box)
       starting.to(SUB_START_WAITS)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       starting.to(SUB_START_INBOX)
@@ -1588,6 +1586,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 fn() { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
               )
               Some(KimiHanded(profile)) => kimi_handed_arrived(w, s, engine, db, owner, profile, settle_ended)
+              Some(HomeLinked(profile)) => {
+                resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended)
+                replay_parked(w, s, engine, db, owner, profile)
+              }
               Some(CommitShared(req)) => {
                 if req.claimed.fetch_add(1) == 0 {
                   let job = req.job

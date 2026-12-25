@@ -642,6 +642,8 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   // (a Kimi sign-in's token due: none warmed on it, its renewal asked for the start that comes, claude_handed.pion
   // `kimi_waiting`)
   if kimi_waiting(w, owner, row) { waiting[0] = true; return Ok(()) }
+  // (one left running is taken up all the same: it is in its session already, and its home was linked before it started)
+  if !left_only && home_waiting(owner, row) { waiting[0] = true; return Ok(()) }
   let (lent, renews) = match owner.borrow.take_login(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"),tui=int_column(row,"tui")==1L) {
     Ok(v) => v
     Err(e) => if e == CLAUDE_LOGIN_WAITING { waiting[0] = true; return Ok(()) } else { return Err(e) }
