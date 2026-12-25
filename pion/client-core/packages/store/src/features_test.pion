@@ -130,3 +130,9 @@ test "features: only a station that says so hands a chat over with a model" {
   ft_must(!station_moves_with_model(ft_parse("{\"features\":[\"scheduling\"]}")), "one before it")
   ft_must(!station_moves_with_model(base_codec::Json::Null), "an overview not read")
 }
+
+test "features: only a station that says authActions accepts auth retry and reassign" {
+  ft_must(station_acts_on_auth(ft_parse("{\"features\":[\"scheduling\",\"authActions\"]}")), "one that says so")
+  ft_must(!station_acts_on_auth(ft_parse("{\"features\":[\"scheduling\",\"chatModelHandoff\"]}")), "one before it")
+  ft_must(!station_acts_on_auth(base_codec::Json::Null), "an overview not read")
+}

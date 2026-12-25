@@ -129,6 +129,7 @@ fn swl_apply_auth_notice(
   about_json : String,
   messages_json : String,
   view_thread : Int,
+  auth_actions~ : Bool = true,
 ) -> (String, String) {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
@@ -155,7 +156,7 @@ fn swl_apply_auth_notice(
     ("messages", msgs),
   ])
   let host = TopicHost::{ ..core.own_topic_host(), now_ms: 10000L, is_online: Some(fn(_) { true }) }
-  let (next_out, sw_opt) = core.switch_station_apply(DL_ST, out, [agent], host)
+  let (next_out, sw_opt) = core.switch_station_apply(DL_ST, out, [agent], host, auth_actions~)
   let sw_s = match sw_opt { Some(sw) => base_codec::json_stringify(sw); None => "" }
   (base_codec::json_stringify(next_out), sw_s)
 }
@@ -192,6 +193,11 @@ test "switch_station local: auth suppression marks againSession and/or reassignS
   sws_must(!out_diff_t.contains("againSession") && !out_diff_t.contains("reassignSession"), "mismatched thread must not mark notice: " + out_diff_t)
   let (out_no_t, _) = swl_apply_auth_notice([own_fresh, peer_fresh], "{\"seq\":3,\"ts\":\"3.3\"}", msg, 7)
   sws_must(!out_no_t.contains("againSession") && !out_no_t.contains("reassignSession"), "missing about.thread must not mark notice: " + out_no_t)
+
+  // Older station without `authActions` capability: hides switchStation without overriding the sign-in button.
+  let (out_old, sw_old) = swl_apply_auth_notice([own_fresh, peer_fresh], about, msg, 7, auth_actions=false)
+  sws_must(sw_old == "", "old station still suppresses switchStation when local account usable")
+  sws_must(!out_old.contains("againSession") && !out_old.contains("reassignSession"), "old station must not get auth retry/reassign buttons: " + out_old)
 }
 
 test "switch_station local: current station account reading refreshes stuck chat" {

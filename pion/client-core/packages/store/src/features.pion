@@ -173,6 +173,12 @@ pub fn station_moves_with_model(overview : base_codec::Json) -> Bool {
   station_has_capability(overview, "chatModelHandoff")
 }
 
+/// Whether `session.retry` and `session.reassign` accept `auth:` failures; older stations reject retry with 409 and
+/// silently no-op reassign, so clients must not replace the notice's sign-in button on them.
+pub fn station_acts_on_auth(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "authActions")
+}
+
 /// `stationFeatureIds`: the `beta` features a station decides (`station: true`).
 pub fn station_feature_ids(registry : Array[FeatureSpec] = features()) -> Array[String] {
   let out : Array[String] = []

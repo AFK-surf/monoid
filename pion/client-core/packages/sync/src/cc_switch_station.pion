@@ -652,6 +652,7 @@ fn ClientCore::switch_station_apply(
   out : base_codec::Json,
   row_agents : Array[base_codec::Json],
   host : TopicHost,
+  auth_actions~ : Bool = false,
 ) -> (base_codec::Json, Option[base_codec::Json]) {
   if present::cj_true(out, "archived") || present::cj_true(out, "offline") {
     return (out, None)
@@ -912,7 +913,7 @@ fn ClientCore::switch_station_apply(
     Some(local_profiles) => {
       let usable = local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms)
       if usable.own_ok || usable.other_ok {
-        let next_out = if reason == "auth" {
+        let next_out = if reason == "auth" && auth_actions {
           mark_auth_local_notice(out, sess_key, last_turn_about, usable.own_ok, usable.other_ok)
         } else {
           out
