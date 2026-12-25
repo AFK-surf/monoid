@@ -293,6 +293,9 @@ const HTTP_PLAIN_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::f
 /// Idle timeout for HTTPS pools (which also carry HTTP/2 keep-alive pings).
 const HTTP_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The most pools kept for extra certificates (`Inner::ca_pools`).
+const CA_POOLS_MOST: usize = 16;
+
 /// As the Rust core's native host had it: HTTP/2 pings and TCP keepalive find connections a sleep or a new network left dead.
 /// `follow`: redirects followed (up to ten, `redirect: "follow"`: a download's 302 to its storage); else none, its 3xx
 /// answered as it came (sign-ins, the vault's proxy and the rest read the redirect itself).
@@ -1530,7 +1533,10 @@ impl Inner {
                     }
                 }
             }
+        } else if let (Some(pem), None, None) = (ca_pem, proxy, local_addr) {
+            self.ca_client(pem, entry, follow, is_plain_http)?
         } else {
+            // (a proxy may give each connection its own way out, and a bound address may go: neither is kept)
             custom_http_client(&self.tls, follow, proxy, ca_pem, entry, local_addr, dns_server)?
         };
         if let Some(local_ip) = local_addr {
@@ -1554,6 +1560,28 @@ impl Inner {
             builder = builder.body(body);
         }
         Ok(builder)
+    }
+
+    /// The kept client that also trusts `pem`: made once, as reading a system's whole certificate list and a new
+    /// connection for each request took longer than most requests.
+    fn ca_client(&self, pem: &str, entry: Option<(String, u16)>, follow: bool, plain: bool) -> Result<reqwest::Client, String> {
+        let key = (pem.to_owned(), entry, follow, plain);
+        let mut pools = self.ca_pools.lock().unwrap();
+        if let Some(c) = pools.get(&key) {
+            return Ok(c.clone());
+        }
+        let idle = if plain { HTTP_PLAIN_POOL_IDLE_TIMEOUT } else { HTTP_POOL_IDLE_TIMEOUT };
+        let mut builder = http_builder_with_idle(&tls::tls_config_with_ca(Some(pem), None), follow, idle).no_proxy();
+        if let Some((host, port)) = &key.1 {
+            builder = builder.dns_resolver(Arc::new(EntryResolver { host: host.clone(), port: *port }));
+        }
+        let client = builder.build().map_err(http_error)?;
+        // (a changed certificate file leaves its old text's pools behind)
+        if pools.len() >= CA_POOLS_MOST {
+            pools.clear();
+        }
+        pools.insert(key, client.clone());
+        Ok(client)
     }
 
     /// Send an HTTPS request over the single winning TLS stream from `race_tls_stream`.
@@ -2453,6 +2481,7 @@ impl Inner {
                 *self.http_plain.lock().unwrap() = http_plain_client(&self.tls, false);
                 *self.http_plain_follow.lock().unwrap() = http_plain_client(&self.tls, true);
                 self.entries.lock().unwrap().clear();
+                self.ca_pools.lock().unwrap().clear();
                 Ok(Answer::json(json!({})))
             }
             other => Err(format!("no operation {other}")),
@@ -2885,6 +2914,42 @@ not-valid-base64!!!
         assert_eq!(r2.bytes().await.expect("body 2").as_ref(), b"ok");
         assert_eq!(accepts.load(Ordering::SeqCst), 2);
         server.abort();
+    }
+
+    #[test]
+    fn requests_with_the_same_extra_certificates_share_a_connection() {
+        extern "C" fn noop_complete(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: u8) {}
+        let dir = std::env::temp_dir().join(format!("sf-shell-ca-pool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shell = crate::Shell::start(dir.clone(), noop_complete, std::ptr::null_mut()).expect("shell start");
+        shell.runtime.block_on(async {
+            let (url, accepts, server) = spawn_keepalive_post_server(None).await;
+            let send = |ca: &str, follow: bool| {
+                let redirect = if follow { "follow" } else { "manual" };
+                let args = json!({ "method": "POST", "url": url, "redirect": redirect, "caPem": ca });
+                let req = shell.inner.request(&args, Some(b"{}".to_vec())).expect("build request");
+                async move { assert_eq!(req.send().await.expect("send").bytes().await.expect("bytes").as_ref(), b"ok") }
+            };
+            send("one", false).await;
+            send("one", false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 1, "the second request goes on the first one's connection");
+            send("two", false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 2, "other certificates, another pool");
+            send("one", true).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 3, "one that follows redirects, another pool");
+            send("one", false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 3, "the first pool is still kept");
+            shell.inner.run("reset", json!({}), None).await.expect("reset");
+            send("one", false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 4, "a reset lets go of them");
+            for i in 0..CA_POOLS_MOST * 2 {
+                send(&format!("{i}"), false).await;
+            }
+            assert!(shell.inner.ca_pools.lock().unwrap().len() <= CA_POOLS_MOST, "never more than the most");
+            server.abort();
+        });
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
