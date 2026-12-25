@@ -127,16 +127,18 @@ function Uninstall([bool] $purge) {
     $all = @(Get-CimInstance Win32_Process)
     foreach ($p in $all) {
       if ($p.Name -notlike 'stillfail-runner*.exe') { continue }
-      $m = [regex]::Match([string]$p.CommandLine, '\s--dir(?:\s+|=)(?:"([^"]+)"|(\S+))')
-      if ($m.Success) {
-        $val = try { [IO.Path]::GetFullPath($m.Groups[1].Value + $m.Groups[2].Value) } catch { '' }
+      # (its own, before a `--` that no quotes hold: after that is what it runs, maybe with a `--dir` of its own)
+      $m = [regex]::Match([string]$p.CommandLine, '^(?:"[^"]*"|[^"])*?\s--(?:\s|dir(?:\s+|=)(?:"([^"]+)"|(\S+)))')
+      $dir = $m.Groups[1].Value + $m.Groups[2].Value
+      if ($dir) {
+        $val = try { [IO.Path]::GetFullPath($dir) } catch { '' }
         if ($val.StartsWith($runDir, [StringComparison]::OrdinalIgnoreCase)) { $p }
       } elseif ($p.ExecutablePath -and (@($runDir) + $apps | Where-Object { $p.ExecutablePath.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { $p }
     }
     foreach ($r in $told) {
       $at = ([datetime]'1970-01-01').AddMilliseconds($r.startedAt)
-      $agent = $all | Where-Object { $_.ProcessId -eq $r.pid -and $_.ParentProcessId -eq $r.runner -and [Math]::Abs(($_.CreationDate.ToUniversalTime() - $at).TotalSeconds - 29) -le 30 }
-      # (its runner's pid is another's since, and that one started it)
+      $agent = $all | Where-Object { $_.ProcessId -eq $r.pid -and $_.ParentProcessId -eq $r.runner -and $_.CreationDate -and [Math]::Abs(($_.CreationDate.ToUniversalTime() - $at).TotalSeconds - 29) -le 30 }
+      # (its runner's pid is another's since, and that one started it, or may have: its own start is not said)
       if ($agent -and -not ($all | Where-Object { $_.ProcessId -eq $r.runner -and $_.Name -notlike 'stillfail-runner*.exe' -and $_.CreationDate -le $agent.CreationDate })) { $agent }
     }
   }

@@ -684,18 +684,22 @@ test("uninstall finds this station's runners by the directory they were given, h
     const full = join(dir, ".monoid");
     mkdirSync(join(full, "run", "runners"), { recursive: true });
     const at = Date.UTC(2026, 0, 1);
-    for (const [id, runner, pid] of [["left", 90, 40], ["other-parent", 91, 41], ["later", 92, 42], ["pid-taken", 93, 43], ["runner-pid-taken", 94, 44]] as const)
+    for (const [id, runner, pid] of [["left", 90, 40], ["other-parent", 91, 41], ["later", 92, 42], ["pid-taken", 93, 43], ["runner-pid-taken", 94, 44], ["undated", 95, 45], ["runner-pid-undated", 96, 46]] as const)
       writeFileSync(join(full, "run", "runners", `${id}.json`), JSON.stringify({ id, runner, pid, pgid: pid, startedAt: at }));
     writeFileSync(join(full, "run", "runners", "cut-short.json"), '{"id":"x","runner":9');
     const file = join(dir, "gone.ps1");
     writeFileSync(file, `\ufeff
+$ErrorActionPreference = 'Stop'
 $full = '${full}'; $app = Join-Path $full 'app'
-function P($id, $parent, $after, $name, $exe, $line) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; CreationDate = [DateTimeOffset]::FromUnixTimeMilliseconds(${at} + 1000 * $after).LocalDateTime; Name = $name; ExecutablePath = $exe; CommandLine = $line } }
+function P($id, $parent, $after, $name, $exe, $line) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; CreationDate = $(if ($null -ne $after) { [DateTimeOffset]::FromUnixTimeMilliseconds(${at} + 1000 * $after).LocalDateTime }); Name = $name; ExecutablePath = $exe; CommandLine = $line } }
 function Runner($id, $dir) { P $id 1 0 'stillfail-runner-1a.exe' "$full-copies/r.exe" "r.exe --dir $dir --id x -- claude --dir $full/run/runners" }
 function Agent($id, $parent, $after) { P $id $parent $after 'claude.exe' 'claude.exe' 'claude' }
 function Get-CimInstance {
   (Runner 1 ('"' + $full + '/run/runners"')), (Runner 2 "$full//run/x/../terminals/"), (Runner 3 "$full/run/jobs"), (Runner 4 "$full-b/run/runners"), (Runner 5 "$full/run-old/runners"),
   (P 6 1 0 'stillfail-runner-1a.exe' (Join-Path "$app.old-1" 'r.exe') 'r.exe'), (P 7 1 0 'stillfail-runner-1a.exe' (Join-Path "$full-b" 'r.exe') 'r.exe'),
+  (P 8 1 0 'stillfail-runner-1a.exe' "$full-copies/r.exe" ('"C:/a -- b/r.exe" --id x -- claude --dir ' + $full + '/run/runners')),
+  (P 9 1 0 'stillfail-runner-1a.exe' "$full-copies/r.exe" ('"C:/a -- b/r.exe" --id x --dir "' + $full + '/run/a -- b" -- claude --dir C:/other')),
+  (P 45 95 $null 'claude.exe' 'claude.exe' 'claude'), (P 46 96 1 'claude.exe' 'claude.exe' 'claude'), (P 96 1 $null 'svchost.exe' $null $null),
   (Agent 40 90 1), (Agent 41 5 1), (Agent 42 92 3600), (Agent 43 93 -3600), (Agent 44 94 5), (P 94 1 2 'svchost.exe' $null $null)
 }
 ${own}
@@ -703,7 +707,7 @@ ${own}
 `);
     const ran = await runSharedPs(powershell!, { file });
     assert.equal(ran.status, 0, ran.stderr);
-    assert.equal(ran.stdout.trim(), "1 2 3 6 40");
+    assert.equal(ran.stdout.trim(), "1 2 3 6 9 40");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

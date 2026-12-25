@@ -52,9 +52,10 @@ static int is_runner_name(const WCHAR *name) { return !_wcsnicmp(name, L"stillfa
 static int runner_named(DWORD pid) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W e = {.dwSize = sizeof e};
-    int is = 0;
     if (snap == INVALID_HANDLE_VALUE) return -1;
-    for (BOOL more = Process32FirstW(snap, &e); more && !is; more = Process32NextW(snap, &e))
+    BOOL more = Process32FirstW(snap, &e);
+    int is = more ? 0 : -1;
+    for (; more && !is; more = Process32NextW(snap, &e))
         is = e.th32ProcessID == pid && is_runner_name(e.szExeFile);
     CloseHandle(snap);
     return is;

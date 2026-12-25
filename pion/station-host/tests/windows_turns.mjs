@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { launcher } from "./windows_station.mjs";
+import { launcher, program, within } from "./windows_station.mjs";
 
 const [binary, runner, only] = process.argv.slice(2);
 assert.ok(binary && runner, "usage: windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]");
@@ -64,9 +64,7 @@ class Agent {
 const root = await mkdtemp(join(tmpdir(), "host-turns-"));
 const bin = join(root, "bin");
 await mkdir(bin);
-await writeFile(join(root, "agent.cs"), AGENT);
-// (.NET Framework's own compiler, on every Windows)
-execFileSync(join(process.env.WINDIR, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), ["/nologo", `/out:${join(bin, "claude.exe")}`, join(root, "agent.cs")], { stdio: "inherit" });
+program(bin, "claude", AGENT);
 
 /** The agents' end of their pipe: who runs, what each was asked, and whether two ever did at once. */
 async function agents(name) {
@@ -112,12 +110,6 @@ async function agents(name) {
       server.close();
     },
   };
-}
-
-/** `what` in a minute at most: a station that hangs fails its case alone. */
-function within(what) {
-  const late = AbortSignal.timeout(60000);
-  return Promise.race([what, new Promise((_, no) => late.addEventListener("abort", () => no(new Error("not in 60 s"))))]);
 }
 
 /** Ends `pid`, where it still runs, and is back once it is over. */
@@ -312,7 +304,7 @@ for (const [name, run] of Object.entries(cases)) {
   const dir = name.replaceAll(" ", "-");
   const at = await place(dir);
   try {
-    await within(at.begin().then(() => run(at)));
+    await within(() => at.begin().then(() => run(at)));
     assert.deepEqual(at.fixture.second, [], "agents started beside another of their chat");
     console.log(`windows_turns: ok ${name} (${Math.round(performance.now() - from)} ms)`);
   } catch (e) {

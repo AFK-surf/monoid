@@ -491,7 +491,7 @@ int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, 
   *out_since = 0;
   wchar_t *program = hc_win_wide(argv[0]), *line = hc_runner_command_line(argv, argc);
   wchar_t *dir = cwd && *cwd ? hc_win_wide(cwd) : NULL, *env = hc_runner_environment();
-  HANDLE reader = NULL, writer = NULL, nul = INVALID_HANDLE_VALUE;
+  HANDLE reader = NULL, writer = NULL, nul = INVALID_HANDLE_VALUE, job = NULL;
   PPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
   BOOL attrs_ready = FALSE;
   PROCESS_INFORMATION child = { 0 };
@@ -510,22 +510,19 @@ int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, 
   if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, stdio, sizeof(stdio), NULL, NULL)) goto done;
   STARTUPINFOEXW startup = { .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
       .hStdInput = nul, .hStdOutput = writer, .hStdError = nul }, .lpAttributeList = attrs };
-  BOOL in_job = FALSE;
-  if (!IsProcessInJob(GetCurrentProcess(), NULL, &in_job)) goto done;
   DWORD flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
-  if (in_job) {
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-    if (!QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &limits, sizeof(limits), NULL) ||
-        !(limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
-      flags |= CREATE_BREAKAWAY_FROM_JOB;
-  }
   if (!CreateProcessW(program, line, NULL, NULL, TRUE, flags, env, dir, &startup.StartupInfo, &child)) goto done;
   CloseHandle(writer);
   writer = NULL;
-  // A nested job can still keep a child despite a successful breakaway.
+  // The station's own job may let nobody leave it: Task Scheduler's, which holds every task of a person signed in, does
+  // not. The runner leaves the process started here only out of a job that allows it, so this one gets such a job within
+  // that; without one the runner still starts, and this process stays as long as it runs.
+  job = CreateJobObjectW(NULL, NULL);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { .BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK };
+  if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+    AssignProcessToJobObject(job, child.hProcess);
   FILETIME began, e, k, u;
-  if (!GetProcessTimes(child.hProcess, &began, &e, &k, &u) || !IsProcessInJob(child.hProcess, NULL, &in_job) ||
-      in_job || ResumeThread(child.hThread) == (DWORD)-1) goto done;
+  if (!GetProcessTimes(child.hProcess, &began, &e, &k, &u) || ResumeThread(child.hThread) == (DWORD)-1) goto done;
   result = hc_read_runner_ready(reader, buf, cap, 10000);
   *out_process = (int64_t)(uintptr_t)child.hProcess;
   *out_since = hc_wall_of(began);
@@ -534,6 +531,7 @@ int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, 
 done:
   if (child.hProcess) hc_runner_finish_win((int64_t)(uintptr_t)child.hProcess, 0);
   if (child.hThread) CloseHandle(child.hThread);
+  if (job) CloseHandle(job);
   if (reader) CloseHandle(reader);
   if (writer) CloseHandle(writer);
   if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);

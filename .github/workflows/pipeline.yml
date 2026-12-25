@@ -1576,8 +1576,8 @@ jobs:
             /cloud/src/release-names.ts
             /package.json
             /pion/rules/js/
-            /pion/station-host/tests/windows_lifecycle.mjs
-            /pion/station-host/tests/windows_station.mjs
+            /pion/station-host/tests/e2e/member-door.ts
+            /pion/station-host/tests/windows_*.mjs
             /pnpm-lock.yaml
             /scripts/ci_mq_native_artifact.py
             /scripts/mq-mac-station-pion.sh
@@ -1628,14 +1628,24 @@ jobs:
       - name: Programs and Pion station lifecycle on Windows on ARM64
         run: |
           set -euo pipefail
-          # Both read the release. Join before installing Node: check-win scans every executable,
+          # All read the release. Join before installing Node: check-win scans every executable,
           # and the launcher check requires that no other node.exe be running.
-          node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")" > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
-          lifecycle=$!
+          station="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")"
+          runner="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-runner.exe")"
+          mesh="$(cygpath -w "$(node scripts/native.ts file mesh win32-arm64)")"
+          declare -A tests
+          for name in lifecycle turns terminal model_server; do
+            args=("$station" "$runner")
+            [ "$name" != terminal ] || args+=("$mesh")
+            node "pion/station-host/tests/windows_$name.mjs" "${args[@]}" > "$RUNNER_TEMP/$name.log" 2>&1 &
+            tests[$name]=$!
+          done
           finish() {
             result=$?
-            wait "$lifecycle" || result=1
-            cat "$RUNNER_TEMP/lifecycle.log"
+            for name in "${!tests[@]}"; do
+              wait "${tests[$name]}" || result=1
+              cat "$RUNNER_TEMP/$name.log"
+            done
             exit "$result"
           }
           trap finish EXIT

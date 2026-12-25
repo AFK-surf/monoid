@@ -111,10 +111,14 @@ fn ends(pid: i64) {
 }
 
 fn kill(pid: i64) {
+    kill_with(pid, 1);
+}
+
+fn kill_with(pid: i64, code: u32) {
     unsafe {
         let process = OpenProcess(PROCESS_TERMINATE, 0, pid as u32);
         if !process.is_null() {
-            TerminateProcess(process, 1);
+            TerminateProcess(process, code);
             CloseHandle(process);
         }
     }
@@ -285,7 +289,7 @@ impl Client {
 
 #[test]
 fn the_ready_line_says_where_everything_is() {
-    let mut runner = Runner::start("ready", "set /p x=");
+    let runner = Runner::start("ready", "set /p x=");
     let info = &runner.info;
     let dir = runner.dir.to_str().unwrap();
     assert_eq!(info["id"], "a");
@@ -294,7 +298,8 @@ fn the_ready_line_says_where_everything_is() {
     assert!(socket.starts_with(r"\\.\pipe\stillfail-runner-") && socket.ends_with("-a"), "{socket}");
     assert_eq!(info["out"], format!(r"{dir}\a.out"));
     assert_eq!(info["err"], format!(r"{dir}\a.err"));
-    // It left the process that was started, which has ended by now.
+    // It is not the process that was started, which ends by now only where its job lets it leave: Task Scheduler's, which
+    // GitHub's agent runs in, does not.
     assert_ne!(info["runner"].as_u64().unwrap(), runner.child.as_ref().unwrap().id() as u64);
     assert_eq!(info["pid"], info["pgid"]);
     assert_ne!(info["pid"], info["runner"]);
@@ -303,7 +308,6 @@ fn the_ready_line_says_where_everything_is() {
     assert_eq!(&on_disk, info);
     // The pipe is no file of the directory.
     assert_eq!(runner.files(), ["a.err", "a.json", "a.out"]);
-    assert_eq!(runner.child.as_mut().unwrap().wait().unwrap().code(), Some(0));
     assert!(alive(runner.pid("runner")) && alive(runner.pid("pid")));
 }
 
@@ -447,6 +451,10 @@ fn main() {
             if mode == "grandchild-wait" {
                 let _ = child.wait();
             }
+        }
+        "calls" => {
+            let mut to = std::net::TcpStream::connect(std::env::args().nth(2).unwrap()).unwrap();
+            let _ = std::io::Read::read(&mut to, &mut [0]);
         }
         "alloc-512m" => {
             // The job limits committed memory. Reserve and commit it in one call.
@@ -607,12 +615,14 @@ fn station_job(also: u32) -> OwnedHandle {
     }
 }
 
-/// A runner started by a process in `job`, and its ready line.
-fn started_in(job: &OwnedHandle, dir: &Path) -> (Child, Value) {
+const ECHOES: &str = "cmd /d /c \"set /p x=& call echo got %x%\"";
+
+/// A runner of `agent` started by a process in `job`, and its ready line.
+fn started_in(job: &OwnedHandle, dir: &Path, agent: &str) -> (Child, Value) {
     // (it waits for its first line before it starts the runner, so that it is in the job by then)
     let mut station = Command::new("cmd")
         .args(["/d", "/c"])
-        .raw_arg(format!("\"set /p go=& \"{}\" --dir {} --id a -- cmd /d /c \"set /p x=& call echo got %x%\"\"", bin(), dir.display()))
+        .raw_arg(format!("\"set /p go=& \"{}\" --dir {} --id a -- {agent}\"", bin(), dir.display()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -629,10 +639,10 @@ fn started_in(job: &OwnedHandle, dir: &Path) -> (Child, Value) {
 fn the_runner_and_its_agent_outlive_the_job_a_station_started_it_in() {
     let dir = tmpdir("station-job");
     let job = station_job(JOB_OBJECT_LIMIT_BREAKAWAY_OK);
-    let (mut station, info) = started_in(&job, &dir);
-    ends(parent(info["runner"].as_i64().unwrap()));
+    let (mut station, info) = started_in(&job, &dir, ECHOES);
+    // (the process it started has ended, and well)
+    assert_eq!(station.wait().unwrap().code(), Some(0));
     drop(job);
-    station.wait().unwrap();
     let runner = Runner { dir, info, child: None };
     let mut client = runner.connect();
     client.send(json!({"op": "attach"}));
@@ -647,7 +657,7 @@ fn the_runner_and_its_agent_outlive_the_job_a_station_started_it_in() {
 fn where_the_job_lets_nobody_leave_the_process_started_stays_and_all_end_with_it() {
     let dir = tmpdir("shut-job");
     let job = station_job(0);
-    let (mut station, info) = started_in(&job, &dir);
+    let (mut station, info) = started_in(&job, &dir, ECHOES);
     let [runner, agent] = ["runner", "pid"].map(|key| info[key].as_i64().unwrap());
     let started = parent(runner);
     assert!(alive(started) && parent(started) == i64::from(station.id()), "{started} started {runner}");
@@ -656,6 +666,30 @@ fn where_the_job_lets_nobody_leave_the_process_started_stays_and_all_end_with_it
     for pid in [started, runner, agent] {
         ends(pid);
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The process that stayed ends with its runner whatever code that ended with: it is never the next runner, with a second agent.
+#[test]
+fn the_process_that_stayed_starts_nothing_as_its_runner_ends_with_the_highest_code() {
+    let dir = tmpdir("highest");
+    let job = station_job(0);
+    let calls = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let agent = format!("\"{}\" calls {}", helper_exe().display(), calls.local_addr().unwrap());
+    let (mut station, info) = started_in(&job, &dir, &agent);
+    let _first = calls.accept().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let second = tell.clone();
+    std::thread::spawn(move || {
+        let _held = calls.accept();
+        let _ = second.send("a second agent");
+    });
+    kill_with(info["runner"].as_i64().unwrap(), u32::MAX);
+    std::thread::spawn(move || {
+        station.wait().unwrap();
+        let _ = tell.send("over");
+    });
+    assert_eq!(told.recv().unwrap(), "over");
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -93,8 +93,9 @@ static bool named_runner(DWORD pid) {
   if (snap == INVALID_HANDLE_VALUE)
     return true;
   PROCESSENTRY32W e = {.dwSize = sizeof(e)};
-  bool its = false;
-  for (BOOL more = Process32FirstW(snap, &e); more && !its; more = Process32NextW(snap, &e))
+  BOOL more = Process32FirstW(snap, &e);
+  bool its = !more;
+  for (; more && !its; more = Process32NextW(snap, &e))
     its = e.th32ProcessID == pid && !_wcsnicmp(e.szExeFile, L"stillfail-runner", 16);
   CloseHandle(snap);
   return its;
@@ -252,7 +253,8 @@ int win_apart(void) {
   }
   DWORD ended_with = 1;
   GetExitCodeProcess(pi.hProcess, &ended_with);
-  return ended_with || ready ? (int)ended_with + 1 : 2;
+  // (no code may come out as 0, which would make this one the runner, with an agent of its own)
+  return (ended_with || ready) && ended_with < INT_MAX ? (int)ended_with + 1 : 2;
 }
 const char *rr_path(void) { return pathbuf; }
 int rr_dir(const char *dir) {
