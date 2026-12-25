@@ -289,11 +289,11 @@ test "chat_skip_reason_local: skips non-routed connects and unmoved repos while 
   debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, connect TEXT, workspace TEXT)").is_ok(), "create sessions")
   debug_assert(!wt.contains("'"), "tmpdir path must not contain single quotes")
   let ins = "INSERT INTO sessions(key, ws, connect, workspace) VALUES " +
-    "('k_routed','ws-1','slack-r','')," +
-    "('k_tg','ws-1','tg-1','')," +
-    "('k_fs','ws-1','fs-1','')," +
-    "('k_repo','ws-1','chat','" + wt + "')," +
-    "('k_plain','ws-1','chat','')"
+  "('k_routed','ws-1','slack-r','')," +
+  "('k_tg','ws-1','tg-1','')," +
+  "('k_fs','ws-1','fs-1','')," +
+  "('k_repo','ws-1','chat','" + wt + "')," +
+  "('k_plain','ws-1','chat','')"
   debug_assert(db.exec(ins).is_ok(), "seed sessions")
 
   let en = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
