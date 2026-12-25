@@ -1,0 +1,250 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A change of labels and shares that lends a shared account to a station it was not lent to (label_share_job.pion),
+// waiting for an owner or admin of the workspace on its card (`labelShare` {ask}), as a scheduling policy's does
+// (scheduling_proposals.pion): kept on the station with the card, bound to the workspace, void after a day or once its
+// chat is archived, and confirmed only by a press judged at that moment (`sched_manager`). Confirmed, its change is made
+// by the stations that have it (`LabelShareSaid` "run" on the wait pool), and its agent told what it came to.
+
+let LABEL_SHARE_DDL : String =
+"CREATE TABLE IF NOT EXISTS label_share_proposals (" +
+" id TEXT PRIMARY KEY," +
+" ws TEXT NOT NULL," +
+" session TEXT NOT NULL," +
+" json TEXT NOT NULL," +
+" status TEXT NOT NULL," +
+" by TEXT NOT NULL DEFAULT ''," +
+" thread INTEGER NOT NULL," +
+" card_ts TEXT NOT NULL," +
+" at INTEGER NOT NULL," +
+" decided_at INTEGER" +
+");" +
+"CREATE INDEX IF NOT EXISTS label_share_proposals_by_session ON label_share_proposals (session, status);"
+
+let LABEL_SHARE_HINT : String = "The card is posted: an owner or admin of the workspace confirms it in the app, and you are told what came of it. Say in the chat in a sentence what it changes, and end your turn with need_human. It is void after a day."
+
+// What the wait pool's labels and shares work carries back to the actor: a card to post (`card`, its text and the
+// change in `ops`, the tool's answer `done`), a confirmed card's change to make (`run`), what to tell its agent
+// (`told`), or that a change of workspace `ws` ended (`free`: label_share_job.pion `label_share_free`).
+pub struct LabelShareSaid {
+  kind : String
+  session : String
+  ws : String
+  rid : String
+  done : Option[host_http::Pending]
+  text : String
+  ops : String
+  by : String
+}
+
+// The card's words, the station's: what changes on which station, whom each shared account is lent to now and would be
+// with the rule it would follow where its list does not say it (a selector, every station: those to come too), and the
+// full stations that did not answer (`unchecked`), whose shared accounts could not be judged, and those changed that are
+// in another workspace too (`multi`), whose shares there read their labels.
+fn lbl_card_text(words : host_upkeep::Words, world : LblWorld, ops : Array[base_codec::Json], affected : Array[base_codec::Json], unchecked~ : Array[String] = [], multi~ : Array[String] = []) -> String {
+  let name = fn(id : String) -> String { world.names.get(id).unwrap_or(if id.length() > 12 { id.slice(0,12) } else { id }) }
+  let list = fn(xs : base_codec::Json) -> String {
+    let names : Array[String] = []
+    for x in string_items(xs) { names.push(name(x)) }
+    if names.length() == 0 { words.tr("station.labelShare.card.none",[]) } else { names.join(", ") }
+  }
+  let lines = [words.tr("station.labelShare.card.title",[])]
+  for o in ops {
+    match prop(o,"set") {
+      Null => ()
+      set => lines.push(words.tr("station.labelShare.card.station",[("station",name(field(o,"station"))),("change",base_codec::json_stringify(set))]))
+    }
+  }
+  for a in affected {
+    lines.push(words.tr("station.labelShare.card.share",[("account",if field(a,"name") != "" { field(a,"name") } else { field(a,"profile") }),("station",name(field(a,"station"))),("before",list(prop(a,"before"))),("after",list(prop(a,"after")))]))
+    match prop(a,"selector") {
+      Null => if prop(a,"every") is Bool(true) { lines.push(words.tr("station.labelShare.card.rule",[("rule",words.tr("station.labelShare.card.everyStation",[]))])) }
+      s => lines.push(words.tr("station.labelShare.card.rule",[("rule",base_codec::json_stringify(s))]))
+    }
+  }
+  if unchecked.length() > 0 {
+    let names : Array[String] = []
+    for id in unchecked { names.push(name(id)) }
+    lines.push(words.tr("station.labelShare.card.unchecked",[("stations",names.join(", "))]))
+  }
+  if multi.length() > 0 {
+    let names : Array[String] = []
+    for id in multi { names.push(name(id)) }
+    lines.push(words.tr("station.labelShare.card.multiWorkspace",[("stations",names.join(", "))]))
+  }
+  lines.push(words.tr("station.labelShare.card.about",[]))
+  lines.join("\n")
+}
+
+fn label_share_card(words : host_upkeep::Words, id : String) -> base_codec::Json {
+  let option = fn(oid : String, label : String) -> base_codec::Json {
+    base_codec::json_obj([("id",base_codec::json_str(oid)),("label",base_codec::json_str(label)),("action",base_codec::json_str("close"))])
+  }
+  base_codec::json_obj([
+    ("type",base_codec::json_str("options")),
+    ("options",base_codec::json_arr([option("confirm",words.tr("station.labelShare.card.confirm",[])),option("decline",words.tr("station.labelShare.card.decline",[]))])),
+    ("labelShare",base_codec::json_obj([("ask",base_codec::json_str(id))])),
+  ])
+}
+
+// A card to post, a change to make or an agent to tell, on the actor.
+fn label_share_said(w : World, db : sql_db::Db, owner : TurnOwner, run : (LabelShareSaid) -> Unit, s : LabelShareSaid) -> Unit {
+  match s.kind {
+    "told" => { let _ = tell_agent(db,owner,s.session,s.text) }
+    "run" => run(s)
+    _ => {
+      let d = match s.done { Some(d) => d; None => return }
+      match sched_unposted(db,s.session) { Some(why) => { answer(s.rid,Err(why + ": nothing that needs a card was changed"),d); return }; None => () }
+      match sched_unconfirmable(owner.data) { Some(why) => { answer(s.rid,Err(why),d); return }; None => () }
+      let words = host_upkeep::config_lang(w,owner.data)
+      let carried = match base_codec::json_parse(s.ops) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      // (kept with the card: the change and what the card shows of it, which a confirmed card is held to)
+      let kept = base_codec::json_obj([("ops",prop(carried,"ops")),("affectedShares",prop(carried,"affectedShares")),("unchecked",prop(carried,"unchecked")),("multi",prop(carried,"multi"))])
+      match label_share_post(db,words,owner.box,s.session,s.ws,base_codec::json_stringify(kept),s.text,owner.wall_ms(w)) {
+        Err(e) => answer(s.rid,Err(e),d)
+        Ok(id) => answer(s.rid,Ok(base_codec::json_stringify(base_codec::json_obj([("status",base_codec::json_str("waiting")),("proposal",base_codec::json_str(id)),("card",base_codec::json_str(s.text)),("affectedShares",prop(carried,"affectedShares")),("results",prop(carried,"done")),("next",base_codec::json_str(LABEL_SHARE_HINT))]))),d)
+      }
+    }
+  }
+}
+
+// The proposal kept with its card posted, both or neither, the session's earlier ones withdrawn with their cards: its id.
+fn label_share_post(db : sql_db::Db, words : host_upkeep::Words, box : host_runtime::Mailbox[Request], session : String, ws : String, ops : String, text : String, now_ms : Int64) -> Result[String,String] {
+  let thread = fp_resolve_card_thread(db,words,box,session,text,fp_session_starter(db,session),now_ms)?
+  match db.exec(LABEL_SHARE_DDL) { Ok(_) => (); Err(e) => return Err("cannot make the label share proposals' table: " + e.message) }
+  let _ = label_share_withdraw_session(db,box,session,now_ms)
+  let id = "lp_" + station_sys::random_hex(12)?
+  let card = label_share_card(words,id)
+  let (n,ts) = db.tx_err(fn(t : sql_db::Db) -> Result[(Int64,String),String] {
+    let msg = station_store::NewMessage::{
+      thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,
+      card:Some(base_codec::json_stringify(card)),options:None,proposal:None,at:now_ms,
+    }
+    let (n,_) = match station_store::insert_message_in_tx(t,msg) { Ok(v) => v; Err(e) => return Err(e.message) }
+    let ts = station_store::format_message_ts(now_ms,n)
+    match t.run("INSERT INTO label_share_proposals (id, ws, session, json, status, thread, card_ts, at) VALUES (?1,?2,?3,?4,'pending',?5,?6,?7)",[
+      base_codec::json_str(id),base_codec::json_str(ws),base_codec::json_str(session),base_codec::json_str(ops),base_codec::json_int64(thread),base_codec::json_str(ts),base_codec::json_int64(now_ms),
+    ]) { Ok(_) => Ok((n,ts)); Err(e) => Err(e.message) }
+  },fn(e : sql_db::SqlError) -> String { e.message })?
+  thread_told(Some(box),thread,[card_thread_entry(thread,n,ts,session,text,card,now_ms)])
+  Ok(id)
+}
+
+struct LabelShareProposal { id : String; ws : String; session : String; ops : String; status : String; thread : Int64; card_ts : String; at : Int64 }
+
+fn label_share_of(r : Map[String,base_codec::Json]) -> LabelShareProposal {
+  LabelShareProposal::{id:text_column(r,"id"),ws:text_column(r,"ws"),session:text_column(r,"session"),ops:text_column(r,"json"),status:text_column(r,"status"),thread:int_column(r,"thread"),card_ts:text_column(r,"card_ts"),at:int_column(r,"at")}
+}
+
+// A card's `labelShare` proposal id, where it is one.
+fn label_share_card_ask(card : base_codec::Json) -> Option[String] {
+  match prop(card,"labelShare") { Null => None; s => Some(field(s,"ask")) }
+}
+
+// A pending proposal ended unconfirmed (`status`: void, withdrawn) with its card closed, its thread told: whether this
+// ended it.
+fn label_share_ended(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], p : LabelShareProposal, status : String, now_ms : Int64) -> Bool {
+  let ended = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
+    let n = t.run("UPDATE label_share_proposals SET status=?2, decided_at=?3 WHERE id=?1 AND status='pending'",[base_codec::json_str(p.id),base_codec::json_str(status),base_codec::json_int64(now_ms)])?
+    if n != 1 { return Ok(None) }
+    match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",[base_codec::json_int64(p.thread),base_codec::json_str(p.card_ts)])? {
+      Some(r) => {
+        let at = int_column(r,"n")
+        let _ = t.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",[base_codec::json_int64(p.thread),base_codec::json_int64(at),base_codec::json_str(p.session),base_codec::json_int64(now_ms)],p.thread)?
+        Ok(Some(at))
+      }
+      None => Ok(Some(0L))
+    }
+  })
+  match ended {
+    Ok(Some(n)) => { if n > 0L { thread_told(box,p.thread,[],closed=Some(n)) }; true }
+    _ => false
+  }
+}
+
+// Every proposal of `session` still waiting withdrawn with its card (its chat archived, deleted or handed on, it
+// proposes anew, or its agent cancels): how many.
+fn label_share_withdraw_session(db : sql_db::Db, box : host_runtime::Mailbox[Request], session : String, now_ms : Int64) -> Int {
+  if !(db.has_schema("table","label_share_proposals") is Ok(true)) { return 0 }
+  let rows = match db.all("SELECT * FROM label_share_proposals WHERE session=?1 AND status='pending'",[base_codec::json_str(session)]) { Ok(rs) => rs; Err(_) => return 0 }
+  let mut n = 0
+  for r in rows { if label_share_ended(db,Some(box),label_share_of(r),"withdrawn",now_ms) { n += 1 } }
+  n
+}
+
+// A `labelShare` card as it stands in the store: its proposal's id, where it is.
+fn label_share_card_at(db : sql_db::Db, thread : Int64, n : Int64) -> Option[(String,String,base_codec::Json)] {
+  match db.first("SELECT card, ts FROM entries WHERE thread=?1 AND n=?2 AND kind='message'",[base_codec::json_int64(thread),base_codec::json_int64(n)]) {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r,"card")) {
+      Ok(card) => match prop(card,"labelShare") { Null => None; s => Some((field(s,"ask"),text_column(r,"ts"),card)) }
+      Err(_) => None
+    }
+    _ => None
+  }
+}
+
+fn label_share_get(db : sql_db::Db, id : String) -> Option[LabelShareProposal] {
+  if !(db.has_schema("table","label_share_proposals") is Ok(true)) { return None }
+  match db.first("SELECT * FROM label_share_proposals WHERE id=?1",[base_codec::json_str(id)]) {
+    Ok(Some(r)) => Some(label_share_of(r))
+    _ => None
+  }
+}
+
+// Whether this press may close a `labelShare` card, judged by who presses now: refused, or the proposal it decides
+// (a confirm only by an owner or admin of the card's workspace, while it is pending, within its day, its chat not
+// archived; a decline by any member). One confirmed past its day or with its chat archived is void then, its card
+// closed and its agent told.
+fn label_share_press(db : sql_db::Db, owner : Option[TurnOwner], words : host_upkeep::Words, ask : String, thread : Int64, ts : String, card : base_codec::Json, press : Option[SchedPress], label : String, option_id : Option[String], now_ms : Int64) -> Result[Option[(LabelShareProposal,Bool)],host_http::Reply] {
+  let refused = fn(status : Int, key : String) -> host_http::Reply { said_coded(words,status,key) }
+  let v = match press { Some(p) => p.viewer; None => return Err(refused(403,"station.refused.scheduling.managersOnly")) }
+  if !sched_member(v) || v.read_only() { return Err(refused(403,"station.refused.scheduling.managersOnly")) }
+  let confirm = match match_close_card_option(card,label,option_id) { Some((_,id)) => id == Some("confirm"); None => return Err(refused(409,"station.admin.waitChanged")) }
+  if confirm && !sched_manager(v) { return Err(refused(403,"station.refused.scheduling.managersOnly")) }
+  let p = match label_share_get(db,ask) {
+    Some(p) if p.ws == v.workspace && p.thread == thread && p.card_ts == ts => p
+    Some(_) => return Err(refused(409,"station.refused.scheduling.gone"))
+    None => return if confirm { Err(refused(409,"station.refused.scheduling.gone")) } else { Ok(None) }
+  }
+  if !confirm { return Ok(Some((p,false))) }
+  if p.status != "pending" { return Err(refused(409,"station.refused.scheduling.gone")) }
+  let void = fn(key : String, why : String) -> Result[Option[(LabelShareProposal,Bool)],host_http::Reply] {
+    let box = match owner { Some(o) => Some(o.box); None => None }
+    if label_share_ended(db,box,p,"void",now_ms) { match owner { Some(o) => { let _ = tell_agent(db,o,p.session,"The labels and shares change you proposed was not made: " + why) }; None => () } }
+    Err(refused(409,key))
+  }
+  if fp_session_archived(db,p.session) { return void("station.refused.scheduling.gone","its chat is archived.") }
+  if now_ms >= p.at + SCHED_PROPOSAL_TTL_MS { return void("station.refused.scheduling.expired","a day went by before anyone confirmed it. Read the labels and shares again and propose anew if it is still wanted.") }
+  Ok(Some((p,true)))
+}
+
+// The proposal decided in the transaction that closes its card.
+fn label_share_decide(t : sql_db::Db, p : LabelShareProposal, confirm : Bool, who : String, now_ms : Int64) -> Result[Unit,sql_db::SqlError] {
+  let n = t.run("UPDATE label_share_proposals SET status=?2, by=?3, decided_at=?4 WHERE id=?1 AND status='pending'",[base_codec::json_str(p.id),base_codec::json_str(if confirm { "confirmed" } else { "declined" }),base_codec::json_str(who),base_codec::json_int64(now_ms)])?
+  if confirm && n != 1 { return Err(reject("the proposal is not waiting any more")) }
+  Ok(())
+}
+
+// The card closed: a confirmed change sent to be made, its agent told who chose what (and, where it could not be sent,
+// that nothing was made: never that it is being made).
+fn label_share_done(w : World, db : sql_db::Db, owner : Option[TurnOwner], p : LabelShareProposal, confirm : Bool, who : String) -> Unit {
+  let o = match owner { Some(o) => o; None => return }
+  if confirm {
+    let said = LabelShareSaid::{kind:"run",session:p.session,ws:p.ws,rid:"",done:None,text:"",ops:p.ops,by:who}
+    if o.box.try_send(Request::LabelShare(said)) {
+      wake()
+      let _ = tell_agent(db,o,p.session,who + " confirmed the labels and shares change you proposed: it is being made, and you are told what came of it.")
+    } else {
+      io_eprintln(w,"label share: proposal " + p.id + " confirmed but not sent to be made: the station is busy")
+      let _ = tell_agent(db,o,p.session,who + " confirmed the labels and shares change you proposed, but the station was too busy to make it: nothing was changed. Read the labels and shares again and propose it again.")
+    }
+  } else {
+    let _ = tell_agent(db,o,p.session,who + " declined the labels and shares change you proposed: nothing was changed. Do not propose the same again unless asked.")
+  }
+}

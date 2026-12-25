@@ -221,6 +221,8 @@ pub enum Request {
   TaskPlaced(TaskPlaced)
   // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
   SchedCompared(SchedCompared)
+  // Labels and shares: a card to post, a confirmed card's change to make, or its agent told (label_share_card.pion).
+  LabelShare(LabelShareSaid)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
   // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in

@@ -31,9 +31,12 @@ struct ShareSelectors {
   // `describe` now asked of it went out: an answer to one asked before the station spoke again says nothing of it.
   gen : Map[String,Int64]
   asked : Map[String,Int64]
+  // By an account pool's target (`pool_target_key`): what it said of its scheduling with its last ask this run
+  // (share_pool_zone.pion `pool_heard_scheduling`), what a pool lends a profile with a selector by.
+  pool : Map[String,base_codec::Json]
 }
 
-fn ShareSelectors::new() -> ShareSelectors { ShareSelectors::{said:Map::new(),reads:Map::new(),gen:Map::new(),asked:Map::new()} }
+fn ShareSelectors::new() -> ShareSelectors { ShareSelectors::{said:Map::new(),reads:Map::new(),gen:Map::new(),asked:Map::new(),pool:Map::new()} }
 
 // The `describe` asked of `peer` now is of what it has said up to here.
 fn ShareSelectors::describing(self : ShareSelectors, peer : String) -> Unit { self.asked.set(peer,self.gen.get(peer).unwrap_or(0L)) }
@@ -46,6 +49,56 @@ fn ShareSelectors::described(self : ShareSelectors, peer : String) -> Bool {
 }
 
 fn has_selector(p : base_codec::Json) -> Bool { !(jget(jget(p,"share"),"selector") is Null) }
+
+/// The label every station that took automatically assigned chats was given once (`migrate_whitelist_label`), and
+/// the selector a share that followed the workspace's whitelist (`allowAuto`) became: the whitelist is that label now.
+pub let WHITELIST_LABEL : String = "工作区白名单" // non-ui: a label key kept on disk and matched by share selectors, the same on every station
+
+/// A share's selector for the whitelist label (what `allowAuto` is now).
+pub fn whitelist_selector() -> base_codec::Json {
+  base_codec::json_obj([("matchLabels",base_codec::json_obj([(WHITELIST_LABEL,base_codec::json_str("true"))]))])
+}
+
+/// Whether a station's checked scheduling (null: none) carries the whitelist label.
+pub fn on_whitelist(scheduling : base_codec::Json) -> Bool { jstr(jget(scheduling,"labels"),WHITELIST_LABEL) == "true" }
+
+/// Why a share's `allow` given is refused: it is null (every station, those to come too) or a list of station ids,
+/// never anything else, which would be read as every station.
+pub fn share_allow_problem(a : base_codec::Json) -> Option[String] {
+  match a {
+    Null => None
+    Arr(xs) => {
+      for x in xs { match x { Str(s) if s != "" => (); _ => return Some(ALLOW_FORM) } }
+      None
+    }
+    _ => Some(ALLOW_FORM)
+  }
+}
+
+let ALLOW_FORM : String = "allow is null (every station, those to come too) or a list of station ids"
+
+let SELECTOR_LIST : String = "it is shared by a selector, which stands over a list: give selector: null with allow to share it by the list"
+let WHITELIST_EXTRA : String = "allowAuto is the workspace whitelist label's selector now and names no stations besides: give selector, or allow alone"
+
+/// Why a selector given for a share is not one pion/sched takes (`sched_core::validate_share_selector_json`): an
+/// object of `matchLabels`, `matchExpressions` and `egressGroup` naming at least one of them, each well formed.
+pub fn selector_problem(s : base_codec::Json) -> Option[String] {
+  match station_rules_bridge::form_to_base(sched_core::validate_share_selector_json(station_rules_bridge::base_to_form(s))) {
+    Arr(errors) if errors.length() == 0 => None
+    errors => Some("the share selector is not valid: " + base_codec::json_stringify(errors))
+  }
+}
+
+// A profile's selector said with what tells of its share (`share.changed`, `share.get`, `share.borrow`), so a copy
+// keeps it as its host has it.
+fn said_selector(fields : Array[(String,base_codec::Json)], p : base_codec::Json) -> Unit {
+  if has_selector(p) { fields.push(("selector",jget(jget(p,"share"),"selector"))) }
+}
+
+// A copy's record (`state.borrowed`) with its host's selector as the host last said it: none where it said none.
+fn keep_said_selector(had : Array[(String,base_codec::Json)], said : base_codec::Json) -> Unit {
+  match jget(said,"selector") { Null => remove_key(had,"selector"); s => base_codec::json_obj_set(had,"selector",s) }
+}
 
 // What of a station's checked scheduling a selector reads: its labels and egress group, null where it sets neither.
 fn scheduling_fields(scheduling : base_codec::Json) -> base_codec::Json {

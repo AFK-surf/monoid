@@ -375,6 +375,8 @@ fn build_overview_fields(
     ("canManageAcp", base_codec::json_bool(match viewer { Some(v) => v.manages() && v.home; None => true })),
     ("sharing", base_codec::json_bool(true)),
     ("shareAllowAuto", base_codec::json_bool(true)),
+    // (POST /admin-api/profiles/:id/share takes a `selector` over the stations' labels: host_upkeep share_serve.pion)
+    ("shareSelector", base_codec::json_bool(true)),
     ("profileDisabledModels", base_codec::json_bool(true)),
     ("profileModelDelta", base_codec::json_bool(true)),
     ("profileModelPolicy", base_codec::json_bool(true)),

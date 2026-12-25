@@ -610,7 +610,7 @@ fn Sharing::came_home(self : Sharing, w : Option[World], share : String, from : 
   match jget(s,"allow") { Arr(_) => { for x in json_strings(jget(s,"allow")) { if x != self.rosters.station && x != from { others = true } } }; _ => others = true }
   if others { sh_log(w,"share: a share a move made stays shared: a person allowed other stations since: " + share) }
   else {
-    let r = self.share_profile(w,jstr(p,"id"),"{\"on\":false}","a move back")
+    let r = self.share_profile(w,jstr(p,"id"),"{\"on\":false}","a move back",translate=false)
     if r.status != 200 { sh_log(w,"share: a share a move made not undone as its login came home: " + share); return }
   }
   match shared_remove(real_w,self.data,share) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () }

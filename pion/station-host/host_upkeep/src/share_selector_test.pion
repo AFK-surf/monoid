@@ -195,6 +195,13 @@ test "a login shared by a selector is lent for a move only where the selector le
   sel_must(refused.try_recv() is Ok(Some(Err(e))) && e.contains("share selector does not lend it"), "refused in words")
   sel_must(a.sharing.asks.length() == asked && !(a.sharing.plane.input.try_recv() is Ok(Some(_))), "nothing asked of any station")
   sel_must(base_codec::json_stringify(sa_prof(a.data, "acct-key")) == before && sel_selector(a) == SEL_KEPT, "config.json's share and its selector as they were")
+  // Its `allow` is null (a selector's share names no list), which a move never reads as every station: where it may go
+  // is `allow_now`'s, the selector's, and C is not in it.
+  sel_must(jget(jget(sa_prof(a.data, "acct-key"), "share"), "allow") is Null && !station_common::str_array_contains(json_strings(a.sharing.allow_now(sa_prof(a.data, "acct-key"))), c.id), "allow null: C not among where it goes")
+  // A list or the stations chosen from, given without `selector: null`, is refused, never kept beside the selector.
+  sel_must(a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allow\":[\"" + c.id + "\"]}", "a person").status == 400, "allow beside a kept selector: 400")
+  sel_must(a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allow\":null,\"among\":[\"" + c.id + "\"]}", "a person").status == 400, "among beside a kept selector: 400")
+  sel_must(base_codec::json_stringify(sa_prof(a.data, "acct-key")) == before, "refused: config.json's share as it was")
   mesh.pump()
   sel_must(!sa_has_copy(c, sid), "C has no copy")
   // A station not heard from is refused for now, the same way.
@@ -234,8 +241,8 @@ test "a login shared by a selector is lent for a move only where the selector le
   sel_must(written.try_recv() is Ok(Some(Err(e))) && e.contains("share selector does not lend it"), "refused by the selector written meanwhile")
   let kept_share = jget(sa_prof(a.data, "acct-two"), "share")
   sel_must(jstr(kept_share, "id") == made_id && made_id != "" && base_codec::json_stringify(jget(kept_share, "selector")) == "{\"matchLabels\":{\"zone\":\"north\"}}", "the share and its selector are as the person wrote them: " + base_codec::json_stringify(kept_share))
-  // A person changing who else may use it never drops the selector either; turning the share off ends it whole.
-  sel_must(a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allow\":[\"" + c.id + "\"]}", "lin@example.com").status == 200 && sel_selector(a) == SEL_KEPT, "its selector kept through a change of its stations")
+  // A list given beside the selector (no `selector: null`) is refused and never drops it; turning the share off ends it whole.
+  sel_must(a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allow\":[\"" + c.id + "\"]}", "lin@example.com").status == 400 && sel_selector(a) == SEL_KEPT, "its selector kept: a list beside it refused")
   mesh.settle([a.id, b.id, c.id])
   sel_must(sa_has_copy(b, sid) && !sa_has_copy(c, sid), "and still the selector alone says who has it")
   mesh.cleanup()
@@ -403,5 +410,51 @@ test "a station from before is asked its scheduling by describe, and one put bac
   // What a describe says is kept as a push says it (labels and egress group alone), so the same word again changes
   // nothing.
   sel_must(!a.sharing.heard_scheduling(c.id, sel_j("{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\",\"taints\":[],\"maxSessions\":8,\"accountSummary\":[]}")), "the same word, whatever else a describe says beside it")
+  mesh.cleanup()
+}
+
+test "switching a selector share in one workspace via allow_among never leaks to non-matching stations of another workspace" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  let h_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let w1_a = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let w2_yes = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let w2_no = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  mesh.rosters.set("W1", [h_id, w1_a])
+  mesh.rosters.set("W2", [h_id, w2_yes, w2_no])
+  let h = mesh.add_station(h_id, "W1", SA_KEY_JSON, false, "sel-among")
+  let a1 = mesh.add_station(w1_a, "W1", "[]", false, "sel-among")
+  let y2 = mesh.add_station(w2_yes, "W2", "[]", false, "sel-among")
+  let n2 = mesh.add_station(w2_no, "W2", "[]", false, "sel-among")
+  sel_says(y2, SEL_EAST)
+  sel_says(n2, SEL_WEST)
+  // Share by selector matching zone=east & egress-east: W2_yes matches, W2_no does not.
+  let sel_body = "{\"on\":true,\"selector\":{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}}"
+  sel_must(h.sharing.share_profile(None, "deepseek", sel_body, "lin@example.com").status == 200, "share by selector")
+  mesh.settle([h_id, w1_a, w2_yes, w2_no])
+  let sid = jstr(jget(sa_prof(h.data, "deepseek"), "share"), "id")
+  sel_must(sa_has_copy(y2, sid) && !sa_has_copy(n2, sid) && !sa_has_copy(a1, sid), "W2_yes got copy, W2_no and W1_a did not")
+  // W1 switches selector -> Picked ([W1_a]) with among=[H, W1_a]: keeps W2_yes, never adds W2_no.
+  let picked = base_codec::json_stringify(base_codec::json_obj([
+    ("on", base_codec::json_bool(true)),
+    ("selector", base_codec::json_null()),
+    ("allow", station_common::json_str_arr([w1_a])),
+    ("among", station_common::json_str_arr([h_id, w1_a])),
+  ]))
+  sel_must(h.sharing.share_profile(None, "deepseek", picked, "lin@example.com").status == 200, "selector -> Picked")
+  let allow1 = json_strings(jget(jget(sa_prof(h.data, "deepseek"), "share"), "allow"))
+  sel_must(station_common::str_array_contains(allow1, w1_a) && station_common::str_array_contains(allow1, w2_yes) && !station_common::str_array_contains(allow1, w2_no), "Picked keeps W2_yes and excludes W2_no: " + base_codec::json_stringify(jget(sa_prof(h.data, "deepseek"), "share")))
+  // Restore selector, then W1 switches selector -> All (allow: null) with among=[H, W1_a]: must NOT become allow: null (would leak to W2_no).
+  sel_must(h.sharing.share_profile(None, "deepseek", sel_body, "lin@example.com").status == 200, "restore selector")
+  let all_w1 = base_codec::json_stringify(base_codec::json_obj([
+    ("on", base_codec::json_bool(true)),
+    ("selector", base_codec::json_null()),
+    ("allow", base_codec::json_null()),
+    ("among", station_common::json_str_arr([h_id, w1_a])),
+  ]))
+  sel_must(h.sharing.share_profile(None, "deepseek", all_w1, "lin@example.com").status == 200, "selector -> All in W1")
+  let share2 = jget(sa_prof(h.data, "deepseek"), "share")
+  let allow2 = json_strings(jget(share2, "allow"))
+  sel_must(jget(share2, "allow") is Arr(_) && station_common::str_array_contains(allow2, w1_a) && station_common::str_array_contains(allow2, w2_yes) && !station_common::str_array_contains(allow2, w2_no), "All in W1 stays explicit list without W2_no: " + base_codec::json_stringify(share2))
   mesh.cleanup()
 }

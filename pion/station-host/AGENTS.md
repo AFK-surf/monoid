@@ -70,7 +70,7 @@ A file's Node source is its head comment's to say.
 - A refusal a core words by its code keeps the site's own `error` words and puts its `station.refused.*` code after
   them (`station_ops` `refusal_body`, `with_error_code`), so an older core shows the words.
 - Peers are admitted by the authenticated mesh station ID. Full stations trust each other for `share.*`, `move.*`,
-  `connect.*`, `sched.policy` and `plugin.*`; not task-only stations or rigs. Rig tunnels are
+  `connect.*`, `sched.*` and `plugin.*`; not task-only stations or rigs. Rig tunnels are
   authorized by peer station ID, partitioned by `(workspace, station)`, cut at once on revoke, detach or leave.
 - A workspace's scheduling policy is kept as `pion/sched` normalizes it and settles between stations by epoch, then hash
   (`sched_core::policy_wire_is_newer`), never by a clock or who spoke last; one whose hash is not its normalized JSON's
