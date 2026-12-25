@@ -1085,6 +1085,8 @@ fn bpw_backup_cfg(targets : Array[station_replica::NormalizedS3Target], days : I
     mode: "auto",
     stations: [],
     accept_others: true,
+    accept_others_set: true,
+    stations_set: true,
     s3: targets,
     unread: [],
     upload_mbps: 0.0,

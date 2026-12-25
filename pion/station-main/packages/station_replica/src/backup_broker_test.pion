@@ -146,6 +146,7 @@ test "backup_config: view redacts brokerToken and encryptionKey and omits broker
     mode: "auto",
     stations: [],
     accept_others: true,
+    accept_others_set: true, stations_set: true,
     s3: [NormalizedS3Target::{ ..brk, ws: "ws" }, NormalizedS3Target::{ ..s3t, ws: "ws" }],
     unread: [],
     upload_mbps: 8.0,
@@ -436,7 +437,7 @@ test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed,
   let cfg_a = NormalizedBackupConfig::{
     unread_own: [],
     include_attachments: true, include_transcripts: false,
-    mode: "auto", stations: [], accept_others: true, s3: [brk], unread: [], upload_mbps: 8.0, evict_archived_after_days: 7,
+    mode: "auto", stations: [], accept_others: true, accept_others_set: true, stations_set: true, s3: [brk], unread: [], upload_mbps: 8.0, evict_archived_after_days: 7,
   }
   let cfg_b = NormalizedBackupConfig::{ ..cfg_a, s3: [brk_other_domain] }
   let cfg_s3 = NormalizedBackupConfig::{ ..cfg_a, s3: [NormalizedS3Target::{ ..s3t, id: brk.id }] }

@@ -104,18 +104,17 @@ pub fn s3_target_raw(t : NormalizedS3Target) -> base_codec::Json {
 }
 
 /// config.json's `backup` as `applyBackupUpdate` makes it, its targets those of `backup.s3` alone: `stations` "auto" or the
-/// ones named, `uploadMbps` and `evictArchivedAfterDays` only where they are not the default.
+/// ones named, it and `acceptOthers` only where set (else a save of anything else would turn copies off), `uploadMbps` and `evictArchivedAfterDays` only where they are not the default.
 pub fn backup_raw(b : NormalizedBackupConfig) -> base_codec::Json {
   let stations : Array[base_codec::Json] = []
   for s in b.stations { stations.push(base_codec::json_str(s)) }
   let s3 : Array[base_codec::Json] = []
   for t in b.s3 { if t.legacy { s3.push(s3_target_raw(t)) } }
   for t in b.unread { s3.push(t) }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("stations", if b.mode == "manual" { base_codec::json_arr(stations) } else { base_codec::json_str("auto") }),
-    ("acceptOthers", base_codec::json_bool(b.accept_others)),
-    ("s3", base_codec::json_arr(s3)),
-  ]
+  let fields : Array[(String, base_codec::Json)] = []
+  if b.stations_set { fields.push(("stations", if b.mode == "manual" { base_codec::json_arr(stations) } else { base_codec::json_str("auto") })) }
+  if b.accept_others_set { fields.push(("acceptOthers", base_codec::json_bool(b.accept_others))) }
+  fields.push(("s3", base_codec::json_arr(s3)))
   if !b.include_attachments { fields.push(("includeAttachments", base_codec::json_bool(false))) }
   if b.include_transcripts { fields.push(("includeTranscripts", base_codec::json_bool(true))) }
   if b.upload_mbps != default_upload_mbps { fields.push(("uploadMbps", base_codec::json_num(b.upload_mbps))) }

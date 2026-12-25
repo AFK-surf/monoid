@@ -35,7 +35,7 @@ import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
 import { RetryGate, s3RetryFingerprint } from "./retry-gate.ts";
 import { CHAT_READ_TIMEOUT, type ChatCopy, type ChatReading, newestWhole, readChatSoon } from "./chat.ts";
 
-const DEFAULT_BACKUP: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: false, s3: [] };
+const DEFAULT_BACKUP: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: false, acceptOthersSet: false, s3: [] };
 export type RestoreFrom = { station: string } | { s3: string };
 
 /// What the store says is gathered this long before the export's thread is told (a burst of changes, one pass).
@@ -2524,6 +2524,14 @@ export class Copies {
       .map((s) => s.id);
   }
 
+  /// How many other stations must hold `origin`'s copy whole before this one lets its own go: COPIES, or every
+  /// other station of the workspace where it has fewer. Counted by the roster, never by who takes copies now: as one
+  /// station after another stops, that would come down to one copy.
+  #handNeed(roster: readonly { id: string }[], here: string, origin: string): number {
+    const others = new Set(roster.map((s) => s.id).filter((s) => s !== here && s !== origin)).size;
+    return Math.max(1, Math.min(COPIES, others));
+  }
+
   /// How long until a station of `roster` left out for being off the local network is let back in (`#foundNotLan`, whose
   /// timer hands over again), else RETRY_MOST_MS: a copy with no station to go to waits for one, saying nothing.
   #notLanSoonest(roster: readonly { id: string }[], now: number): number {
@@ -2610,9 +2618,14 @@ export class Copies {
           continue;
         }
         if (!STATION.test(origin) || origin === here || taking.has(origin)) continue;
-        const acceptOthers = this.#backup().acceptOthers;
+        const { acceptOthers, acceptOthersSet } = this.#backup();
         const key = `${ws}\n${origin}`;
         keptOrigins.add(key);
+        // (nobody turned copies off here, none are taken by default alone: those held stay, also of a station gone since)
+        if (!acceptOthers && acceptOthersSet === false) {
+          this.#handBackoff.delete(key);
+          continue;
+        }
         let should: string[] = [];
         let shouldKey = "";
         let prev: { tries: number; nextAt: number; shouldKey: string } | undefined;
@@ -2728,6 +2741,11 @@ export class Copies {
               this.#handBackoff.delete(key);
               this.#handBackoffSets.delete(key);
             }
+            continue origins;
+          }
+          // (each has it, but they are too few: kept until another takes copies, or one off the local network is let back in)
+          if (all && should.length < this.#handNeed(roster, here, origin)) {
+            deferQuiet(this.#notLanSoonest(roster, this.#d.fibers.now()));
             continue origins;
           }
           if (all) {
