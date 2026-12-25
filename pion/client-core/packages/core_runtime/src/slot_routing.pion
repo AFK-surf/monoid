@@ -672,16 +672,6 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
   if !is_device_call(name) {
     return
   }
-  if name == "prefs.set" {
-    match base_codec::json_get(params, "dht") {
-      Some(on) => {
-        for a in dev.accounts {
-          if a.sub != LOCAL_SUB && slot_of(dev, a.sub).is_none() { dev.slots.dht_owed.set(a.sub, on) }
-        }
-      }
-      None => ()
-    }
-  }
   for s in others {
     match req {
       protocol::CoreRequest::Call(_, n, p, b) => {
