@@ -743,7 +743,8 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       // (its speed as carried alone, never this station's own beside a carried `fast`)
       speed = present::model_speed_of(present::cj_get(c, "speed"))
       profile = present::cj_text(c, "profile")
-      profiles = None
+      // (several only where a preset's own are carried: `choose_place_bound`)
+      profiles = match present::cj_get(c, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(present::ch_strings(xs)); _ => None }
     }
     None => ()
   }
