@@ -5,7 +5,52 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
+import { crc32 } from "node:zlib";
 import { bundledWindowsInstallScript, windowsInstallScript } from "../src/install-windows.ts";
+
+function makeStoredZip(entries: { name: string; data: Buffer | string }[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const dataBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, "utf8");
+    const crc = crc32(dataBuf) >>> 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, dataBuf);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + dataBuf.length;
+  }
+  const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
 
 function findExecutable(name: string): string | undefined {
   const isWin = process.platform === "win32";
@@ -1426,7 +1471,7 @@ test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves n
       const psFile = join(root, "cleanup.ps1");
       writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + each.join("\n") + "\n");
       const env: Record<string, string> = { STILLFAIL_DATA: decoy };
-      for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE"]) {
+      for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
         if (process.env[k]) env[k] = process.env[k]!;
       }
       const ran = await runPs(
@@ -1448,5 +1493,80 @@ test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves n
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff and reject ZipSlip entries", { skip: !powershell && "no PowerShell here" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "win-zip-fast-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const extractFn = /^function Extract-ZipMember\(.*?^\}$/ms.exec(script)?.[0];
+    const expandFn = /^function Expand-ZipFast\(.*?^\}$/ms.exec(script)?.[0];
+    assert.ok(extractFn && expandFn);
+
+    const writeZip = (name: string, entries: { name: string; data: Buffer | string }[]) => {
+      const p = join(dir, name);
+      writeFileSync(p, makeStoredZip(entries));
+      return p;
+    };
+    const goodZip = writeZip("good.zip", [
+      { name: "stillfail/bin/install.en.ps1", data: "Write-Output ok\n" },
+      { name: "stillfail/station/sentinel.bin", data: "payload" },
+      { name: "stillfail/empty/", data: "" },
+    ]);
+    const winsepZip = writeZip("winsep.zip", [{ name: "stillfail\\bin\\install.EN.ps1", data: "winsep-ok" }]);
+    const badEntries = [
+      "../escape.txt",
+      "stillfail/../../escape.txt",
+      "stillfail\\..\\..\\escape.txt",
+      "/abs-evil.txt",
+      "C:/drive-evil.txt",
+      "C:drive-rel.txt",
+      "stillfail/file.txt:ads",
+      "stillfail/null\0byte.txt",
+    ];
+    const badZips = badEntries.map((entry, idx) => ({ entry, path: writeZip(`bad-${idx}.zip`, [{ name: entry, data: "evil" }]) }));
+    const dest = join(dir, "dest");
+    const single = join(dir, "single.ps1");
+    const single2 = join(dir, "single2.ps1");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          extractFn,
+          expandFn,
+          `if (-not (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/install.en.ps1' '${q(single)}')) { throw 'missing member' }`,
+          `if (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/missing.ps1' '${q(join(dir, "nope.ps1"))}') { throw 'unexpected hit' }`,
+          `if (-not (Extract-ZipMember '${q(winsepZip)}' 'stillfail/bin/install.en.ps1' '${q(single2)}')) { throw 'winsep miss' }`,
+          `Expand-ZipFast '${q(goodZip)}' '${q(dest)}'`,
+          ...badZips.map(
+            ({ entry, path }, idx) =>
+              `$bad${idx} = $false; try { Expand-ZipFast '${q(path)}' '${q(join(dir, "bad-dest"))}' } catch { $bad${idx} = $true }; if (-not $bad${idx}) { throw 'accepted ZipSlip: ${q(entry.replaceAll("\0", "\\0"))}' }`,
+          ),
+          "Write-Output 'ZIP_OK'",
+        ].join("\n") +
+        "\n",
+    );
+    const env: Record<string, string> = {};
+    for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
+      if (process.env[k]) env[k] = process.env[k]!;
+    }
+    const res = await runPs(
+      powershell!,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+      { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /ZIP_OK/);
+    assert.equal(readFileSync(single, "utf8"), "Write-Output ok\n");
+    assert.equal(readFileSync(single2, "utf8"), "winsep-ok");
+    assert.equal(readFileSync(join(dest, "stillfail", "station", "sentinel.bin"), "utf8"), "payload");
+    assert.equal(existsSync(join(dest, "stillfail", "empty")), true);
+    assert.equal(existsSync(join(dir, "escape.txt")), false);
+    assert.equal(existsSync(join(dir, "bad-dest")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 });

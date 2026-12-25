@@ -852,8 +852,7 @@ if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDE
   case "$lang" in
     ''|*[!A-Za-z0-9_-]*) ;;
     *)
-      tar -xf "$tmp/stillfail.tar.gz" -C "$tmp" "stillfail/bin/install.$lang.sh" 2>/dev/null || true
-      if [ -f "$tmp/stillfail/bin/install.$lang.sh" ]; then
+      if tar -xf "$tmp/stillfail.tar.gz" -C "$tmp" "stillfail/bin/install.$lang.sh" 2>/dev/null && [ -s "$tmp/stillfail/bin/install.$lang.sh" ]; then
         # (here too: the installer handed on to may be one from before it looked)
         stand_down
         keep=$(mktemp -d "\${TMPDIR:-/tmp}/stillfail-handed.XXXXXX")
@@ -866,7 +865,8 @@ if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDE
           export STILLFAIL_UPDATE_RUN="$run_id" STILLFAIL_UPDATE_BASE="$run_base"
         fi
         STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
-      fi ;;
+      fi
+      rm -f "$tmp/stillfail/bin/install.$lang.sh" ;;
   esac
 fi
 tar -xf "$tmp/stillfail.tar.gz" -C "$tmp"
@@ -1685,9 +1685,16 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   echo "${say("cloud.install.handoff.start")}"
   is_our_station_pid "$pid" && kill -USR2 "$pid" || true
   # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
-  # Poll at 200 ms against wall-clock seconds so handover completes promptly without stretching or shortening the timeout.
+  # Poll at 200 ms against wall-clock seconds and tick budget so handover finishes promptly without stretching,
+  # octal-parsing leading zeros, or hanging if the wall clock jumps backward.
   handoff_wait="\${STILLFAIL_HANDOFF_WAIT:-180}"
   case "$handoff_wait" in ''|*[!0-9]*) handoff_wait=180 ;; esac
+  while :; do
+    case "$handoff_wait" in
+      0?*) handoff_wait="\${handoff_wait#0}" ;;
+      *) break ;;
+    esac
+  done
   handoff_now=$(date +%s 2>/dev/null || true)
   case "$handoff_now" in ''|*[!0-9]*) handoff_now="" ;; esac
   handoff_end=""
@@ -1711,10 +1718,7 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
     if [ -n "$handoff_end" ]; then
       handoff_now=$(date +%s 2>/dev/null || true)
       case "$handoff_now" in ''|*[!0-9]*) handoff_now="" ;; esac
-      if [ -n "$handoff_now" ]; then
-        [ "$handoff_now" -lt "$handoff_end" ] || break
-        continue
-      fi
+      [ -z "$handoff_now" ] || [ "$handoff_now" -lt "$handoff_end" ] || break
     fi
     [ "$handoff_ticks" -lt "$handoff_max_ticks" ] || break
   done

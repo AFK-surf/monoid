@@ -1,23 +1,11 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { bundledInstallScript, installScript } from "../src/install.ts";
+import { bundledInstallScript } from "../src/install.ts";
 import { bundledWindowsInstallScript, windowsInstallScript } from "../src/install-windows.ts";
 import { machine, sha256Of } from "./_install-helpers.ts";
-
-const powershell =
-  process.env.STILLFAIL_PWSH ||
-  (process.platform === "win32" ? "powershell" : undefined) ||
-  (() => {
-    try {
-      return execFileSync("sh", ["-c", "command -v pwsh"], { encoding: "utf8" }).trim() || undefined;
-    } catch {
-      return undefined;
-    }
-  })();
 
 function realTool(name: string): string {
   return execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
@@ -68,6 +56,87 @@ function stripPsComments(src: string): string {
     .split(/\r?\n/)
     .filter((line) => !/^\s*#/.test(line))
     .join("\n");
+}
+
+function setupHandoffFixture() {
+  const m = machine("linux");
+  const data = join(m.home, ".stillfail");
+  const runDir = join(data, "run");
+  const sleepLog = join(m.root, "sleep.log");
+  const realSleep = realTool("sleep");
+  mkdirSync(join(data, "mesh"), { recursive: true });
+  writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+  const base = makeReleaseTree(m, { name: "rel-init" });
+  execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
+  assert.equal(m.run().status, 0);
+  writeFileSync(join(data, "app", "VERSION"), "old-v1\n");
+  mkdirSync(runDir, { recursive: true });
+  return { m, data, runDir, sleepLog, realSleep };
+}
+
+function startFakeStation(
+  m: ReturnType<typeof machine>,
+  data: string,
+  runDir: string,
+  realSleep: string,
+  respondToUsr2: boolean,
+): number {
+  const listening = join(m.root, "listening");
+  const fake = join(m.root, "stillfail-station");
+  const handler = respondToUsr2 ? "took() { say 1700000000099; }" : "took() { :; }";
+  writeFileSync(
+    fake,
+    `#!/bin/sh
+say() { printf '{"pid": %s, "startedAt": %s, "handoff": 1, "drain": 1, "renew": 1}' $$ "$1" > "${runDir}/station.json"; }
+${handler}
+say 1700000000000
+trap took USR2
+touch "${listening}"
+while :; do "${realSleep}" 0.05; done
+`,
+    { mode: 0o755 },
+  );
+  const pid = Number(
+    execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], {
+      encoding: "utf8",
+    }),
+  );
+  while (!existsSync(listening)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  return pid;
+}
+
+function installSleepStub(
+  m: ReturnType<typeof machine>,
+  runDir: string,
+  sleepLog: string,
+  opts: { rejectFractional?: boolean; clockFile?: string; clockMode?: "normal" | "backward" } = {},
+) {
+  const tickFile = join(m.root, "sleep.ticks");
+  writeFileSync(tickFile, "0\n");
+  const body = opts.clockFile
+    ? `n=$(cat "${tickFile}" 2>/dev/null || echo 0)
+  if [ "$1" = "0.2" ]; then n=$((n + 1)); else n=$((n + 5)); fi
+  printf '%s\\n' "$n" > "${tickFile}"
+  if [ "${opts.clockMode ?? "normal"}" = "backward" ]; then
+    printf '%s\\n' "$((1700000000 - 3600))" > "${opts.clockFile}"
+  else
+    printf '%s\\n' "$((1700000000 + n / 5))" > "${opts.clockFile}"
+  fi`
+    : ":";
+  const fracGuard = opts.rejectFractional ? '[ "$1" != "0.2" ] || exit 1' : ":";
+  writeFileSync(
+    join(m.root, "stub", "sleep"),
+    `#!/bin/sh
+step=$(cat "${runDir}/update.step" 2>/dev/null || true)
+if [ "$step" = "handoff" ]; then
+  printf '%s\\n' "$*" >> "${sleepLog}"
+  ${fracGuard}
+  ${body}
+fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
 }
 
 for (const format of ["tar.gz", "raw.tar"] as const) {
@@ -126,18 +195,47 @@ for (const format of ["tar.gz", "raw.tar"] as const) {
   });
 }
 
-test("Unix pass 1 falls back cleanly to full extract when bundled installer is absent or lang is invalid", () => {
-  for (const lang of ["zh", "*"] as const) {
+test("Unix pass 1 falls back cleanly to full extract when bundled installer is absent, truncated, or lang is invalid", () => {
+  for (const mode of ["missing", "invalid-lang", "truncated-empty"] as const) {
     const m = machine("linux");
     const data = join(m.home, ".stillfail");
     const tarLog = join(m.root, "tar.log");
     try {
       mkdirSync(join(data, "mesh"), { recursive: true });
       writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
-      makeTarSpy(m, tarLog);
+      if (mode === "truncated-empty") {
+        const realTar = realTool("tar");
+        writeFileSync(
+          join(m.root, "stub", "tar"),
+          `#!/bin/sh
+dest=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-C" ]; then dest="$a"; break; fi
+  prev="$a"
+done
+case "$*" in
+  *"stillfail/bin/install.zh.sh"*)
+    mkdir -p "$dest/stillfail/bin"
+    : > "$dest/stillfail/bin/install.zh.sh"
+    printf 'rc=2 sentinel=no args=%s\\n' "$*" >> "${tarLog}"
+    exit 2 ;;
+esac
+rc=0
+"${realTar}" "$@" || rc=$?
+sentinel=no
+if [ -n "$dest" ] && [ -e "$dest/stillfail/station/sentinel.bin" ]; then sentinel=yes; fi
+printf 'rc=%s sentinel=%s args=%s\\n' "$rc" "$sentinel" "$*" >> "${tarLog}"
+exit "$rc"
+`,
+          { mode: 0o755 },
+        );
+      } else {
+        makeTarSpy(m, tarLog);
+      }
 
       const base = makeReleaseTree(m, {
-        withInstaller: lang === "*" ? bundledInstallScript("zh") : undefined,
+        withInstaller: mode === "missing" ? undefined : bundledInstallScript("zh"),
       });
       const archive = join(m.root, "release.tar.gz");
       execFileSync("tar", ["-czf", archive, "-C", base, "stillfail"]);
@@ -147,22 +245,26 @@ test("Unix pass 1 falls back cleanly to full extract when bundled installer is a
         [],
         {
           STILLFAIL_ORIGIN: "https://releases.test",
-          STILLFAIL_INSTALL_LANG: lang,
+          STILLFAIL_INSTALL_LANG: mode === "invalid-lang" ? "*" : "zh",
           STILLFAIL_RELEASE_SHA256: sha,
         },
         bundledInstallScript("zh"),
       );
-      assert.equal(done.status, 0, `${lang}: ${done.out}`);
+      assert.equal(done.status, 0, `${mode}: ${done.out}`);
       assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "fast-v2\n");
       assert.equal(readFileSync(join(data, "app", "station", "sentinel.bin"), "utf8"), "payload-bytes\n");
       const lines = readFileSync(tarLog, "utf8").trim().split("\n").filter(Boolean);
-      if (lang === "*") {
+      if (mode === "invalid-lang") {
         assert.equal(lines.length, 1, `invalid lang must skip single-member extract: ${lines.join("\n")}`);
         assert.doesNotMatch(lines[0]!, /\*/);
-      } else {
+      } else if (mode === "missing") {
         assert.equal(lines.length, 2, `missing member must fall back to full extract: ${lines.join("\n")}`);
         assert.match(lines[0]!, /sentinel=no/);
         assert.match(lines[1]!, /sentinel=yes/);
+      } else {
+        assert.equal(lines.length, 2, `truncated installer must NOT be handed off: ${lines.join("\n")}`);
+        assert.match(lines[0]!, /rc=2 sentinel=no/);
+        assert.match(lines[1]!, /rc=0 sentinel=yes/);
       }
     } finally {
       m.done();
@@ -170,70 +272,38 @@ test("Unix pass 1 falls back cleanly to full extract when bundled installer is a
   }
 });
 
-test("Unix handoff wait polls at 200ms, honors wall-clock timeout, and returns in under 1s", () => {
-  const m = machine("linux");
-  const data = join(m.home, ".stillfail");
-  const sleepLog = join(m.root, "sleep.log");
-  const realSleep = realTool("sleep");
+test("Unix handoff wait polls at 200ms deterministically and handles zero and leading-zero waits", () => {
+  const { m, data, runDir, sleepLog, realSleep } = setupHandoffFixture();
   let pid = 0;
   try {
-    mkdirSync(join(data, "mesh"), { recursive: true });
-    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
-    const base = makeReleaseTree(m, { name: "rel-init" });
-    execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
-    assert.equal(m.run().status, 0);
-    writeFileSync(join(data, "app", "VERSION"), "old-v1\n");
-
-    const runDir = join(data, "run");
-    mkdirSync(runDir, { recursive: true });
-    const listening = join(m.root, "listening");
-    const fake = join(m.root, "stillfail-station");
-    writeFileSync(
-      fake,
-      `#!/bin/sh
-say() { printf '{"pid": %s, "startedAt": %s, "handoff": 1, "drain": 1, "renew": 1}' $$ "$1" > "${runDir}/station.json"; }
-took() { say 1700000000099; }
-say 1700000000000
-trap took USR2
-touch "${listening}"
-while :; do "${realSleep}" 0.05; done
-`,
-      { mode: 0o755 },
-    );
-    pid = Number(
-      execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], {
-        encoding: "utf8",
-      }),
-    );
-    while (!existsSync(listening)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-
+    pid = startFakeStation(m, data, runDir, realSleep, true);
+    const realSleepPath = realTool("sleep");
     writeFileSync(
       join(m.root, "stub", "sleep"),
       `#!/bin/sh
 step=$(cat "${runDir}/update.step" 2>/dev/null || true)
 [ "$step" != "handoff" ] || printf '%s\\n' "$*" >> "${sleepLog}"
-exec "${realSleep}" "$@"
+exec "${realSleepPath}" "$@"
 `,
       { mode: 0o755 },
     );
 
-    const t0 = Date.now();
     const update = m.run([], { STILLFAIL_HANDOFF_WAIT: "5" });
-    const elapsedMs = Date.now() - t0;
     assert.equal(update.status, 0, update.out);
     assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "fast-v2\n");
     const handoffSleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean);
     assert.ok(handoffSleeps.length >= 1, "handoff loop slept at least once");
+    assert.ok(handoffSleeps.length <= 15, `expected bounded handoff sleeps (<= 15), got ${handoffSleeps.length}`);
     assert.ok(handoffSleeps.every((arg) => arg === "0.2"), `expected 0.2s sleeps, got: ${handoffSleeps.join(", ")}`);
-    assert.ok(elapsedMs < 1000, `expected handoff update < 1000ms, got ${elapsedMs}ms`);
 
-    // Zero wait performs zero handoff sleeps.
-    writeFileSync(sleepLog, "");
-    writeFileSync(join(data, "app", "VERSION"), "old-v1\n");
-    writeFileSync(join(runDir, "station.json"), `{"pid": ${pid}, "startedAt": 1700000000099, "handoff": 1, "drain": 1, "renew": 1}`);
-    const zeroWait = m.run([], { STILLFAIL_HANDOFF_WAIT: "0" });
-    assert.equal(zeroWait.status, 0, zeroWait.out);
-    assert.equal(readFileSync(sleepLog, "utf8").trim(), "", "STILLFAIL_HANDOFF_WAIT=0 must not sleep");
+    for (const zero of ["0", "00"]) {
+      writeFileSync(sleepLog, "");
+      writeFileSync(join(data, "app", "VERSION"), "old-v1\n");
+      writeFileSync(join(runDir, "station.json"), `{"pid": ${pid}, "startedAt": 1700000000099, "handoff": 1, "drain": 1, "renew": 1}`);
+      const zeroWait = m.run([], { STILLFAIL_HANDOFF_WAIT: zero });
+      assert.equal(zeroWait.status, 0, `${zero}: ${zeroWait.out}`);
+      assert.equal(readFileSync(sleepLog, "utf8").trim(), "", `STILLFAIL_HANDOFF_WAIT=${zero} must not sleep`);
+    }
   } finally {
     if (pid) {
       try {
@@ -241,6 +311,47 @@ exec "${realSleep}" "$@"
       } catch {}
     }
     m.done();
+  }
+});
+
+test("Unix handoff wait times out cleanly across leading zeros, sleep 1 fallback, missing date, and backward clock jump", () => {
+  const cases = [
+    { name: "leading-zero-08", wait: "08", rejectFractional: false, dateMode: "fake", clockMode: "normal" as const, wantSleeps: Array(40).fill("0.2") },
+    { name: "sleep-1-fallback", wait: "2", rejectFractional: true, dateMode: "fake", clockMode: "normal" as const, wantSleeps: ["0.2", "1", "0.2", "1"] },
+    { name: "missing-date-tick-cap", wait: "2", rejectFractional: false, dateMode: "fail", clockMode: "normal" as const, wantSleeps: Array(10).fill("0.2") },
+    { name: "backward-clock-tick-cap", wait: "2", rejectFractional: false, dateMode: "fake", clockMode: "backward" as const, wantSleeps: Array(10).fill("0.2") },
+  ];
+  for (const tc of cases) {
+    const { m, data, runDir, sleepLog, realSleep } = setupHandoffFixture();
+    let pid = 0;
+    try {
+      pid = startFakeStation(m, data, runDir, realSleep, false);
+      const clockFile = join(m.root, "fake-clock");
+      writeFileSync(clockFile, "1700000000\n");
+      if (tc.dateMode === "fail") {
+        writeFileSync(join(m.root, "stub", "date"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      } else {
+        writeFileSync(join(m.root, "stub", "date"), `#!/bin/sh\ncat "${clockFile}"\n`, { mode: 0o755 });
+      }
+      installSleepStub(m, runDir, sleepLog, {
+        rejectFractional: tc.rejectFractional,
+        clockFile: tc.dateMode === "fail" ? undefined : clockFile,
+        clockMode: tc.clockMode,
+      });
+
+      const done = m.run([], { STILLFAIL_HANDOFF_WAIT: tc.wait });
+      assert.equal(done.status, 0, `${tc.name}: ${done.out}`);
+      assert.match(done.out, /未响应交接|no response/, `${tc.name}: ${done.out}`);
+      const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean);
+      assert.deepEqual(sleeps, tc.wantSleeps, `${tc.name}: unexpected sleep sequence`);
+    } finally {
+      if (pid) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+      m.done();
+    }
   }
 });
 
@@ -282,95 +393,3 @@ test("Windows installer replaces Expand-Archive with ZipFile helpers, guards Zip
     assert.deepEqual(script.match(/\$(script|global):\w+/gi) ?? [], []);
   }
 });
-
-test(
-  "Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff and reject ZipSlip entries",
-  { skip: !powershell && "no PowerShell here" },
-  async () => {
-    const dir = mkdtempSync(join(tmpdir(), "win-zip-fast-"));
-    try {
-      const script = windowsInstallScript("https://ember.test", "stable", "en");
-      const extractFn = /^function Extract-ZipMember\(.*?^\}$/ms.exec(script)?.[0];
-      const expandFn = /^function Expand-ZipFast\(.*?^\}$/ms.exec(script)?.[0];
-      assert.ok(extractFn && expandFn);
-
-      const py = `
-import sys, zipfile
-out = sys.argv[1]
-mode = sys.argv[2]
-with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    if mode == "good":
-        z.writestr("stillfail/bin/install.en.ps1", "Write-Output ok\\n")
-        z.writestr("stillfail/station/sentinel.bin", "payload")
-        z.writestr("stillfail/empty/", "")
-    elif mode == "winsep":
-        z.writestr("stillfail\\\\bin\\\\install.EN.ps1", "winsep-ok")
-    else:
-        z.writestr(mode, "evil")
-`;
-      const makeZip = (name: string, mode: string) => {
-        const p = join(dir, name);
-        execFileSync("python3", ["-c", py, p, mode]);
-        return p;
-      };
-      const goodZip = makeZip("good.zip", "good");
-      const winsepZip = makeZip("winsep.zip", "winsep");
-      const badEntries = [
-        "../escape.txt",
-        "stillfail/../../escape.txt",
-        "stillfail\\..\\..\\escape.txt",
-        "/abs-evil.txt",
-        "C:/drive-evil.txt",
-        "C:drive-rel.txt",
-        "stillfail/file.txt:ads",
-      ];
-      const badZips = badEntries.map((entry, idx) => ({ entry, path: makeZip(`bad-${idx}.zip`, entry) }));
-      const q = (s: string) => s.replaceAll("'", "''");
-      const dest = join(dir, "dest");
-      const single = join(dir, "single.ps1");
-      const single2 = join(dir, "single2.ps1");
-      const psFile = join(dir, "run.ps1");
-      writeFileSync(
-        psFile,
-        "\ufeff" +
-          [
-            "$ErrorActionPreference = 'Stop'",
-            extractFn,
-            expandFn,
-            `if (-not (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/install.en.ps1' '${q(single)}')) { throw 'missing member' }`,
-            `if (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/missing.ps1' '${q(join(dir, "nope.ps1"))}') { throw 'unexpected hit' }`,
-            `if (-not (Extract-ZipMember '${q(winsepZip)}' 'stillfail/bin/install.en.ps1' '${q(single2)}')) { throw 'winsep miss' }`,
-            `Expand-ZipFast '${q(goodZip)}' '${q(dest)}'`,
-            ...badZips.map(
-              ({ entry, path }, idx) =>
-                `$bad${idx} = $false; try { Expand-ZipFast '${q(path)}' '${q(join(dir, "bad-dest"))}' } catch { $bad${idx} = $true }; if (-not $bad${idx}) { throw 'accepted ZipSlip: ${q(entry)}' }`,
-            ),
-            "Write-Output 'ZIP_OK'",
-          ].join("\n") +
-          "\n",
-      );
-      const env: Record<string, string> = {};
-      for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE"]) {
-        if (process.env[k]) env[k] = process.env[k]!;
-      }
-      const res = await new Promise<{ code: number; out: string }>((resolve) =>
-        execFile(
-          powershell!,
-          ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
-          { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
-          (err, stdout, stderr) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
-        ),
-      );
-      assert.equal(res.code, 0, res.out);
-      assert.match(res.out, /ZIP_OK/);
-      assert.equal(readFileSync(single, "utf8"), "Write-Output ok\n");
-      assert.equal(readFileSync(single2, "utf8"), "winsep-ok");
-      assert.equal(readFileSync(join(dest, "stillfail", "station", "sentinel.bin"), "utf8"), "payload");
-      assert.equal(existsSync(join(dest, "stillfail", "empty")), true);
-      assert.equal(existsSync(join(dir, "escape.txt")), false);
-      assert.equal(existsSync(join(dir, "bad-dest")), true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);
