@@ -138,6 +138,6 @@ pub fn check_featherless_quota_core(
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
     Ok((st, text)) => quota_refused_saying("Featherless ", st, text, words, now)
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
 }
