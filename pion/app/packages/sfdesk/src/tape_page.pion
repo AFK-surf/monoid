@@ -496,9 +496,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       }, said=told, width=width)
     })
     .Setting(.General) =>
-    made("general", fn(p, core, here, _stint, told, _acts) {
+    made("general", fn(p, core, _here, _stint, told, _acts) {
       context_node(p)
-      sfpages::general_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, here=signals::untracked(here), said=told, width=width)
+      sfpages::general_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(settings::Route::Network) =>
     made("network", fn(p, core, _here, _stint, told, _acts) {

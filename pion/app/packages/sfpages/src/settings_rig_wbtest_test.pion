@@ -115,7 +115,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
       shortcuts_node(p, core, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().1 == stay }, width=width)
     }
     .Notifications => notify_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
-    .General => general_node(p, core, on_back=core.pop, frame=frame, here=here, width=width)
+    .General => general_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Network => network_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Appearance => appearance_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Experimental => experimental_node(p, core, here, on_back=core.pop, frame=frame, width=width)

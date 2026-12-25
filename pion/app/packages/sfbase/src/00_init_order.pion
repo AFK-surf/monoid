@@ -6452,8 +6452,6 @@ let words_keys : String =
 "web-pages.general.autoLaunch.description\u{1e}" +
 "web-pages.general.autoLaunch.failed\u{1e}" +
 "web-pages.general.autoLaunch.title\u{1e}" +
-"web-pages.general.replySuggest.description\u{1e}" +
-"web-pages.general.replySuggest.title\u{1e}" +
 "web-pages.general.swipeArchive.description\u{1e}" +
 "web-pages.general.swipeArchive.title\u{1e}" +
 "web-pages.general.webData.askTitle\u{1e}" +
@@ -7623,6 +7621,8 @@ let words_keys : String =
 "web-pages.settings.garden.removeConfirm\u{1e}" +
 "web-pages.settings.garden.removed\u{1e}" +
 "web-pages.settings.garden.removedManualRevoke\u{1e}" +
+"web-pages.settings.garden.replySuggest.description\u{1e}" +
+"web-pages.settings.garden.replySuggest.title\u{1e}" +
 "web-pages.settings.garden.safeModeNotice\u{1e}" +
 "web-pages.settings.garden.slowDown\u{1e}" +
 "web-pages.settings.garden.stillPending\u{1e}" +
@@ -12046,8 +12046,6 @@ let en_packed : String =
 "Automatically start this app when you sign in\u{1e}" +
 "Could not change launch at login setting\u{1e}" +
 "Launch at login\u{1e}" +
-"Show suggested next replies at the end of chats, synced across devices via Garden for this workspace\u{1e}" +
-"Reply suggestions\u{1e}" +
 "When off, swiping left in the chat list no longer archives a chat, so it won't clash with page-switching gestures\u{1e}" +
 "Swipe left to archive\u{1e}" +
 "Clear built-in browser data?\u{1e}" +
@@ -13217,6 +13215,8 @@ let en_packed : String =
 "Disconnecting stops syncing future chats and revokes Garden MCP and Git/LFS access on this workspace's stations. Chats already synced to that Garden tenant remain there.\u{1e}" +
 "Disconnected from Monoid Garden\u{1e}" +
 "Disconnected locally. You can revoke the token manually on Garden's token page.\u{1e}" +
+"Only affects you and syncs across devices\u{1e}" +
+"Reply suggestions\u{1e}" +
 "Safe mode is enabled for this workspace; data written to Garden is hosted on the Garden server.\u{1e}" +
 "Checked too soon. Wait a few seconds, then click below to try again.\u{1e}" +
 "Authorization is not ready yet. Wait a moment, make sure it is approved, and click below to try again.\u{1e}" +
@@ -17628,8 +17628,6 @@ let ja_packed : String =
 "システムにログインしたときに自動で起動します\u{1e}" +
 "ログイン時の自動起動設定を変更できませんでした\u{1e}" +
 "ログイン時に起動\u{1e}" +
-"チャットの末尾に次の返信候補を表示します。このワークスペースの Garden に保存され、デバイス間で同期されます\u{1e}" +
-"返信の提案\u{1e}" +
 "オフにすると、チャット一覧で左にスワイプしてもアーカイブされず、ページ切り替えのジェスチャーと競合しません\u{1e}" +
 "左スワイプでアーカイブ\u{1e}" +
 "内蔵ブラウザのデータを消去しますか？\u{1e}" +
@@ -18799,6 +18797,8 @@ let ja_packed : String =
 "解除すると、今後の会話の同期が停止し、ワークスペースの Station の Garden MCP と Git/LFS へのアクセス権が取り消されます。すでにその Garden テナントに同期された会話はそのまま残ります。\u{1e}" +
 "Monoid Garden の接続を解除しました\u{1e}" +
 "ローカル接続を解除しました。必要に応じて Garden のトークン画面から手動で失効させてください。\u{1e}" +
+"自分だけに反映され、デバイス間で同期されます\u{1e}" +
+"返信の提案\u{1e}" +
 "このワークスペースはセーフモードが有効です。Garden に書き込まれたデータは Garden サーバー側で保管されます。\u{1e}" +
 "確認が早すぎます。数秒待ってから下のボタンをもう一度押してください。\u{1e}" +
 "認可がまだ完了していないか反映中です。少し待ってから下のボタンをもう一度押してください。\u{1e}" +
@@ -23210,8 +23210,6 @@ let ko_packed : String =
 "시스템에 로그인할 때 이 앱을 자동으로 시작합니다\u{1e}" +
 "로그인 시 자동 실행 설정을 변경하지 못했습니다\u{1e}" +
 "로그인 시 자동 실행\u{1e}" +
-"대화 끝에 다음 답장 제안을 표시하며 이 워크스페이스의 Garden을 통해 기기 간 동기화됩니다\u{1e}" +
-"답장 제안\u{1e}" +
 "끄면 대화 목록에서 왼쪽으로 밀어도 보관되지 않아 페이지 전환 제스처와 겹치지 않습니다\u{1e}" +
 "왼쪽으로 밀어 보관\u{1e}" +
 "내장 브라우저 데이터를 지울까요?\u{1e}" +
@@ -24381,6 +24379,8 @@ let ko_packed : String =
 "연결을 해제하면 이후 대화 동기화가 중지되고 워크스페이스 Station의 Garden MCP 및 Git/LFS 접근 권한이 철회됩니다. 이미 해당 Garden 테넌트에 동기화된 대화는 그대로 유지됩니다.\u{1e}" +
 "Monoid Garden 연결이 해제됨\u{1e}" +
 "로컬 연결이 해제되었습니다. Garden 토큰 페이지에서 직접 자격 증명을 폐기할 수 있습니다.\u{1e}" +
+"나에게만 적용되며 기기 간 동기화됩니다\u{1e}" +
+"답장 제안\u{1e}" +
 "이 워크스페이스는 안전 모드가 켜져 있으며, Garden에 기록되는 데이터는 Garden 서버에 보관됩니다.\u{1e}" +
 "확인이 너무 빠릅니다. 몇 초 기다린 뒤 아래 버튼을 다시 눌러 주세요.\u{1e}" +
 "인증이 아직 완료되지 않았거나 반영 중입니다. 잠시 후 아래 버튼을 다시 눌러 주세요.\u{1e}" +
@@ -28792,8 +28792,6 @@ let zh_packed : String =
 "登录系统后自动启动此应用\u{1e}" +
 "未能更改开机自启设置\u{1e}" +
 "开机自启\u{1e}" +
-"在对话末尾显示下一句建议，按工作区保存在 Garden，跨设备同步\u{1e}" +
-"回复建议\u{1e}" +
 "关闭后在对话列表左滑不再触发归档，避免与切页手势冲突\u{1e}" +
 "左滑归档对话\u{1e}" +
 "清除内置浏览器数据？\u{1e}" +
@@ -29963,6 +29961,8 @@ let zh_packed : String =
 "断开后将停止后续对话同步，并撤销工作区 Station 的 Garden MCP 与 Git/LFS 访问权限；已同步至该 Garden 租户的对话仍会保留在 Garden 中。\u{1e}" +
 "已断开 Monoid Garden\u{1e}" +
 "本地已断开，可前往 Garden 令牌页手动吊销凭据。\u{1e}" +
+"只对你生效，跨设备同步\u{1e}" +
+"回复建议\u{1e}" +
 "当前工作区已开启安全模式，写入 Garden 的数据将托管于 Garden 服务端。\u{1e}" +
 "检查过于频繁，请等待几秒后再点下方按钮重试。\u{1e}" +
 "授权尚未生效或尚未批准，请稍后再点下方按钮重试。\u{1e}" +
@@ -34374,8 +34374,6 @@ let zh_tw_packed : String =
 "登入系統後自動啟動此應用程式\u{1e}" +
 "無法變更開機自啟設定\u{1e}" +
 "開機自啟\u{1e}" +
-"在對話底部顯示下一句建議，依工作區儲存在 Garden，跨裝置同步\u{1e}" +
-"回覆建議\u{1e}" +
 "關閉後在對話列表左滑不再觸發封存，避免與切頁手勢衝突\u{1e}" +
 "左滑封存對話\u{1e}" +
 "清除內建瀏覽器資料？\u{1e}" +
@@ -35545,6 +35543,8 @@ let zh_tw_packed : String =
 "中斷後將停止後續對話同步，並撤銷工作區 Station 的 Garden MCP 與 Git/LFS 存取權限；已同步至該 Garden 租戶的對話仍會保留在 Garden 中。\u{1e}" +
 "已中斷 Monoid Garden\u{1e}" +
 "本機已中斷，可前往 Garden 權杖頁手動撤銷憑證。\u{1e}" +
+"只對你生效，跨裝置同步\u{1e}" +
+"回覆建議\u{1e}" +
 "目前工作區已開啟安全模式，寫入 Garden 的資料將託管於 Garden 伺服器端。\u{1e}" +
 "檢查過於頻繁，請等待幾秒後再點下方按鈕重試。\u{1e}" +
 "授權尚未生效或尚未核准，請稍後再點下方按鈕重試。\u{1e}" +
