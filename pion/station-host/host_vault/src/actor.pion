@@ -196,9 +196,14 @@ fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, 
       Err(_) => false
     }
     while true {
-      let ws = match queue.recv() {
-        None => break
-        Some(ws) => ws
+      let ws = match host_runtime::recv_rest_idle(
+        -1L,
+        fn() -> Option[String] { queue.recv() },
+        fn(ms : Int64) -> Result[Option[String], Unit] { queue.recv_timeout(ms) },
+        fn() -> Unit { db.rest() },
+      ) {
+        Ok(Some(ws)) => ws
+        _ => break
       }
       if ws == "__record_start__" {
         let _ = handover.flush_pending_start(db)
@@ -474,13 +479,17 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
     }
   }
   if installed {
+    let mut rested = false
     while !host_runtime::cancelled(stop) {
-      let batch = match reactor.wait(w, -1) {
+      // timer: the connection let rest once, as nothing came for so long after its last read
+      let batch = match reactor.wait(w, if rested { -1 } else { host_runtime::IDLE_TRIM_WAIT_MS.to_int() }) {
         Ok(xs) => xs
         Err(_) => break
       }
+      rested = false
       for event in batch {
         match event {
+          Timeout => { db.rest(); rested = true }
           Source(0, _) => {
             while true {
               match box.receive() {

@@ -358,7 +358,7 @@ test "comma-index-write-cache: an idle trim keeps it; a close, a failed build or
   let _ = build(false)
   let first = match last { Some(c) => c; None => panic("kept") }
   debug_assert(first.valid && wc_n(counts, "cands") == 1, "kept from its first build on the kept connection")
-  conns.release_memory()
+  conns.rest()
   debug_assert(first.valid && first.stats.digests.length() > 0, "an idle trim keeps it")
   let _ = build(false)
   debug_assert(wc_n(counts, "cands") == 0, "warm after the trim: " + wc_said(counts))

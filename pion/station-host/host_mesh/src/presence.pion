@@ -1064,7 +1064,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }
     p.front_drain(w)
     p.drain_mesh_logs(w)
-    trim_pace.waited(host_runtime::trim_clock_ms())
+    trim_pace.waited(host_runtime::trim_clock_ms()); p.hub.inbox_store.rest_if_idle(host_runtime::trim_clock_ms())
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
     let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(msg : PlaneMessage) -> Bool { p.take_message(w,store,msg,clock_ms(),clock_now_ms(w)/1000L) })

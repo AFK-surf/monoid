@@ -51,6 +51,16 @@ fn gc_requeue_moved(self : GardenChatSync, tids : Array[Int64], sids : Array[Str
   })
 }
 
+// The worker's wait with nothing to do: its connections let rest once it lasts (`sql_db::Db::rest`).
+fn gc_wait_wake(self : GardenChatSync, wait_ms : Int64, station_db : sql_db::Db, sync_db : sql_db::Db) -> Result[Option[Int], Unit] {
+  host_runtime::recv_rest_idle(
+    wait_ms,
+    fn() -> Option[Int] { self.wake.recv() },
+    fn(ms : Int64) -> Result[Option[Int], Unit] { self.wake.recv_timeout(ms) },
+    fn() -> Unit { station_db.rest(); sync_db.rest() },
+  )
+}
+
 fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
   let stop_ptr = Some(gc_stop_word_at(self.stop_word))
   let mut station_opt : Option[sql_db::Db] = None
@@ -523,10 +533,10 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       continue
     }
     if earliest_wait < 0L {
-      match self.wake.recv() { Some(_) => (); None => break }
+      match gc_wait_wake(self, -1L, station_db, sync_db) { Ok(None) => break; _ => () }
     } else if earliest_wait > 0L {
       // timer: wait until next retry backoff, quarantine, or target pause expires.
-      let _ = self.wake.recv_timeout(earliest_wait)
+      let _ = gc_wait_wake(self, earliest_wait, station_db, sync_db)
     }
   }
   close_dbs()

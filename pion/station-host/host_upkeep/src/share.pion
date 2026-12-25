@@ -382,7 +382,12 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   if self.slots.hosted.length() > 0 { self.local_active_changed(sh_now(w)) }
   while true {
     let wait = self.delay(sh_now(w))
-    let got = if wait < 0L { match h.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { h.input.recv_timeout(wait) }
+    let got = host_runtime::recv_rest_idle(
+      wait,
+      fn() -> Option[ShareMsg] { h.input.recv() },
+      fn(ms : Int64) -> Result[Option[ShareMsg], Unit] { h.input.recv_timeout(ms) },
+      fn() -> Unit { match self.status_db { Some(s) => s.db.rest(); None => () } },
+    )
     match got {
       Ok(None) => break
       Err(_) => ()
