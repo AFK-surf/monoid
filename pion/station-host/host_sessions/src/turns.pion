@@ -736,7 +736,7 @@ fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(Strin
 
 fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
   if owner.rooms.held(key) { return Err(Held) }
-  if owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) { return Err(Busy) }
+  if owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) || owner.failover.held_runners.contains(key) { return Err(Busy) }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.archived_at IS NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
     Ok(Some(r)) => r
@@ -788,7 +788,7 @@ fn try_compact_to_cap(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
   }
   if sql_db::row_val(row, "context_before") is Null { return false }
   // (nor while an afresh is owed: never compacted in the old context, `ensure_pending_afresh`)
-  if owner.active.contains(key) || owner.waiting.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) {
+  if owner.active.contains(key) || owner.waiting.contains(key) || begins_held(owner, key) || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) {
     return false
   }
   match compact_chat(w, s, e, db, owner, key, auto=true) {
@@ -1045,6 +1045,8 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
 }
 
 fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  // (its process may still act on messages it holds, which begin the next turn once it is over: written_held.pion)
+  if owner.failover.held_runners.contains(key) { return Err((409, "session is busy")) }
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
     None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { 500 }, err)); Ok(p) => p }

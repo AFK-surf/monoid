@@ -1064,7 +1064,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_phase(PHASE_TIMERS_BACKGROUND)
         settle_background(w,s,db,owner)
         watch.at_phase(PHASE_TIMERS_WARM)
-        let warm = trim_warm(w,owner)
+        let held_due = written_held_tick(db,owner,fn(job : HeldEndJob) -> Bool { waits.submit(Job::HeldEnd(job)) },fn(e : String) -> Unit { io_eprintln(w,e) })
+        let idle_due = trim_warm(w,owner)
+        let warm = if held_due >= 0L && (idle_due < 0L || held_due < idle_due) { held_due } else { idle_due }
         watch.at_phase(PHASE_TIMERS_REMOTE)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -2150,6 +2152,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = finish_archived_session_job_stops(db, jobs, key, at, stopped_csv)
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              Some(HeldEnded(key,id,over)) => if written_held_ended(db,owner,key,id,over,fn(e : String) -> Unit { io_eprintln(w,e) }) { match deliver_pending(w,s,engine,db,owner,only_keys=Some([key])) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(TaskPlaced(p)) => remoting.task_placed(p)
               Some(SchedCompared(c)) => sched_compared(w,db,owner,c)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)

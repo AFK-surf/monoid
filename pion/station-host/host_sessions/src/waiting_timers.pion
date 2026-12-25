@@ -507,7 +507,7 @@ fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_
 }
 
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
-// Held sessions are skipped here so workspace maintenance does not busy-spin at 0 ms; `Release(key)` fires them at once.
+// Held sessions (`begins_held`) are skipped here so none busy-spins at 0 ms; let go of, they are due at once.
 fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   // (and CMFT drafts' heartbeats: cmft_turns.pion; its held turns and parked asks the actor's loop waits for itself,
   // as it settles them once a round: actor.pion)
@@ -518,7 +518,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   let tier = owner.tiers.delay(now_mono_ms)
   if tier >= 0L && (best < 0L || tier < best) { best = tier }
   // (FB-66: deferred 5s tools-unheard restart backoff: tools_unreachable.pion)
-  let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { owner.rooms.held(k) })
+  let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { begins_held(owner, k) })
   if tools_d >= 0L && (best < 0L || tools_d < best) { best = tools_d }
   // (and starts that failed for a while, made again: net_retry.pion)
   let borrow = borrow_retry_delay_ms(owner, now_mono_ms)
@@ -526,7 +526,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   let again = net_redeliver_delay_ms(owner, now_mono_ms)
   if again >= 0L && (best < 0L || again < best) { best = again }
   for key in owner.waiting.keys() {
-    if owner.rooms.held(key) || moving_here(owner,key) { continue }
+    if begins_held(owner, key) || moving_here(owner,key) { continue }
     let left = owner.waiting[key].due_mono_ms - now_mono_ms
     let d = if left > 0L { left } else { 0L }
     if best < 0L || d < best { best = d }
@@ -679,7 +679,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let began = owner.mono_ms()
   let due : Array[(String, WaitingTimer)] = []
   for key in owner.waiting.keys() {
-    if owner.rooms.held(key) || moving_here(owner,key) { continue }
+    if begins_held(owner, key) || moving_here(owner,key) { continue }
     let timer = owner.waiting[key]
     if timer.due_mono_ms <= now_mono_ms {
       // (the one longest over first, so none is left to the next round for ever)
@@ -697,7 +697,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if tried > 0 && (owner.mono_ms() - began >= DUE_WAITS_STEP_MS || untaken.length() >= DUE_WAITS_GIVEN_MOST) { break }
     tried = tried + 1
     let (key, timer) = item
-    if owner.rooms.held(key) || moving_here(owner,key) { continue }
+    if begins_held(owner, key) || moving_here(owner,key) { continue }
     // Fire-once: clear before starting the follow-up turn so it can never repeat.
     let _ = owner.waiting.remove(key)
     if owner.active.contains(key) || has_suspended_turn(owner, key) { borrow_cancel_wait(owner, key); continue }
@@ -750,7 +750,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 }
 
 fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedAutoTurn) -> Unit {
-  if owner.rooms.held(key) || moving_here(owner, key) || has_suspended_turn(owner, key) || owner.failover.handoff_in_flight.contains(key) { return }
+  if begins_held(owner, key) || moving_here(owner, key) || has_suspended_turn(owner, key) || owner.failover.handoff_in_flight.contains(key) { return }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => { let _ = owner.failover.cap_queue.remove(key); owner.release_slot(key); abandon_waiting(owner, key); return }

@@ -88,6 +88,7 @@ fn request_name(req : Request) -> String {
     Request::ChatCreateFiled(_) => "ChatCreateFiled"
     Request::TranscriptLengthRead(_, _, _) => "TranscriptLengthRead"
     Request::TierDecided(_) => "TierDecided"
+    Request::HeldEnded(_, _, _) => "HeldEnded"
     Request::TaskPlaced(_) => "TaskPlaced"
     Request::SchedCompared(_) => "SchedCompared"
     Request::CcDone(_) => "CcDone"
