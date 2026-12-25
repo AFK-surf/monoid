@@ -1137,6 +1137,25 @@ fn report_crash_pending() -> Unit {
 }
 
 ///|
+/// Reports an update the updater did not put in place as that happens, the app still open: its record's detail where it
+/// wrote one, else what the host said (words of its own alone: what follows a colon is the system's, and may name files).
+fn report_update_left_out() -> Unit {
+  signals::effect(fn() {
+    let why = sfbase::update_left_out_why()
+    if why != "" {
+      signals::untracked(fn() {
+        let detail = host_detail("update_open")
+        if reporting_allowed() {
+          let said = if detail != "" { detail } else { "outcome=refused reason=" + why.split(":")[0] }
+          core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("update_open")), ("message", codec::Json::String(said))])))
+        }
+      })
+    }
+  }, loc="src/stillfail/reports.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// Mirrors a completed in-process native `memory_runaway` breakdown to Cloud Trace without waiting for the next launch.
 fn report_memory_runaway_live() -> Unit {
   if !reporting_allowed() {
@@ -1197,6 +1216,8 @@ fn reports_start() -> Unit {
     _ => "system"
   }) }
   sfbase::update_held.v = Some(fn(build) { host_tell("update_open_held", "", "", build, 0) != 0 })
+  sfbase::update_left_out.v = Some(fn(build, here) { host_tell("update_left_out", "", "", build, here) != 0 })
+  report_update_left_out()
   sfbase::on_theme_pref.v = Some(fn(mode) { host_tell("set_theme_pref", mode, "", 0, 0) |> ignore })
   // (Comma's look as the host kept it from the last run: told before any node is made, so the first page and the
   // window's own keys are made in it, not made again as the prefs come. On by default (commaLook's `defaultOn`): 1

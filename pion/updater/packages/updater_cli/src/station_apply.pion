@@ -1396,7 +1396,12 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), "tar failed: " + e)
       }
       if is_mac {
-        let _ = updater_sys::strip_quarantine(stage_root)
+        // (a program macOS holds marked may be refused as the launcher starts it, after the swap: given up here, the
+        // installed station as it was and running, tried again as any update that failed)
+        match updater_sys::strip_quarantine(stage_root) {
+          Ok(_) => ()
+          Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), "quarantine mark left on the staged station: " + e)
+        }
       }
     }
     staged = join_path(stage_root, "stillfail")

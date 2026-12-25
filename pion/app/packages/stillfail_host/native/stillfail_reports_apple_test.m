@@ -729,6 +729,17 @@ static void test_update_open_record(void) {
   check(!sf_update_open_held(gave_up, 17699, 2800), "its hold ends");
   check(!sf_update_open_held(gave_up, 17700, 1001), "the next build is not held");
   check(!sf_update_open_held(gave_up, 17699, -90000), "a clock put back holds nothing");
+  NSDictionary *marked = @{@"build":@17699, @"from":@17681, @"opened":@NO, @"count":@1, @"tries":@0,
+                           @"reason":@"quarantine mark left errno=1", @"at":@1000, @"retryAt":@87400, @"anyBuild":@YES};
+  check(sf_update_open_held(marked, 17699, 1001) && sf_update_open_held(marked, 17700, 87399),
+        "a mark that stayed holds every build");
+  check(!sf_update_open_held(marked, 17700, 87400), "and for a day only");
+  // (what the person is told outlives the hold, and ends as another build runs)
+  check(sf_update_left_out(gave_up, 17699, 17681), "the build refused was left out");
+  check(!sf_update_left_out(gave_up, 17700, 17681), "the next build was not");
+  check(sf_update_left_out(marked, 17700, 17681), "a mark that stayed leaves every build out");
+  check(!sf_update_left_out(marked, 17700, 17699) && !sf_update_left_out(gave_up, 17699, 17700), "another build runs");
+  check(!sf_update_left_out(nil, 17699, 17681) && !sf_update_left_out(@{}, 0, 0), "no record, none left out");
   check(!sf_update_open_held(nil, 17699, 1001) && !sf_update_open_held(@{}, 0, 0), "no record, no hold");
   check(!sf_update_open_held(@{@"build":@"17699", @"retryAt":@"2800"}, 17699, 1001), "a foreign record holds nothing");
   NSString *key = nil;

@@ -54,6 +54,10 @@ pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 /// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
 /// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
 pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
+
+/// Whether the host's updater could not put the build of the first version code in the place of this one, the second
+/// (macOS would not open it, or would have asked about it first): the person gets it by hand (`UpdateNow::LeftOut`).
+pub let update_left_out : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater keeps one record for the whole app
 pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:101:1:38:57
@@ -3569,6 +3573,9 @@ let words_keys : String =
 "android-misc.updates.httpStatus\u{1e}" +
 "android-misc.updates.incomplete\u{1e}" +
 "android-misc.updates.installingVersion\u{1e}" +
+"android-misc.updates.leftOut\u{1e}" +
+"android-misc.updates.leftOutGet\u{1e}" +
+"android-misc.updates.leftOutNote\u{1e}" +
 "android-misc.updates.mismatch\u{1e}" +
 "android-misc.updates.quarantined\u{1e}" +
 "android-misc.updates.ready\u{1e}" +
@@ -9250,6 +9257,9 @@ let en_packed : String =
 "Download failed: {status}\u{1e}" +
 "Download incomplete. Try again.\u{1e}" +
 "Installing {version}\u{1e}" +
+"Update not installed\u{1e}" +
+"Go to download\u{1e}" +
+"You can keep using this version. To get the new one, download it from our website and replace this app.\u{1e}" +
 "The downloaded update failed verification (it doesn't match the release). Try again later.\u{1e}" +
 "This version didn't start properly after it was last installed, so the app went back to the current version. Update again once the next version is out.\u{1e}" +
 "Restart to update to {version}\u{1e}" +
@@ -14919,6 +14929,9 @@ let ja_packed : String =
 "ダウンロードエラー：{status}\u{1e}" +
 "ダウンロードしたファイルが不完全です。もう一度お試しください。\u{1e}" +
 "{version} をインストール中\u{1e}" +
+"アップデートをインストールできませんでした\u{1e}" +
+"ダウンロードへ\u{1e}" +
+"今のバージョンはそのまま使えます。新しいバージョンを使うには、公式サイトからダウンロードして置き換えてください。\u{1e}" +
 "ダウンロードした更新の検証に失敗しました（リリースと一致しません）。しばらくしてからもう一度お試しください。\u{1e}" +
 "このバージョンは前回のインストール後に正常に起動できなかったため、現在のバージョンに戻しました。次のバージョンが公開されてから更新してください。\u{1e}" +
 "再起動して {version} にアップデート\u{1e}" +
@@ -20588,6 +20601,9 @@ let ko_packed : String =
 "다운로드 실패: {status}\u{1e}" +
 "다운로드한 파일이 불완전합니다. 다시 시도하세요.\u{1e}" +
 "{version} 설치 중\u{1e}" +
+"업데이트가 설치되지 않았습니다\u{1e}" +
+"다운로드하러 가기\u{1e}" +
+"지금 버전은 계속 쓸 수 있습니다. 새 버전을 쓰려면 공식 사이트에서 다운로드해 교체하세요.\u{1e}" +
 "다운로드한 업데이트의 검증에 실패했습니다(릴리스와 일치하지 않음). 잠시 후 다시 시도하세요.\u{1e}" +
 "이 버전은 지난번 설치 후 정상적으로 시작되지 않아 현재 버전으로 되돌렸습니다. 다음 버전이 나오면 다시 업데이트하세요.\u{1e}" +
 "재시작하여 {version} 버전으로 업데이트\u{1e}" +
@@ -26257,6 +26273,9 @@ let zh_packed : String =
 "下载返回 {status}\u{1e}" +
 "下载的文件不完整，请重试\u{1e}" +
 "正在安装 {version}\u{1e}" +
+"更新没装上\u{1e}" +
+"去下载\u{1e}" +
+"现在的版本可以继续用。想用新版，请到官网下载后替换。\u{1e}" +
 "下载的更新包校验失败（与发布的版本不一致），请稍后重试\u{1e}" +
 "这个版本上次安装后没能正常启动，已退回当前版本。等下一个版本发布后再更新\u{1e}" +
 "重启以更新到 {version}\u{1e}" +
@@ -31926,6 +31945,9 @@ let zh_tw_packed : String =
 "下載回傳 {status}\u{1e}" +
 "下載的檔案不完整，請重試\u{1e}" +
 "正在安裝 {version}\u{1e}" +
+"更新沒裝上\u{1e}" +
+"去下載\u{1e}" +
+"現在的版本可以繼續用。想用新版，請到官網下載後替換。\u{1e}" +
 "下載的更新包驗證失敗（與發布的版本不一致），請稍後重試\u{1e}" +
 "這個版本上次安裝後沒能正常啟動，已退回目前版本。等下一個版本發布後再更新\u{1e}" +
 "重新啟動以更新到 {version}\u{1e}" +
@@ -37214,6 +37236,20 @@ let update_how : signals::Computed[UpdateHow] = signals::computed(fn(_) {
     None => UpdateHow::{ phase: "idle", percent: -1, error: "", file: "", away: false }
   }
 }, same=fn(a, b) { a == b }, loc="src/sfbase/updates.mbt:530:49-547:2@stillfail")
+
+/// Whether the newer build known was left out by the host's updater (`update_left_out`), read once each time a build is
+/// known: what the updater writes while the app runs, the host says too (`update_how`'s failure).
+// monoid-process-global: worked out of the one update of the whole app
+let update_left_out_known : signals::Computed[Bool] = signals::computed(fn(_) {
+  match update.available.get() {
+    Some(v) =>
+    match update_left_out.v {
+      Some(left_out) => left_out(settings::number(Some(v), "versionCode").to_int(), this_version())
+      None => false
+    }
+    None => false
+  }
+}, same=fn(a, b) { a == b }, loc="src/sfbase/updates.pion@stillfail")
 
 // origin: updates.mbt:562:5:36:36
 pub let update_again_ms : Double = 60.0 * 60.0 * 1000.0

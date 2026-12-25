@@ -88,3 +88,19 @@ test "a build the host holds is not fetched by itself, is at the person's word, 
   if held != "" { panic("fetched while held: " + held) }
   if fetched.join(",") != "212.zip asked,213.zip,212.zip" { panic("fetched " + fetched.join(",")) }
 }
+
+///|
+test "the download by hand is this app's own channel's: the test channel is never sent to the released build" {
+  let cases = [
+    ("mac", false, "mac"), ("mac", true, "mac-beta"), ("mac/mbui", true, "mac-mbui"),
+    ("win-arm64", true, "win-arm64-beta"), ("win", false, "win"),
+  ]
+  for c in cases {
+    let (feed, beta, file) = c
+    let _t = ui::Tester::new(fn(_) { }, platform=0, env=[("STILLFAIL_UPDATE_FEED", feed), ("STILLFAIL_APP_CLOUD", "https://app.monoid.zone")])
+    set_test_channel(Some(beta))
+    let got = update_download_url()
+    set_test_channel(Option::None)
+    if got != "https://app.monoid.zone/releases/latest/" + file { panic(feed + (if beta { " beta" } else { "" }) + ": " + got) }
+  }
+}

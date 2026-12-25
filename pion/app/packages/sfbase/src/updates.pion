@@ -60,6 +60,7 @@ pub fn update_reset() -> Unit {
   update_version.v = 0
   stale_build.set(false)
   update_held.v = Option::None
+  update_left_out.v = Option::None
 }
 
 ///|
@@ -157,7 +158,7 @@ pub fn stale_build_action(src : Source) -> Unit {
     "feed" =>
     match update_now() {
       UpdateNow::Coming(_, _) | .Installing(_) => update_dialog(src)
-      .Ready(_, _) | .Allow(_) | .Offered(_, _) | UpdateNow::Failed(_, _) => update_go(src)
+      .Ready(_, _) | .Allow(_) | .Offered(_, _) | UpdateNow::Failed(_, _) | .LeftOut(_) => update_go(src)
       _ => {
         if update.checking.get() {
           update_dialog(src)
@@ -352,8 +353,8 @@ fn update_file_name(v : codec::Json) -> String {
 
 ///|
 /// The newer build `v` handed to the host to be downloaded and made ready (@ui.update_fetch): `now`, the person's word,
-/// at once on any network. Found by itself it waits out the host's hold (`update_held`), shown as offered meanwhile; each
-/// later check asks again.
+/// at once on any network. Found by itself it waits out the host's hold (`update_held`), shown as left out meanwhile
+/// (`UpdateNow::LeftOut`); each later check asks again.
 fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
   if !now && update_held.v is Some(held) && held(settings::number(Some(v), "versionCode").to_int()) {
     hostapi::log("update: \{settings::text(Some(v), "versionName")} did not open here; waiting before it is fetched again")
@@ -399,7 +400,8 @@ fn update_size(v : codec::Json) -> Double {
 /// How the newer build stands, one thing for all that show it: none known (nothing to say; or, the person's check,
 /// under way, none newer, why it could not ask), and for a newer build (`v`): offered (waiting for a network that is
 /// not metered: `waiting`; or not asked yet), coming (how far, 0 to 1, where the host says), ready (put in place by itself while
-/// the app is out of sight where `away`), the person's leave to install apps wanted, being put in place, failed (why).
+/// the app is out of sight where `away`), the person's leave to install apps wanted, being put in place, failed (why),
+/// left out: come, but the updater could not put it in this one's place, so the person gets it by hand.
 pub enum UpdateNow {
   Quiet
   Checking
@@ -411,6 +413,7 @@ pub enum UpdateNow {
   Allow(codec::Json)
   Installing(codec::Json)
   Failed(codec::Json, String)
+  LeftOut(codec::Json)
 }
 
 ///|
@@ -430,8 +433,9 @@ fn update_known() -> UpdateNow {
   match update.available.get() {
     Some(v) => {
       let how = update_how.get()
+      let known = fn() -> UpdateNow { if update_left_out_known.get() { .LeftOut(v) } else { .Offered(v, false) } }
       if how.file != update_file_name(v) {
-        return .Offered(v, false)
+        return known()
       }
       match how.phase {
         "downloading" | "retrying" =>
@@ -439,9 +443,10 @@ fn update_known() -> UpdateNow {
         "ready" => .Ready(v, how.away)
         "allow" => .Allow(v)
         "installing" => .Installing(v)
+        "failed" if update_left_out_error(how.error) => .LeftOut(v)
         "failed" => UpdateNow::Failed(v, update_error(how.error))
         "waiting" => .Offered(v, true)
-        _ => .Offered(v, false)
+        _ => known()
       }
     }
     Option::None =>
@@ -541,7 +546,7 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
     keys_given.v == start_keys &&
     (focus_now is Option::None || focus_now == start_focus.v)
     match update_now() {
-      .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
+      .Offered(v, _) | UpdateNow::Failed(v, _) | .LeftOut(v) => update_fetch_found(v, true)
       .Ready(v, _) | .Allow(v) =>
       if still_here {
         ui::update_apply(sf::t("android-misc.updates.updated", args=[("app", sf::product()), ("version", settings::text(Some(v), "versionName"))]))
@@ -578,12 +583,43 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
 /// install apps first where it is wanted. A newer one found meanwhile is the one downloaded. Where it could not ask
 /// within the interactive deadline while the person stays where they pressed, what is known is gone on with; if the
 /// check times out or the person moves on, the ready build is left for the next press or clean quit instead of forcing
-/// an unexpected restart.
+/// an unexpected restart. One left out is got by hand: its download opened (检查更新 tries it here again).
 pub fn update_go(src : Source) -> Unit {
   if update.checking.get() {
     return
   }
+  if update_known() is .LeftOut(_) {
+    if !ui::open_url(update_download_url()) {
+      toast_later(sf::t("android-misc.link.cantOpen"))
+    }
+    return
+  }
   update_go_inner(src)
+}
+
+///|
+/// Where the newest build of this app is downloaded by hand: the latest of the feed its own updates come from, so the
+/// test channel's app is never sent to the released one, which is older. (`cloud/src/releases.ts`'s FEEDS: `mac`,
+/// `mac-beta`, `mac-mbui`, each its installer.)
+pub fn update_download_url() -> String {
+  let feed = ui::env("STILLFAIL_UPDATE_FEED")
+  // (a feed that names its channel is that channel's own; else the app's, as the core asks it: `<feed>/beta`)
+  let app = if feed.contains("/") { feed.replace("/", "-") } else if is_test_channel() { feed + "-beta" } else { feed }
+  cloud_origin() + "/releases/latest/" + app
+}
+
+///|
+/// Whether `e`, a failure as the host says it, is of the updater that puts the build in this one's place (its helper not
+/// started, or refusing: "updater helper rejected handoff (status 1)"), not of the download.
+fn update_left_out_error(e : String) -> Bool {
+  e.contains("updater")
+}
+
+///|
+/// Why the updater did not put a build in place, as the host says it, for the reports alone ("" while none).
+pub fn update_left_out_why() -> String {
+  let how = update_how.get()
+  if how.phase == "failed" && update_left_out_error(how.error) { how.error } else { "" }
 }
 
 ///|
@@ -766,8 +802,9 @@ fn update_stands_of(now : UpdateNow, inline_note? : Bool) -> settings::VersionNo
     .Allow(_) => (sf::t("android-misc.updates.allow"), sf::t("android-misc.updates.allowWhy", args=[app]), false, None)
     .Installing(v) => (sf::t("android-misc.updates.installingVersion", args=version(v)), "", true, None)
     UpdateNow::Failed(v, why) => (sf::t("android-misc.updates.retry", args=version(v)), why, false, None)
+    .LeftOut(_) => (sf::t("android-misc.updates.leftOut"), sf::t("android-misc.updates.leftOutNote"), false, None)
   }
-  let newer = (match now { .Offered(_, _) | UpdateNow::Coming(_, _) | .Ready(_, _) | .Allow(_) | .Installing(_) | UpdateNow::Failed(_, _) => true, _ => false })
+  let newer = (match now { .Offered(_, _) | UpdateNow::Coming(_, _) | .Ready(_, _) | .Allow(_) | .Installing(_) | UpdateNow::Failed(_, _) | .LeftOut(_) => true, _ => false })
   settings::VersionNow::{ newer: newer, label: label, note: note, going: going, part: part, ready: update_ready_version(), asks: update_asks() }
 }
 
@@ -842,8 +879,12 @@ pub fn update_row_tapped(src : Source) -> Unit {
 
 ///|
 /// 检查更新 chosen in the menu bar (menu_bar.mbt), as the desktop app's checkFromMenu: the dialog over what is open,
-/// still.fail cloud asked now unless a newer build is known already.
+/// still.fail cloud asked now unless a newer build is known already; one left out is tried here again (update_go only
+/// opens its download), the dialog saying how it goes.
 pub fn update_from_menu(src : Source) -> Unit {
+  if !update.checking.get() && update_known() is .LeftOut(_) {
+    update_go_inner(src)
+  }
   update_dialog(src)
 }
 
@@ -892,6 +933,7 @@ fn update_dialog_words() -> (String, String) {
     UpdateNow::CouldNot(why) => (sf::t("desktop.update.checkFailed"), why)
     .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) =>
     (sf::t("desktop.update.available", args=[("version", settings::text(Some(v), "versionName"))]), current)
+    .LeftOut(_) => (sf::t("android-misc.updates.leftOut"), current)
   }
 }
 
@@ -962,7 +1004,7 @@ fn update_newer_node(v : view::View) -> Unit {
   let news = fn() -> Array[String] {
     let out : Array[String] = []
     match now() {
-      .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) =>
+      .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) | .LeftOut(v) =>
       { for n in settings::items(Some(v), "news") {
         if n is codec::Json::String(line) {
           out.push(line)
@@ -1027,7 +1069,7 @@ fn update_bar(parent : view::View, part : () -> Option[Double]) -> Unit {
 /// What the dialog's foot offers, in node `v` (its foot's), bound to how the update stands: 取消 while still.fail cloud
 /// is asked; 确定 where none is newer; 重试 where it could not ask; for a newer build 稍后 (关闭 once it comes by itself)
 /// and what is the person's to do: 下载 (offered), 重启更新 (turning while it comes or is put in place), the leave to
-/// install apps, 重试 (failed).
+/// install apps, 重试 (failed), 去下载 (left out).
 fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit {
   let now = fn() { update_dialog_now() }
   let going = fn() { (match now() { UpdateNow::Coming(_, _) | .Installing(_) => true, _ => false }) }
@@ -1049,6 +1091,7 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
         UpdateNow::CouldNot(_) | UpdateNow::Failed(_, _) => sf::t("common.retry")
         .Offered(_, _) => sf::t("desktop.update.download")
         .Allow(_) => sf::t("android-misc.updates.allow")
+        .LeftOut(_) => sf::t("android-misc.updates.leftOutGet")
         _ => sf::t("desktop.update.restart")
       }
     }, fn() {
@@ -1165,6 +1208,7 @@ pub fn update_as_row() -> Option[(String, Option[Option[Double]], String)] {
     }
     .Allow(_) => Some((said(), Option::None, sf::t("web-main.versions.update")))
     .Installing(_) => Some((said(), Option::None, ""))
+    .LeftOut(_) => Some((said(), Option::None, sf::t("android-misc.updates.leftOutGet")))
     _ if stale_build_now() =>
     match stale_build_kind() {
       "web" => Some((sf::t("web-main.staleBuild.web"), Option::None, sf::t("web-main.staleBuild.reloadPage")))
