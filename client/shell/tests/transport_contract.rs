@@ -22,7 +22,7 @@ extern "C" fn complete(
     has_bytes: u8,
 ) {
     // The native callback borrows each buffer until it returns.
-    let sender = unsafe { &*ctx.cast::<Sender<Answer>>() }.clone();
+    let sender = unsafe { &*ctx.cast::<Sender<Answer>>() };
     let data = |ptr, len| {
         if len == 0 {
             Vec::new()
@@ -41,7 +41,6 @@ extern "C" fn complete(
 
 struct Native {
     shell: *mut Shell,
-    sender: Option<Box<Sender<Answer>>>,
     answers: Receiver<Answer>,
     next_id: u64,
     dir: PathBuf,
@@ -55,18 +54,18 @@ impl Native {
         std::fs::create_dir(&dir).unwrap();
         let path = CString::new(dir.to_str().unwrap()).unwrap();
         let (sender, answers) = channel();
-        let mut sender = Box::new(sender);
+        // Never freed: `sf_shell_stop` does not wait for the shell's threads, and one may still be inside `complete` then.
+        let sender: &'static Sender<Answer> = Box::leak(Box::new(sender));
         let shell = unsafe {
             sf_shell_start(
                 path.as_ptr(),
                 complete,
-                (&mut *sender as *mut Sender<Answer>).cast(),
+                std::ptr::from_ref(sender).cast_mut().cast(),
             )
         };
         assert!(!shell.is_null());
         Self {
             shell,
-            sender: Some(sender),
             answers,
             next_id: 0,
             dir,
@@ -95,11 +94,7 @@ impl Native {
     fn answer(&mut self) -> Answer {
         match self.answers.recv_timeout(Duration::from_secs(5)) {
             Ok(answer) => answer,
-            Err(error) => {
-                // Shutdown runs in the background, so a late callback can still use this context.
-                std::mem::forget(self.sender.take());
-                panic!("missing shell answer: {error}");
-            }
+            Err(error) => panic!("missing shell answer: {error}"),
         }
     }
 

@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadAddon, type Connection, type Stream } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection, type Stream } from "../../../../station/test/support/mesh/endpoint.ts";
 import { freePort } from "../../../../station/test/free-port.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";

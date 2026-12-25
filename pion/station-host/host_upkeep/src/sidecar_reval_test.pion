@@ -484,7 +484,7 @@ test "sidecar_reval entries sidecar: unrelated commits keep hit across unbounded
   srt_cleanup(dir)
 }
 
-test "sidecar_reval entries sidecar: watched table writes, epoch bump, external sqlite write, stamp clear, tc bump, and non-autocommit init all fail closed" (w : World) {
+test "sidecar_reval entries sidecar: appends refresh, unrelated tables stay immune, epoch bumps and non-autocommit init fail closed" (w : World) {
   station_sys::set_world(w)
   let cases = [
     "insert", "update_text", "update_attachments", "delete",
@@ -530,7 +530,11 @@ test "sidecar_reval entries sidecar: watched table writes, epoch bump, external 
       }
     })
     srt_must(yields >= 2, mode + ": expected >=2 yields")
-    srt_must(status == "fallback:snapshot_changed", mode + ": expected fallback:snapshot_changed, got " + status)
+    // Only what changes rows the candidates already cover (an UPDATE of text, the epoch itself) falls back: appends,
+    // attachment changes, non-tail deletes and external or same-connection commits bring the candidates up, and writes
+    // to tables the candidates are not made of (threads, sessions) leave them as they are.
+    let want = if mode == "update_text" || mode == "epoch" { "fallback:snapshot_changed" } else { "hit" }
+    srt_must(status == want, mode + ": expected " + want + ", got " + status)
     srt_assert_unique_keys(got_keys, "entries " + mode)
     let (_, ref_keys, _) = srt_entries_run(db, dir, None, fid, ["message"], fn(_y, _s) { () })
     // insert/ext_entries add n=1201 past thread 1's original end=1200, so compare against n<=1200.

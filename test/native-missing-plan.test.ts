@@ -383,7 +383,7 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_WIN_READER",
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
-  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64", "updater:darwin-arm64"]);
+  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["cli:darwin-arm64", "updater:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
   for (const list of Object.values(BRANCH)) for (const a of list) assert.equal(pair(a.split(":")).join(":"), a);
   // One flag alone, parts alone, or neither: what missing took before.
@@ -2656,7 +2656,8 @@ exec "${process.execPath}" "$@"
   assert.match(queue.linux_matrix!, /win32-x64/);
   assert.match(queue.linux_matrix!, /station-pion:linux-arm64/);
   assert.match(queue.missing_mac_list!, /darwin-arm64/);
-  assert.match(queue.missing_mac_reader_list!, /pion-reader:darwin-arm64/);
+  assert.match(queue.missing_mac_reader_list!, /cli:darwin-arm64/);
+  assert.doesNotMatch(queue.missing_mac_reader_list!, /pion-reader:darwin-arm64/);
   assert.match(queue.linux_matrix!, /pion-reader:win32-x64/);
 
   // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no Apple jobs.
@@ -2670,7 +2671,7 @@ exec "${process.execPath}" "$@"
   assert.equal(macHostBranch.missing_mac_main_list, "");
   assert.equal(macHostBranch.linux_matrix, '{"include":[]}');
 
-  assert.equal(stationAndHost.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
+  assert.equal(stationAndHost.missing_mac_reader_list, "cli:darwin-arm64 updater:darwin-arm64");
 
   // 4. Branch with station_windows_test=true (and station=false): plans win32-x64 + win32-arm64 + win readers, never android-arm64.
   assert.ok(winTestBranch.linux_matrix!.includes("win32-x64") && winTestBranch.linux_matrix!.includes("win32-arm64"), winTestBranch.linux_matrix);
@@ -3300,10 +3301,17 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.deepEqual(sessOnly.missingCalls, []);
     assert.equal(sessOnly.out.natives_mac_reader, "ready");
 
-    // station=true still plans BRANCH_MAC_READER (including cli:darwin-arm64) in natives-mac-reader.
+    // station=true still plans BRANCH_MAC_READER (cli + updater, without retired pion-reader) in natives-mac-reader.
     const withStation = await runNatives("merge_group", { station: "true", station_host_macos: "true", station_host_macos_sessions: "true" });
     assert.equal(withStation.out.natives_mac_reader, "needed");
-    assert.equal(withStation.out.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
+    assert.equal(withStation.out.missing_mac_reader_list, "cli:darwin-arm64 updater:darwin-arm64");
+
+    // check_mac=true alone plans natives-mac (helper) without planning natives-mac-reader.
+    const checkMacOnly = await runNatives("merge_group", { check_mac: "true" });
+    assert.equal(checkMacOnly.out.natives_mac, "needed");
+    assert.equal(checkMacOnly.out.natives_mac_reader, "ready");
+    assert.equal(checkMacOnly.out.missing_mac_reader_list, "");
+    assert.ok(!checkMacOnly.out.branch_manifests!.split(" ").includes("natives-mac-reader"));
   });
 
   await runCases(cases);
@@ -3439,7 +3447,6 @@ test("every Windows build/test job guards Defender changes on github-hosted and 
     "pion-launcher.yml::windows-arm64",
     "pion-runner.yml::windows-arm64",
     "pipeline.yml::station-win-arm64",
-    "pipeline.yml::station-win-arm64-tests",
     "pipeline.yml::station-win-arm64-installer",
   ]);
   // Jobs where Windows x64 Defender exclusions + real-time disable were added with bounded non-blocking 12000ms pwsh.

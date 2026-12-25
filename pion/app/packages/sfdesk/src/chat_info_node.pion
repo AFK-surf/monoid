@@ -426,5 +426,5 @@ fn info_pull_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, pul
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   |> ignore
   sf::words_node(b, fn() { "#" + pull().unwrap_or(sfbase::chat_thing_empty()).number.to_string() }, fn() { info_end }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
-  sfpages::web_peek_node(b, src, r.station, url, title, side=.Left, peek=fn() { pull().unwrap_or(sfbase::chat_thing_empty()).peek })
+  sfpages::web_peek_node(b, src, sfbase::chat_live_station(src, r), url, title, side=.Left)
 }

@@ -107,7 +107,7 @@ fn vault_box_moves(was : Array[(String, base_codec::Json)], now : Array[(String,
   out
 }
 
-/// `n` certificates met of the same time as another held, and not put over it: nothing written, so no bytes.
+/// `n` certificates met of the same time as another held, both signed as they say, and not put over it: nothing written, so no bytes.
 fn ClientCore::note_vault_box_ties(self : ClientCore, n : Int) -> Unit {
   if n > 0 && self.db.write_stats { bump_vault_field(self.vault.field_writes, "boxes:same_at_kept", n, 0L) }
 }

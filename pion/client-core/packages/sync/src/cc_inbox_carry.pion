@@ -106,6 +106,90 @@ fn InboxCarries::clear(self : InboxCarries) -> Unit {
   self.yielding.clear()
 }
 
+fn inbox_station_key(st : String) -> String {
+  choose_scope_of(st) + "/" + present::choose_station_id(st)
+}
+
+/// Remove carry state and read slots for matching station keys; returns whether other stations still wait for slots.
+fn ClientCore::inbox_drop_carry_keys(self : ClientCore, matches : (String) -> Bool) -> Bool {
+  for k in self.inbox_carries.peers.keys() {
+    if matches(k) { self.inbox_carries.peers.remove(k) }
+  }
+  for k in self.inbox_carry_wanted.keys() {
+    if matches(k) { self.inbox_carry_wanted.remove(k) }
+  }
+  for k in self.inbox_carry_settled.keys() {
+    if matches(k) { self.inbox_carry_settled.remove(k) }
+  }
+  self.inbox_carries.slots.forget_where(matches)
+  self.inbox_carries.slots.waiting.length() > 0
+}
+
+/// Pure in-memory purge of a dropped workspace's inbox carry, memo, and snooze-wake state (`purge_workspace_memory`).
+/// Any slot pump or remaining-workspace wake re-arm runs on the next turn so the drop path performs zero SQLite I/O.
+fn ClientCore::inbox_drop_workspace(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  let ws_prefix = ws + "/"
+  let drop_keys : Map[String, Bool] = Map::new()
+  for st in stations {
+    if st.length() == 0 { continue }
+    drop_keys.set(st, true)
+    drop_keys.set(inbox_station_key(st), true)
+    if ws.length() > 0 {
+      drop_keys.set(ws_prefix + present::choose_station_id(st), true)
+    }
+  }
+  let matches = fn(k : String) -> Bool {
+    (ws.length() > 0 && k.starts_with(ws_prefix)) || drop_keys.contains(k)
+  }
+  let pump = self.inbox_drop_carry_keys(matches)
+  self.inbox_carries.own = None
+  self.inbox_carries.moved = None
+  match self.inbox_carries.brought_of {
+    Some((w, _, _)) if w == ws => {
+      self.inbox_carries.brought_of = None
+      self.inbox_carries.brought.clear()
+    }
+    _ => ()
+  }
+  self.inbox_memo_drop_workspace(ws)
+  let had_wake = self.inbox_wake_at.is_some()
+  if had_wake {
+    self.inbox_wake_gen += 1L
+    self.inbox_wake_at = None
+  }
+  if pump || had_wake {
+    let epoch = self.account_epoch
+    let _ = self.rt.fork_quiet_named("inbox-drop-resume", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if self.account_epoch == epoch && !self.db.is_closed() {
+        if pump { self.inbox_carry_pump() }
+        if had_wake { self.inbox_arm_wake() }
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  }
+}
+
+/// Release carry state and read slots for stations removed from a workspace roster (`forget_station_memory`).
+fn ClientCore::inbox_drop_stations(self : ClientCore, stations : Array[String]) -> Unit {
+  let drop_keys : Map[String, Bool] = Map::new()
+  for st in stations {
+    if st.length() == 0 { continue }
+    drop_keys.set(st, true)
+    drop_keys.set(inbox_station_key(st), true)
+  }
+  if drop_keys.length() == 0 { return }
+  let pump = self.inbox_drop_carry_keys(fn(k : String) -> Bool { drop_keys.contains(k) })
+  if pump {
+    let epoch = self.account_epoch
+    let _ = self.rt.fork_quiet_named("inbox-drop-resume", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if self.account_epoch == epoch && !self.db.is_closed() {
+        self.inbox_carry_pump()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  }
+}
+
 /// What was worked out for a station holding `there` while `now` is held here. The digest is the station's own word, so
 /// the state is compared too: by reference where stations were sent the same.
 fn InboxCarries::brought_to(self : InboxCarries, ws : String, sub : String, now : InboxState, there : InboxState, digest : String, now_ms : Int64) -> Option[InboxBrought] {

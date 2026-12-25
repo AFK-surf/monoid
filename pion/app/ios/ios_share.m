@@ -195,12 +195,8 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
           dispatch_group_leave(g);
         }];
       } else {
-        // a file: the provider's own copy of it, by the type it says first (a picture as the library keeps it, a
-        // PDF, any document)
-        NSString *type = p.registeredTypeIdentifiers.firstObject ?: UTTypeData.identifier;
-        UTType *t = [UTType typeWithIdentifier:type];
-        NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
-        [p loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *e) {
+        mb_share_load_file(p, ^(NSURL *url, UTType *t, NSError *e) {
+          NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
           if (!url) {
             NSLog(@"share: a file not given: %@", e);
             missed(otherwise);
@@ -230,7 +226,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
             }
           }
           dispatch_group_leave(g);
-        }];
+        });
       }
     }
   }

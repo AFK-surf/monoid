@@ -4,6 +4,7 @@
 // - Relay entries synced on startup, cleared when `ours` disabled, restored when `ours` re-enabled.
 
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 import "station_mesh"
 import "station_sys"
@@ -134,7 +135,7 @@ test "parity(keep-relays): ProbeWatch/RelayRanker corroboration, exponential coo
       let url = pl.net.relay_sample.probe_url
       probed.push(url)
       let (err, json) = reply_for(url)
-      let handled = pl.relay_sample_done(host_shim::ShellDone::{ id: id, error: err, json: json, bytes: None }, now)
+      let handled = pl.relay_sample_done(host_shim::ShellDone::{ id: id, error: err, json: json, bytes: None }, now, Some(w))
       debug_assert(handled, "probe completion handled by Plane")
     }
     probed
@@ -165,11 +166,19 @@ test "parity(keep-relays): ProbeWatch/RelayRanker corroboration, exponential coo
     debug_assert(ps.length() == 3, "three relays corroborate failure each tick")
   }
   debug_assert(p.net.relay_sample.recover_count == 0, "no recovery during 2-minute startup grace")
-  p.inbox.set_restart_front_fd(42)
+  let (rf_write, rf_read) = match host_runtime::socketpair() {
+    Ok(pair) => pair
+    Err(e) => panic("socketpair failed: " + e)
+  }
+  p.inbox.set_restart_front_fd(rf_write)
   p.relay_watch_check(120000L, WR_SECS, rank_fast_b, seq_ok)
   let _ = run_probes(p, 120000L, all_fail)
+  tcp_close(w, rf_write)
+  let rf_msg = tcp_read(w, rf_read, 64)
+  tcp_close(w, rf_read)
   debug_assert(p.net.relay_sample.recover_count == 1, "recovered at 2 min")
   debug_assert(p.net.relay_sample.restart_front_requested == 1, "Recover requested real launcher restartFront on front-backed Plane")
+  debug_assert(rf_msg == "{\"restartFront\":true}\n", "Recover wrote restartFront JSON to launcher control fd, got: " + rf_msg)
   let kept1 = load_relay_recover_file(recover_path)
   match kept1 {
     Some(st) => debug_assert(st.last_recover_at == 120000L && st.cooldown_ms == 600000L, "persisted 10 min cooldown at 2 min")

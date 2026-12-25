@@ -269,20 +269,40 @@ test("the queue runs affected Linux suites and platform checks on the combined t
   const outputs = { station: "true", api: "true", bundle: "true", check_base: "true", check_linux: "true",
     station_tests: "true", check_rust: "true", win_installer_test: "true", station_win_arm64_tests: "true",
     station_host_sessions: "true", pion_scale: "true", side_core: "true" };
-  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
+  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-installer", "mac-build"]) {
     assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
     assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
   }
   assert.equal(
-    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "true", station_win_arm64_tests: "false" } }),
-    false,
-    "station-win-arm64-tests skipped when only station=true and station_win_arm64_tests=false",
+    evalJob("station-win-arm64", {}, { ...queue, outputs: { station: "true", station_win_arm64_tests: "false" } }),
+    true,
+    "station-win-arm64 runs bundle/lifecycle when station=true and station_win_arm64_tests=false",
   );
   assert.equal(
-    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "false", station_win_arm64_tests: "true" } }),
+    evalJob("station-win-arm64", {}, { ...queue, outputs: { station: "false", station_windows_test: "false", station_win_arm64_tests: "true" } }),
     true,
-    "station-win-arm64-tests runs in merge_group when station_win_arm64_tests=true",
+    "station-win-arm64 runs in merge_group when only station_win_arm64_tests=true",
   );
+  {
+    const armSteps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-win-arm64"]!.steps!;
+    const bundleStep = armSteps.find((s) => s.name === "The release laid out for win32-arm64")!;
+    const programsStep = armSteps.find((s) => s.name === "Programs and Pion station lifecycle on Windows on ARM64")!;
+    const launcherStep = armSteps.find((s) => s.name === "The release's station run by its launcher, as installed")!;
+    const testsStep = armSteps.find((s) => s.name === "Agents' runners and terminals on Windows on ARM64")!;
+    assert.ok(bundleStep && programsStep && launcherStep && testsStep, "station-win-arm64 holds bundle, lifecycle, launcher, and arm64 tests");
+    const evalPlanStep = (cond: string, planOutputs: Record<string, string>) =>
+      truthy(evaluate(cond, {
+        needs: [],
+        cancelled: false,
+        lookup: (k) => k.startsWith("needs.plan.outputs.") ? (planOutputs[k.slice("needs.plan.outputs.".length)] ?? "") : "",
+      }).value);
+    for (const s of [bundleStep, programsStep, launcherStep]) {
+      assert.equal(evalPlanStep(String(s.if), { station: "false", station_windows_test: "false", station_win_arm64_tests: "true" }), false, `${s.name} skipped when only station_win_arm64_tests=true`);
+      assert.equal(evalPlanStep(String(s.if), { station: "true", station_windows_test: "false", station_win_arm64_tests: "false" }), true, `${s.name} runs when station=true`);
+    }
+    assert.equal(evalPlanStep(String(testsStep.if), { station: "true", station_win_arm64_tests: "false" }), false, "arm64 tests step skipped when station_win_arm64_tests=false");
+    assert.equal(evalPlanStep(String(testsStep.if), { station: "false", station_win_arm64_tests: "true" }), true, "arm64 tests step runs when station_win_arm64_tests=true");
+  }
   assert.equal(
     evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "true", win_installer_test: "false" } }),
     false,
@@ -387,6 +407,17 @@ test("Mac station reuse: only the queue bundle that needs the host waits for it"
   assert.match(producer, /continue-on-error: \$\{\{ needs.plan.outputs.mac_bundle_from_host != 'true' \}\}/);
   assert.match(jobBlock(pipeline, bundle), /steps: \*mac-bundle-steps/);
   assert.match(jobBlock(pipeline, "mac-build"), /run: bash scripts\/mq-mac-station-pion\.sh bundle/);
+  for (const job of ["mac-build", bundle]) {
+    const block = jobBlock(pipeline, job);
+    assert.match(block, /runs-on: \$\{\{ needs\.plan\.outputs\.mac_build_macos == 'true' && 'macos-15' \|\| 'ubuntu-24\.04' \}\}/, job);
+    assert.doesNotMatch(block, /needs\.natives-mac-reader\.result == 'success'/, job);
+  }
+  const checkMac = jobBlock(pipeline, "check-mac");
+  assert.deepEqual(needsOf(checkMac), ["plan", "natives-mac"]);
+  assert.doesNotMatch(checkMac, /natives-mac-reader/);
+  for (const reader of ["failure", "cancelled"] as const) {
+    assert.equal(evalJob("check-mac", { "natives-mac-reader": reader }, { ...queue, outputs: { check_mac: "true" } }), true);
+  }
 });
 
 test("main's half-hourly runs skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
@@ -595,6 +626,141 @@ for (const mac of [true, false]) test(`pipeline: ${mac ? "the Mac" : "Linux"}'s 
     assert.equal(kept(true, 60, line({}), line({})), "keep_reach=false", "guards without filtered_out");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pipeline: station-host-macos leaves a snapshot only from a queue run's first attempt, and takes the nearest", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos"]!.steps!;
+  const at = (name: string) => { const i = steps.findIndex((s) => s.name === name); assert.ok(i >= 0, name); return i; };
+  const uploadName = "Keep the station-host-macos reach snapshot for later runs (merge_group)";
+  const upload = steps[at(uploadName)]!;
+  const wants = String(upload.if).split(" && ");
+  for (const want of ["github.event_name == 'merge_group'", "steps.test.outcome == 'success'", "steps.test.outputs.keep_reach == 'true'",
+    "steps.queue-reach.outputs.name != ''", "github.run_attempt == 1"]) assert.ok(wants.includes(want), want);
+  assert.doesNotMatch(String(upload.if), /\|\|/);
+  // What a run off main leaves is an artifact of one day, never a cache.
+  const given = (upload as { with?: Record<string, unknown> }).with!;
+  assert.equal(upload.uses, "actions/upload-artifact@v7");
+  assert.equal(Number(given["retention-days"]), 1);
+  assert.equal(String(given.name), "${{ steps.queue-reach.outputs.name }}");
+  assert.equal(String(given.path), "${{ runner.temp }}/station-host-macos-reach.json");
+  assert.deepEqual(steps.filter((s) => /^actions\/cache(\/save)?@/.test(String(s.uses)) && !String(s.if).includes("github.ref == 'refs/heads/main'")), []);
+
+  const taking = steps[at("Say what the tests are made with, and start taking the merge queue's snapshot")]!;
+  assert.equal(taking.id, "queue-reach");
+  assert.equal(taking.if, "runner.environment != 'self-hosted'");
+  const testAt = at("Run macOS non-sessions host unit tests");
+  const order = [at("Resolve host compiler and reach key"), steps.indexOf(taking), testAt, at(uploadName)];
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "the name needs the compiler; the tests need the snapshot");
+  const run = String(steps[testAt]!.run);
+  const chooses = /\n(ext_now=\n[\s\S]*?\nfi\n)source /.exec(run)?.[1];
+  assert.ok(chooses, "the part that chooses a snapshot");
+  const keeps = /\n(keep=true\n[\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
+  assert.ok(keeps, "the part that says whether the snapshot is kept");
+  assert.ok(run.indexOf(keeps) > run.indexOf('missing JSON summary line (host_plugins)'), "asked once the guard passed too");
+  const budget = String(steps[at("Check station-host-macos reach save budget (main / workflow_dispatch)")]!.run);
+  assert.match(budget, /printf '%s\\n' "\$GITHUB_SHA" > "\$reach_dir\/commit"/, "main's snapshot says its commit, or the queue's is taken over a nearer one");
+
+  const dir = mkdtempSync(join(tmpdir(), "hm-reach-"));
+  const bin = join(dir, "..", `${basename(dir)}-bin`);
+  const root = new URL("..", import.meta.url);
+  const bash = (script: string, env: Record<string, string>) => {
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\n${script}`], { cwd: root, encoding: "utf8", env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, ...env } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout;
+  };
+  try {
+    const [near, far] = ["a".repeat(40), "b".repeat(40)];
+    const main = join(dir, "main");
+    const put = (files: Record<string, string>) => { for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text); };
+    const chosen = (event: string, files: Record<string, string>, more: Record<string, string> = {}) => {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(main, { recursive: true });
+      put({ "queue-reach.pid": "", "queue-reach.log": "", "station-host-macos-ext-now": "now\n", ...files });
+      const said = bash(`reach_in=${main}/reach.json ext_in=${main}/ext.sha256 reach_out=${dir}/out.json ext_out=${dir}/ext\n` +
+        `${chooses}\nprintf 'ARGS %s\\n' "$use_aff \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_REF: "refs/heads/x", GITHUB_RUN_ATTEMPT: "1", RUNNER_ENVIRONMENT: "github-hosted", ...more });
+      return /^ARGS (.*)$/m.exec(said)![1]!.replaceAll(dir, "").trim();
+    };
+    const mains = { "main/reach.json": "{}", "main/ext.sha256": "now\n", "main/commit": `${near}\n` };
+    const queues = { "queue-reach.json": "{}", "queue-reach.commits": `${near}\n${far}\n` };
+    const fromMain = "1 --affected-from /main/reach.json", fromQueue = "1 --affected-from /queue-reach.json";
+    // Only a queue run writes one: a pull request's would go nowhere.
+    for (const [event, write] of [["pull_request", ""], ["merge_group", " --write-reach /out.json"]] as const) {
+      assert.equal(chosen(event, {}), `0${write}`);
+      assert.equal(chosen(event, mains), fromMain + write);
+      assert.equal(chosen(event, queues), fromQueue + write);
+      assert.equal(chosen(event, { ...mains, "main/commit": far, ...queues }), fromQueue + write);
+      assert.equal(chosen(event, { ...mains, ...queues }), fromMain + write);
+      // (main's was made with other files: it is no baseline, however near)
+      for (const ext of ["other\n", ""]) {
+        assert.equal(chosen(event, { ...mains, "main/ext.sha256": ext }), `0${write}`);
+        assert.equal(chosen(event, { ...mains, "main/ext.sha256": ext, ...queues }), fromQueue + write);
+      }
+      // The commits alone never stand for a snapshot.
+      assert.equal(chosen(event, { "queue-reach.commits": `${near}\n` }), `0${write}`);
+      // A run attempted again takes none of the queue's (its step starts no `take`) and leaves none; main's still stands.
+      assert.equal(chosen(event, mains, { GITHUB_RUN_ATTEMPT: "2" }), fromMain);
+      assert.equal(chosen(event, {}, { GITHUB_RUN_ATTEMPT: "2" }), "0");
+    }
+    // A run by hand tests everything, whatever snapshot is there; only main's hosted one writes main's.
+    const hand = (more: Record<string, string>) => chosen("workflow_dispatch", { ...mains, ...queues }, more);
+    assert.equal(hand({ GITHUB_REF: "refs/heads/main" }), "0 --write-reach /out.json");
+    assert.equal(hand({}), "0");
+    assert.equal(hand({ GITHUB_REF: "refs/heads/main", RUNNER_ENVIRONMENT: "self-hosted" }), "0");
+
+    // The name says all it was made with: one part changed alone, and it is another.
+    mkdirSync(bin);
+    const parts: Record<string, string> = { uname: "arm64", sw_vers: "27.0", plutil: "27A1", xcrun: "26A1", node: "v24", runner: "r1" };
+    const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+    const step = (more: Record<string, string> = {}, change: Record<string, string> = {}, fails = "", file = "scripts/station-bundle.sh") => {
+      const said = { ...parts, ...change };
+      const says = (part: string) => part === fails ? "exit 1" : `echo ${said[part]}`;
+      for (const part of ["sw_vers", "plutil", "xcrun"]) stub(part, says(part));
+      stub("xcode-select", "echo /X/Contents/Developer");
+      stub("uname", `case "$*" in -s) echo Darwin ;; *) ${says("uname")} ;; esac`);
+      stub("node", `case "$*" in -v) ${says("node")} ;; "scripts/native.ts key runner darwin-arm64") ${says("runner")} ;; *) exit 9 ;; esac`);
+      stub("perl", `echo "$*" > ${dir}/taken`);
+      stub("find", `cat ${dir}/files`);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir);
+      put({ files: `${file}\0`, output: "" });
+      const r = spawnSync("bash", ["-c", `${String(taking.run)}\nwait`], { cwd: root, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir,
+        GITHUB_OUTPUT: join(dir, "output"), GITHUB_EVENT_NAME: "merge_group", GITHUB_RUN_ATTEMPT: "1", REACH_PREFIX: "prefix", ...more } });
+      const name = /^name=(.*)$/m.exec(readFileSync(join(dir, "output"), "utf8"))?.[1];
+      return { status: r.status, name, taken: existsSync(join(dir, "taken")) ? readFileSync(join(dir, "taken"), "utf8") : "" };
+    };
+    const now = step();
+    assert.equal(now.status, 0);
+    assert.match(now.name!, /^station-host-macos-reach-darwin-arm64-[0-9a-f]{64}$/);
+    assert.ok(now.taken.includes(`ci_core_reach.py take ${dir}/queue-reach.json ${now.name}\n`), now.taken);
+    assert.equal(step().name, now.name);
+    for (const part of Object.keys(parts)) {
+      assert.notEqual(step({}, { [part]: "other" }).name, now.name, part);
+      const failed = step({}, {}, part);
+      assert.notEqual(failed.status, 0, `${part} cannot be read`);
+      assert.equal(failed.name, undefined, part);
+    }
+    assert.notEqual(step({ REACH_PREFIX: "another compiler or shell" }).name, now.name);
+    assert.notEqual(step({}, {}, "", "scripts/station-host-macos-cleanup.sh").name, now.name, "another fixture");
+    assert.ok(step({ GITHUB_EVENT_NAME: "pull_request" }).taken);
+    for (const more of [{ GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_EVENT_NAME: "workflow_dispatch" }]) assert.deepEqual(step(more), { ...now, taken: "" });
+
+    // (`deps_skipped`: the packages these depend on, tested elsewhere)
+    const line = (more: object) => `${JSON.stringify({ ok: true, total: 1, passed: 1, failed: 0, deps_skipped: 105, tests: [{ name: "a", ok: true }], ...more })}\n`;
+    const guard = (more: object = {}) => line({ deps_skipped: 0, filtered_out: 157, ...more });
+    const kept = ({ first = line({}), guards = "", left = 60, snapshot = JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{}] }) } = {}) => {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir);
+      put({ "out.json": snapshot, "hm.out": first, output: "", ...guards ? { "guards.out": guards } : {} });
+      bash(`reach_out=${dir}/out.json hm_out=${dir}/hm.out guards_out=${dir}/guards.out JOB_END=$(( $(date +%s) + ${left} ))\n${keeps}`, { GITHUB_OUTPUT: join(dir, "output") });
+      return readFileSync(join(dir, "output"), "utf8").trim();
+    };
+    assert.equal(kept(), "keep_reach=true");
+    assert.equal(kept({ guards: guard() }), "keep_reach=true");
+    for (const no of [{ snapshot: "" }, { snapshot: "{}" }, { left: 3 }, { first: line({ isolated_reruns: 1 }) }, { first: line({ filtered_out: 1 }) },
+      { guards: guard({ isolated_reruns: 1 }) }, { guards: line({ deps_skipped: 0 }) }]) assert.equal(kept(no), "keep_reach=false", JSON.stringify(no));
+  } finally {
+    for (const d of [dir, bin]) rmSync(d, { recursive: true, force: true });
   }
 });
 
@@ -889,7 +1055,7 @@ test("the clients wait for no native build, and check-linux for its own", () => 
 
 test("jobs independent of Wasm restore only their platform's receipts", () => {
   for (const job of ["check-base", "check-station", "check-station-pr", "check-side-core", "station-host-sessions",
-    "ui-windows", "station-win-arm64", "station-win-arm64-tests"]) {
+    "ui-windows", "station-win-arm64"]) {
     const target = job === "ui-windows" ? "win32-x64" : job.startsWith("station-win") ? "win32-arm64" : "linux-x64";
     const expected = job === "station-host-sessions"
       ? `with: { targets: ${target}, exclude-parts: 'pion-reader,station-pion', manifests:`
@@ -2936,7 +3102,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             }
           }
           if (workflow === ".github/workflows/pipeline.yml" &&
-              ["check-station", "check-station-pr", "station-win-arm64", "station-win-arm64-tests", "mac-build"].includes(job)) {
+              ["check-station", "check-station-pr", "station-win-arm64", "mac-build"].includes(job)) {
             assert.equal(cone, false, job);
             assert.equal(typeof paths, "string", job);
             selectedFiles = selected(String(paths));
@@ -2965,8 +3131,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 "pion/station-main/packages/", "pion/rules/packages/", "client/i18n/catalog/", "scripts/station-slice.sh",
                 ".github/workflows/pion-station-main.yml", "pion/app/scripts/check-hygiene.sh",
                 "pion/app/native/station_uninstall.h", "pion/app/native/station_uninstall_test.c"]) visit(file);
-            } else if (job === "station-win-arm64-tests") {
-              for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
             } else {
               for (const file of ["station/src/main.ts", "station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
               if (job === "mac-build") {
@@ -2974,7 +3138,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 visit("scripts/mq-mac-station-pion.sh");
                 visit("scripts/ci_mq_native_artifact.py");
                 visit("station/test/station-bundle-builders.test.ts");
-              } else visit("pion/station-host/tests/windows_lifecycle.mjs");
+              } else {
+                visit("pion/station-host/tests/windows_lifecycle.mjs");
+                for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
+              }
             }
           }
           if (workflow === ".github/workflows/pipeline.yml" && typeof paths === "string" &&

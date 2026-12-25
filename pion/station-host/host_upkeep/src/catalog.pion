@@ -130,12 +130,7 @@ fn Catalog::write_page(self : Catalog, magic : String, data : Bytes) -> Result[S
   let hash = crypto::sha256_hex(body)
   let path = self.path(hash)
   if let Some(keys) = self.unpublished { keys.push(path) }
-  match self.sink.kind {
-    station_replica::ReplicaSinkKind::CloudBroker => {
-      let _ = catalog_s3((self.sink.put_immutable)(path,body))?
-    }
-    station_replica::ReplicaSinkKind::ByoS3 => ca_s3_put(self.client,path,body)?
-  }
+  let _ = catalog_s3((self.sink.put_control)(path, body))?
   Ok(hash)
 }
 
@@ -684,21 +679,43 @@ fn Catalog::discard_unpublished(self : Catalog) -> Result[Unit,String] {
 // `publish`: given the step that publishes, all uploaded by then, it runs it with what must follow it at once. What this
 // commit retired is deleted after that, so a deletion that fails or is cut short takes nothing from it.
 fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone], now : Int64 = -1L, before_publish : Option[() -> Result[Unit,String]] = None,
-  publish : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(step) { step() }) -> Result[Unit,String] {
+  publish : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(step) { step() },
+  archive_releases : Option[ArchiveReleaseCheck] = None,
+  prewritten : Option[Map[String, PrewrittenLeaf]] = None,
+  on_adopt_prewritten : (String) -> Unit = fn(_ : String) -> Unit {}) -> Result[Unit,String] {
   let a = match self.access { Some(v) => v; None => return Err(catalog_bad) }
   let state = match self.state { Some(v) => v; None => return Err(catalog_bad) }
   if self.closed { return Err(catalog_bad) }
   (a.check)()?
-  self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() })?
+  self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() }, archive_releases=archive_releases)?
   for k in self.allocated.keys() { if !self.live_object(k) { return Err(catalog_bad) } }
   self.closed = true
   self.delete_retired(state,self.previous)?
   let mut root = state.root
   if self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0 {
     for p in self.dirty.keys() {
-      match self.pages.get(p) { Some(id) => self.retired.set(self.path(id),true); None => () }
+      let cur_id = self.pages.get(p)
+      match cur_id { Some(id) => self.retired.set(self.path(id),true); None => () }
       self.remove_page(p)
-      match self.loaded.get(p) { Some(rows) => self.split_page(p,rows)?; None => return Err(catalog_bad) }
+      match self.loaded.get(p) {
+        Some(rows) => {
+          let adopted = match prewritten {
+            Some(map) => match map.get(p) {
+              Some(pw) if pw.base_page_id == cur_id && (rows.length() == 0 || pw.children.length() > 0) &&
+              catalog_rows_digest(rows) == pw.rows_sha256 => {
+                let _ = self.loaded.remove(p)
+                for child in pw.children { self.set_page(child.0, child.1) }
+                for path in pw.paths { on_adopt_prewritten(path) }
+                true
+              }
+              _ => false
+            }
+            None => false
+          }
+          if !adopted { self.split_page(p,rows)? }
+        }
+        None => return Err(catalog_bad)
+      }
     }
     match root { Some(id) => self.retired.set(self.path(id),true); None => () }
     let rows : Map[String,String] = Map::new()

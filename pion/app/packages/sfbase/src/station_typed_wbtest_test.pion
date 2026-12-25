@@ -86,13 +86,24 @@ test "station_part_view_of matches core_bus across all 6 parts and leaves unknow
   ]
   for c in cases {
     let (part, raw) = c
-    guard core_bus::typed_station_part_from_base(part, stt_parse_base(raw)) is Some(from_core) else { panic("core " + part) }
-    guard station_part_view_of(part, Some(stt_parse_app(raw))) is Some(from_json) else { panic("json " + part) }
-    if !core_bus::typed_station_part_same(from_core, from_json) { panic("parity " + part) }
+    let base = stt_parse_base(raw)
+    let from_core = match part {
+      "archiving" => match core_bus::archiving_of(base) { Some(a) => core_bus::TypedStationPart::Archiving(a); Option::None => panic("core " + part) }
+      "profiles" => core_bus::TypedStationPart::Profiles(core_bus::profiles_of(base))
+      "machineLogins" => core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(base))
+      "logins" => core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(base))
+      "updates" => core_bus::TypedStationPart::Updates(core_bus::software_versions_of(base))
+      "copies" => match core_bus::copies_of(base) { Some(cp) => core_bus::TypedStationPart::Copies(cp); Option::None => panic("core " + part) }
+      _ => panic("unknown " + part)
+    }
+    let (vname, vtext) = core_bus::view_text(core_bus::TypedView::StationPart(from_core))
+    if vname != "stationPart " + part { panic("view_text name " + part) }
+    guard station_part_view_of(part, Some(stt_parse_app(vtext))) is Some(from_json) else { panic("json " + part) }
+    if from_core != from_json { panic("parity " + part) }
     if part == "copies" {
-      guard from_json.part is core_bus::TypedStationPart::Copies(c) && c.backup is Some(cb) && cb.s3.length() == 2 else { panic("copies s3") }
-      if cb.include_transcripts is Some(_) || cb.s3[0].force_path_style is Some(_) || cb.s3[0].include_transcripts is Some(_) { panic("copies omitted must stay None") }
-      if cb.s3[1].force_path_style != Some(false) || cb.s3[1].include_transcripts != Some(false) { panic("copies explicit false") }
+      guard from_json is core_bus::TypedStationPart::Copies(c) && c.backup is Some(cb) && cb.s3.length() == 2 else { panic("copies s3") }
+      if cb.include_transcripts is Some(_) || cb.s3.items[0].force_path_style is Some(_) || cb.s3.items[0].include_transcripts is Some(_) { panic("copies omitted must stay None") }
+      if cb.s3.items[1].force_path_style != Some(false) || cb.s3.items[1].include_transcripts != Some(false) { panic("copies explicit false") }
     }
     let old_lookup = chats_typed_lookup.v
     let head = if part == "archiving" || part == "copies" { codec::Json::Object(collections::ordered_map_new()) } else { codec::Json::Array([]) }
@@ -116,7 +127,7 @@ test "a station saying its accounts' states empty is not one that says none of t
 ///|
 test "a stripped sign-in is found by its id, the profile it made with it, and never dropped once it made one" {
   let raw = "[{\"id\":\"l1\",\"runtime\":\"claude\",\"job\":{\"profile\":\"p1\",\"state\":\"waiting\",\"url\":\"https://example.com/l\",\"startedAt\":1,\"expiresAt\":2}},{\"id\":\"l2\",\"created\":\"p2\"},{\"id\":\"l3\",\"error\":\"no\"}]"
-  guard core_bus::typed_station_part_from_base("logins", stt_parse_base(raw)) is Some(part) else { panic("logins") }
+  guard core_bus::view_read("stationPart logins", raw) is Some(core_bus::TypedView::StationPart(part)) else { panic("logins") }
   let head : codec::Json = codec::Json::Array([])
   let was = chats_typed_lookup.v
   chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::StationPart(part)) } else { Option::None } }
@@ -157,13 +168,16 @@ test "an allowance's windows that do not say what is left are left out, as core_
   let part = "[{\"id\": \"p\", \"quota\": " + quota + "}]"
   let own = profiles_from_json(stt_parse_app(part))
   if marks(collections::opt_map(own[0].quota, quota_shown_of)) != "W" { panic("a station's profiles") }
-  if !(core_bus::typed_station_part_from_base("profiles", stt_parse_base(part)) is Some(v) && Some(v) == station_part_from_json("profiles", stt_parse_app(part))) { panic("a station's profiles read otherwise") }
+  let v = core_bus::TypedStationPart::Profiles(core_bus::profiles_of(stt_parse_base(part)))
+  let (_, vtext) = core_bus::view_text(core_bus::TypedView::StationPart(v))
+  if station_part_view_of("profiles", Some(stt_parse_app(vtext))) != Some(v) { panic("a station's profiles read otherwise") }
 }
 
 test "a station's own account keeps what was last read of an allowance that cannot be read now" {
   let part = "[{\"id\": \"p\", \"quota\": {\"state\": \"unavailable\", \"windows\": [], \"last\": {\"ago\": \"12 min ago\", \"windows\": [{\"mark\": \"5H\", \"left\": 62, \"level\": \"ok\"}, {\"mark\": \"W\", \"left\": 30, \"level\": \"ok\"}]}}}]"
-  guard core_bus::typed_station_part_from_base("profiles", stt_parse_base(part)) is Some(v) else { panic("its profiles") }
-  if Some(v) != station_part_from_json("profiles", stt_parse_app(part)) { panic("read otherwise as JSON") }
+  let v = core_bus::TypedStationPart::Profiles(core_bus::profiles_of(stt_parse_base(part)))
+  let (_, vtext) = core_bus::view_text(core_bus::TypedView::StationPart(v))
+  if station_part_view_of("profiles", Some(stt_parse_app(vtext))) != Some(v) { panic("read otherwise as JSON") }
   let q = collections::opt_map(profiles_from_json(stt_parse_app(part))[0].quota, quota_shown_of)
   guard q is Some(x) && x.last is Some(l) else { panic("its last reading") }
   if l.ago != "12 min ago" || collections::arr_map(l.windows.to_array(), fn(w) { w.mark }) != ["5H", "W"] { panic("as said: " + l.ago) }

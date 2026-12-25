@@ -53,6 +53,42 @@ test "a trial seen gone is committed by the receipt it left for this attempt and
   debug_assert(exited_trial_receipt("{not json", 451L, "nonce-451-2", 31337L).is_none(), "a torn file is refused")
 }
 
+test "launch-slot recovers the last trial's receipt after its watcher stopped" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "slot-recovery-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    debug_assert(updater_sys::mkdir_p(dir), "create state directory")
+    for build in [450L, 451L] {
+      let exe = slot_exe_path(root, build, "app")
+      debug_assert(updater_sys::mkdir_p(parent_dir(exe)), "create slot")
+      debug_assert(updater_sys::symlink("/usr/bin/true", exe), "install inert app")
+    }
+
+    // commit-health wrote health.json while the launcher held the lock. Both are now gone.
+    let base = initial_state(450L, now_unix=1L)
+    let staged = mark_staged(base, 451L, join_path(root, "releases/451"), 2L).unwrap_or(base)
+    let first = enter_trial(staged, "first", 3L).unwrap_or(staged)
+    let last = match next_trial_attempt(first, "second", "first start failed", 4L) {
+      TrialDecision::Retry(s) => set_trial_pid(s, 2147483647L) // Above the Linux and macOS PID ranges.
+      TrialDecision::Rollback(_) => panic("expected a second attempt")
+    }
+    let receipt = updater::HealthReceipt::{ build: 451L, pid: last.trial_pid, nonce: "second", recorded_at: 5L }
+    debug_assert(save_state(dir, last) && save_lkg(dir, 450L), "save interrupted trial")
+    debug_assert(write_text(health_path(dir), health_to_json_string(receipt)), "save receipt")
+
+    let rc = cmd_launch_slot(["--root", root, "--exe", "app"])
+    let after = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing trial result")
+    }
+    let lkg = load_lkg(dir)
+    let _ = updater_sys::rm_rf(root)
+    debug_assert(rc == 0, "slot launched")
+    debug_assert(after.phase == updater::UpdatePhase::Committed && after.current_build == 451L, state_to_json_string(after))
+    debug_assert(!is_bad_build(after, 451L) && lkg == Some(451L), "keep 451 as the last known good build")
+  }
+}
+
 test "station-plan defaults, installer inputs and invalid options" {
   debug_assert(version_line().contains("station-plan") && usage_line().contains("station-plan"), "advertise command")
   let opts = match station_plan_args(["--origin", "https://example.com/", "--platform", "linux-x64"], "env-key", "C:/Temp") {

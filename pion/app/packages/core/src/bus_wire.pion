@@ -612,18 +612,6 @@ fn typed_prune(most : Int) -> Unit {
   typed_heads.extend(rest)
 }
 
-/// Whether typed view `view` is of a sensitive topic (`linkRooms`, `vaultUses`, `vaultItems`, `stationPart` `machineLogins`/`logins`,
-/// `handover`):
-/// never kept past what holds it.
-fn typed_view_sensitive(view : core_bus::TypedView) -> Bool {
-  match view {
-    core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::VaultItems(_) => true
-    core_bus::TypedView::Handover(_) => true
-    core_bus::TypedView::StationPart(sp) => core_bus::typed_station_part_is_sensitive(sp)
-    _ => false
-  }
-}
-
 /// Whether typed view `view` holds unsanitized kept-stripped fields (`station` `machineLogins`/`profiles[].login`,
 /// `stationPart` `profiles[].login`): dropped as soon as no live subscription or `parsed_left` holds its head.
 fn typed_view_unsanitized(view : core_bus::TypedView) -> Bool {
@@ -634,10 +622,10 @@ fn typed_view_unsanitized(view : core_bus::TypedView) -> Bool {
   }
 }
 
-/// Whether typed view entry `e` is sensitive or unsanitized and nothing holds its value: no subscription, nor the
-/// message left parsed for its frame (`parsed_left`).
+/// Whether typed view entry `e` is sensitive (`core_bus::view_is_sensitive`) or unsanitized and nothing holds its
+/// value: no subscription, nor the message left parsed for its frame (`parsed_left`).
 fn typed_sensitive_loose(e : (codec::Json, core_bus::TypedView, Option[ChatSizes])) -> Bool {
-  (typed_view_sensitive(e.1) || typed_view_unsanitized(e.1)) && !client.holds_value(e.0) &&
+  (core_bus::view_is_sensitive(e.1) || typed_view_unsanitized(e.1)) && !client.holds_value(e.0) &&
   !(parsed_left.v is Some((_, codec::Json::Object(m), _)) && collections::ordered_map_get_mapkey(m, "value") is Some(v) && physical_equal(v, e.0))
 }
 
@@ -804,12 +792,8 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
       m.set("id", bus_int64(id))
       let (head, sizes) = match view {
         core_bus::TypedView::Chats(snap) => (bus_json_sized(snap.head, n), None)
-        // (a job's output: its lines found by it, sfbase's job_output_of)
-        core_bus::TypedView::JobLog(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::Fleet(_) | core_bus::TypedView::StationUpdates(_) | core_bus::TypedView::Presets(_) | core_bus::TypedView::Preset(_) | core_bus::TypedView::OtherPresets(_) | core_bus::TypedView::StationNet(_) | core_bus::TypedView::StationDiag(_) | core_bus::TypedView::Hub(_) | core_bus::TypedView::Doing(_) | core_bus::TypedView::Downloads(_) | core_bus::TypedView::ConnectFlow(_) | core_bus::TypedView::ProfileFlow(_) | core_bus::TypedView::SlackTokens(_) | core_bus::TypedView::AgentEnvForm(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) | core_bus::TypedView::Notices(_) | core_bus::TypedView::Archive(_) | core_bus::TypedView::Changelog(_) | core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultItems(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::Drive(_) | core_bus::TypedView::Handover(_) => (view_mark(), None)
+        core_bus::TypedView::JobLog(_) | core_bus::TypedView::ChatThings(_) | core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::Fleet(_) | core_bus::TypedView::StationUpdates(_) | core_bus::TypedView::Presets(_) | core_bus::TypedView::Preset(_) | core_bus::TypedView::OtherPresets(_) | core_bus::TypedView::StationNet(_) | core_bus::TypedView::StationDiag(_) | core_bus::TypedView::Hub(_) | core_bus::TypedView::Doing(_) | core_bus::TypedView::Downloads(_) | core_bus::TypedView::ConnectFlow(_) | core_bus::TypedView::ProfileFlow(_) | core_bus::TypedView::SlackTokens(_) | core_bus::TypedView::AgentEnvForm(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) | core_bus::TypedView::Notices(_) | core_bus::TypedView::Archive(_) | core_bus::TypedView::Changelog(_) | core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultItems(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::Drive(_) | core_bus::TypedView::Handover(_) | core_bus::TypedView::StationPart(_) => (view_mark(), None)
         core_bus::TypedView::Station(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::StationPart(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::ChatThings(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Search(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::ChatSearch(snap) => (bus_json_sized(snap.head, n), None)
         // (a chat's letters: each read into JSON only as it shows, sfbase's LetterChat::letter_at)

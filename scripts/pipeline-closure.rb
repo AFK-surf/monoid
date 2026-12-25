@@ -1,12 +1,11 @@
-# Whether .github/workflows/pipeline.yml runs check-station and check-station-pr alike at two commits (scripts/plan.sh):
+# Whether .github/workflows/pipeline.yml runs the jobs given alike at two commits (scripts/plan.sh's pipeline_differs):
 # those jobs, every job they need, at any depth, and all the file says for every job. Prints `same` and exits 0
-# only then. Anything it cannot read or tell exits 1, and the plan runs the tests.
-#   ruby scripts/pipeline-closure.rb BASE HEAD
+# only then. Anything it cannot read or tell exits 1, and the plan runs the jobs.
+#   ruby scripts/pipeline-closure.rb BASE HEAD JOB...
 require "open3"
 require "psych"
 
 FILE = ".github/workflows/pipeline.yml"
-ROOTS = %w[check-station check-station-pr].freeze
 # Not these: the workflow's name, and the jobs, compared one by one.
 APART = %w[name jobs].freeze
 
@@ -41,7 +40,7 @@ def names(needs)
   end
 end
 
-def closure(commit)
+def closure(commit, roots)
   text, status = Open3.capture2("git", "show", "#{commit}:#{FILE}")
   raise "no #{FILE} at #{commit}" unless status.success?
   documents = Psych.parse_stream(text).children
@@ -49,7 +48,7 @@ def closure(commit)
   top = fields(tree(documents[0].root, {}))
   jobs = fields(top.fetch("jobs"))
   reached = {}
-  queue = ROOTS.dup
+  queue = roots.dup
   while (name = queue.shift)
     next if reached.key?(name)
     reached[name] = jobs.fetch(name)
@@ -60,8 +59,9 @@ def closure(commit)
 end
 
 begin
-  raise "usage: pipeline-closure.rb BASE HEAD" unless ARGV.size == 2
-  exit 1 unless closure(ARGV[0]) == closure(ARGV[1])
+  base, head, *roots = ARGV
+  raise "usage: pipeline-closure.rb BASE HEAD JOB..." if roots.empty?
+  exit 1 unless closure(base, roots) == closure(head, roots)
   puts "same"
 rescue StandardError => e
   warn "pipeline-closure.rb: #{e.message}"

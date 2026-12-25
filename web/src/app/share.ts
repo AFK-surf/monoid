@@ -3,6 +3,7 @@
 // small window of its own). The app takes it as it takes what Android shares (sfapp/share.mbt, its host's
 // `shared_in`): its share sheet lists where it can go. In the extension's window the app is over another (`over`, as
 // Android's OverActivity): only the sheet is drawn, and the chat picked opens in the browser's still.fail tab.
+import { isAppLinkPath, STAY_IN_WEB_PARAM } from "./link-handoff.ts";
 
 /// What is shared: what the core is given (the link, or the text, or the text with the link after it when they are
 /// apart), `title` what the app gave as its subject.
@@ -104,6 +105,12 @@ export function takeShare(post: (channel: string, json: string) => void, wrapOpe
   (globalThis as { __mbshare?: ShareHook }).__mbshare = hook;
   if (shared?.popup) {
     post("system", JSON.stringify({ over: true }));
-    wrapOpen((url) => (openFromPopup(shared, new URL(url, location.origin).href), true));
+    wrapOpen((url) => {
+      const target = new URL(url, location.origin);
+      // The draft is in this browser. A fresh tab or the popup's fallback must not hand it off to the desktop app.
+      if (target.origin === location.origin && isAppLinkPath(target.pathname)) target.searchParams.set(STAY_IN_WEB_PARAM, "1");
+      openFromPopup(shared, target.href);
+      return true;
+    });
   }
 }

@@ -1575,3 +1575,100 @@ test "usage: the made-up values are whole ones" {
     }
   }
 }
+
+///|
+test "usage: filtered detail error clearing during body.show exit transition does not panic" {
+  usage_reset()
+  let unfiltered = usage_week([[80.0, 2.0], [1.0, 20.0], [0.0, 15.0], [4.0, 3.0], [3.0, 2.0], [2.0, 1.0], [1.0, 0.0]])
+  let filtered = usage_week([[2.0], [20.0], [15.0], [3.0], [2.0], [1.0], [0.0]])
+  let detail_failed : signals::Signal[Bool] = signals::signal(true)
+  let make_src = fn(base : sfbase::Source) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "usage" {
+        if params.get("day") is Some(_) || params.get("only") is Some(_) {
+          if detail_failed.get() {
+            sfbase::Topic::{ value: Option::None, error: Some(settings::obj([("message", settings::str("timeout"))])), version: 1 }
+          } else {
+            sfbase::Topic::{ value: Some(filtered), error: Option::None, version: 2 }
+          }
+        } else {
+          sfbase::Topic::{ value: Some(unfiltered), error: Option::None, version: 1 }
+        }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    } }
+  }
+
+  // 1) Inside view::answering(), a layout query (laid_size -> Tree::pull -> bindings_due_run)
+  // evaluates words_node's text closure with error() == None before body.show settles.
+  let probe : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  me_stint.set(0)
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::account_pages_over(make_src(sffixture::fixture("settings")))
+  sfbase::app.nav.push(sfbase::Page::Settings)
+  sfbase::app.nav.push(sfbase::Page::Setting(.Usage))
+  let tp = ui::Tester::new(fn(_c) { }, w=1280.0, h=1600.0, platform=0, loc="src/sfpages/usage_wbtest_test.pion:1600:12-1600:64@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    probe.v = Some(root)
+    setting_made(root, src, .Usage, fn() { 1280.0 })
+    sf::presented_nodes(root, loc="src/sfpages/usage_wbtest_test.pion:1605:5-1605:30@stillfail")
+  }, around=fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  })
+  usage_pick.day.set("2026-10-18")
+  tp.draw()
+  tp.run_for(ui::move_most_ms)
+  if !collections::arr_any(tp.drawn_words_found(), fn(d) { d.3.contains("timeout") }) {
+    panic("expected filtered detail error text 'timeout' before answering recovery")
+  }
+  view::answering(fn() {
+    detail_failed.set(false)
+    match probe.v {
+      Some(v) => v.laid_size() |> ignore
+      Option::None => ()
+    }
+  })
+  tp.frame()
+  tp.run_for(ui::move_most_ms)
+  if collections::arr_any(tp.drawn_words_found(), fn(d) { d.3.contains("timeout") }) {
+    panic("expected filtered detail error to clear after answering recovery")
+  }
+  let tp_faults = tp.audit()
+  if !(tp_faults == []) {
+    panic("expected zero layout faults after answering recovery, got: " + tp_faults.join("; "))
+  }
+  tp.dispose()
+
+  // 2) Full setting_tester recovery flow across body.show exit transition.
+  usage_reset()
+  detail_failed.set(true)
+  let t = setting_tester(.Usage, 1280.0, platform=0, h=1600.0, over=make_src)
+  usage_pick.day.set("2026-10-18")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let has_timeout = fn() { collections::arr_any(t.drawn_words_found(), fn(d) { d.3.contains("timeout") }) }
+  if !has_timeout() {
+    panic("expected filtered detail error text 'timeout'")
+  }
+  detail_failed.set(false)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if has_timeout() {
+    panic("expected filtered detail error to clear after recovery")
+  }
+  let faults = t.audit()
+  if !(faults == []) {
+    panic("expected zero layout faults after recovery, got: " + faults.join("; "))
+  }
+}

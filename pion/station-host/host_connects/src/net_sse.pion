@@ -58,7 +58,7 @@ pub fn http_request_mcp_sse_cancel(
   )
   let status = ptr_read_i32(st_ptr, 0L)
   let out_len = ptr_read_i32(len_ptr, 0L)
-  let head = cstr_to_string(head_ptr)
+  let head = cstr_to_string_cap(head_ptr, head_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(head_ptr)

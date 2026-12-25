@@ -33,7 +33,10 @@ fn Slice1Router::first_view(self : Slice1Router, sub : ActiveSub, now : core_bus
 /// What `sub`, let go of, was told last, kept to be asked with again: its token, none where it was told nothing.
 fn Slice1Router::keep_sent(self : Slice1Router, sub : ActiveSub, ag : Int64, vg : Int64) -> Option[String] {
   match (sub.last_view, sub.last_value) {
-    (Some(v), _) => Some(self.kept.remember_view(sub.topic, v, ag, vg))
+    (Some(v), _) => {
+      let tok = self.kept.remember_view(sub.topic, v, ag, vg)
+      if tok == "" { None } else { Some(tok) }
+    }
     (None, Some(v)) => Some(self.kept.remember(sub.topic, v, ag, vg, sub.kept_token))
     (None, None) => None
   }
@@ -42,6 +45,16 @@ fn Slice1Router::keep_sent(self : Slice1Router, sub : ActiveSub, ag : Int64, vg 
 /// Whether `sub` was told a value it holds still.
 fn ActiveSub::holds(self : ActiveSub) -> Bool {
   self.last_value.is_some() || self.last_view.is_some()
+}
+
+/// Normalize keyed, off-bus `CoreEvent::View` for topics with a `KeyedSpec` into `CoreEvent::Value`
+/// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff_keyed` + `CoreEvent::Delta`.
+fn Slice1Router::wire_view(self : Slice1Router, sub : ActiveSub, ev : CoreEvent) -> CoreEvent {
+  match ev {
+    CoreEvent::View(vid, now) if sub.keyed && !self.is_typed_whole(sub) && spec_for_topic(sub.topic.name).is_some() =>
+    CoreEvent::Value(vid, parse_json_or_str(core_bus::view_text(now).1), None)
+    other => other
+  }
 }
 
 /// `view` as the text of subscription `id`'s frame: `{id, value, view, …}`, its topic (`view`) after it, so the app finds

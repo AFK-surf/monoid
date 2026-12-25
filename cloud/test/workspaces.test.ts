@@ -619,6 +619,7 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
       "invitations_by_email",
       "invitations_by_workspace",
       "feedback_by_station",
+      "feedback_by_chat_workspace",
     ]) {
       assert.ok(indexes.has(name), `missing index ${name}`);
     }
@@ -628,6 +629,7 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
       ["invitations_by_email", "SELECT id FROM invitations WHERE email = 'a@b.c' AND expires_at > 100 ORDER BY expires_at"],
       ["invitations_by_workspace", "SELECT COUNT(*) AS n FROM invitations WHERE workspace = 'w1' AND expires_at > 100"],
       ["feedback_by_station", "SELECT id FROM feedback WHERE station = 's1' AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed' ORDER BY number"],
+      ["feedback_by_chat_workspace", "SELECT f.id FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace = f.chat_workspace WHERE f.chat_workspace = 'w1' AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team') ORDER BY f.number DESC LIMIT 200"],
     ] as const;
     for (const [index, query] of plans) {
       const detail = (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all() as { detail: string }[]).map((r) => r.detail).join(" | ");
@@ -677,6 +679,37 @@ test("initSchema notes the station identities and whole-station beginnings from 
     initSchema(db, migrations);
     assert.deepEqual(sqlite.prepare("SELECT station, at FROM enrolled_stations ORDER BY station").all().map((r: any) => [r.station, r.at]), [["r1", 30], ["s1", 10]]);
     assert.deepEqual(sqlite.prepare("SELECT sub, first_station_at FROM users ORDER BY sub").all().map((r: any) => [r.sub, r.first_station_at]), [["bob", 99], ["carol", null], ["dave", null]], "noted once; a rig is no beginning");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("initSchema adds and backfills feedback.chat_workspace once on legacy feedback tables", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const ws1 = "01J9AAAAAAAAAAAAAAAAAAAAAA";
+    const ws2 = "01J9BBBBBBBBBBBBBBBBBBBBBB";
+    // Legacy feedback table without chat_workspace column.
+    sqlite.exec(`
+      CREATE TABLE feedback (id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE, key TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL, station TEXT, workspace TEXT, account TEXT, title TEXT NOT NULL, body TEXT NOT NULL, area TEXT NOT NULL, reporter TEXT NOT NULL DEFAULT '', context TEXT, logs TEXT, status TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at) VALUES
+        ('f1', 1, 'k1', 'stable', 's1', 's1', '${ws1}', NULL, 't1', 'b1', 'station', '', '${JSON.stringify({ session: "c1", workspace: ws1 })}', NULL, 'new', 1, 1),
+        ('f2', 2, 'k2', 'stable', 's1', 's1', '${ws1}', NULL, 't2', 'b2', 'station', '', '${JSON.stringify({ session: "c2", link: `https://app.still.fail/o/${ws2}/s1/c2` })}', NULL, 'new', 2, 2),
+        ('f3', 3, 'k3', 'stable', 's1', 's1', '${ws1}', NULL, 't3', 'b3', 'station', '', '{"session":"c3","workspace":"truncated', NULL, 'new', 3, 3),
+        ('f4', 4, 'k4', 'stable', 's1', 's1', '${ws1}', NULL, 't4', 'b4', 'station', '', '{"session":"c4","workspace":""}', NULL, 'new', 4, 4),
+        ('f5', 5, 'k5', 'stable', 'u1', NULL, NULL, 'u1', 't5', 'b5', 'web', '', NULL, NULL, 'new', 5, 5);
+    `);
+    const db = directoryDb(sqlite);
+    const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
+    initSchema(db, migrations);
+    // Running initSchema again is a no-op once recorded in migrations.
+    sqlite.exec("UPDATE feedback SET chat_workspace = 'manual-override' WHERE id = 'f1'");
+    initSchema(db, migrations);
+
+    assert.deepEqual(
+      sqlite.prepare("SELECT id, chat_workspace FROM feedback ORDER BY number").all().map((r: any) => [r.id, r.chat_workspace]),
+      [["f1", "manual-override"], ["f2", ws2], ["f3", null], ["f4", null], ["f5", null]],
+    );
   } finally {
     sqlite.close();
   }

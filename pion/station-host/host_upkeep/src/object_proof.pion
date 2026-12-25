@@ -16,9 +16,13 @@ fn proof_valid(p : station_replica::S3Write) -> Bool {
   true
 }
 
+fn encode_proof(p : station_replica::S3Write) -> String {
+  p.size.to_string()+" "+p.sha256+" "+p.etag.unwrap_or("-")
+}
+
 fn Catalog::uploaded(self : Catalog, path : String, p : station_replica::S3Write) -> Result[Unit,String] {
   if !self.allocated.contains(path) || !proof_valid(p) { return Err(catalog_bad) }
-  self.set("p:"+path,Some(p.size.to_string()+" "+p.sha256+" "+p.etag.unwrap_or("-")))?
+  self.set("p:"+path,Some(encode_proof(p)))?
   let _ = self.allocated.remove(path)
   Ok(())
 }

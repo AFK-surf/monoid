@@ -1,0 +1,176 @@
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+test "db_path fast path: handover pending flag, swapped gated builder, dot and symlink lookups" (w : World) {
+  station_sys::set_world(w)
+  let stamp = host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/pion_db_path_fp_" + stamp
+  let real_dir = root + "/real"
+  let other_dir = root + "/other"
+  let link_dir = root + "/link"
+  let link2_dir = root + "/link2"
+  debug_assert(station_sys::mkdir_p(real_dir), "mkdir real_dir")
+  debug_assert(station_sys::mkdir_p(other_dir), "mkdir other_dir")
+  debug_assert(station_sys::symlink(real_dir, link_dir, is_dir=true), "symlink link_dir -> real_dir")
+  debug_assert(station_sys::symlink(real_dir, link2_dir, is_dir=true), "symlink link2_dir -> real_dir")
+
+  let real_db = real_dir + "/stillfail.db"
+  let other_db = other_dir + "/stillfail.db"
+  let dot_db = real_dir + "/./stillfail.db"
+  let link_db = link_dir + "/stillfail.db"
+  let link2_db = link2_dir + "/stillfail.db"
+  let db = match sql_db::Db::create(real_db) { Ok(d) => d; Err(e) => panic("create real_db: " + e.message) }
+  let canon_db = canonical_db_path(real_db)
+  let stop = host_runtime::CancelToken::new()
+
+  // Empty slot fast path.
+  set_active_read_index_builder(None)
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 0, "empty slot clears pending flag")
+  debug_assert(active_read_index_builder_for("").is_none(), "empty path returns None")
+  debug_assert(active_read_index_builder_for(real_db).is_none(), "empty slot returns None")
+  release_active_read_index_handover(real_db)
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 0, "release on empty slot stays 0")
+
+  // Install gated builder via symlink raw path.
+  let b1 = ReadIndexBuilder::new(link_db, stop, handover_open=false)
+  debug_assert(b1.raw_db_path == link_db, "builder keeps raw_db_path")
+  debug_assert(b1.db_path == canon_db, "builder stores canonical db_path")
+  set_active_read_index_builder(Some(b1))
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 1, "gated builder sets pending flag")
+
+  // Lookup equivalence across raw, canonical, dot, symlink, unrelated, and empty paths.
+  debug_assert(active_read_index_builder_for("").is_none(), "empty lookup returns None")
+  debug_assert(active_read_index_builder_for(other_db).is_none(), "unrelated lookup returns None")
+  debug_assert(
+    match active_read_index_builder_for(link_db) { Some(b) => b.instance_id == b1.instance_id; None => false },
+    "raw symlink path matches b1",
+  )
+  debug_assert(
+    match active_read_index_builder_for(canon_db) { Some(b) => b.instance_id == b1.instance_id; None => false },
+    "canonical path matches b1",
+  )
+  debug_assert(
+    match active_read_index_builder_for(dot_db) { Some(b) => b.instance_id == b1.instance_id; None => false },
+    "dot path matches b1",
+  )
+  debug_assert(
+    match active_read_index_builder_for(link2_db) { Some(b) => b.instance_id == b1.instance_id; None => false },
+    "second symlink matches b1",
+  )
+
+  // Wrong path must neither open gate nor clear pending flag.
+  release_active_read_index_handover(other_db)
+  debug_assert(b1.handover_open.load() == 0, "wrong path keeps b1 gated")
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 1, "wrong path keeps pending flag")
+
+  // Release via dot path opens gate and clears pending flag.
+  release_active_read_index_handover(dot_db)
+  debug_assert(b1.handover_open.load() == 1, "dot path releases b1 gate")
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 0, "dot path release clears pending flag")
+
+  // Fast path after release leaves state unchanged.
+  release_active_read_index_handover(link_db)
+  release_active_read_index_handover(other_db)
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 0, "repeated release stays 0")
+
+  // Swap in a fresh gated builder: pending must flip back to 1 and block again.
+  let b2 = ReadIndexBuilder::new(real_db, stop, handover_open=false)
+  set_active_read_index_builder(Some(b2))
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 1, "swapped gated builder re-arms pending flag")
+
+  // Stale b1 release_handover and clear_active_if_self must not disturb b2 or clear pending flag.
+  b1.release_handover()
+  b1.clear_active_if_self()
+  debug_assert(b2.handover_open.load() == 0, "stale b1 release does not open b2")
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 1, "stale b1 release/clear keeps pending flag for b2")
+  debug_assert(
+    match active_read_index_builder() { Some(b) => b.instance_id == b2.instance_id; None => false },
+    "stale b1 clear_active_if_self keeps b2 in slot",
+  )
+
+  // Release b2 via symlink path.
+  release_active_read_index_handover(link2_db)
+  debug_assert(b2.handover_open.load() == 1, "symlink release opens b2")
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 0, "symlink release clears pending flag")
+
+  // Direct handover_open write followed by release_active_read_index_handover self-heals pending flag.
+  let b3 = ReadIndexBuilder::new(real_db, stop, handover_open=false)
+  set_active_read_index_builder(Some(b3))
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 1, "b3 arms pending flag")
+  b3.handover_open.store(1)
+  release_active_read_index_handover(canon_db)
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 0, "release self-heals pending flag when already open")
+
+  // Installing an already-open builder clears pending flag.
+  let b3_gated = ReadIndexBuilder::new(real_db, stop, handover_open=false)
+  let b_open = ReadIndexBuilder::new(real_db, stop, handover_open=true)
+  set_active_read_index_builder(Some(b3_gated))
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 1, "gated builder re-arms pending flag")
+  set_active_read_index_builder(Some(b_open))
+  debug_assert(READ_INDEX_HANDOVER_PENDING.load() == 0, "open builder keeps pending flag 0")
+
+  // clear_active_read_index_builder matches raw, canonical, dot, and symlink paths and clears pending flag.
+  let b4 = ReadIndexBuilder::new(link_db, stop, handover_open=false)
+  set_active_read_index_builder(Some(b4))
+  clear_active_read_index_builder(other_db)
+  debug_assert(active_read_index_builder().is_some() && READ_INDEX_HANDOVER_PENDING.load() == 1, "unrelated clear keeps b4")
+  clear_active_read_index_builder(link_db)
+  debug_assert(active_read_index_builder().is_none() && READ_INDEX_HANDOVER_PENDING.load() == 0, "raw path clears b4")
+
+  set_active_read_index_builder(Some(b4))
+  clear_active_read_index_builder(canon_db)
+  debug_assert(active_read_index_builder().is_none() && READ_INDEX_HANDOVER_PENDING.load() == 0, "canonical path clears b4")
+
+  set_active_read_index_builder(Some(b4))
+  clear_active_read_index_builder(dot_db)
+  debug_assert(active_read_index_builder().is_none() && READ_INDEX_HANDOVER_PENDING.load() == 0, "dot path clears b4")
+
+  set_active_read_index_builder(Some(b4))
+  clear_active_read_index_builder(link2_db)
+  debug_assert(active_read_index_builder().is_none() && READ_INDEX_HANDOVER_PENDING.load() == 0, "second symlink clears b4")
+
+  // LegacyEditsCoordinator raw_db_path/db_path lookup and clear equivalence.
+  set_active_legacy_edits_coordinator(None)
+  debug_assert(active_legacy_edits_coordinator(real_db).is_none(), "empty legacy slot returns None")
+  let c1 = LegacyEditsCoordinator::new(link_db, stop)
+  debug_assert(c1.raw_db_path == link_db, "legacy coord keeps raw_db_path")
+  debug_assert(c1.db_path == canon_db, "legacy coord stores canonical db_path")
+  set_active_legacy_edits_coordinator(Some(c1))
+  debug_assert(active_legacy_edits_coordinator("").is_none(), "legacy empty path returns None")
+  debug_assert(active_legacy_edits_coordinator(other_db).is_none(), "legacy unrelated path returns None")
+  debug_assert(active_legacy_edits_coordinator(link_db).is_some(), "legacy raw symlink matches")
+  debug_assert(active_legacy_edits_coordinator(canon_db).is_some(), "legacy canonical path matches")
+  debug_assert(active_legacy_edits_coordinator(dot_db).is_some(), "legacy dot path matches")
+  debug_assert(active_legacy_edits_coordinator(link2_db).is_some(), "legacy second symlink matches")
+
+  clear_active_legacy_edits_coordinator(other_db)
+  debug_assert(has_active_legacy_edits_coordinator(), "legacy unrelated clear keeps coord")
+  clear_active_legacy_edits_coordinator(link_db)
+  debug_assert(!has_active_legacy_edits_coordinator(), "legacy raw path clears coord")
+
+  set_active_legacy_edits_coordinator(Some(c1))
+  clear_active_legacy_edits_coordinator(canon_db)
+  debug_assert(!has_active_legacy_edits_coordinator(), "legacy canonical path clears coord")
+
+  set_active_legacy_edits_coordinator(Some(c1))
+  clear_active_legacy_edits_coordinator(dot_db)
+  debug_assert(!has_active_legacy_edits_coordinator(), "legacy dot path clears coord")
+
+  set_active_legacy_edits_coordinator(Some(c1))
+  clear_active_legacy_edits_coordinator(link2_db)
+  debug_assert(!has_active_legacy_edits_coordinator(), "legacy second symlink clears coord")
+
+  set_active_read_index_builder(None)
+  set_active_legacy_edits_coordinator(None)
+  db.close()
+  let _ = station_sys::unlink(real_db)
+  let _ = station_sys::unlink(real_db + "-wal")
+  let _ = station_sys::unlink(real_db + "-shm")
+  let _ = station_sys::unlink(link_dir)
+  let _ = station_sys::unlink(link2_dir)
+  let _ = station_sys::rmdir(real_dir)
+  let _ = station_sys::rmdir(other_dir)
+  let _ = station_sys::rmdir(root)
+}

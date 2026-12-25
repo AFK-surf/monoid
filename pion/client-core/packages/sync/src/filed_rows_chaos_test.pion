@@ -422,7 +422,8 @@ fn FcSide::drained(self : FcSide) -> String {
 let FC_STATS : Array[Int] = [0, 0, 0, 0, 0, 0]
 
 /// The way a list has to be made as the account stands: `index` where its folders' columns cannot be gone by, `filter`
-/// under one, else `narrow`; `none` where no chat is in a folder there is, `other` where the list has no folders (`unclassified`).
+/// under a record filter (`unread`, `tag`, `project`), else `narrow` (column filters `mine`, `hidden`, `watching`
+/// included); `none` where no chat is in a folder there is, `other` where the list has no folders (`unclassified`).
 fn FcSide::path(self : FcSide, filter : String) -> String {
   if filter == "unclassified" { return "other" }
   let ws = [pa_station(0), pa_station(1), pa_station(2)]
@@ -432,7 +433,8 @@ fn FcSide::path(self : FcSide, filter : String) -> String {
     sql::SqlResult::Ok(rows) => { for r in rows { if live_folder(doc, r.folder) { filed += 1 } } }
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  if filed == 0 { "none" } else if self.core.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.core.db) { "index" } else if filter != "" { "filter" } else { "narrow" }
+  let record_filter = filter == "unread" || filter == "tag" || filter == "project"
+  if filed == 0 { "none" } else if self.core.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.core.db) { "index" } else if record_filter { "filter" } else { "narrow" }
 }
 
 /// `a` and `b` where they first differ.

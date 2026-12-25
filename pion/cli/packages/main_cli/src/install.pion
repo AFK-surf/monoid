@@ -6,8 +6,8 @@
 
 /// What the installer is told, from the launcher's lines, besides the data (`STILLFAIL_DATA`).
 pub let INSTALLER_ENV : Array[String] = [
-  "STILLFAIL_ORIGIN", "STILLFAIL_CHANNEL", "STILLFAIL_RELEASE_SHA256", "STILLFAIL_NODE_SHA256", "STILLFAIL_INSTALL_LANG",
-  "STILLFAIL_ARCHIVE",
+  "STILLFAIL_ORIGIN", "STILLFAIL_CHANNEL", "STILLFAIL_RELEASE_SHA256", "STILLFAIL_RELEASE_BUILD",
+  "STILLFAIL_NODE_SHA256", "STILLFAIL_INSTALL_LANG", "STILLFAIL_ARCHIVE",
 ]
 
 /// The installer to run and what to set for it, from what the launcher's `update` wrote (`script=<path>`, then the

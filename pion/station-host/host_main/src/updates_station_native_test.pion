@@ -49,6 +49,13 @@ fn close_native_test_fixture(u : Updates) -> Unit {
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), u.data)
 }
 
+fn assert_preflight_err(res : Result[NativeUpdateArgs, String], want : String, label : String) -> Unit {
+  match res {
+    Err(got) => debug_assert(got == want, label + ": expected " + want + ", got " + got)
+    Ok(_) => panic(label + ": expected Err(" + want + "), got Ok")
+  }
+}
+
 test "native_preflight validates archive, sha256, channel, owns() per-OS service files, and windows.json" {
   let archive = "/tmp/fake-release.tar.gz"
   let app = "/home/u/.stillfail/app"
@@ -57,35 +64,42 @@ test "native_preflight validates archive, sha256, channel, owns() per-OS service
   let other_data = "/home/u/.monoid"
   let base_env = [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", TEST_HEX64)]
 
-  // Missing archive, absent archive file, or bad sha256 -> legacy.
-  debug_assert(native_preflight("linux", home, None, data, app, [("STILLFAIL_RELEASE_SHA256", TEST_HEX64)], map_exists([archive]), map_read([])) is None, "missing archive")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([]), map_read([])) is None, "archive file absent")
-  debug_assert(native_preflight("linux", home, None, data, app, [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", "abc")], map_exists([archive]), map_read([])) is None, "short sha256")
-  debug_assert(native_preflight("linux", home, None, data, app, [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", TEST_HEX64.slice(0, 63) + "g")], map_exists([archive]), map_read([])) is None, "non-hex sha256")
+  // Unsupported OS, missing archive, absent archive file, or bad sha256 -> structured Err reason.
+  assert_preflight_err(native_preflight("freebsd", home, None, data, app, base_env, map_exists([archive]), map_read([])), "unsupported_os", "unsupported os")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, [("STILLFAIL_RELEASE_SHA256", TEST_HEX64)], map_exists([archive]), map_read([])), "missing_archive", "missing archive")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, base_env, map_exists([]), map_read([])), "archive_not_found", "archive file absent")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", "abc")], map_exists([archive]), map_read([])), "missing_sha256", "short sha256")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", TEST_HEX64.slice(0, 63) + "g")], map_exists([archive]), map_read([])), "missing_sha256", "non-hex sha256")
 
   // Valid with default channel "stable" and no service files (container/manual mode).
   match native_preflight("linux", home, None, data, app, base_env, map_exists([archive]), map_read([])) {
-    Some(nav) => debug_assert(nav.channel == "stable" && nav.sha256 == TEST_HEX64, "default stable channel")
-    None => panic("expected native preflight to succeed without service files")
+    Ok(nav) => debug_assert(nav.channel == "stable" && nav.sha256 == TEST_HEX64, "default stable channel")
+    Err(e) => panic("expected native preflight to succeed without service files: " + e)
   }
   let beta_env = [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", TEST_HEX64), ("STILLFAIL_CHANNEL", "beta")]
   match native_preflight("linux", home, None, data, app, beta_env, map_exists([archive]), map_read([])) {
-    Some(nav) => debug_assert(nav.channel == "beta", "beta channel")
-    None => panic("expected beta preflight ok")
+    Ok(nav) => debug_assert(nav.channel == "beta", "beta channel")
+    Err(e) => panic("expected beta preflight ok: " + e)
   }
 
-  // macOS launchd plists: same-data dup_products rejected, different-data multi-product allowed,
-  // mismatch rejected, app or data/service/ allowed, absent allowed.
+  // macOS launchd plists: compact and indented/multiline whitespace formats, same-data dup_products
+  // rejected, different-data multi-product allowed, mismatch rejected, app or data/service/ allowed.
   let sf_plist = home + "/Library/LaunchAgents/fail.still.station.plist"
   let mn_plist = home + "/Library/LaunchAgents/build.monoid.station.plist"
   let own_tag = "<key>STILLFAIL_DATA</key><string>" + data + "</string>"
+  let own_indented = "<key>STILLFAIL_DATA</key>\n\t  <string>" + data + "</string>"
+  let own_crlf = "<key>STILLFAIL_DATA</key>\r\n  <string>" + data + "</string>"
   let other_tag = "<key>STILLFAIL_DATA</key><string>" + other_data + "</string>"
-  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist, mn_plist]), map_read([(sf_plist, own_tag + app), (mn_plist, own_tag + app)])) is None, "darwin same-data dup_products")
-  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist, mn_plist]), map_read([(sf_plist, own_tag + app), (mn_plist, other_tag + "/other/app")])) is Some(_), "darwin multi-product different data allowed")
-  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + "/other/app")])) is None, "darwin plist mismatch")
-  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + data + "/service/stillfail")])) is Some(_), "darwin named service dir allowed")
-  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + "Exec=" + app)])) is Some(_), "darwin plist match")
-  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive]), map_read([])) is Some(_), "darwin no plist")
+  assert_preflight_err(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist, mn_plist]), map_read([(sf_plist, own_tag + app), (mn_plist, own_indented + app)])), "darwin_multi_service", "darwin same-data dup_products")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist, mn_plist]), map_read([(sf_plist, own_tag + app), (mn_plist, other_tag + "/other/app")])) is Ok(_), "darwin multi-product different data allowed")
+  assert_preflight_err(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + "/other/app")])), "darwin_service_mismatch", "darwin compact plist mismatch")
+  assert_preflight_err(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_indented + "/other/app")])), "darwin_service_mismatch", "darwin indented plist mismatch")
+  assert_preflight_err(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([])), "darwin_service_mismatch", "darwin unreadable plist")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + data + "/service/stillfail")])) is Ok(_), "darwin named service dir allowed")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + "Exec=" + app)])) is Ok(_), "darwin compact plist match")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_indented + "\n  <string>" + app + "</string>")])) is Ok(_), "darwin indented plist match")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, other_tag + "\n" + own_crlf + "\r\n  <string>" + app + "</string>")])) is Ok(_), "darwin crlf plist match after other key")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive]), map_read([])) is Ok(_), "darwin no plist")
 
   // Linux systemd units: owns() matching Environment=STILLFAIL_DATA=<data>, multi-product different data allowed,
   // same-data dup rejected, both *-station.service and short *.service + XDG_CONFIG_HOME + data/service/.
@@ -96,36 +110,53 @@ test "native_preflight validates archive, sha256, channel, owns() per-OS service
   let xdg_unit = "/xdg/systemd/user/stillfail-station.service"
   let u_own = "Environment=STILLFAIL_DATA=" + data + "\n"
   let u_other = "Environment=STILLFAIL_DATA=" + other_data + "\n"
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit, mn_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app), (mn_unit, u_own + "ExecStart=" + app)])) is None, "linux same-data station dup_products")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short, mn_short]), map_read([(sf_short, u_own + "ExecStart=" + app), (mn_short, u_own + "ExecStart=" + app)])) is None, "linux same-data short dup_products")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit, mn_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app), (mn_unit, u_other + "ExecStart=/other/app")])) is Some(_), "linux multi-product different data allowed")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, u_own + "ExecStart=/other/app")])) is None, "linux station mismatch")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short]), map_read([(sf_short, u_own + "ExecStart=/other/app")])) is None, "linux short mismatch")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app)])) is Some(_), "linux station match")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, "Environment=\"STILLFAIL_DATA=" + data + "\"\nExecStart=" + data + "/service/monoid")])) is Some(_), "linux quoted env and named service dir match")
-  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short]), map_read([(sf_short, u_own + "ExecStart=" + app)])) is Some(_), "linux short match")
-  debug_assert(native_preflight("linux", home, Some("/xdg"), data, app, base_env, map_exists([archive, xdg_unit]), map_read([(xdg_unit, u_own + "ExecStart=" + app)])) is Some(_), "linux XDG unit match")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit, mn_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app), (mn_unit, u_own + "ExecStart=" + app)])), "linux_multi_service", "linux same-data station dup_products")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short, mn_short]), map_read([(sf_short, u_own + "ExecStart=" + app), (mn_short, u_own + "ExecStart=" + app)])), "linux_multi_service", "linux same-data short dup_products")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit, mn_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app), (mn_unit, u_other + "ExecStart=/other/app")])) is Ok(_), "linux multi-product different data allowed")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, u_own + "ExecStart=/other/app")])), "linux_service_mismatch", "linux station mismatch")
+  assert_preflight_err(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short]), map_read([(sf_short, u_own + "ExecStart=/other/app")])), "linux_service_mismatch", "linux short mismatch")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app)])) is Ok(_), "linux station match")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, "Environment=\"STILLFAIL_DATA=" + data + "\"\nExecStart=" + data + "/service/monoid")])) is Ok(_), "linux quoted env and named service dir match")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short]), map_read([(sf_short, u_own + "ExecStart=" + app)])) is Ok(_), "linux short match")
+  debug_assert(native_preflight("linux", home, Some("/xdg"), data, app, base_env, map_exists([archive, xdg_unit]), map_read([(xdg_unit, u_own + "ExecStart=" + app)])) is Ok(_), "linux XDG unit match")
 
   // Windows windows.json: absent allowed (default install), valid object (with optional BOM) allowed,
   // corrupt JSON / non-object / unreadable existing file rejected.
   let win_json = "C:\\data\\windows.json"
-  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive]), map_read([])) is Some(_), "windows absent windows.json allowed")
-  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([])) is None, "windows unreadable existing windows.json rejected")
-  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "{bad")])) is None, "windows corrupt windows.json rejected")
-  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "[]")])) is None, "windows non-object windows.json rejected")
-  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "{\"task\":\"stillfail\"}")])) is Some(_), "windows valid windows.json")
-  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "\u{FEFF}{\"admin\":true}")])) is Some(_), "windows valid BOM windows.json")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive]), map_read([])) is Ok(_), "windows absent windows.json allowed")
+  assert_preflight_err(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([])), "win_service_mismatch", "windows unreadable existing windows.json rejected")
+  assert_preflight_err(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "{bad")])), "win_service_mismatch", "windows corrupt windows.json rejected")
+  assert_preflight_err(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "[]")])), "win_service_mismatch", "windows non-object windows.json rejected")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "{\"task\":\"stillfail\"}")])) is Ok(_), "windows valid windows.json")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "\u{FEFF}{\"admin\":true}")])) is Ok(_), "windows valid BOM windows.json")
 }
 
-test "try_start_native_updater_with handles probe miss, atomic copy, args/env, and spawn failure cleanup" (w : World) {
+test "try_start_native_updater_result_with reuses matching ABI copy in place, refreshes on upgrade/symlink/missing, and reports reasons" (w : World) {
   let u = native_test_fixture(w, 100L)
   let script = u.data + "/install.sh"
   let archive = u.data + "/release.tar.gz"
   let updater = u.app + "/station/stillfail-updater"
   let run_dir = u.data + "/run"
+  let copy_bin = run_dir + "/stillfail-apply"
+  let p = "stillfail-station-apply-" + "abi="
+  let abi1 = ("fake-bin " + p + "1;rev=1;").to_bytes()
+  let abi2_old_fmt = ("fake-bin " + p + "2;").to_bytes()
+  let abi2_a = ("fake-bin-a " + p + "2;rev=1;").to_bytes()
+  let abi2_b = ("fake-bin-b " + p + "2;rev=1;").to_bytes()
+  let abi2_r2 = ("fake-bin-r2 " + p + "2;rev=2;").to_bytes()
+  let abi3 = ("fake-bin-3 " + p + "3;rev=1;").to_bytes()
+
+  debug_assert(parse_station_apply_marker_bytes(abi2_a) == Some((2, 1)), "parse abi=2 rev=1")
+  debug_assert(parse_station_apply_marker_bytes((p + "123456;rev=654321;").to_bytes()) == Some((123456, 654321)), "parse 6 digits")
+  debug_assert(parse_station_apply_marker_bytes((p + "1234567;rev=1;").to_bytes()) is None, "reject 7 abi digits")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;rev=1234567;").to_bytes()) is None, "reject 7 rev digits")
+  debug_assert(parse_station_apply_marker_bytes(abi2_old_fmt) is None, "reject missing rev")
+  debug_assert(parse_station_apply_marker_bytes((p + "2;rev=1").to_bytes()) is None, "reject missing trailing semicolon")
+  debug_assert(parse_station_apply_marker_bytes((p + "2").to_bytes()) is None, "reject missing semicolon")
+  debug_assert(parse_station_apply_marker_bytes("plain".to_bytes()) is None, "reject missing marker")
+
   debug_assert(station_sys::write_file_atomic(script, "#!/bin/sh\n".to_bytes()), "write script")
   debug_assert(station_sys::write_file_atomic(archive, "archive".to_bytes()), "write archive")
-  debug_assert(station_sys::write_file_atomic(updater, "#!/bin/sh\n".to_bytes()), "write updater")
   debug_assert(station_sys::write_file_atomic(run_dir + "/update.exit.99", "1\n".to_bytes()), "write stale exit")
   let given = [
     ("STILLFAIL_ARCHIVE", archive),
@@ -135,34 +166,71 @@ test "try_start_native_updater_with handles probe miss, atomic copy, args/env, a
     ("STILLFAIL_NO_RESCUE", "1"),
     ("STILLFAIL_FORCE_RESTART", "1"),
   ]
-  let exists_fn = fn(p : String) -> Bool { fs_exists(w, p) }
-  let read_fn = fn(p : String) -> Result[String, String] { fs_read(w, p) }
+  let exists_fn = fn(path : String) -> Bool { fs_exists(w, path) }
+  let read_fn = fn(path : String) -> Result[String, String] { fs_read(w, path) }
+  let read_bytes_fn = fn(path : String) -> Result[Bytes, String] {
+    match station_sys::read_file_strict_capped(path, MAX_UPDATER_BIN_BYTES) {
+      Ok(b) => Ok(b)
+      Err(_) => Err("read failed")
+    }
+  }
+  let lstat_fn = fn(path : String) -> Option[String] { station_sys::lstat_raw(path) }
+  let chmod_fn = fn(path : String, mode : Int) -> Bool { station_sys::chmod(path, mode) }
 
-  // Missing updater binary or probe missing "station-apply" -> None.
-  let miss_probe = try_start_native_updater_with(
+  // 1) Missing updater binary -> Err("missing_updater_bin").
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 100L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(_p, _b, _m) -> Bool { panic("must not write when updater missing") },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { panic("spawn must not run when updater missing") },
+  ) {
+    Err(r) => debug_assert(r == "missing_updater_bin", "missing updater reason: " + r)
+    Ok(_) => panic("expected missing_updater_bin")
+  }
+
+  // 2) Updater read failed -> Err("updater_read_failed").
+  debug_assert(station_sys::write_file_atomic(updater, abi2_a), "write updater abi2")
+  match try_start_native_updater_result_with(
     w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 100L,
     exists_fn, read_fn,
-    fn(_b : String) -> Bool { false },
-    fn(_p, _a, _s, _u, _l) -> Bool { panic("spawn must not run when probe fails") },
-  )
-  debug_assert(miss_probe is None, "probe miss falls back")
+    fn(_p) -> Result[Bytes, String] { Err("io") },
+    lstat_fn,
+    fn(_p, _b, _m) -> Bool { panic("must not write on read error") },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { panic("spawn must not run on read error") },
+  ) {
+    Err(r) => debug_assert(r == "updater_read_failed", "read failed reason: " + r)
+    Ok(_) => panic("expected updater_read_failed")
+  }
 
-  // Spawn failure removes update.started and returns None.
-  let fail_spawn = try_start_native_updater_with(
-    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 100L,
-    exists_fn, read_fn,
-    fn(_b : String) -> Bool { true },
-    fn(_p, _a, _s, _u, _l) -> Bool { false },
-  )
-  debug_assert(fail_spawn is None, "spawn failure falls back")
-  debug_assert(!fs_exists(w, run_dir + "/update.started"), "update.started cleaned on spawn failure")
+  // 3) Updater ABI missing, old format without rev, or < 2 -> Err("updater_abi_unsupported").
+  for bad_bytes in ["no abi marker".to_bytes(), abi2_old_fmt, abi1] {
+    debug_assert(station_sys::write_file_atomic(updater, bad_bytes), "write unsupported updater")
+    match try_start_native_updater_result_with(
+      w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 100L,
+      exists_fn, read_fn, read_bytes_fn, lstat_fn,
+      fn(_p, _b, _m) -> Bool { panic("must not write when abi unsupported") },
+      chmod_fn,
+      fn(_p, _a, _s, _u, _l) -> Bool { panic("spawn must not run when abi unsupported") },
+    ) {
+      Err(r) => debug_assert(r == "updater_abi_unsupported", "unsupported abi reason: " + r)
+      Ok(_) => panic("expected updater_abi_unsupported")
+    }
+  }
 
-  // Success copies stillfail-apply, clears old exits, writes update.started, and passes expected args/env.
+  // 4) copy_bin missing -> triggers atomic write, clears stale exits, writes update.started, passes args/env.
+  debug_assert(station_sys::write_file_atomic(updater, abi2_a), "write updater abi2_a")
+  let mut writes = 0
   let seen : Array[String] = []
-  let ok_res = try_start_native_updater_with(
+  let ok_missing = try_start_native_updater_result_with(
     w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 200L,
-    exists_fn, read_fn,
-    fn(_b : String) -> Bool { true },
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool {
+      writes += 1
+      station_sys::write_file_atomic(path, data, mode=mode)
+    },
+    chmod_fn,
     fn(prog, args, env_set, env_unset, log_path) -> Bool {
       seen.push(prog)
       seen.push(args.join("|"))
@@ -178,18 +246,144 @@ test "try_start_native_updater_with handles probe miss, atomic copy, args/env, a
       true
     },
   )
-  match ok_res {
-    Some((st, fb)) => {
+  match ok_missing {
+    Ok((st, fb)) => {
+      debug_assert(writes == 1, "missing copy_bin writes once")
       debug_assert(st.version == "1.0.1" && st.at == 200L && fb.run == "200", "returned state and fallback")
-      debug_assert(seen[0] == run_dir + "/stillfail-apply", "copied binary path")
+      debug_assert(seen[0] == copy_bin, "copied binary path")
       debug_assert(seen[1].contains("station-apply|--data|" + u.data) && seen[1].contains("--channel|beta") && seen[1].contains("--run|200") && seen[1].contains("--write-exit"), "args: " + seen[1])
       debug_assert(seen[2] == run_dir + "/update.log", "log path")
-      debug_assert(fs_exists(w, run_dir + "/stillfail-apply"), "copy exists")
+      debug_assert(fs_exists(w, copy_bin), "copy exists")
       debug_assert(fs_exists(w, run_dir + "/update.started"), "update.started written")
       debug_assert(!fs_exists(w, run_dir + "/update.exit.99"), "stale exit cleared")
     }
-    None => panic("expected native start success")
+    Err(e) => panic("expected native start success on missing copy: " + e)
   }
+
+  // 5) copy_bin matches (abi=2, rev=1) even with different surrounding bytes (e.g. codesign timestamp) -> zero writes, reused in place.
+  debug_assert(station_sys::write_file_atomic(updater, abi2_b), "write updater abi2_b")
+  let mut reuse_writes = 0
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.2", 201L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool {
+      reuse_writes += 1
+      station_sys::write_file_atomic(path, data, mode=mode)
+    },
+    chmod_fn,
+    fn(prog, _a, _s, _u, _l) -> Bool { prog == copy_bin },
+  ) {
+    Ok(_) => {
+      debug_assert(reuse_writes == 0, "matching (abi, rev) copy_bin must be reused with zero writes")
+      match read_bytes_fn(copy_bin) {
+        Ok(b) => debug_assert(b == abi2_a, "reused copy_bin keeps existing bytes")
+        Err(_) => panic("failed reading reused copy_bin")
+      }
+    }
+    Err(e) => panic("expected reuse success: " + e)
+  }
+
+  // 5b) Same abi=2 but app_rev=2 != run_rev=1 -> triggers atomic rewrite.
+  debug_assert(station_sys::write_file_atomic(updater, abi2_r2), "write updater abi2_r2")
+  let mut rev_writes = 0
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.2", 2011L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool {
+      rev_writes += 1
+      station_sys::write_file_atomic(path, data, mode=mode)
+    },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { true },
+  ) {
+    Ok(_) => {
+      debug_assert(rev_writes == 1, "different app_rev must refresh copy_bin")
+      match read_bytes_fn(copy_bin) {
+        Ok(b) => debug_assert(b == abi2_r2, "refreshed copy_bin has abi2_r2 bytes")
+        Err(_) => panic("failed reading rev-refreshed copy_bin")
+      }
+    }
+    Err(e) => panic("expected rev refresh success: " + e)
+  }
+
+  // 6) app_abi > run_abi -> triggers atomic refresh.
+  debug_assert(station_sys::write_file_atomic(updater, abi3), "write updater abi3")
+  let mut upgrade_writes = 0
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.3", 202L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool {
+      upgrade_writes += 1
+      station_sys::write_file_atomic(path, data, mode=mode)
+    },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { true },
+  ) {
+    Ok(_) => {
+      debug_assert(upgrade_writes == 1, "higher app_abi must refresh copy_bin")
+      match read_bytes_fn(copy_bin) {
+        Ok(b) => debug_assert(b == abi3, "refreshed copy_bin has abi3 bytes")
+        Err(_) => panic("failed reading upgraded copy_bin")
+      }
+    }
+    Err(e) => panic("expected upgrade refresh success: " + e)
+  }
+
+  // 6b) Downgrade: run_abi=3 > app_abi=2 (same rev=1) -> must rewrite copy_bin.
+  debug_assert(station_sys::write_file_atomic(updater, abi2_a), "write updater abi2_a for downgrade")
+  let mut downgrade_writes = 0
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.3", 2021L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool {
+      downgrade_writes += 1
+      station_sys::write_file_atomic(path, data, mode=mode)
+    },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { true },
+  ) {
+    Ok(_) => {
+      debug_assert(downgrade_writes == 1, "downgrade (run_abi > app_abi) must rewrite copy_bin")
+      match read_bytes_fn(copy_bin) {
+        Ok(b) => debug_assert(b == abi2_a, "downgraded copy_bin has abi2_a bytes")
+        Err(_) => panic("failed reading downgraded copy_bin")
+      }
+    }
+    Err(e) => panic("expected downgrade refresh success: " + e)
+  }
+
+  // 7) copy_bin is a symlink -> refuses reuse and refreshes atomically.
+  let mut symlink_writes = 0
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.4", 203L,
+    exists_fn, read_fn, read_bytes_fn,
+    fn(path : String) -> Option[String] {
+      if path == copy_bin { Some("link|10|0|0|0|0|41471|0") } else { lstat_fn(path) }
+    },
+    fn(path, data, mode) -> Bool {
+      symlink_writes += 1
+      station_sys::write_file_atomic(path, data, mode=mode)
+    },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { true },
+  ) {
+    Ok(_) => debug_assert(symlink_writes == 1, "symlink copy_bin must be replaced instead of reused")
+    Err(e) => panic("expected symlink refresh success: " + e)
+  }
+
+  // 8) Spawn failure removes both update.started and copy_bin and returns Err("spawn_failed").
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.5", 204L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool { station_sys::write_file_atomic(path, data, mode=mode) },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { false },
+  ) {
+    Err(r) => debug_assert(r == "spawn_failed", "spawn failure reason: " + r)
+    Ok(_) => panic("expected spawn_failed")
+  }
+  debug_assert(!fs_exists(w, run_dir + "/update.started"), "update.started cleaned on spawn failure")
+  debug_assert(!fs_exists(w, copy_bin), "copy_bin cleaned on spawn failure")
   close_native_test_fixture(u)
 }
 

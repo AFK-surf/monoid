@@ -20,8 +20,8 @@ import {
 import { entryHash, fold, sigValid, signedBytes as lockSignedBytes, validKeyId } from "../shared/lock.ts";
 import { STILLFAIL } from "../station/src/cloud/provider.ts";
 import { verifyMember } from "../station/src/mesh/credential.ts";
-import { sigOver, sigShapeOk, signedBytes as vaultSignedBytes, signedOk } from "../station/src/secret-run/seal.ts";
-import { TAG } from "../station/src/vault/crypto.ts";
+import { sigOver, sigShapeOk, signedBytes as vaultSignedBytes, signedOk } from "../station/test/support/secret-run/seal.ts";
+import { TAG } from "../station/test/support/vault/crypto.ts";
 // @ts-expect-error -- untyped Pion Wasm rules wrapper
 import * as pionRules from "../pion/rules/js/rules-wasm.mjs";
 

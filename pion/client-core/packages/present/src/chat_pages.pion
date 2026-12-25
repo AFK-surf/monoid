@@ -743,46 +743,6 @@ pub fn things_shown(
   page_drawn(shown, agents, md_of)
 }
 
-/// What was said in a chat besides words (`#chatThings`): `pulls_shown` puts on each pull request what its card says.
-pub fn chat_things_value(
-  title : base_codec::Json,
-  whole : Bool,
-  things : Things,
-  q : String,
-  pulls_shown : (base_codec::Json) -> base_codec::Json,
-  now_ms : Int64,
-  offset_min : Int,
-  lang : String,
-) -> base_codec::Json {
-  let (media, files, links, pulls0) = things.values()
-  let pulls : Array[base_codec::Json] = []
-  for pr in pulls0 {
-    pulls.push(pulls_shown(pr))
-  }
-  let words = search_terms(q)
-  let found_media = things_having(media, words)
-  let days = media_days(
-    found_media,
-    fn(ms : Double) -> String { views::format_day_label(ms.floor().to_int64(), now_ms, offset_min, lang) },
-    fn(ms : Double) -> String { views::format_clock(ms.floor().to_int64(), offset_min) },
-  )
-  base_codec::json_obj([
-    ("title", title),
-    ("whole", base_codec::json_bool(whole)),
-    ("counts", base_codec::json_obj([
-      ("media", base_codec::json_int(media.length())),
-      ("files", base_codec::json_int(files.length())),
-      ("links", base_codec::json_int(links.length())),
-      ("pulls", base_codec::json_int(pulls.length())),
-    ])),
-    ("media", base_codec::json_arr(found_media)),
-    ("files", base_codec::json_arr(things_having(files, words))),
-    ("links", base_codec::json_arr(things_having(links, words))),
-    ("pulls", base_codec::json_arr(things_having(pulls, words))),
-    ("mediaDays", base_codec::json_arr(days)),
-  ])
-}
-
 /// Lightweight per-message metadata for a chat's outline (`people_outline`): read solely from covering `entry_person`.
 pub struct PersonMeta {
   pub seq : Int

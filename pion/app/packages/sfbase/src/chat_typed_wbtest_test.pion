@@ -121,12 +121,13 @@ test "what the list reads of every message handed typed is what it reads of its 
   plugins_feature.set(false)
   // (the slices of the agent's tables, lists and quotes: as sf cuts them)
   ct_must(by_typed.slices("[1,null]") > 4, "an agent's sliced words")
-  // (only the messages whose words are no tree (every tenth) read into JSON, once)
-  ct_must(chat_typed_decoded.v - decoded0 == 4, "read into JSON: " + (chat_typed_decoded.v - decoded0).to_string())
+  // (only the messages whose words are no tree, and the asks to install a plugin, whose JSON names their workspace (every
+  // tenth each), read into JSON, once)
+  ct_must(chat_typed_decoded.v - decoded0 == 8, "read into JSON: " + (chat_typed_decoded.v - decoded0).to_string())
   // (a message by its time: as of its JSON)
   ct_must(by_typed.first_seq_by_ts("17.00013") == by_json.first_seq_by_ts("17.00013") && by_typed.first_seq_by_ts("17.00013") == Some(13.0), "by ts")
   ct_must(by_typed.last_key_by_ts(by_typed.peek_keys(), "17.0009") == Some("[9,null]"), "last by ts")
-  ct_must(chat_typed_decoded.v - decoded0 == 4, "by ts read none")
+  ct_must(chat_typed_decoded.v - decoded0 == 8, "by ts read none")
 }
 
 ///|

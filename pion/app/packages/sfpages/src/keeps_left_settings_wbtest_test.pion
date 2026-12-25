@@ -213,7 +213,7 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:269:20-271:5@stillfail")
   let updates_c = signals::computed(fn(_) -> settings::Read {
     settings::Read::{
-      value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("shownText", codec::Json::String("0.1.1200")), ("latest", codec::Json::String("0.1.1300")), ("newer", codec::Json::True), ("auto", codec::Json::False), ("earlier", codec::Json::Array([codec::Json::String("0.1.1100")]))]))])),
+      value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("shownText", codec::Json::String("0.1.1200")), ("latest", codec::Json::String("0.1.1300")), ("newer", codec::Json::True), ("auto", codec::Json::False), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("earlier", codec::Json::Array([codec::Json::String("0.1.1100")]))]))])),
       error: Option::None,
       version: 1,
     }

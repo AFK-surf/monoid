@@ -833,8 +833,10 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               "chat.around",
               codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, cv))), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(target, Option::None))])),
               fn(res) {
-                guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(target) && jump.around == target && jump.around_gen == gen else { return }
+                guard jump.around == target && jump.around_gen == gen else { return }
+                // Closing find can withdraw the jump while its page is loading. A later find may ask for it again.
                 jump.around_in_flight = false
+                guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(target) else { return }
                 match res {
                   // (the core holds it nowhere: none to go to)
                   Ok(codec::Json::Object(o)) if collections::ordered_map_get_mapkey(o, "seq") is Some(codec::Json::Null) => give_up(true)

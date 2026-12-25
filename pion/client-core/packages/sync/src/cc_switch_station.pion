@@ -660,7 +660,7 @@ fn ClientCore::switch_station_apply(
     if self.station_link_shown(addr, host_link_up(host, addr)).down {
       continue
     }
-    if !store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null)) {
+    if !self.station_switches_chats_cached(addr) {
       continue
     }
     let name = cj_string(s, "name").unwrap_or(id)
@@ -725,6 +725,39 @@ fn ClientCore::switch_station_apply(
       ("targets", base_codec::json_arr(targets)),
     ])),
   )
+}
+
+/// Read only whether `station` advertises `scheduling` (via `station_part.chat`, avoiding a full overview read
+/// and LRU churn). Cached per station on writable connections when `station_fit` is verified and invalidated by
+/// `drop_borrow_delta` (`row_changed` / `fit_changed`) and `reset_borrow`.
+fn ClientCore::station_switches_chats_cached(self : ClientCore, addr : String) -> Bool {
+  if !self.can_read_station(addr) {
+    return false
+  }
+  if !self.db.verified_tables.contains("station_part") {
+    return store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+  }
+  let across = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+  if across {
+    self.sync_borrow_cache()
+    if self.overview_cache.switch_chats.get(addr) is Some(cached) {
+      return cached
+    }
+  }
+  match store::station_view_part_text_result(self.db, addr, "chat") {
+    sql::SqlResult::Ok(Some(text)) => {
+      let v = store::station_switches_chats(store::station_part_parsed(text))
+      if across {
+        if self.overview_cache.switch_chats.length() >= 512 {
+          self.overview_cache.switch_chats.clear()
+        }
+        self.overview_cache.switch_chats.set(addr, v)
+      }
+      v
+    }
+    sql::SqlResult::Ok(None) => store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+    sql::SqlResult::Err(_) => false
+  }
 }
 
 /// `chat.dismissSwitchStation {station, session, at}`: dismiss the inline switch-station prompt

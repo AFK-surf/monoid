@@ -346,7 +346,7 @@ test "wake slice: a wake's flush writes 64 opened targets a turn, the opened lis
     due = pion_core_runtime_on_wake()
     turns += 1
   }
-  rws_must(kept() == 1501 && due == 2000L && core.db.has_soon_open() && commits() == 0, "the list awaits its shared commit: " + kept().to_string() + " due " + due.to_string() + " in " + turns.to_string())
+  rws_must(kept() == 1501 && due == 4000L && core.db.has_soon_open() && commits() == 0, "the list awaits its shared commit: " + kept().to_string() + " due " + due.to_string() + " in " + turns.to_string())
   let _ = h.rt.advance(due.to_int())
   let idle_due = pion_core_runtime_on_wake()
   rws_must(kept() == 1501 && !core.db.has_soon_open() && idle_due == -1L && commits() == 1, "one commit then idle: " + idle_due.to_string())

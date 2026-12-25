@@ -993,6 +993,7 @@ fn put_thread_in_burst(
   }
   let mut set = THREAD_SET
   let mut was : Array[String] = []
+  let mut surface_same = false
   if prior is Some(r) {
     let same = r.listed == is_listed && r.json == raw_json && r.last == last_col &&
     r.read == read_col && r.unread == unread_col
@@ -1003,6 +1004,7 @@ fn put_thread_in_burst(
     }
     was = members_of(before)
     let (p_sort, p_created, p_surface, p_first) = thread_made_cols(before)
+    surface_same = p_surface == surface
     let moved = [
       r.listed != is_listed,
       r.last != last_col,
@@ -1010,7 +1012,7 @@ fn put_thread_in_burst(
       r.unread != unread_col,
       p_sort != sort_at,
       p_created != created_at,
-      p_surface != surface,
+      !surface_same,
       p_first != first_member,
       r.json != raw_json,
     ]
@@ -1021,7 +1023,7 @@ fn put_thread_in_burst(
     set = changed
   }
   if set.length() > 0 {
-    match store::thread_run(b, station, id, "row", sql_thread_put(set), params=row_params) {
+    match store::thread_run(b, station, id, "row", sql_thread_put(set), params=row_params, surfaces=Some([(id, surface)])) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -1464,7 +1466,7 @@ pub fn StationEvents::switch_db(self : StationEvents, new_db : sql::Sql) -> Unit
   self.stop()
   self.reset_state()
   self.db = new_db
-  self.heard_soon_losses = new_db.soon_rollback_count()
+  self.heard_reset_soon(new_db)
   self.mirror.soon_commits = new_db.soon_commit_count()
   self.mirror.soon_losses = new_db.soon_rollback_count()
 }

@@ -133,6 +133,48 @@ test "a chat's 文件 tab, the same on a touch device and on a computer: the pla
 }
 
 ///|
+test "a chat's files tab does not preview an unpicked namesake on another drive root" {
+  let t = sfapptest::screen_in("chat-files-side", ("wide", 1920.0, 1200.0, 0, ""), "zh", loc="src/sfapp_pages_test/files_tab_test.pion@stillfail")
+  let disk = "/Volumes/外接硬盘"
+  let name = "发布清单.md"
+  let original = sffixture::fix_docs + "/" + name
+  let other = disk + "/" + name
+  sffixture::fix_folder(disk, "").push(sffixture::fix_entry(name, false, 120, "09:30"))
+  let visit = fn(root : String) {
+    sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(root), path: "" }))
+    t.run_for(ui::move_most_ms)
+  }
+  let pick = fn() {
+    let (x, y) = rightmost(t, name)
+    t.tap(x, y)
+    t.run_for(ui::move_most_ms)
+  }
+  let reads = fn() {
+    collections::arr_map(sffixture::fix_reads, fn(p) { settings::text(Some(p), "root") + "/" + settings::text(Some(p), "path") })
+  }
+  visit(sffixture::fix_docs)
+  t.click(.Button, label=sf::t("web-pages.files.showPreview"))
+  t.run_for(ui::move_most_ms)
+  sffixture::fix_reads.clear()
+  pick()
+  if reads() != [original] || t.find(original) is None { panic("expected the original preview, got " + reads().join(", ")) }
+  visit(disk)
+  if t.find(name) is None { panic("the other root's file is missing") }
+  if reads() != [original] || t.find(sf::t("web-pages.files.previewNone")) is None {
+    panic("the other root's file was previewed without being picked, reads=" + reads().join(", "))
+  }
+  pick()
+  if reads() != [original, other] || t.find(other) is None { panic("expected the second preview, got " + reads().join(", ")) }
+  visit(sffixture::fix_docs)
+  if t.find(original) is None { panic("the original preview did not return") }
+  t.tap_text("添加 2 个")
+  t.run_for(ui::move_most_ms)
+  let draft = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  let paths = collections::arr_map(draft.files.get(), fn(f) { settings::text(settings::field(Some(f), "ref"), "path") })
+  if paths != [original, other] { panic("the draft did not match the previews, got " + paths.join(", ")) }
+}
+
+///|
 test "a chat's 文件 tab: its places as the files' sidebar has them: 个人收藏, each station's home, the home's folders and its disks, then what it pins" {
   let calls : Array[sfapptest::Made] = []
   let t = tab_tester(calls)

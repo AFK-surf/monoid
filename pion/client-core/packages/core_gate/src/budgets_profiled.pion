@@ -167,11 +167,22 @@ fn budget_profiled_parts(g : Budgets,world : World) -> Result[Unit,String] {
       let id = if scale == 0 { 601 } else { 625 }
       ensure_eq_int(ba_array(ba_part(d,id,"machineLogins")?).length(),1,"machine logins")?
       ba_read_limit(g,world,"cold.stationPart.machineLogins"+(if scale == 0 { "" } else { ".profiles3x" }),d.count.bytes,if scale == 0 { 24 } else { 48 })?
-      ensure_eq_int(ba_array(ba_part(d,id+1,"profiles")?).length(),profiles,"profiles")?
+      let prof_val = ba_part(d,id+1,"profiles")?
+      ensure_eq_int(ba_array(prof_val).length(),profiles,"profiles")?
+      ba_read_limit(g,world,"cold.stationPart.profiles"+(if scale == 0 { "" } else { ".profiles3x" }),d.count.bytes,if scale == 0 { 48 } else { 96 })?
+      ba_read_limit(g,world,"wire.stationPart.profiles"+(if scale == 0 { "" } else { ".profiles3x" }),encoded(prof_val).length(),if scale == 0 { 24 } else { 64 })?
       let oc = d.core.overview_cache
       ensure_eq_int(oc.overviews_read,0,"full reads")?
       ensure_eq_int(oc.overviews_decorated,0,"full decorations")?
       ensure_eq_int(oc.profiled_parts_decorated,1,"shared decoration")?
+      if scale == 0 {
+        for spec in [("archiving", 620, 64, 8), ("updates", 621, 64, 8), ("logins", 622, 64, 8), ("copies", 623, 64, 8)] {
+          let (part, pid, read_kb, wire_kb) = spec
+          let pv = ba_part(d, pid, part)?
+          ba_read_limit(g, world, "cold.stationPart." + part, d.count.bytes, read_kb)?
+          ba_read_limit(g, world, "wire.stationPart." + part, encoded(pv).length(), wire_kb)?
+        }
+      }
     }
     ba_cold_profiles(d)?
     let pick = d.value([603,627,620][scale],jobj([("topic",js("pick")),("station",js(d.core.station)),("of",js("new"))]))?

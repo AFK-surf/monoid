@@ -181,7 +181,7 @@ test "made: chat, its agents' attention of now as the page is made of something 
   ch_must(said(tick) == said(page("c", t1)), "the minute alone: as made")
 }
 
-test "made: chatLetters and chatThings, said of the moment they went out while made the same in their minute" {
+test "made: chatLetters, said of the moment they went out while made the same in their minute" {
   let core = mm_core([MM_MINUTE])
   let topic = protocol::Topic::{ name: "chatLetters", params: [("station", base_codec::json_str(ch_st("st1"))), ("thread", base_codec::json_int(7))] }
   let page = fn(last : String) -> base_codec::Json {
@@ -198,6 +198,32 @@ test "made: chatLetters and chatThings, said of the moment they went out while m
   ch_must(first != "" && first != "absent", "its time in words: " + first)
   ch_must(at(t1, "a") == first, "made the same in its minute: as it went out")
   let changed = at(t1, "b")
+  ch_must(changed != first, "made of something else: of now: " + changed)
+  ch_must(at(MM_MINUTE + 100000L, "b") != changed, "the next minute: of now")
+}
+
+/// The things of a chat whose one link was said by `by` at `at`, by clock `c`.
+fn mm_things(by : String, c : present::PresentClock) -> core_bus::TypedView {
+  let things = present::Things::new()
+  things.append([am_json("{\"seq\":1,\"createdAt\":" + (MM_MINUTE - 263000L).to_string() + ",\"authorName\":\"" + by + "\",\"md\":[[\"p\",[[\"a\",[\"L\"],{\"href\":\"https://example.com/a\"}]]]]}")])
+  core_bus::TypedView::ChatThings(present::chat_things_view(true, things, things.pulls(), "", c))
+}
+
+test "made: chatThings, said of the moment they went out while made the same in their minute" {
+  let now = [MM_MINUTE + 1000L]
+  let core = mm_core(now)
+  let topic = protocol::Topic::{ name: "chatThings", params: [("station", base_codec::json_str(ch_st("st1"))), ("thread", base_codec::json_int(7))] }
+  let at = fn(t : Int64, by : String) -> String {
+    now[0] = t
+    match core.made_value(topic, core.station_clock(), fn(c) { mm_things(by, c) }) {
+      core_bus::TypedView::ChatThings(v) => v.links.items[0].created_ago
+      _ => panic("another view")
+    }
+  }
+  let first = at(MM_MINUTE + 1000L, "a")
+  ch_must(first != "", "its time in words")
+  ch_must(at(MM_MINUTE + 40000L, "a") == first, "made the same in its minute: as it went out")
+  let changed = at(MM_MINUTE + 40000L, "b")
   ch_must(changed != first, "made of something else: of now: " + changed)
   ch_must(at(MM_MINUTE + 100000L, "b") != changed, "the next minute: of now")
 }

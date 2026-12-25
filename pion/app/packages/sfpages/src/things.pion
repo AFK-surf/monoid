@@ -85,10 +85,9 @@ pub fn things_params(station : String, thread : Double, q? : String) -> collecti
 /// How many things a chat has of every kind but its pull requests (what the info's row to the page counts), and its
 /// pull requests, the latest first, as the core has them now (none until it has read them).
 pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (Int, ImmArray[core_bus::TypedChatThing]) {
-  let v = src.topic("chatThings", things_params(station, thread)).get().value
-  let counts = settings::field(v, "counts")
-  let n = sfbase::count(counts, "media") + sfbase::count(counts, "files") + sfbase::count(counts, "links")
-  (n, sfbase::chat_things_pulls_of(v))
+  let v = sfbase::chat_things_of(src.topic("chatThings", things_params(station, thread)).get().value)
+  let n = sfbase::chat_things_count(v, "media") + sfbase::chat_things_count(v, "files") + sfbase::chat_things_count(v, "links")
+  (n, sfbase::chat_things_list_of(v, "pulls"))
 }
 
 ///|
@@ -165,29 +164,21 @@ enum ThingsState {
 }
 
 ///|
-fn things_state(v : Option[codec::Json]) -> ThingsState {
+fn things_state(v : Option[core_bus::TypedChatThingsView]) -> ThingsState {
   let has = things_has(v)
-  if !(v is Some(codec::Json::Object(_))) || (has.length() == 0 && !settings::flag(v, "whole")) {
-    .ThingsWaiting
-  } else if has.length() == 0 {
-    .ThingsNone
-  } else {
-    .ThingsShown
-  }
+  if has.length() > 0 { .ThingsShown } else if v is Some(t) && t.whole { .ThingsNone } else { .ThingsWaiting }
 }
 
 ///|
 /// The kinds a chat's things (`v`) has, in the order the page offers them.
-fn things_has(v : Option[codec::Json]) -> Array[String] {
-  let counts = settings::field(v, "counts")
-  collections::arr_filter(thing_kinds, fn(k) { sfbase::count(counts, k) > 0 })
+fn things_has(v : Option[core_bus::TypedChatThingsView]) -> Array[String] {
+  collections::arr_filter(thing_kinds, fn(k) { sfbase::chat_things_count(v, k) > 0 })
 }
 
 ///|
 /// What the kinds' choice says of each of `has`, how many of it `v` has after its name.
-fn things_labels(v : Option[codec::Json], has : Array[String]) -> Array[String] {
-  let counts = settings::field(v, "counts")
-  collections::arr_map(has, fn(k) { thing_kind_name(k) + " " + sfbase::count(counts, k).to_string() })
+fn things_labels(v : Option[core_bus::TypedChatThingsView], has : Array[String]) -> Array[String] {
+  collections::arr_map(has, fn(k) { thing_kind_name(k) + " " + sfbase::chat_things_count(v, k).to_string() })
 }
 
 ///|
@@ -470,7 +461,7 @@ pub fn things_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, th
       Some(cv) => sfbase::chat_thread_station(r, cv)
       Option::None => r.station
     }
-    src.topic("chatThings", things_params(st, thread, q=at.field.text())).get().value
+    sfbase::chat_things_of(src.topic("chatThings", things_params(st, thread, q=at.field.text())).get().value)
   }
   // (the kind chosen, as it is kept for the chat's page: told as another is chosen, here or by things_choose)
   let chosen = at.kind
@@ -513,7 +504,7 @@ fn things_kind_read(was : signals::Ref[collections::OrderedSet[String]], other :
 /// What things_node shows of a chat's things once it has some (`value` as the core has them now, the kinds it `has`,
 /// the `kind` shown, `chosen` told as one is chosen), in `p`: its rows in a list, made as they come into sight,
 /// `side`'s sides (`sides` points each); at its top again as another kind is chosen.
-fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : ThingsAt, value : () -> Option[codec::Json], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, sides : Double, away : (Double) -> Unit) -> Unit {
+fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : ThingsAt, value : () -> Option[core_bus::TypedChatThingsView], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, sides : Double, away : (Double) -> Unit) -> Unit {
   // (its rows by the room it is given, filling the room the panel gives it)
   p.by_room(fn(p, given) {
     p.grow(.Is(1.0), loc="src/sfpages/things.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/things.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/things.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/things.pion@stillfail") |> ignore
@@ -537,9 +528,9 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
       }
       put("head", .RowHead)
       // (the kind shown alone read out: a width or kind changing copies none of the others)
-      let shown = if k == "media" { [].take_imm() } else { sfbase::chat_things_list_of(v, k) }
-      let (has_media, media_days) = if k == "media" { sfbase::chat_things_media_of(v) } else { (false, [].take_imm()) }
-      if !has_media && shown.length() == 0 {
+      let shown = sfbase::chat_things_list_of(v, k)
+      let media_days = match v { Some(t) if k == "media" => t.media_days.items; _ => [].take_imm() }
+      if media_days.length() == 0 && shown.length() == 0 {
         put("none", .RowNoneFound)
       } else if k == "media" {
         let across = room()
@@ -547,9 +538,9 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
           if d.day != "" {
             put("day/\{di}/" + d.day, ThingsRow::RowDay(d.day))
           }
-          for gi, g in d.groups {
+          for gi, g in d.groups.items {
             put("said/\{di}/\{gi}", ThingsRow::RowSaid(g))
-            let tiles = g.items
+            let tiles = g.items.items
             let aspects : Array[Double] = Array::with_capacity(tiles.length())
             for t in tiles {
               aspects.push(media_aspect(t))
@@ -567,7 +558,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
         }
       }
       // not all of the chat is here yet: more may come, older ones
-      if !settings::flag(v, "whole") {
+      if !(v is Some(t) && t.whole) {
         put("more", .RowMore)
       }
       put("foot", .RowFoot)
@@ -693,7 +684,7 @@ fn things_day_node(row : view::View, side : () -> ui::Style, day : () -> String)
 ///|
 /// The kinds a chat has to choose from, each with how many, and the field finding among the chosen kind's (the list's
 /// first row) in `row`: their choice across the row as the field under it is (a single kind its name alone).
-fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[codec::Json], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, room : () -> Double) -> Unit {
+fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[core_bus::TypedChatThingsView], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, room : () -> Double) -> Unit {
   sf::style_node(row, fn() { things_head().then(side()) }, loc="src/sfpages/things.pion@stillfail")
   // (made again only as how many kinds it has changes, or how wide each is to be: their words as they are now; the
   // web's Segmented (drawn by its list, outside the sheet's narrow arrangement), each
@@ -850,7 +841,7 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
     // pointed at, a link's card over it, a pull request's as a message's link to it shows it (web_peek_node: at
     // its left, under it it would cover the rows after it)
     if kind != "files" {
-      web_peek_node(b, src, r.station, fn() { t().url }, fn() { words().0 }, side=.Left, peek=fn() { t().peek })
+      web_peek_node(b, src, r.station, fn() { t().url }, fn() { words().0 }, side=.Left)
     }
     sf::presses_held_node(b, pressed, ui::long_press_ms, fn(d) {
       let tn = signals::untracked(t)

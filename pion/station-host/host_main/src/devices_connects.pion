@@ -487,7 +487,7 @@ fn bridge_phone_reverse_tunnel(
   opener : host_mesh::ReverseBiOpener,
   h : host_devices::ReverseTunnelHandoff,
 ) -> Unit {
-  let rev = match opener.open(h.cancel, h.timeout_ms) {
+  let rev = match opener.open(w, h.cancel, h.timeout_ms) {
     Ok(v) => v
     Err(e) => {
       let _ = h.ready.send(Err(e))

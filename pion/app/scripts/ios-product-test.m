@@ -47,6 +47,45 @@ int main(int argc, const char **argv) {
             isEqualToString:@"https://example.org/archive\nhttps://example.org/a"]) return 18;
     if (![mb_share_text(@{}) isEqualToString:@""]) return 19;
   }
-  puts("iOS bundle product environment: passed");
-  return 0;
+  @autoreleasepool {
+    // Keep the main queue free for the provider. Check the copy before its callback returns.
+    dispatch_group_t files = dispatch_group_create();
+    __block int status = 0;
+    void (^check)(NSString *, NSItemProvider *, NSData *, UTType *) = ^(NSString *name, NSItemProvider *p, NSData *want, UTType *type) {
+      dispatch_group_enter(files);
+      mb_share_load_file(p, ^(NSURL *url, UTType *t, NSError *e) {
+        NSData *got = url ? [NSData dataWithContentsOfURL:url] : nil;
+        BOOL ok = want ? [got isEqualToData:want] && [t isEqual:type] : url == nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (!ok) {
+            NSLog(@"%@: got %@ (%lu bytes), expected %@ (%lu bytes), error %@", name, t, (unsigned long)got.length,
+                  type, (unsigned long)want.length, e);
+            status = 20;
+          }
+          dispatch_group_leave(files);
+        });
+      });
+    };
+    NSURL *file = [NSURL fileURLWithPath:@(argv[1])];
+    NSData *bytes = [NSData dataWithContentsOfURL:file];
+    UTType *plist = [UTType typeWithFilenameExtension:file.pathExtension];
+    // A provider may offer the file's URL alone, or list it ahead of a copy of the document.
+    NSItemProvider *only = [[NSItemProvider alloc] initWithObject:file];
+    check(@"file URL alone", only, bytes, plist);
+    check(@"directory URL", [[NSItemProvider alloc] initWithObject:file.URLByDeletingLastPathComponent], nil, nil);
+    NSItemProvider *mixed = [[NSItemProvider alloc] initWithObject:file];
+    NSData *pdf = [@"%PDF-1.7" dataUsingEncoding:NSUTF8StringEncoding];
+    [mixed registerDataRepresentationForTypeIdentifier:UTTypePDF.identifier visibility:NSItemProviderRepresentationVisibilityAll
+        loadHandler:^NSProgress *(void (^give)(NSData *, NSError *)) {
+          give(pdf, nil);
+          return nil;
+        }];
+    check(@"file URL before PDF", mixed, pdf, UTTypePDF);
+    check(@"document alone", [[NSItemProvider alloc] initWithItem:pdf typeIdentifier:UTTypePDF.identifier], pdf, UTTypePDF);
+    dispatch_group_notify(files, dispatch_get_main_queue(), ^{
+      if (status == 0) puts("iOS bundle product environment and shared files: passed");
+      exit(status);
+    });
+  }
+  dispatch_main();
 }

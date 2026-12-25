@@ -917,6 +917,41 @@ test "comma look: the bell to what waits past a phone's screen stands clear of w
 }
 
 ///|
+test "closing find while chat.around is pending lets the same hit be found again after a late failure" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.around" && pending.is_empty() {
+      pending.push(done)
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion:934@stillfail")
+  long_run(t, l, long_opened_ms)
+  find_typed(t, "第20条")
+  long_run(t, l, sfpages::find_typing_ms + ui::move_most_ms)
+  if pending.length() != 1 || long_drawn(t, 20, h) { panic("expected the first find to wait for message 20") }
+  t.click(.Button, label=sf::t("web-main.find.close"))
+  long_run(t, l, ui::move_most_ms)
+  if sfpages::find_chat() != "" { panic("find still open") }
+  ui::came_from_outside()
+  (pending[0])(Err(codec::Json::Null))
+  long_run(t, l, ui::move_most_ms)
+  find_typed(t, "第20条")
+  long_run(t, l, sfpages::find_typing_ms + long_opened_ms)
+  if !l.asked.contains("around 20") { panic("the second find never retried chat.around(20)") }
+  if !long_drawn(t, 20, h) { panic("the second find did not show message 20") }
+  pending.clear()
+}
+
+///|
 test "chat.around answering Ok without moving the window lets a repeat go_to retry without duplicating an in-flight call" {
   let l = long_chat()
   let (_, w, h, platform) = long_screens[1]

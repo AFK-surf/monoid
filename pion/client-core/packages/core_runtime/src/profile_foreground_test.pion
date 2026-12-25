@@ -685,7 +685,7 @@ test "profile foreground: a making whose deferred commit is lost is made again, 
   f.s.fail_commits = 1
   pf_quiet(f, "made")
   // (its writes in the account's deferred transaction: the commit refused as it comes due, all of it rolled back)
-  let _ = f.h.rt.advance(2000)
+  let _ = f.h.rt.advance(4000)
   pf_quiet(f, "rolled back")
   pf_must(f.s.fail_commits == 0, "its commit failed")
   pf_settle(f, "made again")

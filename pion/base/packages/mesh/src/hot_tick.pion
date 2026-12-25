@@ -346,6 +346,12 @@ fn Mesh::hot_on_tick_k(self : Mesh, place : Place, k : (effect::Exit[Unit]) -> U
       if keys.length() > budget {
         self.hot.hot.remove(id)
         self.pick_hot(id)
+        // If re-narrowing returned early (e.g., direct path, disconnected kept relays, or ineligible),
+        // relax and sync immediately so previously disabled/removed relays are not stranded on iroh.
+        if !self.hot.hot.contains(id) {
+          self.relax_station_now_k(id, k)
+          return
+        }
         k(effect::Exit::Succeeded(()))
         return
       }

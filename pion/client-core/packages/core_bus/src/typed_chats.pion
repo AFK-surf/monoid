@@ -63,7 +63,7 @@ pub enum TypedView {
   SlackTokens(TypedTokenForm)
   AgentEnvForm(TypedAgentEnvForm)
   Station(TypedStationView)
-  StationPart(TypedStationPartView)
+  StationPart(TypedStationPart)
   Handover(TypedHandoverView)
 }
 
@@ -953,7 +953,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
-    (TypedView::ChatThings(x), TypedView::ChatThings(y)) => typed_chat_things_same(x, y)
+    (TypedView::ChatThings(x), TypedView::ChatThings(y)) => x == y
     (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
     (TypedView::Archive(x), TypedView::Archive(y)) => x == y
     (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)
@@ -980,7 +980,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::SlackTokens(x), TypedView::SlackTokens(y)) => x == y
     (TypedView::AgentEnvForm(x), TypedView::AgentEnvForm(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
-    (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
+    (TypedView::StationPart(x), TypedView::StationPart(y)) => x == y
     (TypedView::Handover(x), TypedView::Handover(y)) => x == y
     _ => false
   }

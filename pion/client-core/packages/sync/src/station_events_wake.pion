@@ -1380,7 +1380,7 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.heard_wall_at = -1L
   self.drop_wait()
   self.last_event_id = None
-  self.heard_pending_commit = false
+  self.heard_reset_soon(self.db)
   self.mirror.pending_commit = false
   self.mirror.soon_commits = self.db.soon_commit_count()
   self.mirror.soon_losses = self.db.soon_rollback_count()

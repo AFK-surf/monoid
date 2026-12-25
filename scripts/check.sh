@@ -736,7 +736,7 @@ if part ts; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/((check|plan|with-timeout)\.sh|pipeline-closure\.rb)$|^test/station-ci-plan\.test\.ts$|^\.github/(workflows/pipeline\.yml$|actions/(natives|node|pion-cas|setup|setup-native-linux)/)'; then
-    step "CI: which changes to CI run the station's tests" node --test test/station-ci-plan.test.ts
+    step "CI: which changes to CI run the station's tests and the release smoke" node --test test/station-ci-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^pion/station-host/tests/ci-tap-suites\.(json|mjs)$|^test/pion-station-main-suites\.test\.ts$|^\.github/workflows/pion-station-main\.yml$'; then
     step "CI: Pion station test suites" node --test test/pion-station-main-suites.test.ts
@@ -989,7 +989,7 @@ if part ts; then
     # shellcheck disable=SC2086
     step --inline "pion station host words: no Chinese literal in pion/station-host beyond the list that only falls" node scripts/i18n-words.ts --target pion-station-host $words_args
   fi
-  if touches '^pion/app/packages/|^pion/app/scripts/gen-carried\.mjs$|^scripts/i18n-words\.ts$|^scripts/pion-app-words\.allow$'; then
+  if touches '^pion/app/packages/|^pion/app/scripts/(gen-carried|word-tables)\.mjs$|^scripts/i18n-words\.ts$|^scripts/pion-app-words\.allow$'; then
     # shellcheck disable=SC2086
     step "pion app words: no Chinese literal in pion/app/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-app $words_args
   fi
@@ -1014,7 +1014,7 @@ if part ts; then
     prep root deps .
     step "TUI words generator's own test" after root node --test test/tui-words.test.ts
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^pion/app/scripts/word-tables\.mjs$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .
     step "words checks' own tests" after root node --test test/station-words.test.ts test/i18n-words.test.ts
   fi
@@ -1024,8 +1024,17 @@ if part ts; then
   # The mesh's base (station/AGENTS.md, Its shape): its wire and door, and what they stand on, serve another program
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says
   # still.fail's name in its code (scripts/mesh-base.ts lists the set and the leaves it may import).
-  if touches '^station/src/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
+  if touches '^station/(src|test/support/mesh)/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
     step --inline "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
+  fi
+  # What tests outside station/ take of the TypeScript station stands without station/src, and they take it from there
+  # (scripts/station-support-apart.ts). Here, not in station/test: check-station leaves those tests out of its checkout,
+  # and a change to them alone does not run it.
+  if [ $full = 1 ] && touches '\.[cm]?[jt]s$'; then
+    step --inline "the station's test support stands apart from station/src" node scripts/station-support-apart.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/(station-support-apart|check-listeners)\.ts$|^test/station-support-apart\.test\.ts$'; then
+    step --inline "station support guard test" node --test test/station-support-apart.test.ts
   fi
   if touches '^pion/station-main/|^pion/station/|^scripts/pion-station-hygiene\.mjs$'; then
     case "$mode" in
@@ -1115,11 +1124,15 @@ if part ts; then
   # carries (viz.css, bridge.js, components.js, design/icons, the preview's page.js) are those files as they are, and
   # the iOS share extension's words (pion/app/ios/share) the catalog's and its notification service extension's
   # (pion/app/ios/notify/words) web/push-words.ts's (pion/app/scripts/gen-carried.mjs: written again by it). Each key the app's sources name is in the tables.
-  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/gen-carried\.mjs$|^pion/app/ios/(share|notify/words)/|^web/(push-words|admin-build)\.ts$'; then
+  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/(gen-carried|word-tables)\.mjs$|^pion/app/ios/(share|notify/words)/|^web/(push-words|admin-build)\.ts$'; then
     step "the app's words from client/i18n/catalog and the web's files it carries" node pion/app/scripts/gen-carried.mjs --check
   fi
-  if [ $tests_ran = 0 ] && touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$|^web/push-words\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^pion/app/scripts/(gen-carried|word-tables)\.mjs$|^test/gen-carried\.test\.ts$|^web/push-words\.ts$'; then
     step "the app's words and carried files: what fails and what is written" node --test test/gen-carried.test.ts
+  fi
+  # The web's words, a file a language of those tables, and the page's side that fetches them.
+  if [ $tests_ran = 0 ] && touches '^pion/app/(scripts/(web-words|word-tables)|web/words)\.mjs$|^pion/app/packages/(sfbase|settings)/src/words_tables\.pion$|^test/web-words\.test\.ts$'; then
+    step "the web's words: a file a language, and how the page fetches them" node --test test/web-words.test.ts
   fi
   # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
   # and the script takes no argument it does not know (neither needs pionc).
@@ -1476,13 +1489,13 @@ EOF
   # fail-stop, in seconds (none of them skipped: a skip fails it; each test held to 15 s). Part station: CI's
   # check-base, in gate.needs, runs it on every branch where what it runs changed (g3_paths; the binaries come from
   # this run's natives jobs when their keys changed, plan.sh's station).
-  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/cli/scripts/pe-imports\.py$|^station/native/mesh/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|g3-timeout\.mjs|check\.sh)$'
+  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/cli/scripts/pe-imports\.py$|^station/native/mesh/|^station/(src|test/support)/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|g3-timeout\.mjs|check\.sh)$'
   g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
   case "$_check_os" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
   case "$mode" in plan-base|base-deps) g3_host=1 ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
     # The host test imports only Node built-ins and local files. Its four binaries come from native.ts.
-    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_registry/pion.toml pion/sched/packages/sched_plugin pion/sched/pion.toml pion/base/packages/wire pion/base/pion.toml pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts pion/runner pion/launcher pion/cli/scripts/pe-imports.py station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts scripts/g3-timeout.mjs" sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/g3-timeout.mjs 120000 -- node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
+    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_registry/pion.toml pion/sched/packages/sched_plugin pion/sched/pion.toml pion/base/packages/wire pion/base/pion.toml pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts pion/runner pion/launcher pion/cli/scripts/pe-imports.py station/native/mesh station/src/mesh/endpoint.ts station/test/support/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts scripts/g3-timeout.mjs" sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/g3-timeout.mjs 120000 -- node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
   fi
   # stillfail-cli (pion/cli): each job's stillfail-job, built for this machine and driven against a stand-in station, and
   # `stillfail` through bin/stillfail, held call by call to the sh it was.

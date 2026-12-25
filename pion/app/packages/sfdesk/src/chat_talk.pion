@@ -94,7 +94,7 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
     }
   })
   chat_bar_handed_node(v, src, r)
-  chat_drop_node(v, src, r.station + ":" + r.session, fn() { r.station }, fn() { held.v }, fn() { shows() && !sfbase::chat_moving(src, r) })
+  chat_drop_node(v, src, r.station + ":" + r.session, fn() { sfbase::chat_live_station(src, r) }, fn() { held.v }, fn() { shows() && !sfbase::chat_moving(src, r) })
 }
 
 ///|

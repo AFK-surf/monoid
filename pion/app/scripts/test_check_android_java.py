@@ -372,6 +372,18 @@ class CheckAndroidJavaTest(unittest.TestCase):
             with self.assertRaises(MOD.GateError):
                 MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-delta", "pion", "beta")
 
+    def test_restored_main_activity_drops_consumed_taps_before_invar(self) -> None:
+        """Android restores the original launch Intent. Invar reads it immediately after super.onCreate."""
+        app = SCRIPT_DIR.parent / "android/app/src/main/java/dev/mbui/StillfailApp.java"
+        source = app.read_text(encoding="utf-8")
+        created = source.split("void onActivityCreated(Activity a, Bundle saved)", 1)[1].split("@Override", 1)[0]
+        self.assertIn("if (saved == null || a.getClass() != MainActivity.class) return;", created)
+        self.assertIn("intent.removeExtra(Notices.OPENS);", created)
+        self.assertIn("Intent.ACTION_VIEW.equals(intent.getAction())", created)
+        self.assertIn('"https".equals(intent.getScheme())', created)
+        self.assertIn('"http".equals(intent.getScheme())', created)
+        self.assertIn("intent.setData(null);", created)
+
     def test_real_android_background_start_ahead_uses_hidden(self) -> None:
         """Guards StillfailApp IMPORTANCE_FOREGROUND and AdbShare against non-hidden startAhead."""
         java_dir = Path(__file__).resolve().parent.parent / "android/app/src/main/java/dev/mbui"
@@ -614,6 +626,17 @@ class PlainJvmTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "classes"
             out.mkdir()
+            if name == "SpeechCapture":
+                # Compile the same lifecycle against the test's Android stand-ins and event sink.
+                source = src.read_text(encoding="utf-8")
+                source = "\n".join(line for line in source.splitlines() if not line.startswith(
+                    ("import android.", "import dev.invar.", "import org.json.")
+                ))
+                src = Path(td) / src.name
+                src.write_text(source.replace(
+                    "static native void said(byte[] json, byte[] pcm);",
+                    "static void said(byte[] json, byte[] pcm) { SpeechCaptureTest.said(json); }",
+                ), encoding="utf-8")
             comp = subprocess.run(
                 [javac, "-source", "17", "-target", "17", "-d", str(out), str(src), str(test_src)],
                 capture_output=True,
@@ -627,6 +650,9 @@ class PlainJvmTest(unittest.TestCase):
             )
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn(f"{name}Test: ok", run.stdout)
+
+    def test_speech_capture_jvm_suite(self) -> None:
+        self.run_jvm("SpeechCapture")
 
     def test_master_pair_jvm_suite(self) -> None:
         self.run_jvm("MasterPair")

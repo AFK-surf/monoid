@@ -1,0 +1,560 @@
+// Deterministic tests for Wave 6C: unlocked `a:` archive reference precheck in `live_publish`,
+// archive-reference protection, fail-closed fallback when `archive_pages_hash` changes concurrently,
+// fail-closed fallback when `self.dirty` contains an `A*` or unsplit page, unchecked ref fallback,
+// and single-refresh recovery when a concurrent `seal_batch` deletes an `A*` leaf mid-precheck.
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn w6c_archive_ids_all_buckets() -> Array[String] {
+  let by_bucket : Map[String, String] = Map::new()
+  let mut seed = 0
+  while by_bucket.length() < 16 {
+    let id = crypto::sha256_hex(("w6c-aid-" + seed.to_string()).to_bytes()).slice(0, 32)
+    seed += 1
+    let b = crypto::sha256_hex(("a:" + id).to_bytes()).slice(0, 1)
+    if !by_bucket.contains(b) { by_bucket.set(b, id) }
+  }
+  let out : Array[String] = []
+  let hex = "0123456789abcdef"
+  for i in 0..<16 {
+    out.push(by_bucket[hex.slice(i, i + 1)])
+  }
+  out
+}
+
+fn w6c_manifest_json(id : String, idx : Int, chunk_hash : String, chunk_len : Int64) -> String {
+  let anchor = "conv-w6c-" + idx.to_string()
+  let transcripts : Array[station_replica::CloudTranscript] = if chunk_hash == "" {
+    []
+  } else {
+    [station_replica::CloudTranscript::{
+      path: "transcripts/" + anchor + ".jsonl",
+      session: anchor,
+      size: chunk_len,
+      sha256: chunk_hash,
+      chunks: [station_replica::CloudChunk::{
+        stored_sha256: chunk_hash,
+        sha256: chunk_hash,
+        raw_size: chunk_len,
+        comp_size: chunk_len,
+        key: "c:" + chunk_hash,
+        raw: true,
+      }],
+    }]
+  }
+  let m = station_replica::CloudManifest::{
+    ws: "w1",
+    origin: ORIGIN,
+    archive_id: id,
+    conversation_key: anchor,
+    sealed_at: 1700000000000L,
+    max_archived_at: 1700000000000L,
+    max_entry_n_json: base_codec::json_obj([]),
+    chat_key: "q:" + id,
+    chat_sha256: crypto::sha256_hex(("chat-" + id).to_bytes()),
+    chat_raw_size: 4L,
+    chat_comp_size: 4L,
+    chat_rows: 1L,
+    threads: [],
+    members: [anchor],
+    transcripts: transcripts,
+    attachments: [],
+  }
+  station_replica::cloud_manifest_to_json(m)
+}
+
+fn w6c_open(client : station_replica::S3Client, pin_ref : Array[String]) -> Catalog {
+  let access = CatalogAccess::{
+    owner: ORIGIN,
+    formerly: false,
+    pin: None,
+    check: fn() { Ok(()) },
+    save: fn(pin, _clear) { pin_ref[0] = pin.hash; Ok(()) },
+    replay: empty_catalog_replay,
+  }
+  live_ok(Catalog::open(client, "w1", ORIGIN, Some(access)))
+}
+
+fn w6c_publish(
+  level : S3Level,
+  rig : LpuRig,
+  head : station_replica::Head,
+  pin_ref : Array[String],
+) -> Result[Int, String] {
+  live_publish(
+    level,
+    rig.root,
+    head,
+    fn() { Ok(w6c_open(level.client, pin_ref)) },
+    fn(hashes) {
+      let found : Map[String, String] = Map::new()
+      for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+      Ok(found)
+    },
+    fn(_) { () },
+    false,
+    fn(_) { () },
+    None,
+    "",
+    fn(_) { () },
+  )
+}
+
+fn w6c_record_a_pages(cat : Catalog, out : Map[String, Bool]) -> Unit {
+  for p in cat.pages.keys() {
+    if p.starts_with("A") {
+      out.set(cat.path(cat.pages[p]), true)
+    }
+  }
+}
+
+fn w6c_has_archive_preserving_edge(
+  target : station_replica::NormalizedS3Target,
+  before_pin : String,
+  after_pin : String,
+) -> Bool {
+  if before_pin == "" || after_pin == "" || before_pin == after_pin { return false }
+  let key = catalog_fence_key(target, "w1", ORIGIN)
+  CATALOG_ARCHIVE_PIN_CHAIN.with_lock(fn(m) {
+    match m.get(key) {
+      Some(chain) => chain.edges.get(before_pin) == Some(after_pin)
+      None => false
+    }
+  })
+}
+
+fn w6c_seed_split_archives(
+  client : station_replica::S3Client,
+  pin_ref : Array[String],
+  ref_idx : Int,
+  ref_hash : String,
+  ref_len : Int64,
+) -> (Map[String, Bool], Array[String]) {
+  let ids = w6c_archive_ids_all_buckets()
+  let cat = w6c_open(client, pin_ref)
+  let orig = live_ok(cat.page(""))
+  let a_buckets : Map[String, Map[String, String]] = Map::new()
+  let b_buckets : Map[String, Map[String, String]] = Map::new()
+  let hex = "0123456789abcdef"
+  for i in 0..<16 {
+    let d = hex.slice(i, i + 1)
+    a_buckets.set("A" + d, Map::new())
+    b_buckets.set("B" + d, Map::new())
+  }
+  for k in orig.keys() {
+    let bp = catalog_route(k).slice(0, 2)
+    if catalog_family(k) == "A" {
+      a_buckets[bp].set(k, orig[k])
+    } else {
+      b_buckets[bp].set(k, orig[k])
+    }
+  }
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    let k = "a:" + id
+    let bp = catalog_route(k).slice(0, 2)
+    let text = if i == ref_idx {
+      w6c_manifest_json(id, i, ref_hash, ref_len)
+    } else {
+      w6c_manifest_json(id, i, "", 0L)
+    }
+    a_buckets[bp].set(k, text)
+  }
+  cat.remove_page("")
+  let a_paths : Map[String, Bool] = Map::new()
+  for i in 0..<16 {
+    let d = hex.slice(i, i + 1)
+    let ap = "A" + d
+    if a_buckets[ap].length() > 0 {
+      let wire = live_ok(catalog_pack_page(catalog_encode("P1", a_buckets[ap])))
+      let page_id = live_ok(cat.write_page("P1", wire))
+      cat.set_page(ap, page_id)
+      a_paths.set(cat.path(page_id), true)
+    }
+    let bp = "B" + d
+    if b_buckets[bp].length() > 0 {
+      let wire = live_ok(catalog_pack_page(catalog_encode("P1", b_buckets[bp])))
+      let page_id = live_ok(cat.write_page("P1", wire))
+      cat.set_page(bp, page_id)
+    }
+  }
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+  debug_assert(a_paths.length() == 16, "expected 16 A* leaf pages, got " + a_paths.length().to_string())
+  (a_paths, ids)
+}
+
+test "wave6c: live_publish prechecks A* archive pages unlocked and holds 0 A* idx GETs under lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w6c-zero-locked")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w6c-old-chunk-", 1)
+  let mut old_hash = ""
+  for h in old_chunks.keys() { old_hash = h }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let old_cat = w6c_open(plain_level.client, pin_ref)
+  let old_cas_path = live_ok(old_cat.get("c:" + old_hash)).unwrap_or("")
+  debug_assert(old_cas_path != "", "old chunk stored in CAS")
+
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, -1, "", 0L)
+  let before_pin = match w6c_open(plain_level.client, pin_ref).state {
+    Some(s) => s.pin.hash
+    None => ""
+  }
+
+  let mut locked_a_gets = 0
+  let mut unlocked_a_gets = 0
+  let metered_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && a_paths.contains(named) {
+      if catalog_write_locks_held() > 0 { locked_a_gets += 1 } else { unlocked_a_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+
+  let new_chunks = rig.parts("w6c-new-chunk-", 1)
+  let head2 = lps_head(3L, Map::new(), new_chunks)
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "replace old chunk")
+  let after_pin = pin_ref[0]
+
+  debug_assert(locked_a_gets == 0, "wave6c locked A* idx GETs must be 0, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  debug_assert(unlocked_a_gets >= 10, "expected >=10 unlocked A* idx GETs, got " + unlocked_a_gets.to_string())
+  let after_cat = w6c_open(plain_level.client, pin_ref)
+  debug_assert(live_ok(after_cat.get("f:" + old_hash)).is_none(), "old f: removed")
+  debug_assert(live_ok(after_cat.get("c:" + old_hash)).is_none(), "unreferenced old c: removed")
+  debug_assert(!rig.bucket.objects_in(target.bucket).contains(old_cas_path), "unreferenced old CAS object deleted")
+  debug_assert(w6c_has_archive_preserving_edge(target, before_pin, after_pin), "archive_mutated must remain false for wave6a guard")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head2)
+  brd_rm_rf(rig.root)
+}
+
+test "wave6c: archive-referenced chunk is protected with 0 locked A* idx GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w6c-held")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w6c-held-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let old_cat = w6c_open(plain_level.client, pin_ref)
+  let old_cas_path = live_ok(old_cat.get("c:" + old_hash)).unwrap_or("")
+  debug_assert(old_cas_path != "", "old chunk stored in CAS")
+
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, 7, old_hash, old_len)
+  let before_pin = match w6c_open(plain_level.client, pin_ref).state {
+    Some(s) => s.pin.hash
+    None => ""
+  }
+
+  let mut locked_a_gets = 0
+  let mut unlocked_a_gets = 0
+  let metered_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && a_paths.contains(named) {
+      if catalog_write_locks_held() > 0 { locked_a_gets += 1 } else { unlocked_a_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+
+  let new_chunks = rig.parts("w6c-held-new-", 1)
+  let head2 = lps_head(3L, Map::new(), new_chunks)
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "replace held chunk")
+  let after_pin = pin_ref[0]
+
+  debug_assert(locked_a_gets == 0, "wave6c held locked A* idx GETs must be 0, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  debug_assert(unlocked_a_gets >= 10, "expected >=10 unlocked A* idx GETs, got " + unlocked_a_gets.to_string())
+  let after_cat = w6c_open(plain_level.client, pin_ref)
+  debug_assert(live_ok(after_cat.get("f:" + old_hash)).is_none(), "old f: removed from live head")
+  debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "archive-referenced c: preserved")
+  debug_assert(rig.bucket.objects_in(target.bucket).contains(old_cas_path), "archive-referenced CAS object preserved")
+  debug_assert(w6c_has_archive_preserving_edge(target, before_pin, after_pin), "archive_mutated must remain false")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head2)
+  brd_rm_rf(rig.root)
+}
+
+test "wave6c: concurrent archive write changing archive_pages_hash forces fail-closed locked scan" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w6c-race")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w6c-race-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let old_cat = w6c_open(plain_level.client, pin_ref)
+  let old_cas_path = live_ok(old_cat.get("c:" + old_hash)).unwrap_or("")
+  debug_assert(old_cas_path != "", "old chunk stored in CAS")
+
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, -1, "", 0L)
+  let extra_id = crypto::sha256_hex("w6c-concurrent-seal".to_bytes()).slice(0, 32)
+  let extra_manifest = w6c_manifest_json(extra_id, 99, old_hash, old_len)
+  let before_hash = w6c_open(plain_level.client, pin_ref).archive_pages_hash()
+
+  let mut locked_a_gets = 0
+  let mut unlocked_a_gets = 0
+  let mut injected = false
+  let mut side_hash = ""
+  let metered_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    let resp = base_send(method, url, headers, body)
+    if method == "GET" && a_paths.contains(named) {
+      if catalog_write_locks_held() > 0 {
+        locked_a_gets += 1
+      } else {
+        unlocked_a_gets += 1
+        // After the unlocked precheck finishes reading all 16 A* leaves, inject a concurrent seal_batch
+        // commit that references old_hash and changes archive_pages_hash before live_publish_commit runs.
+        if unlocked_a_gets == 16 && !injected {
+          injected = true
+          let side_client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
+          let side_pin : Array[String] = [""]
+          let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let sc = w6c_open(side_client, side_pin)
+            sc.set("a:" + extra_id, Some(extra_manifest))?
+            sc.commit([], 1700000001000L)?
+            let fresh = w6c_open(side_client, side_pin)
+            side_hash = fresh.archive_pages_hash()
+            w6c_record_a_pages(fresh, a_paths)
+            Ok(())
+          }, try_only=true, op="seal_batch")
+          debug_assert(side.is_ok(), "concurrent archive write succeeded")
+        }
+      }
+    }
+    resp
+  })
+
+  let new_chunks = rig.parts("w6c-race-new-", 1)
+  let head2 = lps_head(3L, Map::new(), new_chunks)
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "publish survives concurrent seal_batch")
+
+  debug_assert(injected && side_hash != "" && side_hash != before_hash, "concurrent archive write changed archive_pages_hash")
+  debug_assert(locked_a_gets >= 16, "expected fail-closed locked scan (>=16 A* gets), got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  let after_cat = w6c_open(plain_level.client, pin_ref)
+  debug_assert(live_ok(after_cat.get("f:" + old_hash)).is_none(), "old f: removed")
+  debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "newly archived chunk must NOT be deleted")
+  debug_assert(rig.bucket.objects_in(target.bucket).contains(old_cas_path), "newly archived CAS object must stay in S3")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head2)
+  brd_rm_rf(rig.root)
+}
+
+test "wave6c: dirty A* page inside Catalog::commit ignores matching precheck and falls back to scan" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w6c-dirty-a")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w6c-dirty-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let old_cat = w6c_open(plain_level.client, pin_ref)
+  let old_cas_path = live_ok(old_cat.get("c:" + old_hash)).unwrap_or("")
+  debug_assert(old_cas_path != "", "old chunk stored in CAS")
+
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, -1, "", 0L)
+  let mut scan_a_gets = 0
+  let metered_client = station_replica::S3Client::new(target, fn() { 1700000000000L }, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && a_paths.contains(named) { scan_a_gets += 1 }
+    base_send(method, url, headers, body)
+  })
+  let cat = w6c_open(metered_client, pin_ref)
+  // Load the B* leaf for old_hash first and confirm precheck neither inserts A* pages nor evicts B*.
+  debug_assert(live_ok(cat.get("f:" + old_hash)) == Some("1"), "warm B* leaf")
+  let b_loaded = cat.loaded.keys()
+  debug_assert(b_loaded.length() == 1 && b_loaded[0].starts_with("B"), "only B* leaf loaded before precheck")
+  let refs : Map[String, Bool] = Map::new()
+  refs.set("c:" + old_hash, true)
+  let chk = live_ok(cat.precheck_archive_releases(refs))
+  debug_assert(chk.held.length() == 0, "no archive references old_hash during precheck")
+  debug_assert(cat.loaded.length() == 1 && cat.loaded.contains(b_loaded[0]), "precheck must not insert A* pages or evict cached B* leaf")
+  debug_assert(scan_a_gets == 16, "precheck read all 16 A* leaves, got " + scan_a_gets.to_string())
+
+  // Dirty an A* page in the same transaction (archive_pages_hash stays unchanged until commit splits).
+  let extra_id = crypto::sha256_hex("w6c-dirty-a-manifest".to_bytes()).slice(0, 32)
+  let extra_manifest = w6c_manifest_json(extra_id, 100, old_hash, old_len)
+  live_ok(cat.set("a:" + extra_id, Some(extra_manifest)))
+  debug_assert(cat.archive_pages_hash() == chk.archive_pages_hash, "archive_pages_hash still matches precheck")
+  live_ok(cat.set("f:" + old_hash, None))
+  live_ok(cat.release_cas(old_hash))
+  scan_a_gets = 0
+  live_ok(cat.commit([], 1700000001000L, archive_releases=Some(chk)))
+
+  debug_assert(scan_a_gets >= 15, "flush_bundles must ignore precheck when A* page is dirty and scan A* leaves, got " + scan_a_gets.to_string())
+  let after_cat = w6c_open(plain_level.client, pin_ref)
+  debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "dirty A* manifest must protect old_hash")
+  debug_assert(rig.bucket.objects_in(target.bucket).contains(old_cas_path), "protected CAS object stays in S3")
+  brd_rm_rf(rig.root)
+}
+
+test "wave6c: missing checked ref inside flush_bundles falls back to scan" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w6c-unchecked")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w6c-unchk-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let old_cat = w6c_open(plain_level.client, pin_ref)
+  let old_cas_path = live_ok(old_cat.get("c:" + old_hash)).unwrap_or("")
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, 3, old_hash, old_len)
+
+  let mut scan_a_gets = 0
+  let metered_client = station_replica::S3Client::new(target, fn() { 1700000000000L }, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && a_paths.contains(named) { scan_a_gets += 1 }
+    base_send(method, url, headers, body)
+  })
+  let cat = w6c_open(metered_client, pin_ref)
+  let chk = ArchiveReleaseCheck::{
+    archive_pages_hash: cat.archive_pages_hash(),
+    checked: Map::new(),
+    held: Map::new(),
+  }
+  live_ok(cat.set("f:" + old_hash, None))
+  live_ok(cat.release_cas(old_hash))
+  live_ok(cat.commit([], 1700000001000L, archive_releases=Some(chk)))
+
+  debug_assert(scan_a_gets == 16, "flush_bundles must fall back to scanning all 16 A* leaves when released ref is unchecked, got " + scan_a_gets.to_string())
+  let after_cat = w6c_open(plain_level.client, pin_ref)
+  debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "unchecked archive-referenced chunk must stay protected")
+  debug_assert(rig.bucket.objects_in(target.bucket).contains(old_cas_path), "protected CAS object stays in S3")
+  brd_rm_rf(rig.root)
+}
+
+test "wave6c: precheck refreshes once on stale A* leaf 404 after concurrent seal_batch" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w6c-refresh")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w6c-refresh-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let old_cat = w6c_open(plain_level.client, pin_ref)
+  let old_cas_path = live_ok(old_cat.get("c:" + old_hash)).unwrap_or("")
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, -1, "", 0L)
+  let extra_id = crypto::sha256_hex("w6c-stale-404-seal".to_bytes()).slice(0, 32)
+  let extra_manifest = w6c_manifest_json(extra_id, 101, old_hash, old_len)
+
+  let mut locked_a_gets = 0
+  let mut unlocked_a_gets = 0
+  let mut rotated = false
+  let mut saw_404 = false
+  let metered_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && a_paths.contains(named) && catalog_write_locks_held() == 0 && !rotated {
+      rotated = true
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
+      let side_pin : Array[String] = [""]
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = w6c_open(side_client, side_pin)
+        sc.set("a:" + extra_id, Some(extra_manifest))?
+        sc.commit([], 1700000001000L)?
+        let fresh = w6c_open(side_client, side_pin)
+        w6c_record_a_pages(fresh, a_paths)
+        Ok(())
+      }, try_only=true, op="seal_batch")
+      debug_assert(side.is_ok(), "concurrent archive rotation succeeded")
+    }
+    let resp = base_send(method, url, headers, body)
+    if method == "GET" && a_paths.contains(named) {
+      if catalog_write_locks_held() > 0 { locked_a_gets += 1 } else { unlocked_a_gets += 1 }
+      match resp { Ok(r) if r.status == 404 => saw_404 = true; _ => () }
+    }
+    resp
+  })
+
+  let new_chunks = rig.parts("w6c-refresh-new-", 1)
+  let head2 = lps_head(3L, Map::new(), new_chunks)
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "publish refreshes precheck on 404")
+
+  debug_assert(rotated && saw_404, "rotated=" + rotated.to_string() + " saw_404=" + saw_404.to_string())
+  debug_assert(locked_a_gets == 0, "refreshed precheck keeps locked A* idx GETs at 0, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  let after_cat = w6c_open(plain_level.client, pin_ref)
+  debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "newly sealed chunk protected after precheck refresh")
+  debug_assert(rig.bucket.objects_in(target.bucket).contains(old_cas_path), "protected CAS object stays in S3")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head2)
+  brd_rm_rf(rig.root)
+}
+
+test "wave6c: hot append keeping existing transcript chunk performs 0 A* idx GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w6c-hot-append")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w6c-append-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, -1, "", 0L)
+  let mut locked_a_gets = 0
+  let mut unlocked_a_gets = 0
+  let metered_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && a_paths.contains(named) {
+      if catalog_write_locks_held() > 0 { locked_a_gets += 1 } else { unlocked_a_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+
+  let next_chunks = rig.parts("w6c-append-new-", 1)
+  next_chunks.set(old_hash, old_len)
+  let head2 = lps_head(3L, Map::new(), next_chunks)
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "hot append head2")
+
+  debug_assert(unlocked_a_gets == 0 && locked_a_gets == 0, "hot append with zero releases must perform 0 A* idx GETs, got unlocked=" + unlocked_a_gets.to_string() + " locked=" + locked_a_gets.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head2)
+  brd_rm_rf(rig.root)
+}

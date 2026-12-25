@@ -8,7 +8,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer, request } from "node:http";
-import { type AddressInfo, createServer as netServer, type Server, type Socket } from "node:net";
+import { type AddressInfo, connect, createServer as netServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
@@ -16,9 +16,8 @@ import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
-import type { RunnerInfo } from "../../../../station/src/agents/runner.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
-import type { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 
 export const binary = mbStationBinary();
 export const runner = process.env.STILLFAIL_RUNNER ?? "";
@@ -83,7 +82,7 @@ async function endAgent(data: string, file: string) {
   const dir = join(data, "run", "runners");
   const id = file.slice(0, -5);
   if (!id || realpathSync(dir) !== join(data, "run", "runners")) return;
-  const info: RunnerInfo = JSON.parse(readFileSync(join(dir, file), "utf8"));
+  const info: { id: string; runner: number; pid: number; pgid: number; socket: string } = JSON.parse(readFileSync(join(dir, file), "utf8"));
   if (info.id !== id || !validPid(info.runner) || !validPid(info.pid) || info.pgid !== info.pid) return;
   const direct = join(dir, id + ".sock");
   let socket = direct;
@@ -95,12 +94,12 @@ async function endAgent(data: string, file: string) {
     socket = join(short, hash + ".sock");
   }
   if (!lstatSync(socket).isSocket() || realpathSync(info.socket) !== realpathSync(socket)) return;
-  const { RunnerConnection } = await import("../../../../station/src/agents/runner.ts");
-  const conn = new RunnerConnection({ ...info, socket }, () => {});
-  if (!(await conn.opened)) return;
-  conn.signal("KILL", false);
-  conn.done();
-  await conn.closed;
+  // The runner's own lines (pion/runner): taken up, its child killed, and let go. What it says meanwhile is not read.
+  const conn = connect(socket);
+  conn.on("error", () => {});
+  conn.on("connect", () => conn.end([{ op: "attach" }, { op: "signal", signal: "KILL", group: false }, { op: "done" }].map((m) => `${JSON.stringify(m)}\n`).join("")));
+  conn.resume();
+  await new Promise<void>((resolve) => conn.once("close", () => resolve()));
 }
 
 /// Close the stations and their agents before removing the directories this test made.
@@ -527,14 +526,29 @@ export function rows<T>(data: string, sql: string, ...params: (string | number)[
 
 export const handedTo = (data: string, key: string) => rows<{ station: string }>(data, "SELECT station FROM handed_over WHERE session = ?", key)[0] ?? null;
 
+let blank: Promise<string> | null = null;
+/// Puts an empty database of a station's in `data`, for a test that writes in it before its station first starts: what
+/// one with no accounts and in no workspace made as it started (one of those for the whole file), copied.
+export async function emptyStore(data: string): Promise<void> {
+  blank ??= (async () => {
+    const made = stationDir({ language: "en" });
+    await (await launch(made.data, made.app, { PATH: binOf("blank") })).stop();
+    return join(made.data, "stillfail.db");
+  })();
+  const db = new DatabaseSync(await blank, { timeout: 5000 });
+  try {
+    db.prepare("VACUUM INTO ?").run(join(data, "stillfail.db"));
+  } finally {
+    db.close();
+  }
+}
+
 /// Two stations of workspace `w1` on loopback iroh (both on the test channel, where moving is offered), each with the
 /// config given; the fakes of both writing their notes in one place.
 /// `named`: whether each station is started with its data directory named through a link (`<alias>/data`, the real one
 /// beside it), as a person's data directory on another disk is.
 /// `grantKeys`: the keys members' credentials are signed with (member-door.ts), where the test asks over the member door.
 export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}], named: [boolean, boolean] = [false, false], grantKeys: unknown = null) {
-  // Only tests that start a pair need to load Store and its dependencies.
-  const { Store } = await import("../../../../station/src/store/store.ts");
   const [a, b] = [stationDir(configs[0]), stationDir(configs[1])];
   const linked = (data: string, i: 0 | 1) => {
     if (!named[i]) return data;
@@ -619,7 +633,7 @@ export async function pair(names: [string, string], configs: [object, object], e
   if (!first.alive()) throw new Error(`${names[0]} exited before seeing ${names[1]}:\n${first.err()}`);
   if (!second.alive()) throw new Error(`${names[1]} exited before seeing ${names[0]}:\n${second.err()}`);
   const store = (data: string) => {
-    const s = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+    const s = new TestStore(data);
     closers.push(() => s.close());
     return s;
   };
@@ -636,7 +650,7 @@ export async function texts(port: number, thread: number): Promise<string[]> {
 }
 
 /// A chat made on the station at `port` on account `profile`, its first message answered: its key and thread.
-export async function chat(port: number, store: Store, profile: string, text: string, detail: () => string): Promise<{ key: string; thread: number }> {
+export async function chat(port: number, store: TestStore, profile: string, text: string, detail: () => string): Promise<{ key: string; thread: number }> {
   const made = await http(port, "/admin-api/sessions", { body: { runtime: "claude", profile } });
   assert.equal(made.status, 200, made.text);
   const key: string = made.json.key;

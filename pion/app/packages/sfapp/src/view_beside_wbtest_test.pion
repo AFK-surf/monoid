@@ -51,6 +51,7 @@ fn beside_tester(mode? : String, w? : Double, h? : Double, platform? : Int, inse
 
 ///|
 /// Where the chat's own compare.png is (the message's, not a tab's picture of it: the leftmost), scrolled up to it.
+/// When the floating composer and its snow ledge cover the picture's center, returns the midpoint of the exposed slice above them.
 fn chat_picture(t : ui::Tester) -> (Double, Double) {
   let mut tries = 0
   while t.locate("img:compare.png").length() == 0 && tries < 12 {
@@ -67,6 +68,36 @@ fn chat_picture(t : ui::Tester) -> (Double, Double) {
   for p in at {
     if p.0 < most.0 {
       most = p
+    }
+  }
+  // Derive the composer occlusion ceiling from `t`'s own window semantics (never process-global composer_nodes):
+  // multiline composer_box_node puts `sf::composer_pad` (8 pt) + `words` top padding (8 pt) above `.TextField`,
+  // and the snow ledge grab zone (`ws_grab_up`) reaches 12 pt above the composer's top edge (+ 4 pt margin = 32 pt).
+  let mut composer_field_y : Option[Double] = Option::None
+  for f in t.all(.TextField) {
+    if !f.hidden && f.rect.2 > 0.0 && f.rect.3 > 0.0 && f.rect.0 <= most.0 && most.0 <= f.rect.0 + f.rect.2 {
+      composer_field_y = match composer_field_y {
+        Some(y) if y >= f.rect.1 => Some(y)
+        _ => Some(f.rect.1)
+      }
+    }
+  }
+  let limit = match composer_field_y {
+    Some(fy) => fy - (sf::composer_pad + 24.0)
+    Option::None => most.1 + 1.0
+  }
+  if most.1 >= limit {
+    let btns = t.all(.Button, label=sf::t("web-main.file.view", args=[("name", "compare.png")]))
+    if btns.length() > 0 {
+      let mut left = btns[0]
+      for b in btns {
+        if b.rect.0 < left.rect.0 {
+          left = b
+        }
+      }
+      if left.rect.1 < limit {
+        return (most.0, (sf::dmax(left.rect.1, 0.0) + sf::dmin(left.rect.1 + left.rect.3, limit)) / 2.0)
+      }
     }
   }
   most

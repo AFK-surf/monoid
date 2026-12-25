@@ -63,8 +63,9 @@ pub fn Workbench::new_on(self : Workbench, station : String) -> Array[Action] {
 }
 
 pub fn Workbench::go_home(self : Workbench) -> Array[Action] {
-  let actions = self.filter_to(Filter::All)
+  let actions = []
   self.clear_chat(actions)
+  for action in self.filter_to(Filter::All) { actions.push(action) }
   actions
 }
 

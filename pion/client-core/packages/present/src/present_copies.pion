@@ -3,6 +3,7 @@
 // `retireWhy`, `size`): one row in words, its keepers, a lost station's backups to restore, and a retirement's steps.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 fn pcp_num(v : base_codec::Json, k : String) -> Double {
@@ -53,7 +54,10 @@ fn pcp_why(reason : Option[base_codec::Json], lang : String) -> String {
 }
 
 fn pcp_ago(at : Double, c : PresentClock) -> String {
-  views::format_relative_time(at.floor().to_int64(), c.now, c.offset_min, c.lang)
+  match pcp_safe_whole(at.floor()) {
+    Some(ms) => views::format_relative_time(ms, c.now, c.offset_min, c.lang)
+    None => ""
+  }
 }
 
 /// `restoredLine`: what came of the restore the station was started again for; none where it went well and is said
@@ -83,22 +87,35 @@ fn pcp_restored_line(o : base_codec::Json, c : PresentClock, quiet : Bool) -> Op
   }
 }
 
-/// A whole number above zero as the station said it, else none.
+/// A finite whole number within JS safe-integer range (`±9007199254740991`), else none.
+fn pcp_safe_whole(x : Double) -> Option[Int64] {
+  if x - x == 0.0 && x == x.floor() && x >= -9007199254740991.0 && x <= 9007199254740991.0 {
+    Some(x.to_int64())
+  } else {
+    None
+  }
+}
+
+/// A whole number above zero within JS safe-integer range as the station said it, else none.
 fn pcp_above_zero(o : base_codec::Json, key : String) -> Option[Double] {
   match cj_num(o, key) {
-    Some(n) => if n - n == 0.0 && n > 0.0 && n == n.floor() { Some(n) } else { None }
+    Some(n) => if n - n == 0.0 && n > 0.0 && n == n.floor() && n <= 9007199254740991.0 { Some(n) } else { None }
     None => None
   }
 }
 
+fn pcp_whole(n : Option[Double]) -> Option[Int64] {
+  match n { Some(x) => pcp_safe_whole(x); None => None }
+}
+
 /// `s3TargetOf`: one S3 / R2 target of the station's backup settings, with its line and level.
-fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) -> base_codec::Json {
+fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) -> core_bus::TypedCopyS3Target {
   let lang = c.lang
   let id = pcp_str(s, "id")
   let name = pcp_or(pcp_or(pcp_str(s, "name"), pcp_str(s, "bucket")), pcp_short(id))
   let s_to = pcp_num(s, "to")
   let at = match cj_num(s, "at") {
-    Some(n) => if n - n == 0.0 { Some(n) } else { None }
+    Some(n) => if n - n == 0.0 && n >= -9007199254740991.0 && n <= 9007199254740991.0 { Some(n) } else { None }
     None => None
   }
   let error = cj_text(s, "error")
@@ -119,34 +136,30 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
       }
     }
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("name", base_codec::json_str(name)),
-    ("endpoint", base_codec::json_str(pcp_str(s, "endpoint"))),
-    ("region", base_codec::json_str(pcp_or(pcp_str(s, "region"), "auto"))),
-    ("bucket", base_codec::json_str(pcp_str(s, "bucket"))),
-    ("prefix", base_codec::json_str(pcp_str(s, "prefix"))),
-    ("forcePathStyle", base_codec::json_bool(!cj_false(s, "forcePathStyle"))),
-    ("accessKeyMask", base_codec::json_str(pcp_str(s, "accessKeyMask"))),
-    ("keyFingerprint", base_codec::json_str(pcp_str(s, "keyFingerprint"))),
-    ("includeAttachments", base_codec::json_bool(!cj_false(s, "includeAttachments"))),
-    ("includeTranscripts", base_codec::json_bool(!cj_false(s, "includeTranscripts"))),
-    ("to", pt_num(s_to)),
-    ("at", match at { Some(a) => pt_num(a); None => base_codec::Json::Null }),
-    ("error", cj_opt_str(error)),
-    ("reason", cj_opt_str(reason)),
-    ("statusLine", base_codec::json_str(line)),
-    ("level", base_codec::json_str(level)),
-  ]
-  match pcp_above_zero(s, "othersHeld") {
-    Some(n) => out.push(("othersHeld", pt_num(n)))
-    None => ()
+  core_bus::TypedCopyS3Target::{
+    id,
+    name,
+    endpoint: pcp_str(s, "endpoint"),
+    region: pcp_or(pcp_str(s, "region"), "auto"),
+    bucket: pcp_str(s, "bucket"),
+    prefix: pcp_str(s, "prefix"),
+    force_path_style: Some(!cj_false(s, "forcePathStyle")),
+    access_key_mask: pcp_str(s, "accessKeyMask"),
+    key_fingerprint: pcp_str(s, "keyFingerprint"),
+    include_attachments: Some(!cj_false(s, "includeAttachments")),
+    include_transcripts: Some(!cj_false(s, "includeTranscripts")),
+    to: pcp_safe_whole(s_to).unwrap_or(0L),
+    at: pcp_whole(at),
+    error,
+    reason,
+    status_line: line,
+    level,
+    others_held: pcp_whole(pcp_above_zero(s, "othersHeld")),
   }
-  base_codec::json_obj(out)
 }
 
 /// `backupOf`: the overview's `backup` settings, in words; none from a station older than them.
-fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Option[base_codec::Json] {
+fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Option[core_bus::TypedCopyBackup] {
   if !cj_is_obj(b) {
     return None
   }
@@ -163,31 +176,15 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
     Some(n) => if n - n == 0.0 && n >= 0.0 && n == n.floor() { Some(n) } else { None }
     None => None
   }
-  let peers : Array[base_codec::Json] = []
-  let peer_names : Array[(String, String)] = []
+  let peers : Array[core_bus::TypedCopyPeerChoice] = []
   let peers_in = cj_arr(b, "peers")
   for i in 0..<peers_in.length() {
     let p = peers_in[i]
     let station = pcp_str(p, "station")
     let name = pcp_or(pcp_str(p, "name"), unlisted_station_told(station, lang))
-    peers.push(base_codec::json_obj([
-      ("station", base_codec::json_str(station)),
-      ("name", base_codec::json_str(name)),
-      ("acceptOthers", base_codec::json_bool(!cj_false(p, "acceptOthers"))),
-      ("online", base_codec::json_bool(cj_true(p, "online"))),
-    ]))
-    let mut put = false
-    for j in 0..<peer_names.length() {
-      if peer_names[j].0 == station {
-        peer_names[j] = (station, name)
-        put = true
-      }
-    }
-    if !put {
-      peer_names.push((station, name))
-    }
+    peers.push(core_bus::TypedCopyPeerChoice::{ station, name, accept_others: !cj_false(p, "acceptOthers"), online: cj_true(p, "online") })
   }
-  let s3 : Array[base_codec::Json] = []
+  let s3 : Array[core_bus::TypedCopyS3Target] = []
   let s3_in = cj_arr(b, "s3")
   for i in 0..<s3_in.length() {
     s3.push(pcp_s3_target(s3_in[i], station_to, c))
@@ -199,10 +196,8 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
     let names : Array[String] = []
     for i in 0..<stations.length() {
       let mut n = ""
-      for j in 0..<peer_names.length() {
-        if peer_names[j].0 == stations[i] {
-          n = peer_names[j].1
-        }
+      for p in peers {
+        if p.station == stations[i] { n = p.name }
       }
       names.push(pcp_or(n, unlisted_station_told(stations[i], lang)))
     }
@@ -213,63 +208,41 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
   if s3.length() > 0 {
     let names : Array[String] = []
     for i in 0..<s3.length() {
-      names.push(pcp_str(s3[i], "name"))
+      names.push(s3[i].name)
     }
     parts.push(pcp_listed(names, lang))
   }
   parts.push(if accept_others { i18n::tr(lang, "core-views.copies.summary.acceptOn") } else { i18n::tr(lang, "core-views.copies.summary.acceptOff") })
-  let out : Array[(String, base_codec::Json)] = [
-    ("mode", base_codec::json_str(mode)),
-    ("stations", ch_str_arr(stations)),
-    ("acceptOthers", base_codec::json_bool(accept_others)),
-  ]
-  if cj_get(b, "includeAttachments").is_some() || cj_get(b, "includeTranscripts").is_some() {
-    out.push(("includeAttachments", base_codec::json_bool(!cj_false(b, "includeAttachments"))))
-    out.push(("includeTranscripts", base_codec::json_bool(cj_true(b, "includeTranscripts"))))
-  }
-  match upload {
-    Some(n) => out.push(("uploadMbps", pt_num(n)))
-    None => ()
-  }
-  match evict {
-    Some(n) => out.push(("evictArchivedAfterDays", pt_num(n)))
-    None => ()
-  }
-  if cj_true(b, "canCompact") {
-    out.push(("canCompact", base_codec::json_bool(true)))
-  }
-  match cj_get(b, "canEditS3") {
-    Some(Bool(can)) => out.push(("canEditS3", base_codec::json_bool(can)))
-    _ => ()
-  }
-  match pcp_above_zero(b, "s3StoppedAt") {
-    Some(at) => out.push(("s3Stopped", base_codec::json_str(views::format_date_clock(at.to_int64(), c.offset_min, lang))))
-    None => ()
-  }
+  let sorts = cj_get(b, "includeAttachments").is_some() || cj_get(b, "includeTranscripts").is_some()
   let returning = cj_at(b, "s3Returning")
-  match pcp_above_zero(returning, "left") {
-    Some(left) => {
-      let still : Array[(String, base_codec::Json)] = [("left", pt_num(left))]
-      match pcp_above_zero(returning, "short") {
-        Some(bytes) => still.push(("short", pt_num(bytes)))
-        None => ()
-      }
-      out.push(("s3Returning", base_codec::json_obj(still)))
-    }
-    None => ()
-  }
   let s3_version = pcp_str(b, "s3Version")
-  if s3_version != "" {
-    out.push(("s3Version", base_codec::json_str(s3_version)))
-  }
-  out.push(("peers", base_codec::json_arr(peers)))
-  out.push(("s3", base_codec::json_arr(s3)))
-  out.push(("settingsSummary", base_codec::json_str(pt_join(parts, " · "))))
-  Some(base_codec::json_obj(out))
+  Some(core_bus::TypedCopyBackup::{
+    include_attachments: if sorts { Some(!cj_false(b, "includeAttachments")) } else { None },
+    include_transcripts: if sorts { Some(cj_true(b, "includeTranscripts")) } else { None },
+    mode,
+    stations: core_bus::Rows::of(stations),
+    accept_others,
+    upload_mbps: upload,
+    evict_archived_after_days: evict,
+    can_compact: if cj_true(b, "canCompact") { Some(true) } else { None },
+    can_edit_s3: cj_bool(b, "canEditS3"),
+    s3_stopped: match pcp_above_zero(b, "s3StoppedAt") {
+      Some(at) => Some(views::format_date_clock(at.to_int64(), c.offset_min, lang))
+      None => None
+    },
+    s3_returning: match pcp_above_zero(returning, "left") {
+      Some(left) => Some(core_bus::TypedCopyReturning::{ left: left.to_int64(), short: pcp_whole(pcp_above_zero(returning, "short")) })
+      None => None
+    },
+    s3_version: if s3_version != "" { Some(s3_version) } else { None },
+    peers: core_bus::Rows::of(peers),
+    s3: core_bus::Rows::of(s3),
+    settings_summary: pt_join(parts, " · "),
+  })
 }
 
 /// `keeperOf`: a station that keeps this one's backups, how far what it holds goes, in words.
-fn pcp_keeper(k : base_codec::Json, backup : Option[base_codec::Json], name : String, to : Double, c : PresentClock) -> base_codec::Json {
+fn pcp_keeper(k : base_codec::Json, backup : Option[core_bus::TypedCopyBackup], name : String, to : Double, c : PresentClock) -> core_bus::TypedCopyKeeper {
   let lang = c.lang
   let at = match cj_num(k, "at") {
     Some(n) => if n - n == 0.0 { Some(n) } else { None }
@@ -301,8 +274,8 @@ fn pcp_keeper(k : base_codec::Json, backup : Option[base_codec::Json], name : St
   } else if tier == "full" || path == "lan" {
     if cj_true(k, "partial") {
       i18n::tr(lang, "core-views.copies.lan")
-    } else if backup is Some(b) && cj_get(b, "includeAttachments").is_some() {
-      match (!cj_false(b, "includeAttachments"), cj_true(b, "includeTranscripts")) {
+    } else if backup is Some(b) && b.include_attachments is Some(attachments) {
+      match (attachments, b.include_transcripts == Some(true)) {
         (true, true) => i18n::tr(lang, "core-views.copies.full")
         (true, false) => i18n::tr(lang, "core-views.copies.lanOriginals")
         (false, true) => i18n::tr(lang, "core-views.copies.lanHistory")
@@ -313,19 +286,14 @@ fn pcp_keeper(k : base_codec::Json, backup : Option[base_codec::Json], name : St
   let line = if label == "" { line } else {
     i18n::tr(lang, "core-views.copies.tierStatus", args=[("tier", label), ("status", line)])
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("station", base_codec::json_str(pcp_str(k, "station"))),
-    ("name", base_codec::json_str(name)),
-    ("line", base_codec::json_str(line)),
-    ("level", base_codec::json_str(level)),
-  ]
-  if path == "lan" || path == "relay" || path == "direct" || path == "unknown" {
-    out.push(("path", base_codec::json_str(path)))
+  core_bus::TypedCopyKeeper::{
+    path: if path == "lan" || path == "relay" || path == "direct" || path == "unknown" { Some(path) } else { None },
+    tier: if tier == "full" || tier == "chat" || tier == "unknown" { Some(tier) } else { None },
+    station: pcp_str(k, "station"),
+    name,
+    line,
+    level,
   }
-  if tier == "full" || tier == "chat" || tier == "unknown" {
-    out.push(("tier", base_codec::json_str(tier)))
-  }
-  base_codec::json_obj(out)
 }
 
 /// JavaScript's `x.toFixed(digits)` of a number not below 0 (0 or 1 digits).
@@ -374,7 +342,7 @@ fn pcp_retire_step_label(key : String, name : String, lang : String) -> String {
 
 /// `retireOf`: this station being retired from the workspace: its steps, the accounts that could not go with it, and
 /// what the viewer may do of it now.
-fn pcp_retire(r : base_codec::Json, manage : Bool, lang : String) -> Option[base_codec::Json] {
+fn pcp_retire(r : base_codec::Json, manage : Bool, lang : String) -> Option[core_bus::TypedCopyRetire] {
   if !cj_is_obj(r) {
     return None
   }
@@ -404,7 +372,7 @@ fn pcp_retire(r : base_codec::Json, manage : Bool, lang : String) -> Option[base
       at = i
     }
   }
-  let steps : Array[base_codec::Json] = []
+  let steps : Array[core_bus::TypedCopyStep] = []
   for i in 0..<keys.length() {
     let key = keys[i]
     let waits = step == "sent" && i == at
@@ -422,35 +390,28 @@ fn pcp_retire(r : base_codec::Json, manage : Bool, lang : String) -> Option[base
     } else {
       ""
     }
-    steps.push(base_codec::json_obj([
-      ("key", base_codec::json_str(key)),
-      ("label", base_codec::json_str(pcp_retire_step_label(key, to, lang))),
-      ("state", base_codec::json_str(state)),
-      ("note", base_codec::json_str(note)),
-    ]))
+    steps.push(core_bus::TypedCopyStep::{ key, label: pcp_retire_step_label(key, to, lang), state, note })
   }
-  let left_json = if left.length() == 0 {
-    base_codec::Json::Null
-  } else {
-    base_codec::json_obj([
-      ("label", base_codec::json_str(i18n::tr(lang, "core-views.copies.retire.left", args=[("n", left.length().to_string())]))),
-      ("note", base_codec::json_str(i18n::tr(lang, "core-views.copies.retire.leftNote", args=[("names", pcp_listed(left, lang)), ("name", to)]))),
-    ])
+  let named = if left.length() == 0 { None } else {
+    Some(core_bus::TypedCopyLeft::{
+      label: i18n::tr(lang, "core-views.copies.retire.left", args=[("n", left.length().to_string())]),
+      note: i18n::tr(lang, "core-views.copies.retire.leftNote", args=[("names", pcp_listed(left, lang)), ("name", to)]),
+    })
   }
-  Some(base_codec::json_obj([
-    ("steps", base_codec::json_arr(steps)),
-    ("left", left_json),
-    ("done", base_codec::json_bool(step == "done" && !failed)),
-    ("stopped", base_codec::json_bool(step != "sending" && step != "sent" && step != "done")),
-    ("to", base_codec::json_str(pcp_str(r, "to"))),
-    ("toName", base_codec::json_str(to)),
-    ("cancellable", base_codec::json_bool(manage && cj_true(r, "cancellable"))),
-    ("retriable", base_codec::json_bool(manage && cj_true(r, "retriable"))),
-  ]))
+  Some(core_bus::TypedCopyRetire::{
+    steps: core_bus::Rows::of(steps),
+    left: named,
+    done: step == "done" && !failed,
+    stopped: step != "sending" && step != "sent" && step != "done",
+    to: pcp_str(r, "to"),
+    to_name: to,
+    cancellable: manage && cj_true(r, "cancellable"),
+    retriable: manage && cj_true(r, "retriable"),
+  })
 }
 
 /// `takingOf`: another station's chats being taken in here as it is retired: whose, and where it stands.
-fn pcp_taking(x : base_codec::Json, lang : String) -> base_codec::Json {
+fn pcp_taking(x : base_codec::Json, lang : String) -> core_bus::TypedCopyTaking {
   let origin = pcp_str(x, "origin")
   let name = pcp_or(pcp_str(x, "name"), unlisted_station_told(origin, lang))
   let step = pcp_str(x, "step")
@@ -466,12 +427,7 @@ fn pcp_taking(x : base_codec::Json, lang : String) -> base_codec::Json {
       _ => i18n::tr(lang, "core-views.copies.taking.coming")
     }
   }
-  base_codec::json_obj([
-    ("origin", base_codec::json_str(origin)),
-    ("name", base_codec::json_str(name)),
-    ("line", base_codec::json_str(line)),
-    ("level", base_codec::json_str(if failed { "amber" } else { "ok" })),
-  ])
+  core_bus::TypedCopyTaking::{ origin, name, line, level: if failed { "amber" } else { "ok" } }
 }
 
 /// How the one being restored goes, in words.
@@ -488,69 +444,61 @@ fn pcp_going(x : base_codec::Json, lang : String) -> String {
   i18n::tr(lang, "core-views.copies.restoring.going", args=[("done", ch_num_text(pcp_num(x, "done"))), ("total", ch_num_text(pcp_num(x, "total")))])
 }
 
-fn pcp_opt_text(v : base_codec::Json, k : String) -> base_codec::Json {
-  match cj_text(v, k) {
-    Some(s) => base_codec::json_str(s)
-    None => base_codec::Json::Null
-  }
-}
-
 /// `offersOf`: on a station with no chat of its own, a backup of each station no longer there it could restore.
-fn pcp_offers(v : base_codec::Json, lang : String) -> Array[base_codec::Json] {
+fn pcp_offers(v : base_codec::Json, lang : String) -> Array[core_bus::TypedCopyOffer] {
   let looked = if cj_is_obj(cj_at(v, "restorable")) { cj_at(v, "restorable") } else { base_codec::Json::Null }
   let r = if cj_is_obj(cj_at(v, "restoring")) { cj_at(v, "restoring") } else { base_codec::Json::Null }
   let has_r = cj_is_obj(r)
   let running = has_r && cj_text(r, "error").is_none()
-  let offers : Array[base_codec::Json] = []
+  let offers : Array[core_bus::TypedCopyOffer] = []
   let copies = cj_arr(looked, "copies")
   for i in 0..<copies.length() {
     let x = copies[i]
     let name = pcp_or(pcp_str(x, "name"), unlisted_station_told(pcp_str(x, "station"), lang))
     let from = cj_arr(x, "from")
     let first = if from.length() > 0 { from[0] } else { base_codec::Json::Null }
-    let from_name = pcp_opt_text(first, "name")
-    let from_s3 = pcp_opt_text(first, "s3")
+    let from_name = cj_text(first, "name")
+    let from_s3 = cj_text(first, "s3")
     let mine = has_r && pcp_str(r, "origin") == pcp_str(x, "station") && pcp_str(r, "gen") == pcp_str(x, "gen")
     let offer_line = match (from_s3, from_name) {
-      (base_codec::Json::Str(_), base_codec::Json::Str(fname)) => i18n::tr(lang, "core-views.copies.offerFrom", args=[("name", name), ("n", ch_num_text(pcp_num(x, "chats"))), ("from", fname)])
+      (Some(_), Some(fname)) => i18n::tr(lang, "core-views.copies.offerFrom", args=[("name", name), ("n", ch_num_text(pcp_num(x, "chats"))), ("from", fname)])
       _ => i18n::tr(lang, "core-views.copies.offer", args=[("name", name), ("n", ch_num_text(pcp_num(x, "chats")))])
     }
-    offers.push(base_codec::json_obj([
-      ("station", base_codec::json_str(pcp_str(x, "station"))),
-      ("gen", base_codec::json_str(pcp_str(x, "gen"))),
-      ("name", base_codec::json_str(name)),
-      ("line", base_codec::json_str(if mine { pcp_going(r, lang) } else { offer_line })),
-      ("fromStation", pcp_opt_text(first, "station")),
-      ("fromS3", from_s3),
-      ("fromName", from_name),
-      ("busy", base_codec::json_bool(mine && running)),
-    ]))
+    offers.push(core_bus::TypedCopyOffer::{
+      station: pcp_str(x, "station"),
+      gen: pcp_str(x, "gen"),
+      name,
+      line: if mine { pcp_going(r, lang) } else { offer_line },
+      from_station: cj_text(first, "station"),
+      from_s3,
+      from_name,
+      busy: mine && running,
+    })
   }
   if has_r {
+    let (station, gen) = (pcp_str(r, "origin"), pcp_str(r, "gen"))
     let mut there = false
-    for i in 0..<offers.length() {
-      if pcp_str(offers[i], "station") == pcp_str(r, "origin") && pcp_str(offers[i], "gen") == pcp_str(r, "gen") {
-        there = true
-      }
+    for o in offers {
+      if o.station == station && o.gen == gen { there = true }
     }
     if !there {
-      offers.push(base_codec::json_obj([
-        ("station", base_codec::json_str(pcp_str(r, "origin"))),
-        ("gen", base_codec::json_str(pcp_str(r, "gen"))),
-        ("name", base_codec::json_str(pcp_or(pcp_str(r, "name"), unlisted_station_told(pcp_str(r, "origin"), lang)))),
-        ("line", base_codec::json_str(pcp_going(r, lang))),
-        ("fromStation", pcp_opt_text(r, "from")),
-        ("fromS3", base_codec::Json::Null),
-        ("fromName", base_codec::Json::Null),
-        ("busy", base_codec::json_bool(running)),
-      ]))
+      offers.push(core_bus::TypedCopyOffer::{
+        station,
+        gen,
+        name: pcp_or(pcp_str(r, "name"), unlisted_station_told(station, lang)),
+        line: pcp_going(r, lang),
+        from_station: cj_text(r, "from"),
+        from_s3: None,
+        from_name: None,
+        busy: running,
+      })
     }
   }
   offers
 }
 
 /// `copiesShown`: the overview's `copies` as the page shows it; none when the station said none.
-pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_codec::Json] {
+pub fn copies_shown(v : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedStationCopies] {
   if !cj_is_obj(v) {
     return None
   }
@@ -559,8 +507,8 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
   let backup = pcp_backup(cj_at(v, "backup"), to, c)
   let keepers_in = cj_arr(v, "keepers")
   let s3_list = match backup {
-    Some(b) => cj_arr(b, "s3")
-    None => []
+    Some(b) => b.s3.items
+    None => ImmArray::new()
   }
   let mut light_only = true
   let current_names : Array[String] = []
@@ -578,16 +526,13 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     }
   }
   let current_s3 : Array[Bool] = []
-  for i in 0..<s3_list.length() {
-    let s = s3_list[i]
-    let ok = cj_none(cj_at(s, "error")) && !cj_none(cj_at(s, "at")) && pcp_num(s, "to") >= to
+  for s in s3_list {
+    let ok = s.error is None && s.at is Some(_) && s.to.to_double() >= to
     current_s3.push(ok)
     if ok {
       light_only = false
-      current_names.push(pcp_str(s, "name"))
-      if pcp_num(s, "at") > last {
-        last = pcp_num(s, "at")
-      }
+      current_names.push(s.name)
+      if s.at is Some(at) && at.to_double() > last { last = at.to_double() }
     }
   }
   for i in 0..<keepers_in.length() {
@@ -614,13 +559,13 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
       continue
     }
     let s = s3_list[i]
-    let a = [("name", pcp_str(s, "name"))]
+    let a = [("name", s.name)]
     wrong.push(
-      if cj_none(cj_at(s, "error")) {
+      if s.error is None {
         i18n::tr(lang, "core-views.copies.problem.behind", args=a)
-      } else if cj_string(s, "reason") == Some("old") {
+      } else if s.reason == Some("old") {
         i18n::tr(lang, "core-views.copies.problem.old", args=a)
-      } else if cj_string(s, "reason") == Some("offline") {
+      } else if s.reason == Some("offline") {
         i18n::tr(lang, "core-views.copies.problem.offline", args=a)
       } else {
         i18n::tr(lang, "core-views.copies.problem.error", args=a)
@@ -636,7 +581,7 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
     level = "red"
   } else if total == 0 {
     let none = match backup {
-      Some(b) => cj_string(b, "mode") == Some("manual") && cj_arr(b, "stations").length() == 0 && cj_arr(b, "s3").length() == 0
+      Some(b) => b.mode == "manual" && b.stations.items.length() == 0 && b.s3.items.length() == 0
       None => false
     }
     line = if none { i18n::tr(lang, "core-views.copies.none") } else { i18n::tr(lang, "core-views.copies.alone") }
@@ -663,46 +608,84 @@ pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_cod
   let offers = if cj_true(v, "empty") { pcp_offers(v, lang) } else { [] }
   let mut busy = false
   for i in 0..<offers.length() {
-    if cj_true(offers[i], "busy") {
+    if offers[i].busy {
       busy = true
     }
   }
   let retire = pcp_retire(cj_at(v, "retiring"), manage, lang)
-  let keepers : Array[base_codec::Json] = []
+  let keepers : Array[core_bus::TypedCopyKeeper] = []
   for i in 0..<keepers_in.length() {
     let k = keepers_in[i]
     keepers.push(pcp_keeper(k, backup, pcp_or(pcp_str(k, "name"), unlisted_station_told(pcp_str(k, "station"), lang)), to, c))
   }
-  let formerly : Array[base_codec::Json] = []
+  let formerly : Array[String] = []
   let fs = cj_arr(v, "formerly")
   for i in 0..<fs.length() {
     match fs[i] {
-      base_codec::Json::Str(_) => formerly.push(fs[i])
+      base_codec::Json::Str(id) => formerly.push(id)
       _ => ()
     }
   }
-  let taking : Array[base_codec::Json] = []
+  let taking : Array[core_bus::TypedCopyTaking] = []
   let ts = cj_arr(v, "taking")
   for i in 0..<ts.length() {
     taking.push(pcp_taking(ts[i], lang))
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("line", base_codec::json_str(line)),
-    ("level", base_codec::json_str(level)),
-    ("keepers", base_codec::json_arr(keepers)),
-    ("offers", base_codec::json_arr(offers)),
-    ("canRestore", base_codec::json_bool(manage && !busy)),
-    ("formerly", base_codec::json_arr(formerly)),
-    ("canRetire", base_codec::json_bool(manage && !cj_true(v, "empty") && pcp_num(v, "chats") > 0.0 && retire.is_none())),
-    ("retire", match retire { Some(x) => x; None => base_codec::Json::Null }),
-    ("taking", base_codec::json_arr(taking)),
-  ]
-  if !stopped && current_names.length() > 0 && light_only {
-    out.push(("lightOnly", base_codec::json_bool(true)))
+  Some(core_bus::TypedStationCopies::{
+    light_only: if !stopped && current_names.length() > 0 && light_only { Some(true) } else { None },
+    line,
+    level,
+    keepers: core_bus::Rows::of(keepers),
+    offers: core_bus::Rows::of(offers),
+    can_restore: manage && !busy,
+    formerly: core_bus::Rows::of(formerly),
+    can_retire: manage && !cj_true(v, "empty") && pcp_num(v, "chats") > 0.0 && retire.is_none(),
+    retire,
+    taking: core_bus::Rows::of(taking),
+    backup,
+  })
+}
+
+fn pcp_without_nulls(v : base_codec::Json, keep : Array[String]) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length())
+      for pair in fs {
+        if !(pair.1 is base_codec::Json::Null) || ch_has(keep, pair.0) { out.push(pair) }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => v
   }
-  match backup {
-    Some(b) => out.push(("backup", b))
-    None => ()
+}
+
+fn pcp_map_field(v : base_codec::Json, key : String, f : (base_codec::Json) -> base_codec::Json) -> base_codec::Json {
+  match cj_get(v, key) {
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[base_codec::Json] = Array::with_capacity(xs.length())
+      for x in xs { out.push(f(x)) }
+      cj_with(v, key, base_codec::json_arr(out))
+    }
+    Some(o) if o is base_codec::Json::Obj(_) => cj_with(v, key, f(o))
+    _ => v
   }
-  Some(base_codec::json_obj(out))
+}
+
+/// `copies_shown` as the views still told as JSON hold it: optional fields left out when absent, while `at`/`error`/`reason` on S3 targets remain `null`.
+pub fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_codec::Json] {
+  let cp = match copies_shown(v, c) { Some(x) => x; None => return None }
+  let raw = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Copies(cp))).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let mut out = pcp_without_nulls(raw, [])
+  out = pcp_map_field(out, "keepers", fn(k) { pcp_without_nulls(k, []) })
+  out = pcp_map_field(out, "offers", fn(o) { pcp_without_nulls(o, []) })
+  out = pcp_map_field(out, "retire", fn(r) { pcp_without_nulls(r, []) })
+  out = pcp_map_field(out, "backup", fn(b0) {
+    let mut b = pcp_without_nulls(b0, [])
+    b = pcp_map_field(b, "s3Returning", fn(r) { pcp_without_nulls(r, []) })
+    pcp_map_field(b, "s3", fn(s) { pcp_without_nulls(s, ["at", "error", "reason"]) })
+  })
+  Some(out)
 }

@@ -175,3 +175,47 @@ test("StandPage scrolls vertically with safe-area padding and auto-margin center
   assert.match(bodyBlock, /margin:\s*auto\s+0/);
   assert.match(bodyBlock, /flex-shrink:\s*0/);
 });
+
+for (const phone of [false, true]) {
+  test(`monoid.link: ${phone ? "copy" : "open"} follows a second chat link and Back in the same tab`, async (t) => {
+    const { showJoin } = await server.ssrLoadModule("/src/app/handoff-page.ts");
+    const { planJoin } = await import("../web/src/app/link-handoff.ts");
+    const userAgent = phone ? "iPhone" : "Macintosh";
+    const used: string[] = [];
+    const where = Object.assign(new URL("https://app.monoid.zone/join#first"), { assign: (url: string) => used.push(url) });
+    const buttons: { onclick: (() => void) | undefined }[] = [];
+    const element = () => ({ append() {}, setAttribute() {}, replaceChildren() {}, onclick: undefined });
+    const globals = globalThis as Record<string, unknown>;
+    const set = (name: string, value: unknown) => {
+      const previous = Object.getOwnPropertyDescriptor(globals, name);
+      t.after(() => {
+        if (previous) Object.defineProperty(globals, name, previous);
+        else delete globals[name];
+      });
+      Object.defineProperty(globals, name, { configurable: true, value });
+    };
+    set("location", where);
+    set("navigator", { userAgent, clipboard: { writeText: async (url: string) => { used.push(url); } } });
+    set("window", { setTimeout: () => 0 });
+    set("document", {
+      documentElement: {}, head: element(), body: element(), getElementById: () => null,
+      createElement(tag: string) {
+        const e = element();
+        if (tag === "button") buttons.push(e);
+        return e;
+      },
+    });
+
+    showJoin(planJoin(where, userAgent));
+    const press = buttons[0]!.onclick!;
+    const prefix = phone ? "https://app.monoid.zone/join#" : "monoid-beta://join#";
+    for (const key of ["first", "second", "first", "second"]) {
+      where.hash = key;
+      press();
+      assert.equal(used.at(-1), prefix + key);
+    }
+    where.hash = "";
+    press();
+    assert.equal(used.length, 4);
+  });
+}

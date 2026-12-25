@@ -267,86 +267,115 @@ fn po_mode_hint(mode : String, lang : String) -> String {
   }
 }
 
+fn po_finite_num(view : base_codec::Json, key : String) -> Option[Double] {
+  match cj_num(view, key) {
+    Some(n) if n - n == 0.0 => Some(n)
+    _ => None
+  }
+}
+
 /// `archiving`: how a station archives on its own, as its row and its page in 设置 › 归档 say it. A station from before
 /// may still say `reviewed` (archiving only what its archive review recommended, gone with it): read as idle.
-pub fn present_archiving(view : base_codec::Json, lang : String) -> base_codec::Json {
-  let days = match cj_num(view, "days") {
-    Some(n) => n
-    None => 0.0
-  }
-  let slack = match cj_num(view, "slackDays") {
-    Some(n) => n
-    None => 0.0
-  }
+pub fn archiving_shown(view : base_codec::Json, lang : String) -> core_bus::TypedArchivingView {
+  let days = po_finite_num(view, "days").unwrap_or(0.0)
+  let slack = po_finite_num(view, "slackDays").unwrap_or(0.0)
   let mode = if days <= 0.0 { "off" } else { "idle" }
   let how = if mode == "off" { po_mode_word(mode, lang) } else { po_mode_word(mode, lang) + " · " + po_days_text(days, lang) }
-  let summary = i18n::tr(lang, "web-pages.archiving.summary", args=[("how", how), ("slack", po_days_text(slack, lang))])
   let offered = po_days_offered(days, PO_IDLE_DAYS)
   let slack_offered = po_days_offered(slack, PO_SLACK_DAYS)
-  let texts = fn(xs : Array[Double]) -> base_codec::Json {
-    let out : Array[base_codec::Json] = []
-    for i in 0..<xs.length() {
-      out.push(base_codec::json_str(po_days_text(xs[i], lang)))
-    }
-    base_codec::json_arr(out)
+  let texts = fn(xs : Array[Double]) -> core_bus::Rows[String] {
+    let out : Array[String] = []
+    for x in xs { out.push(po_days_text(x, lang)) }
+    core_bus::Rows::of(out)
   }
-  let modes : Array[base_codec::Json] = []
-  let all_modes = ["off", "idle"]
-  for i in 0..<all_modes.length() {
-    let m = all_modes[i]
-    modes.push(base_codec::json_obj([
-      ("mode", base_codec::json_str(m)),
-      ("label", base_codec::json_str(po_mode_word(m, lang))),
-      ("days", pt_num(if m == "off" { 0.0 } else if days > 0.0 { days } else { 1.0 })),
-    ]))
+  let choice = fn(m : String, days : Double) { core_bus::TypedArchiveModeChoice::{ mode: m, label: po_mode_word(m, lang), days } }
+  core_bus::TypedArchivingView::{
+    days,
+    slack_days: slack,
+    can_edit: cj_true(view, "canEdit"),
+    mode,
+    days_offered_text: texts(offered),
+    slack_days_offered_text: texts(slack_offered),
+    days_offered: core_bus::Rows::of(offered),
+    slack_days_offered: core_bus::Rows::of(slack_offered),
+    line_text: i18n::tr(lang, "web-pages.archiving.summary", args=[("how", how), ("slack", po_days_text(slack, lang))]),
+    modes: core_bus::Rows::of([choice("off", 0.0), choice("idle", if days > 0.0 { days } else { 1.0 })]),
+    mode_note: po_mode_hint(mode, lang),
+  }
+}
+
+/// `archiving_shown` as a station's page, still told as JSON, says it: what the station said of it (its shape is still
+/// to be checked) with the words over it.
+pub fn present_archiving(view : base_codec::Json, lang : String) -> base_codec::Json {
+  let t = archiving_shown(view, lang)
+  let raw = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Archiving(t))).1) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => []
   }
   let mut out = cj_without(view, "reviewed")
-  out = cj_with(out, "mode", base_codec::json_str(mode))
-  out = cj_with(out, "summaryText", base_codec::json_str(summary))
-  out = cj_with(out, "daysOffered", po_nums(offered))
-  out = cj_with(out, "slackDaysOffered", po_nums(slack_offered))
-  out = cj_with(out, "daysOfferedText", texts(offered))
-  out = cj_with(out, "slackDaysOfferedText", texts(slack_offered))
-  out = cj_with(out, "lineText", base_codec::json_str(summary))
-  out = cj_with(out, "modes", base_codec::json_arr(modes))
-  cj_with(out, "modeNote", base_codec::json_str(po_mode_hint(mode, lang)))
+  for pair in raw {
+    if pair.0 != "days" && pair.0 != "slackDays" && pair.0 != "canEdit" { out = cj_with(out, pair.0, pair.1) }
+  }
+  cj_with(out, "summaryText", base_codec::json_str(t.line_text))
+}
+
+/// `updates` rows as `stationPart("updates")` shows them (`id == "station"` is always named `"Station"`).
+pub fn updates_shown(us : Array[base_codec::Json], lang : String) -> core_bus::Rows[core_bus::TypedSoftwareVersion] {
+  let out : Array[core_bus::TypedSoftwareVersion] = Array::with_capacity(us.length())
+  for u0 in us {
+    let u = if cj_string(u0, "id") == Some("station") { cj_with(u0, "name", base_codec::json_str("Station")) } else { u0 }
+    out.push(software_shown(u, lang))
+  }
+  core_bus::Rows::of(out)
 }
 
 // ── software and logins ──
 
 /// `software`: a piece of software as it is said: its version as shown, what is said of it on hover, and while it
 /// updates or once that failed, in words.
-pub fn present_software(u : base_codec::Json, lang : String) -> base_codec::Json {
-  let installed = cj_true(u, "installed")
-  let overridden = cj_true(u, "overridden")
-  let base = cj_text(u, "overrideBase")
-  let version = cj_string(u, "version")
-  let latest = cj_string(u, "latest")
-  let shown = if overridden {
-    match base {
+pub fn software_shown(u : base_codec::Json, lang : String) -> core_bus::TypedSoftwareVersion {
+  let said = core_bus::software_version_of(u)
+  let shown = if said.overridden == Some(true) {
+    match cj_text(u, "overrideBase") {
       Some(b) => i18n::tr(lang, "core-views.software.override_based", args=[("base", b)])
       None => i18n::tr(lang, "core-views.software.override")
     }
-  } else if installed {
-    match version {
+  } else if said.installed {
+    match cj_string(u, "version") {
       Some(v) => v
-      None => if cj_string(u, "id") == Some("station") { i18n::tr(lang, "core-views.software.dev") } else { i18n::tr(lang, "core-views.software.unknown") }
+      None => if said.id == "station" { i18n::tr(lang, "core-views.software.dev") } else { i18n::tr(lang, "core-views.software.unknown") }
     }
   } else {
     i18n::tr(lang, "core-views.software.not_installed")
   }
   let tips : Array[String] = []
-  if installed && !overridden && !cj_true(u, "repairable") && !cj_true(u, "newer") && !cj_true(u, "downgrade") && latest.is_some() {
+  if said.installed && said.overridden != Some(true) && !said.repairable && !said.newer && !said.downgrade && said.latest is Some(_) {
     tips.push(i18n::tr(lang, "core-views.software.latest"))
   }
-  if installed && latest.is_none() && cj_num(u, "checkedAt").is_some() {
+  if said.installed && said.latest is None && said.checked_at is Some(_) {
     tips.push(i18n::tr(lang, "core-views.software.check_failed_retry"))
   }
-  let mut out = u
-  out = cj_with(out, "shownText", base_codec::json_str(shown))
-  out = cj_with(out, "tipText", base_codec::json_str(pt_join(tips, i18n::tr(lang, "core-views.software.separator"))))
-  out = cj_with(out, "updatingText", base_codec::json_str(match cj_string(u, "progress") { Some(p) => p; None => if installed { i18n::tr(lang, "core-views.software.updating") } else { i18n::tr(lang, "core-views.software.installing") } }))
-  cj_with(out, "failedText", base_codec::json_str(if installed { i18n::tr(lang, "core-views.software.update_failed") } else { i18n::tr(lang, "core-views.software.install_failed") }))
+  let (doing, failed) = if said.installed {
+    (i18n::tr(lang, "core-views.software.updating"), i18n::tr(lang, "core-views.software.update_failed"))
+  } else {
+    (i18n::tr(lang, "core-views.software.installing"), i18n::tr(lang, "core-views.software.install_failed"))
+  }
+  core_bus::TypedSoftwareVersion::{
+    ..said,
+    shown_text: shown,
+    tip_text: pt_join(tips, i18n::tr(lang, "core-views.software.separator")),
+    updating_text: cj_string(u, "progress").unwrap_or(doing),
+    failed_text: failed,
+  }
+}
+
+/// `software_shown` as the views still told as JSON say it: `u` with its words.
+pub fn present_software(u : base_codec::Json, lang : String) -> base_codec::Json {
+  let t = software_shown(u, lang)
+  let text = base_codec::json_str
+  cj_with_all(u, [
+    ("shownText", text(t.shown_text)), ("tipText", text(t.tip_text)), ("updatingText", text(t.updating_text)), ("failedText", text(t.failed_text)),
+  ])
 }
 
 /// `loginsOffered`: a station's own logins, each with whether it is offered as a profile and its plan in words.

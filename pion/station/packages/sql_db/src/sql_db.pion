@@ -356,6 +356,8 @@ pub struct Db {
   mut committing_search_threads : Bool
   mut pending_search_jobs_write : Bool
   mut committing_search_jobs : Bool
+  mut pending_search_entries_write : Bool
+  mut committing_search_entries : Bool
   mut pending_jobs_added_write : Bool
   mut pending_jobs_added_all : Bool
   pending_jobs_added_ids : Array[String]
@@ -977,6 +979,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     committing_search_threads: false,
     pending_search_jobs_write: false,
     committing_search_jobs: false,
+    pending_search_entries_write: false,
+    committing_search_entries: false,
     pending_jobs_added_write: false,
     pending_jobs_added_all: false,
     pending_jobs_added_ids: [],
@@ -1206,6 +1210,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     committing_search_threads: false,
     pending_search_jobs_write: false,
     committing_search_jobs: false,
+    pending_search_entries_write: false,
+    committing_search_entries: false,
     pending_jobs_added_write: false,
     pending_jobs_added_all: false,
     pending_jobs_added_ids: [],
@@ -1354,6 +1360,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.end_pending_cards_commit()
   self.end_search_threads_commit()
   self.end_search_jobs_commit()
+  self.end_search_entries_commit()
   self.end_jobs_added_commit()
   self.end_outflow_commit()
   self.read_snap_outflow_gen = None
@@ -1872,6 +1879,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
         None => true
       }
       if search_jobs { self.begin_search_jobs_commit() }
+      let search_entries = match sql_write_target_table(sql) {
+        Some(tbl) => search_entries_write_touches(tbl, sql)
+        None => true
+      }
+      if search_entries { self.begin_search_entries_commit() }
       let jobs_added = match sql_write_target_table(sql) {
         Some(tbl) => jobs_added_write_touches(tbl, sql)
         None => true
@@ -1910,6 +1922,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
     if self.pending_search_threads_write { self.begin_search_threads_commit() }
     if self.pending_search_jobs_write { self.begin_search_jobs_commit() }
+    if self.pending_search_entries_write { self.begin_search_entries_commit() }
     if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
     if self.pending_outflow_chats_write { self.begin_outflow_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }

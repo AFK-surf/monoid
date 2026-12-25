@@ -103,6 +103,8 @@ pub fn ClientCore::set_db_account_sub(
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
   // (what is held of system items handled, taken out or answering is this account's alone)
   self.inbox_memo_reset_account()
+  self.inbox_wake_gen += 1L
+  self.inbox_wake_at = None
   self.inbox_carry_wanted.clear()
   self.inbox_carry_settled.clear()
   self.inbox_carries.clear()

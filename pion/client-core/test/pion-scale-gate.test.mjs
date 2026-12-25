@@ -23,7 +23,7 @@ import { buildCoreGate, Pion, nodeSql } from "./scale-rpc-support.mjs";
 import { FACTOR, KNOBS, SIZES, corpusDir, corpusFaults, corpusIn, firstFrameFault } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
 import { Replay, heldAfter, loadRealSize, seedOf } from "./real-size-replay.mjs";
-import { countsTable, listCounts, projectCounts, refillCounts, workspaceCounts } from "../scripts/maint-sql.mjs";
+import { countsTable, listCounts, projectCounts, refillCounts } from "../scripts/maint-sql.mjs";
 import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
@@ -312,86 +312,6 @@ test("the Pion core's count statements stay flat at 200 and 2,000 chats in the s
   } finally {
     await pion.finished();
     sql.close();
-  }
-});
-
-test("a sparse workspace filter seeks the latest chat in each matching bucket", async () => {
-  const sql = wasmSql("");
-  const pion = new Pion(bin);
-  try {
-    await pion.call(sql, "budget.open", { workspace: "w", station: "w/a", email: "lin@example.com", sub: "s1", openAccount: true });
-    const filters = { mine: 1, hidden: 2, watched: 3, unread: 6 };
-    const first = new Map();
-    const groups = workspaceCounts.CHAT_WS_GROUPS;
-    // Each filter selects one old chat. A seek on project alone walks all newer rows.
-    for (const [name, index] of Object.entries(filters)) {
-      sql.exec(`INSERT INTO chat(station,id,archived,ord,last_active,project,${name},json,made)
-        VALUES('w/a','${name}',0,0,${index},'p',1,'{}',5)`);
-    }
-    let start = 1;
-    for (const n of [100, 1000, 10000]) {
-      sql.exec(`WITH RECURSIVE x(i) AS (SELECT ${start} UNION ALL SELECT i+1 FROM x WHERE i<${n})
-        INSERT INTO chat(station,id,archived,ord,last_active,project,mine,hidden,watched,unread,json,made)
-        SELECT CASE i%2 WHEN 0 THEN 'w/a' ELSE 'w/b' END,i,0,i,i+7,'p',0,
-          CASE WHEN i%3=0 THEN 0 END,CASE WHEN i%5=0 THEN 0 END,CASE WHEN i%7=0 THEN 0 END,'{}',5 FROM x`);
-      start = n + 1;
-      for (const [name, index] of Object.entries(filters)) {
-        const args = ["w", 0, 2, 0, 0, "", 0];
-        args[index] = 1;
-        const plan = sql.all("EXPLAIN QUERY PLAN " + groups, args).map((r) => r[3]).join("\n");
-        assert.match(plan, /SEARCH l USING (?:COVERING )?INDEX chat_ws_group \(<expr>=\? AND project=\? AND <expr>=\? AND <expr>=\? AND <expr>=\? AND <expr>=\?\)/);
-        assert.doesNotMatch(plan, /TEMP B-TREE/);
-        sql.meter.table(true);
-        const rows = sql.all(groups, args);
-        const [entry] = sql.meter.table(true).entries;
-        if (n === 100) first.set(name, entry.steps);
-        assert.equal(entry.steps, first.get(name), name + " at " + n);
-        const stationArgs = [JSON.stringify(["w/a", "w/b"]), ...args.slice(1)];
-        const [[json]] = sql.all(listCounts(true, true, true), stationArgs);
-        const station = JSON.parse(json);
-        assert.equal(station.length, 1);
-        assert.deepEqual(rows, [station[0].slice(1)]);
-        assert.equal(rows[0][5], index);
-      }
-      // With no filter, both normalized buckets contribute. The latest can come from either station.
-      const rows = sql.all(groups, ["w", 0, 2, 0, 0, "", 0]);
-      assert.deepEqual(rows, [["p", n + 4, 0, 0, 0, n + 7, 0, 0]]);
-    }
-  } finally {
-    await pion.finished();
-    sql.close();
-  }
-});
-
-test("workspace groups use the same NULL flag defaults as station counts", () => {
-  const db = wasmSql("");
-  try {
-    // The current schema requires mine. Allow NULL here to check every expression on its own.
-    db.exec(`CREATE TABLE chat(station, project, archived, led, last_active, mine, hidden, watched, unread,
-      state, running, asks, tone, waiting, pinned_at);
-      ${workspaceCounts.CHAT_WS_INDEX};
-      ${countsTable}
-      ${workspaceCounts.CHAT_WS_TABLE};
-      ${workspaceCounts.CHAT_WS_COUNTS_PUT};
-      ${workspaceCounts.CHAT_WS_COUNTS_SET};
-      ${workspaceCounts.CHAT_WS_COUNTS_DROP};
-      WITH flag(v) AS (VALUES(NULL),(0),(1))
-      INSERT INTO chat(station,project,archived,last_active,mine,hidden,watched,unread)
-      SELECT 'w/a','p',0,row_number() OVER (),m.v,h.v,w.v,u.v FROM flag m,flag h,flag w,flag u;
-      ${refillCounts};`);
-    assert.deepEqual(db.all("SELECT count(*),sum(n) FROM chat_ws_counts"), [[16, 81]]);
-    for (const mine of [0, 1]) for (const hidden of [0, 1, 2]) {
-      for (const watched of [0, 1]) for (const unread of [0, 1]) {
-        const args = [mine, hidden, watched, 0, "", unread];
-        const expected = db.all(`SELECT count(*),max(last_active) FROM chat WHERE (?1=0 OR mine=1)
-          AND (?2=2 OR coalesce(hidden,0)=?2) AND (?3=0 OR watched=1) AND (?4=0 OR unread=1)`,
-          [mine, hidden, watched, unread]);
-        const rows = db.all(workspaceCounts.CHAT_WS_GROUPS, ["w", ...args]);
-        assert.deepEqual(rows.map((r) => [r[1], r[5]]), expected);
-      }
-    }
-  } finally {
-    db.close();
   }
 });
 
