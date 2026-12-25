@@ -97,6 +97,28 @@ class CoreTestsTest(unittest.TestCase):
         self.assertEqual([p["package"] for p in snap["packages"]], ["rest", "last"])
         self.assertEqual(os.listdir(self.reach.parent), ["reach.json"])
 
+    def test_says_how_many_tests_the_baseline_spared(self):
+        base = self.dir / "pr-reach" / "reach.json"
+        base.parent.mkdir()
+        base.write_text("{}")
+        asked = ("--affected-from", str(base), "--write-reach", str(self.reach), "ws")
+        plan = {part: {"said": f"test result: ok. {ran} passed; 0 failed", "reach": {
+            "format": "reach-snap-v1", "verified": True, "packages": [
+                {"package": part, "stable_id": part, "tests": [{"name": str(i)} for i in range(held)]}]}}
+                for part, ran, held in (("rest", 0, 20), ("last", 3, 100))}
+        self.assertIn("client-core tests: 3 run, 117 not run again, as they passed in an earlier run\n", self.run_with(*asked, **plan)[1])
+        base.with_name("run").write_text("71\n")
+        self.assertIn("client-core tests: 3 run, 117 not run again, as they passed in the pull request's own run 71\n",
+                      self.run_with(*asked, **plan)[1])
+        # What cannot be counted is said, and fails nothing: every test passed.
+        base.with_name("run").write_bytes(b"\xff")
+        code, out, _ = self.run_with(*asked, **plan)
+        self.assertEqual(code, 0)
+        self.assertIn("client-core tests: not counted: UnicodeDecodeError: ", out)
+        self.assertTrue(self.reach.exists())
+        # Without a baseline none was spared.
+        self.assertNotIn("not run again", self.run_with("--write-reach", str(self.reach), "ws", **plan)[1])
+
     def test_asks_for_no_snapshot_unless_told(self):
         self.assertEqual(self.run_with("ws")[0], 0)
         for part in ("rest", "last"):
