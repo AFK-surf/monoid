@@ -186,11 +186,14 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
 }
 
 /// The edits held past the end of `raw` (`p`'s entries) of what it shows: none looked for where nothing is held past it,
-/// read again only as its entries are read anew or its chat is written to past them (`invalidate_chat_entry`). A read
+/// read again only as its entries are read anew or one of them is edited past them (`invalidate_chat_entry`). A read
 /// that fails, or that `entry_edit` is not made for yet, leaves the page as its own entries say, and is made again with
 /// its next value.
 fn ClientCore::page_edits_past(self : ClientCore, p : ChatPage, st : String, thread : Option[Int], entries : Option[Array[(Int, base_codec::Json)]]) -> Array[(Int, base_codec::Json)] {
-  if p.last.is_none() && !p.has_gap { return [] }
+  if p.last.is_none() && !p.has_gap {
+    p.edits_past = None
+    return []
+  }
   guard thread is Some(th) else { return [] }
   guard entries is Some(raw) else { return [] }
   if p.edits_past is Some((of, edits)) && physical_equal(of, raw) { return edits }
@@ -210,11 +213,16 @@ fn ChatPage::shown_last(self : ChatPage) -> Int {
   }
 }
 
-fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int) -> Unit {
+/// Entry `n` written, an edit of entry `edits` (0: no edit; `None`: not known).
+fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int, edits : Option[Int]) -> Unit {
   match pages.get(chat_page_key(station, thread)) {
     Some(page) => if n > page.last.unwrap_or(2147483647) {
-      // (it may be an edit of what the page shows: those alone looked for again)
-      page.edits_past = None
+      // (only an edit of what the page shows, or what may be one, has those past it looked for again: never what goes on
+      // at the chat's end meanwhile)
+      match (page.edits_past, edits) {
+        (Some((raw, _)), Some(t)) if raw.length() == 0 || t < raw[0].0 || t > raw[raw.length() - 1].0 => ()
+        _ => page.edits_past = None
+      }
     } else if n >= page.first.unwrap_or(0) {
       if n > page.shown_last() { page.tail_changed = true } else { page.entries = None }
     }
@@ -244,8 +252,8 @@ fn chat_page_hides_entry(pages : Map[String, ChatPage], station : String, thread
   }
 }
 
-pub fn ClientCore::chat_entry_changed(self : ClientCore, station : String, thread : Int, n : Int) -> Unit {
-  invalidate_chat_entry(self.chat_pages, station, thread, n)
+pub fn ClientCore::chat_entry_changed(self : ClientCore, station : String, thread : Int, n : Int, edits : Option[Int] = None) -> Unit {
+  invalidate_chat_entry(self.chat_pages, station, thread, n, edits)
 }
 
 pub fn ClientCore::imported_chat_entries(self : ClientCore, owners : Map[String, Bool]) -> Unit {

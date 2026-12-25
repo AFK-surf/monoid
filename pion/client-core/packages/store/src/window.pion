@@ -19,6 +19,8 @@ pub struct Entry {
   pub notice : Option[String]
   pub files : Int
   pub letter : Bool
+  /// The entry it edits; 0 where it is no edit.
+  pub edits : Int
 }
 
 fn str_or_empty(j : base_codec::Json) -> String {
@@ -26,6 +28,11 @@ fn str_or_empty(j : base_codec::Json) -> String {
     base_codec::Json::Str(s) => s
     _ => ""
   }
+}
+
+/// The entry that entry `json` edits, as the chat view reads it; 0 where it is no edit.
+pub fn entry_edits(json : base_codec::Json) -> Int {
+  if base_codec::json_get(json, "kind") is Some(base_codec::Json::Str("edit")) { chat_target(json).unwrap_or(0) } else { 0 }
 }
 
 /// One walk of `json`'s fields, each read as `base_codec::json_get` reads it: a key said twice by its first value.
@@ -74,7 +81,8 @@ pub fn Entry::of_json(n : Int, json : base_codec::Json) -> Entry {
     }
     _ => ()
   }
-  Entry::{ n, kind, author_kind, author, text, notice, files, letter }
+  let edits = if kind == "edit" { entry_edits(json) } else { 0 }
+  Entry::{ n, kind, author_kind, author, text, notice, files, letter, edits }
 }
 
 pub fn Entry::shown(self : Entry) -> Bool {

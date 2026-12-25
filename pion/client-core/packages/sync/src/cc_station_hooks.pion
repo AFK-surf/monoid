@@ -105,7 +105,7 @@ fn ClientCore::wire_station_hooks(
     if !events.revisions.running.contains(th) { events.revisions.moved(th) }
     self.revision_due(events, th, false)
   }
-  events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
+  events.on_entry_written = fn(th : Int, n : Int, edits : Option[Int]) -> Unit { invalidate_chat_entry(pages, station, th, n, edits) }
   events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
   events.shared_origin = self.cloud_origin

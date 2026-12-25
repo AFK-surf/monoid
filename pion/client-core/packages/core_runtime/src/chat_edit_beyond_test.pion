@@ -1,6 +1,9 @@
 // A message edited past the end of the window a chat shows (opened at its unread or kept place, paged up from its
 // latest), on real SQLite: it shows what it says now, whenever the edit came.
 import "base_codec"
+import "sql"
+import "store"
+import "sync"
 
 fn ceb_case(name : String, held : Int, last : Int, read : Int, place : Int, rows : Int) -> ChaCase {
   ChaCase::{ name, held, last, read, place, rows }
@@ -176,4 +179,56 @@ test "an ask answered past the window shows answered, after the reply it was ope
       r.stop()
     }
   }
+}
+
+/// How many times the edits past a page were looked for since asked last.
+fn ceb_looked(r : ChaRig) -> Int {
+  let m = match sql::meter(r.sess.db.shell, take=true) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(e) => panic("meter: " + e.message) }
+  let mut looked = 0
+  if base_codec::json_get(m, "entries") is Some(base_codec::Json::Arr(entries)) {
+    for e in entries {
+      if base_codec::json_stringify(e).contains("SELECT n, json FROM entry INDEXED BY entry_edit") && base_codec::json_get(e, "calls") is Some(base_codec::Json::Num(calls, _)) {
+        looked += calls.to_int()
+      }
+    }
+  }
+  looked
+}
+
+test "what goes on at the end of a chat left at an old place looks for no edits; one of its page's, once" {
+  for k in ceb_opened_at() {
+    let r = cha_rig(k.0, said=ceb_one(190, k.1 + 1))
+    // (what other tests of this process counted let go of)
+    let _ = ceb_looked(r)
+    r.sub(71, false)
+    cha_must(ceb_looked(r) == 1, k.0.name + ": looked for as it opens")
+    for i in 1..<16 {
+      let n = 200 + i
+      r.last[0] = n
+      r.live("abc." + i.to_string(), if i <= 10 { cha_entry(n) } else { cha_edit(n, 205, "more-" + n.to_string()) })
+      r.pass(100)
+    }
+    let idle = ceb_looked(r)
+    cha_must(idle == 0, k.0.name + ": looked for " + idle.to_string() + " times for what its page does not show")
+    r.edited(k.1, "abc.16")
+    r.pass(500)
+    let once = ceb_looked(r)
+    cha_must(once == 1, k.0.name + ": looked for " + once.to_string() + " times for an edit of its page")
+    ceb_shows(k.1, k.0.name)
+    ceb_shows(k.1 + 1, k.0.name + ", the one before")
+    r.stop()
+  }
+}
+
+test "a page opened before entry_edit is made shows the edits past it as it is drawn again after" {
+  let r = cha_rig(ceb_case("index later", 200, 200, 80, 0, 0), said=ceb_one(190, 85))
+  let _ = r.sess.db.exec("DROP INDEX IF EXISTS entry_edit")
+  r.sess.db.indexes_later.set("entry_edit", true)
+  r.sub(71, false)
+  cha_must(ceb_says(85) == "was", "without its index")
+  cha_must(store::maint_log_index(r.sess.db, None, "entry_edit") is store::MaintStepped::More(false), "the index made")
+  r.sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(CHA_ST, "thread:7", "chat_window"))
+  r.pass(500)
+  ceb_shows(85, "drawn again")
+  r.stop()
 }
