@@ -420,6 +420,17 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   debug_assert(owner.failed_input.get(k_conn) == None, "connect retire releases redeliver-held failed_input")
   debug_assert(owner.inbox_changed, "connect retire marks inbox_changed when releasing failed_input")
 
+  // 1b. Connect handoff retirement with ONLY net_redeliver (no borrow queue): abandon_waiting cannot clear failed_input,
+  // so this directly verifies abandon_session_retries releases net-redeliver-held failed_input.
+  let k_conn_net = "s-ho-conn-net"
+  let _ = chr_seed_live(db, owner, k_conn_net, "om_ho_conn_net")
+  fail_input(owner, k_conn_net, "m-net")
+  net_redeliver_at(owner, k_conn_net, "agy", mono + 30_000L)
+  owner.inbox_changed = false
+  handoff_connect_retire_in_actor(db, owner, k_conn_net, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
+  debug_assert(owner.failed_input.get(k_conn_net) == None, "connect retire releases net-only redeliver failed_input")
+  debug_assert(owner.inbox_changed, "connect retire marks inbox_changed for net-only redeliver failed_input")
+
   // 2. Recovered native chat finalization clears retries, probes, borrow queues, mid_waits, and redeliver-held failed_input.
   let k_chat = "s-ho-chat"
   fo_seed_session(db, k_chat, "agy", "cc1", 0, "'ws-1'", "gemini-4-neon")
@@ -442,7 +453,24 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   debug_assert(owner.failed_input.get(k_chat) == None, "recovered chat finalize releases redeliver-held failed_input")
   debug_assert(owner.inbox_changed, "recovered chat finalize marks inbox_changed when releasing failed_input")
 
-  // 3. Without a redeliver timer, unrelated failed_input (e.g. given_up) must stay preserved.
+  // 2b. Recovered chat finalization with ONLY net_redeliver (no borrow queue).
+  let k_chat_net = "s-ho-chat-net"
+  fo_seed_session(db, k_chat_net, "agy", "cc1b", 0, "'ws-1'", "gemini-4-neon")
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1, 'station-b', 'ws-1', 1, 22, 1700000000000)",
+      [base_codec::json_str(k_chat_net)],
+    ).is_ok(),
+    "seed handed_over for net-only",
+  )
+  fail_input(owner, k_chat_net, "m-net")
+  net_redeliver_at(owner, k_chat_net, "agy", mono + 30_000L)
+  owner.inbox_changed = false
+  handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat_net, 1_700_000_000_000L)
+  debug_assert(owner.failed_input.get(k_chat_net) == None, "recovered chat finalize releases net-only redeliver failed_input")
+  debug_assert(owner.inbox_changed, "recovered chat finalize marks inbox_changed for net-only redeliver failed_input")
+
+  // 3. Without a redeliver timer, unrelated failed_input and failover.given_up must stay preserved.
   let k_given_up = "s-ho-given-up"
   fo_seed_session(db, k_given_up, "agy", "cc2", 0, "'ws-1'", "gemini-4-neon")
   debug_assert(
@@ -452,10 +480,12 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
     ).is_ok(),
     "seed handed_over for given_up",
   )
-  owner.failed_input.set(k_given_up, "given-up-sig")
+  fail_input(owner, k_given_up, "given-up-sig")
+  owner.failover.given_up.set(k_given_up, "given-up-sig")
   owner.inbox_changed = false
   handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_given_up, 1_700_000_000_000L)
   debug_assert(owner.failed_input.get(k_given_up) == Some("given-up-sig"), "unrelated failed_input preserved without redeliver timer")
+  debug_assert(owner.failover.given_up.get(k_given_up) == Some("given-up-sig"), "failover.given_up preserved without redeliver timer")
   debug_assert(!owner.inbox_changed, "inbox_changed stays false when no redeliver timer held failed_input")
 
   engine.close()
