@@ -8,7 +8,7 @@ import "station_sys"
 
 let RIG_NOTES_RIG : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-fn rig_notes_op(ops : Channel[host_devices::RigHostOp]) -> Channel[Result[String, String]] {
+fn rig_notes_op(ops : Channel[host_devices::RigHostOp]) -> Channel[Result[String, host_devices::RigRpcError]] {
   match ops.recv() {
     Some(host_devices::RigHostOp::ForwardRigGrant("ws1", RIG_NOTES_RIG, body, reply)) => {
       debug_assert(body.contains("rig.revoke"), "the grant's end itself: " + body)
@@ -53,10 +53,10 @@ fn rig_notes_ask(w : World, got_there : Bool, clock : Option[host_devices::Devic
       if still { ops.close() }
     })
     // (that try fails. What waits has it tried again at once: with the clock still, nothing else does)
-    let _ = first.send(Err("timed out"))
+    let _ = first.send(Err(host_devices::RigRpcError::{ message: "timed out", refused: false }))
     let second = rig_notes_op(ops)
     debug_assert(match told.try_recv() { Ok(_) => false; Err(_) => true }, "neither sent nor refused by the try before it")
-    let _ = second.send(if got_there { Ok("{}") } else { Err("timed out") })
+    let _ = second.send(if got_there { Ok("{}") } else { Err(host_devices::RigRpcError::{ message: "timed out", refused: false }) })
     said = told.recv().unwrap_or("closed")
     // (told by that try's end: left to the plane's own deadline, the actor's next try would have come first)
     debug_assert(still || match ops.try_recv() { Ok(_) => false; Err(_) => true }, "answered as the try ended")

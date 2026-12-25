@@ -267,8 +267,8 @@ export type CopiesDeps = {
   /// How many of other workspaces' lie only in target `id` (cloud-archive.ts `othersHeld`).
   othersHeld?: (id: string) => number;
   /// Every workspace this station is in, those `places` leaves out as it takes no members of them now too (cloud/state.ts
-  /// `joinedWorkspaces`): only what is not among them was left. None: not known, and nothing was.
-  within?: () => readonly string[];
+  /// `knownWorkspaces`): only what is not among them was left. None: not known, and nothing was.
+  within?: () => readonly string[] | null;
   /// The last of a workspace's left a target of one this station left (`clearLeft`): that target may go.
   leftCleared?: () => void;
   /// Since when `ws`'s chats no longer go to another workspace's target (backup-config.ts `stoppedAt`).
@@ -1305,11 +1305,14 @@ export class Copies {
     }
     if (this.#closed) return;
     const ins = new Set(places.workspaces.map((w) => w.workspace));
-    // (a workspace this station is not in any more: nothing of it kept here)
+    // (a workspace this station is not in any more: nothing of it kept here. One it takes no members of now, as its lock
+    // is not pinned here yet, it is in still: what others keep here stays. Which it is in not known: all stays)
+    const within = this.#d.within?.() ?? null;
+    const stay = new Set([...ins, ...(within ?? [])]);
     const keptRoot = keptDir(this.#d.data);
-    for (const root of [keptRoot, join(this.#d.data, "replica", "own")]) {
+    for (const root of within === null ? [] : [keptRoot, join(this.#d.data, "replica", "own")]) {
       for (const ws of await readdir(root).catch(() => [] as string[])) {
-        if (WORKSPACE.test(ws) && !ins.has(ws)) {
+        if (WORKSPACE.test(ws) && !stay.has(ws)) {
           await rm(join(root, ws), { recursive: true, force: true });
           if (root === keptRoot) this.kept.forget(ws);
         }

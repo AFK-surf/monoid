@@ -265,7 +265,7 @@ test "overview profile split: 50-slot patch with 40 volatile + 1 structural writ
   oc.sh.dispose()
 }
 
-test "overview profile split: untagged whole snapshot splits 39 volatile + 1 structural; tagged whole flushes all" {
+test "overview profile split: untagged whole snapshot splits 39 volatile + 1 structural, a tagged one too" {
   let db_base_ts = 1797225000000L
   let vol_ts = 1797228600000L
   let tag_ts = 1797232200000L
@@ -287,7 +287,7 @@ test "overview profile split: untagged whole snapshot splits 39 volatile + 1 str
   opr_check_all_views(o, "p-7", 29, tag_ts, "untagged whole p-7")
   opr_check_all_views(o, "p-11", 50 + (11 % 40), vol_ts, "untagged whole p-11")
 
-  // Tagged whole overview must fail open, persist all 40 changed slots, write sync_tag, and leave no overlay.
+  // Tagged whole overview does the same, and keeps no sync_tag beside a row that does not say all it was read for.
   let tag_ps = next_ps.copy()
   for i in 11..<50 {
     tag_ps[i] = opr_profile(i, 52 + (i % 40), tag_ts, tag_ts, borrowed=(i % 3 == 0))
@@ -298,11 +298,12 @@ test "overview profile split: untagged whole snapshot splits 39 volatile + 1 str
     o.core.events.write_overview(b, base_codec::json_obj(och_fields(tag_ps, och_counts(3, 1, 0))), [], overview_tag=Some(("\"etag-ops\"", "scope-ops")))
   }))
   let upd_t = pcs_asked(o.sh, at_t, o.sh.ran.length(), "UPDATE station_profile ")
-  ops_must(upd_t == 40, "tagged whole writes all 40 changed slots, got " + upd_t.to_string())
-  ops_must(!o.core.overview_readings.has_station_profiles(db.id, st), "tagged whole clears overlay")
-  ops_must(store::get_sync_tag(db, st, "overview") is sql::SqlResult::Ok(Some(("\"etag-ops\"", "scope-ops"))), "tagged whole wrote sync_tag")
+  ops_must(upd_t == 1, "tagged whole writes 1 slot, got " + upd_t.to_string())
+  ops_must(o.core.overview_readings.has_station_profiles(db.id, st), "tagged whole keeps 39 volatile slots held")
+  ops_must(store::get_sync_tag(db, st, "overview") is sql::SqlResult::Ok(None), "tagged whole wrote no sync_tag")
   ops_must(opr_slot(o.core, 7).contains("\"detail\":\"tagged-struct\""), "tagged whole persisted slot 7")
-  ops_must(opr_slot(o.core, 11).contains("\"usedPercent\":" + (52 + (11 % 40)).to_string()), "tagged whole persisted slot 11")
+  ops_must(opr_slot(o.core, 11).contains("\"usedPercent\":12"), "tagged whole kept slot 11 old on disk")
+  opr_check_all_views(o, "p-11", 52 + (11 % 40), tag_ts, "tagged whole p-11")
   let _ = db_base_ts
   o.sh.dispose()
 }
@@ -656,13 +657,16 @@ test "overview profile split bench: 50 slots (39 volatile + 1 structural) unspli
     ps[7] = opr_profile(7, 31, vol_ts, vol_ts, borrowed=false, detail="bench-struct")
     ps
   }
-  // Arm A: unsplit full-array flush (same 39 volatile + 1 structural payload via overview_tag).
+  // Arm A: unsplit full-array flush (same 39 volatile + 1 structural payload, its keys in another order).
   let meter_a = [0, 0]
   let oa = ops_open_metered("acct-ops-bench-a", 50, meter_a)
-  let ps_a = build_mixed(oa.ps)
+  let fs_a = och_fields(build_mixed(oa.ps), och_counts(3, 1, 0))
+  let first_a = fs_a[0]
+  fs_a[0] = fs_a[1]
+  fs_a[1] = first_a
   oa.core.db.clear_wal_dirty_writes()
   let _ = pcb_ok(sql::Burst::new(oa.core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    oa.core.events.write_overview(b, base_codec::json_obj(och_fields(ps_a, och_counts(3, 1, 0))), [], overview_tag=Some(("\"etag-ba\"", "scope-ba")))
+    oa.core.events.write_overview(b, base_codec::json_obj(fs_a), [])
   }))
   let a_updates = meter_a[0]
   let a_sql_bytes = meter_a[1]

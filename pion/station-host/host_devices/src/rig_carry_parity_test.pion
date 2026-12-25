@@ -50,14 +50,14 @@ test "parity(rig-carry): rig_outbox delivers queued added ahead of earlier setti
   }
   let delivered : Array[String] = []
   let pinned : Array[Bool] = [false]
-  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
     let method = json_str_field(base_codec::json_obj(fields), "method")
     if method == "rig.added" {
       delivered.push("rig.added")
       pinned[0] = true
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     } else if !pinned[0] {
-      Err("not given")
+      Err(RigRpcError::{ message: "not given", refused: true })
     } else {
       delivered.push(method)
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
@@ -81,7 +81,7 @@ fn rig_carry_settle(
   ws : String,
   rig : String,
   now : Int64,
-  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   sent : Array[(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])],
 ) -> Bool {
   let mut whole = true
@@ -102,10 +102,10 @@ fn rig_carry_flush(
   ws : String,
   rig : String,
   now : Int64,
-  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
 ) -> Bool {
   let sent : Array[(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])] = []
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, fn(_ws : String, _rig : String, rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rows, grants)) })
+  let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, now, fn(_ws : String, _rig : String, rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rows, grants)) })
   rig_carry_settle(store, rig_reqs, ws, rig, now, rpc, sent)
 }
 
@@ -119,12 +119,12 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   let told : Array[String] = []
   let now_ref : Array[Int64] = [1700000000000L]
 
-  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  let rpc = fn(_ws : String, _rig : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
     let method = json_str_field(base_codec::json_obj(fields), "method")
     if mode[0] == "waiting" {
-      Err("not given")
+      Err(RigRpcError::{ message: "not given", refused: true })
     } else if mode[0] == "refuses" {
-      Err("signature does not hold")
+      Err(RigRpcError::{ message: "signature does not hold", refused: true })
     } else {
       reached.push(method)
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
@@ -153,11 +153,11 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
       }
     },
     unreached: fn(_r : station_rig::RigRequest) -> Unit { () },
-    release_remote: fn(_r : station_rig::RigRequest, _rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    release_remote: fn(_r : station_rig::RigRequest, _rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_s : String, msg : String) -> Unit { told.push(msg) },
     told: fn(_r : station_rig::RigRequest) -> Unit { () },
   })
-  let rig_reqs = RigReqHostState::{ reqs: reqs, cards: Map::new(), outbox: outbox, defer_release_flush: [false], notice: [None], post_card: fn(_r) { Ok(None) }, unposted: Map::new(), persist_err: Map::new() }
+  let rig_reqs = RigReqHostState::{ reqs: reqs, cards: Map::new(), outbox: outbox, defer_release_flush: [false], notice: [None], post_card: fn(_r) { Ok(None) }, unposted: Map::new(), persist_err: Map::new(), outbox_err: [None] }
 
   let g1 = mk_carry_test_grant("rq-1", "ws-carry", "rig-1", now_ref[0])
   rig_reqs.reqs.restore(g1)

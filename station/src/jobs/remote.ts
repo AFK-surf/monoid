@@ -423,6 +423,8 @@ export class Remote {
   private traces: (() => Traces | null) | null = null;
   private version: string;
   private rigs: ((workspace: string, session: string, rig: Json, described: Json | null) => Promise<Json>) | null = null;
+  /// Told when a workspace peer answers `describe` in `station_list` (rigs/module.ts flushes queued `delegate.release`).
+  private peerAnswered: ((workspace: string, peer: string) => void) | null = null;
   /// This station's sandboxes (config.json's `sandboxes` + default Colab sandboxes, agents/sandbox.ts): stations of a
   /// kind of their own for station_task, named `sandbox:<name>`, whose tasks this station takes itself and runs there.
   private sandboxes: ((workspace?: string) => Sandbox[]) | null = null;
@@ -1099,6 +1101,11 @@ export class Remote {
     this.rigs = said;
   }
 
+  /// Told when a full station answers `describe` in `station_list`, so queued peer outbox work flushes immediately.
+  setPeerAnswered(heard: (workspace: string, peer: string) => void): void {
+    this.peerAnswered = heard;
+  }
+
   /// What this machine says of itself besides (`describe`), to the station asking: a rig says it is one, what of a
   /// station it is not (no chats, no sessions), and who may use it (rig/module.ts).
   setDescribed(more: (peer: string, workspace: string) => Json): void {
@@ -1262,6 +1269,7 @@ export class Remote {
         const got = kept !== undefined ? kept : await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
         if (got !== null && "ok" in got) {
           this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);
+          this.peerAnswered?.(workspace, id);
           remoteSandboxes.push(...this.advertisedSandboxes(id, text(entry, "name") || id, got.ok));
         }
         return { ...rest, ...heard(got, seen) };
@@ -1509,6 +1517,7 @@ export class Remote {
       throw got.error;
     }
     this.recordRescueFromDescribe(station, station, workspace, got.ok);
+    this.peerAnswered?.(workspace, station);
     return detailed(got.ok);
   }
 

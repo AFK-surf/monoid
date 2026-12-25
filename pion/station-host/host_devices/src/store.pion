@@ -34,6 +34,7 @@ pub struct DevicesStore {
   pub mut rig_host_bridge : Option[Channel[RigHostOp]]
   mut external_card_outbox : Bool
   mut rig_unsent : host_runtime::RigUnsent
+  mut rig_outbox_peers : Mutex[Map[String, Bool]]
   pub titles : PhoneTitleTracker
   // The station's words, read where they are said (the actor sets it); none reads as the default language.
   pub mut words : Option[() -> host_upkeep::Words]
@@ -104,7 +105,7 @@ pub fn DevicesStore::open(path : String, home_workspace : String, station_id : S
     Ok(d) => d
     Err(e) => return Err(sql_err(e))
   }
-  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None, external_card_outbox: false, rig_unsent: host_runtime::RigUnsent::new(), titles: PhoneTitleTracker::new(), words: None }
+  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None, external_card_outbox: false, rig_unsent: host_runtime::RigUnsent::new(), rig_outbox_peers: Mutex::new(Map::new()), titles: PhoneTitleTracker::new(), words: None }
   match store.init_schema() {
     Ok(_) => Ok(store)
     Err(e) => {

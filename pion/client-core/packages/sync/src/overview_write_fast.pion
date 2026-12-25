@@ -425,13 +425,13 @@ fn StationEvents::overview_json_kept(self : StationEvents, db : sql::Sql) -> Opt
 /// order; and the overview to write, each field and profile written as kept taken as the one kept
 /// (`overview_text_diff`).
 /// - Written as it is kept, keys in their order, its row's text as written here: its readings held let go of (as a
-///   write whole lets them go), its tag written where it was read, else let go of, and nothing more (0 statements
-///   where no tag is kept: `overview_tag_let_go`).
-/// - Told (`overview`, no tag) unlike it in its readings alone (`overview_readings_of`): those held over it in their
-///   place, as an `overview-patch` of them is, said by `overview_readings_changed`, its tag let go of.
-/// - Told (`overview`, no tag) unlike it in its profiles in their places (as many as kept) and else its readings alone,
-///   its station row proved as written here: written as such a patch is (`profiles_patch_held`), the profiles' slots
-///   alone, the readings held.
+///   write whole lets them go), its tag written where it was read, and nothing more (the tag kept says the row still).
+/// - Unlike it in its readings alone (`overview_readings_of`), told or read: those held over it in their place, as an
+///   `overview-patch` of them is, said by `overview_readings_changed`. Nothing is written: the tag kept says the row,
+///   the one it was read under is held in memory (`overview_tag.pion`).
+/// - Unlike it in its profiles in their places (as many as kept) and else its readings alone, told or read, its station
+///   row proved as written here: written as such a patch is (`profiles_patch_held`), the profiles' slots alone, the
+///   readings held.
 fn StationEvents::overview_whole_shortcut(
   self : StationEvents,
   b : sql::Burst,
@@ -489,7 +489,7 @@ fn StationEvents::overview_whole_shortcut(
       self.readings_let_go()
       let tagged = match overview_tag {
         Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag, keep_soon=self.mirror.commit_timer.is_some())
-        None => self.overview_tag_let_go(b)
+        None => sql::SqlResult::Ok(())
       }
       return match tagged {
         sql::SqlResult::Err(e) => (Some(sql::SqlResult::Err(e)), None, true, value)
@@ -499,25 +499,17 @@ fn StationEvents::overview_whole_shortcut(
     return (None, Some(diff), true, taken)
   }
   let companion = diff.contains("profiles") || (store::has_overview_fields(b.db) && edits_touch_any(diff, store::OVERVIEW_OVERLAY_FIELDS))
-  if overview_tag.is_some() {
-    if companion {
-      self.page_baselines_of(prev_fs, held)
-      match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true, overview_tag=overview_tag) {
-        Some(r) => return (Some(r), None, true, value)
-        None => ()
-      }
-    }
-    return (None, Some(diff), true, taken)
-  }
-  // (the pages' baselines let go of, `reset_state`: counts or connects moved are written whole, told as it fails open)
-  if self.last_page_fields.is_none() && (diff.contains("counts") || diff.contains("connects")) {
+  // (told, the pages' baselines let go of, `reset_state`: counts or connects moved are written whole, told as it fails open)
+  if overview_tag.is_none() && self.last_page_fields.is_none() && (diff.contains("counts") || diff.contains("connects")) {
     return (None, Some(diff), true, taken)
   }
   match overview_readings_of(prev_fs, diff) {
     Some(moved) => {
-      match self.overview_tag_let_go(b) {
-        sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None, true, value)
-        sql::SqlResult::Ok(_) => ()
+      if overview_tag.is_some() && !overview_tag_held_apart(moved) {
+        match write_sync_tag_in_burst(b, self.station, "overview", overview_tag, keep_soon=self.mirror.commit_timer.is_some()) {
+          sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None, true, value)
+          sql::SqlResult::Ok(_) => ()
+        }
       }
       if !readings_text_same(held, moved) {
         self.rd.held.put(b.db.id, self.station, moved)
@@ -529,7 +521,7 @@ fn StationEvents::overview_whole_shortcut(
       // (only companions moved beside its readings: written as a patch of them is)
       if companion {
         self.page_baselines_of(prev_fs, held)
-        match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true) {
+        match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true, overview_tag=overview_tag) {
           Some(r) => return (Some(r), None, true, value)
           None => ()
         }
@@ -799,7 +791,8 @@ fn StationEvents::station_row_holds(self : StationEvents, db : sql::Sql, split :
 }
 
 /// Persist same-length profile edits and hot fields beside a proven split row. Hold other readings
-/// in memory, replacing all previous readings on a whole snapshot. A tag must describe durable data.
+/// in memory, replacing all previous readings on a whole snapshot. The tag it was read under is written only where the
+/// row says all it was given for (`overview_tag_held_apart`), else none is kept.
 fn StationEvents::profiles_patch_held(
   self : StationEvents,
   b : sql::Burst,
@@ -821,7 +814,7 @@ fn StationEvents::profiles_patch_held(
   let rest : Map[String, Option[base_codec::Json]] = Map::new()
   for k in edits.keys() {
     match edits.get(k) {
-      Some(Some(jv)) if overview_tag.is_none() && k == "profiles" =>
+      Some(Some(jv)) if k == "profiles" =>
       match split_profiles_volatile(base_codec::json_obj_get(kept, "profiles"), jv) {
         Some((_, 0, _)) => rest.set("profiles", Some(jv))
         Some((disk_profiles, durable, volatile)) if durable > 0 && volatile > 0 => {
@@ -830,12 +823,12 @@ fn StationEvents::profiles_patch_held(
         }
         _ => only.set("profiles", Some(jv))
       }
-      Some(Some(jv)) if overview_tag.is_none() &&
+      Some(Some(jv)) if
       ((k == "connects" && connects_sessions_only(base_codec::json_obj_get(kept, k), jv)) ||
         (k == "disk" && disk_tier_same(base_codec::json_obj_get(kept, k), jv)) ||
         (k == "updates" && updates_passing_only(base_codec::json_obj_get(kept, k), jv))) => rest.set(k, Some(jv))
       // (more of it moved: written settled, how its station's own update goes held over that)
-      Some(Some(jv)) if overview_tag.is_none() && k == "updates" && fields =>
+      Some(Some(jv)) if k == "updates" && fields =>
       match updates_settled(jv) {
         Some(settled) => {
           only.set(k, Some(settled))
@@ -853,9 +846,7 @@ fn StationEvents::profiles_patch_held(
     Some(m) => m
     None => return None
   }
-  if overview_tag.is_some() && (!whole || moved.length() > 0) {
-    return None
-  }
+  let row_tag = if overview_tag_held_apart(moved) { None } else { overview_tag }
   let value = base_codec::Json::Obj(disk)
   if !self.station_row_holds(b.db, overview_split_count(b.db, value)) { return None }
   // (an overview told whole says every reading: one it no longer moves over the row kept is as kept, never as held)
@@ -866,7 +857,9 @@ fn StationEvents::profiles_patch_held(
     }
   }
   for m in moved { next.push(m) }
-  let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), overview_tag=overview_tag, hold_readings=true)
+  if whole { self.rd.whole_from = if overview_tag.is_some() { "T" } else { "W" } }
+  let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), overview_tag=row_tag, hold_readings=true)
+  self.rd.whole_from = ""
   match wrote {
     sql::SqlResult::Ok(_) => {
       self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), disk))

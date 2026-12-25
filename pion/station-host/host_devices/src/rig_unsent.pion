@@ -6,11 +6,22 @@ let RIG_ENDS_SQL : String = "kind IN ('revoke', 'release')"
 
 fn rig_change_ends(kind : String) -> Bool { kind == "revoke" || kind == "release" }
 
+fn rig_outbox_peer_mark(store : DevicesStore, ws : String, rig : String) -> Unit {
+  if ws == "" || rig == "" { return }
+  let k = rig_pair_key(ws, rig)
+  store.rig_outbox_peers.with_lock(fn(m) { m.set(own_str(k), true) })
+}
+
+fn rig_outbox_peer_clear(store : DevicesStore, ws : String, rig : String) -> Unit {
+  let k = rig_pair_key(ws, rig)
+  store.rig_outbox_peers.with_lock(fn(m) { let _ = m.remove(k) })
+}
+
 // Queues a change for a rig. An end of a grant is marked before anyone is answered, so nothing asked after goes first.
 fn rig_change_queue(store : DevicesStore, ws : String, rig : String, kind : String, body : String) -> Bool {
   if rig_change_ends(kind) { store.rig_unsent.mark(ws, rig) }
   let ok = rig_outbox_queue(store.db, ws, rig, kind, body)
-  if !ok { rig_unsent_look(store, ws, rig) }
+  if ok { rig_outbox_peer_mark(store, ws, rig) } else { rig_unsent_look(store, ws, rig) }
   ok
 }
 
@@ -59,6 +70,7 @@ fn handle_rig_bring_with(
   ws : String,
   rig : String,
   asked : Int64,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
   let outbox = rig_reqs.outbox
@@ -68,6 +80,6 @@ fn handle_rig_bring_with(
     _ => ()
   }
   outbox.bring_asked.set(k, (ws, rig, asked))
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, dispatch_fn)
-  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(true)) }
+  let ok = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, now_ms, dispatch_fn)
+  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(ok)) }
 }
