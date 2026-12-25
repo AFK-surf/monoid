@@ -1990,3 +1990,41 @@ int upkeep_rename_status(const char *from, const char *to) {
 }
 
 #endif
+
+int upkeep_ascii_folded_contains(
+    const unsigned char *hay,
+    int64_t hay_len,
+    const unsigned char *needle,
+    int64_t needle_len
+) {
+    if (needle_len <= 0) return 1;
+    if (!hay || !needle || hay_len < needle_len) return 0;
+    for (int64_t i = 0; i < needle_len; i++) {
+        if (needle[i] >= 'A' && needle[i] <= 'Z') return 0;
+    }
+    unsigned char a = needle[0];
+    unsigned char A = (a >= 'a' && a <= 'z') ? (unsigned char)(a - 32) : a;
+    const unsigned char *e = hay + hay_len;
+    const unsigned char *x = (const unsigned char *)memchr(hay, a, (size_t)hay_len);
+    const unsigned char *y = (A != a) ? (const unsigned char *)memchr(hay, A, (size_t)hay_len) : NULL;
+    while (x || y) {
+        const unsigned char *q;
+        if (x && (!y || x < y)) {
+            q = x;
+            x = (q + 1 < e) ? (const unsigned char *)memchr(q + 1, a, (size_t)(e - q - 1)) : NULL;
+        } else {
+            q = y;
+            y = (q + 1 < e) ? (const unsigned char *)memchr(q + 1, A, (size_t)(e - q - 1)) : NULL;
+        }
+        if (e - q < needle_len) return 0;
+        int64_t i = 1;
+        while (i < needle_len) {
+            unsigned char c = q[i];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            if (c != needle[i]) break;
+            i++;
+        }
+        if (i == needle_len) return 1;
+    }
+    return 0;
+}
