@@ -6,41 +6,57 @@
 export const WIRE_VARINT = 0;
 export const WIRE_LEN = 2;
 
+function encodeVarint64(value: bigint): Buffer {
+  const out: number[] = [];
+  let v = value;
+  while (v >= 0x80n) {
+    out.push(Number(v & 0x7fn) | 0x80);
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return Buffer.from(out);
+}
+
 export function encodeVarint(value: number): Buffer {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new RangeError(`invalid varint value: ${value}`);
   }
-  const out: number[] = [];
-  let v = value;
-  while (v >= 0x80) {
-    out.push((v & 0x7f) | 0x80);
-    v = Math.floor(v / 128);
-  }
-  out.push(v);
-  return Buffer.from(out);
+  return encodeVarint64(BigInt(value));
 }
 
-export function decodeVarint(buf: Buffer, offset = 0): { value: number; next: number } | null {
-  let value = 0;
-  let mult = 1;
+function decodeVarint64(buf: Buffer, offset = 0): { raw: bigint; value: number; next: number } | null {
+  if (offset < 0) return null;
+  let raw = 0n;
+  let shift = 0n;
   let i = offset;
   while (i < buf.length) {
-    const b = buf[i]!;
-    value += (b & 0x7f) * mult;
-    i++;
-    if ((b & 0x80) === 0) return { value, next: i };
-    mult *= 128;
-    if (i - offset > 8) throw new Error("varint too long");
+    const b = buf[i++]!;
+    if (i - offset === 10 && ((b & 0x80) !== 0 || b > 0x01)) {
+      throw new Error("varint too long");
+    }
+    raw |= BigInt(b & 0x7f) << shift;
+    if ((b & 0x80) === 0) {
+      return { raw, value: Number(BigInt.asIntN(64, raw)), next: i };
+    }
+    shift += 7n;
   }
   return null;
 }
 
+export function decodeVarint(buf: Buffer, offset = 0): { value: number; next: number } | null {
+  const res = decodeVarint64(buf, offset);
+  return res === null ? null : { value: res.value, next: res.next };
+}
+
 export function pbVarint(field: number, value: number): Buffer {
-  return Buffer.concat([encodeVarint((field << 3) | WIRE_VARINT), encodeVarint(value)]);
+  if (!Number.isSafeInteger(value)) {
+    throw new RangeError(`invalid varint value: ${value}`);
+  }
+  return Buffer.concat([encodeVarint(field * 8 + WIRE_VARINT), encodeVarint64(BigInt.asUintN(64, BigInt(value)))]);
 }
 
 export function pbBytes(field: number, data: Buffer): Buffer {
-  return Buffer.concat([encodeVarint((field << 3) | WIRE_LEN), encodeVarint(data.length), data]);
+  return Buffer.concat([encodeVarint(field * 8 + WIRE_LEN), encodeVarint(data.length), data]);
 }
 
 export function pbString(field: number, value: string): Buffer {
@@ -59,22 +75,27 @@ export function decodeFields(buf: Buffer): PbField[] {
   const out: PbField[] = [];
   let offset = 0;
   while (offset < buf.length) {
-    const tag = decodeVarint(buf, offset);
+    const tag = decodeVarint64(buf, offset);
     if (tag === null) throw new Error("truncated protobuf tag");
+    if (tag.raw === 0n || tag.raw > 0xffffffffn) throw new Error("invalid protobuf tag");
+    const field = Number(tag.raw >> 3n);
+    const wire = Number(tag.raw & 7n);
+    if (field === 0) throw new Error("invalid protobuf tag");
     offset = tag.next;
-    const field = tag.value >>> 3;
-    const wire = tag.value & 7;
     if (wire === WIRE_VARINT) {
-      const v = decodeVarint(buf, offset);
+      const v = decodeVarint64(buf, offset);
       if (v === null) throw new Error("truncated protobuf varint");
       offset = v.next;
       out.push({ field, wire: 0, value: v.value });
     } else if (wire === WIRE_LEN) {
-      const len = decodeVarint(buf, offset);
-      if (len === null || offset + len.value > buf.length) throw new Error("truncated protobuf length-delimited field");
+      const len = decodeVarint64(buf, offset);
+      if (len === null || len.raw > BigInt(buf.length - len.next)) {
+        throw new Error("truncated protobuf length-delimited field");
+      }
+      const byteLen = Number(len.raw);
       offset = len.next;
-      out.push({ field, wire: 2, value: buf.subarray(offset, offset + len.value) });
-      offset += len.value;
+      out.push({ field, wire: 2, value: buf.subarray(offset, offset + byteLen) });
+      offset += byteLen;
     } else if (wire === 1) {
       if (offset + 8 > buf.length) throw new Error("truncated protobuf fixed64");
       offset += 8;
@@ -105,6 +126,8 @@ function firstString(fields: readonly PbField[], num: number): string | undefine
 
 // ── Varint-prefixed message framing ──
 
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+
 export function frameMessage(payload: Buffer): Buffer {
   return Buffer.concat([encodeVarint(payload.length), payload]);
 }
@@ -114,15 +137,33 @@ export class FrameReader {
   #buf: Buffer = Buffer.alloc(0);
 
   push(chunk: Buffer): Buffer[] {
-    this.#buf = this.#buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.#buf, chunk]);
+    if (chunk.length > 0) {
+      this.#buf = this.#buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.#buf, chunk]);
+    }
     const frames: Buffer[] = [];
-    while (this.#buf.length > 0) {
-      const len = decodeVarint(this.#buf, 0);
+    let consumed = 0;
+    while (consumed < this.#buf.length) {
+      let len: ReturnType<typeof decodeVarint64>;
+      try {
+        len = decodeVarint64(this.#buf, consumed);
+      } catch (err) {
+        this.#buf = Buffer.alloc(0);
+        throw err;
+      }
       if (len === null) break;
-      if (len.value > 4 * 1024 * 1024) throw new Error("frame exceeds 4 MB limit");
-      if (this.#buf.length < len.next + len.value) break;
-      frames.push(Buffer.from(this.#buf.subarray(len.next, len.next + len.value)));
-      this.#buf = this.#buf.subarray(len.next + len.value);
+      if (len.raw > BigInt(MAX_FRAME_BYTES)) {
+        this.#buf = Buffer.alloc(0);
+        throw new Error("frame exceeds 4 MB limit");
+      }
+      const end = len.next + Number(len.raw);
+      if (this.#buf.length < end) break;
+      frames.push(Buffer.from(this.#buf.subarray(len.next, end)));
+      consumed = end;
+    }
+    if (consumed === this.#buf.length) {
+      this.#buf = Buffer.alloc(0);
+    } else if (consumed > 0) {
+      this.#buf = Buffer.from(this.#buf.subarray(consumed));
     }
     return frames;
   }
@@ -270,7 +311,7 @@ export const ANDROID_KEY_CODES: Record<string, number> = {
 
 export function resolveAndroidKeyCode(key: string): number | null {
   const normalized = key.trim().toLowerCase();
-  if (normalized in ANDROID_KEY_CODES) return ANDROID_KEY_CODES[normalized]!;
+  if (Object.hasOwn(ANDROID_KEY_CODES, normalized)) return ANDROID_KEY_CODES[normalized]!;
   if (/^[0-9]+$/.test(normalized)) {
     const code = Number(normalized);
     if (Number.isSafeInteger(code) && code >= 0 && code <= 1024) return code;
