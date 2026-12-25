@@ -512,6 +512,8 @@ fn serve_rig(
                   Err(e) => { host_upkeep::station_log_error(w, "rig", "rig supervise failed", [("error", base_codec::json_str(e))]); failed.store(1) }
                   Ok(_) => ()
                 }
+                // (closed while the other connections still hold the store: no checkpoint runs as they go)
+                if control.handover.load() != 0 { sql_db::set_brief_refused(true) }
                 host_mesh::owner_threads().mark_shutdown(clock_monotonic_us())
                 plane.stop(3000L)
                 duplex_queue.close()

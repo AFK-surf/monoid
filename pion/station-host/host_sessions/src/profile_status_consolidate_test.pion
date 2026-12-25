@@ -116,7 +116,7 @@ fn pcs_session(db : sql_db::Db, key : String) -> Unit {
 }
 
 fn pcs_kept_profiles(db : sql_db::Db) -> Int {
-  let id = db.conn_token().to_int64()
+  let id = db.conn_token()
   let mut n = -1
   PROFILE_STATUS_KEPT.with_lock(fn(book) { n = match book.kept.get(id) { Some(e) => e.by_profile.length(); None => 0 } })
   n

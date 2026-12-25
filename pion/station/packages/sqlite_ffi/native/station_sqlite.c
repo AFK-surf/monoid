@@ -1594,8 +1594,9 @@ int32_t stq_meter_note_exec(int64_t db_h, int32_t idx, int64_t steps, int64_t us
     return 0;
 }
 
-// A table's sums merged into the closed connections' and zeroed (the connection closing).
-static void meter_close(int32_t slot) {
+// A table's sums merged into the closed connections' and zeroed (the connection closing, or let go of: `closed` 0, where
+// SQLite counts on in the misses it said, so those seen stay seen).
+static void meter_close(int32_t slot, int closed) {
     stq_meter_t *m = __atomic_load_n(&g_meters[slot], __ATOMIC_ACQUIRE);
     if (m == NULL) {
         return;
@@ -1624,7 +1625,7 @@ static void meter_close(int32_t slot) {
     }
     entry_merge(&g_closed.other, &m->other);
     meter_restart(m);
-    m->misses_seen = 0;
+    if (closed) m->misses_seen = 0;
     stq_unlock(&m->lock);
     stq_unlock(&g_closed_lock);
 }
@@ -2248,10 +2249,12 @@ int64_t stq_let_go(int64_t db_h) {
         sqlite3_next_stmt(db, NULL) != NULL) {
         return 0;
     }
-    meter_close((int32_t)slot);
+    meter_close((int32_t)slot, 0);
     uint32_t next = bump_gen(gen);
     stq_lock(&g_table_lock);
     STQ_STORE(g_dbs[slot].gen, next);
+    // (its next holder begins with no budget nor word of the last one's, as a connection just opened)
+    memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
     stq_unlock(&g_table_lock);
     return encode_handle(slot, next);
 #endif
@@ -2342,7 +2345,7 @@ int32_t stq_close(int64_t db_h) {
     if (lookup_db(db_h, NULL) == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    meter_close((int32_t)slot);
+    meter_close((int32_t)slot, 1);
     sqlite3 *db = NULL;
 #ifndef _WIN32
     int stamp_tracked = 0;

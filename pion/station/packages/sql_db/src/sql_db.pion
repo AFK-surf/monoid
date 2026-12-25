@@ -8,7 +8,13 @@ import "sqlite_ffi"
 
 pub fn has_search_match() -> Bool { sqlite_ffi::has_search_match() }
 
-let NEXT_CONN_SEQ : AtomicInt = AtomicInt::new(1)
+/// The last connection id given. 64 bits: one of 32 comes round in a process that opens connections for months, and what
+/// is kept by an old one's id would be taken for the new one's.
+let CONN_SEQ : Mutex[Array[Int64]] = Mutex::new([0L])
+
+fn next_conn_seq() -> Int64 {
+  CONN_SEQ.with_lock(fn(at : Array[Int64]) -> Int64 { at[0] = at[0] + 1L; at[0] })
+}
 
 pub let KEPT_MOST : Int = 256
 
@@ -396,7 +402,7 @@ pub struct Db {
   /// Process-level file commit stamp tracking (file_stamp.pion).
   opened_file_key : Option[String]
   /// Process-unique connection id that never exposes `raw.handle` or sets `conn_has_untrusted_temp`.
-  conn_seq : Int
+  conn_seq : Int64
   mut conn_has_temp : Bool
   mut conn_has_untrusted_temp : Bool
   mut query_only : Bool
@@ -821,11 +827,20 @@ fn Db::errmsg(self : Db) -> String {
   decode_utf8_lossy_bytes(self.raw.errmsg_bytes())
 }
 
-fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[sqlite_ffi::Db] = None) -> Result[Db, SqlError] {
+// `kept`: an open connection to use and the key of the file it is on. It serves only where that is the file at `path`
+// both before and after: replaced since it was taken, it is closed and the one there now opened.
+fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqlite_ffi::Db, String)] = None) -> Result[Db, SqlError] {
   let key_before = file_stamp_key_for_path(path)
+  match kept {
+    Some((raw, key)) => if key_before != Some(key) {
+      let _ = raw.close()
+      return open_db(path, extra_flags, wait_ms)
+    }
+    None => ()
+  }
   let base_flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   let flags = extra_flags | base_flags
-  let opened = match kept { Some(d) => Ok(d); None => sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) }
+  let opened = match kept { Some((d, _)) => Ok(d); None => sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) }
   let initial_raw = match opened {
     Ok(d) => d
     Err(e) => {
@@ -835,6 +850,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[sqlit
   }
   let (raw, opened_key) = if extra_flags == 0 {
     let key_after = file_stamp_key_for_path(path)
+    if kept is Some(_) && key_after != key_before {
+      let _ = initial_raw.close()
+      return open_db(path, extra_flags, wait_ms)
+    }
     let k = if key_before == key_after { key_after } else { None }
     (initial_raw, k)
   } else if !file_stamp_eligible_path(path) {
@@ -979,7 +998,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[sqlit
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: opened_key,
-    conn_seq: NEXT_CONN_SEQ.fetch_add(1),
+    conn_seq: next_conn_seq(),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -1052,6 +1071,7 @@ pub fn Db::attach_isolated(path : String, wait_ms : Int = 250) -> Result[Db, Sql
 
 /// Create or reopen a separate file, invalidating only its own schema and file stamp.
 pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  drop_brief(path=path)
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   db.isolated_shared_writes = true
   shared_schema_forget_path(path)
@@ -1071,8 +1091,10 @@ pub fn file_stat_of(path : String) -> Option[(String, Int64, Int64)] {
   sqlite_ffi::file_stat(path)
 }
 
-/// Unlinks a file if present; returns `true` when deleted or already absent.
+/// Unlinks a file if present; returns `true` when deleted or already absent. A connection kept on it for later jobs is
+/// closed first: Windows removes no file one is open on.
 pub fn unlink_file(path : String) -> Bool {
+  drop_brief(path=path)
   sqlite_ffi::unlink_file(path)
 }
 
@@ -1202,7 +1224,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: None,
-    conn_seq: NEXT_CONN_SEQ.fetch_add(1),
+    conn_seq: next_conn_seq(),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -1269,7 +1291,7 @@ pub fn Db::handle_id(self : Db) -> Int64 {
 }
 
 /// Process-unique identifier for this `Db` instance without exposing `raw.handle` or disabling schema caching.
-pub fn Db::conn_token(self : Db) -> Int {
+pub fn Db::conn_token(self : Db) -> Int64 {
   self.conn_seq
 }
 
@@ -1942,10 +1964,11 @@ pub fn Db::set_cache_size_kib(self : Db, kib : Int) -> Result[Unit, SqlError] {
   self.conn_pragmas("PRAGMA cache_size = -" + kib.to_string())
 }
 
-/// During station handover, skip close checkpoints across all connections in this process.
+/// During station handover, skip close checkpoints across all connections in this process, none kept for later jobs from
+/// then on. `false` puts back the checkpoints alone: keeping begins again as the station starts (`set_brief_refused`).
 pub fn set_no_ckpt_on_close_all(enable : Bool) -> Unit {
   sqlite_ffi::set_no_ckpt_on_close_all(enable)
-  set_brief_refused(enable)
+  if enable { set_brief_refused(true) }
 }
 
 /// Skip the last connection's synchronous WAL checkpoint. The next opener can read the committed frames.

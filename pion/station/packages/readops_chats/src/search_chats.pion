@@ -714,7 +714,7 @@ pub fn search_chat_list_at(
     // Capture cache generations before `savepoint_swallow_err` opens an implicit transaction (where `autocommit()` is false).
     let cache_snap = if SEARCH_CORPUS_OFF.load() == 0 {
       match (db.outflow_chats_cache_gen(), db.opened_view_cache_gens(), db.thread_project_cache_gens()) {
-        (Some((og, oring)), Some((vg, vring)), Some((pg, pring))) => Some((db.path(), db.conn_token().to_int64(), og, oring, vg, vring, pg, pring))
+        (Some((og, oring)), Some((vg, vring)), Some((pg, pring))) => Some((db.path(), db.conn_token(), og, oring, vg, vring, pg, pring))
         _ => None
       }
     } else {

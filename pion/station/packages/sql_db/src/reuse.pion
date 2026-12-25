@@ -26,8 +26,11 @@ let BRIEF_OFF : AtomicInt = AtomicInt::new(0)
 /// file, and is kept for a later one as it is closed, known by another handle each time. One given settings of its own
 /// (`Db::set_*`), temporary tables or a statement that is no plain read or write, closed in a transaction or stopped, or
 /// whose handle was asked for (`Db::id`: what was set through it the next job would find), is closed as any other.
-pub fn Db::attach_brief(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  let db = open_db(path, 0, wait_ms, kept=take_brief(path, wait_ms))?
+/// `on_taken` is a test's, run once a kept one was looked for: what may happen to the file by then.
+pub fn Db::attach_brief(path : String, wait_ms : Int = 250, on_taken~ : () -> Unit = fn() { () }) -> Result[Db, SqlError] {
+  let kept = take_brief(path, wait_ms)
+  on_taken()
+  let db = open_db(path, 0, wait_ms, kept=kept)?
   db.brief = db.opened_file_key is Some(_)
   Ok(db)
 }
@@ -38,7 +41,8 @@ fn Db::brief_now(self : Db) -> Bool {
   self.raw.autocommit() && (self.stop_word is None || self.raw.stop_off())
 }
 
-fn take_brief(path : String, wait_ms : Int) -> Option[sqlite_ffi::Db] {
+// With the key of the file it is on: whoever opens with it asks once more whether that is the one at `path`.
+fn take_brief(path : String, wait_ms : Int) -> Option[(sqlite_ffi::Db, String)] {
   let key = match file_stamp_key_for_path(path) { Some(k) => k; None => return None }
   let now = clock_monotonic_us()
   let (found, old) = BRIEF.with_lock(fn(kept : Array[BriefConn]) -> (Option[sqlite_ffi::Db], Array[sqlite_ffi::Db]) {
@@ -54,7 +58,7 @@ fn take_brief(path : String, wait_ms : Int) -> Option[sqlite_ffi::Db] {
   })
   for raw in old { close_let_go(raw) }
   match found {
-    Some(raw) => if raw.take_over(wait_ms) { Some(raw) } else { close_let_go(raw); None }
+    Some(raw) => if raw.take_over(wait_ms) { Some((raw, key)) } else { close_let_go(raw); None }
     None => None
   }
 }
@@ -105,10 +109,16 @@ fn drop_brief_if(gone : (BriefConn) -> Bool) -> Unit {
   for raw in out { close_let_go(raw) }
 }
 
-/// Closes the connections kept for later jobs: `path`'s alone where it is given.
+/// Closes the connections kept for later jobs: where `path` is given, those opened by it and those on the file there
+/// now, by whatever path (a link, the same one spelled otherwise).
 pub fn drop_brief(path~ : String = "") -> Unit {
+  // (all of them, as the station stops: looked for under the lock, one being put in now too)
+  if path != "" && BRIEF_N.load() == 0 { return }
   let tail = "\u{0}" + path
-  drop_brief_if(fn(c : BriefConn) -> Bool { path == "" || c.key.ends_with(tail) })
+  let id = if path == "" { None } else { file_id_of(path) }
+  drop_brief_if(fn(c : BriefConn) -> Bool {
+    path == "" || c.key.ends_with(tail) || (match id { Some(f) => c.key.starts_with(f + "\u{0}"); None => false })
+  })
 }
 
 /// Closes those kept `kept_us` or longer: as any connection rests (`Db::rest`), and at each look of the checkpoint

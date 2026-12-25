@@ -132,7 +132,7 @@ fn sched_policy_row(db : sql_db::Db, ws : String) -> Result[Option[SchedPolicy],
     Err(e) => return Err("cannot read the scheduling policy: " + e.message)
   }
   match before {
-    Some(b) if sched_policy_still(db,b) => sched_policy_keep_ws(db.conn_token().to_int64(),b.0,b.1,ws,row)
+    Some(b) if sched_policy_still(db,b) => sched_policy_keep_ws(db.conn_token(),b.0,b.1,ws,row)
     _ => ()
   }
   Ok(row)

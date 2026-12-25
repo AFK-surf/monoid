@@ -881,6 +881,27 @@ static void test_budgets(void) {
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) >= 0);
     REQUIRE(stq_finalize(st) == 0);
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) == -1);
+    // Handed on again and again: SQLite's count of misses runs on, and each miss is told once, by the holder that had it.
+    // What the last holder's budget counted is no next one's either.
+    stq_free(stq_meter_take(1, &len));
+    for (int k = 1; k <= 5; k++) {
+        REQUIRE(stq_budget_arm(db, 100, -1, 0) == 0 && run_steps(conn, 100000) == 108 && stq_budget_disarm(db) == 1);
+        REQUIRE(stq_budget_steps(db) == 108 && stq_budget_by(db) == 1);
+        int64_t handed = stq_let_go(db);
+        REQUIRE(handed > 0 && stq_take_over(handed, 250) == 0);
+        db = handed;
+        REQUIRE(stq_budget_steps(db) == 0 && stq_budget_by(db) == 0);
+        st = stq_prepare(db, "SELECT 1", 8, &prc);
+        e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT 1", 8);
+        conn->cache_misses += 3;
+        REQUIRE(st > 0 && stq_meter_note(st, db, e2, 5, 3000 + k, 0) >= 0 && stq_finalize(st) == 0);
+    }
+    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(strstr(j, "\"calls\":5") && strstr(j, "\"misses\":15"));
+    stq_free(j);
+    st = stq_prepare(db, "SELECT 1", 8, &prc);
+    e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
+    REQUIRE(st > 0 && stq_meter_note(st, db, e2, 5, 3000, 0) >= 0 && stq_finalize(st) == 0);
     // Closed: its budget and handle gone; a stale handle arms nothing; its sums kept for the next take.
     REQUIRE(stq_close(db) == 0);
     j = (char *)stq_meter_take(1, &len);

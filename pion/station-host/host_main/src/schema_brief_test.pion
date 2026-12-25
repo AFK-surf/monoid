@@ -31,6 +31,15 @@ fn sbt_count(db : sql_db::Db) -> Int {
   match db.first("SELECT count(*) AS n FROM a", []) { Ok(Some(r)) => sql_db::row_int(r, "n"); _ => -1 }
 }
 
+// Another store put in the place of the one at `path`, as another process would: its connections are told nothing.
+fn sbt_swap(path : String) -> Unit {
+  for tail in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + tail) }
+  let made = sbt_dir("other") + "/s.db"
+  sbt_store(made)
+  debug_assert(station_sys::rename(made, path), "put in its place")
+  sbt_done(made)
+}
+
 fn sbt_done(path : String) -> Unit {
   sql_db::drop_brief(path=path)
   for tail in ["", "-wal", "-shm", "-journal"] { let _ = station_sys::unlink(path + tail) }
@@ -98,7 +107,7 @@ test "a brief connection given settings, a word said, a transaction or a file no
   fresh("its handle asked for")
   // Known by its token alone it is used again.
   let token = sbt_brief(path)
-  debug_assert(token.run("INSERT INTO a VALUES (5)", []).is_ok() && token.conn_token() != 0, "its token")
+  debug_assert(token.run("INSERT INTO a VALUES (5)", []).is_ok() && token.conn_token() != 0L, "its token")
   token.close()
   let again = sbt_brief(path)
   debug_assert(again.total_changes() == 1L && again.conn_token() != token.conn_token(), "the same connection, another job's token")
@@ -114,14 +123,37 @@ test "a brief connection given settings, a word said, a transaction or a file no
   let next = sbt_brief(path)
   debug_assert(next.total_changes() == 1L && sbt_count(next) > 0, "the next job is not stopped on the last one's word")
   next.close()
-  // Another file at its path.
-  let _ = station_sys::unlink(path)
-  let _ = station_sys::unlink(path + "-wal")
-  let _ = station_sys::unlink(path + "-shm")
+  let open = fn() -> Int64 { let (n, _, _, _) = sqlite_ffi::table_use(); n }
+  // Another file put at its path by somebody else, the one kept still open on the old one (Windows removes no such file).
+  if station_sys::os_name() != "win32" {
+    sbt_swap(path)
+    let other = sbt_brief(path)
+    debug_assert(other.total_changes() == 0L && sbt_count(other) == 1, "the file there now")
+    other.close()
+    sql_db::drop_brief()
+  }
+  // One this process removes: what was kept of it is closed first, on every system.
+  used(fn(_ : sql_db::Db) -> Bool { true })
+  let kept_of_it = open()
+  debug_assert(sql_db::unlink_file(path) && station_sys::stat_raw(path).is_none(), "removed")
+  debug_assert(kept_of_it - open() == 1L, "the one kept closed as its file is removed")
+  let _ = sql_db::unlink_file(path + "-wal")
+  let _ = sql_db::unlink_file(path + "-shm")
   sbt_store(path)
-  let other = sbt_brief(path)
-  debug_assert(sbt_count(other) == 1, "the file there now")
-  other.close()
+  let anew = sbt_brief(path)
+  debug_assert(anew.total_changes() == 0L && sbt_count(anew) == 1, "the file made there again")
+  anew.close()
+  // The same file by another path, and one made or opened again for itself.
+  let spelled = path.slice(0, path.length() - "s.db".length()) + "./s.db"
+  let one_kept = open()
+  sql_db::drop_brief(path=spelled)
+  debug_assert(one_kept - open() == 1L, "let go of by another path to its file")
+  sbt_brief(path).close()
+  match sql_db::Db::create_isolated(path) {
+    Ok(d) => { debug_assert(open() == one_kept, "the one kept closed, this one open"); d.close() }
+    Err(e) => panic("create_isolated: " + e.message)
+  }
+  sbt_brief(path).close()
   // A store written whole over: what was kept of it is closed first, one of another file is not.
   let beside = sbt_dir("beside") + "/s.db"
   sbt_store(beside)
@@ -143,8 +175,38 @@ test "a brief connection given settings, a word said, a transaction or a file no
   let db = sbt_brief(path)
   db.close()
   let (still, _, _, _) = sqlite_ffi::table_use()
+  // (the checkpoints put back alone: a thread that ends later keeps none either)
   sql_db::set_no_ckpt_on_close_all(false)
-  debug_assert(before - after == 1L && still == after, "let go of as it hands over")
+  sbt_brief(path).close()
+  let (put_back, _, _, _) = sqlite_ffi::table_use()
+  sql_db::set_brief_refused(false)
+  debug_assert(before - after == 1L && still == after && put_back == after, "let go of as it hands over")
+  sbt_done(path)
+}
+
+test "a file replaced while its kept connection is taken over is opened anew" (w : World) {
+  station_sys::set_world(w)
+  // (Windows replaces no file a connection is open on)
+  if station_sys::os_name() == "win32" { return }
+  let path = sbt_dir("swap") + "/s.db"
+  sbt_store(path)
+  sql_db::drop_brief()
+  let open = fn() -> Int64 { let (n, _, _, _) = sqlite_ffi::table_use(); n }
+  let none = open()
+  let old = sbt_brief(path)
+  debug_assert(old.run("INSERT INTO a VALUES (2)", []).is_ok(), "two rows in the old file")
+  old.close()
+  let db = match sql_db::Db::attach_brief(path, on_taken=fn() { sbt_swap(path) }) { Ok(d) => d; Err(e) => panic("attach_brief: " + e.message) }
+  debug_assert(open() == none + 1L, "the old file's connection closed")
+  debug_assert(db.total_changes() == 0L && sbt_count(db) == 1, "a new connection, on the new file")
+  debug_assert(db.run("INSERT INTO a VALUES (3)", []).is_ok(), "written there")
+  db.close()
+  let next = sbt_brief(path)
+  debug_assert(next.total_changes() == 1L && sbt_count(next) == 2, "the next job's is the new file's too")
+  next.close()
+  // Removed, with none put there: refused, not answered from the old one.
+  debug_assert(sql_db::Db::attach_brief(path, on_taken=fn() { let _ = station_sys::unlink(path) }) is Err(_), "no file there")
+  debug_assert(open() == none, "nothing left open")
   sbt_done(path)
 }
 
@@ -200,7 +262,9 @@ test "a fresh store has the actors' own tables before any actor opens it" (w : W
   // What each actor makes of its own as it starts changes nothing more.
   debug_assert(host_upkeep::open_handed(db).is_ok() && host_vault::ensure_vault_use_index_schema(db).is_ok(), "handed, vault")
   match host_devices::DevicesStore::open(path, "") { Ok(s) => s.close(); Err(e) => panic("devices: " + e) }
-  debug_assert(db.tx_err(host_sessions::install_start_schema, fn(e : sql_db::SqlError) -> String { e.message }) is Err(_), "a column already there")
+  for _ in 0..<2 {
+    debug_assert(db.tx_err(host_sessions::install_start_schema, fn(e : sql_db::SqlError) -> String { e.message }) is Ok(_), "made again, all there already")
+  }
   debug_assert(was >= 0L && cookie() == was, "the schema stands")
   db.close()
   for tail in ["", "-wal", "-shm", "-journal"] { let _ = station_sys::unlink(path + tail) }
