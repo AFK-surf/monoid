@@ -301,7 +301,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["last", opt("QuotaLast"), { doc: "What was last read of one that cannot be read now; absent where it can, where nothing ever was, once all of it has refilled, and from a station of before." }],
   ], { doc: "An allowance as a profile's row, chips and page read it (quota_chip.mbt, profiles.mbt quota_section, accounts.mbt):\neach window's chip, why it cannot be read, its credits, its resets, its machines, when it was read. The rest of a\nQuota (its plan, its credits' figures, its windows' percentages and times, what its machines' words are made of) is the\ncore's." }),
   QuotaLast: struct([
-    ["ago", "String", { doc: "How long ago it was read: 12 分钟前." }],
+    ["ago", "String", { doc: "How long ago it was read, in words." }],
     ["windows", vec("PickQuotaWindow"), { doc: "Its windows then, but those that have refilled since." }],
   ], { doc: "What was last read of an allowance, shown greyed with its age while it cannot be read. No account is picked by it." }),
   ProfileMachine: struct([
