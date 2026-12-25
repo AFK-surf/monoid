@@ -332,6 +332,22 @@ fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_s
 }
 
 // What a hand-over's files are placed by: its index, read by the hash it was sent as, for the rooms of its own keys.
+// How long a hand-over waits for one emptying or packing its room to end.
+let ROOM_LOCK_MOST_MS : Int = 120000
+
+// Runs `f` under the `archive.lock` of each of `rooms` that is there: files put in a room as it is emptied would go too.
+fn with_room_locks[T](w : World, t : host_runtime::CancelToken, rooms : Map[String,String], f : () -> Result[T,String]) -> Result[T,String] {
+  let dirs : Array[String] = []
+  for k in rooms.keys() { let r = rooms[k]; if stat(r).kind == 1 && !dirs.contains(r) { dirs.push(r) } }
+  dirs.sort()
+  lock_rooms(w,t,dirs,0,f)
+}
+
+fn lock_rooms[T](w : World, t : host_runtime::CancelToken, dirs : Array[String], at : Int, f : () -> Result[T,String]) -> Result[T,String] {
+  if at >= dirs.length() { return f() }
+  with_file_lock(w,t,dirs[at] + "/archive.lock",ROOM_LOCK_MOST_MS,fn() -> Result[T,String] { lock_rooms(w,t,dirs,at + 1,f) })
+}
+
 pub fn place_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json, from_data : String, stop : Option[host_runtime::CancelToken] = None, flushing : Option[(String) -> Result[Unit,String]] = None) -> Result[base_codec::Json,String] {
   let dir = handover_dir(data) + "/in/" + id
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
@@ -348,36 +364,38 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
     }
     let _ = from_data
     let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
-    let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
-    match jget(index, "gits") {
-      Arr(gs) if gs.length() > 0 => {
-        let room_list : Array[String] = []
-        for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
-        let prior_local = prior_local_git_dirs(files, data, id)?
-        let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
-        let rebuilt = rebuild_gits(
-          files,
-          data,
-          data + "/repos",
-          if from_data != "" { from_data } else { jstr(index, "dataDir") },
-          gs,
-          in_files(data, id),
-          fn(repo : String, args : Array[String]) -> Result[String, String] { default_run_git(w, tok, repo, args) },
-          Some(room_list),
-          fn(m : MadeGit) -> Result[Unit, String] { record_made_git(data, id, m) },
-          prior_local_dirs=prior_local,
-        )
-        if stop is None { host_runtime::cancel(tok) }
-        let (_, failed_gits) = rebuilt
-        if failed_gits > 0 { return Err("git worktree rebuild failed (" + failed_gits.to_string() + ")") }
+    with_room_locks(w,stop.unwrap_or(host_runtime::CancelToken::new()),rooms,fn() -> Result[base_codec::Json,String] {
+      let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
+      match jget(index, "gits") {
+        Arr(gs) if gs.length() > 0 => {
+          let room_list : Array[String] = []
+          for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
+          let prior_local = prior_local_git_dirs(files, data, id)?
+          let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
+          let rebuilt = rebuild_gits(
+            files,
+            data,
+            data + "/repos",
+            if from_data != "" { from_data } else { jstr(index, "dataDir") },
+            gs,
+            in_files(data, id),
+            fn(repo : String, args : Array[String]) -> Result[String, String] { default_run_git(w, tok, repo, args) },
+            Some(room_list),
+            fn(m : MadeGit) -> Result[Unit, String] { record_made_git(data, id, m) },
+            prior_local_dirs=prior_local,
+          )
+          if stop is None { host_runtime::cancel(tok) }
+          let (_, failed_gits) = rebuilt
+          if failed_gits > 0 { return Err("git worktree rebuild failed (" + failed_gits.to_string() + ")") }
+        }
+        _ => ()
       }
-      _ => ()
-    }
-    match flushing {
-      Some(f) => f(dir)?
-      None => { let _ = flush_once(dir)? }
-    }
-    Ok(jv(placed))
+      match flushing {
+        Some(f) => f(dir)?
+        None => { let _ = flush_once(dir)? }
+      }
+      Ok(jv(placed))
+    })
   })
 }
 
