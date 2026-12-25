@@ -2,13 +2,15 @@
 // for `HistoriesStepper::collect_session_entries_with` (Wave P3c).
 //
 // Invariants:
-// - `words_allow_collect_raw_prefilter(words)` only returns `true` when every word is non-empty
+// - `word_allows_collect_raw_prefilter(w)` only returns `true` when the word is non-empty
 //   printable non-space UTF-8 without `"`, `\`, `/`, `__`, `U+0307`, `U+FFFD`, `U+2026` (`…`
 //   synthesized by `clip`/`clip_units`), JS/Unicode whitespace (`is_space`/`is_white_space`), or
 //   case-folding non-ASCII code points, and is not a case-insensitive substring of any string
 //   synthesized by `timeline_of` / `to_text` / `clip` / `history_text` / `stringify_pretty`
 //   (nor a number-like or `(`+digits literal).
-// - When a line misses at least one precompiled `AsciiCiPattern` in raw bytes,
+// - The prefilter runs on the words that allow it alone, once one word does (`has` needs every
+//   word, so a line missing one of them holds no hit). When a line misses at least one such
+//   word's precompiled `AsciiCiPattern` in raw bytes,
 //   `try_count_line_entries_fast_with` validates the ENTIRE line's RFC 8259 JSON syntax
 //   (iterative container stack up to `js_json::MAX_PARSE_DEPTH = 1024`), allows only provably safe
 //   `\uXXXX` escapes (control/space/DEL excluding `\b\t\n\f\r`, plus non-ASCII excluding
@@ -217,73 +219,69 @@ fn is_ascii_json_white(cp : Int) -> Bool {
   cp == 0x09 || cp == 0x0A || cp == 0x0B || cp == 0x0C || cp == 0x0D || cp == 0x20
 }
 
-/// Returns `true` only when raw-line ASCII-CI matching in `collect_session_entries_with` is
-/// mathematically guaranteed to have zero false negatives across all standard runtimes.
-pub fn words_allow_collect_raw_prefilter(words : Array[String]) -> Bool {
-  if words.length() == 0 {
+/// Whether one query word can rule a raw line out in `collect_session_entries_with`: when the
+/// line's raw bytes miss it (ASCII case-insensitively), no entry the line makes can contain it,
+/// across all standard runtimes. `has` needs every word, so a line missing one such word holds
+/// no hit, whatever the other words are.
+pub fn word_allows_collect_raw_prefilter(w : String) -> Bool {
+  let n = w.length()
+  if n == 0 {
     return false
   }
-  for wi in 0..<words.length() {
-    let w = words[wi]
-    let n = w.length()
-    if n == 0 {
-      return false
-    }
-    let non_ascii_sb = StringBuilder::new()
-    let mut prev = 0
-    let mut i = 0
-    while i < n {
-      let b = w.code_unit_at(i)
-      if b < 0x80 {
-        // Require printable non-space ASCII excluding `"`, `\`, `/`.
-        if b <= 0x20 || b == 0x7F || b == 0x22 || b == 0x5C || b == 0x2F {
-          return false
-        }
-        // Guard `cursor`/`agy`/`grok` `"mcp__" + provider + "__" + tool` synthesis.
-        if b == 0x5F && prev == 0x5F {
-          return false
-        }
-        prev = b
-        i = i + 1
-      } else {
-        let (cp, next) = decode_utf8_at_str(w, i, n)
-        // Reject malformed UTF-8, U+FFFD (replacement target of invalid UTF-8 / lone surrogates),
-        // U+0307 (produced by `lower("İ") = "i\u{0307}"`, absent from `changing_ranges`),
-        // U+2026 (`…`, synthesized by `clip`/`clip_units` suffix),
-        // and non-ASCII JS/Unicode whitespace (incl. U+0085 NEL, NBSP, ideographic space, U+2028/U+2029).
-        if cp < 0 || cp == 0xFFFD || cp == 0x0307 || cp == 0x2026 || jscase::is_space(cp) || jscase::is_white_space(cp) {
-          return false
-        }
-        for k in i..<next {
-          non_ascii_sb.write_byte(w.code_unit_at(k) as Byte)
-        }
-        prev = 0
-        i = next
-      }
-    }
-    let na = non_ascii_sb.to_string()
-    if na.length() > 0 {
-      if jscase::has_cases(na) {
+  let non_ascii_sb = StringBuilder::new()
+  let mut prev = 0
+  let mut i = 0
+  while i < n {
+    let b = w.code_unit_at(i)
+    if b < 0x80 {
+      // Require printable non-space ASCII excluding `"`, `\`, `/`.
+      if b <= 0x20 || b == 0x7F || b == 0x22 || b == 0x5C || b == 0x2F {
         return false
       }
-      continue
+      // Guard `cursor`/`agy`/`grok` `"mcp__" + provider + "__" + tool` synthesis.
+      if b == 0x5F && prev == 0x5F {
+        return false
+      }
+      prev = b
+      i = i + 1
+    } else {
+      let (cp, next) = decode_utf8_at_str(w, i, n)
+      // Reject malformed UTF-8, U+FFFD (replacement target of invalid UTF-8 / lone surrogates),
+      // U+0307 (produced by `lower("İ") = "i\u{0307}"`, absent from `changing_ranges`),
+      // U+2026 (`…`, synthesized by `clip`/`clip_units` suffix),
+      // and non-ASCII JS/Unicode whitespace (incl. U+0085 NEL, NBSP, ideographic space, U+2028/U+2029).
+      if cp < 0 || cp == 0xFFFD || cp == 0x0307 || cp == 0x2026 || jscase::is_space(cp) || jscase::is_white_space(cp) {
+        return false
+      }
+      for k in i..<next {
+        non_ascii_sb.write_byte(w.code_unit_at(k) as Byte)
+      }
+      prev = 0
+      i = next
     }
-    if is_clip_paren_digits(w) || is_js_number_like(w) || is_json_structural_like(w) {
+  }
+  let na = non_ascii_sb.to_string()
+  if na.length() > 0 {
+    if jscase::has_cases(na) {
       return false
     }
-    if ascii_ci_is_substr(w, "more") ||
-    ascii_ci_is_substr(w, "characters)") ||
-    ascii_ci_is_substr(w, "[image]") ||
-    ascii_ci_is_substr(w, "mcp__") ||
-    ascii_ci_is_substr(w, "null") ||
-    ascii_ci_is_substr(w, "true") ||
-    ascii_ci_is_substr(w, "false") ||
-    ascii_ci_is_substr(w, "context") ||
-    ascii_ci_is_substr(w, "compacted") ||
-    ascii_ci_is_substr(w, "{}") ||
-    ascii_ci_is_substr(w, "[]") {
-      return false
-    }
+    return true
+  }
+  if is_clip_paren_digits(w) || is_js_number_like(w) || is_json_structural_like(w) {
+    return false
+  }
+  if ascii_ci_is_substr(w, "more") ||
+  ascii_ci_is_substr(w, "characters)") ||
+  ascii_ci_is_substr(w, "[image]") ||
+  ascii_ci_is_substr(w, "mcp__") ||
+  ascii_ci_is_substr(w, "null") ||
+  ascii_ci_is_substr(w, "true") ||
+  ascii_ci_is_substr(w, "false") ||
+  ascii_ci_is_substr(w, "context") ||
+  ascii_ci_is_substr(w, "compacted") ||
+  ascii_ci_is_substr(w, "{}") ||
+  ascii_ci_is_substr(w, "[]") {
+    return false
   }
   true
 }

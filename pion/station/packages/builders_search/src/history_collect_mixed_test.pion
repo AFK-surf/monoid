@@ -1,0 +1,169 @@
+// The raw prefilter on the words that allow it alone: a query mixing such words with others
+// takes the fast path and finds exactly what the collect loop finds without any prefilter.
+
+import "base_codec"
+import "js_json"
+
+fn mixed_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn mixed_join(words : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for w in words {
+    sb.write_string("[")
+    sb.write_string(w)
+    sb.write_string("]")
+  }
+  sb.to_string()
+}
+
+fn mixed_lines() -> String {
+  let lines = [
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"deploy failed with timeout after 16311 ms\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"nothing interesting here\"}}",
+    "{\"type\":\"user\",\"message\":{\"content\":\"error in src/foo.pion line 3\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"src\\/foo.pion error with an escaped slash\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0074imeout spelled with an escape, 16311\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u212Aelvin scale 16311\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"\u{212A}elvin raw sign 16311\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"\u{130}stanbul office 16311\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0130stanbul escaped 16311\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"the check is true and the timeout hit\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"plain words, more plain words\"}}",
+    "{\"type\":\"user\",\"message\":{\"content\":\"another quiet line\"}}",
+  ]
+  let sb = StringBuilder::new()
+  for l in lines {
+    sb.write_string(l)
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+/// Claude's entries for these lines (`timeline_of` formats numbers through SQLite's C, which a
+/// pure test does not link): one entry for each user or assistant message of string content,
+/// as the fast counter counts them.
+fn mixed_parse_line(_runtime : String, record : js_json::JValue, _state : ReadState, out : Array[Entry]) -> Result[Unit, String] {
+  let kind = match jv_get(Some(record), "type") {
+    Some(js_json::JValue::Str(tu)) => js_json::sanitize_str(tu)
+    _ => return Ok(())
+  }
+  if kind != "assistant" && kind != "user" {
+    return Ok(())
+  }
+  match jv_units_of(jv_get(jv_get(Some(record), "message"), "content")) {
+    Some(u) => {
+      let cu = clip_units(u)
+      out.push(make_entry(None, kind, js_json::sanitize_str(cu), text_units=Some(cu)))
+    }
+    None => ()
+  }
+  Ok(())
+}
+
+/// The hits of one claude transcript and how many lines the fast path counted.
+fn mixed_collect(words : Array[String], prefilter : Bool) -> (Array[String], Int) {
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", words, asker, 1000, 0, 1000L)
+  let body = mixed_lines()
+  let given = [false]
+  let driver = HistDriver::{
+    now_ms: fn() -> Int64 { 1000L },
+    now_us: fn() -> Int64 { 0L },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] { [] },
+    text_open: fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      given[0] = false
+      Ok(Some(base_codec::json_int(1)))
+    },
+    text_next: fn(_hid : base_codec::Json) -> Result[Option[String], String] {
+      if given[0] {
+        Ok(None)
+      } else {
+        given[0] = true
+        Ok(Some(body))
+      }
+    },
+    text_close: fn(_hid : base_codec::Json) -> Unit { () },
+    text_stat: None,
+    wall_ms: None,
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: mixed_parse_line,
+    standard_parse_line: prefilter,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+  let key = base_codec::json_str("s-mixed")
+  let _ = stepper.collect_session_entries_with(driver, key, make_mock_session_row("s-mixed"), [("/mixed.jsonl", "claude")], false)
+  (stepper.found, stepper.fast_counted_lines())
+}
+
+/// The prefiltered collect finds what the unfiltered one does; answers the fast-counted lines.
+fn mixed_same(words : Array[String]) -> Int {
+  let (fast_hits, fast_n) = mixed_collect(words, true)
+  let (ref_hits, ref_n) = mixed_collect(words, false)
+  mixed_expect(ref_n == 0, "the reference counts no line fast")
+  mixed_expect(fast_hits.length() == ref_hits.length(), "hit count for " + mixed_join(words) + ": " + fast_hits.length().to_string() + " vs " + ref_hits.length().to_string())
+  for i in 0..<ref_hits.length() {
+    mixed_expect(fast_hits[i] == ref_hits[i], "hit " + i.to_string() + " for " + mixed_join(words) + ": " + fast_hits[i] + " vs " + ref_hits[i])
+  }
+  fast_n
+}
+
+test "word_allows_collect_raw_prefilter judges one word alone" {
+  mixed_expect(word_allows_collect_raw_prefilter("timeout"), "timeout")
+  mixed_expect(word_allows_collect_raw_prefilter("error"), "error")
+  mixed_expect(word_allows_collect_raw_prefilter("中文"), "caseless non-ASCII")
+  mixed_expect(!word_allows_collect_raw_prefilter("16311"), "number-like")
+  mixed_expect(!word_allows_collect_raw_prefilter("src/foo.pion"), "slash")
+  mixed_expect(!word_allows_collect_raw_prefilter("true"), "synthesized literal")
+  mixed_expect(!word_allows_collect_raw_prefilter(""), "empty")
+}
+
+test "a query mixing allowed and other words takes the fast path with no hit lost" {
+  let queries = [
+    ["16311", "timeout"],
+    ["src/foo.pion", "error"],
+    ["true", "timeout"],
+    ["kelvin", "16311"],
+    ["istanbul", "16311"],
+    ["16311", "deploy", "ms"],
+  ]
+  for q in queries {
+    let n = mixed_same(q)
+    mixed_expect(n > 0, "fast path for " + mixed_join(q))
+  }
+  // The hits stay where the reference finds them.
+  let (hits, _) = mixed_collect(["16311", "timeout"], true)
+  mixed_expect(hits.length() == 2, "16311 timeout hits: " + hits.length().to_string())
+  let (slash, _) = mixed_collect(["src/foo.pion", "error"], true)
+  // The user line is counted but not searched: the one hit is the escaped `\/` line its raw
+  // bytes do not show.
+  mixed_expect(slash.length() == 1, "escaped slash still found: " + slash.length().to_string())
+  let (kelvin, _) = mixed_collect(["kelvin", "16311"], true)
+  mixed_expect(kelvin.length() == 2, "Kelvin sign raw and escaped still found: " + kelvin.length().to_string())
+}
+
+test "a query of no allowed word keeps the prefilter off" {
+  for q in [["16311", "true"], ["src/foo.pion"], ["16311"], ["true", "src/foo.pion", "null"]] {
+    mixed_expect(mixed_same(q) == 0, "no fast path for " + mixed_join(q))
+  }
+}
+
+test "escapes, Kelvin and dotted I fall back on every allowed word they could hide" {
+  for q in [["timeout"], ["kelvin"], ["istanbul"], ["Kelvin", "scale"], ["İstanbul", "16311"], ["timeout", "16311", "true"]] {
+    let _ = mixed_same(q)
+  }
+}
