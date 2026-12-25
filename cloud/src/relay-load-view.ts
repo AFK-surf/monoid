@@ -135,17 +135,20 @@ function grewAll(prefix: string, a: Record<string, number> | undefined, b: Recor
   return Object.fromEntries(Object.keys(b).map((k) => [`${prefix}${k}`, over ? b[k]! : grew(a[k], b[k])]));
 }
 
+const MINUTE_COUNTERS = ["accepts", "disconnects", "sent", "recv", "packets", "dropped"] as const;
+
 export function relayMinute(before: Sample | null, after: Sample): RelayMinute | null {
   if (before === null) return null;
   const [a, b] = [readAt(before), readAt(after)];
   const secs = b.at - a.at;
   if (secs <= 0 || secs > GAP) return null;
-  const by = (key: "accepts" | "disconnects" | "sent" | "recv" | "packets" | "dropped") => grew(a.load[key], b.load[key]);
-  const restarted = b.load.disconnects < a.load.disconnects || b.load.dropped < a.load.dropped;
+  const restarted = MINUTE_COUNTERS.some((key) => b.load[key] < a.load[key]);
+  const delta = (first: number, last: number) => (restarted ? last : grew(first, last));
+  const by = (key: (typeof MINUTE_COUNTERS)[number]) => delta(a.load[key], b.load[key]);
   const events: Pick<RelayMinute, (typeof SEND_EVENTS)[number]> = {};
   for (const key of SEND_EVENTS) {
     const first = a.load[key], last = b.load[key];
-    if (first !== undefined && last !== undefined) events[key] = restarted ? last : grew(first, last);
+    if (first !== undefined && last !== undefined) events[key] = delta(first, last);
   }
   return {
     secs,
@@ -161,15 +164,15 @@ export function relayMinute(before: Sample | null, after: Sample): RelayMinute |
     ...(b.load.load1 !== undefined ? { load1: b.load.load1 } : {}),
     ...(a.load.tokens && b.load.tokens
       ? {
-          token_valid: grew(a.load.tokens.valid, b.load.tokens.valid),
-          token_missing: grew(a.load.tokens.missing, b.load.tokens.missing),
-          token_invalid: grew(a.load.tokens.invalid, b.load.tokens.invalid),
-          token_denied: grew(a.load.tokens.denied, b.load.tokens.denied),
+          token_valid: delta(a.load.tokens.valid, b.load.tokens.valid),
+          token_missing: delta(a.load.tokens.missing, b.load.tokens.missing),
+          token_invalid: delta(a.load.tokens.invalid, b.load.tokens.invalid),
+          token_denied: delta(a.load.tokens.denied, b.load.tokens.denied),
         }
       : {}),
-    // (a relay started again: its connections closed fell, whatever its buckets say)
-    ...grewAll("closed_", a.load.closed, b.load.closed, b.load.disconnects < a.load.disconnects),
-    ...grewAll("recv_", a.load.sizes, b.load.sizes, b.load.disconnects < a.load.disconnects),
+    // (a relay started again: any of its core counters fell, whatever its buckets say)
+    ...grewAll("closed_", a.load.closed, b.load.closed, restarted),
+    ...grewAll("recv_", a.load.sizes, b.load.sizes, restarted),
   };
 }
 
