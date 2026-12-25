@@ -242,7 +242,6 @@ CORE_E2E_EXACT = frozenset({
     "pion/station-host/tests/e2e/core-station.test.ts",
     "pion/station-host/tests/e2e/core-local.test.ts",
     "pion/station-host/tests/e2e/core-station-harness.ts",
-    "pion/client-core/test/fb241-core-node-e2e.test.mjs",
     "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",

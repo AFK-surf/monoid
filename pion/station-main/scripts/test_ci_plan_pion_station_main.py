@@ -858,7 +858,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/client-core/packages/core_abi/native/core_api.h",
             "pion/station-host/tests/e2e/core-station.test.ts",
             "pion/station-host/tests/e2e/core-station-harness.ts",
-            "pion/client-core/test/fb241-core-node-e2e.test.mjs",
             "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
         ):
             res = planner.plan_paths([p])
@@ -1482,7 +1481,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station/side/claude-token-e2e.ts",
             "pion/station-host/tests/e2e/overview-workspaces.test.ts",
             "pion/station-host/tests/e2e/core-station.test.ts",
-            "pion/client-core/test/fb241-core-node-e2e.test.mjs",
             "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
             "station/src/vault/reset.ts",
             "station/src/api/routes/vault.ts",
