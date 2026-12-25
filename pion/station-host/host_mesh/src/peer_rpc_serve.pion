@@ -298,7 +298,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let said = decoded(d.json)
       let allowed = match q.meter { Some(m) => m.admit(station_mesh::path_tier(said)); None => false }
       if allowed {
-        self.write_head(q)
+        self.write_head(q, now, secs)
       } else if !q.close_ask() && now < q.path_until {
         // (held among the exchanges under an id of its own, never issued: a cancel, a deadline or a stop finds it)
         q.path_again_at = now + LAN_ASK_MS
@@ -360,7 +360,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         return true
       }
       self.meter_path(q)
-      self.write_head(q)
+      self.write_head(q, now, secs)
     }
     Path => ()
     Write => {
@@ -757,7 +757,8 @@ fn Plane::end_no_bytes(self : Plane, q : Exchange, why : String) -> Unit {
 }
 
 // A request's head written on the stream it opened (`Step::Write` next).
-fn Plane::write_head(self : Plane, q : Exchange) -> Unit {
+fn Plane::write_head(self : Plane, q : Exchange, now : Int64, secs : Int64) -> Unit {
+  if self.rig_hold_opened(q, now, secs) { return }
   let head_out = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) && q.head.length() > 0 && q.head[q.head.length() - 1] == (10 as Byte) {
     q.head.slice(0, q.head.length() - 1)
   } else {

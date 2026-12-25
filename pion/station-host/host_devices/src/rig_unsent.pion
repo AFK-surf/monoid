@@ -47,9 +47,10 @@ fn rig_unsent_load(store : DevicesStore) -> Unit {
 
 pub fn DevicesService::rig_unsent(self : DevicesService) -> host_runtime::RigUnsent { self.rig_unsent }
 
-/// Brings what waits for a rig now, whatever its retries wait for; `RigNote::Tried` once that ended.
-pub fn DevicesService::rig_bring(self : DevicesService, ws : String, rig : String) -> Bool {
-  self.mailbox.send(DeviceCommand::RigBring(ws, rig))
+/// Brings what waits for a rig now, whatever its retries wait for; `RigNote::Tried` once that ended. With a try under
+/// way it is tried once more after, however that one ends, and only then told.
+pub fn DevicesService::rig_bring(self : DevicesService, ws : String, rig : String, asked : Int64) -> Bool {
+  self.mailbox.send(DeviceCommand::RigBring(ws, rig, asked))
 }
 
 fn handle_rig_bring_with(
@@ -57,6 +58,7 @@ fn handle_rig_bring_with(
   rig_reqs : RigReqHostState,
   ws : String,
   rig : String,
+  asked : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
   let outbox = rig_reqs.outbox
@@ -65,7 +67,7 @@ fn handle_rig_bring_with(
     Some(e) if e.over => { let _ = outbox.carry.remove(k) }
     _ => ()
   }
-  outbox.bring_asked.set(k, (ws, rig))
+  outbox.bring_asked.set(k, (ws, rig, asked))
   dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, dispatch_fn)
   if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(true)) }
 }

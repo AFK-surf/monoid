@@ -342,7 +342,7 @@ fn handle_command(
       rig_unsent_load(store)
       install_rig_host_bridge(rig_mod, bridge)
     }
-    DeviceCommand::RigBring(ws, rig) => handle_rig_bring_with(store, rig_reqs, ws, rig, spawn_rig_outbox_dispatch(s, actor_mailbox))
+    DeviceCommand::RigBring(ws, rig, asked) => handle_rig_bring_with(store, rig_reqs, ws, rig, asked, spawn_rig_outbox_dispatch(s, actor_mailbox))
     DeviceCommand::NotifyRigChanged(ws) => {
       push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
     }

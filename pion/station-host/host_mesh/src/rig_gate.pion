@@ -2,14 +2,21 @@
 // release still queued for a rig (host_devices `rig_outbox`, marked in `RigUnsent`) holds what this station sends that
 // rig in that workspace until it is brought, and refuses it when it cannot be. With none queued nothing waits and
 // nothing more is sent. The plane is the one way to a rig, so its two entries, `Plane::ask` (tasks, files, syncs, vault
-// runs) and `Plane::tunnel` (devices and forwarded ports), are where it is looked at.
+// runs) and `Plane::tunnel` (devices and forwarded ports), are where it is looked at: as they begin, and once more as
+// their stream opened, before its first byte, since a dial takes long enough for a grant to end meanwhile.
 
 import "base_codec"
 import "host_runtime"
+import "mesh_door"
 import "station_common"
 
 let RIG_BRING_MS : Int64 = 15000L
+// Held at most, all rigs together and for one: each keeps what it was asked in memory. 64 is far more than the chats of
+// a station ask of one rig in 15 s, and leaves room for the others while one rig cannot be reached.
 let RIG_HELD_MOST : Int = 256
+let RIG_HELD_PER_RIG : Int = 64
+// What the door's gateway is told first of one not sent (peer_door.pion `gateway_error_reply`).
+let GREET_UNSENT : String = "unsent "
 let RIG_NOT_BROUGHT : String = "nothing was sent to that station: a grant on it was ended, and the station has not been told yet. It is told again by itself. Check with station_list that it is online, then ask again; if this chat's own grant ended, ask for a new one with station_use"
 
 pub fn is_rig_allowed_method(method : String) -> Bool {
@@ -35,8 +42,13 @@ fn rig_needs_grant(method : String) -> Bool {
 struct RigHeld {
   ws : String
   rig : String
+  // Its own, growing: a try begun before it was asked for says nothing of it.
+  asked : Int64
   deadline : Int64
-  go : (Int64, Int64) -> Unit
+  // What is held where it is a tunnel, cut with its forward or its chat (`cut_rig_held`).
+  tunnel : Option[Tunnel]
+  // Sent on, told till when it may wait (never counted anew), now and the seconds.
+  go : (Int64, Int64, Int64) -> Unit
   refuse : (String) -> Unit
 }
 
@@ -44,8 +56,8 @@ pub fn PlaneInbox::set_rig_unsent(self : PlaneInbox, unsent : host_runtime::RigU
   self.rig_unsent.set(Some(unsent))
 }
 
-pub fn PlaneInbox::rig_tried(self : PlaneInbox, ws : String, rig : String) -> Bool {
-  self.input.send(PlaneMessage::RigTried(ws, rig))
+pub fn PlaneInbox::rig_tried(self : PlaneInbox, ws : String, rig : String, asked : Int64) -> Bool {
+  self.input.send(PlaneMessage::RigTried(ws, rig, asked))
 }
 
 fn Plane::rig_unsent(self : Plane) -> Option[host_runtime::RigUnsent] {
@@ -62,35 +74,90 @@ fn Plane::rig_behind(self : Plane, wanted : Option[String], id : String, secs : 
   if unsent.waits(ws, id) { Some(ws) } else { None }
 }
 
-// Keeps what is for rig `rig` until what waits for it was brought: `go` then, else `refuse` with why.
-fn Plane::hold_for_rig(self : Plane, ws : String, rig : String, now : Int64, go : (Int64, Int64) -> Unit, refuse : (String) -> Unit) -> Unit {
-  let held = self.net.bus.rig_held
+// Keeps what is for rig `rig` until what waits for it was brought: `go` then, else `refuse` with why. `until` is when
+// that must be, for one held before (0: it was not), so a grant ended again never gives it longer.
+fn Plane::hold_for_rig(self : Plane, ws : String, rig : String, now : Int64, until : Int64, tunnel : Option[Tunnel], go : (Int64, Int64, Int64) -> Unit, refuse : (String) -> Unit) -> Unit {
+  let bus = self.net.bus
   if self.inbox.stopping.load() != 0 { refuse("station mesh stopped"); return }
-  if held.length() >= RIG_HELD_MOST { refuse(PEER_TRANSPORT_BUSY); return }
-  let mut asked = false
-  for h in held { if h.ws == ws && h.rig == rig { asked = true } }
-  held.push(RigHeld::{ ws: ws, rig: rig, deadline: now + RIG_BRING_MS, go: go, refuse: refuse })
-  if !asked { if let Some(unsent) = self.rig_unsent() { let _ = unsent.tell(host_runtime::RigNote::Bring(ws, rig)) } }
+  let deadline = if until > 0L { until } else { now + RIG_BRING_MS }
+  if deadline <= now { refuse(RIG_NOT_BROUGHT); return }
+  let mut same = 0
+  for h in bus.rig_held { if h.ws == ws && h.rig == rig { same += 1 } }
+  if bus.rig_held.length() >= RIG_HELD_MOST || same >= RIG_HELD_PER_RIG { refuse(PEER_TRANSPORT_BUSY); return }
+  bus.rig_asked += 1L
+  bus.rig_held.push(RigHeld::{ ws: ws, rig: rig, asked: bus.rig_asked, deadline: deadline, tunnel: tunnel, go: go, refuse: refuse })
+  if let Some(unsent) = self.rig_unsent() { let _ = unsent.tell(host_runtime::RigNote::Bring(ws, rig, bus.rig_asked)) }
+}
+
+// Whether an ask whose stream just opened waits again, nothing written on it: a grant ended while it was dialed. Its
+// stream and its slot are let go; it is asked from the start once the rig was told.
+fn Plane::rig_hold_opened(self : Plane, q : Exchange, now : Int64, secs : Int64) -> Bool {
+  if q.controlled_target || !rig_needs_grant(q.method) { return false }
+  let ws = match self.rig_behind(q.wanted_workspace, q.peer, secs) { Some(ws) => ws; None => return false }
+  match q.rig_again {
+    Some(again) => {
+      // (its answer and its file go on with it)
+      q.answer = None
+      q.source = None
+      self.end_exchange(q, Err(RIG_NOT_BROUGHT), now)
+      again(ws, now)
+    }
+    None => self.end_unreached(q, RIG_NOT_BROUGHT, now)
+  }
+  true
+}
+
+// Whether tunnel `t`, about to be dialed or just opened, waits: what it dialed is closed, nothing written on it.
+fn Plane::hold_tunnel(self : Plane, t : Tunnel, now : Int64, secs : Int64) -> Bool {
+  if t.controlled { return false }
+  let behind = match self.rig_behind(Some(t.workspace), t.peer, secs) { Some(ws) => ws; None => return false }
+  if t.conn >= 0L {
+    let _ = self.issue(mesh_door::direct_conn_close(t.conn, 0, "forward done"))
+    t.conn = -1L
+  }
+  self.hold_for_rig(behind, t.peer, now, t.rig_until, Some(t), fn(until : Int64, at : Int64, s : Int64) -> Unit {
+    if t.local != 0 && !self.forwards.by_local.contains(t.local) { self.refuse_tunnel(t, "forward closed"); return }
+    self.tunnel(t.workspace, t.peer, t.port, t.local, t.tcp, t.told, at, s, greet=t.greet, name=t.name, device=t.device, session=t.session, controlled=t.controlled, rig_until=until)
+  }, fn(why : String) -> Unit { self.refuse_tunnel(t, why) })
+  true
+}
+
+fn Plane::refuse_tunnel(self : Plane, t : Tunnel, why : String) -> Unit {
+  match t.told { Some(told) => { t.told = None; told(false, why) }; None => () }
+  if t.tcp < 0L { return }
+  if t.greet { let _ = self.issue(shell_op("tcp.write", id_arg(t.tcp), Some((GREET_UNSENT + why + "\n").to_bytes()))) }
+  let _ = self.issue(shell_op("tcp.close", id_arg(t.tcp), None))
+  self.forward_ended(t.local, why)
+}
+
+// Ends the held tunnels `which` names (their forward shut, their chat's cancelled): none is sent once the rig was told.
+fn Plane::cut_rig_held(self : Plane, which : (Tunnel) -> Bool, why : String) -> Unit {
+  for h in self.net.bus.take_rig_held(fn(h : RigHeld) -> Bool { match h.tunnel { Some(t) => which(t); None => false } }) { (h.refuse)(why) }
+}
+
+// Those of the held that `which` names, no longer held, in the order they came.
+fn PeerBus::take_rig_held(self : PeerBus, which : (RigHeld) -> Bool) -> Array[RigHeld] {
+  let out : Array[RigHeld] = []
+  let kept : Array[RigHeld] = []
+  for h in self.rig_held { if which(h) { out.push(h) } else { kept.push(h) } }
+  if out.length() > 0 {
+    self.rig_held.clear()
+    for h in kept { self.rig_held.push(h) }
+  }
+  out
 }
 
 // Lets go of what `which` names, in the order it came: sent on where nothing waits for its rig any more.
 fn Plane::rig_release(self : Plane, which : (RigHeld) -> Bool, now : Int64, secs : Int64) -> Unit {
-  let held = self.net.bus.rig_held
-  if held.length() == 0 { return }
-  let due : Array[RigHeld] = []
-  let kept : Array[RigHeld] = []
-  for h in held { if which(h) { due.push(h) } else { kept.push(h) } }
-  if due.length() == 0 { return }
-  held.clear()
-  for h in kept { held.push(h) }
-  for h in due {
+  for h in self.net.bus.take_rig_held(which) {
     let behind = match self.rig_unsent() { Some(unsent) => unsent.waits(h.ws, h.rig); None => false }
-    if behind { (h.refuse)(RIG_NOT_BROUGHT) } else { (h.go)(now, secs) }
+    if behind { (h.refuse)(RIG_NOT_BROUGHT) } else { (h.go)(h.deadline, now, secs) }
   }
 }
 
-fn Plane::rig_tried(self : Plane, ws : String, rig : String, now : Int64, secs : Int64) -> Unit {
-  self.rig_release(fn(h : RigHeld) -> Bool { h.ws == ws && h.rig == rig }, now, secs)
+// A try to tell a rig ended: those it was begun for go on. One held since waits for its own.
+fn Plane::rig_tried(self : Plane, ws : String, rig : String, asked : Int64, now : Int64, secs : Int64) -> Unit {
+  self.rig_release(fn(h : RigHeld) -> Bool { h.ws == ws && h.rig == rig && h.asked <= asked }, now, secs)
 }
 
 fn Plane::rig_held_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
@@ -99,6 +166,5 @@ fn Plane::rig_held_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 fn PeerBus::refuse_rig_held(self : PeerBus, why : String) -> Unit {
-  for h in self.rig_held { (h.refuse)(why) }
-  self.rig_held.clear()
+  for h in self.take_rig_held(fn(_h : RigHeld) -> Bool { true }) { (h.refuse)(why) }
 }

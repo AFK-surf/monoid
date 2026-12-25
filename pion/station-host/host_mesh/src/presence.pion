@@ -109,7 +109,7 @@ pub enum PlaneMessage {
   LocalAsk(String,String,String,String,LocalReply)
   DeviceAdmitDone(Int,Int64,String)
   // What waited for a rig (workspace, rig) was tried (rig_gate.pion).
-  RigTried(String,String)
+  RigTried(String,String,Int64)
   ProbeWake
 }
 

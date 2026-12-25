@@ -45,7 +45,7 @@ struct RigOutboxState {
   describe_in_flight : Map[String, Bool]
   flush_waiters : Map[String, Array[Channel[Result[Bool, String]]]]
   // The rigs something waits to go to until what is queued for them was tried (rig_unsent.pion).
-  bring_asked : Map[String, (String, String)]
+  bring_asked : Map[String, (String, String, Int64)]
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
   proof_healed : Map[String, Bool]

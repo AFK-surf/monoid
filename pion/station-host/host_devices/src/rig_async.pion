@@ -60,9 +60,9 @@ fn finish_rig_flush(store : DevicesStore, outbox : RigOutboxState, k : String, r
     None => ()
   }
   match outbox.bring_asked.get(k) {
-    Some((ws, rig)) => {
+    Some((ws, rig, asked)) => {
       let _ = outbox.bring_asked.remove(k)
-      let _ = store.rig_unsent.tell(host_runtime::RigNote::Tried(ws, rig))
+      let _ = store.rig_unsent.tell(host_runtime::RigNote::Tried(ws, rig, asked))
     }
     None => ()
   }

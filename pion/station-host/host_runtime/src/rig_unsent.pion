@@ -1,9 +1,11 @@
 /// What passes between who sends to rigs and who keeps what waits for them (`RigUnsent`).
 pub enum RigNote {
-  // Something is to go to this rig (workspace, rig): what waits for it is brought now.
-  Bring(String, String)
-  // A try to bring what waited for this rig ended, whether or not it got there.
-  Tried(String, String)
+  // Something is to go to this rig (workspace, rig): what waits for it is brought now. The number is who asks' own,
+  // and grows with each.
+  Bring(String, String, Int64)
+  // A try to bring what waited for this rig ended, whether or not it got there. The number is the last `Bring`'s heard
+  // before that try began: one asked for after it waits for its own.
+  Tried(String, String, Int64)
 }
 
 /// The rigs, by workspace, that a queued revoke or release has not reached yet. The devices actor marks one before it
@@ -47,5 +49,3 @@ pub fn RigUnsent::tell(self : RigUnsent, note : RigNote) -> Bool { self.notes.tr
 pub fn RigUnsent::next(self : RigUnsent) -> Option[RigNote] { self.notes.recv() }
 
 pub fn RigUnsent::close(self : RigUnsent) -> Unit { self.notes.close() }
-
-pub fn RigUnsent::try_next(self : RigUnsent) -> Option[RigNote] { self.notes.try_recv().unwrap_or(None) }

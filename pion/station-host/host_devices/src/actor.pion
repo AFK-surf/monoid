@@ -133,7 +133,7 @@ enum DeviceCommand {
   CheckRigStation(String, String, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
-  RigBring(String, String)
+  RigBring(String, String, Int64)
   NotifyRigChanged(String)
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
@@ -618,7 +618,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::CheckRigStation(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
-    DeviceCommand::RigBring(_, _) => ()
+    DeviceCommand::RigBring(_, _, _) => ()
     DeviceCommand::NotifyRigChanged(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }

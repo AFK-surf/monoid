@@ -238,6 +238,18 @@ fn spawn_rig_bridge_work(s : Scope, plane : host_mesh::PlaneInbox, permits : Cha
   }) })
 }
 
+// What the plane asks the devices actor to bring to a rig, and how that went, until the devices actor stops.
+fn carry_rig_notes(devices : host_devices::DevicesService, plane : host_mesh::PlaneInbox) -> Unit {
+  let unsent = devices.rig_unsent()
+  while true {
+    match unsent.next() {
+      None => break
+      Some(host_runtime::RigNote::Bring(ws, rig, asked)) => { let _ = devices.rig_bring(ws, rig, asked) }
+      Some(host_runtime::RigNote::Tried(ws, rig, asked)) => { let _ = plane.rig_tried(ws, rig, asked) }
+    }
+  }
+}
+
 fn spawn_rig_host_bridge(
   w : World,
   s : Scope,
@@ -248,19 +260,9 @@ fn spawn_rig_host_bridge(
 ) -> Channel[host_devices::RigHostOp] {
   let ch : Channel[host_devices::RigHostOp] = Channel::new(16)
   devices.set_rig_host_bridge(ch)
-  let unsent = devices.rig_unsent()
-  plane.set_rig_unsent(unsent)
+  plane.set_rig_unsent(devices.rig_unsent())
   let dev_bring = devices.clone()
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_unsent", fn() -> Unit {
-    let dev = move dev_bring
-    while true {
-      match unsent.next() {
-        None => break
-        Some(host_runtime::RigNote::Bring(ws, rig)) => { let _ = dev.rig_bring(ws, rig) }
-        Some(host_runtime::RigNote::Tried(ws, rig)) => { let _ = plane.rig_tried(ws, rig) }
-      }
-    }
-  }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_unsent", fn() -> Unit { carry_rig_notes(move dev_bring, plane) }) })
   let permits : Channel[Unit] = Channel::new(MEET_CONCURRENCY)
   for _i in 0..<MEET_CONCURRENCY { let _ = permits.send(()) }
   let dev_heal = devices.clone()

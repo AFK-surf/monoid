@@ -28,9 +28,16 @@ fn RigGateRig::ask(self : RigGateRig, method : String, now : Int64, file : Optio
 
 fn RigGateRig::dials(self : RigGateRig) -> Int { slots_dials(self.p, RIG_GATE_PEER).length() }
 
+// A try for all held so far ended.
+fn RigGateRig::tried(self : RigGateRig, now : Int64) -> Unit { self.p.rig_tried("w1", RIG_GATE_PEER, self.p.net.bus.rig_asked, now, RIG_GATE_SECS) }
+
 fn RigGateRig::notes(self : RigGateRig) -> Int {
+  // (a note of its own marks the end of those told so far)
+  let _ = self.unsent.tell(host_runtime::RigNote::Tried("", "", 0L))
   let mut n = 0
-  while self.unsent.try_next().is_some() { n += 1 }
+  while true {
+    match self.unsent.next() { Some(host_runtime::RigNote::Tried(_, _, _)) | None => break; _ => n += 1 }
+  }
   n
 }
 
@@ -55,13 +62,13 @@ test "a task waits for a grant's end queued before it, and goes once that got th
   r.ask("task.prepare", 1000L)
   r.ask("file.put", 1001L)
   debug_assert(r.dials() == 0 && slots_replies(r.q).length() == 0, "neither sent nor refused yet")
-  debug_assert(r.notes() == 1, "what waits is asked for once")
+  debug_assert(r.notes() == 2, "each asks for its own")
   // (what brings it, and what needs no grant, never wait)
   for m in ["rig.revoke", "rig.release", "task.stop"] { r.ask(m, 1002L) }
   debug_assert(r.dials() == 3, "three went at once")
   r.unsent.clear("w1", RIG_GATE_PEER)
   debug_assert(r.dials() == 3, "not before the try's end is told")
-  r.p.rig_tried("w1", RIG_GATE_PEER, 1100L, RIG_GATE_SECS)
+  r.tried(1100L)
   debug_assert(r.p.net.bus.rig_held.length() == 0 && slots_replies(r.q).length() == 0, "both let go, neither refused")
   debug_assert(r.dials() + r.p.net.bus.slot_waiting.length() == 5, "both sent on")
 }
@@ -70,9 +77,9 @@ test "a grant's end that did not get there refuses the task, which is never sent
   let r = rig_gate_rig(w, "rig-gate-refuse")
   r.unsent.mark("w1", RIG_GATE_PEER)
   r.ask("task.prepare", 1000L)
-  r.p.rig_tried("w1", "another", 1100L, RIG_GATE_SECS)
+  r.p.rig_tried("w1", "another", 9L, 1100L, RIG_GATE_SECS)
   debug_assert(slots_replies(r.q).length() == 0, "another rig's try says nothing of this one")
-  r.p.rig_tried("w1", RIG_GATE_PEER, 1100L, RIG_GATE_SECS)
+  r.tried(1100L)
   let got = slots_replies(r.q)
   debug_assert(got.length() == 1 && rig_gate_refused(got[0]), "refused with why and what to do next")
   debug_assert(r.dials() == 0, "nothing was sent")
@@ -123,11 +130,174 @@ test "a device's tunnel and a forwarded port wait for a grant's end as a task do
     r.unsent.mark("w1", RIG_GATE_PEER)
     probe()
     debug_assert(r.p.forwards.calls.length() == free && said.length() == 0, "it waits")
-    r.p.rig_tried("w1", RIG_GATE_PEER, 1100L, RIG_GATE_SECS)
+    r.tried(1100L)
     debug_assert(said.length() == 1 && !said[0].0 && said[0].1 == RIG_NOT_BROUGHT, "refused with why")
     probe()
     r.unsent.clear("w1", RIG_GATE_PEER)
-    r.p.rig_tried("w1", RIG_GATE_PEER, 1200L, RIG_GATE_SECS)
+    r.tried(1200L)
     debug_assert(r.p.forwards.calls.length() == free + 1 && said.length() == 1, "sent on once it got there")
   }
+}
+
+test "one held after a try began waits for its own, neither sent nor refused by that one" (w : World) {
+  for got_there in [true, false] {
+    let r = rig_gate_rig(w, "rig-gate-order")
+    r.unsent.mark("w1", RIG_GATE_PEER)
+    r.ask("task.prepare", 1000L)
+    let first = r.p.net.bus.rig_asked
+    // (the try for the first is over, but its note not read yet, as another end is queued and a second one asks)
+    r.ask("task.start", 1001L)
+    let second = r.p.net.bus.rig_asked
+    debug_assert(second > first, "a later one has a greater number")
+    if got_there { r.unsent.clear("w1", RIG_GATE_PEER) }
+    r.p.rig_tried("w1", RIG_GATE_PEER, first, 1002L, RIG_GATE_SECS)
+    let refused = if got_there { 0 } else { 1 }
+    debug_assert(slots_replies(r.q).length() == refused && r.dials() == 1 - refused, "the first alone is let go")
+    debug_assert(r.p.net.bus.rig_held.length() == 1 && r.p.net.bus.rig_held[0].asked == second, "the second waits for its own")
+    r.p.rig_tried("w1", RIG_GATE_PEER, second, 1003L, RIG_GATE_SECS)
+    debug_assert(r.p.net.bus.rig_held.length() == 0 && slots_replies(r.q).length() == refused, "its own lets it go")
+  }
+}
+
+// The number begins anew with a process, as do the notes: they are one process' memory, never on the wire or the disk.
+test "a note of the process before never lets go of what the next one holds" (w : World) {
+  let before = rig_gate_rig(w, "rig-gate-before")
+  before.unsent.mark("w1", RIG_GATE_PEER)
+  for i in 0..<3 { before.ask("task.start", 1000L + i.to_int64()) }
+  let after = rig_gate_rig(w, "rig-gate-after")
+  after.unsent.mark("w1", RIG_GATE_PEER)
+  after.ask("task.start", 2000L)
+  debug_assert(before.p.net.bus.rig_asked == 3L && after.p.net.bus.rig_asked == 1L, "counted anew")
+  // (told late, with a number greater than any of the new process')
+  debug_assert(before.unsent.tell(host_runtime::RigNote::Tried("w1", RIG_GATE_PEER, 3L)), "told")
+  debug_assert(after.notes() == 1 && before.notes() == 3, "only its own is heard")
+  debug_assert(after.p.net.bus.rig_held.length() == 1 && slots_replies(after.q).length() == 0, "still waits")
+}
+
+test "what one rig keeps waiting leaves room for the others" (w : World) {
+  let r = rig_gate_rig(w, "rig-gate-room")
+  r.unsent.mark("w1", RIG_GATE_PEER)
+  r.unsent.mark("w2", RIG_GATE_PEER)
+  for _i in 0..<RIG_HELD_PER_RIG { r.ask("task.start", 1000L) }
+  debug_assert(slots_replies(r.q).length() == 0 && r.p.net.bus.rig_held.length() == RIG_HELD_PER_RIG, "as many as one may")
+  r.ask("task.start", 1000L)
+  let got = slots_replies(r.q)
+  debug_assert(got.length() == 1 && got[0].unreached && (match got[0].result { Err(e) => e == PEER_TRANSPORT_BUSY; Ok(_) => false }), "one more is refused at once")
+  r.p.ask(Some("w2"), RIG_GATE_PEER, slots_req("task.start", "other"), None, None, Reply::{ queue: r.q, token: 2L, wake: 0L }, 1000L, RIG_GATE_SECS, allow_rig=true)
+  debug_assert(slots_replies(r.q).length() == 0 && r.p.net.bus.rig_held.length() == RIG_HELD_PER_RIG + 1, "another still waits")
+}
+
+struct RigGateOps {
+  p : Plane
+  unsent : host_runtime::RigUnsent
+  q : ReplyQueue
+  ops : Array[String]
+}
+
+// A plane with no front, whose every call to the shell is written down.
+fn rig_gate_ops(w : World, name : String) -> RigGateOps {
+  let r = rig_gate_rig(w, name)
+  let p = Plane::{ ..r.p, front: None }
+  let ops : Array[String] = []
+  p.gate.shell_tap = Some(fn(op : String, args : String, _bytes : Option[Bytes]) -> Unit { ops.push(op + " " + args) })
+  RigGateOps::{ p: p, unsent: r.unsent, q: r.q, ops: ops }
+}
+
+fn RigGateOps::count(self : RigGateOps, op : String) -> Int {
+  let mut n = 0
+  for o in self.ops { if o.starts_with(op + " ") { n += 1 } }
+  n
+}
+
+fn RigGateOps::tried(self : RigGateOps, now : Int64) -> Unit { self.p.rig_tried("w1", RIG_GATE_PEER, self.p.net.bus.rig_asked, now, RIG_GATE_SECS) }
+
+fn rig_gate_done(id : Int64, handle : Int64) -> host_shim::ShellDone {
+  host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + handle.to_string() + "}", bytes: None }
+}
+
+// The one ask under way: its connection comes up, then its stream.
+fn RigGateOps::ask_opens(self : RigGateOps, before_stream : () -> Unit, now : Int64) -> Unit {
+  let dial = slots_dials(self.p, RIG_GATE_PEER)
+  debug_assert(dial.length() == 1, "one dial")
+  let _ = self.p.peer_completed(rig_gate_done(dial[0], 501L), now, RIG_GATE_SECS)
+  before_stream()
+  let open : Array[Int64] = []
+  for id in self.p.net.active.keys() { match self.p.net.active.get(id) { Some(q) if q.stage is Step::Open => open.push(id); _ => () } }
+  debug_assert(open.length() == 1, "one stream asked for")
+  let _ = self.p.peer_completed(rig_gate_done(open[0], 601L), now, RIG_GATE_SECS)
+}
+
+test "a grant ended while a task's connection is dialed: nothing of it is written, and it waits as if asked then" (w : World) {
+  let r = rig_gate_ops(w, "rig-gate-dialed")
+  let ask = fn(now : Int64) -> Unit { r.p.ask(Some("w1"), RIG_GATE_PEER, slots_req("task.prepare", "k"), None, None, Reply::{ queue: r.q, token: 1L, wake: 0L }, now, RIG_GATE_SECS, allow_rig=true) }
+  ask(1000L)
+  r.ask_opens(fn() -> Unit { r.unsent.mark("w1", RIG_GATE_PEER) }, 2000L)
+  debug_assert(r.count("istream.write") == 0, "no byte written")
+  debug_assert(r.p.net.bus.rig_held.length() == 1 && slots_replies(r.q).length() == 0 && r.p.net.active.length() == 0, "it waits, its slot free")
+  // (ended again as it is dialed anew: it waits no longer than the first time said)
+  r.unsent.clear("w1", RIG_GATE_PEER)
+  r.tried(3000L)
+  r.ask_opens(fn() -> Unit { r.unsent.mark("w1", RIG_GATE_PEER) }, 4000L)
+  debug_assert(r.count("istream.write") == 0 && r.p.net.bus.rig_held.length() == 1, "nor this time")
+  debug_assert(r.p.net.bus.rig_held[0].deadline == 2000L + RIG_BRING_MS, "its deadline is the first one's")
+  // (told: it goes, and is answered by the rig alone)
+  r.unsent.clear("w1", RIG_GATE_PEER)
+  r.tried(5000L)
+  r.ask_opens(fn() -> Unit { () }, 6000L)
+  debug_assert(r.count("istream.write") == 1 && slots_replies(r.q).length() == 0, "written once")
+}
+
+test "a grant ended while a device's tunnel or a port's is dialed: nothing of it is written" (w : World) {
+  for device in ["dev-1", ""] {
+    let r = rig_gate_ops(w, "rig-gate-tunnel-dialed")
+    let said : Array[String] = []
+    let opens = fn(before_stream : () -> Unit, now : Int64) -> Unit {
+      for stage in 0..<2 {
+        if stage == 1 { before_stream() }
+        let ids : Array[Int64] = []
+        for id in r.p.forwards.calls.keys() { match r.p.forwards.calls.get(id) { Some(Tunneling(_)) => ids.push(id); _ => () } }
+        debug_assert(ids.length() == 1, "one call under way")
+        let _ = r.p.forward_completed(rig_gate_done(ids[0], 501L + stage.to_int64()), now, RIG_GATE_SECS)
+      }
+    }
+    r.p.probe("w1", RIG_GATE_PEER, 8080, fn(_ok : Bool, why : String) -> Unit { said.push(why) }, 1000L, RIG_GATE_SECS, device=device)
+    opens(fn() -> Unit { r.unsent.mark("w1", RIG_GATE_PEER) }, 2000L)
+    debug_assert(r.count("istream.write") == 0 && r.count("conn.close") == 1, "no byte written, what was dialed closed")
+    debug_assert(r.p.net.bus.rig_held.length() == 1 && said.length() == 0 && r.p.forwards.calls.length() == 0, "it waits")
+    r.unsent.clear("w1", RIG_GATE_PEER)
+    r.tried(3000L)
+    opens(fn() -> Unit { () }, 4000L)
+    debug_assert(r.count("istream.write") == 1 && said.length() == 0, "written once it got there")
+  }
+}
+
+test "a forward shut or a chat archived while its tunnel waits ends it: closed, and never dialed once let go" (w : World) {
+  for how in ["shut", "archived"] {
+    let r = rig_gate_ops(w, "rig-gate-cut")
+    let said : Array[String] = []
+    r.p.forwards.insert_forward(Forward::{ session: "s1", workspace: "w1", station: RIG_GATE_PEER, name: "rig", port: 8080, job: "", local: 18080, listener: -1L, connections: 1, served: 0, quiet_since: 1000L, failed: "", down_until: 0L, cancelled: false, controlled: false })
+    r.unsent.mark("w1", RIG_GATE_PEER)
+    r.p.tunnel("w1", RIG_GATE_PEER, 8080, 18080, 77L, None, 1000L, RIG_GATE_SECS, session="s1")
+    r.p.probe("w1", RIG_GATE_PEER, 8080, fn(_ok : Bool, why : String) -> Unit { said.push("s1 " + why) }, 1000L, RIG_GATE_SECS, session="s1")
+    r.p.probe("w1", RIG_GATE_PEER, 8080, fn(_ok : Bool, why : String) -> Unit { said.push("s2 " + why) }, 1000L, RIG_GATE_SECS, session="s2")
+    debug_assert(r.p.net.bus.rig_held.length() == 3, "all wait")
+    if how == "shut" { r.p.shut(18080) } else {
+      r.p.forward("{\"session\":\"s1\",\"archived\":true}", Reply::{ queue: r.q, token: 1L, wake: 0L }, 1001L, RIG_GATE_SECS)
+    }
+    debug_assert(r.ops.contains("tcp.close {\"id\":77}"), "its socket closed: " + how)
+    // (shutting a port ends no probe, which has none; archiving ends the chat's own, never another's)
+    let left = if how == "shut" { 2 } else { 1 }
+    debug_assert(r.p.net.bus.rig_held.length() == left && said.length() == 2 - left, "only its own: " + how)
+    r.unsent.clear("w1", RIG_GATE_PEER)
+    r.tried(1100L)
+    let mut on = 0
+    for id in r.p.forwards.calls.keys() { match r.p.forwards.calls.get(id) { Some(Tunneling(t)) => { debug_assert(t.tcp < 0L, "never dialed for the closed one: " + how); on += 1 }; _ => () } }
+    debug_assert(on == left, "the others go on: " + how)
+  }
+}
+
+test "the door's gateway answers 503 for what was not sent, 502 for what failed" {
+  let held = gateway_error_reply(GREET_UNSENT + RIG_NOT_BROUGHT)
+  debug_assert(held.starts_with("HTTP/1.1 503 ") && held.contains(RIG_NOT_BROUGHT) && !held.contains(GREET_UNSENT + "nothing"), held)
+  debug_assert(gateway_error_reply("refused").starts_with("HTTP/1.1 502 "), "as before")
 }

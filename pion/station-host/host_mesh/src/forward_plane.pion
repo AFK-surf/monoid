@@ -59,6 +59,8 @@ struct Tunnel {
   mut gone : Bool
   // The door's gateway's: told `ok` once carried, else why not (peer_door.pion).
   greet : Bool
+  // Till when it may wait for a rig told of a grant's end (0: it did not yet, rig_gate.pion).
+  rig_until : Int64
 }
 
 enum ServeStep { SAccept; SRead; SOpen; SAnswer; SEnd; SFinish; SDrain; SWait }
@@ -560,23 +562,26 @@ fn Plane::list_forwards(self : Plane, session : String, controlled : Bool, to : 
 }
 
 fn Plane::abort_pending_probes(self : Plane, session : String, device_filter : Option[String], now : Int64) -> Unit {
+  self.cut_rig_held(fn(t : Tunnel) -> Bool { t.tcp < 0L && t.of_session(session, device_filter) }, "device forward cancelled")
   let ids : Array[Int64] = []
   for id in self.forwards.calls.keys() { ids.push(id) }
   for id in ids {
     match self.forwards.calls.get(id) {
-      Some(Tunneling(t)) if t.tcp < 0L && t.session == session && !t.gone => {
-        let matches = match device_filter {
-          None => true
-          Some(want) => !t.controlled && t.device != "" && (want == "*" || t.device == want)
-        }
-        if matches {
-          if t.stage is TConnect && t.conn < 0L { t.gone = true } else { let _ = self.forwards.calls.remove(id) }
-          self.end_tunnel(t, "device forward cancelled", now=now)
-        }
+      Some(Tunneling(t)) if t.tcp < 0L && !t.gone && t.of_session(session, device_filter) => {
+        if t.stage is TConnect && t.conn < 0L { t.gone = true } else { let _ = self.forwards.calls.remove(id) }
+        self.end_tunnel(t, "device forward cancelled", now=now)
       }
       _ => ()
     }
   }
+}
+
+// Whether it is chat `session`'s, for a device `device_filter` names (none: for any port or device).
+fn Tunnel::of_session(self : Tunnel, session : String, device_filter : Option[String]) -> Bool {
+  self.session == session && (match device_filter {
+    None => true
+    Some(want) => !self.controlled && self.device != "" && (want == "*" || self.device == want)
+  })
 }
 
 fn Plane::shut(self : Plane, local : Int) -> Unit {
@@ -596,6 +601,8 @@ fn Plane::shut(self : Plane, local : Int) -> Unit {
     let _ = self.forwards.admitting.remove(h)
     let _ = self.issue(shell_op("tcp.close", id_arg(h), None))
   }
+  // (0 is no forward's: a probe's, or the door's gateway's)
+  if local != 0 { self.cut_rig_held(fn(t : Tunnel) -> Bool { t.local == local }, "forward closed") }
   // Interrupt all active tunnels and byte pumps for `local` (Node `peer-forward.ts:579-586`).
   let call_ids : Array[Int64] = []
   for id in self.forwards.calls.keys() { call_ids.push(id) }
@@ -675,7 +682,7 @@ fn Plane::probe(self : Plane, ws : String, station : String, port : Int, told : 
   self.tunnel(ws,station,port,0,-1L,Some(told),now,secs,name=name,device=device,session=session,controlled=controlled)
 }
 
-fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local : Int, tcp : Int64, told : Option[(Bool,String) -> Unit], now : Int64, secs : Int64, greet : Bool = false, name : String = "", device : String = "", session : String = "", controlled : Bool = false) -> Unit {
+fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local : Int, tcp : Int64, told : Option[(Bool,String) -> Unit], now : Int64, secs : Int64, greet : Bool = false, name : String = "", device : String = "", session : String = "", controlled : Bool = false, rig_until : Int64 = 0L) -> Unit {
   let store=self.client.store
   let refuse=fn(why : String) -> Unit {
     match told { Some(t) => t(false,why); None => () }
@@ -688,17 +695,8 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
     forward_allowed(store, ws, station, secs, false)
   }
   if !admitted { refuse("station has no current admitted peer"); return }
-  if !controlled {
-    if let Some(behind) = self.rig_behind(Some(ws),station,secs) {
-      self.hold_for_rig(behind,station,now,fn(at : Int64,s : Int64) -> Unit {
-        self.tunnel(ws,station,port,local,tcp,told,at,s,greet=greet,name=name,device=device,session=session,controlled=controlled)
-      },fn(why : String) -> Unit {
-        refuse(why)
-        if tcp>=0L { self.forward_ended(local,why) }
-      })
-      return
-    }
-  }
+  let t=Tunnel::{peer:station,name:name,workspace:ws,port:port,device:device,session:session,controlled:controlled,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet,rig_until:rig_until}
+  if self.hold_tunnel(t,now,secs) { return }
   if self.net.endpoint<0L { refuse("this station is not on the mesh yet; try again shortly"); return }
   let mut ips = match controlled_target_peer(store, Some(ws), station, secs) {
     Some((_, row)) if ws != "" => peer_row_ips(row)
@@ -706,7 +704,6 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
   }
   if ips.length()==0 { match self.net.rig_ips.get(station) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
   let addr=self.dial_addr(ws,station,secs)
-  let t=Tunnel::{peer:station,name:name,workspace:ws,port:port,device:device,session:session,controlled:controlled,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet}
   self.dial_peer_tunnel(t,addr.relays,ips,secs)
 }
 
@@ -898,7 +895,7 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
       let s=Served::{peer:peer,conn:conn,stream:handle,tcp:-1L,port:0,tried_v6:false,stage:SRead,deadline:now+TUNNEL_MS,frame:Frame::new(),gone:false}
       self.fwd_issue(Serving(s),mesh_door::direct_istream_read(handle))
     }
-    Tunneling(t) => self.tunnel_step(t,d,handle,now),
+    Tunneling(t) => self.tunnel_step(t,d,handle,now,secs),
     Drained(conn) => { self.release_accepted_conn(conn); let _=self.issue(mesh_door::direct_conn_close(conn,0,"forward done")) }
     Serving(s) => self.served_step(s,d,handle,secs),
     other => self.pumped(other,d),
@@ -906,7 +903,7 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
   true
 }
 
-fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle : Int64, now : Int64) -> Unit {
+fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle : Int64, now : Int64, secs : Int64) -> Unit {
   if t.gone { if handle>=0L { let _=self.issue(mesh_door::direct_conn_close(handle,0,"forward given up")) }; return }
   if t.stage is TConnect { t.conn=handle }
   if d.error!="" || t.conn<0L {
@@ -918,6 +915,7 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
   match t.stage {
     TConnect => { t.stage=TOpen; self.fwd_issue(Tunneling(t),mesh_door::direct_conn_open_bi(t.conn)) }
     TOpen => {
+      if self.hold_tunnel(t,now,secs) { return }
       t.stream=handle
       t.stage=THead
       let fields = if t.device != "" {
