@@ -864,8 +864,8 @@ export function peerCall(
     void thereNow(kept).then((yes) => { if (!yes) drop(target, kept); });
   };
   /// The round trip of each connection kept to another station, its chosen path's: what queues at this machine's uplink
-  /// shows on most (replica/pace.ts gives way by their median). One direct to the local network is left out: it never
-  /// crosses the uplink, and enough of them would hide a queue there.
+  /// shows on every one (replica/pace.ts gives way by the least). One direct to the local network is left out: it never
+  /// crosses the uplink, and would hide a queue there.
   const rtts = (): Rtt[] => {
     const out: Rtt[] = [];
     for (const [key, conn] of connections) {
