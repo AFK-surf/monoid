@@ -1906,12 +1906,14 @@ test "D3b: others badge overlays workspace pill with zero horizontal shift to pi
     t.run_for(ui::move_most_ms)
     let pill0 = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
     let title0 = collections::opt_unwrap(t.rect_of("星火工作室"))
-    if !(t.query(.Image, label="其他工作区有未读") is Option::None) { panic("assertion failed at home_wbtest.mbt:1953: expected true") }
     others_on.set(true)
     t.run_for(ui::move_most_ms)
-    let pill1 = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+    // (the key itself says what waits and what its press opens, its mark none of its own)
+    let key = collections::opt_unwrap(t.query(.Button, label="星火工作室"))
+    let pill1 = key.rect
+    if (key.value, key.description) != ("其他工作区有未读", sf::t("android-misc.workspace.sheet.title")) { panic("the key says \{key.value}, \{key.description}") }
     let title1 = collections::opt_unwrap(t.rect_of("星火工作室"))
-    if !(t.query(.Image, label="其他工作区有未读") is Some(_)) { panic("assertion failed at home_wbtest.mbt:1958: others badge semantic image visible") }
+    for n in t.semantics() { if n.role is .Image && !n.hidden && n.rect.0 >= pill1.0 && n.rect.0 < title1.0 && n.rect.1 < 100.0 { panic("the mark read out a second time: \{n.label}") } }
     if !(pill1.0 == pill0.0) { panic("assert_eq failed at home_wbtest.mbt:1959: pill x must not shift at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
     if !(pill1.2 == pill0.2) { panic("assert_eq failed at home_wbtest.mbt:1960: pill w must not shift at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
     if !(title1.0 == title0.0) { panic("assert_eq failed at home_wbtest.mbt:1961: title x must not shift at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
@@ -1922,6 +1924,130 @@ test "D3b: others badge overlays workspace pill with zero horizontal shift to pi
     let pill2 = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
     if !(pill2.0 == pill0.0) { panic("assert_eq failed at home_wbtest.mbt:1967") }
     if !(pill2.2 == pill0.2) { panic("assert_eq failed at home_wbtest.mbt:1968") }
+  }
+}
+
+///|
+/// The home's workspace key with `on` saying whether another workspace has something unread.
+fn others_told(on : signals::Signal[Bool]) -> sfbase::Source {
+  let base = sffixture::fixture("home")
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaceMarks" {
+      let mark : collections::OrderedMap[String, codec::Json] = if on.get() {
+        collections::ordered_map_from_array([("others", codec::Json::String("done")), ("othersLabel", codec::Json::String("其他工作区有未读"))])
+      } else {
+        collections::ordered_map_new()
+      }
+      sfbase::Topic::{
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Object(mark))])))]))),
+        error: Option::None,
+        version: if on.get() { 2 } else { 1 },
+      }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+}
+
+///|
+/// How seen the chevron and the mark are, in the 16 before the workspace's name (`title`'s left).
+fn chevron_and_mark(title : Double) -> (Double, Double) {
+  let mut chevron = 0.0
+  let mut mark = 0.0
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    let cx = d.x + d.w / 2.0
+    if d.y > 100.0 || cx < title - 20.0 || cx > title - 4.0 || d.w > 16.5 { continue }
+    if d.shapes.length() == 0 && d.lines.length() == 0 && d.edge.0 <= 0.0 && (d.ground & 0xFFL) == 0L { continue }
+    if d.w > 15.5 { chevron = sf::dmax(chevron, d.alpha) } else { mark = sf::dmax(mark, d.alpha) }
+  }
+  (chevron, mark)
+}
+
+///|
+test "D3b3: what waits as the first answer comes stands in the chevron's place at once, no fade told" {
+  for comma in [false, true] {
+    new_run()
+    let was = sf::comma_look()
+    sf::set_comma_look(comma)
+    let answered = signals::signal(false)
+    let there = others_told(signals::signal(true))
+    let src = sfbase::Source::{ ..there, topic_read: fn(name, params) {
+      if name == "workspaceMarks" && !answered.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        there.topic(name, params).get().snapshot()
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:1970:13-1970:97@stillfail")
+    t.run_for(ui::move_most_ms)
+    let title = collections::opt_unwrap(t.rect_of("星火工作室"))
+    if chevron_and_mark(title.0) != (1.0, 0.0) { panic("comma \{comma}: the chevron alone before the answer") }
+    answered.set(true)
+    for _ in FixedArray::make(4, 0) {
+      t.frame()
+      if chevron_and_mark(title.0) != (0.0, 1.0) { panic("comma \{comma}: \{chevron_and_mark(title.0).0} \{chevron_and_mark(title.0).1} as the answer comes") }
+    }
+    sf::set_comma_look(was)
+  }
+}
+
+///|
+test "D3b2: the chevron and the others' mark change places by one fade, never both seen, the name still" {
+  for comma in [false, true] {
+    new_run()
+    let was = sf::comma_look()
+    sf::set_comma_look(comma)
+    let on = signals::signal(false)
+    let src = others_told(on)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:1970:13-1970:97@stillfail")
+    t.run_for(ui::move_most_ms)
+    let title = collections::opt_unwrap(t.rect_of("星火工作室"))
+    let pill = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+    if chevron_and_mark(title.0) != (1.0, 0.0) { panic("comma \{comma}: the chevron alone at rest, not \{chevron_and_mark(title.0).0} \{chevron_and_mark(title.0).1}") }
+    // (one frame on: how seen each is, neither under the other, the name and the key where they were)
+    let step = fn(what : String) -> (Double, Double) {
+      t.run_for(16.0)
+      let (c, m) = chevron_and_mark(title.0)
+      if c > 0.001 && m > 0.001 { panic("comma \{comma} \{what}: both seen, the chevron \{c}, the mark \{m}") }
+      if collections::opt_unwrap(t.rect_of("星火工作室")) != title { panic("comma \{comma} \{what}: the name moved") }
+      let mut key = false
+      for n in t.semantics() { if n.role is .Button && n.label.starts_with("星火工作室") { key = n.rect == pill } }
+      if !key { panic("comma \{comma} \{what}: the key moved") }
+      (c, m)
+    }
+    let frames = FixedArray::make((ui::move_most_ms / 16.0).to_int(), 0)
+    // (there and back, each let come to rest: less of the one, then more of the other)
+    for to in [true, false] {
+      on.set(to)
+      let mut c0 = if to { 1.0 } else { 0.0 }
+      let mut m0 = 1.0 - c0
+      let mut between = 0
+      for _ in frames {
+        let (c, m) = step("on \{to}")
+        if to && (c > c0 + 0.001 || m < m0 - 0.001) || !to && (c < c0 - 0.001 || m > m0 + 0.001) { panic("comma \{comma} on \{to}: turned back, \{c0} \{m0} to \{c} \{m}") }
+        if c > 0.001 && c < 0.999 || m > 0.001 && m < 0.999 { between += 1 }
+        c0 = c
+        m0 = m
+      }
+      if (c0, m0) != (if to { (0.0, 1.0) } else { (1.0, 0.0) }) { panic("comma \{comma} on \{to}: rests at \{c0} \{m0}") }
+      if between < 2 { panic("comma \{comma} on \{to}: no fade") }
+    }
+    // (told again and again on the way: back from where it was, no frame a jump)
+    let mut c0 = 1.0
+    let mut m0 = 0.0
+    for held in [3, 2, 5, 1, 4, 6, 1, 1] {
+      on.set(!signals::untracked(fn() { on.get() }))
+      for _ in FixedArray::make(held, 0) {
+        let (c, m) = step("on the way")
+        if (c - c0).abs() > 0.6 || (m - m0).abs() > 0.6 { panic("comma \{comma} on the way: a jump, \{c0} \{m0} to \{c} \{m}") }
+        c0 = c
+        m0 = m
+      }
+    }
+    for _ in frames { step("at the end") |> ignore }
+    if chevron_and_mark(title.0) != (1.0, 0.0) { panic("comma \{comma}: the chevron back at the end") }
+    if t.audit() != [] { panic("comma \{comma}: " + t.audit().join(" | ")) }
+    sf::set_comma_look(was)
   }
 }
 

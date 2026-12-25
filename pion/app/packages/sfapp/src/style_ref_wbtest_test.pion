@@ -87,38 +87,40 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
   // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
   // The wide lists of the settings lie over a new chat, whose hint stays with the cursor in its field.
+  // The phone's workspace key is 11 in from both its ends, the others' mark in its chevron's place
+  // (one instance fewer, the chevron not drawn); the wide ones as they were.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 20083:fbd873eb
+    #|waiting narrow 19854:7381c943
     #|waiting wide 15489:4f56a601
-    #|waiting-dark narrow 20001:daa6732a
+    #|waiting-dark narrow 19773:263889fe
     #|waiting-dark wide 15425:5ec6bd82
-    #|finding narrow 19552:440b9ac0
+    #|finding narrow 19323:51bf16bc
     #|finding wide 17613:b0e4f84e
-    #|finding-dark narrow 19426:66a381d1
+    #|finding-dark narrow 19198:22e5d047
     #|finding-dark wide 17505:a61c43f
-    #|code narrow 20066:3a6dfc69
+    #|code narrow 19837:5a5faafa
     #|code wide 15449:8a043bbf
-    #|code-dark narrow 19939:c7285068
+    #|code-dark narrow 19711:fa673bad
     #|code-dark wide 15340:658ee6cc
-    #|wrong narrow 20635:9d73531b
+    #|wrong narrow 20406:3849dc46
     #|wrong wide 15920:245a4169
-    #|wrong-dark narrow 20463:648151b2
+    #|wrong-dark narrow 20235:21ec954d
     #|wrong-dark wide 15766:a7b59410
-    #|checking narrow 16808:ae7df10a
+    #|checking narrow 16579:552fac35
     #|checking wide 15378:3f5bc398
-    #|checking-dark narrow 16717:4b85bdb7
+    #|checking-dark narrow 16489:6e3da47a
     #|checking-dark wide 15305:dece0caf
-    #|none narrow 23629:ae5c98ef
+    #|none narrow 23400:7447813e
     #|none wide 18026:7b283005
-    #|none-dark narrow 23511:4df1be52
+    #|none-dark narrow 23283:a4eaa7db
     #|none-dark wide 17926:bec1ad12
-    #|failed narrow 13068:5cbfd641
+    #|failed narrow 12840:7fe078cd
     #|failed wide 10273:b9cd8a18
-    #|failed-dark narrow 13010:b204b944
+    #|failed-dark narrow 12783:4b74cf56
     #|failed-dark wide 10233:7203fa6b
-    #|nocode narrow 20083:fbd873eb
+    #|nocode narrow 19854:7381c943
     #|nocode wide 15489:4f56a601
-    #|nocode-dark narrow 20001:daa6732a
+    #|nocode-dark narrow 19773:263889fe
     #|nocode-dark wide 15425:5ec6bd82
     #|
 
@@ -204,16 +206,18 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
   // The icons are Invar's (`sf::invar_icon`): every list that draws one changes.
   // Unified skeleton/waiting bones use `sf::skeleton_bone_color` (7.5% ink), `skeleton_ms` (1600ms), and `wait_low` (0.58): only `me-reading` changes; all 8 `settings` and `station` draw lists match byte for byte.
+  // The phone's workspace key is 11 in from both its ends, the others' mark in its chevron's place
+  // (the same instances, moved); the wide ones as they were.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 35097:5d020f4
-    #|station narrow 76468:414cf77
-    #|me-reading narrow 34173:61e001b5
+    #|settings narrow 35097:55f01610
+    #|station narrow 76468:e3060f05
+    #|me-reading narrow 34173:e75c9357
     #|settings wide 90752:3d739815
     #|station wide 112183:4586a1f
     #|me-reading wide 81480:25a06d3c
-    #|settings-dark narrow 35118:91bbf114
-    #|station-dark narrow 76173:66192087
-    #|me-reading-dark narrow 34201:53a5e0bb
+    #|settings-dark narrow 35118:87912934
+    #|station-dark narrow 76173:bddc728b
+    #|me-reading-dark narrow 34201:9ff600ee
     #|settings-dark wide 90374:d19e1b6
     #|station-dark wide 111632:21302600
     #|me-reading-dark wide 81220:4b16e9bc
