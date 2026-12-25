@@ -56,6 +56,16 @@ fn rtn_drive(name : String) -> core_bus::TypedView {
   }]), truncated: true })
 }
 
+fn rtn_things(title : String) -> core_bus::TypedView {
+  let row = core_bus::TypedChatThing::{
+    key: "a", seq: 1.0, by: "", url: "https://a.example", site: "a.example", title, repository: "", number: 0, count: 1, state: "", checks_failed: 0, created_ago: "", updated_ago: "", file: None,
+  }
+  let none : core_bus::Rows[core_bus::TypedChatThing] = core_bus::Rows::of([])
+  core_bus::TypedView::ChatThings(core_bus::TypedChatThingsView::{
+    whole: true, counts: core_bus::TypedThingCounts::{ media: 0, files: 0, links: 1, pulls: 0 }, files: none, links: core_bus::Rows::of([row]), pulls: none, media_days: core_bus::Rows::of([]),
+  })
+}
+
 /// A topic whose views `of` makes crosses the bus as the struct it was made as, said again only as it changes, and as
 /// its text with the bus off.
 fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView, named : String = "") -> Unit {
@@ -120,4 +130,8 @@ test "runtime: a vault's items and an item's uses cross the bus as the struct th
 
 test "runtime: a drive's folder crosses the bus as the struct it was made as, said again only as it changes" {
   rtn_whole_topic("drive", rtn_drive, named=",\"station\":\"s\",\"root\":\"r\",\"path\":\"p\"")
+}
+
+test "runtime: a chat's things cross the bus as the struct they were made as, said again only as they change" {
+  rtn_whole_topic("chatThings", rtn_things, named=",\"station\":\"s\",\"thread\":1001,\"q\":\"png\"")
 }

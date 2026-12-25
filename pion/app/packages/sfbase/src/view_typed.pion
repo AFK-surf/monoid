@@ -68,6 +68,11 @@ pub fn drive_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedDriveView
   match view_said("drive", v) { Some(core_bus::TypedView::Drive(x)) => Some(x); _ => Option::None }
 }
 
+/// What was said in a chat besides words (`chatThings`), none while not answered.
+pub fn chat_things_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatThingsView] {
+  match view_said("chatThings", v) { Some(core_bus::TypedView::ChatThings(x)) => Some(x); _ => Option::None }
+}
+
 /// An account going on in monoid (`handover`), none while not answered. It holds a request's nonce: never in `last_said`.
 pub fn handover_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHandoverView] {
   match view_said("handover", v) { Some(core_bus::TypedView::Handover(x)) => Some(x); _ => Option::None }
