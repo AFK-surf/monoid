@@ -119,7 +119,7 @@ def unpack(archive, expected, output):
 
 def trusted(run, repo):
     return (run["repository"]["full_name"] == repo == run["head_repository"]["full_name"]
-            and run["path"] == WORKFLOW and run["event"] == "push" and run["head_branch"] == "main"
+            and run["path"] == WORKFLOW and run["event"] in ("schedule", "workflow_dispatch") and run["head_branch"] == "main"
             and run["status"] == "completed" and run["conclusion"] == "success")
 
 
@@ -133,12 +133,13 @@ def lookup(output):
     def get(path):
         return mq._gh_json(api, base + path, token, deadline)
 
-    commits = git("rev-list", "--first-parent", "--max-count=16", "HEAD").splitlines()
-    runs = get("/workflows/pipeline.yml/runs?branch=main&event=push&status=success&per_page=30")
+    commits = git("rev-list", "--first-parent", "--max-count=64", "HEAD").splitlines()
+    runs = get("/workflows/pipeline.yml/runs?branch=main&status=success&per_page=100")
     by_sha = {}
     for run in runs["workflow_runs"]:
         if trusted(run, repo):
-            by_sha.setdefault(run["head_sha"], int(run["id"]))
+            # Newest first. The oldest of a commit built it: later half hours found it released and built nothing.
+            by_sha[run["head_sha"]] = int(run["id"])
     for sha in commits:
         if sha not in by_sha:
             continue

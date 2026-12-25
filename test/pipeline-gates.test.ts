@@ -220,7 +220,7 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
   Object.assign(all, results);
   const lookup = (path: string) => {
     if (path === "github.ref") return opts.ref ?? "refs/heads/main";
-    if (path === "github.event_name") return opts.event ?? "push";
+    if (path === "github.event_name") return opts.event ?? "schedule";
     if (path === "github.repository_owner") return "AFK-surf";
     if (path === "github.repository") return "AFK-surf/monoid";
     if (path === "github.event.pull_request.head.repo.full_name") return opts.fork ? "fork/monoid" : "AFK-surf/monoid";
@@ -389,7 +389,7 @@ test("Mac station reuse: only the queue bundle that needs the host waits for it"
   assert.match(jobBlock(pipeline, "mac-build"), /run: bash scripts\/mq-mac-station-pion\.sh bundle/);
 });
 
-test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
+test("main's half-hourly runs skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
   const checks = ["check-base", "check-mac", "helper-tests", "check-linux", "check-rust", "check-station"];
   for (const job of checks) assert.ok(needsOf(jobBlock(pipeline, "gate")).includes(job), `gate waits for ${job}`);
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
@@ -401,13 +401,13 @@ test("main pushes skip checks but a failed or cancelled dispatch check holds dep
     assert.equal(evalJob(job, {}, { outputs }), false, job);
     assert.equal(evalJob(job, {}, { event: "workflow_dispatch", outputs }), true, job);
   }
-  // station-host-sessions runs on push: main when planned to publish its CAS and reach snapshot,
+  // station-host-sessions runs on schedule: main when planned to publish its CAS and reach snapshot,
   // and stays outside done.needs so it never delays beta releases.
-  assert.equal(evalJob("station-host-sessions", {}, { outputs }), true, "station-host-sessions on push main when planned");
+  assert.equal(evalJob("station-host-sessions", {}, { outputs }), true, "station-host-sessions on main's schedule when planned");
   assert.equal(
     evalJob("station-host-sessions", {}, { outputs: { ...outputs, station_host_sessions: "false" } }),
     false,
-    "station-host-sessions skipped on push main when unplanned",
+    "station-host-sessions skipped on main's schedule when unplanned",
   );
   assert.equal(
     evalJob("station-host-sessions", {}, { event: "workflow_dispatch", outputs }),
@@ -912,6 +912,76 @@ test("natives-readers-linux runs when planned and station-host-sessions skips re
   assert.ok(exprLen < 21000, `plan natives run expression length ${exprLen} >= 21000`);
 });
 
+// Betas go out every half hour: nothing after the marker releases nothing, and a round that failed left its marker, so
+// the next one plans the same range (more, when main moved) and releases it.
+test("a half-hourly run releases what is after its marker, and nothing when all is out", () => {
+  assert.match(pipeline, /^on:\n  schedule:\n    - cron: '\*\/30 \* \* \* \*'\n  pull_request:/m);
+  const dir = mkdtempSync(join(tmpdir(), "half-hour-"));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...args], {
+    cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+  try {
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(dir, "scripts"));
+    const shas = ["one", "two", "three"].map((name) => {
+      writeFileSync(join(dir, `${name}.txt`), name);
+      git("add", "."); git("commit", "-q", "-m", name);
+      return git("rev-parse", "HEAD");
+    });
+    const [released, failed, head] = shas as [string, string, string];
+    // The marker as it is, and the plan showing what it was given.
+    writeFileSync(join(dir, "scripts/deployed-marker.py"), 'import os; print(os.environ["MARKER"])\n');
+    writeFileSync(join(dir, "scripts/plan.sh"), 'echo "range=$range"; echo "files=$(tr "\\n" " ")"\n');
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin/gh"), `#!/bin/sh
+# (runs 1x: cut before their plan ended; 2x: only asked for another's jobs again; 7x: planned, then failed)
+case $2 in *"head_sha=$GITHUB_SHA&"*) echo "$LEFT" ;; */runs/1?/jobs*) ;; */runs/2?/jobs*) printf 'plan\\nmake-up\\n' ;; */runs/7?/jobs*) echo plan ;; *) exit 1 ;; esac
+`, { mode: 0o755 });
+    for (const [workflow, name] of [[pipeline, "pipeline"], [betaStation, "beta-station"]] as const) {
+      const script = jobBlock(workflow, "plan").match(/      - id: plan\n[\s\S]*?        run: \|\n((?:          .*\n|\n)+)/)![1]!
+        .replace(/^ {10}/gm, "").replaceAll("${{ github.event.merge_group.base_sha }}", "");
+      const planned = (marker: string, sha: string, event = "schedule", left = "") => {
+        const output = join(dir, "output");
+        writeFileSync(output, "");
+        execFileSync("bash", ["-euo", "pipefail", "-c", script], {
+          cwd: dir, encoding: "utf8",
+          env: { PATH: `${dir}/bin:${process.env.PATH}`, HOME: dir, MARKER: marker, LEFT: left, GITHUB_REPOSITORY: "AFK-surf/monoid", RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_ENV: join(dir, "env"),
+            GITHUB_SHA: sha, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: event },
+        });
+        return readFileSync(output, "utf8");
+      };
+      // A round failed at `failed`: the next, at a newer head or the same, starts from what was released.
+      assert.match(planned(released, head), new RegExp(`range=${released}\\.\\.${head}\nfiles=three\\.txt two\\.txt \n`), name);
+      assert.match(planned(released, failed), /files=two\.txt \n/, name);
+      assert.doesNotMatch(planned(released, head), /idle=/, name);
+      // All out, or a newer commit out already by hand: nothing.
+      for (const marker of [head, failed]) {
+        const out = planned(marker, failed);
+        assert.match(out, /^files= \n/m, name);
+        assert.equal(/^idle=true$/m.test(out), name === "pipeline", name);
+      }
+      // The same commit again after its round failed: that round's failed jobs, nothing built anew. By hand, as asked.
+      if (name === "pipeline") {
+        assert.match(planned(released, failed, "schedule", "77"), /^idle=true\nmake_up=77\n[\s\S]*^files= $/m);
+        assert.match(planned(released, failed, "schedule", "11 21 77 78"), /^make_up=77$/m);
+        // None that put anything: this round builds.
+        const fresh = planned(released, failed, "schedule", "11 21");
+        assert.doesNotMatch(fresh, /idle=|make_up=/);
+        assert.match(fresh, /files=two\.txt \n/);
+        assert.doesNotMatch(planned(released, failed, "workflow_dispatch", "77"), /idle=|make_up=/);
+        assert.doesNotMatch(planned(failed, failed, "schedule", "77"), /make_up=/);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(evalJob("changelog-build", {}, { outputs: { idle: "true" } }), false);
+  assert.equal(evalJob("changelog-build", {}, { outputs: {} }), true);
+  assert.equal(evalJob("make-up", {}, { outputs: { idle: "true", make_up: "77" } }), true);
+  assert.equal(evalJob("make-up", {}, { outputs: { idle: "true", make_up: "" } }), false);
+  assert.equal(evalJob("make-up", {}, { event: "workflow_dispatch", outputs: { make_up: "77" } }), false);
+});
+
 test("native status jobs cover every build and main bypasses the join", () => {
   for (const name of ["natives", "gate", "natives-store", "done", "planned-out"]) {
     const needs = needsOf(jobBlock(pipeline, name));
@@ -931,7 +1001,7 @@ test("native status jobs cover every build and main bypasses the join", () => {
 // --- beta-station.yml ------------------------------------------------------------------------------------------------
 test("beta-station: serialized main concurrency group, main/dispatch only, no job-level concurrency", () => {
   assert.match(betaStation, /^name: beta-station\n/m);
-  assert.match(betaStation, /^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n/m);
+  assert.match(betaStation, /^on:\n  schedule:\n    - cron: '\*\/30 \* \* \* \*'\n  workflow_dispatch:\n/m);
   assert.doesNotMatch(betaStation, /^  pull_request:|^  merge_group:/m);
   assert.match(betaStation, /^concurrency:\n  group: beta-station-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false\n/m);
   assert.match(jobBlock(betaStation, "put-station"), /sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/, "its feed through the put that refuses an older build");
@@ -1007,7 +1077,7 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
   const waitScript = readFileSync(new URL("../scripts/wait-natives.sh", import.meta.url), "utf8");
   assert.doesNotMatch(betaStation, /wait-shell\.sh/, "beta-station must not depend on scripts/wait-shell.sh");
   assert.match(waitBlock, /bash scripts\/wait-natives\.sh --deadline "\$JOB_END" --poll-interval 2 -- "\$\{missing_mac\[@\]\}"/);
-  assert.match(waitScript, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
+  assert.match(waitScript, /workflows\/pipeline\.yml\/runs\?branch=main&event=schedule&per_page=5/);
   assert.match(waitScript, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
 });
 
@@ -1148,7 +1218,7 @@ function pipelineAfter(e: Event) {
     "github.event.workflow_run.head_branch": branch,
     "github.event.workflow_run.head_repository.full_name": e.repo ?? "AFK-surf/monoid",
     "github.repository": "AFK-surf/monoid",
-    "github.event.workflow_run.event": e.event ?? "push",
+    "github.event.workflow_run.event": e.event ?? "schedule",
     "github.event.workflow_run.conclusion": e.conclusion ?? "success",
   };
   const lookup = (outs: Record<string, string>) => (path: string) => {
@@ -2103,7 +2173,7 @@ for (const job of ["desktop-win", "desktop-win-arm64"]) {
 }
 
 const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
-function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}, event = "push") {
+function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}, event = "schedule") {
   if (!cond) return true;
   const lookup = (path: string) => {
     if (path === "github.event_name") return event;
@@ -2233,7 +2303,7 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
   assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "true" } }), true, "PR runs check-station-pr when planned");
   assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "false" } }), false, "PR skips check-station-pr when not planned");
   assert.equal(evalJob("check-station-pr", {}, { ...queue, outputs: { station_tests_pr: "true" } }), false, "merge_group skips check-station-pr");
-  assert.equal(evalJob("check-station-pr", {}, { outputs: { station_tests_pr: "true" } }), false, "main push skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { outputs: { station_tests_pr: "true" } }), false, "main skips check-station-pr");
   assert.equal(evalJob("check-station-pr", {}, { event: "workflow_dispatch", outputs: { station_tests_pr: "true" } }), false, "workflow_dispatch skips check-station-pr");
   assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
 });
@@ -2323,7 +2393,7 @@ test("main reuses queue stations before setup and keeps build tools for mixed jo
     assert.match(build.run!, /file station-pion linux-arm64/);
     const values: Record<string, string> = {
       "matrix.target": target, "matrix.parts": "station-pion:" + target, "matrix.slot": "default",
-      "github.ref": "refs/heads/main", "github.event_name": "push", "runner.temp": "/tmp",
+      "github.ref": "refs/heads/main", "github.event_name": "schedule", "runner.temp": "/tmp",
       "steps.mq-station-pion.outputs.hit": "true",
       "steps.mq-station-pion.outputs.all_hit": "true",
       "steps.pion-cas.outcome": "skipped",
@@ -4443,7 +4513,7 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
     assert.ok(step, `missing pack-seed ${label} step`);
     assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
-    assert.match(step.if ?? "", /github\.event_name == 'push'/, label);
+    assert.match(step.if ?? "", /github\.event_name == 'schedule'/, label);
   }
   assert.equal(checkStep.uses, "actions/cache/restore@v6");
   assert.equal(checkStep.with?.path, ".git-pack-seed");
