@@ -6,7 +6,7 @@ import "sfbase"
 // What the pages take typed, of the JSON their tests are written in.
 
 fn typed_station_of(v : codec::Json) -> Option[core_bus::TypedStationView] {
-  Some(sfbase::station_view_from_json(v))
+  sfbase::station_view_of(Some(v))
 }
 
 fn typed_profile_from(v : codec::Json) -> core_bus::TypedProfile {
@@ -15,9 +15,9 @@ fn typed_profile_from(v : codec::Json) -> core_bus::TypedProfile {
 
 fn typed_state_from(v : codec::Json) -> Option[core_bus::TypedProfileState] {
   let states = codec::Json::Object(collections::ordered_map_from_array([("p", v)]))
-  let s = sfbase::station_view_from_json(codec::Json::Object(collections::ordered_map_from_array([("profileStates", states)])))
+  let s = typed_station_fill(codec::Json::Object(collections::ordered_map_from_array([("profileStates", states)])))
   match s.profile_states {
-    Some(xs) if xs.length() > 0 => Some(xs[0].state)
+    Some(xs) if xs.length() > 0 => Some(xs.items[0].state)
     _ => Option::None
   }
 }
@@ -28,16 +28,59 @@ fn typed_software_of(v : codec::Json) -> Option[core_bus::TypedSoftwareVersion] 
 
 fn typed_network_of(v : codec::Json) -> Option[core_bus::TypedStationNetwork] {
   let overview = codec::Json::Object(collections::ordered_map_from_array([("network", v)]))
-  match sfbase::station_view_from_json(codec::Json::Object(collections::ordered_map_from_array([("overview", overview)]))).overview {
+  match typed_station_fill(codec::Json::Object(collections::ordered_map_from_array([("overview", overview)]))).overview {
     Some(ov) => ov.network
     Option::None => Option::None
   }
 }
 
 fn typed_gpus_of(gpus : Array[codec::Json]) -> ImmArray[core_bus::TypedHostGpu] {
-  let host = codec::Json::Object(collections::ordered_map_from_array([("gpus", codec::Json::Array(gpus))]))
-  match sfbase::station_view_from_json(codec::Json::Object(collections::ordered_map_from_array([("host", host)]))).host {
-    Some(h) => h.gpus
+  let host = codec::Json::Object(collections::ordered_map_from_array([
+    ("hostname", codec::Json::String("h")),
+    ("os", codec::Json::String("macOS")),
+    ("arch", codec::Json::String("arm64")),
+    ("cpus", codec::Json::Number(8.0, Option::None)),
+    ("cpuModel", codec::Json::String("M")),
+    ("load", codec::Json::Number(0.0, Option::None)),
+    ("uptimeSec", codec::Json::Number(0.0, Option::None)),
+    ("stationRssBytes", codec::Json::Number(0.0, Option::None)),
+    ("checkedAt", codec::Json::Number(0.0, Option::None)),
+    ("summary", codec::Json::String("")),
+    ("line", codec::Json::String("")),
+    ("facts", codec::Json::Array([])),
+    ("meters", codec::Json::Array([])),
+    ("identity", codec::Json::String("")),
+    ("uptimeText", codec::Json::String("")),
+    ("madeOf", codec::Json::String("")),
+    ("usage", codec::Json::String("")),
+    ("stationText", codec::Json::String("")),
+    ("gpus", codec::Json::Array(gpus)),
+  ]))
+  match typed_station_fill(codec::Json::Object(collections::ordered_map_from_array([("host", host)]))).host {
+    Some(h) => h.gpus.items
     Option::None => panic("no host")
+  }
+}
+
+fn typed_station_fill(v : codec::Json) -> core_bus::TypedStationView {
+  let m = match v {
+    codec::Json::Object(o) => o.copy()
+    _ => collections::ordered_map_new()
+  }
+  for pair in [
+    ("station", codec::Json::String("ws1/st1")),
+    ("id", codec::Json::String("st1")),
+    ("name", codec::Json::String("Willow")),
+    ("summary", codec::Json::String("")),
+    ("online", codec::Json::True),
+    ("stateText", codec::Json::String("idle")),
+  ] {
+    if collections::ordered_map_get_mapkey(m, pair.0) is Option::None {
+      m.set(pair.0, pair.1)
+    }
+  }
+  match sfbase::station_view_of(Some(codec::Json::Object(m))) {
+    Some(sv) => sv
+    Option::None => panic("bad station test json: " + codec::Json::Object(m).stringify())
   }
 }

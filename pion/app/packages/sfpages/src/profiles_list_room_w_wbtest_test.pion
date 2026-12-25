@@ -82,7 +82,7 @@ fn pl_test_station_profile(v : codec::Json) -> codec::Json {
 
 ///|
 fn pl_test_quota_account(key : String, group : String, group_title : String, name : String, plan : String, w5h : Double, ww : Double) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("station", codec::Json::String("st1")), ("group", codec::Json::String(group)), ("groupTitle", codec::Json::String(group_title)), ("title", codec::Json::String(name)), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(key)), ("name", codec::Json::String(name)), ("runtime", codec::Json::String(group)), ("planText", codec::Json::String(plan)), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(w5h, Option::None)), ("level", codec::Json::String("ok")), ("refills", codec::Json::String("2 小时后重置"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(ww, Option::None)), ("level", if ww <= 15.0 { codec::Json::String("amber") } else { codec::Json::String("ok") }), ("refills", codec::Json::String("周一重置"))]))]))])))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("station", codec::Json::String("st1")), ("group", codec::Json::String(group)), ("groupTitle", codec::Json::String(group_title)), ("title", codec::Json::String(name)), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(key)), ("name", codec::Json::String(name)), ("runtime", codec::Json::String(group)), ("planText", codec::Json::String(plan)), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription")), ("key", codec::Json::String(""))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(w5h, Option::None)), ("level", codec::Json::String("ok")), ("refills", codec::Json::String("2 小时后重置"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(ww, Option::None)), ("level", if ww <= 15.0 { codec::Json::String("amber") } else { codec::Json::String("ok") }), ("refills", codec::Json::String("周一重置"))]))]))])))])))]))
 }
 
 ///|
@@ -693,6 +693,8 @@ test "station profiles list: single compact status line, core profileStates, bor
     ("station", codec::Json::String("ws-st-row/st1")),
     ("id", codec::Json::String("st1")),
     ("name", codec::Json::String("Willow")),
+    ("summary", codec::Json::String("")),
+    ("stateText", codec::Json::String("")),
     ("online", codec::Json::True),
     ("joined", codec::Json::True),
     ("profileStates", codec::Json::Object(collections::ordered_map_from_array([

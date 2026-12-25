@@ -182,6 +182,9 @@ fn budget_profiled_parts(g : Budgets,world : World) -> Result[Unit,String] {
           ba_read_limit(g, world, "cold.stationPart." + part, d.count.bytes, read_kb)?
           ba_read_limit(g, world, "wire.stationPart." + part, encoded(pv).length(), wire_kb)?
         }
+        let stv = d.value(624, jobj([("topic", js("station")), ("scope", js("ws")), ("station", js(d.core.station))]))?
+        ba_read_limit(g, world, "cold.station", d.count.bytes, 64)?
+        ba_read_limit(g, world, "wire.station", encoded(stv).length(), 32)?
       }
     }
     ba_cold_profiles(d)?

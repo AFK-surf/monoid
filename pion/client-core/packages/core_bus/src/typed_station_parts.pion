@@ -538,6 +538,8 @@ pub fn view_kept(view : TypedView) -> TypedView {
   match view {
     TypedView::StationPart(sp) if typed_station_part_needs_sanitize(sp) =>
     TypedView::StationPart(typed_station_part_sanitize_kept(sp))
+    TypedView::Station(sv) if typed_station_needs_sanitize(sv) =>
+    TypedView::Station(typed_station_sanitize_kept(sv))
     _ => view
   }
 }

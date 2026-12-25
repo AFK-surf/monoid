@@ -636,12 +636,12 @@ fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
   guard name == "station" || name == "stationPart" else { return value }
   match typed_of(value) {
     Some(core_bus::TypedView::Station(sv)) if core_bus::typed_station_needs_sanitize(sv) => {
-      let fresh = codec::Json::Object(collections::ordered_map_new())
+      let fresh = view_mark()
       typed_came(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)), Option::None)
       fresh
     }
     Some(core_bus::TypedView::StationPart(sp)) if core_bus::typed_station_part_needs_sanitize(sp) => {
-      let fresh = codec::Json::Array([])
+      let fresh = view_mark()
       typed_came(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)), Option::None)
       fresh
     }
@@ -792,8 +792,7 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
       m.set("id", bus_int64(id))
       let (head, sizes) = match view {
         core_bus::TypedView::Chats(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::JobLog(_) | core_bus::TypedView::ChatThings(_) | core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::Fleet(_) | core_bus::TypedView::StationUpdates(_) | core_bus::TypedView::Presets(_) | core_bus::TypedView::Preset(_) | core_bus::TypedView::OtherPresets(_) | core_bus::TypedView::StationNet(_) | core_bus::TypedView::StationDiag(_) | core_bus::TypedView::Hub(_) | core_bus::TypedView::Doing(_) | core_bus::TypedView::Downloads(_) | core_bus::TypedView::ConnectFlow(_) | core_bus::TypedView::ProfileFlow(_) | core_bus::TypedView::SlackTokens(_) | core_bus::TypedView::AgentEnvForm(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) | core_bus::TypedView::Notices(_) | core_bus::TypedView::Archive(_) | core_bus::TypedView::Changelog(_) | core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultItems(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::Drive(_) | core_bus::TypedView::Handover(_) | core_bus::TypedView::StationPart(_) => (view_mark(), None)
-        core_bus::TypedView::Station(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::JobLog(_) | core_bus::TypedView::ChatThings(_) | core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::Fleet(_) | core_bus::TypedView::StationUpdates(_) | core_bus::TypedView::Presets(_) | core_bus::TypedView::Preset(_) | core_bus::TypedView::OtherPresets(_) | core_bus::TypedView::StationNet(_) | core_bus::TypedView::StationDiag(_) | core_bus::TypedView::Hub(_) | core_bus::TypedView::Doing(_) | core_bus::TypedView::Downloads(_) | core_bus::TypedView::ConnectFlow(_) | core_bus::TypedView::ProfileFlow(_) | core_bus::TypedView::SlackTokens(_) | core_bus::TypedView::AgentEnvForm(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) | core_bus::TypedView::Notices(_) | core_bus::TypedView::Archive(_) | core_bus::TypedView::Changelog(_) | core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultItems(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::Drive(_) | core_bus::TypedView::Handover(_) | core_bus::TypedView::StationPart(_) | core_bus::TypedView::Station(_) => (view_mark(), None)
         core_bus::TypedView::Search(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::ChatSearch(snap) => (bus_json_sized(snap.head, n), None)
         // (a chat's letters: each read into JSON only as it shows, sfbase's LetterChat::letter_at)
