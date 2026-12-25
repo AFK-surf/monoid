@@ -1,4 +1,5 @@
 import "codec"
+import "collections"
 import "hostapi"
 import "sf"
 import "signals"
@@ -39,25 +40,107 @@ pub fn is_test_channel() -> Bool {
 }
 
 ///|
-/// Platform- and channel-adaptive primary action (i18n key, args, destination URL) for the monoid migration dialog.
-pub fn monoid_hint_target(platform : Int, test_channel : Bool, update_feed : String) -> (String, Array[(String, String)], String) {
+/// Where monoid is had for this platform and channel: its installer, on the web its app, else its site.
+pub fn monoid_get_url(platform : Int, test_channel : Bool, update_feed : String) -> String {
   let suffix = if test_channel { "-beta" } else { "" }
-  let app_name = if test_channel { "monoid.zone" } else { "monoid" }
-  match platform {
-    4 => {
-      let host = if test_channel { "app.monoid.zone" } else { "app.monoid.build" }
-      ("web-main.monoidHint.actionOpenWeb", [("host", host)], "https://" + host)
+  let site = if test_channel { "monoid.zone" } else { "monoid.build" }
+  let file = match platform {
+    4 => return "https://app." + site
+    0 => "mac"
+    2 => "android"
+    3 => if update_feed == "win-arm64" { "win-arm64" } else { "win" }
+    _ => return "https://" + site + "/"
+  }
+  "https://app.monoid.build/releases/latest/" + file + suffix
+}
+
+///|
+/// The links monoid's apps take on this platform (this channel's app first, then the other), which only bring the app
+/// forward: they carry nothing. None on iOS and Linux, whose monoid takes no link of its own that says whether it is
+/// there, nor on the web, whose monoid is a page.
+pub fn monoid_app_links(platform : Int, test_channel : Bool) -> Array[String] {
+  let (released, beta) = match platform {
+    0 | 3 => ("monoid", "monoid-beta")
+    2 => ("build.monoid.android", "build.monoid.android.beta")
+    _ => return []
+  }
+  let first = if test_channel { beta } else { released }
+  [first + "://back", (if test_channel { released } else { beta }) + "://back"]
+}
+
+///|
+/// To monoid: its app where it is on this device, else where it is had (`monoid_get_url`). Pressed again while the system
+/// may still say of the way it was given, nothing more is opened.
+pub fn monoid_open(open? : (String) -> Bool) -> Unit {
+  if hostapi::now() < monoid_ways.v.until {
+    return
+  }
+  let ways = monoid_app_links(ui::platform(), is_test_channel())
+  ways.push(monoid_get_url(ui::platform(), is_test_channel(), ui::env("STILLFAIL_UPDATE_FEED")))
+  monoid_open_first(ways, match open { Some(f) => f, None => ui::open_url })
+}
+
+///|
+/// The ways to monoid not tried yet, and till when (`hostapi::now`) a link's failure is taken for the last one tried.
+struct MonoidWays {
+  left : Array[String]
+  until : Double
+}
+
+///|
+/// No way to monoid waited for.
+fn monoid_ways_none() -> MonoidWays {
+  MonoidWays::{ left: [], until: 0.0 }
+}
+
+///|
+/// How long a way to monoid has to fail in. Android names no link when one fails, so a failure after this is another's.
+let monoid_way_ms : Double = 5000.0
+
+///|
+/// The first of `ways` the system takes. macOS and Windows say at once that nothing takes a link; Android says it after
+/// (`url_failed`), so what is left is kept for `monoid_open_next`.
+fn monoid_open_first(ways : Array[String], open : (String) -> Bool) -> Unit {
+  monoid_ways.v = monoid_ways_none()
+  for i, url in ways {
+    if open(url) {
+      // (after `open`: the host forgets the ways at every link it is given, monoid_ways_watch)
+      if ui::platform() == 2 {
+        monoid_ways.v = MonoidWays::{ left: collections::arr_drop(ways, i + 1), until: hostapi::now() + monoid_way_ms }
+      }
+      return
     }
-    0 => ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/mac" + suffix)
-    2 => ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/android" + suffix)
-    3 => {
-      let win_feed = if update_feed == "win-arm64" { "win-arm64" } else { "win" }
-      ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/" + win_feed + suffix)
-    }
-    _ => {
-      let host = if test_channel { "monoid.zone" } else { "monoid.build" }
-      ("web-main.monoidHint.actionSite", [("host", host)], "https://" + host + "/")
-    }
+  }
+  toast_later(sf::t("android-misc.link.cantOpen"))
+}
+
+///|
+/// A link failed (Android's `url_failed`): where it was monoid's app's, the next way there is taken. Whether it was.
+fn monoid_open_next() -> Bool {
+  let ways = monoid_ways.v
+  monoid_ways.v = monoid_ways_none()
+  if ways.left.is_empty() || hostapi::now() >= ways.until {
+    return false
+  }
+  monoid_open_first(ways.left, ui::open_url)
+  true
+}
+
+///|
+/// Said once a run, as its first window's tree is made: any link or tab given to the host forgets the ways to monoid
+/// before it, so its failure is its own. At the host, so no place that opens a link has to know.
+pub fn monoid_ways_watch() -> Unit {
+  monoid_ways.v = monoid_ways_none()
+  let h = hostapi::host()
+  let open_url = h.open_url
+  h.open_url = fn(url) {
+    monoid_ways.v = monoid_ways_none()
+    open_url(url)
+  }
+  let open_tab = h.open_tab
+  h.open_tab = fn(url) {
+    monoid_ways.v = monoid_ways_none()
+    open_tab(url)
   }
 }
 
@@ -69,7 +152,7 @@ pub fn beta_download_target(platform : Int, update_feed : String) -> String {
   if platform == 1 {
     return "itms-beta://"
   }
-  monoid_hint_target(platform, true, update_feed).2
+  monoid_get_url(platform, true, update_feed)
 }
 
 ///|
