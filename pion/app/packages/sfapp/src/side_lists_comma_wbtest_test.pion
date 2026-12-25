@@ -162,8 +162,10 @@ test "side lists in Comma's look: 收件箱's, the chats', the files' and the se
   sl_clean(t, "files", sl_audit(t))
   // the settings' (one line each)
   sl_press(t, "设置")
-  sl_rows_at(t, "settings", ["林", "星火工作室"], 40.0, 200.0, one, sides=true)
-  sl_rows_at(t, "settings", ["Station", "连接", "Profile"], 40.0, 200.0, one, sides=true)
+  sl_rows_at(t, "settings", ["通用", "外观", "通知"], 40.0, 200.0, one, sides=true)
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  sl_rows_at(t, "settings", ["星火工作室", "成员"], 40.0, 200.0, one, sides=true)
   sl_clean(t, "settings", sl_audit(t))
   sl_press(t, "对话")
   // ⌘K's lines to choose (one line each: what can be done, with nothing typed), in its panel

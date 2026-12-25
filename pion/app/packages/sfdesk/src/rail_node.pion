@@ -865,6 +865,25 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
   } else {
     Option::None
   }
+  // (Station, 连接 and Profile are the settings' own rows moved here: marked while the settings are open, as their rows
+  // were, and what says so is read only then, never as the app opens. Shut, the mark is hidden and its nodes stay: going
+  // back to them makes nothing)
+  let place_marked = signals::signal(false)
+  let marks_place = place == "stations" || place == "connects" || place == "profiles"
+  if marks_place {
+    item.reacts(fn() {
+      if !side_stays() { return Option::None }
+      Some(match ws() {
+        Some(w) => sfpages::settings_place_marked(src, w, place)
+        Option::None => false
+      })
+    }, fn(m) {
+      match m {
+        Some(marked) => place_marked.set(marked)
+        Option::None => ()
+      }
+    })
+  }
   let dot = fn() {
     match place {
       "attention" =>
@@ -879,6 +898,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
         Some(w) => sfpages::remote_agent_lit(src, w.id)
         Option::None => false
       }
+      "stations" | "connects" | "profiles" => place_marked.get()
       _ => false
     }
   }
@@ -931,7 +951,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
             sf::count_badge_node(slot, tone=rail_bell_dot_tone(t), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
           }, loc="src/sfdesk/rail_node.pion@stillfail")
         }, under?=under, glass?=glass)
-        Option::None => rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?=under, glass?=glass)
+        Option::None => rail_hung_node(m, at, fn() { if marks_place && !side_stays() { 0.0 } else { 1.0 } }, rail_dot_node, under?=under, glass?=glass)
       }
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     if place == "attention" {

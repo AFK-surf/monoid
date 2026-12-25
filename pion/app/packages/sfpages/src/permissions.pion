@@ -8,8 +8,8 @@ import "ui"
 import "view"
 
 // Settings pages the wide frame has as the web's has them (still.fail web/src/pages/Permissions.tsx, Archiving.tsx;
-// archiving.ts): what the system lets still.fail do here, and 归档: whether a done chat suggests archiving it, then
-// each station's own archiving, a page of its own each. The phone's settings say these elsewhere (the station's page).
+// archiving.ts): what the system lets still.fail do here, and 归档: each station's own archiving (whether a done
+// chat suggests archiving it is this device's: 通用's), a page of its own each. The phone's settings say these elsewhere (the station's page).
 // 通知 is notifications.mbt's.
 
 // ---------------------------------------------------------------------------
@@ -305,62 +305,37 @@ fn permission_row_node(parent : view::View, icon : String, name : () -> String, 
 
 ///|
 /// 归档 (ArchivingPage, ArchivingScreen) made once as nodes in node `v`, laid out by the `width` its frame gives it:
-/// whether a done chat suggests archiving it (its choice and what the one chosen means), then each station's own
-/// archiving, a row each (in their bones while they are read the first time, its core quiet for them), what that is
-/// for; all followed as the core says it. `here`: who and where, as that changes; `stint`: the page's time on top, what
-/// a station's picture is asked for on.
+/// each station's own archiving, a row each (in their bones while they are read the first time, its core quiet for
+/// them), what that is for; all followed as the core says it. `here`: who and where, as that changes; `stint`: the
+/// page's time on top, what a station's picture is asked for on.
 pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   // (what it says of itself to a frame's bar that names it: page_node's)
   let told = said
-  let hints = ["off", "done"]
-  // (`reviewed`, the archive review's, which a device from before kept: gone with it, as `done`)
-  let hint_now = fn() {
-    match settings::pref(core, "archiveHint") {
-      "off" => "off"
-      _ => "done"
-    }
-  }
   let read = fn() { settings::stations_of(core, here()).value }
-  sf::page_node(v, fn() { sf::t("web-pages.archiving.title") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["hint", "auto"] }, fn(b, key) {
-    match key {
-      "hint" =>
-      sf::section_node(b, fn() { sf::t("web-pages.appearance.archive.title") }, about=fn() { sf::t("web-pages.appearance.archive.description") }, fn(sec) {
-        sf::page_choice_node(sec, fn() {
-          collections::arr_map(hints, fn(h) { sf::t("web-pages.appearance.archive." + h) })
-        }, fn() { collections::arr_search(hints, hint_now()).unwrap_or(1) }, fn(i) {
-          // (the one set chosen again: nothing said)
-          let at = collections::arr_search(hints, signals::untracked(hint_now)).unwrap_or(1)
-          if i != at && i >= 0 && i < hints.length() {
-            settings::set_pref(core, "archiveHint", if hints[i] == "done" { "" } else { hints[i] })
-          }
-        }, loc="src/sfpages/permissions.pion@stillfail")
-        sf::page_note_node(sec, fn() { sf::t("web-pages.appearance.archive." + hint_now() + "Hint") }, loc="src/sfpages/permissions.pion@stillfail")
+  sf::page_node(v, fn() { sf::t("web-pages.archiving.title") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["auto"] }, fn(b, _key) {
+    sf::section_node(b, fn() { sf::t("web-pages.archiving.auto.title") }, about=fn() { sf::t("web-pages.archiving.auto.description") }, fn(sec) {
+      sec.pick(fn() { read() is Option::None }, fn(p, reading) {
+        if reading {
+          sf::waiting_node(p, fn(s) {
+            archiving_rows_node(s, core.quiet(), stint, fn() {
+              collections::arr_mapi([5, 3], fn(i, n) {
+                codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(pairs) }))
+              })
+            }, fn(_) { (true, Some(core_bus::TypedArchivingView::{ days: 0.0, slack_days: 0.0, can_edit: false, mode: "", days_offered: [].take_imm(), slack_days_offered: [].take_imm(), days_offered_text: [].take_imm(), slack_days_offered_text: [].take_imm(), line_text: sf::sample_words(12), modes: [].take_imm(), mode_note: "" })) })
+          }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/permissions.pion@stillfail")
+        } else {
+          archiving_rows_node(p, core, stint, fn() {
+            match read() {
+              Some(codec::Json::Array(a)) => a
+              _ => []
+            }
+          }, fn(station) {
+            let part = settings::station_part(core, here(), station, "archiving")
+            (part is Some(_), sfbase::station_part_archiving_of(part))
+          })
+        }
       }, loc="src/sfpages/permissions.pion@stillfail")
-      _ =>
-      sf::section_node(b, fn() { sf::t("web-pages.archiving.auto.title") }, about=fn() { sf::t("web-pages.archiving.auto.description") }, fn(sec) {
-        sec.pick(fn() { read() is Option::None }, fn(p, reading) {
-          if reading {
-            sf::waiting_node(p, fn(s) {
-              archiving_rows_node(s, core.quiet(), stint, fn() {
-                collections::arr_mapi([5, 3], fn(i, n) {
-                  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(pairs) }))
-                })
-              }, fn(_) { (true, Some(core_bus::TypedArchivingView::{ days: 0.0, slack_days: 0.0, can_edit: false, mode: "", days_offered: [].take_imm(), slack_days_offered: [].take_imm(), days_offered_text: [].take_imm(), slack_days_offered_text: [].take_imm(), line_text: sf::sample_words(12), modes: [].take_imm(), mode_note: "" })) })
-            }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/permissions.pion@stillfail")
-          } else {
-            archiving_rows_node(p, core, stint, fn() {
-              match read() {
-                Some(codec::Json::Array(a)) => a
-                _ => []
-              }
-            }, fn(station) {
-              let part = settings::station_part(core, here(), station, "archiving")
-              (part is Some(_), sfbase::station_part_archiving_of(part))
-            })
-          }
-        }, loc="src/sfpages/permissions.pion@stillfail")
-      }, loc="src/sfpages/permissions.pion@stillfail")
-    }
+    }, loc="src/sfpages/permissions.pion@stillfail")
   })
 }
 

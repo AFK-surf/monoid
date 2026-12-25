@@ -10,18 +10,18 @@ import "view"
 
 // The workspace's page, one in every frame and the same on every width (the user, 2026-10-26: 「设置感觉很乱」; it was
 // the web's desktop page wide and the narrow app's page narrow, two pages): who the viewer is there and how many it
-// holds; its name and its mark, renamed and picked by its managers; its people in one list (those in it, those added
-// who have not signed in, the invitations out), each pressed by a manager for what can be done about them (their role
-// by the owner, moving them out: a panel, popover or sheet as the presenters say); 添加成员 at the title's end; its
-// 中继 a row, its relays and the ways to its stations in a panel it opens (2026-10-29 the user: 不要平铺这么多
-// 设置); leaving or deleting it in red at its foot, asked first. Its rows a list card's on either width (group_node; its
-// people a block each, a piece of their card: card_piece_node), laid out by the page's width; made once as nodes of the
-// window's tree (page_node).
+// holds; its name and its mark, renamed and picked by its managers; what is on for everyone in it; its 中继 a row, its relays and the ways to its stations in a panel it opens (2026-10-29 the user: 不要平铺这么多
+// 设置); leaving or deleting it in red at its foot, asked first. Its people have a page of their own, 成员
+// (members_node), found by its name: those in it, then those still to come (added and not signed in, the invitations
+// out), each pressed by a manager for what can be done about them (their role by the owner, moving them out: a panel,
+// popover or sheet as the presenters say), 添加成员 at its title's end. Their rows a list card's on either width
+// (group_node; the people a block each, a piece of their card: card_piece_node), laid out by the page's width; made
+// once as nodes of the window's tree (page_node).
 
 ///|
 /// The workspace's page (WorkspaceSettings, WorkspaceScreen) made once as nodes (page_node, laid out by the `width` its
 /// frame gives it, narrow where none is given) in node `v`: titled by its name, who the viewer is there and how many it
-/// holds under that, adding people at its title's end (its managers'), then its blocks (workspace_block_node), each as
+/// holds under that, then its blocks (workspace_block_node), each as
 /// the core says it now; while it is read the first time, its blocks in their bones (waiting_node: a made-up
 /// workspace's, the core asked nothing for it), what could not be read said over them. `here`: who and where, as that
 /// changes; `stint`: the page's time on top (a person's picture, a mark's, asked for on it); a failure's why in `tips`.
@@ -36,8 +36,6 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
   let ways = fn() { (core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(settings::text(view(), "id")))]; collections::ordered_map_from_array(pairs) })).get().value }
   // (every shell already subscribes to the workspace's `lock`; only shows the switch card while a legacy still.fail origin is active)
   let lock = fn() { (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
-  // (its people each by who they are, and where each is among them: one computed for every row's block)
-  let people = ws_people_at(view, manager)
   sf::page_node(v, fn() {
     sf::t("android-settings.workspace.title")
   }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() {
@@ -49,7 +47,7 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
         // (an org's workspace: its L4ES and provision keys the org's console's, its Monoid Garden a row of its own;
         // leaving it a guest's alone, deleting it the org's: no block where neither is left)
         let org = ws_org(w)
-        ws_block_keys(people().0, manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(w, here().sub) == "guest")
+        ws_block_keys(manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(w, here().sub) == "guest")
       }
     }
   }, fn(b, key) {
@@ -57,9 +55,8 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
       // (read the first time: a made-up workspace's blocks, in their bones)
       sf::waiting_node(b, fn(s) {
         let sample = Some(workspace_sample())
-        let sample_people = ws_people_at(fn() { sample }, fn() { false })
-        for k in ws_block_keys(signals::untracked(sample_people).0, false) {
-          s.box(fn(k_b) { workspace_block_node(k_b, core.quiet(), here, fn() { sample }, fn() { Option::None }, fn() { Option::None }, sample_people, stint, tips, k) }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+        for k in ws_block_keys(false) {
+          s.box(fn(k_b) { workspace_block_node(k_b, core.quiet(), here, fn() { sample }, fn() { Option::None }, fn() { Option::None }, stint, tips, k) }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
         }
       }, error=fn() {
         match topic().error {
@@ -68,16 +65,16 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
         }
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     } else {
-      workspace_block_node(b, core, here, view, lock, ways, people, stint, tips, key)
+      workspace_block_node(b, core, here, view, lock, ways, stint, tips, key)
     }
   })
 }
 
 ///|
 /// A block of the workspace's page by its `key`, as its view (`view`) says it now: its name and its mark ("name",
-/// renamed and picked by its managers), its people ("people"), how its members' devices reach its stations ("ways"),
+/// renamed and picked by its managers), what is on for everyone in it ("agy"), how its members' devices reach its stations ("ways"),
 /// switching a legacy still.fail workspace to monoid ("switch-monoid"), leaving or deleting it ("leave").
-fn workspace_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ways : () -> Option[codec::Json], people : () -> (Array[(String, codec::Json)], collections::OrderedMap[String, Int]), stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
+fn workspace_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ways : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
   let role = fn() { settings::text(view(), "role") }
   let manager = fn() { role() == "owner" || role() == "admin" }
   let ws = fn() { settings::text(view(), "id") }
@@ -138,45 +135,6 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
     // the signed-in person's own Git commit identity for this workspace only (hidden for read-only viewers)
     // the signed-in person's own Git commit identity for this workspace only (hidden for read-only viewers)
     "gitIdentity" => workspace_git_identity_node(b, core, ws, ways, editable=fn() { role() != "viewer" })
-    // its people: its heading, then each of them a block, a piece of their list card each (a block is a row)
-    // its people: its heading, then each of them a block, a piece of their list card each (a block is a row)
-    "people" =>
-    sf::section_heading_with_ends_node(b, fn() { sf::t("android-settings.members.title") }, note=fn() {
-      let n = settings::items(view(), "members").length().to_string()
-      let waiting = if manager() { settings::items(view(), "added").length() + settings::items(view(), "invitations").length() } else { 0 }
-      if waiting > 0 {
-        sf::t("android-settings.members.waiting", args=[("n", n), ("waiting", waiting.to_string())])
-      } else {
-        sf::t("android-settings.members.count", args=[("n", n)])
-      }
-    }, fn(e) {
-      // (an org's workspace: its people are the org's to add, a guest alone where its org lets guests in: ws_org_allows)
-      e.show(fn() { manager() && (!ws_org(view()) || ws_org_allows(view(), "allow_guests")) }, fn(s) {
-        sf::button_opens_node(s, fn() { sf::t("web-pages.settings.members.add") }, fn(k) {
-          settings::open_add_people(core, signals::untracked(here), signals::untracked(view), from=.Node(k))
-        }, icon="user-plus", loc="src/sfpages/workspace_page.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/workspace_page.pion@stillfail")
-    }, loc="src/sfpages/workspace_page.pion@stillfail")
-    k if k.starts_with("p/") => {
-      let who = utf16::exact_view(k, start=2)
-      // (where they stand among them and what they are: as last, once gone, while their block goes)
-      let last : signals::Ref[Option[(sf::CardPiece, codec::Json)]] = signals::ref_new(Option::None)
-      let now = fn() {
-        let (all, at) = people()
-        match collections::ordered_map_get_mapkey(at, who) {
-          Some(i) => last.v = Some((sf::card_piece_of(i, all.length()), all[i].1))
-          Option::None => ()
-        }
-        last.v
-      }
-      guard signals::untracked(now) is Some(_) else { return }
-      // (as tall as its block, its piece of the card in it as tall: card_piece_node)
-      b.grow(.Is(1.0), loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
-      sf::card_piece_node(b, fn() { collections::opt_map(now(), fn(n) { n.0 }).unwrap_or(sf::CardPiece::CardWhole) }, wide_group=true, fn(card) {
-        ws_people_row_node(card, core, here, view, lock, ws, who, fn() { collections::opt_map(now(), fn(n) { n.1 }) }, stint, tips)
-      }, loc="src/sfpages/workspace_page.pion@stillfail")
-    }
     // workspace-wide automatic assignment allowlist: one row; pressed, its stations in a panel (ws_auto_chats_panel),
     // which subscribes to `stations` only while open so cold workspace open reads nothing extra
     // workspace-wide automatic assignment allowlist: one row; pressed, its stations in a panel (ws_auto_chats_panel),
@@ -245,6 +203,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_page.pion@stillfail")
+    "agy" => workspace_agy_node(b, core, ws)
     "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
     // leaving or deleting it, in red at the foot, asked first
@@ -274,9 +233,9 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
 }
 
 ///|
-/// The workspace's blocks (`people`: its people each by who they are, ws_people's; `ways`: its 中继 row shown): its
-/// name, its people's heading and each of them ("p/<who>"), its 中继, switching to monoid where legacy, leaving it.
-fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false, garden : Bool = false, leave : Bool = true) -> Array[String] {
+/// The workspace's blocks (`ways`: its 中继 row shown): its name, switching to monoid where legacy, what is on for
+/// everyone in it, its 中继, leaving it.
+fn ws_block_keys(ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false, garden : Bool = false, leave : Bool = true) -> Array[String] {
   let auto_chats = match auto_chats { Some(v) => v, None => false }
   let switch_monoid = match switch_monoid { Some(v) => v, None => false }
   let git_identity = match git_identity { Some(v) => v, None => true }
@@ -290,16 +249,13 @@ fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats?
   }
   if l4es { out.push("l4es") }
   if garden { out.push("garden") }
-  out.push("people")
-  for p in people {
-    out.push("p/" + p.0)
-  }
   if auto_chats {
     out.push("autoChats")
   }
   if ways {
     out.push("ways")
   }
+  out.push("agy")
   if leave {
     out.push("leave")
   }
@@ -368,21 +324,6 @@ pub fn switch_monoid_dialog(core : settings::Core, ws : String, ws_name : String
   sf::confirm(sf::t("web-pages.security.switchMonoidTitle"), sf::t("web-pages.security.switchMonoidConfirmBody"), sf::t("web-pages.security.switchMonoidAction"), facts=[(sf::t("common.confirmFact.workspace"), ws_name), (sf::t("common.confirmFact.fromOrigin"), from_origin), (sf::t("common.confirmFact.toOrigin"), "app.monoid.build")], fn() {
     settings::lock_call(core, ws, "switchToMonoid", sf::t("web-pages.security.switchMonoidAction"), [], done=sf::t("web-pages.security.switchMonoidDone"))
   })
-}
-
-///|
-/// The workspace's people as its view (`view`) says them now (ws_people's, `manager` read as it is now), each by who
-/// they are, and where each is among them: one computed for what each of their blocks reads.
-fn ws_people_at(view : () -> Option[codec::Json], manager : () -> Bool) -> () -> (Array[(String, codec::Json)], collections::OrderedMap[String, Int]) {
-  let c = signals::computed(fn(_) {
-    let all = ws_people(view(), manager())
-    let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-    for i, p in all {
-      at.set(p.0, i)
-    }
-    (all, at)
-  }, loc="src/sfpages/workspace_page.pion@stillfail")
-  fn() { c.get() }
 }
 
 ///|
@@ -593,7 +534,7 @@ fn ws_gone(core : settings::Core, ws : String, what : String, call : String, par
 }
 
 ///|
-/// A workspace made up, for what its page shows while it is read (workspace_block_node in its bones): its name, five
+/// A workspace made up, for what its pages show while it is read (workspace_block_node and members_node in their bones): its name, five
 /// people.
 fn workspace_sample() -> codec::Json {
   codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(4))), ("role", codec::Json::String("owner")), ("members", codec::Json::Array(collections::arr_mapi([4, 3, 5, 3, 4], fn(i, n) {
@@ -931,3 +872,76 @@ fn ws_way_label_node(parent : view::View, words : () -> String) -> Unit {
 
 ///|
 // moved to 00_init_order.pion: ws_more_icon
+
+///|
+/// The workspace's people (成员) on a page of their own, made once as nodes (page_node) in node `v`: 添加成员 at its
+/// title's end (its managers'), those in it, then those still to come (its managers' to see: added and not signed in,
+/// invited), each part under how many it has; while the workspace is read the first time, a made-up one's in their
+/// bones. `here`, `stint`, `tips`: workspace_node's.
+pub fn members_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let topic = fn() { settings::workspace_view(core, here()) }
+  let view = fn() { topic().value }
+  let manager = fn() {
+    let role = settings::text(view(), "role")
+    role == "owner" || role == "admin"
+  }
+  let lock = fn() { (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let ws = fn() { settings::text(view(), "id") }
+  // (one computed for what each of their blocks reads)
+  let parts = signals::computed(fn(_) {
+    let all = ws_people(view(), manager())
+    (collections::arr_filter(all, fn(p) { p.0.starts_with("m/") }), collections::arr_filter(all, fn(p) { !p.0.starts_with("m/") }))
+  }, loc="src/sfpages/workspace_page.pion@stillfail")
+  let part = fn(inside : Bool) { let (joined, coming) = parts.get(); if inside { joined } else { coming } }
+  sf::page_node(v, fn() { sf::t("android-settings.members.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=fn(a) {
+    a.show(fn() { manager() && (!ws_org(view()) || ws_org_allows(view(), "allow_guests")) }, fn(s) {
+      sf::button_opens_node(s, fn() { sf::t("web-pages.settings.members.add") }, fn(k) {
+        settings::open_add_people(core, signals::untracked(here), signals::untracked(view), from=.Node(k))
+      }, icon="user-plus", loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
+  }, fn() {
+    if view() is Option::None { return ["waiting"] }
+    let out : Array[String] = []
+    for inside in [true, false] {
+      let some = part(inside)
+      if some.is_empty() { continue }
+      out.push(if inside { "h/in" } else { "h/wait" })
+      for p in some { out.push("p/" + p.0) }
+    }
+    out
+  }, fn(b, key) {
+    if key == "waiting" {
+      sf::waiting_node(b, fn(s) {
+        let people = ws_people(Some(workspace_sample()), false)
+        for i, p in people {
+          let (who, person) = p
+          sf::card_piece_node(s, fn() { sf::card_piece_of(i, people.length()) }, wide_group=true, fn(card) {
+            ws_people_row_node(card, core.quiet(), here, fn() { Option::None }, fn() { Option::None }, fn() { "" }, who, fn() { Some(person) }, stint, tips)
+          }, loc="src/sfpages/workspace_page.pion@stillfail")
+        }
+      }, error=fn() {
+        match topic().error {
+          Some(e) => settings::error_text(e)
+          Option::None => ""
+        }
+      }, loc="src/sfpages/workspace_page.pion@stillfail")
+      return
+    }
+    if key.starts_with("h/") {
+      let inside = key == "h/in"
+      sf::section_heading_with_ends_node(b, fn() { sf::t(if inside { "web-pages.settings.members.in" } else { "web-pages.settings.members.pending" }, args=[("n", part(inside).length().to_string())]) }, note=fn() { "" }, fn(_) { () }, loc="src/sfpages/workspace_page.pion@stillfail")
+      return
+    }
+    let who = utf16::exact_view(key, start=2)
+    let last : signals::Ref[Option[(sf::CardPiece, codec::Json)]] = signals::ref_new(Option::None)
+    let now = fn() {
+      let all = part(who.starts_with("m/"))
+      for i, p in all { if p.0 == who { last.v = Some((sf::card_piece_of(i, all.length()), p.1)) } }
+      last.v
+    }
+    b.grow(.Is(1.0), loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+    sf::card_piece_node(b, fn() { collections::opt_map(now(), fn(n) { n.0 }).unwrap_or(sf::CardPiece::CardWhole) }, wide_group=true, fn(card) {
+      ws_people_row_node(card, core, here, view, lock, ws, who, fn() { collections::opt_map(now(), fn(n) { n.1 }) }, stint, tips)
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
+  })
+}

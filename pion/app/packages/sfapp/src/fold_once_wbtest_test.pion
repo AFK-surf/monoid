@@ -535,7 +535,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                 match sidebar_word_sample(t, "返回会话") {
                   Some(rest_back) => {
 
-                    match sidebar_word_sample(t, "星火工作室") {
+                    match sidebar_word_sample(t, "外观") {
                       Some(rest_set) => {
 
                         let near_back = (rest_back.0 .0, rest_back.0 .1)
@@ -549,7 +549,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                             Some(cur) => assert_sidebar_pinned(tag, "settings-collapse-back", step, rest_back, cur)
                             Option::None => { if !(step > 16.0) { panic("assertion failed at fold_once_wbtest.mbt:526: \{tag}: settings back missing at t=\{dmath::format_double_shortest(step)}") } }
                           }
-                          match sidebar_word_sample(t, "星火工作室", near=near_set) {
+                          match sidebar_word_sample(t, "外观", near=near_set) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-collapse-row", step, rest_set, cur)
                             Option::None => { if !(step > 16.0) { panic("assertion failed at fold_once_wbtest.mbt:530: \{tag}: settings row missing at t=\{dmath::format_double_shortest(step)}") } }
                           }
@@ -564,7 +564,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                             Some(cur) => assert_sidebar_pinned(tag, "settings-expand-back", step, rest_back, cur)
                             Option::None => { if !(step < 160.0) { panic("assertion failed at fold_once_wbtest.mbt:541: \{tag}: settings back missing at expand t=\{dmath::format_double_shortest(step)}") } }
                           }
-                          match sidebar_word_sample(t, "星火工作室", near=near_set) {
+                          match sidebar_word_sample(t, "外观", near=near_set) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-expand-row", step, rest_set, cur)
                             Option::None => { if !(step < 160.0) { panic("assertion failed at fold_once_wbtest.mbt:545: \{tag}: settings row missing at expand t=\{dmath::format_double_shortest(step)}") } }
                           }
@@ -572,7 +572,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                         t.run_for(ui::move_most_ms)
                       }
                       _ => {
-                        panic("abort: fail at fold_once_wbtest.mbt:515: \{tag}: missing 星火工作室 in settings; words=\{repr_array(collections::arr_map(t.words(), fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}")
+                        panic("abort: fail at fold_once_wbtest.mbt:515: \{tag}: missing 外观 in settings; words=\{repr_array(collections::arr_map(t.words(), fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}")
                       }
                     }
                   }

@@ -9,7 +9,7 @@ import "view"
 
 // The field a list is looked through by, at its top (the settings' list, the archive's page and its sidebar, the chats'
 // search come up from its list) as one part: a round ground as tall as the theme's band, the search mark, the field,
-// and while it holds words the clear key at its end, inside the ground, as round as it, its cross as far in as the mark.
+// and while it holds words the clear key at its end, a filled dot as far in as the mark.
 
 ///|
 enum SearchInputKind {
@@ -18,8 +18,41 @@ enum SearchInputKind {
 }
 
 ///|
-/// How far a list-top field's clear key stands in from the field's top, bottom and end in Comma's look.
-let search_clear_inset : Double = 4.0
+/// The side of a search field's clear key's dot, and of the cross on it.
+let search_clear_dot : Double = 16.0
+
+///|
+let search_clear_cross : Double = 10.0
+
+///|
+/// A search field's clear key in `parent`, named `label`: a filled dot, a cross on it in the page's ground, so it reads
+/// as what empties the field and never as what closes the search. Pressed anywhere in `w` by `h`, the field's end.
+fn search_clear_node(parent : view::View, label : () -> String, clear : () -> Unit, w~ : Double, h~ : Double, loc~ : String = "") -> view::View {
+  action_box_node(parent, label, fn(_) { clear() }, fn(k) {
+    k
+    .row(.Is(true), loc="src/controls/search_input_node.pion@ui")
+    .width(.Is(Some(w)), loc="src/controls/search_input_node.pion@ui")
+    .height(.Is(Some(h)), loc="src/controls/search_input_node.pion@ui")
+    .shrink(.Is(0.0), loc="src/controls/search_input_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/search_input_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/search_input_node.pion@ui")
+    .radius(.Is(h / 2.0), loc="src/controls/search_input_node.pion@ui")
+    |> ignore
+    k.box(fn(dot) {
+      dot
+      .row(.Is(true), loc="src/controls/search_input_node.pion@ui")
+      .width(.Is(Some(search_clear_dot)), loc="src/controls/search_input_node.pion@ui")
+      .height(.Is(Some(search_clear_dot)), loc="src/controls/search_input_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/search_input_node.pion@ui")
+      .lies_along(.Is(.Middle), loc="src/controls/search_input_node.pion@ui")
+      .radius(.Is(search_clear_dot / 2.0), loc="src/controls/search_input_node.pion@ui")
+      .ground(.By(fn() { if hovered_in_node(k) { theme().p.muted } else { theme().p.subtle } }), loc="src/controls/search_input_node.pion@ui")
+      |> ignore
+      icon_node(dot, "close", search_clear_cross, .By(fn() { theme().p.bg }), loc="src/controls/search_input_node.pion@ui") |> ignore
+    }, loc="src/controls/search_input_node.pion@ui")
+    |> ignore
+  }, loc=loc)
+}
 
 ///|
 /// Shared body for list-top (`search_input_node`) and panel (`panel_search_input_node`) search fields.
@@ -82,18 +115,12 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
     made.v = Some(typed)
     match kind {
       .ListTop(at) => {
-        // (its end the clear key's while it holds words: a capsule as tall as the ground at the ground's very end, so
-        // the two round ends are one (a circle moved in by less than its own corner stands off the end's curve), wide
-        // enough that its cross stands as far in from the end as the search mark from the start; in Comma's look a square
-        // inside the field's rim instead)
+        // (its end the clear key's while it holds words: as tall as the ground at the ground's very end, wide enough
+        // that its dot stands as far in from the end as the search mark from the start)
         style_node(g, fn() {
           let l = theme().chat_list
           let pad = band_pad_in(at)
-          // (made again as the look is told: search_field_ground)
-          let comma = comma_look()
-          // (in Comma's look the field is a rounded rect in its rim, not a capsule: its clear key a square inside it,
-          // as far in from its top, bottom and end alike (search_clear_inset))
-          let end_room = if held() { room_of(if comma { search_clear_inset } else { 0.0 }) } else { room_of(pad) }
+          let end_room = if held() { room_of(0.0) } else { room_of(pad) }
           search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
         search_field_rim(g)
@@ -111,19 +138,9 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
             }
             typed.ask_focus() |> ignore
           }
-          if comma_look_set.untracked() {
-            // (Comma's look: a square key search_clear_inset in from the field's top, bottom and end, its corners the
-            // field's moved in as far (concentric), so its ground as it is pointed at stays inside the field's rim)
-            icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, clear, size=l.band_h - 2.0 * search_clear_inset, icon_size=dmin(14.0, l.band_icon - 2.0), radius=fn() { comma_control_corner - search_clear_inset }, loc="src/controls/search_input_node.pion@ui")
-            |> ignore
-          } else {
-            let side = dmax((l.band_h - l.band_icon) / 2.0, pad)
-            let up = (l.band_h - l.band_icon) / 2.0
-            icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, clear, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
-            .width(.Is(Some(l.band_icon + 2.0 * side)), loc="src/controls/search_input_node.pion@ui")
-            .padding(.Is((side, up, side, up)), loc="src/controls/search_input_node.pion@ui")
-            |> ignore
-          }
+          let side = dmax((l.band_h - search_clear_dot) / 2.0, pad)
+          search_clear_node(k, fn() { t("android-misc.drive.pick.filterClear") }, clear, w=search_clear_dot + 2.0 * side, h=l.band_h, loc="src/controls/search_input_node.pion@ui")
+          |> ignore
         }, loc="src/controls/search_input_node.pion@ui")
       }
       SearchInputKind::Panel => {
@@ -160,9 +177,9 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           }), loc="src/controls/search_input_node.pion@ui") |> ignore
         }
         g.show(along_row=true, held, fn(cl) {
-          // (concentric with the pill's right end: same inset from the right edge as from top and bottom)
-          cl.margin(view::Live::By(fn() { (0.0, 0.0, (menu_row_min - 20.0) / 2.0 - ui::Space::px(ui::Space::S3), 0.0) }), loc="src/controls/search_input_node.pion@ui") |> ignore
-          icon_button_node(cl, "close", fn() { t("web-pages.drive.pickClear") }, fn() {
+          // (at the pill's very end, as wide as it is tall: its dot as far in from the end as from top and bottom)
+          cl.margin(view::Live::By(fn() { (0.0, 0.0, -ui::Space::px(ui::Space::S3), 0.0) }), loc="src/controls/search_input_node.pion@ui") |> ignore
+          search_clear_node(cl, fn() { t("web-pages.drive.pickClear") }, fn() {
             field.set("")
             cleared()
             match edited {
@@ -173,7 +190,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
             if !(ui::pointing() is .Finger) && !(native_input() is .Finger) {
               typed.ask_focus() |> ignore
             }
-          }, size=20.0, icon_size=12.0, loc="src/controls/search_input_node.pion@ui")
+          }, w=menu_row_min, h=menu_row_min, loc="src/controls/search_input_node.pion@ui")
           |> ignore
         }, loc="src/controls/search_input_node.pion@ui")
       }
@@ -190,8 +207,8 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
 ///|
 /// A field to look through a list by in `parent`, standing where its list stands (`at`): its round ground (search_ground,
 /// a capsule as tall as the theme's band), the search mark and its words as far in from its ends as `at` has them
-/// (band_pad_in), and while it holds words the clear key at its end, a capsule as tall as the ground and its round end
-/// itself, its cross as far in from the end as the mark from the start: pressed, `field` emptied (`cleared` told) and
+/// (band_pad_in), and while it holds words the clear key at its end, a filled dot with a cross on it as far in from the
+/// end as the mark from the start, taking a press over the ground's whole height (search_clear_node): pressed, `field` emptied (`cleared` told) and
 /// the focus back in it.
 /// `placeholder_by`: what it says while empty (`shorter` ways where it has less room); `edited`: its words as the
 /// person changes them; `submitted`: its words at Enter or the keyboard's search key, once (none: Enter as the layer
@@ -212,7 +229,7 @@ pub fn search_input_node(parent : view::View, field : ui::Field, placeholder_by 
 
 ///|
 /// Compact search field inside a panel or sheet (`menu_row_min` tall capsule on `Tint`/`TintStrong`, 14pt search mark,
-/// reactive `placeholder_by`, concentric 20pt clear key, `panel_search_at_hand_node` auto-focus). Uses the `"Finder"`
+/// reactive `placeholder_by`, the clear key's dot at its end, `panel_search_at_hand_node` auto-focus). Uses the `"Finder"`
 /// key context (`"finder.down"` / `"finder.up"`) gated by `step_can`; Escape clears non-empty text (calling `edited("")`)
 /// and consumes the key, or bubbles to close the panel when already empty.
 

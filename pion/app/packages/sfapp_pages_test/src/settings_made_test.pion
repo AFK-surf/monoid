@@ -124,10 +124,16 @@ fn same_drawn(made : Array[String], old : Array[String], what : String) -> Unit 
 
 ///|
 test "the settings' list made once: its title, back, headings, rows and what they say are the tree's own nodes" {
-  let (_, _) = settings_home_tester(2)
-  let own = tree_words_drawn()
-  for w in ["设置", "外观", "通知", "关于", "密钥", "星火工作室", "林"] {
-    if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:120: not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
+  let (t, _) = settings_home_tester(2)
+  for case in [("", ["设置", "外观", "通知", "关于", "林"]), ("Workspace", ["设置", "密钥", "星火工作室"])] {
+    if case.0 != "" {
+      t.tap_text(case.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let own = tree_words_drawn()
+    for w in case.1 {
+      if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:120: not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
+    }
   }
 }
 
@@ -202,10 +208,12 @@ test "the settings' list made once: flung by a finger, it glides on as a list's 
 
 ///|
 test "the settings' list dragged on past its end by a finger, counted taller below than it is: held at its end as it really is while the finger is still on it, where it rests let go" {
-  // (a window whose list ends within the finger's 760: the list grouped under headings is taller than a phone's 844)
-  let (t, _) = settings_home_tester(2, h=1400.0)
-  // (a row on its first screen and on its last: 外观 below the first since a card's rows are their words 24 in, 2026-11-04)
-  let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "Station" }), fn(w) { w.2 }) }
+  // (the workspace's scope, the longer one: it ends within the finger's 760)
+  let (t, _) = settings_home_tester(2, h=844.0)
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  // (a row on its first screen and on its last)
+  let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "后台任务" }), fn(w) { w.2 }) }
   let before = at()
   // (from low on the screen, far past its end: its cards and their room as tall as the ladder makes them; 840 up, room
   // for a few more rows before its end is no longer passed (通用 among them on Android since its built-in browser))
@@ -233,13 +241,16 @@ test "the settings' list dragged on past its end by a finger, counted taller bel
 /// The settings' list dragged by a finger past its search block and back, at the system's size of words `scale`: what
 /// it holds moves as the finger does at every step, until it reaches its top.
 fn settings_list_follows_the_finger(scale : Double) -> Unit {
-  let (t, _) = settings_home_tester(2, h=844.0, scale=scale)
+  let (t, _) = settings_home_tester(2, h=700.0, scale=scale)
+  // (the workspace's scope, the longer one)
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
   let at = fn() {
     let found = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "Station" }), fn(w) { w.2 })
     if found.length() == 1 { found[0] } else { 0.0 / 0.0 }
   }
   let rest = at()
-  let mut finger = 700.0
+  let mut finger = 640.0
   let drag = fn(d : Double) {
     let was = at()
     t.advance(ui::drag_step_ms)
@@ -354,13 +365,13 @@ test "记忆 made once: its rows are the tree's own; a skill row opens its memor
 }
 
 ///|
-test "归档 made once: its choice, notes and stations drawn, with a finger and with keyboard and mouse, at the system's larger words" {
+test "归档 made once: its notes and stations drawn, with a finger and with keyboard and mouse, at the system's larger words" {
   for case in [(2, 1.0), (0, 1.0), (2, 1.5), (2, 2.0)] {
     let (platform, scale) = case
     let made = memories_tester(platform, scale=scale, mode="settings-archiving")
     if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Archiving)) { panic("assertion failed at settings_made_test.mbt:356: expected true") }
     if !(instances_sorted(made).length() > 0) { panic("assertion failed at settings_made_test.mbt:357: \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}") }
-    for w in ["Willow", sf::t("web-pages.appearance.archive.title"), sf::t("web-pages.archiving.auto.title")] {
+    for w in ["Willow", sf::t("web-pages.archiving.auto.title")] {
       if !(made.find(w) is Some(_)) { panic("assertion failed at settings_made_test.mbt:359: \{w} at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}") }
     }
   }
@@ -385,22 +396,13 @@ test "归档 made once, its stations read the first time: their rows in their bo
 }
 
 ///|
-test "归档 made once: its own nodes; its choice chosen, what the one chosen means said under it, the one set chosen again saying nothing" {
-  let calls : Array[String] = []
-  let t = memories_tester(2, mode="settings-archiving", calls=calls)
+test "归档 made once: its own nodes; whether a done chat suggests it is not here (this device's, in 通用)" {
+  let _ = memories_tester(2, mode="settings-archiving")
   let own = tree_words_drawn()
   for w in [sf::t("web-pages.archiving.title"), sf::t("web-pages.archiving.auto.title")] {
-    if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:388: not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
+    if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
   }
-  let sets = fn() { collections::arr_filter(calls, fn(n) { n == "prefs.set" }).length() }
-  // (the one set (做完就提示, the device's own) chosen again: nothing kept anew)
-  t.tap_text(sf::t("web-pages.appearance.archive.done"))
-  t.run_for(ui::move_most_ms)
-  if !(sets() == 0) { panic("assert_eq failed at settings_made_test.mbt:394") }
-  t.tap_text(sf::t("web-pages.appearance.archive.off"))
-  t.run_for(ui::move_most_ms)
-  if !(sets() == 1) { panic("assert_eq failed at settings_made_test.mbt:397") }
-  if !(t.find(sf::t("web-pages.appearance.archive.offHint")) is Some(_)) { panic("assertion failed at settings_made_test.mbt:398: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
+  if collections::arr_iter(own).any(fn(o) { o == sf::t("web-pages.appearance.archive.title") }) { panic("this device's choice among the workspace's") }
 }
 
 ///|

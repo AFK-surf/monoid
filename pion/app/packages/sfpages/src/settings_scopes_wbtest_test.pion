@@ -1,0 +1,105 @@
+import "collections"
+import "halt"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+import "view"
+
+// The two scopes of the settings' list (settings_scopes.pion): which row is in which, what the rail's places take out,
+// what a search looks through, where each was left; and the small screen's list between them.
+
+///|
+fn scopes_rows(platform : Int) -> Array[SettingsRow] {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  let _t = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=platform)
+  let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  settings_rows_of(core, settings::here_of(core, rig_workspace.id, rig_workspace.name), bars=true, kept="", projects_on=true)
+}
+
+///|
+fn scopes_keys(parts : Array[SettingsPart]) -> Array[String] {
+  let out : Array[String] = []
+  for p in parts { for r in p.rows { out.push(r.key) } }
+  out
+}
+
+///|
+test "every row of the settings is in one scope, the one its page is in; a search looks through them all" {
+  for platform in [0, 2, 3, 4] {
+    let rows = scopes_rows(platform)
+    let mine = scopes_keys(settings_scoped(rows, false, .Mine, [], false))
+    let theirs = scopes_keys(settings_scoped(rows, false, .Theirs, [], false))
+    let found = scopes_keys(settings_scoped(rows, false, .Mine, settings_run_keys, true))
+    let own = scopes_keys(settings_scoped(rows, true, .Mine, [], false))
+    for r in rows {
+      let count = fn(keys : Array[String]) { collections::arr_filter(keys, fn(k) { k == r.key }).length() }
+      if count(mine) + count(theirs) != 1 { panic("\{r.key} on \{platform} is in \{count(mine)} + \{count(theirs)}") }
+      if (count(mine) == 1) != (settings_scope_of(Some(r.route)) == .Mine) { panic("\{r.key}'s page is in the other scope") }
+      if count(found) != 1 { panic("\{r.key} is not looked through once") }
+      if count(own) != 1 { panic("\{r.key} is not once in this device's own space") }
+    }
+    if mine.length() + theirs.length() != rows.length() { panic("rows on \{platform}") }
+  }
+}
+
+///|
+test "a page under a row is in its row's scope" {
+  for route in [settings::Route::Station("ws1/st1"), .StationArchiving("ws1/st1"), .Vault, .VaultItems, .UsagePrices(7), .Members] {
+    if settings_scope_of(Some(route)) != .Theirs { panic("the workspace's") }
+  }
+  for route in [settings::Route::Plugin("bitwarden"), .Fonts, .Changelog, .KeptFiles, .AdbShare("x"), .Permissions] {
+    if settings_scope_of(Some(route)) != .Mine { panic("the person's") }
+  }
+  if settings_scope_of(Option::None) != .Mine { panic("none open") }
+}
+
+///|
+test "a place the rail has is not listed again under it, and is back once taken off the rail" {
+  let rows = scopes_rows(0)
+  let theirs = fn(railed : Array[String]) { scopes_keys(settings_scoped(rows, false, .Theirs, railed, false)) }
+  let all = theirs(settings_run_keys)
+  for k in settings_run_keys { if all.contains(k) { panic("\{k} twice") } }
+  let one = theirs(["stations", "connects", "usage", "attention", "drive"])
+  if !(one.contains("profiles") && !one.contains("stations")) { panic("taken off: " + one.join(",")) }
+  // (a group with none left has no heading)
+  let parts = settings_scoped(rows, false, .Theirs, settings_run_keys, false)
+  if collections::arr_iter(parts).any(fn(p) { p.key == "run" }) { panic("a heading over nothing") }
+  // (the rail names other places the rows' names: a row it does not stand for stays)
+  if !theirs(["memory", "vault"]).contains("vault") { panic("only the rail's own places leave") }
+}
+
+///|
+test "each scope comes back to the page it was left on; one under 高级 opens it" {
+  let _t = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=0)
+  if !(settings_scope_last(0) == .Me && settings_scope_last(1) == .Workspace) { panic("first") }
+  settings_scope_left(.Appearance)
+  if settings_advanced_open.untracked() { panic("高级 shut") }
+  settings_scope_left(.Station("ws1/st1"))
+  if !(settings_scope_last(0) == .Appearance && settings_scope_last(1) == .Stations) { panic("left") }
+  settings_scope_left(.Network)
+  if !(settings_scope_last(0) == .Network && settings_advanced_open.untracked()) { panic("高级 open") }
+}
+
+///|
+test "a small screen's settings: one scope at a time, a tap to the other; a search over both, the scopes out of its way" {
+  let t = setting_tester(.Home, 390.0, platform=2, h=2400.0)
+  let has = fn(words : String) { t.find(words) is Some(_) }
+  if !(has("外观") && has("关于") && !has("成员") && !has("备份")) { panic("个人 first: " + t.drawn_text()) }
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  if !(has("成员") && has("Station") && has("备份") && !has("外观")) { panic("Workspace: " + t.drawn_text()) }
+  if !(t.audit() == [] && t.corner_faults() == []) { panic("audit") }
+  settings_search_field.set("归档")
+  t.run_for(ui::move_most_ms)
+  if !(has("个人") && has("提示归档") && has("Workspace") && has("归档")) { panic("found in both: " + t.drawn_text()) }
+  t.tap_text("提示归档")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.General)) { panic("its page") }
+  settings_search_reset()
+}

@@ -11,16 +11,11 @@ import "utf16"
 import "view"
 
 // The settings' list, one for every frame: the page the gear opens on a small screen (SettingsHome.kt, the web's
-// mobile/Settings.tsx), and the sidebar beside the settings' pages on a medium or large one (the web's SettingsNav). One
-// list in one order, read once here, by how often each is gone to: who is signed in and the workspace in view; what of
-// this device is changed most (its language, how it looks, whether it notifies, its bars and keys); then the
-// workspace's, in small groups (where its agents run and what they used: its stations, connects, profiles, 用量; how
-// they work: presets, memory, plugins, MCP, jobs; who may reach what and what is kept: security mode, the vault,
-// archiving, backups); then the rest of this device's (its own station, what it lends, its network, its cache, what is
-// tried out) and 关于.
+// mobile/Settings.tsx), and the sidebar beside the settings' pages on a medium or large one (the web's SettingsNav). Its
+// rows are read once here, whatever frame shows them; which of the two scopes each is in, 个人 or Workspace, and in what
+// order is settings_scopes.pion's.
 // Each row has its icon and says how things stand at its end, what is wrong in red, so the list is worth a look before
-// anything is opened. Station, 连接, Profile and 用量 are among them wherever the rail has them too: the settings are one
-// more way to them, not where they live (the user, 2026-10-15). What a page holds that has a page of its own elsewhere
+// anything is opened. What a page holds that has a page of its own elsewhere
 // (更新日志 in 关于, the system's permission in 通知) is not a row of its own.
 
 ///|
@@ -75,10 +70,10 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 }
 
 ///|
-/// The settings' list as it stands, in its order, as the core says it: the topics its rows read are those the pages
+/// The rows of the settings' list as they stand, as the core says them (their groups and order: settings_scoped): the topics its rows read are those the pages
 /// they open read. `bars`: whether the window has the bottom bar; `kept`: what 本机缓存's row says (@settings.kept_said,
 /// or kept_told: as last read, nothing asked of the core for it, what reads it asking: kept_ask).
-fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsPart] {
+fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsRow] {
   let w = settings::workspace_view(core, here).value
   let stations = match settings::stations_of(core, here).value {
     Some(codec::Json::Array(a)) => Some(a)
@@ -88,7 +83,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let vaults = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let profiles = (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
-  let parts : Array[SettingsPart] = []
+  let rows : Array[SettingsRow] = []
   // who is signed in, the workspace in view
   let me = if here.person != "" { here.person } else { here.email }
   let role = settings::text(w, "role")
@@ -99,34 +94,29 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   } else {
     sf::t("android-settings.members.count", args=[("n", members.to_string())])
   }
-  parts.push(SettingsPart::{
-    key: "who",
-    // (none: a face and a mark say whose they are)
-    heading: "",
-    rows: [SettingsRow::{
-      route: .Me,
-      key: "me",
-      lead: SettingsLead::Person,
-      title: me,
-      line: here.email,
-      value: "",
-      bad: false,
-      dot: false,
-      words: sf::t("android-settings.me.title") + " 个人资料 头像 邮箱 account profile avatar email",
-    }, SettingsRow::{
-      route: .Workspace,
-      key: "workspace",
-      lead: .Space(settings::text(w, "emoji"), settings::text(w, "icon")),
-      title: if w is Some(_) { settings::text(w, "name") } else { here.name },
-      // (its line held before the workspace is read, a space: the row as tall as it will be, nothing under it moved
-      // when it is said; its tile no taller than its words then, the ladder's inset over and under it)
-      line: if w is Some(_) { settings::role_label(role) + " · " + people } else { "\u{00A0}" },
-      value: "",
-      bad: false,
-      dot: false,
-      words: sf::t("android-settings.workspace.title") + " 工作区 团队 组织 workspace team organization",
-    }],
-  })
+  rows.extend([SettingsRow::{
+    route: .Me,
+    key: "me",
+    lead: SettingsLead::Person,
+    title: me,
+    line: here.email,
+    value: "",
+    bad: false,
+    dot: false,
+    words: sf::t("android-settings.me.title") + " 个人资料 头像 邮箱 account profile avatar email",
+  }, SettingsRow::{
+    route: .Workspace,
+    key: "workspace",
+    lead: .Space(settings::text(w, "emoji"), settings::text(w, "icon")),
+    title: if w is Some(_) { settings::text(w, "name") } else { here.name },
+    // (its line held before the workspace is read, a space: the row as tall as it will be, nothing under it moved
+    // when it is said; its tile no taller than its words then, the ladder's inset over and under it)
+    line: if w is Some(_) { sf::t("android-settings.workspace.role", args=[("role", settings::role_label(role))]) } else { "\u{00A0}" },
+    value: "",
+    bad: false,
+    dot: false,
+    words: sf::t("android-settings.workspace.title") + " 工作区 团队 组织 workspace team organization",
+  }, settings_row(.Members, "members", "users", sf::t("android-settings.members.title"), value=if w is Some(_) { people } else { "" }, words=settings_words_members)])
   // this device's: what there is of it here (the bottom bar where the window has one, 2026-10-26: 「为啥中型屏会有这个
   // 设置」; the keys, this computer's station a computer's)
   let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
@@ -185,7 +175,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
       sf::t("web-pages.skydive.account.rowValueOff")
     }, words=settings_words_skydive))
   }
-  parts.push(SettingsPart::{ key: "device", heading: sf::t("android-settings.home.device"), rows: device })
+  rows.extend(device)
   // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
   // that need a look as the core counts them)
   let online = match stations {
@@ -206,26 +196,22 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     }
     Option::None => ()
   }
-  parts.push(SettingsPart::{
-    key: "run",
-    heading: sf::t("web-pages.settings.group.run"),
-    rows: [settings_row(.Stations, "stations", "server", sf::t("android-misc.bar.place.stations"), value=match stations {
-      Some(a) => sf::t("android-settings.home.online", args=[("online", online.to_string()), ("total", a.length().to_string())])
-      Option::None => ""
-    }, dot=stations_down(stations), words=settings_words_stations), settings_row(.Connects(""), "connects", "plug", sf::t("android-settings.connects.title"), value=if connects is None {
-      ""
-    } else if failing > 0 {
-      sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
-    } else {
-      sf::t("android-settings.count", args=[("n", connects_count.to_string())])
-    }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
-      ""
-    } else if short > 0 {
-      sf::t("android-settings.home.short", args=[("n", short.to_string())])
-    } else {
-      sf::t("android-settings.count", args=[("n", settings::items(profiles, "items").length().to_string())])
-    }, bad=short > 0, words=settings_words_profiles), settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage)],
-  })
+  rows.extend([settings_row(.Stations, "stations", "server", sf::t("android-misc.bar.place.stations"), value=match stations {
+    Some(a) => sf::t("android-settings.home.online", args=[("online", online.to_string()), ("total", a.length().to_string())])
+    Option::None => ""
+  }, dot=stations_down(stations), words=settings_words_stations), settings_row(.Connects(""), "connects", "plug", sf::t("android-settings.connects.title"), value=if connects is None {
+    ""
+  } else if failing > 0 {
+    sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
+  } else {
+    sf::t("android-settings.count", args=[("n", connects_count.to_string())])
+  }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
+    ""
+  } else if short > 0 {
+    sf::t("android-settings.home.short", args=[("n", short.to_string())])
+  } else {
+    sf::t("android-settings.count", args=[("n", settings::items(profiles, "items").length().to_string())])
+  }, bad=short > 0, words=settings_words_profiles), settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage)])
   // how its agents work
   let work_rows : Array[SettingsRow] = []
   // (as the caller knows it where given: ⌘K's, of the chats every frame holds, not the stations' topic)
@@ -249,7 +235,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
   work_rows.push(settings_row(.Progress, "progress", "clock", sf::t("web-pages.progress.title"), words=settings_words_progress))
-  parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
+  rows.extend(work_rows)
   // who may reach what: security mode where the workspace has it (still.fail's always; taken out only where the core
   // says there is none, so the rows under it never move up a row while looked at), and the vault; then what is kept of the work: when
   // chats are archived, what is backed up
@@ -280,7 +266,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=settings::text(vaults, "statusText"), bad=settings::flag(vaults, "statusBad"), words=settings_words_vault))
   access.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
   access.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
-  parts.push(SettingsPart::{ key: "access", heading: sf::t("web-pages.settings.group.access"), rows: access })
+  rows.extend(access)
   // the rest of this device's, seldom gone to: its own station, what it lends and keeps, its network, what is tried
   // out; then 关于: this build, or the newer one there is
   let more : Array[SettingsRow] = []
@@ -296,7 +282,6 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   more.push(settings_row(.Network, "network", "refresh", sf::t("web-pages.settings.nav.network"), words=settings_words_network))
   more.push(settings_row(.KeptFiles, "files", "folder", sf::t("android-settings.files.title"), value=kept, words=settings_words_files))
   let exp = settings::experimental_items_from(prefs)
-  // (the workspaces' Antigravity file input is always there: the page is there even with no experiment of this device's)
   let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length()
   more.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
     sf::t("web-pages.experimental.enabledCount", args=[("n", exp_on.to_string())])
@@ -309,22 +294,14 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   } else {
     settings::build_version()
   }, words=settings_words_about))
-  parts.push(SettingsPart::{ key: "more", heading: sf::t("web-pages.settings.group.more"), rows: more })
-  settings_parts_shown(parts, here.workspace)
+  rows.extend(more)
+  settings_rows_shown(rows, here.workspace)
 }
 
 ///|
-/// The rows of the workspace's features that show in workspace `ws` (sfbase::workspace_feature_allowed: none its org
-/// hid from the person), and a group only where it keeps a row: never a heading over nothing.
-fn settings_parts_shown(parts : Array[SettingsPart], ws : String) -> Array[SettingsPart] {
-  let out : Array[SettingsPart] = []
-  for part in parts {
-    let rows = collections::arr_filter(part.rows, fn(r) { settings_row_shown(ws, r.key) })
-    if !rows.is_empty() {
-      out.push(SettingsPart::{ ..part, rows: rows })
-    }
-  }
-  out
+/// Those of `rows` that show in workspace `ws` (settings_row_shown: none its org hid from the person).
+fn settings_rows_shown(rows : Array[SettingsRow], ws : String) -> Array[SettingsRow] {
+  collections::arr_filter(rows, fn(r) { settings_row_shown(ws, r.key) })
 }
 
 ///|
@@ -332,7 +309,7 @@ fn settings_parts_shown(parts : Array[SettingsPart], ws : String) -> Array[Setti
 /// this device's own space, which has no account, members or lock, none of theirs.
 pub fn settings_row_shown(ws : String, key : String) -> Bool {
   match key {
-    "me" | "workspace" | "security" => !sfbase::local_space_is(ws)
+    "me" | "workspace" | "members" | "security" => !sfbase::local_space_is(ws)
     "vault" | "stations" | "connects" | "profiles" | "tags" | "presets" | "progress" | "memory" | "mcp" | "jobs" | "plugins" | "archiving" | "backup" | "usage" =>
     sfbase::workspace_feature_allowed(ws, key)
     _ => true
@@ -368,10 +345,7 @@ fn stations_down(stations : Option[Array[codec::Json]]) -> Bool {
 /// says that row as its `line`.
 pub fn settings_everywhere(core : settings::Core, here : settings::Here, projects_on? : Bool) -> Array[SettingsRow] {
   let out : Array[SettingsRow] = []
-  let rows : Array[SettingsRow] = []
-  for part in settings_parts_of(core, here, bars=false, kept="", projects_on?=projects_on) {
-    rows.extend(part.rows)
-  }
+  let rows = settings_rows_of(core, here, bars=false, kept="", projects_on?=projects_on)
   // (in ⌘K's own order, whatever groups the settings have them in; one it does not name last)
   for key in settings_everywhere_order {
     for row in rows {
@@ -396,7 +370,7 @@ pub fn settings_everywhere(core : settings::Core, here : settings::Here, project
 /// The order ⌘K offers the settings in (settings_everywhere's).
 // monoid-process-global: immutable.
 let settings_everywhere_order : Array[String] = [
-  "me", "workspace", "security", "vault", "stations", "connects", "profiles", "tags", "presets", "progress", "memory", "mcp", "jobs", "plugins", "archiving", "backup", "usage", "general", "appearance", "notifications", "permissions", "bars", "shortcuts", "classic", "local-station", "skydive", "adb", "network", "files", "experimental", "about",
+  "me", "workspace", "members", "security", "vault", "stations", "connects", "profiles", "tags", "presets", "progress", "memory", "mcp", "jobs", "plugins", "archiving", "backup", "usage", "general", "appearance", "notifications", "permissions", "bars", "shortcuts", "classic", "local-station", "skydive", "adb", "network", "files", "experimental", "about",
 ]
 
 ///|
@@ -456,7 +430,7 @@ pub fn settings_search_toggle() -> Unit {
 /// The settings' search key in `a`; its corner `radius` where said (the desk's band's control corner), else an icon
 /// button's.
 pub fn settings_search_button_node(a : view::View, radius? : () -> Double) -> Unit {
-  sf::icon_button_node(a, "search", fn() { sf::t(if settings_search_shown() { "common.close" } else { "web-pages.settings.search" }) }, settings_search_toggle, icon_now=fn() { if settings_search_shown() { "close" } else { "search" } }, radius?=radius, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+  sf::icon_button_node(a, "search", fn() { sf::t(if settings_search_shown() { "common.close" } else { "web-pages.settings.search" }) }, settings_search_toggle, radius?=radius, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
 }
 
 ///|
@@ -621,7 +595,8 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "me" =>
     [("devices", sf::t("web-pages.settings.account.sessions"), .Me, "登录设备 会话 session device"), ("sign-out", sf::t("android-settings.me.signOutOnly"), .Me, "登出 切换账号 logout sign out"), ("delete-account", sf::t("android-settings.me.delete"), .Me, "删除账号 销户 delete account")]
     "workspace" => {
-      let a = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("members", sf::t("android-settings.members.title"), .Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
+      // non-ui: settings search keywords
+      let a = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("agyFileInput", sf::t("web-pages.agyFileInput.title"), .Workspace, "agyFileInput Antigravity agy 文件传参"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
       if settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != "" {
         // non-ui: settings search keywords
         a.push(("replySuggest", sf::t("web-pages.settings.garden.replySuggest.title"), .Workspace, "回复建议 推荐回复 下一步 建议 reply suggest suggestion garden"))
@@ -701,7 +676,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     [("quota", sf::t("android-settings.quota.title"), .ProfilesOverview, "额度 配额 用量池 速率 概览 allowance quota pool overview"), ("manage", sf::t("web-pages.profiles.sharing.title"), .ProfilesManage(""), "批量管理 共享 迁移 刷新额度 删除 batch manage share move refresh delete"), ("add", sf::t("android-misc.bar.action.profiles"), .Profiles(""), "添加账号 添加 Profile 登录 Claude Codex Gemini OpenAI Anthropic API")]
     "archiving" =>
     // non-ui: settings search keywords
-    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
+    [("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
     "backup" =>
     [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
@@ -713,6 +688,8 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       if ui::takes_drops() {
         a.push(("drop", sf::t("web-pages.appearance.drop.title"), .General, "拖拽 拖放 发送文件 引用路径 drag drop file path"))
       }
+      // non-ui: settings search keywords
+      a.push(("suggest", sf::t("web-pages.appearance.archive.title"), .General, "提示归档 做完就提示 archive hint suggest"))
       a.push(("swipeArchive", sf::t("web-pages.general.swipeArchive.title"), .General, "左滑 滑动 归档 对话列表 手势 swipe archive gesture"))
       a
     }
@@ -728,11 +705,9 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       a
     }
     "experimental" => {
-      let a : Array[(String, String, settings::Route, String)] = collections::arr_map(settings::experimental_items(core), fn(e) {
+      collections::arr_map(settings::experimental_items(core), fn(e) {
         (e.0, sf::t("web-pages.experimental." + e.0 + ".title"), settings::Route::Experimental, sf::t("web-pages.experimental." + e.0 + ".description") + " " + e.0)
       })
-      a.push(("agyFileInput", sf::t("web-pages.agyFileInput.title"), settings::Route::Experimental, sf::t("web-pages.agyFileInput.description") + " agyFileInput Antigravity agy 文件传参"))
-      a
     }
     "classic" =>
     [
@@ -977,11 +952,11 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
 /// while the search finds, the one ↑ and ↓ came to, else the result opened, else the row of the page beside it, else
 /// the one result alone that opens that page. What it finds now, its rows in its order, given back (for the
 /// search's keys: read as they are pressed).
-pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () -> settings::Here, lit : () -> Option[settings::Route], open : (settings::Route) -> Unit, at : sf::ListAt) -> () -> Array[SettingsRow] {
+pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () -> settings::Here, lit : () -> Option[settings::Route], open : (settings::Route) -> Unit, at : sf::ListAt, railed~ : () -> Array[String]) -> () -> Array[SettingsRow] {
   let query = fn() { utf16::to_lower(utf16::trim(settings_search_field.text(), chars=" \t\n\r\u{3000}")) }
   // (no bottom bar setting beside a sidebar, including iPhone Duo which uses the fixed default native tabs; what is
   // kept asked of the core as it is asked to be read again, as the page's list asks it)
-  let parts = settings_parts_held(v, fn() { settings_found(settings_parts_of(core, here(), bars=false, kept=settings::kept_told()), core, here(), query(), true) })
+  let parts = settings_parts_held(v, fn() { settings_found(settings_scoped(settings_rows_of(core, here(), bars=false, kept=settings::kept_told()), sfbase::local_space_is(here().workspace), settings_scope_of(lit()), railed(), query() != ""), core, here(), query(), true) })
   let searching = fn() { query() != "" }
   // (while the search finds: the one row lit, by its key (settings_side_rows_node's order of them); none at all with
   // no words, each row then lit by the page beside it as ever)
@@ -1044,6 +1019,14 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
     }
   })
   let lights = fn(r : SettingsRow) { lit_key(r.key) }
+  // (where each scope was left, for coming back to it; the page beside it under 高级, its fold is open, so the lit row
+  // is seen)
+  v.reacts(fn() { collections::opt_map(lit(), settings_row_of) }, fn(now) {
+    match now {
+      Some(route) => settings_scope_left(route)
+      None => ()
+    }
+  })
   v.reacts(fn() { settings::kept_asked() }, fn(_) { settings::kept_ask(core) })
   // (its lines in their order: a heading over a group, the room between two groups with none, the rows; none found)
   let lines = fn() -> Array[String] {
@@ -1053,6 +1036,11 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
       out.push("empty")
     }
     for k, part in found {
+      if part.key == "advanced" {
+        out.push("apart/" + part.key)
+        out.push("fold/" + part.key)
+        continue
+      }
       if part.heading != "" {
         out.push("head/" + part.key)
       } else if k > 0 {
@@ -1096,6 +1084,10 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
       // (its words as they are now, told on only as they change: not each time another row's does)
       let heading = signals::computed(fn(_) { collections::opt_map(part_of(key), fn(p) { p.heading }).unwrap_or("") }, loc="src/sfpages/settings_list.pion@stillfail")
       sf::list_heading_node(line, fn() { heading.get() }, at, loc="src/sfpages/settings_list.pion@stillfail")
+    } else if k.starts_with("fold/") {
+      settings_side_fold_node(line, fn(slot, key) { settings_side_row_node(slot, core, here, key, row_of, lights, open, at) }, fn() {
+        match part_of("advanced") { Some(p) => collections::arr_map(p.rows, fn(r) { r.key }), None => [] }
+      }, at)
     } else if k.starts_with("apart/") {
       line.box(fn(a) { sf::style_node(a, fn() { settings_side_apart() }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     } else {
@@ -1194,6 +1186,9 @@ fn settings_side_row_node(parent : view::View, core : settings::Core, here : () 
     let titled = r.box(fn(w) {
       sf::style_node(w, fn() { settings_side_words() }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
       sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      if identity {
+        sf::words_node(w, said(fn(x) { x.line }), fn() { sf::theme().chat_list.last.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      }
     }, loc="src/sfpages/settings_list.pion@stillfail")
     // (its red dot stands by itself: it stays where the words after it leave, so what needs a look is still said. The two
     // one list, not a `show` each: a row with neither, most of them, makes nothing more for it)
@@ -1242,7 +1237,7 @@ let settings_side_dot_near : Double = -2.0
 
 ///|
 /// The account's face's and the workspace's mark's side in the sidebar's list.
-let settings_side_identity : Double = 20.0
+let settings_side_identity : Double = 22.0
 
 ///|
 /// The room of a face or a mark `make` makes in a sidebar's row: larger than the icons' column, out of it as far on
@@ -1362,7 +1357,7 @@ fn identity_badge_node(f : view::View, side : Double, icon : String, busy~ : () 
 // moved to 00_init_order.pion: settings_side_said
 
 ///|
-/// The settings' list as `read` works it out (settings_parts_of over every topic its rows read: the stations', the
+/// The settings' list as `read` works it out (settings_rows_of over every topic its rows read: the stations', the
 /// accounts', the connects', the vaults', the workspace's, the lock's, the prefs'), held in node `v` past a watch of its
 /// own: what the rows read is told only where the list comes out otherwise. A topic's change marks all that reads what
 /// it is read into as it is told, whatever comes out (a computed's `same` stops the work, not the telling): read by
@@ -1392,7 +1387,7 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
   let query = fn() { utf16::to_lower(utf16::trim(settings_search_field.text(), chars=" \t\n\r\u{3000}")) }
   // (worked out again as what it reads changes, what reads it told only where its rows come out otherwise: a change of
   // a topic it reads that its rows do not say wakes nothing under it)
-  let parts = settings_parts_held(v, fn() { settings_found(settings_parts_of(core, here(), bars=bars(), kept=settings::kept_told()), core, here(), query(), false) })
+  let parts = settings_parts_held(v, fn() { settings_found(settings_scoped(settings_rows_of(core, here(), bars=bars(), kept=settings::kept_told()), sfbase::local_space_is(here().workspace), settings_home_scope.get(), [], query() != ""), core, here(), query(), false) })
   v.reacts(fn() { settings::kept_asked() }, fn(_) { settings::kept_ask(core) })
   // (its cards: each by its group's key (the account's and the workspace's by their rows'), its heading, its rows' keys; the account and the workspace each a card of
   // their own, as large as who and where they are)
@@ -1435,6 +1430,7 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
   let blocks = fn() -> Array[String] {
     let all = if !comma || settings_search_shown() { ["settings-search"] } else { [] }
     let found = cards()
+    if !settings_search_shown() && !sfbase::local_space_is(here().workspace) { all.push("settings-scope") }
     if found.is_empty() && query() != "" {
       all.push("settings-search-empty")
     }
@@ -1456,6 +1452,13 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
         }
         out
       }, choose=fn(r) { settings_search_chose(r, open) })
+    } else if id == "settings-scope" {
+      // (the first card under it has no heading to stand off it by)
+      block.box(fn(b) {
+        b.padding(.Is((0.0, 0.0, 0.0, ui::Space::px(.S4))), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+        sf::seg_fill_node(b, settings_scopes, fn() { settings_scope_at(settings_home_scope.get()) }, fn(i) { settings_home_scope.set(if i == 0 { .Mine } else { .Theirs }) }, said=signals::untracked(fn() { sf::t("web-pages.settings.scope.label") }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      }, loc="src/sfpages/settings_list.pion@stillfail")
+      |> ignore
     } else if id == "settings-search-empty" {
       sf::page_note_node(block, fn() { sf::t("common.noMatch") }, loc="src/sfpages/settings_list.pion@stillfail")
     } else {

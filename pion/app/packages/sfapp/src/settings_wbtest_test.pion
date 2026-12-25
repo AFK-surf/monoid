@@ -114,11 +114,17 @@ test "settings: the account, the workspace's rows and how each stands, this devi
   let t = settings_tester("home")
   if !(t.find("设置") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:103: expected true") }
   if !(t.find("lin@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:104: expected true") }
-  // the workspace's card: its name, the viewer's role and its people (3 members, an email added and an invitation out)
+  // the workspace's own, a scope beside the person's: its name and the viewer's role, its people (3 members, an email
+  // added and an invitation out)
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("lin@example.com") is Option::None) { panic("the person's own beside the workspace's") }
   if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:106: expected true") }
-  if !(t.find("Owner · 3 人 · 2 人待加入") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:107: expected true") }
+  if !(t.find("你的角色：Owner") is Some(_) && t.find("3 人 · 2 人待加入") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:107: expected true") }
   if !(t.find("1/2 在线") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:108: expected true") }
-  // this device's, under the first screen since a card's rows are their words 24 in (2026-11-04): scrolled to, and back
+  t.tap_text("个人")
+  t.run_for(ui::move_most_ms)
+  // this device's, scrolled to, and back
   t.wheel(195.0, 422.0, 3000.0)
   t.run_for(ui::move_most_ms)
   if !(t.find("外观") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:112: expected true") }
@@ -154,17 +160,19 @@ test "settings: the vault's row there before the core has said how it stands, th
   sfbase::open_setting("home")
   t.draw()
   t.run_for(ui::move_most_ms)
-  // in, the core yet to answer: the rows there, their words not yet
+  // in, the core yet to answer: the workspace's rows there, their words not yet
+  t.tap_text("Workspace")
+  t.draw()
   if !(t.find("1/2 在线") is Option::None) { panic("assertion failed at settings_wbtest.mbt:146: expected true") }
   if !(t.find("安全") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:147: expected true") }
   if !(t.find("密钥") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:148: expected true") }
-  let at = collections::opt_unwrap(t.find("外观"))
+  let at = collections::opt_unwrap(t.find("备份"))
   // answered (the workspace's view, then what its stations say): what each says, nothing under them moved
   t.run_for(core_late_ms * 3.0)
   t.draw()
   if !(t.find("1/2 在线") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:153: expected true") }
   if !(t.find("1 个待批准") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:154: expected true") }
-  if !(collections::opt_unwrap(t.find("外观")) == at) { panic("assert_eq failed at settings_wbtest.mbt:155") }
+  if !(collections::opt_unwrap(t.find("备份")) == at) { panic("assert_eq failed at settings_wbtest.mbt:155") }
 }
 
 ///|
@@ -202,9 +210,17 @@ test "settings: web host falls back to stillfail.page.build when app_version is 
 }
 
 ///|
-test "settings: the workspace's card opens its page" {
+test "settings: the workspace's card opens its page, 成员 its people's" {
   let t = settings_tester("home")
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
   t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Workspace)) { panic("the workspace's page") }
+  if !(t.find("zhou@example.com") is Option::None) { panic("its people are 成员's") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.tap_text("成员")
   t.run_for(ui::move_most_ms)
   if !(t.find("zhou@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:181: expected true") }
 }
@@ -341,8 +357,7 @@ test "the archive: its chats by day; one restored leaves it" {
 
 ///|
 test "the workspace: its people, those added, the invitations out" {
-  let t = settings_tester("workspace")
-  if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:308: expected true") }
+  let t = settings_tester("members")
   if !(t.find("Ana") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:309: expected true") }
   if !(t.find("zhou@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:310: expected true") }
   if !(t.find("he@example.com") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:311: expected true") }
@@ -764,7 +779,7 @@ test "下方栏: a screen reader moves a place one slot along, including across 
 
 ///|
 test "添加成员: what is typed counts at once, 添加 lit by it" {
-  let t = settings_tester("workspace")
+  let t = settings_tester("members")
   // (the ＋ at the title's end)
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="添加成员")).rect
   t.tap(x + w / 2.0, y + h / 2.0)
@@ -773,7 +788,7 @@ test "添加成员: what is typed counts at once, 添加 lit by it" {
   t.run_for(sf::presented_rest() - t.time())
   t.tap_text("name@example.com")
   t.type_text("he2@example.com")
-  // the sheet's 添加 (the page's 添加中继 lies under it; the sheet's title 添加成员 over it)
+  // the sheet's 添加 (its title 添加成员 over it)
   t.click(.Button, label="添加")
   // the fixture adds them: the sheet says what came of it
   if !(t.find("完成") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:757: expected true") }
@@ -781,7 +796,7 @@ test "添加成员: what is typed counts at once, 添加 lit by it" {
 
 ///|
 test "添加成员: 完成 closes what came of it, opened again and again in one run" {
-  let t = settings_tester("workspace", w=1280.0, h=800.0)
+  let t = settings_tester("members", w=1280.0, h=800.0)
   for i in 0..<3 {
     let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="添加成员")).rect
     t.tap(x + w / 2.0, y + h / 2.0)
