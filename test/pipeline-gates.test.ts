@@ -932,15 +932,17 @@ test("a half-hourly run releases what is after its marker, and nothing when all 
     // The marker as it is, and the plan showing what it was given.
     writeFileSync(join(dir, "scripts/deployed-marker.py"), 'import os; print(os.environ["MARKER"])\n');
     writeFileSync(join(dir, "scripts/plan.sh"), 'echo "range=$range"; echo "files=$(tr "\\n" " ")"\n');
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin/gh"), `#!/bin/sh\ncase $2 in *"head_sha=$GITHUB_SHA&"*) echo "$LEFT" ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
     for (const [workflow, name] of [[pipeline, "pipeline"], [betaStation, "beta-station"]] as const) {
       const script = jobBlock(workflow, "plan").match(/      - id: plan\n[\s\S]*?        run: \|\n((?:          .*\n|\n)+)/)![1]!
         .replace(/^ {10}/gm, "").replaceAll("${{ github.event.merge_group.base_sha }}", "");
-      const planned = (marker: string, sha: string, event = "schedule") => {
+      const planned = (marker: string, sha: string, event = "schedule", left = "") => {
         const output = join(dir, "output");
         writeFileSync(output, "");
         execFileSync("bash", ["-euo", "pipefail", "-c", script], {
           cwd: dir, encoding: "utf8",
-          env: { PATH: process.env.PATH, HOME: dir, MARKER: marker, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_ENV: join(dir, "env"),
+          env: { PATH: `${dir}/bin:${process.env.PATH}`, HOME: dir, MARKER: marker, LEFT: left, GITHUB_REPOSITORY: "AFK-surf/monoid", RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_ENV: join(dir, "env"),
             GITHUB_SHA: sha, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: event },
         });
         return readFileSync(output, "utf8");
@@ -955,12 +957,21 @@ test("a half-hourly run releases what is after its marker, and nothing when all 
         assert.match(out, /^files= \n/m, name);
         assert.equal(/^idle=true$/m.test(out), name === "pipeline", name);
       }
+      // The same commit again after its round failed: that round's failed jobs, nothing built anew. By hand, as asked.
+      if (name === "pipeline") {
+        assert.match(planned(released, failed, "schedule", "77"), /^idle=true\nmake_up=77\n[\s\S]*^files= $/m);
+        assert.doesNotMatch(planned(released, failed, "workflow_dispatch", "77"), /idle=|make_up=/);
+        assert.doesNotMatch(planned(failed, failed, "schedule", "77"), /make_up=/);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
   assert.equal(evalJob("changelog-build", {}, { outputs: { idle: "true" } }), false);
   assert.equal(evalJob("changelog-build", {}, { outputs: {} }), true);
+  assert.equal(evalJob("make-up", {}, { outputs: { idle: "true", make_up: "77" } }), true);
+  assert.equal(evalJob("make-up", {}, { outputs: { idle: "true", make_up: "" } }), false);
+  assert.equal(evalJob("make-up", {}, { event: "workflow_dispatch", outputs: { make_up: "77" } }), false);
 });
 
 test("native status jobs cover every build and main bypasses the join", () => {

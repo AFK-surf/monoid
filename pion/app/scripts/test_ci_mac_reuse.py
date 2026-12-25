@@ -19,7 +19,7 @@ import ci_mac_reuse as mac
 SHA = "a" * 40
 REPO = "AFK-surf/monoid"
 RUN = dict(repository=dict(full_name=REPO), head_repository=dict(full_name=REPO),
-           path=mac.WORKFLOW, event="push", head_branch="main", status="completed",
+           path=mac.WORKFLOW, event="schedule", head_branch="main", status="completed",
            conclusion="success", head_sha=SHA, id=12)
 ART = dict(name="mac-unsigned-" + SHA, expired=False, size_in_bytes=1000, id=14)
 
@@ -177,15 +177,16 @@ class MacReuse(unittest.TestCase):
         if args[0] == "rev-parse":
             return SHA if args[1] == "HEAD" else "c" * 40
         if args[0] == "rev-list":
-            self.assertEqual(args[1:], ("--first-parent", "--max-count=16", "HEAD"))
+            self.assertEqual(args[1:], ("--first-parent", "--max-count=64", "HEAD"))
             return "d" * 40 + "\n" + SHA
         self.assertEqual(args, ("diff", "--no-renames", "--name-only", "-z", SHA + "..HEAD"))
         return "\0".join(self.paths) + "\0"
 
     def api(self, api, path, token, deadline):
         if "/workflows/" in path:
-            self.assertTrue(path.endswith("&per_page=30"), path)
-            return {"workflow_runs": [self.run_info]}
+            self.assertTrue(path.endswith("&status=success&per_page=100"), path)
+            # (a later half hour of the same commit, which built nothing, is listed before it)
+            return {"workflow_runs": [dict(self.run_info, id=13), self.run_info]}
         self.assertIn("/runs/12/artifacts?", path)
         return {"artifacts": [self.artifact]}
 

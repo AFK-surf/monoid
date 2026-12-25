@@ -1,6 +1,7 @@
 # Ready PRs run Linux checks. The merge queue checks the combined change on all platforms.
 # Every half hour main's head is published: the beta parts that changed since deployed/beta, none when it is there
-# already. A run that failed or was cut leaves deployed/beta where it was, so the next one releases what it did not.
+# already. A run that failed or was cut leaves deployed/beta where it was, so the next one releases what it did not (of
+# the same commit still, by running that run's failed jobs again: make-up).
 # A dispatch can also run checks.
 # The native parts (scripts/native.ts: the station's mesh addon, launcher and runner, the web's iroh, Android's shell,
 # the media service's ffmpeg) are prebuilt: the natives job builds those whose key the release
@@ -86,6 +87,7 @@ jobs:
       missing_mac_station_pion_list: ${{ steps.natives.outputs.missing_mac_station_pion_list }}
       branch_manifests: ${{ steps.natives.outputs.branch_manifests }}
       idle: ${{ steps.plan.outputs.idle }}
+      make_up: ${{ steps.plan.outputs.make_up }}
       windows_natives: ${{ steps.plan.outputs.windows_natives }}
       launcher_windows: ${{ steps.plan.outputs.launcher_windows }}
       station_tests: ${{ steps.plan.outputs.station_tests }}
@@ -162,6 +164,16 @@ jobs:
             if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$base" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$base"; then
               base=$GITHUB_SHA
               echo "idle=true" >> "$GITHUB_OUTPUT"
+            elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              # A round of this very commit ended without all of it out: make-up runs what is left of that one. Built
+              # again here, the packages it did put would have other bytes under the same build's names, which
+              # scripts/release-put.sh refuses. The oldest: any after it only asked for it again.
+              make_up=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=completed&per_page=100" \
+                --jq '[.workflow_runs[] | select(.conclusion != "success") | .id] | min // empty')
+              if [ -n "$make_up" ]; then
+                base=$GITHUB_SHA
+                { echo "idle=true"; echo "make_up=$make_up"; } >> "$GITHUB_OUTPUT"
+              fi
             fi
           elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="${{ github.event.merge_group.base_sha }}"
@@ -233,6 +245,29 @@ jobs:
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
+
+  # What a failed or cut round of this same commit left is released by running its failed jobs again, its own artifacts
+  # kept. That run waits for this one (the concurrency group), which cancels itself: it published nothing, and a success
+  # would tell .github/stable-plan.py that this commit's beta is out.
+  make-up:
+    needs: [plan]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.outputs.make_up != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.make_up }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          # (cut before its plan ended, it built nothing: the whole of it again)
+          planned=$(gh api "$runs/$RUN/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name == "plan" and .conclusion == "success") | .id')
+          if [ -n "$planned" ]; then gh api -X POST "$runs/$RUN/rerun-failed-jobs"; else gh api -X POST "$runs/$RUN/rerun"; fi
+          echo "::notice::releasing what run $RUN left"
+          gh api -X POST "$runs/$GITHUB_RUN_ID/cancel"
+          sleep 60
 
   # Native artifacts remain private to the branch run. Main publishes by source key.
   # Linux x64 jobs wait only for host builds and any readers they need.

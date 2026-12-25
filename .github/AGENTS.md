@@ -88,7 +88,7 @@
   (`workflows/pipeline-after.yml`).
 - Betas go out every half hour (`pipeline.yml` and `beta-station.yml` on `schedule`, never on `push`): a run with
   nothing after its deployment marker releases nothing, and the marker stays until every part is out, so the next run
-  makes up a failed one. Run `workflow_dispatch` to release sooner.
+  makes up a failed one (`make-up`). Run `workflow_dispatch` to release sooner.
 - Each part's `put-*` needs its own chain alone (`pipeline.yml` clients, `beta-station.yml` station); failed/cancelled
   parts leave feeds unchanged, stay red, and hold `done` (`deployed/beta`) or `done-station` (`deployed/beta-station`).
   Only each workflow's concurrency group (`pipeline-refs/heads/main`, `beta-station-refs/heads/main`) serializes puts:
