@@ -51,6 +51,8 @@ struct sqlite3 {
     int schema_grown; // bytes its schema holds past 2 KiB
     int schema_gone; // its schema let go of, till the test says it was read again
     int schema_reads; // `SQLITE_DBSTATUS_SCHEMA_USED` asked (SQLite walks the whole schema to answer it)
+    int stmt_bytes; // what its statements hold
+    int stmt_reads; // `SQLITE_DBSTATUS_STMT_USED` asked (SQLite walks every statement kept to answer it)
 };
 
 struct sqlite3_stmt {
@@ -105,16 +107,19 @@ void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) 
 
 int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
     (void)resetFlg;
-    // (what it holds: its page cache, a schema of 2 KiB and what it grew by, no statements' worth counting)
+    // (what it holds: its page cache, a schema of 2 KiB and what it grew by, its statements as the test says)
     if (op == 2) {
         db->schema_reads++;
+    }
+    if (op == 3) {
+        db->stmt_reads++;
     }
     if (op == 9) {
         *cur = db->cache_writes;
         *hiwtr = 0;
         return db->write_status;
     }
-    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? (db->schema_gone ? 0 : 2048 + db->schema_grown) : 0;
+    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? (db->schema_gone ? 0 : 2048 + db->schema_grown) : op == 3 ? db->stmt_bytes : 0;
     *hiwtr = 0;
     return 0;
 }
@@ -1072,7 +1077,7 @@ static void run_whole(int64_t st, int n) {
 
 // A connection's schema is walked again only where a statement of its own may have changed it (one beginning
 // CREATE, DROP, ALTER, ATTACH, DETACH or VACUUM, after blanks and comments), or every 64th paced read for another's;
-// its cache and statements on every paced read as before.
+// its cache on every paced read as before.
 static void test_db_memory_schema(void) {
     int64_t before = stq_db_memory_used();
     int64_t db = stq_open("dbschema.db", 2 | 64 | 32768, 0);
@@ -1123,6 +1128,64 @@ static void test_db_memory_schema(void) {
     REQUIRE(stq_finalize(sel) == 0 && stq_finalize(ins) == 0 && stq_finalize(idx) == 0);
     REQUIRE(stq_close(db) == 0);
     REQUIRE(stq_db_memory_used() == before);
+}
+
+// A connection's statements are walked again only at the paced read after one was prepared or finalized. What the ones
+// kept grow by as they run, none prepared since, is read with the schema: every 64th paced read.
+static void test_db_memory_stmts(void) {
+    int64_t before = stq_db_memory_used();
+    int64_t db = stq_open("dbstmts.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    int64_t base = before + 2048;
+    REQUIRE(conn->stmt_reads == 1 && stq_db_memory_used() == base);
+    int32_t rc = 0;
+    int64_t a = stq_prepare(db, "SELECT a FROM t", -1, &rc);
+    REQUIRE(a > 0 && rc == 0);
+    conn->stmt_bytes = 1000;
+    run_whole(a, 1); // tick 0: read whole
+    REQUIRE(conn->stmt_reads == 2 && stq_db_memory_used() == base + 1000);
+    // (none prepared since: the cache read at tick 64, the statements not walked)
+    mock_fill_cache(conn, 1);
+    run_whole(a, 64);
+    REQUIRE(conn->stmt_reads == 2 && stq_db_memory_used() == base + 1000 + 4096);
+    // (another prepared: read at tick 128, once)
+    int64_t b = stq_prepare(db, "SELECT b FROM t", -1, &rc);
+    REQUIRE(b > 0 && rc == 0);
+    conn->stmt_bytes = 1700;
+    run_whole(b, 63);
+    REQUIRE(conn->stmt_reads == 2 && stq_db_memory_used() == base + 1000 + 4096);
+    run_whole(b, 1);
+    REQUIRE(conn->stmt_reads == 3 && stq_db_memory_used() == base + 1700 + 4096);
+    // (one refused marks nothing; one finalized is let go of at tick 192)
+    REQUIRE(stq_prepare(db, NULL, -1, &rc) == 0);
+    REQUIRE(stq_finalize(b) == 0);
+    conn->stmt_bytes = 1000;
+    run_whole(a, 64);
+    REQUIRE(conn->stmt_reads == 4 && stq_db_memory_used() == base + 1000 + 4096);
+    // (the one kept grown, a long value bound to it, none prepared or finalized: read by tick 64 * 64 and not before)
+    conn->stmt_bytes = 900000;
+    run_whole(a, 64 * 64 - 193);
+    REQUIRE(conn->stmt_reads == 4 && stq_db_memory_used() == base + 1000 + 4096);
+    run_whole(a, 1);
+    REQUIRE(conn->stmt_reads == 5 && stq_db_memory_used() == base + 900000 + 4096);
+    REQUIRE(stq_db_memory_highwater(0) >= base + 900000 + 4096);
+    // (grown again and a release: read at once)
+    conn->stmt_bytes = 950000;
+    REQUIRE(stq_db_release_memory(db) == 0);
+    REQUIRE(conn->stmt_reads == 6 && stq_db_memory_used() == base + 950000);
+    // (a statement outliving its connection: its slot, another's by then, is not marked)
+    REQUIRE(stq_close(db) == 0 && stq_db_memory_used() == before);
+    int64_t next = stq_open("dbstmts2.db", 2 | 64 | 32768, 0);
+    REQUIRE(next > 0);
+    conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(stq_exec(next, "SELECT 1") == 0);
+    REQUIRE(conn->stmt_reads == 2 && stq_finalize(a) == 0);
+    for (int i = 0; i < 64; i++) {
+        REQUIRE(stq_exec(next, "SELECT 1") == 0);
+    }
+    REQUIRE(conn->stmt_reads == 2);
+    REQUIRE(stq_close(next) == 0 && stq_db_memory_used() == before);
 }
 
 static void test_file_id(void) {
@@ -1192,6 +1255,7 @@ int main(void) {
     test_borrowed_columns();
     test_db_memory();
     test_db_memory_schema();
+    test_db_memory_stmts();
     test_release_memory();
     test_rest();
     test_budgets();
