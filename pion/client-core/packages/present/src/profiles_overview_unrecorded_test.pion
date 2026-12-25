@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 
 // A pool's pace counts only the hours on record: what an account used of its week before monoid first read it is
 // never put on the hours around that first reading (`ov_past_of`'s `first_seen`). One Ultra account, 51% of its week
@@ -168,4 +169,95 @@ test "a reset in the hour of the first reading counts only what came after both"
   let before = ur_slot(ur_week(3.0, 167.7), None, [(0.6, 40.0)], [])
   let (pb, _) = ov_pasts([before], UR_NOW)
   ur_near("read before the reset: burn", pb[0].burn[0], 3.0, 0.001)
+}
+
+fn ur_week_at(used : Double, resets_at : Option[Double]) -> OvWin {
+  OvWin::{ label: "Weekly · Gemini", sco: "gemini", used, resets_at, minutes: Some(10080.0), mark: "", raw_kind: "weekly", long: true }
+}
+
+test "ov_wrap_cycle and ov_tanks_of match exact cycle arithmetic on normal and edge resetsAt values" {
+  let cycle = 168.0
+  let wrap_cases : Array[(String, Double, Double)] = [
+    ("-1h", -1.0, 167.0),
+    ("0h", 0.0, 168.0),
+    ("+72h", 72.0, 72.0),
+    ("+168h", 168.0, 168.0),
+    ("+200h", 200.0, 32.0),
+    ("-168h", -168.0, 168.0),
+    ("-169h", -169.0, 167.0),
+    ("epoch 0 delta", (0.0 - UR_NOW) / UR_H, 136.0),
+  ]
+  for c in wrap_cases {
+    let (name, r, want) = c
+    let got = ov_wrap_cycle(r, cycle)
+    if got != want {
+      panic("ov_wrap_cycle " + name + ": got " + got.to_string() + ", want " + want.to_string())
+    }
+  }
+  let inf = 1.0 / 0.0
+  let nan = inf - inf
+  for extreme in [1.0e25 / UR_H, -1.0e25 / UR_H, 1.23456789e25 / UR_H, -1.23456789e25 / UR_H, 1.7e308 / UR_H, -1.7e308 / UR_H, inf, 0.0 - inf, nan] {
+    let got = ov_wrap_cycle(extreme, cycle)
+    if !(got > 0.0 && got <= cycle) || !got.is_finite() {
+      panic("ov_wrap_cycle extreme " + extreme.to_string() + " out of (0, cycle]: " + got.to_string())
+    }
+  }
+  if ov_wrap_cycle(1.23456789e25 / UR_H, cycle) != cycle || ov_wrap_cycle(-1.23456789e25 / UR_H, cycle) != cycle || ov_wrap_cycle(nan, cycle) != cycle {
+    panic("ov_wrap_cycle absorption/NaN should fall back to cycle")
+  }
+  let tank_cases : Array[(String, Option[Double], Double)] = [
+    ("-1h", Some(UR_NOW - 1.0 * UR_H), 167.0),
+    ("0h", Some(UR_NOW), 168.0),
+    ("+72h", Some(UR_NOW + 72.0 * UR_H), 72.0),
+    ("+168h", Some(UR_NOW + 168.0 * UR_H), 168.0),
+    ("+200h", Some(UR_NOW + 200.0 * UR_H), 200.0),
+    ("epoch zero", Some(0.0), 136.0),
+  ]
+  for c in tank_cases {
+    let (name, at, want) = c
+    let slot = ur_slot(ur_week_at(51.0, at), None, [], [])
+    let tanks = ov_tanks_of([slot], [100.0], UR_NOW)
+    if tanks.length() != 1 || tanks[0].reset_in != want {
+      panic("ov_tanks_of " + name + ": got " + tanks[0].reset_in.to_string() + ", want " + want.to_string())
+    }
+  }
+}
+
+test "extreme resetsAt values finish promptly with finite overview pools" {
+  let cases : Array[(String, Option[Double])] = [
+    ("positive 1e25", Some(1.0e25)),
+    ("negative 1e25", Some(-1.0e25)),
+    ("nanoseconds 1.8e18", Some(1800000000000000000.0)),
+    ("epoch zero", Some(0.0)),
+    ("positive 1.7e308", Some(1.7e308)),
+    ("negative 1.7e308", Some(-1.7e308)),
+  ]
+  for c in cases {
+    let (name, at) = c
+    for used in [51.0, 100.0] {
+      let slot = ur_slot(ur_week_at(used, at), None, [(2.5, 41.0), (1.5, 44.3), (0.5, 47.7)], ur_spend(3, 1, 3.0))
+      let tanks = ov_tanks_of([slot], [100.0], UR_NOW)
+      if tanks.length() != 1 || !(tanks[0].reset_in > 0.0) || !tanks[0].reset_in.is_finite() {
+        panic(name + " tank reset_in invalid: " + tanks[0].reset_in.to_string())
+      }
+      let pool = ov_pool_of(OvSpec::{ title: "Gemini", slots: [slot] }, UR_NOW, 480)
+      if !pool.net_per_hour.is_finite() {
+        panic(name + " non-finite net_per_hour")
+      }
+      pos_finite(pool.hourly_net.items, name + " hourly_net")
+      pos_overview([pool], name + " used=" + used.to_string())
+    }
+  }
+  let quiet = fn(_st : String) -> base_codec::Json { base_codec::Json::Null }
+  for raw_at in ["1e25", "-1e25", "1800000000000000000", "0"] {
+    let item = ov_test_json(
+      "{\"group\":\"claude\",\"usable\":true,\"members\":[{\"station\":\"w/one\",\"profileId\":\"c\"}]," +
+      "\"profile\":{\"planText\":\"Max 20x\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"Weekly\",\"usedPercent\":55,\"minutes\":10080,\"kind\":\"weekly\",\"resetsAt\":" + raw_at + "}]}}}",
+    )
+    let view = profiles_overview([item], quiet, 1800000000000L, 480)
+    if view.pools.items.length() != 1 {
+      panic("profiles_overview resetsAt=" + raw_at + ": expected 1 pool")
+    }
+    pos_is("ProfilesOverviewView", core_bus::TypedView::ProfilesOverview(view), "profiles_overview resetsAt=" + raw_at)
+  }
 }
