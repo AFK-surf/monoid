@@ -19,7 +19,7 @@ test "a key that does not open, or was never given, hides its own messages and t
   for given in [true, false] {
     let data = a_dir(w)
     let (room, token, served) = both_in()
-    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
     with_server(w, served, fn(server : String) -> Unit {
       let _ = a_life(w, data, server, fn(st : Station) -> Unit {
         st.enters(token)
@@ -86,7 +86,7 @@ test "without the room's current key the agent is told that nothing can be sent,
   for given in [true, false] {
     let data = a_dir(w)
     let (room, token, served) = both_in()
-    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
     with_server(w, served, fn(server : String) -> Unit {
       let _ = a_life(w, data, server, fn(st : Station) -> Unit {
         st.enters(token)
@@ -127,7 +127,7 @@ test "without the room's current key the agent is told that nothing can be sent,
 test "a message kept before the key was lost still goes out, once, and the one after it is told as not sent" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       st.enters(token)
@@ -152,7 +152,7 @@ test "a message kept before the key was lost still goes out, once, and the one a
 test "a new agent put in the place of one without the key speaks" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       st.enters(token)
@@ -167,7 +167,7 @@ test "a new agent put in the place of one without the key speaks" (w : World) {
     let again = room.token(MAYA_NEXT)
     room.admit(room.maya, MAYA_NEXT)
     served.shows(room, MAYA_NEXT)
-    debug_assert(made(clock_now_ms(w), MAYA_NEXT, false, true, "", session=next).keep(data), "kept")
+    debug_assert(made(clock_now_ms(w), MAYA_NEXT, false, true, "Fields", session=next).keep(data), "kept")
     let _ = a_life(w, data, server, session=next, fn(st : Station) -> Unit {
       st.enters(again)
       let there = served.count()
@@ -189,7 +189,7 @@ test "a server that fails to give a key is asked again, and nothing is passed ov
   for failure in ["503", "404"] {
     let data = a_dir(w)
     let (room, token, served) = both_in()
-    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
     with_server(w, served, fn(server : String) -> Unit {
       let _ = a_life(w, data, server, fn(st : Station) -> Unit {
         st.enters(token)
@@ -214,7 +214,7 @@ test "a server that fails to give a key is asked again, and nothing is passed ov
 }
 
 test "which room it was in is kept once its invite is not, and none is said before it entered one" {
-  let s = made(5L, MAYA_LINK, false, false, "")
+  let s = made(5L, MAYA_LINK, false, false, "Fields")
   s.token = new_room().token(MAYA_LINK)
   let read = fn(s : Saved) -> Saved { match Saved::from_json(s.to_json()) { Some(s) => s; None => panic("read") } }
   debug_assert(read(s).channel() == "" && read(s.leave("expired", 6L)).channel() == "", "an invite not used is no room")

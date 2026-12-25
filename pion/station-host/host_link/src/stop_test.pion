@@ -14,7 +14,7 @@ fn left_at(last : String, word : RoomWord) -> Array[RoomAsk] {
 test "a turn that ended as the station stops was read: the next one neither wakes for it nor shows it again" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let first = a_life(w, data, server, fn(st : Station) -> Unit {
       st.enters(token)
@@ -63,7 +63,7 @@ test "a first word given back as the station stops is said by the next one" (w :
 test "a room that is out is not written again as its thread ends: no key comes back" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       st.enters(token)
