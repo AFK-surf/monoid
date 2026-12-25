@@ -1,7 +1,8 @@
 #![cfg(unix)]
 
-//! The launcher run as launchd runs it, with a stand-in for the station's Node side (fixtures/main.js) on a real Node
-//! ($STILLFAIL_NODE, else the build machine's). Each test has its own data directory; the launcher binds its ports
+//! The launcher run as launchd runs it, with a stand-in for the Pion station: `station/stillfail-station-pion` is a shell
+//! script that becomes fixtures/main.js on the build machine's Node ($STILLFAIL_NODE), which is what these tests call
+//! "a Node". The launcher itself starts no Node and looks for none. Each test has its own data directory; the launcher binds its ports
 //! where it finds them free (port 0), so no other program can take them first.
 //!
 //! What these tests decide is the code's, not the machine's speed's: they wait for what the processes do, with no
@@ -36,7 +37,7 @@ fn renew_launcher() -> &'static str {
     BIN.get_or_init(|| std::env::var("STILLFAIL_LAUNCHER_TEST_RENEW_BIN").unwrap_or_else(|_| launcher().to_owned()))
 }
 
-/// The Node the station runs on (.node-version), where scripts/node-here.sh puts it, unless STILLFAIL_NODE says another.
+/// The Node the stand-in runs on (.node-version), where scripts/node-here.sh puts it, unless STILLFAIL_NODE says another.
 fn node() -> String {
     let version = include_str!("../../../../../.node-version").trim();
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -74,7 +75,7 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
 }
 
-/// A test's directory: data (with config.json naming the MCP port), app (with the stand-in as station/main.js).
+/// A test's directory: data (with config.json naming the MCP port), app (with the stand-in as its Pion station).
 struct Station {
     dir: PathBuf,
     data: PathBuf,
@@ -88,6 +89,13 @@ impl Station {
     fn new(name: &str) -> Station {
         let station = Self::new_no_node(name);
         std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/main.js"), station.app.join("station/main.js")).unwrap();
+        write_exec_script(
+            &station.app.join("station/stillfail-station-pion"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 'stillfail-station-pion 0.1.0 roles:whole commands:channel'\n  exit 0\nfi\n{}",
+                become_main_js(&station)
+            ),
+        );
         station
     }
 
@@ -103,16 +111,6 @@ impl Station {
     }
 
     fn command(&self, times: &str) -> Command {
-        let mut command = self.command_no_node(times);
-        command.env("STILLFAIL_NODE", node());
-        command
-    }
-
-    fn start_no_node(&mut self, times: &str) {
-        self.launcher = Some(spawn(self.command_no_node(times).args(self.run_args())));
-    }
-
-    fn command_no_node(&self, times: &str) -> Command {
         let mut command = Command::new(launcher());
         command
             .env_remove("STILLFAIL_NODE")
@@ -279,7 +277,7 @@ fn handoff_version_is_4() {
 }
 
 #[test]
-fn other_commands_are_node_s_with_the_same_arguments() {
+fn other_commands_are_the_station_s_with_the_same_arguments() {
     let station = Station::new("exec");
     let mut command = station.command("");
     let args = ["channel", "beta", "--app", station.app.to_str().unwrap(), "--data", station.data.to_str().unwrap()];
@@ -515,7 +513,7 @@ fn a_handover_first_renews_pion_with_ports_front_and_carry_without_node() {
     let mut station = Station::new_no_node("pion-renew-nonode");
     install_no_node_pion_release(&station, "16817");
     install_pion_front(&station, "stillfail-pion 0.1.0 modes:footprint,mesh", false);
-    station.start_no_node("");
+    station.start("");
     let first_json = station.up();
     assert_eq!(first_json["version"], "0.1.16817");
     let pid = station.pid();
@@ -824,12 +822,14 @@ fn a_crashed_node_is_started_again_with_backoff() {
     station.conf("crash_after=100\n");
     station.start("backoff=300");
     station.up();
-    // Started, crashed, again after 300, 600, 1200 ms.
-    let log = until("four starts", || Some(station.log()).filter(|l| l.iter().filter(|e| e.2.starts_with("start")).count() >= 4));
+    // Started, crashed, again after 300, 600 ms (a third crash would open the breaker).
+    let started = |n: usize| move |l: &Vec<(u64, i32, String)>| l.iter().filter(|e| e.2.starts_with("start")).count() >= n;
+    until("the second crash", || Some(station.log()).filter(|l| l.iter().filter(|e| e.2 == "crash").count() >= 2));
     station.conf("");
+    let log = until("three starts", || Some(station.log()).filter(started(3)));
     let crashes: Vec<u64> = log.iter().filter(|e| e.2 == "crash").map(|e| e.0).collect();
     let starts: Vec<u64> = log.iter().filter(|e| e.2.starts_with("start")).map(|e| e.0).collect();
-    for (i, expected) in [300u64, 600, 1200].into_iter().enumerate() {
+    for (i, expected) in [300u64, 600].into_iter().enumerate() {
         let gap = starts[i + 1] - crashes[i];
         // Wall-clock times (the log's) may be slewed against the launcher's monotonic clock: some leeway below.
         assert!(gap * 100 >= expected * 85 && gap < expected + 700, "restart {i}: {gap} ms, expected about {expected}");
@@ -861,16 +861,6 @@ fn a_crashed_node_is_started_again() {
     assert!(station.wait().success());
 }
 
-#[test]
-fn five_starts_in_a_row_that_fail_and_the_launcher_gives_up() {
-    let mut station = Station::new("giveup");
-    station.conf("start=crash\n");
-    station.start("backoff=100");
-    assert_eq!(station.wait().code(), Some(1));
-    assert_eq!(station.started().len(), 5);
-    assert!(station.station_json().is_none());
-}
-
 /// Kills the shell of with_parent's test when it panics (the launcher then sees its parent gone).
 struct Shell(Child);
 
@@ -891,7 +881,6 @@ fn with_parent_it_stops_once_the_parent_is_gone() {
     let mut shell = spawn(
         Command::new("/bin/sh")
             .args(["-c", &script, launcher()])
-            .env("STILLFAIL_NODE", node())
             .env("STILLFAIL_LAUNCHER_TIMES", "parent=200")
             .env_remove("STILLFAIL_DATA")
             .env_remove("STILLFAIL_CONFIG")
@@ -1316,7 +1305,7 @@ fn a_node_whose_main_thread_hangs_after_taking_over_is_killed_and_another_serves
     until("the hung one gone", || (!alive(first)).then_some(()));
     let mcp = station.mcp();
     until("the new one answering", || (ask(mcp).ok()? == format!("{again} mcp")).then_some(()));
-    assert!(station.launcher_log().contains(&format!("Node {first} said nothing for 0.5 s")), "{}", station.launcher_log());
+    assert!(station.launcher_log().contains(&format!("Pion {first} said nothing for 0.5 s")), "{}", station.launcher_log());
     assert!(!station.said(first, "got handover"));
     assert!(station.file("handoff-failed").is_none());
     station.signal(libc::SIGTERM);
@@ -1445,7 +1434,7 @@ fn the_launcher_lives_through_telling_a_node_whose_end_of_the_control_socket_clo
     }
     // Told something on a socket whose other end is gone: EPIPE, said, not a SIGPIPE that would end it.
     station.signal(libc::SIGHUP);
-    until("the launcher to say it could not tell it", || station.launcher_log().contains(&format!("could not tell Node {node}")).then_some(()));
+    until("the launcher to say it could not tell it", || station.launcher_log().contains(&format!("could not tell Pion {node}")).then_some(()));
     assert!(station.launcher.as_mut().unwrap().try_wait().unwrap().is_none(), "the launcher is still there");
     station.signal(libc::SIGTERM);
     // (the Node hears no stop: killed when it does not stop in time)
@@ -1675,38 +1664,33 @@ fn a_pion_program_that_fails_its_probe_or_does_not_listen_leaves_nodes_binding_t
     }
 }
 
+// An update whose Pion does not run, with no Pion kept from before: the handover fails, the station serving goes on, and
+// nothing else is started, under STILLFAIL_STATION_ENGINE_STRICT or not.
 #[test]
-fn renew_with_strict_unusable_pion_keeps_old_node_serving_and_writes_handoff_failed() {
-    let mut station = Station::new("renew-strict-pion-fail");
-    station.start("");
-    station.up();
-    let pid = station.pid();
-    let old = answered_by(station.mcp());
+fn an_update_with_no_pion_that_runs_keeps_the_station_serving() {
+    for (name, strict) in [("renew-pion-fail", ""), ("renew-strict-pion-fail", "export STILLFAIL_STATION_ENGINE_STRICT=1\n")] {
+        let mut station = Station::new(name);
+        station.start("");
+        station.up();
+        let pid = station.pid();
+        let old = answered_by(station.mcp());
 
-    // Prepare a new release launcher (triggers `renew` -> `execv` -> `resume()`) whose environment
-    // demands strict Pion while config.json selects "pion" and no usable Pion binary exists.
-    let renewed = station.dir.join("renewed");
-    release_launcher(
-        &station,
-        &format!(
-            "[ \"$1\" = run ] && echo $$ >> '{}'\nexport STILLFAIL_STATION_ENGINE_STRICT=1\nexec \"$BUILT\" \"$@\"\n",
-            renewed.display()
-        ),
-    );
-    write_config(&station, r#"{"http":{"port":0},"engine":"pion"}"#);
-    station.signal(libc::SIGUSR2);
+        // The new release's launcher takes the running one's place (`renew`) first, and finds no Pion.
+        let renewed = station.dir.join("renewed");
+        release_launcher(&station, &format!("[ \"$1\" = run ] && echo $$ >> '{}'\n{strict}exec \"$BUILT\" \"$@\"\n", renewed.display()));
+        std::fs::remove_file(station.app.join("station/stillfail-station-pion")).unwrap();
+        station.signal(libc::SIGUSR2);
 
-    // Wait for `renew` to exec and the handover attempt to record `handoff-failed`.
-    let failed = until("handoff-failed written on strict unusable pion during renew", || station.file("handoff-failed"));
-    assert_eq!(std::fs::read_to_string(&renewed).unwrap(), format!("{pid}\n"));
-    assert!(failed.contains("stillfail-station-pion"), "unexpected handoff-failed: {failed}");
-    // Old Node must keep serving both ports, and NO second Node may be started.
-    assert_eq!(answered_by(station.mcp()), old);
-    assert_eq!(answered_by(station.admin()), old);
-    assert_eq!(station.started(), vec![old], "strict renew failure must not spawn a fallback Node");
+        let failed = until("handoff-failed", || station.file("handoff-failed"));
+        assert_eq!(std::fs::read_to_string(&renewed).unwrap(), format!("{pid}\n"));
+        assert!(failed.contains("stillfail-station-pion"), "unexpected handoff-failed: {failed}");
+        assert_eq!(answered_by(station.mcp()), old);
+        assert_eq!(answered_by(station.admin()), old);
+        assert_eq!(station.started(), vec![old], "nothing else started: {}", station.launcher_log());
 
-    station.signal(libc::SIGTERM);
-    assert!(station.wait().success());
+        station.signal(libc::SIGTERM);
+        assert!(station.wait().success());
+    }
 }
 
 #[test]
@@ -1722,8 +1706,8 @@ fn serverless_sleep_stops_the_child_and_exits_42() {
 }
 
 /// The release's Pion station as a stand-in: `--version` says `version` (role `whole`); run, it appends
-/// "<version> <pid>" to `<data>/pion-engines` and either becomes the Node stand-in (the same pid: fixtures/main.js,
-/// speaking the control socket) or, `crashes`, exits 1 at once.
+/// "<version> <pid>" to `<data>/pion-engines` and either becomes fixtures/main.js (the same pid, speaking the
+/// control socket) or, `crashes`, exits 1 at once.
 fn install_pion_station(station: &Station, version: &str, crashes: bool) {
     install_pion_station_of(station, version, "whole", crashes);
 }
@@ -1734,7 +1718,7 @@ fn install_pion_station_of(station: &Station, version: &str, roles: &str, crashe
     let run = if crashes {
         "exit 1\n".to_string()
     } else {
-        format!("exec '{}' '{}' \"$@\"\n", node(), station.app.join("station/main.js").display())
+        become_main_js(station)
     };
     write_exec_script(
         &station.app.join("station/stillfail-station-pion"),
@@ -1743,6 +1727,21 @@ fn install_pion_station_of(station: &Station, version: &str, roles: &str, crashe
             engines.display()
         ),
     );
+}
+
+/// The script line by which a stand-in becomes fixtures/main.js, keeping its pid.
+fn become_main_js(station: &Station) -> String {
+    format!("exec '{}' '{}' \"$@\"\n", node(), station.app.join("station/main.js").display())
+}
+
+/// A release before, kept as the last good Pion: it says `version` and serves, and is in none of `pion_engines`.
+fn keep_last_good_pion(station: &Station, version: &str) {
+    let kept = station.data.join("run/pion-last-good");
+    write_exec_script(
+        &kept.join("station/stillfail-station-pion"),
+        &format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 'stillfail-station-pion {version} roles:whole commands:'\n  exit 0\nfi\n{}", become_main_js(station)),
+    );
+    std::fs::write(kept.join("meta.json"), format!(r#"{{"version":"{version}","stamp":"1:2:3","savedAtMs":1}}"#)).unwrap();
 }
 
 fn pion_engines(station: &Station) -> Vec<(String, i32)> {
@@ -1822,7 +1821,7 @@ fn install_built_pion_station(station: &Station, build: &str, version_exit: i32,
     let run = if crashes {
         "exit 1\n".to_string()
     } else {
-        format!("exec '{}' '{}' \"$@\"\n", node(), station.app.join("station/main.js").display())
+        become_main_js(station)
     };
     let crash = station.data.join(format!("crash-{build}"));
     write_exec_script(
@@ -1866,7 +1865,6 @@ fn pion_last_good_prev_runs_after_a_stable_update_crashes_three_times() {
     let versions: Vec<_> = engines.iter().map(|(v, _)| v.as_str()).collect();
     assert_eq!(versions, ["0.1.16351", "0.1.16354", "0.1.16354", "0.1.16354", "0.1.16354", "0.1.16351"]);
     assert_eq!(station.started(), vec![engines[0].1, engines[1].1, engines[5].1], "no Node: {}", station.launcher_log());
-    assert!(!station.launcher_log().contains("falling back to Node"));
     stop_and_forget(&mut station);
 }
 
@@ -1906,7 +1904,6 @@ fn the_last_known_good_pion_of_a_real_release_layout_runs_by_its_kept_build() {
     let versions: Vec<&str> = engines.iter().map(|(v, _)| v.as_str()).collect();
     assert_eq!(versions, ["0.1.16351", "0.1.16354", "0.1.16354", "0.1.16354", "0.1.16351"], "{engines:?}\n{}", station.launcher_log());
     assert_eq!(station.started(), vec![engines[0].1, engines[4].1], "no Node: {}", station.launcher_log());
-    assert!(!station.launcher_log().contains("falling back to Node"), "{}", station.launcher_log());
     stop_and_forget(&mut station);
 
     // An update whose --version fails runs the kept 16351 at once, still no Node.
@@ -1923,12 +1920,12 @@ fn the_last_known_good_pion_of_a_real_release_layout_runs_by_its_kept_build() {
 }
 
 // When the release's Pion fails its `--version` probe with no open breaker, the launcher starts the kept `pion-prev`
-// directly. If that `pion-prev` then crash-loops 3 times within 900s, the breaker must trip straight to Node (never
-// loop back to `pion-prev` for 6 crashes), record the installed BUILD version and stamp, stay on Node on restart, and
+// directly. If that `pion-prev` then crash-loops 3 times within 900s, the breaker must trip straight to `none` (never
+// loop back to `pion-prev` for 6 crashes), record the installed BUILD version and stamp, wait on restart too, and
 // auto-reset when a newer release upgrades the Pion binary.
 #[test]
-fn direct_pion_prev_crash_loop_trips_straight_to_node_with_installed_build_identity() {
-    let mut station = Station::new("g6-direct-prev-node");
+fn direct_pion_prev_crash_loop_trips_straight_to_none_with_installed_build_identity() {
+    let mut station = Station::new("g6-direct-prev-none");
     write_config(&station, r#"{"http":{"port":0},"engine":"pion"}"#);
     let crash_flag = station.data.join("crash-pion-prev");
     let engines_file = station.data.join("pion-engines");
@@ -1959,11 +1956,9 @@ fn direct_pion_prev_crash_loop_trips_straight_to_node_with_installed_build_ident
     assert!(station.file("engine-circuit-breaker.json").is_none());
 
     station.start(times);
-    let record = until("the breaker tripped directly to node", || {
-        station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    });
-    station.up();
-    assert_eq!(record["fallbackEngine"], "node", "{record}\n{}", station.launcher_log());
+    waits_to_heal(&station, 1);
+    let record = breaker_record(&station).unwrap();
+    assert_eq!(record["fallbackEngine"], "none", "{record}\n{}", station.launcher_log());
     assert_eq!(record["pionVersion"], "0.1.16399", "{record}\n{}", station.launcher_log());
     assert!(
         record["pionStamp"].as_str().is_some_and(|s| !s.is_empty()),
@@ -1978,16 +1973,13 @@ fn direct_pion_prev_crash_loop_trips_straight_to_node_with_installed_build_ident
         "must trip after 3 pion-prev crashes, not 6: {engines:?}\n{}",
         station.launcher_log()
     );
-    let started_after_trip = station.started();
-    assert_eq!(started_after_trip.len(), 2, "initial 16351 + Node fallback: {}", station.launcher_log());
-    assert_ne!(started_after_trip[1], engines[3].1, "Node must serve after trip");
     stop_and_forget(&mut station);
 
-    // Next start with the same broken 0.1.16399 goes straight to Node without re-running pion-prev.
+    // Next start with the same broken 0.1.16399 waits at once, without re-running pion-prev.
     station.start(times);
-    station.up();
-    assert_eq!(pion_engines(&station).len(), 4, "must stay on Node without retrying pion-prev: {}", station.launcher_log());
-    assert_eq!(station.started().len(), 3, "Node serves again: {}", station.launcher_log());
+    waits_to_heal(&station, 2);
+    assert_eq!(pion_engines(&station).len(), 4, "must wait without retrying pion-prev: {}", station.launcher_log());
+    assert_eq!(station.started(), vec![engines[0].1], "no Node either: {}", station.launcher_log());
     stop_and_forget(&mut station);
 
     // Upgrading to a healthy 0.1.16400 clears the breaker and runs 0.1.16400.
@@ -2007,43 +1999,43 @@ fn stop_and_forget(station: &mut Station) {
     let _ = std::fs::remove_file(station.data.join("run/station.json"));
 }
 
-// On Unix a config.json without "engine" runs the release's Pion station; a named "node", in config.json or in
-// STILLFAIL_STATION_ENGINE, runs Node beside the same Pion binary.
+// Whatever config.json or STILLFAIL_STATION_ENGINE names, the release's Pion station runs: a retired engine a machine still
+// names is said in the log and passed over, though the release holds a main.js and a Node is at hand.
 #[test]
-fn unix_defaults_to_pion_when_config_omits_engine_and_respects_node_override() {
-    let mut station = Station::new("default-pion");
+fn the_release_s_pion_runs_whatever_engine_is_named() {
+    let mut station = Station::new("named-engine");
     install_pion_station(&station, "0.1.0", false);
-    station.start("");
-    station.up();
-    let engines = pion_engines(&station);
-    assert_eq!(engines.len(), 1, "{engines:?}\n{}", station.launcher_log());
-    assert_eq!(station.started(), vec![engines[0].1], "the default station is the Pion stand-in, not Node");
-    stop_and_forget(&mut station);
-
-    write_config(&station, r#"{"http":{"port":0},"engine":"node"}"#);
-    station.start("");
-    station.up();
-    assert_eq!(pion_engines(&station).len(), 1, "a named node starts no Pion");
-    let node = *station.started().last().unwrap();
-    assert_ne!(node, engines[0].1);
-    stop_and_forget(&mut station);
-
-    write_config(&station, r#"{"http":{"port":0}}"#);
-    let child = spawn(station.command("").env("STILLFAIL_STATION_ENGINE", "node").args(station.run_args()));
-    station.launcher = Some(child);
-    station.up();
-    assert_eq!(pion_engines(&station).len(), 1, "STILLFAIL_STATION_ENGINE=node starts no Pion");
-    assert_eq!(station.started().len(), 3);
-    stop_and_forget(&mut station);
-
-    // No config.json at all: the default too.
-    std::fs::remove_file(station.data.join("config.json")).unwrap();
-    station.start("");
-    station.up();
-    let engines = pion_engines(&station);
-    assert_eq!(engines.len(), 2, "{engines:?}\n{}", station.launcher_log());
-    assert_eq!(station.started().last(), Some(&engines[1].1), "without config.json the station is the Pion stand-in");
-    stop_and_forget(&mut station);
+    let retired = |name: &str| format!("the station engine \"{name}\" is retired; starting Pion");
+    for (n, (config, named, said)) in [
+        (Some(r#"{"http":{"port":0}}"#), "", String::new()),
+        (Some(r#"{"http":{"port":0},"engine":"node"}"#), "", retired("node")),
+        (Some(r#"{"http":{"port":0}}"#), "node", retired("node")),
+        (Some(r#"{"http":{"port":0},"engine":"moonbit"}"#), "", retired("moonbit")),
+        (Some(r#"{"http":{"port":0},"engine":"a private word"}"#), "", "unknown station engine; starting Pion".to_string()),
+        (None, "", String::new()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match config {
+            Some(text) => write_config(&station, text),
+            None => std::fs::remove_file(station.data.join("config.json")).unwrap(),
+        }
+        std::fs::remove_file(station.dir.join("launcher.log")).unwrap_or_default();
+        let mut command = station.command("");
+        if !named.is_empty() {
+            command.env("STILLFAIL_STATION_ENGINE", named).env("STILLFAIL_NODE", node());
+        }
+        station.launcher = Some(spawn(command.args(station.run_args())));
+        served_by(&station, "pion");
+        let engines: Vec<i32> = pion_engines(&station).into_iter().map(|(_, pid)| pid).collect();
+        let log = station.launcher_log();
+        assert_eq!(engines.len(), n + 1, "{config:?} {named}: {log}");
+        assert_eq!(station.started(), engines, "{config:?} {named}: Pion alone: {log}");
+        assert!(log.contains(&said) && log.contains("starting Pion") != said.is_empty(), "{config:?} {named}: {log}");
+        assert!(!log.contains("private word"), "{log}");
+        stop_and_forget(&mut station);
+    }
 }
 
 // A release whose Pion does not advertise this station's role runs the last known good Pion in its stead, and that
@@ -2081,75 +2073,58 @@ fn a_release_pion_without_the_stations_role_never_replaces_the_last_known_good()
     assert!(!station.launcher_log().contains("stillfail-station-pion 0.2.0 kept as the last known good"), "{}", station.launcher_log());
 }
 
-// A breaker latched at Node does not let a handover past STILLFAIL_STATION_ENGINE_STRICT: a renewed launcher that is
-// strict, with no Pion that runs, fails the handover and keeps the old Node serving rather than start another.
+// G6 with no Pion kept from before: three crashes open the breaker at `none`, which stays across launcher starts; the
+// launcher tries the same release again by itself, and once that is stable the breaker goes. An older launcher's record
+// says "node" there, and that machine may name Node in config.json too: it heals the same way.
 #[test]
-fn renew_with_strict_unusable_pion_and_a_latched_breaker_keeps_old_node_serving() {
-    let mut station = Station::new("renew-strict-latched");
-    std::fs::create_dir_all(station.data.join("run")).unwrap();
-    std::fs::write(
-        station.data.join("run/engine-circuit-breaker.json"),
-        r#"{"trippedAtMs":1,"reason":"three crashes within 900 seconds","crashes":[],"fallbackEngine":"node","pionVersion":"0.2.0"}"#,
-    )
-    .unwrap();
-    station.start("");
-    station.up();
-    let pid = station.pid();
-    let old = answered_by(station.mcp());
+fn a_pion_that_crash_loops_waits_and_serves_again_whatever_the_breaker_or_config_names() {
+    for (name, fallback, config) in [
+        ("heal-none", "none", r#"{"http":{"port":0}}"#),
+        ("heal-old-node", "node", r#"{"http":{"port":0}}"#),
+        ("heal-old-named-node", "node", r#"{"http":{"port":0},"engine":"node"}"#),
+    ] {
+        let mut station = Station::new(name);
+        write_config(&station, config);
+        install_planned_pion_station(&station, "0.2.0", "crash crash crash");
+        let times = "backoff=10,backoff_max=20,stable=100";
+        station.start(times);
+        waits_to_heal(&station, 1);
+        let mut record = breaker_record(&station).unwrap();
+        assert_eq!((&record["fallbackEngine"], &record["pionVersion"]), (&"none".into(), &"0.2.0".into()), "{record}");
+        assert_eq!(pion_engines(&station).len(), 3, "{}", station.launcher_log());
+        assert!(station.started().is_empty(), "nothing serves: {}", station.launcher_log());
+        stop_and_forget(&mut station);
 
-    let renewed = station.dir.join("renewed");
-    release_launcher(
-        &station,
-        &format!(
-            "[ \"$1\" = run ] && echo $$ >> '{}'\nexport STILLFAIL_STATION_ENGINE_STRICT=1\nexec \"$BUILT\" \"$@\"\n",
-            renewed.display()
-        ),
-    );
-    station.signal(libc::SIGUSR2);
+        record["fallbackEngine"] = fallback.into();
+        std::fs::write(station.data.join("run/engine-circuit-breaker.json"), record.to_string()).unwrap();
+        station.start(times);
+        waits_to_heal(&station, 2);
+        assert_eq!(pion_engines(&station).len(), 3, "the kept breaker starts nothing: {}", station.launcher_log());
+        assert_eq!(breaker_record(&station), Some(record), "and stays");
+        assert_eq!(station.station_json().unwrap()["pid"], station.pid(), "the launcher waits");
+        stop_and_forget(&mut station);
 
-    let failed = until("handoff-failed written on strict unusable pion during renew", || station.file("handoff-failed"));
-    assert_eq!(std::fs::read_to_string(&renewed).unwrap(), format!("{pid}\n"));
-    assert!(failed.contains("stillfail-station-pion"), "unexpected handoff-failed: {failed}");
-    assert_eq!(answered_by(station.mcp()), old);
-    assert_eq!(answered_by(station.admin()), old);
-    assert_eq!(station.started(), vec![old], "the latched breaker must not start a Node past strict");
-    assert!(station.file("engine-circuit-breaker.json").is_some());
+        station.start(&format!("{times},heal_retry=200"));
+        events_with(&station, "engine_self_heal_recovered");
+        served_by(&station, "pion");
+        let engines = pion_engines(&station);
+        assert_eq!(engines.len(), 4, "one try: {}", station.launcher_log());
+        assert_eq!(station.started(), vec![engines[3].1], "it serves: {}", station.launcher_log());
+        assert_eq!(answered_by(station.mcp()), engines[3].1);
+        assert_eq!(breaker_record(&station), None, "the breaker is closed");
+        stop_and_forget(&mut station);
 
-    station.signal(libc::SIGTERM);
-    assert!(station.wait().success());
+        // From then on it starts as any other.
+        station.start(times);
+        served_by(&station, "pion");
+        assert_eq!(pion_engines(&station).len(), 5, "{}", station.launcher_log());
+        stop_and_forget(&mut station);
+    }
 }
 
-// G6 on the default engine: a Pion that crash-loops with no last known good trips the breaker to Node; the breaker
-// stays across launcher starts while config.json names no engine, and goes once it names "node".
-#[test]
-fn a_default_pion_that_crash_loops_keeps_its_breaker_until_node_is_named() {
-    let mut station = Station::new("default-pion-g6");
-    install_pion_station(&station, "0.2.0", true);
-    let times = "backoff=10,backoff_max=20";
-    station.start(times);
-    let record = until("the breaker tripped to node", || {
-        station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    });
-    station.up();
-    assert_eq!(record["fallbackEngine"], "node", "{record}");
-    assert_eq!(record["pionVersion"], "0.2.0");
-    assert_eq!(pion_engines(&station).len(), 3, "{}", station.launcher_log());
-    assert_eq!(station.started().len(), 1, "Node alone serves: {}", station.launcher_log());
-    stop_and_forget(&mut station);
-
-    station.start(times);
-    station.up();
-    assert_eq!(pion_engines(&station).len(), 3, "the kept breaker starts no Pion: {}", station.launcher_log());
-    assert_eq!(station.started().len(), 2);
-    assert!(station.file("engine-circuit-breaker.json").is_some(), "the default engine must not clear the breaker");
-    stop_and_forget(&mut station);
-
-    write_config(&station, r#"{"http":{"port":0},"engine":"node"}"#);
-    station.start(times);
-    station.up();
-    assert_eq!(station.file("engine-circuit-breaker.json"), None, "a named node clears the breaker");
-    assert_eq!(pion_engines(&station).len(), 3);
-    stop_and_forget(&mut station);
+/// Waits until the launcher has said `n` times in all that nothing here runs and it heals itself.
+fn waits_to_heal(station: &Station, n: usize) {
+    until("the self-heal", || station.file("launcher-events.jsonl").filter(|e| e.matches("engine_self_heal_waiting").count() >= n));
 }
 
 /// The release's Pion station as a stand-in whose starts go by `plan`, a word each ("stall": serves, then exits 75;
@@ -2181,11 +2156,12 @@ fn events_with(station: &Station, event: &str) -> String {
     until("the launcher's event", || station.file("launcher-events.jsonl").filter(|e| e.contains(event)))
 }
 
-// Five stalls (exit 75) start Node; Pion, tried again beside it by itself, fails once and Node serves on; the next try
-// takes over by the handover an update makes, and the record goes.
+// Five stalls (exit 75) start the last good Pion; the release's, tried again beside it by itself, fails once and the last
+// good one serves on; the next try takes over by the handover an update makes, and the record goes.
 #[test]
-fn a_pion_that_keeps_stalling_gives_way_to_node_and_takes_over_again_by_itself() {
-    let mut station = Station::new("stall-node-pion");
+fn a_pion_that_keeps_stalling_gives_way_to_the_last_good_one_and_takes_over_again_by_itself() {
+    let mut station = Station::new("stall-prev-pion");
+    keep_last_good_pion(&station, "0.0.9");
     install_planned_pion_station(&station, "0.1.0", "stall stall stall stall stall crash");
     station.start("backoff=10,backoff_max=20,stall_retry=400,stall_retry_max=800");
     events_with(&station, "engine_stall_retry_failed");
@@ -2197,25 +2173,26 @@ fn a_pion_that_keeps_stalling_gives_way_to_node_and_takes_over_again_by_itself()
     assert!(record.contains("station kept stalling") && !record.contains("node_crashed"), "no crash counted: {record}");
     let pions: Vec<i32> = pion_engines(&station).into_iter().map(|(_, pid)| pid).collect();
     assert_eq!(pions.len(), 7, "five stalled, one failed, one serving: {log}");
-    let nodes: Vec<i32> = station.started().into_iter().filter(|p| !pions.contains(p)).collect();
-    let [node] = nodes[..] else { panic!("one Node throughout, the failed try too: {nodes:?} {log}") };
+    let kept: Vec<i32> = station.started().into_iter().filter(|p| !pions.contains(p)).collect();
+    let [kept] = kept[..] else { panic!("one last good Pion throughout, the failed try too: {kept:?} {log}") };
     let last = pions[6];
-    assert!(station.said_at(last, "ready") < station.said_at(node, "got handover"), "Pion was ready before Node was told");
+    assert!(station.said_at(last, "ready") < station.said_at(kept, "got handover"), "the release's Pion was ready before the last good one was told");
     assert_eq!(breaker_record(&station), None);
-    until("Node gone", || station.said(node, "exit").then_some(()));
+    until("the last good Pion gone", || station.said(kept, "exit").then_some(()));
     // How often it stalled is kept: the next fallback waits longer.
     assert!(station.file("engine-stalls.json").is_some_and(|t| t.contains("\"trips\":2")), "{:?}", station.file("engine-stalls.json"));
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
 }
 
-// Five starts past their deadline, a crash among them, start Node for a while: not for good after the third.
+// Five starts past their deadline, a crash among them, start the last good Pion for a while: not for good after the third.
 #[test]
-fn a_pion_that_starts_too_late_gives_way_to_node_as_a_stalled_one_does() {
-    let mut station = Station::new("late-node");
+fn a_pion_that_starts_too_late_gives_way_to_the_last_good_one_as_a_stalled_one_does() {
+    let mut station = Station::new("late-prev");
+    keep_last_good_pion(&station, "0.0.9");
     install_planned_pion_station(&station, "0.1.0", "late late crash late late late");
     station.start("ready=1500,backoff=10,backoff_max=20");
-    served_by(&station, "node");
+    served_by(&station, "pion-prev");
     let events = events_with(&station, "station kept stalling");
     assert_eq!(events.matches("\"reason\":\"ready_timeout\"").count(), 5, "{events}");
     assert_eq!(events.matches("\"node_crashed\"").count(), 1, "{events}");
@@ -2223,7 +2200,7 @@ fn a_pion_that_starts_too_late_gives_way_to_node_as_a_stalled_one_does() {
     assert_eq!(pions.len(), 6, "{pions:?}");
     assert!(pions.iter().all(|(_, pid)| !alive(*pid)), "none left behind: {pions:?}");
     let record = breaker_record(&station).unwrap();
-    assert_eq!((&record["cause"], &record["step"], &record["fallbackEngine"]), (&"stall".into(), &"starting".into(), &"node".into()), "{record}");
+    assert_eq!((&record["cause"], &record["step"], &record["fallbackEngine"]), (&"stall".into(), &"starting".into(), &"pion-prev".into()), "{record}");
     assert!(record["retryAtMs"].as_i64() > record["trippedAtMs"].as_i64(), "{record}");
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
@@ -2233,11 +2210,12 @@ fn a_pion_that_starts_too_late_gives_way_to_node_as_a_stalled_one_does() {
 #[test]
 fn the_wait_after_stalls_outlives_the_launcher_and_the_engine_command_only_reads_it() {
     let mut station = Station::new("stall-restart");
+    keep_last_good_pion(&station, "0.0.9");
     write_config(&station, r#"{"http":{"port":0},"language":"en"}"#);
     install_planned_pion_station(&station, "0.1.0", "stall stall stall stall stall");
     let times = "backoff=10,backoff_max=20";
     station.start(times);
-    served_by(&station, "node");
+    served_by(&station, "pion-prev");
     let record = station.file("engine-circuit-breaker.json").unwrap();
     let asked = |station: &Station| {
         let said = output(station.command("").args(["engine", "--data", station.data.to_str().unwrap()]).stdout(Stdio::piped()));
@@ -2245,13 +2223,13 @@ fn the_wait_after_stalls_outlives_the_launcher_and_the_engine_command_only_reads
         String::from_utf8(said.stdout).unwrap()
     };
     let said = asked(&station);
-    assert!(said.starts_with("The station uses the Node engine.\nWhy: the station kept stalling on Pion, 5 times"), "{said}");
+    assert!(said.starts_with("The station uses the previous Pion engine.\nWhy: the station kept stalling on Pion, 5 times"), "{said}");
     assert!(said.contains("in about 60 min") || said.contains("in about 59 min"), "{said}");
     assert!(!said.contains(station.dir.to_str().unwrap()), "names no path: {said}");
     assert_eq!(station.file("engine-circuit-breaker.json").unwrap(), record, "only read");
     stop_and_forget(&mut station);
     station.start(times);
-    served_by(&station, "node");
+    served_by(&station, "pion-prev");
     assert_eq!(pion_engines(&station).len(), 5, "not tried before its time");
     stop_and_forget(&mut station);
     // Its time come (the record's, as an hour later).
@@ -2266,19 +2244,20 @@ fn the_wait_after_stalls_outlives_the_launcher_and_the_engine_command_only_reads
     assert!(station.wait().success());
 }
 
-// A machine an earlier release put on Node for three crashes runs Pion once updated; one whose Node a person named stays.
+// A machine an earlier release put on Node for three crashes runs Pion once updated, one that names Node too.
 #[test]
-fn an_update_ends_an_older_release_s_fallback_and_leaves_a_named_node() {
+fn an_update_ends_an_older_release_s_fallback_to_node() {
     let old = r#"{"trippedAtMs":5,"reason":"three crashes within 900 seconds","pionVersion":"0.0.9","pionStamp":"1:2:3","crashes":[],"fallbackEngine":"node"}"#;
-    for (name, config, engine) in [("old-auto", r#"{"http":{"port":0}}"#, "pion"), ("old-named", r#"{"http":{"port":0},"engine":"node"}"#, "node")] {
+    for (name, config) in [("old-auto", r#"{"http":{"port":0}}"#), ("old-named", r#"{"http":{"port":0},"engine":"node"}"#)] {
         let mut station = Station::new(name);
         write_config(&station, config);
         std::fs::create_dir_all(station.data.join("run")).unwrap();
         std::fs::write(station.data.join("run/engine-circuit-breaker.json"), old).unwrap();
         install_pion_station(&station, "0.1.0", false);
         station.start("");
-        served_by(&station, engine);
-        assert_eq!(pion_engines(&station).len(), usize::from(engine == "pion"), "{}", station.launcher_log());
+        served_by(&station, "pion");
+        assert_eq!(pion_engines(&station).len(), 1, "{}", station.launcher_log());
+        assert_eq!(breaker_record(&station), None);
         station.signal(libc::SIGTERM);
         assert!(station.wait().success());
     }

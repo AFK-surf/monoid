@@ -59,8 +59,8 @@ fn restore(w : World, s : State, v : json::JsonValue) -> Bool {
   let fd = num(node, "control")
   if is_child(id) == 0 || fd == s.ports.lock || fd == s.ports.mcp || fd == s.ports.admin || adopt(fd, 1) != 0 { return false }
   let a = child(id, fd, if str(node, "engine") == "Pion" {
-    Engine::{ kind : "pion", version : str(node, "version"), program : "", script : "", key : "" }
-  } else { Engine::{ kind : "node", version : "", program : "", script : "", key : "" } }, 0L, never)
+    Engine::{ kind : "pion", version : str(node, "version"), program : "", key : "" }
+  } else { Engine::{ kind : "node", version : "", program : "", key : "" } }, 0L, never)
   a.pending = match decode_bytes(get(node, "pending")) {
     Some(x) => x
     None => return false

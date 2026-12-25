@@ -2,7 +2,6 @@ import "json"
 
 struct Engine {
   program : String
-  script : String
   kind : String
   version : String
   key : String
@@ -94,7 +93,6 @@ fn pion(c : Config, path : String, kind : String, cmd : String, needed : String)
   if reason != "" { return Err(reason) }
   Ok(Engine::{
     program : path,
-    script : "",
     kind : kind,
     version : parts[1],
     key : meta.split("/")[0]
@@ -102,12 +100,12 @@ fn pion(c : Config, path : String, kind : String, cmd : String, needed : String)
 }
 
 fn empty_engine() -> Engine {
-  Engine::{ program : "", script : "", kind : "", version : "", key : "" }
+  Engine::{ program : "", kind : "", version : "", key : "" }
 }
 
 fn config_file(w : World, c : Config) -> String { env(w, "CONFIG", c.data + "/config.json") }
 
-// All platforms use Pion unless STILLFAIL_STATION_ENGINE or config.json names an engine.
+// The one engine a release has, on every platform.
 fn default_engine() -> String { "pion" }
 
 // Report the shape of invalid config, never its contents.
@@ -137,21 +135,29 @@ fn engine_choice(w : World, c : Config) -> Result[String, String] {
   config_engine(parse(read(w, path)))
 }
 
-fn select_retry_pion(w : World, c : Config) -> Result[Engine, String] {
-  match engine_choice(w, c) {
-    Err(reason) => return Err(reason)
-    Ok(name) => if name != "pion" { return Err("Pion is no longer selected") }
+// What STILLFAIL_STATION_ENGINE or config.json names, set against the one engine there is: what to say of it, "" for
+// nothing. A machine that still names a retired engine runs Pion like any other, and heals itself like any other.
+fn engine_notice(choice : Result[String, String], strict : Bool) -> Result[String, String] {
+  match choice {
+    Ok("pion") => Ok("")
+    Ok("node") => Ok(retired_notice("node"))
+    Ok("moonbit") => Ok(retired_notice("moonbit"))
+    Ok(_) => if strict { Err("unknown station engine") } else { Ok("unknown station engine; starting Pion") }
+    Err(reason) => if strict { Err(reason) } else { Ok(reason + "; starting Pion") }
   }
+}
+
+fn retired_notice(name : String) -> String { "the station engine \"" + name + "\" is retired; starting Pion" }
+
+fn strict_engine(w : World) -> Bool {
+  let strict = ascii_lower(env(w, "STATION_ENGINE_STRICT", "").trim())
+  strict == "1" || strict == "true"
+}
+
+fn select_retry_pion(w : World, c : Config) -> Result[Engine, String] {
   let path = heal_path(w, c)
   let needed = role(parse(read(w, c.data + "/mesh/cloud.json")))
   pion(c, path, "pion", "run", needed)
-}
-
-fn requested(w : World, c : Config) -> String {
-  match engine_choice(w, c) {
-    Ok(name) => name
-    Err(_) => "invalid"
-  }
 }
 
 fn previous(w : World, c : Config, failed : String, want_ver : String, want_stamp : String, needed : String) -> Engine {
@@ -172,7 +178,6 @@ fn previous_in(w : World, c : Config, dir : String, failed : String, want_ver : 
   if e.version != str(v, "version") { return empty_engine() }
   Engine::{
     program : e.program,
-    script : "",
     kind : e.kind,
     version : e.version,
     key : str(v, "stamp")
@@ -186,120 +191,72 @@ fn station(w : World, c : Config, cmd : String) -> Engine {
   }
 }
 
+// (`node`: a station an older launcher started, taken over with it)
 fn engine_label(kind : String) -> String {
   if kind.starts_with("pion") { "Pion" } else { "Node" }
 }
 
-fn node_notice(engine : String, reason : String) -> String {
-  if engine == "moonbit" { return "the station engine \"moonbit\" is retired; starting Node instead" }
-  if reason == "" { return "" }
-  reason + "; falling back to Node"
-}
-
-fn choose_node(node : Engine, engine : String, reason : String, report : Bool) -> Result[Engine, String] {
-  if report {
-    let notice = node_notice(engine, reason)
-    if engine == "moonbit" { info(notice) } else if notice != "" { warn(notice) }
-  }
-  Ok(node)
-}
-
-fn node_available(w : World, c : Config) -> Bool {
-  let strict = ascii_lower(env(w, "STATION_ENGINE_STRICT", "").trim())
-  if strict == "1" || strict == "true" || stamp(c.app + "/station/main.js") == "" { return false }
-  let bin = env(w, "NODE", c.app + node_file)
-  if bin.contains("/") || bin.contains("\\") { return stamp(bin) != "" }
-  bin != ""
-}
-
 fn none_engine(version : String, key : String) -> Engine {
-  Engine::{ program : "", script : "", kind : "none", version : version, key : key }
+  Engine::{ program : "", kind : "none", version : version, key : key }
 }
 
+// The release's Pion, or while the breaker is open the last good one, or `none`: nothing here runs, and the launcher
+// heals itself (self_heal.pion).
 fn select_station(w : World, c : Config, cmd : String, report : Bool) -> Result[Engine, String] {
-  let node = Engine::{
-    program : env(w, "NODE", c.app + node_file),
-    script : c.app + "/station/main.js",
-    kind : "node",
-    version : "",
-    key : ""
+  let hard = strict_engine(w)
+  match engine_notice(engine_choice(w, c), hard) {
+    Ok(notice) => if report && notice != "" { warn(notice) }
+    Err(reason) => return Err(reason)
   }
-  let strict = ascii_lower(env(w, "STATION_ENGINE_STRICT", "").trim())
-  let hard = strict == "1" || strict == "true"
-  let engine = match engine_choice(w, c) {
-    Ok(name) => name
+  let path = heal_path(w, c)
+  let needed = if cmd == "run" { role(parse(read(w, c.data + "/mesh/cloud.json"))) } else { "" }
+  let mut why = ""
+  let current = match pion(c, path, "pion", cmd, needed) {
+    Ok(found) => found
     Err(reason) => {
-      if hard { return Err(reason) }
-      return choose_node(node, "", reason, report)
+      why = reason
+      empty_engine()
     }
   }
+  if cmd != "run" { return if current.kind == "" { Err(why) } else { Ok(current) } }
   let file = c.run + "engine-circuit-breaker.json"
-  if engine != "pion" && engine != "invalid" && engine != "" && cmd == "run" && (c.latch != "" || fs_exists(w, file)) {
-    forget(file)
-    c.latch = ""
-  }
-  if engine == "node" || engine == "moonbit" { return choose_node(node, engine, "", report) }
-  if engine == "pion" {
-    let path = env(w, "STATION_PION", c.app + "/station/" + pion_file)
-    let needed = if cmd == "run" { role(parse(read(w, c.data + "/mesh/cloud.json"))) } else { "" }
-    let mut why = "G6 pion circuit breaker is open"
-    let current = match pion(c, path, "pion", cmd, needed) {
-      Ok(found) => found
-      Err(reason) => {
-        if cmd != "run" && !node_available(w, c) { return Err(reason) }
-        why = reason
-        empty_engine()
+  if c.durable || c.latch == "" {
+    if !fs_exists(w, file) {
+      c.latch = ""
+      c.durable = false
+    } else {
+      let disk = read(w, file)
+      if disk != "" {
+        c.latch = disk
+        c.durable = true
       }
     }
-    if cmd != "run" && current.kind != "" { return Ok(current) }
-    if cmd == "run" {
-      if c.durable || c.latch == "" {
-        if !fs_exists(w, file) {
-          c.latch = ""
-          c.durable = false
-        } else {
-          let disk = read(w, file)
-          if disk != "" {
-            c.latch = disk
-            c.durable = true
-          }
-        }
-      }
-      let record = breaker(c.latch)
-      let old = str(record, "pionStamp")
-      // (its record kept until it took over: `resumed`, `postpone`)
-      if current.kind != "" && holds(record, current) && stall_due(record, clock_now_ms(w)) { return Ok(current) }
-      if current.kind != "" && !holds(record, current) {
-        if c.latch != "" {
-          forget(file)
-          c.latch = ""
-        }
-        return Ok(current)
-      }
-      let fallback = str(record, "fallbackEngine")
-      if hard && current.kind == "" && fallback != "none" { return Err(why) }
-      if fallback == "none" || (fallback == "node" && !node_available(w, c)) {
-        return Ok(none_engine(str(record, "pionVersion"), old))
-      }
-      if fallback == "node" { return choose_node(node, engine, why, report) }
-      if fallback == "pion-prev" || !hard {
-        let want_ver = if fallback == "pion-prev" { str(record, "fallbackPionVersion") } else { "" }
-        let want_stamp = if fallback == "pion-prev" { str(record, "fallbackPionStamp") } else { "" }
-        let prev = previous(w, c, if old != "" { old } else { stamp(path).split("/")[0] }, want_ver, want_stamp, needed)
-        if prev.kind != "" { return Ok(prev) }
-        if fallback == "pion-prev" {
-          if !node_available(w, c) { return Ok(none_engine(str(record, "pionVersion"), old)) }
-          return choose_node(node, engine, why, report)
-        }
-        if current.kind == "" && !node_available(w, c) {
-          return Ok(none_engine(release_version(w, path), stamp(path).split("/")[0]))
-        }
-      }
-      if current.kind != "" { return Ok(current) }
-    }
-    return choose_node(node, engine, why, report)
   }
-  if hard { Err("unknown station engine") } else { choose_node(node, engine, "unknown station engine", report) }
+  let record = breaker(c.latch)
+  let old = str(record, "pionStamp")
+  if current.kind != "" {
+    // (its record kept until it took over: `resumed`, `postpone`)
+    if holds(record, current) && stall_due(record, clock_now_ms(w)) { return Ok(current) }
+    if !holds(record, current) {
+      if c.latch != "" {
+        forget(file)
+        c.latch = ""
+      }
+      return Ok(current)
+    }
+  }
+  let fallback = str(record, "fallbackEngine")
+  // An older launcher fell back to Node, which no launcher starts any more: nothing here runs, as with `none`.
+  if fallback == "none" || fallback == "node" { return Ok(none_engine(str(record, "pionVersion"), old)) }
+  if hard && current.kind == "" { return Err(why) }
+  let held = fallback == "pion-prev"
+  let want_ver = if held { str(record, "fallbackPionVersion") } else { "" }
+  let want_stamp = if held { str(record, "fallbackPionStamp") } else { "" }
+  let prev = previous(w, c, if old != "" { old } else { stamp(path).split("/")[0] }, want_ver, want_stamp, needed)
+  if prev.kind != "" { return Ok(prev) }
+  if held { return Ok(none_engine(str(record, "pionVersion"), old)) }
+  if report { warn(why) }
+  Ok(none_engine(release_version(w, path), stamp(path).split("/")[0]))
 }
 
 fn breaker(text : String) -> json::JsonValue {
@@ -403,7 +360,7 @@ fn release_version(w : World, program : String) -> String {
 }
 
 // How long `stillfail-station-pion --version` may take: a new release's first run on a loaded Mac pages in its whole
-// image and waits on code-signing checks, which took over 3 s, so it fell back to Node. As long as the front's probe.
+// image and waits on code-signing checks, which took over 3 s, so the release was passed over. As long as the front's probe.
 let version_probe_ms : Int = 10000
 
 fn version_timed_out() -> String {

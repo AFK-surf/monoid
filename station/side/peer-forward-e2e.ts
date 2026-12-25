@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 import WebSocket, { WebSocketServer } from "ws";
 import { loadMesh, type Endpoint } from "../src/mesh/native.ts";
 import { ALPN } from "../src/mesh/serve.ts";
+import { stationProgram } from "../test/node-engine.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const PORT = Number(process.env.PORT ?? 8877);
@@ -69,7 +70,7 @@ async function api(who: Account, method: string, path: string, body?: unknown): 
 
 // ── the stations ──
 
-const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
+const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram, STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
 type Station = { name: string; dir: string; data: string; app: string; id: string; proc: ChildProcess | null };
 const stations: Station[] = [];
 const online = (s: Station) => JSON.parse(readFileSync(join(s.data, "run/presence.json"), "utf8")).online === true;

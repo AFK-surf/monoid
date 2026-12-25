@@ -6,7 +6,7 @@
 //    `--replace-prepare` `.tar.gz` extraction + verbatim-symlink `copy_dir` + executable mode bits),
 //    `heap`, and `admin` (self-signed CA TLS rejection without CA and acceptance with `SSL_CERT_FILE`/`NODE_EXTRA_CA_CERTS`).
 // 3. Real Rust launcher (`STILLFAIL_LAUNCHER`) routing the 7 launcher-routed subcommands (+ direct `admin`)
-//    under `config.json` `"engine": "pion"` to `stillfail-station-pion` without invoking Node, plus unknown-command strict error vs non-strict Node fallback.
+//    under `config.json` `"engine": "pion"` to `stillfail-station-pion` without invoking Node, plus the error for a command it does not have.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, sign as nodeSign, verify as nodeVerify } from "node:crypto";
@@ -718,7 +718,7 @@ test("8. admin: real self-signed CA TLS rejection without CA and acceptance with
   assert.equal(JSON.parse(pJson.stdout).key.id, "ak_123");
 });
 
-test("9. Real Rust launcher routes the 7 launcher-routed subcommands (+ direct admin) to stillfail-station-pion under engine=pion and enforces strict vs fallback for unknown commands", () => {
+test("9. Real Rust launcher routes the 7 launcher-routed subcommands (+ direct admin) to stillfail-station-pion under engine=pion and refuses a command it does not have, Node never started", () => {
   const bin = resolvePionBinary();
   const launcher = resolveLauncherBinary();
   const dir = freshDir("launcher-routing");
@@ -804,9 +804,7 @@ tick();`,
   const rPionUnknown = runBin(bin, ["bogus-cmd"]);
   assert.equal(rPionUnknown.status, 2, "unknown command on stillfail-station-pion must exit 2");
 
-  // Unadvertised command on a Pion binary under engine=pion:
-  // - With STILLFAIL_STATION_ENGINE_STRICT=1: explicit error, Node NOT invoked.
-  // - Without strict: falls back to Node.
+  // Unadvertised command on a Pion binary: an explicit error, strict or not, and Node is never started.
   const partialPion = join(dir, "partial-pion");
   writeFileSync(
     partialPion,
@@ -820,24 +818,17 @@ exit 0
   );
   chmodSync(partialPion, 0o755);
 
-  rmSync(nodeMarker, { force: true });
-  const rStrict = runBin(launcher, ["status", "--app", app, "--data", data], {
-    ...baseEnv,
-    STILLFAIL_STATION_PION: partialPion,
-    STILLFAIL_STATION_ENGINE_STRICT: "1",
-  });
-  assert.notEqual(rStrict.status, 0, "unadvertised command in strict mode must fail");
-  assert.equal(existsSync(nodeMarker), false, "strict mode must NOT fall back to Node");
-  assert.match(rStrict.stderr, /status|command/i, `strict error should explain missing command: ${rStrict.stderr}`);
-
-  rmSync(nodeMarker, { force: true });
-  const rFallback = runBin(launcher, ["status", "--app", app, "--data", data], {
-    ...baseEnv,
-    STILLFAIL_STATION_PION: partialPion,
-    STILLFAIL_STATION_ENGINE_STRICT: "",
-  });
-  assert.equal(existsSync(nodeMarker), true, "non-strict mode must fall back to Node");
-  assert.equal(rFallback.status, 42, "fake Node should exit 42 on fallback");
+  for (const strict of ["1", ""]) {
+    rmSync(nodeMarker, { force: true });
+    const r = runBin(launcher, ["status", "--app", app, "--data", data], {
+      ...baseEnv,
+      STILLFAIL_STATION_PION: partialPion,
+      STILLFAIL_STATION_ENGINE_STRICT: strict,
+    });
+    assert.notEqual(r.status, 0, `an unadvertised command must fail (strict=${strict})`);
+    assert.equal(existsSync(nodeMarker), false, `Node must not be started (strict=${strict})`);
+    assert.match(r.stderr, /status|command/i, `the error should name the missing command (strict=${strict}): ${r.stderr}`);
+  }
 });
 
 test("10. Live Pion rig daemon via real Rust launcher answers heap and channel beta via SIGHUP in <5s", async () => {

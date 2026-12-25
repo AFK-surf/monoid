@@ -87,7 +87,7 @@ test "probe cooldown expires at the deadline and metadata invalidates early" {
 }
 
 test "a persisted identity differs from the process cache key" {
-  let e = Engine::{ program : "p", kind : "pion", script : "", key : "4:9.3:2", version : "1" }
+  let e = Engine::{ program : "p", kind : "pion", key : "4:9.3:2", version : "1" }
   let record = "{\"trippedAtMs\":5,\"reason\":\"x\",\"fallbackEngine\":\"node\",\"pionVersion\":\"1\""
   debug_assert(holds(breaker(record + "}"), e), "legacy")
   debug_assert(!holds(breaker(record + ",\"pionStamp\":\"4:9.3:3\"}"), e), "new inode")
@@ -250,7 +250,7 @@ test "both transports advertise carry heartbeat and sleep, only Unix installs" {
 }
 
 test "Windows renew round trip includes the remote handle and an unfinished line" {
-  let a = child(42, 10, Engine::{kind : "pion-prev", program : "", script : "", key : "", version : "v"}, 0L, never)
+  let a = child(42, 10, Engine::{kind : "pion-prev", program : "", key : "", version : "v"}, 0L, never)
   a.version = "v"
   a.heartbeat = 10L
   a.pending = decode_bytes(parse("[0,255,123]")).unwrap_or("")
@@ -343,10 +343,22 @@ test "the current and last good Pion share a startup label" {
   debug_assert(engine_label("pion-prev") == "Pion", "last good")
 }
 
-test "a retired engine and an unavailable engine give distinct notices" {
-  debug_assert(node_notice("node", "") == "", "explicit Node")
-  debug_assert(node_notice("moonbit", "") == "the station engine \"moonbit\" is retired; starting Node instead", "retired")
-  debug_assert(node_notice("pion", "not usable") == "not usable; falling back to Node", "fallback")
+test "a retired or unknown engine name is said and passed over, only an unreadable one is refused under strict" {
+  let of = fn(choice : Result[String, String], strict : Bool) -> String {
+    match engine_notice(choice, strict) {
+      Ok(notice) => notice
+      Err(reason) => "refused: " + reason
+    }
+  }
+  for strict in [false, true] {
+    debug_assert(of(Ok("pion"), strict) == "", "Pion")
+    debug_assert(of(Ok("node"), strict) == "the station engine \"node\" is retired; starting Pion", "Node")
+    debug_assert(of(Ok("moonbit"), strict) == "the station engine \"moonbit\" is retired; starting Pion", "MoonBit")
+  }
+  debug_assert(of(Ok("secret"), false) == "unknown station engine; starting Pion", "unknown")
+  debug_assert(of(Ok("secret"), true) == "refused: unknown station engine", "unknown, strict")
+  debug_assert(of(Err("bad config"), false) == "bad config; starting Pion", "unreadable")
+  debug_assert(of(Err("bad config"), true) == "refused: bad config", "unreadable, strict")
 }
 
 test "the last good Pion is kept as a release holds it, so its --version reads the kept BUILD" {
@@ -383,7 +395,6 @@ fn check_handoff_label(w : World, kind : String, label : String) -> Unit {
   let s = initial(cfg, f.ports, f.times, "", never)
   let e = Engine::{
     program : "",
-    script : "",
     kind : kind,
     version : "",
     key : ""
@@ -419,7 +430,7 @@ fn check_handoff_label(w : World, kind : String, label : String) -> Unit {
 
 test "crash events name the engine when known" {
   for kind in ["pion", "pion-prev", "node"] {
-    let e = Engine::{ program : "", script : "", kind : kind, version : "", key : "" }
+    let e = Engine::{ program : "", kind : kind, version : "", key : "" }
     let fields = crash_fields(child(101, -1, e, 1L, never), 2L, 1, 0)
     debug_assert(str(parse("{" + fields + "}"), "engine") == kind, kind)
   }

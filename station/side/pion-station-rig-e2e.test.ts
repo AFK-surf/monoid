@@ -34,6 +34,7 @@ import { loadMesh, type Endpoint } from "../src/mesh/native.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
 import { Store } from "../src/store/store.ts";
 import { psField } from "../test/child-processes.ts";
+import { installEngine, nodeEngine } from "../test/node-engine.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest();
@@ -617,8 +618,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   const app = freshDir("launcher-app");
   const data = freshDir("launcher-data");
   mkdirSync(join(app, "station"), { recursive: true });
-  copyFileSync(bin, join(app, "station", "stillfail-station-pion"));
-  chmodSync(join(app, "station", "stillfail-station-pion"), 0o755);
+  installEngine(app, nodeEngine);
   const installedPionFront = join(app, "station", "stillfail-pion");
   copyFileSync(pionFrontBin, installedPionFront);
   chmodSync(installedPionFront, 0o755);
@@ -659,7 +659,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   const frontAddr = `127.0.0.1:${frontPort}`;
   const wsL = "ws-launcher";
   seedRigDataDir(data, owner.genesis(), rigSeed, rigId, peerLId, wsL, [], peerLSockets, crowd.map((ep) => ep.id()));
-  writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "node" }) + "\n");
+  writeFileSync(join(data, "config.json"), "{}\n");
 
   let logs = "";
   const lc = spawn(launcher, ["run", "--app", app, "--data", data], {
@@ -806,7 +806,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   await runAcrossHandover(
     "Node -> Pion",
     () => {
-      writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "pion" }) + "\n");
+      installEngine(app, bin);
       lc.kill("SIGUSR2");
     },
     async () => {
@@ -1003,7 +1003,7 @@ test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2
   await runAcrossHandover(
     "Pion -> Node",
     () => {
-      writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "node" }) + "\n");
+      installEngine(app, nodeEngine);
       lc.kill("SIGUSR2");
     },
     async () => {

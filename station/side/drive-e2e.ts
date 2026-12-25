@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { type Connection, type Endpoint, loadMesh } from "../src/mesh/native.ts";
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP } from "../src/helper/app.ts";
+import { stationProgram } from "../test/node-engine.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const PORT = Number(process.env.PORT ?? 8917);
@@ -185,7 +186,7 @@ async function main() {
     symlinkSync(join(ROOT, "station/dist"), join(app, "station"));
     symlinkSync(process.execPath, join(app, "node/bin/node"));
     mkdirSync(join(data, "homes/fake"), { recursive: true });
-    const env = { HOME: process.env.HOME!, PATH: `${join(ROOT, "station/test/fake")}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), STILLFAIL_HELPER: release };
+    const env = { HOME: process.env.HOME!, PATH: `${join(ROOT, "station/test/fake")}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram, STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), STILLFAIL_HELPER: release };
     const command = (await api(alice, "POST", `/v1/workspaces/${dev}/enrollments`, { name: "drive-e2e" })).command as string;
     execFileSync(launcher, ["enroll", ...command.split(" ").slice(3), "--app", app, "--data", data], { env: { ...process.env, ...env } });
     writeFileSync(join(data, "config.json"), JSON.stringify({ autoUpdate: false, maxNudges: 0, autoArchiveDays: 0, profiles: [{ id: "fake", runtime: "claude", home: "homes/fake", models: ["claude-opus-4-1"] }] }));

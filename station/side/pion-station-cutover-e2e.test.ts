@@ -54,6 +54,7 @@ import { takeBackSoon } from "../src/replica/restore.ts";
 import { Store } from "../src/store/store.ts";
 import { Exporter, genDir, nothingTold, ownDir } from "../test/reference/replica-export.ts";
 import { psField } from "../test/child-processes.ts";
+import { installEngine, nodeEngine } from "../test/node-engine.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const mainTs = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -645,6 +646,7 @@ test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 han
   const appDir = join(dir, "app");
   const dataDir = join(dir, "data");
   installReleaseDir(appDir, pionBin, runnerBin, true);
+  installEngine(appDir, nodeEngine);
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
   mkdirSync(join(dataDir, "run", "runners"), { recursive: true });
 
@@ -653,8 +655,8 @@ test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 han
   assert.equal(idRes.status, 0, idRes.stderr);
   const stationId = idRes.stdout.trim();
 
-  // Start with `"engine": "node"`!
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ engine: "node" }));
+  // Start with the Node station in the release's place.
+  writeFileSync(join(dataDir, "config.json"), "{}");
   writeFileSync(
     join(dataDir, "mesh", "cloud.json"),
     JSON.stringify({
@@ -842,7 +844,8 @@ exit 0
   nodeConn1.close(0, "done-node-1");
 
   // --- Handover 1: Node -> Pion Whole (`SIGUSR2`) ---
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ engine: "pion", drive: { roots: [dir] } }));
+  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ drive: { roots: [dir] } }));
+  installEngine(appDir, pionBin);
   launcher.kill("SIGUSR2");
 
   const pionPid = await until(
@@ -964,7 +967,8 @@ exit 0
   pionConn.close(0, "done-pion");
 
   // --- Handover 2: Pion -> Node Rollback (`SIGUSR2`) ---
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ engine: "node" }));
+  writeFileSync(join(dataDir, "config.json"), "{}");
+  installEngine(appDir, nodeEngine);
   launcher.kill("SIGUSR2");
 
   const nodePid2 = await until(

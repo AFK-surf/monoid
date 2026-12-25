@@ -2,7 +2,6 @@ import "json"
 
 let win : Bool = true
 let pion_file : String = "stillfail-station-pion.exe"
-let node_file : String = "/node/node.exe"
 extern "C" fn pid() -> Int = "GetCurrentProcessId"
 extern "C" fn ppid() -> Int = "sf_parent"
 extern "C" fn remove_path(p : Ptr) -> Int = "sf_remove"

@@ -19,7 +19,7 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
 }
 
 fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool) -> Bool {
-  let args = command(e)
+  let args = [e.program]
   for v in station_args(s) { args.push(v) }
   let list = argv(args)
   let trial = e.kind == "pion" && stall_record(breaker(s.c.latch))

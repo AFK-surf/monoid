@@ -139,7 +139,7 @@ fn publish(w : World, s : State) -> Unit {
     s.drained = never
     forget(s.c.run + "drained")
     let origin = if s.renewed_from > 1 { ",\"renewedFrom\":" + s.renewed_from.to_string() } else { "" }
-    let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"engine\":" + quote(a.engine.kind) + ",\"engineBy\":" + quote(chosen_by(w, s.c)) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
+    let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"engine\":" + quote(a.engine.kind) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
     if !put(s.c.run + "station.json", line) { io_eprintln(w, "could not publish station.json") } else {
       info(engine_label(a.engine.kind) + " " + a.id.to_string() + " has taken over")
     }

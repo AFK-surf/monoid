@@ -167,7 +167,7 @@ const env = (dump: string) => ({
   // (the host's reader is STILLFAIL_MB_READER: the launcher takes STILLFAIL_PION_READER for a mesh front's program)
   ...(HOST !== ""
     ? { STILLFAIL_PION_READER: "", STILLFAIL_MB_READER: process.env.STILLFAIL_MB_READER?.trim() || native("pion-reader") }
-    : { STILLFAIL_PION_READER: process.env.STILLFAIL_PION_READER?.trim() || native("pion-reader") }),
+    : { STILLFAIL_STATION_PION: stationProgram, STILLFAIL_PION_READER: process.env.STILLFAIL_PION_READER?.trim() || native("pion-reader") }),
   STILLFAIL_ANTHROPIC_API: `http://127.0.0.1:${ANTHROPIC_PORT}`,
   FAKE_DUMP: dump,
   // (what the fake tells a probe of a token login's allowance: 5 hours 3%, the week 12%)
@@ -310,6 +310,7 @@ async function main() {
     `import { spawn } from "node:child_process";
 import { openSync } from "node:fs";
 import readline from "node:readline";
+import { stationProgram } from "../test/node-engine.ts";
 const args = process.argv.slice(2);
 if (args[0] === "auth" && args[1] === "status") {
   console.log(JSON.stringify({ loggedIn: true, authMethod: "oauth_token" }));

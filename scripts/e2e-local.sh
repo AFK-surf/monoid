@@ -352,6 +352,8 @@ export STILLFAIL_TEST_HOST=1
 export STILLFAIL_DATA=$STATION/data
 export STILLFAIL_MESH_NATIVE=$(native mesh)
 export STILLFAIL_RUNNER=$(native runner)
+# the one station the launcher starts: the Node station of station/dist in the Pion one's place
+export STILLFAIL_STATION_PION=$E/station/test/fake/node-engine.sh
 # the station's reader, as a release has it beside main.js: its readers and the front that keeps its iroh
 # endpoint across handovers (pion/launcher/launcher/src/renew.pion front_generation)
 export STILLFAIL_PION_READER=$(native pion-reader)
