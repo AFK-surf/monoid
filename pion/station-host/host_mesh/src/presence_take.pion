@@ -181,6 +181,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
               completion: None, once: None,
               cancel: host_runtime::CancelToken::new(),
               gone: AtomicInt::new(0),
+              came: MemberCame::now("local"),
             }
             if queue.put(MemberNote::Asked(ask)) {
               if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }

@@ -1298,6 +1298,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => { members_drained = true; break }
               }
+              owner.failover.spans.sends.took()
+              owner.failover.spans.sends.turned_away(remoting.members_in.take_refused())
               if !local_here[0] && ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE {
                 local_here[0] = true
                 take_logins()
@@ -2200,6 +2202,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       comma_lazy_pools.say_stop()
       // (nor waited on: the wait pool's reads of the store on connections of their own)
       waits.say_stop()
+      // (the messages no agent began on yet told while what sends traces still runs)
+      owner.failover.spans.sends.turned_away(remoting.members_in.take_refused())
+      owner.failover.spans.sends.handed_over()
+      traces.flush()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
       engine.hooks.close()
       hooks_pool.stop()
