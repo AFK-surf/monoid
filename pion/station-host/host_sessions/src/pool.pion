@@ -895,7 +895,7 @@ fn WaitPool::stop(self : WaitPool) -> Unit {
 
 fn refuse_wait_job(job : Job) -> Unit {
   match job {
-    PeerRead(j) => j.ask.answer(Err("station stopping"))
+    PeerRead(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectCall(j) => { cancel_feishu_work(j.feishu_ticket); j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RigDelegate(j) => j.req.answer(Err("station stopping"))
