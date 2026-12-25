@@ -14,7 +14,7 @@
 // - With the queue empty, a step writes when block filters were last used (a search writes nothing itself).
 // - Yields immediately on `fg_writes > 0`, `stop`, or `parent_stop`; pauses with exponential
 //   backoff when disk free space is below 256 MiB, or a filter cannot be written: one wait a step, however many kinds failed.
-// - Emits strictly zero-PII numeric logs (`loaded`, `warmed`, `skipped`, `failed`, `bytes`, `ms`).
+// - Emits strictly zero-PII numeric logs (`loaded`, `warmed`, `skipped`, `noRoom`, `failed`, `bytes`, `ms`).
 
 import "base_codec"
 import "builders_core"
@@ -37,6 +37,7 @@ struct HistoryPrefilterWorkerState {
   mut loading : Option[builders_search::BlockFilterLoad]
   mut load_start_us : Int64
   staged : Array[builders_search::HistPrefilterSnapshot]
+  removed_small_paths : Array[String]
   mut backoff_until_ms : Int64
   mut logged_backoff_until : Int64
   /// Failures in a row, each kind's its own: one going well says nothing of the other.
@@ -45,6 +46,7 @@ struct HistoryPrefilterWorkerState {
   mut block_write_failures : Int
   mut warmed_count : Int
   mut skipped_count : Int
+  mut no_room_count : Int
   mut failed_count : Int
   mut batch_bytes : Int64
   mut batch_start_us : Int64
@@ -57,6 +59,7 @@ fn HistoryPrefilterWorkerState::new() -> HistoryPrefilterWorkerState {
     loading: None,
     load_start_us: 0L,
     staged: [],
+    removed_small_paths: [],
     backoff_until_ms: 0L,
     logged_backoff_until: 0L,
     consecutive_backoffs: 0,
@@ -64,6 +67,7 @@ fn HistoryPrefilterWorkerState::new() -> HistoryPrefilterWorkerState {
     block_write_failures: 0,
     warmed_count: 0,
     skipped_count: 0,
+    no_room_count: 0,
     failed_count: 0,
     batch_bytes: 0L,
     batch_start_us: 0L,
@@ -101,6 +105,7 @@ fn HistoryPrefilterWorkerState::schedule_block_backoff(self : HistoryPrefilterWo
 fn HistoryPrefilterWorkerState::reset_batch_counters(self : HistoryPrefilterWorkerState) -> Unit {
   self.warmed_count = 0
   self.skipped_count = 0
+  self.no_room_count = 0
   self.failed_count = 0
   self.batch_bytes = 0L
   self.batch_start_us = 0L
@@ -168,6 +173,7 @@ fn emit_history_prefilter_warm_log(
   reason : String,
   warmed : Int,
   skipped : Int,
+  no_room : Int,
   failed : Int,
   bytes : Int64,
   ms : Int64,
@@ -179,6 +185,7 @@ fn emit_history_prefilter_warm_log(
         ("reason", base_codec::json_str(reason)),
         ("warmed", base_codec::json_int(warmed)),
         ("skipped", base_codec::json_int(skipped)),
+        ("noRoom", base_codec::json_int(no_room)),
         ("failed", base_codec::json_int(failed)),
         ("bytes", base_codec::json_int64(bytes)),
         ("ms", base_codec::json_int64(ms)),
@@ -193,6 +200,7 @@ fn emit_history_prefilter_warm_log(
         " reason=" + reason +
         " warmed=" + warmed.to_string() +
         " skipped=" + skipped.to_string() +
+        " noRoom=" + no_room.to_string() +
         " failed=" + failed.to_string() +
         " bytes=" + bytes.to_string() +
         " ms=" + ms.to_string(),
@@ -211,8 +219,8 @@ fn HistoryPrefilterWorkerState::flush_staged(
   log_fn : Option[(String) -> Unit],
   outcome : String,
 ) -> Bool {
-  if self.staged.length() == 0 {
-    if self.warmed_count > 0 || self.skipped_count > 0 || self.failed_count > 0 {
+  if self.staged.length() == 0 && self.removed_small_paths.length() == 0 {
+    if self.warmed_count > 0 || self.skipped_count > 0 || self.no_room_count > 0 || self.failed_count > 0 {
       emit_history_prefilter_warm_log(
         w_opt,
         log_fn,
@@ -220,6 +228,7 @@ fn HistoryPrefilterWorkerState::flush_staged(
         "ok",
         self.warmed_count,
         self.skipped_count,
+        self.no_room_count,
         self.failed_count,
         self.batch_bytes,
         hist_pf_elapsed_ms(self.batch_start_us, read_now_us),
@@ -228,9 +237,10 @@ fn HistoryPrefilterWorkerState::flush_staged(
     }
     return true
   }
-  if !station_sys::mkdir_p(dir) {
+  if self.staged.length() > 0 && !station_sys::mkdir_p(dir) {
     self.failed_count = self.failed_count + self.staged.length()
     self.staged.clear()
+    self.removed_small_paths.clear()
     self.schedule_backoff(now)
     self.logged_backoff_until = self.backoff_until_ms
     emit_history_prefilter_warm_log(
@@ -240,6 +250,7 @@ fn HistoryPrefilterWorkerState::flush_staged(
       "mkdir_failed",
       self.warmed_count,
       self.skipped_count,
+      self.no_room_count,
       self.failed_count,
       self.batch_bytes,
       hist_pf_elapsed_ms(self.batch_start_us, read_now_us),
@@ -247,12 +258,16 @@ fn HistoryPrefilterWorkerState::flush_staged(
     self.reset_batch_counters()
     return false
   }
-  match builders_search::persist_history_prefilter_batch(dir, self.staged, now) {
+  let had_staged = self.staged.length() > 0
+  match builders_search::persist_history_prefilter_batch(dir, self.staged, now, removed_paths=self.removed_small_paths) {
     Ok(_) => {
-      self.staged.clear()
-      self.consecutive_backoffs = 0
-      self.backoff_until_ms = 0L
-      self.logged_backoff_until = 0L
+      self.removed_small_paths.clear()
+      if had_staged {
+        self.staged.clear()
+        self.consecutive_backoffs = 0
+        self.backoff_until_ms = 0L
+        self.logged_backoff_until = 0L
+      }
       emit_history_prefilter_warm_log(
         w_opt,
         log_fn,
@@ -260,6 +275,7 @@ fn HistoryPrefilterWorkerState::flush_staged(
         "ok",
         self.warmed_count,
         self.skipped_count,
+        self.no_room_count,
         self.failed_count,
         self.batch_bytes,
         hist_pf_elapsed_ms(self.batch_start_us, read_now_us),
@@ -268,10 +284,16 @@ fn HistoryPrefilterWorkerState::flush_staged(
       true
     }
     Err(_) => {
-      self.failed_count = self.failed_count + self.staged.length()
-      self.staged.clear()
-      self.schedule_backoff(now)
-      self.logged_backoff_until = self.backoff_until_ms
+      if had_staged {
+        self.failed_count = self.failed_count + self.staged.length()
+        self.staged.clear()
+        self.removed_small_paths.clear()
+        self.schedule_backoff(now)
+        self.logged_backoff_until = self.backoff_until_ms
+      } else {
+        // Keep `removed_small_paths` (bounded at 256) for retry without triggering a 30s global backoff.
+        self.failed_count = self.failed_count + self.removed_small_paths.length()
+      }
       emit_history_prefilter_warm_log(
         w_opt,
         log_fn,
@@ -279,6 +301,7 @@ fn HistoryPrefilterWorkerState::flush_staged(
         "persist_failed",
         self.warmed_count,
         self.skipped_count,
+        self.no_room_count,
         self.failed_count,
         self.batch_bytes,
         hist_pf_elapsed_ms(self.batch_start_us, read_now_us),
@@ -297,19 +320,21 @@ fn HistoryPrefilterWorkerState::flush_on_stop(
   w_opt~ : Option[World] = None,
   log_fn~ : Option[(String) -> Unit] = None,
 ) -> Unit {
-  if self.staged.length() == 0 {
+  if self.staged.length() == 0 && self.removed_small_paths.length() == 0 {
     return
   }
   if db_path == "" || db_path == ":memory:" {
     self.staged.clear()
+    self.removed_small_paths.clear()
     self.reset_batch_counters()
     return
   }
   match disk_free_fn(db_path) {
     Some(free) if free < HISTORY_PREFILTER_MIN_FREE_BYTES => {
       self.staged.clear()
+      self.removed_small_paths.clear()
       self.reset_batch_counters()
-      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0L, 0L)
+      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0, 0L, 0L)
       return
     }
     _ => ()
@@ -337,6 +362,7 @@ fn ReadIndexBuilder::step_history_prefilter(
   let db_path = self.db_path
   if db_path == "" || db_path == ":memory:" {
     state.staged.clear()
+    state.removed_small_paths.clear()
     state.reset_batch_counters()
     return Ok(true)
   }
@@ -381,7 +407,7 @@ fn ReadIndexBuilder::step_history_prefilter(
   if state.backoff_until_ms > now {
     if state.logged_backoff_until != state.backoff_until_ms {
       state.logged_backoff_until = state.backoff_until_ms
-      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "backoff", 0, 0, 0, 0L, 0L)
+      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "backoff", 0, 0, 0, 0, 0L, 0L)
     }
     return Ok(true)
   }
@@ -394,11 +420,12 @@ fn ReadIndexBuilder::step_history_prefilter(
       // (their share of the disk shrinks with what is free there)
       let _ = builders_search::block_filters_make_room(0L, free_now, read_wall())
       state.staged.clear()
+      state.removed_small_paths.clear()
       state.reset_batch_counters()
       state.backoff_until_ms = now + hist_pf_backoff_ms(state.low_disks)
       state.low_disks = state.low_disks + 1
       state.logged_backoff_until = state.backoff_until_ms
-      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0L, 0L)
+      emit_history_prefilter_warm_log(w_opt, log_fn, "skipped", "low_disk", 0, 0, 0, 0, 0L, 0L)
       return Ok(true)
     }
     _ => state.low_disks = 0
@@ -422,6 +449,26 @@ fn ReadIndexBuilder::step_history_prefilter(
           state.batch_bytes = state.batch_bytes + bytes.to_int64()
           state.warmed_count = state.warmed_count + 1
           state.block_write_failures = 0
+          if path != "" {
+            if state.staged.length() > 0 {
+              let kept : Array[builders_search::HistPrefilterSnapshot] = []
+              for snap in state.staged {
+                if snap.path != path {
+                  kept.push(snap)
+                }
+              }
+              state.staged.clear()
+              for snap in kept {
+                state.staged.push(snap)
+              }
+            }
+            if state.removed_small_paths.length() < 256 {
+              state.removed_small_paths.push(path)
+            }
+          }
+        }
+        builders_search::HistoryFilterOutcome::NoRoom => {
+          state.no_room_count = state.no_room_count + 1
         }
         builders_search::HistoryFilterOutcome::Small(builders_search::HistPrefilterWarmOutcome::Failed)
         | builders_search::HistoryFilterOutcome::Failed => {
@@ -431,12 +478,12 @@ fn ReadIndexBuilder::step_history_prefilter(
           let _ = state.flush_staged(dir, now, read_now_us, w_opt, log_fn, "flushed")
           state.schedule_block_backoff(now)
           state.logged_backoff_until = state.backoff_until_ms
-          emit_history_prefilter_warm_log(w_opt, log_fn, "error", "block_filter_write_failed", 0, 0, 1, 0L, 0L)
+          emit_history_prefilter_warm_log(w_opt, log_fn, "error", "block_filter_write_failed", 0, 0, 0, 1, 0L, 0L)
           return Ok(true)
         }
         _ => state.skipped_count = state.skipped_count + 1
       }
-      if state.staged.length() >= HISTORY_PREFILTER_FLUSH_BATCH {
+      if state.staged.length() >= HISTORY_PREFILTER_FLUSH_BATCH || state.removed_small_paths.length() >= HISTORY_PREFILTER_FLUSH_BATCH {
         if !state.flush_staged(dir, now, read_now_us, w_opt, log_fn, "flushed") {
           return Ok(true)
         }
