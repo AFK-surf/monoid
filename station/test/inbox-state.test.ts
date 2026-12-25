@@ -299,3 +299,84 @@ test("inbox-state ORSWOT: kept.assignedDots round-trips, is associative across 3
   assert.deepEqual(mRe.kept?.["A"]?.assignedDots, [["d2", 1]]);
   assert.equal(mRe.kept?.["A"]?.at, 30);
 });
+
+test("inbox-state ORSWOT: merging >64 live dots on one chat caps dots and assignedDots to 64 and survives GET/PUT round-trip", async () => {
+  const mkState = (
+    actor: string,
+    count: number,
+    baseAt: number,
+    baseSeq: number,
+    extra: Partial<Pick<InboxState, "dismissed" | "snoozed">> = {},
+  ): InboxState => {
+    const dots: [string, number, number, number][] = [];
+    const assignedDots: [string, number][] = [];
+    for (let i = 1; i <= count; i++) {
+      dots.push([actor, i, baseAt + i, baseSeq + i]);
+      assignedDots.push([actor, i]);
+    }
+    return inboxStateOf({
+      v: 1,
+      dismissed: extra.dismissed ?? {},
+      snoozed: extra.snoozed ?? {},
+      kept: { "chat:1": { at: baseAt + count, seq: baseSeq + count, dots, assignedDots } },
+      keptCtx: { [actor]: count },
+    });
+  };
+
+  const stateA = mkState("devA", 40, 1000, 0, { dismissed: { "d:1": { at: 500 } } });
+  const stateB = mkState("devB", 40, 2000, 40, { snoozed: { "s:1": { until: 999999, at: 600 } } });
+  const stateC = mkState("devC", 30, 1500, 10);
+
+  // 1. Pure merge caps dots and assignedDots to 64, keeps the 64 newest dots, and round-trips through inboxStateOf.
+  const merged = mergeInboxState(stateA, stateB, 0);
+  const kept = merged.kept?.["chat:1"];
+  assert.ok(kept, "chat stays kept after merge");
+  assert.equal(kept.dots?.length, 64, "dots bounded to DOTS_MOST");
+  assert.equal(kept.assignedDots?.length, 64, "assignedDots bounded to surviving dots");
+  assert.equal(kept.at, 2040);
+  assert.equal(kept.seq, 80);
+  assert.deepEqual(merged.keptCtx, { devA: 40, devB: 40 }, "keptCtx preserves full causal context for dropped older dots");
+  assert.equal(canonicalInboxState(inboxStateOf(merged)), canonicalInboxState(merged), "merged state passes inboxStateOf identically");
+
+  // 2. Commutativity, idempotence, and 3-way associativity hold under the 64-dot cap.
+  assert.equal(canonicalInboxState(mergeInboxState(stateB, stateA, 0)), canonicalInboxState(merged));
+  assert.equal(canonicalInboxState(mergeInboxState(merged, merged, 0)), canonicalInboxState(merged));
+  const left = mergeInboxState(mergeInboxState(stateA, stateB, 0), stateC, 0);
+  const right = mergeInboxState(stateA, mergeInboxState(stateB, stateC, 0), 0);
+  assert.equal(left.kept?.["chat:1"]?.dots?.length, 64);
+  assert.equal(canonicalInboxState(left), canonicalInboxState(right));
+
+  // 3. Stale snapshot carrying only dropped older dots does not resurrect them (covered by keptCtx).
+  const staleOld = mkState("devA", 10, 1000, 0);
+  assert.equal(canonicalInboxState(mergeInboxState(merged, staleOld, 0)), canonicalInboxState(merged));
+
+  // 4. End-to-end route round-trip: PUT(A) -> PUT(B) -> GET must not wipe state as unreadable, and PUT(merged) returns 200.
+  const { s, done } = makeStore();
+  try {
+    const at = routes({ kept: s, told: () => {}, now: () => 1000 });
+    const put = async (state: InboxState) =>
+      at.find((x) => x.method === "PUT")!.handle(
+        { method: "PUT", path: "/inbox-state", query: [], headers: {}, body: Buffer.from(JSON.stringify({ state })), viewer: ME } as never,
+        [] as never,
+      );
+    const get = async () =>
+      at.find((x) => x.method === "GET")!.handle(
+        { method: "GET", path: "/inbox-state", query: [], headers: {}, body: Buffer.alloc(0), viewer: ME } as never,
+        [] as never,
+      );
+
+    assert.equal((await put(stateA)).status, 200);
+    const putB = await put(stateB);
+    assert.equal(putB.status, 200);
+    const got = await get();
+    assert.equal(got.status, 200);
+    const readBack = (JSON.parse(got.body.toString("utf8")) as { state: InboxState | null }).state;
+    assert.ok(readBack !== null, "GET /inbox-state must not silently wipe persisted merged state");
+    assert.deepEqual(readBack.dismissed, { "d:1": { at: 500 } });
+    assert.deepEqual(readBack.snoozed, { "s:1": { until: 999999, at: 600 } });
+    assert.equal(readBack.kept?.["chat:1"]?.dots?.length, 64);
+    assert.equal((await put(readBack)).status, 200, "re-PUTting returned merged state must succeed");
+  } finally {
+    done();
+  }
+});
