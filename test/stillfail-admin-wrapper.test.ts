@@ -8,9 +8,9 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // `stillfail admin` (bin/stillfail, bin/stillfail.cmd, bin/stillfail.ps1, all through stillfail-cli: pion/cli, STILLFAIL_CLI
-// as `node scripts/native.ts run cli --` gives it) runs Node's admin CLI, a release's or a clone's: there is no other
-// engine. A release without Node or the admin CLI says to update or reinstall, and never runs the `stillfail-reader` an
-// older release left beside it.
+// as `node scripts/native.ts run cli --` gives it) runs the Pion station's admin CLI, and where there is no Pion station
+// (a clone) Node's, which says the same (station/test/mb-admin-cli.test.ts holds the one to the other). With neither it
+// says to update or reinstall, and never runs the `stillfail-reader` an older release left beside it.
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const unix = process.platform !== "win32";
@@ -69,6 +69,13 @@ echo "reader ran" >&2
 exit "\${FAKE_EXIT:-0}"
 `;
 
+const pionSh = `#!/bin/sh
+printf '%s\\n' "pion" "cmd=\${STILLFAIL_CMD:-}" "data=\${STILLFAIL_DATA:-}"
+for a in "$@"; do printf 'arg=%s\\n' "$a"; done
+echo "to stderr from pion" >&2
+exit "\${FAKE_EXIT:-0}"
+`;
+
 interface Layout {
   app: string;
   data: string;
@@ -79,7 +86,7 @@ interface Layout {
 
 // An app directory laid out as a release (station/admin-cli.js, station/stillfail-reader, node/bin/node) or as a clone
 // (bin/admin-cli.ts), each part only when asked for.
-function layout(t: TestContext, parts: { js?: boolean; ts?: boolean; reader?: boolean; node?: boolean }): Layout {
+function layout(t: TestContext, parts: { pion?: boolean; js?: boolean; ts?: boolean; reader?: boolean; node?: boolean }): Layout {
   const base = mkdtempSync(join(tmpdir(), "sf-admin-wrapper-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const app = join(base, "app");
@@ -92,6 +99,10 @@ function layout(t: TestContext, parts: { js?: boolean; ts?: boolean; reader?: bo
   if (parts.js) writeFileSync(join(app, "station", "admin-cli.js"), reportJs("admin-cli.js"));
   // Type annotations: Node runs the clone's TypeScript as it is.
   if (parts.ts) writeFileSync(join(app, "bin", "admin-cli.ts"), `const typed: string = "ts";\nvoid typed;\n${reportJs("admin-cli.ts")}`);
+  if (parts.pion) {
+    writeFileSync(join(app, "station", "stillfail-station-pion"), pionSh);
+    chmodSync(join(app, "station", "stillfail-station-pion"), 0o755);
+  }
   if (parts.reader) {
     writeFileSync(join(app, "station", "stillfail-reader"), readerSh);
     chmodSync(join(app, "station", "stillfail-reader"), 0o755);
@@ -121,6 +132,20 @@ function parseReport(stdout: string): { who: string; args: string[]; cmd: string
   const line = stdout.trim().split("\n")[0]!;
   return JSON.parse(line);
 }
+
+test("a release with the Pion station runs its admin CLI, whichever engine is named, with no Node there too", { skip: skipUnix }, async (t) => {
+  for (const node of [true, false]) {
+    const l = layout(t, { pion: true, js: true, node });
+    for (const more of [{}, { STILLFAIL_STATION_ENGINE: "node" }]) {
+      const r = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l, { FAKE_EXIT: "3", ...more }));
+      assert.deepEqual(r, {
+        code: 3,
+        stdout: ["pion", "cmd=stillfail", `data=${l.data}`, "arg=admin", ...args.map((a) => `arg=${a}`), ""].join("\n"),
+        stderr: "to stderr from pion\n",
+      });
+    }
+  }
+});
 
 test("a release with Node, admin-cli.js and the reader runs admin-cli.js, never the reader", { skip: skipUnix }, async (t) => {
   const l = layout(t, { js: true, reader: true, node: true });
@@ -175,7 +200,7 @@ test("a release without Node or the admin CLI says to update or reinstall, exit 
     const r = await run(join(l.app, "bin", "stillfail"), ["admin", "whoami"], envFor(l));
     assert.equal(r.code, 1, JSON.stringify(parts));
     assert.equal(r.stdout, "");
-    assert.match(r.stderr, /^stillfail admin: no Node with admin-cli in .*\/station or .*\/bin; update \(stillfail update\) or reinstall still\.fail\n$/);
+    assert.match(r.stderr, /^stillfail admin: neither .*\/station\/stillfail-station-pion nor Node with admin-cli in .*\/station or .*\/bin is available; update \(stillfail update\) or reinstall still\.fail\n$/);
     assert.equal(existsSync(l.readerLog), false, "the reader did not run");
   }
 });
