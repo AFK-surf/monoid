@@ -26,7 +26,7 @@ import { describe, after, test } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 import { FakeFeishu, RawAnswer } from "../../../../station/test/feishu-fake.ts";
 
 const binary = mbStationBinary();
@@ -378,15 +378,15 @@ test("a chat moved to another station over real iroh: its files there byte for b
       return Array.isArray(ps) && ps.length === 2 && ps.every((x: any) => Array.isArray(x.ips) && x.ips.length === 1 && x.ips[0] === expectedIps.get(x.id));
     }, both);
   }
-  const storeA = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  const storeB = Store.open(join(b.data, "stillfail.db"), join(b.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const storeA = new TestStore(a.data);
+  const storeB = new TestStore(b.data);
   closers.push(() => storeA.close(), () => storeB.close());
   const texts = async (port: number, thread: number): Promise<string[]> => {
     const r = await http(port, `/admin-api/threads/${thread}/entries`);
     assert.equal(r.status, 200, r.text);
     return (r.json.entries as any[]).filter((e) => e.kind === "message").map((e) => String(e.text));
   };
-  const ended = (store: Store, key: string, n: number) => store.listTurns(key).filter((t) => t.summary.endedAt != null).length >= n;
+  const ended = (store: TestStore, key: string, n: number) => store.listTurns(key).filter((t) => t.summary.endedAt != null).length >= n;
 
   // a chat on alpha: a message, its turn answered, files in its workspace (text, binary, nested, an executable)
   const made = await http(alpha.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "cc" } });

@@ -723,26 +723,25 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
   let rjs = cj_arr(cj_arr(v_rem, "groups")[0], "jobs")
   b6e3_pm_must(b6e3_pm_str(rjs[0], "whereText") == "orchard · 编译器 · 来自 cedar" && b6e3_pm_str(rjs[1], "whereText") == "orchard · 对话 · 来自 cedar" && b6e3_pm_str(rjs[2], "whereText") == "orchard · 不属于任何对话", "remote_owner whereText")
 
-  // Test 13 & 14: job_log_shown ANSI runs, asked=1, JobLogView conform, idempotence
-  let l1 = job_log_shown(b6e3_pm_parse("{\"text\":\"a\\nbuilt ok\\n\",\"outputAt\":" + (now - 3000L).to_string() + ",\"state\":\"running\"}"), now.to_double(), 0.0, "zh")
-  b6e3_pm_must(b6e3_pm_str(l1, "last") == "built ok" && b6e3_pm_str(l1, "said") == "最后输出 · 刚刚", "log last & said")
+  // Test 13 & 14: job_log_view ANSI runs, asked=1, JobLogView conform
+  let k1 = log_logged(None, "a\nbuilt ok\n", base_codec::json_int64(now - 3000L))
+  let v1 = job_log_view(k1, now.to_double(), 0.0, "zh")
+  b6e3_pm_must(v1.last == Some("built ok") && v1.said == Some("最后输出 · 刚刚"), "log last & said")
 
-  let l2 = job_log_shown(base_codec::json_obj([
-    ("text", base_codec::json_str("\u{1b}[32mok\u{1b}[39m one\n\n  two  ")),
-    ("outputAt", base_codec::json_int64(now - 3000L)),
-    ("from", base_codec::json_int(40)),
-  ]), now.to_double(), 0.0, "zh")
-  let l2_lines = cj_arr(l2, "lines")
-  b6e3_pm_must(l2_lines.length() == 3 && b6e3_pm_int(l2_lines[0], "n") == 40 && b6e3_pm_str(cj_arr(l2_lines[0], "runs")[0], "fg") == "2" && cj_arr(l2_lines[1], "runs").length() == 0 && b6e3_pm_str(l2, "last") == "two", "ANSI runs & line numbers")
+  let k2 = log_logged(None, "\u{1b}[32mok\u{1b}[39m one\n\n  two  ", base_codec::json_int64(now - 3000L))
+  let shifted : Array[core_bus::TypedJobLogLine] = []
+  for i in 0..<k2.lines.items.length() { shifted.push(core_bus::TypedJobLogLine::{ n: 40 + i, runs: k2.lines.items[i].runs }) }
+  let k2 = JobLogKept::{ ..k2, from: 40.0, lines: core_bus::Rows::of(shifted) }
+  let v2 = job_log_view(k2, now.to_double(), 0.0, "zh")
+  let l2_lines = match v2.lines { Some(ls) => ls; None => panic("lines") }
+  b6e3_pm_must(l2_lines.items.length() == 3 && l2_lines.items[0].n == 40 && l2_lines.items[0].runs.items[0].fg == "2" && l2_lines.items[1].runs.items.length() == 0 && v2.last == Some("two"), "ANSI runs & line numbers")
+  let l2 = b6e3_pm_parse(core_bus::view_text(core_bus::TypedView::JobLog(v2)).1)
   b6e3_pm_must(conform_ty(SchTy::Named("JobLogView"), l2).is_some(), "JobLogView conform")
-  b6e3_pm_must(base_codec::json_stringify(job_log_shown(l2, now.to_double(), 0.0, "zh")) == base_codec::json_stringify(l2), "job_log_shown idempotent")
 
-  let l_row = job_log_shown(base_codec::json_obj([
-    ("text", base_codec::json_str("two")),
-    ("outputAt", base_codec::json_int64(now - 3000L)),
-    ("from", base_codec::json_int(7)),
-  ]), now.to_double(), 1.0, "zh")
-  b6e3_pm_must(cj_get(l_row, "lines").is_none() && b6e3_pm_str(l_row, "last") == "two" && b6e3_pm_str(l_row, "said") == "最后输出 · 刚刚", "asked=1 omits lines")
+  let k_row = log_logged(None, "two", base_codec::json_int64(now - 3000L))
+  let v_row = job_log_view(k_row, now.to_double(), 1.0, "zh")
+  let l_row = b6e3_pm_parse(core_bus::view_text(core_bus::TypedView::JobLog(v_row)).1)
+  b6e3_pm_must(cj_get(l_row, "lines").is_none() && v_row.last == Some("two") && v_row.said == Some("最后输出 · 刚刚"), "asked=1 omits lines")
 }
 
 // ── 5. move-topic.test.ts pure projection cases (`move_shown`, `move_why`, `move_free_text`, `move_limit`) ──

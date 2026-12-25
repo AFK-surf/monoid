@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon, type Endpoint } from "../../../../station/test/support/mesh/endpoint.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { binOf, chat, closers, fresh, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
 
@@ -97,14 +97,14 @@ test("a chat shared with other workspaces is reached by their stations alone, fo
     await given("its peers' addresses", () => (readJson(join(s.data, "mesh", "cloud.json"))?.joined?.[0]?.peers ?? []).every((q: any) => q.ips?.length === 1), detail);
   }
   const store = (data: string) => {
-    const s = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+    const s = new TestStore(data);
     closers.push(() => s.close());
     return s;
   };
   const [storeA, storeB, storeC] = [store(a.data), store(b.data), store(c.data)];
   const atA = pa.ips[0]!;
   const linkOf = (ws: string, st: string, key: string) => `${p.origin}/o/${ws}/${st}/${encodeURIComponent(key)}`;
-  const tokenOf = (s: Store, key: string) => (s.getSession(key) as any).token as string;
+  const tokenOf = (s: TestStore, key: string) => s.getSession(key)!.token;
   const borrowedOf = (data: string) => Object.values(readJson(join(data, "xshare", "state.json"))?.borrowed ?? {}) as any[];
 
   try {

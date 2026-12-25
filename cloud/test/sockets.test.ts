@@ -210,6 +210,76 @@ test("a change told while a socket opens, the Directory's answer still on its wa
   }
 });
 
+test("a change told while a station signs its opening relay token reaches that socket and keeps it live", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station } = await setUp(h);
+    const carol = await h.login("carol");
+    await alice("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["carol@example.test"] });
+
+    const object = await h.object("STATIONS", station.id);
+    await object.holdRelayToken();
+    const connecting = connect(h, station);
+    await object.relayTokenHeld();
+
+    assert.equal((await alice("DELETE", `/v1/workspaces/${w}/members/${carol.subject}`)).status, 200);
+    await h.settled();
+    await object.letRelayToken();
+
+    const presence = await connecting;
+    const frames = await presence.take();
+    assert.ok(frames.some((f) => f.type === "revoke" && f.id === carol.subject), "the revocation");
+    assert.ok(frames.at(-1).type === "state" && frames.at(-1).revocations.some((r: any) => r.id === carol.subject), "its state as it is now");
+    assert.equal((await load(h)).live.stations, 1, "station stays in Directory live table");
+
+    await alice("PATCH", `/v1/workspaces/${w}`, { name: "House" });
+    assert.equal((await presence.take()).at(-1)?.workspace_name, "House", "subsequent updates still reach the socket");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a failed opening relay token clears pending opening state and stops counting the station as live", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station } = await setUp(h);
+    const dir = await directory(h);
+    const object = await h.object("STATIONS", station.id);
+
+    await object.holdRelayToken();
+    const ts = h.now();
+    const connecting = h.fetch("/v1/stations/connect", {
+      headers: {
+        upgrade: "websocket",
+        "x-stillfail-station": station.id,
+        "x-stillfail-ts": String(ts),
+        "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+        "x-stillfail-version": "0.2.0",
+      },
+    });
+    await object.relayTokenHeld();
+
+    await dir.modelsMade("etag-failed-open");
+    await alice("PATCH", `/v1/workspaces/${w}`, { name: "House" });
+    await h.settled();
+    assert.equal((await load(h)).live.stations, 1, "station stays live while opening is in flight");
+
+    await object.letRelayToken(true);
+    assert.equal((await connecting).status, 500);
+
+    await alice("PATCH", `/v1/workspaces/${w}`, { name: "Hut" });
+    await h.settled();
+    assert.equal((await load(h)).live.stations, 0, "failed opening stops reporting station as live");
+
+    const presence = await connect(h, station, "0.2.0", ts + 1);
+    const frames = await presence.take();
+    assert.deepEqual(frames.map((f) => f.type), ["state", "relay_token", "membership"]);
+    assert.equal(frames[0].workspace_name, "Hut");
+  } finally {
+    await h.close();
+  }
+});
+
 test("what an object keeps is told whether or not it holds a socket: a station let go stops being one, a test channel let in", async () => {
   const h = await harness();
   try {

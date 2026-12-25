@@ -1,16 +1,17 @@
 // The job log's overlap rules, as in client/core-ts/test/log-lines.test.ts.
 
 import "base_codec"
+import "core_bus"
 
 fn ll_expect(before : String, after : String, expected : Double) -> Unit {
-  let actual = log_first_number(Some((7.0, terminal_lines(before))), terminal_lines(after))
+  let actual = log_first_number(Some((7.0, terminal_lines_keyed(before).1)), terminal_lines_keyed(after).1)
   if actual != expected {
     panic(before + " -> " + after + " expected " + expected.to_string() + " got " + actual.to_string())
   }
 }
 
 test "log overlap: the ends may change, the interior must match including style order" {
-  if log_first_number(None, terminal_lines("x")) != 0.0 {
+  if log_first_number(None, terminal_lines_keyed("x").1) != 0.0 {
     panic("first read")
   }
   ll_expect("", "x", 7.0)
@@ -24,7 +25,7 @@ test "log overlap: the ends may change, the interior must match including style 
   ll_expect("x\n\u{1B}[1;31ma\u{1B}[m\np", "x\n\u{1B}[31;1ma\u{1B}[m\nnew", 10.0)
   ll_expect("x\nab\np", "x\n\u{1B}[31ma\u{1B}[mb\nnew", 10.0)
   let from = 9007199254740992.0
-  if log_first_number(Some((from, terminal_lines("a\nb\nc"))), terminal_lines("b\nnew")) != from {
+  if log_first_number(Some((from, terminal_lines_keyed("a\nb\nc").1)), terminal_lines_keyed("b\nnew").1) != from {
     panic("add the offset to from once")
   }
 }
@@ -48,7 +49,7 @@ test "log overlap: a second matching head can keep the whole interior or give wa
 }
 
 // Try each start independently, including a possibly rewritten final line.
-fn ll_scan(was : Array[Array[base_codec::Json]], next : Array[Array[base_codec::Json]]) -> Int {
+fn ll_scan(was : Array[(String, String)], next : Array[(String, String)]) -> Int {
   let n = was.length()
   for i in 0..<n {
     let k = n - i
@@ -59,11 +60,11 @@ fn ll_scan(was : Array[Array[base_codec::Json]], next : Array[Array[base_codec::
     for j in 0..<k {
       let a = was[i + j]
       let b = next[j]
-      if base_codec::json_stringify(base_codec::json_arr(a)) == base_codec::json_stringify(base_codec::json_arr(b)) {
+      if a.0 == b.0 {
         continue
       }
-      let left = ll_words(a)
-      let mut right = ll_words(b)
+      let left = a.1
+      let mut right = b.1
       if k == 1 {
         ok = left.length() > 0 && right.starts_with(left)
       } else if j == 0 {
@@ -93,9 +94,9 @@ test "log overlap: all pairs of binary windows up to five lines match a scan of 
     windows.push(if parent == "" { digit } else { parent + "\n" + digit })
   }
   for a in windows {
-    let was = terminal_lines(a)
+    let was = terminal_lines_keyed(a).1
     for b in windows {
-      let next = terminal_lines(b)
+      let next = terminal_lines_keyed(b).1
       let expected = 7.0 + ll_scan(was, next).to_double()
       if log_first_number(Some((7.0, was)), next) != expected {
         panic("overlap mismatch " + a + " -> " + b)
@@ -105,21 +106,24 @@ test "log overlap: all pairs of binary windows up to five lines match a scan of 
 }
 
 test "log overlap: logged and the page keep the cut head and the rewritten last line numbered" {
-  let before = base_codec::json_obj([("text", base_codec::json_str("gone\npre😀\nmid\n40%")), ("from", base_codec::json_num(7.0))])
-  let text = "��😀\nmid\n40%\r100%\n"
+  let before = log_logged(None, "gone\npre😀\nmid\n40%", base_codec::json_num(0.0))
+  let before = JobLogKept::{ ..before, from: 7.0 }
+  let text = "\u{FFFD}\u{FFFD}😀\nmid\n40%\r100%\n"
   let kept = log_logged(Some(before), text, base_codec::json_num(1.0))
-  if cj_num(kept, "from") != Some(8.0) || cj_string(kept, "text") != Some(text) || cj_num(kept, "outputAt") != Some(1.0) {
-    panic(base_codec::json_stringify(kept))
+  if kept.from != 8.0 || kept.output_at != Some(1L) {
+    panic("kept from/outputAt mismatch")
   }
-  let page = job_log_shown(kept, 2.0, 400.0, "en")
-  let rows = cj_arr(page, "lines")
-  if rows.length() != 4 || cj_text(page, "last") != Some("100%") {
-    panic(base_codec::json_stringify(page))
+  let page = job_log_view(kept, 2.0, 400.0, "en")
+  let rows = match page.lines { Some(ls) => ls.items; None => panic("missing lines") }
+  if rows.length() != 4 || page.last != Some("100%") {
+    panic("page rows/last mismatch")
   }
-  let expected = ["��😀", "mid", "100%", ""]
+  let expected = ["\u{FFFD}\u{FFFD}😀", "mid", "100%", ""]
   for i in 0..<4 {
-    if cj_num(rows[i], "n") != Some(8.0 + i.to_double()) || ll_words(cj_arr(rows[i], "runs")) != expected[i] {
-      panic(base_codec::json_stringify(rows[i]))
+    let sb = StringBuilder::new()
+    for r in rows[i].runs.items { sb.write_string(r.text) }
+    if rows[i].n != 8 + i || sb.to_string() != expected[i] {
+      panic("row mismatch at " + i.to_string())
     }
   }
 }

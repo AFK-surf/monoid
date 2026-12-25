@@ -173,3 +173,66 @@ test "chat folders: rows kept before the column was there are given it" {
   core.db.close()
   s.dispose()
 }
+
+test "chat folders: personal reorder, folder_one, and folder topic read JSON while folder columns are not ready" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 4)
+  cfd_older_app(s, [("in0", Some("f2")), ("out1", Some("f1")), ("in2", None)])
+  // Also give out1 a JSON createdAt while its created_at column stays NULL, as on an older DB before backfill.
+  let raw_db = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
+  let _ = cfd_ok(raw_db.run("UPDATE chat SET json = json_set(json, '$.createdAt', 5000), created_at = NULL, made = -made WHERE id = 'out1'"))
+  raw_db.close()
+  let core = cfd_open(s, rt)
+  gp_must(!core.db.indexes_later.contains("chat_pin_folder"), "index present while columns are stale")
+  gp_must(!store::folder_columns_ready(core.db), "folder columns not yet ready")
+
+  // 1. query_chat_folder_one reads createdAt from JSON rather than stale/NULL created_at.
+  match cfd_ok(store::query_chat_folder_one(core.db, DL_ST, "out1")) {
+    Some((created, _, _)) => gp_must(created == 5000L, "query_chat_folder_one created_at=" + created.to_string())
+    None => panic("missing out1 in query_chat_folder_one")
+  }
+
+  // 2. folder_natural (query_chat_folder_fill personal=true) reads JSON pinFolder and createdAt.
+  gp_must(
+    core.folder_natural(OPS_WS, "f1", personal=true) == [fr_k("out1"), fr_k("in3"), fr_k("in1")],
+    "f1 natural: " + core.folder_natural(OPS_WS, "f1", personal=true).join(","),
+  )
+  gp_must(
+    core.folder_natural(OPS_WS, "f2", personal=true) == [fr_k("in0")],
+    "f2 natural: " + core.folder_natural(OPS_WS, "f2", personal=true).join(","),
+  )
+
+  // 3. folder.reorder freezes the true JSON prefix rather than corrupting order.byFolder from stale columns.
+  let moved = gp_call(core, 801, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"folder\":\"f1\",\"move\":\"" + fr_k("in1") + "\",\"before\":\"" + fr_k("in3") + "\"}")
+  gp_must(j_has(moved, "ok"), "folder.reorder ok: " + base_codec::json_stringify(moved))
+  gp_must(
+    pfd_keys(pfd_order(core), "f1") == [fr_k("out1"), fr_k("in1"), fr_k("in3")],
+    "reordered f1: " + pfd_keys(pfd_order(core), "f1").join(","),
+  )
+
+  // 4. folder detail topic reads JSON pinFolder while folder columns are not ready.
+  let topic_sessions = fn(id : Int, fid : String) -> Array[String] {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"folder\",\"scope\":\"" + OPS_WS + "\",\"id\":\"" + fid + "\"}}") {
+      Some((txt, _)) => {
+        let out : Array[String] = []
+        match base_codec::json_get(shared_field(gp_parse(txt), "value"), "sessions") {
+          Some(Arr(items)) => { for item in items { if item is Str(k) { out.push(k) } } }
+          _ => ()
+        }
+        out
+      }
+      None => panic("no folder topic reply for " + fid)
+    }
+  }
+  gp_must(topic_sessions(802, "f2") == [fr_k("in0")], "folder topic f2: " + topic_sessions(803, "f2").join(","))
+  gp_must(topic_sessions(804, "f1") == [fr_k("out1"), fr_k("in1"), fr_k("in3")], "folder topic f1: " + topic_sessions(805, "f1").join(","))
+
+  // 5. After chat.folders finishes, columns are ready and all reads still agree.
+  core.maint_only(store::CHAT_FOLDERS_TASK)
+  let _ = core.maint_run()
+  gp_must(store::folder_columns_ready(core.db) && cfd_wrong(core.db) == 0, "backfill completed")
+  gp_must(core.folder_natural(OPS_WS, "f2", personal=true) == [fr_k("in0")], "f2 natural after backfill")
+  gp_must(topic_sessions(806, "f2") == [fr_k("in0")], "folder topic f2 after backfill")
+  core.db.close()
+  s.dispose()
+}

@@ -93,10 +93,12 @@ extern "C" fn on_say(
     state.messages.lock().unwrap().push((value, payload));
 }
 
+/// What the shell's threads are given (`state`, and `enable_say`'s) is never freed: `sf_shell_stop` does not wait for
+/// them, and one may still be inside a callback then, even the one whose answer let the test end (`Sender::send` goes on
+/// using its channel after the receiver has the message).
 struct Native {
     shell: *mut Shell,
-    state: Option<Box<CallbackState>>,
-    say_state: Option<Box<SayState>>,
+    state: &'static CallbackState,
     answers: Receiver<(u64, Answer)>,
     pending: HashMap<u64, Answer>,
     next_id: u64,
@@ -111,22 +113,21 @@ impl Native {
         std::fs::create_dir(&dir).unwrap();
         let path = CString::new(dir.to_str().unwrap()).unwrap();
         let (tx, answers) = channel();
-        let mut state = Box::new(CallbackState {
+        let state: &'static CallbackState = Box::leak(Box::new(CallbackState {
             tx,
             counts: Mutex::default(),
-        });
+        }));
         let shell = unsafe {
             sf_shell_start(
                 path.as_ptr(),
                 complete,
-                (&mut *state as *mut CallbackState).cast(),
+                std::ptr::from_ref(state).cast_mut().cast(),
             )
         };
         assert!(!shell.is_null());
         Self {
             shell,
-            state: Some(state),
-            say_state: None,
+            state,
             answers,
             pending: HashMap::new(),
             next_id: 0,
@@ -135,15 +136,14 @@ impl Native {
     }
 
     fn enable_say(&mut self) {
-        let mut say_state = Box::new(SayState::default());
+        let say_state: &'static SayState = Box::leak(Box::default());
         unsafe {
             sf_shell_set_say(
                 self.shell,
                 on_say,
-                (&mut *say_state as *mut SayState).cast(),
+                std::ptr::from_ref(say_state).cast_mut().cast(),
             );
         }
-        self.say_state = Some(say_state);
     }
 
     fn start_call(&mut self, op: &str, args: Value, payload: Option<&[u8]>) -> u64 {
@@ -182,12 +182,7 @@ impl Native {
                         "duplicate callback for call {got_id}"
                     );
                 }
-                Err(error) => {
-                    // Shutdown runs in the background, so a late callback can still use this context.
-                    std::mem::forget(self.state.take());
-                    std::mem::forget(self.say_state.take());
-                    panic!("missing shell answer for call {id}: {error}");
-                }
+                Err(error) => panic!("missing shell answer for call {id}: {error}"),
             }
         }
     }
@@ -231,10 +226,7 @@ impl Native {
     }
 
     fn callback_count(&self, id: u64) -> usize {
-        self.state
-            .as_ref()
-            .and_then(|s| s.counts.lock().unwrap().get(&id).copied())
-            .unwrap_or(0)
+        self.state.counts.lock().unwrap().get(&id).copied().unwrap_or(0)
     }
 
     fn bind_loopback(&mut self, seed: u8, alpn: &[u8]) -> (u64, String, Vec<String>) {

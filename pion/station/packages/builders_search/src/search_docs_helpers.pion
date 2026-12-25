@@ -1371,8 +1371,38 @@ fn ReadingStepper::read_thread_window(
         match if attempt == 0 { pinned_rev } else { None } {
           Some(rev) => self.window_revision = Some(rev)
           None => match tx.data_version() {
-            Ok(v) => self.window_revision = Some((v, tx.total_changes()))
+            Ok(v) => {
+              self.window_revision = Some((v, tx.total_changes()))
+              self.step_dv = self.window_revision
+            }
             Err(_) => if used { continue } else { return Ok(()) }
+          }
+        }
+      }
+      // A thread of few candidate blocks has them scanned here, in the snapshot the candidates were pinned to, rather
+      // than in a savepoint of its own at P1: buffered, so a store changed by then reads it whole again.
+      if active_sc.is_some() && self.window_revision.is_some() {
+        for st in searched {
+          let bs = match st.sidecar_blocks {
+            Some(bs) if bs.length() <= SIDECAR_STEP_BLOCKS && st.wants_messages && !st.wants_chat => bs
+            _ => continue
+          }
+          match win.get(thread_key(st.id)) {
+            Some(ThreadPrep::Ready(_)) => ()
+            _ => continue
+          }
+          let end_n = match exact_key(st.end) {
+            Some(v) if v >= 0L => v
+            _ => continue
+          }
+          if self.threads_expired() { break }
+          let buf : Array[MatchedMessage] = []
+          let edited = st.has_edits != Some(false)
+          let letters = st.has_letters != Some(false)
+          let (bi, fell) = self.scan_sidecar_blocks(tx, st, bs, 0, bs.length(), end_n, edited, letters, buf)?
+          if !fell && bi == bs.length() {
+            st.prefetched = Some(buf)
+            st.sidecar_blocks = None
           }
         }
       }
