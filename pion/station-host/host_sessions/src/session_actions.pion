@@ -844,7 +844,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Err(err) => return Err((500,err.message))
   }
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return Ok(()) }
-  if owner.failover.cap_queue.is_queued(key) || can_give(db, owner, key) {
+  if owner.failover.cap_queue.is_queued(key) {
     if request_cap_choice(db, owner, srow, key, thread, seq) {
       match deliver_pending(w, s, e, db, owner) { Err(err) => return Err((500, err)); Ok(_) => () }
     }
@@ -855,9 +855,18 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Ok(None) => return Ok(())
     Err(err) => return Err((500,err.message))
   }
-  let last_detail = text_column(last, "detail")
-  let is_auth = last_detail.starts_with("auth:")
-  if text_column(last,"outcome") != "failed" || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq || (!last_detail.starts_with("limit:") && !is_auth) { return Ok(()) }
+  let detail = text_column(last,"detail")
+  let is_limit = detail.starts_with("limit:")
+  let is_auth = detail.starts_with("auth:")
+  let is_borrow = detail.starts_with("borrow_not_lent:")
+  let matches_last = text_column(last,"outcome") == "failed" && int_column(last,"about_thread") == thread && int_column(last,"about_n") == seq
+  if can_give(db, owner, key) && !(matches_last && is_borrow) {
+    if request_cap_choice(db, owner, srow, key, thread, seq) {
+      match deliver_pending(w, s, e, db, owner) { Err(err) => return Err((500, err)); Ok(_) => () }
+    }
+    return Ok(())
+  }
+  if !matches_last || (!is_limit && !is_auth && !is_borrow) { return Ok(()) }
   let pinned = match sql_db::row_val(srow,"profile_pinned") { Num(n,_) => n != 0.0; _ => false }
   let old_rt = text_column(srow,"runtime")
   let moved = if pinned { None } else {
@@ -879,13 +888,26 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       // (its process ran on the account left: the next starts on the one taken)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       abandon_waiting(owner,key)
+      if is_borrow { borrow_forget(owner, key) }
+      if is_borrow && can_give(db, owner, key) {
+        match deliver_pending(w, s, e, db, owner) {
+          Err(err) => return Err((500, err))
+          Ok(_) => return Ok(())
+        }
+      }
       let now_row = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) { Ok(Some(r)) => r; _ => srow }
-      let go_on = if is_auth { station_drivers::GO_ON_AFTER_AUTH } else { station_drivers::GO_ON_AFTER_SPENT }
+      let go_on = if is_borrow {
+        station_drivers::GO_ON_AFTER_NETWORK
+      } else if is_auth {
+        station_drivers::GO_ON_AFTER_AUTH
+      } else {
+        station_drivers::GO_ON_AFTER_SPENT
+      }
       let _ = resume_turn(w,s,e,db,owner,now_row,key,thread,go_on)?
       Ok(())
     }
     None => {
-      if !pinned {
+      if is_limit && !pinned {
         let now_ms = owner.wall_ms(w)
         let refill_at = session_refills_at(w, db, owner, srow, now_ms)
         if refill_at > now_ms {
@@ -897,7 +919,14 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
           })
         }
       }
-      match post_session_notice(w,db,owner.data,key,if pinned { "station.notice.reassignPinned" } else { "station.notice.reassignNone" },failed=true) {
+      let notice_key = if is_borrow {
+        if pinned { "station.notice.reassignBorrowPinned" } else { "station.notice.reassignBorrowNone" }
+      } else if pinned {
+        "station.notice.reassignPinned"
+      } else {
+        "station.notice.reassignNone"
+      }
+      match post_session_notice(w,db,owner.data,key,notice_key,failed=true) {
         Err(err) => Err((500,err.message))
         Ok(_) => Ok(())
       }

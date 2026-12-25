@@ -1358,3 +1358,73 @@ test "chat_body empty chunk has no foldable boundary" {
   if block.first_foldable || block.last_foldable { panic("empty boundary") }
   chunk.rows.dispose()
 }
+
+///|
+test "chat_body hides duplicate working row when trailing retry notice carries indeterminate wait" {
+  sfbase::reset()
+  reset()
+  let wait_obj = codec::Json::Object(collections::ordered_map_from_array([
+    ("since", codec::Json::Number(1000.0, Option::None)),
+    ("seconds", codec::Json::Null),
+    ("text", codec::Json::String("等待：office-mac-01 重连")),
+  ]))
+  let agent = codec::Json::Object(collections::ordered_map_from_array([
+    ("session", codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("s-c1")),
+      ("runtime", codec::Json::String("codex")),
+      ("agentText", codec::Json::String("Codex")),
+    ]))),
+    ("status", codec::Json::String("running")),
+    ("wait", wait_obj),
+  ]))
+  let retry_msg = codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(2.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("t2")),
+    ("authorKind", codec::Json::String("ember")),
+    ("system", codec::Json::True),
+    ("text", codec::Json::String("office-mac-01 离线了，连上自动继续")),
+    ("notice", codec::Json::Object(collections::ordered_map_from_array([
+      ("failed", codec::Json::True),
+      ("words", codec::Json::String("office-mac-01 离线了，连上自动继续")),
+      ("retrySession", codec::Json::String("s-c1")),
+      ("reassignSession", codec::Json::String("s-c1")),
+    ]))),
+  ]))
+  let newer_msg = codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(3.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("t3")),
+    ("authorKind", codec::Json::String("person")),
+    ("mine", codec::Json::True),
+    ("text", codec::Json::String("收到")),
+  ]))
+  let mk_chat = fn(msgs : Array[codec::Json]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("title", codec::Json::String("T")),
+      ("agents", codec::Json::Array([agent])),
+      ("messages", codec::Json::Array(msgs)),
+      ("more", codec::Json::False),
+      ("newer", codec::Json::False),
+      ("outbox", codec::Json::Array([])),
+      ("offline", codec::Json::False),
+    ]))
+  }
+  let chat_merged = mk_chat([retry_msg])
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat_merged), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(keyed_of(chat_merged)), sending=fn() { [] })
+  let keys = (body.keys)()
+  if keys.contains("act:s-c1") { panic("duplicate working row must be hidden when retry notice is latest: " + keys.join(",")) }
+  if (body.hidden_retry_ts)() != "t2" { panic("hidden_retry_ts must match trailing retry notice ts, got: " + (body.hidden_retry_ts)()) }
+  (body.rest_unwatched)()
+
+  let chat_after = mk_chat([retry_msg, newer_msg])
+  let head_after = sfbase::ChatView::{ ..sfbase::chat_view_made(chat_after), messages: [] }
+  let kept2 = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body2 = chat_body_keyed(kept2, signals::computed(fn(_) { 0 }), fn() { head_after }, sfbase::chat_messages_of(keyed_of(chat_after)), sending=fn() { [] })
+  let keys2 = (body2.keys)()
+  if !keys2.contains("act:s-c1") { panic("working row must stay visible when newer message follows retry notice: " + keys2.join(",")) }
+  if (body2.hidden_retry_ts)() != "" { panic("hidden_retry_ts must clear once newer message follows, got: " + (body2.hidden_retry_ts)()) }
+  (body2.rest_unwatched)()
+}
