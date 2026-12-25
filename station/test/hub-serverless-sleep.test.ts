@@ -191,3 +191,85 @@ test("the connection lost while asking to sleep: never awake by itself, awake ag
   assert.equal(b.sleep.state, "awake");
   assert.deepEqual(b.slept, []);
 });
+
+test("sleep.req timeout while connected bumps epoch once, not twice, and wakes on welcome", async () => {
+  const hub = new MockHub();
+  const b = station(hub, B);
+  let disconnects = 0;
+  b.client.onDisconnected(() => disconnects++);
+  b.client.start();
+  await settle(hub);
+  const epoch = b.client.epoch;
+
+  // Drop sleep.req so the request times out while connected, and also drop hello so reconnect stays pre-welcome.
+  hub.drop = (f) => f.type === "sleep.req" || f.type === "hello";
+  const drained = b.sleep.drain();
+  await settle(hub);
+  assert.equal(b.sleep.state, "draining");
+
+  // Fire HubClient's request timeout (non-HubDown error) while still connected: drain() bumps epoch and calls reconnect().
+  b.timers.fire();
+  assert.equal(await drained, "draining");
+  await settle(hub);
+  assert.equal(disconnects, 1, "reconnect fired onDisconnected once");
+  assert.equal(b.client.epoch, epoch + 1, "timeout + synchronous reconnect must bump epoch once");
+  assert.equal(b.sleep.state, "draining");
+
+  // Once hello succeeds and the hub welcomes the station, it returns to awake on epoch + 1.
+  hub.drop = null;
+  b.client.reconnect();
+  await settle(hub);
+  assert.equal(b.client.connected(), true);
+  assert.equal(b.sleep.state, "awake");
+  assert.equal(b.client.epoch, epoch + 1);
+  assert.deepEqual(b.slept, []);
+});
+
+test("repeated onDisconnected events while unknown before welcome do not bump epoch again", async () => {
+  let epoch = 1;
+  let connected = true;
+  const listeners: { disconnected: (() => void) | null; connected: (() => void) | null } = { disconnected: null, connected: null };
+  const fakeHub = {
+    get epoch() {
+      return epoch;
+    },
+    connected: () => connected,
+    inboxBusy: () => false,
+    nextEpoch: () => ++epoch,
+    reconnect: () => {
+      connected = false;
+      listeners.disconnected?.();
+    },
+    stop: () => {
+      connected = false;
+    },
+    sleepReq: () => Promise.reject(new Error("sleep.req timed out")),
+    onDisconnected: (f: () => void) => {
+      listeners.disconnected = f;
+      return () => {
+        listeners.disconnected = null;
+      };
+    },
+    onConnected: (f: () => void) => {
+      listeners.connected = f;
+      return () => {
+        listeners.connected = null;
+      };
+    },
+  } as unknown as HubClient;
+
+  const sleep = new HubSleep(fakeHub, { idle: () => true, onSleep: () => {} });
+  assert.equal(await sleep.drain(), "draining");
+  assert.equal(epoch, 2, "timeout + synchronous reconnect bumps epoch once");
+
+  // Repeated disconnect notifications before welcome keep epoch unchanged.
+  listeners.disconnected?.();
+  listeners.disconnected?.();
+  assert.equal(epoch, 2, "additional disconnects while unknown do not bump epoch");
+  assert.equal(sleep.state, "draining");
+
+  connected = true;
+  listeners.connected?.();
+  assert.equal(sleep.state, "awake");
+  assert.equal(epoch, 2);
+});
