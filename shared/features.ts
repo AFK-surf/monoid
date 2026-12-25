@@ -32,7 +32,7 @@ export const FEATURES = {
   plugins: { stage: "experimental", workspace: true },
   commaLook: { stage: "experimental", defaultOn: true },
   winTextPolish: { stage: "experimental" },
-  telegram: { stage: "experimental" },
+  telegram: { stage: "experimental", workspace: true },
   inbox: { stage: "experimental" },
   remoteWorkspace: { stage: "experimental" },
   agentClickModel: { stage: "experimental" },

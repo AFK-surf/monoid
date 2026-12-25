@@ -226,7 +226,7 @@ fn cd_keys(cv : Option[core_bus::TypedConnect]) -> Array[String] {
   let group = kind == "group"
   // (a WeChat connect's bot identity and re-scan action, in place of an app)
   let weixin = kind == "weixin"
-  // (a Telegram connect's bot, who is paired with it and its token, in place of an app; never behind 实验性功能's switch)
+  // (a Telegram connect's bot, who is paired with it and its token, in place of an app; whatever 全员功能's switch says)
   let telegram = kind == "telegram"
   let conn_state = match cv {
     Some(c) => match c.connection { Some(st) => st.state; Option::None => "" }

@@ -1288,7 +1288,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
   })
   // (a workspace's plugins turned off for everyone in it: its views stop)
-  host_reacts(root, wid, fn() { sfbase::workspaces_off_plugins() }, fn(_) { sfbase::plugin_views_off() })
+  host_reacts(root, wid, fn() { sfbase::workspaces_off("plugins") }, fn(_) { sfbase::plugin_views_off() })
   // (the plugins of the workspace in view off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_on_in_view(src) }, fn(on) { if !on { sfbase::plugin_pages_left() } })
   // (the built-in monoid.link switch turned off: its page left in each window's own stack)

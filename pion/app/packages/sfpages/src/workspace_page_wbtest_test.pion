@@ -68,27 +68,35 @@ test "Antigravity's file input on the workspace's page: its managers turn it for
 }
 
 ///|
-test "工作区插件 on the workspace's page: a manager turns it once for everyone, the others see it as it is; one's own old switch said while nobody decided" {
+test "工作区插件 and Telegram 连接 on the workspace's page: a manager turns each once for everyone, the others see them as they are; one's own old switch said while nobody decided" {
+  let mine = "管理员还没设置。你以前自己打开过，现在只有你能用"
   for case in page_cases {
     let (w, platform) = case
     for manager in [true, false] {
-      for own in [true, false] {
+      for own in ["", "plugins", "telegram"] {
         let at = "\{dmath::format_double_shortest(w)} platform \{platform} manager \{manager} own \{own}"
         let calls : Array[(String, codec::Json)] = []
-        let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) { ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } }) })
-        sfbase::plugins_feature.set(own)
+        let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) {
+          if own == "telegram" { (s.call)("prefs.set", settings::obj([("experimental", settings::obj([("telegram", codec::Json::True)]))]), fn(_) { () }) }
+          ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } })
+        })
+        sfbase::plugins_feature.set(own == "plugins")
         t.frame()
-        let sw = t.get(.Switch, label="工作区插件")
-        if !(sw.disabled == !manager && sw.check == Some(view::Check::Off)) { panic("off till a manager says: " + at) }
-        if !((t.find("管理员还没设置。你以前自己打开过，现在只有你能用") is Some(_)) == own) { panic("one's own said: " + at + ": " + t.drawn_text()) }
+        if !((t.find(mine) is Some(_)) == (own != "")) { panic("one's own said: " + at + ": " + t.drawn_text()) }
         if !(t.audit() == []) { panic("audit: " + at + ": " + t.audit().join("\n")) }
-        ws_press(t, .Switch, "工作区插件")
-        t.frame()
-        let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
-        if !(asked.length() == (if manager { 1 } else { 0 })) { panic("asked \{asked.length()}: " + at) }
-        if manager {
-          let p = Some(asked[0].1)
-          if !(settings::text(p, "workspace") == "ws1" && settings::flag(settings::field(p, "features"), "plugins") && settings::field(p, "agyFileInput") is Option::None) { panic("this workspace's plugins alone: " + at) }
+        for f in [("工作区插件", "plugins"), ("Telegram 连接", "telegram")] {
+          let (label, id) = f
+          let sw = t.get(.Switch, label=label)
+          if !(sw.disabled == !manager && sw.check == Some(view::Check::Off)) { panic(label + " off till a manager says: " + at) }
+          calls.clear()
+          ws_press(t, .Switch, label)
+          t.frame()
+          let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
+          if !(asked.length() == (if manager { 1 } else { 0 })) { panic(label + " asked \{asked.length()}: " + at) }
+          if manager {
+            let p = Some(asked[0].1)
+            if !(settings::text(p, "workspace") == "ws1" && settings::field(p, "features") == Some(settings::obj([(id, codec::Json::True)])) && settings::field(p, "agyFileInput") is Option::None) { panic(label + " alone: " + at) }
+          }
         }
         sfbase::plugins_feature.set(false)
       }
@@ -408,6 +416,26 @@ test "the ways' panel to one who is no manager: still.fail's relays seen, none t
     if !(collections::arr_filter(calls, fn(c) { c.0 == "workspace.setWay" }).length() == 0) { panic("assert_eq failed at workspace_page_wbtest.mbt:339: " + at) }
     if !(t.get(.Switch, label="使用官方中继").check == Some(view::Check::On)) { panic("assert_eq failed at workspace_page_wbtest.mbt:340: " + at) }
     sf::presenters_reset()
+  }
+}
+
+///|
+test "the ways' panel's DHT, on every screen: on unless a manager said off, turned for everyone by a manager alone" {
+  for screen in ws_screens {
+    for manager in [true, false] {
+      let at = "\{screen.0} manager \{manager}"
+      let calls : Array[(String, codec::Json)] = []
+      let t = ws_opened(screen, "中继", fn(s) { ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } }) })
+      let sw = t.get(.Switch, label="通过 DHT 查找 Station")
+      if !(sw.check == Some(view::Check::On) && sw.disabled == !manager) { panic("on, a manager's to turn: " + at) }
+      if !(t.find("公司网络把 DHT 标为高危时可以关闭。关闭后，所有成员的设备都不再用它查找 Station") is Some(_)) { panic("what it does: " + at) }
+      ws_press(t, .Switch, "通过 DHT 查找 Station")
+      t.frame()
+      let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
+      if !(asked.length() == (if manager { 1 } else { 0 })) { panic("asked \{asked.length()}: " + at) }
+      if manager && !(settings::text(Some(asked[0].1), "workspace") == "ws1" && settings::field(Some(asked[0].1), "features") == Some(settings::obj([("dht", codec::Json::False)]))) { panic("off for everyone: " + at) }
+      sf::presenters_reset()
+    }
   }
 }
 

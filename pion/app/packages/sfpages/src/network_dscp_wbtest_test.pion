@@ -1,6 +1,8 @@
+import "codec"
 import "settings"
 import "sf"
 import "ui"
+import "view"
 
 // 网络与同步's DSCP row: shown on macOS (0), Android (2), Linux (5); hidden on iOS (1), Windows (3), Web (4);
 // derives the 43 preset label from sf::product(); stays steady when picking and clearing at 320x700 @ 1.3x.
@@ -51,5 +53,20 @@ test "网络与同步: picking and clearing DSCP at 320x700 @ 1.3x stays steady 
   t.run_for(ui::move_most_ms)
   if !(t.find("关闭") is Some(_)) {
     panic("cleared value should show off")
+  }
+}
+
+///|
+test "网络与同步: the DHT's switch is the device's own; off and not to be turned while a workspace turned it off for everyone, which its note names" {
+  let label = "通过 DHT 查找 Station"
+  for off in [false, true] {
+    let t = setting_tester(.Network, 390.0, platform=2, h=1200.0, over=fn(s) {
+      if off { rig_everyone(s, "dht", false) }
+      s
+    })
+    let sw = t.get(.Switch, label=label)
+    if !(sw.disabled == off && (sw.check == Some(view::Check::Off)) == off) { panic("switch: \{off}") }
+    if !((t.find("星火工作室 的管理员已为所有人关闭") is Some(_)) == off) { panic("note: \{off}: " + t.drawn_text()) }
+    if !(t.audit() == []) { panic("audit: \{off}: " + t.audit().join("\n")) }
   }
 }

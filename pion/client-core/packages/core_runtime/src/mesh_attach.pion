@@ -129,6 +129,7 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
   let app = dev.core.device_kind == "app"
   dev.slots.station_mesh_gen += 1
   let gen = dev.slots.station_mesh_gen
+  dev.slots.station_dht = None
   let sm = sync::StationMesh::new(
     dev.sh,
     runtime_mesh_store(dev),
@@ -136,7 +137,11 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
     recorder=runtime_connection_recorder(),
     trace=dev.core.client_mesh_trace(),
     backup_timing=sync::channel_backup_timing(),
-    dht=Some(fn() -> Bool { slot_dev(dev).core.prefs_dht_on() }),
+    dht=Some(fn() -> Bool {
+      let on = station_dht_on(dev)
+      dev.slots.station_dht = Some(on)
+      on
+    }),
     dscp=if pion_core_dscp_supported() != 0 {
       Some(fn() -> Option[Int] { slot_dev(dev).core.prefs_mesh_dscp() })
     } else {
@@ -172,6 +177,32 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
     wire_slot_mesh(s)
   }
   sm
+}
+
+/// Whether this device looks stations up in the DHT: its own switch on, and no workspace of an account running here
+/// turned it off for everyone. The accounts share one mesh, so one workspace's word holds for them all.
+fn station_dht_on(sess : RuntimeSession) -> Bool {
+  if !slot_dev(sess).core.prefs_dht_on() { return false }
+  for s in all_slots(sess) {
+    if !s.stopped && s.core.workspaces_say_off(store::WORKSPACE_DHT) { return false }
+  }
+  true
+}
+
+/// The stations' mesh bound anew where the DHT is no longer as it bound (the device's switch, a workspace's word, or
+/// the accounts and workspaces that say one moved), or its packets' mark moved (`dscp_moved`); one not bound yet reads
+/// both as it binds.
+fn settle_station_net(sess : RuntimeSession, dscp_moved : Bool = false) -> Unit {
+  match sess.slots.station_mesh {
+    Some(sm) if !sm.is_closed() => {
+      let dht_moved = match sess.slots.station_dht {
+        Some(was) => was != station_dht_on(sess)
+        None => false
+      }
+      if dht_moved || (dscp_moved && pion_core_dscp_supported() != 0) { sm.relook() }
+    }
+    _ => ()
+  }
 }
 
 /// Whether one of this runtime's own subscriptions shows station `addr` in a way that keeps it active

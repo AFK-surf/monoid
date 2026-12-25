@@ -27,7 +27,7 @@ pub fn features() -> Array[FeatureSpec] {
     FeatureSpec::{ id: "plugins", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: true },
     FeatureSpec::{ id: "commaLook", stage: "experimental", beta_only: false, station: false, default_on: true, workspace: false },
     FeatureSpec::{ id: "winTextPolish", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
-    FeatureSpec::{ id: "telegram", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "telegram", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: true },
     FeatureSpec::{ id: "inbox", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
     FeatureSpec::{ id: "remoteWorkspace", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
     FeatureSpec::{ id: "agentClickModel", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
@@ -60,6 +60,15 @@ pub fn is_workspace_feature(id : String, registry : Array[FeatureSpec] = feature
     Some(s) => s.workspace
     None => false
   }
+}
+
+/// The DHT's switch among what a workspace's managers say for everyone in it: no feature, allowed unless they say off,
+/// and then no member's device looks stations up in the Mainline DHT (`ClientCore::workspaces_say_off`).
+pub let WORKSPACE_DHT : String = "dht"
+
+/// Whether a workspace's managers may say `id` for everyone in it (`workspaceSettings.set` `features`).
+pub fn is_workspace_switch(id : String) -> Bool {
+  id == WORKSPACE_DHT || is_workspace_feature(id)
 }
 
 /// `defaultOn`: whether the experimental feature `id` is on where the device said nothing of it.

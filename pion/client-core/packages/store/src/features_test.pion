@@ -31,8 +31,9 @@ test "features: the registry's experimental features, on as the prefs keep them,
   ft_must(ft_text(features_of(prefs, true)) == "{\"board\":false,\"cmdQuote\":true,\"plugins\":false,\"commaLook\":true,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"remoteWorkspace\":false,\"agentClickModel\":false,\"monoidLink\":false,\"backupSlowTiming\":true}", "featuresOf beta: " + ft_text(features_of(prefs, true)))
   ft_must(feature_enabled("cmdQuote", prefs, false) && !feature_enabled("board", prefs, true) && !feature_enabled("projects", prefs, true), "featureEnabled")
   let items = ft_text(experimental_items_of(prefs, false))
-  ft_must(items == "[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":true},{\"id\":\"commaLook\",\"enabled\":true},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"telegram\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false},{\"id\":\"remoteWorkspace\",\"enabled\":false},{\"id\":\"agentClickModel\",\"enabled\":false}]", "experimentalItemsOf: " + items)
-  ft_must(is_workspace_feature("plugins") && !is_workspace_feature("board") && !is_workspace_feature("nope"), "those a workspace's managers turn on")
+  ft_must(items == "[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":true},{\"id\":\"commaLook\",\"enabled\":true},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false},{\"id\":\"remoteWorkspace\",\"enabled\":false},{\"id\":\"agentClickModel\",\"enabled\":false}]", "experimentalItemsOf: " + items)
+  ft_must(is_workspace_feature("plugins") && is_workspace_feature("telegram") && !is_workspace_feature("board") && !is_workspace_feature("nope"), "those a workspace's managers turn on")
+  ft_must(is_workspace_switch("telegram") && is_workspace_switch("dht") && !is_workspace_feature("dht") && !is_workspace_switch("board"), "what they may say for everyone: the DHT too, which is no feature")
   ft_must(feature_enabled("plugins", ft_parse("{\"experimental\":{\"plugins\":true}}"), false), "what a device chose of one before is still read")
   ft_must(station_feature_ids() == ["stationBackupSlowTiming"], "station beta feature registered")
 }

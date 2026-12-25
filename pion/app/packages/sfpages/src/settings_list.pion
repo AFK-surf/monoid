@@ -613,13 +613,14 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     [("git", sf::t("web-pages.settings.account.git.title"), .Me, "Git 提交署名 作者 邮箱 姓名 commit identity author user.name user.email"), ("devices", sf::t("web-pages.settings.account.sessions"), .Me, "登录设备 会话 session device"), ("sign-out", sf::t("android-settings.me.signOutOnly"), .Me, "登出 切换账号 logout sign out"), ("delete-account", sf::t("android-settings.me.delete"), .Me, "删除账号 销户 delete account")]
     "workspace" => {
       // non-ui: settings search keywords
-      let a = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("wsPlugins", sf::t("web-pages.experimental.plugins.title"), .Workspace, "插件 外掛 全员功能 plugins extensions"), ("agyFileInput", sf::t("web-pages.agyFileInput.title"), .Workspace, "agyFileInput Antigravity agy 文件传参"), ("git", sf::t("web-pages.workspace.gitIdentity"), .Workspace, "Git 提交署名 作者 邮箱 姓名 commit identity author user.name user.email"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
+      let a : Array[(String, String, settings::Route, String)] = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("wsPlugins", sf::t("web-pages.experimental.plugins.title"), .Workspace, "插件 外掛 全员功能 plugins extensions"), ("wsTelegram", sf::t("web-pages.experimental.telegram.title"), .Workspace, "Telegram 电报 机器人 连接 全员功能 telegram bot connect"), ("agyFileInput", sf::t("web-pages.agyFileInput.title"), .Workspace, "agyFileInput Antigravity agy 文件传参"), ("git", sf::t("web-pages.workspace.gitIdentity"), .Workspace, "Git 提交署名 作者 邮箱 姓名 commit identity author user.name user.email"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 DHT relay iroh mesh")]
       if settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != "" {
         // non-ui: settings search keywords
         a.push(("replySuggest", sf::t("web-pages.settings.garden.replySuggest.title"), .Workspace, "回复建议 推荐回复 下一步 建议 reply suggest suggestion garden"))
       }
       // (hidden by its org: no switch of it on the page either)
-      if sfbase::workspace_feature_allowed(here.workspace, "plugins") { a } else { collections::arr_filter(a, fn(x) { x.0 != "wsPlugins" }) }
+      let shown = fn(page : String) { sfbase::workspace_feature_allowed(here.workspace, page) }
+      collections::arr_filter(a, fn(x) { match x.0 { "wsPlugins" => shown("plugins"), "wsTelegram" => shown("connects"), _ => true } })
     }
     "security" => {
       let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value

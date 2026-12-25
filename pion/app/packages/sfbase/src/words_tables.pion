@@ -554,6 +554,8 @@ let words_keys : String =
 "android-settings.signIn.title\u{1e}" +
 "android-settings.signIn.waiting\u{1e}" +
 "android-settings.version.update\u{1e}" +
+"android-settings.ways.dhtNote\u{1e}" +
+"android-settings.ways.dhtWhat\u{1e}" +
 "android-settings.workspace.role\u{1e}" +
 "android-settings.workspace.title\u{1e}" +
 "common.back\u{1e}" +
@@ -3477,6 +3479,7 @@ let words_keys : String =
 "web-pages.localStation.startChat\u{1e}" +
 "web-pages.memory.noStations\u{1e}" +
 "web-pages.memory.titleWithSkills\u{1e}" +
+"web-pages.network.dhtOffFor\u{1e}" +
 "web-pages.notifications.browserDenied\u{1e}" +
 "web-pages.notifications.devices.active\u{1e}" +
 "web-pages.notifications.devices.activeNote\u{1e}" +
@@ -5638,8 +5641,9 @@ let words_keys : String =
 "web-pages.workspace.createLead\u{1e}" +
 "web-pages.workspace.everyone.about\u{1e}" +
 "web-pages.workspace.everyone.aboutReadOnly\u{1e}" +
-"web-pages.workspace.everyone.pluginsMine\u{1e}" +
+"web-pages.workspace.everyone.mine\u{1e}" +
 "web-pages.workspace.everyone.pluginsWhat\u{1e}" +
+"web-pages.workspace.everyone.telegramWhat\u{1e}" +
 "web-pages.workspace.everyone.title\u{1e}" +
 "web-pages.workspace.gitIdentity\u{1e}" +
 "web-pages.workspace.gitIdentityClear\u{1e}" +
@@ -6228,6 +6232,8 @@ let zh_packed : String =
 "让 agent 持续工作\u{1e}" +
 "在浏览器中完成登录\u{1e}" +
 "更新到 {version}\u{1e}" +
+"公司网络把 DHT 标为高危时可以关闭。关闭后，所有成员的设备都不再用它查找 Station\u{1e}" +
+"更改 DHT 设置\u{1e}" +
 "你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
 "返回\u{1e}" +
@@ -9151,6 +9157,7 @@ let zh_packed : String =
 "开始对话\u{1e}" +
 "工作区还没有 Station。记忆和技能保存在 Station 上，添加 Station 后在这里查看和编辑。\u{1e}" +
 "记忆与技能\u{1e}" +
+"{name} 的管理员已为所有人关闭\u{1e}" +
 "浏览器已拒绝本站通知：点地址栏左侧的站点信息图标 → 通知 → 允许，再刷新页面\u{1e}" +
 "电脑在用时手机免扰\u{1e}" +
 "在电脑或网页上使用时，手机不再重复提醒；安全审批仍会送达\u{1e}" +
@@ -11314,6 +11321,7 @@ let zh_packed : String =
 "对这个 workspace 的所有人生效，只有管理员能改\u{1e}" +
 "管理员还没设置。你以前自己打开过，现在只有你能用\u{1e}" +
 "切换工作区插件\u{1e}" +
+"切换 Telegram 连接\u{1e}" +
 "全员功能\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
@@ -11902,6 +11910,8 @@ let zh_tw_packed : String =
 "讓 agent 持續工作\u{1e}" +
 "在瀏覽器中完成登入\u{1e}" +
 "更新到 {version}\u{1e}" +
+"公司網路把 DHT 標為高風險時可以關閉。關閉後，所有成員的裝置都不再用它尋找 Station\u{1e}" +
+"變更 DHT 設定\u{1e}" +
 "你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
 "返回\u{1e}" +
@@ -14825,6 +14835,7 @@ let zh_tw_packed : String =
 "開始對話\u{1e}" +
 "工作區還沒有 Station。記憶和技能保存在 Station 上，新增 Station 後在這裡檢視和編輯。\u{1e}" +
 "記憶與技能\u{1e}" +
+"{name} 的管理員已為所有人關閉\u{1e}" +
 "瀏覽器已拒絕本站通知：點網址列左側的網站資訊圖示 → 通知 → 允許，再重新整理頁面\u{1e}" +
 "電腦在用時手機免擾\u{1e}" +
 "在電腦或網頁上使用時，手機不再重複提醒；安全審批仍會送達\u{1e}" +
@@ -16988,6 +16999,7 @@ let zh_tw_packed : String =
 "對這個 workspace 的所有人生效，只有管理員能改\u{1e}" +
 "管理員還沒設定。你以前自己開啟過，現在只有你能用\u{1e}" +
 "切換工作區外掛\u{1e}" +
+"切換 Telegram 連接\u{1e}" +
 "全員功能\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
@@ -17576,6 +17588,8 @@ let en_packed : String =
 "Keep your agents working\u{1e}" +
 "Finish signing in in your browser\u{1e}" +
 "Update to {version}\u{1e}" +
+"Turn it off where a company network flags the DHT as risky. Then no member's device uses it to find stations\u{1e}" +
+"change the DHT setting\u{1e}" +
 "Your role: {role}\u{1e}" +
 "Workspace\u{1e}" +
 "Back\u{1e}" +
@@ -20499,6 +20513,7 @@ let en_packed : String =
 "Start a chat\u{1e}" +
 "This workspace has no stations yet. Memory and skills are kept on stations: add one to read and edit them here.\u{1e}" +
 "Memory and skills\u{1e}" +
+"The managers of {name} turned it off for everyone\u{1e}" +
 "Your browser blocks notifications for this site: open the site info icon left of the address bar → Notifications → Allow, then reload the page\u{1e}" +
 "Hold phone pushes while I'm at a desktop\u{1e}" +
 "While you use a computer or the web, your phone stays quiet. Safe-mode approvals still come through.\u{1e}" +
@@ -22662,6 +22677,7 @@ let en_packed : String =
 "Applies to everyone in this workspace. Only its managers can change it\u{1e}" +
 "Not set by a manager yet. You turned this on for yourself before, so only you have it\u{1e}" +
 "change workspace plugins\u{1e}" +
+"change Telegram connections\u{1e}" +
 "Features for everyone\u{1e}" +
 "My Git commit identity\u{1e}" +
 "Clear\u{1e}" +
@@ -23250,6 +23266,8 @@ let ja_packed : String =
 "agent を動かし続ける\u{1e}" +
 "ブラウザでサインインを完了してください\u{1e}" +
 "{version} にアップデート\u{1e}" +
+"社内ネットワークで DHT がリスクとして検知される場合はオフにできます。オフにすると、全メンバーのデバイスが DHT で Station を検索しなくなります\u{1e}" +
+"DHT 設定の変更\u{1e}" +
 "あなたの役割：{role}\u{1e}" +
 "ワークスペース\u{1e}" +
 "戻る\u{1e}" +
@@ -26173,6 +26191,7 @@ let ja_packed : String =
 "チャットを始める\u{1e}" +
 "このワークスペースにはまだ Station がありません。メモリとスキルは Station に保存されます。追加するとここで表示・編集できます。\u{1e}" +
 "メモリとスキル\u{1e}" +
+"{name} の管理者が全員に対してオフにしました\u{1e}" +
 "ブラウザがこのサイトの通知をブロックしています。アドレスバー左のサイト情報アイコン → 通知 → 許可 を選び、ページを再読み込みしてください\u{1e}" +
 "デスクトップ使用中はスマホへのプッシュを控える\u{1e}" +
 "パソコンや Web を使っている間はスマホに重ねて通知しません。安全モードの承認は届きます\u{1e}" +
@@ -28336,6 +28355,7 @@ let ja_packed : String =
 "このワークスペースの全員に適用されます。変更できるのは管理者のみです\u{1e}" +
 "管理者はまだ設定していません。以前ご自身でオンにしたため、今はあなただけが使えます\u{1e}" +
 "ワークスペースのプラグインの切り替え\u{1e}" +
+"Telegram 接続の切り替え\u{1e}" +
 "全員向けの機能\u{1e}" +
 "自分の Git コミット署名\u{1e}" +
 "クリア\u{1e}" +
@@ -28924,6 +28944,8 @@ let ko_packed : String =
 "agent가 멈추지 않고 일하도록\u{1e}" +
 "브라우저에서 로그인을 완료하세요\u{1e}" +
 "{version} 버전으로 업데이트\u{1e}" +
+"사내 네트워크에서 DHT를 위험 트래픽으로 분류할 경우 끌 수 있습니다. 끄면 모든 멤버의 기기가 DHT로 Station을 찾지 않습니다\u{1e}" +
+"DHT 설정 변경\u{1e}" +
 "내 역할: {role}\u{1e}" +
 "워크스페이스\u{1e}" +
 "뒤로\u{1e}" +
@@ -31847,6 +31869,7 @@ let ko_packed : String =
 "대화 시작\u{1e}" +
 "이 워크스페이스에는 아직 Station이 없습니다. 메모리와 스킬은 Station에 저장되므로 추가한 뒤 여기서 보고 편집하세요.\u{1e}" +
 "메모리 및 스킬\u{1e}" +
+"{name}의 관리자가 모두에게 껐습니다\u{1e}" +
 "브라우저가 이 사이트의 알림을 차단했습니다. 주소창 왼쪽의 사이트 정보 아이콘 → 알림 → 허용을 선택한 뒤 페이지를 새로고침하세요\u{1e}" +
 "데스크톱 사용 중에는 휴대폰 푸시 보류\u{1e}" +
 "컴퓨터나 웹을 사용하는 동안에는 휴대폰에 중복 알림을 보내지 않습니다. 안전 모드 승인은 계속 전달됩니다\u{1e}" +
@@ -34010,6 +34033,7 @@ let ko_packed : String =
 "이 워크스페이스의 모든 사람에게 적용되며, 관리자만 바꿀 수 있습니다\u{1e}" +
 "관리자가 아직 설정하지 않았습니다. 예전에 직접 켜 두어 지금은 나만 쓸 수 있습니다\u{1e}" +
 "워크스페이스 플러그인 전환\u{1e}" +
+"Telegram 연결 전환\u{1e}" +
 "모두를 위한 기능\u{1e}" +
 "내 Git 커밋 서명\u{1e}" +
 "지우기\u{1e}" +

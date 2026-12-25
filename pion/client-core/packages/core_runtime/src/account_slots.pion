@@ -105,6 +105,8 @@ struct SlotSet {
   /// The stations' one mesh (`mesh-wire.ts` `meshWire`) and which of them is the session's now.
   mut station_mesh : Option[sync::StationMesh]
   mut station_mesh_gen : Int
+  /// Whether the DHT was on as that mesh last bound (`station_dht_on`), none before it did.
+  mut station_dht : Option[Bool]
   /// What the device's records are as every slot's core reads them: the app's channel, the vault's strict
   /// cache, the vault keys shown.
   mut beta : Bool
@@ -153,6 +155,7 @@ fn SlotSet::new() -> SlotSet {
     owner_memo_depth: 0,
     station_mesh: None,
     station_mesh_gen: 0,
+    station_dht: None,
     beta: false,
     verified: None,
     keys_shown: None,

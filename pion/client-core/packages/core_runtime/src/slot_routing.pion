@@ -875,6 +875,8 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
   owner_memo_begin(memo_dev)
   slots_changed_now(sess)
   owner_memo_end(memo_dev)
+  // (the workspaces whose word on the DHT holds here moved with them)
+  if !memo_dev.stopped { settle_station_net(memo_dev) }
 }
 
 fn slots_changed_now(sess : RuntimeSession) -> Unit {

@@ -450,6 +450,41 @@ test "runtime station mesh: newly kept ways retune every linked member without a
   }
 }
 
+test "runtime station mesh: the DHT is off while a workspace turned it off for everyone, on again only where the device's own switch is on too" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  rsm_three(h, sess)
+  let say = fn(id : String, on : String) -> Unit {
+    send(h, sess, "{\"id\":" + id + ",\"call\":\"workspaceSettings.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"features\":{\"dht\":" + on + "}}}")
+    pr_answer_store_and_binds(h)
+  }
+  let last = fn() -> String {
+    let all = rsm_station_binds(h)
+    all[all.length() - 1]
+  }
+  rsm_must(rsm_station_binds(h).length() == 1 && !last().contains("\"dht\""), "bound with the DHT: " + last())
+  say("41", "false")
+  rsm_must(rsm_station_binds(h).length() == 2 && last().contains("\"dht\":false"), "bound anew without it: " + last())
+  say("42", "false")
+  rsm_must(rsm_station_binds(h).length() == 2, "the same again binds nothing")
+  // the device's own switch turned off meanwhile: nothing to bind again, and what the workspace allows stays off here
+  send(h, sess, "{\"id\":43,\"call\":\"prefs.set\",\"params\":{\"dht\":\"off\"}}")
+  pr_answer_store_and_binds(h)
+  say("44", "true")
+  rsm_must(rsm_station_binds(h).length() == 2, "off by the device's own switch")
+  send(h, sess, "{\"id\":45,\"call\":\"prefs.set\",\"params\":{\"dht\":null}}")
+  pr_answer_store_and_binds(h)
+  rsm_must(rsm_station_binds(h).length() == 3 && !last().contains("\"dht\""), "on again: " + last())
+  // off for everyone, then the account in the workspace no more: its word holds here no longer
+  say("46", "false")
+  rsm_must(rsm_station_binds(h).length() == 4 && last().contains("\"dht\":false"), "off again: " + last())
+  read_me(h, sess)
+  answer_me(h, [])
+  pr_answer_store_and_binds(h)
+  rsm_must(station_dht_on(sess), "a workspace left says nothing here")
+}
+
 test "runtime station mesh: initial bind and prefs.set relook apply dht and meshDscp preferences" {
   pion_rt_test_set_dscp_supported(1)
   let h = Harness::new()

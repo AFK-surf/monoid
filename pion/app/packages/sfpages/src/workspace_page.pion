@@ -629,7 +629,8 @@ fn ws_member_panel(core : settings::Core, here : settings::Here, lock : () -> Op
 ///|
 /// How the workspace's members' devices reach its stations (cloud setWay, setRelays), by the row that opened it: the
 /// workspace's own relays first (each removed, another added right in the panel), then still.fail's relays as one master
-/// switch (turned off only while the workspace has a relay of its own). Its managers' to change; the others see them.
+/// switch (turned off only while the workspace has a relay of its own), then whether its members' devices may look
+/// stations up in the DHT (`workspaceSettings.set`'s `dht`, off for everyone once off here). Its managers' to change; the others see them.
 /// A panel of nodes of the window's tree, made once as it opens and bound to what the core says now (`here`'s workspace,
 /// its `workspaceWays`): what a change brings back shows at once, the viewer no longer a manager turns nothing of it.
 fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
@@ -715,11 +716,19 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
       }, loc="src/sfpages/workspace_page.pion@stillfail")
       // still.fail's relays: one switch for all of them, what it does under it
       let title = fn() { sf::t("android-settings.ways.ours") }
-      ws_way_row_node(body, title, ours_note, last=true, fn(e) {
+      ws_way_row_node(body, title, ours_note, fn(e) {
         e.show(busy, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore }, loc="src/sfpages/workspace_page.pion@stillfail")
         sf::switch_node(e, ours_on, fn(on) {
           settings::act(core, sf::t("android-settings.ways.setWhat"), "workspace.setWay", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("way", settings::str("ours")), ("on", (if on { codec::Json::True } else { codec::Json::False })), ("account", settings::str(here.sub))]))
         }, title, disabled=fn() { !manager() || busy() || (relays().is_empty() && ours_on()) }, loc="src/sfpages/workspace_page.pion@stillfail")
+      })
+      let dht = fn() { sf::t("web-pages.about.dht.title") }
+      let saying = fn() { settings::is_doing(core, ["workspaceSettings.set"], [("workspace", ws())]) }
+      ws_way_row_node(body, dht, fn() { sf::t("android-settings.ways.dhtNote") }, last=true, fn(e) {
+        e.show(saying, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore }, loc="src/sfpages/workspace_page.pion@stillfail")
+        sf::switch_node(e, fn() { sfbase::workspace_feature_said(ws(), "dht") != Some(false) }, fn(on) {
+          settings::act(core, sf::t("android-settings.ways.dhtWhat"), "workspaceSettings.set", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("features", settings::obj([("dht", (if on { codec::Json::True } else { codec::Json::False }))]))]))
+        }, dht, disabled=fn() { !manager() || saying() }, loc="src/sfpages/workspace_page.pion@stillfail")
       })
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     |> ignore
