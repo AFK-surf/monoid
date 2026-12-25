@@ -120,15 +120,15 @@ fn ask_move_all_card(
 }
 
 // Authorization check for closing a `move` confirmation card (owner or admin of that workspace).
-fn move_card_may(data : String, card : base_codec::Json, role : String, ws : Option[String], thread : Int64, ts : String) -> Option[String] {
+fn move_card_may(data : String, lang : host_upkeep::Words, card : base_codec::Json, role : String, ws : Option[String], thread : Int64, ts : String) -> Option[String] {
   let asks = load_move_asks(data)
   let idx = find_move_ask_idx(asks, card, thread, ts)
-  if idx < 0 { return None }
+  if idx < 0 { return Some(move_words(lang, "station.move.askGone", [])) }
   let a = asks[idx]
-  if field(a, "state") != "asked" { return Some("this move request was already decided") }
-  if role != "owner" && role != "admin" { return Some("Only workspace owners and admins can confirm moving a whole station.") }
+  if field(a, "state") != "asked" { return Some(move_words(lang, "station.move.askGone", [])) }
+  if role != "owner" && role != "admin" { return Some(move_words(lang, "station.move.ownersOnly", [])) }
   match ws {
-    Some(w) if w != "" && field(a, "ws") != "" && w != field(a, "ws") => Some("This move request belongs to another workspace.")
+    Some(w) if w != "" && field(a, "ws") != "" && w != field(a, "ws") => Some(move_words(lang, "station.move.ownersOnly", []))
     _ => None
   }
 }

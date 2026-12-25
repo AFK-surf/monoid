@@ -747,7 +747,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     channel.sendJSON(4, ["stopped": error.localizedDescription])
-    shutdown(channel.fd, SHUT_RDWR)
+    channel.end()
   }
 
   /// A new picture: kept as the latest, encoded once one is wanted.

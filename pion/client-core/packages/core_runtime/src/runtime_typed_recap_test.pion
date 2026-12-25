@@ -1,72 +1,31 @@
-import "base_codec"
 import "core_bus"
 import "protocol"
 
-fn rtrecap_value(model : String, hidden : String, reading : Bool) -> base_codec::Json {
-  let row = base_codec::json_obj([
-    ("title", base_codec::json_str(model)),
-    ("share", base_codec::json_num(0.5)),
-    ("costText", base_codec::json_str("$50")),
-    ("tokensText", base_codec::json_str("1M")),
-    ("hidden", base_codec::json_str(hidden)),
-  ])
-  base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(reading)),
-    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.5)])),
-    ("monthlyBars", base_codec::json_arr([base_codec::json_num(1.0)])),
-    ("models", base_codec::json_arr([row])),
-    ("topChats", base_codec::json_arr([])),
-  ])
+/// A year a station of which is still being read, or none is.
+fn rtrecap_view(reading : Bool) -> core_bus::TypedView {
+  let text = "{\"year\":2026,\"startDay\":\"2026-01-01\",\"endDay\":\"2026-12-22\",\"startWeekday\":4,\"yearDays\":365,\"endsToday\":true,\"costText\":\"$14,820\",\"callsText\":\"112K calls\",\"tokensText\":\"16.8B\",\"activeDays\":268,\"streakDays\":42,\"busiestLabel\":\"11/24\",\"busiestValue\":\"$248\",\"earliestPrompt\":\"05:12\",\"latestPrompt\":null,\"dailyBars\":[0.0,0.5,1.0],\"monthlyBars\":[0.25,1.0],\"models\":[{\"title\":\"Opus 5.5\",\"share\":0.48,\"costText\":\"$7,114\",\"tokensText\":\"8.1B\"}],\"topChats\":[{\"title\":\"GPU Layout Engine\",\"valueText\":\"$1,420\",\"tokensText\":\"1.6B\",\"costText\":\"$1,421\"}],\"reading\":false,\"partial\":false,\"empty\":false}"
+  match core_bus::view_read("usageRecap", if reading { text.replace("\"reading\":false", "\"reading\":true") } else { text }) { Some(v) => v; None => panic("not a year") }
 }
 
-fn rtrecap_head(reading : Bool) -> base_codec::Json {
-  base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(reading)),
-  ])
-}
-
-fn rtrecap_frames(whole : base_codec::Json, stage : String) -> String {
-  let out = StringBuilder::new()
-  for f in rtc_frames() {
-    if core_bus::frame_id(f) != 44L { continue }
-    match f.kind {
-      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageRecap(v)) => {
-        if v.models.length() != 1 || v.daily_bars.length() != 1 || v.monthly_bars.length() != 1 { panic("recap arrays") }
-        let cut = core_bus::bus_json_equal(v.head, core_bus::from_base(rtrecap_head(true)))
-        if !cut && !core_bus::bus_json_equal(v.head, core_bus::from_base(rtrecap_head(false))) { panic("recap head") }
-        out.write_string(v.models[0].title + (if cut { "!" } else { "" }))
-      }
-      core_bus::CoreFrameKind::Value(_, v) => {
-        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
-        out.write_string("whole")
-      }
-      core_bus::CoreFrameKind::Waiting(_) => panic(stage + ": Waiting")
-      core_bus::CoreFrameKind::Same(_) => panic(stage + ": Same")
-      core_bus::CoreFrameKind::Delta(_, _, _, _) => panic(stage + ": Delta")
-      core_bus::CoreFrameKind::Unsubscribed(_, _) => panic(stage + ": Unsubscribed")
-      core_bus::CoreFrameKind::Err(_, _) => panic(stage + ": Err")
-      core_bus::CoreFrameKind::Ok(_, _) => panic(stage + ": Ok")
-      core_bus::CoreFrameKind::Typed(_, _) => panic(stage + ": another Typed view")
-    }
-  }
-  out.to_string()
-}
-
-test "runtime: usageRecap goes whole and typed on first frame and updates, suppressing hidden-only changes" {
+test "runtime: usageRecap crosses the bus as the struct it was made as, said again only as it changes" {
   let h = Harness::new()
   let sess = rtc_session(h, 1)
-  let now = [rtrecap_value("Opus 5.5", "v1", false)]
+  let now = [rtrecap_view(true)]
   sess.core.router.set_topic_evaluator(fn(id, topic) {
-    if topic.name == "usageRecap" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+    if topic.name == "usageRecap" { Some(protocol::CoreEvent::View(id, now[0])) } else { None }
   })
-  let ask = fn() {
-    pion_rt_test_emitted_clear()
-    send(h, sess, "{\"id\":44,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + IT_WS1 + "\",\"year\":2026},\"keyed\":true}")
-    let _ = drain_and_emit(sess)
+  let frames = fn() -> String {
+    let out = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != 44L { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageRecap(v)) => out.write_string(v.models.items[0].title + (if v.reading { "!" } else { "" }))
+        _ => panic("another frame")
+      }
+    }
+    out.to_string()
   }
-  let refresh = fn(v : base_codec::Json) {
+  let refresh = fn(v : core_bus::TypedView) -> String {
     now[0] = v
     pion_rt_test_emitted_clear()
     emit_topic_refresh(sess, "usageRecap")
@@ -74,22 +33,14 @@ test "runtime: usageRecap goes whole and typed on first frame and updates, suppr
     h.rt.advance(50)
     let _ = h.rt.run_ready()
     let _ = drain_and_emit(sess)
-    rtrecap_frames(v, "refresh " + base_codec::json_stringify(v))
+    frames()
   }
   let _ = core_bus::enable(typed=true)
-  ask()
-  if rtrecap_frames(now[0], "first subscription") != "Opus 5.5" || sess.router_typed.views.length() != 1 { panic("first usageRecap value: " + emitted_text()) }
-  if refresh(rtrecap_value("Opus 5.5", "v1", false)) != "" { panic("unchanged") }
-  if refresh(rtrecap_value("Opus 5.5", "v2", false)) != "" { panic("hidden field changed alone") }
-  if refresh(rtrecap_value("Gemini 4 Neon", "v2", false)) != "Gemini 4 Neon" { panic("model changed") }
-  if refresh(rtrecap_value("Gemini 4 Neon", "v2", true)) != "Gemini 4 Neon!" { panic("reading changed") }
-  let _ = core_bus::enable(typed=false)
-  let off = rtrecap_value("Sonnet 5.5", "v2", true)
-  if refresh(off) != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
-  let _ = core_bus::enable(typed=true)
-  if refresh(rtrecap_value("Opus 5.5", "v2", false)) != "Opus 5.5" || sess.router_typed.views.length() != 1 { panic("typed on") }
-  send(h, sess, "{\"id\":44,\"unsubscribe\":true}")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":44,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + IT_WS1 + "\",\"year\":2026},\"keyed\":true}")
   let _ = drain_and_emit(sess)
-  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
+  if frames() != "Opus 5.5!" { panic("first: " + emitted_text()) }
+  if refresh(rtrecap_view(true)) != "" { panic("said again alike") }
+  if refresh(rtrecap_view(false)) != "Opus 5.5" { panic("read whole") }
   core_bus::disable()
 }

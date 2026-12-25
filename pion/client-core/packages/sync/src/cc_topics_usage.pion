@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/views/views.ts` (`#usage`, `#usageWorkload`, `#agentRates`, `#fleet`, `#chatJobs`, `#longJobs`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -389,7 +390,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   let (ws_doc, members_rev) = if scope_ok { self.workspace_doc_json_cached(ws_scope) } else { (base_codec::Json::Null, 0L) }
   let members = present::cj_arr(ws_doc, "members")
   let usage = self.fleet_usage_view(ws_scope, topic, sources, indexes, sources_sig, now_ms, offset, members, members_rev)
-  if present::cj_true(usage, "detailsPreparing") {
+  if usage.details_preparing {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   // (the accounts as `profilesOverview` makes them, of the stations' parts the lists already read: none read again)
@@ -507,13 +508,13 @@ fn ClientCore::fleet_usage_view(
   offset : Int,
   members : Array[base_codec::Json],
   members_rev : Int64,
-) -> base_codec::Json {
+) -> core_bus::TypedUsageView {
   let today = present::usage_local_day(now_ms, offset)
   let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
   let account_meta_sig = present::usage_account_meta_sig([])
   let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
-  let view = self.usage_core_kept(vkey, 7, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
-    present::usage_view_core(
+  self.usage_core_kept(vkey, 7, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
+    present::usage_view(
       sources,
       7,
       now_ms,
@@ -526,8 +527,6 @@ fn ClientCore::fleet_usage_view(
       indexes=indexes,
     )
   })
-  let core = view.core
-  present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances([], core.spent_by, self.lang)))
 }
 
 /// A usage view's core as kept for `vkey` (`usage_memo.view_cache`, the last 8 made), made again by `make` only as what
@@ -543,8 +542,8 @@ fn ClientCore::usage_core_kept(
   members_rev : Int64,
   account_meta_sig : String,
   sources_sig : String,
-  make : () -> present::UsageViewCore,
-) -> UsageViewKept {
+  make : () -> core_bus::TypedUsageView,
+) -> core_bus::TypedUsageView {
   match self.usage_memo.view_cache.get(vkey) {
     Some(kept) if kept.days == days &&
     kept.today == today &&
@@ -556,18 +555,18 @@ fn ClientCore::usage_core_kept(
     kept.sources_sig == sources_sig => {
       self.usage_memo.view_cache.remove(vkey)
       self.usage_memo.view_cache.set(vkey, kept)
-      return kept
+      return kept.view
     }
     _ => ()
   }
-  let built = make()
+  let view = make()
   if self.usage_memo.view_cache.get(vkey).is_some() {
     self.usage_memo.view_cache.remove(vkey)
   } else if self.usage_memo.view_cache.length() >= 8 {
     let ks = self.usage_memo.view_cache.keys()
     if ks.length() > 0 { self.usage_memo.view_cache.remove(ks[0]) }
   }
-  let entry = UsageViewKept::{
+  self.usage_memo.view_cache.set(vkey, UsageViewKept::{
     days,
     today,
     offset,
@@ -576,15 +575,12 @@ fn ClientCore::usage_core_kept(
     members_rev,
     account_meta_sig,
     sources_sig,
-    core: built,
-    allowances_kept: None,
-  }
-  self.usage_memo.view_cache.set(vkey, entry)
-  entry
+    view,
+  })
+  view
 }
 
-/// The usage value includes the account allowances and scale inputs used inside the core.
-pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, want_prices : Bool) -> base_codec::Json {
+pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, want_prices : Bool) -> core_bus::TypedUsageView {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
@@ -659,7 +655,7 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   }
   let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
   let view = self.usage_core_kept(vkey, days, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
-    present::usage_view_core(
+    present::usage_view(
       sources,
       days,
       now_ms,
@@ -672,23 +668,8 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
       indexes=indexes,
     )
   })
-  // A quota can move without changing the billing signature. Reuse allowances
-  // only for this spend calculation and the very same list of accounts.
-  let allowances = match rows {
-    Some(k) if accounts.length() > 0 =>
-    match view.allowances_kept {
-      Some((listed, lang, value)) if physical_equal(listed, k.listed) && lang == self.lang => value
-      _ => {
-        let made = base_codec::json_arr(present::usage_allowances(accounts, view.core.spent_by, self.lang))
-        view.allowances_kept = Some((k.listed, self.lang, made))
-        made
-      }
-    }
-    _ => base_codec::json_arr([])
-  }
-  let base_view = present::cj_with(view.core.view, "accounts", allowances)
   let brand = self.brand_name_now()
-  let summary_opt = match self.usage_memo.summary_cache.get(ws_scope) {
+  let summary = match self.usage_memo.summary_cache.get(ws_scope) {
     Some(kept) if kept.today == today &&
     kept.offset == offset &&
     kept.title == ws_name &&
@@ -719,10 +700,7 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
       made
     }
   }
-  match summary_opt {
-    Some(sum_j) => present::cj_with(base_view, "summary", sum_j)
-    None => base_view
-  }
+  core_bus::TypedUsageView::{ ..view, summary }
 }
 
 /// The `usage` topic (`views.ts` `#usage` + `usage.ts` + `usage-summary.ts`).
@@ -731,9 +709,7 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let value = self.usage_topic_value(topic, prices)
-  let shape = if prices { "UsagePricesView" } else { "UsageView" }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped(shape, value), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Usage(self.usage_topic_value(topic, prices))))
 }
 
 /// The local read-only `usage.csv` RPC (`station/calls.ts` `handlers.usageCsv` + `usage-csv.ts` `usageCsv`).
@@ -890,7 +866,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     nearest=nearest,
   ) {
-    sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::UsageWorkload(v)))
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -987,15 +963,9 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
   } else {
     stations_pending = self.live && self.can_read_workspace("")
   }
-  let raw_view = present::usage_recap_view(sources, year, self.rt.now(), tz, self.lang)
-  let view = if stations_pending {
-    present::as_shaped("UsageRecapView", present::cj_with(raw_view, "reading", base_codec::json_bool(true)))
-  } else if missing_stations {
-    present::as_shaped("UsageRecapView", present::cj_with(raw_view, "partial", base_codec::json_bool(true)))
-  } else {
-    raw_view
-  }
-  Some(protocol::CoreEvent::Value(id, view, None))
+  let view = present::usage_recap_view(sources, year, self.rt.now(), tz, self.lang)
+  let said = core_bus::TypedUsageRecapView::{ ..view, reading: view.reading || stations_pending, partial: view.partial || (missing_stations && !stations_pending) }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::UsageRecap(said)))
 }
 
 /// The `agentRates` topic (`views.ts` `#agentRates` + `agent-rates.ts`).

@@ -170,7 +170,7 @@ fn live_catalog_of(prof : station_drivers::Profile, check : base_codec::Json) ->
   let as_json = fn(xs : Array[String]) -> base_codec::Json { let out : Array[base_codec::Json] = []; for x in xs { out.push(base_codec::json_str(x)) }; base_codec::json_arr(out) }
   let fields = [("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]
   match prof.allowed_models {
-    Some(models) => { fields.push(("modelPolicy", base_codec::json_str("allowlist"))); fields.push(("allowedModels", as_json(models))) }
+    Some(models) => { fields.push(("modelPolicy", base_codec::json_str("allowlist"))); fields.push(("allowedModels", as_json(models))); fields.push((station_drivers::MODELS_OFF_HERE, as_json(prof.models_off_here))) }
     None => ()
   }
   let resolved = station_sessions::resolve_profile_models(
@@ -981,7 +981,7 @@ fn spend_profile_commit(
           let next_status = ProfileStatusSnapshot::load_one(db, next.id)
           let next_acc = next_status.resolve_account_key(next)
           let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc)
-          let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms + 1L, account_key=next_acc)
+          let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms + 1L, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
           return (Switched(from_label, to_label, runtime, next.id), Some((updated, afresh_note)))
         }
         None => return (Exhausted, None)
@@ -1017,15 +1017,6 @@ fn spend_profile_commit(
 fn spend_profile_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, error_msg : String, now_ms : Int64) -> SpendOutcome {
   let (outcome, _) = spend_profile_commit(w, db, owner, key, failed_profile, error_msg, now_ms)
   outcome
-}
-
-fn ended_failover_reason(owner : TurnOwner, key : String, turn : String, error : Option[String]) -> Option[String] {
-  if owner.stopping.get(key) == Some(turn) { return None }
-  match error {
-    Some("model_unsupported") => Some("model_unsupported")
-    Some(e) if e == "rate_limit" || e.starts_with("rate_limit:") || e.contains("rate_limit_error") || parse_claude::classify_result(e) == "rate_limit" => Some("rate_limit")
-    _ => None
-  }
 }
 
 let ACCOUNT_SWITCH_NOT_ELIGIBLE : Int = -7002
@@ -1239,31 +1230,6 @@ fn handle_turn_ended_failover_with(
     // (its model not reached: tried again by itself as sessions_actors `transient_step` says, net_retry.pion)
     station_drivers::FailureReason::Network => net_failed(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     _ => false
-  }
-}
-
-fn on_quota_updated(w : World, db : sql_db::Db, owner : TurnOwner, profile_id : String) -> Unit {
-  on_quota_updated_at(Some(w), db, owner, profile_id, owner.wall_ms(w))
-}
-
-fn owner_has_active_profile(owner : TurnOwner, profile_id : String) -> Bool {
-  for key in owner.active.keys() { if owner.active[key].profile == profile_id { return true } }
-  false
-}
-
-fn on_quota_updated_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, now_ms : Int64) -> Unit {
-  account_summary_due()
-  if !owner_has_active_profile(owner, profile_id) { return }
-  let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let label = profile_label_in_cfg(cfg, profile_id)
-  let status = ProfileStatusSnapshot::load_one(db, profile_id)
-  let acc_key = resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, "", snapshot=Some(status))
-  let health = status.health_at(profile_id, Some(owner), now_ms, account_key=acc_key)
-  for key in owner.active.keys() {
-    if owner.active[key].profile == profile_id {
-      let model = match db.first("SELECT model FROM sessions WHERE key=?", [base_codec::json_str(key)]) { Ok(Some(r)) => optional(text_column(r, "model")); _ => None }
-      let _ = maybe_post_overage_notice(w, db, owner, key, profile_id, label, station_drivers::quota_for_model(health.quota, model), now_ms, account_key=acc_key)
-    }
   }
 }
 

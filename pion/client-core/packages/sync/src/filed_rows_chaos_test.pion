@@ -482,11 +482,26 @@ fn fc_replay(cmds : Array[FcCmd]) -> Option[prop::PropFailure] {
   failed
 }
 
-test "filed rows: the list that reads those shown alone is the one that reads all, over random steps" {
-  prop::check_commands("filed rows", prop::config(60, max_shrink_steps=200), fn(rng : prop::Rng) -> Array[FcCmd] { fc_cmds(rng, 30) }, fc_replay, fc_show, simplify=Some(fc_simpler))
+/// The random runs of twenty seeds from `first`, each on fresh state: seeds 1 to 60 are a test for each twenty, so they
+/// run beside each other. Each twenty make a list every way there is.
+fn fc_seeds(first : Int) -> Unit {
+  for p in 0..<FC_STATS.length() { FC_STATS[p] = 0 }
+  prop::check_commands("filed rows", prop::config(20, max_shrink_steps=200, first_seed=first), fn(rng : prop::Rng) -> Array[FcCmd] { fc_cmds(rng, 30) }, fc_replay, fc_show, simplify=Some(fc_simpler))
   for want in ["narrow", "index", "filter"] {
     for p in 0..<CHATS_PATHS.length() { if CHATS_PATHS[p] == want && FC_STATS[p] == 0 { panic("no list was made the way " + want) } }
   }
+}
+
+test "filed rows: the list that reads those shown alone is the one that reads all, over random steps (seeds 1..20)" {
+  fc_seeds(1)
+}
+
+test "filed rows: the list that reads those shown alone is the one that reads all, over random steps (seeds 21..40)" {
+  fc_seeds(21)
+}
+
+test "filed rows: the list that reads those shown alone is the one that reads all, over random steps (seeds 41..60)" {
+  fc_seeds(41)
 }
 
 test "filed rows: what this device lays over a chat past those shown, one case each" {

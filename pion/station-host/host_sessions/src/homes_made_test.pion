@@ -1,0 +1,45 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+test "copies placed again and again are shown with no look at their homes by the sessions actor" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station("placed-no-disk", [])
+  let owner = wt_test_owner(dir)
+  let (door, _) = br_make_door(dir)
+  wire_failover_profile_hooks(db, owner, door)
+  let id = "sh-diana"
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([br_lent_profile(id, "host-a")]))])
+  if !station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes()) { panic("config") }
+  // (a real directory, which any look at it would make a link)
+  if !station_sys::mkdir_p(dir + "/homes/" + id + "/projects/p") { panic("home") }
+  let mut published = 0
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<5 {
+      if !owner.borrow.statuses.send(host_upkeep::PlacedStatus::ready(id, br_ok_status_json(id, clock_now_ms(w)))) { panic("placed") }
+      let _ = drain_borrow_wake(w, s, engine, db, owner, door, fn() -> Unit { published += 1 })
+    }
+    if published != 5 { panic("shown once for each placement: " + published.to_string()) }
+    // (an account handed over has no placement: its own word)
+    owner.borrow.share_events.push_profiles_changed()
+    owner.borrow.share_events.push_profiles_changed()
+    let _ = drain_borrow_wake(w, s, engine, db, owner, door, fn() -> Unit { published += 1 })
+    let _ = drain_borrow_wake(w, s, engine, db, owner, door, fn() -> Unit { published += 1 })
+    if published != 6 { panic("shown once for both: " + published.to_string()) }
+  })
+  match station_sys::lstat_raw(dir + "/homes/" + id + "/projects") { Some(st) if st.starts_with("dir|") => (); _ => panic("the sessions actor linked it") }
+  if station_sys::lstat_raw(dir + "/transcripts").is_some() { panic("the shared place made") }
+  unwire_failover_profile_hooks(owner, door)
+  engine.close()
+}
+
+test "a new profile's transcripts are linked by the wait pool's job" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("new-profile-links")
+  let config = "{\"profiles\":[{\"id\":\"p9\",\"runtime\":\"claude\",\"home\":\"homes/p9\"}]}"
+  if !station_sys::write_file_atomic(data + "/config.json", config.to_bytes()) { panic("config") }
+  let stop = host_runtime::CancelToken::new()
+  AgentSkillsSyncJob::{ leaving: stop, stopping: stop, syncer: AgentSkillsSyncer::new(), data: data, assets: "", app: "" }.run(w)
+  if station_sys::realpath(data + "/homes/p9/projects").unwrap_or("none") != station_sys::realpath(data + "/transcripts/claude").unwrap_or("") { panic("not linked") }
+}

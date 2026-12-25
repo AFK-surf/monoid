@@ -45,8 +45,8 @@ fn td_check(x : Wc, ids : Array[Int], expected : Array[Bool]) -> Unit {
       let n = ids.length()
       debug_assert(s.order.length() == n && s.rowids.length() == n && rs.length() == n && eqs.length() == n, "scope lengths")
       for i in 0..<n {
-        debug_assert(rs[i] == Some("st-R") && eqs[i] == expected[i], "task metadata " + i.to_string())
-        debug_assert(s.order[i] == str_hex_lower(bt_key("st-R", ids[i])), "scope key")
+        debug_assert(x.cache.tasks.names.names[rs[i]] == "st-R" && eqs[i] == expected[i], "task metadata " + i.to_string())
+        debug_assert(s.order[i] == x.cache.tasks.row(x.cache.tasks.key_id(bt_key("st-R", ids[i]))), "scope key")
         debug_assert(i == 0 || s.rowids[i] > s.rowids[i - 1], "rowid order")
       }
     }

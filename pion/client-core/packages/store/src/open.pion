@@ -196,6 +196,9 @@ pub let SQL_WINDOW_AT_DESC : String = "SELECT n, json FROM entry WHERE station =
 /// The last edit in `(?5, ?6]` of an entry numbered `?3..?4`, searched by `entry_edit`: only those entries' edits looked at.
 pub let SQL_WINDOW_EDIT_MAX : String = "SELECT COALESCE(MAX(n), 0) FROM entry INDEXED BY entry_edit WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'edit' AND json_extract(json, '$.target') BETWEEN ? AND ? AND n > ? AND n <= ?"
 
+/// The edits past entry `?5` of the entries numbered `?3..?4`, searched by `entry_edit`: only those entries' edits looked at.
+pub let SQL_EDITS_PAST : String = "SELECT n, json FROM entry INDEXED BY entry_edit WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'edit' AND json_extract(json, '$.target') BETWEEN ? AND ? AND n > ?"
+
 /// Shown messages, and their rows, a window opened at a place keeps above it once what follows fills the screen.
 let AT_ABOVE_SHOWN : Int = 3
 let AT_ABOVE_ROWS : Int = 6
@@ -385,6 +388,34 @@ pub fn preload_chat_markdown(
   }
   if keys.length() > 0 { store.preload(keys, older=older) }
   keys
+}
+
+/// The edits held past the end of `raw` (a page's entries, unbroken) of what it shows, those of one entry ascending (as
+/// `entry_edit` keeps them), the Markdown of the words they leave read with them. `None` where `entry_edit` is not made
+/// yet: not looked for (a search without it reads the thread's log), so nothing a caller may keep.
+pub fn chat_edits_past(store : MdStore, thread : Int, raw : Array[(Int, base_codec::Json)]) -> sql::SqlResult[Option[Array[(Int, base_codec::Json)]]] {
+  let edits : Array[(Int, base_codec::Json)] = []
+  if raw.length() == 0 { return sql::SqlResult::Ok(Some(edits)) }
+  if store.db.indexes_later.contains("entry_edit") { return sql::SqlResult::Ok(None) }
+  let (first, last) = (sql::SqlParam::Int(raw[0].0), sql::SqlParam::Int(raw[raw.length() - 1].0))
+  match store.db.query_each(SQL_EDITS_PAST, [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), first, last, last], fn(r : sql::SqlRow) -> Bool {
+    if base_codec::json_parse(r.col_text(1)) is base_codec::JsonParseResult::Ok(j) { edits.push((r.col_int(0), j)) }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if edits.length() == 0 { return sql::SqlResult::Ok(Some(edits)) }
+  let edited : Map[Int, Bool] = Map::new()
+  for e in edits { if chat_target(e.1) is Some(t) { edited.set(t, true) } }
+  // (each with its edits in the page too, as the view merges them)
+  let of_them : Array[(Int, base_codec::Json)] = []
+  for e in raw { if edited.contains(e.0) || (chat_target(e.1) is Some(t) && edited.contains(t)) { of_them.push(e) } }
+  for e in edits { of_them.push(e) }
+  let entries : Array[Entry] = []
+  for e in of_them { entries.push(Entry::of_json(e.0, e.1)) }
+  let _ = preload_chat_markdown(store, entries, of_them)
+  sql::SqlResult::Ok(Some(edits))
 }
 
 /// Entries read at once by `chat_entry_range`: a window held unbroken past it is read a chunk more at a time, never what

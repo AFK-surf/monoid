@@ -214,6 +214,7 @@ pub fn ClientCore::with_station_contact(
         // (what the core's thread is told now, by its route alone: `core_runtime`'s steps)
         self.client_reports.answering = answering_route(method, path)
         k(answer)
+        if answer is effect::Exit::Succeeded(reply) && reply.status != 426 { self.station_shown_answered(st, path) }
       })
     },
     stream_k: transport.stream_k,

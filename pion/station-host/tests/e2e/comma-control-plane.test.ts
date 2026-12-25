@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, type KeyObject } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon, type Connection, type Stream } from "../../../../station/src/mesh/endpoint.ts";
 import { LineReader, writeLine } from "./member-door.ts";
+import { endRunners } from "./end-runners.ts";
 
 const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
 const TOOLS_ALPN = Buffer.from("comma/tools/1");
@@ -510,14 +511,7 @@ test("Comma control-plane E2E: enroll --provider comma, comma-member+jwt isolati
     if (host && (host.exitCode !== 0 || host.signalCode !== null)) {
       ended = `the station ended ${host.signalCode ?? `with ${host.exitCode}`}, not by its stop; its stderr's end:\n${stderr.slice(-6000)}`;
     }
-    const runners = join(data, "run", "runners");
-    for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-      try {
-        const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-        if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-        if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-      } catch {}
-    }
+    await endRunners(data);
     await Promise.all([gateway, stranger, client, viewerDevice].map((e) => e.close()));
     await comma.close();
     rmSync(root, { recursive: true, force: true });

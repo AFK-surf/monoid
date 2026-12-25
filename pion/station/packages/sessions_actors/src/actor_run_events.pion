@@ -815,6 +815,26 @@ pub fn ActorsGen::on_event_k(
     finish_live()
     return
   }
+  // Its turn given up on is over. A notice that came meanwhile waited for that alone: it goes on as ever, with what is
+  // held (but what that turn may have read, `held_read`); else what is held stays so, for a person or the next notice
+  // (host_sessions `turn_gone` alike).
+  if ev_type == "turnGone" {
+    self.enqueue_k(
+      a,
+      fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        let left : Array[Int] = []
+        for g in a.strays { if g != generation { left.push(g) } }
+        a.strays = left
+        if left.length() == 0 && a.held_late && is_some(a.held_handed) && a.notices.length() > 0 {
+          self.give_notices_k(a, tk)
+        } else {
+          tk(effect::Exit::Succeeded(()))
+        }
+      },
+      k,
+    )
+    return
+  }
   if ev_type == "toolsLost" {
     let why = sessions_core::text_of(event, "why")
     self.enqueue_k(

@@ -1767,3 +1767,26 @@ test "durable inbox: hub_inbox_prune_stale_pending skips BEGIN IMMEDIATE when em
   db.close()
   hid_cleanup(dir)
 }
+
+test "durable inbox: its connection rests once nothing asked for it for 45 s, and serves the next ask" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("rest")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let store = HubInboxStore::new(dir)
+  store.set_path(db_path, true)
+  hid_must(store.open() is Ok(Some(_)), "open")
+  let at = store.used_at
+  hid_must(at >= 0L, "used")
+  store.rest_if_idle(at + 44999L)
+  hid_must(store.used_at == at, "too soon")
+  store.rest_if_idle(at + 45000L)
+  hid_must(store.used_at == -1L, "rested once")
+  match store.open() {
+    Ok(Some(db)) => hid_must(db.first("SELECT count(*) AS n FROM biz_events", []) is Ok(Some(_)), "reads again")
+    _ => hid_must(false, "open again")
+  }
+  hid_must(store.used_at >= at, "used again")
+  store.close()
+  biz.close()
+}

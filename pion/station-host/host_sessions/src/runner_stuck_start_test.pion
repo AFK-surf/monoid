@@ -49,14 +49,17 @@ fn rs_new(w : World, tag : String) -> Option[Stuck] {
 fn Stuck::launch(self : Stuck, gated : Bool, id~ : Option[String] = None, at~ : String = "SF_TEST_GATE") -> (Array[String], proc::SpawnOptions) {
   let env : Map[String, String] = Map::new()
   env.set("PATH", "/usr/bin:/bin")
-  if gated {
+  // (told by `env`, which becomes the runner: a Mac takes it away from any program of its own, as the `nice` that a
+  // runner is started through)
+  let argv = if gated {
     env.set(at, self.gate)
-    env.set(if station_sys::os_name() == "darwin" { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" }, self.gate + ".so")
-  }
+    ["/usr/bin/env", (if station_sys::os_name() == "darwin" { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" }) + "=" + self.gate + ".so"]
+  } else { [] }
   let said = self.data + "/agent"
   let script = "sleep 300 & echo $$ $! > '" + said + ".new'; mv '" + said + ".new' '" + said + "'; exec sleep 300"
+  for a in [self.bin, "--dir", self.runners, "--id", id.unwrap_or(self.id), "--cwd", self.data, "--", "/bin/sh", "-c", script] { argv.push(a) }
   (
-    [self.bin, "--dir", self.runners, "--id", id.unwrap_or(self.id), "--cwd", self.data, "--", "/bin/sh", "-c", script],
+    argv,
     proc::SpawnOptions::{ ..proc::spawn_options(), cwd: self.data, env_set: env, clear_env: true },
   )
 }

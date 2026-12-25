@@ -28,7 +28,8 @@ fn live_replaces(old : String, next : String, retire : Bool) -> Bool {
 
 fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : station_replica::Head,
   meta : Map[String,station_replica::FileMeta], retire : Bool,
-  logs : Map[String,String] = Map::new()) -> Result[Unit,String] {
+  logs : Map[String,String] = Map::new(),
+  settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }) -> Result[Unit,String] {
   let cat = self.cat
   let before = self.refs(heads)
   let prior_objects = live_head_objects(heads)?
@@ -87,7 +88,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   for hash in after.stored.keys() {
     if !before.stored.contains(hash) { cat.set("f:"+hash,Some("1"))? }
   }
-  cat.commit([])?
+  s3_step("commit",fn() { cat.commit([],publish=settled) })?
   heads.clear()
   for g in kept.keys() { heads.set(g,kept[g]) }
   Ok(())
@@ -202,7 +203,7 @@ fn live_chunk_loader(path : String, hash : String, size : Int,
   resolve : () -> Result[Option[String],String]) -> () -> Result[Bytes,String] {
   fn() -> Result[Bytes,String] {
     let read = fn(p : String) -> Result[Option[Bytes],String] {
-      match s3_file_bytes(p,hash) {
+      match s3_step("files",fn() { s3_file_bytes(p,hash) }) {
         Ok(Some(b)) if b.length() == size => Ok(Some(b))
         Ok(_) => Ok(None)
         Err(e) => Err(e.why)
@@ -415,7 +416,7 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
     }
   }
   for i in 0..<head.batches.length() {
-    if host_runtime::cancelled(level.stop) { return Err("S3 backup cancelled") }
+    if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
     let batch = head.batches[i]
     if !station_replica::is_batch(batch) || logs.contains(batch) { return Err("Invalid or duplicate S3 batch") }
     match current.get(batch) {
@@ -425,7 +426,7 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
     let key = self.cat.allocate("log")
     if prior.contains(key) { return Err("Duplicate S3 log key") }
     let id = head.gen+"/"+batch
-    let bytes = match s3_replica_bytes(data+"/replica/own/"+head.workspace+"/"+head.gen+"/log/"+batch) {
+    let bytes = match s3_step("files",fn() { s3_replica_bytes(data+"/replica/own/"+head.workspace+"/"+head.gen+"/log/"+batch) }) {
       Ok(b) => b
       Err(e) => return Err(e.why)
     }
@@ -441,13 +442,14 @@ fn live_publish(
   sources : (Array[String]) -> Result[Map[String,String],String],
   published : (Int64) -> Unit, retire : Bool, seen : (String) -> Unit,
   prior : Option[LiveReceipt], stamp : String, remember : (LiveReceipt) -> Unit, complete : () -> Unit = fn() {},
+  settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() },
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
   let light = head.light()
   let gen = head.gen
   let ws = head.workspace
-  let tf = if level.client.target.include_transcripts { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) })?.unwrap_or(Map::new()) } else { Map::new() }
+  let tf = if level.client.target.include_transcripts { s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) })?.unwrap_or(Map::new()) } else { Map::new() }
   // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
   for hash in head.files.keys() {
     if tf.contains(hash) && tf[hash] != head.files[hash] { return Err("Missing local transcript chunk") }
@@ -455,11 +457,12 @@ fn live_publish(
   for pass in 0..<2 {
     // One writer of this fence at a time here (cloud_archive.pion seals into the same catalog), let go before
     // `published` and `complete` (which retires a former root under its own fence).
-    let passed = with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
-      fn() -> Result[Option[LivePass],String] {
-        let cat = open_catalog()?
+    // (step "fence" is the wait for it alone)
+    let passed = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
+      fn() -> Result[Option[LivePass],String] { s3_step("publish",fn() {
+        let cat = s3_step("catalog",open_catalog)?
         let view = LiveView::new(level.client,ws,head.origin,cat)?
-        let verified = if !retire && pass == 0 { view.previous_head(head,prior,stamp)? } else { None }
+        let verified = if !retire && pass == 0 { s3_step("heads",fn() { view.previous_head(head,prior,stamp) })? } else { None }
         let base = match verified { Some(h) if live_append(h,head,tf) => verified; _ => None }
         let heads = match base {
           Some(h) => {
@@ -467,7 +470,7 @@ fn live_publish(
             map.set(gen,h)
             map
           }
-          None => view.all_heads(verified=verified)?
+          None => s3_step("heads",fn() { view.all_heads(verified=verified) })?
         }
         let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
         let gens : Array[station_replica::Holding] = []
@@ -512,7 +515,7 @@ fn live_publish(
         for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash,true) } }
         let existing : Map[String,Bool] = if originals && base.is_some() { view.refs(heads).stored } else { Map::new() }
         for hash in existing.keys() { let _ = wanted.remove(hash) }
-        let inv = view.inventory(wanted)?
+        let inv = s3_step("inventory",fn() { view.inventory(wanted) })?
         for hash in existing.keys() { inv.present.set(hash,true) }
         let meta : Map[String,station_replica::FileMeta] = Map::new()
         let need : Array[String] = []
@@ -549,7 +552,7 @@ fn live_publish(
         let mut missing = 0
         let mut small = 0
         for i in 0..<need.length() {
-          if host_runtime::cancelled(level.stop) { return Err("S3 backup cancelled") }
+          if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
           // Count after attachments. An attachment can supply a pending stored hash.
           if i == attachments {
             if hot && missing > 0 { break }
@@ -589,11 +592,11 @@ fn live_publish(
           }
           if !attachment && inv.present.contains(hash) { continue }
           let path = paths.get(hash).unwrap_or("")
-          let mut found = if path == "" { None } else { match s3_file_bytes(path,hash) { Ok(v) => v; Err(e) => return Err(e.why) } }
+          let mut found = if path == "" { None } else { match s3_step("files",fn() { s3_file_bytes(path,hash) }) { Ok(v) => v; Err(e) => return Err(e.why) } }
           // (a chunk file evicted since it was asked for is asked for again: the exporter makes it again)
           if found is None && chunk && path != "" {
             match sources([hash])?.get(hash) {
-              Some(again) => found = match s3_file_bytes(again,hash) { Ok(v) => v; Err(e) => return Err(e.why) }
+              Some(again) => found = match s3_step("files",fn() { s3_file_bytes(again,hash) }) { Ok(v) => v; Err(e) => return Err(e.why) }
               None => ()
             }
           }
@@ -602,7 +605,7 @@ fn live_publish(
             Some(b) if chunk && b.length().to_int64() != tf[hash] => return Err("Missing local transcript chunk")
             Some(b) => {
               let again = fn() -> Result[Option[String],String] { Ok(sources([hash])?.get(hash)) }
-              let m = view.send_file(inv,path,hash,b,attachment,pack_chunks=small >= 2,written=written,resolve=if chunk { Some(again) } else { None })?
+              let m = s3_step("pack",fn() { view.send_file(inv,path,hash,b,attachment,pack_chunks=small >= 2,written=written,resolve=if chunk { Some(again) } else { None }) })?
               if attachment { meta.set(hash,m) }
             }
             None if tf.contains(hash) => return Err("Missing local transcript chunk")
@@ -625,9 +628,9 @@ fn live_publish(
         let wire = station_replica::Head::{..head,transcript_files:Some(transcripts),transcript_manifest:None,partial:head.partial || partial}
         let retire_older = retire && !wire.partial && missing == 0
         let logs = view.publish_logs(level,data,wire,heads,base,retire_older)?
-        view.publish(heads,wire,meta,retire_older,logs=logs)?
+        s3_step("head",fn() { view.publish(heads,wire,meta,retire_older,logs=logs,settled=settled) })?
         Ok(Some(LivePass::{cat:cat,heads:heads,missing:missing,partial:partial,single:single,wire_partial:wire.partial}))
-    })?
+      }) }) })?
     let done = match passed { Some(d) => d; None => continue }
     let cat = done.cat
     let missing = done.missing

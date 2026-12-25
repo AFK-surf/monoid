@@ -43,8 +43,8 @@ fn ProfileDoor::machine_login_page(self : ProfileDoor, w : World, id : String, a
   let viewer = ask.viewer
   if viewer.read_only() { return Some(said(403,"read-only")) }
   let inws = station_devices::InWorkspace::{workspace:viewer.workspace,home:viewer.home}
-  let view = match self.machine.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Some(said(404,"no such login")) }
   let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
+  let view = match self.machine.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Some(said(404,words.tr("station.machineLogin.unknown",[]))) }
   let ended = words.tr("station.machineLogin.ended",[])
   let p = match self.machine.procs.get(id) {
     Some(p) if view.ended_at.is_none() => p

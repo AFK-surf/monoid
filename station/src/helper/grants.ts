@@ -51,7 +51,10 @@ export type WindowState = "up" | "closed" | "none";
 /// What the helper's `status` says.
 export type HelperStatus = {
   capture: boolean;
+  /// Its input reaches every app. From macOS 27.3 a person may allow it for chosen apps alone: false then, and
+  /// `controlChosen` true (a Helper from before says neither apart).
   control: boolean;
+  controlChosen?: boolean;
   responsible?: { pid: number; path: string; name: string };
   display?: { id: number; width: number; height: number };
   /// What its running process may do (a grant is had once it starts again).

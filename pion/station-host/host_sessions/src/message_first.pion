@@ -13,16 +13,9 @@ import "station_sys"
 // that takes a message into its running turn: each reads it only once the call it is in was answered.
 
 // Whether a new message goes before what the agent of `id` waits on (hub.ts `backgroundOnMessage`). Read as each message
-// comes, so a switch turned meanwhile holds for the turn under way. A copy of a pool's subscription has a choice of its
-// own here, which goes first (config.ts `poolLocal`); left on any other profile it says nothing.
+// comes, so a switch turned meanwhile holds for the turn under way.
 fn message_first(w : World, data : String, id : String) -> Bool {
-  let entry = profile_entry_json(w, data, id)
-  let share = prop(entry, "share")
-  let pooled = prop(share, "borrowed") is Bool(true) && field(share, "origin") == "pool" && !(prop(share, "policyUpgrade") is Bool(true)) && field(prop(entry, "access"), "kind") == "subscription"
-  match prop(prop(share, "poolLocal"), "backgroundOnMessage") {
-    Bool(own) if pooled => own
-    _ => !(prop(entry, "backgroundOnMessage") is Bool(false))
-  }
+  !(prop(profile_entry_json(w, data, id), "backgroundOnMessage") is Bool(false))
 }
 
 // Claude Code asked to move what its turn waits on to the background (claude.ts `backgroundTools`, its ctrl+b): each such

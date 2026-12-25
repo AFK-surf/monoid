@@ -613,6 +613,7 @@ fn comma_apply_index_rows(
   sleep_retry : (Int64) -> Unit = fn(_ms : Int64) -> Unit { () },
   task_drop : Option[CommaTaskDrop] = None,
   write_cache : Option[IndexDbWriteCache] = None,
+  settled : Option[BuildSettled] = None,
 ) -> Result[(Int, Int), String] {
   let stats_rows : Array[(String, String, String)] = []
   let task_rows : Array[(String, String, String)] = []
@@ -628,7 +629,7 @@ fn comma_apply_index_rows(
   let stats = RevIndex::open(idb, "stats_index")?
   let tasks = RevIndex::open(idb, "task_index")?
   let usage_scope = if usage { None } else { Some(spent_by) }
-  match comma_prepare_and_apply_stats(idb, stats, tasks, stats_rows, task_rows, unread, from_day, usage || spent_by.length() > 0, valid, yield_step, sleep_retry, task_drop=task_drop, usage_scope=usage_scope, write_cache=write_cache)? {
+  match comma_prepare_and_apply_stats(idb, stats, tasks, stats_rows, task_rows, unread, from_day, usage || spent_by.length() > 0, valid, yield_step, sleep_retry, task_drop=task_drop, usage_scope=usage_scope, write_cache=write_cache, settled=settled)? {
     Some(v) => Ok(v)
     None => Ok((0, 0))
   }
@@ -654,15 +655,16 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
   let usage_from = if usage { from } else { comma_spent_usage_from(now, from, spent, usage_full) }
-  let mine = comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[StationRows, String] {
+  let from_day = comma_day_of(usage_from)
+  let settled = comma_build_step("load", fn() -> Option[BuildSettled] { comma_settle_with(w, stopping, conns, data, ws, busy_ms, from_day, usage, spent_list(spent), true) })
+  let mine = comma_build_step("read", fn() -> Result[StationRows, String] { comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[StationRows, String] {
     comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
       let fs = match args { Obj(f) => f; _ => [] }
       fs.push(("ws", of))
       comma_read_here_kept(w, data, rdb, op, base_codec::json_obj(fs), read_cache)
     }, None, from, now, usage || spent_has(spent, ""), usage_from=Some(usage_from))
-  })?
-  let from_day = comma_day_of(usage_from)
-  let stations = [mine.index_rows(from_day)]
+  }) })?
+  let stations = [mine.index_rows(from_day, settled=settled)]
   let unread : Array[String] = []
   match plane {
     Some(p) => {
@@ -681,7 +683,9 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
         _ => ()
       }
       if peer_ids.length() > 0 {
-        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, pool=pool, usage_from=Some(usage_from))
+        let (peer_rows, peer_unread) = comma_build_step("fetch", fn() -> (Array[StationIndexRows], Array[String]) {
+          comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day, settled=settled) }, pool=pool, usage_from=Some(usage_from))
+        })
         for r in peer_rows { stations.push(r) }
         for u in peer_unread { unread.push(u); unread_ids.push(u) }
       }
@@ -691,7 +695,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   if !still_valid() {
     return Ok((0, 0, 0))
   }
-  let changed = comma_with_index_cached(conns, data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[(Int, Int), String] { comma_apply_index_rows(
+  let changed = comma_build_step("write", fn() -> Result[(Int, Int), String] { comma_with_index_cached(conns, data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[(Int, Int), String] { comma_apply_index_rows(
     idb,
     stations,
     unread,
@@ -707,8 +711,9 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
       }
     },
     write_cache=cache,
-  ) })
-  let (sc, tc) = changed?
+    settled=settled,
+  ) }) })
+  let (sc, tc) = comma_settled_res(conns, data, ws, changed)?
   Ok((unread.length(), sc, tc))
 }
 
@@ -733,6 +738,10 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   let usage_from = comma_spent_usage_from(now, from, spent, usage_full)
   let keys_of = fn(m : base_codec::Json) -> Option[base_codec::Json] { if prop(m, "whole") is Bool(true) { None } else { Some(m) } }
   let from_day = comma_day_of(usage_from)
+  // (every Task row is looked at only where a station is read whole: `CommaTaskDrop::candidates`)
+  let mut whole = false
+  for at in changes.keys() { if keys_of(changes[at]) is None { whole = true } }
+  let settled = comma_build_step("load", fn() -> Option[BuildSettled] { comma_settle_with(w, stopping, conns, data, ws, busy_ms, from_day, false, spent_list(spent), whole) })
   let stations : Array[StationIndexRows] = []
   let gone : Array[(String, Option[Array[base_codec::Json]])] = []
   let unread : Array[String] = []
@@ -740,14 +749,14 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   for at in named {
     if at == "" {
       let m = changes.get(at)
-      let (rows, g) = comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
+      let (rows, g) = comma_build_step("read", fn() -> Result[(StationRows, Option[Array[base_codec::Json]]), String] { comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
         comma_station_rows_keyed(fn(op : String, args : base_codec::Json) -> Result[String, String] {
           let fs = match args { Obj(f) => f; _ => [] }
           fs.push(("ws", of))
           comma_read_here_kept(w, data, rdb, op, base_codec::json_obj(fs), read_cache)
         }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_), usage_from=Some(usage_from))
-      })?
-      stations.push(rows.index_rows(from_day))
+      }) })?
+      stations.push(rows.index_rows(from_day, settled=settled))
       gone.push(("", g))
     } else if at != here {
       peers.push(at)
@@ -764,7 +773,9 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
         if prop(roster, "stations") is Arr(sts) { for st in sts { ids.set(field(st, "id"), true) } }
         let wanted : Array[String] = []
         for id in peers { if ids.contains(id) { wanted.push(id) } }
-        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, moved=Some(changes), gone=gone, pool=pool, usage_from=Some(usage_from))
+        let (rows, missing) = comma_build_step("fetch", fn() -> (Array[StationIndexRows], Array[String]) {
+          comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day, settled=settled) }, moved=Some(changes), gone=gone, pool=pool, usage_from=Some(usage_from))
+        })
         for r in rows { stations.push(r) }
         for id in missing { unread.push(id); unread_ids.push(id) }
       }
@@ -774,7 +785,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   if !still_valid() {
     return Ok((0, 0, 0))
   }
-  let changed = comma_with_index_cached(conns, data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[(Int, Int), String] { comma_apply_index_rows(
+  let changed = comma_build_step("write", fn() -> Result[(Int, Int), String] { comma_with_index_cached(conns, data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[(Int, Int), String] { comma_apply_index_rows(
     idb,
     stations,
     unread,
@@ -791,8 +802,9 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
     },
     task_drop=Some(comma_moved_drop(gone, unread)),
     write_cache=cache,
-  ) })
-  let (sc, tc) = changed?
+    settled=settled,
+  ) }) })
+  let (sc, tc) = comma_settled_res(conns, data, ws, changed)?
   Ok((unread.length(), sc, tc))
 }
 
@@ -1184,7 +1196,7 @@ fn CommaLazyPools::spawn_build(
     let conns = BuilderConns::new(stop=Some(stop))
     worker.run_lazy_worker(idx, fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
       index_build(w, data, plane, bridge, stop.stopping, busy_ms, b, pool, conns, read_cache, prune_state)
-    }, on_idle=fn() -> Unit { conns.release_memory() })
+    }, on_idle=fn() -> Unit { conns.rest() })
     conns.close()
   }) })
 }
@@ -1238,7 +1250,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
             let conns = BuilderConns::new(stop=Some(stop))
             worker.run_worker(fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
               index_build(w, data, plane, bridge, stop.stopping, busy_ms, b, pool, conns, read_cache, prune_state)
-            }, on_idle=fn() -> Unit { conns.release_memory() })
+            }, on_idle=fn() -> Unit { conns.rest() })
             conns.close()
           }) })
         },
@@ -1272,7 +1284,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
       match bridge.index_in.recv_timeout(host_runtime::IDLE_TRIM_WAIT_MS) {
         Ok(Some(m)) => Some(m)
         Ok(None) => break
-        Err(_) => { k.release_memory(); host_runtime::trim_thread_if_due(); released = true; None }
+        Err(_) => { k.rest(); host_runtime::trim_thread_if_due(); released = true; None }
       }
     } else if wait < 0L { match bridge.index_in.recv() { Some(m) => Some(m); None => break } } else {
       match bridge.index_in.recv_timeout(wait) { Ok(Some(m)) => Some(m); Ok(None) => break; Err(_) => { released = false; None } }
@@ -1325,9 +1337,9 @@ fn keeper_reads_attach(data : String, stop~ : Option[IndexStop] = None) -> Resul
 }
 
 /// Lets go of the clean pages the keeper's own connections keep (its indexes' and its reads'), on its thread.
-fn IndexKeeper::release_memory(self : IndexKeeper) -> Unit {
-  for ws in self.all.keys() { self.all[ws].db.release_memory() }
-  match self.reads { Some(db) => db.release_memory(); None => () }
+fn IndexKeeper::rest(self : IndexKeeper) -> Unit {
+  for ws in self.all.keys() { self.all[ws].db.rest() }
+  match self.reads { Some(db) => db.rest(); None => () }
   // (and the answers no ask can be answered by again)
   self.read_cache.prune_stale(clock_now_ms(self.w), self.reads)
 }

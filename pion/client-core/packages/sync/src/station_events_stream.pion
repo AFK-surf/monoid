@@ -515,7 +515,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       for i in 0..<pending_events.length() {
         match pending_events[i] {
           CoreEvent::EntryAdded(_, th, entry, _) => {
-            (self.on_entry_written)(th, entry.n)
+            (self.on_entry_written)(th, entry.n, Some(entry.edits))
           }
           CoreEvent::OverviewChanged(_, cols) => {
             overview_written = true

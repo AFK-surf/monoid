@@ -470,7 +470,7 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
         sql_db::set_no_ckpt_on_close_all(false)
         return match served { Ok(_) => Ok(channel.sleep_exit.load()); Err(e) => Err(e) }
       }
-      Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
+      Ok(-2) => { io_eprintln(w,host_upkeep::config_lang(w,data).tr("station.cli.held",[("dir",data)])); Ok(3) }
       Ok(_) => Ok(0)
       Err(e) => Err(e)
     }

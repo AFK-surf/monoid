@@ -448,5 +448,5 @@ fn fail_input(owner : TurnOwner, key : String, newest : String) -> Unit {
 }
 
 fn clear_failed_input(owner : TurnOwner, key : String) -> Unit {
-  if owner.failed_input.contains(key) { owner.failed_drop(key); sync_owner_read_procs(owner) }
+  if owner.failed_input.contains(key) || owner.failover.given_up.contains(key) { owner.failed_drop(key); sync_owner_read_procs(owner) }
 }

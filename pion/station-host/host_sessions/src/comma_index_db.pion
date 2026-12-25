@@ -348,6 +348,11 @@ fn RevIndex::diff_active(self : RevIndex, rows : Array[(String, String)]) -> Res
 //
 // With `cache` (a build's on its kept connection, comma_index_write_cache.pion), a key it keeps a digest of is compared
 // with that digest, never asked; it is kept true of every row written or tombstoned here.
+//
+// `settled` (with `cache`): rows given too, found as the index keeps them before this transaction and their bodies let go
+// (comma_index_settled.pion). They still stand as so found, or the write fails before it writes anything.
+//
+// The keys given are told apart by their lanes (`KeyId`), never held: a text for each was most of what a write held.
 fn RevIndex::write(
   self : RevIndex,
   given : Array[(String, String, String)],
@@ -357,39 +362,45 @@ fn RevIndex::write(
   drop_err : Option[(base_codec::Json) -> Result[Bool, String]] = None,
   each_candidate : Option[((String, () -> String) -> Unit) -> Result[Unit, String]] = None,
   cache : Option[TableWriteCache] = None,
-  scope_candidates : Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]] = None,
+  scope_candidates : Option[(GivenKeys, (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]] = None,
+  settled : Option[SettledRows] = None,
 ) -> Result[Int, String] {
+  let seeds = match cache { Some(c) => c.seeds; None => DigestSeeds::fixed() }
   let mut rev = self.rev()
   let mut changed = 0
   // (candidates given whole stand for what the index keeps of their keys, as they did before any write)
-  let known : Map[String, String] = Map::new()
+  let known : Map[KeyId, String] = Map::new()
   match candidates {
-    Some(cs) => { for c in cs { known.set(c.0, c.1) } }
+    Some(cs) => { for c in cs { known.set(seeds.key_of_hex(c.0), c.1) } }
     None => ()
   }
-  let keys : Map[String, Bool] = Map::new()
+  let keys = GivenKeys::new()
+  match settled {
+    Some(s) => { self.settled_stand(cache, s)?; for k in s.keys { keys.add(k) } }
+    None => ()
+  }
   // (rows changed, waiting to be written a few statements at a time, each key once among them)
   let puts : Array[IndexPut] = []
-  let put_keys : Map[String, Bool] = Map::new()
+  let put_keys : Map[KeyId, Bool] = Map::new()
   let mut off = 0
   while off < given.length() {
     let end = if off + INDEX_LOOKUP_BATCH < given.length() { off + INDEX_LOOKUP_BATCH } else { given.length() }
-    let hexes : Array[String] = []
+    let ids : Array[KeyId] = []
     // (each key of the batch the candidates lack, asked once: its first row's position in `ask`)
     let ask : Array[(String, String)] = []
     let asked_at : Map[Int, Int] = Map::new()
-    let seen : Map[String, Bool] = Map::new()
+    let seen : Map[KeyId, Bool] = Map::new()
     // (a key the cache keeps a digest of, never asked: whether its body is the same, and the body's digest)
     let hit : Map[Int, Bool] = Map::new()
     let sums : Map[Int, BodyDigest] = Map::new()
     for i in off..<end {
       let (key, _, json) = given[i]
-      let hex = str_hex_lower(key)
-      hexes.push(hex)
-      if known.contains(hex) || seen.contains(hex) { continue }
-      seen.set(hex, true)
+      let id = seeds.key(key)
+      ids.push(id)
+      if known.contains(id) || seen.contains(id) { continue }
+      seen.set(id, true)
       match cache {
-        Some(c) => match c.digest(hex) {
+        Some(c) => match c.digest(id) {
           Some(prev) => {
             let d = c.digest_of(json)
             sums.set(i, d)
@@ -405,36 +416,36 @@ fn RevIndex::write(
     }
     let differs = self.diff_active(ask)?
     // (what the index keeps of a key asked, once its first row of the batch went: that row's body)
-    let now : Map[String, String] = Map::new()
+    let now : Map[KeyId, String] = Map::new()
     for i in off..<end {
       let (key, kind, json) = given[i]
-      let hex = hexes[i - off]
-      keys.set(hex, true)
-      let same = match known.get(hex) {
+      let id = ids[i - off]
+      keys.add(id)
+      let same = match known.get(id) {
         Some(t) => t == json
         None => match asked_at.get(i) {
           Some(at) => !differs.contains(at)
           None => match hit.get(i) {
             Some(b) => b
-            None => match now.get(hex) { Some(t) => t == json; None => false }
+            None => match now.get(id) { Some(t) => t == json; None => false }
           }
         }
       }
-      if !known.contains(hex) { now.set(hex, json) }
+      if !known.contains(id) { now.set(id, json) }
       if same {
         // (a row found as given, asked or among the candidates: its digest kept from now)
         match cache {
-          Some(c) => if asked_at.contains(i) || (known.contains(hex) && c.digest(hex).is_none()) { c.keep_digest(hex, c.digest_of(json)) }
+          Some(c) => if asked_at.contains(i) || (known.contains(id) && c.digest(id).is_none()) { c.keep_digest(id, c.digest_of(json)) }
           None => ()
         }
         continue
       }
       rev = rev + 1L
       // (a key already waiting goes first: one statement never writes a key twice)
-      if puts.length() >= INDEX_WRITE_MOST || put_keys.contains(hex) { self.put_rows(puts, cache)?; puts.clear(); put_keys.clear() }
-      puts.push(IndexPut::{ key, hex, kind, rev, json, digest: sums.get(i) })
-      put_keys.set(hex, true)
-      if known.contains(hex) { known.set(hex, json) }
+      if puts.length() >= INDEX_WRITE_MOST || put_keys.contains(id) { self.put_rows(puts, cache)?; puts.clear(); put_keys.clear() }
+      puts.push(IndexPut::{ key, hex: str_hex_lower(key), kind, rev, json, digest: sums.get(i) })
+      put_keys.set(id, true)
+      if known.contains(id) { known.set(id, json) }
       changed = changed + 1
     }
     // (written before the next batch is compared with what the index keeps)
@@ -446,7 +457,7 @@ fn RevIndex::write(
   let to_drop : Array[String] = []
   let mut first_err : Option[String] = None
   let look = fn(hex : String, body : () -> String) -> Unit {
-    if first_err is Some(_) || keys.contains(hex) { return }
+    if first_err is Some(_) || keys.contains(seeds.key_of_hex(hex)) { return }
     let row = match base_codec::json_parse(body()) {
       Ok(j) => j
       Err(e) => { first_err = Some("malformed stored index row: " + e); return }

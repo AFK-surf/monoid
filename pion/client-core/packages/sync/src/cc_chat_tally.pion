@@ -87,7 +87,7 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
     CoreEvent::EntryAdded(st, th, _, _) | CoreEvent::OutboxResolved(st, th, _, _) => {
       match ev {
         CoreEvent::EntryAdded(_, _, entry, _) => {
-          self.chat_entry_changed(st, th, entry.n)
+          self.chat_entry_changed(st, th, entry.n, edits=Some(entry.edits))
           t.search_stations.set(st, true)
         }
         CoreEvent::OutboxResolved(_, _, _, seq) => {

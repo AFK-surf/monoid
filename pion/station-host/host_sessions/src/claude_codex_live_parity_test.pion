@@ -144,7 +144,7 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   let res4 = stream_turn_with(None, rdl_prompt_json("err"), input4, cred, "fallback-uuid", io4.write, io4.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io4.consumed)
   let _ = cp4.close()
   match res4 {
-    Err(e) => debug_assert(e == "rate_limit", "credit balance error classified as rate_limit: " + e)
+    Err(e) => debug_assert(e == "credit balance is too low", "a limit in its own words: " + e)
     Ok(_) => panic("expected is_error failure")
   }
   debug_assert(interrupt_request("turn-99").contains("interrupt"), "interrupt_request builds control frame")

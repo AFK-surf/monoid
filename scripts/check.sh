@@ -693,8 +693,8 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/ci-time\.ts$|^test/ci-time-retry\.test\.ts$'; then
     step "CI timing: transient GitHub API 5xx retry" node --test test/ci-time-retry.test.ts
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/check\.sh$|^station/test/(run-files|setup-env)\.mjs$|^test/run-files-compile-cache\.test\.ts$'; then
-    step "CI: the station test runner's compile cache" node --test test/run-files-compile-cache.test.ts
+  if [ $tests_ran = 0 ] && touches '^scripts/check\.sh$|^station/test/(run-files|setup-env)\.mjs$|^test/run-files-(compile-cache|hung)\.test\.ts$'; then
+    step "CI: the station test runner's compile cache and what a hang says" node --test test/run-files-compile-cache.test.ts test/run-files-hung.test.ts
   fi
   # The Pion station's closed loop (G3) a merge check where what it runs changed, and pionc's CAS kept job by job.
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main|macos-pion-cache)\.yml$|^\.github/actions/pion-cas/'; then
@@ -1004,6 +1004,24 @@ if part ts; then
     esac
     # shellcheck disable=SC2086
     step --inline "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
+  fi
+  # The apps' SQLite and the bounds that would show another one slower never move in one change (check-structure.mjs's
+  # rule 25 says which SQLite the apps run).
+  if touches '^pion/client-core/scripts/(check-structure|engine-bounds)\.mjs$'; then
+    case "$mode" in
+      commit) engine_base="--base $against --staged" ;;
+      push|full)
+        case "$range" in
+          *..*) engine_base="--base ${range%%..*} --tip ${range##*..}" ;;
+          *) engine_base="--base $range" ;;
+        esac
+        ;;
+      all) if git rev-parse -q --verify origin/main > /dev/null; then engine_base="--base origin/main"; else engine_base=""; fi ;;
+      *) engine_base="" ;;
+    esac
+    step --inline "client core: the engine-bounds check's own test" node pion/client-core/scripts/engine-bounds.mjs --self-test
+    # shellcheck disable=SC2086
+    [ -z "$engine_base" ] || step --inline "client core: no bound moved beside another SQLite" node pion/client-core/scripts/engine-bounds.mjs $engine_base
   fi
   # The retired MoonBit compat package and transpiler names stay gone from every Pion workspace, not only those whose
   # own workflow runs pion/app/scripts/check-hygiene.sh (a pion/wasm_vm change once brought them back unseen). Git

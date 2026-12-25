@@ -287,9 +287,16 @@ pub struct Actor {
   pub mut start_failures : Int
   pub mut failed_handed : String
   // (what was held as its turn was given up on that may be at work still, `unanswered`: the messages, "" for none, and
-  // how many notices; none since more was said, or a turn took them, `hold_unanswered_k`)
+  // whatever notices wait or come; none since more was said, or a turn took them, `hold_unanswered_k`)
   pub mut held_handed : Option[String]
-  pub mut held_notices : Int
+  // (the agents, by generation, whose turn was given up on so and is not known to be over, `turnGone`: while there is
+  // one a notice that comes is held too, `held_late`, after it one starts a turn as ever)
+  pub mut strays : Array[Int]
+  pub mut held_late : Bool
+  // (whether some of what is held was given into that turn, which did not say whether it read it: a notice then starts a
+  // turn alone, what was said staying held, that turn over or not, until a person says more or presses 重试. As
+  // host_sessions held_said.pion.)
+  pub mut held_read : Bool
   pub mut paused_cap : Bool
   pub mut force_session_cap : Bool
   pub mut cap_wait_notified : Bool
@@ -872,7 +879,9 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         start_failures: 0,
         failed_handed: "",
         held_handed: None,
-        held_notices: 0,
+        strays: [],
+        held_late: false,
+        held_read: false,
         paused_cap: false,
         force_session_cap: false,
         cap_wait_notified: false,

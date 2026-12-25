@@ -207,15 +207,15 @@ fn decide_unreachable_runner_cleanup(
   }
 }
 
-fn wait_pid_exited(pid : Int, timeout_ms : Int64) -> Result[Unit, String] {
+fn wait_pid_exited(pid : Int, timeout_ms : Int64, group~ : Bool = false) -> Result[Unit, String] {
   let deadline = clock_monotonic_us() / 1000L + timeout_ms
   while true {
     let _ = host_reap_nohang(pid)
-    if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) {
+    if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, group)) {
       return Ok(())
     }
     if clock_monotonic_us() / 1000L >= deadline {
-      return Err("timed out waiting for runner pid " + pid.to_string() + " to exit")
+      return Err("timed out waiting for " + (if group { "process group " } else { "runner pid " }) + pid.to_string() + " to exit")
     }
     let _ = usleep(20000)
   }

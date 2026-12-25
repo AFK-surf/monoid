@@ -54,7 +54,7 @@ pub fn op_read(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec:
   let path = str_of(a, "path")?
   let mut bytes = match fs::read_file(w, path) {
     Ok(b) => b
-    Err(_) => return Ok(base_codec::Json::Null)
+    Err(e) => return null_or_why(a, e)
   }
   if bool_or(a, "zstd", false) {
     bytes = (z.unpack)(bytes)?
@@ -75,7 +75,7 @@ pub fn op_bytes(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec
   let path = str_of(a, "path")?
   let f = match fs::open_read(w, path) {
     Ok(f) => f
-    Err(_) => return Ok(base_codec::Json::Null)
+    Err(e) => return null_or_why(a, e)
   }
   let from = match offset_of(a, "from") {
     Ok(v) => v.unwrap_or(0L)
