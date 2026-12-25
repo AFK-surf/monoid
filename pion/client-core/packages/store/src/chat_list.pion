@@ -81,6 +81,7 @@ pub fn sql_chat_by_thread_any() -> String {
   "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND thread = ? ORDER BY archived, ord, id LIMIT 1"
 }
 
+/// (found by its session, `chat_session`, in its order: no sort, no walk of the station's rows)
 pub fn sql_chat_by_session() -> String {
   "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
 }
@@ -151,6 +152,12 @@ pub fn sql_changing_by_station() -> String {
   "SELECT station, id, json FROM changing WHERE station = ? ORDER BY id"
 }
 
+/// One chat's rows of `changing` (`changing_thread`, schema.pion `sql_ensure_changing_thread`; docs.ts
+/// `changingOfThread`): read by its index, malformed JSON excluded, ids ordered by the caller.
+pub fn sql_changing_by_thread() -> String {
+  "SELECT station, id, json FROM changing WHERE station = ? AND json_valid(json) AND json_extract(json, '$.thread') = ?"
+}
+
 pub fn sql_changing_all() -> String {
   "SELECT station, id, json FROM changing ORDER BY station, id"
 }
@@ -171,8 +178,12 @@ pub fn sql_account_doc_one() -> String {
   "SELECT json FROM account_doc WHERE name = ?"
 }
 
+let ACCOUNT_DOC_PUT : String = sql_guarded_upsert("account_doc", ["name"], ["json", "confirmed"])
+
+let WORKSPACE_PUT : String = sql_guarded_upsert("workspace", ["id"], ["json", "confirmed"])
+
 pub fn sql_account_doc_put() -> String {
-  "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)"
+  ACCOUNT_DOC_PUT
 }
 
 pub fn sql_account_doc_delete() -> String {
@@ -180,7 +191,7 @@ pub fn sql_account_doc_delete() -> String {
 }
 
 pub fn sql_workspace_put() -> String {
-  "INSERT OR REPLACE INTO workspace (id, json, confirmed) VALUES (?, ?, ?)"
+  WORKSPACE_PUT
 }
 
 pub fn sql_workspace_all() -> String {
@@ -191,8 +202,12 @@ pub fn sql_workspace_one() -> String {
   "SELECT id, json, confirmed FROM workspace WHERE id = ?"
 }
 
+// (in place, never `INSERT OR REPLACE`: that wrote a row the same again whole, every overflow page, index and WAL frame
+// of a large document, and put back an overview's `made` its triggers read)
+let STATION_DOC_PUT : String = sql_guarded_upsert("station", ["address", "kind"], ["json", "confirmed"])
+
 pub fn sql_station_doc_put() -> String {
-  "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)"
+  STATION_DOC_PUT
 }
 
 pub fn sql_station_doc_delete() -> String {
@@ -290,32 +305,52 @@ pub fn query_chat_window(db : sql::Sql, q : ChatWindowQuery, unread_only : Bool 
     return sql::SqlResult::Ok([])
   }
   let params = [
-    base_codec::json_str(in_order(q.stations)),
-    base_codec::json_int(if q.mine { 1 } else { 0 }),
-    base_codec::json_int(q.hidden),
-    base_codec::json_int(if q.watching { 1 } else { 0 }),
-    base_codec::json_str(keyed_apart(q.apart_threads)),
-    base_codec::json_str(keyed_apart(q.apart_sessions)),
-    base_codec::json_int(q.limit),
+    sql::SqlParam::Text(in_order(q.stations)),
+    sql::SqlParam::Int(if q.mine { 1 } else { 0 }),
+    sql::SqlParam::Int(q.hidden),
+    sql::SqlParam::Int(if q.watching { 1 } else { 0 }),
+    sql::SqlParam::Text(keyed_apart(q.apart_threads)),
+    sql::SqlParam::Text(keyed_apart(q.apart_sessions)),
+    sql::SqlParam::Int(q.limit),
   ]
   let stmt = if unread_only { sql_chat_unread_window() } else { sql_chat_window() }
-  match db.all(stmt, params=params) {
+  let out : Array[ChatWindowRow] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push(ChatWindowRow::{
+      station: r.col_text(0),
+      archived: r.col_int(1),
+      id: r.col_text(2),
+      pinned_at: r.col_opt_int64(3),
+      last_active: r.col_int64(4),
+      ord: r.col_double(5),
+    })
+    true
+  }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[ChatWindowRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(ChatWindowRow::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          pinned_at: sql::col_opt_int64(r, 3),
-          last_active: sql::col_int64(r, 4),
-          ord: sql::col_double(r, 5),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// A chat record of `(station, archived, id, json, unread)` as the row stands.
+fn chat_record_of(r : sql::SqlRow) -> ChatRecord {
+  ChatRecord::{
+    station: r.col_text(0),
+    archived: r.col_int(1),
+    id: r.col_text(2),
+    json: r.col_text(3),
+    unread: match r.col_opt_int64(4) { Some(n) => Some(n.to_int()); None => None },
+  }
+}
+
+/// The first chat record `stmt` reads, none where it reads none.
+fn first_chat_record(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Option[ChatRecord]] {
+  let found : Array[ChatRecord] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    found.push(chat_record_of(r))
+    false
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if found.length() > 0 { Some(found[0]) } else { None })
   }
 }
 
@@ -326,90 +361,34 @@ pub fn get_chat_by_key(
   archived : Int,
   id : String,
 ) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_key(), params=[
-    base_codec::json_str(station),
-    base_codec::json_int(archived),
-    base_codec::json_str(id),
-  ]) {
+  first_chat_record(db, sql_chat_by_key(), [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)])
+}
+
+/// One listed chat's pinned and last active columns by primary key `(station, 0, id)`: none where it is not listed.
+pub fn get_chat_pinned_cols(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[Int64], Int64)]] {
+  let mut out : Option[(Option[Int64], Int64)] = None
+  match db.query_each("SELECT pinned_at, last_active FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+    out = Some((r.col_opt_int64(0), r.col_int64(1)))
+    false
+  }) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
   }
 }
 
 /// Fetch one listed chat by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_thread(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
 /// Fetch one chat (active preferred, then archived) by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread_any(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_thread_any(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_thread_any(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
 /// Fetch one listed chat by `(station, session)` via `chat_session`.
 pub fn get_chat_by_session(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_session(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_session(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)])
 }
 
 /// Fetch one chat by `(station, client_key)` via `chat_client` partial index (`chat-reads.ts` `client`, active preferred).
@@ -422,22 +401,13 @@ pub fn get_chat_by_client_key(
   if station.length() == 0 || client_key.length() == 0 {
     return sql::SqlResult::Ok(None)
   }
-  let params = [base_codec::json_str(station), base_codec::json_str(client_key)]
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(client_key)]
   let stmts = if active_only { [sql_chat_by_client_key()] } else { [sql_chat_by_client_key(), sql_chat_by_client_key_any()] }
   for i in 0..<stmts.length() {
-    match db.all(stmts[i], params=params) {
+    match first_chat_record(db, stmts[i], params) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) =>
-      if rows.length() > 0 {
-        let r = rows[0]
-        return sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      }
+      sql::SqlResult::Ok(Some(rec)) => return sql::SqlResult::Ok(Some(rec))
+      sql::SqlResult::Ok(None) => ()
     }
   }
   sql::SqlResult::Ok(None)
@@ -460,16 +430,12 @@ pub fn sql_chat_named_by_agent() -> String {
 pub fn chat_named_of_agent(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[(String, Option[String])]] {
   let reads = [sql_chat_named_by_session(), sql_chat_named_by_agent()]
   for i in 0..<reads.length() {
-    match db.all(reads[i], params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+    match row_typed(db, reads[i], [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> (String, Option[String]) {
+      (r.col_text(2), r.col_opt_text(3))
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) =>
-      if rows.length() > 0 {
-        let title = match rows[0][3] {
-          base_codec::Json::Str(t) => Some(t)
-          _ => None
-        }
-        return sql::SqlResult::Ok(Some((sql::col_text(rows[0], 2), title)))
-      }
+      sql::SqlResult::Ok(Some(found)) => return sql::SqlResult::Ok(Some(found))
+      sql::SqlResult::Ok(None) => ()
     }
   }
   sql::SqlResult::Ok(None)
@@ -477,85 +443,26 @@ pub fn chat_named_of_agent(db : sql::Sql, station : String, session : String) ->
 
 /// Fetch one chat (active preferred, then archived) by `(station, session)` via `chat_session`.
 pub fn get_chat_by_session_any(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[ChatRecord]] {
-  match db.all(sql_chat_by_session_any(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(ChatRecord::{
-          station: sql::col_text(r, 0),
-          archived: sql::col_int(r, 1),
-          id: sql::col_text(r, 2),
-          json: sql::col_text(r, 3),
-          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  first_chat_record(db, sql_chat_by_session_any(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)])
 }
 
-/// Read local unsent outbox overlay for `(station, thread)`.
-pub fn get_outbox(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[OutboxRow]] {
-  match db.all(sql_outbox_one(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(OutboxRow::{
-          station: sql::col_text(r, 0),
-          thread: sql::col_int(r, 1),
-          json: sql::col_text(r, 2),
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+fn outbox_row_of(r : sql::SqlRow) -> OutboxRow {
+  OutboxRow::{ station: r.col_text(0), thread: r.col_int(1), json: r.col_text(2) }
 }
 
 /// List all local unsent outbox rows for `station`, ordered by `thread` (for startup recovery).
 pub fn list_outbox_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[OutboxRow]] {
-  match db.all(sql_outbox_by_station(), params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[OutboxRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(OutboxRow::{
-          station: sql::col_text(r, 0),
-          thread: sql::col_int(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+  rows_typed(db, sql_outbox_by_station(), [sql::SqlParam::Text(station)], outbox_row_of)
 }
 
 /// List all local unsent outbox rows across all stations, ordered by `(station, thread)`.
 pub fn list_all_outbox(db : sql::Sql) -> sql::SqlResult[Array[OutboxRow]] {
-  match db.all(sql_outbox_all()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[OutboxRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(OutboxRow::{
-          station: sql::col_text(r, 0),
-          thread: sql::col_int(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+  rows_typed(db, sql_outbox_all(), [], outbox_row_of)
 }
 
 /// List all local pending-chat overlays across all stations.
 pub fn list_all_pending(db : sql::Sql) -> sql::SqlResult[Array[PendingRow]] {
-  read_pending_rows(db.all(sql_pending_all()))
+  rows_typed(db, sql_pending_all(), [], pending_row_of)
 }
 
 /// List local pending-chat overlays not yet marked `listed: true` across all stations,
@@ -565,49 +472,24 @@ pub fn list_pending_unlisted(db : sql::Sql) -> sql::SqlResult[Array[PendingRow]]
   if !db.verified_tables.contains("pending_unlisted") {
     return list_all_pending(db)
   }
-  read_pending_rows(db.all(sql_pending_unlisted()))
+  rows_typed(db, sql_pending_unlisted(), [], pending_row_of)
 }
 
 /// List all local optimistic `changing` overlays across all stations.
 pub fn list_all_changing(db : sql::Sql) -> sql::SqlResult[Array[ChangingRow]] {
-  match db.all(sql_changing_all()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[ChangingRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(ChangingRow::{
-          station: sql::col_text(r, 0),
-          id: sql::col_int(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+  rows_typed(db, sql_changing_all(), [], changing_row_of)
 }
 
 /// Fetch one entry's raw JSON by `(station, thread, n)`.
 pub fn get_entry_json(db : sql::Sql, station : String, thread : Int, n : Int) -> sql::SqlResult[Option[String]] {
-  match db.all(sql_entry_by_seq(), params=[
-    base_codec::json_str(station),
-    base_codec::json_int(thread),
-    base_codec::json_int(n),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  row_typed(db, sql_entry_by_seq(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n)], fn(r : sql::SqlRow) -> String {
+    r.col_text(0)
+  })
 }
 
 /// Read local pending-chat overlays for `station`.
 pub fn list_pending_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[PendingRow]] {
-  read_pending_rows(db.all(sql_pending_by_station(), params=[base_codec::json_str(station)]))
+  rows_typed(db, sql_pending_by_station(), [sql::SqlParam::Text(station)], pending_row_of)
 }
 
 /// The stations' rows a list shows (none `listed: true`, `chats_pending.pion` `pending_unshown`): by `pending_unlisted`
@@ -615,11 +497,11 @@ pub fn list_pending_for_station(db : sql::Sql, station : String) -> sql::SqlResu
 /// and however many stations; else (a database opened read-only, a stand-in) every row of the stations, as before.
 pub fn list_pending_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[PendingRow]] {
   if !db.verified_tables.contains("pending_unlisted") {
-    return read_pending_rows(db.all(sql_pending_by_stations(), params=[json_array_param(stations)]))
+    return rows_typed(db, sql_pending_by_stations(), [json_array_typed(stations)], pending_row_of)
   }
   let asked : Map[String, Bool] = Map::new()
   for st in stations { asked.set(st, true) }
-  match read_pending_rows(db.all(sql_pending_unlisted())) {
+  match rows_typed(db, sql_pending_unlisted(), [], pending_row_of) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[PendingRow] = []
@@ -629,167 +511,106 @@ pub fn list_pending_for_stations(db : sql::Sql, stations : Array[String]) -> sql
   }
 }
 
-fn read_pending_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[PendingRow]] {
-  match result {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[PendingRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(PendingRow::{
-          key: sql::col_text(r, 0),
-          station: sql::col_text(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+fn pending_row_of(r : sql::SqlRow) -> PendingRow {
+  PendingRow::{ key: r.col_text(0), station: r.col_text(1), json: r.col_text(2) }
 }
 
 /// Read local draft overlay for `(station, chat)`.
 pub fn get_draft(db : sql::Sql, station : String, chat : String) -> sql::SqlResult[Option[DraftRow]] {
-  match db.all(sql_draft_one(), params=[base_codec::json_str(station), base_codec::json_str(chat)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(DraftRow::{
-          station: sql::col_text(r, 0),
-          chat: sql::col_text(r, 1),
-          json: sql::col_text(r, 2),
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  row_typed(db, sql_draft_one(), [sql::SqlParam::Text(station), sql::SqlParam::Text(chat)], draft_row_of)
 }
 
-/// List local draft overlays for `station`.
-pub fn list_drafts_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[DraftRow]] {
-  read_draft_rows(db.all(sql_draft_by_station(), params=[base_codec::json_str(station)]))
-}
-
-pub fn list_drafts_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[DraftRow]] {
-  read_draft_rows(db.all(sql_draft_by_stations(), params=[json_array_param(stations)]))
-}
-
-fn read_draft_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[DraftRow]] {
-  match result {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[DraftRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(DraftRow::{
-          station: sql::col_text(r, 0),
-          chat: sql::col_text(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+fn draft_row_of(r : sql::SqlRow) -> DraftRow {
+  DraftRow::{ station: r.col_text(0), chat: r.col_text(1), json: r.col_text(2) }
 }
 
 /// List local optimistic `changing` overlays for `station`.
 pub fn list_changing_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[ChangingRow]] {
-  read_changing_rows(db.all(sql_changing_by_station(), params=[base_codec::json_str(station)]))
+  rows_typed(db, sql_changing_by_station(), [sql::SqlParam::Text(station)], changing_row_of)
+}
+
+pub fn list_changing_for_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[ChangingRow]] {
+  match rows_typed(db, sql_changing_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], changing_row_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 1..<rows.length() {
+        let row = rows[i]
+        let mut j = i
+        while j > 0 && row.id < rows[j - 1].id {
+          rows[j] = rows[j - 1]
+          j -= 1
+        }
+        rows[j] = row
+      }
+      sql::SqlResult::Ok(rows)
+    }
+  }
 }
 
 pub fn list_changing_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[ChangingRow]] {
-  read_changing_rows(db.all(sql_changing_by_stations(), params=[json_array_param(stations)]))
+  rows_typed(db, sql_changing_by_stations(), [json_array_typed(stations)], changing_row_of)
 }
 
-fn read_changing_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[ChangingRow]] {
-  match result {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[ChangingRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(ChangingRow::{
-          station: sql::col_text(r, 0),
-          id: sql::col_int(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+fn changing_row_of(r : sql::SqlRow) -> ChangingRow {
+  ChangingRow::{ station: r.col_text(0), id: r.col_int(1), json: r.col_text(2) }
 }
 
 /// Read thread metadata row for `(station, thread)`.
 pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ThreadRecord]] {
-  match db.all(sql_thread_one(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        let last_v = match sql::col_opt_int64(r, 1) {
-          Some(v) => Some(v.to_int())
-          None => None
-        }
-        let read_v = match sql::col_opt_int64(r, 2) {
-          Some(v) => Some(v.to_int())
-          None => None
-        }
-        let unread_v = match sql::col_opt_int64(r, 3) {
-          Some(v) => Some(v.to_int())
-          None => None
-        }
-        let surface_v = match r[6] {
-          base_codec::Json::Str(s) => Some(s)
-          _ => None
-        }
-        let first_m = match r[7] {
-          base_codec::Json::Str(s) => Some(s)
-          _ => None
-        }
-        sql::SqlResult::Ok(Some(ThreadRecord::{
-          id: sql::col_int(r, 0),
-          last: last_v,
-          read: read_v,
-          unread: unread_v,
-          sort_at: sql::col_int64(r, 4),
-          created_at: sql::col_int64(r, 5),
-          surface: surface_v,
-          first_member: first_m,
-          json: sql::col_text(r, 8),
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
+  row_typed(db, sql_thread_one(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> ThreadRecord {
+    let opt_int = fn(i : Int) -> Option[Int] {
+      match r.col_opt_int64(i) {
+        Some(v) => Some(v.to_int())
+        None => None
       }
     }
-  }
+    ThreadRecord::{
+      id: r.col_int(0),
+      last: opt_int(1),
+      read: opt_int(2),
+      unread: opt_int(3),
+      sort_at: r.col_int64(4),
+      created_at: r.col_int64(5),
+      surface: r.col_opt_text(6),
+      first_member: r.col_opt_text(7),
+      json: thread_json_read(db, station, thread, r.col_text(8)),
+    }
+  })
 }
 
-/// Check if any entry exists strictly before `before_n` for `(station, thread)` (pure SELECT).
-pub fn has_entries_before(db : sql::Sql, station : String, thread : Int, before_n : Int) -> sql::SqlResult[Bool] {
-  match db.all(sql_entry_exists_before(), params=[
-    base_codec::json_str(station),
-    base_codec::json_int(thread),
-    base_codec::json_int(before_n),
-  ]) {
+fn get_account_doc_with_gen(db : sql::Sql, name : String) -> sql::SqlResult[(Option[String], Int64)] {
+  if row_cache_get_account_doc_with_gen(db, name) is Some((gen, hit)) { return sql::SqlResult::Ok((hit, gen)) }
+  let read_gen = db.table_generation("account_doc")
+  match row_typed(db, sql_account_doc_one(), [sql::SqlParam::Text(name)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
+    sql::SqlResult::Ok(out) => {
+      row_cache_put_account_doc_read(db, read_gen, name, out)
+      sql::SqlResult::Ok((out, read_gen))
+    }
   }
 }
 
 /// Read an `account_doc` row by `name` (e.g. `"me"`, `"login_sessions"`).
 pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[String]] {
-  match row_cache_get_account_doc(db, name) {
-    Some(hit) => return sql::SqlResult::Ok(hit)
-    None => ()
-  }
-  let read_gen = db.table_generation("account_doc")
-  match db.all(sql_account_doc_one(), params=[base_codec::json_str(name)]) {
+  match get_account_doc_with_gen(db, name) {
+    sql::SqlResult::Ok((out, _)) => sql::SqlResult::Ok(out)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out = if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
-      row_cache_put_account_doc_read(db, read_gen, name, out)
-      sql::SqlResult::Ok(out)
+  }
+}
+
+/// Read and parse a non-prefs `account_doc` row via `db.json_caches` (`prefs*` bypasses to avoid overlay collision).
+pub fn get_account_doc_json(db : sql::Sql, name : String) -> sql::SqlResult[Option[Result[base_codec::Json, String]]] {
+  let is_prefs = name == PREFS_DOC_NAME || name == PREFS_BASE_CACHE_NAME || name == PREFS_OVERLAY_DOC_NAME
+  if !is_prefs && row_cache_get_account_doc_json(db, name) is Some(j) { return sql::SqlResult::Ok(Some(Ok(j))) }
+  match get_account_doc_with_gen(db, name) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((None, _)) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok((Some(raw), read_gen)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        if !is_prefs { row_cache_put_account_doc_json(db, read_gen, name, j) }
+        sql::SqlResult::Ok(Some(Ok(j)))
+      }
+      base_codec::JsonParseResult::Err(err) => sql::SqlResult::Ok(Some(Err(err)))
     }
   }
 }
@@ -807,44 +628,49 @@ pub struct StationDocRow {
   pub confirmed : Option[Int64]
 }
 
-fn opt_i64_param(v : Option[Int64]) -> base_codec::Json {
+fn opt_i64_typed(v : Option[Int64]) -> sql::SqlParam {
   match v {
-    Some(n) => base_codec::json_int64(n)
-    None => base_codec::json_null()
+    Some(n) => sql::SqlParam::Int64(n)
+    None => sql::SqlParam::Null
   }
 }
 
-/// Upsert an `account_doc` row (`name`, `json`, optional `confirmed` timestamp).
-pub fn put_account_doc(
-  db : sql::Sql,
-  name : String,
-  json : String,
-  confirmed : Option[Int64] = None,
-) -> sql::SqlResult[Unit] {
-  let before_gen = db.table_generation("account_doc")
-  match db.run(sql_account_doc_put(), params=[
-    base_codec::json_str(name),
-    base_codec::json_str(json),
-    opt_i64_param(confirmed),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      row_cache_on_account_doc_write(db, before_gen, name, Some(json))
-      sql::SqlResult::Ok(())
-    }
-  }
+/// Upsert an `account_doc` row (`name`, `json`, optional `confirmed` timestamp). One this wrote last, `json` and
+/// `confirmed` the same, where nothing has written the table since, is not written again.
+pub fn put_account_doc(db : sql::Sql, name : String, json : String, confirmed : Option[Int64] = None) -> sql::SqlResult[Unit] {
+  write_account_doc(db, name, Some((confirmed, json)), db.table_generation("account_doc"), fn(q, ps) { db.run_typed(q, ps) })
 }
 
-/// Delete an `account_doc` row by `name`.
+/// Use the burst's transaction; rollback invalidates both caches through the table generation.
+pub fn put_account_doc_in_burst(b : sql::Burst, name : String, json : String, confirmed : Option[Int64] = None) -> sql::SqlResult[Unit] {
+  write_account_doc(b.db, name, Some((confirmed, json)), b.db.table_generation("account_doc"), fn(q, ps) { b.run_typed(q, ps) })
+}
+
 pub fn delete_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
-  let before_gen = db.table_generation("account_doc")
-  match db.run(sql_account_doc_delete(), params=[base_codec::json_str(name)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      row_cache_on_account_doc_write(db, before_gen, name, None)
-      sql::SqlResult::Ok(())
+  delete_account_doc_with(db, name, fn(q, ps) { db.run_typed(q, ps) })
+}
+
+pub fn delete_account_doc_in_burst(b : sql::Burst, name : String) -> sql::SqlResult[Unit] {
+  delete_account_doc_with(b.db, name, fn(q, ps) { b.run_typed(q, ps) })
+}
+
+fn delete_account_doc_with(db : sql::Sql, name : String, run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+  write_account_doc(db, name, None, db.table_generation("account_doc"), run)
+}
+
+fn write_account_doc(db : sql::Sql, name : String, row : Option[(Option[Int64], String)], gen : Int64, run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+  let key = sql::SqlParam::Text(name)
+  let (stmt, params, doc) = match row {
+    Some((confirmed, text)) => {
+      if !db.is_closed() && row_cache_get_account_doc_exact(db, name) == row { return sql::SqlResult::Ok(()) }
+      (sql_account_doc_put(), [key, sql::SqlParam::Text(text), opt_i64_typed(confirmed)], Some(text))
     }
+    None => (sql_account_doc_delete(), [key], None)
   }
+  if run(stmt, params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  row_cache_on_account_doc_write(db, gen, name, doc)
+  row_cache_on_account_doc_exact_write(db, gen, name, row)
+  sql::SqlResult::Ok(())
 }
 
 /// Upsert a workspace roster record (`workspace` table).
@@ -855,10 +681,10 @@ pub fn upsert_workspace(
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
   let before_gen = db.table_generation("workspace")
-  match db.run(sql_workspace_put(), params=[
-    base_codec::json_str(id),
-    base_codec::json_str(json),
-    opt_i64_param(confirmed),
+  match db.run_typed(sql_workspace_put(), [
+    sql::SqlParam::Text(id),
+    sql::SqlParam::Text(json),
+    opt_i64_typed(confirmed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
@@ -875,22 +701,21 @@ pub fn list_workspaces(db : sql::Sql) -> sql::SqlResult[Array[WorkspaceRow]] {
     None => ()
   }
   let read_gen = db.table_generation("workspace")
-  match db.all(sql_workspace_all()) {
+  let text_ids : Array[Bool] = []
+  match rows_typed(db, sql_workspace_all(), [], fn(r : sql::SqlRow) -> WorkspaceRow {
+    text_ids.push(r.col_opt_text(0).is_some())
+    workspace_row_of(r)
+  }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[WorkspaceRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(WorkspaceRow::{
-          id: sql::col_text(r, 0),
-          json: sql::col_text(r, 1),
-          confirmed: sql::col_opt_int64(r, 2),
-        })
-      }
-      row_cache_put_workspace_all(db, read_gen, rows, out)
+    sql::SqlResult::Ok(out) => {
+      row_cache_put_workspace_all(db, read_gen, text_ids, out)
       sql::SqlResult::Ok(out)
     }
   }
+}
+
+fn workspace_row_of(r : sql::SqlRow) -> WorkspaceRow {
+  WorkspaceRow::{ id: r.col_text(0), json: r.col_text(1), confirmed: r.col_opt_int64(2) }
 }
 
 /// Fetch one workspace by `id`.
@@ -900,19 +725,9 @@ pub fn get_workspace(db : sql::Sql, id : String) -> sql::SqlResult[Option[Worksp
     None => ()
   }
   let read_gen = db.table_generation("workspace")
-  match db.all(sql_workspace_one(), params=[base_codec::json_str(id)]) {
+  match row_typed(db, sql_workspace_one(), [sql::SqlParam::Text(id)], workspace_row_of) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out = if rows.length() > 0 {
-        let r = rows[0]
-        Some(WorkspaceRow::{
-          id: sql::col_text(r, 0),
-          json: sql::col_text(r, 1),
-          confirmed: sql::col_opt_int64(r, 2),
-        })
-      } else {
-        None
-      }
+    sql::SqlResult::Ok(out) => {
       row_cache_put_workspace_one(db, read_gen, id, out)
       sql::SqlResult::Ok(out)
     }
@@ -921,7 +736,7 @@ pub fn get_workspace(db : sql::Sql, id : String) -> sql::SqlResult[Option[Worksp
 
 fn station_doc_written(db : sql::Sql, address : String, kind : String, before_gen : Int64) -> Unit {
   if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
-  if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+  if kind != "usage" && kind != "usage_summary" { station_usage_cache_preserved(db, before_gen) }
   if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
   if kind == "overview" { station_overview_row_written(db, address, before_gen) } else { station_overview_row_preserved(db, before_gen) }
 }
@@ -934,15 +749,17 @@ pub fn upsert_station_doc(
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  if station_doc_val_same(db, address, kind, json, confirmed) { return sql::SqlResult::Ok(()) }
   let before_gen = db.table_generation("station")
-  match db.run(sql_station_doc_put(), params=[
-    base_codec::json_str(address),
-    base_codec::json_str(kind),
-    base_codec::json_str(json),
-    opt_i64_param(confirmed),
+  match db.run_typed(sql_station_doc_put(), [
+    sql::SqlParam::Text(address),
+    sql::SqlParam::Text(kind),
+    sql::SqlParam::Text(json),
+    opt_i64_typed(confirmed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      station_doc_val_written(db, address, kind, json, confirmed, before_gen)
       station_doc_written(db, address, kind, before_gen)
       sql::SqlResult::Ok(())
     }
@@ -957,15 +774,17 @@ pub fn upsert_station_doc_in_burst(
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  if station_doc_val_same(b.db, address, kind, json, confirmed) { return sql::SqlResult::Ok(()) }
   let before_gen = b.db.table_generation("station")
-  match b.run(sql_station_doc_put(), params=[
-    base_codec::json_str(address),
-    base_codec::json_str(kind),
-    base_codec::json_str(json),
-    opt_i64_param(confirmed),
+  match b.run_typed(sql_station_doc_put(), [
+    sql::SqlParam::Text(address),
+    sql::SqlParam::Text(kind),
+    sql::SqlParam::Text(json),
+    opt_i64_typed(confirmed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      station_doc_val_written(b.db, address, kind, json, confirmed, before_gen)
       station_doc_written(b.db, address, kind, before_gen)
       sql::SqlResult::Ok(())
     }
@@ -974,10 +793,10 @@ pub fn upsert_station_doc_in_burst(
 
 /// List station documents of a given `kind` (e.g. `"overview"`, `"roster"`), ordered by `address`.
 pub fn list_stations(db : sql::Sql, kind : String = "overview") -> sql::SqlResult[Array[StationDocRow]] {
-  match db.all(sql_station_doc_by_kind(), params=[base_codec::json_str(kind)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(station_doc_rows_of(rows))
+  if kind == "overview" && (has_overview_profiles(db) || has_overview_fields(db)) {
+    return rows_typed(db, overview_rows(db, "s.kind = ? ORDER BY s.address"), [sql::SqlParam::Text(kind)], overview_row_of)
   }
+  rows_typed(db, sql_station_doc_by_kind(), [sql::SqlParam::Text(kind)], station_doc_row_of)
 }
 
 /// List station documents of `kind` for workspace `ws`'s stations (by primary key prefix), ordered by `address`.
@@ -986,35 +805,25 @@ pub fn list_workspace_station_docs(
   ws : String,
   kind : String = "overview",
 ) -> sql::SqlResult[Array[StationDocRow]] {
-  match db.all(sql_station_doc_by_ws_kind(), params=[
-    base_codec::json_str(ws + "/"),
-    // BINARY collation. "0" is the next byte after the "/" suffix.
-    base_codec::json_str(ws + "0"),
-    base_codec::json_str(kind),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(station_doc_rows_of(rows))
+  if kind == "overview" && (has_overview_profiles(db) || has_overview_fields(db)) {
+    return rows_typed(db, overview_rows(db, "s.address >= ? AND s.address < ? AND s.kind = ? ORDER BY s.address"), [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0"), sql::SqlParam::Text(kind)], overview_row_of)
   }
+  rows_typed(db, sql_station_doc_by_ws_kind(), [
+    sql::SqlParam::Text(ws + "/"),
+    // BINARY collation. "0" is the next byte after the "/" suffix.
+    sql::SqlParam::Text(ws + "0"),
+    sql::SqlParam::Text(kind),
+  ], station_doc_row_of)
 }
 
-fn station_doc_rows_of(rows : Array[Array[base_codec::Json]]) -> Array[StationDocRow] {
-  let out : Array[StationDocRow] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    out.push(StationDocRow::{
-      address: sql::col_text(r, 0),
-      kind: sql::col_text(r, 1),
-      json: sql::col_text(r, 2),
-      confirmed: sql::col_opt_int64(r, 3),
-    })
-  }
-  out
+fn station_doc_row_of(r : sql::SqlRow) -> StationDocRow {
+  StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: r.col_text(2), confirmed: r.col_opt_int64(3) }
 }
 
 /// One station document let go of (`docs.ts` `dropStationDoc`).
 pub fn delete_station_doc(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Unit] {
   let before_gen = db.table_generation("station")
-  match db.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
+  match db.run_typed(sql_station_doc_delete(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       station_doc_written(db, address, kind, before_gen)
@@ -1030,20 +839,20 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
   let r = match ws {
     Some(w) => {
       let prefix = w + "/"
-      db.run(sql_station_doc_delete_ws_kind(), params=[
-        base_codec::json_str(prefix),
+      db.run_typed(sql_station_doc_delete_ws_kind(), [
+        sql::SqlParam::Text(prefix),
         // BINARY collation. "0" is the next byte after the "/" suffix.
-        base_codec::json_str(w + "0"),
-        base_codec::json_str(kind),
+        sql::SqlParam::Text(w + "0"),
+        sql::SqlParam::Text(kind),
       ])
     }
-    None => db.run(sql_station_doc_delete_kind(), params=[base_codec::json_str(kind)])
+    None => db.run_typed(sql_station_doc_delete_kind(), [sql::SqlParam::Text(kind)])
   }
   match r {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
-      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      if kind != "usage" && kind != "usage_summary" { station_usage_cache_preserved(db, before_gen) }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
       if kind != "overview" { station_overview_row_preserved(db, before_gen) }
       sql::SqlResult::Ok(())
@@ -1053,35 +862,45 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
 
 /// Fetch one station document by `(address, kind)`.
 pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overview") -> sql::SqlResult[Option[StationDocRow]] {
-  match db.all(sql_station_doc_one(), params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
+  if kind == "overview" && (has_overview_profiles(db) || has_overview_fields(db)) {
+    return get_station_overview_doc(db, address)
+  }
+  row_typed(db, sql_station_doc_one(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], station_doc_row_of)
+}
+
+/// `get_station_model_overview`'s statement: the row named `station.json` (inside `json_each` a bare `json` is its own
+/// hidden column), its `CASE`s nested (SQLite's `AND` may ask `json_type` of a row that is not JSON, an error). A row
+/// naming one of the fields twice reads `''`: `->` takes the first of them, a parse the last.
+fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false) -> String {
+  let source = if fields { field_row("station", ["updates"], "?1 AND s.kind=?2") } else { "station" }
+  let value = if split { "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("station", legacy) + ",station.json -> o.fullkey)) ELSE station.json -> o.fullkey END" } else { "station.json -> o.fullkey" }
+  "SELECT CASE WHEN json_valid(station.json) THEN CASE json_type(station.json) WHEN 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 THEN json_group_object(o.key, " + value +
+  ") ELSE '' END FROM json_each(station.json) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END END FROM " + source + " WHERE station.address = ?1 AND station.kind = ?2"
+}
+
+pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true, fields=true)
+let MODEL_INLINE_SQL : String = model_overview_sql(false)
+
+/// What a model's choice reads of a station's overview (its `MODEL_OVERVIEW_FIELDS` alone, in the order the row has
+/// them), cut by SQLite's JSON1 so the rest of the row (`slackUsers`, `connectDirectory`, `processes`, `machineLogins`,
+/// …) is never handed over nor parsed. `None`: no row, or a row that is not a JSON object; `{}` where it is one naming
+/// none of them; `""` where it names one of them twice (to be read whole). Only for real SQLite (`verified_tables` `station_part`): `SimAccountDb` knows no `json_each`.
+pub fn get_station_model_overview(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
+  let fields = has_overview_fields(db)
+  let stmt = if fields && db.verified_tables.contains("station_profile") { STATION_MODEL_OVERVIEW_SQL } else if fields || has_overview_profiles(db) {
+    model_overview_sql(has_overview_profiles(db), legacy=db.verified_tables.contains("station_overview_profiles"), fields~)
+  } else { MODEL_INLINE_SQL }
+  match row_typed(db, stmt, [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(StationDocRow::{
-          address: sql::col_text(r, 0),
-          kind: sql::col_text(r, 1),
-          json: sql::col_text(r, 2),
-          confirmed: sql::col_opt_int64(r, 3),
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
   }
 }
 
 /// Read only the `confirmed` timestamp column for `(address, kind)` without reading `json`.
 pub fn get_station_confirmed(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Option[Int64]] {
-  match db.all("SELECT confirmed FROM station WHERE address = ? AND kind = ?", params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
+  match row_typed(db, "SELECT confirmed FROM station WHERE address = ? AND kind = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], fn(r : sql::SqlRow) -> Option[Int64] { r.col_opt_int64(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(sql::col_opt_int64(rows[0], 0))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
   }
 }
 
@@ -1104,38 +923,31 @@ pub struct UsageDocMeta {
 /// Read scalar usage metadata via SQLite `json_extract` without parsing the 60-day JSON blob.
 pub fn get_station_usage_meta(db : sql::Sql, address : String) -> sql::SqlResult[Option[UsageDocMeta]] {
   let stmt = "SELECT json_extract(s.json, '$.from'), json_extract(s.json, '$.detailsPreparing'), json_extract(s.json, '$.historyPending'), json_type(s.json, '$.history'), json_extract(s.json, '$.historyUnavailable'), json_type(s.json, '$.remoteRuns'), s.confirmed, json_extract(s.json, '$.reading'), json_extract(m.json, '$.wholeAt'), json_extract(m.json, '$.tz'), json_extract(m.json, '$.from') FROM station s LEFT JOIN station m ON m.address = s.address AND m.kind = 'usage_meta' WHERE s.address = ? AND s.kind = 'usage'"
-  match db.all(stmt, params=[base_codec::json_str(address)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() == 0 {
-        return sql::SqlResult::Ok(None)
+  row_typed(db, stmt, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> UsageDocMeta {
+    let is_truthy = fn(col : Int) -> Bool {
+      match r.col_opt_int64(col) {
+        Some(n) => n != 0L
+        None => r.col_text(col) == "true"
       }
-      let r = rows[0]
-      let is_truthy = fn(col : Int) -> Bool {
-        match sql::col_opt_int64(r, col) {
-          Some(n) => n != 0L
-          None => sql::col_text(r, col) == "true"
-        }
-      }
-      sql::SqlResult::Ok(Some(UsageDocMeta::{
-        from: sql::col_opt_int64(r, 0),
-        details_preparing: is_truthy(1),
-        history_pending: is_truthy(2),
-        has_history: sql::col_text(r, 3) == "object",
-        history_unavailable: is_truthy(4),
-        has_remote_runs: sql::col_text(r, 5) == "array",
-        confirmed: sql::col_opt_int64(r, 6),
-        reading: is_truthy(7),
-        // (said of these days' read whole alone: one of another zone's, or another core's whole read since, says none)
-        whole_at: if usage_whole_holds(sql::col_opt_int64(r, 0), sql::col_opt_int64(r, 10)) { sql::col_opt_int64(r, 8) } else { None },
-        tz: if usage_whole_holds(sql::col_opt_int64(r, 0), sql::col_opt_int64(r, 10)) {
-          match sql::col_opt_int64(r, 9) { Some(t) => Some(t.to_int()); None => None }
-        } else {
-          None
-        },
-      }))
     }
-  }
+    UsageDocMeta::{
+      from: r.col_opt_int64(0),
+      details_preparing: is_truthy(1),
+      history_pending: is_truthy(2),
+      has_history: r.col_text(3) == "object",
+      history_unavailable: is_truthy(4),
+      has_remote_runs: r.col_text(5) == "array",
+      confirmed: r.col_opt_int64(6),
+      reading: is_truthy(7),
+      // (said of these days' read whole alone: one of another zone's, or another core's whole read since, says none)
+      whole_at: if usage_whole_holds(r.col_opt_int64(0), r.col_opt_int64(10)) { r.col_opt_int64(8) } else { None },
+      tz: if usage_whole_holds(r.col_opt_int64(0), r.col_opt_int64(10)) {
+        match r.col_opt_int64(9) { Some(t) => Some(t.to_int()); None => None }
+      } else {
+        None
+      },
+    }
+  })
 }
 
 /// Atomically upsert `station(address, kind)` and its `sync_tag` in one transaction (`docs.ts` `putStationDoc`).
@@ -1160,21 +972,9 @@ pub fn upsert_station_doc_with_tag(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    if db.verified_tables.contains("sync_tag") {
-      match tag {
-        Some((etag, tag_scope)) => b.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
-          base_codec::json_str(address),
-          base_codec::json_str(kind),
-          base_codec::json_str(etag),
-          base_codec::json_str(tag_scope),
-        ])
-        None => b.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[
-          base_codec::json_str(address),
-          base_codec::json_str(kind),
-        ])
-      }
-    } else {
-      sql::SqlResult::Ok(0)
+    match write_sync_tag_in_burst(b, address, kind, tag) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
     }
   })
   match res {
@@ -1200,13 +1000,9 @@ pub fn delete_station_doc_with_tag(db : sql::Sql, address : String, kind : Strin
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    if db.verified_tables.contains("sync_tag") {
-      b.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[
-        base_codec::json_str(address),
-        base_codec::json_str(kind),
-      ])
-    } else {
-      sql::SqlResult::Ok(0)
+    match write_sync_tag_in_burst(b, address, kind, None) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
     }
   })
   match res {
@@ -1433,16 +1229,106 @@ pub fn list_workspace_station_documents(
   sql::SqlResult::Ok(out)
 }
 
+/// The addresses of workspace `ws_id`'s Cloud `stations` roster as `merge_one_workspace_stations` emits them (an id empty
+/// or naming a `/` left out, each once, in the roster's order), or none where its row carries no `stations` array.
+fn workspace_roster_addresses(ws_id : String, ws_row_opt : Option[WorkspaceRow]) -> Option[Array[String]] {
+  let wr = match ws_row_opt { Some(w) => w; None => return None }
+  let wj = match base_codec::json_parse(wr.json) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(_) => return None }
+  let ws_stations = match base_codec::json_get(wj, "stations") { Some(base_codec::Json::Arr(a)) => a; _ => return None }
+  let prefix = ws_id + "/"
+  let emitted : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for ws_st in ws_stations {
+    let sid = match base_codec::json_get(ws_st, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if sid.length() == 0 || sid.contains("/") { continue }
+    let addr = prefix + sid
+    if emitted.get(addr).is_some() { continue }
+    emitted.set(addr, true)
+    out.push(addr)
+  }
+  Some(out)
+}
+
+/// `merge_one_workspace_stations`'s addresses alone, of the overview rows' addresses `ov_addrs` (in their order).
+fn merge_one_workspace_station_addresses(ws_id : String, ws_row_opt : Option[WorkspaceRow], ov_addrs : Array[String], out : Array[String]) -> Unit {
+  match workspace_roster_addresses(ws_id, ws_row_opt) {
+    Some(roster) => {
+      for a in roster { out.push(a) }
+    }
+    None => {
+      let prefix = ws_id + "/"
+      let emitted : Map[String, Bool] = Map::new()
+      for a in ov_addrs {
+        if a.starts_with(prefix) && emitted.get(a).is_none() {
+          emitted.set(a, true)
+          out.push(a)
+        }
+      }
+    }
+  }
+}
+
+pub fn sql_station_overview_addresses_ws() -> String {
+  "SELECT address FROM station WHERE address >= ?1 AND address < ?2 AND kind = 'overview' ORDER BY address"
+}
+
+pub fn sql_station_overview_addresses() -> String {
+  "SELECT address FROM station WHERE kind = 'overview' ORDER BY address"
+}
+
+/// The addresses `list_workspace_station_documents` (and `list_workspace_stations_merged`) lists of `workspace`, in
+/// the same order, reading no station's JSON: a workspace whose row carries its `stations` roster reads no `station`
+/// row at all, one without reads the overview rows' keys of `sqlite_autoindex_station_1` alone.
+pub fn list_workspace_station_addresses(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[String]] {
+  let out : Array[String] = []
+  let of_address = fn(r : sql::SqlRow) -> String { r.col_text(0) }
+  if workspace.length() > 0 {
+    let ws_opt = match get_workspace(db, workspace) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(w) => w
+    }
+    match workspace_roster_addresses(workspace, ws_opt) {
+      Some(roster) => return sql::SqlResult::Ok(roster)
+      None => ()
+    }
+    // (BINARY collation: "0" is the next byte after the "/" suffix)
+    return rows_typed(db, sql_station_overview_addresses_ws(), [sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")], of_address)
+  }
+  let ws_rows = match list_workspaces(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let ov_addrs = match rows_typed(db, sql_station_overview_addresses(), [], of_address) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let seen_addr : Map[String, Bool] = Map::new()
+  for wr in ws_rows {
+    let tmp : Array[String] = []
+    merge_one_workspace_station_addresses(wr.id, Some(wr), ov_addrs, tmp)
+    for a in tmp {
+      if seen_addr.get(a).is_none() {
+        seen_addr.set(a, true)
+        out.push(a)
+      }
+    }
+  }
+  for a in ov_addrs {
+    if seen_addr.get(a).is_none() {
+      seen_addr.set(a, true)
+      out.push(a)
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
 /// What the viewer read of one chat, kept beside its record (its `unread` column), of its key alone: none of its JSON.
 pub fn get_chat_unread(db : sql::Sql, station : String, archived : Int, id : String) -> sql::SqlResult[Option[Int]] {
-  match db.all("SELECT unread FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
-    base_codec::json_str(station),
-    base_codec::json_int(archived),
-    base_codec::json_str(id),
-  ]) {
+  match row_typed(db, "SELECT unread FROM chat WHERE station = ? AND archived = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Option[Int] {
+    match r.col_opt_int64(0) { Some(n) => Some(n.to_int()); None => None }
+  }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) =>
-    sql::SqlResult::Ok(if rows.length() > 0 { match sql::col_opt_int64(rows[0], 0) { Some(n) => Some(n.to_int()); None => None } } else { None })
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
   }
 }
 
@@ -1450,8 +1336,8 @@ fn usage_day_kinds() -> Array[String] {
   ["usage_index", "usage_summary", "usage_head0", "usage_head1"]
 }
 
-// Both representations publish their station rows in the same transaction as their metadata.
-// Updating an index in place avoids deleting its immutable blocks with recursive triggers enabled.
+// Both representations publish their station rows in the same transaction as their metadata, each updated in place
+// (`sql_station_doc_put`), so an index written again keeps its immutable blocks.
 fn write_station_docs(
   b : sql::Burst,
   address : String,
@@ -1459,25 +1345,114 @@ fn write_station_docs(
   kinds : Array[String],
 ) -> sql::SqlResult[Int] {
   for row in rows {
-    let put = sql_station_doc_put()
-    let stmt = if row.0 == "usage_index" {
-      put + " ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = excluded.confirmed"
-    } else { put }
-    match b.run(stmt, params=[
-      base_codec::json_str(address),
-      base_codec::json_str(row.0),
-      base_codec::json_str(row.1),
-      opt_i64_param(row.2),
+    match b.run_typed(sql_station_doc_put(), [
+      sql::SqlParam::Text(address),
+      sql::SqlParam::Text(row.0),
+      sql::SqlParam::Text(row.1),
+      opt_i64_typed(row.2),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
   }
   for k in kinds {
-    match b.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(k)]) {
+    match b.run_typed(sql_station_doc_delete(), [sql::SqlParam::Text(address), sql::SqlParam::Text(k)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
   }
   sql::SqlResult::Ok(0)
+}
+
+/// A chat's timestamp, and its record only where it is marked (a tone, or asking) or says what may list it later than its
+/// last activity (a card, a decision, a need, its agents: a row whose columns were not derived), so a chat saying none
+/// of those parses nothing. None where none is listed. json_type excludes booleans
+/// (json_extract would return 1 for true); a session with no timestamp still wins over an id of the same name.
+pub fn chat_listed_at_parts(db : sql::Sql, station : String, named : String, thread : Option[Int]) -> Option[(Option[Int64], Option[String])] {
+  let st = sql::SqlParam::Text(station)
+  let name = sql::SqlParam::Text(named)
+  let read = fn(stmt : String, args : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Double, Option[String])]] {
+    rows_typed(db, stmt, args, fn(r : sql::SqlRow) -> (Double, Option[String]) {
+      (if r.col_is_null(0) { 0.0 } else { r.col_double(0) }, r.col_opt_text(1))
+    })
+  }
+  let got = match thread {
+    Some(t) => read(
+      "SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END, CASE WHEN tone IS NOT NULL OR coalesce(asks, 0) = 1 OR json_type(json, '$.card') = 'object' OR json_type(json, '$.decision') = 'object' OR json_type(json, '$.need') = 'object' OR json_type(json, '$.agents') = 'array' THEN json END FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1",
+      [st, sql::SqlParam::Int(t)],
+    )
+    None => match read(
+      "SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END, CASE WHEN tone IS NOT NULL OR coalesce(asks, 0) = 1 OR json_type(json, '$.card') = 'object' OR json_type(json, '$.decision') = 'object' OR json_type(json, '$.need') = 'object' OR json_type(json, '$.agents') = 'array' THEN json END FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1",
+      [st, name],
+    ) {
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => read(
+        "SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END, CASE WHEN tone IS NOT NULL OR coalesce(asks, 0) = 1 OR json_type(json, '$.card') = 'object' OR json_type(json, '$.decision') = 'object' OR json_type(json, '$.need') = 'object' OR json_type(json, '$.agents') = 'array' THEN json END FROM chat WHERE station = ? AND archived = ? AND id = ?",
+        [st, sql::SqlParam::Int(0), name],
+      )
+      other => other
+    }
+  }
+  match got {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some((if rows[0].0 > 0.0 { Some(rows[0].0.to_int64()) } else { None }, rows[0].1))
+    _ => None
+  }
+}
+
+/// Whether an unarchived chat is actively marked (`unread`, `tone`, or `asks`), and its `last.seq` where present:
+/// used when recording expired snoozes so archived, quiet-removed or already early-woken chats are never resurrected.
+pub fn chat_woken_snooze_state(db : sql::Sql, station : String, named : String, thread : Option[Int]) -> Option[(Bool, Option[Int64])] {
+  let st = sql::SqlParam::Text(station)
+  let name = sql::SqlParam::Text(named)
+  let read = fn(stmt : String, args : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Bool, Option[Int64])]] {
+    rows_typed(db, stmt, args, fn(r : sql::SqlRow) -> (Bool, Option[Int64]) {
+      let marked = !r.col_is_null(0) && r.col_int(0) != 0
+      let seq = if r.col_is_null(1) { None } else { Some(r.col_double(1).to_int64()) }
+      (marked, seq)
+    })
+  }
+  let got = match thread {
+    Some(t) => read(
+      "SELECT CASE WHEN coalesce(unread, 0) != 0 OR tone IS NOT NULL OR coalesce(asks, 0) = 1 THEN 1 ELSE 0 END, CASE WHEN json_type(json, '$.last.seq') IN ('integer','real') THEN json_extract(json, '$.last.seq') END FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1",
+      [st, sql::SqlParam::Int(t)],
+    )
+    None => match read(
+      "SELECT CASE WHEN coalesce(unread, 0) != 0 OR tone IS NOT NULL OR coalesce(asks, 0) = 1 THEN 1 ELSE 0 END, CASE WHEN json_type(json, '$.last.seq') IN ('integer','real') THEN json_extract(json, '$.last.seq') END FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1",
+      [st, name],
+    ) {
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => read(
+        "SELECT CASE WHEN coalesce(unread, 0) != 0 OR tone IS NOT NULL OR coalesce(asks, 0) = 1 THEN 1 ELSE 0 END, CASE WHEN json_type(json, '$.last.seq') IN ('integer','real') THEN json_extract(json, '$.last.seq') END FROM chat WHERE station = ? AND archived = ? AND id = ?",
+        [st, sql::SqlParam::Int(0), name],
+      )
+      other => other
+    }
+  }
+  match got {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
+    _ => None
+  }
+}
+
+// A present active row shadows the archived row even if its client key is NULL.
+pub fn sql_chat_client_key_by_id(archived : Int) -> String {
+  "SELECT client_key FROM chat WHERE station = ?1 AND archived = " + archived.to_string() + " AND id = ?2"
+}
+
+pub fn chat_client_key_by_id(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[String]] {
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(id)]
+  for archived in [0, 1] {
+    match row_typed(db, sql_chat_client_key_by_id(archived), params, fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+      sql::SqlResult::Ok(Some(value)) => return sql::SqlResult::Ok(value)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(None)
+}
+
+pub fn sql_chat_named_by_session_many() -> String {
+  "SELECT c.session, c.id, c.title, c.ord FROM json_each(?2) AS k CROSS JOIN chat AS c WHERE c.station = ?1 AND c.session = k.value AND c.archived = 0"
+}
+
+pub fn sql_chat_named_by_agent_many() -> String {
+  "SELECT a.session, c.id, c.title, c.ord FROM json_each(?2) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE a.station = ?1 AND a.session = k.value AND a.archived = 0 AND c.station = a.station AND c.archived = a.archived AND c.id = a.id"
 }

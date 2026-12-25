@@ -1,0 +1,17 @@
+// A request with a file's bytes that failed (move/module.ts `AskAgain`, replica/sending.ts): its bytes were read as they
+// went, so only whoever holds the file can send it again, from its start.
+
+pub struct SendFail {
+  // Why, in the station's words.
+  pub words : String
+  // Whether the other station is there to be sent it once more: its connection was gone as it went, or its process stopped.
+  pub again : Bool
+}
+
+pub fn send_failed(words : String) -> SendFail { SendFail::{ words: words, again: false } }
+
+// `send`, which opens its file anew each time, and once more where it says so.
+pub fn send_again_once(send : () -> Result[Unit, SendFail]) -> Result[Unit, String] {
+  let end = match send() { Err(f) if f.again => send(); r => r }
+  match end { Ok(_) => Ok(()); Err(f) => Err(f.words) }
+}

@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 
 ///|
@@ -71,39 +72,147 @@ test "sidebar words_ahead skips while scrolling and caps single-frame prewarm at
 }
 
 ///|
-test "home_row_shape partitions distinct row structures within <= 12 buckets without colliding with headings" {
-  let samples = [
-    recycle_test_item("c1", "A", "", "", "", "hello", "", false),
-    recycle_test_item("c2", "B", "", "已完成", "", "", "", false),
-    recycle_test_item("c3", "C", "", "已完成", "", "", "laptop", false),
-    recycle_test_item("c4", "D", "", "已完成", "", "", "laptop", true),
-    recycle_test_item("c5", "E", "alert", "等待确认", "", "", "laptop", false),
-    recycle_test_item("c6", "F", "alert", "等待确认", "", "", "", false),
-    recycle_test_item("c7", "G", "busy", "", "", "working", "laptop", false),
-    recycle_test_item("c8", "H", "busy", "", "", "working", "", true),
+fn recycle_with(item : sfbase::ChatItem, lead : String, lead_text : String, people : Int) -> sfbase::ChatItem {
+  let ps : Array[sfbase::Person] = []
+  for k in 0..<people {
+    ps.push(sfbase::Person::{ id: "p\{k}@example.com", email: "p\{k}@example.com", name: "P\{k}", display: "", picture: "", mine: false })
+  }
+  sfbase::ChatItem::{ ..item, state_lead: lead, state_lead_text: lead_text, people: ps }
+}
+
+///|
+test "home_row_shape pools rows by their second line's kind and their faces alone, in 12 pools apart from the headings" {
+  let none = recycle_test_item("c1", "A", "", "", "", "hello", "", false)
+  let said = fn(tone : String, lead : String, lead_text : String, text : String, people : Int) {
+    recycle_with(recycle_test_item("c2", "B", tone, text, "", "", "", false), lead, lead_text, people)
+  }
+  let kinds = [
+    recycle_with(none, "", "", 0),
+    said("", "done", "", "已完成", 0),
+    said("busy", "wait", "", "等待后台任务", 0),
+    said("busy", "watch", "", "盯着 CI", 0),
+    said("need", "decision", "待处理", "待处理 · 请批准", 0),
+    said("busy", "", "", "正在写测试", 0),
   ]
   let shapes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  for it in samples {
-    let code = home_row_shape(it)
-    if code < 0 || code >= 12 || code == 100 {
-      panic("home_row_shape out of [0, 12) range: \{code}")
+  for it in kinds {
+    for people in [0, 2] {
+      let code = home_row_shape(recycle_with(it, it.state_lead, it.state_lead_text, people), "agents")
+      if code < 0 || code >= 12 || code == 100 || code == 101 {
+        panic("home_row_shape out of [0, 12): \{code}")
+      }
+      shapes.set(code, true)
     }
-    shapes.set(code, true)
   }
-  // Distinct structural variants map to distinct buckets so recycle avoids subtree teardown
-  if home_row_shape(samples[1]) == home_row_shape(samples[2]) {
-    panic("station mark presence must separate shape buckets")
+  // (each kind of second line, with faces and without: a pool each, so a row taken for another keeps its switch_by and
+  // its faces' show as they are)
+  if shapes.length() != 12 {
+    panic("expected 12 distinct pools of 6 kinds by faces, got \{shapes.length()}")
   }
-  if home_row_shape(samples[2]) == home_row_shape(samples[3]) {
-    panic("origin connect mark presence must separate shape buckets")
+  // (a decision whose words do not start with its lead word is drawn as plain words, the "" kind's)
+  if home_row_shape(said("need", "decision", "待处理", "请批准", 0), "agents") != home_row_shape(kinds[5], "agents") {
+    panic("a decision drawn as plain words must pool with the plain words")
   }
-  if home_row_shape(samples[2]) == home_row_shape(samples[4]) {
-    panic("tone mark presence must separate shape buckets")
+  // (what a row's title and marks differ by is no pool of its own: its tone, its station's mark, where it came from)
+  let plain = home_row_shape(said("", "done", "", "已完成", 1), "agents")
+  for other in [
+    recycle_with(recycle_test_item("c3", "C", "", "已完成", "", "", "laptop", false), "done", "", 1),
+    recycle_with(recycle_test_item("c4", "D", "", "已完成", "", "", "laptop", true), "done", "", 1),
+    recycle_with(recycle_test_item("c5", "E", "busy", "已完成", "", "", "", true), "done", "", 1),
+  ] {
+    if home_row_shape(other, "agents") != plain {
+      panic("tone, station mark or origin must not split the pool")
+    }
   }
-  if home_row_shape(samples[0]) == home_row_shape(samples[1]) {
-    panic("state line vs last line must separate shape buckets")
+  // (faces only of the viewer, led by agents: none shown, as row_with_people says)
+  let mine = sfbase::ChatItem::{ ..kinds[1], people: [sfbase::Person::{ id: "me", email: "me@example.com", name: "Me", display: "", picture: "", mine: true }] }
+  if home_row_shape(mine, "agents") != home_row_shape(kinds[1], "agents") || home_row_shape(mine, "people") == home_row_shape(kinds[1], "people") {
+    panic("faces pool must follow row_with_people")
   }
-  if !(shapes.length() <= 12) {
-    panic("total home row shapes exceeded 12: \{shapes.length()}")
+}
+
+///|
+test "sidebar warm at rest covers the rows round what shows, then stops: no run more once all are warmed" {
+  // (scrolled down many screens and come to rest: rows 100..108 show of 200)
+  let order = sidebar_warm_order(100, 9, 200)
+  // (the last two shown and the 24 under them, then the 8 over the first shown)
+  let expected : Array[Int] = []
+  for i in 107..<133 {
+    expected.push(i)
+  }
+  for i in [99, 98, 97, 96, 95, 94, 93, 92] {
+    expected.push(i)
+  }
+  if order != expected {
+    panic("unexpected warm order: \{order.length()} rows")
+  }
+  // (at the list's ends the window is cut there)
+  let top = sidebar_warm_order(0, 9, 200)
+  if top.length() != 9 + 24 - 7 || top[0] != 7 {
+    panic("unexpected warm order at the top: \{top.length()}")
+  }
+  let foot = sidebar_warm_order(195, 9, 200)
+  if foot != [194, 193, 192, 191, 190, 189, 188, 187] {
+    panic("unexpected warm order at the foot: \{foot.length()}")
+  }
+  // (what shows reckoned past the list's rows, or a list of none: every row it puts out one of the list's)
+  if sidebar_warm_order(2, 9, 0) != [] || sidebar_warm_order(0, 9, 0) != [] {
+    panic("a list of no rows warms none")
+  }
+  for at in [(12, 9, 10), (40, 9, 10), (10, 9, 10), (9, 9, 10), (-3, 9, 10), (-20, 1, 10), (5, 0, 3), (100, 9, 1)] {
+    let (s0, n0, total) = at
+    let got = sidebar_warm_order(s0, n0, total)
+    for i in got {
+      if i < 0 || i >= total {
+        panic("warm order (\{s0}, \{n0}, \{total}) put out row \{i}, not one of the list's")
+      }
+    }
+  }
+  // (past the list's end: the last rows over where it would show)
+  if sidebar_warm_order(12, 9, 10) != [9, 8, 7, 6, 5, 4] {
+    panic("unexpected warm order past the list's end")
+  }
+  // (runs a moment apart, each within its budget, till all of the window is warmed)
+  let warmed : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let mut runs = 0
+  let mut more = true
+  while more {
+    runs = runs + 1
+    if runs > 100 {
+      panic("warm runs never end")
+    }
+    let n = signals::ref_new(0)
+    more = sidebar_warm_chunk(order, fn(i) { warmed.get(i) is Some(_) }, fn() { 0.2 }, fn(i) {
+      warmed.set(i, warmed.get(i).unwrap_or(0) + 1)
+      n.v = n.v + 1
+    })
+    if n.v > sidebar_warm_row_budget {
+      panic("a run warmed \{n.v} rows, over its budget")
+    }
+  }
+  if warmed.length() != order.length() || runs != (order.length() + sidebar_warm_row_budget - 1) / sidebar_warm_row_budget {
+    panic("expected the whole window (\{order.length()}) warmed in \{(order.length() + 3) / 4} runs, got \{warmed.length()} in \{runs}")
+  }
+  for kv in warmed.to_array() {
+    if kv.1 != 1 {
+      panic("row \{kv.0} warmed \{kv.1} times")
+    }
+  }
+  // (all warmed: another run warms nothing and asks for none after it)
+  let again = signals::ref_new(0)
+  if sidebar_warm_chunk(order, fn(i) { warmed.get(i) is Some(_) }, fn() { 0.0 }, fn(_) { again.v = again.v + 1 }) || again.v != 0 {
+    panic("a run after the window is warmed must do nothing and ask for no other")
+  }
+  // (a run over its time goes on with the next one, having warmed at least a row: never a run that warms nothing)
+  let slow : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let mut slow_runs = 0
+  while sidebar_warm_chunk(order, fn(i) { slow.get(i) is Some(_) }, fn() { 9.0 }, fn(i) { slow.set(i, 1) }) {
+    slow_runs = slow_runs + 1
+    if slow_runs > order.length() {
+      panic("slow warm runs never end")
+    }
+  }
+  if slow.length() != order.length() {
+    panic("slow runs left rows unwarmed: \{slow.length()}")
   }
 }

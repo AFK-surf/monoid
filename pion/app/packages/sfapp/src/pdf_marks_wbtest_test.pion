@@ -160,7 +160,7 @@ test "a note is a quote in the chat's draft from the moment it is made; closed a
 }
 
 ///|
-test "清除标注 takes this file's notes out of the draft, other quotes left in it" {
+test "清除标注 takes a PDF's notes out of the draft, other quotes left in it" {
   let (t, v, x, y, w, h) = pdf_marks_tester(w=1280.0)
   let src = collections::opt_unwrap(preview_src.v)
   let draft = sfbase::writing(src, "ws1/st1:s-c1")
@@ -320,7 +320,7 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
     if !((at, side_glass.length(), side_liquid.length(), side_outside_shadow) == (at, 1, 1, true)) { panic("assert_eq failed at pdf_marks_wbtest.mbt:303") }
     if !(collections::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") }) == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:304: \{at}: glass corner faults") }
 
-    // MBUI_GLASS=solid fallback: 0 glass on side panel + 1pt border
+    // INVAR_GLASS=solid fallback: 0 glass on side panel + 1pt border
     ui::set_glass_solid(Some(true))
     t.draw()
     t.run_for(ui::move_most_ms)
@@ -1103,5 +1103,176 @@ test "async PDF open shows loading, retry on failure, and pages after retry succ
   }
   if !(t.drawn_images().length() > imgs_loading) {
     panic("expected drawn PDF page images to increase after retry succeeds")
+  }
+}
+
+///|
+test "doc_notes: system back closes active note card before dismissing PDF viewer" {
+  let (t, v, x, y, w, h) = pdf_marks_tester(platform=2, w=390.0)
+  // On touch (platform=2), hold on words and slide to select, then open the annotation note card.
+  let (px, py) = (x + 100.5 / 600.0 * w, y + 100.0 / 800.0 * h)
+  t.touch(0, px, py)
+  t.run_for(ui::long_press_ms + tap_hold_extra_ms)
+  t.hold_move(x + 150.5 / 600.0 * w, py)
+  t.touch(2, x + 150.5 / 600.0 * w, py)
+  t.draw()
+  t.tap_text("批注")
+  t.type_text("返回键保存")
+  t.draw()
+  if v.pdf_marks.writing.get() == "" {
+    panic("expected note card active before system back")
+  }
+  if !t.takes_back() {
+    panic("expected takes_back=true while note card is open")
+  }
+  // First Back closes only the note card and preserves the typed comment; viewer stays open.
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if v.pdf_marks.writing.get() != "" {
+    panic("system back must close active note card")
+  }
+  if !(sfbase::viewer.get() is Some(_)) {
+    panic("system back closing note card must keep PDF viewer open")
+  }
+  if !(v.pdf_notes().length() == 1 && v.pdf_notes()[0].comment == "返回键保存") {
+    panic("system back closing note card must save typed comment")
+  }
+  // Second Back dismisses the PDF viewer itself.
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::viewer.get() is Option::None) {
+    panic("second system back must dismiss the PDF viewer")
+  }
+
+  // Standalone doc_notes_foot_node: takes_back is false when inactive, true while editing, false after Back.
+  let cur = signals::signal("", same=fn(a, b) { a == b })
+  let notes_sig = signals::signal([sfbase::DocNote::{ id: "n1", place: "p.1", excerpt: "hello", comment: "" }])
+  let field = ui::Field::new()
+  let done_n = signals::ref_new(0)
+  let of = sfbase::DocNotes::{
+    notes: fn() { notes_sig.get() },
+    current: fn() { cur.get() },
+    field: field,
+    done: fn() {
+      done_n.v += 1
+      cur.set("")
+    },
+    open: fn(id) { cur.set(id) },
+    remove: fn(_) { },
+    send: fn() { },
+    clear: fn() { },
+  }
+  let ts = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfapp/pdf_marks_wbtest_test.pion:1165@stillfail")
+  ui::set_view_app(fn(root) {
+    sfbase::doc_notes_foot_node(root, of, fn() { false })
+  })
+  ts.draw()
+  if ts.takes_back() {
+    panic("doc_notes_foot_node must not claim takes_back when no note card is open")
+  }
+  cur.set("n1")
+  ts.draw()
+  if !ts.takes_back() {
+    panic("doc_notes_foot_node must claim takes_back when note card is open")
+  }
+  ts.back()
+  ts.draw()
+  if !((done_n.v, cur.get(), ts.takes_back()) == (1, "", false)) {
+    panic("back on standalone doc_notes_foot_node must call done and release takes_back")
+  }
+}
+
+///|
+test "doc_notes: Light/Dark theme switch updates note card and list colors reactively with zero STRICT_READ_UNTRACKED warnings" {
+  let (t, v, x, y, w, h) = pdf_marks_tester(platform=0, w=1280.0)
+  let src = collections::opt_unwrap(preview_src.v)
+  let apply_dark = fn(dark : Bool) {
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String(if dark { "dark" } else { "light" }))])), sfbase::answer_unread)
+    t.set_dark(dark)
+    t.draw()
+  }
+  apply_dark(false)
+  // Create a note so both doc_notes_side_node (list) and doc_note_card_node (active editor) are mounted.
+  t.drag(x + 100.5 / 600.0 * w, y + 100.0 / 800.0 * h, x + 199.5 / 600.0 * w, y + 100.0 / 800.0 * h)
+  t.tap_text("批注")
+  t.type_text("主题切换测试")
+  t.draw()
+  if v.pdf_marks.writing.get() == "" {
+    panic("expected active note card")
+  }
+  let light_text = sf::theme().p.text
+  let light_muted = sf::theme().p.muted
+  let check_rect = t.get(.Button, label="完成").rect
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let ground_at = fn(rect : (Double, Double, Double, Double)) -> Option[Int64] {
+    for d in tree.drawn() {
+      if (d.x - rect.0).abs() <= 1.0 && (d.y - rect.1).abs() <= 1.0 && (d.w - rect.2).abs() <= 1.0 && (d.h - rect.3).abs() <= 1.0 && d.ground != 0L {
+        return Some(d.ground)
+      }
+    }
+    Option::None
+  }
+  let field_glyph_colors = fn(rect : (Double, Double, Double, Double)) -> Array[Int64] {
+    let out : Array[Int64] = []
+    for g in t.drawn_glyphs() {
+      if g.0 >= rect.0 - 2.0 && g.0 <= rect.0 + rect.2 + 2.0 && g.1 >= rect.1 - 2.0 && g.1 <= rect.1 + rect.3 + 2.0 {
+        out.push(g.2)
+      }
+    }
+    out
+  }
+  let field_rect_light = t.get(.TextField).rect
+  if ground_at(check_rect) != Some(light_text) {
+    panic("light mode: check button ground must match light text")
+  }
+  let light_glyphs = field_glyph_colors(field_rect_light)
+  if light_glyphs.is_empty() || !collections::arr_iter(light_glyphs).any(fn(c) { c == light_text }) {
+    panic("light mode: note editor field text glyphs must use light text color")
+  }
+  let light_untracked = collections::arr_filter(t.audit(), fn(f) { f.contains("STRICT_READ_UNTRACKED") && f.contains("doc_notes_node") })
+  if !light_untracked.is_empty() {
+    panic("unexpected STRICT_READ_UNTRACKED in doc_notes_node (light): " + light_untracked.join(" | "))
+  }
+
+  // Switch to Dark theme without recreating the note card or side list.
+  apply_dark(true)
+  let dark_text = sf::theme().p.text
+  let dark_muted = sf::theme().p.muted
+  if dark_text == light_text || dark_muted == light_muted {
+    panic("expected distinct dark and light palette colors")
+  }
+  let check_rect_dark = t.get(.Button, label="完成").rect
+  if ground_at(check_rect_dark) != Some(dark_text) {
+    panic("dark mode: check button ground stayed frozen at light color instead of updating to dark text")
+  }
+  let dark_glyphs = field_glyph_colors(t.get(.TextField).rect)
+  if dark_glyphs.is_empty() || !collections::arr_iter(dark_glyphs).any(fn(c) { c == dark_text }) {
+    panic("dark mode: note editor field text glyphs stayed frozen at light color instead of updating to dark text")
+  }
+  let dark_untracked = collections::arr_filter(t.audit(), fn(f) { f.contains("STRICT_READ_UNTRACKED") && f.contains("doc_notes_node") })
+  if !dark_untracked.is_empty() {
+    panic("unexpected STRICT_READ_UNTRACKED in doc_notes_node (dark): " + dark_untracked.join(" | "))
+  }
+
+  // Switch back to Light theme and verify colors revert cleanly.
+  apply_dark(false)
+  if ground_at(t.get(.Button, label="完成").rect) != Some(light_text) {
+    panic("light restore: check button ground must revert to light text")
+  }
+  let restored_glyphs = field_glyph_colors(t.get(.TextField).rect)
+  if restored_glyphs.is_empty() || !collections::arr_iter(restored_glyphs).any(fn(c) { c == light_text }) {
+    panic("light restore: note editor field text glyphs must revert to light text")
+  }
+
+  // Also test narrow foot bar (-bar pick_bar_node) for zero STRICT_READ_UNTRACKED warnings.
+  let (tn, vn, xn, yn, wn, hn) = pdf_marks_tester(platform=0, w=390.0)
+  pdf_note_made(tn, xn, yn, wn, hn, said="窄屏标注")
+  tn.draw()
+  if vn.pdf_marks.writing.get() != "" {
+    panic("expected narrow note editor closed after 完成")
+  }
+  let narrow_untracked = collections::arr_filter(tn.audit(), fn(f) { f.contains("STRICT_READ_UNTRACKED") && f.contains("doc_notes_node") })
+  if !narrow_untracked.is_empty() {
+    panic("unexpected STRICT_READ_UNTRACKED in doc_notes_node (narrow bar): " + narrow_untracked.join(" | "))
   }
 }

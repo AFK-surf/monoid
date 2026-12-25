@@ -1,4 +1,4 @@
-// A page's bones (a skeleton), measured off what it will show (waiting.tsx Bones; mbui's Ctx::bones draws the same):
+// A page's bones (a skeleton), measured off what it will show (waiting.tsx Bones; Invar's Ctx::bones draws the same):
 // what is drawn inside them, the page's own parts on made-up data, keeps its grounds and edges and none of its ink, and
 // over it go the bones: each line of its words a bar as long as the line, in its middle, BONE_SHARE of its size high,
 // round; each picture, icon or drawing a shape where it is (a dot at an icon's size, else its box a little round); a

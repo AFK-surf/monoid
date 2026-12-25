@@ -1,14 +1,16 @@
 import "base_codec"
 import "host_http"
+import "host_upkeep"
 import "http"
 import "station_common"
+import "station_ops"
 
 // Wire compatibility projection for older clients advertising a subset of runtimes or lacking
 // `stillfail-profile-services: 1` (1:1 port of `station/src/api/runtime-compat.ts` and
 // `station/src/read/runtime-view.ts`).
 
-let KNOWN_RUNTIME_KINDS : Array[String] = [
-  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar",
+let KNOWN_RUNTIME_KINDS : ImmArray[String] = [
+  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar",
 ]
 
 let IDENTITY_NEEDLE : String = "\"agentIdentity\""
@@ -19,6 +21,7 @@ struct RuntimeCompat {
   supported : Array[String]
   supports_services : Bool
   full : Bool
+  shared_slim : Bool
   vocabulary : String
 }
 
@@ -32,13 +35,13 @@ struct CachedFrame {
 
 struct SseFrameCache {
   entries : Map[String, CachedFrame]
-  order : Array[String]
+  order : station_common::FifoQueue[String]
   mut total_bytes : Int
   mut parses : Int
 }
 
 let SSE_FRAME_CACHE : Mutex[SseFrameCache] = Mutex::new(
-  SseFrameCache::{ entries: Map::new(), order: [], total_bytes: 0, parses: 0 },
+  SseFrameCache::{ entries: Map::new(), order: station_common::FifoQueue::new(), total_bytes: 0, parses: 0 },
 )
 
 fn client_profile_services(headers : base_codec::Json) -> Bool {
@@ -79,6 +82,7 @@ fn runtime_compat_from_headers(headers_json : String) -> RuntimeCompat {
     supported: supported,
     supports_services: supports_services,
     full: all_known && supports_services,
+    shared_slim: header_ci_opt(heads, "stillfail-shared-slim") == Some("1"),
     vocabulary: vocab,
   }
 }
@@ -442,7 +446,22 @@ fn normalize_quota_comparable_fields(q : base_codec::Json, ref_at : Option[Int64
   if base_codec::json_get(q, "resets").is_some() {
     out = with_key(out, "resets", normalize_quota_resets_comparable(prop(q, "resets"), ref_at))
   }
+  // Keep the distinction between a probe and a turn, but compare turn times by hour.
+  if base_codec::json_get(q, "seenAt").is_some() {
+    match prop(q, "seenAt") {
+      Num(n, _) => out = with_key(out, "seenAt", sql_db::int64_to_json(n.to_int64() / 3600000L))
+      _ => out = without_key(out, "seenAt")
+    }
+  }
   out
+}
+
+fn has_distinct_plans(check_v : base_codec::Json, quota_v : base_codec::Json) -> Bool {
+  if !is_obj(check_v) || !is_obj(quota_v) { return false }
+  match (base_codec::json_get(check_v, "plan"), base_codec::json_get(quota_v, "plan")) {
+    (Some(Str(c)), Some(Str(q))) => { let cp = c.trim(); let qp = q.trim(); cp != "" && qp != "" && cp != qp }
+    _ => false
+  }
 }
 
 fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = None) -> base_codec::Json {
@@ -451,11 +470,14 @@ fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = Non
   let check_v = prop(p, "check")
   let mut check_at : Option[Double] = None
   if is_obj(check_v) && base_codec::json_get(check_v, "checkedAt").is_some() {
-    match prop(check_v, "checkedAt") {
-      Num(n, _) => check_at = Some(n)
-      _ => ()
+    let next_check = match prop(check_v, "checkedAt") {
+      Num(n, _) => {
+        check_at = Some(n)
+        if n != 0.0 && n == n { with_key(check_v, "checkedAt", sql_db::int64_to_json(1L)) } else { without_key(check_v, "checkedAt") }
+      }
+      _ => without_key(check_v, "checkedAt")
     }
-    out = with_key(out, "check", without_key(check_v, "checkedAt"))
+    out = with_key(out, "check", next_check)
   }
   let quota_v = prop(p, "quota")
   let mut quota_at : Option[Double] = None
@@ -481,7 +503,7 @@ fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = Non
     }
   }
   match (check_at, quota_at) {
-    (Some(ca), Some(qa)) => out = with_key(out, "__quotaNewer", base_codec::json_bool(qa > ca))
+    (Some(ca), Some(qa)) if has_distinct_plans(check_v, quota_v) => out = with_key(out, "__quotaNewer", base_codec::json_bool(qa > ca))
     _ => ()
   }
   out
@@ -489,7 +511,7 @@ fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = Non
 
 fn is_account_compat_path(path : String) -> Bool {
   let prefixes = [
-    "/profiles", "/logins", "/automatic-decisions", "/archiving", "/auto-chats",
+    "/profiles", "/logins", "/archiving", "/auto-chats",
     "/connects", "/slack", "/feishu", "/group", "/weixin", "/telegram", "/me/slack",
   ]
   for p in prefixes {
@@ -600,7 +622,7 @@ fn runtime_compatible_reply(
     }
   }
   if omitted {
-    return said(426, "Update your client to view this runtime")
+    return said(426, host_upkeep::words_for(station_ops::core_lang_of(headers_json)).tr("station.admin.updateClientForRuntime", []))
   }
   if named {
     view = identities_view(view, compat)
@@ -688,48 +710,43 @@ fn sse_frame_once(compat : RuntimeCompat, frame_text : String) -> String {
   let event = if ev_idx >= 0 { lines[ev_idx].slice(7, lines[ev_idx].length()) } else { "" }
   let raw_data = lines[data_idx].slice(6, lines[data_idx].length())
   let cache_key = compat.vocabulary + "\u{0}" + event + "\u{0}" + raw_data
-  let cache = SSE_FRAME_CACHE.lock()
-  match cache.entries.get(cache_key) {
-    Some(had) => {
-      let out = if had.last_raw == frame_text {
-        had.last_out
-      } else {
-        sse_splice_frame(lines, ev_idx, data_idx, had.omit_session, had.data) + "\n\n"
+  SSE_FRAME_CACHE.with_lock(fn(cache) {
+    match cache.entries.get(cache_key) {
+      Some(had) => {
+        let out = if had.last_raw == frame_text {
+          had.last_out
+        } else {
+          sse_splice_frame(lines, ev_idx, data_idx, had.omit_session, had.data) + "\n\n"
+        }
+        out
       }
-      SSE_FRAME_CACHE.unlock()
-      return out
+      None => {
+        let named = raw_data.contains(IDENTITY_NEEDLE)
+        cache.parses += 1
+        let (omit_session, projected_data) = sse_project_payload(event, raw_data, named, compat)
+        let made = sse_splice_frame(lines, ev_idx, data_idx, omit_session, projected_data) + "\n\n"
+        let entry_bytes = cache_key.length() + projected_data.length() + frame_text.length() + made.length()
+        cache.entries.set(cache_key, CachedFrame::{
+          omit_session: omit_session,
+          data: projected_data,
+          last_raw: frame_text,
+          last_out: made,
+          bytes: entry_bytes,
+        })
+        cache.order.push(cache_key)
+        cache.total_bytes += entry_bytes
+        while cache.entries.length() > FRAMES_KEPT || (cache.total_bytes > FRAME_BYTES_KEPT && cache.entries.length() > 1) {
+          let oldest = match cache.order.pop() { Some(k) => k; None => break }
+          match cache.entries.get(oldest) {
+            Some(ev) => cache.total_bytes -= ev.bytes
+            None => ()
+          }
+          cache.entries.remove(oldest)
+        }
+        made
+      }
     }
-    None => ()
-  }
-  let named = raw_data.contains(IDENTITY_NEEDLE)
-  cache.parses += 1
-  let (omit_session, projected_data) = sse_project_payload(event, raw_data, named, compat)
-  let made = sse_splice_frame(lines, ev_idx, data_idx, omit_session, projected_data) + "\n\n"
-  let entry_bytes = cache_key.length() + projected_data.length() + frame_text.length() + made.length()
-  cache.entries.set(cache_key, CachedFrame::{
-    omit_session: omit_session,
-    data: projected_data,
-    last_raw: frame_text,
-    last_out: made,
-    bytes: entry_bytes,
   })
-  cache.order.push(cache_key)
-  cache.total_bytes += entry_bytes
-  while cache.entries.length() > FRAMES_KEPT || (cache.total_bytes > FRAME_BYTES_KEPT && cache.entries.length() > 1) {
-    if cache.order.length() == 0 { break }
-    let oldest = cache.order[0]
-    let next_order : Array[String] = []
-    for i in 1..<cache.order.length() { next_order.push(cache.order[i]) }
-    cache.order.clear()
-    for k in next_order { cache.order.push(k) }
-    match cache.entries.get(oldest) {
-      Some(ev) => cache.total_bytes -= ev.bytes
-      None => ()
-    }
-    cache.entries.remove(oldest)
-  }
-  SSE_FRAME_CACHE.unlock()
-  made
 }
 
 /// Projects a piece containing one or more `\n\n`-terminated SSE frames for `compat`.
@@ -743,31 +760,28 @@ fn project_sse_piece(compat : RuntimeCompat, text : String) -> String {
       text
     }
   }
+  // (a member's stream opens with all it missed in one piece, thousands of frames: read through once, never the rest
+  // of it copied again for each frame)
   let sb = StringBuilder::new()
-  let mut at = 0
-  while at < text.length() {
-    let rest = text.slice(at, text.length())
-    let end = rest.index_of("\n\n")
-    if end < 0 {
-      let tail = rest
-      if sse_frame_needs_projection(tail) {
-        let proj = sse_frame_once(compat, tail)
-        sb.write_string(proj.slice(0, proj.length() - 2))
-      } else {
-        sb.write_string(tail)
-      }
-      break
-    }
-    sb.write_string(sse_frame_once(compat, rest.slice(0, end)))
-    at = at + end + 2
+  let frames = text.split("\n\n")
+  let last = frames.length() - 1
+  for i in 0..<last { sb.write_string(sse_frame_once(compat, frames[i])) }
+  // (what stands after the last frame's end: none, or one not ended yet)
+  let tail = frames[last]
+  if sse_frame_needs_projection(tail) {
+    let proj = sse_frame_once(compat, tail)
+    sb.write_string(proj.slice(0, proj.length() - 2))
+  } else {
+    sb.write_string(tail)
   }
   sb.to_string()
 }
 
 fn sse_cache_parses() -> Int {
-  let c = SSE_FRAME_CACHE.lock()
-  let n = c.parses
-  SSE_FRAME_CACHE.unlock()
+  let n = SSE_FRAME_CACHE.with_lock(fn(c) {
+    let n = c.parses
+    n
+  })
   n
 }
 

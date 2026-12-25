@@ -311,7 +311,7 @@ pub fn run_lock_command(
   as_json : Bool,
   ports : CliPorts,
 ) -> CliResult {
-  let pos = station_ops::positionals(args, CLI_VALUED_FLAGS)
+  let pos = station_ops::positionals(args, CLI_VALUED_FLAGS.to_array())
   let what = if pos.length() >= 2 { pos[1] } else { "" }
   let workspace = station_ops::flag(args, "--workspace")
   let person = station_ops::flag(args, "--person")

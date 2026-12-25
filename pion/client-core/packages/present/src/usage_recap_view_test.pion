@@ -1,0 +1,577 @@
+// Unit tests for `usage_recap_view`: multi-station merge, 404 partial degradation,
+// unpriced active days & streak, leap-year/year boundary, and payload < 32 KB.
+
+import "base_codec"
+import "core_bus"
+
+/// The year as its text says it.
+fn urvt_view(sources : Array[UsageRecapSource], year : Int, now_ms : Int64, utc_offset_min : Int, lang : String) -> base_codec::Json {
+  uv_said_text(core_bus::view_text(core_bus::TypedView::UsageRecap(usage_recap_view(sources, year, now_ms, utc_offset_min, lang))).1)
+}
+
+fn urvt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("usage_recap_view_test failed: " + msg)
+  }
+}
+
+fn urvt_near(got : Option[Double], want : Double, eps : Double, msg : String) -> Unit {
+  match got {
+    Some(g) => {
+      let diff = g - want
+      let ad = if diff < 0.0 { -diff } else { diff }
+      urvt_must(ad <= eps, msg + ": got " + g.to_string() + ", want " + want.to_string())
+    }
+    None => urvt_must(false, msg + ": missing number")
+  }
+}
+
+fn urvt_doc(
+  cost : Double,
+  priced : Bool,
+  unpriced : Bool,
+  calls : Double,
+  tokens : Double,
+  days : Array[base_codec::Json],
+  models : Array[base_codec::Json],
+  chats : Array[base_codec::Json],
+  reading : Bool,
+) -> base_codec::Json {
+  base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("reading", base_codec::json_bool(reading)),
+    ("total", base_codec::json_obj([
+      ("cost", base_codec::json_num(cost)),
+      ("priced", base_codec::json_bool(priced)),
+      ("unpriced", base_codec::json_bool(unpriced)),
+      ("calls", base_codec::json_num(calls)),
+      ("input", base_codec::json_num(tokens)),
+      ("cacheRead", base_codec::json_num(0.0)),
+      ("cacheWrite", base_codec::json_num(0.0)),
+      ("output", base_codec::json_num(0.0)),
+    ])),
+    ("days", base_codec::json_arr(days)),
+    ("models", base_codec::json_arr(models)),
+    ("chats", base_codec::json_arr(chats)),
+  ])
+}
+
+test "usage_recap_view merges stations, handles 404 partial, counts unpriced streak, and stays under 32 KB" {
+  // 2026-12-22T12:00:00Z = 1797940800000L
+  let now_ms = 1797940800000L
+  let doc_a = urvt_doc(
+    120.5, true, false, 40.0, 5000000.0,
+    [
+      base_codec::json_arr([base_codec::json_str("2026-01-01"), base_codec::json_num(50.0), base_codec::json_num(10.0), base_codec::json_num(1000000.0), base_codec::json_int(1)]),
+      base_codec::json_arr([base_codec::json_str("2026-01-02"), base_codec::json_num(70.5), base_codec::json_num(30.0), base_codec::json_num(4000000.0), base_codec::json_int(1)]),
+    ],
+    [
+      base_codec::json_obj([
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("cost", base_codec::json_num(120.5)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(40.0)),
+        ("tokens", base_codec::json_num(5000000.0)),
+      ]),
+    ],
+    [
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(10)),
+        ("title", base_codec::json_str("Station A Thread")),
+        ("cost", base_codec::json_num(90.0)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(25.0)),
+        ("tokens", base_codec::json_num(3000000.0)),
+      ]),
+    ],
+    false,
+  )
+  let doc_b = urvt_doc(
+    0.0, false, true, 12.0, 2000000.0,
+    [
+      base_codec::json_arr([base_codec::json_str("2026-01-03"), base_codec::json_num(0.0), base_codec::json_num(12.0), base_codec::json_num(2000000.0), base_codec::json_int(0)]),
+    ],
+    [
+      base_codec::json_obj([
+        ("model", base_codec::json_str("local-unpriced")),
+        ("cost", base_codec::json_num(0.0)),
+        ("priced", base_codec::json_bool(false)),
+        ("unpriced", base_codec::json_bool(true)),
+        ("calls", base_codec::json_num(12.0)),
+        ("tokens", base_codec::json_num(2000000.0)),
+      ]),
+    ],
+    [
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(10)),
+        ("title", base_codec::json_str("Station B Same Thread ID")),
+        ("cost", base_codec::json_num(0.0)),
+        ("priced", base_codec::json_bool(false)),
+        ("unpriced", base_codec::json_bool(true)),
+        ("calls", base_codec::json_num(12.0)),
+        ("tokens", base_codec::json_num(2000000.0)),
+      ]),
+    ],
+    false,
+  )
+  let view = urvt_view(
+    [
+      UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_a), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/old", online: true, doc: None, refused_404: true, failed: false, loading: false },
+    ],
+    2026,
+    now_ms,
+    0,
+    "en",
+  )
+  urvt_must(cj_num(view, "year") == Some(2026.0), "year 2026")
+  urvt_must(cj_num(view, "startWeekday") == Some(4.0), "2026-01-01 is Thursday (4)")
+  urvt_must(cj_num(view, "yearDays") == Some(365.0), "2026 has 365 days")
+  urvt_must(cj_true(view, "endsToday"), "endsToday true")
+  urvt_must(cj_string(view, "endDay") == Some("2026-12-22"), "endDay 2026-12-22")
+  urvt_must(cj_true(view, "partial"), "404 station marks partial")
+  urvt_must(!cj_true(view, "reading"), "404 station does not hang reading")
+  urvt_must(!cj_true(view, "empty"), "not empty")
+  urvt_must(cj_string(view, "costText") == Some("≥$121"), "mixed priced+unpriced gets >= prefix")
+  urvt_must(cj_num(view, "activeDays") == Some(3.0), "3 active days including unpriced day")
+  urvt_must(cj_num(view, "streakDays") == Some(3.0), "3-day streak across Jan 1..3")
+  urvt_must(cj_string(view, "busiestLabel") == Some("1/2"), "busiest 1/2")
+  urvt_must(cj_arr(view, "dailyBars").length() == 356, "356 daily bars through Dec 22")
+  urvt_must(cj_arr(view, "monthlyBars").length() == 12, "12 monthly bars")
+  urvt_must(cj_arr(view, "topChats").length() == 2, "same thread id across stations does not collide")
+  let models = cj_arr(view, "models")
+  urvt_must(models.length() == 2, "expected 2 merged models, got " + models.length().to_string())
+  urvt_must(cj_string(models[0], "title") == Some("Opus 5.5"), "models[0] title should be Opus 5.5")
+  urvt_near(cj_num(models[0], "share"), 5.0 / 7.0, 0.000000000001, "models[0] token share should be 5/7")
+  urvt_must(cj_string(models[0], "costText") == Some("$121"), "models[0] costText should be $121")
+  urvt_must(cj_string(models[1], "title") == Some("local-unpriced"), "models[1] title should be local-unpriced")
+  urvt_near(cj_num(models[1], "share"), 2.0 / 7.0, 0.000000000001, "models[1] token share should be 2/7")
+  urvt_must(cj_string(models[1], "costText") == Some(""), "models[1] costText should be blank")
+  let bytes = base_codec::json_stringify(view).length()
+  urvt_must(bytes < 32768, "payload must stay well under 32 KB, got " + bytes.to_string())
+}
+
+test "usage_recap_view handles leap year 2024 and future clock" {
+  // 2025-02-01T00:00:00Z = 1738368000000L
+  let view = urvt_view([], 2024, 1738368000000L, 0, "zh")
+  urvt_must(cj_num(view, "yearDays") == Some(366.0), "2024 is leap year")
+  urvt_must(cj_num(view, "startWeekday") == Some(1.0), "2024-01-01 is Monday (1)")
+  urvt_must(cj_string(view, "endDay") == Some("2024-12-31"), "past year ends Dec 31")
+  urvt_must(!cj_true(view, "endsToday"), "past year endsToday false")
+  urvt_must(cj_arr(view, "dailyBars").length() == 366, "366 bars in leap year")
+  urvt_must(cj_true(view, "empty"), "empty true")
+  urvt_must(cj_string(view, "callsText") == Some(""), "empty callsText is blank")
+  urvt_must(cj_string(view, "tokensText") == Some(""), "empty tokensText is blank")
+}
+
+test "usage_recap_view keeps unpriced active days and months >= 0.05 and formats localized callsText with unit" {
+  let now_ms = 1797940800000L
+  let doc = urvt_doc(
+    100.0, true, true, 50.0, 2000000.0,
+    [
+      // Priced day in Jan (index 0)
+      base_codec::json_arr([base_codec::json_str("2026-01-01"), base_codec::json_num(100.0), base_codec::json_num(30.0), base_codec::json_num(1500000.0), base_codec::json_int(1)]),
+      // Unpriced active day in Feb (index 31)
+      base_codec::json_arr([base_codec::json_str("2026-02-01"), base_codec::json_num(0.0), base_codec::json_num(20.0), base_codec::json_num(500000.0), base_codec::json_int(0)]),
+    ],
+    [],
+    [],
+    false,
+  )
+  let view_zh = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
+    2026,
+    now_ms,
+    0,
+    "zh",
+  )
+  let dbars = cj_arr(view_zh, "dailyBars")
+  let mbars = cj_arr(view_zh, "monthlyBars")
+  let feb1_bar = match dbars[31] { base_codec::Json::Num(n, _) => n; _ => 0.0 }
+  let feb_mbar = match mbars[1] { base_codec::Json::Num(n, _) => n; _ => 0.0 }
+  let mar_mbar = match mbars[2] { base_codec::Json::Num(n, _) => n; _ => -1.0 }
+  urvt_must(feb1_bar >= 0.05, "unpriced active day bar must be >= 0.05, got " + feb1_bar.to_string())
+  urvt_must(feb_mbar >= 0.05, "unpriced active month bar must be >= 0.05, got " + feb_mbar.to_string())
+  urvt_must(mar_mbar == 0.0, "inactive month bar must stay 0.0, got " + mar_mbar.to_string())
+  let calls_zh = cj_string(view_zh, "callsText").unwrap_or("")
+  urvt_must(calls_zh.contains("次"), "zh callsText must include 次 unit, got " + calls_zh)
+
+  let view_en = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
+    2026,
+    now_ms,
+    0,
+    "en",
+  )
+  let calls_en = cj_string(view_en, "callsText").unwrap_or("")
+  urvt_must(calls_en.contains("call"), "en callsText must include call(s) unit, got " + calls_en)
+}
+
+test "usage_recap_view: refused_404/failed station with stale reading:true does not stall loading or pollute totals" {
+  let now_ms = 1797940800000L
+  let doc_a = urvt_doc(
+    50.0, true, false, 10.0, 500000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-01"), base_codec::json_num(50.0), base_codec::json_num(10.0), base_codec::json_num(500000.0), base_codec::json_int(1)])],
+    [],
+    [],
+    false,
+  )
+  let doc_b_stale_reading = urvt_doc(
+    999.0, true, false, 200.0, 9000000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-02"), base_codec::json_num(999.0), base_codec::json_num(200.0), base_codec::json_num(9000000.0), base_codec::json_int(1)])],
+    [],
+    [],
+    true,
+  )
+  // A healthy + B cached reading:true but now 404/503 -> reading:false, partial:true, keeps A totals only
+  let v1 = urvt_view(
+    [
+      UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_a), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b_stale_reading), refused_404: true, failed: false, loading: false },
+    ],
+    2026, now_ms, 0, "en",
+  )
+  urvt_must(!cj_true(v1, "reading"), "404 station with stale reading:true must not stall reading")
+  urvt_must(cj_true(v1, "partial"), "404 station must mark partial")
+  urvt_must(cj_string(v1, "costText") == Some("$50.00"), "must keep healthy station A total only, got " + cj_string(v1, "costText").unwrap_or(""))
+
+  // All stations 404/failed -> reading:false, partial:true, empty:true
+  let v2 = urvt_view(
+    [
+      UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b_stale_reading), refused_404: false, failed: true, loading: false },
+    ],
+    2026, now_ms, 0, "en",
+  )
+  urvt_must(!cj_true(v2, "reading"), "failed station with stale reading:true must not stall reading")
+  urvt_must(cj_true(v2, "partial"), "failed station must mark partial")
+  urvt_must(cj_true(v2, "empty"), "all-failed stations must be empty")
+}
+
+test "usage_recap_view ranks high-token cheaper model ahead of high-cost model and keeps costText" {
+  let now_ms = 1797940800000L
+  // Give the higher-token model strictly fewer calls so calls-first ranking fails this test.
+  let doc = urvt_doc(
+    520.0, true, false, 45.0, 50000000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-03-01"), base_codec::json_num(520.0), base_codec::json_num(45.0), base_codec::json_num(50000000.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([
+        ("model", base_codec::json_str("gpt-6.3-astra")),
+        ("cost", base_codec::json_num(400.0)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(40.0)),
+        ("tokens", base_codec::json_num(10000000.0)),
+      ]),
+      base_codec::json_obj([
+        ("model", base_codec::json_str("gemini-4-neon")),
+        ("cost", base_codec::json_num(120.0)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(5.0)),
+        ("tokens", base_codec::json_num(40000000.0)),
+      ]),
+    ],
+    [],
+    false,
+  )
+  let view = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  urvt_must(cj_string(view, "costText") == Some("$520"), "total costText stays $520")
+  let models = cj_arr(view, "models")
+  urvt_must(models.length() == 2, "expected 2 models")
+  urvt_must(cj_string(models[0], "title") == Some("Gemini 4 Neon"), "high-token gemini-4-neon ranks first")
+  urvt_must(cj_num(models[0], "share") == Some(0.8), "gemini-4-neon share should be 0.8")
+  urvt_must(cj_string(models[0], "costText") == Some("$120"), "gemini-4-neon costText should be $120")
+  urvt_must(cj_string(models[1], "title") == Some("GPT-6.3 Astra"), "high-cost gpt-6.3-astra ranks second")
+  urvt_must(cj_num(models[1], "share") == Some(0.2), "gpt-6.3-astra share should be 0.2")
+  urvt_must(cj_string(models[1], "costText") == Some("$400"), "gpt-6.3-astra costText should be $400")
+}
+
+test "usage_recap_view ranks unpriced high-token model first with positive share and blank costText" {
+  let now_ms = 1797940800000L
+  // Give the unpriced higher-token model strictly fewer calls so tokens > calls > cost is enforced.
+  let doc = urvt_doc(
+    200.0, true, true, 40.0, 40000000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-04-01"), base_codec::json_num(200.0), base_codec::json_num(40.0), base_codec::json_num(40000000.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([
+        ("model", base_codec::json_str("gpt-6.3-astra")),
+        ("cost", base_codec::json_num(200.0)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(36.0)),
+        ("tokens", base_codec::json_num(10000000.0)),
+      ]),
+      base_codec::json_obj([
+        ("model", base_codec::json_str("local-unpriced")),
+        ("cost", base_codec::json_num(0.0)),
+        ("priced", base_codec::json_bool(false)),
+        ("unpriced", base_codec::json_bool(true)),
+        ("calls", base_codec::json_num(4.0)),
+        ("tokens", base_codec::json_num(30000000.0)),
+      ]),
+    ],
+    [],
+    false,
+  )
+  let view = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let models = cj_arr(view, "models")
+  urvt_must(models.length() == 2, "expected 2 models")
+  urvt_must(cj_string(models[0], "title") == Some("local-unpriced"), "unpriced high-token model ranks first")
+  urvt_must(cj_num(models[0], "share") == Some(0.75), "unpriced share should be 0.75")
+  urvt_must(cj_string(models[0], "costText") == Some(""), "unpriced costText should be empty")
+  urvt_must(cj_string(models[1], "title") == Some("GPT-6.3 Astra"), "priced model ranks second")
+  urvt_must(cj_num(models[1], "share") == Some(0.25), "priced share should be 0.25")
+  urvt_must(cj_string(models[1], "costText") == Some("$200"), "priced costText should be $200")
+}
+
+test "usage_recap_view preserves tiny positive share, caps top 5, handles tot_tokens denominator, and cost-only/all-zero fallbacks" {
+  let now_ms = 1797940800000L
+  // 999,600 vs 400 tokens -> 0.04% must remain strictly positive (never rounded to 0.0).
+  let doc_tiny = urvt_doc(
+    10.0, true, true, 6.0, 1000000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-03"), base_codec::json_num(10.0), base_codec::json_num(6.0), base_codec::json_num(1000000.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([("model", base_codec::json_str("big-model")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(999600.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("tiny-model")), ("cost", base_codec::json_num(0.0)), ("priced", base_codec::json_bool(false)), ("unpriced", base_codec::json_bool(true)), ("calls", base_codec::json_num(5.0)), ("tokens", base_codec::json_num(400.0))]),
+    ],
+    [],
+    false,
+  )
+  let v_tiny = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_tiny), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let tiny_models = cj_arr(v_tiny, "models")
+  urvt_must(tiny_models.length() == 2, "expected 2 models for tiny share case")
+  urvt_must(cj_string(tiny_models[0], "title") == Some("big-model"), "big-model ranks first")
+  urvt_near(cj_num(tiny_models[0], "share"), 0.9996, 0.000000000001, "big-model share should be 0.9996")
+  urvt_must(cj_string(tiny_models[1], "title") == Some("tiny-model"), "tiny-model ranks second")
+  urvt_near(cj_num(tiny_models[1], "share"), 0.0004, 0.000000000001, "tiny-model 0.04% share must not round to 0")
+  urvt_must(cj_string(tiny_models[1], "costText") == Some(""), "tiny-model costText blank")
+
+  // 6 models truncated to top 5 while denominator includes all 6 models.
+  let doc_six = urvt_doc(
+    60.0, true, false, 6.0, 2100.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-04"), base_codec::json_num(60.0), base_codec::json_num(6.0), base_codec::json_num(2100.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([("model", base_codec::json_str("m-600")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(600.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("m-500")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(500.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("m-400")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(400.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("m-300")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(300.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("m-200")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(200.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("m-100")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(100.0))]),
+    ],
+    [],
+    false,
+  )
+  let v_six = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_six), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let sm = cj_arr(v_six, "models")
+  urvt_must(sm.length() == 5, "6 models must truncate to top 5")
+  urvt_must(cj_string(sm[0], "title") == Some("m-600"), "top 5 starts with m-600")
+  urvt_must(cj_string(sm[4], "title") == Some("m-200"), "top 5 ends with m-200")
+  urvt_near(cj_num(sm[0], "share"), 600.0 / 2100.0, 0.000000000001, "top 5 denominator includes 6th model")
+
+  // tot_tokens > sum(models) uses tot_tokens as denominator.
+  let doc_tot_gt = urvt_doc(
+    40.0, true, false, 4.0, 10000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-05"), base_codec::json_num(40.0), base_codec::json_num(4.0), base_codec::json_num(10000.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([("model", base_codec::json_str("a")), ("cost", base_codec::json_num(30.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(1.0)), ("tokens", base_codec::json_num(3000.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("b")), ("cost", base_codec::json_num(10.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(3.0)), ("tokens", base_codec::json_num(1000.0))]),
+    ],
+    [],
+    false,
+  )
+  let v_tot_gt = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_tot_gt), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let tgm = cj_arr(v_tot_gt, "models")
+  urvt_must(tgm.length() == 2, "expected 2 models for tot_tokens > sum case")
+  urvt_near(cj_num(tgm[0], "share"), 0.3, 0.000000000001, "uses tot_tokens=10000 denominator for a")
+  urvt_near(cj_num(tgm[1], "share"), 0.1, 0.000000000001, "uses tot_tokens=10000 denominator for b")
+
+  // Zero tokens and zero calls -> falls back to cost share.
+  let doc_cost_only = urvt_doc(
+    400.0, true, false, 0.0, 0.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-06"), base_codec::json_num(400.0), base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([("model", base_codec::json_str("cost-low")), ("cost", base_codec::json_num(100.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(0.0)), ("tokens", base_codec::json_num(0.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("cost-high")), ("cost", base_codec::json_num(300.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(0.0)), ("tokens", base_codec::json_num(0.0))]),
+    ],
+    [],
+    false,
+  )
+  let v_cost = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_cost_only), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let cm = cj_arr(v_cost, "models")
+  urvt_must(cm.length() == 2, "expected 2 models for cost-only fallback")
+  urvt_must(cj_string(cm[0], "title") == Some("cost-high"), "cost-high ranks first")
+  urvt_must(cj_num(cm[0], "share") == Some(0.75), "cost-only share 0.75")
+  urvt_must(cj_string(cm[1], "title") == Some("cost-low"), "cost-low ranks second")
+  urvt_must(cj_num(cm[1], "share") == Some(0.25), "cost-only share 0.25")
+
+  // All zero -> share stays strictly 0.0.
+  let doc_all_zero = urvt_doc(
+    0.0, false, true, 0.0, 0.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-07"), base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_int(0)])],
+    [
+      base_codec::json_obj([("model", base_codec::json_str("zero-model")), ("cost", base_codec::json_num(0.0)), ("priced", base_codec::json_bool(false)), ("unpriced", base_codec::json_bool(true)), ("calls", base_codec::json_num(0.0)), ("tokens", base_codec::json_num(0.0))]),
+    ],
+    [],
+    false,
+  )
+  let v_all_zero = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_all_zero), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let azm = cj_arr(v_all_zero, "models")
+  urvt_must(azm.length() == 1, "expected 1 model for all-zero case")
+  urvt_must(cj_num(azm[0], "share") == Some(0.0), "all-zero model share stays 0.0")
+}
+
+test "usage_recap_view falls back to calls on zero tokens, breaks ties by calls/cost/title, and bounds share denominator" {
+  let now_ms = 1797940800000L
+  // Zero tokens -> rank and share fall back to calls.
+  let doc_zero_tok = urvt_doc(
+    550.0, true, false, 40.0, 0.0,
+    [base_codec::json_arr([base_codec::json_str("2026-05-01"), base_codec::json_num(550.0), base_codec::json_num(40.0), base_codec::json_num(0.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([
+        ("model", base_codec::json_str("expensive-few")),
+        ("cost", base_codec::json_num(500.0)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(10.0)),
+        ("tokens", base_codec::json_num(0.0)),
+      ]),
+      base_codec::json_obj([
+        ("model", base_codec::json_str("cheap-many")),
+        ("cost", base_codec::json_num(50.0)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(30.0)),
+        ("tokens", base_codec::json_num(0.0)),
+      ]),
+    ],
+    [],
+    false,
+  )
+  let v_zero = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_zero_tok), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let zm = cj_arr(v_zero, "models")
+  urvt_must(zm.length() == 2, "zero-token expected 2 models")
+  urvt_must(cj_string(zm[0], "title") == Some("cheap-many"), "zero-token higher calls ranks first")
+  urvt_must(cj_num(zm[0], "share") == Some(0.75), "zero-token calls share 0.75")
+  urvt_must(cj_string(zm[1], "title") == Some("expensive-few"), "zero-token lower calls ranks second")
+  urvt_must(cj_num(zm[1], "share") == Some(0.25), "zero-token calls share 0.25")
+
+  // Equal tokens tie-breaking: calls desc -> cost_nano desc -> title asc.
+  // Also set total tokens lower than sum(models) to verify denom_tokens uses max(tot_tokens, tot_model_tokens).
+  let doc_ties = urvt_doc(
+    300.0, true, false, 60.0, 100.0,
+    [base_codec::json_arr([base_codec::json_str("2026-05-02"), base_codec::json_num(300.0), base_codec::json_num(60.0), base_codec::json_num(4000.0), base_codec::json_int(1)])],
+    [
+      base_codec::json_obj([("model", base_codec::json_str("zeta-tie")), ("cost", base_codec::json_num(50.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(10.0)), ("tokens", base_codec::json_num(1000.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("alpha-tie")), ("cost", base_codec::json_num(50.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(10.0)), ("tokens", base_codec::json_num(1000.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("costlier-tie")), ("cost", base_codec::json_num(150.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(10.0)), ("tokens", base_codec::json_num(1000.0))]),
+      base_codec::json_obj([("model", base_codec::json_str("more-calls")), ("cost", base_codec::json_num(50.0)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(false)), ("calls", base_codec::json_num(30.0)), ("tokens", base_codec::json_num(1000.0))]),
+    ],
+    [],
+    false,
+  )
+  let v_ties = urvt_view(
+    [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_ties), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  let tm = cj_arr(v_ties, "models")
+  urvt_must(tm.length() == 4, "ties expected 4 models")
+  urvt_must(cj_string(tm[0], "title") == Some("more-calls"), "tie[0] should be more-calls")
+  urvt_must(cj_string(tm[1], "title") == Some("costlier-tie"), "tie[1] should be costlier-tie")
+  urvt_must(cj_string(tm[2], "title") == Some("alpha-tie"), "tie[2] should be alpha-tie")
+  urvt_must(cj_string(tm[3], "title") == Some("zeta-tie"), "tie[3] should be zeta-tie")
+  urvt_must(cj_num(tm[0], "share") == Some(0.25), "denominator uses sum(models)=4000 so each share is 0.25")
+}
+
+test "usage_recap_view aggregates cross-station earliestPrompt/latestPrompt with 05:00 boundary, validates range, and omits when absent" {
+  let now_ms = 1797940800000L
+  let base_a = urvt_doc(
+    20.0, true, false, 5.0, 100000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-01"), base_codec::json_num(20.0), base_codec::json_num(5.0), base_codec::json_num(100000.0), base_codec::json_int(1)])],
+    [], [], false,
+  )
+  let base_b = urvt_doc(
+    10.0, true, false, 3.0, 50000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-02"), base_codec::json_num(10.0), base_codec::json_num(3.0), base_codec::json_num(50000.0), base_codec::json_int(1)])],
+    [], [], false,
+  )
+  // Station A: 07:05 (425) .. 23:50 (1430)
+  // Station B: 05:00 (300) .. 02:05 (125, after midnight, later than 23:50 under 05:00 boundary)
+  // Station Old: no earliestPromptMin/latestPromptMin
+  // Station Stale: reading:true + failed with 04:59 (must be ignored!)
+  let doc_a = cj_with(cj_with(base_a, "earliestPromptMin", base_codec::json_int(425)), "latestPromptMin", base_codec::json_int(1430))
+  let doc_b = cj_with(cj_with(base_b, "earliestPromptMin", base_codec::json_int(300)), "latestPromptMin", base_codec::json_int(125))
+  let doc_stale = cj_with(
+    cj_with(urvt_doc(1.0, true, false, 1.0, 100.0, [], [], [], true), "earliestPromptMin", base_codec::json_int(301)),
+    "latestPromptMin",
+    base_codec::json_int(299),
+  )
+  let v_merged = urvt_view(
+    [
+      UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_a), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/old", online: true, doc: Some(base_a), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/stale", online: true, doc: Some(doc_stale), refused_404: false, failed: true, loading: false },
+    ],
+    2026, now_ms, 480, "zh",
+  )
+  urvt_must(cj_string(v_merged, "earliestPrompt") == Some("05:00"), "merged earliestPrompt should be 05:00, got " + cj_string(v_merged, "earliestPrompt").unwrap_or("<none>"))
+  urvt_must(cj_string(v_merged, "latestPrompt") == Some("02:05"), "merged latestPrompt should be 02:05, got " + cj_string(v_merged, "latestPrompt").unwrap_or("<none>"))
+
+  // Boundary 00:05 (5) and 04:59 (299)
+  let doc_night = cj_with(cj_with(base_a, "earliestPromptMin", base_codec::json_int(5)), "latestPromptMin", base_codec::json_int(299))
+  let v_night = urvt_view(
+    [UsageRecapSource::{ station: "ws/n", online: true, doc: Some(doc_night), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  urvt_must(cj_string(v_night, "earliestPrompt") == Some("00:05"), "earliestPrompt should be 00:05")
+  urvt_must(cj_string(v_night, "latestPrompt") == Some("04:59"), "latestPrompt should be 04:59")
+
+  // Out-of-range / non-integer / absent -> omitted from UsageRecapView
+  let doc_bad = cj_with(
+    cj_with(base_a, "earliestPromptMin", base_codec::json_num(-1.0)),
+    "latestPromptMin",
+    base_codec::json_num(1440.0),
+  )
+  let doc_frac = cj_with(
+    cj_with(base_b, "earliestPromptMin", base_codec::json_num(12.5)),
+    "latestPromptMin",
+    base_codec::json_str("09:00"),
+  )
+  let v_none = urvt_view(
+    [
+      UsageRecapSource::{ station: "ws/bad", online: true, doc: Some(doc_bad), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/frac", online: true, doc: Some(doc_frac), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/old", online: true, doc: Some(base_a), refused_404: false, failed: false, loading: false },
+    ],
+    2026, now_ms, 0, "en",
+  )
+  urvt_must(cj_at(v_none, "earliestPrompt") is Null, "invalid/absent earliestPrompt must be omitted")
+  urvt_must(cj_at(v_none, "latestPrompt") is Null, "invalid/absent latestPrompt must be omitted")
+}

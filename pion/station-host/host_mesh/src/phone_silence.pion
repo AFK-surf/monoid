@@ -1,0 +1,53 @@
+import "base_codec"
+import "mesh_door"
+import "station_common"
+
+// A phone lent to this station's agents whose connection answers nothing (adb/link.ts `silent`): its offer ends after
+// `PHONE_SILENT_MS`, as QUIC's idle timeout once did. The connection itself is kept 10 minutes for an app frozen in the
+// background, and until it goes adb and the members' list would hold a phone that is gone.
+
+let PHONE_SILENT_MS : Int64 = 30000L
+
+struct PhoneBeat {
+  conn : Int64
+  // When it is asked next (0: set as the plane next ticks), or an ask is out.
+  mut next : Int64
+  mut asking : Bool
+  mut missed : Int
+}
+
+fn is_phone_offer(kind : MemberDuplexKind, head : base_codec::Json) -> Bool {
+  if !(kind is Phone) { return false }
+  match base_codec::json_get(head, "adb") {
+    Some(ask) => station_common::json_str_field(ask, "op") == Some("share")
+    None => false
+  }
+}
+
+// timer: a heartbeat of each lent phone's connection
+fn Plane::phone_beats_tick(self : Plane, now : Int64) -> Unit {
+  for token in self.members.phone_beats.keys() {
+    let beat = match self.members.phone_beats.get(token) { Some(b) => b; None => continue }
+    if !self.members.duplex.contains(token) {
+      let _ = self.members.phone_beats.remove(token)
+      continue
+    }
+    if beat.asking { continue }
+    if beat.next == 0L { beat.next = now + PHONE_SILENT_MS / 3L }
+    if beat.next > now { continue }
+    beat.asking = true
+    let args = base_codec::json_obj([("id", base_codec::json_int64(beat.conn)), ("within", base_codec::json_int64(PHONE_SILENT_MS / 6L))])
+    self.member_issue(beat.conn, MemberStep::PhoneAnswers(token), mesh_door::ShellEnvelope::{ op: "conn.answers", args, bytes: None })
+  }
+}
+
+// Its answer (`heard` too where it could not be asked): the third miss in a row ends the offer as a stream reset does.
+fn Plane::phone_beat_answered(self : Plane, token : Int64, heard : Bool, now : Int64) -> Unit {
+  let beat = match self.members.phone_beats.get(token) { Some(b) => b; None => return }
+  beat.asking = false
+  beat.next = now + PHONE_SILENT_MS / 3L
+  beat.missed = if heard { 0 } else { beat.missed + 1 }
+  if beat.missed < 3 { return }
+  let _ = self.members.phone_beats.remove(token)
+  if let Some(d) = self.members.duplex.get(token) { self.duplex_cut(token, d) }
+}

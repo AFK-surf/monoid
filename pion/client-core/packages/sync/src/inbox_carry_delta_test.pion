@@ -1,0 +1,421 @@
+// The inbox carried as what moved alone (cc_inbox_carry.pion), between a core and stations that keep it as host_sessions'
+// inbox_state.pion does, one from before beside them: what each asks, what goes over the links, and that every one
+// ends holding the same.
+
+import "base_codec"
+import "crypto"
+import "effect"
+
+struct DeltaStation {
+  id : String
+  /// Whether it is one from before digests.
+  old : Bool
+  mut state : Option[InboxState]
+  seen : Array[(String, Bytes)]
+  /// Answers not given yet, in order; each made as the request came.
+  held : Array[() -> Unit]
+  /// Events told and not heard yet.
+  told : Array[base_codec::Json]
+  /// The status everything is answered with instead (0: its link dropped).
+  mut fails : Option[Int]
+  mut up : Int
+  mut down : Int
+}
+
+fn DeltaStation::new(id : String, old : Bool = false, state : Option[InboxState] = None) -> DeltaStation {
+  DeltaStation::{ id, old, state, seen: [], held: [], told: [], fails: None, up: 0, down: 0 }
+}
+
+fn dc_state(s : Option[InboxState]) -> base_codec::Json {
+  match s { Some(x) => inbox_state_json(x); None => base_codec::json_null() }
+}
+
+fn dc_digest(s : Option[InboxState]) -> String {
+  match s { Some(x) => inbox_said_of(x, base_codec::json_null()).digest; None => "" }
+}
+
+fn DeltaStation::keep(self : DeltaStation, given : InboxState) -> Unit {
+  let was = self.state
+  let now = match was { Some(w) => inbox_merge(w, given, 1000000L); None => inbox_merge(given, given, 1000000L) }
+  if was is Some(w) && inbox_state_equal(w, now) { return }
+  self.state = Some(now)
+  let told = [("workspace", base_codec::json_str(OPS_WS))]
+  if !self.old {
+    told.push(("digest", base_codec::json_str(dc_digest(self.state))))
+    if was is Some(w) && base_codec::json_merge_diff(inbox_state_json(w), inbox_state_json(now)) is Some(p) {
+      told.push(("base", base_codec::json_str(dc_digest(was))))
+      told.push(("patch", p))
+    }
+  }
+  self.told.push(base_codec::json_obj(told))
+}
+
+fn DeltaStation::reply(self : DeltaStation, method : String, headers : Array[(String, String)], body : String) -> (Int, String) {
+  let said = fn(fields : Array[(String, base_codec::Json)]) -> String { base_codec::json_stringify(base_codec::json_obj(fields)) }
+  let whole = fn() -> (String, base_codec::Json) { ("state", dc_state(self.state)) }
+  let digest = fn() -> (String, base_codec::Json) { ("digest", base_codec::json_str(dc_digest(self.state))) }
+  if method == "GET" {
+    for h in headers {
+      if h.0 == "stillfail-inbox-have" && !self.old {
+        return (200, if self.state is Some(_) && h.1.split(",").contains(dc_digest(self.state)) { said([digest()]) } else { said([whole(), digest()]) })
+      }
+    }
+    return (200, said([whole()]))
+  }
+  let given = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => panic("not JSON: " + body) }
+  match (base_codec::json_get(given, "patch"), cj_string(given, "want")) {
+    (Some(patch), Some(want)) if !self.old => {
+      if want == dc_digest(self.state) { return (200, said([digest()])) }
+      if self.state is None || cj_string(given, "base") != Some(dc_digest(self.state)) {
+        return (409, said([("error", base_codec::json_str("moved")), whole(), digest()]))
+      }
+      match inbox_state_of(base_codec::json_merge_patch(dc_state(self.state), patch)) {
+        Ok(s) => self.keep(s)
+        Err(e) => return (400, said([("error", base_codec::json_str(e))]))
+      }
+      (200, if want == dc_digest(self.state) { said([digest()]) } else { said([whole(), digest()]) })
+    }
+    _ => match inbox_state_said(base_codec::json_get(given, "state")) {
+      Some(s) => {
+        self.keep(s)
+        (200, said([whole()]))
+      }
+      None => (400, "{\"error\":\"state is not one\"}")
+    }
+  }
+}
+
+fn DeltaStation::transport(self : DeltaStation) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if p != "/inbox-state" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"not found\"}".to_bytes() }))
+        return
+      }
+      self.seen.push((m, b))
+      self.up += b.length()
+      if self.fails is Some(status) {
+        self.held.push(fn() -> Unit {
+          k(if status == 0 { effect::Exit::Failed(effect::EffectError::Custom("gone")) } else { effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: "{\"error\":\"no\"}".to_bytes() }) })
+        })
+        return
+      }
+      let (status, body) = self.reply(m, h, bytes_to_str(b))
+      let tag = "\"" + crypto::sha256_hex(body.to_bytes()) + "\""
+      let (status, body) = if m == "GET" && h.contains(("if-none-match", tag)) { (304, "") } else { (status, body) }
+      self.held.push(fn() -> Unit {
+        self.down += body.to_bytes().length()
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers: [("etag", tag)], body: body.to_bytes() }))
+      })
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn DeltaStation::asked(self : DeltaStation) -> String {
+  let out : Array[String] = []
+  for s in self.seen { out.push(if s.0 == "PUT" && bytes_to_str(s.1).starts_with("{\"base\"") { "PATCH" } else { s.0 }) }
+  out.join(" ")
+}
+
+fn dc_core(rt : effect::Runtime, stations : Array[DeltaStation]) -> ClientCore {
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let named : Array[String] = []
+  for s in stations { named.push("{\"id\":\"" + s.id + "\",\"name\":\"" + s.id + "\"}") }
+  let raw = "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"stations\":[" + named.join(",") + "]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  for s in stations { core.attach_station_transport(OPS_WS + "/" + s.id, s.transport(), workspace=OPS_WS) }
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core
+}
+
+/// Every answer and event given, in turn, till nothing is under way.
+fn dc_settle(rt : effect::Runtime, core : ClientCore, stations : Array[DeltaStation]) -> Unit {
+  for _ in 0..<200 {
+    let _ = rt.run_ready()
+    let mut moved = false
+    for s in stations {
+      let held = s.held.copy()
+      s.held.clear()
+      for k in held { k(); moved = true }
+      let told = s.told.copy()
+      s.told.clear()
+      for e in told {
+        s.down += base_codec::json_stringify(e).to_bytes().length()
+        core.station_memory_told(OPS_WS + "/" + s.id, "inboxState", e)
+        moved = true
+      }
+    }
+    if !moved { return }
+  }
+  panic("never settles")
+}
+
+fn dc_dismiss(core : ClientCore, key : String) -> Unit {
+  match core.handle_wire("{\"id\":1,\"call\":\"inbox.dismiss\",\"params\":{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}}") { _ => () }
+}
+
+fn dc_same(core : ClientCore, stations : Array[DeltaStation]) -> Unit {
+  let own = match core.inbox_record(OPS_WS, "u-alice") { Ok(h) => h.state; Err(e) => panic(e) }
+  for s in stations {
+    bp_must(s.state is Some(_) && dc_digest(s.state) == dc_digest(own), s.id + " holds what the core does: " + s.asked())
+    bp_must(!core.inbox_owed_to(OPS_WS + "/" + s.id), s.id + " is owed nothing")
+  }
+  bp_must(core.inbox_carries.slots.out_count() == 0 && core.inbox_carries.slots.turns().length() == 0, "no place left out")
+}
+
+fn dc_clear(stations : Array[DeltaStation]) -> Unit {
+  for s in stations {
+    s.seen.clear()
+    s.up = 0
+    s.down = 0
+  }
+}
+
+fn dc_dismissed(key : String, at : Int64) -> InboxState {
+  let s = inbox_empty()
+  s.dismissed.set(key, InboxDismissed::{ at, deleted: false })
+  s
+}
+
+test "inbox delta: a digest is the same words on the core and the station" {
+  // (the station's inbox_state_test.pion holds the same state to the same digest)
+  let s = ib_state("{\"v\":1,\"dismissed\":{\"fail:中文@1\":{\"at\":5,\"deleted\":true},\"a\\\"b\":{\"at\":1}},\"snoozed\":{\"chat:st/1\":{\"until\":9000,\"at\":7,\"wakeSeq\":3}},\"kept\":{\"\u{FF5E}\":{\"at\":8,\"dots\":[[\"devA\",2,8,4]],\"assignedDots\":[[\"devA\",2]]},\"\u{1F30A}\":{\"at\":3,\"seq\":2}},\"keptCtx\":{\"devB\":9}}")
+  bp_must(dc_digest(Some(s)) == "e89973bcb4512c41fc694836e91b3674", "digest: " + dc_digest(Some(s)))
+}
+
+test "inbox delta: a change goes to each station as what moved alone, its own event asks nothing, and all hold the same" {
+  let rt = effect::Runtime::new()
+  let long = ib_long_kept("a1a1a1a1a1a1a1a1", 1)
+  // (room for what is written here: a full state lets go of its oldest)
+  for key in long.kept.keys().copy() { if long.kept.length() > 240 { long.kept.remove(key) } }
+  let stations : Array[DeltaStation] = []
+  for i in 0..<19 { stations.push(DeltaStation::new("st" + (i + 1).to_string(), state=Some(long))) }
+  let core = dc_core(rt, stations)
+  for s in stations { core.inbox_carry(OPS_WS + "/" + s.id, unread=true, over=true) }
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+  // (the first says it whole; once held here, the rest say its digest alone)
+  let mut whole = 0
+  for s in stations { if s.down > 10000 { whole += 1 } }
+  bp_must(whole <= 3, "read whole of " + whole.to_string())
+  dc_clear(stations)
+  dc_dismiss(core, "fail:" + OPS_WS + "/st1/s1@1")
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+  let mut bytes = 0
+  for s in stations {
+    bp_must(s.asked() == "PATCH", s.id + " is asked once: " + s.asked())
+    bytes += s.up + s.down
+  }
+  bp_must(bytes < 19 * 1024, "over the links: " + bytes.to_string())
+  // (another device's write there: taken from the event, carried to the others)
+  dc_clear(stations)
+  stations[4].keep(dc_dismissed("fail:other@1", 900000L))
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+  bp_must(core.inbox_state_shown(OPS_WS).dismissed.contains("fail:other@1"), "taken in")
+  bp_must(stations[4].asked() == "" && stations[5].asked() == "PATCH", "read nowhere: " + stations[4].asked() + "/" + stations[5].asked())
+  // (its stream opened again: read as its digest alone)
+  dc_clear(stations)
+  core.inbox_carry(OPS_WS + "/st3", unread=true, over=true)
+  dc_settle(rt, core, stations)
+  bp_must(stations[2].asked() == "GET" && stations[2].down < 100, "a digest: " + stations[2].down.to_string())
+  dc_same(core, stations)
+}
+
+test "inbox delta: changes made while one is out go once after it" {
+  let rt = effect::Runtime::new()
+  let st = DeltaStation::new("st1", state=Some(dc_dismissed("a", 1L)))
+  let core = dc_core(rt, [st])
+  core.inbox_carry(OPS_WS + "/st1")
+  dc_settle(rt, core, [st])
+  dc_clear([st])
+  for i in 0..<5 {
+    dc_dismiss(core, "fail:x@" + i.to_string())
+    let _ = rt.run_ready()
+  }
+  bp_must(st.asked() == "PATCH", "one out: " + st.asked())
+  bp_must(core.inbox_owed_to(OPS_WS + "/st1"), "owed the rest")
+  dc_settle(rt, core, [st])
+  bp_must(st.asked() == "PATCH PATCH", "the rest at once: " + st.asked())
+  dc_same(core, [st])
+}
+
+test "inbox delta: a state moved there meanwhile is answered 409 with it, both sides' changes kept" {
+  let rt = effect::Runtime::new()
+  let st = DeltaStation::new("st1", state=Some(dc_dismissed("a", 1L)))
+  let core = dc_core(rt, [st])
+  core.inbox_carry(OPS_WS + "/st1")
+  dc_settle(rt, core, [st])
+  dc_clear([st])
+  // (another device writes, its event not heard yet)
+  st.keep(dc_dismissed("theirs", 5L))
+  let late = st.told.copy()
+  st.told.clear()
+  dc_dismiss(core, "fail:mine@1")
+  dc_settle(rt, core, [st])
+  bp_must(st.asked() == "PATCH PATCH", "made again of what it holds: " + st.asked())
+  dc_same(core, [st])
+  bp_must(core.inbox_state_shown(OPS_WS).dismissed.contains("theirs") && core.inbox_state_shown(OPS_WS).dismissed.contains("fail:mine@1"), "both kept")
+  // (the older event heard last undoes nothing)
+  st.told.push(late[0])
+  dc_settle(rt, core, [st])
+  dc_same(core, [st])
+  // (another device made the same change first: nothing to write)
+  dc_clear([st])
+  let told = st.told.length()
+  st.keep(dc_dismissed("fail:both@1", 1000000L))
+  st.told.clear()
+  dc_dismiss(core, "fail:both@1")
+  dc_settle(rt, core, [st])
+  bp_must(st.asked() == "PATCH" && st.told.length() == told, "said so: " + st.asked())
+  dc_same(core, [st])
+}
+
+test "inbox delta: a station from before is read and written whole, one that goes back to it or moves up is followed" {
+  let rt = effect::Runtime::new()
+  let old = DeltaStation::new("st1", old=true, state=Some(dc_dismissed("a", 1L)))
+  let new = DeltaStation::new("st2")
+  let core = dc_core(rt, [old, new])
+  core.inbox_carry(OPS_WS + "/st1")
+  core.inbox_carry(OPS_WS + "/st2")
+  dc_settle(rt, core, [old, new])
+  dc_same(core, [old, new])
+  dc_clear([old, new])
+  dc_dismiss(core, "fail:x@1")
+  dc_settle(rt, core, [old, new])
+  dc_same(core, [old, new])
+  bp_must(old.asked().starts_with("GET PUT") && !old.asked().contains("PATCH") && new.asked() == "PATCH", "each its own way: " + old.asked() + "/" + new.asked())
+  // (the one that knew digests now runs a version from before: refused 400, read, written whole)
+  let back = DeltaStation::new("st2", old=true, state=new.state)
+  core.attach_station_transport(OPS_WS + "/st2", back.transport(), workspace=OPS_WS)
+  dc_dismiss(core, "fail:x@2")
+  dc_settle(rt, core, [old, back])
+  dc_same(core, [old, back])
+  bp_must(back.asked().starts_with("PATCH GET PUT"), "gone back: " + back.asked())
+}
+
+test "inbox delta: a stream opened again takes the place of a carry never answered, and whole states go a few at a time" {
+  let rt = effect::Runtime::new()
+  let stations : Array[DeltaStation] = []
+  for i in 0..<8 { stations.push(DeltaStation::new("st" + (i + 1).to_string(), old=true)) }
+  let core = dc_core(rt, stations)
+  dc_dismiss(core, "fail:x@1")
+  let _ = rt.run_ready()
+  let mut out = 0
+  for s in stations { out += s.seen.length() }
+  bp_must(out == 3, "a few at a time: " + out.to_string())
+  // (the first never answers; its stream opens again)
+  stations[0].held.clear()
+  core.inbox_carry(OPS_WS + "/st1", unread=true, over=true)
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+}
+
+test "inbox delta: a whole state gives way to what the person asked, for a while at most; a change of a few bytes goes" {
+  let rt = effect::Runtime::new()
+  let old = DeltaStation::new("st1", old=true)
+  let new = DeltaStation::new("st2")
+  let stations = [old, new]
+  let core = dc_core(rt, stations)
+  dc_dismiss(core, "fail:x@1")
+  dc_settle(rt, core, stations)
+  dc_clear(stations)
+  let none = base_codec::json_obj([])
+  core.begin_call_doing(70L, "session.stop", none)
+  dc_dismiss(core, "fail:x@2")
+  dc_settle(rt, core, stations)
+  bp_must(old.asked() == "" && new.asked() == "PATCH", "gives way: " + old.asked() + " / " + new.asked())
+  // (two on their way: the last answered lets it go)
+  core.begin_call_doing(71L, "session.stop", none)
+  core.finish_call_doing(protocol::CoreEvent::Ok(70L, none, None))
+  dc_settle(rt, core, stations)
+  bp_must(old.asked() == "", "one is on its way still: " + old.asked())
+  core.finish_call_doing(protocol::CoreEvent::Ok(71L, none, None))
+  dc_settle(rt, core, stations)
+  // (its event says no digest, so it is read once more after the write)
+  bp_must(old.asked().starts_with("GET PUT"), "goes on: " + old.asked())
+  dc_same(core, stations)
+  // (one never answered holds it back INBOX_YIELD_MS, the read and the write after it alike)
+  dc_clear(stations)
+  core.begin_call_doing(72L, "session.stop", none)
+  dc_dismiss(core, "fail:x@3")
+  rt.advance(INBOX_YIELD_MS - 1)
+  dc_settle(rt, core, stations)
+  bp_must(old.asked() == "", "not yet: " + old.asked())
+  rt.advance(1)
+  dc_settle(rt, core, stations)
+  bp_must(old.asked().starts_with("GET PUT"), "no longer: " + old.asked())
+  // (its event's own read gives way too, till that call ends)
+  core.finish_call_doing(protocol::CoreEvent::Ok(72L, none, None))
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+}
+
+test "inbox delta: a whole state gives way to whatever a person waits on, shown under way or not, and to nothing the core reads by itself" {
+  let rt = effect::Runtime::new()
+  let old = DeltaStation::new("st1", old=true)
+  let new = DeltaStation::new("st2")
+  let stations = [old, new]
+  let core = dc_core(rt, stations)
+  dc_dismiss(core, "fail:x@0")
+  dc_settle(rt, core, stations)
+  let none = base_codec::json_obj([])
+  let mut n = 0
+  let moved = fn() -> Unit {
+    n += 1
+    dc_clear(stations)
+    dc_dismiss(core, "fail:x@" + n.to_string())
+    dc_settle(rt, core, stations)
+    bp_must(new.asked() == "PATCH", "a change of a few bytes goes: " + new.asked())
+  }
+  let held = fn(what : String, end : () -> Unit) -> Unit {
+    moved()
+    bp_must(old.asked() == "", what + " gives way: " + old.asked())
+    end()
+    dc_settle(rt, core, stations)
+    bp_must(old.asked().starts_with("GET PUT") && !core.person_waits(), what + " ended, goes on: " + old.asked())
+    dc_same(core, stations)
+  }
+  // (one shown at once by its own engine, one `doing` says nothing of; answered, then let go of unanswered)
+  let mut id = 80L
+  for name in ["profile.put", "connect.hubAdmin", "newChat.create"] {
+    id += 1L
+    let at = id
+    core.begin_call_doing(at, name, none)
+    held(name, fn() { core.finish_call_doing(protocol::CoreEvent::Ok(at, none, None)) })
+    core.begin_call_doing(at, name, none)
+    held(name + " cancelled", fn() { let _ = core.cancel_call_doing(at) })
+  }
+  let read = core.status_begin(OPS_WS + "/st2", "GET", "/files")
+  held("a page's read", fn() { core.status_end(read, 0L) })
+  // (what waits on another device, and the core's own reading)
+  core.begin_call_doing(98L, "session.warm", none)
+  let own = core.status_begin(OPS_WS + "/st2", "GET", "/usage", asked=false)
+  moved()
+  bp_must(old.asked().starts_with("GET PUT"), "held back by nothing: " + old.asked())
+  core.status_end(own, 0L)
+}
+
+test "inbox delta: a chat's change on its way from the outbox is waited on till its station answers" {
+  for status in [200, 403] {
+    let rt = effect::Runtime::new()
+    let (core, _sim, st, station) = b6e1a_cc_rig(rt, "inbox-yields-" + status.to_string())
+    let _ = core.set_db_account_sub("s1")
+    core.inbox_carries.yielding.clear()
+    bp_must(!core.person_waits(), "nothing asked")
+    let _ = b6e1a_cc_wire(core, "{\"id\":2,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"pinned\":true}}")
+    let _ = rt.run_ready()
+    bp_must(st.count("PUT", "/sessions/k1/pin") == 1 && core.person_waits(), "on its way")
+    let went = [false]
+    core.inbox_carries.yielding.push(fn() { went[0] = true })
+    core.inbox_carry_resume()
+    bp_must(!went[0], "not yet")
+    st.answer("PUT", "/sessions/k1/pin", status, "{}")
+    let _ = rt.run_ready()
+    bp_must(went[0] && !core.person_waits(), "goes on once answered " + status.to_string())
+  }
+}

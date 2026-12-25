@@ -9,24 +9,44 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "locate"
+import "station_common"
 import "station_jobs"
 import "station_store"
 import "station_sys"
 
-// (Windows' real paths have `\` between their names, station_sys::realpath's both)
 fn del_within(path : String, root : String) -> Bool {
-  path == root || path.starts_with(root + "/") || (station_sys::os_name() == "win32" && path.starts_with(root + "\\"))
+  del_within_for(station_sys::os_name() == "win32", path, root)
+}
+
+fn del_within_for(windows : Bool, path : String, root : String) -> Bool {
+  let p = if windows { station_common::ascii_lower(path.replace("\\", "/")) } else { path }
+  let r = if windows { station_common::ascii_lower(root.replace("\\", "/")) } else { root }
+  let prefix = if r == "/" || (windows && r.ends_with("/")) { r } else { r + "/" }
+  p == r || p.starts_with(prefix)
 }
 
 fn del_dirname(path : String) -> String {
-  let mut end = path.length()
-  while end > 1 && path.code_unit_at(end - 1) == 47 { end -= 1 }
-  let trimmed = path.slice(0, end)
-  let mut slash = -1
-  for i in 0..<trimmed.length() {
-    if trimmed.code_unit_at(i) == 47 { slash = i }
-  }
-  if slash <= 0 { "/" } else { trimmed.slice(0, slash) }
+  del_dirname_for(station_sys::os_name() == "win32", path)
+}
+
+fn del_split_path(windows : Bool, path : String) -> (String, String) {
+  let p = if windows { path.replace("\\", "/") } else { path }
+  let drive = windows && p.length() >= 3 && p.code_unit_at(1) == 58 && p.code_unit_at(2) == 47
+  let root_len = if drive { 3 } else { 1 }
+  let mut end = p.length()
+  while end > root_len && p.code_unit_at(end - 1) == 47 { end -= 1 }
+  let mut start = end
+  while start > 0 && p.code_unit_at(start - 1) != 47 { start -= 1 }
+  let parent = if start > root_len { p.slice(0, start - 1) } else if drive { p.slice(0, 3) } else { "/" }
+  (parent, p.slice(start, end))
+}
+
+fn del_dirname_for(windows : Bool, path : String) -> String {
+  del_split_path(windows, path).0
+}
+
+fn del_basename_for(windows : Bool, path : String) -> String {
+  del_split_path(windows, path).1
 }
 
 fn session_room_under_data(data : String, ws : String) -> Option[String] {
@@ -344,7 +364,7 @@ fn pack_session_history_in(
     return Ok(0)
   }
   let real_data = station_sys::realpath(data).unwrap_or(data)
-  let located = match host_upkeep::session_history_files(db, data, key, true) {
+  let located = match host_upkeep::session_history_files(db, data, key, true, t=t) {
     Ok(xs) if xs.length() > 0 => {
       let plain : Array[String] = []
       for p in xs {
@@ -360,6 +380,7 @@ fn pack_session_history_in(
       }
       Ok(plain)
     }
+    _ if host_runtime::cancelled(t) => return Ok(0)
     _ => pack_session_history_paths(db, data, key)
   }
   let paths = located?
@@ -552,14 +573,16 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
         }
         None => ()
       }
-    } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx") && kept_sid_valid(sid) {
-      // (a transcript the station keeps, in the runtime's one shared place: lifecycle.ts `deleteSession`; fx's note of
+    } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx" || srt == "vibe") && kept_sid_valid(sid) {
+      // (a transcript the station keeps, in the runtime's one shared place: lifecycle.ts `deleteSession`; fx/vibe's note of
       // the instructions its session was given beside it)
       let base = real_data + "/transcripts/" + srt + "/" + sid
       remove_if_inside_data(None, base + ".jsonl", real_data, false)
       remove_if_inside_data(None, base + ".jsonl.zst", real_data, false)
-      if srt == "fx" {
+      if srt == "fx" || srt == "vibe" {
         remove_if_inside_data(None, base + ".instructions", real_data, false)
+      }
+      if srt == "fx" {
         // (what fx keeps of the session itself, its whole conversation, in the profile's FX_HOME: fx.ts `fxForget`)
         for home in profile_homes_in_data(real_data) {
           remove_if_inside_data(None, station_drivers::fx_session_store(home, sid, "/"), real_data, true)
@@ -607,7 +630,7 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
       let room_paths = [room]
       let raw_room = del_dirname(self.ws)
       if raw_room != room { room_paths.push(raw_room) }
-      let rm_root = if room.starts_with(real_data + "/") { real_data } else { self.data }
+      let rm_root = if del_within(room, real_data) { real_data } else { self.data }
       host_upkeep::remove_room_worktrees(self.data, room_paths)
       if host_upkeep::remove_tree_under_root(rm_root, room).is_err() {
         return Err("failed to remove session room " + room)
@@ -652,12 +675,10 @@ fn finish_delete_session_done(owner : TurnOwner, op_id : Int64, key : String, re
   }
 }
 
-fn bind_session_replay(db : sql_db::Db, box : host_runtime::Mailbox[Request]) -> Result[() -> Unit, String] {
-  host_upkeep::bind_cloud_replay(db, fn(item : station_store::CloudReplay) -> Bool {
-    if !box.try_send(Request::ReplayDeletion(item)) { return false }
-    wake()
-    true
-  })
+// The backups' deletions to replay, handed to the sessions actor in `replays` and taken as its requests
+// (`take_actor_request`), each with a wake.
+fn bind_session_replay(db : sql_db::Db, replays : host_runtime::BoundedChan[station_store::CloudReplay]) -> Result[() -> Unit, String] {
+  host_upkeep::bind_cloud_replay(db, replays, wake=1L)
 }
 
 fn replay_current(db : sql_db::Db, item : station_store::CloudReplay) -> Bool {
@@ -667,13 +688,13 @@ fn replay_current(db : sql_db::Db, item : station_store::CloudReplay) -> Bool {
 fn replay_session_at(w : Option[World], now : Int64, db : sql_db::Db, jobs : station_jobs::JobManager,
   owner : TurnOwner, item : station_store::CloudReplay, connects : Option[host_connects::ConnectsHandle],
   passwords : Option[host_passwords::PasswordsService], copies : Option[host_upkeep::CopiesHandle],
-  devices : Option[host_devices::DevicesService]) -> Unit {
+  devices : Option[host_devices::DevicesService], remoting : Option[Remoting] = None) -> Unit {
   let waiter = CloseWaiter::Replay(item, w)
   if !replay_current(db, item) {
     waiter.answer(said(409, "The session or backup settings changed. Retry backup replay."))
     return
   }
-  if let Some(r) = delete_session_deferred_at(w, now, db, jobs, owner, item.key, connects, passwords, copies, waiter, devices=devices) {
+  if let Some(r) = delete_session_deferred_at(w, now, db, jobs, owner, item.key, connects, passwords, copies, waiter, devices=devices, remoting=remoting) {
     waiter.answer(r)
   }
 }
@@ -740,13 +761,23 @@ fn start_delete_local_session_at(
   }
   // (its plugin asks withdrawn with their cards first, as an archive's are: none left holding the quotas for a day)
   match host_plugins::withdraw_asks(db,owner.data,key,now) { Ok(settled) => plugin_asks_settled(owner.box,settled); Err(_) => () }
+  enroll_withdraw_session(db, owner.box, key, now)
+  folder_proposals_withdraw_session(db, owner.box, key, now)
+  sched_proposals_withdraw_session(db, owner.box, key, now)
+  let _ = label_share_withdraw_session(db, owner.box, key, now)
   let tails : Array[base_codec::Json] = []
   let result = match (removed_of(db,key), delete_session_db_and_plan_at(now,db,jobs,owner,key,retention=retention, replay=replay, prepared=prepared, tails=Some(tails), wake_cloud=wake_cloud, may_delete_extra=may_delete_extra)) {
     (gone,Ok(cleanup)) => {
       owner.notices.clear(key)
+      owner.notices.forget_calls(key)
+      link_dropped(owner,key,now)
+      background_forgotten(owner, key)
+      forget_session_retries(owner, key)
       match w { Some(world) => end_archived_site_signins(world,db,owner,key); None => () }
       if let Some(browser) = connects { browser.archive_browser(key) }
-      release_archived_passwords(passwords,key,now)
+      let _ = owner.device_tunnels.close(key, None)
+      if let Some(rem) = remoting { rem.archived(key, db=Some(db)) }
+      release_archived_passwords(passwords,key,now,db=Some(db))
       if let Some(d) = devices { d.notify_session_archived(key, workspace=orig_ws) }
       tell_removed(copies,db,key,gone,if tails.length() > 0 { tails[0] } else { base_codec::json_null() })
       tell_removed_events(owner,db,key,gone)
@@ -777,7 +808,7 @@ fn delete_session_deferred_at(
   if let Some(c) = copies {
     if !c.deletions_open() { return Some(delete_during_shutdown()) }
   }
-  cancel_waiting(owner, key)
+  abandon_waiting(owner, key)
   if let Some(uc) = owner.cmft.counter {
     if !uc.is_dead() && !owner.rooms.has_usage_wait(key) && session_has_exclusive_transcripts(db, key) {
       let gen = uc.changed_seq(key)
@@ -981,7 +1012,7 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
       }
     }
     else if shared_state(t,owner.data,key,home,false)? { return Err(shared_changed()) }
-    Ok(())
+    written_steers_forget(t,key)
   }
   host_upkeep::cloud_deleting_begin(anchor)
   let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
@@ -1000,6 +1031,8 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
+  written_unhold(owner, key)
+  enqueue_usage_maintenance()
   for f in transfers { removed_attachments.set(f.from,true) }
   if wake_cloud { host_upkeep::wake_cloud_deletes() }
 
@@ -1112,9 +1145,7 @@ fn clean_legacy_external_uploads(db : sql_db::Db, data : String, key : String, w
     }
     let real_file = match station_sys::realpath(raw_path) { Some(r) => r; None => continue }
     if !del_within(real_file, real_uploads) || real_file == real_uploads { continue }
-    let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-    let parts = real_file.split(sep)
-    let base = parts[parts.length() - 1]
+    let base = del_basename_for(station_sys::os_name() == "win32", real_file)
     if !is_station_upload_name(base) { continue }
     if workspace_attachment_referenced(db, data, real_ws, real_file, key) { continue }
     if host_upkeep::is_git_tracked_or_unsafe(real_ws, real_file) { continue }

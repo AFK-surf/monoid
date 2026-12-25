@@ -1,15 +1,17 @@
 # Working on pion/rules (for agents)
 
 - Keep the lock and vault rules pure. Native and wasm32 use the same Pion packages without `World`.
-  The pairing code follows `client/core-ts/src/pair.ts` and uses the crypto dependency pinned in `pion.lock`.
+  The pairing code (`packages/pair/AGENTS.md`) uses the crypto dependency pinned in `pion.lock`.
 - `packages/usage_summary` shares the pure usage rollup between Station and Client Core. Pass calendar functions in from the caller.
+- `packages/account_rules` (only `base_codec`, zero `World`/IO, not in `wasm_entry`) splits account/quota logic as follows: **Shared** (`stuck_reason`, `is_native_connect`, `credits_usable`/`overage_credits_json`, `scope_owned_by_model`, `window_reset_ms`, `window_effective_used_pct`, `quota_windows_used_max`, `quota_windows_within_limit`, `quota_exhausted`, `quota_refill_at`, `quota_left_percent`, `quota_fresh_or_reset`, `profile_runs_rank`, `profile_list_fit`, `profile_list_refill`, `local_usable_accounts`, `profile_check_fresh`; callers pass `quota_of` and `team_refuses`); **Station-only** (`ProfileQuota` parsing, `urgency`/pace weights, `room_to_move`, cooldown backoff, and `pick_profile` in `pion/station-main/packages/station_drivers/src/accounts.pion`; `agy_scope_for_model` in `pion/station-main/packages/station_drivers/src/accounts_scoped.pion`; live concurrency/lease/circuit failover in `pion/station-host/host_sessions/src/failover.pion`); **Client Core-only** (`quota_for` and UI formatting in `pion/client-core/packages/present/src/choose_models.pion`; reachability and dismissal persistence in `pion/client-core/packages/sync/src/cc_switch_station.pion`).
 - Rebuild and commit the Wasm module and its runtime with `bash pion/rules/build.sh` when the rules change.
   Node preloads the compiled module at startup through `shared/rules-runtime.ts`. Workers pass a compiled module to
   `initWasm`. Keep file access and random calls out of Worker module evaluation. Instantiate only on first use.
 - `wasm_entry`'s `rules_sha256_hex_into` writes directly into the freshly allocated, unshared linear-memory buffer of `Bytes::new(64).to_string()`; never pass a shared or immortal `String` to it.
 - String ordering in `roster`, `chain`, and `supersedes` matches MoonBit's `String::compare` (UTF-16 length first, then UTF-16 code units); canonical JSON key ordering matches JS `Array.prototype.sort()` (lexicographical UTF-16 code units). Lone surrogates are preserved via WTF-8 in `form::Json`.
 - Run `sh pion/rules/scripts/prove-lean.sh` from the repository root on x86-64 Linux with Bash, Python 3, Git,
-  curl, GNU coreutils, tar, zstd and a C toolchain. It uses the station's pinned Pion compiler. To prepare just
+  curl, GNU coreutils, tar, zstd and a C toolchain. It uses the client core's pinned Pion compiler
+  (`pion/app/TOOLCHAIN`), since it extracts and links the Views package with what Views depends on. To prepare just
   the upstream Lean dependencies, run `bash pion/rules/scripts/prepare-lean.sh`. Keep the same absolute
   `RULES_LEAN_CACHE` for both commands. The default is `.deps` under `proofs/`. The Lean toolchain, Lake manifest
   and preparation script determine the cache key. Keep local proofs and extracted modules out of this cache.
@@ -25,11 +27,10 @@
   first diagnostic within that theorem. Broken imports, syntax errors and timeouts must fail the check.
 - No package calls `debug_assert`, which `pionc test --release` leaves out whole (`pion/client-core/scripts/check-structure.mjs` refuses it here too): tests check with a `panic` of the file's own (`<package>_must`), and `pion-ui.yml` runs them as `--release` builds alone.
 
-- While the Hermes and web clients use `client/core-ts/src/rules-frozen.js`, keep all rule results identical.
-  `pion/rules/test/paired.mjs` freezes rule semantics against `client/core-ts/src/rules-frozen.js` until Phase 2B deletes `client/core-ts/`.
-  Compare every export and every fork world with that client as well as the independent TypeScript models.
-  Keep the frozen JS comparison in tests only. Run the parity and handle GC suites together.
-- Unlike `rules-frozen.js`, the Wasm runtime refuses any entry, body or record nested past 128 levels with
+- `pion/rules/test/parity.test.mjs` calls every export of the Wasm and holds each fork world to the independent
+  TypeScript models (`station/test/`), counting each export's calls so none goes unchecked. Run the parity and
+  handle GC suites together.
+- Unlike the TypeScript core's frozen rules that came before it, the Wasm runtime refuses any entry, body or record nested past 128 levels with
   `nesting too deep`, so hostile input cannot exhaust the Wasm stack. Count from the value itself, never the
   transport arrays around it, so every export accepts the same entries; Wasm's own 160 is only a stack guard.
 - Cloud releases every temporary workspace lock state synchronously. Never release a state still used by a station.
@@ -67,6 +68,10 @@
   naming the root genesis cancels it. An undecided cycle cancels nothing. Require every station to serve `rootout`.
   The root log retains authority. Once out, carry nothing for its person. Real admits then bind them like any member.
   Follow the bound person's latest effective open, off and settings, falling back to the root log.
+- `succeed {from, successor}` (moved and linear geneses) counts only from a log its person's effective admit names
+  as owner now, not retired, while rooted and not off. It is a leaf: never in force nor another statement's `prev`
+  (its own is a statement in force or none), so readers that know no `succeed` read the rest the same.
+  `moved_return_ok` checks it; a keeper then pins the linear chain and never the moved genesis again.
 - The per-workspace tag is SHA-256 of `stillfail-person-recovery-ws/1:<sub>:<ws>`. Pin one immutable recovery key
   per tag (64 tags maximum). Verify `stillfail-person-recovery-pub/1` over canonical `{v:1,sub,t,genesis,pub}`.
   Both logs must pin the same key. Check `stillfail-person-succeed/1` over `{v:1,sub,t,root,genesis}`

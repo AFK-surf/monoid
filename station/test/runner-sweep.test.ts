@@ -4,12 +4,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RUNNER_LEFT_MS, liveRunner, runnersDir, sweepRunners, type RunnerInfo } from "../src/agents/runner.ts";
+import { RUNNER_LEFT_MS, liveRunner, runnerBinary, runnersDir, startRunner, sweepRunners, type RunnerInfo } from "../src/agents/runner.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { tempDir } from "./temp-dir.ts";
 
@@ -121,4 +121,153 @@ test("sweepRunners removes only its own derived S_IFSOCK short socket and never 
     rmSync(ownLiveSock, { force: true });
     rmSync(otherDataSock, { force: true });
   }
+});
+
+test("sweepRunners aborts when a runner is replaced between liveness check and unlink", async () => {
+  const data = tempDir(join(tmpdir(), "rs-race-"));
+  const dir = runnersDir(data);
+  mkdirSync(dir, { recursive: true });
+  const now = wall.now();
+  const id = "claude-race-1";
+  for (const ext of ["out", "err", "sock"]) writeFileSync(join(dir, `${id}.${ext}`), "old");
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify(info(id, deadPid(), now - 60_000)));
+
+  const gone = await sweepRunners(data, now, undefined, undefined, {
+    beforeRemove: (sweepingId) => {
+      if (sweepingId !== id) return;
+      // Simulate a new runner binding its socket and publishing fresh metadata before the sweep unlinks.
+      writeFileSync(join(dir, `${id}.out`), "fresh");
+      writeFileSync(join(dir, `${id}.sock`), "fresh");
+      writeFileSync(join(dir, `${id}.json`), JSON.stringify(info(id, process.pid, now)));
+    },
+  });
+
+  assert.deepEqual(gone, []);
+  assert.equal(existsSync(join(dir, `${id}.json`)), true);
+  assert.equal(readFileSync(join(dir, `${id}.out`), "utf8"), "fresh");
+  assert.equal(readFileSync(join(dir, `${id}.sock`), "utf8"), "fresh");
+});
+
+test("sweepRunners skips runners reported as owned", async () => {
+  const data = tempDir(join(tmpdir(), "rs-owned-"));
+  const dir = runnersDir(data);
+  mkdirSync(dir, { recursive: true });
+  const now = wall.now();
+  const oldAt = (now - RUNNER_LEFT_MS - 1000) / 1000;
+
+  for (const ext of ["out", "err", "sock"]) writeFileSync(join(dir, `claude-owned-1.${ext}`), "x");
+  writeFileSync(join(dir, "claude-owned-1.json"), JSON.stringify(info("claude-owned-1", deadPid(), now - 60_000)));
+  writeFileSync(join(dir, "claude-owned-2.out"), "x");
+  utimesSync(join(dir, "claude-owned-2.out"), oldAt, oldAt);
+  writeFileSync(join(dir, "claude-owned-2.json.tmp"), "{");
+  utimesSync(join(dir, "claude-owned-2.json.tmp"), oldAt, oldAt);
+
+  for (const ext of ["out", "sock"]) writeFileSync(join(dir, `claude-unowned-1.${ext}`), "x");
+  writeFileSync(join(dir, "claude-unowned-1.json"), JSON.stringify(info("claude-unowned-1", deadPid(), now - 60_000)));
+
+  const owned = new Set(["claude-owned-1", "claude-owned-2"]);
+  const gone = await sweepRunners(data, now, undefined, undefined, { owned: (id) => owned.has(id) });
+
+  assert.deepEqual(gone, ["claude-unowned-1"]);
+  assert.equal(existsSync(join(dir, "claude-owned-1.json")), true);
+  assert.equal(existsSync(join(dir, "claude-owned-1.sock")), true);
+  assert.equal(existsSync(join(dir, "claude-owned-2.out")), true);
+  assert.equal(existsSync(join(dir, "claude-owned-2.json.tmp")), true);
+  assert.equal(existsSync(join(dir, "claude-unowned-1.json")), false);
+});
+
+test("startRunner waits for an in-flight sweep of the same runner id before spawning", { skip: runnerBinary() === null && "no stillfail-runner built" }, async () => {
+  const data = tempDir(join(tmpdir(), "rs-sync-"));
+  const dir = runnersDir(data);
+  mkdirSync(dir, { recursive: true });
+  const now = wall.now();
+  const id = "claude-sync-1";
+  for (const ext of ["out", "err", "sock"]) writeFileSync(join(dir, `${id}.${ext}`), "old");
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify(info(id, deadPid(), now - 60_000)));
+
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let wantedChecked = false;
+  let filesGoneWhenWanted = false;
+
+  const sweep = sweepRunners(data, now, undefined, undefined, {
+    duringRemove: async (sweepingId) => {
+      if (sweepingId !== id) return;
+      entered.resolve();
+      await release.promise;
+    },
+  });
+  await entered.promise;
+
+  // Start races with the in-flight sweep for the same (dir, id).
+  const start = startRunner(data, id, process.execPath, ["-e", ""], { ...process.env }, data, undefined, dir, () => {
+    wantedChecked = true;
+    filesGoneWhenWanted = !existsSync(join(dir, `${id}.json`)) && !existsSync(join(dir, `${id}.sock`));
+    return false;
+  });
+  await Promise.resolve();
+  assert.equal(wantedChecked, false, "startRunner waits until the in-flight sweep finishes");
+
+  // A second sweep while startRunner is queued must skip the same id.
+  assert.deepEqual(await sweepRunners(data, now), []);
+
+  release.resolve();
+  assert.deepEqual(await sweep, [id]);
+  await assert.rejects(start, /not started: the station's agents were let go/);
+  assert.equal(wantedChecked, true);
+  assert.equal(filesGoneWhenWanted, true, "dead files are removed before startRunner proceeds");
+});
+
+test("startRunner waits while sweepRunners terminates a live orphan of the same runner id", { skip: runnerBinary() === null && "no stillfail-runner built" }, async () => {
+  const data = tempDir(join(tmpdir(), "rs-orphan-lock-"));
+  const dir = runnersDir(data);
+  mkdirSync(dir, { recursive: true });
+  const now = wall.now();
+  const id = "claude-orphan-lock-1";
+  for (const ext of ["out", "err", "sock"]) writeFileSync(join(dir, `${id}.${ext}`), "old");
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify(info(id, process.pid, now)));
+
+  // 1. Metadata replaced before the sweep lock aborts without calling orphan().
+  let orphanCalls = 0;
+  const skipped = await sweepRunners(data, now, async () => {
+    orphanCalls += 1;
+    return true;
+  }, undefined, {
+    beforeRemove: (sweepingId) => {
+      if (sweepingId !== id) return;
+      writeFileSync(join(dir, `${id}.json`), JSON.stringify(info(id, process.pid, now + 1000)));
+    },
+  });
+  assert.deepEqual(skipped, []);
+  assert.equal(orphanCalls, 0, "replaced live runner must not be passed to orphan()");
+
+  // 2. Concurrent startRunner waits while orphan() holds the per-runner sweep lock.
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify(info(id, process.pid, now)));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let orphanDone = false;
+  let orphanDoneWhenWanted = false;
+  let filesGoneWhenWanted = false;
+
+  const sweep = sweepRunners(data, now, async () => {
+    entered.resolve();
+    await release.promise;
+    orphanDone = true;
+    return true;
+  });
+  await entered.promise;
+
+  const start = startRunner(data, id, process.execPath, ["-e", ""], { ...process.env }, data, undefined, dir, () => {
+    orphanDoneWhenWanted = orphanDone;
+    filesGoneWhenWanted = !existsSync(join(dir, `${id}.json`)) && !existsSync(join(dir, `${id}.sock`));
+    return false;
+  });
+  await Promise.resolve();
+  assert.equal(orphanDoneWhenWanted, false, "startRunner waits while orphan termination is in flight");
+
+  release.resolve();
+  assert.deepEqual(await sweep, [id]);
+  await assert.rejects(start, /not started: the station's agents were let go/);
+  assert.equal(orphanDoneWhenWanted, true, "orphan termination finished before startRunner proceeded");
+  assert.equal(filesGoneWhenWanted, true, "orphan files removed before startRunner proceeded");
 });

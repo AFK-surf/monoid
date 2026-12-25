@@ -1,0 +1,138 @@
+import "base_codec"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+test "parse_pool_config validates logins[], login/logins mutual exclusion, and profile_ops" {
+  // login + logins together rejected with exact message
+  let both = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"login\":{\"id\":\"a\",\"action\":\"run\",\"runtime\":\"claude\"},\"logins\":[{\"id\":\"b\",\"action\":\"run\",\"runtime\":\"codex\"}]}")
+  match both { Err(e) => debug_assert(e == "give login or logins, not both", "wrong err: " + e); Ok(_) => panic("both login and logins should fail") }
+
+  // duplicate id in logins rejected
+  let dup = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"logins\":[{\"id\":\"x\",\"action\":\"run\",\"runtime\":\"claude\"},{\"id\":\"x\",\"action\":\"cancel\"}]}")
+  debug_assert(dup is Err(_), "duplicate id in logins rejected")
+
+  // 9 items in logins rejected (> POOL_LOGIN_DIRECTIVES_MOST = 8)
+  let mut nine = "["
+  for i in 0..<9 {
+    if i > 0 { nine = nine + "," }
+    nine = nine + "{\"id\":\"l_" + i.to_string() + "\",\"action\":\"run\",\"runtime\":\"claude\"}"
+  }
+  nine = nine + "]"
+  let too_many = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"logins\":" + nine + "}")
+  debug_assert(too_many is Err(_), "9 logins rejected")
+
+  // valid logins[] accepted
+  let ok_logins = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"logins\":[{\"id\":\"l1\",\"action\":\"run\",\"runtime\":\"claude\"},{\"id\":\"l2\",\"action\":\"cancel\"}]}")
+  debug_assert(ok_logins is Ok(_), "valid logins[] accepted")
+
+  // profile_ops rejected on non-pool role
+  let non_pool_ops = parse_pool_config("{\"revision\":1,\"role\":\"none\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"New\"}]}")
+  debug_assert(non_pool_ops is Err(_), "profile_ops rejected off pool role")
+
+  // profile_ops requires name, labels or enabled, and trimmed name non-empty
+  let empty_op = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\"}]}")
+  debug_assert(empty_op is Err(_), "empty profile_op rejected")
+  let blank_name = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"   \"}]}")
+  debug_assert(blank_name is Err(_), "blank trimmed name rejected")
+
+  // valid profile_ops trimmed and accepted
+  let ok_ops = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"  Trimmed  \",\"enabled\":false}]}")
+  match ok_ops {
+    Ok(cfg) => {
+      let ops = pool_array(cfg, "profile_ops")
+      debug_assert(ops.length() == 1 && jstr(ops[0], "name") == "Trimmed" && jget(ops[0], "enabled") is Bool(false), "trimmed op")
+    }
+    Err(e) => panic("valid profile_ops failed: " + e)
+  }
+}
+
+test "record_applied_profile_ops only updates self.pool and queue after write_pool succeeds" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/pool-ops-persist-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(root), "temp root")
+  let sh = sp_sharing(root)
+  let q = ShareEventQueue::new()
+  sh.lending.events = Some(q)
+  let cfg = match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[]}") { Ok(c) => c; Err(e) => panic(e) }
+  match sh.put_pool_config(None, cfg) { Ok(_) => (); Err(e) => panic(e) }
+
+  // Block pool.json write by replacing pool.json with a non-empty directory
+  let pool_path = root + "/share/pool.json"
+  let _ = (station_jobs::sys_fs().remove_file)(pool_path)
+  debug_assert(station_sys::mkdir_p(pool_path + "/blocker"), "block pool.json")
+  sh.record_applied_profile_ops(None, ["op_fail_write"])
+  debug_assert(!pool_applied_ops_of(sh.pool).contains("op_fail_write"), "self.pool unchanged on write failure")
+  debug_assert(!q.applied_profile_ops().contains("op_fail_write"), "queue unchanged on write failure")
+  let st_fail = sh.pool_state(None)
+  debug_assert(!base_codec::json_stringify(jget(st_fail, "applied_profile_ops")).contains("op_fail_write"), "state omits unpersisted op")
+
+  // Unblock and retry -> persisted to pool.json, self.pool, queue, and state
+  let _ = (station_jobs::sys_fs().remove_dir_all)(pool_path)
+  sh.record_applied_profile_ops(None, ["op_fail_write"])
+  debug_assert(pool_applied_ops_of(sh.pool).contains("op_fail_write"), "self.pool updated once persisted")
+  debug_assert(q.applied_profile_ops().contains("op_fail_write"), "queue updated once persisted")
+  let st_ok = sh.pool_state(None)
+  debug_assert(base_codec::json_stringify(jget(st_ok, "applied_profile_ops")).contains("op_fail_write"), "state reports persisted op")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool labels: station null leaves labels alone and profile null is invalid" {
+  let prefix = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],"
+  let station = fn(value : String) -> String { prefix + "\"station_labels\":" + value + "}" }
+  let profile = fn(value : String) -> String { prefix + "\"profile_ops\":[{\"id\":\"op1\",\"profile_id\":\"p1\",\"labels\":" + value + "}]}" }
+  let many : Array[(String, base_codec::Json)] = []
+  for i in 0..<65 { many.push((i.to_string(), base_codec::json_str("x"))) }
+  for bad in ["[]", "{\"\":\"x\"}", "{\"vip\":true}", base_codec::json_stringify(base_codec::json_obj(many))] {
+    debug_assert(parse_pool_config(station(bad)).is_err() && parse_pool_config(profile(bad)).is_err(), "invalid labels")
+  }
+  debug_assert(parse_pool_config(station("null")).is_ok() && parse_pool_config(profile("null")).is_err(), "null")
+  debug_assert(parse_pool_config(profile("{}")).is_ok() && parse_pool_config(station("{}")).is_ok(), "clear")
+}
+
+test "pool labels: state reads config.json and only a saved edit advances the revision" (w : World) {
+  station_sys::set_world(w)
+  let (root, _, sh) = spc_setup("pool-labels")
+  let path = root + "/config.json"
+  let rest = "{\"taints\":[],\"egressGroup\":\"edge\",\"taskCpuSlots\":2,\"maxSessions\":3,\"hasScreen\":true}"
+  let profiles = "[{\"id\":\"p1\",\"runtime\":\"claude\",\"labels\":{\"old\":\"yes\"}},{\"id\":\"p2\",\"machine\":true},{\"id\":\"p3\",\"share\":{\"borrowed\":true}}]"
+  debug_assert(station_sys::write_file_atomic(path, ("{\"scheduling\":" + rest + ",\"profiles\":" + profiles + "}").to_bytes()), "config")
+  let put = fn(rev : Int, role : String, extra : String) -> base_codec::Json {
+    let cfg = sp_config("{\"revision\":" + rev.to_string() + ",\"role\":\"" + role + "\",\"leases\":[],\"trusted_hosts\":[]" + extra + "}")
+    match sh.put_pool_config(Some(w), cfg) { Ok(state) => state; Err(e) => panic(e) }
+  }
+  let initial = sh.pool_state(None)
+  debug_assert(jtrue(initial, "station_labels_supported") && base_codec::json_get(initial, "station_labels").is_none() && base_codec::json_get(initial, "profile_labels_supported").is_none(), "no labels")
+  let set = ",\"station_labels\":{\"pool\":\"pool-a\"}"
+  let state = put(1, "consumer", set)
+  debug_assert(jtrue(state, "station_labels_supported") && jstr(jget(state, "station_labels"), "pool") == "pool-a" && !jtrue(state, "profile_labels_supported"), "consumer")
+  debug_assert(jstr(jget(sh.plane.host_scheduling(), "labels"), "pool") == "pool-a", "describe updated")
+  let ops = ",\"profile_ops\":[{\"id\":\"a\",\"profile_id\":\"p1\",\"labels\":{\"vip\":\"true\"}},{\"id\":\"b\",\"profile_id\":\"p2\",\"labels\":{\"vip\":\"true\"}},{\"id\":\"c\",\"profile_id\":\"p3\",\"labels\":{\"vip\":\"true\"}}]"
+  let pool = put(2, "pool", ops + ",\"station_labels\":null")
+  debug_assert(jtrue(pool, "profile_labels_supported") && jstr(jget(pool, "station_labels"), "pool") == "pool-a", "pool")
+  let disk = config_profiles_disk(root)
+  debug_assert(base_codec::json_stringify(jget(disk[0], "labels")) == "{\"vip\":\"true\"}" && jget(disk[1], "labels") is Null && jget(disk[2], "labels") is Null, "replace owned only")
+  let accounts = pool_array(sh.pool_state(None), "accounts")
+  debug_assert(accounts.length() == 2, "owned accounts")
+  for a in accounts {
+    debug_assert((jstr(jget(a, "labels"), "vip") == "true") == (jstr(a, "profile_id") == "p1"), "state labels")
+  }
+  debug_assert(base_codec::json_get(load_pool(None, root), "station_labels").is_none(), "no labels in pool.json")
+  let clear = ",\"station_labels\":{}"
+  let stale = put(1, "pool", clear)
+  debug_assert(jstr(jget(stale, "station_labels"), "pool") == "pool-a", "stale revision ignored")
+  let cleared = put(3, "pool", clear + ",\"profile_ops\":[{\"id\":\"d\",\"profile_id\":\"p1\",\"labels\":{}}]")
+  debug_assert(base_codec::json_get(cleared, "station_labels").is_none() && base_codec::json_get(config_profiles_disk(root)[0], "labels").is_none(), "cleared keys")
+  debug_assert(base_codec::json_stringify(sh.plane.host_scheduling()) == rest, "other settings kept")
+  debug_assert(station_sys::write_file_atomic(path, "{}".to_bytes()), "empty config")
+  let _ = put(4, "pool", set)
+  let _ = put(5, "pool", clear)
+  debug_assert(base_codec::json_get(read_json_disk(path).unwrap_or(base_codec::json_null()), "scheduling").is_none(), "no empty scheduling")
+  debug_assert(station_sys::write_file_atomic(path, "{\"scheduling\":{\"labels\":{\"vip\":true}}}".to_bytes()), "invalid station labels on disk")
+  debug_assert(base_codec::json_get(sh.pool_state(None), "station_labels").is_none(), "omit invalid station labels")
+  debug_assert(station_sys::write_file_atomic(path, "[]".to_bytes()), "invalid config")
+  let failed = sh.put_pool_config(Some(w), sp_config("{\"revision\":6,\"role\":\"pool\",\"leases\":[],\"trusted_hosts\":[],\"station_labels\":{}}"))
+  match failed { Err(e) => debug_assert(e == POOL_NOT_KEPT, e); Ok(_) => panic("unwritten revision") }
+  debug_assert(base_codec::json_stringify(jget(load_pool(None, root), "revision")) == "5", "prior revision stands")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

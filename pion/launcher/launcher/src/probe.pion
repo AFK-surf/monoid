@@ -1,0 +1,24 @@
+// A replacement may have a new engine. Keep the serving station, signal pipe
+// and relayStatus request in the poll set while the capability check runs.
+// In particular, EOF can precede exit. Wait for SIGCHLD in that case.
+struct VersionCheck {
+  id : Int
+  mut fd : Int
+  path : String
+  meta : String
+  mut started : Int64
+  mut deadline : Int64
+  mut output : String
+}
+
+fn idle_check() -> VersionCheck {
+  VersionCheck::{
+    id : 0,
+    fd : -1,
+    path : "",
+    meta : "",
+    started : 0L,
+    deadline : never,
+    output : ""
+  }
+}

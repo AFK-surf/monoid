@@ -12,7 +12,7 @@ import { delimiter, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BRIDGE, DshDriver, classifyFailure, dshSetup } from "../src/agents/dsh.ts";
-import { dshRoute, profileEnv, profileRuntimes } from "../src/agents/profiles.ts";
+import { dshRoute, profileEnv, profileRuntimes, thinksAdaptively } from "../src/agents/profiles.ts";
 import type { AgentSession, OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
 import { learn } from "../src/accounts/catalog.ts";
@@ -129,7 +129,7 @@ describe("the DeepSeek Harness driver", { concurrency: true }, () => {
     assert.deepEqual(byId["llm-pi-ai"].config.providers.stillfail, {
       displayName: "OpenCode Go", api: "openai-completions", baseURL: "https://opencode.ai/zen/go/v1", apiKeyEnv: "STILLFAIL_DSH_KEY",
       models: [{ id: "m1", reasoningEfforts: { off: null, max: "max" } }], headers: { "x-opencode-session": `stillfail-${o.route}` }, reasoning: "max",
-      compat: { supportsDeveloperRole: false },
+      compat: { supportsDeveloperRole: false, supportsStore: false },
       retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
     });
     assert.deepEqual(byId["agent-default-model"].config, { provider: "stillfail", model: "m1" });
@@ -197,6 +197,14 @@ describe("the DeepSeek Harness driver", { concurrency: true }, () => {
     assert.equal(classifyFailure("UNKNOWN", 'turn failed: 401: {"message":"Upstream request failed: Invalid credential"}'), "auth");
     assert.equal(classifyFailure("MISSING_CREDENTIAL", "the route's key resolves to nothing"), "auth");
     assert.equal(classifyFailure("QUOTA", "insufficient balance"), "rate_limit");
+    assert.equal(classifyFailure("AUTH", '403: {"code":"policy_violation","message":"The request was blocked by a safety policy.","type":"policy_error","param":"messages","request_id":"req-1"}'), "denied");
+    assert.equal(classifyFailure("AUTH", "403: Workspace is not authorized in this region."), "refused");
+    assert.equal(classifyFailure("AUTH", "403: <html><title>Attention Required! | Cloudflare</title>"), "blocked");
+    assert.equal(classifyFailure("AUTH", "403: OAuth token does not meet scope requirement"), "auth");
+    assert.equal(classifyFailure("AUTH", "403: invalid api key"), "auth");
+    assert.equal(classifyFailure("AUTH", "401: Unauthorized"), "auth");
+    assert.equal(classifyFailure("MISSING_CREDENTIAL", "403 missing key"), "auth");
+    assert.equal(classifyFailure("AUTH", "request_id: 4030"), "auth");
     // FB-17: pi-ai's own words when the provider gave none; a provider's own under the same code.
     assert.equal(classifyFailure("CONTEXT_WINDOW_EXCEEDED", 'pi-ai detected context overflow for model "openai/claude-opus-5-5"'), "context");
     assert.equal(classifyFailure("CONTEXT_WINDOW_EXCEEDED", "400 upstream said no"), "context");
@@ -393,11 +401,17 @@ describe("what a profile runs DeepSeek Harness on", () => {
     const byId = Object.fromEntries(setup.patch.map((p) => [p.id, p]));
     assert.deepEqual(byId["llm-deepseek"].config, {
       apiKeyEnv: "DEEPSEEK_API_KEY",
-      models: [{ id: "deepseek-v4-pro" }],
       reasoningEffort: "high",
       retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
     });
+    assert.equal(byId["llm-deepseek"].config.models, undefined, "keeps dsh built-in catalog and official /models listing");
+    assert.deepEqual(byId["agent-default-model"].config, { provider: "deepseek-official", model: "deepseek-v4-pro" });
     assert.deepEqual([setup.provider, setup.model, setup.effort], ["deepseek-official", "deepseek-v4-pro", "high"]);
+
+    const flash = dshSetup(dshRoute(deepseek), "deepseek-flash", undefined, "", "/h", "r", "http://127.0.0.1:1/mcp");
+    const flashById = Object.fromEntries(flash.patch.map((p) => [p.id, p]));
+    assert.equal(flashById["llm-deepseek"].config.models, undefined, "deepseek-flash retains dsh built-in image input modality");
+    assert.deepEqual(flashById["agent-default-model"].config, { provider: "deepseek-official", model: "deepseek-flash" });
 
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "moonshotai", key: "k" })), { kind: "pi", name: "Kimi", api: "openai-completions", baseURL: "https://api.moonshot.ai/v1" });
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "minimax", key: "k" })), { kind: "pi", name: "MiniMax", api: "anthropic-messages", baseURL: "https://api.minimax.io/anthropic" });
@@ -419,13 +433,27 @@ describe("what a profile runs DeepSeek Harness on", () => {
     assert.deepEqual(profileRuntimes(profile({ kind: "anthropic-api", key: "k" }, { runtime: "claude" })), ["claude", "dsh", "pi", "mar"]);
   });
 
-  test("instructions go as system, not developer, on an OpenAI protocol anywhere but OpenAI's own API", () => {
+  test("instructions go as system and store is omitted on an OpenAI protocol anywhere but OpenAI's own API", () => {
     // FB-7: a gateway behind a custom provider refused the "developer" role pi-ai gives a reasoning model's instructions.
-    const compat = (access: Record<string, unknown>) =>
-      dshSetup(dshRoute(profile(access)), "m", "high", "", "/h", "r", "http://127.0.0.1:1/mcp").patch.find((p) => p.id === "llm-pi-ai").config.providers.stillfail.compat;
-    assert.deepEqual(compat({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "chat_completions" }), { supportsDeveloperRole: false });
+    // Google Gemini's OpenAI-compatible endpoint also rejects `store: false` with HTTP 400.
+    const compat = (access: Record<string, unknown>, model = "m") =>
+      dshSetup(dshRoute(profile(access)), model, "high", "", "/h", "r", "http://127.0.0.1:1/mcp").patch.find((p) => p.id === "llm-pi-ai").config.providers.stillfail.compat;
+    assert.deepEqual(compat({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "chat_completions" }), { supportsDeveloperRole: false, supportsStore: false });
+    assert.deepEqual(compat({ kind: "api-provider", provider: "google", key: "k" }), { supportsDeveloperRole: false, supportsStore: false });
     assert.equal(compat({ kind: "api-provider", provider: "openai", key: "k" }), undefined, "OpenAI's own takes it");
     assert.equal(compat({ kind: "api-provider", provider: "minimax", key: "k" }), undefined, "Anthropic's protocol has no such role");
+    // Kimi's K3 family has its reasoning given back even where a step had none.
+    assert.deepEqual(compat({ kind: "api-provider", provider: "moonshotai", key: "k" }, "k3.1-pro"), { supportsDeveloperRole: false, supportsStore: false, requiresReasoningContentOnAssistantMessages: true, thinkingFormat: "openai", supportsReasoningEffort: true });
+    // FB-269: a Claude that thinks adaptively refuses pi-ai's `thinking.type: "enabled"` with HTTP 400.
+    assert.deepEqual(compat({ kind: "anthropic-api", key: "k" }, "claude-fable-5-2"), { forceAdaptiveThinking: true });
+    assert.equal(compat({ kind: "anthropic-api", key: "k" }, "claude-opus-4-5"), undefined, "one that takes a budget");
+  });
+
+  test("a Claude thinks adaptively from 4.6 on, however a gateway writes it", () => {
+    for (const model of ["claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-5", "claude-opus-4-6", "claude-opus-4-7-20260401", "anthropic/claude-opus-5.6", "us.anthropic.claude-opus-4.8-v1:0", "Claude-Opus-5-6[1m]", "claude-opus-10"])
+      assert.ok(thinksAdaptively(model), model);
+    for (const model of ["claude-opus-4-5", "claude-haiku-4-5-20251001", "claude-opus-4-20250514", "claude-sonnet-4", "claude-3-7-sonnet-20250219", "claude-", "claude-opus", "claude-opus-", "MiniMax-M2", "gpt-5"])
+      assert.ok(!thinksAdaptively(model), model);
   });
 
   test("a model dsh is started on declares image input when it reads images, and nothing when it does not", () => {

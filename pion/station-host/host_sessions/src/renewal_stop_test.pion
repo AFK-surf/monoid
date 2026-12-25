@@ -1,0 +1,420 @@
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+// A login's renewal and the station's stop (renewal_stop.pion), against a provider whose refresh tokens are good once:
+// whatever the stop cuts, the login kept must be the one the provider takes next. One test a moment, each over the
+// Claude, Mistral Vibe and Kimi logins; Codex's, which its app-server renews, after them.
+
+struct RsvProvider {
+  lfd : Int
+  url : String
+  // The one refresh token it takes ("rt-<n>"), how often it was asked, and what holds each answer.
+  live : AtomicInt
+  posts : AtomicInt
+  asked : Channel[Unit]
+  go : Channel[Unit]
+}
+
+fn RsvProvider::open(w : World) -> RsvProvider {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  RsvProvider::{ lfd, url: "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string(), live: AtomicInt::new(1), posts: AtomicInt::new(0), asked: Channel::new(4), go: Channel::new(4) }
+}
+
+fn RsvProvider::serve(self : RsvProvider, w : World) -> Unit {
+  while true {
+    let peer = tcp_accept(w, self.lfd)
+    debug_assert(peer >= 0, "accept")
+    let raw = tt_read_http_req(w, peer)
+    let over = raw.starts_with("GET /over ")
+    let (status, body) = if raw.starts_with("POST ") {
+      let _ = self.posts.fetch_add(1)
+      let n = self.live.load()
+      if raw.contains("rt-" + n.to_string()) {
+        self.live.store(n + 1)
+        let _ = self.asked.send(())
+        let _ = self.go.recv()
+        let next = (n + 1).to_string()
+        ("200 OK", "{\"access_token\":\"at-" + next + "\",\"refresh_token\":\"rt-" + next + "\",\"expires_in\":60}")
+      } else { ("400 Bad Request", "{\"error\":\"invalid_grant\"}") }
+    } else { ("200 OK", "{\"token_endpoint\":\"" + self.url + "/token\"}") }
+    let _ = tcp_write(w, peer, "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+    tcp_close(w, peer)
+    if over { return }
+  }
+}
+
+fn RsvProvider::over(self : RsvProvider, w : World) -> Unit {
+  debug_assert(host_connects::http_request_cancel(w, host_runtime::CancelToken::new(), "GET", self.url + "/over", [], "", 10000).is_ok(), "the provider ends")
+}
+
+let RSV_KINDS : ImmArray[String] = ["claude", "vibe", "kimi"]
+
+fn rsv_vibe_file(dir : String) -> String { dir + "/vibe/home/oidc_tokens.json" }
+
+// A login of `kind` in `dir` that is due, its refresh token "rt-1".
+fn rsv_login(w : World, kind : String, dir : String, url : String) -> Unit {
+  let wrote = match kind {
+    "claude" => station_sys::write_file_atomic(dir + "/.credentials.json", "{\"claudeAiOauth\":{\"accessToken\":\"at-1\",\"refreshToken\":\"rt-1\",\"expiresAt\":1}}".to_bytes(), 384)
+    "vibe" => {
+      let tokens = "{\"version\":1,\"issuer\":\"" + url + "\",\"client_id\":\"cid\",\"access_token\":\"at-1\",\"refresh_token\":\"rt-1\",\"expires_at\":1}"
+      let file = base_codec::json_obj([("version", base_codec::json_int(1)), ("entries", base_codec::json_obj([("cli-oidc:v1:tokens", base_codec::json_str(tokens))]))])
+      station_sys::mkdir_p(dir + "/vibe/home") && station_sys::write_file_atomic(rsv_vibe_file(dir), base_codec::json_stringify(file).to_bytes(), 384)
+    }
+    _ => write_kimi(dir, KimiLogin::{ access: "at-1", refresh: "rt-1", expires_at: 1L, life_ms: 900000L, device_id: "dev-1", auth_base: None }).is_ok()
+  }
+  debug_assert(wrote, kind + ": its login written")
+}
+
+// It renewed as the station does it: whether it says it went well.
+fn rsv_renew(w : World, kind : String, dir : String, p : RsvProvider, stop : host_runtime::CancelToken, leaving : RenewalStop) -> Bool {
+  match kind {
+    "claude" => claude_oauth_token_detailed(w, stop, p.url + "/token", dir, false, "", "2.1.0", data=dir, leaving~).is_ok()
+    "vibe" => vibe_oauth_renew(w, stop, dir, dir, leaving~) == ""
+    // (an hour on each time, so what the last one gave is due)
+    _ => renew_kimi_profile_core(dir, p.url, clock_now_ms(w) + p.live.load().to_int64() * 3600000L, kimi_renewal_http_fn(w, stop, dir, "", leaving~)) is Ok(true)
+  }
+}
+
+fn rsv_kept(w : World, kind : String, dir : String) -> String {
+  match kind {
+    "claude" => match claude_creds_read(w, host_runtime::CancelToken::new(), dir, false) { Ok(c) => field(prop(c.data, "claudeAiOauth"), "refreshToken"); Err(e) => panic(e) }
+    "vibe" => match vibe_read_oidc_tokens(w, rsv_vibe_file(dir)) { Some(t) => field(t, "refresh_token"); None => panic("no Vibe login") }
+    _ => match read_kimi(dir) { Some(l) => l.refresh; None => panic("no Kimi login") }
+  }
+}
+
+fn rsv_stop(leaving : RenewalStop, stop : host_runtime::CancelToken) -> Unit {
+  leaving.begin(clock_monotonic_us())
+  host_runtime::cancel(stop)
+}
+
+// A renewal of `kind` stopped by `during`, once the provider took its token: kept all the same, and good for the next
+// process to renew again.
+fn rsv_stopped(w : World, kind : String, during : (RsvProvider, String, () -> Unit) -> Unit) -> Unit {
+  let dir = rl_temp_dir("renewal-stop-" + kind)
+  let p = RsvProvider::open(w)
+  rsv_login(w, kind, dir, p.url)
+  let (stop, leaving) = (host_runtime::CancelToken::new(), RenewalStop::new())
+  let said : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { p.serve(w) })
+    spawn(s, fn() -> Unit { let _ = said.send(rsv_renew(w, kind, dir, p, stop, leaving)) })
+    let _ = p.asked.recv()
+    during(p, dir, fn() -> Unit { rsv_stop(leaving, stop) })
+    let went = said.recv() == Some(true)
+    let kept = rsv_kept(w, kind, dir)
+    // (the next process: nothing of this one's stop)
+    let _ = p.go.send(())
+    let again = rsv_renew(w, kind, dir, p, host_runtime::CancelToken::new(), RenewalStop::new())
+    let posts = p.posts.load()
+    p.over(w)
+    debug_assert(went && kept == "rt-2", kind + ": the answer is kept: " + kept)
+    debug_assert(again && rsv_kept(w, kind, dir) == "rt-3" && posts == 2, kind + ": and renews again after the restart")
+  })
+  tcp_close(w, p.lfd)
+  rl_rm_tree(dir)
+}
+
+test "renewal at a stop: one whose request is out is kept, and renews again after the restart" (w : World) {
+  station_sys::set_world(w)
+  for kind in RSV_KINDS {
+    rsv_stopped(w, kind, fn(p : RsvProvider, _ : String, stops : () -> Unit) -> Unit { stops(); let _ = p.go.send(()) })
+  }
+}
+
+test "renewal at a stop: one stopped as its answer comes is kept" (w : World) {
+  station_sys::set_world(w)
+  for kind in RSV_KINDS {
+    rsv_stopped(w, kind, fn(p : RsvProvider, _ : String, stops : () -> Unit) -> Unit { let _ = p.go.send(()); stops() })
+  }
+}
+
+test "renewal at a stop: one whose answer waits for the lock on its login's file is kept" (w : World) {
+  station_sys::set_world(w)
+  // (Claude's locks are taken before its request, and held through it)
+  rsv_stopped(w, "vibe", fn(p : RsvProvider, dir : String, stops : () -> Unit) -> Unit {
+    let held = match station_sys::flock_try_nofollow(dir + "/vibe/home/.oidc_tokens.json.lock", true) { Acquired(fh) => fh; _ => panic("the lock is free") }
+    let _ = p.go.send(())
+    stops()
+    let _ = held.unlock()
+  })
+  rsv_stopped(w, "kimi", fn(p : RsvProvider, dir : String, stops : () -> Unit) -> Unit {
+    let held = kimi_home_lock_of(dir)
+    let _ = held.lock()
+    let _ = p.go.send(())
+    stops()
+    held.unlock()
+  })
+}
+
+test "renewal at a stop: none begins once the station's stop began" (w : World) {
+  station_sys::set_world(w)
+  for kind in RSV_KINDS {
+    let dir = rl_temp_dir("renewal-none-" + kind)
+    let p = RsvProvider::open(w)
+    rsv_login(w, kind, dir, p.url)
+    let leaving = RenewalStop::new()
+    leaving.begin(clock_monotonic_us())
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit { p.serve(w) })
+      // (a request that goes out all the same is answered at once, and counted)
+      let _ = p.go.send(())
+      // (what asked for it was not told to stop yet)
+      let went = rsv_renew(w, kind, dir, p, host_runtime::CancelToken::new(), leaving)
+      p.over(w)
+      debug_assert(p.posts.load() == 0, kind + ": a renewal's request went out after the stop began")
+      debug_assert(!went && rsv_kept(w, kind, dir) == "rt-1", kind + ": its login is as it was")
+    })
+    tcp_close(w, p.lfd)
+    rl_rm_tree(dir)
+  }
+}
+
+test "renewal at a stop: one not answered in time is given up" (w : World) {
+  station_sys::set_world(w)
+  for kind in RSV_KINDS {
+    let dir = rl_temp_dir("renewal-late-" + kind)
+    let p = RsvProvider::open(w)
+    rsv_login(w, kind, dir, p.url)
+    let leaving = RenewalStop::new()
+    let said : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit { p.serve(w) })
+      spawn(s, fn() -> Unit { let _ = said.send(rsv_renew(w, kind, dir, p, host_runtime::CancelToken::new(), leaving)) })
+      let _ = p.asked.recv()
+      // (a stop that began all its time ago)
+      leaving.begin(clock_monotonic_us() - RENEWAL_STOP_MOST_MS * 1000L)
+      debug_assert(said.recv_timeout(10000L) == Ok(Some(false)), kind + ": given up with no answer")
+      let _ = p.go.send(())
+      p.over(w)
+    })
+    tcp_close(w, p.lfd)
+    rl_rm_tree(dir)
+  }
+}
+
+// Whether `t` ends, never waited for longer than a test may take.
+fn rsv_ended(w : World, t : host_runtime::CancelToken) -> Bool {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, t)
+  match opened { Ok(r) => { let _ = r.wait(w, 10000); r.close(w) }; Err(e) => panic(e) }
+  host_runtime::cancelled(t)
+}
+
+test "renewal at a stop: its time is counted from the stop's beginning, and giving up is told once, for a request that went out" (w : World) {
+  let leaving = RenewalStop::new()
+  leaving.begin(1000000L)
+  leaving.begin(9000000L)
+  debug_assert(leaving.left_ms(1000000L) == 15000L && leaving.left_ms(15999000L) == 1L && leaving.left_ms(40000000L) == 0L, "15 s from its beginning")
+  for out in [true, false] {
+    let told : Mutex[Array[String]] = Mutex::new([])
+    let held = renewal_through(w, "vibe", host_runtime::CancelToken::new(), fn(r : Renewal) -> Bool {
+      if out { r.went_out() }
+      rsv_ended(w, r.token())
+    }, leaving~, given_up=fn(_ : World, runtime : String, waited : Int64) -> Unit {
+      debug_assert(waited >= 0L, "how long it waited")
+      told.with_lock(fn(t) { t.push(runtime) })
+    })
+    let said = told.with_lock(fn(t) { t.join(",") })
+    debug_assert(held, "given up once its time is over")
+    debug_assert(said == (if out { "vibe" } else { "" }), "told: " + said)
+  }
+}
+
+extern "C" fn open(path : Ptr, flags : Int) -> Int
+extern "C" fn write(fd : Int, buf : Ptr, n : Int64) -> Int64
+
+let RSV_RDWR : Int = 2
+
+// A Codex app-server whose login (`login`) its provider takes once (`server` has the one it takes). Asked to renew, it
+// says so on `asked`, and the answer comes with `go`: pipes this test holds open at both ends, so neither side waits to
+// open one, whichever of them is gone. With `asks_back`, it asks the station something of its own before it answers and
+// waits for the reply: whoever asked it then looks at its stop once more before it can read the answer.
+struct RsvCodex {
+  dir : String
+  script : String
+  asked : Int
+  go : Int
+}
+
+fn RsvCodex::make(tag : String, asks_back~ : Bool = false) -> RsvCodex {
+  let dir = rl_temp_dir("renewal-codex-" + tag)
+  for name in ["login", "server"] { debug_assert(station_sys::write_file_atomic(dir + "/" + name, "rt".to_bytes()), "written") }
+  let script =
+  "cd '" + dir + "' || exit 1\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"account/read\"'*)\n" +
+  "      if [ \"$(cat login)\" = \"$(cat server)\" ]; then\n" +
+  "        next=\"$(cat login)x\"; printf '%s' \"$next\" > server\n" +
+  "        echo asked > asked; read -r _ < go\n" +
+  (if asks_back { "        printf '{\"id\":900,\"method\":\"item/tool/call\",\"params\":{}}\\n'; IFS= read -r _\n" } else { "" }) +
+  "        printf '%s' \"$next\" > login\n" +
+  "        printf '{\"id\":%s,\"result\":{\"account\":{\"type\":\"chatgpt\"},\"requiresOpenaiAuth\":true}}\\n' \"$id\"\n" +
+  "      else printf '{\"id\":%s,\"error\":{\"code\":-32000,\"message\":\"refresh_token_reused\"}}\\n' \"$id\"; fi ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let fifo = fn(name : String) -> Int {
+    let path = dir + "/" + name
+    debug_assert(mkfifo(path.as_cstr(), 384) == 0, "mkfifo")
+    let fd = open(path.as_cstr(), RSV_RDWR)
+    debug_assert(fd >= 0, "open")
+    fd
+  }
+  RsvCodex::{ dir, script, asked: fifo("asked"), go: fifo("go") }
+}
+
+fn RsvCodex::was_asked(self : RsvCodex) -> Unit {
+  let buf = ptr_alloc(16L)
+  debug_assert(read(self.asked, buf, 16L) > 0L, "asked")
+  ptr_free(buf)
+}
+
+fn RsvCodex::answers(self : RsvCodex) -> Unit { debug_assert(write(self.go, "go\n".as_cstr(), 3L) == 3L, "go") }
+
+fn RsvCodex::said(self : RsvCodex, name : String) -> String {
+  match station_sys::read_file_strict(self.dir + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic(name) }
+}
+
+fn RsvCodex::over(self : RsvCodex) -> Unit {
+  let _ = close(self.asked)
+  let _ = close(self.go)
+  rl_rm_tree(self.dir)
+}
+
+fn RsvCodex::renew(self : RsvCodex, w : World, stop : host_runtime::CancelToken, leaving : RenewalStop) -> Bool {
+  let env : Map[String, String] = Map::new()
+  env.set("PATH", "/usr/bin:/bin")
+  codex_app_server_call(w, stop, ["/bin/sh", "-c", self.script], env, self.dir, "account/read", base_codec::json_obj([("refreshToken", base_codec::json_bool(true))]), leaving~).is_ok()
+}
+
+test "renewal at a stop: Codex's own, of an app-server started for it" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let c = RsvCodex::make("call", asks_back=true)
+  let (stop, leaving) = (host_runtime::CancelToken::new(), RenewalStop::new())
+  let said : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = said.send(c.renew(w, stop, leaving)) })
+    c.was_asked()
+    rsv_stop(leaving, stop)
+    c.answers()
+    debug_assert(said.recv() == Some(true) && c.said("login") == "rtx", "kept: " + c.said("login"))
+  })
+  debug_assert(!c.renew(w, host_runtime::CancelToken::new(), leaving) && c.said("server") == "rtx", "none begins after")
+  c.answers()
+  debug_assert(c.renew(w, host_runtime::CancelToken::new(), RenewalStop::new()) && c.said("login") == "rtxx", "and it renews again after the restart")
+  c.over()
+}
+
+// A chats' app-server let go for the station's stop while it renews its login, no turn left on it: the stop is told how
+// it ended at once, and it is ended only once it kept the login.
+fn rsv_let_go(w : World, c : RsvCodex, account : AccountRunner, run : () -> Unit) -> Unit {
+  debug_assert(account.renew.send(1), "asked to renew")
+  let (leave, stop, handed) = (account.leave, account.stop, account.handed)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      c.was_asked()
+      host_runtime::cancel(leave)
+      host_runtime::cancel(stop)
+      debug_assert(handed.recv() == Some(""), "the stop is told first")
+      c.answers()
+    })
+    run()
+  })
+  debug_assert(c.said("login") == "rtx" && c.said("server") == "rtx", "kept: " + c.said("login"))
+}
+
+fn rsv_account(id : String) -> (AccountRunner, CodexState) {
+  let made : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let account = AccountRunner::new(match made { Ok(m) => m; Err(e) => panic(e) }, host_runtime::CancelToken::new(), Channel::new(2), id=id)
+  let sessions : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let sessions = match sessions { Ok(m) => m; Err(e) => panic(e) }
+  (account, CodexState::{ profile: "plus", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() })
+}
+
+// (on a thread of its own, as an app-server's loop runs)
+test "renewal at a stop: Codex's own, of the chats' app-server under a runner" (w : World) {
+  station_sys::set_world(w)
+  scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { rsv_under_runner(w) }) })
+}
+
+fn rsv_under_runner(w : World) -> Unit {
+  let c = RsvCodex::make("runner")
+  let r = match clk_runner(w, "codex-renews", agent=["/bin/sh", "-c", c.script]) { Some(r) => r; None => { c.over(); return } }
+  let (account, state) = rsv_account(r.id)
+  rsv_let_go(w, c, account, fn() -> Unit {
+    let link = match runner_link(w, r.ready.socket, r.ready.runner, account.stop) { Ok(l) => l; Err(e) => panic(e) }
+    let (_, left) = codex_hosted(w, account, state, None, link, CodexRun::on(link, [], false), r.runners)
+    debug_assert(!left && !r.alive(), "ended after")
+  })
+  r.over()
+  c.over()
+}
+
+test "renewal at a stop: Codex's own, of the chats' app-server with no runner" (w : World) {
+  station_sys::set_world(w)
+  scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { rsv_under_none(w) }) })
+}
+
+fn rsv_under_none(w : World) -> Unit {
+  if station_sys::os_name() == "win32" { return }
+  let c = RsvCodex::make("child")
+  let (account, state) = rsv_account("")
+  let (turn, _, _) = cx_make_turn(c.dir, "k", "t-1", "", "{}", rdl_prompt_json("hi"), false, state.sessions)
+  let spec = station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Codex,
+    program: "/bin/sh",
+    args: ["-c", c.script],
+    env: [("PATH", "/usr/bin:/bin")],
+    cwd: c.dir,
+    bridge_script: None,
+    opening_meta_json: None,
+    mcp_config_json: None,
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+    no_local_tools: false,
+    codex_turn_tier: None,
+  }
+  rsv_let_go(w, c, account, fn() -> Unit { let _ = codex_actor(w, account, spec, state, turn) })
+  let ended = rdl_drain_requests(state.sessions)
+  let mut n = 0
+  for q in ended { match q { Ended(_, "t-1", _, _) => n = n + 1; _ => () } }
+  debug_assert(n == 1, "its turn ended once")
+  c.over()
+}
+
+test "renewal at a stop: the chats' app-server is asked for none once the station's stop began" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let c = RsvCodex::make("none")
+  let r = match clk_runner(w, "codex-none", agent=["/bin/sh", "-c", c.script]) { Some(r) => r; None => { c.over(); return } }
+  let (account, state) = rsv_account(r.id)
+  let leaving = RenewalStop::new()
+  leaving.begin(clock_monotonic_us())
+  debug_assert(account.renew.send(1), "asked to renew")
+  let said : Channel[String] = Channel::new(1)
+  let (sessions, leave, stop) = (state.sessions, account.leave, account.stop)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match sessions.recv_timeout(10000L) { Ok(Some(Renewed("plus", why))) => { let _ = said.send(why); break }; Ok(Some(_)) => (); _ => { let _ = said.send("nothing"); break } }
+      }
+      host_runtime::cancel(leave)
+      host_runtime::cancel(stop)
+    })
+    let link = match runner_link(w, r.ready.socket, r.ready.runner, account.stop) { Ok(l) => l; Err(e) => panic(e) }
+    let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, [], false), r.runners, leaving~)
+  })
+  debug_assert(said.recv() == Some("the station is stopping") && c.said("server") == "rt", "not asked")
+  r.over()
+  c.over()
+}

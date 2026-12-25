@@ -8,22 +8,23 @@ import "station_store"
 let CAS_BUSY : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
 
 fn cas_enter(id : String) -> Bool {
-  let held = CAS_BUSY.lock()
-  let free = !held.contains(id)
-  if free { held.set(id,true) }
-  CAS_BUSY.unlock()
+  let free = CAS_BUSY.with_lock(fn(held) {
+    let free = !held.contains(id)
+    if free { held.set(id,true) }
+    free
+  })
   free
 }
 
 fn cas_leave(id : String) -> Unit {
-  let held = CAS_BUSY.lock()
-  let _ = held.remove(id)
-  CAS_BUSY.unlock()
+  CAS_BUSY.with_lock(fn(held) {
+    let _ = held.remove(id)
+  })
 }
 
 fn cas_live_roots(client : station_replica::S3Client, key : Bytes, ws : String, origin : String) -> Result[Map[String,Bool],String] {
   let base = station_replica::s3_known_base(client.target.prefix,key,ws,origin)
-  let level = S3Level::{ client:client,key:key,base:base,stop:host_runtime::CancelToken::new() }
+  let level = S3Level::{ client:client,key:key,base:base,stop:host_runtime::CancelToken::new(),sink:None }
   let known = match list_s3(client,base) { Ok(v) => v; Err(e) => return Err(e.why) }
   if known.capped { return Err("incomplete Live listing") }
   let roots : Map[String,Bool] = Map::new()
@@ -43,9 +44,11 @@ fn cas_live_roots(client : station_replica::S3Client, key : Bytes, ws : String, 
 }
 
 /// Live only supplies candidates. The archive queue takes a fresh snapshot of both sets of roots.
-fn queue_cas_keys(level : S3Level, data : String, head : station_replica::Head, keys : Array[String], now : Int64) -> Result[Unit,String] {
+fn queue_cas_keys(level : S3Level, data : String, head : station_replica::Head, keys : Array[String], now : Int64,
+  wake : () -> Unit = fn() -> Unit { wake_cloud_deletes() }) -> Result[Unit,String] {
   if keys.length() == 0 { return Ok(()) }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(v) => v; Err(e) => return Err(e.message) }
+  let mut queued = false
   let result = fn() -> Result[Unit,String] {
     let mut at = 0
     while at < keys.length() {
@@ -55,13 +58,15 @@ fn queue_cas_keys(level : S3Level, data : String, head : station_replica::Head, 
         at = at + 1
       }
       match station_store::cloud_delete_queue_enqueue_one(db,level.client.target.id,head.workspace,head.origin,"","", "", "", "",base_codec::json_stringify(base_codec::json_arr(page)),now) {
-        Ok(_) => ()
+        Ok(_) => queued = true
         Err(e) => return Err(e.message)
       }
     }
     Ok(())
   }()
   db.close()
+  // (what is queued, even a page before a failure, is the deletion workers' to take, not the next upkeep round's)
+  if queued { wake() }
   result
 }
 

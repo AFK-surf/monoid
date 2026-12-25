@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS cloud_archives (
 );
 CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);
 CREATE INDEX IF NOT EXISTS cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cloud_archive_objects (
   target_id TEXT NOT NULL,
   key TEXT NOT NULL,
@@ -238,14 +239,18 @@ export function cloudConversation(db: DatabaseSync, anchor: string): CloudConver
     WHERE session IN (SELECT value FROM json_each(?1)) ORDER BY thread LIMIT ${CLOUD_THREADS_MOST + 1}`, keys).map((r) => Number(r.thread));
   const ids = JSON.stringify(threads);
   const maxN: Record<string, [number, number]> = {};
-  for (const t of threads) maxN[String(t)] = [0, 0];
-  for (const r of all(db, "SELECT thread, MAX(n) AS n FROM entries WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", ids)) {
-    maxN[String(r.thread)]![0] = Number(r.n ?? 0);
+  // Drive both index seeks from the bounded thread list, including threads with no history.
+  let evictedThreads = 0;
+  if (threads.length > 0) {
+    for (const r of all(db, `SELECT CAST(j.value AS INTEGER) AS thread,
+        (SELECT MAX(n) FROM entries WHERE thread = CAST(j.value AS INTEGER)) AS en,
+        (SELECT MAX(n) FROM letters WHERE thread = CAST(j.value AS INTEGER)) AS ln,
+        (t.cloud_evicted_at IS NOT NULL) AS ev
+      FROM json_each(?1) j LEFT JOIN threads t ON t.id = CAST(j.value AS INTEGER)`, ids)) {
+      maxN[String(r.thread)] = [Number(r.en ?? 0), Number(r.ln ?? 0)];
+      evictedThreads += Number(r.ev);
+    }
   }
-  for (const r of all(db, "SELECT thread, MAX(n) AS n FROM letters WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", ids)) {
-    maxN[String(r.thread)]![1] = Number(r.n ?? 0);
-  }
-  const evictedThreads = Number(one(db, "SELECT COUNT(*) AS c FROM threads WHERE id IN (SELECT value FROM json_each(?1)) AND cloud_evicted_at IS NOT NULL", ids)?.c ?? 0);
   const evictedMembers = members.filter((m) => m.evictedAt !== null).length;
   const evicted = evictedThreads > 0 || evictedMembers > 0;
   const wholly = evicted && evictedThreads === threads.length && evictedMembers === members.length;
@@ -259,14 +264,16 @@ export function cloudConversation(db: DatabaseSync, anchor: string): CloudConver
     if (members.some((m) => m.archivedAt === null)) return "not archived";
     if (members.some((m) => m.running)) return "running";
     if (new Set(members.map((m) => m.ws)).size > 1) return "several workspaces";
-    // A thread another conversation's session is (or was) in is not this conversation's alone to put away.
-    if (one(db, `SELECT 1 FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1))
-      AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1`, ids, keys) !== undefined) return "shared thread";
-    if (one(db, "SELECT 1 FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", ids) !== undefined) return "card waiting";
-    if (one(db, "SELECT 1 FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", ids) !== undefined) return "card waiting";
-    if (one(db, `SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE session IN (SELECT value FROM json_each(?1))
-      AND delivered_at IS NULL LIMIT 1`, keys) !== undefined) return "undelivered";
-    return null;
+    // A workspace this station left (`retired:<id>`) has no fence to seal into (S3Fence takes workspaces alone).
+    if (members.some((m) => m.ws !== null && m.ws.startsWith("retired:"))) return "retired";
+    return one(db, `SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER)
+          WHERE ts.session NOT IN (SELECT value FROM json_each(?2))) THEN 'shared thread'
+        WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN pending_cards pc ON pc.thread = CAST(j.value AS INTEGER)) THEN 'card waiting'
+        WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN pending_system_cards psc ON psc.thread = CAST(j.value AS INTEGER)) THEN 'card waiting'
+        WHEN EXISTS (SELECT 1 FROM json_each(?2) j CROSS JOIN deliveries d INDEXED BY deliveries_pending ON d.session = j.value
+          WHERE d.delivered_at IS NULL) THEN 'undelivered'
+      END AS reason`, ids, keys)?.reason ?? null;
   })();
   return { anchor, ws, members, threads, maxArchivedAt, maxN, evicted, wholly, blocked };
 }
@@ -363,10 +370,25 @@ export function cloudObjectPut(db: DatabaseSync, target: string, key: string, sh
 }
 
 /// The tables a thread's marks and outcomes are kept in, copied into the archive with it (none written back: they stay).
-const THREAD_SIDE_TABLES = ["thread_sessions", "reads", "hidden_chats", "shown_chats", "muted_chats", "kept_chats", "dismissed", "closed_cards", "proposal_outcomes", "deferred_files"];
+const THREAD_SIDE_TABLES = ["thread_sessions", "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed", "closed_cards", "proposal_outcomes", "deferred_files"];
 
 const tableExists = (db: DatabaseSync, table: string): boolean =>
   one(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table) !== undefined;
+
+/// When a round of upkeep last let conversations go (null: none yet, or no table), so a station started again keeps
+/// the time between such rounds (replica/cloud-archive.ts `EVICT_EVERY_MS`): one row, written by the round alone (never
+/// `evictNow`, never undone by a conversation brought back). The Pion station reads and writes the same (station_store
+/// `cloud_archive.pion` `cloud_last_evict_at`, `set_cloud_last_evict_at`).
+export function cloudLastEvictAt(db: DatabaseSync): number | null {
+  if (!tableExists(db, "cloud_evict_cooldown")) return null;
+  const row = db.prepare("SELECT at FROM cloud_evict_cooldown WHERE id = 1").get() as { at: number | bigint } | undefined;
+  return row === undefined ? null : Number(row.at);
+}
+
+/// Inside a write transaction: a round of upkeep let conversations go at `at` (`cloudEvictInTx` `cooldownAt`).
+export function setCloudLastEvictAt(db: DatabaseSync, at: number): void {
+  db.prepare("INSERT INTO cloud_evict_cooldown (id, at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = excluded.at").run(at);
+}
 
 /// One line of the archive's chat package: a row of `t`.
 export type CloudRow = { t: string; r: Record<string, unknown> };
@@ -415,7 +437,22 @@ export function* cloudRows(db: DatabaseSync, conv: CloudConversation): Generator
 
 /// What `cloudEvict` acts on, as it was when its archive was checked.
 /// `targets`: those whose receipts hold the conversation as it stands (marked let go to).
-export type CloudEvictPlan = { anchor: string; members: string[]; threads: number[]; maxArchivedAt: number; maxN: Record<string, [number, number]>; targets: string[] };
+/// What a round of upkeep reads as it checks the archive (`CloudArchive` always gives them; a plan without one checks
+/// nothing of it): which of its threads and sessions were let go already and the latest its receipts were read
+/// (`evictedThreads`, `evictedSessions`, `maxTouchedAt`, as Pion's `CloudEvictPlan`), the runtime transcripts going with
+/// it alone (`transcripts`: none taken up by a session of another conversation since), and the receipt it verified
+/// (`receipt`: the same archive still there).
+export type CloudEvictPlan = {
+  anchor: string; members: string[]; threads: number[]; maxArchivedAt: number; maxN: Record<string, [number, number]>; targets: string[];
+  evictedThreads?: number[]; evictedSessions?: string[]; maxTouchedAt?: number;
+  transcripts?: { runtime: string; id: string }[];
+  receipt?: { targetId: string; archiveId: string; manifestSha256: string };
+};
+
+/// The latest a conversation's receipts were read (-1: never), as Pion's `cloud_max_touched_at`.
+export function cloudMaxTouchedAt(db: DatabaseSync, anchor: string): number {
+  return Number(one(db, "SELECT COALESCE(MAX(touched_at), -1) AS t FROM cloud_archives WHERE conversation_key = ?", anchor)?.t ?? -1);
+}
 
 // Keep the evidence for a later retention check until the normal deletion transaction.
 export function cmftBlocksEviction(db: DatabaseSync, anchor: string): boolean {
@@ -425,14 +462,28 @@ export function cmftBlocksEviction(db: DatabaseSync, anchor: string): boolean {
 /// Inside a write transaction: let conversation `plan` go from the store, after checking it is as it was. Each thread
 /// keeps its last entry and letter (where its log goes on: a message coming to a platform's thread meanwhile is numbered
 /// after them, never over an archived one; and its list shows it as before) and each session its latest turn; the rest
-/// of their entries, letters and turns go. False: it changed, nothing written.
-export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: number): boolean {
+/// of their entries, letters and turns go. A round of upkeep gives its time (`cooldownAt`), kept with the eviction in the
+/// same transaction (`setCloudLastEvictAt`: one kept without the other, a restart would let the next round go early or
+/// hold it back for none); `evictNow` gives none. False: it changed, nothing written.
+export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: number, cooldownAt?: number): boolean {
   const conv = cloudConversation(db, plan.anchor);
   if (conv.blocked !== null) return false;
   if (cmftBlocksEviction(db, plan.anchor)) return false;
   const same = (a: readonly (string | number)[], b: readonly (string | number)[]) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
   if (!same(conv.members.map((m) => m.key), plan.members) || !same(conv.threads, plan.threads)) return false;
   if (conv.maxArchivedAt !== plan.maxArchivedAt) return false;
+  if (plan.evictedThreads !== undefined && !same(cloudEvictedThreads(db, conv.threads), plan.evictedThreads)) return false;
+  if (plan.evictedSessions !== undefined && !same(conv.members.filter((m) => m.evictedAt !== null).map((m) => m.key), plan.evictedSessions)) return false;
+  if (plan.maxTouchedAt !== undefined && cloudMaxTouchedAt(db, plan.anchor) !== plan.maxTouchedAt) return false;
+  // (a transcript another conversation's session took up since: it stays, and so does this conversation)
+  const members = new Set(plan.members);
+  if (plan.transcripts?.some((t) => transcriptReferencedOutside(db, t.runtime, t.id, members))) return false;
+  if (plan.receipt !== undefined) {
+    // (the receipt it verified, still the same archive and still whole: marked stale since, it holds no longer)
+    const r = plan.receipt;
+    const now = cloudReceipts(db, plan.anchor).find((x) => x.targetId === r.targetId);
+    if (now === undefined || now.archiveId !== r.archiveId || now.manifestSha256 !== r.manifestSha256 || !receiptFresh(now, conv)) return false;
+  }
   for (const t of conv.threads) {
     const a = conv.maxN[String(t)] ?? [0, 0];
     const b = plan.maxN[String(t)] ?? [0, 0];
@@ -454,6 +505,7 @@ export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: numb
   db.prepare("UPDATE sessions SET cloud_evicted_at = ?2 WHERE key IN (SELECT value FROM json_each(?1))").run(keys, now);
   db.prepare(`UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1
     AND target_id IN (SELECT value FROM json_each(?3))`).run(plan.anchor, now, JSON.stringify(plan.targets));
+  if (cooldownAt !== undefined) setCloudLastEvictAt(db, cooldownAt);
   return true;
 }
 
@@ -555,7 +607,9 @@ export type CloudReplay = {
   targetScope: string; origin: string; targetId: string; base: string;
 };
 
-export type DeleteRoutes = { home: string; owner: string; origins: string[]; targets: [string, string][] };
+/// `targets`: each one's id, scope and the workspace whose chats go there. What another workspace's chats left there is
+/// found by its fence's pin and its receipts.
+export type DeleteRoutes = { home: string; owner: string; origins: string[]; targets: [id: string, scope: string, ws: string][] };
 
 export function enqueueCloudDeletesOnDeleteInTx(
   db: DatabaseSync,
@@ -570,10 +624,10 @@ export function enqueueCloudDeletesOnDeleteInTx(
 ): void {
   if (!tableExists(db, "cloud_archives")) return;
   {
-    const destinations = routes.targets.flatMap(([id, scope]) => routes.origins.map((origin) => [id, scope, origin]));
+    const destinations = routes.targets.flatMap(([id, scope, ws]) => routes.origins.map((origin) => [id, scope, origin, ws]));
     db.prepare(`WITH configured AS (
         SELECT min(json_extract(value,'$[0]')) AS target_id,json_extract(value,'$[1]') AS scope,json_extract(value,'$[2]') AS origin
-        FROM json_each(?1) GROUP BY scope,origin
+        FROM json_each(?1) WHERE json_extract(value,'$[3]')=(SELECT COALESCE(ws,?3) FROM sessions WHERE key=?6) GROUP BY scope,origin
       ), routes AS (
         SELECT target_id,scope,origin FROM configured
         UNION ALL
@@ -755,6 +809,79 @@ function ensureRetireOldGensTable(db: DatabaseSync): void {
   if (!tableExists(db, "replica_retire_old_gens")) {
     db.exec("CREATE TABLE IF NOT EXISTS replica_retire_old_gens (ws TEXT NOT NULL, target_id TEXT NOT NULL, requested_at INTEGER NOT NULL, PRIMARY KEY (ws, target_id))");
   }
+}
+
+/// A target and the workspace whose it is, as `cloudAway` tells what lies in another workspace's.
+export type OwnedTarget = [id: string, scope: string, ws: string];
+
+/// The conversations let go to one of `targets` alone that is another workspace's, and to none of their own: they are read
+/// back from there until they are brought back (replica/cloud-archive.ts `#homeAgain`). One row a conversation, the
+/// smallest first, but those of `except`; `bytes`: what its receipt says it takes (0: not known).
+export function cloudAway(db: DatabaseSync, targets: readonly OwnedTarget[], except: readonly string[], limit: number): { anchor: string; ws: string; bytes: number }[] {
+  if (targets.length === 0) return [];
+  return all(db, `${AWAY_SQL} AND c.conversation_key NOT IN (SELECT value FROM json_each(?2))
+    GROUP BY c.conversation_key ORDER BY bytes, anchor LIMIT ?3`, JSON.stringify(targets), JSON.stringify(except), limit)
+    .map((r) => ({ anchor: String(r.anchor), ws: String(r.ws), bytes: Number(r.bytes) }));
+}
+
+/// How many such conversations each workspace has in each target, and what they take.
+export function cloudAwayCounts(db: DatabaseSync, targets: readonly OwnedTarget[]): { targetId: string; ws: string; n: number; bytes: number }[] {
+  if (targets.length === 0) return [];
+  return all(db, `SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes FROM (${AWAY_SQL}
+    GROUP BY t.id, c.conversation_key) GROUP BY target_id, ws`, JSON.stringify(targets))
+    .map((r) => ({ targetId: String(r.target_id), ws: String(r.ws), n: Number(r.n), bytes: Number(r.bytes) }));
+}
+
+// (the evicted receipts alone, by their partial index: a station's archived conversations, never its chats)
+const AWAY_SQL = `WITH t AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1))
+  SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes
+  FROM cloud_archives c INDEXED BY cloud_archives_evicted CROSS JOIN t
+  WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id))
+    AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN t k ON o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id)
+      WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL AND k.ws = c.ws)`;
+
+/// Whether this station still has anything of workspace `ws`: a session (one put out of sight as it was retired too), an
+/// archive or a deletion waiting. `home`: whether it is the home one, whose sessions say none.
+export function cloudHasOf(db: DatabaseSync, ws: string, home: boolean): boolean {
+  return one(db, `SELECT 1 FROM sessions WHERE ws IN (?1, 'retired:' || ?1) OR (?2 AND ws IS NULL)
+    UNION ALL SELECT 1 FROM cloud_archives WHERE ws = ?1
+    UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?1 LIMIT 1`, ws, home ? 1 : 0) !== undefined;
+}
+
+// (a receipt from before scopes were kept names its target alone)
+const THERE = "(target_scope = ?2 OR (target_scope = '' AND target_id = ?1))";
+
+/// Whether anything of another workspace than `owner` is still in target `id` (of `scope`): a receipt, its conversation
+/// back on the disk or not, a deletion waiting, or a fence (its Live copy, `cloudForgetThere`). `takers`: the workspaces
+/// with a target of their own in the same place, whose copies are theirs to keep.
+export function cloudLeftThere(db: DatabaseSync, id: string, scope: string, owner: string, takers: readonly string[]): boolean {
+  const others = `ws > '' AND ws <> ?3 AND ((target_scope = ?2 AND ws NOT IN (SELECT value FROM json_each(?4))) OR (target_scope = '' AND target_id = ?1))`;
+  return one(db, `SELECT 1 FROM cloud_archives INDEXED BY cloud_archives_ws_evicted WHERE ${others}
+    UNION ALL SELECT 1 FROM cloud_delete_queue INDEXED BY cloud_delete_domain WHERE ${others}
+    UNION ALL SELECT 1 FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?2 AND ws <> ?3
+      AND ws NOT IN (SELECT value FROM json_each(?4)) LIMIT 1`, id, scope, owner, JSON.stringify(takers)) !== undefined;
+}
+
+/// Whether a receipt or a waiting deletion of workspace `ws` is in target `id` (of `scope`).
+export function cloudOwedThere(db: DatabaseSync, id: string, scope: string, ws: string): boolean {
+  return one(db, `SELECT 1 FROM cloud_archives WHERE ws = ?3 AND ${THERE}
+    UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?3 AND ${THERE} LIMIT 1`, id, scope, ws) !== undefined;
+}
+
+/// Workspace `ws`'s Live copy was let go from target `id` (of `scope`), one written for it no more: with nothing else of
+/// it there nor any clean-up waiting, its fence there is forgotten, so nothing keeps the target for it. Whether it was.
+export function cloudForgetInTx(db: DatabaseSync, id: string, scope: string, ws: string): boolean {
+  if (cloudOwedThere(db, id, scope, ws)) return false;
+  if (one(db, "SELECT 1 FROM cloud_catalog_upkeep WHERE target_scope = ? AND ws = ? AND (pending_legacy <> 0 OR pending_compaction <> 0) LIMIT 1", scope, ws)) return false;
+  for (const table of ["cloud_fence_pins", "cloud_catalog_upkeep", "cloud_compactions"]) {
+    db.prepare(`DELETE FROM ${table} WHERE target_scope = ? AND ws = ?`).run(scope, ws);
+  }
+  return true;
+}
+
+/// The workspaces whose chats this station has written to the target of `scope` (a fence there).
+export function cloudPinnedWs(db: DatabaseSync, scope: string): string[] {
+  return all(db, "SELECT DISTINCT ws FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?1 LIMIT 1024", scope).map((r) => String(r.ws));
 }
 
 /// Records a privacy-delete request watermark for workspace `ws` (`''` = home/all) so each S3 target

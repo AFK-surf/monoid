@@ -103,10 +103,11 @@ test("blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 
           }
           const rem = deadline - Date.now();
           if (rem <= 0) throw new Error(`timeout waiting for ${label} (buffered=${this.buf.length})`);
+          let timer: ReturnType<typeof setTimeout> | undefined;
           const chunk = await Promise.race([
             this.reader.chunk(),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`timeout waiting for ${label}`)), rem)),
-          ]);
+            new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout waiting for ${label}`)), rem); }),
+          ]).finally(() => clearTimeout(timer));
           if (chunk === null) return null;
           this.buf = Buffer.concat([this.buf, chunk]);
         }

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { createServer as createTcp } from "node:net";
 import { createServer } from "node:https";
 import type { TLSSocket } from "node:tls";
@@ -12,18 +14,153 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const script = fileURLToPath(new URL("../scripts/native-handoff.mjs", import.meta.url));
+const scriptUrl = pathToFileURL(script).href;
+let inprocCase = 0;
 
-/** A child Node that imports fetchHandoff, trusting `cert`, with these environment variables; its stdout as JSON. */
-async function child(code: string, env: Record<string, string>) {
-  const run = spawn(process.execPath, ["--input-type=module", "-e",
-    `import { fetchHandoff } from ${JSON.stringify(new URL("../scripts/native-handoff.mjs", import.meta.url).href)};\n${code}`],
-  { env: { ...process.env, STILLFAIL_DIRECT_DNS: "", ...env } });
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.startsWith(`${scriptUrl}?inproc=`)) {
+      const loaded = nextLoad(url, context);
+      const raw = loaded.source;
+      const text = typeof raw === "string"
+        ? raw
+        : raw === undefined
+          ? ""
+          : ArrayBuffer.isView(raw)
+            ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8")
+            : Buffer.from(raw).toString("utf8");
+      assert.ok(text.includes("async function put("), "native-handoff.mjs must define async function put()");
+      return { ...loaded, source: `${text}\nexport { put as __testPut };\n`, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+async function runHandoffInProcess(
+  op: "put" | "get",
+  args: [string, string],
+  env: Record<string, string>,
+  fetcher: typeof globalThis.fetch,
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  const prevEnv = new Map<string, string | undefined>();
+  for (const [k, v] of Object.entries(env)) {
+    prevEnv.set(k, process.env[k]);
+    process.env[k] = v;
+  }
+  const prevFetch = globalThis.fetch;
+  const prevLog = console.log;
+  const prevErr = process.stderr.write;
   let stdout = "", stderr = "";
-  run.stdout.on("data", (chunk) => { stdout += chunk; });
-  run.stderr.on("data", (chunk) => { stderr += chunk; });
-  const [status] = await once(run, "exit");
-  assert.equal(status, 0, stderr);
-  return { out: JSON.parse(stdout), stderr };
+  const capErr = ((chunk: string | Uint8Array, encOrCb?: BufferEncoding | ((err?: Error | null) => void), cb?: (err?: Error | null) => void) => {
+    const enc = typeof encOrCb === "string" ? encOrCb : "utf8";
+    stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(enc);
+    const done = typeof encOrCb === "function" ? encOrCb : cb;
+    if (done) done(null);
+    return true;
+  }) as typeof process.stderr.write;
+  // Capture console.log without wrapping process.stdout.write: node:test writes its IPC stream there.
+  console.log = (...parts: unknown[]) => { stdout += `${parts.map(String).join(" ")}\n`; };
+  process.stderr.write = capErr;
+  globalThis.fetch = fetcher;
+  try {
+    const mod = await import(`${scriptUrl}?inproc=${++inprocCase}`) as {
+      __testPut: (dir: string, manifest: string) => Promise<void>;
+      restore: (dir: string, sha: string) => Promise<void>;
+    };
+    if (op === "put") await mod.__testPut(args[0], args[1]);
+    else await mod.restore(args[0], args[1]);
+    return { status: 0, stdout, stderr };
+  } catch (e) {
+    stderr += `${(e as Error).message}\n`;
+    return { status: 1, stdout, stderr };
+  } finally {
+    globalThis.fetch = prevFetch;
+    console.log = prevLog;
+    process.stderr.write = prevErr;
+    for (const [k, v] of prevEnv) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+/** One persistent Node child trusting `cert`; each call imports a fresh `?case=` module so preferredRoutes stays isolated. */
+function startCertWorker(cert: string) {
+  const workerCode = `
+    import https from "node:https";
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const base = ${JSON.stringify(scriptUrl)};
+    const origOut = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    const origFetch = globalThis.fetch;
+    const origDns = process.env.STILLFAIL_DIRECT_DNS;
+    process.on("message", async (msg) => {
+      https.globalAgent.destroy();
+      let stdout = "", stderr = "";
+      const cap = (append) => (chunk, encOrCb, cb) => {
+        const enc = typeof encOrCb === "string" ? encOrCb : "utf8";
+        append(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(enc));
+        const done = typeof encOrCb === "function" ? encOrCb : cb;
+        if (done) done(null);
+        return true;
+      };
+      const fakeConsole = { ...console, log: (...parts) => { stdout += parts.map(String).join(" ") + "\\n"; } };
+      process.stdout.write = cap((s) => { stdout += s; });
+      process.stderr.write = cap((s) => { stderr += s; });
+      globalThis.fetch = origFetch;
+      process.env.STILLFAIL_DIRECT_DNS = msg.dns;
+      try {
+        const { fetchHandoff } = await import(base + "?case=" + msg.id);
+        await new AsyncFunction("fetchHandoff", "console", msg.code)(fetchHandoff, fakeConsole);
+        process.send({ id: msg.id, ok: true, stdout, stderr });
+      } catch (e) {
+        process.send({ id: msg.id, ok: false, stdout, stderr, error: String(e?.stack ?? e) });
+      } finally {
+        https.globalAgent.destroy();
+        globalThis.fetch = origFetch;
+        if (origDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
+        else process.env.STILLFAIL_DIRECT_DNS = origDns;
+        process.stdout.write = origOut;
+        process.stderr.write = origErr;
+      }
+    });
+  `;
+  const proc = spawn(process.execPath, ["--input-type=module", "-e", workerCode], {
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: cert, STILLFAIL_DIRECT_DNS: "" },
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  let workerStderr = "";
+  proc.stderr!.on("data", (chunk) => { workerStderr += chunk; });
+  let seq = 0;
+  let queue: Promise<void> = Promise.resolve();
+  const run = (code: string, env: Record<string, string>) => {
+    const id = ++seq;
+    const next = queue.then(() => new Promise<{ out: unknown; stderr: string }>((resolve, reject) => {
+      const onMsg = (msg: { id: number; ok: boolean; stdout: string; stderr: string; error?: string }) => {
+        if (msg.id !== id) return;
+        cleanup();
+        if (!msg.ok) reject(new assert.AssertionError({ message: msg.error || msg.stderr || workerStderr }));
+        else resolve({ out: JSON.parse(msg.stdout), stderr: msg.stderr });
+      };
+      const onExit = (status: number | null) => {
+        cleanup();
+        reject(new assert.AssertionError({ message: `cert worker exited (${status}): ${workerStderr}` }));
+      };
+      const cleanup = () => { proc.off("message", onMsg); proc.off("exit", onExit); };
+      proc.on("message", onMsg);
+      proc.once("exit", onExit);
+      proc.send({ id, code, dns: env.STILLFAIL_DIRECT_DNS ?? "" });
+    }));
+    queue = next.then(() => {}, () => {});
+    return next;
+  };
+  const close = () => new Promise<void>((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
+    proc.once("exit", () => resolve());
+    if (proc.connected) proc.disconnect();
+    proc.kill();
+  });
+  return { run, close };
 }
 
 test("the handoff reaches the releases Worker at CI's DNS addresses in turn, then by the usual route", async (t) => {
@@ -84,6 +221,9 @@ test("the handoff reaches the releases Worker at CI's DNS addresses in turn, the
   t.after(() => dns.close());
   const env = { NODE_EXTRA_CA_CERTS: cert, STILLFAIL_DIRECT_DNS: `127.0.0.1:${dns.address().port}` };
   const worker = `https://app.still.fail:${port}`;
+  const certWorker = startCertWorker(cert);
+  t.after(() => certWorker.close());
+  const child = (code: string, callEnv: Record<string, string>) => certWorker.run(code, callEnv);
   // Any request that reaches the machine's own routing says so instead.
   const usual = `const usual = []; globalThis.fetch = async (at, init) => { usual.push([String(at), init?.redirect ?? null]); return new Response("usual route"); };`;
 
@@ -212,7 +352,7 @@ test("the handoff runs copied out alone, as next-mac-cache.yml runs it, and impo
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("the native handoff posts metadata and sends the archive directly to the signed R2 object", (t) => {
+test("the native handoff posts metadata and sends the archive directly to the signed R2 object", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-handoff-r2-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const natives = join(dir, "natives");
@@ -222,54 +362,53 @@ test("the native handoff posts metadata and sends the archive directly to the si
   const sha = "a".repeat(40);
   const receipt = `1700000000-${sha}/4c2b3e5d-e7a3-4c28-b7f1-fa96b9305844`;
   const url = `https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/${receipt}?X-Amz-Signature=private-signature`;
-  const mock = `
-    import assert from "node:assert/strict";
+  const makeMock = (scenario: string): typeof globalThis.fetch => {
     let asked = false;
-    globalThis.fetch = async (at, init) => {
-      const url = new URL(at);
-      const scenario = process.env.SCENARIO;
-      if (url.origin === "https://oidc.example") {
+    return async (at, init = {}) => {
+      const target = new URL(String(at));
+      const headers = (init.headers ?? {}) as Record<string, string>;
+      if (target.origin === "https://oidc.example") {
         const audience = asked ? "https://app.still.fail" : "https://app.monoid.build";
-        assert.equal(url.searchParams.get("audience"), audience);
+        assert.equal(target.searchParams.get("audience"), audience);
         return Response.json({ value: audience });
       }
       if (scenario === "restore-monoid" || scenario === "restore-stillfail" || scenario === "restore-corrupted") {
         const host = scenario === "restore-stillfail" ? "app.still.fail" : "app.monoid.build";
-        assert.equal(url.href, "https://" + host + "/releases/ci-natives/" + ${JSON.stringify(receipt)});
-        assert.equal(init?.headers?.authorization, undefined);
+        assert.equal(target.href, "https://" + host + "/releases/ci-natives/" + receipt);
+        assert.equal(headers.authorization, undefined);
         return new Response(scenario === "restore-corrupted" ? "other bytes" : "part");
       }
-      if (url.origin === "https://app.monoid.build") {
+      if (target.origin === "https://app.monoid.build") {
         assert.equal(init.method, "POST");
-        assert.equal(init.headers.authorization, "Bearer https://app.monoid.build");
+        assert.equal(headers.authorization, "Bearer https://app.monoid.build");
         asked = true;
-        assert.deepEqual(JSON.parse(init.body), { length: 4 });
+        assert.deepEqual(JSON.parse(String(init.body)), { length: 4 });
         if (scenario === "old") return new Response(null, { status: 404 });
-        const upload = scenario === "invalid" ? "https://elsewhere.example/?X-Amz-Signature=private-signature" : ${JSON.stringify(url)};
-        return Response.json({ receipt: ${JSON.stringify(receipt)}, upload });
+        const upload = scenario === "invalid" ? "https://elsewhere.example/?X-Amz-Signature=private-signature" : url;
+        return Response.json({ receipt, upload });
       }
-      if (url.origin === "https://app.still.fail") {
-        assert.equal(init.headers.authorization, "Bearer https://app.still.fail");
+      if (target.origin === "https://app.still.fail") {
+        assert.equal(headers.authorization, "Bearer https://app.still.fail");
         assert.equal(scenario, "old");
         assert.ok(asked);
         assert.equal(init.method, "PUT");
-        assert.equal(init.body.toString(), "part");
-        return Response.json({ receipt: ${JSON.stringify(receipt)} });
+        assert.equal(String(init.body), "part");
+        return Response.json({ receipt });
       }
       assert.ok(asked);
-      assert.equal(url.href, ${JSON.stringify(url)});
+      assert.equal(target.href, url);
       assert.equal(init.method, "PUT");
-      assert.deepEqual(init.headers, { "content-length": "4", "if-none-match": "*" });
-      assert.equal(init.body.toString(), "part");
+      assert.deepEqual(headers, { "content-length": "4", "if-none-match": "*" });
+      assert.equal(String(init.body), "part");
       if (scenario === "denied") return new Response("private-signature", { status: 403 });
       return new Response(null, { status: scenario === "already-written" ? 412 : 200 });
-    };`;
-  const env = { ...process.env, GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "",
+    };
+  };
+  const env = { GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "",
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token" };
-  const args = ["--import", "data:text/javascript," + encodeURIComponent(mock), script];
   for (const scenario of ["direct", "already-written", "old", "denied", "invalid"]) {
     const manifest = join(dir, scenario + ".json");
-    const run = spawnSync(process.execPath, [...args, "put", natives, manifest], { encoding: "utf8", env: { ...env, SCENARIO: scenario }, timeout: 10_000 });
+    const run = await runHandoffInProcess("put", [natives, manifest], env, makeMock(scenario));
     if (scenario === "denied" || scenario === "invalid") {
       assert.equal(run.status, 1, run.stderr);
       assert.match(run.stderr, scenario === "denied" ? /R2 upload returned HTTP 403/ : /Invalid R2 upload URL/);
@@ -286,8 +425,7 @@ test("the native handoff posts metadata and sends the archive directly to the si
     const destination = join(dir, scenario);
     mkdirSync(destination);
     copyFileSync(join(dir, source + ".json"), join(destination, "natives-mac.r2.json"));
-    const run = spawnSync(process.execPath, [...args, "get", destination, sha],
-      { encoding: "utf8", env: { ...env, SCENARIO: scenario }, timeout: 10_000 });
+    const run = await runHandoffInProcess("get", [destination, sha], env, makeMock(scenario));
     if (scenario === "restore-corrupted") {
       assert.equal(run.status, 1, run.stderr);
       assert.match(run.stderr, /Native archive failed SHA-256 verification/);
@@ -300,11 +438,86 @@ test("the native handoff posts metadata and sends the archive directly to the si
   }
 });
 
+test("four native PUTs keep receipt order, isolate a late 401 refresh, and publish only complete archives", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "native-put-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const natives = join(dir, "natives");
+  mkdirSync(natives);
+  const chunk = 4 * 1024 * 1024;
+  const bytes = Buffer.concat([0, 1, 2, 3].map(i => Buffer.alloc(i === 3 ? 17 : chunk, i)));
+  const name = `station-pion-linux-x64-${"0".repeat(24)}.tar.gz`;
+  writeFileSync(join(natives, name), bytes);
+  const sha = "a".repeat(40);
+  const prefix = `1700000000-${sha}/`;
+  const makeMock = (scenario: string): typeof globalThis.fetch => {
+    const key = (i: number) => prefix + String(i).padStart(36, "0");
+    const fourth = Promise.withResolvers<void>();
+    const refreshing = Promise.withResolvers<void>();
+    const onOrigin = Promise.withResolvers<void>();
+    let signed = 0, tokens = 0, attempts = 0;
+    return async (at, init = {}) => {
+      const url = new URL(String(at));
+      const headers = (init.headers ?? {}) as Record<string, string>;
+      if (url.hostname === "oidc.example") {
+        const direct = url.searchParams.get("audience") === "https://app.monoid.build";
+        if (!direct) return Response.json({ value: "origin" });
+        if (++tokens === 1) return Response.json({ value: "direct" });
+        refreshing.resolve();
+        await onOrigin.promise;
+        return Response.json({ value: "late-direct" });
+      }
+      if (url.hostname === "app.monoid.build") {
+        assert.equal(headers.authorization, "Bearer direct");
+        const i = signed++;
+        if (scenario === "fallback") {
+          if (i < 2) return new Response(null, { status: 401 });
+          await refreshing.promise;
+          return new Response(null, { status: 404 });
+        }
+        const receipt = key(i);
+        return Response.json({ receipt, upload: `https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/` + receipt + "?X-Amz-Signature=test" });
+      }
+      assert.equal(init.method, "PUT");
+      const i = (init.body as Uint8Array)[0]!;
+      if (url.hostname === "app.still.fail") {
+        assert.equal(headers.authorization, "Bearer origin");
+        onOrigin.resolve();
+        return Response.json({ receipt: key(i) });
+      }
+      assert.ok(url.pathname.endsWith(key(i)));
+      if (i === 0 || scenario === "denied" && i === 1) await fourth.promise;
+      if (i === 3) fourth.resolve();
+      if (i === 1 && scenario === "denied") return new Response(null, { status: 403 });
+      if (i === 1 && scenario === "retry" && ++attempts === 1) return new Response(null, { status: 429 });
+      return new Response(null);
+    };
+  };
+  for (const scenario of ["ordered", "fallback", "denied", "retry"]) {
+    const manifest = join(dir, scenario + ".json");
+    const run = await runHandoffInProcess("put", [natives, manifest], {
+      GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "",
+      STILLFAIL_NATIVE_PUT_CONCURRENCY: "4",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token",
+    }, makeMock(scenario));
+    if (scenario === "denied") {
+      assert.equal(run.status, 1, run.stderr);
+      assert.match(run.stderr, /R2 upload returned HTTP 403/);
+      assert.throws(() => readFileSync(manifest), { code: "ENOENT" });
+      continue;
+    }
+    assert.equal(run.status, 0, run.stderr);
+    if (scenario === "retry") assert.match(run.stderr, /attempt 1 failed \(HTTP 429\)/);
+    const route = scenario === "fallback" ? "" : "monoid/";
+    const chunks = [0, 1, 2, 3].map(i => route + prefix + String(i).padStart(36, "0"));
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), [{ name, chunks, sha256: createHash("sha256").update(bytes).digest("hex") }]);
+  }
+});
+
 test("restore filters by --targets, downloads chunks concurrently in order, and recovers fast from stalled GETs", async (t) => {
   const { createHash } = await import("node:crypto");
   const { archiveTarget, resolveTargets, restore } = await import(pathToFileURL(script).href);
 
-  assert.equal(archiveTarget(`pion-harness-linux-x64-${"0".repeat(24)}.tar.gz`), "linux-x64");
+  assert.equal(archiveTarget(`station-pion-linux-x64-${"0".repeat(24)}.tar.gz`), "linux-x64");
   assert.equal(archiveTarget(`reader-darwin-arm64-${"1".repeat(24)}.tar.gz`), "darwin-arm64");
   assert.equal(archiveTarget(`shell-ios-sim-arm64-${"2".repeat(24)}.tar.gz`), "ios-sim-arm64");
   assert.equal(archiveTarget(`iroh-wasm-wasm32-${"3".repeat(24)}.tar.gz`), "wasm32");
@@ -317,7 +530,7 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sha = "c".repeat(40);
   const mkReceipt = (n: number) => `1700000000-${sha}/00000000-0000-4000-8000-00000000000${n}`;
-  const linuxName = `pion-harness-linux-x64-${"a".repeat(24)}.tar.gz`;
+  const linuxName = `station-pion-linux-x64-${"a".repeat(24)}.tar.gz`;
   const macName = `reader-darwin-arm64-${"b".repeat(24)}.tar.gz`;
   const wasmName = `iroh-wasm-wasm32-${"c".repeat(24)}.tar.gz`;
   const unknownName = `mystery-tool-${"d".repeat(24)}.tar.gz`;
@@ -328,7 +541,7 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
   const unknownSha = createHash("sha256").update("unknown-bytes").digest("hex");
   const macSha = createHash("sha256").update("mac-bytes").digest("hex");
 
-  writeFileSync(join(dir, "natives-harness.r2.json"), JSON.stringify([
+  writeFileSync(join(dir, "natives-linux-x64-other.r2.json"), JSON.stringify([
     { name: linuxName, sha256: linuxSha, chunks: [0, 1, 2, 3].map((i) => mkReceipt(i)) },
   ]));
   writeFileSync(join(dir, "natives-mac-reader.r2.json"), JSON.stringify([
@@ -564,8 +777,8 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   const { existsSync } = await import("node:fs");
   const { archiveMeta, restore } = await import(pathToFileURL(script).href);
 
-  assert.deepEqual(archiveMeta(`pion-harness-linux-x64-${"a".repeat(24)}.tar.gz`), {
-    part: "pion-harness",
+  assert.deepEqual(archiveMeta(`station-pion-linux-x64-${"a".repeat(24)}.tar.gz`), {
+    part: "station-pion",
     target: "linux-x64",
     key: "a".repeat(24),
   });
@@ -587,10 +800,10 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   const mkReceipt = (n: number) => `1700000000-${sha}/00000000-0000-4000-8000-00000000001${n}`;
   const cachedKey = "1".repeat(24);
   const partialKey = "2".repeat(24);
-  const harnessKey = "3".repeat(24);
+  const stationKey = "3".repeat(24);
   const cachedName = `reader-linux-x64-${cachedKey}.tar.gz`;
   const partialName = `pion-reader-linux-x64-${partialKey}.tar.gz`;
-  const harnessName = `pion-harness-linux-x64-${harnessKey}.tar.gz`;
+  const stationName = `station-pion-linux-x64-${stationKey}.tar.gz`;
 
   // Populate a complete cache entry (with manifest.json) and an incomplete directory (without manifest.json).
   mkdirSync(join(cacheDir, "reader", `linux-x64-${cachedKey}`), { recursive: true });
@@ -604,8 +817,8 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
     { name: cachedName, sha256: dummySha, chunks: [mkReceipt(0)] },
     { name: partialName, sha256: partialSha, chunks: [mkReceipt(1)] },
   ]));
-  writeFileSync(join(inbox, "natives-harness.r2.json"), JSON.stringify([
-    { name: harnessName, sha256: dummySha, chunks: [mkReceipt(2)] },
+  writeFileSync(join(inbox, "natives-linux-x64-readers.r2.json"), JSON.stringify([
+    { name: stationName, sha256: dummySha, chunks: [mkReceipt(2)] },
   ]));
 
   const prevDns = process.env.STILLFAIL_DIRECT_DNS;
@@ -623,14 +836,14 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   await restore(inbox, sha, {
     targets: "host",
     host: "linux-x64",
-    excludeParts: "pion-harness",
+    excludeParts: "station-pion",
     cacheDir,
     backoffMs: () => 1,
     fetcher: async (at: string | URL, _init?: RequestInit, opts?: { routeMs?: number }) => {
       const path = new URL(String(at)).pathname;
       fetched.push({ path, routeMs: opts?.routeMs });
       if (path.endsWith("000000000010")) throw new Error("cached archive should not be fetched");
-      if (path.endsWith("000000000012")) throw new Error("excluded pion-harness should not be fetched");
+      if (path.endsWith("000000000012")) throw new Error("excluded station-pion should not be fetched");
       if (fetched.length <= 2) {
         throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
       }
@@ -642,7 +855,7 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   assert.deepEqual(fetched.map((f) => f.routeMs), [60_000, 60_000, 90_000]);
   assert.equal(readFileSync(join(inbox, partialName), "utf8"), "pion-reader-bytes");
   assert.throws(() => readFileSync(join(inbox, cachedName)), { code: "ENOENT" });
-  assert.throws(() => readFileSync(join(inbox, harnessName)), { code: "ENOENT" });
+  assert.throws(() => readFileSync(join(inbox, stationName)), { code: "ENOENT" });
   assert.equal(existsSync(join(cacheDir, ".access", "reader", `linux-x64-${cachedKey}`)), true);
 
   // CLI --exclude-parts flag works end-to-end (including comma-separated lists), and a locked cache entry is not skipped.
@@ -686,18 +899,18 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
 
   const cliInbox = join(dir, "cli-inbox");
   mkdirSync(cliInbox);
-  writeFileSync(join(cliInbox, "natives-harness.r2.json"), JSON.stringify([
-    { name: harnessName, sha256: dummySha, chunks: [mkReceipt(2)] },
+  writeFileSync(join(cliInbox, "natives-linux-x64-readers.r2.json"), JSON.stringify([
+    { name: stationName, sha256: dummySha, chunks: [mkReceipt(2)] },
     { name: lockedName, sha256: lockedSha, chunks: [mkReceipt(3)] },
   ]));
   const cliMock = `globalThis.fetch = async (at) => { throw new Error("unexpected fetch " + at); };`;
   const cliRes = spawnSync(
     process.execPath,
-    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", cliInbox, sha, "--targets", "all", "--exclude-parts", "pion-harness, mesh"],
+    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", cliInbox, sha, "--targets", "all", "--exclude-parts", "station-pion, mesh"],
     { encoding: "utf8", env: { ...process.env, STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "" }, timeout: 10_000 },
   );
   assert.equal(cliRes.status, 0, cliRes.stderr);
-  assert.throws(() => readFileSync(join(cliInbox, harnessName)), { code: "ENOENT" });
+  assert.throws(() => readFileSync(join(cliInbox, stationName)), { code: "ENOENT" });
   assert.throws(() => readFileSync(join(cliInbox, lockedName)), { code: "ENOENT" });
 });
 
@@ -934,7 +1147,7 @@ test("restore recovers promptly when a stalled fetch or body read ignores its Ab
   const dir = mkdtempSync(join(tmpdir(), "native-handoff-ignore-abort-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sha = "a".repeat(40);
-  const name = `mbui-realsize-${"1".repeat(24)}.tar.gz`;
+  const name = `app-realsize-${"1".repeat(24)}.tar.gz`;
   const chunk0 = Buffer.from("chunk-zero-payload");
   const chunk1 = Buffer.from("chunk-one-payload");
   const full = Buffer.concat([chunk0, chunk1]);
@@ -981,6 +1194,169 @@ test("restore recovers promptly when a stalled fetch or body read ignores its Ab
     { encoding: "utf8", env: { ...process.env, STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "" }, timeout: 5_000 },
   );
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /Verified from R2: mbui-realsize-/);
+  assert.match(run.stdout, /Verified from R2: app-realsize-/);
   assert.deepEqual(readFileSync(join(cliDir, name)), full);
+});
+
+test("restore cuts stalled non-direct body reads at idleMs while allowing steady slow streams", async (t) => {
+  const { restore } = await import(pathToFileURL(script).href);
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-idle-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "b".repeat(40);
+  const name = `app-idle-${"2".repeat(24)}.tar.gz`;
+  const parts = [Buffer.from("part-a-"), Buffer.from("part-b-"), Buffer.from("part-c-"), Buffer.from("part-d")];
+  const full = Buffer.concat(parts);
+  const digest = createHash("sha256").update(full).digest("hex");
+  const r0 = `1700000000-${sha}/00000000-0000-4000-8000-000000000201`;
+  writeFileSync(join(dir, "natives.r2.json"), JSON.stringify([{ name, sha256: digest, chunks: [r0] }]));
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  let cancelled = false;
+  let done = false;
+  let slowController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let resolveAttempt1!: () => void;
+  let resolveAttempt2!: () => void;
+  let resolveCancelled!: () => void;
+  const attempt1Started = new Promise<void>((r) => { resolveAttempt1 = r; });
+  const attempt2Started = new Promise<void>((r) => { resolveAttempt2 = r; });
+  const attempt1Cancelled = new Promise<void>((r) => { resolveCancelled = r; });
+  const pending = restore(dir, sha, {
+    cacheDir: "",
+    idleMs: 60,
+    getTimeoutsMs: [5_000, 5_000],
+    backoffMs: () => 5,
+    fetcher: async () => {
+      attempts++;
+      if (attempts === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(parts[0]!);
+            // Never enqueue again and never close: must fail on idleMs, not timeoutMs.
+          },
+          cancel() {
+            cancelled = true;
+            resolveCancelled();
+          },
+        });
+        setImmediate(() => resolveAttempt1());
+        return new Response(stream, { status: 200 });
+      }
+      // Healthy slow stream driven by the fake clock (chunks at 25, 50, 75, 100 ms > 60 ms idleMs).
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          slowController = controller;
+        },
+      });
+      setImmediate(() => resolveAttempt2());
+      return new Response(stream, { status: 200 });
+    },
+  }).finally(() => { done = true; });
+
+  await attempt1Started;
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(attempts, 1);
+  assert.equal(done, false);
+  // Advance to 60 ms: stalled attempt 1 must cancel on idleMs (far below 5,000 ms timeoutMs).
+  t.mock.timers.tick(60);
+  await attempt1Cancelled;
+  assert.equal(cancelled, true);
+  // Advance past 5 ms backoff to trigger attempt 2.
+  await new Promise<void>((r) => setImmediate(r));
+  t.mock.timers.tick(5);
+  await attempt2Started;
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(attempts, 2);
+  assert.ok(slowController);
+  // Emit four chunks spaced 25 ms apart (100 ms total > 60 ms idleMs) without tripping idle timeout.
+  for (const part of parts) {
+    t.mock.timers.tick(25);
+    await new Promise<void>((r) => setImmediate(r));
+    (slowController as ReadableStreamDefaultController<Uint8Array>).enqueue(part);
+    await new Promise<void>((r) => setImmediate(r));
+  }
+  (slowController as ReadableStreamDefaultController<Uint8Array>).close();
+  await pending;
+  assert.equal(attempts, 2);
+  assert.deepEqual(readFileSync(join(dir, name)), full);
+});
+
+test("restore enforces overall deadlineMs across retries and archives and caps direct usualMs", async (t) => {
+  const { restore } = await import(pathToFileURL(script).href);
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-deadline-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "d".repeat(40);
+  const payload = Buffer.from("deadline-payload");
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const name1 = `app-one-${"3".repeat(24)}.tar.gz`;
+  const name2 = `app-two-${"4".repeat(24)}.tar.gz`;
+  const r1 = `1700000000-${sha}/00000000-0000-4000-8000-000000000301`;
+  const r2 = `1700000000-${sha}/00000000-0000-4000-8000-000000000302`;
+  writeFileSync(join(dir, "natives.r2.json"), JSON.stringify([
+    { name: name1, sha256: digest, chunks: [r1] },
+    { name: name2, sha256: digest, chunks: [r2] },
+  ]));
+
+  // 1. Backoff longer than remaining deadline stops immediately without retrying or starting archive 2.
+  const seen: string[] = [];
+  const t0 = Date.now();
+  await assert.rejects(
+    restore(dir, sha, {
+      cacheDir: "",
+      idleMs: 50,
+      deadlineMs: 120,
+      getTimeoutsMs: [5_000, 5_000],
+      backoffMs: () => 5_000,
+      fetcher: async (at: string) => {
+        seen.push(at);
+        const stream = new ReadableStream<Uint8Array>({ start() {} });
+        return new Response(stream, { status: 200 });
+      },
+    }),
+    /no bytes moved in 50 ms/,
+  );
+  assert.ok(Date.now() - t0 < 1_000);
+  assert.deepEqual(seen, [`https://app.still.fail/releases/ci-natives/${r1}`]);
+
+  // 2. When archive 1 consumes the whole budget, archive 2 fails immediately with the deadline error.
+  let fakeNow = 1_000;
+  const seen2: string[] = [];
+  await assert.rejects(
+    restore(dir, sha, {
+      cacheDir: "",
+      deadlineMs: 100,
+      now: () => fakeNow,
+      getTimeoutsMs: [5_000],
+      fetcher: async (at: string) => {
+        seen2.push(at);
+        fakeNow += 150;
+        return new Response(payload, { status: 200 });
+      },
+    }),
+    /Native restore deadline exceeded/,
+  );
+  assert.deepEqual(seen2, [`https://app.still.fail/releases/ci-natives/${r1}`]);
+
+  // 3. Direct GET caps usualMs to the attempt timeout instead of leaving usualMs at 120 s.
+  const prevDns = process.env.STILLFAIL_DIRECT_DNS;
+  process.env.STILLFAIL_DIRECT_DNS = "1.1.1.1";
+  t.after(() => {
+    if (prevDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
+    else process.env.STILLFAIL_DIRECT_DNS = prevDns;
+  });
+  const dir3 = mkdtempSync(join(tmpdir(), "native-handoff-direct-usual-"));
+  t.after(() => rmSync(dir3, { recursive: true, force: true }));
+  writeFileSync(join(dir3, "natives.r2.json"), JSON.stringify([{ name: name1, sha256: digest, chunks: [r1] }]));
+  const seenOpts: Array<{ routeMs?: number; usualMs?: number; idleMs?: number } | undefined> = [];
+  await restore(dir3, sha, {
+    cacheDir: "",
+    deadlineMs: 10_000,
+    idleMs: 8_000,
+    getTimeoutsMs: [5_000],
+    fetcher: async (_at: string, _init?: RequestInit, opts?: { routeMs?: number; usualMs?: number; idleMs?: number }) => {
+      seenOpts.push(opts);
+      return new Response(payload, { status: 200 });
+    },
+  });
+  assert.deepEqual(seenOpts, [{ routeMs: 5_000, usualMs: 5_000, idleMs: 5_000 }]);
 });

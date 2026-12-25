@@ -24,13 +24,12 @@ import "view"
 
 ///|
 /// Whether the last slice of a multi-slice agent message carries trailing files,
-/// decision/approval asks, or a project proposal (otherwise its DOM matches a middle slice).
-fn agent_piece_needs_tail(m : sfbase::Message, projects_on : Bool) -> Bool {
+/// or decision/approval asks (otherwise its DOM matches a middle slice).
+fn agent_piece_needs_tail(m : sfbase::Message) -> Bool {
   !m.attachments.is_empty() ||
   m.card is Some(_) ||
   m.options is Some(_) ||
-  m.asked ||
-  (projects_on && m.proposal is Some(_))
+  m.asked
 }
 
 ///|
@@ -45,6 +44,8 @@ fn agent_card_kind(m : sfbase::Message) -> String {
     .Rig => "rig"
     .Password => "password"
     .Plugin => "plugin"
+    .Enroll => "enroll"
+    .FolderOrganize => "folderOrganize"
     InPlace::Words => ""
   }
 }
@@ -105,21 +106,18 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let piece = signals::untracked(piece_by)
   match piece {
     Some(pc) if pc.from > 0 || (pc.rows is Some((r, _)) && r > 0) => {
-      let tail = pc.last && signals::untracked(fn() { agent_piece_needs_tail(m(), (here.view)().projects) })
+      let tail = pc.last && signals::untracked(fn() { agent_piece_needs_tail(m()) })
       let row = message_row_frame_node(v, key, side, top, fn(r) {
+        // Each slice offers the same menu across the full row.
+        match share {
+          Some(s) => {
+            r.points(.Is(true)).as_ground() |> ignore
+            message_menu_node(r, s)
+          }
+          Option::None => ()
+        }
         r.box(fn(col) {
           sf::style_node(col, fn() { msg_main() }, loc="src/sfpages/message_agent_node.pion@stillfail")
-          // (pointed at as its first slice is, the first's ⋯ shown while the pointer is on any of them (the list's
-          // View::list_item_pointed); a right click on it offers what one on the first does)
-          match share {
-            Some(s) => {
-              if !sf::more_held() {
-                col.points(.Is(true)).as_ground() |> ignore
-              }
-              message_menu_node(col, s)
-            }
-            Option::None => ()
-          }
           col.box(fn(p) {
             picked_of_by(p, key)
             sf::style_node(p, fn() { agent_prose_piece() }, loc="src/sfpages/message_agent_node.pion@stillfail")
@@ -139,6 +137,31 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     }
     _ => ()
   }
+  // A standalone approval card placed directly under the same agent's prose reply (same turn): rendered in the reply's
+  // column without repeating the avatar, name, or timestamp.
+  if signals::untracked(fn() { m().joined && agent_card_kind(m()) != "" }) {
+    let row = message_row_frame_node(v, key, side, top, fn(r) {
+      match share {
+        Some(s) => {
+          r.points(.Is(true)).as_ground() |> ignore
+          message_menu_node(r, s)
+        }
+        Option::None => ()
+      }
+      r.box(fn(col) {
+        sf::style_node(col, fn() { msg_main() }, loc="src/sfpages/message_agent_node.pion@stillfail")
+        col.box(fn(p) {
+          p.read_from() |> ignore
+          picked_of_by(p, key)
+          message_card_node(p, here, core, m)
+        }, loc="src/sfpages/message_agent_node.pion@stillfail")
+        |> ignore
+        agent_asks_node(col, src, here, m, core, sought=ask_sought)
+      }, loc="src/sfpages/message_agent_node.pion@stillfail")
+      |> ignore
+    })
+    return row
+  }
   let last = match piece {
     Some(pc) => pc.last
     Option::None => true
@@ -154,6 +177,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     // step from the cause's moment: the line folds into its picture (Fold); its own picture glides there from that one
     // (Float, a flight: View::flies_in); its head and its words come out of it, its words revealed down what shows of
     // them (Spit, emit_out's: View::spatial_reveal); the line unfolds again (Return))
+    let agent_of = here_agent_of(r, here)
     let out = match out_of {
       Some(plan) => Some(agent_out_steps(plan))
       Option::None => Option::None
@@ -166,7 +190,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
       // (as the chat's agents say it now: one they come to name after the row was made has its card from then; none in
       // a picture of the chat)
       if here.picture is Option::None {
-        message_agent_card_node(pic, src, here, fn() { if m().author_kind == "agent" { message_agent_of(here, m().by.agent) } else { "" } }, pointed=true)
+        message_agent_card_node(pic, src, here, fn() { if m().author_kind == "agent" { agent_of(m().by.agent) } else { "" } }, pointed=true)
       }
       // (out of its agent's picture at work: from there, Float)
       match out {
@@ -174,7 +198,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
         Option::None => ()
       }
     }, fn(h) {
-      message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent) }, fn() {
+      message_name_node(h, src, here, fn() { m().by.name }, fn() { agent_of(m().by.agent) }, fn() {
         m().by.from
       })
       // (out of its picture: sliding out beside it, Spit)
@@ -242,24 +266,19 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
       _ => true
     }
   }
-  let has_proposal = fn() {
-    (here.view)().projects && m().proposal is Some(_)
-  }
   b.show(fn() {
     guard only_while() else { return false }
-    has_ask() || has_proposal()
+    has_ask()
   }, fn(d) {
-    if signals::untracked(fn() { (here.view)().projects }) {
-      d.show(has_ask, at_once=true, fn(ad) {
-        ad.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
-        message_decision_node(ad, src, here, m, core=core)
-      }, loc="src/sfpages/message_agent_node.pion@stillfail")
-      agent_proposal_node(d, src, here, m)
-    } else {
-      // (the bell gone to it: it, whole, what the go-to brings before the eyes (View::sought), not the post's top)
-      d.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
-      message_decision_node(d, src, here, m, core=core)
-    }
+    // (the bell gone to it: it, whole, what the go-to brings before the eyes (View::sought), not the post's top)
+    // (in a chat's window of its own too short for all of it at the middle with the question over it: its first choice)
+    d.sought(fn() {
+      guard sought() else { return Option::None }
+      let short = sfbase::chat_window_short(d)
+      Some(fn(w, h) { Some((0.0, 0.0, w, if short { sf::dmin(h, 48.0) } else { h })) })
+    })
+    |> ignore
+    message_decision_node(d, src, here, m, core=core)
   }, loc="src/sfpages/message_agent_node.pion@stillfail")
 }
 
@@ -321,12 +340,12 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     let old_here = place.here()
     match signals::untracked(fn() { placed(sf::file_name_of(h)) }) {
       Some(a) if is_viz(a.name) && a.path == "" => ()
-      Some(a) if is_viz(a.name) && !sfbase::is_mbui_viz(a.name) =>
+      Some(a) if is_viz(a.name) && !sfbase::is_widget_viz(a.name) =>
       sfbase::viz_open(a.name, here.station, owner_of(old_here, a), a.path, here.session, linked=true, origin=origin(now, a.name))
       Some(a) if is_viz(a.name) => open_file(old_here, a, at=origin(now, a.name))
       Some(a) => open_file(old_here, a, at=signals::untracked(at))
       Option::None =>
-      open_agent_link(src, here.station, now.by.agent, h)
+      open_agent_link(src, here.station, now.by.agent, h, chat=sfbase::chat_ref(here.station, here.session))
     }
   }
   let on_hold = fn(href : String, rect : (Double, Double, Double, Double)) {
@@ -335,7 +354,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       (None, Some((path, _))) => message_path_held(src, here.station, signals::untracked(m).by.agent, path, rect)
       (None, None) => {
         let now = signals::untracked(m)
-        message_link_held_for(href, rect, link_to_in(now)(href), src=src)
+        message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href), chat=sfbase::chat_ref(here.station, here.session))
       }
     }
   }
@@ -349,7 +368,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     }
     sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { body_size }, ink=fn() { sf::theme().p.text }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
-    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
+    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
       // (what it places as it is now: a file sent from here told its size, its upload taken over by the core's row,
       // the same nodes reading it; as it was made where it is placed no more)
       let current = fn(a : sfbase::Attachment) { fn() { placed(name).unwrap_or(a) } }

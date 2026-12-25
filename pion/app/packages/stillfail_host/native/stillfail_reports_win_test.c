@@ -1,7 +1,7 @@
 // Windows host preferences, crash records, watchdog, UTF-8 slices and Cloud Trace details.
 // Built and run on any OS, e.g.
 // `cc -Wall -Wextra -Werror -std=c11 pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c`
-// (CI: `pion-ui-check` on Linux, `pion-app-host-windows` with clang for x86_64-pc-windows-msvc).
+// (CI: `pion-ui-check` on Linux, `pion-app-host-windows-arm64` with clang for x86_64-pc-windows-msvc).
 
 #ifndef SF_REPORTS_PURE
 #define SF_REPORTS_PURE
@@ -50,23 +50,38 @@ static void test_uuid_and_iso(void) {
 
 static void test_reports_json_roundtrip(void) {
   int reporting = -1;
+  int comma = -1;
 
-  sf_win_parse_reports_json(NULL, &reporting);
+  sf_win_parse_reports_json(NULL, &reporting, &comma);
   check("null defaults reporting=1", reporting == 1);
+  check("null defaults commaLook=1 (on by default)", comma == 1);
 
-  sf_win_parse_reports_json("{}", &reporting);
+  sf_win_parse_reports_json("{}", &reporting, &comma);
   check("empty obj defaults reporting=1", reporting == 1);
 
   sf_win_parse_reports_json(" { \"sent\" : [\"id1\", \"id2\"], \"reporting\" : false , \"account\" : \"user\\\"a\\\\b\" } ",
-                            &reporting);
+                            &reporting, &comma);
   check("parse reporting=false", reporting == 0);
+  check("no commaLook kept: on (its default)", comma == 1);
 
-  const char *fmt = sf_win_format_reports_json(0);
+  const char *fmt = sf_win_format_reports_json(0, 1);
   check_eq("only the preference persists", fmt, "{\"reporting\":false}");
   int r2 = 1;
-  sf_win_parse_reports_json(fmt, &r2);
+  sf_win_parse_reports_json(fmt, &r2, NULL);
   check("roundtrip reporting=0", r2 == 0);
-  check_eq("reporting enabled", sf_win_format_reports_json(1), "{\"reporting\":true}");
+  check_eq("reporting enabled", sf_win_format_reports_json(1, 1), "{\"reporting\":true}");
+
+  const char *off = sf_win_format_reports_json(1, 0);
+  check_eq("Comma's look turned off kept beside it", off, "{\"reporting\":true,\"commaLook\":false}");
+  int r3 = 0, c3 = 1;
+  sf_win_parse_reports_json(off, &r3, &c3);
+  check("roundtrip commaLook=0", r3 == 1 && c3 == 0);
+  int r4 = 0, c4 = 0;
+  sf_win_parse_reports_json("{\"reporting\":true,\"commaLook\":true}", &r4, &c4);
+  check("an older build's commaLook=true read on", r4 == 1 && c4 == 1);
+  int r5 = 0, c5 = 0;
+  sf_win_parse_reports_json(sf_win_format_reports_json(0, 1), &r5, &c5);
+  check("roundtrip commaLook=1 (none kept)", r5 == 0 && c5 == 1);
 }
 
 static void test_exception_names_and_crash_json(void) {
@@ -504,6 +519,306 @@ static void test_watchdog_live_capture(void) {
 }
 #endif
 
+// A Pion panic: the runtime's hook keeps its words made safe, the abort's record carries them through its JSON, and
+// the detail says them before the frames, whatever the frames take of the limit.
+static void test_pion_panic(void) {
+  char out[SF_WIN_DETAIL_MAX + 1];
+  char got[256];
+  check("no panic kept before the hook", sf_win_take_last_panic(got, sizeof got) == 0 && got[0] == '\0');
+  sf_win_pion_panic_hook("index 7 out of bounds (len 3) reading C:\\Users\\alice\\notes.txt for bob@example.com",
+                         "C:\\Users\\alice\\.pion\\cas\\ab12\\sfbase\\src\\chat_view.pion", 120);
+  size_t n = sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: the panic's words made safe", got, "sfbase/src/chat_view.pion:120:index_7_out_of_bounds_len_3_reading");
+  check("hook: its length", n == strlen(got));
+  check("hook: taken once", sf_win_take_last_panic(got, sizeof got) == 0);
+  sf_win_pion_panic_hook("index 5 out of bounds (len 2)", "pion_rt.c", 0);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a runtime file, no line", got, "pion_rt.c:index_5_out_of_bounds_len_2");
+  sf_win_pion_panic_hook("https://a.example/x?token=1 /home/bob/.ssh/id", "/home/bob/proj/src/main.pion", -3);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: an address and a path from the root left out", got, "proj/src/main.pion");
+  check("hook: no space, = or , in it", strpbrk(got, " =,\n") == NULL);
+  // a home's name beside `src/`, a relative path, a phone number, an address: none said
+  sf_win_pion_panic_hook("open Documents/notes.txt for +12025550123 at https://example.com/alex ~/x id 123456", "/Users/alex/src/a.pion", 7);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a home's name, a relative path, a phone number and an address left out", got, "src/a.pion:7:open");
+  // a path whose names hold spaces: none of it said, to its end (the bracket)
+  sf_win_pion_panic_hook("open C:\\Users\\Alex Example\\My PrivateNotes.txt", "sfbase/src/a.pion", 9);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a path with spaces left out whole", got, "sfbase/src/a.pion:9:open");
+  sf_win_pion_panic_hook("open (C:\\Users\\Alex Example\\My Notes.txt) then style: Space Exact(-2) is below 0", "sfbase/src/a.pion", 9);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: words after a path's end said", got, "sfbase/src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0");
+  // a quoted path: its opening quote is not its end, its closing one is
+  sf_win_pion_panic_hook("open '/Users/alex/My PrivateNotes.txt' then style: Space Exact(-2) is below 0", "/Users/alex/src/a.pion", 9);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a quoted path with spaces left out whole", got, "src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0");
+  {
+    char again[256];
+    sf_panic_clean(got, again, sizeof again);
+    check_eq("hook: a quoted path, read back the same", again, got);
+  }
+  sf_win_pion_panic_hook("x", "C:\\Users\\alex\\src\\a.pion", 1);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a Windows home's name beside src", got, "src/a.pion:1:x");
+  sf_win_pion_panic_hook("x", "/home/alex/src/a.pion", 1);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a Linux home's name beside src", got, "src/a.pion:1:x");
+  sf_win_pion_panic_hook("index 1234 out of bounds len 5678", "/home/alex/work/sfbase/src/a.pion", 2);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a package under a home, short numbers kept", got, "sfbase/src/a.pion:2:index_1234_out_of_bounds_len_5678");
+  sf_win_pion_panic_hook(NULL, NULL, 0);
+  check("hook: nothing said, nothing kept", sf_win_take_last_panic(got, sizeof got) == 0);
+
+  // the abort's record: JSON there and back
+  sf_win_crash_rec r, back;
+  sf_test_crash(&r, SF_WIN_CODE_SIGABRT, NULL, 0);
+  snprintf(r.panic, sizeof r.panic, "%s", "sfbase/src/chat_view.pion:120:unwrap_on_None");
+  for (int i = 0; i < 20; i++) sf_test_frame(&r, "a-very-long-module-name-for-the-budget.dll", 0x123456789aULL + (uint64_t)i);
+  char json[8192];
+  size_t jl = sf_win_write_crash_json_buf(&r, json, sizeof json);
+  check("panic json written", jl > 0 && strstr(json, "\"panic\":\"sfbase/src/chat_view.pion:120:unwrap_on_None\"") != NULL);
+  check("panic json read back", sf_win_parse_crash_json(json, &back) && strcmp(back.panic, r.panic) == 0);
+  // the detail: the panic before the frames, which give way to the limit
+  size_t dl = sf_win_format_trace_detail(&back, out, sizeof out);
+  check("panic detail within the limit", dl <= SF_WIN_DETAIL_MAX && dl == strlen(out));
+  const char *want_head = "exc=SIGABRT(0xe05f0001) panic=sfbase/src/chat_view.pion:120:unwrap_on_None frames=";
+  check("panic detail: panic= before frames=", strncmp(out, want_head, strlen(want_head)) == 0);
+  // a panic as long as one may be, with the frames: still said whole
+  char longest[SF_PANIC_MAX + 1], words[400], file[200];
+  memset(words, 'w', sizeof words - 1);
+  words[sizeof words - 1] = '\0';
+  snprintf(file, sizeof file, "/a/b/%s/src/main.pion", "a-package-name-long-enough-to-fill-the-file-part-whole");
+  check("longest panic made", sf_panic_format(words, file, 1234567, longest, sizeof longest) == SF_PANIC_MAX);
+  snprintf(back.panic, sizeof back.panic, "%s", longest);
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  const char *said = strstr(out, longest), *frames = strstr(out, " frames=");
+  check("longest panic said whole before the frames", said != NULL && frames != NULL && frames > said);
+  // a kept file someone changed: held to the value's bytes again
+  snprintf(back.panic, sizeof back.panic, "%s", "a b=c,d\nmail@x");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check("a changed panic made again by the same rules: no file of it, nothing said", strstr(out, "panic=") == NULL);
+  // what a changed file could say of a person: made again, none of it is said
+  const char *changed[][2] = {
+      {"/Users/alex/file", NULL},
+      {"/Users/alex/PrivateNotes.txt", NULL},
+      {"alex@example.com:3:x", "panic=:3:x "},
+      {"~/notes.txt", NULL},
+      {"https://example.com/alex", NULL},
+      {"C:\\Users\\alex\\notes.txt", NULL},
+      {"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now", "panic=sfbase/src/a.pion:12:call_at_now "},
+      {"/Users/alex/src/a.pion:3:open_Documents/notes.txt", "panic=src/a.pion:3:open "},
+  };
+  for (size_t i = 0; i < sizeof changed / sizeof changed[0]; i++) {
+    snprintf(back.panic, sizeof back.panic, "%s", changed[i][0]);
+    sf_win_format_trace_detail(&back, out, sizeof out);
+    check(changed[i][0], (changed[i][1] ? strstr(out, changed[i][1]) != NULL : strstr(out, "panic=") == NULL) &&
+                             strstr(out, "alex") == NULL && strstr(out, "example") == NULL && strstr(out, "12025550123") == NULL &&
+                             strstr(out, "Notes") == NULL && strstr(out, "https") == NULL);
+  }
+  // no panic: nothing of it in the JSON or the detail
+  sf_test_crash(&r, SF_WIN_CODE_SIGABRT, NULL, 0);
+  jl = sf_win_write_crash_json_buf(&r, json, sizeof json);
+  check("no panic, no json key", jl > 0 && strstr(json, "panic") == NULL);
+  sf_win_parse_crash_json(json, &back);
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("no panic, no panic=", out, "exc=SIGABRT(0xe05f0001)");
+  // a watchdog hang never says one
+  sf_win_crash_rec h;
+  memset(&h, 0, sizeof h);
+  snprintf(h.kind, sizeof h.kind, "watchdog_hang");
+  h.hang_ms = 5200;
+  snprintf(h.panic, sizeof h.panic, "x");
+  sf_win_format_trace_detail(&h, out, sizeof out);
+  check_eq("a hang says no panic", out, "hang_ms=5200");
+}
+
+static void test_app_version(void) {
+  // VS_FIXEDFILEINFO formatting (matches pion/app/scripts/win.sh FILEVERSION 0,1,$n,0 and setup.c HIWORD(dwFileVersionLS))
+  char ver[32], bld[16];
+  sf_win_format_fixed_file_version((0u << 16) | 1u, (17665u << 16) | 0u, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed ver 0.1.17665", ver, "0.1.17665");
+  check_eq("fixed bld 17665", bld, "17665");
+
+  sf_win_format_fixed_file_version(0u, 0u, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed zero ver empty", ver, "");
+  check_eq("fixed zero bld empty", bld, "");
+
+  sf_win_format_fixed_file_version(0u, 1u, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed rev-only ver 0.0.0", ver, "0.0.0");
+  check_eq("fixed rev-only bld 0", bld, "0");
+
+  sf_win_format_fixed_file_version(0xFFFFFFFFu, 0xFFFFFFFFu, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed max ver", ver, "65535.65535.65535");
+  check_eq("fixed max bld", bld, "65535");
+
+  char sver[8], sbld[8];
+  memset(sver, 'z', sizeof sver);
+  memset(sbld, 'z', sizeof sbld);
+  sf_win_format_fixed_file_version((12u << 16) | 34u, (5678u << 16) | 9u, sver, 4, sbld, 3);
+  check_eq("fixed small ver truncated", sver, "12.");
+  check("fixed small ver sentinel", sver[4] == 'z');
+  check_eq("fixed small bld truncated", sbld, "56");
+  check("fixed small bld sentinel", sbld[3] == 'z');
+
+  sf_win_format_fixed_file_version((1u << 16) | 2u, (3u << 16), sver, 1, sbld, 0);
+  check_eq("fixed cap=1 ver empty", sver, "");
+  check("fixed cap=0 bld untouched", sbld[0] == '5');
+  sf_win_format_fixed_file_version((1u << 16) | 2u, (3u << 16), NULL, 0, NULL, 0);
+
+  // Token and app= formatting (aligned with stillfail_reports_apple.m sf_detail_token / sf_detail_app)
+  char tok[32], app[64];
+  size_t tn = sf_win_detail_token("0.1 beta\"\xe4\xb8\xad", tok, sizeof tok, 24);
+  check_eq("detail token sanitizes", tok, "0.1_beta____");
+  check("detail token length", tn == strlen(tok));
+  check("detail token truncates 24",
+        sf_win_detail_token("vvvvvvvvvvvvvvvvvvvvvvvvvvvvvv", tok, sizeof tok, 24) == 24 && strlen(tok) == 24);
+  check("detail token truncates 16",
+        sf_win_detail_token("99999999999999999999", tok, sizeof tok, 16) == 16 && strlen(tok) == 16);
+  check("detail token empty", sf_win_detail_token("", tok, sizeof tok, 24) == 0 && tok[0] == '\0');
+  check("detail token null", sf_win_detail_token(NULL, tok, sizeof tok, 24) == 0 && tok[0] == '\0');
+
+  check("detail app both", sf_win_detail_app("0.1.17665", "17665", app, sizeof app) == strlen("app=0.1.17665(17665)"));
+  check_eq("detail app both text", app, "app=0.1.17665(17665)");
+  check("detail app ver only", sf_win_detail_app("0.1.17665", "", app, sizeof app) == strlen("app=0.1.17665"));
+  check_eq("detail app ver only text", app, "app=0.1.17665");
+  check("detail app bld only", sf_win_detail_app("", "17665", app, sizeof app) == strlen("app=(17665)"));
+  check_eq("detail app bld only text", app, "app=(17665)");
+  check("detail app neither", sf_win_detail_app("", "", app, sizeof app) == 0 && app[0] == '\0');
+  check("detail app null", sf_win_detail_app(NULL, NULL, app, sizeof app) == 0 && app[0] == '\0');
+  sf_win_detail_app("0.1 beta\"\xe4\xb8\xad", "17 6\"5\xc3\xa9", app, sizeof app);
+  check_eq("detail app sanitized", app, "app=0.1_beta____(17_6_5__)");
+  sf_win_detail_app("abcdefghijklmnopqrstuvwxyz0123", "01234567890123456789", app, sizeof app);
+  check_eq("detail app capped 24/16", app, "app=abcdefghijklmnopqrstuvwx(0123456789012345)");
+
+  // JSON roundtrip for crash and watchdog_hang with app_version / app_build, plus legacy compatibility
+  char json[8192], out[SF_WIN_DETAIL_MAX + 1];
+  sf_win_crash_rec r, back;
+
+  sf_test_crash(&r, 0xC0000005u, "stillfail.exe", 0x12ab0);
+  snprintf(r.app_version, sizeof r.app_version, "0.1.17665");
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  sf_test_frame(&r, "stillfail.exe", 0x12ab0);
+  sf_test_frame(&r, "d3d11.dll", 0x45f0);
+  check("crash app json written",
+        sf_win_write_crash_json_buf(&r, json, sizeof json) > 0 &&
+            strstr(json, "\"app_version\":\"0.1.17665\"") != NULL &&
+            strstr(json, "\"app_build\":\"17665\"") != NULL);
+  check("crash app json parsed", sf_win_parse_crash_json(json, &back) == 1);
+  check_eq("crash app_version back", back.app_version, "0.1.17665");
+  check_eq("crash app_build back", back.app_build, "17665");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("crash detail with app", out,
+           "exc=ACCESS_VIOLATION(0xc0000005) app=0.1.17665(17665) at=stillfail.exe+0x12ab0 "
+           "frames=stillfail.exe+0x12ab0,d3d11.dll+0x45f0");
+
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  snprintf(r.uuid, sizeof r.uuid, "cccccccc-dddd-4eee-8fff-000000000001");
+  snprintf(r.at, sizeof r.at, "2026-12-24T04:00:00.000Z");
+  r.hang_ms = 5200;
+  snprintf(r.app_version, sizeof r.app_version, "0.1.17665");
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  sf_test_frame(&r, "stillfail.exe", 0x12ab0);
+  sf_test_frame(&r, "user32.dll", 0x1f00);
+  check("watchdog app json written",
+        sf_win_write_crash_json_buf(&r, json, sizeof json) > 0 &&
+            strstr(json, "\"app_version\":\"0.1.17665\"") != NULL &&
+            strstr(json, "\"app_build\":\"17665\"") != NULL);
+  check("watchdog app json parsed", sf_win_parse_crash_json(json, &back) == 1);
+  check_eq("watchdog app_version back", back.app_version, "0.1.17665");
+  check_eq("watchdog app_build back", back.app_build, "17665");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("watchdog detail with app", out,
+           "hang_ms=5200 app=0.1.17665(17665) frames=stillfail.exe+0x12ab0,user32.dll+0x1f00");
+
+  // Absent version fields are omitted from JSON
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  snprintf(r.uuid, sizeof r.uuid, "cccccccc-dddd-4eee-8fff-000000000002");
+  snprintf(r.at, sizeof r.at, "2026-12-24T04:00:01.000Z");
+  r.hang_ms = 2600;
+  check("watchdog empty app omitted from json",
+        sf_win_write_crash_json_buf(&r, json, sizeof json) > 0 &&
+            strstr(json, "app_version") == NULL && strstr(json, "app_build") == NULL);
+
+  // Legacy JSON without app_version/app_build remains valid
+  const char *legacy_wd = "{\"kind\":\"watchdog_hang\",\"uuid\":\"legacy-wd\",\"at\":\"2026-12-20T00:00:00.000Z\",\"hang_ms\":3000}";
+  check("legacy watchdog parses", sf_win_parse_crash_json(legacy_wd, &back) == 1);
+  check_eq("legacy watchdog empty ver", back.app_version, "");
+  check_eq("legacy watchdog empty bld", back.app_build, "");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("legacy watchdog detail omits app", out, "hang_ms=3000");
+
+  const char *legacy_crash =
+      "{\"kind\":\"crash\",\"uuid\":\"legacy-cr\",\"at\":\"2026-12-20T00:00:00.000Z\","
+      "\"exception_code\":3221225477,\"exception_name\":\"EXCEPTION_ACCESS_VIOLATION\","
+      "\"frames\":[{\"module\":\"stillfail.exe\",\"offset\":16}]}";
+  check("legacy crash parses", sf_win_parse_crash_json(legacy_crash, &back) == 1);
+  check_eq("legacy crash empty ver", back.app_version, "");
+  check_eq("legacy crash empty bld", back.app_build, "");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("legacy crash detail omits app", out, "exc=ACCESS_VIOLATION(0xc0000005) frames=stillfail.exe+0x10");
+
+  const char *typed_mismatch =
+      "{\"kind\":\"watchdog_hang\",\"uuid\":\"bad-app\",\"at\":\"2026-12-20T00:00:00.000Z\","
+      "\"hang_ms\":3000,\"app_version\":123,\"app_build\":null}";
+  check("non-string app fields skipped", sf_win_parse_crash_json(typed_mismatch, &back) == 1);
+  check_eq("non-string app_version empty", back.app_version, "");
+  check_eq("non-string app_build empty", back.app_build, "");
+
+  // Trace detail variants: ver only, bld only, none, sanitized, panic+app+at order and frame truncation
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  r.hang_ms = 5200;
+  snprintf(r.app_version, sizeof r.app_version, "0.1.17665");
+  sf_win_format_trace_detail(&r, out, sizeof out);
+  check_eq("watchdog detail ver only", out, "hang_ms=5200 app=0.1.17665");
+
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  r.hang_ms = 5200;
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  sf_win_format_trace_detail(&r, out, sizeof out);
+  check_eq("watchdog detail bld only", out, "hang_ms=5200 app=(17665)");
+
+  sf_test_crash(&r, SF_WIN_CODE_SIGABRT, "stillfail.exe", 0x12ab0);
+  snprintf(r.panic, sizeof r.panic, "sfbase/src/chat_view.pion:120:unwrap_on_None");
+  snprintf(r.app_version, sizeof r.app_version, "0.1 17665\"\xe4\xb8\xad");
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  for (int i = 0; i < 20; i++) sf_test_frame(&r, "a-very-long-module-name-for-the-budget.dll", 0x123456789aULL + (uint64_t)i);
+  size_t dl = sf_win_format_trace_detail(&r, out, sizeof out);
+  check("crash panic+app+at within limit", dl <= SF_WIN_DETAIL_MAX && dl == strlen(out));
+  const char *p_panic = strstr(out, "panic=sfbase/src/chat_view.pion:120:unwrap_on_None");
+  const char *p_app = strstr(out, "app=0.1_17665____(17665)");
+  const char *p_at = strstr(out, "at=stillfail.exe+0x12ab0");
+  const char *p_frames = strstr(out, " frames=");
+  check("crash order panic < app < at < frames",
+        p_panic != NULL && p_app != NULL && p_at != NULL && p_frames != NULL &&
+            p_panic < p_app && p_app < p_at && p_at < p_frames);
+
+  // Max-length panic + max-length version/build + long fault module + many frames: head stays intact, frames yield
+  char longest[SF_PANIC_MAX + 1], words[400], file[200], longmod[64];
+  memset(words, 'w', sizeof words - 1);
+  words[sizeof words - 1] = '\0';
+  snprintf(file, sizeof file, "/a/b/%s/src/main.pion", "a-package-name-long-enough-to-fill-the-file-part-whole");
+  check("max panic built", sf_panic_format(words, file, 1234567, longest, sizeof longest) == SF_PANIC_MAX);
+  memset(longmod, 'm', 44);
+  memcpy(longmod + 44, ".dll", 5);
+  sf_test_crash(&r, 0xC0000005u, longmod, 0xffffffffffffffffULL);
+  snprintf(r.panic, sizeof r.panic, "%s", longest);
+  snprintf(r.app_version, sizeof r.app_version, "012345678901234567890123456");
+  snprintf(r.app_build, sizeof r.app_build, "987654321098765");
+  for (int i = 0; i < 12; i++) sf_test_frame(&r, longmod, 0xffffffffffffff00ULL + (uint64_t)i);
+  dl = sf_win_format_trace_detail(&r, out, sizeof out);
+  check("max head detail within limit", dl <= SF_WIN_DETAIL_MAX && dl == strlen(out));
+  p_panic = strstr(out, longest);
+  p_app = strstr(out, "app=012345678901234567890123(987654321098765)");
+  p_at = strstr(out, "at=mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm.dll+0xffffffffffffffff");
+  check("max head keeps panic, app, and at whole",
+        p_panic != NULL && p_app != NULL && p_at != NULL && p_panic < p_app && p_app < p_at);
+}
+
 // What a `host_tell` of JSON goes up as: Android's Reports.java's names, an app carrying both cores' fallback too.
 int main(void) {
   test_utf8_slices();
@@ -512,6 +827,8 @@ int main(void) {
   test_exception_names_and_crash_json();
   test_watchdog_state();
   test_trace_detail();
+  test_pion_panic();
+  test_app_version();
 #ifdef _WIN32
   test_watchdog_live_capture();
 #endif

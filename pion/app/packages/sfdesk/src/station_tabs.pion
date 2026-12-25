@@ -67,25 +67,6 @@ fn station_files_scope(r : sfbase::ChatRef, station : String) -> String {
 }
 
 ///|
-/// Route `Screen` or `Terminal` into the `Place("remote")` multi-tab workbench when `Place("remote")` is active.
-pub fn remote_page_in_workbench(src : sfbase::Source, p : sfbase::Page) -> Bool {
-  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
-  match p {
-    sfbase::Page::Screen(at) => {
-      sfbase::remote_tab_open(src, w.id, .Screen(at)) |> ignore
-      show_page()
-      true
-    }
-    sfbase::Page::Terminal(at) => {
-      sfbase::remote_tab_open(src, w.id, .Terminal(at)) |> ignore
-      show_page()
-      true
-    }
-    _ => false
-  }
-}
-
-///|
 pub fn station_page_beside(src : sfbase::Source, r : sfbase::ChatRef, p : sfbase::Page) -> Bool {
   let tab = match p {
     sfbase::Page::Screen(at) => {
@@ -163,7 +144,20 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
   if kind == "screen" {
     let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
     let name = settings::text(card, "title")
-    return Some(if name == "" { sf::t("web-pages.screen.section") } else { name })
+    if name != "" {
+      return Some(name)
+    }
+    // (untitled: named by its kind, as the station's screens list has it: sfpages' remote_node, side_mark_of's icon)
+    let sk = settings::text(card, "kind")
+    return Some(if sk == "browser" || screen.starts_with("browser:") {
+      sf::t("core-views.screen.kind.browser")
+    } else if screen.starts_with("android:") {
+      sf::t("core-views.screen.kind.android")
+    } else if sk == "simulator" {
+      sf::t("core-views.screen.kind.simulator")
+    } else {
+      sf::t("web-pages.screen.section")
+    })
   }
   if kind == "terminal" {
     if screen.starts_with("new") {
@@ -209,3 +203,23 @@ fn station_tab_page(r : sfbase::ChatRef, tab : String) -> Option[sfbase::Page] {
 
 ///|
 // moved to 00_init_order.pion: panel_terminal_pages
+
+///|
+/// Route `Screen` or `Terminal` into the `Place("remote")` multi-tab workbench when `Place("remote")` is active (实验性功能's
+/// remoteWorkspace off: its workbench as it was).
+pub fn remote_page_in_workbench(src : sfbase::Source, p : sfbase::Page) -> Bool {
+  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+  match p {
+    sfbase::Page::Screen(at) => {
+      sfbase::remote_tab_open(src, w.id, .Screen(at)) |> ignore
+      show_page()
+      true
+    }
+    sfbase::Page::Terminal(at) => {
+      sfbase::remote_tab_open(src, w.id, .Terminal(at)) |> ignore
+      show_page()
+      true
+    }
+    _ => false
+  }
+}

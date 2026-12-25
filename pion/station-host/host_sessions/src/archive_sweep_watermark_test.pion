@@ -1,0 +1,420 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn awt_pad4(n : Int) -> String {
+  let s = n.to_string()
+  if s.length() == 1 {
+    "000" + s
+  } else if s.length() == 2 {
+    "00" + s
+  } else if s.length() == 3 {
+    "0" + s
+  } else {
+    s
+  }
+}
+
+fn awt_seed_session(db : sql_db::Db, data : String, key : String, archived_at : Int64, with_work : Bool) -> String {
+  let room = data + "/sessions/chat/" + key
+  let ws = room + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir ws " + key)
+  if with_work {
+    debug_assert(station_sys::write_file_mode(ws + "/work.txt", "payload".to_bytes()), "write work " + key)
+  }
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,archived_at) VALUES(?1,'cl',?1,'claude','cc',?2,?1,0,1,1,?3)",
+      [base_codec::json_str(key), base_codec::json_str(ws), sql_db::int64_to_json(archived_at)],
+    ).is_ok(),
+    "insert session " + key,
+  )
+  room
+}
+
+fn awt_page_classified(
+  scan : ArchiveSweep,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  probe : () -> Option[(Int64, Int64)],
+  emptied : Array[String],
+) -> ArchiveStep {
+  scan.page_classified(db, owner.stop, probe, fn(key : String, at : Int64, ws : String, low : Bool) -> ArchiveVisit {
+    visit_archive_classified(
+      db, owner.stop, owner.data, key, at, ws, low, probe,
+      fn(_k : String, room : String) -> Bool { host_upkeep::holds_more(room) },
+      fn(k : String, a : Int64, path : String, room : String) -> Option[ImmArray[String]] {
+        lease_archive(db, jobs, owner, k, a, path, room)
+      },
+      fn(k : String, room : String) -> Unit {
+        owner.rooms.end(room)
+        owner.rooms.end(k)
+      },
+      fn(k : String, room : String, _ws : String) -> Bool {
+        emptied.push(k)
+        let _ = station_sys::unlink(room + "/workspace/work.txt")
+        true
+      },
+      scan.age,
+    )
+  })
+}
+
+fn awt_drain_sweep(
+  scan : ArchiveSweep,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  probe : () -> Option[(Int64, Int64)],
+  emptied : Array[String],
+) -> ArchiveStep {
+  for _ in 0..<256 {
+    let step = awt_page_classified(scan, db, jobs, owner, probe, emptied)
+    if step is Done(_) { return step }
+    debug_assert(step is More, "expected More during sweep")
+  }
+  panic("sweep did not finish")
+}
+
+// Run EmptyWorkspaceJob::run across multiple turns until Done(_) while the main thread
+// serves Request::LeaseArchive on `db`/`owner`/`jobs` and the worker thread runs the job.
+fn awt_run_empty_job_to_done(
+  w : World,
+  db : sql_db::Db,
+  waits : WaitPool,
+  owner : TurnOwner,
+  jobs : station_jobs::JobManager,
+  now : Int64,
+  age : Int64,
+) -> ArchiveStep {
+  for _ in 0..<256 {
+    debug_assert(waits.try_submit_archive(owner, now, age), "submit archive job")
+    let j = match waits.queue.try_recv() {
+      Ok(Some(Job::EmptyWorkspace(j))) => j
+      _ => panic("expected EmptyWorkspaceJob")
+    }
+    let done_ch : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let job = move j
+        job.run(w)
+        let _ = done_ch.send(true)
+      })
+      while true {
+        match owner.box.receive() {
+          Some(Request::LeaseArchive(key, at, ws, room, reply)) => {
+            let _ = reply.send(lease_archive(db, jobs, owner, key, at, ws, room))
+          }
+          Some(_) => ()
+          None => {
+            if done_ch.recv_timeout(1L) is Ok(Some(_)) { break }
+          }
+        }
+      }
+    })
+    let _ = waits.held.fetch_add(-1)
+    waits.empty_finished.store(0)
+    let step = waits.archive.with_lock(fn(p) {
+      let st = p.step
+      p.step = None
+      st
+    })
+    match step {
+      Some(ArchiveStep::Done(due)) => return ArchiveStep::Done(due)
+      Some(ArchiveStep::More) => ()
+      _ => panic("unexpected step in EmptyWorkspaceJob::run")
+    }
+  }
+  panic("EmptyWorkspaceJob did not reach Done")
+}
+
+test "T1 archive watermark skips emptied history and short-circuits steady state" (w : World) {
+  station_sys::set_world(w)
+  let base = cs_scratch("awt-t1")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
+  let db = wt_setup_db(data)
+  let jobs = activity_test_jobs(data)
+  let owner = wt_test_owner(data)
+  let day : Int64 = 86400000L
+  let age : Int64 = 7L * day
+  let normal_disk = fn() -> Option[(Int64, Int64)] { Some((100L * 1073741824L, 500L * 1073741824L)) }
+
+  // Seed 500 old empty archived sessions + 1 newly due non-empty session.
+  for i in 0..<500 {
+    let _ = awt_seed_session(db, data, "old-" + awt_pad4(i), day, false)
+  }
+  let _ = awt_seed_session(db, data, "due-0001", day + 1000L, true)
+
+  let mut page_queries = 0
+  let mut page_rows = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if sql.contains("SELECT key, workspace, archived_at FROM sessions") {
+      page_queries += 1
+      page_rows += rows
+    }
+  }))
+
+  let emptied : Array[String] = []
+  let gen = host_upkeep::archive_watermark_gen()
+  let scan1 = ArchiveSweep::new_from(8L * day + 2000L, age, None, gen, true)
+  let _ = awt_drain_sweep(scan1, db, jobs, owner, normal_disk, emptied)
+  debug_assert(page_queries >= 8, "round 1 full sweep scans all 501 rows across >=8 pages, got " + page_queries.to_string())
+  debug_assert(emptied.length() == 1 && emptied[0] == "due-0001", "round 1 empties due-0001")
+  let mut watermark = scan1.cleared_prefix
+  debug_assert(watermark == Some((day + 1000L, "due-0001")), "watermark advances to due-0001")
+
+  // Incremental rounds: add 1 new due session each round -> 1 page query, <= 2 rows read.
+  for r in 2..<5 {
+    let key = "due-" + awt_pad4(r)
+    let at = day + r.to_int64() * 1000L
+    let _ = awt_seed_session(db, data, key, at, true)
+    page_queries = 0
+    page_rows = 0
+    let scan = ArchiveSweep::new_from(8L * day + (r + 1).to_int64() * 1000L, age, watermark, gen, false)
+    let _ = awt_drain_sweep(scan, db, jobs, owner, normal_disk, emptied)
+    debug_assert(page_queries == 1, "incremental round " + r.to_string() + " uses 1 page query, got " + page_queries.to_string())
+    debug_assert(page_rows <= 2, "incremental round " + r.to_string() + " reads <= 2 rows, got " + page_rows.to_string())
+    debug_assert(emptied[emptied.length() - 1] == key, "emptied " + key)
+    watermark = scan.cleared_prefix
+    debug_assert(watermark == Some((at, key)), "watermark advanced to " + key)
+  }
+
+  // Steady state with no new due sessions -> 0 page queries.
+  page_queries = 0
+  page_rows = 0
+  let scan_idle = ArchiveSweep::new_from(8L * day + 9000L, age, watermark, gen, false)
+  let idle_step = awt_drain_sweep(scan_idle, db, jobs, owner, normal_disk, emptied)
+  debug_assert(idle_step is Done(None), "no future due")
+  debug_assert(page_queries == 0 && page_rows == 0, "steady state executes 0 page queries")
+
+  db.set_query_observer(None)
+  db.close()
+  eab_rm_rf(base)
+}
+
+test "T2 temporary room lease locks prefix_open and retries blocked row on next sweep" (w : World) {
+  station_sys::set_world(w)
+  let base = cs_scratch("awt-t2")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
+  let db = wt_setup_db(data)
+  let jobs = activity_test_jobs(data)
+  let owner = wt_test_owner(data)
+  let day : Int64 = 86400000L
+  let age : Int64 = 7L * day
+  let normal_disk = fn() -> Option[(Int64, Int64)] { Some((100L * 1073741824L, 500L * 1073741824L)) }
+
+  for i in 0..<500 {
+    let _ = awt_seed_session(db, data, "old-" + awt_pad4(i), day, false)
+  }
+  let blocked_room = awt_seed_session(db, data, "blocked-001", day + 1000L, true)
+  for i in 0..<10 {
+    let _ = awt_seed_session(db, data, "tail-" + awt_pad4(i), day + 2000L, false)
+  }
+
+  // Hold room lease on blocked-001 so visit_archive_classified returns Skipped.
+  debug_assert(owner.rooms.start("blocked-001", true), "hold lease")
+
+  let emptied : Array[String] = []
+  let gen = host_upkeep::archive_watermark_gen()
+  let scan1 = ArchiveSweep::new_from(8L * day + 5000L, age, None, gen, true)
+  let _ = awt_drain_sweep(scan1, db, jobs, owner, normal_disk, emptied)
+  debug_assert(emptied.length() == 0, "blocked-001 not emptied while held")
+  debug_assert(!scan1.prefix_open, "prefix_open locked false on Skipped")
+  debug_assert(
+    scan1.cleared_prefix == Some((day, "old-0499")),
+    "cleared_prefix must freeze strictly before blocked-001",
+  )
+
+  // Release lease -> next incremental sweep resumes right before blocked-001 and clears it.
+  owner.rooms.end("blocked-001")
+  let scan2 = ArchiveSweep::new_from(8L * day + 6000L, age, scan1.cleared_prefix, gen, false)
+  let _ = awt_drain_sweep(scan2, db, jobs, owner, normal_disk, emptied)
+  debug_assert(emptied.length() == 1 && emptied[0] == "blocked-001", "blocked-001 captured and emptied after release")
+  debug_assert(station_sys::stat_raw(blocked_room + "/workspace/work.txt").is_none(), "blocked-001 file removed")
+  debug_assert(
+    scan2.cleared_prefix == Some((day + 2000L, "tail-0009")),
+    "cleared_prefix advances past blocked-001 and tail-0009",
+  )
+
+  db.close()
+  eab_rm_rf(base)
+}
+
+test "T3 low-disk next_due skips cleared range past cutoff and keeps blocked row due" (w : World) {
+  station_sys::set_world(w)
+  let base = cs_scratch("awt-t3")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
+  let db = wt_setup_db(data)
+  let jobs = activity_test_jobs(data)
+  let owner = wt_test_owner(data)
+  let day : Int64 = 86400000L
+  let age : Int64 = 7L * day
+  let now : Int64 = 10L * day
+  let cutoff : Int64 = now - age
+  let low_disk = fn() -> Option[(Int64, Int64)] { Some((1L, 500L * 1073741824L)) }
+  let normal_disk = fn() -> Option[(Int64, Int64)] { Some((100L * 1073741824L, 500L * 1073741824L)) }
+
+  let _ = awt_seed_session(db, data, "emerg-001", cutoff + 1000L, true)
+  let emptied : Array[String] = []
+  let gen = host_upkeep::archive_watermark_gen()
+  let scan1 = ArchiveSweep::new_from(now, age, None, gen, true)
+  let step1 = awt_drain_sweep(scan1, db, jobs, owner, low_disk, emptied)
+  debug_assert(emptied.length() == 1 && emptied[0] == "emerg-001", "low disk clears emerg-001")
+  match step1 {
+    Done(None) => ()
+    Done(Some(t)) => panic("low-disk next_due must skip cleared range, got " + t.to_string())
+    _ => panic("expected Done(None)")
+  }
+
+  // Normal-disk re-trigger after low-disk cleared past cutoff short-circuits with 0 page queries.
+  let mut page_queries = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("SELECT key, workspace, archived_at FROM sessions") { page_queries += 1 }
+  }))
+  let _ = awt_seed_session(db, data, "later-001", cutoff + 5000L, true)
+  let scan_norm = ArchiveSweep::new_from(now + 100L, age, scan1.cleared_prefix, gen, false)
+  let step_norm = awt_drain_sweep(scan_norm, db, jobs, owner, normal_disk, emptied)
+  db.set_query_observer(None)
+  debug_assert(page_queries == 0, "normal disk with after > cutoff executes 0 page queries, got " + page_queries.to_string())
+  match step_norm {
+    Done(Some(t)) => debug_assert(t == cutoff + 5000L + age, "next_due points to later-001")
+    _ => panic("expected Done(Some(later-001 due))")
+  }
+
+  // If emerg-002 (at cutoff + 2000L) is blocked by a lease during low-disk sweep, next_due must still return its deadline.
+  let _ = awt_seed_session(db, data, "emerg-002", cutoff + 2000L, true)
+  debug_assert(owner.rooms.start("emerg-002", true), "hold emerg-002")
+  let scan2 = ArchiveSweep::new_from(now, age, scan1.cleared_prefix, gen, false)
+  let step2 = awt_drain_sweep(scan2, db, jobs, owner, low_disk, emptied)
+  owner.rooms.end("emerg-002")
+  match step2 {
+    Done(Some(t)) => debug_assert(t == cutoff + 2000L + age, "blocked low-disk row stays due at cutoff+2000+age, got " + t.to_string())
+    _ => panic("expected blocked row due")
+  }
+
+  db.close()
+  eab_rm_rf(base)
+}
+
+test "T4 watermark invalidation, policy reset, and 6h anchored full reconciliation" (w : World) {
+  station_sys::set_world(w)
+  let base = cs_scratch("awt-t4")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
+  let db = wt_setup_db(data)
+  let jobs = activity_test_jobs(data)
+  let day : Int64 = 86400000L
+  let age : Int64 = 7L * day
+
+  let room0 = awt_seed_session(db, data, "old-0000", day, false)
+  let _ = awt_seed_session(db, data, "old-0001", day + 1000L, false)
+  let waits = WaitPool::new(1, 4)
+
+  // Round 1: full sweep establishes watermark & cleared_reconciled_ms = t0.
+  let t0 : Int64 = 8L * day + 2000L
+  let owner1 = wt_test_owner(data)
+  let _ = awt_run_empty_job_to_done(w, db, waits, owner1, jobs, t0, age)
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_after == Some((day + 1000L, "old-0001")), "round 1 watermark set")
+    debug_assert(p.cleared_reconciled_ms == t0, "reconciled_ms anchored at t0")
+  })
+
+  // Backfill an older archived_at <= cleared_after with work, then invalidate watermark.
+  let backfilled_room = awt_seed_session(db, data, "backfill-0000", day - 1000L, true)
+  host_upkeep::invalidate_archive_watermark()
+  let t1 : Int64 = t0 + 10000L
+  let owner2 = wt_test_owner(data)
+  let _ = awt_run_empty_job_to_done(w, db, waits, owner2, jobs, t1, age)
+  debug_assert(station_sys::stat_raw(backfilled_room + "/workspace/work.txt").is_none(), "invalidation triggers full sweep and clears backfilled session")
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_reconciled_ms == t1, "full sweep after invalidation anchors reconciled_ms to t1")
+  })
+
+  // Incremental sweep at t1 + 3h must NOT advance cleared_reconciled_ms.
+  let t2 : Int64 = t1 + 10800000L
+  let owner3 = wt_test_owner(data)
+  let _ = awt_run_empty_job_to_done(w, db, waits, owner3, jobs, t2, age)
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_reconciled_ms == t1, "incremental sweep must not slide cleared_reconciled_ms")
+  })
+
+  // Out-of-band file dropped into old-0000 workspace; at t1 + 6h full reconciliation catches it.
+  debug_assert(station_sys::write_file_atomic(room0 + "/workspace/external.txt", "oob".to_bytes()), "oob file")
+  let t3 : Int64 = t1 + ARCHIVE_CLEARED_RECONCILE_MS
+  let owner4 = wt_test_owner(data)
+  let _ = awt_run_empty_job_to_done(w, db, waits, owner4, jobs, t3, age)
+  debug_assert(station_sys::stat_raw(room0 + "/workspace/external.txt").is_none(), "6h anchored reconciliation catches out-of-band file")
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_reconciled_ms == t3, "6h full reconciliation re-anchors reconciled_ms to t3")
+  })
+
+  // Disabling expiry (age <= 0) via expire_archived_step clears watermark.
+  let owner5 = wt_test_owner(data)
+  let cursor = ExpireArchivedCursor::new()
+  let disabled = expire_archived_step(Some(w), db, jobs, owner5, t3 + 1000L, cursor, waits, fn() -> Option[Int64] { Some(0L) })
+  debug_assert(disabled.is_none(), "disabled returns None")
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_after.is_none() && p.cleared_reconciled_ms == -1L, "age <= 0 clears watermark")
+  })
+
+  db.close()
+  eab_rm_rf(base)
+}
+
+test "T5 EmptyWorkspaceJob end-to-end persists and advances cleared_after across rounds" (w : World) {
+  station_sys::set_world(w)
+  let base = cs_scratch("awt-t5")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
+  let db = wt_setup_db(data)
+  let jobs = activity_test_jobs(data)
+  let day : Int64 = 86400000L
+  let age : Int64 = 7L * day
+
+  for i in 0..<200 {
+    let _ = awt_seed_session(db, data, "hist-" + awt_pad4(i), day, false)
+  }
+  let room1 = awt_seed_session(db, data, "new-0001", day + 1000L, true)
+  let waits = WaitPool::new(1, 4)
+
+  let t0 : Int64 = 8L * day + 2000L
+  let owner1 = wt_test_owner(data)
+  let _ = awt_run_empty_job_to_done(w, db, waits, owner1, jobs, t0, age)
+  debug_assert(station_sys::stat_raw(room1 + "/workspace/work.txt").is_none(), "round 1 cleared new-0001")
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_after == Some((day + 1000L, "new-0001")), "round 1 watermark = new-0001")
+    debug_assert(p.cleared_reconciled_ms == t0, "round 1 reconciled_ms = t0")
+  })
+
+  // Round 2: new-0002 arrives; EmptyWorkspaceJob reuses cleared_after and clears new-0002.
+  let room2 = awt_seed_session(db, data, "new-0002", day + 2000L, true)
+  let owner2 = wt_test_owner(data)
+  let _ = awt_run_empty_job_to_done(w, db, waits, owner2, jobs, t0 + 5000L, age)
+  debug_assert(station_sys::stat_raw(room2 + "/workspace/work.txt").is_none(), "round 2 cleared new-0002")
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_after == Some((day + 2000L, "new-0002")), "round 2 watermark advanced to new-0002")
+    debug_assert(p.cleared_reconciled_ms == t0, "round 2 incremental sweep preserves reconciled_ms = t0")
+  })
+
+  // Policy age change invalidates watermark and runs full sweep.
+  let room3 = awt_seed_session(db, data, "hist-0000-reopen", day - 500L, true)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"archivedWorkspaceDays\":14}".to_bytes()), "change age to 14d")
+  let owner3 = wt_test_owner(data)
+  let _ = awt_run_empty_job_to_done(w, db, waits, owner3, jobs, 16L * day, 14L * day)
+  debug_assert(station_sys::stat_raw(room3 + "/workspace/work.txt").is_none(), "age change triggers full sweep")
+  waits.archive.with_lock(fn(p) {
+    debug_assert(p.cleared_age == 14L * day && p.cleared_reconciled_ms == 16L * day, "age change updates cleared_age and reconciled_ms")
+  })
+
+  db.close()
+  eab_rm_rf(base)
+}

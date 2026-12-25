@@ -134,19 +134,23 @@ test("two stations brought level: a change on one reaches the other; a station f
   stopA();
   stopB();
 
-  // One that knows no `ways.*`: asked once, not again until this station's ways change.
-  const c = station(A);
-  let asked = 0;
-  const old = async () => { asked += 1; throw new Error("unknown method"); };
-  const stop = followWays(c.ways, old, after);
-  addRelay(c.ways, WS, "https://x.test", null);
-  for (let i = 0; i < 10; i++) await Promise.resolve();
-  const was = asked;
-  c.cloud.lapsed();
-  for (let i = 0; i < 10; i++) await Promise.resolve();
-  assert.equal(asked, was, "not asked again for nothing");
-  assert.equal(later.length, 0, "and nothing waits to try it again");
-  stop();
+  // One that knows no `ways.*`, or one of another workspace refusing them: asked once, not again until this station's
+  // ways change.
+  for (const refusal of ["unknown method", "session and task key are required (at most 256 / 128 bytes)", "unsupported peer method ways.get", "ways.get is not open to other workspaces: only reading and writing in the chats shared with them"]) {
+    const c = station(A);
+    let asked = 0;
+    const old = async () => { asked += 1; throw new Error(refusal); };
+    const stop = followWays(c.ways, old, after);
+    addRelay(c.ways, WS, "https://x.test", null);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const was = asked;
+    assert.ok(was > 0, refusal);
+    c.cloud.lapsed();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    assert.equal(asked, was, `not asked again for nothing: ${refusal}`);
+    assert.equal(later.length, 0, `and nothing waits to try it again: ${refusal}`);
+    stop();
+  }
 });
 
 test("a member's device reads and changes the ways; a read-only member only reads", () => {
@@ -219,7 +223,7 @@ test("a relay the cloud kept as the workspace's own is not taken for still.fail'
   stop();
 });
 
-test("one of still.fail's relays another workspace of the station's added as its own stays still.fail's here, turned off and on (2026-11-16, Hypershell's 上海: `no such way`)", async () => {
+test("one of still.fail's relays another workspace of the station's added as its own stays still.fail's here, turned off and on (2026-11-16, Exampleorg's 上海: `no such way`)", async () => {
   const PVG = "https://relay.pvg.test:8445";
   const OTHER = "01HYYYYYYYYYYYYYYYYYYYYYYY";
   const data = mkdtempSync(join(tmpdir(), "ways-"));

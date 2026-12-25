@@ -1,3 +1,4 @@
+import "words"
 // Search, Chat Search, Settings, Station Updates, and Archive projections
 // (`search`, `chatSearch`, `settings`, `stationUpdates`, `archive`).
 //
@@ -8,6 +9,7 @@
 // - `archive` returns ONLY `archived = 1` chats sorted by recent activity descending.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -18,6 +20,10 @@ let stale_build_ms_ssv : Int64 = (7 * 86400 * 1000).to_int64()
 /// JavaScript's Unicode lowercasing, shared between the search words and the indexed rows.
 pub fn search_fold(s : String) -> String {
   vault_core::js_lower(s)
+}
+
+pub fn search_title_score(title : String, words : Array[String]) -> Int {
+  words::match_title_score(title, words, folded=Some(search_fold(title)))
 }
 
 /// The words looked for (`q.split(/\s+/)`): between JavaScript's white space, the full-width space among it, each folded
@@ -77,11 +83,12 @@ fn station_offline_note_ssv(briefs : Array[StationBrief], lang : String = "zh") 
   }
 }
 
-pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json) -> base_codec::Json {
+pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String) -> base_codec::Json {
+  let (title, untitled) = chat_row_title_with_flag(doc, lang)
   let fields = [
     ("id", base_codec::json_str(id)),
     ("session", base_codec::json_str(j_opt_str(doc, "session").unwrap_or(id))),
-    ("title", base_codec::json_str(j_opt_str(doc, "title").unwrap_or(id))),
+    ("title", base_codec::json_str(title)),
     ("agents", base_codec::json_arr(j_arr(doc, "agents"))),
     ("unread", base_codec::json_bool(j_bool(doc, "unread"))),
     ("station", base_codec::json_str(station)),
@@ -90,6 +97,9 @@ pub fn search_chat_item(station : String, station_name : String, id : String, th
   ]
   push_opt_int(fields, "thread", thread)
   push_opt_bool(fields, "hidden", j_opt_bool(doc, "hidden"))
+  if untitled {
+    fields.push(("untitled", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(fields)
 }
 
@@ -106,14 +116,29 @@ pub fn search_message_chat(
 ) -> base_codec::Json {
   let raw = nv_set(doc, "thread", base_codec::json_int(thread))
   let (chat, _, _, _, _) = build_listed_chat(
-    brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks,
+    brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks,
     db_unread=unread, lang=lang,
   )
   row_record_taken(chat, raw)
 }
 
+/// What a search finds a chat's title by: the name it was given or made of it, `""` where no one named it (never the
+/// new chat's words it is shown with).
+fn search_title_of(doc : base_codec::Json, lang : String) -> String {
+  chat_row_title_opt(doc, lang).unwrap_or("")
+}
+
+// Preserve the index walk's 2/1/0 contract. Only bounded candidates and
+// the unindexed list use the wider relevance scale.
+pub fn listed_search_score(doc : base_codec::Json, station_name : String, words : Array[String], lang : String) -> Int {
+  let rank = listed_search_rank(doc, station_name, words, lang)
+  if rank == 2 { return 300 }
+  let score = search_title_score(search_title_of(doc, lang), words)
+  if rank == 1 && score < 150 { 150 } else { score }
+}
+
 pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words : Array[String], lang : String) -> Int {
-  let title = listed_chat_title(doc, lang)
+  let title = search_title_of(doc, lang)
   if contains_all_words_ssv(title, words) {
     return 2
   }
@@ -137,6 +162,23 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
   if contains_all_words_ssv(parts.join("\n"), words) { 1 } else { 0 }
 }
 
+/// Every key of a chat's record that `listed_search_find`, `listed_search_rank`, `opened_rank_ssv`,
+/// `chat_hit_excluded_ssv` and the `eligible` / `is_shared` tests their callers give read (their own and those of
+/// what they call: titles, origin, preview, agents, opener, sharing). One more read of the record is one more key here.
+pub let CHAT_FIND_JSON_KEYS : Array[String] = [
+  "title", "named", "autoTitle", "originKind", "originText", "connect", "origin", "last", "agents", "project", "tags",
+  "xshare", "pending", "opener", "hidden", "outside", "session",
+]
+
+/// A chat's record as the readers of `CHAT_FIND_JSON_KEYS` see it, the rest skipped unbuilt (a record's `opened` runs to
+/// hundreds of KB): JSON null where it is not an object or not JSON, as `json_parse` of it reads to those readers.
+pub fn parse_chat_find_doc(raw : String) -> base_codec::Json {
+  match base_codec::json_parse_fields(raw, CHAT_FIND_JSON_KEYS) {
+    Some(doc) => doc
+    None => base_codec::json_null()
+  }
+}
+
 /// What finds chat `id` of `station` (its record `doc`, as `json` parsed), kept beside it (`store::chat_find`): its title
 /// as `listed_search_rank` reads it and the rest of what that reads of it but its station's name (each part on a line
 /// of its own, as it joins them), each folded as a search folds what it reads (`search_fold`); whether it is pending,
@@ -146,7 +188,7 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
 pub fn listed_search_find(
   station : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String,
 ) -> store::ChatFindMade {
-  let title = listed_chat_title(doc, lang)
+  let title = search_title_of(doc, lang)
   let (_, origin) = listed_chat_origin(doc, lang)
   let parts = [origin.unwrap_or("")]
   match base_codec::json_get(doc, "last") {
@@ -188,10 +230,7 @@ pub fn listed_search_find(
     Some(base_codec::Json::Num(n, _)) => n == 1.0
     _ => false
   }
-  let untitled = match base_codec::json_get(doc, "title") {
-    Some(base_codec::Json::Str(_)) => false
-    _ => true
-  }
+  let untitled = title.length() == 0
   let has_origin = match base_codec::json_get(doc, "origin") {
     Some(base_codec::Json::Null) | None => false
     _ => true
@@ -309,7 +348,8 @@ pub fn RowsMemo::shown_title_keys(
     if !key.starts_with(prefix) || found.contains(key) { continue }
     let entry = match self.rows.get(key) { Some(e) => e; None => continue }
     let station = j_str(entry.row, "station")
-    if entry.archived || !stations.contains(station) || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
+    // (a row shown as a new chat: no title to find it by)
+    if entry.archived || !stations.contains(station) || j_bool(entry.row, "untitled") || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
       continue
     }
     candidates.push((entry.last_active, station, j_str(entry.row, "id")))
@@ -392,10 +432,12 @@ fn opened_rank_ssv(places : Map[String, Int], max_rank : Int, st : String, cid :
   best
 }
 
+/// The best `limit` chats of `stations` that `words` find. `eligible` is handed each record as `parse_chat_find_doc`
+/// reads it: only `CHAT_FIND_JSON_KEYS` (`listed_search_hits` alike).
 pub fn listed_search_ranked_hits(
   db : sql::Sql, briefs : Array[StationBrief], stations : Array[String], words : Array[String], exclude : String,
   limit : Int, lang : String, eligible : (base_codec::Json) -> Bool = fn(_ : base_codec::Json) -> Bool { true },
-  opened : Array[(String, String)] = [], filter_empty_eligible : Bool = false,
+  opened : Array[(String, String)] = [], filter_empty_eligible : Bool = false, mine_only~ : Bool = false,
 ) -> sql::SqlResult[(Array[(Int, Int, store::SearchChatHit)], Bool)] {
   if limit <= 0 || stations.length() == 0 {
     return sql::SqlResult::Ok(([], true))
@@ -404,7 +446,7 @@ pub fn listed_search_ranked_hits(
   let max_open = opened.length()
   if words.length() == 0 {
     if max_open == 0 && !filter_empty_eligible {
-      return match store::search_listed_recent(db, stations, exclude, limit) {
+      return match store::search_listed_recent(db, stations, exclude, limit, mine_only=mine_only) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => {
           let ranked : Array[(Int, Int, store::SearchChatHit)] = []
@@ -425,7 +467,7 @@ pub fn listed_search_ranked_hits(
         return
       }
       seen.set(k, true)
-      let doc = parse_json_or_null(row.json)
+      let doc = parse_chat_find_doc(row.json)
       if j_bool(doc, "pending") || !eligible(doc) || chat_hit_excluded_ssv(row.id, doc, exclude) {
         return
       }
@@ -434,9 +476,9 @@ pub fn listed_search_ranked_hits(
     }
     let query_limit = limit + max_open
     let recent_res = if filter_empty_eligible {
-      store::search_picker_recent(db, stations, exclude, query_limit)
+      store::search_picker_recent(db, stations, exclude, query_limit, mine_only=mine_only)
     } else {
-      store::search_listed_recent(db, stations, exclude, query_limit)
+      store::search_listed_recent(db, stations, exclude, query_limit, mine_only=mine_only)
     }
     let rows = match recent_res {
       sql::SqlResult::Ok(r) => r
@@ -452,7 +494,7 @@ pub fn listed_search_ranked_hits(
       }
       let anchor = conversation_of_session(db, ost, ok)
       if seen.get(ost + "\u{1}" + anchor).is_none() {
-        match store::search_chat_target(db, ost, anchor) {
+        match store::search_chat_target(db, ost, anchor, mine_only=mine_only) {
           Some(hit) => add_cand(hit)
           None => ()
         }
@@ -473,15 +515,15 @@ pub fn listed_search_ranked_hits(
   for brief in briefs {
     let mut after = ""
     while true {
-      let candidates = match store::search_listed_chat_page(db, brief.address, after, exclude, SEARCH_CHAT_PAGE) {
+      let candidates = match store::search_listed_chat_page(db, brief.address, after, exclude, SEARCH_CHAT_PAGE, mine_only=mine_only) {
         sql::SqlResult::Ok(rows) => rows
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
       for row in candidates {
         after = row.id
-        let doc = parse_json_or_null(row.json)
+        let doc = parse_chat_find_doc(row.json)
         if eligible(doc) {
-          let rank = listed_search_rank(doc, brief.name, words, lang)
+          let rank = listed_search_score(doc, brief.name, words, lang)
           if rank > 0 {
             let orank = opened_rank_ssv(places, max_open, row.station, row.id, doc)
             best.push((rank, orank, row))
@@ -532,6 +574,7 @@ fn keep_top_ranked(xs : Array[(Int, Int, store::SearchChatHit)], item : (Int, In
 /// Bounded cross-workspace search scan: filters each row by `eligible` (e.g. `!led && search_titled`) before ranking
 /// and retains at most `limit` top shared hits + `limit` top unshared hits in O(1) memory with zero full-list sorting.
 /// `complete` is true only when neither bucket dropped any matching row (safe for narrowing-query cache reuse).
+/// `eligible` and `is_shared` are handed each record as `parse_chat_find_doc` reads it: only `CHAT_FIND_JSON_KEYS`.
 pub fn listed_search_outside_bounded(
   db : sql::Sql,
   briefs : Array[StationBrief],
@@ -540,7 +583,7 @@ pub fn listed_search_outside_bounded(
   lang : String,
   eligible : (base_codec::Json) -> Bool,
   is_shared : (base_codec::Json) -> Bool,
-  opened : Array[(String, String)] = [],
+  opened : Array[(String, String)] = [], mine_only~ : Bool = false,
 ) -> sql::SqlResult[(Array[(Int, Int, store::SearchChatHit)], Array[(Int, Int, store::SearchChatHit)], Bool)] {
   if limit <= 0 || briefs.length() == 0 || words.length() == 0 {
     return sql::SqlResult::Ok(([], [], true))
@@ -553,17 +596,17 @@ pub fn listed_search_outside_bounded(
   for brief in briefs {
     let mut after = ""
     while true {
-      let candidates = match store::search_listed_chat_page(db, brief.address, after, "", SEARCH_CHAT_PAGE) {
+      let candidates = match store::search_listed_chat_page(db, brief.address, after, "", SEARCH_CHAT_PAGE, mine_only=mine_only) {
         sql::SqlResult::Ok(rows) => rows
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
       for row in candidates {
         after = row.id
-        let doc = parse_json_or_null(row.json)
+        let doc = parse_chat_find_doc(row.json)
         if !eligible(doc) {
           continue
         }
-        let rank = listed_search_rank(doc, brief.name, words, lang)
+        let rank = listed_search_score(doc, brief.name, words, lang)
         if rank <= 0 {
           continue
         }
@@ -622,6 +665,8 @@ pub fn project_search(
   cached_chats : Option[Array[store::SearchChatHit]] = None,
   show_chat : Option[(store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json] = None,
   exclude_led : Bool = false,
+  accept_chat : Option[(store::SearchChatHit, base_codec::Json) -> Bool] = None,
+  prepare_chats : Option[(Array[(store::SearchChatHit, base_codec::Json)]) -> Unit] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let words = terms.unwrap_or(split_words_ssv(query))
   let words_j : Array[base_codec::Json] = []
@@ -666,12 +711,23 @@ pub fn project_search(
       }
     }
     chats_more = hits.length() > limit
+    // (the hits shown with their records, handed over at once before any is: what `show_chat` reads of them read
+    // together)
+    let shown : Array[(store::SearchChatHit, base_codec::Json)] = []
     for i in 0..<hits.length() {
-      if i >= limit { break }
-      let h = hits[i]
-      let doc = parse_json_or_null(h.json)
+      if shown.length() >= limit { break }
+      let doc = parse_json_or_null(hits[i].json)
+      if accept_chat is Some(accept) && !accept(hits[i],doc) { continue }
+      shown.push((hits[i], doc))
+    }
+    match prepare_chats {
+      Some(prepare) => prepare(shown)
+      None => ()
+    }
+    for pair in shown {
+      let (h, doc) = pair
       let brief = match station_brief_map.get(h.station) { Some(b) => b; None => continue }
-      let item = search_chat_item(h.station, brief.name, h.id, h.thread, h.last_active, doc)
+      let item = search_chat_item(h.station, brief.name, h.id, h.thread, h.last_active, doc, lang)
       items_out.push(match show_chat { Some(show) => show(h, doc, item); None => item })
     }
   }
@@ -730,7 +786,7 @@ pub fn project_search(
     let st_items : Array[base_codec::Json] = []
     for i in 0..<briefs.length() {
       let b = briefs[i]
-      if contains_all_words_ssv(b.name, words) || contains_all_words_ssv(b.id, words) {
+      if search_title_score(b.name, words) > 0 || contains_all_words_ssv(b.id, words) {
         st_items.push(base_codec::json_obj([
           ("kind", base_codec::json_str("station")),
           ("key", base_codec::json_str(b.address)),
@@ -746,7 +802,7 @@ pub fn project_search(
       groups_out.push(base_codec::json_obj([
         ("kind", base_codec::json_str("station")),
         ("title", base_codec::json_str(i18n::tr(lang, "core-views.search.kind.station"))),
-        ("items", base_codec::json_arr(st_items)),
+        ("items", base_codec::json_arr(js_sort(st_items, fn(a, b) { search_title_score(j_str(b, "title"), words) - search_title_score(j_str(a, "title"), words) }))),
         ("more", base_codec::json_bool(false)),
       ]))
     }
@@ -765,7 +821,7 @@ pub fn project_search(
             Some(nm) => nm
             None => email
           }
-          if email.length() > 0 && contains_all_words_ssv(name + " " + email, words) {
+          if email.length() > 0 && (search_title_score(name, words) > 0 || contains_all_words_ssv(name + " " + email, words)) {
             mem_items.push(base_codec::json_obj([
               ("kind", base_codec::json_str("member")),
               ("key", base_codec::json_str("member:" + email)),
@@ -782,7 +838,7 @@ pub fn project_search(
           groups_out.push(base_codec::json_obj([
             ("kind", base_codec::json_str("member")),
             ("title", base_codec::json_str(i18n::tr(lang, "core-views.search.kind.member"))),
-            ("items", base_codec::json_arr(mem_items)),
+            ("items", base_codec::json_arr(js_sort(mem_items, fn(a, b) { search_title_score(j_str(b, "title"), words) - search_title_score(j_str(a, "title"), words) }))),
             ("more", base_codec::json_bool(false)),
           ]))
         }
@@ -829,6 +885,8 @@ pub fn project_chat_search(
   station : Option[String] = None,
   show_chat : Option[(store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json] = None,
   cached_chats : Option[Array[store::SearchChatHit]] = None,
+  accept_chat : Option[(store::SearchChatHit, base_codec::Json) -> Bool] = None,
+  prepare_chats : Option[(Array[(store::SearchChatHit, base_codec::Json)]) -> Unit] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let words = terms.unwrap_or(split_words_ssv(query))
   let stations : Array[String] = []
@@ -853,7 +911,7 @@ pub fn project_chat_search(
   let full = match project_search(
     db, ws_scope, briefs, query, limit=limit, include_workspace_doc=include_workspace_doc,
     include_messages=include_messages, message_limit=message_limit, lang=lang, terms=Some(words),
-    exclude=exclude, cached_chats=cached, show_chat=show_chat, exclude_led=true,
+    exclude=exclude, cached_chats=cached, show_chat=show_chat, exclude_led=true, accept_chat~, prepare_chats~,
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
@@ -901,113 +959,20 @@ pub fn project_chat_search(
   ]))
 }
 
-/// Project `settings` topic (`settings.ts` + `workspace_pref`):
-/// combines automatic decisions summary, archive review hints, and persisted workspace preferences.
+/// Project `settings` topic (`settings.ts` + `workspace_pref`): the workspace's persisted preferences (none where
+/// `ws_scope` is "", a workspace not read).
 pub fn project_settings(
   db : sql::Sql,
   ws_scope : String,
   viewer_sub : String = "",
-  allow_station : Option[(String) -> Bool] = None,
-  include_workspace_doc : Bool = true,
-  lang : String = "zh",
-  online_station : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let st_rows = if include_workspace_doc {
-    match store::workspace_page_documents(db, ws_scope, "settings") {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => rs
-    }
-  } else {
-    []
-  }
-  let prefs = if include_workspace_doc {
-    match store::list_workspace_prefs(db, ws_scope) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(ps) => ps
-    }
-  } else {
-    []
-  }
-  let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
-  let mut decisions_on = 0
-  let review_on : Array[String] = []
-  let review_off : Array[String] = []
-  for i in 0..<st_rows.length() {
-    let r = st_rows[i]
-    if prefix.length() > 0 && !r.address.starts_with(prefix) {
-      continue
-    }
-    match allow_station {
-      Some(pred) => if !pred(r.address) { continue }
-      None => ()
-    }
-    let doc = parse_json_or_null(r.json)
-    let online = match online_station {
-      Some(is_online) => is_online(r.address)
-      None => match base_codec::json_get(doc, "online") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => true
-      }
-    }
-    let sname = match j_opt_str(doc, "name") {
-      Some(nm) => nm
-      None => r.address
-    }
-    let ov = match base_codec::json_get(doc, "overview") {
-      Some(o) => o
-      None => doc
-    }
-    let ad = match base_codec::json_get(ov, "automaticDecisions") {
-      Some(x) => x
-      None => base_codec::json_null()
-    }
-    let ad_settings = match base_codec::json_get(ad, "settings") {
-      Some(x) => x
-      None => base_codec::json_null()
-    }
-    let comp = match base_codec::json_get(ad_settings, "completion") {
-      Some(x) => x
-      None => base_codec::json_null()
-    }
-    let review_enabled = j_bool(comp, "enabled")
-    if review_enabled {
-      decisions_on += 1
-    }
-    if online {
-      if review_enabled {
-        review_on.push(sname)
-      } else {
-        review_off.push(sname)
-      }
-    }
-  }
-  let decisions_text = if decisions_on > 0 {
-    i18n::tr(lang, "core-views.settings.decisions.on", [("n", decisions_on.to_string())])
-  } else {
-    i18n::tr(lang, "core-views.settings.decisions.off")
-  }
-  let (hint_no_review, hint_review_text) = if review_off.length() == 0 {
-    (false, "")
-  } else if review_on.length() == 0 {
-    (true, i18n::tr(lang, "web-pages.archiving.hintNoReview"))
-  } else {
-    (
-      false,
-      i18n::tr(
-        lang,
-        "web-pages.archiving.hintSomeReview",
-        [("on", join_names_ssv(review_on, "、")), ("off", join_names_ssv(review_off, "、"))],
-      ),
-    )
-  }
-  let _ = prefs
   // Read persisted progress preferences (`workspace_pref(ws, "progressPrefs")`) aligned with
   // TS `views/progress.ts:40-45` (`{sub, progress: {minutes, strength, rev, at}, owed, met}`)
   // and `progress-prefs.ts:15,26-33` (`PROGRESS_DEFAULT` fallback).
   let mut progress_minutes = 10
   let mut progress_strength = "require"
   let mut progress_seq = 1L
-  if include_workspace_doc && ws_scope.length() > 0 {
+  if ws_scope.length() > 0 {
     match store::get_workspace_pref(db, ws_scope, "progressPrefs") {
       sql::SqlResult::Ok(Some(raw_pp)) => {
         let pp = parse_json_or_null(raw_pp)
@@ -1085,13 +1050,11 @@ pub fn project_settings(
     }
   }
   sql::SqlResult::Ok(base_codec::json_obj([
-    ("decisionsOn", base_codec::json_int(decisions_on)),
-    ("decisionsText", base_codec::json_str(decisions_text)),
-    ("hintNoReview", base_codec::json_bool(hint_no_review)),
-    ("hintReviewText", base_codec::json_str(hint_review_text)),
     ("progressMinutes", base_codec::json_int(progress_minutes)),
     ("progressStrength", base_codec::json_str(progress_strength)),
     ("progressSeq", base_codec::json_int64(progress_seq)),
+    ("replySuggest", base_codec::json_bool(true)),
+    ("replySuggestSeq", base_codec::json_int64(1L)),
   ]))
 }
 
@@ -1217,6 +1180,28 @@ pub fn can_update_station(sw : base_codec::Json) -> Bool {
   j_bool(sw, "updatable") && !j_bool(sw, "overridden")
 }
 
+/// Whether a station's software waits on conditions of its own before it updates itself (`autoWhen`, `looks.ts`
+/// `hasAutoWhen`): auto-update is the station's own then, not off, so neither its newer release nor `software.auto` is
+/// offered for it.
+pub fn has_auto_when(sw : base_codec::Json) -> Bool {
+  match sw {
+    base_codec::Json::Obj(_) =>
+    match base_codec::json_get(sw, "autoWhen") {
+      Some(base_codec::Json::Arr(ws)) => {
+        for w in ws {
+          match w {
+            base_codec::Json::Str(s) => if s.length() > 0 { return true }
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+    _ => false
+  }
+}
+
 /// Earliest future `builtAt + STALE_BUILD_MS` (`> now_ms`) among `updatable` stations in `ws_scope`.
 pub fn next_station_updates_stale_at(
   db : sql::Sql,
@@ -1260,9 +1245,9 @@ pub fn next_station_updates_stale_at(
 }
 
 /// Project `stationUpdates` topic (`station-updates.ts`):
-/// lists stations waiting for a person to update them (omitting auto-updated unless stale >7d,
-/// omitting offline unless currently updating, omitting dismissed non-stale releases), each saying whether its
-/// auto-update can be turned on from here (`canAuto`: up, `auto` false, not overridden).
+/// lists stations waiting for a person to update them (omitting auto-updated or waiting on `autoWhen` unless stale
+/// >7d, omitting offline unless currently updating, omitting dismissed non-stale releases), each saying whether its
+/// auto-update can be turned on from here (`canAuto`: up, `auto` false, no `autoWhen`, not overridden).
 /// For a local build, show only restore progress here. Retry a failed restore in Settings.
 pub fn project_station_updates(
   db : sql::Sql,
@@ -1271,14 +1256,11 @@ pub fn project_station_updates(
   allow_station : Option[(String) -> Bool] = None,
   is_online : Option[(String) -> Bool] = None,
   lang : String = "zh",
-) -> sql::SqlResult[base_codec::Json] {
+  shown_software : Option[(String, base_codec::Json) -> base_codec::Json] = None,
+) -> sql::SqlResult[core_bus::TypedStationUpdates] {
+  let title_text = i18n::tr(lang, "core-views.stationUpdates.title")
   if !workspace_manages_ssv(db, ws_scope) {
-    return sql::SqlResult::Ok(base_codec::json_obj([
-      ("items", base_codec::json_arr([])),
-      ("offered", base_codec::json_int(0)),
-      ("labelText", base_codec::json_str("")),
-      ("titleText", base_codec::json_str(i18n::tr(lang, "core-views.stationUpdates.title"))),
-    ]))
+    return sql::SqlResult::Ok(core_bus::TypedStationUpdates::{ items: core_bus::Rows::of([]), offered: 0, label_text: "", title_text })
   }
   let st_rows = match store::workspace_page_documents(db, ws_scope, "software") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1286,7 +1268,7 @@ pub fn project_station_updates(
   }
   let dismissed_map = dismissed_updates_map_ssv(db)
   let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedStationUpdate] = []
   let mut offered = 0
   let mut going = 0
   let mut offline : Option[Map[String, Bool]] = None
@@ -1306,7 +1288,11 @@ pub fn project_station_updates(
       Some(nm) => nm
       None => r.address
     }
-    let sw = extract_station_software_ssv(doc)
+    // (as it is shown: an update asked here under way from the press, `shown_software`)
+    let sw = match shown_software {
+      Some(f) => f(r.address, extract_station_software_ssv(doc))
+      None => extract_station_software_ssv(doc)
+    }
     if !j_bool(sw, "updatable") {
       continue
     }
@@ -1319,7 +1305,8 @@ pub fn project_station_updates(
       Some(bt) => !overridden && is_build_stale(bt, now_ms)
       None => false
     }
-    if !overridden && j_bool(sw, "auto") && !stale {
+    let waits = has_auto_when(sw)
+    if !overridden && (j_bool(sw, "auto") || waits) && !stale {
       continue
     }
     let state = if raw_state == "updating" {
@@ -1399,23 +1386,12 @@ pub fn project_station_updates(
       Some(base_codec::Json::Bool(false)) => true
       _ => false
     }
-    let can_auto = online && !overridden && auto_off
-    let row : Array[(String, base_codec::Json)] = [
-      ("station", base_codec::json_str(r.address)),
-      ("name", base_codec::json_str(sname)),
-      ("state", base_codec::json_str(state)),
-      ("versionText", base_codec::json_str(version_text)),
-      ("canUpdate", base_codec::json_bool(online && !overridden && state != "updating")),
-      ("canAuto", base_codec::json_bool(can_auto)),
-    ]
-    push_opt_str(row, "detail", detail)
-    if stale {
-      row.push(("stale", base_codec::json_bool(true)))
-    }
-    if state == "updating" {
-      push_opt_int(row, "percent", round_percent_ssv(sw))
-    }
-    items.push(base_codec::json_obj(row))
+    let can_auto = online && !overridden && auto_off && !waits
+    items.push(core_bus::TypedStationUpdate::{
+      station: r.address, name: sname, state, version_text, detail, stale: if stale { Some(true) } else { None },
+      percent: if state == "updating" { round_percent_ssv(sw) } else { None },
+      can_update: online && !overridden && state != "updating", can_auto,
+    })
   }
 
   let label_text = if offered > 0 {
@@ -1429,10 +1405,5 @@ pub fn project_station_updates(
   } else {
     ""
   }
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("items", base_codec::json_arr(items)),
-    ("offered", base_codec::json_int(offered)),
-    ("labelText", base_codec::json_str(label_text)),
-    ("titleText", base_codec::json_str(i18n::tr(lang, "core-views.stationUpdates.title"))),
-  ]))
+  sql::SqlResult::Ok(core_bus::TypedStationUpdates::{ items: core_bus::Rows::of(items), offered, label_text, title_text })
 }

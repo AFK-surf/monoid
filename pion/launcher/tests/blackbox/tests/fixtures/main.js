@@ -1,0 +1,176 @@
+// A stand-in for the station in the launcher's tests (its Pion station execs it): it speaks the control socket's protocol and answers a
+// TCP connection on each port it is given with "<pid> mcp|admin". What it does is set by <data>/fake.conf (key=value
+// lines, read as it starts): version=…, ready=no (never says ready), ready_after=ms, crash_after=ms (exits 1 that long
+// after ready), crash=once (the data directory's first Node exits 1 once ready), start=crash (exits 1 at once),
+// take=no|failed|exit (never takes over: says nothing of the agents' door, that it failed, or exits 1 once the launcher
+// has its word that it is ready), heartbeat=no (says nothing
+// of being alive though the launcher asks it to: a release from before), heartbeat_every=ms (50), hang=once (the data
+// directory's first Node holds its thread for good once it has taken over: says nothing more, hears nothing),
+// control=close (closes its end of the control socket once it serves, and runs on), restart_front=once (the data
+// directory's first Node asks for the front to be started anew once it has taken over, as a station's page does). What
+// happens is appended to <data>/fake.log: "<ms> <pid> <what>", among it "ports <mcp> <admin>" once both serve (the
+// launcher binds them where it finds them free), "malloc <MallocSpaceEfficient>" and "front <STILLFAIL_MESH_FRONT>"
+// as it starts. On Windows (`--launcher-pipe`, `--launcher-ports`) it listens itself on free ports of 127.0.0.1, which
+// the launcher carries its own to, and speaks on the named pipe.
+"use strict";
+const fs = require("fs");
+const net = require("net");
+const path = require("path");
+
+const args = process.argv.slice(2);
+if (args[0] !== "run") {
+  // Another command: says how it was run.
+  process.stdout.write(JSON.stringify({ pid: process.pid, args }) + "\n");
+  process.exit(7);
+}
+const flag = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const data = flag("--data");
+const conf = {};
+try {
+  for (const line of fs.readFileSync(path.join(data, "fake.conf"), "utf8").split("\n")) {
+    const at = line.indexOf("=");
+    if (at > 0) conf[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+} catch {}
+const log = (what) => fs.appendFileSync(path.join(data, "fake.log"), `${Date.now()} ${process.pid} ${what}\n`);
+
+const began = Date.now();
+log(`start ${args.join(" ")}`);
+log(`malloc ${process.env.MallocSpaceEfficient ?? "as it is"}`);
+log(`front ${process.env.STILLFAIL_MESH_FRONT ?? "none"}`);
+log(`heartbeat ${args.includes("--launcher-heartbeat") ? "asked" : "not asked"}`);
+if (conf.start === "crash") {
+  log("crash");
+  process.exit(1);
+}
+
+const fds = flag("--launcher-fds");
+const [mcp, admin, control] = fds ? fds.split(",").map(Number) : [];
+let serving = 0;
+const servers = [
+  [mcp, "mcp"],
+  [admin, "admin"],
+].map(([fd, name]) => {
+  const server = net.createServer((socket) => socket.end(`${process.pid} ${name}\n`));
+  server.listen(fd === undefined ? { port: 0, host: "127.0.0.1" } : { fd }, () => {
+    if (++serving === 2) log(`ports ${servers[0].address().port} ${servers[1].address().port}`);
+  });
+  return server;
+});
+
+const pipe = fds ? new net.Socket({ fd: control, readable: true, writable: true }) : net.connect(flag("--launcher-pipe"));
+const say = (message) => pipe.write(JSON.stringify(message) + "\n");
+let pending = "";
+pipe.on("data", (chunk) => {
+  pending += chunk;
+  for (let at; (at = pending.indexOf("\n")) >= 0; ) {
+    const message = JSON.parse(pending.slice(0, at));
+    pending = pending.slice(at + 1);
+    log(message.op === "carried" ? `got carried ${JSON.stringify(message.carried)}` : `got ${message.op}`);
+    // Handing over, what it holds in memory goes to the next one (as the station's vault grants do).
+    if (message.op === "handover" && args.includes("--launcher-carries")) say({ carry: { from: process.pid } });
+    if (message.op === "handover" || message.op === "stop") quit(0);
+    else if (message.op === "drain") say({ drained: "idle" });
+    else if (message.op === "finish") say({ finished: true });
+  }
+});
+const closed = () => {
+  log("control closed");
+  process.exit(0);
+};
+pipe.on("close", closed);
+// Its main thread's loop runs: said as main.ts says it.
+if (args.includes("--launcher-heartbeat") && conf.heartbeat !== "no") setInterval(() => say({ heartbeat: true }), Number(conf.heartbeat_every || 50));
+
+// Stops accepting, lets the connections under way end, then exits.
+let quitting = false;
+function quit(code) {
+  if (quitting) return;
+  quitting = true;
+  let open = servers.length;
+  for (const server of servers)
+    server.close(() => {
+      if (--open === 0) {
+        log("exit");
+        process.exit(code);
+      }
+    });
+}
+
+if (conf.ready !== "no") {
+  const after = Number(conf.ready_after || 0);
+  setTimeout(() => {
+    // Logged first: the launcher may act on the word before this process runs again.
+    log("ready");
+    if (conf.take === "exit") {
+      pipe.write(JSON.stringify({ ready: true, version: conf.version || "0.1.0" }) + "\n", () => {
+        log("take exit");
+        process.exit(1);
+      });
+      return;
+    }
+    say({ ready: true, version: conf.version || "0.1.0" });
+    // Taken over (the station's Node: its loopback port at once, the agents' door once the sessions are taken up):
+    // take=no never opens the door, take=failed says it could not.
+    const listening = () => servers.every((server) => server.listening);
+    const serve = () => {
+      if (!listening()) return setTimeout(serve, 10);
+      say({ serving: "admin", port: servers[1].address().port });
+      if (conf.take === "failed") {
+        log("take failed");
+        say({ failed: "the agents' side did not start: a test's" });
+      } else if (conf.take !== "no") say({ serving: "mcp", port: servers[0].address().port });
+      if (conf.sleep === "yes" && args.includes("--launcher-sleep")) say({ sleep: true });
+      const restarted = path.join(data, "front-restarted");
+      if (conf.restart_front === "once" && !fs.existsSync(restarted)) {
+        fs.writeFileSync(restarted, "");
+        log("restart front");
+        say({ restartFront: true });
+      }
+      const hung = path.join(data, "hung");
+      if (conf.hang === "once" && !fs.existsSync(hung)) {
+        fs.writeFileSync(hung, "");
+        log("hang");
+        // (a while for the launcher to hear it has taken over, then held for good)
+        setTimeout(() => { for (;;) {} }, 200);
+      }
+      if (conf.control === "close") {
+        pipe.off("close", closed);
+        pipe.destroy();
+        log("control closed by itself");
+      }
+    };
+    serve();
+    // (as a Pion station whose sessions actor stands still: exits 75 once the launcher said this one serves)
+    if (process.env.FAKE_PION === "stall") {
+      const run = path.join(data, "run");
+      const stall = () => {
+        let since = 0;
+        try {
+          since = JSON.parse(fs.readFileSync(path.join(run, "station.json"), "utf8")).startedAt;
+        } catch {}
+        if (since < began) return;
+        log("stall");
+        fs.writeFileSync(path.join(run, "node-crash.json"), JSON.stringify({ origin: "actorWatch", pid: process.pid, step: "a request (a test's)" }));
+        process.exit(75);
+      };
+      // (watched before the first look, so a word written between the two is not missed)
+      fs.watch(run, stall);
+      stall();
+    }
+    const crashed = path.join(data, "crashed");
+    if (conf.crash === "once" && !fs.existsSync(crashed)) {
+      fs.writeFileSync(crashed, "");
+      log("crash");
+      process.exit(1);
+    }
+    if (conf.crash_after)
+      setTimeout(() => {
+        log("crash");
+        process.exit(1);
+      }, Number(conf.crash_after));
+  }, after);
+}

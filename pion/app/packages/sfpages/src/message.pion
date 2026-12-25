@@ -4,7 +4,9 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "utf16"
 import "view"
+import "words"
 
 // A chat's message on the desktop (still.fail web/src/Chat.tsx MessageRow, MineMessage, OthersMessage, SystemNotice,
 // BlockedLine, AgentAvatar, MessageAvatar, Quotes, PersonWords, MineBubble, ProseWithFiles, SentElsewhere; Chat.css.ts,
@@ -81,6 +83,42 @@ fn chat_title_of(m : sfbase::Message) -> (String) -> Option[String] {
 }
 
 ///|
+/// The title a chat link `href` is shown with in `text`: its `[title](href)` mention's words; "" where it is not one.
+fn chat_link_title_in(text : String, href : String) -> String {
+  let shown = words::parse_mentions(text, origin=sfbase::cloud_origin())
+  for sp in shown.mentions {
+    if sp.link == href {
+      let title = utf16::exact_view(shown.text, start=sp.start, end=sp.end)
+      return if title.starts_with("@") { utf16::exact_view(title, start=1) } else { title }
+    }
+  }
+  ""
+}
+
+///|
+/// The title a chat link `href` of message `m` is copied with: the core's for a bare one, else its mention's words.
+fn chat_link_title_of(m : sfbase::Message, href : String) -> String {
+  match chat_title_of(m)(href) {
+    Some(title) => title
+    Option::None => chat_link_title_in(m.text, href)
+  }
+}
+
+///|
+/// The agents of the chat `href` names, one of each maker (maker, runtime), as `m` says them; one sent from here the
+/// core says no chats of yet (`outgoing`), as they are known here (picked from the `@` menu, a draft's references'
+/// rows: sfbase::refs_known_agents), so its mention leads with their marks from its first frame, never the still.fail
+/// mark first.
+fn linked_agents_of(m : sfbase::Message) -> (String) -> Array[(String, String)] {
+  fn(href) {
+    match m.linked(href) {
+      Some(l) => l.agents
+      Option::None => if m.outgoing != "" { sfbase::refs_known_agents(href) } else { [] }
+    }
+  }
+}
+
+///|
 /// Whether a file is drawn as a visualization where its message places it: an HTML one (PlacedFile, kindOf).
 fn is_viz(name : String) -> Bool {
   sfbase::is_viz(name)
@@ -92,21 +130,31 @@ struct NoticeAction {
   session : String
   label : String
   call : String
-  switch_account : Bool
+  second_session : String
+  second_label : String
+  second_call : String
 }
 
 ///|
+/// A quota-spent auto-retry notice offers both 继续 and 停止.
 /// Only a queue offering both actions for the same session can switch accounts.
 /// A quota notice offering reassign alone keeps its original action.
 fn notice_after(m : sfbase::Message) -> Option[NoticeAction] {
-  if m.notice_retry_session != "" {
-    Some(NoticeAction::{ session: m.notice_retry_session, label: sf::t("common.cancel"), call: "session.cancelRetry", switch_account: false })
+  if m.notice_continue_session != "" && m.notice_retry_session != "" {
+    Some(NoticeAction::{ session: m.notice_continue_session, label: sf::t("common.continue"), call: "session.retry", second_session: m.notice_retry_session, second_label: sf::t("common.stop"), second_call: "session.cancelRetry" })
+  } else if m.notice_retry_session != "" {
+    if m.notice_reassign_session == m.notice_retry_session {
+      Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.switchAccount"), call: "session.reassign", second_session: m.notice_retry_session, second_label: sf::t("common.cancel"), second_call: "session.cancelRetry" })
+    } else {
+      Some(NoticeAction::{ session: m.notice_retry_session, label: sf::t("common.cancel"), call: "session.cancelRetry", second_session: "", second_label: "", second_call: "" })
+    }
   } else if m.notice_again_session != "" {
-    Some(NoticeAction::{ session: m.notice_again_session, label: sf::t("common.retry"), call: "session.retry", switch_account: m.notice_again_session == m.notice_reassign_session })
+    let sw = m.notice_again_session == m.notice_reassign_session
+    Some(NoticeAction::{ session: m.notice_again_session, label: sf::t("common.retry"), call: "session.retry", second_session: if sw { m.notice_reassign_session } else { "" }, second_label: if sw { sf::t("common.switchAccount") } else { "" }, second_call: if sw { "session.reassign" } else { "" } })
   } else if m.notice_continue_session != "" {
-    Some(NoticeAction::{ session: m.notice_continue_session, label: sf::t("common.continue"), call: "session.retry", switch_account: false })
+    Some(NoticeAction::{ session: m.notice_continue_session, label: sf::t("common.continue"), call: "session.retry", second_session: "", second_label: "", second_call: "" })
   } else if m.notice_reassign_session != "" {
-    Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.reassignAccount"), call: "session.reassign", switch_account: false })
+    Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.switchAccount"), call: "session.reassign", second_session: "", second_label: "", second_call: "" })
   } else {
     Option::None
   }

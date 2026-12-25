@@ -16,6 +16,7 @@ import "station_sys"
 
 fn rmp3_head(to : Int64, made : Int64, gen : String, batches : Array[String]) -> Bytes {
   let h = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: CP_ORIGIN,
     workspace: "ws1",
@@ -44,14 +45,14 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     pending: Mutex::new([]),
     running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()),
-    rtts: Mutex::new(Map::new()),
     plane: None,
     wake: Channel::new(1),
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
+    retry_gate: RetryGate::load(base, 0L),
   }
-  CopiesHandle::{
+  CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),
     s3: s3,
     wake: Channel::new(1),
     woken: AtomicInt::new(0),
@@ -66,7 +67,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     roster_dirty: AtomicInt::new(0),
     chats: ChatReads::new(),
     history: history,
-    restarts: Channel::new(1), writes: kept_write_gate_new(),
+    restarts: Channel::new(1), writes: kept_write_gate_new(), traces: host_runtime::BoundedChan::new(1), overview_state: copies_overview_state_new(),
   }
 }
 
@@ -110,7 +111,8 @@ test "phase3 replica-pace: exact Pace burst wait count, LEDBAT backoff/recovery,
   debug_assert(s3_request_timeout_ms("PUT", 16000) == 31000, "PUT adds 1ms per 16 bytes")
 }
 
-test "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incomplete gen skip, and busy cap" {
+test "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incomplete gen skip, and busy cap" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("handoff-extra")
   let gen1 = "mx6n7cah-11111111"
   let gen2 = "mx6n7cai-22222222"
@@ -161,7 +163,8 @@ test "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incompl
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies peers via CopiesHandle" {
+test "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies peers via CopiesHandle" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = cp3_tmp_dir("lowdisk-recover")
   let h = rmp3_handle(base)
   let missing = base + "/no-such-dir"
@@ -175,13 +178,10 @@ test "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies p
   // Probe real tmpdir: disk_space must succeed on Linux/macOS (never silently pass on None).
   match disk_space(base) {
     Some((free, total)) => {
-      let tier = station_ops::disk_tier(free, total)
-      let expected_paused = station_ops::next_disk_low_paused(true, tier)
+      let expected_paused = station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free, total })
       let got_paused = disk_low_now(base, h)
       debug_assert(got_paused == expected_paused, "disk_low_now matches next_disk_low_paused(true, tier)")
-      let items = h.said.lock()
-      let len = items.length()
-      h.said.unlock()
+      let len = h.said.with_lock(fn(items) { items.length() })
       if !expected_paused {
         debug_assert(h.disk_low.load() == 0, "disk_low cleared on Ok recovery")
         debug_assert(h.woken.load() == 1, "recovery wakes copies loop")
@@ -251,7 +251,8 @@ test "phase3 memory-watch: fresh ask within 3*LOOK_MS reuses baseline; past 3*LO
   debug_assert(looks.load() == 7 && told(c3) == 200, "stale ask answered 200 after rebuilt pair")
 }
 
-test "phase3 memory-sync-history: production Memory::save writes 0600 state file and reloads ancestry intact" {
+test "phase3 memory-sync-history: production Memory::save writes 0600 state file and reloads ancestry intact" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = cp3_tmp_dir("mem-save")
   let st_a = mp_hex("a", 64)
   let st_b = mp_hex("b", 64)
@@ -270,7 +271,7 @@ test "phase3 memory-sync-history: production Memory::save writes 0600 state file
     dirty: Map::new(),
     projects_changed: [],
   }
-  let kept = Kept::{ clock: 300L, files: Map::new(), dir: Some("") }
+  let kept = Kept::{ clock: 300L, files: Map::new(), dir: KeptDir::At("") }
   kept.files.set("skills/restored/SKILL.md", r_restored)
   mem.kept.set("ws-hist", kept)
 
@@ -290,7 +291,7 @@ test "phase3 memory-sync-history: production Memory::save writes 0600 state file
   // Reload from disk via kept_of and verify full metadata + ancestry survival.
   let raw = match station_sys::read_file_strict(saved_path) { Ok(b) => b.to_string(); Err(_) => panic("read saved state failed") }
   let loaded = kept_of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic("parse saved state: " + e) })
-  debug_assert(loaded.clock == 300L && loaded.dir == Some(""), "clock and dir survived Memory::save")
+  debug_assert(loaded.clock == 300L && kept_dir_is(loaded.dir, ""), "clock and dir survived Memory::save")
   match loaded.files.get("skills/restored/SKILL.md") {
     Some(r) => {
       debug_assert(r.hash == h1 && r.at == 300L && r.by == st_b && r.size == body.length().to_int64() && r.mode == 420 && !r.origin, "all Rec fields survived Memory::save")

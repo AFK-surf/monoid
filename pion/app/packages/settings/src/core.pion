@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "ui"
@@ -55,6 +56,8 @@ pub struct Core {
   pub generation : (String, collections::OrderedMap[String, codec::Json]) -> (Int, Bool)
   pub call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit
   pub push : (Route) -> Unit
+  /// Open Settings › Security for `workspace` ("" or the current workspace pushes it on the current stack).
+  pub open_security : (String) -> Unit
   pub pop : () -> Unit
   pub in_place : (Route) -> Unit
   pub home : () -> Unit
@@ -78,6 +81,11 @@ pub struct Core {
   pub pick_picture : ((Option[Bytes]) -> Unit) -> Bool
   pub bars : () -> (Array[Array[String]], Int)
   pub set_bars : (Array[Array[String]], Int) -> Unit
+  /// Whether a place (a bar's, a rail's) shows in the workspace in view: not one its org hid from the person.
+  pub place_shown : (String) -> Bool
+  /// Whether people may bring stations of their own into the workspace in view (its org's `allow_byod_station`),
+  /// as the workspaces' list says it: read with no topic of its own.
+  pub stations_own : () -> Bool
   pub reporting : () -> Option[Bool]
   pub set_reporting : (Bool) -> Unit
   pub share_card : () -> Unit
@@ -103,10 +111,11 @@ pub enum Route {
   Me
   Appearance
   Experimental
-  Projects
-  Project(String)
+  Classic
+  Tags
   Fonts
   Workspace
+  Members
   Security
   SecurityOpen
   Vault
@@ -143,10 +152,9 @@ pub enum Route {
   ProfileAccount(String)
   VaultItems
   VaultItem(String, String)
-  AutoDecisions
+  /// 当前授权: the grants the workspace's stations hold now, by secret (sfpages' vault_grants.pion).
+  VaultGrants
   Progress
-  AutoCompletion
-  AutoPolicy(String)
   BarSettings
   KeptFiles
   KeptChat(String, Int)
@@ -154,6 +162,7 @@ pub enum Route {
   About
   Shortcuts
   LocalStation
+  Skydive
   General
   Network
   Notifications
@@ -319,44 +328,46 @@ pub fn join(parts : Array[String], sep : String) -> String {
 ///|
 /// Whether one of `calls` about what `on` names is under way (the core's `doing` topic: its params as words).
 pub fn is_doing(core : Core, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  for d in doing_items(core) {
-    if text(Some(d), "stage") != "failed" && doing_matches(d, calls, on) {
-      return true
-    }
-  }
-  false
+  doing_among(doing_items(core), fn(d) { doing_matches(d, calls, on) }) is Some(_)
 }
 
 ///|
 /// Why one of `calls` about what `on` names failed a moment ago (the core keeps it a few seconds), if it did.
 pub fn failed_of(core : Core, calls : Array[String], on : Array[(String, String)]) -> Option[String] {
+  failed_among(doing_items(core), fn(d) { doing_matches(d, calls, on) })
+}
+
+///|
+fn doing_items(core : Core) -> ImmArray[core_bus::TypedDoing] {
+  (doing_read.v)((core.topic)("doing", collections::ordered_map_new()).get().value)
+}
+
+///|
+/// Whether `d` is one of `calls` about what `on` names.
+pub fn doing_matches(d : core_bus::TypedDoing, calls : Array[String], on : Array[(String, String)]) -> Bool {
+  calls.contains(d.call) && d.params.says(on)
+}
+
+///|
+/// The last of `items` still under way (not failed) that `of` takes.
+pub fn doing_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::TypedDoing) -> Bool) -> Option[core_bus::TypedDoing] {
+  let mut found : Option[core_bus::TypedDoing] = Option::None
+  for d in items {
+    if d.stage != "failed" && of(d) { found = Some(d) }
+  }
+  found
+}
+
+///|
+/// Why the last of `items` that failed and `of` takes did.
+pub fn failed_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::TypedDoing) -> Bool) -> Option[String] {
   let mut why : Option[String] = Option::None
-  for d in doing_items(core) {
-    if text(Some(d), "stage") == "failed" && doing_matches(d, calls, on) {
-      why = Some(match text(Some(d), "error") {
-        "" => tr("android-misc.failed")
-        e => e
-      },)
+  for d in items {
+    if d.stage == "failed" && of(d) {
+      why = Some(match d.error.unwrap_or("") { "" => tr("android-misc.failed"); e => e })
     }
   }
   why
-}
-
-///|
-fn doing_items(core : Core) -> Array[codec::Json] {
-  items((core.topic)("doing", collections::ordered_map_new()).get().value, "doing")
-}
-
-///|
-fn doing_matches(d : codec::Json, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  guard calls.contains(text(Some(d), "call")) else { return false }
-  let params = field(Some(d), "params")
-  for kv in on {
-    if text(params, kv.0) != kv.1 {
-      return false
-    }
-  }
-  true
 }
 
 ///|
@@ -556,11 +567,6 @@ pub fn left(route : Route) -> Unit {
     // Each VaultItem page instance owns and disposes its own plaintext/visibility/pending state via View::on_rest and
     // View::owns so leaving one instance never clears another concurrent instance of the same item.
     .VaultItem(_, _) => ()
-    .AutoCompletion | .AutoPolicy(_) =>
-    match left_core.v {
-      Some(core) => decisions_left(core, route)
-      Option::None => ()
-    }
     .KeptFiles => {
       kept.chats.set(Option::None)
       kept_sums_last.v = Option::None
@@ -588,6 +594,7 @@ pub fn place_left(name : String) -> Unit {
 pub fn reset() -> Unit {
   second_device_dismissed.set([])
   local_said_kept.v = Option::None
+  local_parsed_kept.v = Option::None
   browser_tabs_seen.clear()
   tabs_made.v = 0
   vault_ask_reset()
@@ -606,6 +613,9 @@ pub fn reset() -> Unit {
   connects_mine.v = false
   chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
   chosen_seq.clear()
+  chosen_pending.clear()
+  chosen_settled_rev.set(0)
+  chosen_epoch.v = chosen_epoch.v + 1
   typo_chosen.clear()
   typo_seq.clear()
   features_reset()
@@ -628,15 +638,8 @@ pub fn reset() -> Unit {
   profile_forms.v = 0
   machine_sessions.clear(loc="src/sfapp/settings/core.pion@stillfail")
   machine_sessions_asked.clear()
-  adding.existing.set(false)
-  adding.made.set(Option::None)
-  adding.run_tab.set("")
-  adding.error.set("")
-  adding.known.set([])
-  adding.took.clear(loc="src/sfapp/settings/core.pion@stillfail")
-  adding.order.clear(loc="src/sfapp/settings/core.pion@stillfail")
-  adding.picked.set("")
-  adding.serial.set(0)
+  add_here_error_sig.set("")
+  adding_seq.v = 0
   mark_pictures.v = 0
   env_form.v = 0
   versions_state.updating.clear()
@@ -647,9 +650,6 @@ pub fn reset() -> Unit {
   recovery_words.clear()
   recovery_words_turned.set(0)
   vault_serial.v = 0
-  // the drafts each page opened of the core (a form a station, a new connect's, a profile's, a Slack app's): a run
-  // opens its own
-  policy_forms.clear()
   // what this device keeps, asked of a run's own core
   kept.chats.set(Option::None)
   kept_sums_last.v = Option::None
@@ -662,18 +662,21 @@ pub fn reset() -> Unit {
   new_profiles.clear()
   vault_instances_reset()
   left_core.v = Option::None
-  fixture_reset()
+  move_chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
+  skydive_reset()
+  grants_reset()
+  (fixture_open.on_reset)()
 }
 
 ///|
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Members | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
-/// A page by its name, for opening one from the start (MBUI_FIXTURE=settings-<name>, a scripted run): home, me,
+/// A page by its name, for opening one from the start (STILLFAIL_FIXTURE=settings-<name>, a scripted run): home, me,
 /// appearance, fonts, workspace, security, vault, vault-items, stations, station:<address>, profiles, profile-account:<key>, connects, memories, memory:<address>,
 /// usage, archive.
 pub fn route_of(name : String) -> Option[Route] {
@@ -682,13 +685,16 @@ pub fn route_of(name : String) -> Option[Route] {
     "me" => Some(.Me)
     "appearance" => Some(.Appearance)
     "experimental" => Some(.Experimental)
-    "projects" => Some(.Projects)
+    "classic" => Some(.Classic)
+    "tags" => Some(.Tags)
     "fonts" => Some(.Fonts)
     "workspace" => Some(.Workspace)
+    "members" => Some(.Members)
     "security" => Some(.Security)
     "security-open" => Some(.SecurityOpen)
     "vault" => Some(.Vault)
     "vault-items" => Some(.VaultItems)
+    "vault-grants" => Some(.VaultGrants)
     "plugins" => Some(.Plugins)
     "plugin-bitwarden-connect" | "plugin-bitwarden-connected" => Some(.Plugin("bitwarden"))
     "stations" => Some(.Stations)
@@ -705,9 +711,10 @@ pub fn route_of(name : String) -> Option[Route] {
     "presets" => Some(.Presets)
     "usage" => Some(.Usage)
     "archive" => Some(.Archive)
-    "decisions-settings" => Some(.AutoDecisions)
+    // (the archive review's pages of before, gone with it: their links keep working, at archiving's)
+    "decisions-settings" => Some(.Archiving)
     "progress" => Some(.Progress)
-    "completion" => Some(.AutoCompletion)
+    "completion" => Some(.Archiving)
     "bars" => Some(.BarSettings)
     "kept" => Some(.KeptFiles)
     "changelog" => Some(.Changelog)
@@ -719,6 +726,7 @@ pub fn route_of(name : String) -> Option[Route] {
     // (版本, a page of the desktop's once: this build and a newer one are 关于's on every screen)
     "version" => Some(.About)
     "local-station" => Some(.LocalStation)
+    "skydive" => Some(.Skydive)
     "notifications" => Some(.Notifications)
     "permissions" => Some(.Permissions)
     "archiving" => Some(.Archiving)
@@ -734,7 +742,6 @@ pub fn route_of(name : String) -> Option[Route] {
           None => (arg, "")
         }
         match what {
-          "project" => Some(.Project(arg))
           "station" => Some(.Station(arg))
           "adb" => Some(.AdbShare(arg))
           "plugin" => Some(.Plugin(arg))
@@ -751,7 +758,7 @@ pub fn route_of(name : String) -> Option[Route] {
           "personal-lock" => Some(.AdbShare(""))
           "new-profile" => Some(.NewProfile(arg))
           "vault-item" => Some(.VaultItem(address, id))
-          "policy" => Some(.AutoPolicy(arg))
+          "policy" => Some(.StationArchiving(arg))
           "archiving" => Some(.StationArchiving(arg))
           "backup" => Some(.StationBackup(arg))
           "move" => Some(.StationMove(arg))

@@ -219,6 +219,7 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
   let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock[0])
   let driver = HistDriver::{
     now_ms: fn() -> Int64 { clock[0] },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
     init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-empty")]) },
     next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
     close_snapshot: fn() -> Unit { () },
@@ -239,8 +240,11 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
     text_open: fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
     text_next: fn(_id : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
     text_close: fn(_id : base_codec::Json) -> Unit { () },
+    text_stat: None,
+    wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
+    standard_parse_line: false,
     format_hit: mock_pure_format_hit,
     double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
     key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
@@ -255,6 +259,7 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
     HistStepResult::Finished(Some(grp)) => {
       expect_bs(grp.contains("\"more\":true"), "expected more:true on empty-path deadline crossing: " + grp)
       expect_bs(grp.contains("\"left\":1"), "expected left:1 on empty-path deadline crossing: " + grp)
+      expect_bs(stepper.expired, "expected stepper.expired=true after yielded history crosses deadline")
     }
     other => panic("expected Finished(Some(partial)) on empty-path deadline crossing")
   }
@@ -303,6 +308,7 @@ test "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once te
   let make_driver = fn(sess_key : String, path : String) -> HistDriver {
     HistDriver::{
       now_ms: fn() -> Int64 { clock[0] },
+      now_us: fn() -> Int64 { clock_monotonic_us() },
       init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row(sess_key)]) },
       next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
       close_snapshot: fn() -> Unit { () },
@@ -378,8 +384,11 @@ test "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once te
         }
         close_counts.set(id, prev + 1)
       },
+      text_stat: None,
+      wall_ms: None,
       thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
       parse_line: mock_pure_parse_line,
+      standard_parse_line: false,
       format_hit: mock_pure_format_hit,
       double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
       key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
@@ -487,7 +496,7 @@ test "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once te
   }
 }
 
-test "ascii_lower and matcher_matches_with_lower reuse lowered chunk across words" {
+test "ascii_lower and matcher_matches match chunk across words without lowercase cache" {
   expect_bs(jscase::ascii_lower("") == "", "empty")
   expect_bs(jscase::ascii_lower("already lower 123 中文 🚀") == "already lower 123 中文 🚀", "no upper fast path")
   expect_bs(jscase::ascii_lower("HeLLo WoRLD! 中文") == "hello world! 中文", "mixed ascii upper")
@@ -497,19 +506,10 @@ test "ascii_lower and matcher_matches_with_lower reuse lowered chunk across word
   let m2 = make_word_matcher("station")
   let m3 = make_word_matcher("missing")
   let m4 = make_word_matcher("中文")
-  let mut cached : Option[String] = None
-  let (h1, c1) = matcher_matches_with_lower(m1, chunk, cached)
-  cached = c1
-  expect_bs(h1, "m1 matched")
-  expect_bs(match cached { Some(v) => v == "hello world from pion station 中文 🚀"; None => false }, "lower cached once")
-  let (h2, c2) = matcher_matches_with_lower(m2, chunk, cached)
-  cached = c2
-  expect_bs(h2, "m2 matched via cached lower")
-  let (h3, c3) = matcher_matches_with_lower(m3, chunk, cached)
-  cached = c3
-  expect_bs(!h3, "m3 missed")
-  let (h4, _) = matcher_matches_with_lower(m4, chunk, cached)
-  expect_bs(h4, "m4 exact non-ascii matched")
+  expect_bs(matcher_matches(m1, chunk), "m1 matched")
+  expect_bs(matcher_matches(m2, chunk), "m2 matched")
+  expect_bs(!matcher_matches(m3, chunk), "m3 missed")
+  expect_bs(matcher_matches(m4, chunk), "m4 exact non-ascii matched")
 }
 
 test "can_skip_record_bytes and can_skip_record_str match timeline_of edge cases" {
@@ -758,7 +758,7 @@ test "Pages bounds heap retention to offset + limit across 2,003 matching docs (
   let asc = KindBucket::{ heap: [], count: 0 }
   for i in 0..<2003 {
     let id = "chat-" + i.to_string()
-    kind_bucket_add(asc, want, 0, false, Some(1000.0 + i.to_double()), i, fn() -> String { id })
+    let _ = kind_bucket_add(asc, want, 0, false, Some(1000.0 + i.to_double()), i, fn() -> Result[String, String] { Ok(id) })
   }
   expect_bs(asc.count == 2003, "asc count == 2003, got " + asc.count.to_string())
   expect_bs(asc.heap.length() <= want && asc.heap.length() == 15, "asc heap bounded to 15, got " + asc.heap.length().to_string())
@@ -770,12 +770,96 @@ test "Pages bounds heap retention to offset + limit across 2,003 matching docs (
   let mut built = 0
   for i in 0..<2003 {
     let id = "desc-" + i.to_string()
-    kind_bucket_add(desc, want, 0, false, Some(5000.0 - i.to_double()), i, fn() -> String {
+    let _ = kind_bucket_add(desc, want, 0, false, Some(5000.0 - i.to_double()), i, fn() -> Result[String, String] {
       built += 1
-      id
+      Ok(id)
     })
   }
   expect_bs(desc.count == 2003, "desc count == 2003, got " + desc.count.to_string())
   expect_bs(desc.heap.length() <= want && desc.heap.length() == 15, "desc heap bounded to 15, got " + desc.heap.length().to_string())
   expect_bs(built == 15, "build_hit skipped for non-top-K docs (15 calls, not 2003), got " + built.to_string())
+}
+
+test "cpu_ms_field says a query's own thread CPU in ms to 0.1 ms" {
+  expect_bs(cpu_ms_field(0L) == ",\"cpuMs\":0", "an empty query says 0: " + cpu_ms_field(0L))
+  expect_bs(cpu_ms_field(300000L) == ",\"cpuMs\":0.3", "0.3 ms is kept: " + cpu_ms_field(300000L))
+  expect_bs(cpu_ms_field(-1L) == ",\"cpuMs\":0", "a negative span is 0")
+}
+
+test "is_swallowed_thread_err skips a missing table, archive or file, never a missing index" {
+  expect_bs(!is_swallowed_thread_err("no such index: entries_edits"), "a dropped edit index must fail the search")
+  expect_bs(!is_swallowed_thread_err("SQLITE_ERROR: no such index: entries_said"), "any missing index must fail the search")
+  expect_bs(is_swallowed_thread_err("no such table: entries"), "a missing table is the thread's own")
+  expect_bs(is_swallowed_thread_err("no such column: letter"), "a missing column is the thread's own")
+  expect_bs(is_swallowed_thread_err("archive moved"), "an archived store")
+  expect_bs(is_swallowed_thread_err("ENOENT: no file"), "a missing file")
+  expect_bs(!is_swallowed_thread_err("database is locked"), "other errors fail")
+}
+
+test "sqlite_thread_lt is strict numeric order and unknown for anything else" {
+  expect_bs(sqlite_thread_lt(base_codec::json_int(1), base_codec::json_int(2)), "1 < 2")
+  expect_bs(sqlite_thread_lt(base_codec::json_int(-3), base_codec::json_int(-1)), "-3 < -1")
+  expect_bs(!sqlite_thread_lt(base_codec::json_int(2), base_codec::json_int(2)), "not strict on equal")
+  expect_bs(!sqlite_thread_lt(base_codec::json_int(3), base_codec::json_int(2)), "3 > 2")
+  expect_bs(!sqlite_thread_lt(base_codec::json_str("1"), base_codec::json_int(2)), "text is not known")
+  expect_bs(!sqlite_thread_lt(base_codec::json_int(1), base_codec::json_str("2")), "text is not known")
+  expect_bs(!sqlite_thread_lt(base_codec::json_null(), base_codec::json_int(2)), "null is not known")
+}
+
+test "a full message bucket counts ties and skips their lookups but propagates errors for better hits" {
+  let list = KindBucket::{ heap: [], count: 0 }
+  let mut built = 0
+  for i in 0..<1200 {
+    expect_bs(kind_bucket_add(list, 13, 0, false, Some(1.0), i, fn() -> Result[String, String] {
+      built += 1
+      Ok(i.to_string())
+    }).is_ok(), "build message")
+  }
+  expect_bs(list.count == 1200 && built == 13, "count all ties and keep the first 13")
+  match kind_bucket_add(list, 13, 0, false, Some(2.0), 1200, fn() -> Result[String, String] { Err("runtime") }) {
+    Err("runtime") => ()
+    _ => panic("lost runtime error")
+  }
+  sort_by(list.heap, compare_ranked)
+  expect_bs(list.heap[5].hit_json == "5" && list.heap[12].hit_json == "12", "offset page")
+}
+
+test "title_of leaves an untitled own chat or a Slack DM with no first line empty: the client words its placeholder" {
+  let row = fn(pairs : Array[(String, String)]) -> ThreadRow {
+    let m : Map[String, base_codec::Json] = Map::new()
+    for i in 0..<pairs.length() {
+      m.set(pairs[i].0, base_codec::json_str(pairs[i].1))
+    }
+    ThreadRow::{
+      id: base_codec::json_int(1),
+      surface: row_field(m, "surface"),
+      channel: row_field(m, "channel"),
+      title: json_text_of(row_field(m, "title")),
+      auto_title: json_text_of(row_field(m, "auto_title")),
+      created_at: None,
+      home: base_codec::json_null(),
+      hidden_at_is_null: true,
+    }
+  }
+  expect_bs(title_of(row([("surface", "chat")]), None) == "", "an untitled own chat is empty")
+  expect_bs(title_of(row([("surface", "ember"), ("auto_title", " ")]), Some("hi")) == "", "a blank auto title is none")
+  expect_bs(title_of(row([("surface", "chat"), ("title", "新对话")]), None) == "新对话", "a chat named 新对话 by hand keeps it")
+  expect_bs(title_of(row([("surface", "stillfail"), ("auto_title", "Deploy")]), None) == "Deploy", "an agent's title")
+  expect_bs(title_of(row([("surface", "slack"), ("channel", "D123")]), Some("<@U1>")) == "", "a DM with no first line is empty")
+  expect_bs(title_of(row([("surface", "slack"), ("channel", "D123")]), Some("<@U1>\n  ship   it ")) == "ship it", "a DM's first line")
+  expect_bs(title_of(row([("surface", "slack"), ("channel", "C9")]), None) == "", "a channel thread with nothing said is empty")
+}
+
+test "an empty title is matched by its body alone and never ranks as titled" {
+  expect_bs(title_body_match("", "opus-x", terms("新对话")).is_none(), "the placeholder word finds no untitled chat")
+  expect_bs(title_body_match("", "opus-x", terms("opus")) == Some(false), "an untitled chat found by its model is not titled")
+  expect_bs(title_body_match("新对话", "opus-x", terms("新对话")) == Some(true), "a chat named 新对话 by hand is found by it, titled")
+  expect_bs(title_body_match("Deploy", "opus-x", terms("opus")) == Some(false), "found by its body alone, not titled")
+}
+
+test "search windows keep column positions when optional columns are missing" {
+  expect_bs(threads_in_sql("?") == "SELECT id, surface, channel, title, auto_title, created_at, home, hidden_at FROM threads WHERE id IN (?)", "thread columns")
+  expect_bs(threads_in_sql("?", false, true, false) == "SELECT id, surface, channel, title, NULL, created_at, NULL, hidden_at FROM threads WHERE id IN (?)", "old thread columns")
+  expect_bs(jobs_window_sessions_sql("?", false, true) == "SELECT key, NULL, conv FROM sessions WHERE key IN (?)", "missing workspace")
+  expect_bs(job_session_sql(true, false) == "SELECT ws, NULL FROM sessions WHERE key = ?", "missing conversation")
 }

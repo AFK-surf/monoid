@@ -1,6 +1,7 @@
 // What a station says of its overview while GET /overview is out (sync.ts RETOLD).
 
 import "base_codec"
+import "effect"
 
 struct OverviewRead {
   epoch : Int64
@@ -12,6 +13,8 @@ struct OverviewRead {
   mut profile_patch_failed : Bool
   /// Its number among the station's whole reads (`overview_reads_begun`).
   seq : Int
+  /// The fiber its `GET /overview` is asked on while it is out (`overview_get_k`).
+  mut fiber : Option[effect::Fiber[Unit]]
 }
 
 fn extract_profiles_patch_items(payload : base_codec::Json) -> Option[Array[(String, base_codec::Json)]] {
@@ -253,6 +256,7 @@ fn StationEvents::retell_overview(self : StationEvents, events : Array[(String, 
     }
     if event.0 == "overview" {
       pace = true
+      self.rd.held.heard_whole(self.db.id, self.station, self.answered_as())
     } else {
       match base_codec::json_get(event.1, "profilesPatch") {
         Some(base_codec::Json::Obj(_)) => { pace = true; pace_force = true }

@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "headless"
 import "motion"
@@ -10,7 +11,7 @@ import "view"
 // page or the hover's where the hand is on it (dur_ms, eased out, from the moment that changed); faded while it cannot
 // be pressed; at work, a spinner's room opening before its words (a Move as far as that room) and the spinner turning
 // in it, coming in as it opens; its words changed, its ground and its words going together to where they are laid out
-// (moves_for: the same cause, one length). All of that is its look, over mbui's headless button (@headless.button),
+// (moves_for: the same cause, one length). All of that is its look, over Invar's headless button (@headless.button),
 // whose it is that it is read out a button, pressed where it is laid out and by the keyboard, and when it is neither.
 
 ///|
@@ -32,9 +33,11 @@ import "view"
 /// (refused_shake), its press not run.
 /// `wrap`: when true, caps the button to its container's width and wraps its label across lines when it would
 /// otherwise overflow (its height growing with balanced top and bottom padding).
+/// `compact`: among quiet rows (a card in the sidebar), lower and its ends nearer under a pointer
+/// (compact_button_height), a finger's as ever; a Ghost one's words quiet till the hand is on it.
 /// The node.
 
-pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, loc~ : String = "") -> view::View {
+pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
   let tone = match tone { Some(v) => v, None => Tone::Plain }
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -44,8 +47,9 @@ pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit
   let on_night = match on_night { Some(v) => v, None => false }
   let done = match done { Some(v) => v, None => fn() { false } }
   let wrap = match wrap { Some(v) => v, None => false }
+  let compact = match compact { Some(v) => v, None => false }
 
-  button_by(loc=loc, parent, label, fn(_) { press() }, tone, busy, disabled, across, icon, card_words, default_on=default_on, on_night=on_night, done=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap)
+  button_by(loc=loc, parent, label, fn(_) { press() }, tone, busy, disabled, across, icon, card_words, default_on=default_on, on_night=on_night, done=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner)
 }
 
 ///|
@@ -62,13 +66,15 @@ pub fn button_opens_node(parent : view::View, label : () -> String, open : (view
 ///|
 /// button_node's button, `press` given the button itself as it is pressed.
 
-fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, loc~ : String = "") -> view::View {
-  let on_night = match on_night { Some(x) => x, None => false }
+fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
+  // (a stage in Comma's look is Comma's dialog, not the night: stage_comma_node)
+  let on_night = match on_night { Some(x) => x && !comma_look_now(), None => false }
   let done = match done { Some(x) => x, None => fn() { false } }
   let wrap = match wrap { Some(x) => x, None => false }
+  let compact = match compact { Some(x) => x, None => false }
 
   let live = fn() { !disabled() && !busy() }
-  let solid = tone == Tone::Primary || tone == .DangerSolid
+  let solid = tone == Tone::Primary || tone == .DangerSolid || tone == .Ink
   // (a primary button its layer's default where none is said: Enter in a dialog, a sheet or a panel (a modal layer's
   // alone, @view.Tree::default_of) that nothing with the focus takes presses it,
   // as a dialog's default button is (the owner, 2026-11-16: 照苹果的来); a red one never, so that Enter does not do
@@ -83,13 +89,19 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
   let on_overlay = parent.lent(panel_field_lent) is Some(_) || parent.lent(floating_host_lent) is Some(_)
   let glass_pill = in_back_bar && !solid && !on_night && !glass::in_liquid_pill(parent)
   let height = if in_back_bar {
-    pg_back_pill_h
+    nav_pill_h()
   } else if wrap && !comma_look_set.untracked() {
-    2.0 * row_corner
+    match corner { Some(r) => 2.0 * r, None => 2.0 * row_corner }
+  } else if compact {
+    signals::untracked(compact_button_height)
   } else {
     button_height()
   }
-  // (what it is to the hand, the keyboard and a screen reader is mbui's headless button's: read out a button called by
+  if tone != Tone::Ghost && tone != Tone::GhostDanger {
+    control_tall_said(parent, height)
+  }
+  let comma_corner = if compact { comma_compact_corner } else { comma_control_corner }
+  // (what it is to the hand, the keyboard and a screen reader is Invar's headless button's: read out a button called by
   // its label, pressed and focused only while not disabled, Enter and Space pressing it. At work is disabled to all of
   // those, and told apart by the eye alone: said to the component as disabled, its spinner this look's. Here, its look)
   // (its press's feel, told how big it is as the press goes down by the gesture: nothing read of its layout; a hold
@@ -100,7 +112,111 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       f.down(d)
     }
   })
-  headless::button(made_for=loc, parent, label, press, disabled=fn() { !live() }, default_on?=default_on, hold=hold, fn(v, b) {
+  let comma_made = comma_look_set.untracked()
+  let chrome = comma_made && !on_night && !glass_pill
+  let hand = motion::NodeWay::new(if (tone == .Ghost || tone == .GhostDanger) && signals::untracked(busy) { 1.0 } else { 0.0 })
+  // Comma reads the surface before it builds the body. On the first press,
+  // switch those reads to the PressFeel that the body attached to the button.
+  let first_press = signals::signal(false)
+  let pressed = fn() {
+    match feel_of.v {
+      Some(feel) => dmin(1.0, dmax(0.0, feel.pressed_on(parent)))
+      None => {
+        first_press.get() |> ignore
+        0.0
+      }
+    }
+  }
+  let deeper = signals::ref_new(false)
+  // (its ground, edge and words' ink as the tone has them, the hand's step as far as it has gone; pressed, that step
+  // whole and one more: a solid one a shade darker, a quiet one the hover's ink once more over it)
+  // (made in Comma's look or not: its edge and shadow are bound only then, so its grounds are Comma's only then too)
+  let quiet_ground = fn(t : Theme) {
+    if !on_overlay {
+      t.p.chip
+    } else if t.dark {
+      overlay_plain_dark
+    } else {
+      overlay_plain_light
+    }
+  }
+  let looks_by = fn(h : Double) {
+    let t = theme()
+    let p = t.p
+    if on_night {
+      // (on a stage: the night under it whatever the theme, the primary the white, the others the white thinned)
+      return match tone {
+        Tone::Primary | .DangerSolid | .Ink => {
+          let g = mix(0xFFFFFFFFL, h, share_ink)
+          (g, g, share_ground)
+        }
+        _ => {
+          let g = mix(stage_plain_lit, h, stage_plain)
+          (g, g, share_ink)
+        }
+      }
+    }
+    // (in the words' own ink, its words the page's: a step towards the page under the hand)
+    let ink_looks = fn() {
+      let g = mix(mix(p.text, ink_hover, p.canvas), h, p.text)
+      (g, g, p.canvas)
+    }
+    // (a compact quiet one's words quiet till the hand is on it)
+    let ghost_ink = if compact { mix(p.text, h, p.muted) } else { p.text }
+    if comma_made && comma_look() {
+      if tone == Tone::Ink {
+        return ink_looks()
+      }
+      if solid {
+        let (rest, over) = comma_ui::button_looks(if tone == Tone::Primary { .Primary } else { .Destructive }, comma_ui::colors())
+        return (mix(over.0, h, rest.0), mix(over.1, h, rest.1), rest.2)
+      }
+      // Quiet buttons use the host's text and hover inks.
+      let lit_ground = mix(if t.dark { p.raised } else { p.paper }, h, p.canvas)
+      return match tone {
+        Tone::Danger => (lit_ground, p.line, p.red)
+        .Ghost => (alpha(p.hover, h), 0L, ghost_ink)
+        .GhostDanger => (alpha(p.hover, h), 0L, p.red)
+        _ => (lit_ground, p.line, p.text)
+      }
+    }
+    match tone {
+      Tone::Primary => {
+        let g = mix(p.primary_hover, h, p.primary)
+        (g, g, p.bg)
+      }
+      .Ink => ink_looks()
+      .DangerSolid => {
+        let g = mix(mix(p.red, 0.85, p.canvas), h, p.red)
+        (g, g, if t.dark { p.bg } else { 0xFFFFFFFFL })
+      }
+      Tone::Danger => {
+        let g = over(quiet_ground(t), alpha(p.hover, h))
+        (g, g, p.red)
+      }
+      .Ghost => (alpha(p.hover, h), 0L, ghost_ink)
+      .GhostDanger => (alpha(p.hover, h), 0L, p.red)
+      Tone::Plain => {
+        let g = over(quiet_ground(t), alpha(p.hover, h))
+        (g, g, p.text)
+      }
+    }
+  }
+  let looks = fn() {
+    // (its press's way followed whether or not it deepens: what deepens it is told as it goes down)
+    let pressed_now = pressed()
+    let pr = if deeper.v { pressed_now } else { 0.0 }
+    let (g, e, ink) = looks_by(hand.shown(parent))
+    if pr <= 0.0 {
+      (g, e, ink)
+    } else if solid {
+      (over(g, alpha(button_press_shade, pr)), over(e, alpha(button_press_shade, pr)), ink)
+    } else {
+      let deeper = alpha(theme().p.hover, pr)
+      (over(g, deeper), if e == 0L { 0L } else { over(e, deeper) }, ink)
+    }
+  }
+  let body = fn(v : view::View, b : headless::Button) {
     v.focus_ring_theme(loc="src/controls/button_node.pion@ui") |> ignore
     // (the hand on it (the keyboard's focus shown on it, a pointer over it: which of the button's states light it is
     // this look's): how far its ground has gone towards its lit one; at work, how far its spinner is in and how far its
@@ -109,13 +225,14 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     // let go (@motion.press_feel); pressed where it was lit already (a mouse's click under the pointer, the keys'
     // focus on it), a step deeper too, where the hand's step alone had nothing left to show)
     let lit = fn() {
-      (busy() && (tone == .Ghost || tone == .GhostDanger)) || (live() && (b.focus_shown() || b.hovered() || b.pressed()))
+      (busy() && (tone == .Ghost || tone == .GhostDanger)) || (live() && (b.focus_shown() || b.open() || b.hovered() || b.pressed()))
     }
     let feel = motion::press_feel(v, live=live, hovers=false, loc="src/controls/button_node.pion@ui")
     feel_of.v = Some(feel)
-    let pressed = fn() { dmin(1.0, dmax(0.0, feel.pressed_on(v))) }
-    let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-    let deeper = lit_before_press(v, b, hand)
+    if signals::untracked(lit) != (signals::untracked(fn() { hand.target() }) > 0.0) {
+      hand.put(if signals::untracked(lit) { 1.0 } else { 0.0 })
+    }
+    track_button_press(v, b, hand, deeper, fn() { if chrome { first_press.set(true) } })
     let turning = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
     let marked = fn() { busy() || done() }
     let open = motion::NodeWay::new(if signals::untracked(marked) { 1.0 } else { 0.0 })
@@ -130,105 +247,21 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     // (pressed while it cannot be (not at work: a press then is on its way already), shaken where it is drawn: told
     // from a press that missed it, refused_shake)
     refused_shake(v, fn() { disabled() && !busy() }, loc="src/controls/button_node.pion@ui")
-    // (its ground, edge and words' ink as the tone has them, the hand's step as far as it has gone; pressed, that step
-    // whole and one more: a solid one a shade darker, a quiet one the hover's ink once more over it)
-    // (made in Comma's look or not: its edge and shadow are bound only then, so its grounds are Comma's only then too)
-    let comma_made = comma_look_set.untracked()
-    let quiet_ground = fn(t : Theme) {
-      if !on_overlay {
-        t.p.chip
-      } else if t.dark {
-        overlay_plain_dark
-      } else {
-        overlay_plain_light
-      }
-    }
-    let looks_by = fn(h : Double) {
-      let t = theme()
-      let p = t.p
-      if on_night {
-        // (on a stage: the night under it whatever the theme, the primary the white, the others the white thinned)
-        return match tone {
-          Tone::Primary | .DangerSolid => {
-            let g = mix(0xFFFFFFFFL, h, share_ink)
-            (g, g, share_ground)
-          }
-          _ => {
-            let g = mix(stage_plain_lit, h, stage_plain)
-            (g, g, share_ink)
-          }
-        }
-      }
-      if comma_made && comma_look() {
-        // (Comma's button surfaces: the primary its brand's with a darker edge, the plain ones the surface's own with
-        // a hairline, lit a step towards the page's grey)
-        let lit_ground = mix(if t.dark { p.raised } else { p.paper }, h, p.canvas)
-        return match tone {
-          Tone::Primary => (mix(p.primary_hover, h, p.primary), mix(0x092FC0FFL, h, 0x1040F2FFL), p.on_primary)
-          .DangerSolid => {
-            let g = mix(0xB42318FFL, h, 0xD92D20FFL)
-            (g, g, 0xFFFFFFFFL)
-          }
-          Tone::Danger => (lit_ground, p.line, p.red)
-          .Ghost => (alpha(p.hover, h), 0L, p.text)
-          .GhostDanger => (alpha(p.hover, h), 0L, p.red)
-          Tone::Plain => (lit_ground, p.line, p.text)
-        }
-      }
-      match tone {
-        Tone::Primary => {
-          let g = mix(p.primary_hover, h, p.primary)
-          (g, g, p.bg)
-        }
-        .DangerSolid => {
-          let g = mix(mix(p.red, 0.85, p.canvas), h, p.red)
-          (g, g, if t.dark { p.bg } else { 0xFFFFFFFFL })
-        }
-        Tone::Danger => {
-          let g = over(quiet_ground(t), alpha(p.hover, h))
-          (g, g, p.red)
-        }
-        .Ghost => (alpha(p.hover, h), 0L, p.text)
-        .GhostDanger => (alpha(p.hover, h), 0L, p.red)
-        Tone::Plain => {
-          let g = over(quiet_ground(t), alpha(p.hover, h))
-          (g, g, p.text)
-        }
-      }
-    }
-    let looks = fn() {
-      // (its press's way followed whether or not it deepens: what deepens it is told as it goes down)
-      let pressed_now = pressed()
-      let pr = if deeper.v { pressed_now } else { 0.0 }
-      let (g, e, ink) = looks_by(hand.shown(v))
-      if pr <= 0.0 {
-        (g, e, ink)
-      } else if solid {
-        (over(g, alpha(button_press_shade, pr)), over(e, alpha(button_press_shade, pr)), ink)
-      } else {
-        let deeper = alpha(theme().p.hover, pr)
-        (over(g, deeper), if e == 0L { 0L } else { over(e, deeper) }, ink)
-      }
-    }
     let gap = fn() { if theme().touch { 8.0 } else { 6.0 } }
     let padx = match pad_x {
       Some(x) => x
-      Option::None => if card_words && icon == "" && !across { card_foot_words_in(height) } else { button_padx }
+      // (in Comma's look a card's foot's buttons stand on its words' line (card_foot_node), their words a button's in)
+      Option::None => if compact { compact_button_padx } else if card_words && icon == "" && !across && !comma_made { card_foot_words_in(height) } else { button_padx }
     }
     v
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
-    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else if wrap { row_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
-    if !on_night && !glass_pill && comma_made {
-      // (Comma's look, as the button is made: a raised button's hairline and its xs shadow; none on a ghost. Nothing
-      // is bound in still.fail's own look)
-      v
-      .edge(.By(fn() { if comma_look() && looks().1 != 0L { (1.0, looks().1) } else { (0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
-      .shadow(.By(fn() { if comma_look() && looks().1 != 0L && live() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
-      |> ignore
+    if !chrome {
+      let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
+      v.radius(.Is(if comma_made { comma_corner } else { own_r }), loc="src/controls/button_node.pion@ui") |> ignore
     }
     if glass_pill {
       glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
@@ -239,7 +272,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
           glass::liquid_pill_hover_ink(solid=v.glass_solid())
         }
       })
-    } else {
+    } else if !chrome {
       v.ground(.By(fn() { looks().0 }), loc="src/controls/button_node.pion@ui") |> ignore
     }
     // (its ends giving way alike where what holds it is narrower than its words and their ends: across, or in a row
@@ -333,10 +366,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         // spinner and the refresh mark before 刷新 together), its words where they were all along. By its ink: as far in
         // from the end as the words are from the other, the grid's room round its strokes taking none, so the two ends
         // look alike: button's draw_icon by_ink)
-        let (ink_l, ink_r) = match icon_numbers(icon) {
-          Some(d) => ui::shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
-          Option::None => (0.0, 0.0)
-        }
+        let (ink_l, ink_r) = icon_ink_in(icon, button_icon)
         let rest = fn() { dmin(1.0, dmax(1.0 - open.shown(v), 0.0)) }
         let _ = lv.box(fn(room) {
           room.row(.Is(true), loc="src/controls/button_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui").shrink(.Is(0.0), loc="src/controls/button_node.pion@ui") |> ignore
@@ -369,13 +399,25 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         .words(.By(label), look=view::WordsLook::{ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }, loc="src/controls/button_node.pion@ui")
         .ink(.By(fn() { looks().2 }), loc="src/controls/button_node.pion@ui")
         |> ignore
+        if !wrap {
+          // (one line: centred by its glyphs' own ink, paint only)
+          w.words_optical_ink(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
+        }
       }, loc="src/controls/button_node.pion@ui")
     }, loc="src/controls/button_node.pion@ui")
     if ends_give {
       v.box(side, loc="src/controls/button_node.pion@ui") |> ignore
     }
     m.moves_with(lead, centered=true)
-  }, loc="src/controls/button_node.pion@ui")
+  }
+  if chrome {
+    let surface = if solid { comma_ui::Surface::Lit } else if tone == Tone::Plain || tone == Tone::Danger { comma_ui::Surface::Flat } else { comma_ui::Surface::Bare }
+    return comma_ui::button_control_node(parent, label, press, surface, fn() { looks().0 },
+      edge_color?=if surface != comma_ui::Surface::Bare { Some(fn() { if comma_look() { looks().1 } else { 0L } }) } else { None },
+      live=comma_look, pressed=pressed, disabled=fn() { !live() }, radius=comma_corner,
+      shadow_outside=false, default_on?=default_on, hold=hold, made_for=loc, loc="src/controls/button_node.pion@ui", body)
+  }
+  headless::button(made_for=loc, parent, label, press, disabled=fn() { !live() }, default_on?=default_on, hold=hold, body, loc="src/controls/button_node.pion@ui")
 }
 
 ///|
@@ -405,13 +447,18 @@ fn spinner_shown_node(room : view::View, ring : () -> Int64, arc : () -> Int64, 
 /// one way the look reads it said at the same moment (PressFeel), so what reads it follows.
 fn lit_before_press(v : view::View, b : headless::Button, hand : motion::NodeWay) -> signals::Ref[Bool] {
   let deeper = signals::ref_new(false)
+  track_button_press(v, b, hand, deeper, fn() { })
+  deeper
+}
+
+fn track_button_press(v : view::View, b : headless::Button, hand : motion::NodeWay, deeper : signals::Ref[Bool], on_down : () -> Unit) -> Unit {
   v.reacts(fn() { b.pressed() }, at_start=false, fn(down) {
     if down {
       let at = v.cause_at()
       deeper.v = signals::untracked(fn() { hand.target() }) >= 1.0 && hand.starts_at() < at
+      on_down()
     }
   })
-  deeper
 }
 
 ///|
@@ -446,4 +493,30 @@ fn button_moves_for(v : view::View, label : () -> String, allow_across? : Bool) 
       button_reshape
     }
   })
+}
+
+///|
+/// Fit a floating foot's actions and one spacer. Give up padding before omitting optional icons.
+pub fn foot_button_fit(row : view::View, actions : Array[(String,String)]) -> (Double,Bool) {
+  let th = theme()
+  let space = row.lent(foot_room_lent).unwrap_or(row.window().0) - actions.length().to_double() * ui::Space::S2.px()
+  let widths : Array[(Double,Double)] = []
+  for item in actions {
+    let (label,icon) = item
+    let ink = if icon_known(icon) {
+      let (l, r) = icon_ink_in(icon, button_icon)
+      button_icon - l - r + (if th.touch { 8.0 } else { 6.0 })
+    } else {
+      0.0
+    }
+    widths.push((node_words_w(label,ui::sp_at(row.words_scale(),th.t.ui),weight=if th.touch { 600 } else { 500 }),ink))
+  }
+  for icons in [true,false] {
+    for pad in [button_padx,ui::Space::S3.px(),ui::Space::S2.px(),ui::Space::S1.px()] {
+      let mut need = 0.0
+      for pair in widths { need += dmax(44.0,pair.0 + (if icons { pair.1 } else { 0.0 }) + pad * 2.0) }
+      if need <= space { return (pad,icons) }
+    }
+  }
+  (ui::Space::S1.px(),false)
 }

@@ -55,7 +55,8 @@ fn run_dsh_turn(
   fail_kind : Array[TurnFailKind] = [],
 ) -> Result[Unit, String] {
   bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
-    dsh_exchange(BridgeProcess::new(child_io(w, child, 50, stop), false), spec, prompt, stop, input, fail_kind=fail_kind)
+    let p = BridgeProcess::new(child_io(w, child, 50, stop), false)
+    bridge_ended(p, dsh_exchange(p, spec, prompt, stop, input, fail_kind=fail_kind))
   })
 }
 
@@ -102,17 +103,18 @@ fn dsh_exchange(
     }
     if p.opened {
       match input.inbox.receive() {
-        Some(raw_steer) => {
+        Some(raw) => {
+          let (seq, raw_steer) = unpack_steer(raw)
           let steer_text = match bridge_prompt_text(raw_steer) {
             Ok(t) => t
             Err(_) => raw_steer
           }
           p.seq = p.seq + 1
           (p.io.write)(station_drivers::encode_dsh_steer(p.seq, steer_text))?
-          if !input.report(Request::Written(input.key, input.turn)) {
+          if !input.receipt(seq, BatchReceipt::Wrote) {
             return Err("station stopped")
           }
-          let _ = input.report(Request::Read(input.key, input.turn))
+          let _ = input.receipt(seq, BatchReceipt::Through)
         }
         None => ()
       }
@@ -140,15 +142,16 @@ fn dsh_exchange(
           if !p.opened {
             match parse_direct_open_reply(station_drivers::RuntimeKind::Dsh, line) {
               Some(Ok(sid)) => {
+                let words = bridge_first_words(input, sid, initial_text)?
                 if !input.report(Request::RuntimeId(input.key, input.turn, sid)) {
                   return Err("station stopped")
                 }
-                p.dsh_prompt(session, initial_text, input, redact)?
+                p.dsh_prompt(session, words, input, redact)?
                 // (open once its first prompt is written: a next process takes it up open only then)
                 p.opened = true
                 continue
               }
-              Some(Err(emsg)) => return Err(bridge_redact_str(emsg, redact))
+              Some(Err(emsg)) => return Err(bridge_open_failed(spec, input, bridge_redact_str(emsg, redact)))
               None => continue
             }
           }
@@ -172,9 +175,9 @@ fn dsh_exchange(
       BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)
         if !p.opened {
-          return Err(stderr_tail.format("dsh disconnected before opening session", redact))
+          return Err(bridge_open_failed(spec, input, stderr_tail.format("dsh" + LOST_OPENING, redact)))
         }
-        return Err(stderr_tail.format("dsh disconnected before the turn ended", redact))
+        return Err(stderr_tail.format("dsh" + LOST_AT_WORK, redact))
       }
       BridgeNothing => ()
     }

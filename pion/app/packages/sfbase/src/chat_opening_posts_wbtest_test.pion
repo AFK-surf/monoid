@@ -302,3 +302,62 @@ test "inline preview accepts only bounded text matching the selected attachment"
     panic("accepted a binary envelope")
   }
 }
+
+///|
+test "a chat's whole value come anew keeps what was read of each post exactly as before, and reads again one that differs in anything" {
+  chat_seeds_reset()
+  let posts : Array[codec::Json] = []
+  for i in 0..<30 {
+    posts.push(op_post(i))
+  }
+  let v0 = op_chat(posts)
+  let o0 = chat_opening("ws1/st1", "anew", v0)
+  let o1 = chat_opening("ws1/st1", "anew", op_json(v0.stringify()))
+  for i, p in o1.posts {
+    if !physical_equal(p.asks, o0.posts[i].asks) { panic("post \{i} read again though it is the same") }
+  }
+  if op_said(o1) != op_said(o0) { panic("the same value said otherwise") }
+  // (a link's station in post 3's words changed, deep in it: read again, what it asks the new link's)
+  let moved : Array[codec::Json] = []
+  for i in 0..<30 {
+    moved.push(if i == 3 {
+      op_json("{\"seq\":3,\"authorKind\":\"person\",\"text\":\"看 3\",\"by\":{\"picture\":\"https://example.com/p3.png\"},\"words\":[{\"text\":\"屏幕\",\"link\":\"https://example.com/s3\",\"to\":{\"station\":\"st1\",\"screen\":\"scr3b\"}}]}")
+    } else {
+      op_json(op_post(i).stringify())
+    })
+  }
+  let v2 = op_chat(moved)
+  let text = v2.stringify()
+  let o2 = chat_opening("ws1/st1", "anew", v2)
+  for i, p in o2.posts {
+    let same = physical_equal(p.asks, o1.posts[i].asks)
+    if i == 3 && same { panic("post 3 kept though its link changed") }
+    if i != 3 && !same { panic("post \{i} read again") }
+  }
+  if !op_said(o2).contains("scr3b") || op_said(o2) != op_fresh("ws1/st1", op_json(text)) { panic("the changed value said otherwise") }
+  // (older posts come before, the whole value written anew: the posts read before found by their key, kept)
+  let both : Array[codec::Json] = []
+  for i in 30..<40 {
+    both.push(op_post(i))
+  }
+  for p in moved {
+    both.push(op_json(p.stringify()))
+  }
+  let o3 = chat_opening("ws1/st1", "anew", op_chat(both))
+  for i in 0..<30 {
+    if !physical_equal(o3.posts[i + 10].asks, o2.posts[i].asks) { panic("post \{i} read again under older posts") }
+  }
+  chat_seeds_reset()
+}
+
+///|
+test "json_exact says the same only of values written alike" {
+  let same = fn(a : String, b : String) { json_exact(op_json(a), op_json(b)) }
+  if !same("{\"a\":[1,\"x\",null,true,{\"b\":2.5}]}", "{\"a\":[1,\"x\",null,true,{\"b\":2.5}]}") { panic("alike") }
+  if same("{\"a\":1,\"b\":2}", "{\"b\":2,\"a\":1}") { panic("keys in another order") }
+  if same("{\"a\":1}", "{\"a\":1,\"b\":2}") || same("[1,2]", "[1,2,3]") { panic("more of it") }
+  if same("{\"a\":0}", "{\"a\":-0}") { panic("-0 and 0") }
+  if same("{\"a\":9007199254740993}", "{\"a\":9007199254740992}") { panic("a large integer's text") }
+  if same("{\"a\":true}", "{\"a\":1}") || same("{\"a\":\"1\"}", "{\"a\":1}") || same("{\"a\":null}", "{\"a\":false}") { panic("of other kinds") }
+  if same("{\"a\":\"x\"}", "{\"a\":\"y\"}") { panic("other words") }
+}

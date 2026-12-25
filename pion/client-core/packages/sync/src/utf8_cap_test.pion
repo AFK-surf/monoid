@@ -1,0 +1,268 @@
+// UTF-8 boundary-safe truncation tests for `cap_utf8_bytes` and the wire-emitted truncation sites.
+import "base_codec"
+import "effect"
+
+fn u8c_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("utf8-cap: " + msg) }
+}
+
+fn u8c_repeat(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn u8c_check_json_utf8(j : base_codec::Json, label : String) -> Unit {
+  let raw = base_codec::json_stringify(j)
+  u8c_must(pa_utf8(raw.to_bytes()), label + ": json_stringify must emit valid UTF-8")
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(_) => ()
+    base_codec::JsonParseResult::Err(e) => panic("utf8-cap: " + label + ": json_parse failed: " + e)
+  }
+}
+
+test "cap_utf8_bytes: CJK 3-byte and emoji 4-byte strings never split mid-codepoint" {
+  u8c_must(cap_utf8_bytes("", 10) == "", "empty")
+  u8c_must(cap_utf8_bytes("abc", 0) == "", "zero limit")
+  u8c_must(cap_utf8_bytes("abc", -5) == "", "negative limit")
+  u8c_must(cap_utf8_bytes("hello", 5) == "hello", "exact ascii")
+  u8c_must(cap_utf8_bytes("hello", 3) == "hel", "ascii cap")
+
+  // 2-byte UTF-8 ("é" = 2 bytes)
+  let acute = u8c_repeat("é", 5)
+  u8c_must(cap_utf8_bytes(acute, 1) == "", "2-byte limit 1")
+  u8c_must(cap_utf8_bytes(acute, 2) == "é", "2-byte limit 2")
+  u8c_must(cap_utf8_bytes(acute, 3) == "é", "2-byte limit 3")
+  u8c_must(cap_utf8_bytes(acute, 5) == "éé", "2-byte limit 5")
+
+  // 3-byte CJK ("中" = 3 bytes): 200 % 3 == 2, 40 % 3 == 1, 64 % 3 == 1, 80 % 3 == 2
+  let cjk67 = u8c_repeat("中", 67)
+  let cjk200 = cap_utf8_bytes(cjk67, 200)
+  u8c_must(cjk200 == u8c_repeat("中", 66) && cjk200.length() == 198, "67 CJK at 200 bytes -> 66 chars (198 bytes)")
+  u8c_must(pa_utf8(cjk200.to_bytes()), "cjk200 valid utf8")
+  u8c_check_json_utf8(base_codec::json_str(cjk200), "cjk200")
+
+  let cjk14 = u8c_repeat("中", 14)
+  let cjk40 = cap_utf8_bytes(cjk14, 40)
+  u8c_must(cjk40 == u8c_repeat("中", 13) && cjk40.length() == 39, "14 CJK at 40 bytes -> 13 chars (39 bytes)")
+  u8c_must(pa_utf8(cjk40.to_bytes()), "cjk40 valid utf8")
+  u8c_check_json_utf8(base_codec::json_str(cjk40), "cjk40")
+
+  let cjk120 = cap_utf8_bytes("a" + u8c_repeat("中", 40), 120)
+  u8c_must(cjk120 == "a" + u8c_repeat("中", 39) && cjk120.length() == 118, "a + 40 CJK at 120 bytes -> 118 bytes")
+  u8c_must(pa_utf8(cjk120.to_bytes()), "cjk120 valid utf8")
+
+  let cjk64 = cap_utf8_bytes(u8c_repeat("中", 22), 64)
+  u8c_must(cjk64 == u8c_repeat("中", 21) && cjk64.length() == 63, "22 CJK at 64 bytes -> 63 bytes")
+  u8c_must(pa_utf8(cjk64.to_bytes()), "cjk64 valid utf8")
+
+  let cjk60 = cap_utf8_bytes("a" + u8c_repeat("中", 20), 60)
+  u8c_must(cjk60 == "a" + u8c_repeat("中", 19) && cjk60.length() == 58, "a + 20 CJK at 60 bytes -> 58 bytes")
+  u8c_must(pa_utf8(cjk60.to_bytes()), "cjk60 valid utf8")
+
+  let cjk80 = cap_utf8_bytes(u8c_repeat("中", 27), 80)
+  u8c_must(cjk80 == u8c_repeat("中", 26) && cjk80.length() == 78, "27 CJK at 80 bytes -> 78 bytes")
+  u8c_must(pa_utf8(cjk80.to_bytes()), "cjk80 valid utf8")
+
+  // 4-byte emoji ("😀" = 4 bytes) at every non-aligned byte offset
+  let emo = "ab😀"
+  u8c_must(cap_utf8_bytes(emo, 2) == "ab", "emoji cut at 2")
+  u8c_must(cap_utf8_bytes(emo, 3) == "ab", "emoji cut at 3 (+1)")
+  u8c_must(cap_utf8_bytes(emo, 4) == "ab", "emoji cut at 4 (+2)")
+  u8c_must(cap_utf8_bytes(emo, 5) == "ab", "emoji cut at 5 (+3)")
+  u8c_must(cap_utf8_bytes(emo, 6) == "ab😀", "emoji exact 6")
+
+  let limits = [40, 60, 64, 80, 120, 200]
+  for lim in limits {
+    for prefix in ["", "a", "ab", "abc"] {
+      let s = prefix + u8c_repeat("🚀", 60)
+      let out = cap_utf8_bytes(s, lim)
+      u8c_must(out.length() <= lim, "emoji length <= limit")
+      u8c_must(pa_utf8(out.to_bytes()), "emoji valid utf8 at limit " + lim.to_string())
+      u8c_check_json_utf8(base_codec::json_str(out), "emoji-" + lim.to_string())
+    }
+  }
+}
+
+test "UTF-8 truncation sites: screen_windows_said, chat_peek_last_from_lm, timer_who_join, hub_refusal, pd_texts_cut" {
+  let cjk67 = u8c_repeat("测", 67)
+  let emo201 = "a" + u8c_repeat("😀", 50)
+
+  // cc_screen_params.pion: screen_windows_said (200-byte cap on app/title)
+  let wins = screen_windows_said([
+    base_codec::json_obj([
+      ("id", base_codec::json_int(1)),
+      ("app", base_codec::json_str(emo201)),
+      ("title", base_codec::json_str(cjk67)),
+    ]),
+  ])
+  u8c_check_json_utf8(wins, "screen_windows_said")
+  match wins {
+    base_codec::Json::Arr(xs) => {
+      u8c_must(xs.length() == 1, "one window")
+      let app = j_str(xs[0], "app")
+      let title = j_str(xs[0], "title")
+      u8c_must(app == "a" + u8c_repeat("😀", 49) && app.length() == 197, "window app emoji cap")
+      u8c_must(title == u8c_repeat("测", 66) && title.length() == 198, "window title cjk cap")
+    }
+    _ => panic("utf8-cap: expected windows array")
+  }
+
+  // sync_scheduler_chats.pion: chat_peek_last_from_lm (200-byte cap on text)
+  let lm_cjk = base_codec::json_obj([
+    ("seq", base_codec::json_int(1)),
+    ("text", base_codec::json_str("  " + cjk67 + "  ")),
+  ])
+  let peek_cjk = chat_peek_last_from_lm(lm_cjk, "agent")
+  u8c_check_json_utf8(peek_cjk, "chat_peek_last_from_lm cjk")
+  u8c_must(j_str(peek_cjk, "text") == u8c_repeat("测", 66), "chat preview cjk cap")
+
+  let lm_emo = base_codec::json_obj([
+    ("seq", base_codec::json_int(2)),
+    ("text", base_codec::json_str(emo201)),
+  ])
+  let peek_emo = chat_peek_last_from_lm(lm_emo, "agent")
+  u8c_check_json_utf8(peek_emo, "chat_peek_last_from_lm emoji")
+  u8c_must(j_str(peek_emo, "text") == "a" + u8c_repeat("😀", 49), "chat preview emoji cap")
+
+  // cc_station_contact.pion: timer_who_join (96-byte cap)
+  let who_cjk = timer_who_join("", "a" + u8c_repeat("中", 33))
+  u8c_must(who_cjk.length() <= TIMER_WHO_MAX && pa_utf8(who_cjk.to_bytes()), "timer_who_join cjk")
+  u8c_check_json_utf8(base_codec::json_str(who_cjk), "timer_who_join cjk")
+
+  // hub_wire_refusal.pion: hub_refusal (200-byte cap via cap_utf8_bytes)
+  let hr = hub_refusal("", base_codec::json_obj([("code", base_codec::json_str("denied")), ("error", base_codec::json_str(cjk67))]))
+  u8c_must(hr.why == u8c_repeat("测", 66) && pa_utf8(hr.why.to_bytes()), "hub_refusal cjk")
+  u8c_check_json_utf8(base_codec::json_str(hr.why), "hub_refusal cjk")
+
+  // cc_topics_profile_detail.pion: pd_texts_cut
+  let cut_j = pd_texts_cut(base_codec::json_obj([("note", base_codec::json_str(emo201))]), 200)
+  u8c_check_json_utf8(cut_j, "pd_texts_cut emoji")
+  u8c_must(j_str(cut_j, "note") == "a" + u8c_repeat("😀", 49), "pd_texts_cut emoji cap")
+}
+
+test "UTF-8 truncation sites: client.device machine (60) and client (40) with CJK and emoji" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+
+  let machine_cjk = "a" + u8c_repeat("机", 20)
+  let client_cjk = u8c_repeat("客", 14)
+  let params1 = base_codec::json_obj([
+    ("app", base_codec::json_str("desktop")),
+    ("machine", base_codec::json_str(machine_cjk)),
+    ("client", base_codec::json_str(client_cjk)),
+  ])
+  let _ = core.handle_wire(base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("call")),
+    ("id", base_codec::json_int(1)),
+    ("call", base_codec::json_str("client.device")),
+    ("params", params1),
+  ])))
+  match core.current_prefs_doc() {
+    sql::SqlResult::Ok(prefs) => {
+      u8c_check_json_utf8(prefs, "client.device cjk prefs")
+      let dev = base_codec::json_get(prefs, "device").unwrap_or(base_codec::json_null())
+      let client_out = j_str(dev, "client")
+      let name_out = j_str(dev, "name")
+      u8c_must(client_out == u8c_repeat("客", 13) && client_out.length() == 39, "client 40-byte CJK cap")
+      u8c_must(name_out.contains("a" + u8c_repeat("机", 19)), "machine 60-byte CJK cap")
+      u8c_must(pa_utf8(name_out.to_bytes()), "device name valid utf8")
+    }
+    sql::SqlResult::Err(_) => panic("utf8-cap: prefs err")
+  }
+
+  let machine_emo = "ab" + u8c_repeat("🚀", 16)
+  let client_emo = "abc" + u8c_repeat("😀", 10)
+  let params2 = base_codec::json_obj([
+    ("app", base_codec::json_str("desktop")),
+    ("machine", base_codec::json_str(machine_emo)),
+    ("client", base_codec::json_str(client_emo)),
+  ])
+  let _ = core.handle_wire(base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("call")),
+    ("id", base_codec::json_int(2)),
+    ("call", base_codec::json_str("client.device")),
+    ("params", params2),
+  ])))
+  match core.current_prefs_doc() {
+    sql::SqlResult::Ok(prefs) => {
+      u8c_check_json_utf8(prefs, "client.device emoji prefs")
+      let dev = base_codec::json_get(prefs, "device").unwrap_or(base_codec::json_null())
+      let client_out = j_str(dev, "client")
+      let name_out = j_str(dev, "name")
+      u8c_must(client_out == "abc" + u8c_repeat("😀", 9) && client_out.length() == 39, "client 40-byte emoji cap")
+      u8c_must(name_out.contains("ab" + u8c_repeat("🚀", 14)), "machine 60-byte emoji cap")
+      u8c_must(pa_utf8(name_out.to_bytes()), "device emoji name valid utf8")
+    }
+    sql::SqlResult::Err(_) => panic("utf8-cap: prefs err")
+  }
+  core.stop()
+}
+
+test "UTF-8 truncation sites: screen state displays, windows, video capture and encoder" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, "[{\"id\":\"s1\",\"title\":\"Mac\",\"kind\":\"desktop\"}]")
+  sv_open(core, 90, ",\"maxWidth\":1280,\"maxHeight\":720")
+  let _ = rt.run_ready()
+  let d = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+
+  let cjk67 = u8c_repeat("屏", 67)
+  let emo201 = "a" + u8c_repeat("🚀", 50)
+  let cap81 = u8c_repeat("录", 27)
+  let frame = base_codec::json_stringify(base_codec::json_obj([
+    ("displays", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_int(1)), ("name", base_codec::json_str(cjk67))]),
+      base_codec::json_obj([("id", base_codec::json_int(2)), ("name", base_codec::json_str(emo201))]),
+    ])),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_int(10)),
+        ("app", base_codec::json_str(cjk67)),
+        ("title", base_codec::json_str(emo201)),
+      ]),
+    ])),
+    ("video", base_codec::json_obj([
+      ("capture", base_codec::json_str(cap81)),
+      ("encoder", base_codec::json_str(cjk67)),
+    ])),
+  ]))
+  d.give(sv_frame(SCREEN_STATE, frame))
+  let out = sv_last_state(sx_of(sx_said(core), 90))
+  u8c_must(out.length() > 0, "screen state emitted")
+  u8c_must(pa_utf8(out.to_bytes()), "screen state wire frame must be valid UTF-8")
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => {
+      u8c_check_json_utf8(j, "screen state parsed")
+      let state = base_codec::json_get(base_codec::json_get(j, "value").unwrap_or(base_codec::json_null()), "state").unwrap_or(base_codec::json_null())
+      match base_codec::json_get(state, "displays") {
+        Some(base_codec::Json::Arr(ds)) => {
+          u8c_must(ds.length() == 2, "two displays")
+          u8c_must(j_str(ds[0], "name") == u8c_repeat("屏", 66), "display 0 CJK cap")
+          u8c_must(j_str(ds[1], "name") == "a" + u8c_repeat("🚀", 49), "display 1 emoji cap")
+        }
+        _ => panic("utf8-cap: expected displays array")
+      }
+      match base_codec::json_get(state, "windows") {
+        Some(base_codec::Json::Arr(ws)) => {
+          u8c_must(ws.length() == 1, "one window")
+          u8c_must(j_str(ws[0], "app") == u8c_repeat("屏", 66), "window app CJK cap")
+          u8c_must(j_str(ws[0], "title") == "a" + u8c_repeat("🚀", 49), "window title emoji cap")
+        }
+        _ => panic("utf8-cap: expected windows array")
+      }
+      let vid = base_codec::json_get(state, "video").unwrap_or(base_codec::json_null())
+      u8c_must(j_str(vid, "capture") == u8c_repeat("录", 26), "video capture 80-byte CJK cap")
+      u8c_must(j_str(vid, "encoder") == u8c_repeat("屏", 66), "video encoder 200-byte CJK cap")
+    }
+    base_codec::JsonParseResult::Err(e) => panic("utf8-cap: screen state json_parse failed: " + e)
+  }
+  core.stop()
+}

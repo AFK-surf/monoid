@@ -127,13 +127,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
       done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
       return
     }
-    let host = runtime_make_refresh_host(sess, target.sub, sess.session_gen, false, sess.origin)
-    sess.refresh_coord.promote_account_cas_k(
-      host.read_accounts_k,
-      host.write_accounts_k,
-      stored_of(target),
-      target.session,
-      fn(ures : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
+    let mount = fn(ures : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
         if expired() {
           pool_unstage(sess, staged.sub, staged.gen)
           done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
@@ -182,7 +176,19 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
         sess.core.personal_read_soon(None)
         let _ = sess.core.auth.bump_all()
         done(Ok(()))
-      },
+      }
+    // (this device's own space is none of `<dir>/accounts`: nothing to put first there)
+    if target.sub == LOCAL_SUB {
+      mount(Ok(([], Map::new(), stored_of(target), target.session)))
+      return
+    }
+    let host = runtime_make_refresh_host(sess, target.sub, sess.session_gen, false, sess.origin)
+    sess.refresh_coord.promote_account_cas_k(
+      host.read_accounts_k,
+      host.write_accounts_k,
+      stored_of(target),
+      target.session,
+      mount,
     )
   })
 }
@@ -297,7 +303,11 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
     }
   }
   match found {
-    Some(acct) => sign_out_found(sess, id, acct)
+    Some(acct) => {
+      // (whoever signs in next picks the account, not the one the identity provider remembers: `auth_begin_asked`)
+      slot_dev(sess).select_account_next = true
+      sign_out_found(sess, id, acct)
+    }
     None => emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
 }
@@ -319,6 +329,7 @@ fn sign_out_found(
   withdraw_sign_out_k(sess, sub, fn() -> Unit {
     let _ = drain_and_emit(sess)
   })
+  handover_signing_out(sess, acct)
   cloud_logout_k(sess, acct.refresh, fn() -> Unit {
     let k_over = fn() -> Unit { sess.core.prereg_unblock(sub) }
     let dev = slot_dev(sess)
@@ -395,6 +406,7 @@ fn sign_out_found(
       // (one account among several each running in its own slot: its slot alone let go of, the others running on,
       // the primary handed on where it was the primary: `account_slots.pion`)
       if sign_out_slot(act, sub) {
+        bump_and_emit_account_identity(act)
         forget_db()
         for s in all_slots(act) {
           persist_accounts_doc(s.db, s.core)
@@ -415,6 +427,8 @@ fn sign_out_found(
         None => {
           // (another account signed out: the one mounted stays, what this phone's adb kept of it let go of)
           slot_dev(act).core.adb_account_left(sub)
+          // Queue the grant removal before the global boundary reloads the ADB cache.
+          invalidate_unmounted_account(act)
           forget_db()
           persist_accounts_doc(act.db, act.core)
           answered()

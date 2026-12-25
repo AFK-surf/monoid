@@ -4,7 +4,7 @@ import "lock"
 import "sql_db"
 import "station_vault"
 
-test "p3(vault-grant-forget-bounded): O(1) total_changes == 1 across 40 and 400 other workspaces and 0 DELETE on encrypted grant" {
+test "p3(vault-grant-forget-bounded): O(1) total_changes == 3 across 40 and 400 other workspaces and 0 DELETE on encrypted grant" {
   let deltas : Array[Int] = []
   for others in [40, 400] {
     let db = lc_db()
@@ -16,19 +16,21 @@ test "p3(vault-grant-forget-bounded): O(1) total_changes == 1 across 40 and 400 
       }
       Ok(())
     }), "tx")
+    p3_ok_sql(db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@x.test',NULL)", []), "sql")
     lc_seed_plain_grant(db, "w1", "mine", "s1", "alice@x.test", "i1", "chat", 5000L, 5000L, 0L)
     p3_ok_sql(db.run("INSERT INTO vault_grants(ws,id,session,body) VALUES('w1','enc1','s1',?)", [text("{\"request\":{\"owner\":\"alice@x.test\"},\"grant\":{\"vault\":\"v_enc\"}}")]), "sql")
     let before = mi_total_changes(db)
-    debug_assert(match revoke_plain(db, "w1", "mine", "alice@x.test") { Ok(true) => true; _ => false }, "revoke plain")
+    debug_assert(lc_take_back(db, "w1", "mine", "alice@x.test"), "revoke plain")
     let after = mi_total_changes(db)
     deltas.push(after - before)
-    // Encrypted grant drop via revoke_plain does 0 DELETEs
+    // Encrypted grant drop does 0 DELETEs
     let before_enc = mi_total_changes(db)
-    debug_assert(match revoke_plain(db, "w1", "enc1", "alice@x.test") { Ok(false) => true; _ => false }, "enc grant untouched")
+    debug_assert(!lc_take_back(db, "w1", "enc1", "alice@x.test"), "enc grant untouched")
     debug_assert(mi_total_changes(db) - before_enc == 0, "zero SQLite changes on encrypted grant")
     db.close()
   }
-  debug_assert(deltas == [1, 1], "revoke_plain total_changes stays exactly 1 for 40 and 400 other workspaces")
+  // (the grant's row, the audit's, and the revocation its trigger keeps: `vault_revocation_add`)
+  debug_assert(deltas == [3, 3], "total_changes for 40 and 400 other workspaces: " + deltas[0].to_string() + ", " + deltas[1].to_string())
 }
 
 test "p3(vault-once-handover): dual-connection one-use claim race and write-failure retry preservation" {
@@ -232,16 +234,49 @@ test "p3(vault-uses-index): ready page reads while foreground writer holds lock 
   })
   debug_assert(tx_ok.is_ok(), "foreground writer tx committed")
 
-  // Post-wait membership check in UseCompletion::finish returns empty page when member_allowed flips false
-  let comp = UseCompletion::{
-    request_id: 1,
-    query: UsesQuery::{ workspace: "w", vault: "v1", email: "a@x.test", limit: 10 },
-    page: VaultReply::{ status: 200, body: "{\"uses\":[{\"item\":\"i1\"}]}" },
-  }
-  let denied_reply = comp.finish(fn() -> Bool { false })
-  debug_assert(denied_reply.status == 200 && !denied_reply.body.contains("i1"), "post-wait revoked membership returns empty page without leaking uses")
-
   db2.close()
   db1.close()
+  p3_wal_cleanup(dir, path)
+}
+
+test "vault treats handed-over chats as ended across authenticate, pending, held, and restart restore, while keeping live and returned chats active" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path) = p3_wal_dir("vault-handed-live")
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  p3_ok_sql(station_store::init_schema(db, wait_ms=1), "init schema")
+  debug_assert(ensure_vault_use_index_schema(db).is_ok(), "vault schema")
+  p3_ok_sql(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','s1','claude','p1','/w','tok-1',1,1,'w1')", []), "seed s1")
+  let caller = Caller::{ token: "tok-1", workspace: "w1" }
+
+  // Live (including failed move where no handed_over / handed: was committed): stays live.
+  debug_assert(authenticate(db, caller, "w1") is Ok("s1"), "live chat authenticates")
+  debug_assert(!pending_session_ended(db, true, "s1"), "live chat pending not ended")
+  debug_assert(!held_session_ended(db, "s1"), "live chat held not ended")
+
+  // Committed move (handed_over row written, then ws=handed:w1): treated as ended immediately & after restart.
+  p3_ok_sql(db.run("INSERT INTO handed_over(session,station,ws,at) VALUES('s1','st-b','w1',10)", []), "commit handed_over")
+  debug_assert(authenticate(db, caller, "w1") is Err(Refused(401, _)), "handed_over chat rejected by authenticate")
+  debug_assert(pending_session_ended(db, true, "s1"), "handed_over chat pending ended")
+  debug_assert(held_session_ended(db, "s1"), "handed_over chat held ended")
+
+  p3_ok_sql(db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','i1','alice@x.test',0,?1)", [text("{\"id\":\"i1\",\"owner\":\"alice@x.test\",\"kind\":\"token\",\"name\":\"API\",\"fields\":{\"value\":\"sk_move\"},\"listing\":{\"name\":\"API\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[]}}")]), "seed plain item")
+  lc_seed_plain_grant(db, "w1", "g1", "s1", "alice@x.test", "i1", "chat", 9999999999L, 9999999999L, 0L)
+  p3_ok_sql(db.run("UPDATE sessions SET ws='handed:w1' WHERE key='s1'", []), "mark handed ws")
+  db.close()
+
+  // Simulated restart: restore_plain evicts plain grant belonging to moved chat.
+  let db2 = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  p3_ok_sql(restore_plain(w, db2, host_runtime::CancelToken::new()), "restore_plain on restart")
+  let left = match db2.first("SELECT 1 FROM vault_grants WHERE ws='w1' AND id='g1'", []) { Ok(r) => r; Err(e) => panic(e.message) }
+  debug_assert(left.is_none(), "restart restore_plain evicts plain grant of moved chat")
+  debug_assert(held_session_ended(db2, "s1"), "after restart moved chat remains ended")
+
+  // Chat returns later: handed_over removed and ws restored -> live again.
+  p3_ok_sql(db2.run("DELETE FROM handed_over WHERE session='s1'", []), "clear handed_over")
+  p3_ok_sql(db2.run("UPDATE sessions SET ws='w1' WHERE key='s1'", []), "restore live ws")
+  debug_assert(authenticate(db2, caller, "w1") is Ok("s1"), "returned chat authenticates again")
+  debug_assert(!pending_session_ended(db2, true, "s1"), "returned chat pending live again")
+  debug_assert(!held_session_ended(db2, "s1"), "returned chat held live again")
+  db2.close()
   p3_wal_cleanup(dir, path)
 }

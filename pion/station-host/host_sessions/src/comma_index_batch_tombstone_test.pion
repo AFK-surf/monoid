@@ -1,0 +1,293 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// A cached scope's tombstone walk (comma_index_write_cache.pion `each_of`) reads no row a Task build's cached fields
+// settle, and every other body by rowid in batches, never one statement a row. Each build runs beside a twin written
+// by `RevIndex::oracle_write` reading every row, and both files are dumped and compared byte for byte (comma_index_write_cache_test.pion).
+
+fn bt_key(st : String, i : Int) -> String { i.to_string() + "@" + st }
+
+// A Task row of station `st` whose ref is its key, as a build of some stations names the chats it says are gone.
+fn bt_body(st : String, i : Int, v : Int) -> String {
+  "{\"station\":\"" + st + "\",\"task\":\"" + bt_key(st, i) + "\",\"title\":\"t" + i.to_string() + "\",\"v\":" + v.to_string() + "}"
+}
+
+fn bt_rows(st : String, n : Int, skip : Array[Int], changed : Map[Int, Int]) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for i in 0..<n {
+    if skip.contains(i) { continue }
+    out.push((bt_key(st, i), "task", bt_body(st, i, changed.get(i).unwrap_or(0))))
+  }
+  out
+}
+
+// `n` rows of each station, the stations' rows interleaved in rowid order.
+fn bt_interleaved(stations : Array[String], n : Int) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for i in 0..<n {
+    for st in stations { out.push((bt_key(st, i), "task", bt_body(st, i, 0))) }
+  }
+  out
+}
+
+fn bt_stations(n : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n { out.push("st-" + i.to_string()) }
+  out
+}
+
+fn bt_watch(x : Wc) -> Unit {
+  x.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _a : Int, _b : Int) -> Unit {
+    if sql.contains("FROM task_index WHERE removed IS 0 ORDER BY rowid") { wc_count(x.counts, "task:scan") }
+    if sql.starts_with("SELECT json FROM") { wc_count(x.counts, "point") }
+    if sql.starts_with("SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN") { wc_count(x.counts, "batch") }
+  }))
+}
+
+// A Task build of the stations `gone` says (with `unread`), or every station read but `unread` when `gone` is None.
+fn bt_run(x : Wc, task_rows : Array[(String, String, String)], gone : Option[Array[(String, Option[Array[base_codec::Json]])]], unread : Array[String]) -> (Result[Int, String], Map[String, Int]) {
+  x.counts.clear()
+  let drop = match gone { Some(g) => Some(comma_moved_drop(g, unread)); None => None }
+  let stats = match RevIndex::open(x.db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let tasks = match RevIndex::open(x.db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  let got = match comma_prepare_and_apply_stats(x.db, stats, tasks, [], task_rows, unread, WC_FROM, false, fn() -> Bool { true }, fn() -> Unit { () }, fn(_ms : Int64) -> Unit { () }, task_drop=drop, write_cache=Some(x.cache)) {
+    Ok(Some(v)) => Ok(v.1)
+    Ok(None) => panic("the build gave up")
+    Err(e) => Err(e)
+  }
+  let seen : Map[String, Int] = Map::new()
+  for k in x.counts.keys() { seen.set(k, x.counts[k]) }
+  (got, seen)
+}
+
+// The twin's build of the same rows: every active row read, tombstoned as the build's `drop` says.
+fn bt_oracle(x : Wc, task_rows : Array[(String, String, String)], gone : Option[Array[(String, Option[Array[base_codec::Json]])]], unread : Array[String]) -> Result[Int, String] {
+  let tasks = RevIndex::open(x.twin, "task_index")?
+  let drop = match gone {
+    Some(g) => comma_moved_drop(g, unread).drop
+    None => fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) }
+  }
+  x.twin.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { tasks.oracle_write(task_rows, drop) }, index_db_err)
+}
+
+// Both builds, compared: their counts or both failing, and both files byte for byte.
+fn bt_try(x : Wc, task_rows : Array[(String, String, String)], gone : Option[Array[(String, Option[Array[base_codec::Json]])]], unread : Array[String]) -> (Result[Int, String], Map[String, Int]) {
+  let (got, seen) = bt_run(x, task_rows, gone, unread)
+  let want = bt_oracle(x, task_rows, gone, unread)
+  match (got, want) {
+    (Ok(a), Ok(b)) => debug_assert(a == b, "counts " + a.to_string() + " vs " + b.to_string())
+    (Err(a), Err(b)) => debug_assert(a == b, "errors " + a + " vs " + b)
+    (Ok(_), Err(e)) => debug_assert(false, "the oracle failed alone: " + e)
+    (Err(e), Ok(_)) => debug_assert(false, "the build failed alone: " + e)
+  }
+  let (a, b) = (dt_dump(x.db, "task_index"), dt_dump(x.twin, "task_index"))
+  debug_assert(a == b, "dumps differ\n" + a + "\n===\n" + b)
+  (got, seen)
+}
+
+fn bt_build(x : Wc, task_rows : Array[(String, String, String)], gone : Option[Array[(String, Option[Array[base_codec::Json]])]], unread : Array[String]) -> Map[String, Int] {
+  let (got, seen) = bt_try(x, task_rows, gone, unread)
+  match got { Ok(_) => (); Err(e) => panic(e) }
+  seen
+}
+
+fn bt_new(prefix : String) -> Wc {
+  let x = wc_new(prefix, IndexDbWriteCache::new())
+  bt_watch(x)
+  x
+}
+
+fn bt_plan(db : sql_db::Db) -> String {
+  let sql = "SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN task_index t ON t.rowid = k.value WHERE t.removed = 0"
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, [base_codec::json_str("[1,2,3]")]) { Ok(rs) => rs; Err(e) => panic("EXPLAIN failed: " + e.message) }
+  let parts : Array[String] = []
+  for r in rows { parts.push(text_column(r, "detail")) }
+  parts.join(" | ")
+}
+
+test "comma-index-batch-tombstone: a build of one station reads no row of the stations it did not read, cold or warm" (w : World) {
+  station_sys::set_world(w)
+  let x = bt_new("bt-hot")
+  let all = bt_stations(10)
+  wc_seed(x, [], bt_interleaved(all, 200))
+  let others : Array[String] = []
+  for st in all { if st != "st-0" { others.push(st) } }
+  let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-0", None)]
+  for round in 0..<4 {
+    // (each round: 2 more of st-0's rows gone, 1 new and 3 changed)
+    let skip : Array[Int] = []
+    for j in 0..<(round + 1) * 2 { skip.push(j) }
+    let ch : Map[Int, Int] = Map::new()
+    for j in 0..<3 { ch.set(50 + j * 40 + round, round + 1) }
+    let rows = bt_rows("st-0", 200 + round + 1, skip, ch)
+    // A build of st-0 alone by `comma_moved_drop`, then the same rows as a build of every station but the other 9.
+    let c = bt_build(x, rows, Some(gone), [])
+    debug_assert(wc_n(c, "point") == 0 && wc_n(c, "batch") == 0, "round " + round.to_string() + ": " + wc_said(c))
+    debug_assert(wc_n(c, "task:scan") == (if round == 0 { 1 } else { 0 }), "read once, cold: " + wc_said(c))
+    let c2 = bt_build(x, rows, None, others)
+    debug_assert(wc_n(c2, "point") == 0 && wc_n(c2, "batch") == 0 && wc_n(c2, "task:scan") == 0, "unread round " + round.to_string() + ": " + wc_said(c2))
+    let c3 = bt_build(x, rows, Some(gone), others)
+    debug_assert(wc_n(c3, "point") == 0 && wc_n(c3, "batch") == 0 && wc_n(c3, "task:scan") == 0, "both round " + round.to_string() + ": " + wc_said(c3))
+  }
+  let s = match x.cache.tasks.scopes.get(INDEX_TASK_SCOPE) { Some(v) => v; None => panic("the Task scope kept") }
+  debug_assert(s.order.length() == s.rowids.length(), "rowids beside the keys")
+  match s.row_stations {
+    Some(rs) => {
+      debug_assert(rs.length() == s.order.length(), "stations beside the keys")
+      for i in 0..<s.order.length() { debug_assert(s.place(s.order[i]) == i, "each key's place") }
+    }
+    None => debug_assert(false, "the Task scope keeps its rows' stations")
+  }
+  // The batch reads by rowid, before and after ANALYZE.
+  let plan = bt_plan(x.db)
+  debug_assert(plan.contains("USING INTEGER PRIMARY KEY (rowid=?)"), "by rowid: " + plan)
+  match x.db.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.message) }
+  let plan2 = bt_plan(x.db)
+  debug_assert(plan2.contains("USING INTEGER PRIMARY KEY (rowid=?)"), "by rowid after ANALYZE: " + plan2)
+  wc_done(x)
+}
+
+test "comma-index-batch-tombstone: a row written again keeps its station as its body says now" (w : World) {
+  station_sys::set_world(w)
+  let x = bt_new("bt-wrote")
+  wc_seed(x, [], bt_interleaved(["st-0", "st-1", "st-2"], 50))
+  let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-0", None)]
+  let base = bt_rows("st-0", 50, [], Map::new())
+  let c0 = bt_build(x, base, Some(gone), [])
+  debug_assert(wc_n(c0, "task:scan") == 1, "cold: " + wc_said(c0))
+  // st-1's row 3 written as st-0's, st-0's row 4 as st-1's, st-0's row 5 with no station: none given next, st-1's row
+  // now st-0's goes, st-0's row now st-1's and the one of no station stay, all told by the stations kept alone.
+  let moved = bt_rows("st-0", 50, [4, 5], Map::new())
+  moved.push((bt_key("st-1", 3), "task", bt_body("st-0", 3, 1)))
+  moved.push((bt_key("st-0", 4), "task", bt_body("st-1", 4, 1)))
+  moved.push((bt_key("st-0", 5), "task", "{\"title\":\"no-station\"}"))
+  let c1 = bt_build(x, moved, Some(gone), [])
+  debug_assert(wc_n(c1, "point") == 0 && wc_n(c1, "task:scan") == 0, "written: " + wc_said(c1))
+  let c2 = bt_build(x, bt_rows("st-0", 50, [4, 5], Map::new()), Some(gone), [])
+  debug_assert(wc_n(c2, "point") == 0 && wc_n(c2, "batch") == 0 && wc_n(c2, "task:scan") == 0, "settled by stations alone: " + wc_said(c2))
+  // st-0's row 6 written as no JSON, then not given: it fails the build as it would reading every row.
+  let bad = "{\"station\":\"st-0\",\"title\":"
+  let with_bad = bt_rows("st-0", 50, [4, 5, 6], Map::new())
+  with_bad.push((bt_key("st-0", 6), "task", bad))
+  let c3 = bt_build(x, with_bad, Some(gone), [])
+  debug_assert(wc_n(c3, "point") == 0 && wc_n(c3, "task:scan") == 0, "written as no JSON: " + wc_said(c3))
+  let (failed, cf) = bt_try(x, bt_rows("st-0", 50, [4, 5, 6], Map::new()), Some(gone), [])
+  debug_assert(failed == Err("malformed stored index row: " + (match base_codec::json_parse(bad) { Err(e) => e; Ok(_) => "" })), "no JSON fails: " + wc_said(cf))
+  // Mended by a build that gives it, then not given: it goes, read by no statement.
+  let _ = bt_build(x, bt_rows("st-0", 50, [4, 5], Map::new()), Some(gone), [])
+  let c4 = bt_build(x, bt_rows("st-0", 50, [4, 5, 6], Map::new()), Some(gone), [])
+  debug_assert(wc_n(c4, "point") == 0 && wc_n(c4, "batch") == 0 && wc_n(c4, "task:scan") == 0, "mended: " + wc_said(c4))
+  // Back again: st-0's row 4 written as st-0's, then not given: it goes.
+  let back = bt_rows("st-0", 50, [5, 6], Map::new())
+  let c5 = bt_build(x, back, Some(gone), [])
+  debug_assert(wc_n(c5, "point") == 0, "back: " + wc_said(c5))
+  let c6 = bt_build(x, bt_rows("st-0", 50, [4, 5, 6], Map::new()), Some(gone), [])
+  debug_assert(wc_n(c6, "point") == 0 && wc_n(c6, "batch") == 0, "gone again: " + wc_said(c6))
+  wc_done(x)
+}
+
+test "comma-index-batch-tombstone: a station read whole and one by its refs, without a body query, tombstone in rowid order" (w : World) {
+  station_sys::set_world(w)
+  let x = bt_new("bt-mixed")
+  // st-W 100 rows and st-R 650 interleaved with them, then 3 stations not read.
+  let seed : Array[(String, String, String)] = []
+  for i in 0..<650 {
+    if i < 100 { seed.push((bt_key("st-W", i), "task", bt_body("st-W", i, 0))) }
+    seed.push((bt_key("st-R", i), "task", bt_body("st-R", i, 0)))
+  }
+  for r in bt_interleaved(["st-a", "st-b", "st-c"], 50) { seed.push(r) }
+  wc_seed(x, [], seed)
+  for round in 0..<3 {
+    let refs : Array[base_codec::Json] = []
+    // (st-R's chats said gone: some before the batch's edge, some after, one never there)
+    for j in [round, 100 + round, 499 - round, 500 + round, 640 + round] { refs.push(base_codec::json_int(j)) }
+    refs.push(base_codec::json_int(9999))
+    let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-W", None), ("st-R", Some(refs))]
+    let w_rows = bt_rows("st-W", 100, [round * 3, round * 3 + 1, 50 + round], Map::new())
+    let c = bt_build(x, w_rows, Some(gone), [])
+    debug_assert(wc_n(c, "point") == 0 && wc_n(c, "batch") == 0, "round " + round.to_string() + ": " + wc_said(c))
+  }
+  let empty = bt_build(x, [], Some([("st-W", None), ("st-R", Some([]))]), [])
+  debug_assert(wc_n(empty, "point") == 0 && wc_n(empty, "batch") == 0, "empty refs: " + wc_said(empty))
+  // st-R not read this time: nothing of it is read.
+  let c = bt_build(x, bt_rows("st-W", 100, [], Map::new()), Some([("st-W", None)]), [])
+  debug_assert(wc_n(c, "point") == 0 && wc_n(c, "batch") == 0, "st-W alone: " + wc_said(c))
+  wc_done(x)
+}
+
+test "comma-index-batch-tombstone: a stored row that is no JSON fails the build as reading every row does, wherever it is" (w : World) {
+  station_sys::set_world(w)
+  let bad = "{\"station\":\"st-0\",\"title\":"
+  let want = "malformed stored index row: " + (match base_codec::json_parse(bad) { Err(e) => e; Ok(_) => "" })
+  // (the row that is no JSON at the first rowid, in the middle, and last; with rows before and after it going)
+  for at in [0, 60, 119] {
+    let x = bt_new("bt-bad")
+    let seed : Array[(String, String, String)] = []
+    for i in 0..<120 {
+      seed.push((bt_key("st-0", i), "task", if i == at { bad } else { bt_body("st-0", i, 0) }))
+      if i % 3 == 0 { seed.push((bt_key("st-1", i), "task", bt_body("st-1", i, 0))) }
+    }
+    wc_seed(x, [], seed)
+    let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-0", None)]
+    let refs : Array[base_codec::Json] = [base_codec::json_str(bt_key("st-1", 0)), base_codec::json_str(bt_key("st-1", 117))]
+    let gone2 : Array[(String, Option[Array[base_codec::Json]])] = [("st-0", None), ("st-1", Some(refs))]
+    for g in [gone, gone2] {
+      for _round in 0..<2 {
+        let (failed, c) = bt_try(x, bt_rows("st-0", 120, [at, 1, 118], Map::new()), Some(g), [])
+        debug_assert(failed == Err(want), "at " + at.to_string() + ": " + wc_said(c))
+        debug_assert(!x.cache.valid || x.cache.in_tx, "a failed build keeps nothing for the next")
+      }
+    }
+    // Mended by a build that gives it: then nothing is read.
+    let _ = bt_build(x, bt_rows("st-0", 120, [], Map::new()), Some(gone), [])
+    let c = bt_build(x, bt_rows("st-0", 120, [1, 118], Map::new()), Some(gone), [])
+    debug_assert(wc_n(c, "point") == 0 && wc_n(c, "batch") == 0, "mended: " + wc_said(c))
+    wc_done(x)
+  }
+}
+
+test "comma-index-batch-tombstone: a scope out of step with the file fails the build rather than skip a row" (w : World) {
+  station_sys::set_world(w)
+  let lost = Err("the index write cache lost an active row")
+  let refs : Array[base_codec::Json] = [base_codec::json_int(99)]
+  let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-W", None), ("st-R", Some(refs))]
+  let w_rows = bt_rows("st-W", 40, [], Map::new())
+  // Each way of being out of step: a rowid no row has, two rows' rowids swapped, a key not its row's.
+  for how in 0..<3 {
+    let x = bt_new("bt-lost")
+    let seed = bt_interleaved(["st-W", "st-R"], 40)
+    // The first st-R row after position 10 must fetch its body even with a warm scope.
+    seed[11] = (bt_key("st-R", 5), "task", bt_body("st-R", 98, 0))
+    wc_seed(x, [], seed)
+    let _ = bt_build(x, w_rows, Some(gone), [])
+    let s = match x.cache.tasks.scopes.get(INDEX_TASK_SCOPE) { Some(v) => v; None => panic("kept") }
+    let i = match s.row_stations { Some(rs) => { let mut at = -1; for k in 0..<rs.length() { if at < 0 && rs[k] == x.cache.tasks.names.number("st-R") && k > 10 { at = k } }; at }; None => -1 }
+    debug_assert(i > 0, "a row of st-R kept")
+    match how {
+      0 => s.rowids[i] = 999999L
+      1 => { let t = s.rowids[i]; s.rowids[i] = s.rowids[i + 2]; s.rowids[i + 2] = t }
+      _ => s.order[i] = s.order[i + 2]
+    }
+    let (got, c) = bt_run(x, w_rows, Some(gone), [])
+    debug_assert(got == lost, "out of step " + how.to_string() + ": " + wc_said(c))
+    // The build rolled back: the next reads the scope again and builds as the twin.
+    let c2 = bt_build(x, w_rows, Some(gone), [])
+    debug_assert(wc_n(c2, "task:scan") == 1, "read again: " + wc_said(c2))
+    wc_done(x)
+  }
+}
+
+test "comma-index-batch-tombstone: a usage build's rows not given are read 500 a statement" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("bt-stats", IndexDbWriteCache::new())
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 1700, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let c0 = wc_build(x, wc_rows("st-A", 0, 1700, Map::new()), [], sc_of)
+  debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "batch") == 0, "cold: " + wc_said(c0))
+  let c1 = wc_build(x, wc_rows("st-A", 0, 500, Map::new()), [], sc_of)
+  debug_assert(wc_n(c1, "cands") == 0 && wc_n(c1, "point") == 0 && wc_n(c1, "batch") == 3, "1,200 tombstones: " + wc_said(c1))
+  let c2 = wc_build(x, wc_rows("st-A", 0, 500, Map::new()), [], sc_of)
+  debug_assert(wc_n(c2, "cands") == 0 && wc_n(c2, "point") == 0 && wc_n(c2, "batch") == 0, "steady: " + wc_said(c2))
+  wc_done(x)
+}

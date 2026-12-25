@@ -255,14 +255,22 @@ pub fn choose_scope_of(address : String) -> String {
   }
 }
 
-/// `presetMeta`: a preset's summary, model mark and first folder, for the preset picker's rows.
-pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String) -> Unit {
+/// `presetMeta`: a preset's summary, model mark (its maker's id) and first folder, for the preset picker's rows.
+pub struct PresetMeta {
+  pub summary : Option[String]
+  pub maker : Option[String]
+  pub runtime : Option[String]
+  pub dir_name : Option[String]
+  pub dir_repo : Option[String]
+}
+
+pub fn preset_meta(p : base_codec::Json, station_names : Map[String, String], lang : String, title : Option[String] = None) -> PresetMeta {
   let parts : Array[String] = []
   let pm = cj_at(p, "model")
   let model_id = if cj_is_obj(pm) { cj_text(pm, "model") } else { None }
   match model_id {
     Some(mid) => {
-      let m_parts : Array[String] = [model_name(mid, lang)]
+      let m_parts : Array[String] = [match title { Some(n) => n; None => model_name(mid, lang) }]
       match cj_text(pm, "effort") {
         Some(e) => m_parts.push(effort_label(e, lang))
         None => ()
@@ -324,32 +332,17 @@ pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json
     None => ()
   }
   let summary = mn_join(parts, " · ")
-  if summary.length() > 0 {
-    out.push(("summary", base_codec::json_str(summary)))
-  }
-  match model_id {
-    Some(mid) => {
-      let maker = model_maker_said(Some(mid), base_codec::Json::Null, lang)
-      if !cj_none(maker) {
-        out.push(("maker", maker))
-      }
-      match cj_text(pm, "runtime") {
-        Some(r) => out.push(("runtime", base_codec::json_str(r)))
-        None => ()
-      }
-    }
-    None => ()
-  }
-  if dirs.length() > 0 {
-    let first = dirs[0]
-    let n = dir_basename(match cj_text(first, "path") { Some(x) => x; None => "" })
-    if n.length() > 0 {
-      out.push(("dirName", base_codec::json_str(n)))
-    }
-    match cj_text(first, "repo") {
-      Some(r) => out.push(("dirRepo", base_codec::json_str(r)))
-      None => ()
-    }
+  let first = if dirs.length() > 0 { dirs[0] } else { base_codec::Json::Null }
+  let dir_name = dir_basename(cj_text(first, "path").unwrap_or(""))
+  PresetMeta::{
+    summary: if summary.length() > 0 { Some(summary) } else { None },
+    maker: match model_id {
+      Some(mid) => match views::maker_of_model(mid, lang~) { Some((id, _)) => Some(id); None => None }
+      None => None
+    },
+    runtime: if model_id is Some(_) { cj_text(pm, "runtime") } else { None },
+    dir_name: if dir_name.length() > 0 { Some(dir_name) } else { None },
+    dir_repo: cj_text(first, "repo"),
   }
 }
 
@@ -1216,7 +1209,7 @@ pub fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json
   base_codec::json_arr(kept)
 }
 
-/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `CHOOSE_NEAR`,
+/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `most`,
 /// only those still runnable; `fixed` the runtime the control cannot leave.
 pub fn frequent_combos(
   history : Array[base_codec::Json],
@@ -1225,8 +1218,9 @@ pub fn frequent_combos(
   fixed : Option[String],
   show_runtime : Bool,
   ultrafast_available : (String) -> Bool,
-  claude_tui : Bool,
+  overview_known : Bool,
   lang : String,
+  most~ : Int = CHOOSE_NEAR,
 ) -> Array[base_codec::Json] {
   let count_of = fn(v : base_codec::Json) -> Double {
     match cj_num(v, "count") {
@@ -1264,7 +1258,7 @@ pub fn frequent_combos(
   let seen : Array[String] = []
   let out : Array[base_codec::Json] = []
   for i in 0..<sorted.length() {
-    if out.length() >= CHOOSE_NEAR {
+    if out.length() >= most {
       break
     }
     let v = sorted[i]
@@ -1298,7 +1292,7 @@ pub fn frequent_combos(
       Some(f) => if runtime != f { continue }
       None => ()
     }
-    if cj_true(v, "tui") && (runtime != "claude" || !claude_tui) {
+    if cj_true(v, "tui") && (runtime != "claude" || !overview_known) {
       continue
     }
     let effort = match cj_text(v, "effort") {
@@ -1427,9 +1421,9 @@ pub fn frequent_combos(
 }
 
 /// `offersUltrafast`: whether one of `accounts` (those `allowed`) is a Codex subscription that reported Ultrafast for
-/// model `model_id`, on a station that tells model speeds. Per account: an empty list reported means none.
+/// model `model_id`. Per account: an empty list reported means none.
 pub fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if !cj_true(overview, "modelSpeeds") || accounts.length() == 0 {
+  if accounts.length() == 0 {
     return false
   }
   let account_ids : Map[String, Bool] = Map::new()

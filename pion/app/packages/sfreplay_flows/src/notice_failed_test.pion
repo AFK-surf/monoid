@@ -12,6 +12,8 @@ test "41-notice-failed" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("notice-failed"), seed=seed, loc="src/sfreplay/flows/notice_failed_test.mbt:9:13-9:75@stillfail")
     f.see("端到端测试", loc="src/sfreplay/flows/notice_failed_test.mbt:10:5-10:19@stillfail")
+    // (Home's places ahead let go of what they warmed before the drawer opens: its composer asks them again)
+    f.run_for(ui::move_most_ms)
     // (a live run's step beside the app, the trace has what came of it)
     f.peer("peer send 这一条不会有回复 083209")
     f.noticed("出错 · ", loc="src/sfreplay/flows/notice_failed_test.mbt:13:5-13:23@stillfail")

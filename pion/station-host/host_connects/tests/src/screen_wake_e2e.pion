@@ -1,0 +1,627 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+
+let SW_FALLBACK_MS : Int = 10000
+
+fn sw_helper_msg(kind : Int, payload : Bytes) -> String {
+  let head = Bytes::new(5)
+  head[0] = kind.to_byte()
+  let n = payload.length()
+  head[1] = ((n >> 24) & 255).to_byte()
+  head[2] = ((n >> 16) & 255).to_byte()
+  head[3] = ((n >> 8) & 255).to_byte()
+  head[4] = (n & 255).to_byte()
+  head.to_string() + payload.to_string()
+}
+
+fn sw_helper_info(regions : Bool, audio : Bool = false) -> String {
+  let s = "{\"type\":\"info\",\"width\":32,\"height\":16,\"codec\":\"h264\",\"encoder\":\"fake\",\"regions\":" +
+  (if regions { "true" } else { "false" }) +
+  ",\"audio\":" +
+  (if audio { "true" } else { "false" }) +
+  "}"
+  sw_helper_msg(1, s.to_bytes())
+}
+
+fn sw_helper_cfg(w : Int, h : Int) -> String {
+  let b = Bytes::new(12)
+  b[0] = ((w >> 24) & 255).to_byte()
+  b[1] = ((w >> 16) & 255).to_byte()
+  b[2] = ((w >> 8) & 255).to_byte()
+  b[3] = (w & 255).to_byte()
+  b[4] = ((h >> 24) & 255).to_byte()
+  b[5] = ((h >> 16) & 255).to_byte()
+  b[6] = ((h >> 8) & 255).to_byte()
+  b[7] = (h & 255).to_byte()
+  b[8] = 1.to_byte()
+  b[9] = 100.to_byte()
+  b[10] = 0.to_byte()
+  b[11] = 31.to_byte()
+  sw_helper_msg(2, b)
+}
+
+fn sw_helper_frame(stamp : Int64, key : Bool) -> String {
+  sw_helper_msg(3, spe_video_payload(stamp, key, 8).to_bytes())
+}
+
+fn sw_opts(fps : Int, audio : Bool = false) -> host_connects::DesktopVideoOptions {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264"), base_codec::json_str("jpeg")])),
+  ]
+  if fps > 0 { fields.push(("fps", base_codec::json_int(fps))) }
+  if audio { fields.push(("audio", base_codec::json_bool(true))) }
+  host_connects::desktop_video_options(base_codec::json_obj(fields))
+}
+
+fn sw_with_link(w : World, fd : Int, stop : host_runtime::CancelToken, use : (host_connects::SocketStream) -> Result[Unit, String]) -> Result[Unit, String] {
+  let r : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, stop)?
+  let res = if r.add(w, fd, 0, net::EV_READ) {
+    use(host_connects::SocketStream::{ fd, reactor: r, stream: host_runtime::Stream::new(fd), stop, received: "", eof: false })
+  } else { Err("reactor.add failed") }
+  r.close(w)
+  res
+}
+
+fn sw_read_some(w : World, fd : Int, r : host_runtime::Reactor[Int], timeout_ms : Int) -> Result[String, String] {
+  let out = StringBuilder()
+  let got = tcp_read_nb(w, fd, out, 32768)
+  if got > 0 { return Ok(out.to_string()) }
+  if got == 0 { return Ok("") }
+  for ev in r.wait(w, timeout_ms)? {
+    match ev {
+      Source(_, _) => {
+        let b = StringBuilder()
+        let n = tcp_read_nb(w, fd, b, 32768)
+        if n > 0 { return Ok(b.to_string()) }
+        if n == 0 { return Ok("") }
+      }
+      Cancelled => return Err("cancelled")
+      Timeout => return Err("read timed out")
+    }
+  }
+  Ok("")
+}
+
+struct SwClient {
+  fd : Int
+  reactor : host_runtime::Reactor[Int]
+  mut buf : String
+  mut videos : Int
+  mut audios : Int
+  mut cursors : Int
+  mut curtains : Int
+  mut eof : Bool
+  mut ended_finished : Bool
+}
+
+fn SwClient::new(w : World, fd : Int) -> Result[SwClient, String] {
+  let r : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())?
+  if !r.add(w, fd, 0, net::EV_READ) { r.close(w); return Err("client reactor add failed") }
+  Ok(SwClient::{ fd, reactor: r, buf: "", videos: 0, audios: 0, cursors: 0, curtains: 0, eof: false, ended_finished: false })
+}
+
+fn SwClient::close(self : SwClient, w : World) -> Unit {
+  self.reactor.close(w)
+  tcp_close(w, self.fd)
+}
+
+fn SwClient::pump_one(self : SwClient, w : World, timeout_ms : Int) -> Result[Unit, String] {
+  while self.buf.length() < 5 {
+    let chunk = sw_read_some(w, self.fd, self.reactor, timeout_ms)?
+    if chunk == "" { self.eof = true; return Ok(()) }
+    self.buf = self.buf + chunk
+  }
+  let hdr = self.buf.slice(0, 5).to_bytes()
+  let kind = hdr[0].to_int() & 255
+  let plen = spe_u32(hdr, 1).to_int()
+  while self.buf.length() < 5 + plen {
+    let chunk = sw_read_some(w, self.fd, self.reactor, timeout_ms)?
+    if chunk == "" { self.eof = true; return Ok(()) }
+    self.buf = self.buf + chunk
+  }
+  let body = self.buf.slice(5, 5 + plen)
+  self.buf = self.buf.slice(5 + plen, self.buf.length())
+  if kind == 2 { self.videos += 1 }
+  else if kind == 6 { self.audios += 1 }
+  else if kind == 3 {
+    if body.contains("\"curtain\"") { self.curtains += 1 }
+    if body.contains("\"cursor\"") { self.cursors += 1 }
+    if body.contains("\"ended\":\"finished\"") { self.ended_finished = true }
+  }
+  Ok(())
+}
+
+fn SwClient::wait_videos(self : SwClient, w : World, want : Int) -> Result[Unit, String] {
+  while self.videos < want && !self.eof && !self.ended_finished { self.pump_one(w, 15000)? }
+  if self.videos < want { return Err("expected " + want.to_string() + " videos, got " + self.videos.to_string()) }
+  Ok(())
+}
+
+fn SwClient::ping(self : SwClient, w : World) -> Result[Unit, String] {
+  let target = self.curtains + 1
+  spe_write_all(w, self.fd, host_connects::screen_packet(16, "{\"t\":\"curtain\",\"on\":true}"))?
+  while self.curtains < target && !self.eof && !self.ended_finished { self.pump_one(w, 15000)? }
+  if self.curtains < target { return Err("curtain ping did not reply") }
+  Ok(())
+}
+
+fn sw_curtain_cb() -> (Option[Bool], Bool, Int) -> Option[(Bool, String, Bool)] {
+  fn(_on : Option[Bool], _force : Bool, _held : Int) -> Option[(Bool, String, Bool)] {
+    Some((true, "", false))
+  }
+}
+
+fn sw_views_and_view(screen : String) -> (host_connects::ScreenViews, host_connects::ScreenView) {
+  let views = host_connects::ScreenViews::new()
+  let reader = host_connects::ScreenReader::{ name: "sw", device: "mac", client: "", app: "", self_id: "" }
+  let view = views.join(screen, reader, true, false, 1L)
+  (views, view)
+}
+
+fn sw_put_be(b : Bytes, off : Int, len : Int, v : Int64) -> Unit {
+  for i in 0..<len { b[off + len - 1 - i] = ((v >> (i * 8)) & 255L).to_int().to_byte() }
+}
+
+fn sw_scrcpy_hello() -> String {
+  let b = Bytes::new(69)
+  let c = "h264".to_bytes()
+  for i in 0..<4 { b[65 + i] = c[i] }
+  b.to_string()
+}
+
+fn sw_scrcpy_session(width : Int64, height : Int64) -> String {
+  let b = Bytes::new(12)
+  b[0] = 128.to_byte()
+  sw_put_be(b, 4, 4, width)
+  sw_put_be(b, 8, 4, height)
+  b.to_string()
+}
+
+fn sw_scrcpy_sample(flags : Int, stamp : Int64, data : Bytes) -> String {
+  let b = Bytes::new(12 + data.length())
+  sw_put_be(b, 0, 8, stamp)
+  b[0] = (b[0].to_int() | flags).to_byte()
+  sw_put_be(b, 8, 4, data.length().to_int64())
+  data.blit_to(b, 0, 12, data.length())
+  b.to_string()
+}
+
+fn sw_scrcpy_config() -> String {
+  sw_scrcpy_sample(64, 0L, "\x00\x00\x00\x01\x67\x42\xc0\x1f\xda\x01\x00\x00\x01\x68\xce\x3c\x80".to_bytes())
+}
+
+fn sw_scrcpy_key(stamp : Int64) -> String {
+  sw_scrcpy_sample(32, stamp, "\x00\x00\x01\x65\x66".to_bytes())
+}
+
+fn sw_count_kind(raw : String, want : Int) -> Int {
+  let b = raw.to_bytes()
+  let mut i = 0
+  let mut count = 0
+  while i + 5 <= b.length() {
+    let kind = b[i].to_int() & 255
+    let plen = spe_u32(b, i + 1).to_int()
+    if i + 5 + plen > b.length() { break }
+    if kind == want { count += 1 }
+    i += 5 + plen
+  }
+  count
+}
+
+fn sw_pair_nb(w : World) -> Result[(Int, Int), String] {
+  let (a, b) = host_runtime::socketpair(true)?
+  let _ = tcp_set_nonblock(w, a, true)
+  let _ = tcp_set_nonblock(w, b, true)
+  Ok((a, b))
+}
+
+fn sw_set_err(slot : Mutex[String], res : Result[Unit, String]) -> Unit {
+  if let Err(e) = res {
+    let _ = slot.lock()
+    slot.set(e)
+    slot.unlock()
+  }
+}
+
+fn sw_take_err(slot : Mutex[String]) -> String {
+  let e = slot.lock()
+  slot.unlock()
+  e
+}
+
+fn sw_assert_balanced_watches(label : String, stats : host_connects::ScreenStreamStats) -> Result[Unit, String] {
+  let w_cnt = stats.source_watches.load()
+  let u_cnt = stats.source_unwatches.load()
+  if w_cnt != u_cnt {
+    return Err(label + ": unbalanced watches=" + w_cnt.to_string() + " unwatches=" + u_cnt.to_string())
+  }
+  Ok(())
+}
+
+/// Waits for `watch.sync(false)` to detach `source_fd` using the existing pre-wait signal
+/// (zero sleeps, zero extra timeouts). Needed for `Helper` streams where `has_desktop_sideband`
+/// keeps `source_fd` attached after congestion until a later loop turn consumes `f3` or EOF.
+fn sw_wait_source_unwatched(label : String, stats : host_connects::ScreenStreamStats) -> Result[Unit, String] {
+  for _ in 0..<16 {
+    let sig = stats.arm_wait_signal()
+    if stats.source_unwatches.load() >= 1 { return Ok(()) }
+    if stats.timeouts.load() != 0 {
+      return Err(label + ": unexpected timeout while waiting for source_unwatches>=1")
+    }
+    match sig.recv() {
+      Some(1) => {
+        if stats.source_unwatches.load() >= 1 { return Ok(()) }
+      }
+      _ => break
+    }
+  }
+  if stats.source_unwatches.load() >= 1 { return Ok(()) }
+  Err(label + ": expected source_unwatches>=1")
+}
+
+fn sw_run_helper(
+  w : World,
+  is_sim : Bool,
+  fps : Int,
+  cancel_on_exit : Bool,
+  body : (SwClient, Int, host_connects::ScreenStreamStats, host_runtime::CancelToken, Channel[Int]) -> Result[Unit, String],
+  audio : Bool = false,
+  queued : String = "",
+) -> Result[(String, host_connects::ScreenStreamStats), String] {
+  let stop = host_runtime::CancelToken::new()
+  let (link_fd, cli_fd) = sw_pair_nb(w)?
+  let (srv_fd, peer_fd) = sw_pair_nb(w)?
+  let cli = SwClient::new(w, cli_fd)?
+  let (views, view) = sw_views_and_view("desktop")
+  let stats = host_connects::ScreenStreamStats::new()
+  let ready = stats.arm_wait_signal()
+  let err_slot = Mutex::new("")
+
+  let init_audio = if audio {
+    sw_helper_msg(8, "{\"codec\":\"pcm_s16le\",\"sampleRate\":48000,\"channels\":2}".to_bytes())
+  } else { "" }
+  spe_write_all(w, peer_fd, sw_helper_info(false, audio=audio) + init_audio + sw_helper_cfg(32, 16) + sw_helper_frame(1L, true) + queued)?
+
+  let mut body_err = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let stats_t = stats
+    let views_t = views
+    let view_t = view
+    spawn(s, fn() -> Unit {
+      let words = host_upkeep::config_lang(w, ".")
+      let r = sw_with_link(w, link_fd, stop, fn(link : host_connects::SocketStream) -> Result[Unit, String] {
+        host_connects::with_helper_socket_frames(w, stop, srv_fd, sw_opts(fps, audio=audio), "h264", is_sim, fn(df : host_connects::DesktopFrames) -> Result[Unit, String] {
+          let cap = host_connects::desktop_screen_capture(df, "wake-test")
+          let first = match (cap.next)(true, true)? { Some(v) => v; None => return Err("missing first") }
+          host_connects::screen_stream_loop(w, link, views_t, Some(view_t), cap, first, SW_FALLBACK_MS, words, curtain=Some(sw_curtain_cb()), fps=fps, stats=Some(stats_t))
+        })
+      })
+      sw_set_err(err_slot, r)
+      stats_t.signal_wait(0)
+      let _ = shutdown(link_fd, 1)
+    })
+    if let Err(e) = body(cli, peer_fd, stats, stop, ready) { body_err = e }
+    if cancel_on_exit { host_runtime::cancel(stop) }
+  })
+  cli.close(w)
+  tcp_close(w, peer_fd)
+  tcp_close(w, link_fd)
+  if body_err != "" { return Err(body_err) }
+  let e = sw_take_err(err_slot)
+  Ok((if cancel_on_exit && e == "station stopping" { "" } else { e }, stats))
+}
+
+fn sw_run_android(
+  w : World,
+  cancel_on_exit : Bool,
+  body : (SwClient, Int, Int, host_connects::ScreenStreamStats, Channel[Int]) -> Result[Unit, String],
+) -> Result[(String, host_connects::ScreenStreamStats), String] {
+  let stop = host_runtime::CancelToken::new()
+  let (link_fd, cli_fd) = sw_pair_nb(w)?
+  let (v_fd, v_peer) = sw_pair_nb(w)?
+  let (c_fd, c_peer) = sw_pair_nb(w)?
+  let cli = SwClient::new(w, cli_fd)?
+  let (views, view) = sw_views_and_view("android:test")
+  let stats = host_connects::ScreenStreamStats::new()
+  let ready = stats.arm_wait_signal()
+  let err_slot = Mutex::new("")
+
+  spe_write_all(w, v_peer, sw_scrcpy_hello() + sw_scrcpy_session(1080L, 1920L) + sw_scrcpy_config() + sw_scrcpy_key(1L))?
+
+  let mut body_err = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let stats_t = stats
+    let views_t = views
+    let view_t = view
+    spawn(s, fn() -> Unit {
+      let words = host_upkeep::config_lang(w, ".")
+      let r = sw_with_link(w, link_fd, stop, fn(link : host_connects::SocketStream) -> Result[Unit, String] {
+        sw_with_link(w, v_fd, stop, fn(video : host_connects::SocketStream) -> Result[Unit, String] {
+          sw_with_link(w, c_fd, stop, fn(control : host_connects::SocketStream) -> Result[Unit, String] {
+            host_connects::with_android_socket_capture(w, video, control, views_t, fn(cap : host_connects::ScreenCapture) -> Result[Unit, String] {
+              let first = match (cap.next)(true, true)? { Some(v) => v; None => return Err("missing android first") }
+              host_connects::screen_stream_loop(w, link, views_t, Some(view_t), cap, first, SW_FALLBACK_MS, words, curtain=Some(sw_curtain_cb()), stats=Some(stats_t))
+            })
+          })
+        })
+      })
+      sw_set_err(err_slot, r)
+      stats_t.signal_wait(0)
+      let _ = shutdown(link_fd, 1)
+    })
+    if let Err(e) = body(cli, v_peer, c_peer, stats, ready) { body_err = e }
+    if cancel_on_exit { host_runtime::cancel(stop) }
+  })
+  cli.close(w)
+  tcp_close(w, v_peer)
+  tcp_close(w, c_peer)
+  tcp_close(w, v_fd)
+  tcp_close(w, c_fd)
+  tcp_close(w, link_fd)
+  if body_err != "" { return Err(body_err) }
+  let e = sw_take_err(err_slot)
+  Ok((if cancel_on_exit && e == "station stopping" { "" } else { e }, stats))
+}
+
+fn sw_assert_no_spin(label : String, cli : SwClient, w : World, stats : host_connects::ScreenStreamStats, k : Int, warmup : Int = 2) -> Result[Unit, String] {
+  for _ in 0..<warmup { cli.ping(w)? }
+  let iters0 = stats.loop_iters.load()
+  let sw0 = stats.source_wakes.load()
+  for _ in 0..<k { cli.ping(w)? }
+  let iters1 = stats.loop_iters.load()
+  let sw1 = stats.source_wakes.load()
+  if sw1 != sw0 {
+    return Err(label + ": source_wakes increased while un-watched: " + sw0.to_string() + " -> " + sw1.to_string())
+  }
+  let delta = iters1 - iters0
+  if delta > k + 3 {
+    return Err(label + ": unexpected loop_iters delta=" + delta.to_string() + " for k=" + k.to_string())
+  }
+  if stats.timeouts.load() != 0 {
+    return Err(label + ": unexpected timeout=" + stats.timeouts.load().to_string())
+  }
+  Ok(())
+}
+
+fn sw_assert_woke(label : String, stats : host_connects::ScreenStreamStats) -> Result[Unit, String] {
+  if stats.source_wakes.load() < 1 || stats.timeouts.load() != 0 {
+    return Err(label + ": expected source_wakes>=1 and timeouts==0, got source_wakes=" + stats.source_wakes.load().to_string() + " timeouts=" + stats.timeouts.load().to_string())
+  }
+  sw_assert_balanced_watches(label, stats)
+}
+
+fn test_screen_wake_e2e_all(w : World) -> Result[Unit, String] {
+  // 1. Immediate wake: macOS Helper
+  let (e1, s1) = sw_run_helper(w, false, 0, true, fn(cli, peer, _stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, peer, sw_helper_frame(2L, false))?
+    cli.wait_videos(w, 2)
+  })?
+  if e1 != "" { return Err("wake_mac_helper: " + e1) }
+  sw_assert_woke("wake_mac_helper", s1)?
+  io_println(w, "PASS: wake_immediate_mac_helper")
+
+  // 2. Immediate wake: iOS Simulator
+  let (e2, s2) = sw_run_helper(w, true, 0, true, fn(cli, peer, _stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, peer, sw_helper_frame(2L, false))?
+    cli.wait_videos(w, 2)
+  })?
+  if e2 != "" { return Err("wake_ios_simulator: " + e2) }
+  sw_assert_woke("wake_ios_simulator", s2)?
+  io_println(w, "PASS: wake_immediate_ios_simulator")
+
+  // 3. Immediate wake: Android scrcpy
+  let (e3, s3) = sw_run_android(w, true, fn(cli, v_peer, _c_peer, _stats, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, v_peer, sw_scrcpy_key(2L))?
+    cli.wait_videos(w, 2)
+  })?
+  if e3 != "" { return Err("wake_android: " + e3) }
+  sw_assert_woke("wake_android", s3)?
+  io_println(w, "PASS: wake_immediate_android_scrcpy")
+
+  // 5a. No spin: Simulator congested + Idle with frame 3 unread on source_fd
+  let (e5a, s5a) = sw_run_helper(w, true, 0, true, fn(cli, peer, stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, peer, sw_helper_frame(2L, false))?
+    cli.wait_videos(w, 2)?
+    spe_write_all(w, peer, sw_helper_frame(3L, false))?
+    sw_assert_no_spin("no_spin_congested_sim", cli, w, stats, 2, warmup=1)?
+    if stats.source_unwatches.load() < 1 { return Err("no_spin_congested_sim: expected source_unwatches>=1") }
+    spe_write_all(w, cli.fd, spe_ack_packet(2L))?
+    cli.wait_videos(w, 3)
+  })?
+  if e5a != "" || s5a.timeouts.load() != 0 { return Err("no_spin_congested_sim: " + e5a) }
+  sw_assert_balanced_watches("no_spin_congested_sim", s5a)?
+  io_println(w, "PASS: no_spin_congested_sim")
+
+  // 5b-idle. No spin: Helper congested + Idle drains sideband then stays quiet
+  let (e5bi, s5bi) = sw_run_helper(w, false, 0, true, fn(cli, peer, stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, peer, sw_helper_frame(2L, false))?
+    cli.wait_videos(w, 2)?
+    spe_write_all(w, peer, sw_helper_msg(6, "{\"x\":0.5,\"y\":0.5,\"shape\":\"pointer\"}".to_bytes()))?
+    while cli.cursors < 1 && !cli.eof { cli.pump_one(w, 15000)? }
+    sw_assert_no_spin("no_spin_congested_helper_idle", cli, w, stats, 2, warmup=1)
+  })?
+  if e5bi != "" || s5bi.timeouts.load() != 0 { return Err("no_spin_congested_helper_idle: " + e5bi) }
+  sw_assert_balanced_watches("no_spin_congested_helper_idle", s5bi)?
+  io_println(w, "PASS: no_spin_congested_helper_idle")
+
+  // 5b-ready. No spin: Helper congested + Ready(f3) un-watches with f4 unread
+  let (e5br, s5br) = sw_run_helper(w, false, 0, true, fn(cli, peer, stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, peer, sw_helper_frame(2L, false))?
+    cli.wait_videos(w, 2)?
+    spe_write_all(w, peer, sw_helper_frame(3L, false) + sw_helper_frame(4L, false))?
+    sw_wait_source_unwatched("no_spin_ready_helper", stats)?
+    sw_assert_no_spin("no_spin_ready_helper", cli, w, stats, 2, warmup=2)?
+    if stats.source_unwatches.load() < 1 { return Err("no_spin_ready_helper: expected source_unwatches>=1") }
+    spe_write_all(w, cli.fd, spe_ack_packet(2L))?
+    cli.wait_videos(w, 3)?
+    spe_write_all(w, cli.fd, spe_ack_packet(3L))?
+    cli.wait_videos(w, 4)
+  })?
+  if e5br != "" || s5br.timeouts.load() != 0 { return Err("no_spin_ready_helper: " + e5br) }
+  sw_assert_balanced_watches("no_spin_ready_helper", s5br)?
+  io_println(w, "PASS: no_spin_ready_helper")
+
+  // 5c. No spin: Helper congested + Failed(EOF)
+  let (e5c, s5c) = sw_run_helper(w, false, 0, true, fn(cli, peer, stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, peer, sw_helper_frame(2L, false))?
+    cli.wait_videos(w, 2)?
+    let _ = shutdown(peer, 1)
+    sw_wait_source_unwatched("no_spin_failed_helper", stats)?
+    sw_assert_no_spin("no_spin_failed_helper", cli, w, stats, 2, warmup=2)?
+    if stats.source_unwatches.load() < 1 { return Err("no_spin_failed_helper: expected source_unwatches>=1") }
+    spe_write_all(w, cli.fd, spe_ack_packet(2L))?
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if cli.ended_finished { return Err("no_spin_failed_helper: unexpected ended=finished") }
+    Ok(())
+  })?
+  if e5c == "" || s5c.timeouts.load() != 0 { return Err("no_spin_failed_helper: expected Err and timeouts==0, got err=" + e5c) }
+  sw_assert_balanced_watches("no_spin_failed_helper", s5c)?
+  io_println(w, "PASS: no_spin_failed_helper")
+
+  // 6a. Buffered two records in one write (no client msg after write) + 3-byte partial header no spin (Helper)
+  let (e6a, s6a) = sw_run_helper(w, false, 0, true, fn(cli, peer, stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    spe_write_all(w, cli.fd, spe_ack_packet(1L))?
+    let _ = ready.recv()
+    spe_write_all(w, peer, sw_helper_frame(2L, false) + sw_helper_frame(3L, false))?
+    cli.wait_videos(w, 2)?
+    cli.wait_videos(w, 3)?
+    spe_write_all(w, cli.fd, spe_ack_packet(3L))?
+    let f4 = sw_helper_frame(4L, false)
+    spe_write_all(w, peer, f4.slice(0, 3))?
+    sw_assert_no_spin("partial_header_helper", cli, w, stats, 2, warmup=2)?
+    spe_write_all(w, peer, f4.slice(3, f4.length()))?
+    cli.wait_videos(w, 4)
+  })?
+  if e6a != "" || s6a.timeouts.load() != 0 { return Err("buffered_and_partial_helper: " + e6a) }
+  sw_assert_balanced_watches("buffered_and_partial_helper", s6a)?
+  io_println(w, "PASS: buffered_two_records_and_partial_header_helper")
+
+  // 6b. Buffered two H.264 frames in one write (Android, no client msg after write)
+  let (e6b, s6b) = sw_run_android(w, true, fn(cli, v_peer, _c_peer, _stats, ready) {
+    cli.wait_videos(w, 1)?
+    spe_write_all(w, cli.fd, spe_ack_packet(1L))?
+    let _ = ready.recv()
+    spe_write_all(w, v_peer, sw_scrcpy_key(2L) + sw_scrcpy_key(3L))?
+    cli.wait_videos(w, 2)?
+    cli.wait_videos(w, 3)
+  })?
+  if e6b != "" || s6b.timeouts.load() != 0 { return Err("buffered_android: " + e6b) }
+  sw_assert_balanced_watches("buffered_android", s6b)?
+  io_println(w, "PASS: buffered_two_frames_android")
+
+  // 7a. Source EOF while Idle wakes immediately and detaches (Helper)
+  let (e7a, s7a) = sw_run_helper(w, false, 0, false, fn(cli, peer, _stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    let _ = shutdown(peer, 1)
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if cli.ended_finished { return Err("source_eof_helper: unexpected ended=finished") }
+    Ok(())
+  })?
+  if e7a == "" || s7a.source_wakes.load() < 1 || s7a.timeouts.load() != 0 || s7a.source_unwatches.load() < 1 {
+    return Err("source_eof_helper: err=" + e7a + " wakes=" + s7a.source_wakes.load().to_string() + " timeouts=" + s7a.timeouts.load().to_string() + " unwatches=" + s7a.source_unwatches.load().to_string())
+  }
+  sw_assert_balanced_watches("source_eof_helper", s7a)?
+  io_println(w, "PASS: source_eof_helper")
+
+  // 7b. Android final frame + immediate EOF delivers frame then returns Err
+  let (e7b, s7b) = sw_run_android(w, false, fn(cli, v_peer, _c_peer, _stats, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, v_peer, sw_scrcpy_key(2L))?
+    let _ = shutdown(v_peer, 1)
+    cli.wait_videos(w, 2)?
+    spe_write_all(w, cli.fd, spe_ack_packet(2L))?
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if cli.ended_finished { return Err("source_eof_android: unexpected ended=finished") }
+    Ok(())
+  })?
+  if e7b == "" || s7b.timeouts.load() != 0 || s7b.source_unwatches.load() < 1 {
+    return Err("source_eof_android: err=" + e7b + " timeouts=" + s7b.timeouts.load().to_string() + " unwatches=" + s7b.source_unwatches.load().to_string())
+  }
+  sw_assert_balanced_watches("source_eof_android", s7b)?
+  io_println(w, "PASS: source_eof_android")
+
+  // 8a. Cancel while waiting detaches cleanly with no timeout
+  let (e8a, s8a) = sw_run_helper(w, false, 0, true, fn(cli, _peer, _stats, stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    host_runtime::cancel(stop)
+    Ok(())
+  })?
+  if e8a != "" || s8a.timeouts.load() != 0 || s8a.source_unwatches.load() < 1 {
+    return Err("cancel_helper: err=" + e8a + " timeouts=" + s8a.timeouts.load().to_string() + " unwatches=" + s8a.source_unwatches.load().to_string())
+  }
+  sw_assert_balanced_watches("cancel_helper", s8a)?
+  io_println(w, "PASS: cancel_clean_detach")
+
+  // 8b. Client FIN after complete input returns Ok and sends ended="finished"
+  let (e8b, s8b) = sw_run_helper(w, false, 0, false, fn(cli, _peer, _stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    while cli.curtains < 1 && !cli.eof { cli.pump_one(w, 15000)? }
+    let before = cli.curtains
+    spe_write_all(w, cli.fd, host_connects::screen_packet(16, "{\"t\":\"curtain\",\"on\":true}"))?
+    let _ = shutdown(cli.fd, 1)
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if cli.curtains != before + 1 || !cli.ended_finished {
+      return Err("client_fin_ok: expected curtains=" + (before + 1).to_string() + " got " + cli.curtains.to_string() + " ended_finished=" + cli.ended_finished.to_string())
+    }
+    Ok(())
+  })?
+  if e8b != "" || s8b.timeouts.load() != 0 { return Err("client_fin_ok: " + e8b) }
+  sw_assert_balanced_watches("client_fin_ok", s8b)?
+  io_println(w, "PASS: client_fin_ok")
+
+  // 8c. Client FIN inside truncated 3-byte header returns exact error without ended=finished
+  let (e8c, s8c) = sw_run_helper(w, false, 0, false, fn(cli, _peer, _stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, cli.fd, "\x10\x00\x00")?
+    let _ = shutdown(cli.fd, 1)
+    while !cli.eof { cli.pump_one(w, 15000)? }
+    if cli.ended_finished { return Err("client_fin_trunc: unexpected ended=finished") }
+    Ok(())
+  })?
+  if e8c != "stream ended inside a screen frame" { return Err("client_fin_trunc: got " + e8c) }
+  sw_assert_balanced_watches("client_fin_trunc", s8c)?
+  io_println(w, "PASS: client_fin_truncated")
+
+  // 9. Helper sideband wakes while Idle must NOT send extra op 1
+  let (e9, s9) = sw_run_helper(w, false, 0, true, fn(cli, peer, _stats, _stop, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    let _ = spe_read_all(w, peer)
+    for i in 1..<4 {
+      spe_write_all(w, peer, sw_helper_msg(6, "{\"x\":0.5,\"y\":0.5,\"shape\":\"pointer\"}".to_bytes()))?
+      while cli.cursors < i && !cli.eof { cli.pump_one(w, 15000)? }
+    }
+    let extra = sw_count_kind(spe_read_all(w, peer), 1)
+    if extra != 0 { return Err("sideband_no_extra_op1: sent extra op 1 count=" + extra.to_string()) }
+    spe_write_all(w, peer, sw_helper_frame(2L, false))?
+    cli.wait_videos(w, 2)
+  })?
+  if e9 != "" { return Err("sideband_no_extra_op1: " + e9) }
+  sw_assert_woke("sideband_no_extra_op1", s9)?
+  io_println(w, "PASS: helper_sideband_no_extra_op1")
+
+  test_screen_wake_extra_e2e_all(w)
+}

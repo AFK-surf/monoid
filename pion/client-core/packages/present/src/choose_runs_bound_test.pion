@@ -34,7 +34,7 @@ fn rb_reference(overview : base_codec::Json, pm : base_codec::Json, ws : String,
   }
   let rt = cj_text(pm, "runtime")
   let runtimes = ch_strings(cj_arr(entry, "runtimes"))
-  if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude") || !cj_true(overview, "claudeTui")) {
+  if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude")) {
     return false
   }
   if cj_string(pm, "speed") == Some("ultrafast") {
@@ -137,8 +137,6 @@ test "station_runs_bound answers as the whole list did: spellings, keys, ACP, De
   let no_speeds = cj_with(ov, "modelSpeeds", base_codec::json_bool(false))
   rb_must(!rb_same(no_speeds, rbj("{\"model\":\"gpt-6-sol\",\"speed\":\"ultrafast\"}"), "w1", true, "en", "no speeds"), "no speeds")
   // (no terminal on a station that does not run it)
-  let no_tui = cj_with(ov, "claudeTui", base_codec::json_bool(false))
-  rb_must(!rb_same(no_tui, rbj("{\"model\":\"claude-sonnet-5-5\",\"tui\":true}"), "w1", true, "en", "no tui"), "no tui")
 }
 
 test "station_runs_bound: an ACP-only model beside the same model on a runtime of its own is found as the list orders them" {
@@ -239,11 +237,15 @@ fn rb_profile(r : RbRng) -> base_codec::Json {
     2 => fs.push(("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("login", base_codec::json_bool(true))])))
     _ => ()
   }
+  let check : Array[(String, base_codec::Json)] = []
   match r.next(4) {
-    0 => fs.push(("check", base_codec::json_obj([("codexUltrafastModels", base_codec::json_arr([base_codec::json_str(r.pick(RB_MODELS))]))])))
-    1 => fs.push(("check", base_codec::json_obj([("codexUltrafastModels", base_codec::json_arr([]))])))
+    0 => check.push(("codexUltrafastModels", base_codec::json_arr([base_codec::json_str(r.pick(RB_MODELS))])))
+    1 => check.push(("codexUltrafastModels", base_codec::json_arr([])))
     _ => ()
   }
+  let state = r.pick(["ok", "failed", "login", "unknown", ""])
+  if state != "" { check.push(("state", base_codec::json_str(state))) }
+  if !check.is_empty() { fs.push(("check", base_codec::json_obj(check))) }
   if r.next(4) == 0 {
     fs.push(("priority", base_codec::json_int(r.next(3))))
   }
@@ -310,11 +312,11 @@ fn rb_pm(r : RbRng, ov : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-test "station_runs_bound answers as the whole list did over 1,000 generated overviews and bound models" {
+test "station_runs_bound answers as the whole list did over 2,000 generated overviews and bound models" {
   let r = RbRng::{ s: 20261213L }
   let mut yes = 0
   let mut no = 0
-  for i in 0..<250 {
+  for i in 0..<500 {
     let ov = rb_overview(r)
     for j in 0..<4 {
       let pm = rb_pm(r, ov)
@@ -326,4 +328,53 @@ test "station_runs_bound answers as the whole list did over 1,000 generated over
   }
   // (both answers drawn often enough for the sameness to mean something)
   rb_must(yes > 100 && no > 100, "drawn both ways: yes " + yes.to_string() + " no " + no.to_string())
+}
+
+test "station_runs_bound excludes a failed or signed-out model beside a healthy one" {
+  for state in ["failed", "login"] {
+    let ov = rbj("{\"profiles\":[{\"id\":\"a\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"" + state + "\"}},{\"id\":\"b\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-5-5\"],\"check\":{\"state\":\"ok\"}}]}")
+    for model in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+      let pm = rbj("{\"model\":\"" + model + "\",\"runtime\":\"claude\"}")
+      let expected = rb_reference(ov, pm, "w", false, "en")
+      rb_must(expected == (model == "claude-sonnet-5-5") && station_runs_bound(ov, pm, "w", false, "en") == expected, state + " " + model)
+    }
+  }
+}
+
+/// What `station_bound_state` says of a station with `profiles`, for `pm`, at 1000: "ready", "unready" or when it is back.
+fn rb_state(profiles : String, pm : String) -> String {
+  match station_bound_state(rbj("{\"claudeTui\":true,\"profiles\":[" + profiles + "]}"), rbj(pm), "w1", false, 1000L, "zh") {
+    BoundState::Ready => "ready"
+    BoundState::Unready => "unready"
+    BoundState::Spent(at) => if at >= CH_FOREVER { "never" } else { at.to_int().to_string() }
+  }
+}
+
+test "station_bound_state: one matching account with allowance is ready, else the first one back" {
+  let acct = fn(id : String, more : String) -> String {
+    "{\"id\":\"" + id + "\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-6\"],\"access\":{\"kind\":\"subscription\"}" + more + "}"
+  }
+  let spent = fn(back : String) -> String { ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"week\",\"usedPercent\":100" + back + "}]}" }
+  let away = ",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"h\",\"reachable\":false}"
+  let pm = "{\"model\":\"claude-opus-5-6\"}"
+  let late = acct("a", spent(",\"resetsAt\":9000"))
+  let soon = acct("b", spent(",\"resetsAt\":5000"))
+  let unknown = acct("c", spent(""))
+  let cases = [
+    ("none", "", pm, "unready"),
+    ("one spent", late + "," + acct("d", ""), pm, "ready"),
+    ("all spent", late + "," + soon + "," + unknown, pm, "5000"),
+    ("no time known", unknown, pm, "never"),
+    ("past its reset", acct("e", spent(",\"resetsAt\":900")), pm, "ready"),
+    ("away", acct("f", away), pm, "unready"),
+    ("away beside a spent one", late + "," + acct("f", away), pm, "unready"),
+    ("the account named is spent", late + "," + acct("d", ""), "{\"model\":\"claude-opus-5-6\",\"profile\":\"a\"}", "9000"),
+    ("the accounts named are spent", late + "," + soon + "," + acct("d", ""), "{\"model\":\"claude-opus-5-6\",\"profiles\":[\"a\",\"b\"]}", "5000"),
+    ("not open to the workspace", late + "," + acct("d", ",\"serves\":false"), pm, "9000"),
+    ("another runtime", acct("d", ""), "{\"model\":\"claude-opus-5-6\",\"runtime\":\"codex\"}", "unready"),
+  ]
+  for case in cases {
+    let got = rb_state(case.1, case.2)
+    rb_must(got == case.3, case.0 + ": " + got)
+  }
 }

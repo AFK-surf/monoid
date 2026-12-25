@@ -26,6 +26,9 @@ pub struct FocusWindow {
   mut chat_ws : Option[String]
   /// The workspace it says it shows; none where it said none or `""`.
   mut workspace : Option[String]
+  /// The one station its page is about, by address, in whichever workspace (`station`; 关于's, this machine's): linked
+  /// while shown though the device follows only the workspace in view (`links_workspace`). It puts no workspace in view.
+  mut station : Option[String]
 }
 
 fn FocusWindow::new() -> FocusWindow {
@@ -40,6 +43,7 @@ fn FocusWindow::new() -> FocusWindow {
     chat_seen: None,
     chat_ws: None,
     workspace: None,
+    station: None,
   }
 }
 
@@ -60,6 +64,7 @@ pub fn focus_params_check(lang : String, params : base_codec::Json) -> Result[Un
     param("chat", ParamKind::Value, ParamMode::Opt),
     param("left", ParamKind::Value, ParamMode::Opt),
     param("workspace", ParamKind::Str, ParamMode::Opt),
+    param("station", ParamKind::Str, ParamMode::Opt),
     param("newChat", ParamKind::Str, ParamMode::Opt),
     param("window", ParamKind::U32, ParamMode::Opt),
     param("closed", ParamKind::Bool, ParamMode::Opt),
@@ -171,20 +176,122 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
             None => ()
           }
         }
-      } else if self.lookup_thread_for_session(tst, s) == Some(b) {
+      } else if self.focus_binding(tst, s) == Some(b) {
         return true
       }
       _ => ()
     }
     match (t_th, isess) {
       (Some(a), Some(s)) =>
-      if !s.starts_with("new:") && self.lookup_thread_for_session(tst, s) == Some(a) {
+      if !s.starts_with("new:") && self.focus_binding(tst, s) == Some(a) {
         return true
       }
       _ => ()
     }
   }
   false
+}
+
+fn ClientCore::focus_making(self : ClientCore, st : String, key : String) -> Bool {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  self.chat_open_sync.making.contains(st + "\u{01}" + key) ||
+  self.chat_open_sync.making.contains(canon + "\u{01}" + key)
+}
+
+/// Skip binding reads for dirty visits. A clean single-window visit can also hide and resume.
+pub fn ClientCore::focus_may_reuse(self : ClientCore, station : String, thread : Option[Int]) -> Bool {
+  match thread {
+    Some(th) => match self.chat_open_sync.slots.get(cos_slot_key(station, th)) {
+      Some(slot) => slot.focus_clean
+      None => false
+    }
+    None => true
+  }
+}
+
+/// A session-only focus must still agree with the reader's last resolved thread.
+pub fn ClientCore::focus_target_thread(self : ClientCore, target : (String, Option[Int], Option[String])) -> Option[Int] {
+  let (st, thread, key) = target
+  if !st.contains("/") { return None }
+  if key is Some(k) {
+    if k == "" || k.starts_with("new:") || self.focus_making(st, k) { return None }
+    let bound = self.focus_binding(st, k)
+    if thread.is_some() && bound != thread { return None }
+    return bound
+  }
+  thread
+}
+
+/// A direct thread with a single current reader. Do not infer the agent baseline from a
+/// compact wire value. The slot has the inputs from before the view was shaped.
+pub fn ClientCore::reuse_focus_view(
+  self : ClientCore,
+  target : (String, Option[Int], Option[String]),
+  topic : protocol::Topic,
+  value : base_codec::Json,
+) -> Bool {
+  let (st, thread, key) = target
+  let th = match thread { Some(t) => t; None => return false }
+  if topic_text(topic, "station") != st || !st.contains("/") || topic_text(topic, "key") != "" ||
+  j_bool(value, "threadMoved") { return false }
+  let session = topic_text(topic, "session")
+  if session == "" {
+    match topic.param("thread") {
+      Some(base_codec::Json::Num(n, _)) if n.to_int() == th => ()
+      _ => return false
+    }
+  } else {
+    match topic.param("thread") {
+      None | Some(base_codec::Json::Null) => ()
+      _ => return false
+    }
+    if key.is_some() && key != Some(session) { return false }
+    if key.is_none() && self.focus_target_thread((st, None, Some(session))) != Some(th) { return false }
+  }
+  let slot = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) => s
+    None => return false
+  }
+  if !slot.focus_clean || slot.live_seqs.length() > 0 || slot.visit_live_ranges.length() > 0 ||
+  slot.pending_after || slot.pending_range.is_some() || slot.range_in_flight.is_some() || slot.after_in_flight.is_some() { return false }
+  for agent in slot.view_agents {
+    if self.focus_making(st, agent.key) { return false }
+  }
+  // The slot can outlive a reader or have been drawn through another window.
+  // Check the outgoing value too, before reusing its visit.
+  let (newest, short, tail) = chat_view_shown_newest_and_short(value)
+  if newest != slot.view_shown_newest || short != slot.view_short || tail != slot.view_tail { return false }
+  let shown_unread = match base_codec::json_get(value, "unreadLine") {
+    None => None
+    Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n => Some(n.to_int())
+    Some(_) => return false
+  }
+  if !slot.visit_started {
+    if slot.focus_unread.is_some() { return false }
+    if shown_unread.is_some() || (slot.view_thread_read <= 0 && tail > 0) { return false }
+  } else if shown_unread != slot.view_unread_line || slot.visit_read != slot.view_read_cursor {
+    return false
+  }
+  for message in present::cj_arr(value, "messages") {
+    if j_bool(message, "said") { return false }
+  }
+  let shown_agents = present::cj_arr(value, "agents")
+  if shown_agents.length() != slot.view_agents.length() { return false }
+  for i in 0..<shown_agents.length() {
+    let agent = shown_agents[i]
+    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
+    if j_bool(agent, "started") || present::cj_string(session, "key") != Some(slot.view_agents[i].key) ||
+    present::cj_string(agent, "status") != Some(slot.view_agents[i].status) { return false }
+  }
+  let thread_view = base_codec::json_get(value, "thread").unwrap_or(base_codec::Json::Null)
+  if proto_int(thread_view, "id") != Some(th) { return false }
+  slot.focus_clean = false
+  if slot.visit_started && slot.visit_visible {
+    slot.visit_again = false
+    // The first projection sets the stream epoch even when there are no agents.
+    let _ = self.note_view_agents(slot, false)
+  }
+  true
 }
 
 fn ClientCore::focus_chats_told(self : ClientCore, targets : Array[(String, Option[Int], Option[String])]) -> Unit {
@@ -201,7 +308,10 @@ fn ClientCore::focus_chats_told(self : ClientCore, targets : Array[(String, Opti
 
 /// `client.focus` as one window says it (`attend.ts` `focus`: each field given changes, the rest stays; `left` lets go
 /// of its chat only where it is the one it shows; `chat: null` none shown; `closed` that window gone). What every
-/// window together says is put in `attend_visible` / `attend_focus_seen` after.
+/// window together says is put in `attend_visible` / `attend_focus_seen` after. The chats it names are those whose page
+/// it moves: a page reads of the windows only which chat each shows and whether it is in view (`focus_showing_chat`),
+/// so a window showing the chat it showed, in view as it was (only where in it, `end`, `endSeq`, `seen`, `focused`, its
+/// workspace or thread moved), names none; the read its end or `seen` makes is asked by `chat_open_note_focus`.
 pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Json) -> Array[(String, Option[Int], Option[String])] {
   let window = focus_window_of(params)
   let closed = match base_codec::json_get(params, "closed") {
@@ -226,6 +336,7 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
       f
     }
   }
+  let (was_chat, was_visible) = (f.chat, f.visible)
   push_attend_chat_target(touched_targets, f.chat)
   match base_codec::json_get(params, "visible") {
     Some(base_codec::Json::Bool(b)) => {
@@ -294,7 +405,8 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
       match f.chat {
         Some(ch) => match ch.session {
           Some(sess) if sess.length() > 0 && !sess.starts_with("new:") && self.can_read_station(ch.station) => {
-            self.refs_opened(ch.station, sess)
+            let count_open = !same_attend_chat(was_chat, f.chat) || (!was_visible && f.visible)
+            self.refs_opened(ch.station, sess, count_open=count_open)
           }
           _ => ()
         }
@@ -314,9 +426,24 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     Some(base_codec::Json::Str(w)) => f.workspace = if w.length() > 0 { Some(w) } else { None }
     _ => ()
   }
-  push_attend_chat_target(touched_targets, f.chat)
+  match base_codec::json_get(params, "station") {
+    Some(base_codec::Json::Str(st)) => f.station = if st.length() > 0 { Some(st) } else { None }
+    _ => ()
+  }
   self.focus_windows_summed()
+  if f.visible == was_visible && same_attend_chat(was_chat, f.chat) {
+    return []
+  }
+  push_attend_chat_target(touched_targets, f.chat)
   touched_targets
+}
+
+fn same_attend_chat(a : Option[present::AttendChat], b : Option[present::AttendChat]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x.station == y.station && x.thread == y.thread && x.session == y.session
+    _ => false
+  }
 }
 
 /// Every window, in the order of their numbers.
@@ -342,6 +469,7 @@ fn ClientCore::focus_windows_summed(self : ClientCore) -> Unit {
   }
   self.attend_visible = visible
   self.attend_focus_seen = self.notices.windows.length() > 0
+  self.presence_moved()
 }
 
 /// The chat of this core's station the sync raises (`SyncScheduler::focus_thread`): of a window in view and in front
@@ -396,13 +524,13 @@ pub fn ClientCore::focus_front_chats(self : ClientCore) -> Array[present::Attend
   out
 }
 
-/// `attend.ts` `shownNow`: whether any page may be in view, for the mesh's idle read alone. False only once some window
+/// `attend.ts` `shownNow`: whether any page may be in view, for mesh activity and deferred dials. False only once some window
 /// said where it is and every window said outright it is hidden (`visible: false`, not merely out of focus); a window
-/// that never said whether it is in view counts as looking.
+/// that never said whether it is in view counts as looking on a non-push core.
 pub fn ClientCore::attend_shown_now(self : ClientCore) -> Bool {
   let windows = self.focus_windows_all()
   if windows.length() == 0 {
-    return true
+    return !self.push_only
   }
   for f in windows {
     if !f.hid {
@@ -435,6 +563,26 @@ pub fn ClientCore::focus_workspaces(self : ClientCore) -> Array[String] {
   self.focus_workspaces_of(false)
 }
 
+/// The stations the pages of the windows in view are about (`FocusWindow.station`), else of every window, as
+/// `focus_workspaces` reads them; sorted.
+pub fn ClientCore::focus_stations(self : ClientCore) -> Array[String] {
+  let windows = self.focus_windows_all()
+  let mut looking = false
+  for f in windows {
+    if f.visible { looking = true }
+  }
+  let out : Array[String] = []
+  for f in windows {
+    if looking && !f.visible { continue }
+    match f.station {
+      Some(st) => if !out.contains(st) { out.push(st) }
+      None => ()
+    }
+  }
+  out.sort()
+  out
+}
+
 fn ClientCore::focus_workspaces_of(self : ClientCore, looking : Bool) -> Array[String] {
   let out : Array[String] = []
   for f in self.focus_windows_all() {
@@ -453,4 +601,127 @@ fn ClientCore::focus_workspaces_of(self : ClientCore, looking : Bool) -> Array[S
   }
   out.sort()
   out
+}
+
+/// The read event refreshes lists only. Keep the accepted cursor for the next projection,
+/// leaving the current visit's divider and the last sent page alone.
+pub fn ClientCore::focus_read_changed(self : ClientCore, st : String, th : Int, read : Int, unread : Int) -> Unit {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let found = match self.chat_open_sync.slots.get(cos_slot_key(canon, th)) {
+    Some(s) => Some(s)
+    None => self.chat_open_sync.slots.get(cos_slot_key(st, th))
+  }
+  if found is Some(slot) && slot.view_rendered && read >= slot.view_thread_read {
+    slot.view_thread_read = read
+    slot.focus_unread = Some(unread)
+  }
+}
+
+pub enum FocusViewStep {
+  Unchanged
+  Patched(base_codec::Json)
+  Rebuild
+}
+
+pub fn ClientCore::focus_may_patch(self : ClientCore, station : String, thread : Option[Int]) -> Bool {
+  match thread {
+    Some(th) => match self.chat_open_sync.slots.get(cos_slot_key(station, th)) {
+      Some(slot) => slot.focus_patchable
+      None => false
+    }
+    None => true
+  }
+}
+
+// Keep the original array and its rows when the last visit left no marks.
+fn without_visit_flags(view : base_codec::Json, field : String, flag : String) -> base_codec::Json {
+  let rows = present::cj_arr(view, field)
+  for row in rows {
+    if j_bool(row, flag) {
+      let next : Array[base_codec::Json] = []
+      for item in rows {
+        next.push(if j_bool(item, flag) { present::cj_without(item, flag) } else { item })
+      }
+      return present::cj_with(view, field, base_codec::json_arr(next))
+    }
+  }
+  view
+}
+
+/// Only the sole current reader with no queued database change can supply the previous page.
+pub fn ClientCore::apply_focus_view(
+  self : ClientCore,
+  target : (String, Option[Int], Option[String]),
+  topic : protocol::Topic,
+  value : base_codec::Json,
+  now_ms : Int64 = -1L,
+) -> FocusViewStep {
+  if self.reuse_focus_view(target, topic, value) {
+    if target.1 is Some(t) && self.chat_open_sync.slots.get(cos_slot_key(target.0, t)) is Some(prev) {
+      prev.focus_patchable = false
+    }
+    return FocusViewStep::Unchanged
+  }
+  let (st, thread, key) = target
+  let th = match thread { Some(t) => t; None => return FocusViewStep::Rebuild }
+  if topic_text(topic, "station") != st || !st.contains("/") || topic_text(topic, "key") != "" ||
+  j_bool(value, "threadMoved") { return FocusViewStep::Rebuild }
+  let session = topic_text(topic, "session")
+  if session == "" {
+    match topic.param("thread") {
+      Some(base_codec::Json::Num(n, _)) if n.to_int() == th => ()
+      _ => return FocusViewStep::Rebuild
+    }
+  } else {
+    match topic.param("thread") {
+      None | Some(base_codec::Json::Null) => ()
+      _ => return FocusViewStep::Rebuild
+    }
+    if key.is_some() && key != Some(session) { return FocusViewStep::Rebuild }
+    if key.is_none() && self.focus_target_thread((st, None, Some(session))) != Some(th) { return FocusViewStep::Rebuild }
+  }
+  let slot = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) => s
+    None => return FocusViewStep::Rebuild
+  }
+  if !slot.focus_patchable || !slot.view_rendered || slot.view_had_future_unread || slot.live_seqs.length() > 0 ||
+  slot.pending_after || slot.pending_range.is_some() || slot.range_in_flight.is_some() || slot.after_in_flight.is_some() { return FocusViewStep::Rebuild }
+  for agent in slot.view_agents {
+    if self.focus_making(st, agent.key) { return FocusViewStep::Rebuild }
+  }
+  // The slot can outlive a reader or have been drawn through another window.
+  // Check the outgoing value too, before reusing its visit.
+  let (newest, short, tail) = chat_view_shown_newest_and_short(value)
+  if newest != slot.view_shown_newest || short != slot.view_short || tail != slot.view_tail { return FocusViewStep::Rebuild }
+  let shown_agents = present::cj_arr(value, "agents")
+  if shown_agents.length() != slot.view_agents.length() { return FocusViewStep::Rebuild }
+  for i in 0..<shown_agents.length() {
+    let agent = shown_agents[i]
+    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
+    if present::cj_string(session, "key") != Some(slot.view_agents[i].key) ||
+    present::cj_string(agent, "status") != Some(slot.view_agents[i].status) { return FocusViewStep::Rebuild }
+  }
+  let thread_view = base_codec::json_get(value, "thread").unwrap_or(base_codec::Json::Null)
+  if proto_int(thread_view, "id") != Some(th) { return FocusViewStep::Rebuild }
+  // ThreadShown normally omits read. Only the full projection holds the cursor in that case.
+  match base_codec::json_get(thread_view, "read") {
+    None => ()
+    Some(base_codec::Json::Num(n, _)) if n == slot.view_thread_read.to_double() => ()
+    _ => return FocusViewStep::Rebuild
+  }
+  if slot.visit_started && slot.visit_visible && slot.visit_again && slot.visit_top > slot.view_shown_newest {
+    return FocusViewStep::Rebuild
+  }
+  let attend_sess = if key.is_some() || session == "" { key } else { Some(session) }
+  if attend_sess is Some(k) && self.focus_making(st, k) { return FocusViewStep::Rebuild }
+  let updated = match slot.focus_unread {
+    Some(n) if proto_int(thread_view, "unread") != Some(n) =>
+    present::cj_with(value, "thread", present::cj_with(thread_view, "unread", base_codec::json_int(n)))
+    _ => value
+  }
+  let messages = without_visit_flags(updated, "messages", "said")
+  let agents = without_visit_flags(messages, "agents", "started")
+  let base = if base_codec::json_get(agents, "unreadLine").is_some() { present::cj_without(agents, "unreadLine") } else { agents }
+  let next = self.attend_chat_view(st, th, attend_sess, base, known_read=slot.view_thread_read, now_ms=now_ms, preserve_agents=true)
+  if protocol::json_equal(value, next) { FocusViewStep::Unchanged } else { FocusViewStep::Patched(next) }
 }

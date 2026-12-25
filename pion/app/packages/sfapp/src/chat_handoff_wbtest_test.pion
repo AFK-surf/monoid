@@ -70,6 +70,21 @@ test "a chat whose station is away offers 在其他 station 接着做; Maple pic
   if !(t.find("切换 Station") is Option::None) { panic("assertion failed at chat_handoff_wbtest.mbt:62: expected true") }
 }
 
+test "a station with no account to go on with the chat is faint with why before it is picked; one the core cannot say of is offered" {
+  let why = "额度已用完：恢复后可选"
+  for held in [true, false] {
+    let calls : Array[Made] = []
+    let t = handoff_tester(calls, "chat-handoff")
+    settings::fixture_move_light(if held { why } else { "" })
+    t.click(.MenuItem, label="在其他 station 接着做")
+    t.run_for(ui::move_most_ms)
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+    if t.find("选择接着做的 station") is None || (t.find(why) is Some(_)) != held { panic("held=\{held}: " + words) }
+    if t.get(.MenuItem, label="Maple").disabled != held { panic("Maple faint=\{!held}: " + words) }
+    settings::fixture_move_light("")
+  }
+}
+
 ///|
 test "a refused 接着做 says the station's words in its dialog; asked again, the same key goes" {
   let calls : Array[Made] = []
@@ -101,7 +116,7 @@ test "a chat whose station answers offers no 在其他 station 接着做" {
 test "offline chat handoff button fits inside its card on iPhone Duo and narrow 1.3x phones across locales and looks" {
   for comma in [false, true] {
     for lang in ["en", "ko", "zh", "zh-TW", "ja"] {
-      let env = if comma { [("MBUI_LOCALE", lang), ("MBUI_LOOK", "comma")] } else { [("MBUI_LOCALE", lang)] }
+      let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
       // iPhone Duo upright with right system bars (466 x 678, bars.right = 84)
       let src = sffixture::fixture("chat-handoff")
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
@@ -129,7 +144,7 @@ test "offline chat handoff button fits inside its card on iPhone Duo and narrow 
     for win in [(320.0, 568.0), (360.0, 740.0)] {
       let (w, h) = win
       for lang in ["en", "ko", "zh", "zh-TW", "ja"] {
-        let env = if comma { [("MBUI_LOCALE", lang), ("MBUI_LOOK", "comma")] } else { [("MBUI_LOCALE", lang)] }
+        let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
         let src = sffixture::fixture("chat-handoff")
         let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
           new_run()

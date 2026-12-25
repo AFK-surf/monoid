@@ -1,0 +1,187 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+// What a Telegram post asks of the Bot API (`telegram_post`, `telegram_send_media.pion`), seen at a loopback stand-in that
+// answers each request in turn with what the case scripts (`STILLFAIL_TELEGRAM_API_URL`): an album with its caption, shown
+// above it and answering the message; the caption as plain words where Telegram cannot read its markup; the supergroup a group
+// became, once, for an album, a photo, a document and the text; the photos of a refused album one by one with the plain words
+// kept; a chat that is gone not tried again photo by photo. Mirrors `station/test/telegram.test.ts`'s send cases.
+
+let TG_LOOP_SEP : String = "\u{1}|\u{1}"
+
+fn tg_loop_words() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+}
+
+fn tg_loop_reply(status : Int, body : String) -> String {
+  let word = if status == 200 { "OK" } else { "Bad Request" }
+  "HTTP/1.1 " + status.to_string() + " " + word + "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\n\r\n" + body
+}
+
+fn tg_loop_ok(result : String) -> String {
+  tg_loop_reply(200, "{\"ok\":true,\"result\":" + result + "}")
+}
+
+fn tg_loop_refused(description : String, params : String) -> String {
+  tg_loop_reply(400, "{\"ok\":false,\"error_code\":400,\"description\":\"" + description + "\"" + (if params == "" { "" } else { ",\"parameters\":" + params }) + "}")
+}
+
+fn tg_loop_moved(to : String) -> String {
+  tg_loop_refused("Bad Request: group chat was upgraded to a supergroup chat", "{\"migrate_to_chat_id\":" + to + "}")
+}
+
+fn tg_loop_length(head : String) -> Int {
+  for line in head.split("\r\n") {
+    let l = station_common::ascii_lower(line)
+    if l.starts_with("content-length:") {
+      return base_codec::parse_int64_str(l.slice(15, l.length()).trim()).unwrap_or(0L).to_int()
+    }
+  }
+  0
+}
+
+/// One request as the stand-in read it: its head and body in one text ("" for a sentinel connection, which ends it).
+fn tg_loop_read(w : World, fd : Int) -> String {
+  let mut acc = tg_send_stop_read_head(w, fd)
+  if !acc.contains("POST ") { return "" }
+  let cut = acc.index_of("\r\n\r\n") + 4
+  let want = tg_loop_length(acc) + cut
+  while acc.to_bytes().length() < want {
+    let more = tcp_read(w, fd, 65536)
+    if more == "" { break }
+    acc = acc + more
+  }
+  acc
+}
+
+/// A post to `channel` of `message` with `names` (the files made on disk), the stand-in answering `replies` in order.
+/// Gives the post's answer and the requests it made.
+fn tg_loop_post(w : World, replies : Array[String], channel : String, message : String, names : Array[String]) -> Result[(Result[String, String], Array[String]), String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let dir = station_sys::tmpdir() + "/tg_loop_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  if !fs_mkdir_p(w, dir) { return Err("mkdir " + dir) }
+  let files : Array[host_connects::TgOutFile] = []
+  for n in names {
+    if !station_sys::write_file_atomic(dir + "/" + n, "data".to_bytes()) { return Err("write " + n) }
+    files.push(host_connects::TgOutFile::{ path: dir + "/" + n, name: n })
+  }
+  let script = station_common::join_strings(replies, TG_LOOP_SEP)
+  let seen : Channel[String] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let mut answer : Result[String, String] = Err("no answer")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let requests : Array[String] = []
+      for r in script.split(TG_LOOP_SEP) {
+        let client = tcp_accept(w, listener)
+        if client < 0 { break }
+        let request = tg_loop_read(w, client)
+        if request == "" {
+          tcp_close(w, client)
+          break
+        }
+        requests.push(request)
+        // (the real Bot API refuses an album whose items disagree on where the caption goes)
+        let reply = if tg_loop_method(request) == "sendMediaGroup" && !tg_loop_album_agrees(request) {
+          tg_loop_refused("Bad Request: parameter show_caption_above_media must be the same for all messages", "")
+        } else {
+          r
+        }
+        let _ = tcp_write(w, client, reply)
+        tcp_close(w, client)
+      }
+      let _ = seen.send(station_common::join_strings(requests, TG_LOOP_SEP))
+    })
+    answer = host_connects::telegram_post(w, stop, tg_loop_words(), "1:x", channel, channel, Some("42"), message, None, files)
+    // (a sentinel ends the stand-in's wait for a request that never came)
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  let said = seen.recv().unwrap_or("")
+  let requests : Array[String] = if said == "" { [] } else { said.split(TG_LOOP_SEP) }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  Ok((answer, requests))
+}
+
+fn tg_loop_has(r : String, part : String) -> Bool {
+  r.contains(part)
+}
+
+/// A form field's value in a request: `name="chat_id"` then a blank line, up to the CRLF after.
+fn tg_loop_field(r : String, name : String) -> String {
+  let marker = "name=\"" + name + "\"\r\n\r\n"
+  let at = r.index_of(marker)
+  if at < 0 { return "" }
+  let rest = r.slice(at + marker.length(), r.length())
+  let end = rest.index_of("\r\n")
+  rest.slice(0, if end < 0 { rest.length() } else { end })
+}
+
+/// Whether an album request's items all say, or none says, `show_caption_above_media`.
+fn tg_loop_album_agrees(request : String) -> Bool {
+  let media = tg_loop_field(request, "media")
+  let photos = media.split("attach://photo").length() - 1
+  let flagged = media.split("\"show_caption_above_media\":true").length() - 1
+  flagged == 0 || flagged == photos
+}
+
+fn tg_loop_expect(ok : Bool, what : String) -> Result[Unit, String] {
+  if ok { Ok(()) } else { Err(what) }
+}
+
+fn tg_loop_method(r : String) -> String {
+  let at = r.index_of("/bot1:x/")
+  let rest = r.slice((if at < 0 { 0 } else { at }) + 8, r.length())
+  let end = rest.index_of(" ")
+  rest.slice(0, if end < 0 { rest.length() } else { end })
+}
+
+fn test_telegram_send_loopback_e2e(w : World) -> Result[Unit, String] {
+  let album_ok = tg_loop_ok("[{\"message_id\":70},{\"message_id\":71}]")
+  let one = fn(id : Int) -> String { tg_loop_ok("{\"message_id\":" + id.to_string() + "}") }
+  // an album with its caption: shown above, as MarkdownV2, answering the message; then the document
+  let (a1, r1) = tg_loop_post(w, [album_ok, one(72)], "tg_-42", "Look.", ["a.png", "b.png", "c.txt"])?
+  tg_loop_expect(a1 is Ok("70") && r1.length() == 2, "album: answer and two requests")?
+  tg_loop_expect(tg_loop_method(r1[0]) == "sendMediaGroup" && tg_loop_method(r1[1]) == "sendDocument", "album then document")?
+  tg_loop_expect(tg_loop_has(r1[0], "\"caption\":\"Look\\\\.\"") && tg_loop_has(r1[0], "\"parse_mode\":\"MarkdownV2\"") && tg_loop_has(r1[0], "\"show_caption_above_media\":true"), "album caption as MarkdownV2, shown above")?
+  tg_loop_expect(tg_loop_field(r1[0], "reply_parameters") == "{\"message_id\":42,\"allow_sending_without_reply\":true}", "the caption answers the message")?
+  tg_loop_expect(tg_loop_has(r1[0], "name=\"photo0\"") && tg_loop_has(r1[0], "name=\"photo1\"") && tg_loop_has(r1[0], "attach://photo1"), "photos attached as the media names them")?
+  // a caption Telegram cannot read goes again as plain words
+  let (a2, r2) = tg_loop_post(w, [tg_loop_refused("Bad Request: can't parse entities: x", ""), album_ok], "tg_5", "a_b.", ["a.png", "b.png"])?
+  tg_loop_expect(a2 is Ok("70") && r2.length() == 2, "plain retry: answer and two requests")?
+  tg_loop_expect(tg_loop_has(r2[1], "\"caption\":\"a_b.\"") && !tg_loop_has(r2[1], "parse_mode"), "plain words, no markup")?
+  // a group that became a supergroup: the album goes there, the document after it too
+  let (a3, r3) = tg_loop_post(w, [tg_loop_moved("-1009"), album_ok, one(72)], "tg_-42", "Look.", ["a.png", "b.png", "c.txt"])?
+  tg_loop_expect(a3 is Ok("70") && r3.length() == 3, "migrate: answer and three requests")?
+  tg_loop_expect(tg_loop_field(r3[0], "chat_id") == "-42" && tg_loop_field(r3[1], "chat_id") == "-1009" && tg_loop_field(r3[2], "chat_id") == "-1009", "album and document follow the supergroup")?
+  // documents alone follow it too
+  let (a4, r4) = tg_loop_post(w, [tg_loop_moved("-1009"), one(80), one(81)], "tg_-42", "", ["a.txt", "b.txt"])?
+  tg_loop_expect(a4 is Ok("80") && r4.length() == 3, "documents: answer and three requests")?
+  tg_loop_expect(tg_loop_field(r4[1], "chat_id") == "-1009" && tg_loop_field(r4[2], "chat_id") == "-1009", "documents follow the supergroup")?
+  // a refused album goes photo by photo; a move in the middle is followed, once, by the photos after it
+  let (a5, r5) = tg_loop_post(w, [tg_loop_refused("Bad Request: PHOTO_INVALID_DIMENSIONS", ""), tg_loop_moved("-1009"), one(60), one(61), one(62)], "tg_-42", "Look.", ["a.png", "b.png", "c.txt"])?
+  tg_loop_expect(a5 is Ok("60") && r5.length() == 5, "fallback: answer and five requests")?
+  tg_loop_expect(tg_loop_method(r5[1]) == "sendPhoto" && tg_loop_has(r5[1], "name=\"caption\""), "the first photo carries the caption")?
+  tg_loop_expect(tg_loop_field(r5[2], "chat_id") == "-1009" && tg_loop_field(r5[3], "chat_id") == "-1009" && tg_loop_field(r5[4], "chat_id") == "-1009", "photos and document after the move go there")?
+  tg_loop_expect(!tg_loop_has(r5[3], "name=\"caption\""), "only the first photo has the caption")?
+  // plain words stay plain when the album is refused after that
+  let (a6, r6) = tg_loop_post(w, [tg_loop_refused("Bad Request: can't parse entities: x", ""), tg_loop_refused("Bad Request: PHOTO_INVALID_DIMENSIONS", ""), one(60), one(61)], "tg_5", "a_b.", ["a.png", "b.png"])?
+  tg_loop_expect(a6 is Ok("60") && r6.length() == 4, "plain fallback: answer and four requests")?
+  tg_loop_expect(tg_loop_field(r6[2], "caption") == "a_b." && !tg_loop_has(r6[2], "parse_mode"), "the first photo keeps the plain words")?
+  // a chat that is gone is no album's fault: its photos are not tried one by one
+  let (a7, r7) = tg_loop_post(w, [tg_loop_refused("Bad Request: chat not found", ""), one(60), one(61)], "tg_5", "Look.", ["a.png", "b.png"])?
+  tg_loop_expect(a7 is Err(_) && r7.length() == 1, "a chat that is gone: one request, an error")?
+  // a second move is refused: no back and forth
+  let (a8, r8) = tg_loop_post(w, [tg_loop_moved("-1009"), tg_loop_moved("-42"), one(1)], "tg_-42", "hi", [])?
+  tg_loop_expect(a8 is Err(_) && r8.length() == 2, "text: two requests, an error")?
+  Ok(())
+}

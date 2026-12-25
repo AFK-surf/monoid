@@ -1,0 +1,283 @@
+import "collections"
+import "motion"
+import "paint"
+import "sfpages"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The side panel of a chat in a window of its own (window_chat_node): the first window shows only that the chat is
+// there (sfbase's window_held_node), so what a press in the window opens beside the chat (an agent's history from its
+// 请求中 row or its mark over the composer, 任务, 文件, Agent 往来, …: side_toggle, side_tab_open) opens here, the
+// window's own, never in the first window's panel nor in the chat's tabs the core keeps. Its tabs are this window's
+// alone, gone as it closes. A window narrower than a page beside a chat has (side_both_least) has it slide over the
+// chat from its end as a drawer (sf's drawer_node: Escape, a press beside it, its close); a wider one has it beside the
+// chat, as the first window's panel is.
+
+///|
+/// Each chat window's panel: the chat it is beside (sfpages' chat_key) and its tabs, in order, and the one in front, by
+/// the window's id (0: a run of its own that is the chat's window, sfapp's lone_tree).
+// kept across runs: each entry let go as its window's chat is (window_side_node)
+// monoid-process-global: keyed by each chat window's id itself, each entry its own window's
+let window_sides : collections::OrderedMap[Int, (String, signals::Signal[(Array[String], String)])] = collections::ordered_map_new()
+
+///|
+/// The panel of the window of its own chat `r` is in, made with it (window_side_node), where what asks is in that
+/// window (a press there, at its cause: ui's current window): None where the chat is in none (its panel the first
+/// window's), or where another window asks (a file's window giving its tab back to the first's), in this run or a run
+/// of its own.
+fn window_side_for(r : sfbase::ChatRef) -> Option[(Int, signals::Signal[(Array[String], String)])] {
+  let here = ui::current_window_id()
+  let key = sfpages::chat_key(r)
+  let iter = collections::ordered_map_iter_lazy(window_sides)
+  while true {
+    match (iter.next)() {
+      Some((wid, (k, side))) => if k == key && wid == here { return Some((wid, side)) }
+      None => break
+    }
+  }
+  Option::None
+}
+
+///|
+/// Window `wid`'s panel changed: `tab` opened in front (there already, brought to the front), brought to the front,
+/// closed (the one before it in front, if it was), or all of them closed (`clear`).
+fn window_side_change(side : signals::Signal[(Array[String], String)], action : String, tab : Option[String]) -> Unit {
+  let (tabs, front) = side.untracked()
+  match (action, tab) {
+    ("open", Some(t)) | ("front", Some(t)) =>
+    if tabs.contains(t) {
+      side.set((tabs, t))
+    } else if action == "open" {
+      let next = tabs.copy()
+      next.push(t)
+      side.set((next, t))
+    }
+    ("close", Some(t)) => {
+      guard collections::arr_search(tabs, t) is Some(at) else { return }
+      let next = collections::arr_filter(tabs, fn(x) { x != t })
+      let f = if front != t {
+        front
+      } else if next.is_empty() {
+        ""
+      } else {
+        next[if at > 0 { at - 1 } else { 0 }]
+      }
+      side.set((next, f))
+    }
+    ("clear", _) => side.set(([], ""))
+    _ => ()
+  }
+}
+
+///|
+/// Tab `tab` beside chat `r` pressed (side_toggle) where the chat is in a window of its own: in front there already,
+/// closed; else opened in front, an agent's history once its transcript's place is answered (history_side_open), as the
+/// first window's panel opens it. Whether it was the window's (false: the chat is in none, its panel the first window's).
+fn window_side_toggle(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Bool {
+  guard window_side_for(r) is Some((_, side)) else { return false }
+  let (tabs, front) = side.untracked()
+  if tabs.contains(tab) && front == tab {
+    window_side_change(side, "close", Some(tab))
+  } else {
+    window_side_open_in(src, r, side, tab)
+  }
+  true
+}
+
+///|
+/// Tab `tab` beside chat `r` opened in front (side_tab_open) where the chat is in a window of its own: there, as
+/// window_side_toggle opens it. Whether it was the window's.
+fn window_side_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Bool {
+  guard window_side_for(r) is Some((_, side)) else { return false }
+  window_side_open_in(src, r, side, tab)
+  true
+}
+
+///|
+fn window_side_open_in(src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tab : String) -> Unit {
+  let open = fn() { window_side_change(side, "open", Some(tab)) }
+  if side_history_tab(tab) {
+    history_side_open(src, r, tab, open)
+  } else {
+    open()
+  }
+}
+
+///|
+/// Window `wid`'s panel closed, where it has one open (the window's Escape: the panel before the window). Whether it
+/// had one.
+pub fn window_side_close(wid : Int) -> Bool {
+  match collections::ordered_map_get_mapkey(window_sides, wid) {
+    Some((_, side)) if side.untracked().0.length() > 0 => {
+      window_side_change(side, "clear", Option::None)
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+/// Whether chat `r`'s detail asked now opens in its window of its own (sfapp's detail_where: there, whatever the first
+/// window's layout): asked in that window.
+pub fn chat_in_window_side(r : sfbase::ChatRef) -> Bool {
+  window_side_for(r) is Some(_)
+}
+
+///|
+/// How long the panel of a chat's window takes to come beside it or go.
+fn window_side_ms(w : Double) -> Double {
+  ui::move_ms(w)
+}
+
+///|
+/// Window `wid`'s panel for chat `r`, made with its chat in `p` (the window's row, after the chat's column `col`):
+/// beside the chat in a window as wide as a page beside a chat (side_both_least), its column opening as wide as the
+/// panel; else over the chat from its end, a drawer. Its bar its front tab's title and its close; under it the tab's
+/// body, the first window's panel's (side_tab_body_node).
+fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, wid : Int, tips : sf::TipLayer) -> Unit {
+  let side : signals::Signal[(Array[String], String)] = signals::signal(([], ""), same=fn(a, b) { a == b })
+  window_sides.set(wid, (sfpages::chat_key(r), side))
+  p.owns(fn() {
+    match collections::ordered_map_get_mapkey(window_sides, wid) {
+      Some((_, s)) if physical_equal(s, side) => window_sides.remove(wid)
+      _ => ()
+    }
+  })
+  |> ignore
+  let open = fn() { side.get().0.length() > 0 }
+  let close = fn() { window_side_change(side, "clear", Option::None) }
+  let pane = fn() { p.window_w() }
+  let narrow = fn() { pane() < side_both_least }
+  let whole = fn() { side_width(pane()) }
+  // (beside the chat: its column as wide as the panel as it opens, none as it closes)
+  let way = motion::NodeWay::new(0.0)
+  p.reacts(fn() { open() && !narrow() }, fn(beside) {
+    way.go_ms(p, if beside { 1.0 } else { 0.0 }, window_side_ms(signals::untracked(whole)), ease=.Out, loc="src/sfdesk/window_side.pion@stillfail")
+  })
+  |> ignore
+  p.box(fn(col) {
+    col
+    .shrink(.Is(0.0), loc="src/sfdesk/window_side.pion@stillfail")
+    .width(.By(fn() { Some(whole() * way.shown(col)) }), loc="src/sfdesk/window_side.pion@stillfail")
+    .clips(.Is(true), loc="src/sfdesk/window_side.pion@stillfail")
+    |> ignore
+    col.show(at_once=true, fn() { way.shown(col) > 0.0 || (open() && !narrow()) }, fn(q) {
+      q
+      .grow(.Is(1.0), loc="src/sfdesk/window_side.pion@stillfail")
+      .min_height(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
+      .width(.By(fn() { Some(whole()) }), loc="src/sfdesk/window_side.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/window_side.pion@stillfail")
+      |> ignore
+      window_side_panel_node(q, src, r, side, tips, fn() { 0.0 }, close)
+      // (its rule against the chat)
+      q.box(fn(rule) {
+        rule
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
+        // (in Comma's look a surface's hairline, RightSidebar's border-l-[0.5px])
+        .width(.Is(Some(sf::surface_edge_w())), loc="src/sfdesk/window_side.pion@stillfail")
+        .points(.Is(false))
+        .ground(.By(fn() { sf::theme().p.line }), loc="src/sfdesk/window_side.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/window_side.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/window_side.pion@stillfail")
+  }, loc="src/sfdesk/window_side.pion@stillfail")
+  |> ignore
+  // (over the chat from its end in a narrow window: a drawer, closed by Escape, a press beside it, its close)
+  let spec = sf::DrawerSpec::{ ..sf::DrawerSpec::default(), side: .Trailing, width: side_over_w }
+  sf::drawer_node(p, fn() { open() && narrow() }, fn() { sf::t("web-pages.chat.closePanel") }, close, fn(d) {
+    d.min_height(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail") |> ignore
+    // (where the drawer comes to the window's start, its bar's words past a Mac's three buttons: its left edge as
+    // drawer_node lays it out (as wide as it is asked, less the window's room after its inset each side, its inset
+    // from the window's end), less the room the bar and its title keep before its words, side_bar_look's and
+    // side_title_row's)
+    let keys_clear = fn() {
+      if ui::window_keys_left_now() {
+        let w = pane()
+        let dw = sf::dmin(spec.width, sf::dmax(0.0, w - 2.0 * spec.inset))
+        let left = w - spec.inset - dw
+        sf::dmax(0.0, 72.0 + bar_in - left - ui::Space::S2.px() - ui::Space::S4.px())
+      } else {
+        0.0
+      }
+    }
+    // (where the window's own keys stand at its top end (Windows, Linux), its bar keeps clear of them as the panel's
+    // does (side_bar_look's end), its close no longer in the drawer's corner: no room for it there)
+    let corner_room = if signals::untracked(ui::window_keys_own_now) { 0.0 } else { drawer_key_room() }
+    window_side_panel_node(d, src, r, side, tips, keys_clear, close, corner_room=corner_room)
+  }, spec=spec, loc="src/sfdesk/window_side.pion@stillfail")
+}
+
+///|
+/// The corner of a chat window's drawer (sf's drawer_node: the look's, Comma's card corner where that is the look).
+fn drawer_r() -> Double {
+  sf::look_corner(sf::pane_corner)
+}
+
+///|
+/// The corner of the drawer's close standing in its corner: round in the default look, Comma's control corner in its.
+fn drawer_key_r() -> Double {
+  sf::control_corner_for(fn() { sf::bar_key_side() / 2.0 })
+}
+
+///|
+/// How far in from a drawer's top and end its bar's close stands: as far as makes it, as it is cornered
+/// (drawer_key_r), concentric with the drawer's corner (drawer_r), as a bar's key in the tape's panel's corner is.
+fn drawer_key_room() -> Double {
+  sf::dmax(0.0, drawer_r() - drawer_key_r())
+}
+
+///|
+/// A chat window's panel in `q`: its bar (the tab in front's title, its close; `keys_clear` before the title, past a
+/// Mac's three buttons where it comes under them; `corner_room` its close's room from a drawer's corner) over the tab
+/// in front's body.
+fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tips : sf::TipLayer, keys_clear : () -> Double, close : () -> Unit, corner_room? : Double) -> Unit {
+  let corner_room = corner_room.unwrap_or(0.0)
+  let view = fn() { sfbase::chat_view_now(src, r) }
+  let front = fn() { side.get().1 }
+  q.box(fn(bar) {
+    sf::style_node(bar, fn() { side_bar_look_node(false) }, loc="src/sfdesk/window_side.pion@stillfail")
+    bar.shrink(.Is(0.0), loc="src/sfdesk/window_side.pion@stillfail").moves_window(.By(ui::window_inset_now)) |> ignore
+    // (in a drawer's round corner: its close as far in from its top and its end as keeps it concentric with it)
+    if corner_room > 0.0 {
+      let down = corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
+      bar.margin(.Is((0.0, down, corner_room - side_bar_end, 0.0)), loc="src/sfdesk/window_side.pion@stillfail") |> ignore
+    }
+    bar.box(fn(t) {
+      t
+      .grow(.Is(1.0), loc="src/sfdesk/window_side.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
+      .margin(.By(fn() { (keys_clear(), 0.0, 0.0, 0.0) }), loc="src/sfdesk/window_side.pion@stillfail")
+      |> ignore
+      side_title_node(t, src, r, view, front)
+    }, loc="src/sfdesk/window_side.pion@stillfail")
+    |> ignore
+    bar.box(fn(e) {
+      e.shrink(.Is(0.0), loc="src/sfdesk/window_side.pion@stillfail") |> ignore
+      // (in a drawer's corner, its corner the drawer's followed in so far: round, as the room was worked out for)
+      let linked = fn() -> Option[paint::CornerOf] {
+        if corner_room > 0.0 {
+          if sf::comma_look_now() { Some(.Own(sf::comma_menu_row_corner)) } else { Some(.Follow(.Own(drawer_r()), corner_room, drawer_key_r())) }
+        } else {
+          Option::None
+        }
+      }
+      sf::icon_button_node(e, "close", fn() { sf::t("web-pages.chat.closePanel") }, close, tips=tips, size=sf::bar_key_side(), linked=linked, loc="src/sfdesk/window_side.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/window_side.pion@stillfail")
+    |> ignore
+  }, loc="src/sfdesk/window_side.pion@stillfail")
+  |> ignore
+  q.pick(at_once=true, front, fn(b, agent) {
+    b
+    .grow(.Is(1.0), loc="src/sfdesk/window_side.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/window_side.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
+    |> ignore
+    let (b_src, _) = src.owned_by_parkable(b, auto_park=true)
+    side_tab_body_node(b, src, b_src, r, agent, tips, fn() { side.get().0 }, fn() { true }, fn(n) { side_width(n.window_w()) })
+  }, loc="src/sfdesk/window_side.pion@stillfail")
+}

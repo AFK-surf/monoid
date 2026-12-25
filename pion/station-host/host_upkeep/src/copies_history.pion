@@ -92,45 +92,68 @@ pub fn CopyHistory::record(self : CopyHistory, ws : String, at : Int64, kind : S
     ("reason",if reason == "" { base_codec::json_null() } else { base_codec::json_str(reason) }),
     ("error",match error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
   ])
-  let lists = self.lists.lock()
-  let list : Array[base_codec::Json] = []
-  match lists.get(ws) { Some(l) => { for t in l { match base_codec::json_parse(t) { Ok(j) => list.push(j); Err(_) => () } } }; None => () }
-  let next : Array[base_codec::Json] = []
-  // (a sync that went well after one that went well to the same place takes its place: a place brought level at every
-  // pass filled the history in minutes)
-  let first_same = fn() -> Int {
-    for i in 0..<list.length() { if str_at(list[i],"kind") == "sync" && str_at(list[i],"target") == target { return i } }
-    -1
-  }
-  let same = if kind == "sync" && ok { first_same() } else { -1 }
-  // (newest first: the new one before every record of its time or older, as Node's `unshift` then stable sort)
-  let mut placed = false
-  for i in 0..<list.length() {
-    if i == same && str_at(list[i],"status") == "ok" { continue }
-    if !placed && num_at(list[i],"at") <= at.to_double() { next.push(rec); placed = true }
-    next.push(list[i])
-  }
-  if !placed { next.push(rec) }
-  let kept : Array[String] = []
-  for i in 0..<next.length() { if i < HISTORY_MAX { kept.push(base_codec::json_stringify(next[i])) } }
-  lists.set(ws,kept)
-  let workspaces : Array[(String,base_codec::Json)] = []
-  for k in lists.keys() {
-    let xs : Array[base_codec::Json] = []
-    for t in lists[k] { match base_codec::json_parse(t) { Ok(j) => xs.push(j); Err(_) => () } }
-    workspaces.push((k,base_codec::json_arr(xs)))
-  }
-  let payload = base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("workspaces",base_codec::json_obj(workspaces))]))
-  let _ = station_sys::mkdir_p(self.data + "/replica")
-  let saved = station_sys::write_file_atomic(history_file(self.data),payload.to_bytes())
-  self.lists.unlock()
-  saved
+  self.lists.with_lock(fn(lists) {
+    let list : Array[base_codec::Json] = []
+    match lists.get(ws) { Some(l) => { for t in l { match base_codec::json_parse(t) { Ok(j) => list.push(j); Err(_) => () } } }; None => () }
+    let next : Array[base_codec::Json] = []
+    // (a sync that went well after one that went well to the same place takes its place: a place brought level at every
+    // pass filled the history in minutes)
+    let mut same = -1
+    if kind == "sync" && ok {
+      for i in 0..<list.length() { if same < 0 && str_at(list[i],"kind") == "sync" && str_at(list[i],"target") == target { same = i } }
+    }
+    // (newest first: the new one before every record of its time or older, as Node's `unshift` then stable sort)
+    let mut placed = false
+    for i in 0..<list.length() {
+      if i == same && str_at(list[i],"status") == "ok" { continue }
+      if !placed && num_at(list[i],"at") <= at.to_double() { next.push(rec); placed = true }
+      next.push(list[i])
+    }
+    if !placed { next.push(rec) }
+    let kept : Array[String] = []
+    for i in 0..<next.length() { if i < HISTORY_MAX { kept.push(base_codec::json_stringify(next[i])) } }
+    lists.set(ws,kept)
+    let workspaces : Array[(String,base_codec::Json)] = []
+    for k in lists.keys() {
+      let xs : Array[base_codec::Json] = []
+      for t in lists[k] { match base_codec::json_parse(t) { Ok(j) => xs.push(j); Err(_) => () } }
+      workspaces.push((k,base_codec::json_arr(xs)))
+    }
+    let payload = base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("workspaces",base_codec::json_obj(workspaces))]))
+    let _ = station_sys::mkdir_p(self.data + "/replica")
+    station_sys::write_file_atomic(history_file(self.data),payload.to_bytes())
+  })
 }
 
-// What the last restore came to, as a record (copies.ts `#restoredRecord`): `name` what the settings call a station or
-// an S3 target by its id.
-fn CopyHistory::restored_record(self : CopyHistory, name : (Bool,String) -> String) -> Option[base_codec::Json] {
-  let o = match base_codec::json_parse(self.restored) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+// What the last restore came to (restore.ts `Outcome`), for the workspace it was of alone (copies.ts `#restoredIn`).
+fn CopyHistory::restored_in(self : CopyHistory, w : World, ws : String) -> Option[base_codec::Json] {
+  if self.restored == "" { return None }
+  let fs = match base_codec::json_parse(self.restored) { Ok(Obj(fs)) => fs; _ => return None }
+  if ws == "" || restored_ws(w, self.data, base_codec::json_obj(fs)) != ws { return None }
+  // (where the Live copy lies is this station's to know)
+  let told : Array[(String,base_codec::Json)] = []
+  for kv in fs { if kv.0 != "liveSource" { told.push(kv) } }
+  Some(base_codec::json_obj(told))
+}
+
+// Whose restore `o` was (restore.ts `restoredWs`): the workspace it says, else what its source leaves no doubt of (the
+// Live copy's own, or that of a target one workspace alone reads), else the home one. "": no one's known.
+fn restored_ws(w : World, data : String, o : base_codec::Json) -> String {
+  let said = str_at(o,"workspace")
+  if said != "" { return said }
+  let live = match base_codec::json_get(o,"liveSource") { Some(s) => str_at(s,"workspace"); None => "" }
+  if live != "" { return live }
+  let from = str_at(o,"from")
+  if from.starts_with("s3:") {
+    let id = from.slice(3,from.length())
+    for t in backup_config(w,data).s3 { if t.id == id && !t.legacy && t.ws != "" { return t.ws } }
+  }
+  cloud_home_ws(w,data).unwrap_or("")
+}
+
+// A restore's outcome as a record (copies.ts `#restoredRecord`): `name` what the settings call a station or an S3 target
+// by its id.
+fn restored_record(o : base_codec::Json, name : (Bool,String) -> String) -> base_codec::Json {
   let from = str_at(o,"from")
   let is_s3 = from.starts_with("s3:")
   let target = if is_s3 { from.slice(3,from.length()) } else { from }
@@ -139,7 +162,7 @@ fn CopyHistory::restored_record(self : CopyHistory, name : (Bool,String) -> Stri
   let error = match base_codec::json_get(o,"error") { Some(Str(e)) => base_codec::json_str(e); _ => base_codec::json_null() }
   let rows = match base_codec::json_get(o,"rows") { Some(r) => r; None => base_codec::json_null() }
   let at = num_at(o,"at")
-  Some(base_codec::json_obj([
+  base_codec::json_obj([
     ("id",base_codec::json_str("restore-" + at.to_int64().to_string())),("at",base_codec::json_get(o,"at").unwrap_or(base_codec::json_int(0))),
     ("kind",base_codec::json_str("restore")),("targetKind",base_codec::json_str(if is_s3 { "s3" } else { "station" })),
     ("target",base_codec::json_str(target)),("targetName",base_codec::json_str(target_name)),
@@ -148,18 +171,19 @@ fn CopyHistory::restored_record(self : CopyHistory, name : (Bool,String) -> Stri
     ("messages",match base_codec::json_get(rows,"entries") { Some(Num(d,r)) => base_codec::Json::Num(d,r); _ => base_codec::json_int(0) }),
     ("batches",base_codec::json_int(0)),("bytes",base_codec::json_int(0)),
     ("reason",if reason == "" { base_codec::json_null() } else { base_codec::json_str(reason) }),("error",error),
-  ]))
+  ])
 }
 
 // Workspace `ws`'s last `limit` records (1 to HISTORY_MAX, 30 when not a number), newest first (copies.ts `history`).
-pub fn CopyHistory::list(self : CopyHistory, ws : String, limit : Int, name : (Bool,String) -> String) -> base_codec::Json {
+pub fn CopyHistory::list(self : CopyHistory, w : World, ws : String, limit : Int, name : (Bool,String) -> String) -> base_codec::Json {
   let n = if limit < 1 { 1 } else if limit > HISTORY_MAX { HISTORY_MAX } else { limit }
-  let lists = self.lists.lock()
   let out : Array[base_codec::Json] = []
-  match lists.get(ws) { Some(l) => { for t in l { match base_codec::json_parse(t) { Ok(j) => out.push(j); Err(_) => () } } }; None => () }
-  self.lists.unlock()
-  match self.restored_record(name) {
-    Some(r) => {
+  self.lists.with_lock(fn(lists) {
+    match lists.get(ws) { Some(l) => { for t in l { match base_codec::json_parse(t) { Ok(j) => out.push(j); Err(_) => () } } }; None => () }
+  })
+  match self.restored_in(w,ws) {
+    Some(o) => {
+      let r = restored_record(o,name)
       let at = num_at(r,"at")
       let mut has = false
       for x in out { if str_at(x,"kind") == "restore" && num_at(x,"at") == at { has = true } }
@@ -183,18 +207,34 @@ pub fn CopyHistory::list(self : CopyHistory, ws : String, limit : Int, name : (B
   base_codec::json_arr(shown)
 }
 
-// What `ws` calls station `id` (`<data>/mesh/cloud.json`), its id's first `short` where none (copies.ts `#peerName`:
-// 8; handover.ts `#show`: 12).
-pub fn peer_name_in(w : World, data : String, ws : String, id : String, short : Int = 8) -> String {
-  let text = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return id.slice(0,if id.length() < short { id.length() } else { short }) }
-  let peers : Array[base_codec::Json] = []
+// What `ws` calls each of its other stations, by id, from one read of `<data>/mesh/cloud.json`: a station told more than
+// once keeps its first name, one with none is left out.
+fn peer_names_in(w : World, data : String, ws : String) -> Map[String, String] {
+  let names : Map[String, String] = Map::new()
+  let text = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(t) => t; Err(_) => return names }
+  let add = fn(peers : Array[base_codec::Json]) -> Unit {
+    for p in peers {
+      let (id, name) = (str_at(p,"id"), str_at(p,"name"))
+      if name != "" && !names.contains(id) { names.set(id, name) }
+    }
+  }
   match station_cloud::parse_cloud_state(text) {
     Ok(st) => {
-      if st.workspace == ws { match base_codec::json_parse(text) { Ok(j) => match base_codec::json_get(j,"peers") { Some(Arr(ps)) => { for p in ps { peers.push(p) } }; _ => () }; Err(_) => () } }
-      for j in st.joined { if j.workspace == ws { for p in j.peers { peers.push(p) } } }
+      if st.workspace == ws { match base_codec::json_parse(text) { Ok(j) => match base_codec::json_get(j,"peers") { Some(Arr(ps)) => add(ps); _ => () }; Err(_) => () } }
+      for j in st.joined { if j.workspace == ws { add(j.peers) } }
     }
     Err(_) => ()
   }
-  for p in peers { if str_at(p,"id") == id && str_at(p,"name") != "" { return str_at(p,"name") } }
-  id.slice(0,if id.length() < short { id.length() } else { short })
+  names
+}
+
+// A station's name among `names`, its id's first `short` where none.
+fn peer_name_of(names : Map[String, String], id : String, short : Int = 8) -> String {
+  names.get(id).unwrap_or(id.slice(0,if id.length() < short { id.length() } else { short }))
+}
+
+// What `ws` calls station `id` (`<data>/mesh/cloud.json`), its id's first `short` where none (copies.ts `#peerName`:
+// 8; handover.ts `#show`: 12). It reads the file: for several stations, `peer_names_in` once.
+pub fn peer_name_in(w : World, data : String, ws : String, id : String, short : Int = 8) -> String {
+  peer_name_of(peer_names_in(w, data, ws), id, short=short)
 }

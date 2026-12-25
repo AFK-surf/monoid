@@ -1,0 +1,1151 @@
+// The usage groups of whole past days (`usage_groups`), kept for the process by the store's file, whose they are
+// (every workspace, one with the home one's, or one alone) and the offset they were read at, and filled as asked: a
+// day read is kept with what it gave (`[]` too), so a later ask of the same days reads only what is past them and one
+// of more reads only the days not read yet. What is past the day of the newest quarter of `usage_15m` (today, as calls
+// come) and what is before a read's first whole day are always read; a read of more days than are kept begins at the
+// day of the oldest quarter the viewer sees. Non-monotonic writes in this process change the generation and
+// invalidate the entry. For calls added or grown, check the aggregate first, then only if it changed compare
+// calls and tokens per past day and per completed quarter today. New sessions can change which scope sees a day even at equal totals.
+// As with the aggregate, external edits that preserve those totals within a day or quarter are not detectable. Nothing is kept or
+// read from here where `sql_db::Db::usage_15m_cache_gens` says none: within a transaction but a read snapshot with
+// nothing written, of a store with no file of its own, or while a commit that may change past days is under way.
+import "base_codec"
+import "readops_core"
+import "sql_db"
+
+let USAGE_KEPT_MAX_ENTRIES : Int = 16
+
+let USAGE_KEPT_MAX_DAYS : Int = 366
+
+/// The most past days' groups one entry keeps: past it, its newest days alone, never none.
+let USAGE_KEPT_MAX_ROWS : Int = 65536
+
+let USAGE_KEPT_MAX_TODAY_ROWS : Int = 8192
+
+/// The most groups every entry keeps together (past days' and today's): past it, the oldest entries but the one put are
+/// let go of. One entry's most (`USAGE_KEPT_MAX_ROWS` + `USAGE_KEPT_MAX_TODAY_ROWS`) is within it.
+let USAGE_KEPT_MAX_TOTAL_ROWS : Int = 131072
+
+/// `USAGE_KEPT_MAX_ROWS` and `USAGE_KEPT_MAX_TODAY_ROWS` as tests set them (0: those).
+let USAGE_KEPT_ROWS_SET : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_TODAY_ROWS_SET : AtomicInt = AtomicInt::new(0)
+
+/// 9999-12-31, the last day SQLite's `strftime` dates: no day from it on is kept.
+let USAGE_KEPT_LAST_DAY : Int64 = 2932896L
+
+/// A group of a past day as kept.
+struct KeptGroup {
+  day : String
+  session : String
+  thread : Int64
+  person : String
+  profile : String
+  runtime : String
+  model : String
+  fast : Bool
+  calls : Int64
+  input : Int64
+  cache_read : Int64
+  cache_write : Int64
+  cache_write_long : Int64
+  output : Int64
+}
+
+/// Today's usage split into completed quarters `[day_q0 .. done_q)` and the newest quarter `cur_q`. `done_groups` are
+/// always the whole of their quarters; `cur_groups` are the whole of `cur_q` only while `cur_valid` (an ask ending
+/// within it, as one up to now does, keeps none of it: `[]`, never what that ask read up to its end).
+struct KeptToday {
+  day : Int64
+  done_q : Int64
+  done_calls : Int64
+  done_tokens : Int64
+  done_groups : Array[KeptGroup]
+  done_slots : Array[KeptGroupSlot]
+  done_ids : Map[String, Int]
+  done_quarters : Map[Int64, QuarterRows]
+  done_sigs : Map[Int64, (Int64, Int64)]
+  done_quarter_rows : Int
+  cur_q : Int64
+  cur_calls : Int64
+  cur_tokens : Int64
+  cur_valid : Bool
+  cur_groups : Array[KeptGroup]
+}
+
+/// What says the past days are as they were: the quarter today begins with, the calls and tokens of every quarter
+/// before it, and `usage_15m_meta`'s `since`.
+struct HistSig {
+  tail_q0 : Int64
+  calls : Int64
+  tokens : Int64
+  since : Option[Int64]
+}
+
+/// Past signature and today's completed/current/previous-completed quarter totals from one query.
+struct TodaySigs {
+  past : HistSig
+  done_calls : Int64
+  done_tokens : Int64
+  cur_calls : Int64
+  cur_tokens : Int64
+  prev_done_calls : Int64
+  prev_done_tokens : Int64
+}
+
+enum SessionsCheck {
+  AllStand
+  Touched(Map[Int64, Bool], Map[Int64, Bool], Bool)
+  Overflow
+}
+
+struct UsageKept {
+  gen : Int
+  /// The sessions made's generation it was kept or last checked at (`sql_db::usage_15m_sess_gen`).
+  sess_gen : Int
+  sig : HistSig
+  /// By local day read, its groups in `usage_order` (`[]`: none).
+  days : Map[Int64, Array[KeptGroup]]
+  /// Calls and tokens for exactly the same days, including empty ones.
+  day_sigs : Map[Int64, (Int64, Int64)]
+  rows : Int
+  /// Today's incrementally maintained quarters, if bounded.
+  today : Option[KeptToday]
+  /// When it was kept or last used, against the others (the oldest let go first once `USAGE_KEPT_MAX_ENTRIES` are).
+  seq : Int
+}
+
+let USAGE_KEPT : Mutex[Map[String, UsageKept]] = Mutex::new(Map::new())
+
+let USAGE_KEPT_SEQ : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_OFF : AtomicInt = AtomicInt::new(0)
+
+// What the cache did, for tests and measures: scans to fill, days filled, asks answered with no past day read.
+let USAGE_KEPT_FILLS : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_FILLED_DAYS : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_HITS : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_PROBES : AtomicInt = AtomicInt::new(0)
+
+/// How many looks up of sessions made (`sessions_stand`) ran since the process began (tests).
+pub fn usage_groups_cache_probes() -> Int {
+  USAGE_KEPT_PROBES.load()
+}
+
+/// Lets go of everything kept (tests).
+pub fn clear_usage_groups_cache() -> Unit {
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit { m.clear() })
+}
+
+/// Turns keeping off (true) or on: off, every ask reads the store as before (measures).
+pub fn set_usage_groups_cache_off(off : Bool) -> Unit {
+  let now = USAGE_KEPT_OFF.load()
+  let _ = USAGE_KEPT_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// Sets the most past days' groups an entry keeps and the most of today's (tests; 0: as built).
+pub fn set_usage_groups_cache_rows(rows : Int, today_rows : Int) -> Unit {
+  let _ = USAGE_KEPT_ROWS_SET.fetch_add(rows - USAGE_KEPT_ROWS_SET.load())
+  let _ = USAGE_KEPT_TODAY_ROWS_SET.fetch_add(today_rows - USAGE_KEPT_TODAY_ROWS_SET.load())
+}
+
+fn kept_max_rows() -> Int {
+  let n = USAGE_KEPT_ROWS_SET.load()
+  if n > 0 { n } else { USAGE_KEPT_MAX_ROWS }
+}
+
+fn kept_max_today_rows() -> Int {
+  let n = USAGE_KEPT_TODAY_ROWS_SET.load()
+  if n > 0 { n } else { USAGE_KEPT_MAX_TODAY_ROWS }
+}
+
+/// How many groups are kept in all, every entry's past days' and today's (tests).
+pub fn usage_groups_kept_rows() -> Int {
+  let mut n = 0
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit {
+    for name in m.keys() { n = n + usage_kept_weight(m[name]) }
+  })
+  n
+}
+
+/// (scans to fill, days filled, asks answered with no past day read) since the process began.
+pub fn usage_groups_cache_counts() -> (Int, Int, Int) {
+  (USAGE_KEPT_FILLS.load(), USAGE_KEPT_FILLED_DAYS.load(), USAGE_KEPT_HITS.load())
+}
+
+/// How many (store, whose, offset) are kept (tests).
+pub fn usage_groups_kept_entries() -> Int {
+  let mut n = 0
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit { n = m.length() })
+  n
+}
+
+fn kept_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn kept_key(path : String, viewer : Option[Viewer], offset : Int64) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(path.length().to_string())
+  sb.write_byte(58 as Byte)
+  sb.write_string(path)
+  match viewer {
+    None => sb.write_byte(78 as Byte)
+    Some(v) => {
+      sb.write_byte(if v.home { 72 as Byte } else { 87 as Byte })
+      sb.write_string(v.workspace.length().to_string())
+      sb.write_byte(58 as Byte)
+      sb.write_string(v.workspace)
+    }
+  }
+  sb.write_string(offset.to_string())
+  sb.to_string()
+}
+
+fn sig_same(a : HistSig, b : HistSig) -> Bool {
+  a.tail_q0 == b.tail_q0 && a.calls == b.calls && a.tokens == b.tokens && a.since == b.since
+}
+
+/// The newest quarter of `usage_15m` the viewer sees (none: no call).
+fn newest_quarter(conn : sql_db::Db, viewer : Option[Viewer]) -> Result[Option[Int64], sql_db::SqlError] {
+  let (sql, params) = match viewer {
+    None => ("SELECT MAX(quarter) FROM usage_15m INDEXED BY usage_15m_quarter", [])
+    Some(v) =>
+    if v.home {
+      (
+        "SELECT MAX(q) FROM (SELECT MAX(quarter) AS q FROM usage_15m WHERE scope = ?1 UNION ALL SELECT MAX(quarter) AS q FROM usage_15m WHERE scope = '')",
+        [base_codec::json_str(v.workspace)],
+      )
+    } else {
+      ("SELECT MAX(quarter) FROM usage_15m WHERE scope = ?1", [base_codec::json_str(v.workspace)])
+    }
+  }
+  let mut out : Option[Int64] = None
+  conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out = cur.opt_i64(0) })?
+  Ok(out)
+}
+
+/// The oldest quarter of `usage_15m` the viewer sees (none: no call).
+fn oldest_quarter(conn : sql_db::Db, viewer : Option[Viewer]) -> Result[Option[Int64], sql_db::SqlError] {
+  let (sql, params) = match viewer {
+    None => ("SELECT MIN(quarter) FROM usage_15m INDEXED BY usage_15m_quarter", [])
+    Some(v) =>
+    if v.home {
+      (
+        "SELECT MIN(q) FROM (SELECT MIN(quarter) AS q FROM usage_15m WHERE scope = ?1 UNION ALL SELECT MIN(quarter) AS q FROM usage_15m WHERE scope = '')",
+        [base_codec::json_str(v.workspace)],
+      )
+    } else {
+      ("SELECT MIN(quarter) FROM usage_15m WHERE scope = ?1", [base_codec::json_str(v.workspace)])
+    }
+  }
+  let mut out : Option[Int64] = None
+  conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out = cur.opt_i64(0) })?
+  Ok(out)
+}
+
+/// A new session can take orphan rows into its workspace. Check their local days in this snapshot.
+fn sessions_stand(
+  conn : sql_db::Db, viewer : Option[Viewer], since : Int, sess0 : Int, tail_day : Int64, off_q : Int64, max_q : Int64,
+) -> Result[SessionsCheck, sql_db::SqlError] {
+  if since == sess0 { return Ok(SessionsCheck::AllStand) }
+  let keys = match sql_db::usage_15m_sessions_since(since) {
+    Some(ks) => ks
+    None => return Ok(SessionsCheck::Overflow)
+  }
+  if keys.length() == 0 || viewer is None { return Ok(SessionsCheck::AllStand) }
+  // Keep json_each first. After ANALYZE SQLite can otherwise scan the entire session index.
+  let past : Map[Int64, Bool] = Map::new()
+  let done : Map[Int64, Bool] = Map::new()
+  let mut today = false
+  let _ = USAGE_KEPT_PROBES.fetch_add(1)
+  conn.each_row(
+    "SELECT u.quarter FROM json_each(?1) j CROSS JOIN usage_15m u INDEXED BY usage_15m_session ON u.session = j.value WHERE u.quarter <= ?2",
+    [readops_core::key_set_json(keys), i64_json(max_q)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      let q = cur.raw_i64(0)
+      let d = floor_div(q + off_q, 96L)
+      if d < tail_day { past.set(d, true) } else if q < max_q { done.set(q, true) } else { today = true }
+    },
+  )?
+  if past.length() == 0 && done.length() == 0 && !today { Ok(SessionsCheck::AllStand) } else { Ok(SessionsCheck::Touched(past, done, today)) }
+}
+
+fn covers_days(days : Map[Int64, Array[KeptGroup]], lo : Int64, hi : Int64) -> Bool {
+  for d in lo..<hi {
+    if !days.contains(d) { return false }
+  }
+  true
+}
+
+fn day_sig(groups : Array[KeptGroup]) -> (Int64, Int64) {
+  let mut calls = 0L
+  let mut tokens = 0L
+  for g in groups {
+    calls += g.calls
+    tokens += g.input + g.cache_read + g.cache_write + g.cache_write_long + g.output
+  }
+  (calls, tokens)
+}
+
+/// Check all candidate days, even outside this request, before publishing the new aggregate.
+fn validate_kept_days(
+  conn : sql_db::Db, viewer : Option[Viewer], off_q : Int64,
+  days : Map[Int64, Array[KeptGroup]], sigs : Map[Int64, (Int64, Int64)],
+) -> Result[Unit, sql_db::SqlError] {
+  if days.length() == 0 { return Ok(()) }
+  let keys = days.keys()
+  let mut lo = keys[0]
+  let mut hi = lo
+  for d in keys {
+    if d < lo { lo = d }
+    if d > hi { hi = d }
+  }
+  validate_kept_totals(conn, viewer, lo * 96L - off_q, (hi + 1L) * 96L - off_q, Some(off_q), sigs)?
+  for d in keys {
+    if !sigs.contains(d) { let _ = days.remove(d) }
+  }
+  Ok(())
+}
+
+/// A day offset groups quarters by local day. Without it, compare each quarter directly.
+fn validate_kept_totals(
+  conn : sql_db::Db, viewer : Option[Viewer], lo : Int64, hi : Int64, day_offset : Option[Int64],
+  sigs : Map[Int64, (Int64, Int64)],
+) -> Result[Unit, sql_db::SqlError] {
+  let a = i64_json(lo)
+  let b = i64_json(hi)
+  let (source, params) = match viewer {
+    None => ("usage_scope_totals s CROSS JOIN usage_quarter_totals t ON t.scope = s.scope AND t.quarter >= ?1 AND t.quarter < ?2", [a, b])
+    Some(v) => if v.home {
+      ("usage_quarter_totals t WHERE t.scope IN (?1, '') AND t.quarter >= ?2 AND t.quarter < ?3", [base_codec::json_str(v.workspace), a, b])
+    } else {
+      ("usage_quarter_totals t WHERE t.scope = ?1 AND t.quarter >= ?2 AND t.quarter < ?3", [base_codec::json_str(v.workspace), a, b])
+    }
+  }
+  let totals : Map[Int64, (Int64, Int64)] = Map::new()
+  conn.each_row("SELECT t.quarter, t.calls, t.tokens FROM " + source, params, fn(cur : sql_db::RowCursor) -> Unit {
+    let d = match day_offset { Some(off) => floor_div(cur.raw_i64(0) + off, 96L); None => cur.raw_i64(0) }
+    if !sigs.contains(d) { return }
+    let (calls, tokens) = totals.get(d).unwrap_or((0L, 0L))
+    totals.set(d, (calls + cur.raw_i64(1), tokens + cur.raw_i64(2)))
+  })?
+  for d in sigs.keys() {
+    if sigs[d] != totals.get(d).unwrap_or((0L, 0L)) {
+      let _ = sigs.remove(d)
+    }
+  }
+  Ok(())
+}
+
+/// The viewer's past signature (`quarter < day_q0`) and today's completed/current/previous-completed quarter totals
+/// from a single statement.
+fn today_sigs(
+  conn : sql_db::Db,
+  viewer : Option[Viewer],
+  day_q0 : Int64,
+  max_q : Int64,
+  prev_done_q : Int64,
+) -> Result[TodaySigs, sql_db::SqlError] {
+  let q0 = i64_json(day_q0)
+  let mq = i64_json(max_q)
+  let pq = i64_json(prev_done_q)
+  let (scopes, quarters, mq_p, pq_p, params) = match viewer {
+    None =>
+    (
+      "",
+      "FROM usage_scope_totals s CROSS JOIN usage_quarter_totals t ON t.scope = s.scope AND t.quarter >= ?1",
+      "?2",
+      "?3",
+      [q0, mq, pq],
+    )
+    Some(v) =>
+    if v.home {
+      (
+        " WHERE scope IN (?1, '')",
+        "FROM usage_quarter_totals t WHERE t.scope IN (?1, '') AND t.quarter >= ?2",
+        "?3",
+        "?4",
+        [base_codec::json_str(v.workspace), q0, mq, pq],
+      )
+    } else {
+      (
+        " WHERE scope = ?1",
+        "FROM usage_quarter_totals t WHERE t.scope = ?1 AND t.quarter >= ?2",
+        "?3",
+        "?4",
+        [base_codec::json_str(v.workspace), q0, mq, pq],
+      )
+    }
+  }
+  let sql = "SELECT a.c, a.t, b.c, b.t, (SELECT since FROM usage_15m_meta WHERE id = 1), b.dc, b.dt, b.cc, b.ct, b.pc, b.pt FROM " +
+  "(SELECT COALESCE(SUM(calls), 0) AS c, COALESCE(SUM(tokens), 0) AS t FROM usage_scope_totals" +
+  scopes +
+  ") a, (SELECT COALESCE(SUM(t.calls), 0) AS c, COALESCE(SUM(t.tokens), 0) AS t, " +
+  "COALESCE(SUM(CASE WHEN t.quarter < " +
+  mq_p +
+  " THEN t.calls ELSE 0 END), 0) AS dc, " +
+  "COALESCE(SUM(CASE WHEN t.quarter < " +
+  mq_p +
+  " THEN t.tokens ELSE 0 END), 0) AS dt, " +
+  "COALESCE(SUM(CASE WHEN t.quarter = " +
+  mq_p +
+  " THEN t.calls ELSE 0 END), 0) AS cc, " +
+  "COALESCE(SUM(CASE WHEN t.quarter = " +
+  mq_p +
+  " THEN t.tokens ELSE 0 END), 0) AS ct, " +
+  "COALESCE(SUM(CASE WHEN t.quarter < " +
+  pq_p +
+  " THEN t.calls ELSE 0 END), 0) AS pc, " +
+  "COALESCE(SUM(CASE WHEN t.quarter < " +
+  pq_p +
+  " THEN t.tokens ELSE 0 END), 0) AS pt " +
+  quarters +
+  ") b"
+  let mut out = TodaySigs::{
+    past: HistSig::{ tail_q0: day_q0, calls: 0L, tokens: 0L, since: None },
+    done_calls: 0L,
+    done_tokens: 0L,
+    cur_calls: 0L,
+    cur_tokens: 0L,
+    prev_done_calls: 0L,
+    prev_done_tokens: 0L,
+  }
+  conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+    out = TodaySigs::{
+      past: HistSig::{
+        tail_q0: day_q0,
+        calls: cur.raw_i64(0) - cur.raw_i64(2),
+        tokens: cur.raw_i64(1) - cur.raw_i64(3),
+        since: cur.opt_i64(4),
+      },
+      done_calls: cur.raw_i64(5),
+      done_tokens: cur.raw_i64(6),
+      cur_calls: cur.raw_i64(7),
+      cur_tokens: cur.raw_i64(8),
+      prev_done_calls: cur.raw_i64(9),
+      prev_done_tokens: cur.raw_i64(10),
+    }
+  })?
+  Ok(out)
+}
+
+/// The viewer's calls and tokens of every quarter before `tail_q0`, and `since` (`HistSig`).
+fn hist_sig(conn : sql_db::Db, viewer : Option[Viewer], tail_q0 : Int64) -> Result[HistSig, sql_db::SqlError] {
+  let q0 = i64_json(tail_q0)
+  let (scopes, quarters, params) = match viewer {
+    None =>
+    // (each scope's quarters by the primary key, scopes first: usage_quarter_totals has no index of its quarters alone)
+    ("", "FROM usage_scope_totals s CROSS JOIN usage_quarter_totals t ON t.scope = s.scope AND t.quarter >= ?1", [q0])
+    Some(v) =>
+    if v.home {
+      (" WHERE scope IN (?1, '')", "FROM usage_quarter_totals t WHERE t.scope IN (?1, '') AND t.quarter >= ?2", [base_codec::json_str(v.workspace), q0])
+    } else {
+      (" WHERE scope = ?1", "FROM usage_quarter_totals t WHERE t.scope = ?1 AND t.quarter >= ?2", [base_codec::json_str(v.workspace), q0])
+    }
+  }
+  let sql = "SELECT a.c, a.t, b.c, b.t, (SELECT since FROM usage_15m_meta WHERE id = 1) FROM " +
+  "(SELECT COALESCE(SUM(calls), 0) AS c, COALESCE(SUM(tokens), 0) AS t FROM usage_scope_totals" +
+  scopes +
+  ") a, (SELECT COALESCE(SUM(t.calls), 0) AS c, COALESCE(SUM(t.tokens), 0) AS t " +
+  quarters +
+  ") b"
+  let mut sig = HistSig::{ tail_q0: tail_q0, calls: 0L, tokens: 0L, since: None }
+  conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+    sig = HistSig::{
+      tail_q0: tail_q0,
+      calls: cur.raw_i64(0) - cur.raw_i64(2),
+      tokens: cur.raw_i64(1) - cur.raw_i64(3),
+      since: cur.opt_i64(4),
+    }
+  })?
+  Ok(sig)
+}
+
+/// Every workspace's calls and tokens of the quarters before `tail_q0`, and `usage_15m_meta`'s `since` (of the store
+/// as `conn` reads it): what moves as any call of those quarters is added, grown, taken away or moved, whichever
+/// process wrote it.
+pub fn usage_before_sig(conn : sql_db::Db, tail_q0 : Int64) -> Result[(Int64, Int64, Option[Int64]), sql_db::SqlError] {
+  let sig = hist_sig(conn, None, tail_q0)?
+  Ok((sig.calls, sig.tokens, sig.since))
+}
+
+fn kept_of(t : UsageTotal) -> KeptGroup {
+  KeptGroup::{
+    day: kept_str(t.day),
+    session: kept_str(t.session),
+    thread: t.thread,
+    person: kept_str(t.person),
+    profile: kept_str(t.profile),
+    runtime: kept_str(t.runtime),
+    model: kept_str(t.model),
+    fast: t.fast,
+    calls: t.calls,
+    input: t.input,
+    cache_read: t.cache_read,
+    cache_write: t.cache_write,
+    cache_write_long: t.cache_write_long,
+    output: t.output,
+  }
+}
+
+fn kept_group(k : KeptGroup) -> Group {
+  Group::{ day: k.day, session: base_codec::json_str(k.session),
+    thread: if k.thread == 0L { base_codec::json_null() } else { sql_db::int64_to_json(k.thread) },
+    person: usage_text(k.person), profile: usage_text(k.profile), runtime: base_codec::json_str(k.runtime),
+    model: usage_text(k.model), fast: k.fast, calls: k.calls.to_double(), input: k.input.to_double(),
+    cache_read: k.cache_read.to_double(), cache_write: k.cache_write.to_double(),
+    cache_write_long: k.cache_write_long.to_double(), output: k.output.to_double() }
+}
+
+fn kept_arr(rows : Array[UsageTotal]) -> Array[KeptGroup] {
+  let out : Array[KeptGroup] = []
+  for t in rows { out.push(kept_of(t)) }
+  out
+}
+
+fn kept_order(a : KeptGroup, b : KeptGroup) -> Int {
+  if a.day != b.day { return utf8_order(a.day, b.day) }
+  if a.session != b.session { return utf8_order(a.session, b.session) }
+  if a.thread != b.thread {
+    return if a.thread == 0L || (b.thread != 0L && a.thread < b.thread) { -1 } else { 1 }
+  }
+  if a.person != b.person { return utf8_order(a.person, b.person) }
+  if a.profile != b.profile { return utf8_order(a.profile, b.profile) }
+  if a.runtime != b.runtime { return utf8_order(a.runtime, b.runtime) }
+  if a.model != b.model { return utf8_order(a.model, b.model) }
+  if a.fast == b.fast { 0 } else if a.fast { 1 } else { -1 }
+}
+
+fn kept_add(a : KeptGroup, b : KeptGroup) -> KeptGroup {
+  KeptGroup::{
+    day: a.day,
+    session: a.session,
+    thread: a.thread,
+    person: a.person,
+    profile: a.profile,
+    runtime: a.runtime,
+    model: a.model,
+    fast: a.fast,
+    calls: a.calls + b.calls,
+    input: a.input + b.input,
+    cache_read: a.cache_read + b.cache_read,
+    cache_write: a.cache_write + b.cache_write,
+    cache_write_long: a.cache_write_long + b.cache_write_long,
+    output: a.output + b.output,
+  }
+}
+
+fn merge_kept_into(a : Array[KeptGroup], b : Array[KeptGroup]) -> Array[KeptGroup] {
+  if a.length() == 0 { return b }
+  if b.length() == 0 { return a }
+  let out : Array[KeptGroup] = []
+  let mut i = 0
+  let mut j = 0
+  while i < a.length() && j < b.length() {
+    let cmp = kept_order(a[i], b[j])
+    if cmp < 0 {
+      out.push(a[i])
+      i = i + 1
+    } else if cmp > 0 {
+      out.push(b[j])
+      j = j + 1
+    } else {
+      out.push(kept_add(a[i], b[j]))
+      i = i + 1
+      j = j + 1
+    }
+  }
+  while i < a.length() {
+    out.push(a[i])
+    i = i + 1
+  }
+  while j < b.length() {
+    out.push(b[j])
+    j = j + 1
+  }
+  out
+}
+
+fn merge_kept_groups(a : Array[KeptGroup], b : Array[KeptGroup], out : Array[Group]) -> Unit {
+  let mut i = 0
+  let mut j = 0
+  while i < a.length() && j < b.length() {
+    let cmp = kept_order(a[i], b[j])
+    if cmp < 0 {
+      out.push(kept_group(a[i]))
+      i = i + 1
+    } else if cmp > 0 {
+      out.push(kept_group(b[j]))
+      j = j + 1
+    } else {
+      out.push(kept_group(kept_add(a[i], b[j])))
+      i = i + 1
+      j = j + 1
+    }
+  }
+  while i < a.length() {
+    out.push(kept_group(a[i]))
+    i = i + 1
+  }
+  while j < b.length() {
+    out.push(kept_group(b[j]))
+    j = j + 1
+  }
+}
+
+/// A slot index stays valid across repairs. Sort only the output, never the slots.
+struct KeptGroupSlot {
+  day : String
+  session : String
+  thread : Int64
+  person : String
+  profile : String
+  runtime : String
+  model : String
+  fast : Bool
+  mut count : Int
+  mut calls : Int64
+  mut input : Int64
+  mut cache_read : Int64
+  mut cache_write : Int64
+  mut cache_write_long : Int64
+  mut output : Int64
+}
+
+/// One slot index and six counters per source row. Published arrays are immutable.
+struct QuarterRows {
+  gids : Array[Int]
+  vals : Array[Int64]
+}
+
+fn empty_quarter_rows() -> QuarterRows {
+  QuarterRows::{ gids: [], vals: [] }
+}
+
+fn add_quarter_row(rows : QuarterRows, slots : Array[KeptGroupSlot], gid : Int, calls : Int64, input : Int64, read : Int64, write : Int64, long_write : Int64, output : Int64) -> Unit {
+  let s = slots[gid]
+  s.count = s.count + 1
+  s.calls = s.calls + calls
+  s.input = s.input + input
+  s.cache_read = s.cache_read + read
+  s.cache_write = s.cache_write + write
+  s.cache_write_long = s.cache_write_long + long_write
+  s.output = s.output + output
+  rows.gids.push(gid)
+  let v = rows.vals
+  v.push(calls)
+  v.push(input)
+  v.push(read)
+  v.push(write)
+  v.push(long_write)
+  v.push(output)
+}
+
+fn subtract_quarter(rows : QuarterRows, slots : Array[KeptGroupSlot]) -> Unit {
+  let v = rows.vals
+  for i in 0..<rows.gids.length() {
+    let s = slots[rows.gids[i]]
+    let j = i * 6
+    s.count = s.count - 1
+    s.calls = s.calls - v[j]
+    s.input = s.input - v[j + 1]
+    s.cache_read = s.cache_read - v[j + 2]
+    s.cache_write = s.cache_write - v[j + 3]
+    s.cache_write_long = s.cache_write_long - v[j + 4]
+    s.output = s.output - v[j + 5]
+  }
+}
+
+fn slot_groups(slots : Array[KeptGroupSlot]) -> Array[KeptGroup] {
+  let groups : Array[KeptGroup] = []
+  for s in slots {
+    // A row can have zero calls and tokens. Only its presence decides membership.
+    if s.count > 0 {
+      groups.push(KeptGroup::{
+        day: s.day, session: s.session, thread: s.thread, person: s.person, profile: s.profile, runtime: s.runtime, model: s.model, fast: s.fast,
+        calls: s.calls, input: s.input, cache_read: s.cache_read, cache_write: s.cache_write, cache_write_long: s.cache_write_long, output: s.output,
+      })
+    }
+  }
+  readops_core::stable_sort(groups, kept_order)
+}
+
+struct CompletedQuarters {
+  groups : Array[KeptGroup]
+  slots : Array[KeptGroupSlot]
+  ids : Map[String, Int]
+  quarters : Map[Int64, QuarterRows]
+  sigs : Map[Int64, (Int64, Int64)]
+  rows : Int
+  hit : Bool
+}
+
+fn merged_only(groups : Array[KeptGroup], hit : Bool) -> CompletedQuarters {
+  CompletedQuarters::{ groups: groups, slots: [], ids: Map::new(), quarters: Map::new(), sigs: Map::new(), rows: 0, hit: hit }
+}
+
+fn in_spans(q : Int64, spans : Array[(Int64, Int64)]) -> Bool {
+  for span in spans {
+    if q >= span.0 && q < span.1 { return true }
+  }
+  false
+}
+
+/// Copy mutable totals before subtraction. An unchanged quarter inside a coalesced span is also read again.
+fn copy_kept_quarters(
+  td : KeptToday, spans : Array[(Int64, Int64)], slots : Array[KeptGroupSlot], ids : Map[String, Int],
+  quarters : Map[Int64, QuarterRows], sigs : Map[Int64, (Int64, Int64)],
+) -> Unit {
+  for s in td.done_slots { slots.push(KeptGroupSlot::{ ..s, count: s.count }) }
+  for id in td.done_ids.keys() { ids.set(id, td.done_ids[id]) }
+  for q in td.done_quarters.keys() {
+    if !sigs.contains(q) || in_spans(q, spans) {
+      subtract_quarter(td.done_quarters[q], slots)
+      let _ = sigs.remove(q)
+    } else {
+      quarters.set(q, td.done_quarters[q])
+    }
+  }
+}
+
+fn completed_quarters(
+  conn : sql_db::Db, viewer : Option[Viewer], offset : Int64, lo : Int64, hi : Int64, sig : TodaySigs,
+  prev : Option[KeptToday], touched : Map[Int64, Bool],
+) -> Result[CompletedQuarters, sql_db::SqlError] {
+  let sigs : Map[Int64, (Int64, Int64)] = Map::new()
+  let mut appended = false
+  match prev {
+    Some(td) => {
+      let same = td.done_q == hi && td.done_calls == sig.done_calls && td.done_tokens == sig.done_tokens
+      if same && touched.length() == 0 {
+        return Ok(CompletedQuarters::{
+          groups: td.done_groups, slots: td.done_slots, ids: td.done_ids, quarters: td.done_quarters, sigs: td.done_sigs, rows: td.done_quarter_rows, hit: true,
+        })
+      }
+      appended = touched.length() == 0 && td.done_q < hi && td.done_calls == sig.prev_done_calls && td.done_tokens == sig.prev_done_tokens
+      if appended && td.done_q > lo && td.done_quarters.length() == 0 {
+        let suffix = usage_totals_span(conn, td.done_q * quarter_ms(), hi * quarter_ms(), offset, viewer)?
+        return Ok(merged_only(merge_kept_into(td.done_groups, kept_arr(suffix)), true))
+      }
+      if td.done_slots.length() <= kept_max_today_rows() * 2 {
+        for q in td.done_sigs.keys() {
+          if lo <= q && q < hi && !touched.contains(q) { sigs.set(q, td.done_sigs[q]) }
+        }
+        if !same && !appended && sigs.length() > 0 {
+          validate_kept_totals(conn, viewer, lo, hi, None, sigs)?
+        }
+      }
+    }
+    None => ()
+  }
+  let hit = appended || sigs.length() > 0
+  let runs : Array[(Int64, Int64)] = []
+  let mut q = lo
+  while q < hi {
+    if sigs.contains(q) {
+      q += 1L
+      continue
+    }
+    let first = q
+    while q < hi && !sigs.contains(q) { q += 1L }
+    runs.push((first, q))
+  }
+  let spans = if runs.length() > 4 { [(runs[0].0, runs[runs.length() - 1].1)] } else { runs }
+  let slots : Array[KeptGroupSlot] = []
+  let ids : Map[String, Int] = Map::new()
+  let quarters : Map[Int64, QuarterRows] = Map::new()
+  // A full span overwrites every signature. Start with empty slots, even if some buckets matched.
+  if sigs.length() > 0 && !(spans.length() == 1 && spans[0] == (lo, hi)) {
+    match prev {
+      Some(td) => copy_kept_quarters(td, spans, slots, ids, quarters, sigs)
+      None => ()
+    }
+  }
+  for span in spans {
+    usage_totals_span_into(conn, span.0, span.1, offset, viewer, slots, ids, quarters, sigs)?
+  }
+  let groups = slot_groups(slots)
+  let mut rows = 0
+  for k in quarters.keys() { rows += quarters[k].gids.length() }
+  if rows > kept_max_today_rows() * 4 || slots.length() > kept_max_today_rows() * 2 {
+    return Ok(merged_only(groups, hit))
+  }
+  Ok(CompletedQuarters::{ groups: groups, slots: slots, ids: ids, quarters: quarters, sigs: sigs, rows: rows, hit: hit })
+}
+
+/// The start of local day `d` at `off_q` quarters east, in ms.
+fn day_ms(d : Int64, off_q : Int64) -> Int64 {
+  (d * 96L - off_q) * quarter_ms()
+}
+
+/// What an ask read within its snapshot: the groups, and what to keep of it (none: nothing new).
+struct KeptRead {
+  out : Array[Group]
+  keep : Option[UsageKept]
+}
+
+/// `usage_groups` with its whole past days from what is kept where it stands; none where nothing may be kept for this
+/// ask (no whole local day in it, an offset not of whole quarters, a span before the epoch, a connection
+/// `usage_15m_cache_gens` says none of) or any statement failed: the caller reads it all.
+fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]) -> Option[Array[Group]] {
+  if USAGE_KEPT_OFF.load() != 0 || from >= to || from < 0L || offset % 15L != 0L || offset < -1440L || offset > 1440L {
+    return None
+  }
+  let qms = quarter_ms()
+  let off_q = offset / 15L
+  let first = ceil_div(from, qms)
+  let last = if to == i64_top() { floor_div(i64_top(), qms) + 1L } else { floor_div(to, qms) }
+  let d_lo = if ceil_div(first + off_q, 96L) < 0L { 0L } else { ceil_div(first + off_q, 96L) }
+  let d_hi_req = if floor_div(last + off_q, 96L) > USAGE_KEPT_LAST_DAY { USAGE_KEPT_LAST_DAY } else { floor_div(last + off_q, 96L) }
+  if d_lo > d_hi_req {
+    return None
+  }
+  // (no whole day: only today's, up to within its newest quarter, may be kept)
+  if d_lo == d_hi_req && (d_lo >= USAGE_KEPT_LAST_DAY || from > day_ms(d_lo, off_q)) {
+    return None
+  }
+  let (gen0, sess0) = match db.usage_15m_cache_gens() {
+    Some(p) => p
+    None => return None
+  }
+  let own_snapshot = db.autocommit()
+  let path = db.path()
+  let key = kept_key(path, viewer, offset)
+  let whole = fn(conn : sql_db::Db) -> Result[KeptRead, sql_db::SqlError] {
+    let rows = usage_totals_span(conn, from, to, offset, viewer)?
+    let out : Array[Group] = []
+    for t in rows { out.push(group_of(t)) }
+    Ok(KeptRead::{ out: out, keep: None })
+  }
+  let body = fn(conn : sql_db::Db) -> Result[KeptRead, sql_db::SqlError] {
+    let max_q = match newest_quarter(conn, viewer)? {
+      Some(q) => q
+      None => return whole(conn)
+    }
+    // (the snapshot begun with the read above: no commit of this process that may change past days since `gen0`,
+    // nor sessions made since `sess0`)
+    if sql_db::usage_15m_committing() || sql_db::usage_15m_hist_gen() != gen0 || sql_db::usage_15m_sess_gen() != sess0 || (!own_snapshot && conn.usage_15m_cache_gens() != Some((gen0, sess0))) {
+      return whole(conn)
+    }
+    let tail_day = floor_div(max_q + off_q, 96L)
+    let d_hi = if tail_day < d_hi_req { tail_day } else { d_hi_req }
+    let hi_ms = day_ms(d_hi, off_q)
+    // (bounds first: past them a quarter's ms would overflow)
+    let today_in_bounds = d_hi == tail_day &&
+    from <= hi_ms &&
+    tail_day >= 0L &&
+    tail_day < USAGE_KEPT_LAST_DAY &&
+    max_q < USAGE_KEPT_LAST_DAY * 96L - off_q
+    // The ask holds the newest quarter whole, or ends within it (one up to now): never before it, where quarters
+    // past its end would be read.
+    let full_cur = today_in_bounds && (to == i64_top() || to >= (max_q + 1L) * qms)
+    let can_use_today = today_in_bounds && (full_cur || to >= max_q * qms)
+    if d_lo > d_hi || (d_lo == d_hi && !can_use_today) {
+      return whole(conn)
+    }
+    // More days than are kept (all time): from the day of the oldest quarter the viewer sees, none before it.
+    let mut d_lo = d_lo
+    let mut clamped = false
+    if d_hi - d_lo > USAGE_KEPT_MAX_DAYS.to_int64() {
+      let min_q = match oldest_quarter(conn, viewer)? {
+        Some(q) => q
+        None => return whole(conn)
+      }
+      let min_day = floor_div(min_q + off_q, 96L)
+      if min_day > d_lo {
+        d_lo = min_day
+        clamped = true
+      }
+      if d_hi - d_lo > USAGE_KEPT_MAX_DAYS.to_int64() || d_lo > d_hi || (d_lo == d_hi && !can_use_today) {
+        return whole(conn)
+      }
+    }
+    let mut was : Option[UsageKept] = None
+    USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit { was = m.get(key) })
+    let day_q0 = tail_day * 96L - off_q
+    let prev_done_q = match was {
+      Some(k) =>
+      match k.today {
+        Some(td) if td.day == tail_day && td.done_q > day_q0 && td.done_q < max_q => td.done_q
+        _ => day_q0
+      }
+      None => day_q0
+    }
+    let tsig = today_sigs(conn, viewer, day_q0, max_q, prev_done_q)?
+    let sig = tsig.past
+    // Published maps are immutable. A full hit shares both maps. Copy before any fill or invalidation.
+    let mut touched_qs : Map[Int64, Bool] = Map::new()
+    let mut touched_cur = false
+    let (days, day_sigs, prev_today) : (Map[Int64, Array[KeptGroup]], Map[Int64, (Int64, Int64)], Option[KeptToday]) = match was {
+      Some(k) if k.gen == gen0 && k.sig.since == sig.since => {
+        let check = sessions_stand(conn, viewer, k.sess_gen, sess0, tail_day, off_q, max_q)?
+        match check {
+          SessionsCheck::Overflow => (Map::new(), Map::new(), None)
+          SessionsCheck::AllStand if sig_same(k.sig, sig) && covers_days(k.days, d_lo, d_hi) => (k.days, k.day_sigs, k.today)
+          _ => {
+            let days : Map[Int64, Array[KeptGroup]] = Map::new()
+            let day_sigs : Map[Int64, (Int64, Int64)] = Map::new()
+            let touched : Map[Int64, Bool] = match check {
+              SessionsCheck::Touched(tp, tq, tc) => {
+                touched_qs = tq
+                touched_cur = tc
+                tp
+              }
+              _ => Map::new()
+            }
+            for d in k.days.keys() {
+              if d < tail_day && !touched.contains(d) {
+                days.set(d, k.days[d])
+                day_sigs.set(d, k.day_sigs[d])
+              }
+            }
+            // At midnight check the old boundary first. Yesterday still needs a whole-day read.
+            if !sig_same(k.sig, sig) && !(k.sig.tail_q0 < day_q0 && sig_same(hist_sig(conn, viewer, k.sig.tail_q0)?, k.sig)) {
+              validate_kept_days(conn, viewer, off_q, days, day_sigs)?
+            }
+            (days, day_sigs, if k.sig.tail_q0 == day_q0 { k.today } else { None })
+          }
+        }
+      }
+      _ => (Map::new(), Map::new(), None)
+    }
+    // Bound the number of scans for scattered changes. Count only the days that were missing.
+    let runs : Array[(Int64, Int64)] = []
+    let mut filled = 0
+    let mut d = d_lo
+    while d < d_hi {
+      if days.contains(d) {
+        d += 1L
+        continue
+      }
+      let start = d
+      while d < d_hi && !days.contains(d) {
+        d += 1L
+        filled += 1
+      }
+      runs.push((start, d))
+    }
+    let spans = if runs.length() > 4 { [(runs[0].0, runs[runs.length() - 1].1)] } else { runs }
+    for span in spans {
+      let (m_lo, d) = span
+      let _ = USAGE_KEPT_FILLS.fetch_add(1)
+      let got = usage_totals_span(conn, day_ms(m_lo, off_q), day_ms(d, off_q), offset, viewer)?
+      let by_day : Map[Int64, Array[KeptGroup]] = Map::new()
+      for t in got {
+        match by_day.get(t.day_num) {
+          Some(arr) => arr.push(kept_of(t))
+          None => by_day.set(t.day_num, [kept_of(t)])
+        }
+      }
+      for x in m_lo..<d {
+        let arr = match by_day.get(x) {
+          Some(a) => a
+          None => []
+        }
+        days.set(x, arr)
+        day_sigs.set(x, day_sig(arr))
+      }
+    }
+    let lo_ms = day_ms(d_lo, off_q)
+    // (none before the oldest quarter where the read begins there)
+    let leading = if !clamped && from < lo_ms { usage_totals_span(conn, from, lo_ms, offset, viewer)? } else { [] }
+    let mut today_pair : Option[(Array[KeptGroup], Array[KeptGroup])] = None
+    let mut keep_today : Option[KeptToday] = prev_today
+    // A history-only read also advances sess_gen. Never publish a stale quarter under it.
+    if !can_use_today {
+      keep_today = match prev_today {
+        Some(td) if touched_qs.length() == 0 && td.done_q == max_q && touched_cur =>
+        Some(KeptToday::{ ..td, cur_valid: false, cur_groups: [] })
+        _ if touched_qs.length() > 0 || touched_cur => None
+        _ => prev_today
+      }
+    }
+    let mut today_hit = false
+    let trailing : Array[UsageTotal] = if can_use_today {
+      let prev_td : Option[KeptToday] = match prev_today {
+        Some(td) if td.day == tail_day => Some(td)
+        _ => None
+      }
+      // Today's whole quarters before the newest, `[day_q0, max_q)`.
+      let done = completed_quarters(conn, viewer, offset, day_q0, max_q, tsig, prev_td, touched_qs)?
+      let done_groups = done.groups
+      // The newest quarter as kept whole, if it stands.
+      let prev_cur : Option[Array[KeptGroup]] = match prev_td {
+        Some(td) if !touched_cur && td.cur_valid && td.cur_q == max_q && td.cur_calls == tsig.cur_calls && td.cur_tokens == tsig.cur_tokens =>
+        Some(td.cur_groups)
+        _ => None
+      }
+      // What the ask reads of the newest quarter, and what is kept of it whole.
+      let (cur_out, cur_valid, cur_groups) : (Array[KeptGroup], Bool, Array[KeptGroup]) = if full_cur {
+        let cg = match prev_cur {
+          Some(cg) => cg
+          None => kept_arr(usage_totals_span(conn, max_q * qms, (max_q + 1L) * qms, offset, viewer)?)
+        }
+        (cg, true, cg)
+      } else {
+        // (up to `to` within it, by `usage` alone: none of the quarters before it read again)
+        let part = if to <= max_q * qms { [] } else { kept_arr(usage_totals_span(conn, max_q * qms, to, offset, viewer)?) }
+        match prev_cur {
+          Some(cg) => (part, true, cg)
+          None => (part, false, [])
+        }
+      }
+      today_hit = done.hit
+      today_pair = Some((done_groups, cur_out))
+      keep_today = if done_groups.length() + cur_groups.length() <= kept_max_today_rows() {
+        Some(KeptToday::{
+          day: tail_day,
+          done_q: max_q,
+          done_calls: tsig.done_calls,
+          done_tokens: tsig.done_tokens,
+          done_groups: done_groups,
+          done_slots: done.slots,
+          done_ids: done.ids,
+          done_quarters: done.quarters,
+          done_sigs: done.sigs,
+          done_quarter_rows: done.rows,
+          cur_q: max_q,
+          cur_calls: tsig.cur_calls,
+          cur_tokens: tsig.cur_tokens,
+          cur_valid: cur_valid,
+          cur_groups: cur_groups,
+        })
+      } else {
+        None
+      }
+      []
+    } else if hi_ms < to {
+      usage_totals_span(conn, hi_ms, to, offset, viewer)?
+    } else {
+      []
+    }
+    // Days past SQLite's dates are "" and sort first: only the trailing span holds any.
+    let out : Array[Group] = []
+    for t in trailing {
+      if t.day == "" { out.push(group_of(t)) }
+    }
+    for t in leading { out.push(group_of(t)) }
+    let mut x = d_lo
+    while x < d_hi {
+      for k in days[x] { out.push(kept_group(k)) }
+      x = x + 1L
+    }
+    match today_pair {
+      Some((dg, cg)) => merge_kept_groups(dg, cg, out)
+      None => {
+        for t in trailing {
+          if t.day != "" { out.push(group_of(t)) }
+        }
+      }
+    }
+    if (d_lo < d_hi && filled == 0) || (d_lo == d_hi && today_hit) {
+      let _ = USAGE_KEPT_HITS.fetch_add(1)
+    } else if filled > 0 {
+      let _ = USAGE_KEPT_FILLED_DAYS.fetch_add(filled)
+    }
+    // Past the bounds, the newest days within them (a day later, the oldest alone goes), and today's either way.
+    let (kd, n) = trim_kept_days(days, USAGE_KEPT_MAX_DAYS, kept_max_rows())
+    let kept_sigs = if kd.length() == days.length() { day_sigs } else {
+      let trimmed : Map[Int64, (Int64, Int64)] = Map::new()
+      for day in kd.keys() { trimmed.set(day, day_sigs[day]) }
+      trimmed
+    }
+    let keep = if kd.length() > 0 || keep_today is Some(_) {
+      Some(UsageKept::{ gen: gen0, sess_gen: sess0, sig: sig, days: kd, day_sigs: kept_sigs, rows: n, today: keep_today, seq: USAGE_KEPT_SEQ.fetch_add(1) })
+    } else {
+      None
+    }
+    Ok(KeptRead::{ out: out, keep: keep })
+  }
+  let read = if own_snapshot {
+    db.savepoint_err("usage_groups", body, fn(e : sql_db::SqlError) { e })
+  } else {
+    body(db)
+  }
+  match read {
+    Err(_) => None
+    Ok(r) => {
+      match r.keep {
+        // (kept only if no commit that may change past days began since `gen0` nor sessions were made since `sess0`,
+        // the snapshot read since then)
+        Some(k) => if db.usage_15m_cache_gens() == Some((gen0, sess0)) { usage_kept_put(key, k) }
+        None => ()
+      }
+      Some(r.out)
+    }
+  }
+}
+
+/// `days` within `max_days` days and `max_rows` groups, with how many groups they hold: as they are where within them,
+/// else the newest days, one after another, while the next fits (none where the newest alone does not).
+fn trim_kept_days(days : Map[Int64, Array[KeptGroup]], max_days : Int, max_rows : Int) -> (Map[Int64, Array[KeptGroup]], Int) {
+  let mut total = 0
+  for d in days.keys() { total = total + days[d].length() }
+  if days.length() <= max_days && total <= max_rows { return (days, total) }
+  let order : Array[Int64] = []
+  for d in days.keys() { order.push(d) }
+  order.sort()
+  let kept : Map[Int64, Array[KeptGroup]] = Map::new()
+  let mut rows = 0
+  let mut i = order.length() - 1
+  while i >= 0 && kept.length() < max_days {
+    let arr = days[order[i]]
+    if rows + arr.length() > max_rows { break }
+    kept.set(order[i], arr)
+    rows = rows + arr.length()
+    i = i - 1
+  }
+  (kept, rows)
+}
+
+/// The groups `k` keeps, past days' and today's.
+fn usage_kept_weight(k : UsageKept) -> Int {
+  k.rows + match k.today {
+    Some(td) => td.done_groups.length() + td.cur_groups.length()
+    None => 0
+  }
+}
+
+/// Keeps `k` for `key`, in place of what was kept of it, letting go of the oldest others while `max_entries` would be
+/// passed or the groups kept in all would pass `max_total_rows` (never `k` itself).
+fn usage_kept_put_bounded(m : Map[String, UsageKept], key : String, k : UsageKept, max_entries : Int, max_total_rows : Int) -> Unit {
+  let mut sum_other = 0
+  for name in m.keys() {
+    if name != key { sum_other = sum_other + usage_kept_weight(m[name]) }
+  }
+  let new_w = usage_kept_weight(k)
+  let mut others = if m.contains(key) { m.length() - 1 } else { m.length() }
+  while others > 0 && (others + 1 > max_entries || sum_other + new_w > max_total_rows) {
+    let mut oldest : Option[(String, Int)] = None
+    for name in m.keys() {
+      if name == key { continue }
+      let seq = m[name].seq
+      match oldest {
+        Some((_, s)) if s <= seq => ()
+        _ => oldest = Some((name, seq))
+      }
+    }
+    match oldest {
+      Some((name, _)) => {
+        sum_other = sum_other - usage_kept_weight(m[name])
+        let _ = m.remove(name)
+        others = others - 1
+      }
+      None => break
+    }
+  }
+  m.set(key, k)
+}
+
+/// Keeps `k` for `key` within `USAGE_KEPT_MAX_ENTRIES` entries and `USAGE_KEPT_MAX_TOTAL_ROWS` groups.
+fn usage_kept_put(key : String, k : UsageKept) -> Unit {
+  USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit {
+    usage_kept_put_bounded(m, key, k, USAGE_KEPT_MAX_ENTRIES, USAGE_KEPT_MAX_TOTAL_ROWS)
+  })
+}

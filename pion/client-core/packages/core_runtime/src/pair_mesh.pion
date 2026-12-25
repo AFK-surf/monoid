@@ -23,6 +23,7 @@ fn pair_relays(sess : RuntimeSession, wss : Array[String] = [], trying : Bool = 
         out.push(r)
       }
     }
+    let seen_ws : Map[String, Bool] = Map::new()
     let targets = s.core.autodial_targets()
     for i in 0..<targets.length() {
       let rs = targets[i].relays
@@ -31,7 +32,10 @@ fn pair_relays(sess : RuntimeSession, wss : Array[String] = [], trying : Bool = 
           out.push(rs[j])
         }
       }
-      let (theirs, _) = workspace_ways(s, targets[i].workspace)
+      let ws = targets[i].workspace
+      if seen_ws.contains(ws) { continue }
+      seen_ws.set(ws, true)
+      let (theirs, _) = workspace_ways(s, ws)
       for j in 0..<theirs.length() {
         if !out.contains(theirs[j]) {
           out.push(theirs[j])
@@ -106,17 +110,20 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) 
 /// (`hooks.lockPair`). Run again as any slot's lock or links move (`drain.pion`, `reconcile_station_autodial`): a device
 /// that comes to approve is warmed then. Its id read of its base key alone first (`identity_k`), so the judgement never
 /// needs the mesh it decides on.
-fn keep_pair_mesh(at : RuntimeSession) -> Unit {
+fn keep_pair_mesh(at : RuntimeSession, retune : Bool = true) -> Unit {
   // (the device's one endpoint for it, kept by the primary's slot whichever account's lock or links moved:
   // `account_slots.pion`)
   let sess = slot_dev(at)
-  if at.stopped || sess.stopped || sess.core.device_kind != "app" || pair_relays(sess, trying=false).length() == 0 {
+  if at.stopped || sess.stopped || sess.core.device_kind != "app" {
     return
   }
   let sm = station_mesh_of(sess)
   // (up or coming up already: homed on what is named now, nothing judged again)
   if sm.now().is_some() || sm.is_making() {
-    retune_station_mesh(sess)
+    if retune { retune_station_mesh(sess) }
+    return
+  }
+  if pair_relays(sess, trying=false).length() == 0 {
     return
   }
   let gen = sess.session_gen
@@ -283,6 +290,14 @@ fn device_seed_k(sess : RuntimeSession, k : (effect::Exit[Option[Bytes]]) -> Uni
   match ds.seed {
     Some(s) => {
       k(effect::Exit::Succeeded(Some(s)))
+      return
+    }
+    None => ()
+  }
+  // Never silently create `<dir>/device` while `secure/v2` bootstrap or KEK is faulted.
+  match sess.core.secure_fault() {
+    Some(fault) => {
+      k(effect::Exit::Failed(effect::EffectError::Custom(fault)))
       return
     }
     None => ()

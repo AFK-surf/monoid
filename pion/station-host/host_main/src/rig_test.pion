@@ -1,3 +1,4 @@
+import "station_sys"
 // Unit tests for Track N3-C2: `is_rig_raw_cloud_json`, CLI subcommand routing,
 // hooks/tui command classification, and clean git env filtering.
 
@@ -31,14 +32,6 @@ test "find_main_subcommand handles -C worktree, boolean/value flags, and unknown
   debug_assert(find_main_subcommand(["bogus-cmd"]) == Some("bogus-cmd"), "unknown command returned for exit 2")
   debug_assert(!is_cli_command("bogus-cmd"), "unknown command not in cli set")
   debug_assert(is_cli_command("worktree") && is_cli_command("update") && is_cli_command("admin"), "known commands in cli set")
-}
-
-test "is_launcher_command_line matches only launcher executable basename" {
-  debug_assert(is_launcher_command_line("/usr/local/bin/stillfail-station run --data /d\n"), "posix path launcher")
-  debug_assert(is_launcher_command_line("stillfail-station\n"), "bare launcher name")
-  debug_assert(!is_launcher_command_line("/app/station/stillfail-station-pion run --data /d\n"), "must exclude stillfail-station-pion")
-  debug_assert(!is_launcher_command_line("/bin/cat /tmp/stillfail-station.log\n"), "must exclude arg substring match")
-  debug_assert(!is_launcher_command_line(""), "empty ps output")
 }
 
 test "classify_hooks_tui_command matches subcommand names and .mjs script paths" {
@@ -75,21 +68,21 @@ test "normalize_cli_args rewrites --data-dir and hoists subcommand past leading 
 }
 
 test "rig RPC allowlist and UNGATED invariants match station/src/rig/module.ts" {
-  debug_assert(host_sessions::is_rig_allowed_method("task.prepare"), "task.prepare allowed")
-  debug_assert(host_sessions::is_rig_allowed_method("task.files"), "task.files allowed")
-  debug_assert(host_sessions::is_rig_allowed_method("file.put"), "file.put allowed")
-  debug_assert(host_sessions::is_rig_allowed_method("sync.put"), "sync.put allowed")
-  debug_assert(host_sessions::is_rig_allowed_method("describe"), "describe allowed")
-  debug_assert(host_sessions::is_rig_allowed_method("rig.describe"), "rig.describe allowed")
-  debug_assert(!host_sessions::is_rig_allowed_method("move.vault.put"), "move.vault.put refused")
-  debug_assert(!host_sessions::is_rig_allowed_method("chat.create"), "chat.create refused")
-  debug_assert(host_sessions::is_rig_ungated_method("task.get"), "task.get ungated")
-  debug_assert(host_sessions::is_rig_ungated_method("task.log"), "task.log ungated")
-  debug_assert(host_sessions::is_rig_ungated_method("file.get"), "file.get ungated")
-  debug_assert(host_sessions::is_rig_ungated_method("describe"), "describe ungated")
-  debug_assert(!host_sessions::is_rig_ungated_method("task.prepare"), "task.prepare gated")
-  debug_assert(!host_sessions::is_rig_ungated_method("task.start"), "task.start gated")
-  debug_assert(!host_sessions::is_rig_ungated_method("file.put"), "file.put gated")
+  debug_assert(host_mesh::is_rig_allowed_method("task.prepare"), "task.prepare allowed")
+  debug_assert(host_mesh::is_rig_allowed_method("task.files"), "task.files allowed")
+  debug_assert(host_mesh::is_rig_allowed_method("file.put"), "file.put allowed")
+  debug_assert(host_mesh::is_rig_allowed_method("sync.put"), "sync.put allowed")
+  debug_assert(host_mesh::is_rig_allowed_method("describe"), "describe allowed")
+  debug_assert(host_mesh::is_rig_allowed_method("rig.describe"), "rig.describe allowed")
+  debug_assert(!host_mesh::is_rig_allowed_method("move.vault.put"), "move.vault.put refused")
+  debug_assert(!host_mesh::is_rig_allowed_method("chat.create"), "chat.create refused")
+  debug_assert(host_mesh::is_rig_ungated_method("task.get"), "task.get ungated")
+  debug_assert(host_mesh::is_rig_ungated_method("task.log"), "task.log ungated")
+  debug_assert(host_mesh::is_rig_ungated_method("file.get"), "file.get ungated")
+  debug_assert(host_mesh::is_rig_ungated_method("describe"), "describe ungated")
+  debug_assert(!host_mesh::is_rig_ungated_method("task.prepare"), "task.prepare gated")
+  debug_assert(!host_mesh::is_rig_ungated_method("task.start"), "task.start gated")
+  debug_assert(!host_mesh::is_rig_ungated_method("file.put"), "file.put gated")
 }
 
 test "parse_remote_job_owner preserves colons inside session key" {
@@ -103,11 +96,12 @@ test "parse_remote_job_owner preserves colons inside session key" {
   debug_assert(host_sessions::parse_remote_job_owner("remote:ws1:peer1:") is None, "empty session ignored")
 }
 
-test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or workspace not listed" {
+test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or workspace not listed" (w : World) {
+  station_sys::set_world(w)
   let req = base_codec::json_obj([("method", base_codec::json_str("task.prepare")), ("session", base_codec::json_str("chat:1"))])
   // 1. Missing cloud.json -> Err (fail-closed)
   debug_assert(host_sessions::check_rig_peer_gate("/nonexistent/rig-gate-missing", None, "ws1", "peer1", req).is_err(), "missing cloud.json must fail closed")
-  let base = "/tmp/n3c2-r9-gate-" + host_shim::pid().to_string()
+  let base = station_sys::tmpdir() + "/n3c2-r9-gate-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(base + "/mesh")
   // 2. Corrupt cloud.json -> Err (fail-closed)
   let _ = station_sys::write_file_atomic(base + "/mesh/cloud.json", "{not-json".to_bytes())
@@ -129,12 +123,12 @@ test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or w
 test "RigTell stops immediately on explicit Refused (!unreached) and caps transient unreached retries at 1 hour" {
   // 1. Explicit peer refusal (`unreached: false`) drops immediately without retry.
   let t1 = RigTell::new("ws1", "peer1", None, 10000L)
-  let refused = host_mesh::PeerReply::{ token: 0L, result: Err("not a rig of this workspace"), unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let refused = host_mesh::PeerReply::{ token: 0L, result: Err("not a rig of this workspace"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
   debug_assert(!t1.on_reply(Some(refused), 10100L), "explicit Refused must stop retrying immediately")
 
   // 2. Transient unreachable (`unreached: true`) backs off 1s -> 2s -> ... -> 60s and stops at 1h (3_600_000 ms).
   let t2 = RigTell::new("ws1", "peer1", None, 10000L)
-  let unreached = host_mesh::PeerReply::{ token: 0L, result: Err("peer offline"), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let unreached = host_mesh::PeerReply::{ token: 0L, result: Err("peer offline"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
   let expected_delays = [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L]
   let mut now = 10000L
   for d in expected_delays {

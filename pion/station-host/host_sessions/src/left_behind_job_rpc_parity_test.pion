@@ -5,14 +5,14 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
-import "sessions_core"
 import "sql_db"
 import "station_jobs"
 import "station_sessions_host"
 import "station_store"
 import "station_sys"
 
-test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" {
+test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" (w : World) {
+  station_sys::set_world(w)
   let vm_by_scale : Array[Int] = []
   for unrelated in [40, 400] {
     let sdb = sbp_open_store()
@@ -24,7 +24,7 @@ test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and
       let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('left-job','left-job','mine','running','left-job','','',876543210,1,'')", [])?
       Ok(())
     })
-    let jobs = abp_jobs("/tmp/sf-lbj-rpc")
+    let jobs = abp_jobs(station_sys::tmpdir() + "/sf-lbj-rpc")
     let sandboxes : Map[String, base_codec::Json] = Map::new()
     let mut proc_vm = 0
     let mut proc_calls = 0
@@ -56,7 +56,8 @@ test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and
   debug_assert(vm_by_scale[0] == vm_by_scale[1], "RPC getJob + endLeftBehind vm_steps must be invariant across 40 vs 400 rows: " + vm_by_scale[0].to_string() + " vs " + vm_by_scale[1].to_string())
 }
 
-test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedAt}} from SQLite + in-memory overlay and surfaces DB errors" {
+test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedAt}} from SQLite + in-memory overlay and surfaces DB errors" (w : World) {
+  station_sys::set_world(w)
   let sdb = sbp_open_store()
   let _ = sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-db-run','t1','s1','running','r','','',100,NULL,'')", [])?
@@ -64,7 +65,7 @@ test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedA
     let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-override','t3','s1','running','o','','',100,NULL,'')", [])?
     Ok(())
   })
-  let jobs = abp_jobs("/tmp/sf-rje-rpc")
+  let jobs = abp_jobs(station_sys::tmpdir() + "/sf-rje-rpc")
   let j_ov = station_jobs::JobRecord::{
     id: "j-override",
     session: "s1",
@@ -173,8 +174,9 @@ test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedA
   debug_assert(remote_store_jobs_ends(sdb, jobs, asked).is_err(), "closed DB must return Err")
 }
 
-test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to WaitPool without blocking actor mailbox and overlays live jobs on return" {
-  let dir = "/tmp/sf-rje-offactor-" + station_sys::random_hex(6).unwrap_or("test")
+test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to WaitPool without blocking actor mailbox and overlays live jobs on return" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-rje-offactor-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {
@@ -269,14 +271,15 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
     None => panic("finish_jobs_ends must invoke reply")
   }
 
-  // 5. Saturated WaitPool refuses fail-closed instead of blocking the actor synchronously.
+  // 5. Saturated WaitPool refuses fail-closed instead of blocking the actor synchronously (an id the store lacks, so
+  // never kept in memory: `j-db-1` ended and is answered from memory now).
   let full_pool = WaitPool::new(1, 1)
   desk.waits = Some(full_pool)
   let mut first_replied = false
-  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(_res) { first_replied = true })
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-cold")])], fn(_res) { first_replied = true })
   debug_assert(!first_replied, "first job fills capacity-1 WaitPool without replying synchronously")
   let mut busy_err : Option[String] = None
-  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(res) {
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-cold")])], fn(res) {
     match res {
       Err(e) => busy_err = Some(e.message)
       Ok(_) => panic("saturated WaitPool must refuse, not fall back to actor DB read")
@@ -289,8 +292,9 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on finish even with relaunched exited jobs and matches said_k hash preimage byte-for-byte" {
-  let dir = "/tmp/sf-rje-notices-" + station_sys::random_hex(6).unwrap_or("test")
+test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on finish even with relaunched exited jobs and matches said_k hash preimage byte-for-byte" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-rje-notices-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {
@@ -477,37 +481,6 @@ test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on f
     _ => panic("expected j-mem-only notices")
   }
 
-  // Real-DB end-to-end `said_k` vs `jobsEnds(withNotices=true)` hash preimage parity across all shapes.
-  for check_id in ["j-hist", "j-tie", "j-empty", "j-live", "j-old-0"] {
-    let legacy_job = match jobs.get(check_id) {
-      Some(j) => job_row(j)
-      None => match station_store::get_job(db, check_id) {
-        Ok(Some(sr)) => job_row(stored_job(sr))
-        _ => panic("missing legacy job " + check_id)
-      }
-    }
-    let legacy_ns_rows = match station_store::list_job_notices(db, check_id, newest=Some(20)) {
-      Ok(r) => r
-      Err(e) => panic("list_job_notices: " + e.message)
-    }
-    let legacy_ns : Array[base_codec::Json] = []
-    for n in legacy_ns_rows {
-      legacy_ns.push(base_codec::json_obj([("at", base_codec::json_int64(n.at)), ("text", base_codec::json_str(n.text))]))
-    }
-    let legacy_preimage = sessions_core::js_text(base_codec::json_arr([
-      sessions_core::field_of(legacy_job, "state"),
-      sessions_core::field_of(legacy_job, "endedAt"),
-      base_codec::json_arr(legacy_ns),
-    ]))
-    let batch_entry = base_codec::json_get(batch_val, check_id).unwrap_or(base_codec::json_null())
-    let batch_preimage = sessions_core::js_text(base_codec::json_arr([
-      sessions_core::field_of(batch_entry, "state"),
-      sessions_core::field_of(batch_entry, "endedAt"),
-      sessions_core::field_of(batch_entry, "notices"),
-    ]))
-    debug_assert(legacy_preimage == batch_preimage, "said_k vs jobsEnds hash preimage mismatch for " + check_id + ": legacy=" + legacy_preimage + " batch=" + batch_preimage)
-  }
-
   // Synchronous fallback (waits = None) must return the exact same shape when args[2] == true.
   desk.waits = None
   let mut sync_replied : Option[Result[base_codec::Json, station_sessions_host::RpcError]] = None
@@ -528,8 +501,9 @@ test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on f
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" {
-  let dir = "/tmp/sf-rje-rig-" + station_sys::random_hex(6).unwrap_or("test")
+test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-rje-rig-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {

@@ -27,7 +27,7 @@ fn up_of(station : String, root : String, dir : String, name : String, bytes : B
 test "an upload's id is the same where the station's folder is another path on its machine" {
   let st = "ws/station-key"
   // the same folder lent, its path on one machine and on another (and as a recording says it)
-  let here = dv_upload_id(up_of(st, "/tmp/mbui-e2e-501/home/e2e-115455", "", "e2e-photo.jpg", "photo".to_bytes(), 1))
+  let here = dv_upload_id(up_of(st, "/tmp/stillfail-e2e-501/home/e2e-115455", "", "e2e-photo.jpg", "photo".to_bytes(), 1))
   let there = dv_upload_id(up_of(st, "/test-station/home/e2e-115455", "", "e2e-photo.jpg", "photo".to_bytes(), 1))
   if !(here == there) { panic("assert_eq failed at drive_upload_id_wbtest.mbt:25") }
   if !(utf16::len(here) == 32) { panic("assert_eq failed at drive_upload_id_wbtest.mbt:26") }

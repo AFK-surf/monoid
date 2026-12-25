@@ -10,7 +10,8 @@ import "pieces"
 import "station_drivers"
 import "station_sys"
 
-test "parity(hub-e2e): 4 concurrent Codex sessions on one app-server route interleaved notifications with zero loss" {
+test "parity(hub-e2e): 4 concurrent Codex sessions on one app-server route interleaved notifications with zero loss" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("hub-e2e-codex4")
   let home = dir + "/home"
@@ -48,9 +49,16 @@ test "parity(hub-e2e): 4 concurrent Codex sessions on one app-server route inter
       restarting: false,
       cancel_at: 0L,
       interrupt_sent: false,
+      started_ms: 0L,
+      first_output_ms: -1L,
+      last_event_ms: 0L,
+      retry_count: 0,
+      last_retry_error: "",
+      overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
+      live: codex_live_new(), wait: CodexWait::new(),
     })
   }
-  let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true }
+  let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true, waits: CodexWaits::new() }
   let parts = pieces::Pieces::new()
   let deadline = host_shim::now_ms() + 5000L
   while host_shim::now_ms() < deadline {
@@ -86,7 +94,8 @@ test "parity(hub-e2e): 4 concurrent Codex sessions on one app-server route inter
   rl_rm_tree(dir)
 }
 
-test "parity(hub-e2e): Codex handover mid-write & pre-takeup deltas over live stillfail-runner resume from exact acked offset" {
+test "parity(hub-e2e): Codex handover mid-write & pre-takeup deltas over live stillfail-runner resume from exact acked offset" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   for pre_takeup in [false, true] {
@@ -174,8 +183,15 @@ test "parity(hub-e2e): Codex handover mid-write & pre-takeup deltas over live st
       restarting: false,
       cancel_at: 0L,
       interrupt_sent: false,
+      started_ms: 0L,
+      first_output_ms: -1L,
+      last_event_ms: 0L,
+      retry_count: 0,
+      last_retry_error: "",
+      overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
+      live: codex_live_new(), wait: CodexWait::new(),
     })
-    let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true }
+    let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true, waits: CodexWaits::new() }
     let p2 = pieces::Pieces::new()
     let q2 : Array[String] = []
     let out2 = pieces::Pieces::new()
@@ -209,7 +225,8 @@ test "parity(hub-e2e): Codex handover mid-write & pre-takeup deltas over live st
   }
 }
 
-test "parity(hub-e2e): DSH & Grok handover and crash (no handover.json) runner adoption steers to completion once" {
+test "parity(hub-e2e): DSH & Grok handover and crash (no handover.json) runner adoption steers to completion once" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let cases = [

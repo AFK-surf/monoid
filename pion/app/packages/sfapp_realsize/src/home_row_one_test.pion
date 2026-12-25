@@ -1,11 +1,11 @@
 import "codec"
 import "collections"
-import "halt"
+import "ui"
 import "sfapptest"
 import "sfrealsize"
 import "utf16"
 
-// A chat's row changed on Home, its order as it was (its title renamed), tells that row alone:
+// A chat's row changed on Home's list (the Arc sidebar's), its order as it was (its title renamed), tells that row alone:
 // each row reads its chat by its name (sfpages' chats_pane_node: the rows kept by key), and the list's lines are worked
 // out again only as a row or a day comes, goes or moves, not as a row's words do. On the workspace of real size, as a
 // device holds it (real_size_wbtest.mbt's way), each write that wakes many readers counted (Tester::set_fanout_limit).
@@ -16,14 +16,15 @@ test "a chat's row changed on Home wakes its own row alone, not every row the li
   let t = sfapptest::screen_in("home", home_again_window, "zh", source=Some(fn(base) { c.source(base) }), moves_held=false, loc="src/sfapp_realsize/home_row_one_test.mbt:9:11-9:124@stillfail")
   real_size_change_said()
   let ways = c.ways()
-  match collections::arr_search_by(ways, fn(w) { sfrealsize::real_size_way(w.0, w.1) == "chats" }) {
+  // (Home's list: the Arc sidebar's, its chats under their folders)
+  match collections::arr_search_by(ways, fn(w) { sfrealsize::real_size_way(w.0, w.1) == "chats groupBy=arc" }) {
     Some(at) => {
 
-      // (the list's first chat: its day, its key)
+      // (the list's first folder's first chat: its folder, its key)
       if sfrealsize::real_size_value(ways[at].0, ways[at].1) is Some(codec::Json::Object(v)) &&
-      collections::ordered_map_get_mapkey(v, "days") is Some(codec::Json::Array(days)) &&
+      collections::ordered_map_get_mapkey(v, "groups") is Some(codec::Json::Array(days)) &&
       collections::arr_get(days, 0) is Some(codec::Json::Object(day)) &&
-      collections::ordered_map_get_mapkey(day, "daysAgo") is Some(ago) &&
+      collections::ordered_map_get_mapkey(day, "key") is Some(ago) &&
       collections::ordered_map_get_mapkey(day, "items") is Some(codec::Json::Array(items)) &&
       collections::arr_get(items, 0) is Some(codec::Json::Object(item)) &&
       collections::ordered_map_get_mapkey(item, "station") is Some(station) &&
@@ -39,14 +40,15 @@ test "a chat's row changed on Home wakes its own row alone, not every row the li
             _ => n
           }
         })
-        if !(rows >= 30) { panic("assertion failed at home_row_one_test.mbt:36: \{rows} rows") }
+        // (its folders' rows: what each folder holds of its window)
+        if !(rows >= 20) { panic("assertion failed at home_row_one_test.mbt:36: \{rows} rows") }
         let said = "新的标题 42"
         let words : codec::Json = codec::Json::String(said)
-        let delta : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("days")])), ("key", codec::Json::Array([codec::Json::String("daysAgo")])), ("patch", ago), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("items")])), ("key", codec::Json::Array([codec::Json::String("station"), codec::Json::String("id")])), ("patch", codec::Json::Array([station, id])), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("title")])), ("set", words)]))]))]))]))]))])
+        let delta : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("groups")])), ("key", codec::Json::Array([codec::Json::String("key")])), ("patch", ago), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("items")])), ("key", codec::Json::Array([codec::Json::String("station"), codec::Json::String("id")])), ("patch", codec::Json::Array([station, id])), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("title")])), ("set", words)]))]))]))]))]))])
         t.set_fanout_limit(8)
         let f = real_size_change_frame(t, fn() { c.put(at, delta) })
         let faults = t.fanout_faults()
-        halt::println(("HOMEROW frame \{repr_tuple([(f.0).to_string(), (f.1).to_string(), (f.2).to_string(), (f.3).to_string(), (f.4).to_string(), (f.5).to_string(), (f.6).to_string()])} fanout \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}").to_string())
+        ui::log(("HOMEROW frame \{repr_tuple([(f.0).to_string(), (f.1).to_string(), (f.2).to_string(), (f.3).to_string(), (f.4).to_string(), (f.5).to_string(), (f.6).to_string()])} fanout \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}").to_string())
         // (its new title shown in its row)
         if !(collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("新的标题") })) { panic("assertion failed at home_row_one_test.mbt:59: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
         // (nothing the list keeps, written as a row's words change, wakes more than one row's readers)

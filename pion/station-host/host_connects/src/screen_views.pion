@@ -13,6 +13,7 @@ pub struct ScreenView {
   pub id : String
   pub control : AtomicInt
   pub ended : AtomicInt
+  pub ended_gone : AtomicInt
   /// The curtain's serial a view of its person's that ended handed on to this one (screen_curtain.pion `adopt`); 0 none.
   pub curtain_handed : AtomicInt
   /// 1 once its stream has the curtain (its helper has one: `helper_screen_curtain`), before its client is answered:
@@ -59,6 +60,10 @@ pub struct ScreenViews {
   input_gates : Mutex[Map[String,ScreenInputGate]]
   /// Globally monotonic epoch mutated only under `self.views`, ensuring recreated gates never reuse an old generation.
   input_epoch : AtomicInt
+  /// Monotonic human-control generation and last controller name per screen (always a leaf lock).
+  human_control : Mutex[Map[String,(Int,String)]]
+  /// Globally monotonic human-control epoch so `forget_screen` + re-add never reuses an old generation.
+  human_control_epoch : AtomicInt
 }
 
 pub enum ScreenReleaseTarget {
@@ -71,33 +76,36 @@ struct ScreenInputGate {
   held : Mutex[Array[(String,String,String,String,ScreenReleaseTarget)]]
   handoff_gen : AtomicInt
   handoff_by : Mutex[String]
+  mut forgotten : Bool
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1)}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1),human_control:Mutex::new(Map::new()),human_control_epoch:AtomicInt::new(0)}
 }
 
 fn ScreenViews::claim_browser_fit(self : ScreenViews, target : String) -> Int {
   let token = self.browser_fit_seq.fetch_add(1) + 1
-  let map = self.browser_fit.lock()
-  map.set(target,token)
-  self.browser_fit.unlock()
+  self.browser_fit.with_lock(fn(map) {
+    map.set(target,token)
+  })
   token
 }
 
 fn ScreenViews::release_browser_fit(self : ScreenViews, target : String, token : Int) -> Bool {
-  let map = self.browser_fit.lock()
-  let owned = map.get(target) == Some(token)
-  if owned { let _ = map.remove(target) }
-  self.browser_fit.unlock()
+  let owned = self.browser_fit.with_lock(fn(map) {
+    let owned = map.get(target) == Some(token)
+    if owned { let _ = map.remove(target) }
+    owned
+  })
   owned
 }
 
 fn ScreenViews::clear_browser_fit(self : ScreenViews, target : String) -> Bool {
-  let map = self.browser_fit.lock()
-  let had = map.contains(target)
-  if had { let _ = map.remove(target) }
-  self.browser_fit.unlock()
+  let had = self.browser_fit.with_lock(fn(map) {
+    let had = map.contains(target)
+    if had { let _ = map.remove(target) }
+    had
+  })
   had
 }
 
@@ -107,24 +115,27 @@ fn ScreenViews::next_epoch_locked(self : ScreenViews) -> Int {
 
 /// Must be called while holding `self.views`.
 fn ScreenViews::input_gate_locked(self : ScreenViews, screen : String, create : Bool) -> Option[ScreenInputGate] {
-  let gates = self.input_gates.lock()
-  let found = match gates.get(screen) {
-    Some(g) => Some(g)
-    None if create => {
-      let g = ScreenInputGate::{ lock: Mutex::new(()), held: Mutex::new([]), handoff_gen: AtomicInt::new(self.next_epoch_locked()), handoff_by: Mutex::new("") }
-      gates.set(screen, g)
-      Some(g)
+  // (a gate is a handle of its own locks, shared by design)
+  let mut found : Option[ScreenInputGate] = None
+  self.input_gates.with_lock(fn(gates) {
+    found = match gates.get(screen) {
+      Some(g) => Some(g)
+      None if create => {
+        let g = ScreenInputGate::{ lock: Mutex::new(()), held: Mutex::new([]), handoff_gen: AtomicInt::new(self.next_epoch_locked()), handoff_by: Mutex::new(""), forgotten: false }
+        gates.set(screen, g)
+        Some(g)
+      }
+      None => None
     }
-    None => None
-  }
-  self.input_gates.unlock()
+  })
   found
 }
 
 fn ScreenViews::input_gate(self : ScreenViews, screen : String, create : Bool) -> Option[ScreenInputGate] {
-  let _ = self.views.lock()
-  let found = self.input_gate_locked(screen, create)
-  self.views.unlock()
+  let found = self.views.with_lock(fn(_) {
+    let found = self.input_gate_locked(screen, create)
+    found
+  })
   found
 }
 
@@ -141,46 +152,113 @@ fn acting_in_views_locked(views : Map[String,OpenScreenView], screen : String, t
 /// Atomically under `self.views`: checks no human is driving `screen`, confirms `view_id` (when given) is still live,
 /// gets/creates its gate, and returns its generation.
 pub fn ScreenViews::admit_agent_input(self : ScreenViews, screen : String, view_id : String = "") -> Result[Int,String] {
-  let views = self.views.lock()
-  if let Some(person) = acting_in_views_locked(views, screen, false) {
-    self.views.unlock()
-    return Err(person + " is driving " + screen + " right now, so your input was not sent. Wait until they leave it. The `screen` tool shows who is on it.")
-  }
-  if view_id != "" {
-    let alive = match views.get(view_id) {
+  self.views.with_lock(fn(views) {
+    if let Some(person) = acting_in_views_locked(views, screen, false) {
+      Err(person + " is driving " + screen + " right now, so your input was not sent. Wait until they leave it. The `screen` tool shows who is on it.")
+    } else if view_id != "" && !(match views.get(view_id) {
       Some(v) => v.screen == screen && v.view.ended.load() == 0
       None => false
+    }) {
+      Err("the screen view has ended")
+    } else {
+      let gen = match self.input_gate_locked(screen, true) {
+        Some(g) => g.handoff_gen.load()
+        None => 0
+      }
+      Ok(gen)
     }
-    if !alive {
-      self.views.unlock()
-      return Err("the screen view has ended")
-    }
-  }
-  let gen = match self.input_gate_locked(screen, true) {
-    Some(g) => g.handoff_gen.load()
-    None => 0
-  }
-  self.views.unlock()
-  Ok(gen)
+  })
 }
 
 /// Captures the current control-handoff generation for `screen` under `self.views` (strictly read-only; never creates a gate).
 pub fn ScreenViews::input_gen(self : ScreenViews, screen : String) -> Int {
-  let _ = self.views.lock()
-  let gen = match self.input_gate_locked(screen, false) {
-    Some(g) => g.handoff_gen.load()
-    None => 0
-  }
-  self.views.unlock()
+  let gen = self.views.with_lock(fn(_) {
+    let gen = match self.input_gate_locked(screen, false) {
+      Some(g) => g.handoff_gen.load()
+      None => 0
+    }
+    gen
+  })
   gen
 }
 
 /// Reports whether an input gate entry currently exists for `screen` (strictly read-only).
 pub fn ScreenViews::has_input_gate(self : ScreenViews, screen : String) -> Bool {
-  let _ = self.views.lock()
-  let present = self.input_gate_locked(screen, false).is_some()
-  self.views.unlock()
+  let present = self.views.with_lock(fn(_) {
+    let present = self.input_gate_locked(screen, false).is_some()
+    present
+  })
   present
+}
+
+/// Leaf lock: never acquire another lock while holding `self.human_control`.
+/// Must be called while holding `self.views` (`active_views`).
+fn ScreenViews::bump_human_control_locked(
+  self : ScreenViews,
+  active_views : Map[String, OpenScreenView],
+  screen : String,
+  by : String,
+) -> Unit {
+  let next_gen = self.human_control_epoch.fetch_add(1) + 1
+  self.human_control.with_lock(fn(hc) {
+    if hc.length() >= 256 && !hc.contains(screen) {
+      let drop : Array[String] = []
+      for k in hc.keys() {
+        let mut live = false
+        for vid in active_views.keys() {
+          if active_views[vid].screen == k && active_views[vid].view.ended.load() == 0 {
+            live = true
+            break
+          }
+        }
+        if !live { drop.push(k) }
+      }
+      for k in drop { let _ = hc.remove(k) }
+    }
+    let next_by = match hc.get(screen) {
+      Some((_, prev_by)) => if by != "" { by } else { prev_by }
+      None => by
+    }
+    hc.set(screen, (next_gen, next_by))
+  })
+}
+
+/// Clears human-control tracking and evicts (or marks forgotten) the input gate for a permanently closed screen.
+pub fn ScreenViews::forget_screen(self : ScreenViews, screen : String) -> Unit {
+  self.views.with_lock(fn(views) {
+    self.human_control.with_lock(fn(hc) { let _ = hc.remove(screen) })
+    let mut live = false
+    for vid in views.keys() {
+      if views[vid].screen == screen && views[vid].view.ended.load() == 0 { live = true; break }
+    }
+    self.input_gates.with_lock(fn(gates) {
+      if !live {
+        if gates.contains(screen) { let _ = gates.remove(screen); let _ = self.next_epoch_locked() }
+      } else if let Some(g) = gates.get(screen) {
+        g.forgotten = true
+      }
+    })
+  })
+}
+
+/// Returns `(gen, by)` for the most recent human control takeover on `screen` (strictly read-only; never creates a gate).
+pub fn ScreenViews::human_control_state(self : ScreenViews, screen : String) -> (Int, String) {
+  self.human_control.with_lock(fn(hc) {
+    match hc.get(screen) {
+      Some(v) => v
+      None => (0, "")
+    }
+  })
+}
+
+/// Reports whether any unconfirmed agent-held inputs remain on `screen` (strictly read-only; never creates a gate).
+pub fn ScreenViews::has_held_inputs(self : ScreenViews, screen : String) -> Bool {
+  self.views.with_lock(fn(_) {
+    match self.input_gate_locked(screen, false) {
+      Some(g) => g.held.with_lock(fn(h) { h.length() > 0 })
+      None => false
+    }
+  })
 }
 
 /// Must be called while holding `self.views`.
@@ -201,9 +279,10 @@ fn drain_input_gate_locked(
   emit : (String,String,String) -> Result[Unit,String],
 ) -> Result[Unit,String] {
   while true {
-    let h = gate.held.lock()
-    let top : Option[(String,String,String,String,ScreenReleaseTarget)] = if h.length() > 0 { Some(h[h.length() - 1]) } else { None }
-    gate.held.unlock()
+    let top = gate.held.with_lock(fn(h) {
+      let top : Option[(String,String,String,String,ScreenReleaseTarget)] = if h.length() > 0 { Some(h[h.length() - 1]) } else { None }
+      top
+    })
     match top {
       None => return Ok(())
       Some((_, rm, rl, rp, target)) => {
@@ -211,9 +290,9 @@ fn drain_input_gate_locked(
           X11(rel) => rel.release(w, rl, rp)?
           Fallback => emit(rm, rl, rp)?
         }
-        let h2 = gate.held.lock()
-        if h2.length() > 0 { let _ = h2.pop() }
-        gate.held.unlock()
+        gate.held.with_lock(fn(h2) {
+          if h2.length() > 0 { let _ = h2.pop() }
+        })
       }
     }
   }
@@ -250,30 +329,31 @@ pub fn ScreenViews::agent_input(
     }
   }
   let _ = gate.lock.lock()
-  let views = self.views.lock()
-  let active_human = acting_in_views_locked(views, screen, false)
-  let (stale, stale_by) = if active_human.is_none() && expected_gen >= 0 {
-    match self.input_gate_locked(screen, false) {
-      Some(cur) if cur.handoff_gen.load() == expected_gen => (false, "")
-      Some(cur) => {
-        let by = cur.handoff_by.lock()
-        cur.handoff_by.unlock()
-        (true, by)
+  let (active_human, stale, stale_by, view_gone) = self.views.with_lock(fn(views) {
+    let active_human = acting_in_views_locked(views, screen, false)
+    let (stale, stale_by) = if active_human.is_none() && expected_gen >= 0 {
+      match self.input_gate_locked(screen, false) {
+        Some(cur) if cur.handoff_gen.load() == expected_gen => (false, "")
+        Some(cur) => {
+          let by = cur.handoff_by.lock()
+          cur.handoff_by.unlock()
+          (true, by)
+        }
+        None => {
+          let by = gate.handoff_by.lock()
+          gate.handoff_by.unlock()
+          (true, by)
+        }
       }
-      None => {
-        let by = gate.handoff_by.lock()
-        gate.handoff_by.unlock()
-        (true, by)
+    } else { (false, "") }
+    let view_gone = if active_human.is_none() && !stale && expected_view_id != "" {
+      match views.get(expected_view_id) {
+        Some(v) => !(v.screen == screen && v.view.ended.load() == 0)
+        None => true
       }
-    }
-  } else { (false, "") }
-  let view_gone = if active_human.is_none() && !stale && expected_view_id != "" {
-    match views.get(expected_view_id) {
-      Some(v) => !(v.screen == screen && v.view.ended.load() == 0)
-      None => true
-    }
-  } else { false }
-  self.views.unlock()
+    } else { false }
+    (active_human, stale, stale_by, view_gone)
+  })
   if let Some(person) = active_human {
     let _ = drain_input_gate_locked(w, gate, emit_release)
     gate.lock.unlock()
@@ -293,30 +373,30 @@ pub fn ScreenViews::agent_input(
   let res = send()
   if res.is_ok() {
     if release_tag != "" {
-      let h = gate.held.lock()
-      let kept : Array[(String,String,String,String,ScreenReleaseTarget)] = []
-      let mut dropped = false
-      let mut i = h.length() - 1
-      while i >= 0 {
-        if !dropped && h[i].0 == release_tag { dropped = true }
-        else { kept.push(h[i]) }
-        i -= 1
-      }
-      h.clear()
-      while kept.length() > 0 {
-        if let Some(v) = kept.pop() { h.push(v) }
-      }
-      gate.held.unlock()
+      gate.held.with_lock(fn(h) {
+        let kept : Array[(String,String,String,String,ScreenReleaseTarget)] = []
+        let mut dropped = false
+        let mut i = h.length() - 1
+        while i >= 0 {
+          if !dropped && h[i].0 == release_tag { dropped = true }
+          else { kept.push(h[i]) }
+          i -= 1
+        }
+        h.clear()
+        while kept.length() > 0 {
+          if let Some(v) = kept.pop() { h.push(v) }
+        }
+      })
     }
     if hold_tag != "" {
       if let Some((rm, rl, rp)) = hold_release {
-        let h = gate.held.lock()
-        let mut updated = false
-        for i in 0..<h.length() {
-          if h[i].0 == hold_tag { h[i] = (hold_tag, rm, rl, rp, target); updated = true; break }
-        }
-        if !updated { h.push((hold_tag, rm, rl, rp, target)) }
-        gate.held.unlock()
+        gate.held.with_lock(fn(h) {
+          let mut updated = false
+          for i in 0..<h.length() {
+            if h[i].0 == hold_tag { h[i] = (hold_tag, rm, rl, rp, target); updated = true; break }
+          }
+          if !updated { h.push((hold_tag, rm, rl, rp, target)) }
+        })
       }
     }
   }
@@ -356,15 +436,13 @@ fn ScreenViews::handoff_agent_input(self : ScreenViews, w : World, pipe : Screen
         pipe.send(mac, linux, portal)
       })
       if res.is_ok() {
-        let views = self.views.lock()
-        let by = acting_in_views_locked(views, pipe.screen, false).unwrap_or("")
-        gate.handoff_gen.store(self.next_epoch_locked())
-        if by != "" {
-          let _ = gate.handoff_by.lock()
-          gate.handoff_by.set(by)
-          gate.handoff_by.unlock()
-        }
-        self.views.unlock()
+        self.views.with_lock(fn(views) {
+          let by = acting_in_views_locked(views, pipe.screen, false).unwrap_or("")
+          gate.handoff_gen.store(self.next_epoch_locked())
+          if by != "" {
+            gate.handoff_by.set(by)
+          }
+        })
       }
       gate.lock.unlock()
       res
@@ -375,12 +453,19 @@ fn ScreenViews::handoff_agent_input(self : ScreenViews, w : World, pipe : Screen
 
 /// Must be called while holding `self.views` so gate removal is atomic with view join/leave.
 /// Advances `input_epoch` on eviction so any recreated gate gets a strictly greater generation (no ABA).
+/// Retains the gate while unconfirmed held inputs remain so the next live connection can release them.
 fn ScreenViews::drop_input_gate_locked(self : ScreenViews, screen : String, still_open : Bool) -> Unit {
   if screen == "" || still_open { return }
-  let _ = self.next_epoch_locked()
-  let gates = self.input_gates.lock()
-  let _ = gates.remove(screen)
-  self.input_gates.unlock()
+  let mut kept = false
+  self.input_gates.with_lock(fn(gates) {
+    match gates.get(screen) {
+      Some(g) => {
+        if !g.forgotten && g.held.with_lock(fn(h) { h.length() > 0 }) { kept = true } else { let _ = gates.remove(screen) }
+      }
+      None => ()
+    }
+  })
+  if !kept { let _ = self.next_epoch_locked() }
 }
 
 pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }
@@ -406,28 +491,33 @@ fn yield_screen_view(views : Map[String,OpenScreenView], held : Map[String,Int64
 }
 
 pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenReader, asked : Bool, taken : Bool, at : Int64, agent : Bool = false) -> ScreenView {
-  let views = self.views.lock()
-  let held = self.held.lock()
-  let now = clock_monotonic_us()
-  for key in held.keys() { if held[key] <= now { let _ = held.remove(key) } }
-  let own = screen_hold_key(screen,viewer.device)
-  if taken { let _ = held.remove(own) }
-  let mut control = asked && (agent || !held.contains(own))
-  if control && !agent {
-    for old in views.keys() {
-      let active = views[old]
-      if active.screen == screen && active.view.ended.load() == 0 && active.view.control.load() == 1 && active.viewer.device != viewer.device && !active.agent {
-        if taken { let _ = yield_screen_view(views,held,active,viewer.name) }
-        else { control = false }
-      }
-    }
-  }
+  // (made before the lock; its control set under it, before it is kept)
   let id = "v"+self.next.fetch_add(1).to_string()
-  let current = ScreenView::{id,control:AtomicInt::new(if control { 1 } else { 0 }),ended:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
-  views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:""})
-  if control && !agent { self.bump_input_gate_locked(screen, viewer.name) }
-  self.held.unlock()
-  self.views.unlock()
+  let current = ScreenView::{id,control:AtomicInt::new(0),ended:AtomicInt::new(0),ended_gone:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
+  self.views.with_lock(fn(views) {
+    self.held.with_lock(fn(held) {
+      let now = clock_monotonic_us()
+      for key in held.keys() { if held[key] <= now { let _ = held.remove(key) } }
+      let own = screen_hold_key(screen,viewer.device)
+      if taken { let _ = held.remove(own) }
+      let mut control = asked && (agent || !held.contains(own))
+      if control && !agent {
+        for old in views.keys() {
+          let active = views[old]
+          if active.screen == screen && active.view.ended.load() == 0 && active.view.control.load() == 1 && active.viewer.device != viewer.device && !active.agent {
+            if taken { let _ = yield_screen_view(views,held,active,viewer.name) }
+            else { control = false }
+          }
+        }
+      }
+      current.control.store(if control { 1 } else { 0 })
+      views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:""})
+      if control && !agent {
+        self.bump_input_gate_locked(screen, viewer.name)
+        self.bump_human_control_locked(views, screen, viewer.name)
+      }
+    })
+  })
   self.changed()
   current
 }
@@ -441,14 +531,14 @@ pub fn ScreenViews::curtain_ended(self : ScreenViews, reason : String, revoke : 
   self.curtain_escaped.store(if reason == "escape" { 1 } else { 0 })
   let _ = self.curtain_gone.fetch_add(1)
   if reason == "escape" || revoke {
-    let views = self.views.lock()
-    let held = self.held.lock()
-    for key in views.keys() {
-      let view = views[key]
-      if view.screen == "desktop" && !view.agent && view.view.ended.load() == 0 { let _ = yield_screen_view(views,held,view,"") }
-    }
-    self.held.unlock()
-    self.views.unlock()
+    self.views.with_lock(fn(views) {
+      self.held.with_lock(fn(held) {
+        for key in views.keys() {
+          let view = views[key]
+          if view.screen == "desktop" && !view.agent && view.view.ended.load() == 0 { let _ = yield_screen_view(views,held,view,"") }
+        }
+      })
+    })
   }
   self.changed()
 }
@@ -476,45 +566,45 @@ fn ScreenViews::wake_watch(self : ScreenViews) -> Unit {
 
 /// `screen`'s mode before a view first changed it (its `resolution` fields as JSON), kept where none is.
 fn ScreenViews::keep_mode(self : ScreenViews, screen : String, mode : String) -> Unit {
-  let kept = self.modes_before.lock()
-  if !kept.contains(screen) { kept.set(screen,mode) }
-  self.modes_before.unlock()
+  self.modes_before.with_lock(fn(kept) {
+    if !kept.contains(screen) { kept.set(screen,mode) }
+  })
 }
 
 fn ScreenViews::mode_kept(self : ScreenViews, screen : String) -> Bool {
-  let kept = self.modes_before.lock().contains(screen)
-  self.modes_before.unlock()
-  kept
+  self.modes_before.with_lock(fn(kept) { kept.contains(screen) })
 }
 
-/// `screen`'s mode before, taken to put back where no view of it is open any more (agents' too).
-fn ScreenViews::take_mode_if_last(self : ScreenViews, screen : String) -> Option[String] {
-  let views = self.views.lock()
-  let mut open = false
-  for key in views.keys() {
-    let v = views[key]
-    if v.screen == screen && v.view.ended.load() == 0 { open = true }
-  }
-  let kept = self.modes_before.lock()
-  let mode = if open { None } else { kept.get(screen) }
-  if mode is Some(_) { let _ = kept.remove(screen) }
-  self.modes_before.unlock()
-  self.views.unlock()
-  mode
+/// `screen`'s mode before (its scale: `what` SCALE_KEPT), taken to put back where no view of it is open any more (agents' too).
+fn ScreenViews::take_mode_if_last(self : ScreenViews, screen : String, what : String = "") -> Option[String] {
+  self.views.with_lock(fn(views) {
+    let mut open = false
+    for key in views.keys() {
+      let v = views[key]
+      if v.screen == screen && v.view.ended.load() == 0 { open = true }
+    }
+    let mode = self.modes_before.with_lock(fn(kept) {
+      let mode = if open { None } else { kept.get(screen+what) }
+      if mode is Some(_) { let _ = kept.remove(screen+what) }
+      mode
+    })
+    mode
+  })
 }
 
 /// The curtain's serial handed on to `id` (0 none), taken: read and cleared in the lock it is handed on in.
 fn ScreenViews::take_handed(self : ScreenViews, id : String) -> Int {
-  let views = self.views.lock()
-  let handed = match views.get(id) {
-    Some(m) => {
-      let h = m.view.curtain_handed.load()
-      m.view.curtain_handed.store(0)
-      h
+  let handed = self.views.with_lock(fn(views) {
+    let handed = match views.get(id) {
+      Some(m) => {
+        let h = m.view.curtain_handed.load()
+        m.view.curtain_handed.store(0)
+        h
+      }
+      None => 0
     }
-    None => 0
-  }
-  self.views.unlock()
+    handed
+  })
   handed
 }
 
@@ -523,43 +613,44 @@ fn ScreenViews::take_handed(self : ScreenViews, id : String) -> Int {
 /// changed: the next stream opens before the one it replaces goes), where `id` drove it: 0, nothing for it to take
 /// away. Else what it holds (0 none), for it to take away, the screen locked first.
 fn ScreenViews::leave_with_curtain(self : ScreenViews, id : String, mine : Int) -> Int {
-  let views = self.views.lock()
-  let me = views.get(id)
-  let _ = views.remove(id)
-  let handed = match me {
-    Some(m) => {
-      let h = m.view.curtain_handed.load()
-      m.view.curtain_handed.store(0)
-      h
+  let (left, passed, effective) = self.views.with_lock(fn(views) {
+    let me = views.get(id)
+    let _ = views.remove(id)
+    let handed = match me {
+      Some(m) => {
+        let h = m.view.curtain_handed.load()
+        m.view.curtain_handed.store(0)
+        h
+      }
+      None => 0
     }
-    None => 0
-  }
-  let held = self.curtain_holder.load()
-  let effective = if mine != 0 { mine } else if handed != 0 && held == handed { handed } else { 0 }
-  let mut passed = false
-  match me {
-    Some(m) if effective != 0 && held == effective && m.view.control.load() == 1 && m.viewer.device != "" && !m.agent => {
-      for key in views.keys() {
-        let v = views[key]
-        if !passed && v.screen == m.screen && v.viewer.device == m.viewer.device && !v.agent && v.view.ended.load() == 0 && v.view.control.load() == 1 && v.view.curtain_ready.load() == 1 {
-          v.view.curtain_handed.store(effective)
-          passed = true
+    let held = self.curtain_holder.load()
+    let effective = if mine != 0 { mine } else if handed != 0 && held == handed { handed } else { 0 }
+    let mut passed = false
+    match me {
+      Some(m) if effective != 0 && held == effective && m.view.control.load() == 1 && m.viewer.device != "" && !m.agent => {
+        for key in views.keys() {
+          let v = views[key]
+          if !passed && v.screen == m.screen && v.viewer.device == m.viewer.device && !v.agent && v.view.ended.load() == 0 && v.view.control.load() == 1 && v.view.curtain_ready.load() == 1 {
+            v.view.curtain_handed.store(effective)
+            passed = true
+          }
         }
       }
+      _ => ()
     }
-    _ => ()
-  }
-  let mut still_open = false
-  let left_screen = match me { Some(m) => m.screen; None => "" }
-  if left_screen != "" {
-    for key in views.keys() {
-      let v = views[key]
-      if v.screen == left_screen && v.view.ended.load() == 0 { still_open = true }
+    let mut still_open = false
+    let left_screen = match me { Some(m) => m.screen; None => "" }
+    if left_screen != "" {
+      for key in views.keys() {
+        let v = views[key]
+        if v.screen == left_screen && v.view.ended.load() == 0 { still_open = true }
+      }
     }
-  }
-  self.drop_input_gate_locked(left_screen, still_open)
-  self.views.unlock()
-  if me is Some(_) { self.changed() }
+    self.drop_input_gate_locked(left_screen, still_open)
+    (me is Some(_), passed, effective)
+  })
+  if left { self.changed() }
   if passed { 0 } else { effective }
 }
 
@@ -567,109 +658,110 @@ fn ScreenViews::leave_with_curtain(self : ScreenViews, id : String, mine : Int) 
 fn ScreenViews::curtain_told(self : ScreenViews) -> (Int,Bool) { (self.curtain_gone.load(),self.curtain_escaped.load() == 1) }
 
 pub fn ScreenViews::leave(self : ScreenViews, id : String) -> Unit {
-  let views = self.views.lock()
-  let left_screen = match views.get(id) { Some(v) => v.screen; None => "" }
-  let removed = views.contains(id)
-  let _ = views.remove(id)
-  let mut still_open = false
-  if left_screen != "" {
-    for key in views.keys() {
-      let v = views[key]
-      if v.screen == left_screen && v.view.ended.load() == 0 { still_open = true }
+  let removed = self.views.with_lock(fn(views) {
+    let left_screen = match views.get(id) { Some(v) => v.screen; None => "" }
+    let removed = views.contains(id)
+    let _ = views.remove(id)
+    let mut still_open = false
+    if left_screen != "" {
+      for key in views.keys() {
+        let v = views[key]
+        if v.screen == left_screen && v.view.ended.load() == 0 { still_open = true }
+      }
     }
-  }
-  self.drop_input_gate_locked(left_screen, still_open)
-  self.views.unlock()
+    self.drop_input_gate_locked(left_screen, still_open)
+    removed
+  })
   if removed { self.changed() }
 }
 
 pub fn ScreenViews::acting(self : ScreenViews, screen : String, taken_only : Bool) -> Option[String] {
-  let views = self.views.lock()
-  let mut found : Option[String] = None
-  for key in views.keys() {
-    let view = views[key]
-    if view.screen == screen && !view.agent && view.view.ended.load() == 0 && view.view.control.load() == 1 && (!taken_only || view.taken) {
-      found = Some(view.viewer.name)
-      break
+  let found = self.views.with_lock(fn(views) {
+    let mut found : Option[String] = None
+    for key in views.keys() {
+      let view = views[key]
+      if view.screen == screen && !view.agent && view.view.ended.load() == 0 && view.view.control.load() == 1 && (!taken_only || view.taken) {
+        found = Some(view.viewer.name)
+        break
+      }
     }
-  }
-  self.views.unlock()
+    found
+  })
   found
 }
 
 pub fn ScreenViews::change_view(self : ScreenViews, screen : String, id : String, op : String, by : String) -> Result[Int,(Int,String)] {
-  let views = self.views.lock()
-  let held = self.held.lock()
   let mut changed = 0
   let mut error : Option[(Int,String)] = None
-  if id != "" {
-    match views.get(id) {
-      Some(v) if v.screen == screen && !v.agent && v.view.ended.load() == 0 => {
-        if op == "watch" { if yield_screen_view(views,held,v,"") { changed = 1 } }
-        else { views.set(id,OpenScreenView::{ ..v, changed_by:by }); v.view.ended.store(1); changed = 1 }
-      }
-      Some(v) if v.screen == screen && v.agent => error = Some((405,"an agent's view is not ended from here"))
-      _ => error = Some((404,"no such view"))
-    }
-  } else {
-    for key in views.keys() {
-      let view = views[key]
-      if view.screen == screen && !view.agent && view.view.ended.load() == 0 {
-        if op == "watch" {
-          if yield_screen_view(views,held,view,by) { changed += 1 }
-        } else {
-          views.set(key,OpenScreenView::{ ..view, changed_by:by })
-          view.view.ended.store(1)
-          changed += 1
+  self.views.with_lock(fn(views) {
+    self.held.with_lock(fn(held) {
+      if id != "" {
+        match views.get(id) {
+          Some(v) if v.screen == screen && !v.agent && v.view.ended.load() == 0 => {
+            if op == "watch" { if yield_screen_view(views,held,v,"") { changed = 1 } }
+            else { views.set(id,OpenScreenView::{ ..v, changed_by:by }); v.view.ended.store(1); changed = 1 }
+          }
+          Some(v) if v.screen == screen && v.agent => error = Some((405,"an agent's view is not ended from here"))
+          _ => error = Some((404,"no such view"))
+        }
+      } else {
+        for key in views.keys() {
+          let view = views[key]
+          if view.screen == screen && !view.agent && view.view.ended.load() == 0 {
+            if op == "watch" {
+              if yield_screen_view(views,held,view,by) { changed += 1 }
+            } else {
+              views.set(key,OpenScreenView::{ ..view, changed_by:by })
+              view.view.ended.store(1)
+              changed += 1
+            }
+          }
         }
       }
-    }
-  }
-  self.held.unlock()
-  self.views.unlock()
+    })
+  })
   if changed > 0 { self.changed() }
   match error { Some(e) => Err(e); None => Ok(changed) }
 }
 
 fn ScreenViews::people_count(self : ScreenViews, screens : Array[String]) -> Int {
-  let views = self.views.lock()
-  let mut count = 0
-  for key in views.keys() {
-    let active = views[key]
-    if !active.agent && active.view.ended.load() == 0 && screens.contains(active.screen) { count += 1 }
-  }
-  self.views.unlock()
+  let count = self.views.with_lock(fn(views) {
+    let mut count = 0
+    for key in views.keys() {
+      let active = views[key]
+      if !active.agent && active.view.ended.load() == 0 && screens.contains(active.screen) { count += 1 }
+    }
+    count
+  })
   count
 }
 
 pub fn ScreenViews::people(self : ScreenViews, screen : String) -> Array[(String,base_codec::Json)] {
-  let views = self.views.lock()
   let viewers : Array[base_codec::Json] = []
   let driving : Array[base_codec::Json] = []
   let rows : Array[base_codec::Json] = []
-  for key in views.keys() {
-    let active = views[key]
-    if active.screen != screen || active.view.ended.load() != 0 { continue }
-    let who = active.viewer
-    let name = base_codec::json_str(who.name)
-    let control = active.view.control.load() != 0
-    viewers.push(name)
-    if control { driving.push(name) }
-    let row = [("id",base_codec::json_str(key)),("name",name),("control",base_codec::json_bool(control)),("at",base_codec::json_int64(active.at))]
-    for item in [("device",who.device),("self",who.self_id),("client",who.client),("app",who.app)] {
-      if item.1 != "" { row.push((item.0,base_codec::json_str(item.1))) }
+  self.views.with_lock(fn(views) {
+    for key in views_as_came(views) {
+      let active = views[key]
+      if active.screen != screen || active.view.ended.load() != 0 { continue }
+      let who = active.viewer
+      let name = base_codec::json_str(who.name)
+      let control = active.view.control.load() != 0
+      viewers.push(name)
+      if control { driving.push(name) }
+      let row = [("id",base_codec::json_str(key)),("name",name),("control",base_codec::json_bool(control)),("at",base_codec::json_int64(active.at))]
+      for item in [("device",who.device),("self",who.self_id),("client",who.client),("app",who.app)] {
+        if item.1 != "" { row.push((item.0,base_codec::json_str(item.1))) }
+      }
+      if active.agent { row.push(("agent",base_codec::json_bool(true))) }
+      rows.push(base_codec::json_obj(row))
     }
-    if active.agent { row.push(("agent",base_codec::json_bool(true))) }
-    rows.push(base_codec::json_obj(row))
-  }
-  self.views.unlock()
+  })
   [("viewers",base_codec::json_arr(viewers)),("controlledBy",base_codec::json_arr(driving)),("views",base_codec::json_arr(rows))]
 }
 
 pub fn ScreenViews::changed_by(self : ScreenViews, id : String) -> String {
-  let by = match self.views.lock().get(id) { Some(v) => v.changed_by; None => "" }
-  self.views.unlock()
-  by
+  self.views.with_lock(fn(views) { match views.get(id) { Some(v) => v.changed_by; None => "" } })
 }
 
 pub fn ScreenViews::screen(self : ScreenViews, id : String, kind : String, title : String, clipboard : Array[String] = [], drop_folder : String = "", drop_reveal : Bool = false) -> base_codec::Json {

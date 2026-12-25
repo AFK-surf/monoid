@@ -2,6 +2,7 @@
 import "base_codec"
 import "effect"
 import "form"
+import "i18n"
 import "lock"
 import "protocol"
 import "sql"
@@ -18,6 +19,113 @@ struct WorkspaceLockReplay {
   part : LockReadPart
 }
 
+/// This device as a live `app` signer in `state` (checks `devices` and `extra_devices`): requires `self.device_id`
+/// to match `d.id` so a removed or unjoined device never borrows another device's slot sharing the same `sign_key`.
+fn ClientCore::lock_device_signer(
+  self : ClientCore,
+  state : lock::LockState,
+  key : String,
+  now : Double,
+  prefer_sub : String = "",
+) -> Option[lock::Signer] {
+  if self.device_id.length() == 0 {
+    return None
+  }
+  let mut found : Option[lock::Signer] = None
+  let take = fn(d : lock::Device) -> Unit {
+    if d.id != self.device_id || d.kind != "app" || d.sign_key != Some(key) {
+      return
+    }
+    let live = match d.exp {
+      Some(exp) => exp > now
+      None => true
+    }
+    if !live {
+      return
+    }
+    let m = match state.members.get(d.sub) {
+      Some(m) => m
+      None => return
+    }
+    let s = lock::Signer::{ sub: d.sub, role: m.role, passkey: false, own: d.own }
+    let keep = match found {
+      None => true
+      Some(prev) => {
+        if prefer_sub.length() > 0 && prev.sub == prefer_sub && prev.own {
+          false
+        } else if prefer_sub.length() > 0 && d.sub == prefer_sub && d.own {
+          true
+        } else if !prev.own && d.own {
+          true
+        } else if prefer_sub.length() > 0 && prev.sub != prefer_sub && d.sub == prefer_sub {
+          true
+        } else {
+          false
+        }
+      }
+    }
+    if keep {
+      found = Some(s)
+    }
+  }
+  let devs = state.devices.values()
+  for i in 0..<devs.length() {
+    take(devs[i])
+  }
+  for i in 0..<state.extra_devices.length() {
+    take(state.extra_devices[i].0)
+  }
+  found
+}
+
+fn lock_shares_sign_key(
+  state : lock::LockState,
+  entries : Array[form::Json],
+  aside : Array[form::Json],
+  incoming_aside : Array[form::Json],
+  device_id : String,
+  key : String,
+) -> Bool {
+  let devs = state.devices.values()
+  for i in 0..<devs.length() {
+    if devs[i].id != device_id && devs[i].sign_key == Some(key) {
+      return true
+    }
+  }
+  for i in 0..<state.extra_devices.length() {
+    let d = state.extra_devices[i].0
+    if d.id != device_id && d.sign_key == Some(key) {
+      return true
+    }
+  }
+  let scan = fn(arr : Array[form::Json]) -> Bool {
+    for i in 0..<arr.length() {
+      let e = arr[i]
+      let kind = form_str(e, "kind")
+      let body = form::json_field(Some(e), "body")
+      if kind == Some("device") {
+        let b = body.unwrap_or(form::Json::Null)
+        if form_str(b, "id") != Some(device_id) && form_str(b, "sign_key") == Some(key) {
+          return true
+        }
+      } else if kind == Some("genesis") {
+        match form::json_field(body, "devices") {
+          Some(form::Json::Arr(ds)) => {
+            for j in 0..<ds.length() {
+              if form_str(ds[j], "id") != Some(device_id) && form_str(ds[j], "sign_key") == Some(key) {
+                return true
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    false
+  }
+  scan(entries) || scan(aside) || scan(incoming_aside)
+}
+
 fn lock_signer_of_entry(e : form::Json) -> Option[String] {
   match form::json_field(form::json_field(Some(e), "sig"), "key") {
     Some(form::Json::Str(key)) => Some(key)
@@ -26,11 +134,22 @@ fn lock_signer_of_entry(e : form::Json) -> Option[String] {
 }
 
 fn ClientCore::replay_displaced_lock_acts(self : ClientCore, ws : String, root : String, aside : Array[form::Json]) -> Unit {
-  let key = match self.device_sign_key {
+  if self.device_id.length() == 0 {
+    return
+  }
+  let key = match self.lock_effective_sign_key_for_ws(ws) {
     Some(key) => key
     None => return
   }
+  let st_opt = self.held_lock_state(ws)
+  let held = self.lock_was(ws)
   let part = self.lock_read_part(ws)
+  let asked = self.asked_lock_entries(ws).unwrap_or([])
+  let signed_persisted = self.signed_here_lock_entries(ws).unwrap_or([])
+  let shares_key = match st_opt {
+    Some(st) => lock_shares_sign_key(st, held.entries, held.aside, aside, self.device_id, key)
+    None => true
+  }
   let c = native_lock_crypto()
   let lost : Array[(form::Json, String)] = []
   for entry in aside {
@@ -38,6 +157,14 @@ fn ClientCore::replay_displaced_lock_acts(self : ClientCore, ws : String, root :
       continue
     }
     let hash = lock_entry_hash(entry, c)
+    let local_origin = part.signed_here.contains(hash) ||
+    part.replay_of.contains(hash) ||
+    asked.contains(hash) ||
+    signed_persisted.contains(hash) ||
+    !shares_key
+    if !local_origin {
+      continue
+    }
     if part.replayed.contains(hash) {
       continue
     }
@@ -79,7 +206,7 @@ fn ClientCore::replay_lock_act_in_turn_k(
   done : () -> Unit,
 ) -> Unit {
   let ws = batch.ws
-  if self.account_epoch != batch.epoch || !self.can_read_workspace(ws) || self.device_sign_key != Some(batch.key) {
+  if self.account_epoch != batch.epoch || !self.can_read_workspace(ws) || self.lock_effective_sign_key_for_ws(ws) != Some(batch.key) {
     turn_done()
     done()
     return
@@ -125,9 +252,22 @@ fn ClientCore::replay_lock_act_in_turn_k(
       next()
     }
     views::AgainDecision::ReSign => {
+      let sub = self.membership.effective_sub()
+      let can_sign = match self.held_lock_state(ws) {
+        Some(st) => match self.lock_device_signer(st, batch.key, self.rt.now().to_double() / 1000.0, prefer_sub=sub) {
+          Some(by) if by.sub == sub && by.own => true
+          _ => false
+        }
+        None => false
+      }
+      if !can_sign {
+        self.show_failed_lock_replay(ws, original, entry, Some(i18n::tr(self.lang, "core-misc.lock.notSigner")))
+        next()
+        return
+      }
       let kind = form_str(entry, "kind").unwrap_or("")
       let body = form::json_field(Some(entry), "body").unwrap_or(form::Json::Null)
-      let fence = self.lock_fence(ws, self.membership.effective_sub())
+      let fence = self.lock_fence(ws, sub)
       self.lock_signed_k(fence, kind, fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], tries + 1,
         fn(result : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           if self.account_epoch == batch.epoch && self.can_read_workspace(ws) && self.held_genesis_of(ws) == Some(batch.root) {
@@ -145,9 +285,8 @@ fn ClientCore::replay_lock_act_in_turn_k(
   }
 }
 
-/// Use the TypeScript core's list so an app upgraded after a committed act can still show its failure.
-fn ClientCore::asked_lock_entries(self : ClientCore, ws : String) -> Result[Array[String], Unit] {
-  match store::get_workspace_pref(self.db, ws, "lockAsked") {
+fn ClientCore::read_lock_hash_pref(self : ClientCore, ws : String, pref : String) -> Result[Array[String], Unit] {
+  match store::get_workspace_pref(self.db, ws, pref) {
     sql::SqlResult::Ok(None) => Ok([])
     sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
@@ -166,20 +305,40 @@ fn ClientCore::asked_lock_entries(self : ClientCore, ws : String) -> Result[Arra
   }
 }
 
-fn ClientCore::note_asked_lock_entry(self : ClientCore, ws : String, hash : String) -> Unit {
-  match self.asked_lock_entries(ws) {
+fn ClientCore::note_lock_hash_pref(self : ClientCore, ws : String, pref : String, hash : String, most : Int = 64) -> Unit {
+  match self.read_lock_hash_pref(ws, pref) {
     Ok(items) => {
       if items.contains(hash) { return }
       let kept : Array[base_codec::Json] = []
-      let start = if items.length() > 63 { items.length() - 63 } else { 0 }
+      let start = if items.length() >= most { items.length() - (most - 1) } else { 0 }
       for i in start..<items.length() {
         kept.push(base_codec::json_str(items[i]))
       }
       kept.push(base_codec::json_str(hash))
-      let _ = store::put_workspace_pref(self.db, ws, "lockAsked", base_codec::json_stringify(base_codec::json_arr(kept)))
+      let _ = store::put_workspace_pref(self.db, ws, pref, base_codec::json_stringify(base_codec::json_arr(kept)))
     }
     Err(_) => ()
   }
+}
+
+/// Use the TypeScript core's list so an app upgraded after a committed act can still show its failure.
+fn ClientCore::asked_lock_entries(self : ClientCore, ws : String) -> Result[Array[String], Unit] {
+  self.read_lock_hash_pref(ws, "lockAsked")
+}
+
+fn ClientCore::note_asked_lock_entry(self : ClientCore, ws : String, hash : String) -> Unit {
+  self.note_lock_hash_pref(ws, "lockAsked", hash, most=64)
+}
+
+/// All workspace lock entries signed by this device (including non-`by_hand` acts), kept apart from `lockAsked`
+/// so silent/automatic acts can replay after restart without ever creating user-facing failure rows.
+/// Bounded to `ASIDE_MOST` (256) so displaced local acts stay recognizable across full fork retention.
+fn ClientCore::signed_here_lock_entries(self : ClientCore, ws : String) -> Result[Array[String], Unit] {
+  self.read_lock_hash_pref(ws, "lockSignedHere")
+}
+
+fn ClientCore::note_signed_here_lock_entry(self : ClientCore, ws : String, hash : String) -> Unit {
+  self.note_lock_hash_pref(ws, "lockSignedHere", hash, most=256)
 }
 
 fn ClientCore::show_failed_lock_replay(self : ClientCore, ws : String, original : String, entry : form::Json, why : Option[String]) -> Unit {

@@ -53,7 +53,7 @@ test "pool account station readiness keeps local and remote availability checks"
   ]
   for scenario in scenarios {
     let (p, st, expected) = scenario
-    if pl_station_profile_usable(Some(p), Some(st), "ws1", by_id) != expected {
+    if profile_row_of_station("ws1/st1", typed_profile_from(p), None, Some(st), "ws1", fn(id) { collections::ordered_map_get_mapkey(by_id, id).unwrap_or(false) }).usable != expected {
       panic("unexpected station readiness: " + p.stringify())
     }
   }
@@ -219,5 +219,588 @@ test "pool account settings honor caps, reset, and send a model delta with the o
   t.frame()
   if calls.length() != 2 || calls[1] != pool_test_json("{\"disableModels\":[\"claude-sonnet-5\"],\"expectedPolicy\":\"allowlist\"}") {
     panic("pool model checkbox must send one delta against the observed model policy")
+  }
+}
+
+///|
+test "batch management labels pool accounts as Monoid-provided and keeps ordinary borrows intact" {
+  sf::set_words(sfbase::fill)
+  let pool_row = pool_test_with(
+    pl_test_quota_account("pool:sh-pool-1", "claude", "Claude", "lin@example.com", "Ultra", 100.0, 100.0),
+    [
+      ("station", settings::str("ws1/st1")),
+      ("shared", codec::Json::True),
+      ("canBatchShare", codec::Json::False),
+      ("batchShareWhy", settings::str("borrowed")),
+    ],
+  )
+  let borrow_row = pool_test_with(
+    pl_test_quota_account("sub:claude:bob@example.com", "claude", "Claude", "bob@example.com", "Ultra", 80.0, 70.0),
+    [
+      ("station", settings::str("ws1/st1")),
+      ("shared", codec::Json::True),
+      ("canBatchShare", codec::Json::False),
+      ("batchShareWhy", settings::str("borrowed")),
+    ],
+  )
+  if profiles_batch_why(profile_row_of(pool_row)) != "Monoid 下发" {
+    panic("workspace pool batch row must show Monoid 下发, got: " + profiles_batch_why(profile_row_of(pool_row)))
+  }
+  if profiles_batch_why(profile_row_of(borrow_row)) != "由其他 station 分享" {
+    panic("workspace borrowed batch row must keep ordinary share label, got: " + profiles_batch_why(profile_row_of(borrow_row)))
+  }
+
+  let pool_profile = pool_test_with(settings::field(Some(pool_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-pool")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-pool-1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"reachable\":true}")),
+  ])
+  let borrow_profile = pool_test_with(settings::field(Some(borrow_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-borrow")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-borrow-1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true}")),
+  ])
+  let station = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true,\"profiles\":[]},\"profileGroups\":[{\"group\":\"claude\",\"title\":\"Claude\",\"profiles\":[\"p-pool\",\"p-borrow\"]}]}")
+  let station_full = pool_test_with(station, [
+    ("overview", settings::obj([
+      ("sharing", codec::Json::True),
+      ("profiles", codec::Json::Array([pool_profile, borrow_profile])),
+    ])),
+  ])
+  let station_row = pm_station_rows("ws1/st1", Some(sfbase::station_view_from_json(station_full)), Some(station_full), [station_full])[0]
+  if profiles_batch_why(station_row) != "Monoid 下发" {
+    panic("station pool batch row must show Monoid 下发, got: " + profiles_batch_why(station_row))
+  }
+
+  let profiles_val = settings::obj([
+    ("items", codec::Json::Array([pool_row, borrow_row])),
+    ("manages", codec::Json::True),
+    ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+  ])
+  let stations_val = codec::Json::Array([station_full])
+  let cases = [
+    ("", 1100.0, 0, 1.0),
+    ("", 390.0, 2, 1.0),
+    ("", 320.0, 2, 1.3),
+    ("ws1/st1", 1100.0, 0, 1.0),
+    ("ws1/st1", 390.0, 2, 1.0),
+  ]
+  for c in cases {
+    let (only, width, platform, scale) = c
+    let t = setting_tester(.ProfilesManage(only), width, platform=platform, h=844.0, host=fn(t) { t.set_font_scale(scale) }, over_pages=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        match name {
+          "profiles" => sfbase::Topic::{ ..r, value: Some(profiles_val) }
+          "stations" => sfbase::Topic::{ ..r, value: Some(stations_val) }
+          "station" => sfbase::Topic::{ ..r, value: Some(station_full) }
+          _ => r
+        }
+      } }
+    })
+    let tag = "only=" + only + " w=" + width.to_string()
+    if t.find("Monoid 下发") is None {
+      panic(tag + ": pool account must show Monoid 下发 in batch management")
+    }
+    if t.find("由其他 station 分享") is None {
+      panic(tag + ": ordinary borrowed account must keep 由其他 station 分享 in batch management")
+    }
+    match (t.rect_of("lin@example.com"), t.rect_of("Monoid 下发"), t.rect_of("bob@example.com"), t.rect_of("由其他 station 分享")) {
+      (Some(p_name), Some(p_why), Some(b_name), Some(b_why)) => {
+        if !(p_why.1 > p_name.1 && p_why.1 < b_name.1 && b_why.1 > b_name.1) {
+          panic(tag + ": labels must sit under their matching accounts")
+        }
+      }
+      _ => panic(tag + ": missing account or reason rects")
+    }
+    if !t.get(.Checkbox, label="lin@example.com").disabled {
+      panic(tag + ": pool account checkbox must stay disabled")
+    }
+    if !t.get(.Checkbox, label="bob@example.com").disabled {
+      panic(tag + ": ordinary borrowed account checkbox must stay disabled")
+    }
+    let layout_faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("under 4.5") })
+    if layout_faults != [] {
+      panic(tag + " layout audit: " + layout_faults.join("; "))
+    }
+    sf::set_language(Some("en"))
+    t.draw()
+    let en_ok = t.find("Provided by Monoid") is Some(_) && t.find("Shared from another station") is Some(_)
+    sf::set_language(None)
+    if !en_ok {
+      panic(tag + ": batch management labels did not localize to English")
+    }
+  }
+}
+
+///|
+test "batch management sharing filter includes Monoid-provided category and excludes pool rows from manual" {
+  sf::set_words(sfbase::fill)
+  let unshared_row = pool_test_with(
+    pl_test_quota_account("sub:claude:solo@example.com", "claude", "Claude", "solo@example.com", "Pro", 90.0, 90.0),
+    [("station", settings::str("ws1/st1")), ("shared", codec::Json::False), ("canBatchShare", codec::Json::True)],
+  )
+  let whitelist_row = pool_test_with(
+    pl_test_quota_account("sub:claude:wl@example.com", "claude", "Claude", "wl@example.com", "Ultra", 85.0, 80.0),
+    [("station", settings::str("ws1/st1")), ("shared", codec::Json::True), ("shareAuto", codec::Json::True), ("canBatchShare", codec::Json::True)],
+  )
+  let manual_row = pool_test_with(
+    pl_test_quota_account("sub:claude:ana.dev@example.com", "claude", "Claude", "ana.dev@example.com", "Ultra", 75.0, 70.0),
+    [("station", settings::str("ws1/st1")), ("shared", codec::Json::True), ("shareAuto", codec::Json::False), ("canBatchShare", codec::Json::True)],
+  )
+  let pool_row = pool_test_with(
+    pl_test_quota_account("pool:sh-pool-1", "claude", "Claude", "lin@example.com", "Ultra", 100.0, 100.0),
+    [
+      ("station", settings::str("ws1/st1")),
+      ("shared", codec::Json::True),
+      ("shareAuto", codec::Json::False),
+      ("canBatchShare", codec::Json::False),
+      ("batchShareWhy", settings::str("borrowed")),
+    ],
+  )
+  let borrow_row = pool_test_with(
+    pl_test_quota_account("sub:claude:bob@example.com", "claude", "Claude", "bob@example.com", "Ultra", 80.0, 70.0),
+    [
+      ("station", settings::str("ws1/st1")),
+      ("shared", codec::Json::True),
+      ("shareAuto", codec::Json::False),
+      ("canBatchShare", codec::Json::False),
+      ("batchShareWhy", settings::str("borrowed")),
+    ],
+  )
+
+  if !pm_matches_share(profile_row_of(pool_row), 0) || pm_matches_share(profile_row_of(pool_row), 1) || pm_matches_share(profile_row_of(pool_row), 2) || pm_matches_share(profile_row_of(pool_row), 3) || !pm_matches_share(profile_row_of(pool_row), 4) {
+    panic("workspace pool row must match only All and Monoid-provided share filters")
+  }
+  if !pm_matches_share(profile_row_of(unshared_row), 1) || pm_matches_share(profile_row_of(unshared_row), 4) {
+    panic("unshared row must not match Monoid-provided filter")
+  }
+  if !pm_matches_share(profile_row_of(whitelist_row), 2) || pm_matches_share(profile_row_of(whitelist_row), 4) {
+    panic("whitelist row must not match Monoid-provided filter")
+  }
+  if !pm_matches_share(profile_row_of(manual_row), 3) || pm_matches_share(profile_row_of(manual_row), 4) {
+    panic("manual row must match Manual and not Monoid-provided filter")
+  }
+  if !pm_matches_share(profile_row_of(borrow_row), 3) || pm_matches_share(profile_row_of(borrow_row), 4) {
+    panic("ordinary borrowed row must not match Monoid-provided filter")
+  }
+
+  let manual_profile = pool_test_with(settings::field(Some(manual_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-manual")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-own-1\",\"role\":\"host\",\"host\":\"st1\",\"allowAuto\":false,\"allow\":[\"st2\"]}")),
+  ])
+  let pool_profile = pool_test_with(settings::field(Some(pool_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-pool")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-pool-1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"reachable\":true}")),
+  ])
+  let borrow_profile = pool_test_with(settings::field(Some(borrow_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-borrow")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-borrow-1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true}")),
+  ])
+  let station_full = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true,\"profiles\":[]},\"profileGroups\":[{\"group\":\"claude\",\"title\":\"Claude\",\"profiles\":[\"p-manual\",\"p-pool\",\"p-borrow\"]}]}")
+  let station_full = pool_test_with(station_full, [
+    ("overview", settings::obj([
+      ("sharing", codec::Json::True),
+      ("profiles", codec::Json::Array([manual_profile, pool_profile, borrow_profile])),
+    ])),
+  ])
+  let station_pool_row = pm_station_rows("ws1/st1", Some(sfbase::station_view_from_json(station_full)), Some(station_full), [station_full])[1]
+  if pm_matches_share(station_pool_row, 3) || !pm_matches_share(station_pool_row, 4) {
+    panic("station pool row must match Monoid-provided filter and not Manual")
+  }
+
+  let profiles_val = settings::obj([
+    ("items", codec::Json::Array([manual_row, pool_row, borrow_row])),
+    ("manages", codec::Json::True),
+    ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+  ])
+  let stations_val = codec::Json::Array([station_full])
+  let cases = [
+    ("", 1100.0, 0),
+    ("", 390.0, 2),
+    ("ws1/st1", 1100.0, 0),
+  ]
+  for c in cases {
+    let (only, width, platform) = c
+    let t = setting_tester(.ProfilesManage(only), width, platform=platform, h=844.0, over_pages=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        match name {
+          "profiles" => sfbase::Topic::{ ..r, value: Some(profiles_val) }
+          "stations" => sfbase::Topic::{ ..r, value: Some(stations_val) }
+          "station" => sfbase::Topic::{ ..r, value: Some(station_full) }
+          _ => r
+        }
+      } }
+    })
+    let tag = "filter only=" + only + " w=" + width.to_string()
+    t.click(.Button, label="筛选")
+    presented_in(t)
+    t.click(.MenuItem, label="共享")
+    presented_in(t)
+    let menu_item = t.all(.MenuItemCheckbox, label="Monoid 下发")
+    if menu_item.is_empty() {
+      panic(tag + ": sharing filter menu must include Monoid 下发")
+    }
+    t.click(.MenuItemCheckbox, label="Monoid 下发")
+    t.run_for(ui::move_most_ms)
+    if t.find("lin@example.com") is None || t.find("ana.dev@example.com") is Some(_) || t.find("bob@example.com") is Some(_) {
+      panic(tag + ": Monoid 下发 filter must show only pool accounts")
+    }
+    sf::set_language(Some("en"))
+    t.draw()
+    let en_btn = t.find("Sharing") is Some(_) && !t.all(.Button, label="is").is_empty() && !t.all(.Button, label="Provided by Monoid").is_empty()
+    sf::set_language(None)
+    t.draw()
+    if !en_btn {
+      panic(tag + ": selected pool filter button did not localize to English")
+    }
+
+    t.click(.Button, label="重置")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="筛选")
+    presented_in(t)
+    t.click(.MenuItem, label="共享")
+    presented_in(t)
+    t.click(.MenuItemCheckbox, label="手动")
+    t.run_for(ui::move_most_ms)
+    if t.find("ana.dev@example.com") is None || t.find("bob@example.com") is None || t.find("lin@example.com") is Some(_) {
+      panic(tag + ": Manual filter must exclude pool accounts")
+    }
+    let layout_faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("under 4.5") })
+    if layout_faults != [] {
+      panic(tag + " layout audit: " + layout_faults.join("; "))
+    }
+  }
+}
+
+///|
+test "console_only station hides manual profile management, shows banner, filters new_profile, and preserves pool controls" {
+  let row = pl_test_quota_account("pool:sh1", "claude", "Claude", "lin@example.com", "Max", 78.0, 62.0)
+  let pool_profile = pool_test_with(settings::field(Some(row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-pool")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"reachable\":true,\"pausable\":true,\"poolSettings\":true}")),
+  ])
+  let std_station = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true}}")
+  let co_station = pool_test_with(std_station, [
+    ("profileMode", settings::str("console_only")),
+    ("overview", settings::obj([("sharing", codec::Json::True), ("profileMode", settings::str("console_only"))])),
+  ])
+  // 1) Single-station profiles list: console_only shows banner and hides Add & Sharing; standard station keeps them.
+  for is_co in [true, false] {
+    let st = if is_co { co_station } else { std_station }
+    let t = setting_tester(.Profiles("ws1/st1"), 320.0, platform=2, h=844.0, host=fn(t) { t.set_font_scale(1.3) }, over_pages=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        match name {
+          "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([st])) }
+          "station" => sfbase::Topic::{ ..r, value: Some(st) }
+          "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([pool_profile])) }
+          _ => r
+        }
+      } }
+    })
+    let has_banner = t.find("此 Station 的账号由 Monoid Console 统一托管") is Some(_)
+    let has_add = t.find("添加 Profile") is Some(_)
+    let has_sharing = t.find("批量管理") is Some(_)
+    if is_co {
+      if !has_banner { panic("console_only station must show managed banner") }
+      if has_add || has_sharing { panic("console_only station must hide add and station-sharing rows") }
+    } else {
+      if has_banner { panic("standard station must not show console_only banner") }
+      if !has_add { panic("standard station must keep add row") }
+    }
+    if t.audit() != [] { panic("console_only list audit (co=" + is_co.to_string() + "): " + t.audit().join("; ")) }
+  }
+  // 2) NewProfile page when explicit address is console_only MUST stay on consoleManagedOnly (never switch to another standard station!).
+  let std_station2 = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"overview\":{\"sharing\":true}}")
+  let t_new_explicit = setting_tester(.NewProfile("ws1/st1"), 390.0, platform=2, h=844.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([co_station, std_station2])) }
+        _ => r
+      }
+    } }
+  })
+  if t_new_explicit.find("所有在线 Station 均由 Monoid Console 托管") is None {
+    panic("explicit NewProfile(console_only_station) must not silently switch to another standard station")
+  }
+  if t_new_explicit.audit() != [] { panic("explicit console_only NewProfile audit: " + t_new_explicit.audit().join("; ")) }
+  // 2b) NewProfile page when all online stations are console_only renders consoleManagedOnly empty state.
+  let t_new = setting_tester(.NewProfile(""), 390.0, platform=2, h=844.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([co_station])) }
+        _ => r
+      }
+    } }
+  })
+  if t_new.find("所有在线 Station 均由 Monoid Console 托管") is None {
+    panic("NewProfile with all console_only online stations must show consoleManagedOnly empty state")
+  }
+  if t_new.find("没有在线的 Station") is Some(_) {
+    panic("NewProfile must not misreport no online stations when console_only stations are online")
+  }
+  if t_new.audit() != [] { panic("consoleManagedOnly NewProfile audit: " + t_new.audit().join("; ")) }
+  // 3) Station overview page shows profiles managed notice even with 0 profiles on console_only station.
+  let t_st = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=844.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([co_station])) }
+        "station" => sfbase::Topic::{ ..r, value: Some(co_station) }
+        _ => r
+      }
+    } }
+  })
+  if t_st.find("此 Station 的账号由 Monoid Console 统一托管") is None {
+    panic("console_only station overview must show managed notice")
+  }
+  // 4) Account detail on console_only station preserves pool settings and local pause toggle, hides share/move/delete.
+  let co_detail_station = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true,\"profileMode\":\"console_only\"}}")
+  let co_detail_profile = pool_test_with(pool_test_json("{\"id\":\"cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"serves\":true,\"checkTone\":\"green\",\"checkLine\":\"已登录\",\"contextDefault\":250500,\"availableCount\":2}"), [
+    ("share", pool_test_json("{\"id\":\"sh1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"reachable\":true,\"pausable\":true,\"poolSettings\":true,\"poolContextMax\":250500,\"poolSessionMax\":3}")),
+  ])
+  let co_detail = settings::obj([("state", settings::str("fresh")), ("station", co_detail_station), ("profile", co_detail_profile)])
+  let t_acc = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, platform=0, h=1100.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "profileDetail" => sfbase::Topic::{ ..r, value: Some(co_detail) }
+        _ => r
+      }
+    } }
+  })
+  if t_acc.find("在此 station 启用此账号") is None || t_acc.find("默认上下文上限") is None || t_acc.find("并发上限") is None {
+    panic("console_only pool detail must preserve local pause and pool runtime settings")
+  }
+  if t_acc.find("分享给其他 station") is Some(_) || t_acc.find("所在 station") is Some(_) {
+    panic("console_only detail must hide share and move rows")
+  }
+  // 5) share_pick_of and a station's rows filter out peer console_only stations.
+  let pick = share_pick_of([std_station2, co_station], "st2", None, false, None, false, true)
+  if pick.stations.length() != 1 || settings::text(Some(pick.stations[0]), "id") != "st2" {
+    panic("share_pick_of must exclude peer console_only station st1")
+  }
+  let shared_prof = pool_test_json("{\"id\":\"own-sh\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"serves\":true,\"share\":{\"id\":\"sh2\",\"role\":\"host\",\"allow\":[\"st1\"]}}")
+  let shared_station = pool_test_with(std_station2, [("overview", pool_test_with(settings::field(Some(std_station2), "overview").unwrap_or(settings::obj([])), [("profiles", codec::Json::Array([shared_prof]))]))])
+  let shared_row = pm_station_rows("ws1/st2", Some(sfbase::station_view_from_json(shared_station)), Some(std_station2), [std_station2, co_station])[0]
+  if shared_row.share_stations != Some(1) { panic("a row's count of stations must exclude console_only station st1") }
+  // 5b) Standard station account detail move targets exclude peer console_only station (move row is non-clickable when only peer is console_only).
+  let std_own_station = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"overview\":{\"sharing\":true}}")
+  let std_own_profile = pool_test_json("{\"id\":\"own-cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"serves\":true,\"checkTone\":\"green\",\"checkLine\":\"已登录\"}")
+  let std_places_with_co = pool_test_json("{\"items\":[{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true},{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"profileMode\":\"console_only\"}]}")
+  let std_detail = settings::obj([("state", settings::str("fresh")), ("station", std_own_station), ("profile", std_own_profile)])
+  let t_std_move = setting_tester(.Profile("ws1/st2", "own-cc"), 1280.0, platform=0, h=1100.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "profileDetail" => sfbase::Topic::{ ..r, value: Some(std_detail) }
+        "profilePlaces" => sfbase::Topic::{ ..r, value: Some(std_places_with_co) }
+        _ => r
+      }
+    } }
+  })
+  if t_std_move.find("迁移到其他 station") is Some(_) {
+    panic("standard station account detail must not offer moving to a console_only peer station")
+  }
+  // 6) profiles_first_node hides Add Profile button for console_only station and shows managed label.
+  let base_src = sffixture::fixture("settings")
+  let co_src = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+    let r = (base_src.topic_read)(name, params)
+    match name {
+      "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([co_station])) }
+      _ => r
+    }
+  } }
+  let nc_ws = sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "" }
+  let co_core = sfbase::settings_core(co_src, nc_ws)
+  let here = fn() { settings::Here::{ workspace: "ws1", name: "WS1", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" } }
+  let t_first = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    profiles_first_node(root, co_core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+  t_first.frame()
+  if t_first.find("此 Station 的账号由 Monoid Console 统一托管") is None {
+    panic("profiles_first_node must show consoleManaged text for console_only station")
+  }
+  if !t_first.all(.Button, label="添加 Profile").is_empty() {
+    panic("profiles_first_node must hide Add Profile button for console_only station")
+  }
+  // 7) new_chat_node blocked "profile" state on a console_only station hides Add Profile and shows managed notice.
+  let nc_view = pool_test_json("{\"blocked\":\"profile\",\"station\":{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"profileMode\":\"console_only\"},\"stations\":[{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"profileMode\":\"console_only\"}]}")
+  let nc_frame = NewChatNodeFrame::{
+    core: co_core,
+    ground: fn(_) { 0L },
+    width: fn() { 1280.0 },
+    apart: fn() { false },
+    pane: fn() { Option::None },
+    bar: fn(_) { },
+    over: fn(_, _) { },
+    foot: fn() { 0.0 },
+    in_place: false,
+    stays: Option::None,
+    sent: fn(_) { },
+  }
+  let t_nc = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    new_blocked_node(root, co_src, nc_ws, nc_frame, tips, fn() { Some(nc_view) })
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+  t_nc.frame()
+  if t_nc.find("此 Station 的账号由 Monoid Console 统一托管") is None {
+    panic("new_blocked_node must show consoleManaged notice for console_only station")
+  }
+  if !t_nc.all(.Button, label="添加 Profile").is_empty() || t_nc.find("为 Willow 添加 Profile") is Some(_) {
+    panic("new_blocked_node must hide Add Profile prompt and button on console_only station")
+  }
+}
+
+///|
+test "console_only station renders Monoid Managed tag on stations list, station detail header, and stations overview without leaking onto standard stations" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let co_station = settings::obj([
+    ("station", settings::str("ws1/st1")),
+    ("id", settings::str("st1")),
+    ("name", settings::str("Cedar")),
+    ("online", codec::Json::True),
+    ("acceptAutoChats", codec::Json::True),
+    ("profileMode", settings::str("console_only")),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("Apple M1 Pro · 2 个 agent 在工作")),
+    ("stateText", settings::str("2 个 agent 正在运行")),
+    ("stateBusy", codec::Json::True),
+    ("overview", settings::obj([("sharing", codec::Json::True), ("profileMode", settings::str("console_only")), ("consoleManaged", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(2.0, Option::None))]))])),
+  ])
+  let cm_station = settings::obj([
+    ("station", settings::str("ws1/st4")),
+    ("id", settings::str("st4")),
+    ("name", settings::str("Maple")),
+    ("online", codec::Json::True),
+    ("acceptAutoChats", codec::Json::True),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("空闲 · Linux")),
+    ("stateText", settings::str("空闲")),
+    ("overview", settings::obj([("sharing", codec::Json::True), ("consoleManaged", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(0.0, Option::None))]))])),
+  ])
+  let std_station = settings::obj([
+    ("station", settings::str("ws1/st2")),
+    ("id", settings::str("st2")),
+    ("name", settings::str("Willow")),
+    ("online", codec::Json::True),
+    ("acceptAutoChats", codec::Json::True),
+    ("summary", settings::str("空闲 · Apple M4")),
+    ("stateText", settings::str("空闲")),
+    ("overview", settings::obj([("sharing", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(0.0, Option::None))]))])),
+  ])
+  let co_offline = settings::obj([
+    ("station", settings::str("ws1/st3")),
+    ("id", settings::str("st3")),
+    ("name", settings::str("Birch")),
+    ("online", codec::Json::False),
+    ("profileMode", settings::str("console_only")),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("离线")),
+    ("overview", settings::obj([("profileMode", settings::str("console_only")), ("consoleManaged", codec::Json::True)])),
+  ])
+  let here = fn() { settings::Here::{ workspace: "ws1", name: "WS1", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" } }
+  let make_core = fn(list : Array[codec::Json]) {
+    let base_src = sffixture::fixture("settings")
+    let src = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+      let r = (base_src.topic_read)(name, params)
+      match name {
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array(list)) }
+        _ => r
+      }
+    } }
+    sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "" })
+  }
+  // 1) Stations list: 3-tier list shows Monoid's mark on Cedar and Maple, read out as Monoid 托管 and Monoid Console (their
+  // tips the same), and neither on Willow-only list.
+  for is_co in [true, false] {
+    let core = make_core(if is_co { [std_station, cm_station, co_station] } else { [std_station] })
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      stations_list_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+    }, w=390.0, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+    t.frame()
+    let read_out = t.semantics_dump()
+    let has_co = read_out.contains("Monoid 托管")
+    let has_cm = read_out.contains("Monoid Console")
+    if is_co && (!has_co || !has_cm) { panic("stations_list_node must read out both Monoid 托管 and Monoid Console marks") }
+    if !is_co && (has_co || has_cm) { panic("stations_list_node must not show Console tags for standard station") }
+    if t.audit() != [] { panic("stations_list_node audit (co=" + is_co.to_string() + "): " + t.audit().join("; ")) }
+  }
+  // 2) Stations overview: console_only + consoleManaged show respective tags on board rows, attention rows keep urgent/chat tag slot, standard does not.
+  for is_co in [true, false] {
+    let core = make_core(if is_co { [std_station, cm_station, co_station, co_offline] } else { [std_station] })
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      stations_overview_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+    }, w=1024.0, h=1600.0, platform=0, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+    t.frame()
+    let found_co = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == "Monoid 托管" })
+    let found_cm = collections::arr_filter(t.drawn_words_found(), fn(e) { e.3 == "Monoid Console" })
+    if is_co && (found_co.length() != 1 || found_cm.length() != 1) { panic("stations_overview_node must show Monoid 托管 (board only, not attn) and Monoid Console (board)") }
+    if !is_co && (!found_co.is_empty() || !found_cm.is_empty()) { panic("stations_overview_node must not show Console tags for standard stations") }
+    let ov_faults = collections::arr_filter(t.audit(), fn(x) { !x.contains("后台任务") })
+    if ov_faults != [] { panic("stations_overview_node audit (co=" + is_co.to_string() + "): " + ov_faults.join("; ")) }
+  }
+  // 3) English locale reads the mark out as "Monoid Managed".
+  let en_core = make_core([co_station])
+  let t_en = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill); sf::set_language(Some("en")) }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    stations_list_node(root, en_core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+  t_en.frame()
+  if !t_en.semantics_dump().contains("Monoid Managed") { panic("stations_list_node must read out Monoid Managed in en locale") }
+  sf::set_language(Some("zh"))
+  // 4) A long name on a narrow phone is never cut for the mark, and the mark stays beside it.
+  let long_name = "build-west-node-09"
+  let long_core = make_core([settings::obj([
+    ("station", settings::str("ws1/st5")),
+    ("id", settings::str("st5")),
+    ("name", settings::str(long_name)),
+    ("online", codec::Json::True),
+    ("consoleManaged", codec::Json::True),
+    ("summary", settings::str("空闲 · Linux")),
+    ("stateText", settings::str("空闲")),
+    ("overview", settings::obj([("consoleManaged", codec::Json::True), ("counts", settings::obj([("running", codec::Json::Number(2.0, Option::None))]))])),
+  ])])
+  for w in [320.0, 351.0, 390.0] {
+    let t_long = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      stations_list_node(root, long_core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } })
+    }, w=w, h=844.0, platform=2, loc="src/sfpages/profiles_pool_wbtest_test.pion@stillfail")
+    t_long.frame()
+    let lines = t_long.lines_of(long_name)
+    if lines != [long_name] { panic("a long station name must be drawn whole at \{w}pt: \{lines.join(" | ")}") }
+    if !t_long.semantics_dump().contains("Monoid Console") { panic("Monoid's mark must stay beside a long name at \{w}pt") }
+    if t_long.audit() != [] { panic("long name audit at \{w}pt: " + t_long.audit().join("; ")) }
   }
 }

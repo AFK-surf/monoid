@@ -1,0 +1,160 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_shim"
+import "sql_db"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn fb226_ev(kind : String, connect_id : String, author : String) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind,
+    connect_id,
+    workspace: "ws1",
+    surface: if kind == "feishu" { "feishu:tenant_test" } else { kind + ":team_test" },
+    channel: "oc_test_ch",
+    thread_ts: "om_test_root",
+    message_ts: "om_test_1",
+    author,
+    text: "hello",
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "p1",
+    explicit_runtime: "",
+    explicit_model: "",
+    attachments: None,
+    ack: None,
+    files_json: "",
+    quoted: "",
+    from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+  }
+}
+
+test "fb226: person_of_inbound prefixes feishu and all non-slack external platforms without breaking comma, plugin, email, or existing prefix" {
+  debug_assert(person_of_inbound(fb226_ev("feishu", "cf1", "ou_test_alice")) == "slack:cf1:ou_test_alice", "feishu local")
+  debug_assert(person_of_inbound(fb226_ev("feishu", "cf1@hub.ws1", "ou_test_alice")) == "slack:cf1@hub.ws1:ou_test_alice", "feishu hub")
+  debug_assert(person_of_inbound(fb226_ev("slack", "cs1", "U_TEST_1")) == "slack:cs1:U_TEST_1", "slack")
+  debug_assert(person_of_inbound(fb226_ev("group", "cg1", "grp_user_1")) == "slack:cg1:grp_user_1", "group")
+  debug_assert(person_of_inbound(fb226_ev("telegram", "ct1", "tg_123")) == "slack:ct1:tg_123", "telegram")
+  debug_assert(person_of_inbound(fb226_ev("weixin", "cw1", "wx_123")) == "slack:cw1:wx_123", "weixin")
+  // Preserved as-is: empty, email, already prefixed, comma, plugin.
+  debug_assert(person_of_inbound(fb226_ev("feishu", "cf1", "")) == "", "empty")
+  debug_assert(person_of_inbound(fb226_ev("feishu", "cf1", "alice@example.com")) == "alice@example.com", "email")
+  debug_assert(person_of_inbound(fb226_ev("feishu", "cf1", "slack:cf1:ou_test_alice")) == "slack:cf1:ou_test_alice", "already prefixed")
+  debug_assert(person_of_inbound(fb226_ev("comma", "cc1", "P_1")) == "P_1", "comma unchanged")
+  debug_assert(person_of_inbound(fb226_ev("plugin", "cp1", "plugin:cp1:ext_1")) == "plugin:cp1:ext_1", "plugin unchanged")
+}
+
+test "fb226: feishu local inbound and @hub connect.event both store slack:<connect>:ou_... in sessions.created_by and threads.created_by" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb226-inbound-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let cfg_json = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("enabled", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config")
+  let now = host_shim::wall_ms()
+  // 1. Local Feishu inbound
+  let local_ev = fb226_ev("feishu", "cf_local", "ou_test_alice")
+  let local_res = handle_connect_inbound_in_db(db, dir, Some("ws1"), now, local_ev, cfg_json=cfg_json)
+  debug_assert(local_res is Ok(true), "local feishu inbound ok")
+  let local_key = "cf_local:oc_test_ch:om_test_root"
+  match db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(local_key)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "created_by") == "slack:cf_local:ou_test_alice", "local session created_by: " + text_column(r, "created_by"))
+    _ => panic("missing local session")
+  }
+  match db.first("SELECT created_by FROM threads WHERE channel='oc_test_ch' AND thread_ts='om_test_root'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "created_by") == "slack:cf_local:ou_test_alice", "local thread created_by: " + text_column(r, "created_by"))
+    _ => panic("missing local thread")
+  }
+  // 2. @hub Feishu connect.event
+  let hub_req = base_codec::json_obj([
+    ("connect", base_codec::json_str("cf_hub@hub")),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("feishu")),
+      ("workspace", base_codec::json_str("ws1")),
+      ("team", base_codec::json_str("tenant_hub")),
+      ("requireMention", base_codec::json_bool(true)),
+      ("bind", base_codec::json_obj([
+        ("runtime", base_codec::json_str("claude")),
+        ("profile", base_codec::json_str("p1")),
+      ])),
+    ])),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("oc_hub_ch")),
+        ("threadTs", base_codec::json_str("om_hub_root")),
+        ("ts", base_codec::json_str("om_hub_1")),
+        ("user", base_codec::json_str("ou_test_bob")),
+        ("text", base_codec::json_str("hi from hub")),
+        ("addressed", base_codec::json_bool(true)),
+      ])),
+    ])),
+  ])
+  let hub_res = handle_connect_event_db(db, dir, "st_here", Some("ws1"), now, station_mesh::HUB_PEER, "ws1", hub_req)
+  debug_assert(hub_res is Ok(true), "hub feishu inbound ok")
+  let hub_key = "cf_hub@hub.ws1:oc_hub_ch:om_hub_root"
+  match db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(hub_key)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "created_by") == "slack:cf_hub@hub.ws1:ou_test_bob", "hub session created_by: " + text_column(r, "created_by"))
+    _ => panic("missing hub session")
+  }
+  match db.first("SELECT created_by FROM threads WHERE channel='oc_hub_ch' AND thread_ts='om_hub_root'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "created_by") == "slack:cf_hub@hub.ws1:ou_test_bob", "hub thread created_by: " + text_column(r, "created_by"))
+    _ => panic("missing hub thread")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb226: starter_email_waits and session_person recover legacy bare ou_... feishu sessions as well as prefixed ones" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb226-legacy-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('cf_leg:oc_1:1', 'cf_leg', 'thread', 'claude', 'p1', '/w', 'w1', 'tok-leg', 'ou_test_legacy', 1, 1)," +
+    "('cf_new:oc_1:2', 'cf_new', 'thread', 'claude', 'p1', '/w', 'w1', 'tok-new', 'slack:cf_new:ou_test_new', 1, 1);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES (1, 'feishu:tenant_test', 'oc_1', '1', 1), (2, 'feishu:tenant_test', 'oc_1', '2', 1);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (1, 'cf_leg:oc_1:1', 'cf_leg', 1), (2, 'cf_new:oc_1:2', 'cf_new', 1);",
+  ).is_ok(), "seed")
+  let owner = wt_test_owner(dir)
+  let pool = WaitPool::new(1, 16)
+  remote_meta_bind_runtime(dir, pool, None)
+  let now = host_shim::wall_ms()
+  // Legacy bare ou_... session triggers Feishu email lookup and resolves session_person.
+  let leg_row = se_row(db, "cf_leg:oc_1:1")
+  debug_assert(starter_email_waits(owner, db, leg_row, now), "legacy feishu session held while asking email")
+  let job_leg = match se_take_job(pool) { Some(j) => j; None => panic("expected StarterEmailJob for legacy feishu session") }
+  debug_assert(job_leg.kind == "feishu" && job_leg.connect == "cf_leg" && job_leg.user == "ou_test_legacy", "legacy job fields")
+  starter_email_settle(job_leg, Some("Alice@Example.com"), now)
+  debug_assert(!starter_email_waits(owner, db, leg_row, now), "legacy resolved: no longer held")
+  debug_assert(session_person(db, leg_row) == "alice@example.com", "legacy session_person resolved: " + session_person(db, leg_row))
+  // New prefixed slack:<connect>:ou_... session also works.
+  let new_row = se_row(db, "cf_new:oc_1:2")
+  debug_assert(starter_email_waits(owner, db, new_row, now), "new feishu session held while asking email")
+  let job_new = match se_take_job(pool) { Some(j) => j; None => panic("expected StarterEmailJob for new feishu session") }
+  debug_assert(job_new.kind == "feishu" && job_new.connect == "cf_new" && job_new.user == "ou_test_new", "new job fields")
+  starter_email_settle(job_new, Some("Bob@Example.com"), now)
+  debug_assert(session_person(db, new_row) == "bob@example.com", "new session_person resolved: " + session_person(db, new_row))
+  // (this also ends its wait, which another test of this process would find run out 3 s later)
+  debug_assert(!starter_email_waits(owner, db, new_row, now), "new resolved: no longer held")
+  remote_meta_unbind_runtime(dir)
+  station_store::platform_emails_drop("cf_leg")
+  station_store::platform_emails_drop("cf_new")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

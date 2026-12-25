@@ -1,0 +1,47 @@
+import "host_runtime"
+
+struct DevicesLive {
+  phones : host_runtime::Told
+  retired_phones : host_runtime::Told
+  doors : host_runtime::Told
+  sends : host_runtime::Told
+  rig_tunnels : host_runtime::Told
+  event_subs : host_runtime::Told
+}
+
+fn DevicesLive::new() -> DevicesLive {
+  DevicesLive::{
+    phones: host_runtime::Told::new(host_runtime::Live::DevicesPhones),
+    retired_phones: host_runtime::Told::new(host_runtime::Live::DevicesRetiredPhones),
+    doors: host_runtime::Told::new(host_runtime::Live::DevicesDoors),
+    sends: host_runtime::Told::new(host_runtime::Live::DevicesSends),
+    rig_tunnels: host_runtime::Told::new(host_runtime::Live::DevicesRigTunnels),
+    event_subs: host_runtime::Told::new(host_runtime::Live::DevicesEventSubs),
+  }
+}
+
+fn DevicesLive::tell(
+  self : DevicesLive,
+  phones : Int,
+  retired_phones : Int,
+  doors : Int,
+  sends : Int,
+  rig_tunnels : Int,
+  event_subs : Int,
+) -> Unit {
+  self.phones.set(phones)
+  self.retired_phones.set(retired_phones)
+  self.doors.set(doors)
+  self.sends.set(sends)
+  self.rig_tunnels.set(rig_tunnels)
+  self.event_subs.set(event_subs)
+}
+
+fn DevicesLive::forget(self : DevicesLive) -> Unit {
+  self.phones.forget()
+  self.retired_phones.forget()
+  self.doors.forget()
+  self.sends.forget()
+  self.rig_tunnels.forget()
+  self.event_subs.forget()
+}

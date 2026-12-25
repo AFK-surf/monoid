@@ -27,7 +27,7 @@ const VAULT_WORDS = {
 };
 
 export const SECRET_LIST_DESCRIPTION =
-  "List vault secrets you may ask to use (name, about, delivery modes, hosts), your active grants, and vault status. Never returns values. Pass other_workspaces: true (with reason) ONLY when the user explicitly asks to find or use a personal secret from another workspace. Missing credential: use secret_save (never ask in chat); wrong or obsolete: secret_delete. Skill stillfail-vault.";
+  "List vault secrets you may ask to use (name, about, delivery modes, hosts), your active grants, and vault status. Never returns values. Ask the secret owner for approval before passing other_workspaces: true (with reason). Prefer secret_save for missing credentials; secret_delete removes obsolete ones. Skill stillfail-vault.";
 
 export const SECRET_USE_DESCRIPTION =
   "Request approval via card to use a secret from secret_list. Non-blocking: you are notified once approved in the app (gives a grant id for secret_run; chat replies never grant). Skill stillfail-vault.";
@@ -48,7 +48,7 @@ export const SECRET_CANCEL_DESCRIPTION =
   "Withdraw an undecided request of this chat (secret_list, secret_use, secret_save, secret_describe, secret_delete) when no longer needed, closing its card and removing it from the person's pending list.";
 
 export const SIGN_IN_DESCRIPTION =
-  "Get this chat's browser signed in to a website: the one way to ask for it. A sign-in the person you work for keeps in their vault for the site is asked for on a card; with none kept, first open the site's sign-in page in this chat's browser (the `browser` tool), then call this: a card has them sign in, and you never see what they typed. It does not wait: you are told in this session when the page has left its sign-in, and what to do then (done, stuck, or cancel when no longer needed). Never ask for a password or a code in the chat, and do not post the tab's screen for a sign-in yourself. Skill stillfail-browser (Sign-ins) says the rest: passkeys, a sign-in that ran out.";
+  "Get this chat's browser signed in to a website: the one way to ask for it. A sign-in the person you work for keeps in their vault for the site is asked for on a card; with none kept, first open the site's sign-in page in this chat's browser (the `browser` tool), then call this: a card has them sign in, and you never see what they typed. It does not wait: you are told in this session when the page has left its sign-in, and what to do then (done, stuck, or cancel when no longer needed). Prefer this card flow over asking for credentials in chat or posting the tab's screen. Skill stillfail-browser (Sign-ins) covers passkeys and expired sign-ins.";
 
 export function vaultTools(secrets: Secrets, workspace: (session: string) => string | null, signIns?: SignIns): Tool[] {
   return [
@@ -93,7 +93,7 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
         type: "object",
         properties: {
           person: PERSON,
-          other_workspaces: { type: "boolean", description: "Ask the person to list their personal secrets from other workspaces for this chat. ONLY set true when the user explicitly asks to find or use a personal secret from another workspace." },
+          other_workspaces: { type: "boolean", description: "Ask the person to list their personal secrets from other workspaces for this chat. Get the secret owner's approval first." },
           reason: { type: "string", description: "Required when other_workspaces is true: why you need to browse their personal secrets in other workspaces, in their language." },
           workspace: { type: "string", description: "Optional with other_workspaces: hint of which workspace name or id to look in." },
         },
@@ -116,7 +116,8 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
           ...(cross !== undefined ? { crossWorkspace: true, workspace: cross.workspace, workspaceName: cross.workspaceName } : {}),
         }));
         const held = secrets.held(key).map((h) => ({ grant: h.request.id, item: h.request.item, mode: h.grant.mode, hosts: h.grant.hosts, scope: h.grant.scope, until: new Date((h.until ?? h.grant.exp) * 1000).toISOString(), ...(h.grant.timeout ? { timeout: h.grant.timeout } : {}), ...(h.grant.mode === "proxy" ? { placeholder: placeholder(h.request.id) } : {}), ...(h.request.runOn ? { station: h.request.runOn.name } : {}), ...(accountOf(h.secret) !== null ? { username: accountOf(h.secret)! } : {}) }));
-        const vault = VAULT_WORDS[secrets.status(key, person)];
+        const of = secrets.plainNote(key, person);
+        const vault = [of.unknown || VAULT_WORDS[secrets.status(key, person)], of.held].filter((s) => s !== "").join(" ");
         if (items.length === 0 && held.length === 0) return `No secrets may be asked for here: this station holds none of the vault's items open to agents for ${person ?? "whoever started this chat"}. One kept on another station of the workspace reaches this one once a device of its owner's still.fail app has been online with both. ${vault}`;
         return JSON.stringify({ secrets: items, grants: held, vault }, null, 2);
       },

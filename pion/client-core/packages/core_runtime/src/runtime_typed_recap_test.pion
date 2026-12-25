@@ -1,0 +1,46 @@
+import "core_bus"
+import "protocol"
+
+/// A year a station of which is still being read, or none is.
+fn rtrecap_view(reading : Bool) -> core_bus::TypedView {
+  let text = "{\"year\":2026,\"startDay\":\"2026-01-01\",\"endDay\":\"2026-12-22\",\"startWeekday\":4,\"yearDays\":365,\"endsToday\":true,\"costText\":\"$14,820\",\"callsText\":\"112K calls\",\"tokensText\":\"16.8B\",\"activeDays\":268,\"streakDays\":42,\"busiestLabel\":\"11/24\",\"busiestValue\":\"$248\",\"earliestPrompt\":\"05:12\",\"latestPrompt\":null,\"dailyBars\":[0.0,0.5,1.0],\"monthlyBars\":[0.25,1.0],\"models\":[{\"title\":\"Opus 5.5\",\"share\":0.48,\"costText\":\"$7,114\",\"tokensText\":\"8.1B\"}],\"topChats\":[{\"title\":\"GPU Layout Engine\",\"valueText\":\"$1,420\",\"tokensText\":\"1.6B\",\"costText\":\"$1,421\"}],\"reading\":false,\"partial\":false,\"empty\":false}"
+  match core_bus::view_read("usageRecap", if reading { text.replace("\"reading\":false", "\"reading\":true") } else { text }) { Some(v) => v; None => panic("not a year") }
+}
+
+test "runtime: usageRecap crosses the bus as the struct it was made as, said again only as it changes" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rtrecap_view(true)]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "usageRecap" { Some(protocol::CoreEvent::View(id, now[0])) } else { None }
+  })
+  let frames = fn() -> String {
+    let out = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != 44L { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageRecap(v)) => out.write_string(v.models.items[0].title + (if v.reading { "!" } else { "" }))
+        _ => panic("another frame")
+      }
+    }
+    out.to_string()
+  }
+  let refresh = fn(v : core_bus::TypedView) -> String {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "usageRecap")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    frames()
+  }
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":44,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + IT_WS1 + "\",\"year\":2026},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  if frames() != "Opus 5.5!" { panic("first: " + emitted_text()) }
+  if refresh(rtrecap_view(true)) != "" { panic("said again alike") }
+  if refresh(rtrecap_view(false)) != "Opus 5.5" { panic("read whole") }
+  core_bus::disable()
+}

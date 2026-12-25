@@ -4,19 +4,55 @@ import "js_json"
 import "websocket"
 
 pub let POOL_BROWSER_UPGRADE : String = "monoid-pool-browser"
+pub let POOL_BROWSER_CAPS_HEADER : String = "x-monoid-pool-browser-caps"
 let POOL_BROWSER_IN : Int = 131072
 let POOL_BROWSER_OUT : Int = 480 * 1024
 let POOL_BROWSER_PASTE : Int = 65536
 
+fn pool_browser_ascii_lower(raw : String) -> String {
+  let out = StringBuilder()
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if c >= 65 && c <= 90 { out.write_byte((c + 32).to_byte()) } else { out.write_byte(c.to_byte()) }
+  }
+  out.to_string()
+}
+
+pub fn pool_browser_has_cap(header : String, cap : String) -> Bool {
+  let want = pool_browser_ascii_lower(cap)
+  for part in header.split(",") {
+    if pool_browser_ascii_lower(part.trim()) == want { return true }
+  }
+  false
+}
+
+fn pool_browser_config_json(width : Int, height : Int, dpr : Double, codec : Option[String] = None, description : Option[String] = None) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("width", base_codec::json_int(width)),
+    ("height", base_codec::json_int(height)),
+    ("dpr", base_codec::json_num(dpr)),
+  ]
+  if let Some(c) = codec {
+    fields.push(("codec", base_codec::json_str(c)))
+    if c == "h264" {
+      if let Some(desc) = description {
+        if desc != "" { fields.push(("description", base_codec::json_str(desc))) }
+      }
+    }
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
 fn pool_browser_frame(kind : Int, payload : String) -> Result[String,String] {
-  if payload.length() > POOL_BROWSER_OUT { return Err("pool browser frame too large") }
+  let most = if kind == 7 { POOL_BROWSER_PASTE } else { POOL_BROWSER_OUT }
+  if payload.length() > most { return Err("pool browser frame too large") }
   Ok(encode_terminal_frame(kind, payload))
 }
 
 fn pool_browser_read(raw : String) -> Result[Option[(Int,String,String)],String] {
   if raw.length() == 0 { return Ok(None) }
   let kind = raw.code_unit_at(0)
-  let most = if kind == 17 { 0 } else if kind == 18 { POOL_BROWSER_PASTE } else { POOL_BROWSER_IN }
+  let most = if kind == 17 { 0 } else if kind == 18 || kind == 7 { POOL_BROWSER_PASTE } else { POOL_BROWSER_IN }
   decode_terminal_frame(raw, most)
 }
 

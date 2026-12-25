@@ -24,6 +24,7 @@ fn S3Client::put_body(self : S3Client, key : String, body : Bytes) -> Result[(By
   if body.length() <= self.multipart_threshold || body.length() == 0 {
     let extra : Map[String, String] = Map::new()
     extra.set("content-type", "application/octet-stream")
+    extra.set("accept-encoding", "identity")
     let res = self.request("PUT", key, Map::new(), body, extra, limit=65536)?
     let tag = put_result(res)?
     return Ok((res.body, write_tag(tag)))
@@ -34,6 +35,7 @@ fn S3Client::put_body(self : S3Client, key : String, body : Bytes) -> Result[(By
   result
 }
 
+// Every response read through s3_check_body comes of a request asking for identity (R2 compresses its XML answers).
 fn put_result(res : S3HttpResponse) -> Result[Option[String], S3ErrorKind] {
   if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
   if header_get_ci(res.headers, "content-range").is_some() { return Err(S3ErrorKind::ProtocolError("Unexpected S3 PUT range")) }
@@ -46,6 +48,7 @@ fn S3Client::start_multipart(self : S3Client, key : String) -> Result[String, S3
   query.set("uploads", "")
   let extra : Map[String, String] = Map::new()
   extra.set("content-type", "application/octet-stream")
+  extra.set("accept-encoding", "identity")
   let res = self.request("POST", key, query, Bytes::new(0), extra, limit=65536)?
   if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
   s3_check_body(res, 65536)?
@@ -59,7 +62,9 @@ fn S3Client::upload_part(self : S3Client, key : String, id : String, number : In
   let query : Map[String, String] = Map::new()
   query.set("partNumber", number.to_string())
   query.set("uploadId", id)
-  let res = self.request("PUT", key, query, body, Map::new(), limit=65536)?
+  let extra : Map[String, String] = Map::new()
+  extra.set("accept-encoding", "identity")
+  let res = self.request("PUT", key, query, body, extra, limit=65536)?
   match put_result(res)? {
     Some(tag) if tag != "" => Ok(if tag.contains("<") || tag.contains(">") || tag.contains("&") { escape_xml(tag) } else { tag })
     _ => Err(S3ErrorKind::ProtocolError("Invalid S3 part ETag"))
@@ -91,7 +96,9 @@ fn S3Client::complete_multipart(self : S3Client, key : String, id : String, part
   query.set("uploadId", id)
   let extra : Map[String, String] = Map::new()
   extra.set("content-type", "application/xml")
-  let res = self.request("POST", key, query, sb.to_string().to_bytes(), extra, limit=65536)?
+  extra.set("accept-encoding", "identity")
+  // (the parts' list once every part went at the pace: counted, never waiting, `pace_request_body`)
+  let res = self.request("POST", key, query, sb.to_string().to_bytes(), extra, limit=65536, wait=false)?
   if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
   s3_check_body(res, 65536)?
   if header_get_ci(res.headers, "content-range").is_some() { return Err(S3ErrorKind::ProtocolError("Unexpected S3 completion range")) }

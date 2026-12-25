@@ -14,7 +14,7 @@ import "station_sys"
 // slots.
 
 fn mrl_viewer() -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
 }
 
 fn mrl_seed(data : String, now_ms : Int64) -> Result[Unit, String] {
@@ -93,23 +93,6 @@ fn test_member_read_lane_e2e(w : World, base : String) -> Result[Unit, String] {
       if st_first != 200 { return Err("GET /status first: " + st_first.to_string()) }
       let lane = match host_sessions::member_read_lane_for(data) { Some(l) => l; None => return Err("no read lane started for the store") }
 
-      // 1. A read held on the lane (a thread of it taken, its snapshot not begun) while the actor answers two writes and
-      //    a read of its own memory: each answered; once let go the held read answers 200 with both writes in it.
-      lane.hold_next(entered, release)
-      let held = put("GET", "/threads/2/entries", "")
-      match entered.recv_timeout(5000L) { Ok(Some(true)) => (); _ => return Err("the held read never reached the lane") }
-      let (st_msg, b_msg) = ask("POST", "/threads/2/messages", "{\"text\":\"written while held\"}")?
-      if st_msg != 200 { return Err("POST message while a read is held: " + st_msg.to_string() + " " + b_msg) }
-      let (st_keep, b_keep) = ask("PUT", "/threads/1/keep", "{}")?
-      if st_keep != 200 || !b_keep.contains("\"kept\":true") { return Err("PUT keep while a read is held: " + st_keep.to_string() + " " + b_keep) }
-      let (st_status, _) = ask("GET", "/status", "")?
-      if st_status != 200 { return Err("GET /status while a read is held: " + st_status.to_string()) }
-      released.store(1)
-      let _ = release.send(true)
-      let (st_held, b_held) = told(held, "the held read")?
-      if st_held != 200 || !b_held.contains("written while held") || !b_held.contains("from s1") {
-        return Err("the held read, let go, must see what was written meanwhile: " + st_held.to_string() + " " + b_held)
-      }
       // (what the actor's own connection read serving members' reads, as the lane's meter account says it once the
       // actor answered an ask after them that reads nothing there (`GET /devices`, held to that by the equivalence
       // case): only routes the actor answers itself (`/status`, a chat's unknown action) add to it, none sent on)
@@ -117,13 +100,7 @@ fn test_member_read_lane_e2e(w : World, base : String) -> Result[Unit, String] {
         let (_, _) = ask("GET", "/devices", "")?
         match base_codec::json_get(lane.status_json(), "actorReads") { Some(Num(n, _)) => Ok(n.to_int()); _ => Err("no actorReads: " + base_codec::json_stringify(lane.status_json())) }
       }
-      let reads_before = actor_reads()?
-      // (a member's own write read straight after it)
-      let (_, _) = ask("POST", "/threads/2/messages", "{\"text\":\"mine then read\"}")?
-      let (st_own, b_own) = ask("GET", "/threads/2/entries", "")?
-      if st_own != 200 || !b_own.contains("mine then read") { return Err("read your own write: " + st_own.to_string() + " " + b_own) }
-
-      // 2. One send, one wake: two timelines' ends told back to the actor (`TimelineEnd`); without any extra ask to
+      // 1. One send, one wake: two timelines' ends told back to the actor (`TimelineEnd`); without any extra ask to
       //    wake the actor, the two `wake()`s alone deliver both ends.
       // (counted as the actor takes each, not by the rows it writes: a store another writer holds puts those off)
       let ends_before = lane.timeline_ends_taken()
@@ -137,11 +114,12 @@ fn test_member_read_lane_e2e(w : World, base : String) -> Result[Unit, String] {
       let taken = lane.timeline_ends_taken() - ends_before
       if taken != 2 { return Err("both timelines' ends taken by the actor without another ask, got " + taken.to_string()) }
       let (_, _) = ask("PUT", "/threads/2/keep", "{}")?
+      let reads_before = actor_reads()?
       let chk = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
 
       // (the names the actor keeps of who spoke, which it hands every read: the asker's, as it took them in)
       let names : Array[(String, String)] = [(viewer.email, viewer.name)]
-      // 3. Every member read route answers as the actor's own read of it did (same reader route, readops, store).
+      // 2. Every member read route answers as the actor's own read of it did (same reader route, readops, store).
       let routes : Array[(String, String, String)] = [
         ("GET", "/chats", ""), ("GET", "/chats?archived=1", ""), ("GET", "/chats?marks=1&own=1", ""), ("GET", "/chats?shared=1", ""),
         ("GET", "/sessions", ""), ("GET", "/sessions/s1", ""), ("GET", "/sessions/s2/timeline", ""), ("GET", "/threads", ""),
@@ -198,20 +176,61 @@ fn test_member_read_lane_e2e(w : World, base : String) -> Result[Unit, String] {
       for o in ops {
         let (method, path, body, op, fields) = o
         let (st_lane, b_lane) = ask(method, path, body)?
+        // (whether the station still counts every session for the first time is the counter's own thread's to end, at any
+        // moment after the start: taken as the answer says it, the rest compared whole)
+        if op == "usage" {
+          let reading = match base_codec::json_parse(b_lane) {
+            Ok(j) => match base_codec::json_get(j, "reading") { Some(Bool(v)) => v; _ => false }
+            Err(_) => false
+          }
+          for i in 0..<fields.length() { if fields[i].0 == "reading" { fields[i] = ("reading", base_codec::json_bool(reading)) } }
+        }
         let before = host_sessions::read_op_as_actor_did(chk, data, names, "en", op, fields, clock_now_ms(w))
         if st_lane != before.status || b_lane != before.body {
           chk.close()
           return Err(method + " " + path + " on the lane: " + st_lane.to_string() + " " + b_lane + "\n  as the actor read it (" + op + "): " + before.status.to_string() + " " + before.body)
         }
       }
-      // 4. Nothing read on the actor's connection for the reads above, all sent on to the lane.
+      // 3. Nothing read on the actor's connection for the reads above, all sent on to the lane.
       let reads_after = actor_reads()?
       if reads_after != reads_before { chk.close(); return Err("reads on the actor's connection: " + (reads_after - reads_before).to_string() + " " + base_codec::json_stringify(lane.status_json())) }
       let (st_probe, b_probe) = ask("GET", "/threads/1/nothing", "")?
       if st_probe != 404 || !b_probe.contains("no route GET /threads/1/nothing") { chk.close(); return Err("an unknown action of a chat there: " + st_probe.to_string() + " " + b_probe) }
       let (st_gone, _) = ask("GET", "/threads/77/nothing", "")?
       if st_gone != 404 { chk.close(); return Err("an unknown action of a chat not there: " + st_gone.to_string()) }
+      // (and no turn begun: a member's message has the actor deliver it, a turn begun on its own later that moves what
+      // the reads above compare between the lane's read and the actor's; so the messages come after them, below)
+      let turns = match chk.first("SELECT COUNT(*) AS n FROM turns", []) {
+        Ok(Some(row)) => match sql_db::row_val(row, "n") { Num(n, _) => n.to_int(); _ => -1 }
+        _ => -1
+      }
+      if turns != 0 { chk.close(); return Err("turns begun before the messages: " + turns.to_string()) }
       chk.close()
+
+      // 4. A read held on the lane (a thread of it taken, its snapshot not begun) while the actor answers two writes and
+      //    a read of its own memory: each answered; once let go the held read answers 200 with both writes in it.
+      lane.hold_next(entered, release)
+      let held = put("GET", "/threads/2/entries", "")
+      match entered.recv_timeout(5000L) { Ok(Some(true)) => (); _ => return Err("the held read never reached the lane") }
+      let (st_msg, b_msg) = ask("POST", "/threads/2/messages", "{\"text\":\"written while held\"}")?
+      if st_msg != 200 { return Err("POST message while a read is held: " + st_msg.to_string() + " " + b_msg) }
+      let (st_keep, b_keep) = ask("PUT", "/threads/1/keep", "{}")?
+      if st_keep != 200 || !b_keep.contains("\"kept\":true") { return Err("PUT keep while a read is held: " + st_keep.to_string() + " " + b_keep) }
+      let (st_status, _) = ask("GET", "/status", "")?
+      if st_status != 200 { return Err("GET /status while a read is held: " + st_status.to_string()) }
+      released.store(1)
+      let _ = release.send(true)
+      let (st_held, b_held) = told(held, "the held read")?
+      if st_held != 200 || !b_held.contains("written while held") || !b_held.contains("from s1") {
+        return Err("the held read, let go, must see what was written meanwhile: " + st_held.to_string() + " " + b_held)
+      }
+      // (a member's own write read straight after it, on the lane too)
+      let reads_before_own = actor_reads()?
+      let (_, _) = ask("POST", "/threads/2/messages", "{\"text\":\"mine then read\"}")?
+      let (st_own, b_own) = ask("GET", "/threads/2/entries", "")?
+      if st_own != 200 || !b_own.contains("mine then read") { return Err("read your own write: " + st_own.to_string() + " " + b_own) }
+      let reads_after_own = actor_reads()?
+      if reads_after_own != reads_before_own { return Err("reads on the actor's connection for a read of one's own write: " + (reads_after_own - reads_before_own).to_string()) }
 
       // 5. The statement table well under its 4096 slots.
       let (st_s, b_s) = ask("GET", "/status", "")?

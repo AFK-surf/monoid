@@ -601,3 +601,165 @@ test "chat.around finds a held quote and brings missing history before looking a
   let unchanged = cw_shown(core, 6)
   cc_calls_chat_write_must(unchanged.contains("\"firstEntry\":1") && unchanged.contains("\"lastEntry\":76"), "the missing quote leaves the window where it was")
 }
+
+test "chat.older serves contiguous local remainder immediately and prefetches next page quietly" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, db, station)
+  core.set_online(true)
+  let st = core.station
+  // Device caches 41..100; window opens on 51..100 (10 local rows left before 51).
+  cw_seed(db, st, 7, 41, 100)
+  let _ = cw_shown(core, 1)
+  let params = "{\"thread\":7,\"rows\":20}"
+  // Even though 10 < 20, the 10 contiguous local rows (41..50) are served immediately (0 blocking RTT)
+  // and a quiet background prefetch is sent for before=41 without setting older="reading".
+  let reply1 = cw_now(core, 2, "chat.older", params)
+  cc_calls_chat_write_must(reply1.contains("\"more\":true"), "local remainder served at once: " + reply1)
+  let _ = rt.run_ready()
+  let shown1 = cw_shown(core, 3)
+  cc_calls_chat_write_must(shown1.contains("\"firstEntry\":41") && !shown1.contains("\"older\":\"reading\""), "window moved to 41 quietly without spinner: " + shown1)
+  cc_calls_chat_write_must(station.seen == ["GET /threads/7/entries?before=41&limit=50"], "quiet prefetch below cached prefix: " + station.seen.join(","))
+  // Background prefetch completes with 1..40.
+  station.answer(200, cw_entries(st, 7, 1, 40))
+  let _ = rt.run_ready()
+  // Next scroll serves 21..40 directly from SQLite with 0 network requests, and stops prefetching since entry 1 is reached.
+  let reply2 = cw_now(core, 4, "chat.older", params)
+  cc_calls_chat_write_must(reply2.contains("\"more\":true"), "prefetched page served locally: " + reply2)
+  let _ = rt.run_ready()
+  let shown2 = cw_shown(core, 5)
+  cc_calls_chat_write_must(shown2.contains("\"firstEntry\":21"), "window moved to 21: " + shown2)
+  cc_calls_chat_write_must(station.seen.length() == 1, "no extra prefetch once entry 1 is cached: " + station.seen.join(","))
+  // Offline local remainder still works with zero network traffic.
+  core.set_online(false)
+  let reply3 = cw_now(core, 6, "chat.older", params)
+  cc_calls_chat_write_must(reply3.contains("\"more\":false"), "reached entry 1 offline: " + reply3)
+  cc_calls_chat_write_must(cw_shown(core, 7).contains("\"firstEntry\":1"), "window at entry 1")
+}
+
+test "chat.older coalesces onto an in-flight background prefetch and respects cancel" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, db, station)
+  core.set_online(true)
+  let st = core.station
+  // Device caches 91..150; window opens on 101..150 (10 local rows left before 101).
+  cw_seed(db, st, 7, 91, 150)
+  let _ = cw_shown(core, 1)
+  let params = "{\"thread\":7,\"rows\":20}"
+  // Scroll #1 serves 91..100 locally and starts quiet background prefetch for before=91.
+  cc_calls_chat_write_must(cw_now(core, 2, "chat.older", params).contains("\"more\":true"), "local remainder")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(station.seen == ["GET /threads/7/entries?before=91&limit=50"], "prefetch in flight")
+  cc_calls_chat_write_must(core.status.waited.count() == 0, "unattached prefetch does not mark waited")
+  // Scroll #2 arrives at first=91 BEFORE prefetch finishes: must adopt it (single-flight, no 2nd GET),
+  // register as waited so background transfers yield, and show older="reading".
+  cc_calls_chat_write_must(cw_call(core, 3, "chat.older", params).is_none(), "coalesced call waits on in-flight prefetch")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(station.seen.length() == 1, "single-flight sent no duplicate GET: " + station.seen.join(","))
+  cc_calls_chat_write_must(core.status.waited.count() == 1, "adopted prefetch registers in status.waited")
+  cc_calls_chat_write_must(cw_shown(core, 4).contains("\"older\":\"reading\""), "adopted prefetch publishes reading state")
+  // Answering that single in-flight request completes call 3 cleanly and clears waited count.
+  station.answer(200, cw_entries(st, 7, 41, 90))
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(core.status.waited.count() == 0, "waited count returns to 0 after adopted prefetch completes")
+  let f3 = frame_of(ops_frames(core), 3)
+  cc_calls_chat_write_must(ok_value(f3).is_some(), "coalesced call answered")
+  let shown3 = cw_shown(core, 5)
+  cc_calls_chat_write_must(shown3.contains("\"firstEntry\":71") && !shown3.contains("\"older\":\"reading\""), "window moved to 71 and reading cleared: " + shown3)
+  // With 30 rows cached (41..70 > 20), no new prefetch should be fired yet.
+  cc_calls_chat_write_must(station.seen.length() == 1, "30 rows still cached > 20: no premature prefetch")
+  // Scroll #3 serves 51..70 locally; remaining 41..50 (10 <= 20) triggers quiet prefetch for before=41.
+  cc_calls_chat_write_must(cw_now(core, 6, "chat.older", params).contains("\"more\":true"), "scroll #3 local hit")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(station.seen.length() == 2 && station.seen[1] == "GET /threads/7/entries?before=41&limit=50", "prefetch before=41 started")
+  // Scroll #4 serves 41..50 locally (before=41 prefetch still in flight, NOT duplicated).
+  cc_calls_chat_write_must(cw_now(core, 7, "chat.older", params).contains("\"more\":true"), "scroll #4 local remainder")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(station.seen.length() == 2, "still one in-flight prefetch for before=41")
+  // Scroll #5 adopts before=41, then is cancelled: p.older must return to Ready(0), waited returns to 0, and late reply writes nothing.
+  cc_calls_chat_write_must(cw_call(core, 8, "chat.older", params).is_none(), "scroll #5 adopts before=41")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(core.status.waited.count() == 1, "waited count 1 while scroll #5 active")
+  let _ = core.handle_wire("{\"id\":8,\"cancel\":true}")
+  let _ = rt.run_ready()
+  let p = core.open_chat_page(st, 7, false)
+  cc_calls_chat_write_must(p.older is ChatOlder::Ready(0), "cancelled adopted prefetch resets older to Ready(0)")
+  cc_calls_chat_write_must(core.status.waited.count() == 0, "cancelled adopted prefetch clears waited count")
+  let entries_before_late = db.entry_count(st, 7)
+  station.answer(200, cw_entries(st, 7, 1, 40))
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(db.entry_count(st, 7) == entries_before_late, "late reply after cancel writes nothing")
+  // Adopted prefetch interrupted by an authorization boundary answers auth_stale and clears waited.
+  let db_auth = SimAccountDb::new(rt)
+  let st_auth = HeldStation::new()
+  let core_auth = ops_core(rt, db_auth, st_auth)
+  core_auth.set_online(true)
+  let sa = core_auth.station
+  cw_seed(db_auth, sa, 7, 91, 150)
+  let _ = cw_shown(core_auth, 1)
+  cc_calls_chat_write_must(cw_now(core_auth, 2, "chat.older", params).contains("\"more\":true"), "auth test local remainder")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(cw_call(core_auth, 3, "chat.older", params).is_none(), "auth test adopts prefetch")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(core_auth.status.waited.count() == 1, "auth test waited count 1")
+  let _ = core_auth.membership.latch_purge(OPS_WS, [sa])
+  core_auth.open_calls_boundary()
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(core_auth.status.waited.count() == 0, "auth boundary clears waited count")
+  cc_calls_chat_write_must(err_code(frame_of(ops_frames(core_auth), 3)) == "auth_stale", "auth boundary answers auth_stale")
+  let auth_before_late = db_auth.entry_count(sa, 7)
+  st_auth.answer(200, cw_entries(sa, 7, 41, 90))
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(db_auth.entry_count(sa, 7) == auth_before_late, "late reply after auth boundary writes nothing")
+}
+
+test "chat.older silent prefetch error, page-close cancel, and edit-only partial remainder" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, db, station)
+  core.set_online(true)
+  let st = core.station
+  cw_seed(db, st, 7, 91, 150)
+  let _ = cw_shown(core, 1)
+  let params = "{\"thread\":7,\"rows\":20}"
+  cc_calls_chat_write_must(cw_now(core, 2, "chat.older", params).contains("\"more\":true"), "local remainder")
+  let _ = rt.run_ready()
+  // Unattached prefetch fails with 502: must stay silent (no older="failed", no backoff).
+  station.answer(502, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  let p = core.open_chat_page(st, 7, false)
+  cc_calls_chat_write_must(p.older is ChatOlder::Ready(0), "unattached prefetch failure stays silent")
+  // User scroll at first=91 still fetches cleanly immediately (no backoff).
+  cc_calls_chat_write_must(cw_call(core, 3, "chat.older", params).is_none(), "foreground fetch after silent prefetch error")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(station.seen.length() == 2 && station.seen[1] == "GET /threads/7/entries?before=91&limit=50", "retried cleanly")
+  station.answer(200, cw_entries(st, 7, 41, 90))
+  let _ = rt.run_ready()
+  // Closing the page cancels an in-flight unattached prefetch so its late reply writes nothing.
+  cc_calls_chat_write_must(cw_now(core, 4, "chat.older", params).contains("\"more\":true"), "triggers prefetch before=41")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(station.seen.length() == 3 && station.seen[2] == "GET /threads/7/entries?before=41&limit=50", "prefetch before=41 active")
+  core.chat_page_let_go(st, 7)
+  let before_drop = db.entry_count(st, 7)
+  station.answer(200, cw_entries(st, 7, 1, 40))
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(db.entry_count(st, 7) == before_drop, "cancelled prefetch on page close writes nothing")
+  // Non-shown partial remainder (edit-only rows before a cache miss) must not emit an empty visual step.
+  let db2 = SimAccountDb::new(rt)
+  let st2 = HeldStation::new()
+  let core2 = ops_core(rt, db2, st2)
+  core2.set_online(true)
+  let s2 = core2.station
+  cw_seed(db2, s2, 7, 101, 150)
+  for n in 98..<101 {
+    db2.put_entry_row(s2, 7, n, "{\"thread\":7,\"n\":" + n.to_string() + ",\"kind\":\"edit\",\"target\":101,\"text\":\"e\"}")
+  }
+  let _ = cw_shown(core2, 1)
+  cc_calls_chat_write_must(cw_call(core2, 2, "chat.older", params).is_none(), "edit-only partial remainder fetches from station")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(st2.seen == ["GET /threads/7/entries?before=101&limit=50"], "fetched before=101 over edit-only partial cache")
+}

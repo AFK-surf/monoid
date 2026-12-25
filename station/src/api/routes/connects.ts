@@ -4,7 +4,7 @@
 // What is a kind's own (its platform's part of a connect: Slack's tokens, Feishu's app) is said by that kind's part
 // (connects/connections.ts `ConnectKind`). Config edits go through config.json (ConfigFile.update); what answers with
 // the overview is given it (`overview`).
-import { type Answer, type Request, codedRefusal, error, Refused, input, ok, refusedAnswer, segment, thrownRefusal } from "../request.ts";
+import { type Answer, type Request, codedRefusal, error, Refused, input, ok, refusedAnswer, saidRefusal, segment, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -268,13 +268,13 @@ export function connectEdits(deps: ConnectEditDeps) {
     const enabling = current?.enabled === false && i.enabled === true;
     if (adding) {
       const there = deps.claimedElsewhere?.(r.viewer.workspace || home(), id) ?? null;
-      if (there !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: there }));
+      if (there !== null) throw saidRefusal(r.lang, 409, "station.connect.heldElsewhere", { station: there });
     }
     if (!adding && deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
     if ((adding || enabling) && deps.heldBy !== undefined) {
       const own = deps.entry(nextKind)?.(i[nextKind], current?.[nextKind] ?? null) ?? null;
       const held = await deps.heldBy(r.viewer.workspace || home(), nextKind, own, !adding);
-      if (held !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: held }));
+      if (held !== null) throw saidRefusal(r.lang, 409, "station.connect.heldElsewhere", { station: held });
     }
     const follow: { session?: string; run?: SessionChange } = {};
     await change(r, `connect ${id}`, (raw) => {
@@ -288,7 +288,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       // the id, or a move may have begun, meanwhile)
       if (existing === undefined) {
         const there = deps.claimedElsewhere?.(r.viewer.workspace || home(), id) ?? null;
-        if (there !== null) throw new Refused(409, tr(lang, "station.connect.heldElsewhere", { station: there }));
+        if (there !== null) throw saidRefusal(lang, 409, "station.connect.heldElsewhere", { station: there });
       } else if (deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
       // (the workspace whose profiles its automatic run may ask: its own, else the one it is added in)
       const autoWs: string | null = typeof existing?.workspace === "string" && existing.workspace !== "" ? existing.workspace : existing === undefined && home() !== null && r.viewer.workspace !== home() ? r.viewer.workspace : null;
@@ -409,7 +409,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       // workspace has verified now takes it; one it had stands, so the rest of it is never refused for it.
       const visibility = i.defaultVisibility === undefined ? (defaultVisibilityOf(existing?.defaultVisibility) ?? null) : i.defaultVisibility;
       if (visibility !== null && visibility !== "show" && visibility !== "hide" && visibility !== "auto") throw new Refused(400, "defaultVisibility must be show, hide, auto or null");
-      if (visibility === "auto" && existing?.defaultVisibility !== "auto" && (deps.decisionModels?.(autoWs) ?? []).length === 0) throw new Refused(400, tr(lang, "station.connect.visibilityNeedsModel"));
+      if (visibility === "auto" && existing?.defaultVisibility !== "auto" && (deps.decisionModels?.(autoWs) ?? []).length === 0) throw new Refused(400, tr(lang, "station.connect.visibilityNeedsAccount"));
       if (visibility === "hide" || visibility === "auto") next.defaultVisibility = visibility;
       // What this station does not know of it is kept (but its kind's part, and the part of a kind it was).
       const known = new Set(["id", "enabled", "kind", "mode", "requireMention", "createdBy", "bind", "workerBind", "defaultVisibility", "station", "stations", "autoStation", next.kind, typeof existing?.kind === "string" ? existing.kind : "slack"]);
@@ -419,7 +419,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       else connects.push(next);
     });
     if (hub !== undefined && follow.session !== undefined && follow.run !== undefined) {
-      await configure(hub, follow.session, follow.run, r.lang);
+      await configure(hub, follow.session, follow.run, r.lang, false, idOf(r.viewer));
       log.info("admin", "single-session connect's session follows its run", { connect: id, session: follow.session });
     }
     return overview(r);

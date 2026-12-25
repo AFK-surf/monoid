@@ -1,0 +1,282 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+// Regression tests for AGY quota timeout/cancellation and transient 503/cancel classification
+// (`profile_check.pion` `run_status_cmd`, `profile_quota_agy_kiro.pion` `agy_quota_probe`,
+// `agy_network_failure`, `agy_trouble_status`, and `profiles_quota_apply.pion` `apply_quota_checked`).
+
+fn aqt_words(lang : station_ops::Lang) -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: lang, product: station_ops::stillfail_product() }
+}
+
+fn aqt_write_script(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_mode(path, body.to_bytes(), 493, false), "write script: " + path)
+}
+
+test "run_status_cmd returns None on deadline/cancel and Some on stop_when or clean exit" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+
+  // 1. Deadline expires before streams close -> None.
+  let timed_out = run_status_cmd(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "exec sleep 5"],
+    Map::new(),
+    [],
+    tmp,
+    deadline_ms=150L,
+  )
+  debug_assert(timed_out.is_none(), "deadline timeout must return None")
+
+  // 2. Streams close cleanly, then process hangs past deadline -> None.
+  let marker_dir = ar_scratch("hang-eof")
+  let marker = marker_dir + "/reached"
+  let hang_after_eof = run_status_cmd(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "printf hi; : > \"$1\"; exec 1>&- 2>&-; exec sleep 5", "sh", marker],
+    Map::new(),
+    [],
+    tmp,
+    deadline_ms=500L,
+  )
+  debug_assert(hang_after_eof.is_none(), "hang after EOF past deadline must return None")
+  debug_assert(fs_exists(w, marker), "hang_after_eof must create marker before closing streams and sleeping")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(marker_dir)
+
+  // 3. Cancelled token -> None.
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let cancelled = run_status_cmd(
+    w,
+    stop,
+    ["/bin/sh", "-c", "printf ok"],
+    Map::new(),
+    [],
+    tmp,
+    deadline_ms=5000L,
+  )
+  debug_assert(cancelled.is_none(), "cancelled token must return None")
+
+  // 4. stop_when match returns Some early even while child stays open.
+  let started = clock_monotonic_us()
+  let matched = run_status_cmd(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "printf ready; exec sleep 5"],
+    Map::new(),
+    [],
+    tmp,
+    stop_when=Some(fn(out : String, _err : String) -> Bool { out.contains("ready") }),
+    deadline_ms=5000L,
+  )
+  match matched {
+    Some((_, out, _)) => debug_assert(out.contains("ready"), "stop_when captured output")
+    None => debug_assert(false, "stop_when match must return Some")
+  }
+  debug_assert(clock_monotonic_us() - started < 3000000L, "stop_when ended before deadline")
+
+  // 5. Normal natural exit before deadline returns Some with exit code, stdout, and stderr.
+  let ok = run_status_cmd(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "printf out-ok; printf err-ok >&2; exit 0"],
+    Map::new(),
+    [],
+    tmp,
+    deadline_ms=5000L,
+  )
+  match ok {
+    Some((code, out, err)) => debug_assert(code == 0 && out == "out-ok" && err == "err-ok", "clean exit captured")
+    None => debug_assert(false, "clean exit must return Some")
+  }
+  let nonzero = run_status_cmd(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "printf boom >&2; exit 7"],
+    Map::new(),
+    [],
+    tmp,
+    deadline_ms=5000L,
+  )
+  match nonzero {
+    Some((code, out, err)) => debug_assert(code == 7 && out == "" && err == "boom", "nonzero exit captured")
+    None => debug_assert(false, "nonzero exit must return Some")
+  }
+}
+
+test "agy_quota_probe preserves previous quota and backoff on timeout and empty nonzero exit, keeps stop_when signedOut" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = ar_scratch("agy-timeout")
+  let home = root + "/homes/ag"
+  let tok_dir = home + "/agy/.gemini/antigravity-cli"
+  debug_assert(station_sys::mkdir_p(tok_dir), "mkdir tok_dir")
+  debug_assert(
+    station_sys::write_file_mode(
+      tok_dir + "/antigravity-oauth-token",
+      "{\"token\":{\"access_token\":\"ya29.ok\"},\"auth_method\":\"oauth\"}".to_bytes(),
+      384,
+      false,
+    ),
+    "write oauth token",
+  )
+  let words_zh = aqt_words(station_ops::Lang::Zh)
+  let now = 1800000000000L
+  let prof = base_codec::json_obj([
+    ("id", base_codec::json_str("ag")),
+    ("runtime", base_codec::json_str("agy")),
+    ("home", base_codec::json_str("homes/ag")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let (door, db) = ar_make_door(root)
+  let valid_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时 · Gemini\",\"kind\":\"rolling\",\"group\":\"Gemini\",\"usedPercent\":12,\"resetsAt\":null,\"minutes\":300,\"scope\":\"gemini\"}],\"detail\":null,\"checkedAt\":1799999990000}"
+  let (t0, _) = door.tokens.begin_quota("ag")
+  let _ = door.apply_quota_checked(db, "ag", valid_q, now - 10000L, t0, 1L, Some(prof), None, words_zh, stands=false)
+
+  // 1. Slow agy exceeding deadline_ms -> unanswered + unreachable, preserves valid window, arms backoff.
+  let slow_cmd = root + "/agy-slow.sh"
+  aqt_write_script(slow_cmd, "#!/bin/sh\nexec sleep 5\n")
+  let slow_q = agy_quota_probe(w, host_runtime::CancelToken::new(), root, home, false, words_zh, now, cmd=slow_cmd, deadline_ms=150L)
+  let slow_s = base_codec::json_stringify(slow_q)
+  debug_assert(prop(slow_q, "unanswered") is Bool(true), "slow agy must be unanswered: " + slow_s)
+  debug_assert(field(slow_q, "detail") == words_zh.tr("station.quota.unreachable", []), "slow agy must report unreachable: " + slow_s)
+  debug_assert(prop(slow_q, "unreachable") is Bool(true), "no answer in time is not reached: " + slow_s)
+  let (t1, _) = door.tokens.begin_quota("ag")
+  let (changed1, out1, _) = door.apply_quota_checked(db, "ag", slow_s, now, t1, 1L, Some(prof), None, words_zh)
+  debug_assert(!changed1, "timeout must not overwrite standing valid quota")
+  debug_assert(field(out1, "state") == "ok" && base_codec::json_stringify(out1).contains("\"usedPercent\":12"), "standing window preserved after timeout: " + base_codec::json_stringify(out1))
+  debug_assert(door.tokens.quota_backoff.get("ag").is_some(), "timeout must keep quota backoff armed")
+
+  // 2. Abnormal nonzero exit with empty stdout and stderr -> unanswered + unreachable, keeps standing quota and backoff.
+  let empty_err_cmd = root + "/agy-empty-err.sh"
+  aqt_write_script(empty_err_cmd, "#!/bin/sh\nexit 1\n")
+  let empty_err_q = agy_quota_probe(w, host_runtime::CancelToken::new(), root, home, false, words_zh, now + 1000L, cmd=empty_err_cmd, deadline_ms=5000L)
+  let empty_err_s = base_codec::json_stringify(empty_err_q)
+  debug_assert(prop(empty_err_q, "unanswered") is Bool(true), "empty nonzero exit must be unanswered: " + empty_err_s)
+  debug_assert(field(empty_err_q, "detail") == words_zh.tr("station.quota.unreachable", []), "empty nonzero exit must report unreachable: " + empty_err_s)
+  debug_assert(!(prop(empty_err_q, "unreachable") is Bool(true)), "a CLI that ended saying nothing may have failed of anything: " + empty_err_s)
+  let (t2, _) = door.tokens.begin_quota("ag")
+  let (changed2, out2, _) = door.apply_quota_checked(db, "ag", empty_err_s, now + 1000L, t2, 1L, Some(prof), None, words_zh)
+  debug_assert(!changed2 && field(out2, "state") == "ok", "empty nonzero exit preserves standing quota")
+  match door.tokens.quota_backoff.get("ag") {
+    Some((streak, _)) => debug_assert(streak == 2, "backoff streak increments on second unanswered read: " + streak.to_string())
+    None => debug_assert(false, "backoff must remain armed after empty nonzero exit")
+  }
+
+  // 3. stop_when sign-in prompt still returns signedOut: true promptly.
+  let auth_cmd = root + "/agy-auth.sh"
+  aqt_write_script(auth_cmd, "#!/bin/sh\nprintf 'Authentication required. Please visit the URL to log in:\\n'\nexec sleep 5\n")
+  let auth_q = agy_quota_probe(w, host_runtime::CancelToken::new(), root, home, false, words_zh, now + 2000L, cmd=auth_cmd, deadline_ms=5000L)
+  debug_assert(prop(auth_q, "signedOut") is Bool(true), "stop_when auth prompt must return signedOut: " + base_codec::json_stringify(auth_q))
+  debug_assert(!(prop(auth_q, "unreachable") is Bool(true)), "a sign-in that is over was reached")
+
+  // 4. Direct agy_quota_of_output("", "") compatibility preserved.
+  let raw_empty = agy_quota_of_output("", "", words_zh, now)
+  debug_assert(field(raw_empty, "state") == "unavailable" && field(raw_empty, "detail") == words_zh.tr("station.quota.agyNoWindows", []), "agy_quota_of_output empty compatibility preserved")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "agy_network_failure and agy_trouble_status classify context canceled and Google JSON 503" {
+  let words_zh = aqt_words(station_ops::Lang::Zh)
+  let now = 1800000000000L
+
+  let canceled_msg = "failed to retrieve user quota summary: context canceled"
+  debug_assert(agy_network_failure(canceled_msg), "context canceled is a network failure")
+  let canceled_q = agy_quota_of_output("", canceled_msg, words_zh, now)
+  debug_assert(
+    prop(canceled_q, "unanswered") is Bool(true) && field(canceled_q, "detail") == words_zh.tr("station.quota.unreachable", []),
+    "context canceled -> unanswered unreachable: " + base_codec::json_stringify(canceled_q),
+  )
+
+  let google_503 = "{\"error\":{\"code\":503,\"message\":\"The service is currently unavailable.\",\"status\":\"UNAVAILABLE\"}}"
+  debug_assert(agy_trouble_status(google_503) == Some(503), "Google JSON 503")
+  debug_assert(agy_trouble_status("{\"error\": {\"code\": 429, \"status\": \"RESOURCE_EXHAUSTED\"}}") == Some(429), "Google JSON 429")
+  debug_assert(agy_trouble_status("upstream failed code: 502") == Some(502), "bare code: 502")
+  debug_assert(agy_trouble_status("upstream failed code : 500") == Some(500), "code space colon 500")
+
+  let wrapped_503 = "{\"status\":\"ERROR\",\"error\":\"{\\\"error\\\":{\\\"code\\\":503,\\\"message\\\":\\\"The service is currently unavailable.\\\",\\\"status\\\":\\\"UNAVAILABLE\\\"}}\"}"
+  let json_503_q = agy_quota_of_output(wrapped_503, "", words_zh, now)
+  debug_assert(
+    prop(json_503_q, "unanswered") is Bool(true) && field(json_503_q, "detail") == words_zh.tr("station.quota.providerStatus", [("provider", "Antigravity "), ("status", "503")]),
+    "wrapped Google JSON 503 -> unanswered providerStatus 503: " + base_codec::json_stringify(json_503_q),
+  )
+  let raw_503_q = agy_quota_of_output(google_503, "", words_zh, now)
+  debug_assert(prop(raw_503_q, "unanswered") is Bool(true), "raw Google JSON 503 -> unanswered: " + base_codec::json_stringify(raw_503_q))
+
+  // Whole-word and status negative cases.
+  debug_assert(agy_trouble_status("HTTP 404 not found") is None, "HTTP 404")
+  debug_assert(agy_trouble_status("HTTP 5031") is None, "HTTP 5031")
+  debug_assert(agy_trouble_status("xhttp 503") is None, "xhttp 503")
+  debug_assert(agy_trouble_status("statuscode 503") is None, "statuscode 503")
+  debug_assert(agy_trouble_status("HTTP/1.1 503") is None, "HTTP/1.1 503")
+  debug_assert(agy_trouble_status("xcode: 503") is None, "xcode: 503")
+  debug_assert(agy_trouble_status("{\"error\":{\"code\":5031}}") is None, "code 5031")
+  debug_assert(agy_trouble_status("{\"error\":{\"code\":404}}") is None, "code 404")
+  debug_assert(agy_trouble_status("{\"error\":{\"error_code\":503}}") is None, "error_code 503")
+  debug_assert(agy_trouble_status("foo\"code\": 503") is None, "word before quoted code")
+  debug_assert(agy_trouble_status("status_code: 503") is None, "status_code 503")
+  debug_assert(agy_trouble_status("code:\u{00a0}503") is None, "code NBSP 503")
+  debug_assert(agy_trouble_status("code:\u{000b}503") is None, "code VT 503")
+  debug_assert(agy_trouble_status("code:\u{000c}503") is None, "code FF 503")
+}
+
+test "status_read_loop clamps read wait to remaining deadline and checks stop/deadline after stop_when" {
+  // 1. Remaining deadline < STATUS_READ_WAIT_MS clamps the wait passed to read_out.
+  let waits : Array[Int] = []
+  let mut now1 = 100L
+  let (_, _, end1) = status_read_loop(
+    fn(_ms : Int) -> StatusRead { StatusRead::Quiet },
+    fn(ms : Int) -> StatusRead { waits.push(ms); now1 = 140L; StatusRead::Quiet },
+    fn() -> Int64 { now1 },
+    137L,
+    fn() -> Bool { false },
+    fn(_o : String, _e : String) -> Bool { false },
+  )
+  debug_assert(end1 is StatusReadEnd::Interrupted, "clamped read ending past deadline is Interrupted")
+  debug_assert(waits.length() == 1 && waits[0] == 37, "read_out wait must be clamped to remaining 37ms")
+
+  // 2. Matching chunk arriving as the clock crosses deadline -> Interrupted.
+  let mut now2 = 0L
+  let (_, _, end2) = status_read_loop(
+    fn(_ms : Int) -> StatusRead { StatusRead::Quiet },
+    fn(_ms : Int) -> StatusRead { now2 = 100L; StatusRead::Chunk("ready") },
+    fn() -> Int64 { now2 },
+    100L,
+    fn() -> Bool { false },
+    fn(o : String, _e : String) -> Bool { o.contains("ready") },
+  )
+  debug_assert(end2 is StatusReadEnd::Interrupted, "match at or past deadline must be Interrupted")
+
+  // 3. Matching chunk arriving as stopped flips true -> Interrupted.
+  let mut stop3 = false
+  let (_, _, end3) = status_read_loop(
+    fn(_ms : Int) -> StatusRead { StatusRead::Quiet },
+    fn(_ms : Int) -> StatusRead { stop3 = true; StatusRead::Chunk("ready") },
+    fn() -> Int64 { 0L },
+    5000L,
+    fn() -> Bool { stop3 },
+    fn(o : String, _e : String) -> Bool { o.contains("ready") },
+  )
+  debug_assert(end3 is StatusReadEnd::Interrupted, "match after stop must be Interrupted")
+
+  // 4. Matching chunk before deadline and without stop -> Matched.
+  let (out4, _, end4) = status_read_loop(
+    fn(_ms : Int) -> StatusRead { StatusRead::Quiet },
+    fn(_ms : Int) -> StatusRead { StatusRead::Chunk("ready") },
+    fn() -> Int64 { 10L },
+    5000L,
+    fn() -> Bool { false },
+    fn(o : String, _e : String) -> Bool { o.contains("ready") },
+  )
+  debug_assert(end4 is StatusReadEnd::Matched && out4 == "ready", "clean early match must return Matched")
+}

@@ -1,0 +1,140 @@
+// One pass of `deliver_pending` judges by the accounts' checks as parsed once (`PassStatus`): every write of
+// `profile_status`, the actor's own in the pass and another connection's alike, is what the next judgment goes by, and
+// nothing parsed is kept past the pass.
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// Whether the pass still goes by what it parsed before (`kept` is what the last look returned).
+fn pst_same(a : ProfileStatusSnapshot, b : ProfileStatusSnapshot) -> Bool {
+  let mark = "same?"
+  a.rows.set(mark, ProfileStatusRow::{ check_text: "", quota_text: "", parsed: None })
+  let same = b.rows.contains(mark)
+  let _ = a.rows.remove(mark)
+  same
+}
+
+fn pst_said(snap : ProfileStatusSnapshot, id : String) -> String {
+  let st = snap.status(id)
+  let check = match st.check { Some(c) => c.state; None => "-" }
+  check + "|" + (match st.raw_quota { Some(q) => field(q, "state"); None => "-" })
+}
+
+fn pst_json(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(_) => panic(text) } }
+
+test "pass status: each write of an account's check in a pass is read by the next judgment, all else reads nothing again" (w : World) {
+  station_sys::set_world(w)
+  let (db, file) = pspc_store("pass-status", 20)
+  let other = pspc_attach(file)
+  let pass = PassStatus::{ on: false, kept: None }
+  sched_must(!pst_same(pass.load(db), pass.load(db)) && pass.kept is None, "outside a pass nothing is kept")
+  let ok = pst_json("{\"state\":\"ok\",\"models\":[]}")
+  let login = pst_json("{\"state\":\"login\",\"models\":[]}")
+  let full = pst_json("{\"state\":\"blocked\",\"windows\":[]}")
+  let fine = pst_json("{\"state\":\"ok\",\"windows\":[]}")
+  let writes : Array[(String, String, () -> Unit)] = [
+    ("a check", "ok|", fn() -> Unit { let _ = keep_profile_check_at(db, "p3", ok, 10L) }),
+    ("a sign-in refused", "login|", fn() -> Unit { write_revoked_check_status(db, "p3", "sign in", 11L) }),
+    ("a restriction", "|blocked", fn() -> Unit { write_restricted_quota_status(db, host_upkeep::words_for("en"), "p3", "restricted", 12L) }),
+    ("an allowance", "|ok", fn() -> Unit { keep_quota_at(db, "p3", fine, 13L) }),
+    ("both", "ok|blocked", fn() -> Unit { let _ = keep_check_and_quota_at(db, "p3", Some(ok), Some(full), 14L) }),
+    ("a borrowed one's check", "login|", fn() -> Unit { keep_checked_at(db, "p3", login, "", true, 15L) }),
+    ("another connection's", "ok|ok", fn() -> Unit { let _ = keep_check_and_quota_at(other, "p3", Some(ok), Some(fine), 16L) }),
+    ("one deleted", "-|-", fn() -> Unit { jno_must_run(other, "DELETE FROM profile_status WHERE profile='p3'", []) }),
+  ]
+  let done = pass.within(fn() -> Result[Unit, String] {
+    let mut last = pass.load(db)
+    for i in 0..<writes.length() {
+      let (what, want, write) = writes[i]
+      pspc_noise(db, i)
+      sched_must(pst_same(last, pass.load(db)), "parsed once while no check is written: before " + what)
+      write()
+      let next = pass.load(db)
+      sched_must(!pst_same(last, next), "read again after " + what)
+      let said = pst_said(next, "p3")
+      sched_must(if want.starts_with("|") { said.ends_with(want) } else if want.ends_with("|") { said.starts_with(want) } else { said == want }, what + " is what the pass goes by: " + said)
+      last = next
+    }
+    // One in a transaction is judged by itself, and rolled back leaves nothing.
+    let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("UPDATE profile_status SET check_json='{\"state\":\"dirty\"}' WHERE profile='p0'", [])?
+      sched_must(pst_said(pass.load(t), "p0").starts_with("dirty|"), "a transaction reads its own write")
+      Err(sql_db::sql_error(1, "roll back"))
+    })
+    sched_must(r.is_err() && !pst_said(pass.load(db), "p0").starts_with("dirty|"), "nothing of a rollback")
+    // A pass asked for within one goes on with it.
+    last = pass.load(db)
+    let _ = pass.within(fn() -> Result[Unit, String] { sched_must(pst_same(last, pass.load(db)), "one within"); Ok(()) })
+    sched_must(pst_same(last, pass.load(db)), "and after it")
+    Err("said")
+  })
+  sched_must(done == Err("said") && !pass.on && pass.kept is None, "nothing is kept past the pass, one that failed too")
+  other.close()
+  db.close()
+}
+
+// What no mark tells of is asked again by each judgment of a pass: a read that failed, and a Codex login's file.
+test "pass status: a failed read is not kept, and a Codex login changed in a pass is what the next judgment goes by" (w : World) {
+  station_sys::set_world(w)
+  let entry = "{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}}"
+  let cfg = pst_json("{\"profiles\":[" + entry + "]}")
+  let (db, _) = pspc_store("pass-codex-login", 1)
+  let dir = scratch("pass-codex-login-home")
+  let _ = keep_profile_check_at(db, "cx", pst_json("{\"state\":\"ok\",\"models\":[]}"), 1L)
+  let prof = match parse_profile_config(cfg, dir, "cx", "codex") { Ok(p) => p; Err(e) => panic(e) }
+  let pass = PassStatus::{ on: false, kept: None }
+  let done = pass.within(fn() -> Result[Unit, String] {
+    summary_codex_login(dir, "cx", "acct-codex-1")
+    let first = pass.load(db)
+    sched_must(first.resolve_account_key(prof) == "[\"acct-codex-1\",\"user-1\"]", "the login's account: " + first.resolve_account_key(prof))
+    summary_codex_login(dir, "cx", "acct-codex-2")
+    let next = pass.load(db)
+    sched_must(next.resolve_account_key(prof) == "[\"acct-codex-2\",\"user-1\"]", "signed in to another: " + next.resolve_account_key(prof))
+    sched_must(pst_same(first, next), "the checks are parsed once all the same")
+    jno_must_run(db, "ALTER TABLE profile_status RENAME TO profile_status_away", [])
+    sched_must(pst_said(pass.load(db), "cx") == "-|-" && pass.kept is None, "the empty table of a failed read is not kept")
+    jno_must_run(db, "ALTER TABLE profile_status_away RENAME TO profile_status", [])
+    sched_must(pst_said(pass.load(db), "cx").starts_with("ok|"), "read again once it can be")
+    Ok(())
+  })
+  sched_must(done.is_ok(), "pass")
+  db.close()
+}
+
+// Two chats wait on one account. As the first starts, another thread writes that the account must be signed in again:
+// the second, later in the same pass, goes to the other account.
+test "pass status: a sign-in lost while a pass starts its first chat moves the pass's next one" (w : World) {
+  station_sys::set_world(w)
+  let account = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}" }
+  let (dir, engine, db) = rpf_station("pass-status", "{\"language\":\"en\",\"profiles\":[" + account("a1") + "," + account("a2") + "]}")
+  for id in ["a1", "a2"] {
+    debug_assert(station_sys::mkdir_p(dir + "/homes/" + id), "home")
+    let _ = keep_profile_check_at(db, id, pst_json("{\"state\":\"ok\",\"models\":[]}"), 1L)
+  }
+  rpf_insert_session(db, dir, "c1", 1L, "a1", 0)
+  rpf_insert_session(db, dir, "c2", 2L, "a1", 0)
+  jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,1,'c1'),(2,1,'c2')", [])
+  let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  let on : Channel[String] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let own = pspc_attach(dir + "/stillfail.db")
+      while true {
+        match launches.recv() {
+          Some(r) => { write_revoked_check_status(own, "a1", "sign in", 2L); let _ = on.send(r.launch.key); let _ = r.reply.send(Ok(())) }
+          None => break
+        }
+      }
+      own.close()
+    })
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "pass")
+    launches.close()
+  })
+  debug_assert(bpr_launched(on).length() == 2, "both started in the one pass")
+  let at = fn(key : String) -> String { text_column(ma_row(db, "SELECT profile FROM sessions WHERE key='" + key + "'"), "profile") }
+  debug_assert(at("c1") == "a1" && at("c2") == "a2", "the next chat goes by the new check: " + at("c1") + " " + at("c2"))
+  engine.close()
+}

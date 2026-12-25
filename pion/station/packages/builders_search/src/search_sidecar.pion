@@ -1,0 +1,4185 @@
+// Sidecar chunked 3-byte UTF-8 inverted index engine for message search (`<data>/search-index/<gen>.db`).
+//
+// Invariants:
+// - Never mutates `stillfail.db` schema, triggers, or rows; sidecar connections always use
+//   `Db::create_isolated` / `Db::attach_isolated` so shared `table_gen` counters stay untouched.
+// - Same-DB & URI hard guards: `open_sidecar_writer` requires `main_db_path`, and
+//   `open_sidecar_writer`, `open_sidecar_reader`, `step`, `with_sidecar_candidates`, and
+//   `query_sidecar_candidates` reject any case-insensitive `file:` URI path (`uri_path_unsupported`)
+//   or shared connection token/path/current `file_id`/`opened_file_id` before any DDL, PRAGMA, or write.
+// - Handle-bound identity & clean cursor guards: real file DBs require `Db::opened_file_id()` to match
+//   live `sql_db::file_id_of(db.path())` before and after snapshot reads (and `expected_main_file_id`
+//   when supplied); real files never degrade to `""`. Entrypoints also reject `!db.autocommit()`,
+//   `db.iter_depth() > 0`, and `db.is_handle_exposed()` on both `main_db` and `sidecar_db`.
+// - `non_append_epoch` contract: any in-place `UPDATE`, `DELETE`, `REPLACE`, OR explicit `INSERT`
+//   with `rowid <= MAX(rowid)` (non-monotonic insert) on `main_db` (even if it leaves `rowid`/`thread`/
+//   `n`/`at` unchanged) MUST atomically bump the persistent `non_append_epoch` on the write path
+//   (wired in P1b). Both `step` and query read epoch via `read_epoch(main_db)` STRICTLY inside
+//   `main_db.read_snapshot_err` (never from a pre-read static integer).
+// - Strict query snapshot ordering (`with_sidecar_candidates`): requires `main_db.autocommit()` and
+//   `iter_depth == 0`, reads and closes `sidecar_db.read_snapshot_err` FIRST (`T_side_start <= T_side_end`),
+//   then opens a SINGLE `main_db.read_snapshot_err` (`T_main_start >= T_side_end`), validating schema,
+//   snapshot-local `read_epoch`, `first_rowid`/`last_rowid` anchor, live delta/`attachment_changes`,
+//   and invoking `f(Candidates)` while still holding that same `main_db` read snapshot. Production and
+//   parity callers MUST use `with_sidecar_candidates` (not the convenience wrapper `query_sidecar_candidates`).
+// - Optimistic CAS & no `INSERT OR REPLACE INTO blocks`: `step` re-reads and compares all `meta`
+//   watermarks and XOR digests inside `sidecar_db.tx_err` (`BEGIN IMMEDIATE`), returning `Conflict` on
+//   concurrent advances; new blocks use `INSERT INTO blocks` and existing blocks use guarded `UPDATE ...
+//   WHERE thread=? AND block=? AND bid=?`.
+// - Integrity & honest boundaries: every `postings.data` BLOB carries a 4-byte LE salted IEEE CRC32
+//   trailer salted with `(gram, chunk)` covering tag and payload (`0x02` is fixed 517B), and `meta`
+//   carries `meta_crc` (length-prefixed salted IEEE CRC32 over all 21 deterministic fields). On
+//   open/recovery, `open_sidecar_reader(..., verify=true)` (default) runs `verify_sidecar_integrity`
+//   whenever `meta` exists (whether `ready` is `"0"` or `"1"`), and `SidecarIndexBuilder::ensure_initialized`
+//   runs it once on reopen of an existing `meta` table, checking `PRAGMA quick_check`, `meta_crc`, row
+//   counts, `bid` bounds, XOR digests for `blocks` (all 5 columns), `unindexed_threads`, and `postings`,
+//   plus per-row salted CRC32. After open, per-query O(1) validation covers SQLite errors, `meta_crc`,
+//   salted CRC32 of touched posting blobs, `blocks` mapping count, `bid` bounds (`1..=(1<<40)-1`), and
+//   `meta` invariants (direct external-process `DELETE` of untouched rows at runtime is detected on
+//   reopen/recovery via `verify_sidecar_integrity`, NOT claimed as O(1) per query).
+// - Watermark ceiling: once `last_rowid` reaches `SIDECAR_INT64_MAX`, incremental stepping and queries
+//   refuse further use (`rowid_at_int64_max`) so SQLite auto-rowid fallback cannot insert inside watermark.
+// - Monotonic posting updates: edits only append new grams to `(thread, target / 64)`, keeping
+//   false negatives strictly at 0 (stale grams at most produce harmless false positives filtered
+//   by exact `match_message`/`has` verification on the main DB).
+// - Hard memory/disk caps: `BLOCK_SIZE = 64`, `chunk = bid >> 12` (4096 bids), posting tag `0x01`
+//   (sorted delta-varint u16 list, <= 256 ids, + 4B CRC32) auto-promoting to `0x02` (513B + 4B
+//   CRC32 = 517B), `MAX_GRAMS_PER_BLOCK = 16384` (enforced BEFORE persisting new `(gram, bid)` rows
+//   across batches; overflowed blocks marked `unindexed = 1` and always unioned; duplicate grams
+//   already stored never inflate `gram_count` or trigger overflow).
+
+import "base_codec"
+import "js_json"
+import "jscase"
+import "sql_db"
+
+pub let SIDECAR_FORMAT_VERSION : String = "2"
+
+pub let SIDECAR_BLOCK_SIZE : Int64 = 64L
+
+pub let SIDECAR_CHUNK_SHIFT : Int = 12
+
+pub let SIDECAR_CHUNK_MASK : Int64 = 4095L
+
+pub let SIDECAR_MAX_BID : Int64 = (1L << 40) - 1L
+
+pub let SIDECAR_INT64_MAX : Int64 = 9223372036854775807L
+
+pub let SIDECAR_LIST_TAG : Int = 0x01
+
+pub let SIDECAR_BITMAP_TAG : Int = 0x02
+
+pub let SIDECAR_LIST_MAX : Int = 256
+
+pub let SIDECAR_BITMAP_PAYLOAD_BYTES : Int = 513
+
+pub let SIDECAR_CRC_BYTES : Int = 4
+
+pub let SIDECAR_BITMAP_BYTES : Int = 517
+
+pub let SIDECAR_MAX_GRAMS_PER_BLOCK : Int = 16384
+
+pub let SIDECAR_DELTA_CAP : Int = 2048
+
+pub let SIDECAR_DELTA_WAKE_ROWS : Int = 128
+
+pub let SIDECAR_ATT_DELTA_CAP : Int = 512
+
+pub let SIDECAR_QUERY_SAMPLE_LIMIT : Int = 24
+
+pub let SIDECAR_QUERY_INTERSECT_LIMIT : Int = 8
+
+pub let SIDECAR_DEFAULT_BATCH_ROWS : Int = 256
+
+/// Coarse post-batch structural fallback estimate (alongside `MAX_GRAMS`/`MAX_BLOCKS`), not a hard RSS cap.
+pub let SIDECAR_COLD_STAGE_MAX_EST_BYTES : Int = 128 * 1024 * 1024
+
+pub let SIDECAR_COLD_STAGE_MAX_GRAMS : Int = 1500000
+
+pub let SIDECAR_COLD_STAGE_MAX_BLOCKS : Int = 65536
+
+pub let SIDECAR_BUSY_WAIT_MS : Int = 250
+
+pub let SIDECAR_WRITER_CACHE_KIB : Int = 8192
+
+pub let SIDECAR_READER_CACHE_KIB : Int = 4096
+
+pub enum ThreadCandidate {
+  AllBlocks
+  Blocks(Array[Int64])
+}
+
+pub struct SidecarCandidates {
+  pub threads : Map[Int64, ThreadCandidate]
+  pub cand_threads : Int
+  pub cand_blocks : Int
+  pub all_block_threads : Int
+  pub delta_rows : Int
+  pub query_grams : Int
+  pub used_grams : Int
+  pub schema_sv_stale : Bool
+  pub snap_epoch : Int64
+}
+
+pub enum SidecarLookup {
+  Candidates(SidecarCandidates)
+  Fallback(String)
+}
+
+pub enum SidecarStepResult {
+  Progress(Int, Int)
+  Done(Int, Int)
+  LegacyUnsupported
+  NeedsRebuild(String)
+  Conflict(String)
+  Error(String)
+}
+
+struct BlockMeta {
+  thread : Int64
+  block : Int64
+  bid : Int64
+  is_new : Bool
+  mut inserted_unidx : Int64
+  mut dirty : Bool
+  existing_unindexed : Bool
+  mut unindexed : Bool
+  existing_count : Int
+  mut actual_added : Int
+}
+
+struct SidecarColdStage {
+  conn_token : Int64
+  base_meta : SidecarMeta
+  mut pending_main_schema_version : Option[String]
+  skip_block_reads : Bool
+  skip_unidx_reads : Bool
+  mut has_last_rowid : Bool
+  mut first_rowid : Int64
+  mut last_rowid : Int64
+  mut last_rowid_thread : String
+  mut last_rowid_n : String
+  mut last_rowid_at : String
+  mut last_att_rev : Int64
+  mut has_non_int_thread : Bool
+  mut next_bid : Int64
+  mut blocks_count : Int64
+  mut blocks_by_thread : Map[Int64, Map[Int64, BlockAccum]]
+  mut all_blocks : Array[BlockAccum]
+  mut bid_to_block : Map[Int64, BlockAccum]
+  unidx_cache : Map[Int64, Bool]
+  new_unidx_threads : Array[Int64]
+  mut staged_unique_grams : Int
+  mut staged_entries : Int
+  mut staged_entry_rows : Int
+  mut staged_att_batch_rows : Int
+}
+
+fn SidecarColdStage::new(conn_token : Int64, base_meta : SidecarMeta) -> SidecarColdStage {
+  SidecarColdStage::{
+    conn_token,
+    base_meta,
+    pending_main_schema_version: None,
+    skip_block_reads: base_meta.blocks_count == 0L,
+    skip_unidx_reads: base_meta.unidx_threads_count == 0L,
+    has_last_rowid: base_meta.has_last_rowid,
+    first_rowid: base_meta.first_rowid,
+    last_rowid: base_meta.last_rowid,
+    last_rowid_thread: base_meta.last_rowid_thread,
+    last_rowid_n: base_meta.last_rowid_n,
+    last_rowid_at: base_meta.last_rowid_at,
+    last_att_rev: base_meta.last_att_rev,
+    has_non_int_thread: base_meta.has_non_int_thread,
+    next_bid: base_meta.next_bid,
+    blocks_count: base_meta.blocks_count,
+    blocks_by_thread: Map::new(),
+    all_blocks: [],
+    bid_to_block: Map::new(),
+    unidx_cache: Map::new(),
+    new_unidx_threads: [],
+    staged_unique_grams: 0,
+    staged_entries: 0,
+    staged_entry_rows: 0,
+    staged_att_batch_rows: 0,
+  }
+}
+
+fn SidecarColdStage::anchor_meta(self : SidecarColdStage) -> SidecarMeta {
+  SidecarMeta::{
+    format_version: self.base_meta.format_version,
+    main_file_id: self.base_meta.main_file_id,
+    main_schema_version: self.base_meta.main_schema_version,
+    main_schema_sig: self.base_meta.main_schema_sig,
+    non_append_epoch: self.base_meta.non_append_epoch,
+    has_last_rowid: self.has_last_rowid,
+    first_rowid: self.first_rowid,
+    last_rowid: self.last_rowid,
+    last_rowid_thread: self.last_rowid_thread,
+    last_rowid_n: self.last_rowid_n,
+    last_rowid_at: self.last_rowid_at,
+    last_att_rev: self.last_att_rev,
+    ready: self.base_meta.ready,
+    next_bid: self.next_bid,
+    has_non_int_thread: self.has_non_int_thread,
+    blocks_count: self.blocks_count,
+    blocks_xor: self.base_meta.blocks_xor,
+    unidx_threads_count: self.base_meta.unidx_threads_count,
+    unidx_threads_xor: self.base_meta.unidx_threads_xor,
+    postings_count: self.base_meta.postings_count,
+    postings_xor: self.base_meta.postings_xor,
+  }
+}
+
+fn SidecarColdStage::estimated_bytes(self : SidecarColdStage) -> Int {
+  // Approximate real heap usage: Pion Map uses 32 B/slot with load factor plus gram_keys array overhead.
+  self.staged_unique_grams * 80 + self.all_blocks.length() * 256
+}
+
+pub struct SidecarIndexBuilder {
+  mut verified_conn_token : Option[Int64]
+  mut stage : Option[SidecarColdStage]
+  pub mut verify_count : Int
+  pub mut verify_ms : Int64
+  pub mut flush_count : Int
+  pub mut stage_peak_rows : Int
+  pub mut stage_peak_postings : Int
+  pub mut stage_peak_bytes : Int
+  pub mut total_rows_flushed : Int
+  pub mut postings_select_count : Int
+  pub mut postings_insert_count : Int
+  pub mut postings_update_count : Int
+  pub mut commit_count : Int
+  pub mut sync_off_active : Bool
+}
+
+pub fn SidecarIndexBuilder::new() -> SidecarIndexBuilder {
+  SidecarIndexBuilder::{
+    verified_conn_token: None,
+    stage: None,
+    verify_count: 0,
+    verify_ms: 0L,
+    flush_count: 0,
+    stage_peak_rows: 0,
+    stage_peak_postings: 0,
+    stage_peak_bytes: 0,
+    total_rows_flushed: 0,
+    postings_select_count: 0,
+    postings_insert_count: 0,
+    postings_update_count: 0,
+    commit_count: 0,
+    sync_off_active: false,
+  }
+}
+
+pub fn SidecarIndexBuilder::has_staged(self : SidecarIndexBuilder) -> Bool {
+  match self.stage {
+    Some(s) => s.staged_entries > 0 || s.staged_att_batch_rows > 0
+    None => false
+  }
+}
+
+pub fn SidecarIndexBuilder::discard_stage(self : SidecarIndexBuilder) -> Unit {
+  self.stage = None
+}
+
+pub fn SidecarIndexBuilder::reset_metrics(self : SidecarIndexBuilder) -> Unit {
+  self.verify_count = 0
+  self.verify_ms = 0L
+  self.flush_count = 0
+  self.stage_peak_rows = 0
+  self.stage_peak_postings = 0
+  self.stage_peak_bytes = 0
+  self.total_rows_flushed = 0
+  self.postings_select_count = 0
+  self.postings_insert_count = 0
+  self.postings_update_count = 0
+  self.commit_count = 0
+}
+
+// ── File identity, URI, cursor, and same-DB hard guards ──
+
+fn ascii_lower_cu(cu : Int) -> Int {
+  if cu >= 65 && cu <= 90 { cu + 32 } else { cu }
+}
+
+fn is_uri_path(p : String) -> Bool {
+  if p.length() < 5 {
+    return false
+  }
+  ascii_lower_cu(p.code_unit_at(0)) == 102 && // 'f'
+  ascii_lower_cu(p.code_unit_at(1)) == 105 && // 'i'
+  ascii_lower_cu(p.code_unit_at(2)) == 108 && // 'l'
+  ascii_lower_cu(p.code_unit_at(3)) == 101 && // 'e'
+  p.code_unit_at(4) == 58 // ':'
+}
+
+fn is_real_file_path(p : String) -> Bool {
+  p != "" && p != ":memory:" && !is_uri_path(p)
+}
+
+fn check_db_clean_guard(
+  db : sql_db::Db,
+  in_tx_reason : String,
+  cursor_reason : String,
+  exposed_reason : String,
+) -> Option[String] {
+  if !db.autocommit() {
+    return Some(in_tx_reason)
+  }
+  if db.iter_depth() > 0 {
+    return Some(cursor_reason)
+  }
+  if db.is_handle_exposed() {
+    return Some(exposed_reason)
+  }
+  None
+}
+
+fn file_id_eq_real(p1 : String, p2 : String) -> Bool {
+  if !is_real_file_path(p1) || !is_real_file_path(p2) {
+    return false
+  }
+  if p1 == p2 {
+    return true
+  }
+  match (sql_db::file_id_of(p1), sql_db::file_id_of(p2)) {
+    (Some(a), Some(b)) => a != "" && a == b
+    _ => false
+  }
+}
+
+fn dbs_are_same(main_db : sql_db::Db, sidecar_db : sql_db::Db) -> Bool {
+  if main_db.conn_token() == sidecar_db.conn_token() {
+    return true
+  }
+  let mp = main_db.path()
+  let sp = sidecar_db.path()
+  if file_id_eq_real(mp, sp) {
+    return true
+  }
+  match (main_db.opened_file_id(), sidecar_db.opened_file_id()) {
+    (Some(a), Some(b)) => a != "" && a == b
+    _ => false
+  }
+}
+
+/// Validate handle-bound file identity (`opened_file_id` matches live path `file_id`, plus optional
+/// caller-supplied `expected_file_id`). Rejects any `file:` URI path; real files never fall back to `""`.
+fn verify_db_file_id(db : sql_db::Db, expected_opt : Option[String], drift_reason : String) -> Result[String, String] {
+  let p = db.path()
+  if is_uri_path(p) {
+    return Err("uri_path_unsupported")
+  }
+  if !is_real_file_path(p) {
+    match expected_opt {
+      Some(exp) if exp != "" => return Err("file_id_changed")
+      _ => return Ok("")
+    }
+  }
+  let opened = match db.opened_file_id() {
+    Some(id) if id != "" => id
+    _ => return Err(drift_reason)
+  }
+  let current = match sql_db::file_id_of(p) {
+    Some(id) if id != "" => id
+    _ => return Err(drift_reason)
+  }
+  if opened != current {
+    return Err(drift_reason)
+  }
+  match expected_opt {
+    Some(exp) if exp != opened => return Err("file_id_changed")
+    _ => ()
+  }
+  Ok(opened)
+}
+
+// ── Connection open & PRAGMAs ──
+
+/// Open (or create) an isolated sidecar writer connection. Requires `main_db_path` for real files;
+/// refuses `file:` URIs and same-path / same-`file_id` (symlink/hardlink) targets before opening
+/// or issuing any write PRAGMA.
+pub fn open_sidecar_writer(
+  path : String,
+  main_db_path : String,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+) -> Result[sql_db::Db, String] {
+  if is_uri_path(path) || is_uri_path(main_db_path) {
+    return Err("uri_path_unsupported")
+  }
+  if is_real_file_path(path) && main_db_path == "" {
+    return Err("main_db_path_required")
+  }
+  if main_db_path != "" && main_db_path != ":memory:" && (path == main_db_path || file_id_eq_real(path, main_db_path)) {
+    return Err("sidecar_same_as_main")
+  }
+  // Before deleting the clean-shutdown seal, verify it into `VERIFIED_SIDECARS` so a
+  // background builder waking ahead of the first reader after a clean restart still skips
+  // full `PRAGMA quick_check`. The seal is then unconditionally unlinked before opening
+  // the writer so any crash during writing leaves no valid seal.
+  if is_real_file_path(path) {
+    match sql_db::file_id_of(path) {
+      Some(fid) if fid != "" && !is_sidecar_verified(path, fid) && !is_sidecar_suspect(path, fid) => {
+        let _ = try_verify_sidecar_seal(path, fid)
+      }
+      _ => ()
+    }
+    if !sql_db::unlink_file(sidecar_seal_path_for_db(path)) {
+      return Err("seal_unlink_failed")
+    }
+  }
+  let db = match sql_db::Db::create_isolated(path, wait_ms) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  if is_uri_path(db.path()) {
+    let _ = db.close()
+    return Err("uri_path_unsupported")
+  }
+  if main_db_path != "" && main_db_path != ":memory:" {
+    if file_id_eq_real(db.path(), main_db_path) {
+      let _ = db.close()
+      return Err("sidecar_same_as_main")
+    }
+    match (db.opened_file_id(), sql_db::file_id_of(main_db_path)) {
+      (Some(a), Some(b)) if a != "" && a == b => {
+        let _ = db.close()
+        return Err("sidecar_same_as_main")
+      }
+      _ => ()
+    }
+  }
+  match apply_sidecar_pragmas(db, true) {
+    Ok(_) => Ok(db)
+    Err(e) => {
+      let _ = db.close()
+      Err(e)
+    }
+  }
+}
+
+/// Open an isolated read-only sidecar connection. Refuses `file:` URI paths. When `verify == true`
+/// (default) and the DB already holds a `meta` table (whether `ready` is `"0"` or `"1"`), runs
+/// `verify_sidecar_integrity` before returning and rejects corrupted databases with `Err("sidecar_corrupt")`.
+pub fn open_sidecar_reader(
+  path : String,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+  verify~ : Bool = true,
+) -> Result[sql_db::Db, String] {
+  if is_uri_path(path) {
+    return Err("uri_path_unsupported")
+  }
+  let db = match sql_db::Db::attach_isolated(path, wait_ms) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match apply_sidecar_pragmas(db, false) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = db.close()
+      return Err(e)
+    }
+  }
+  if verify {
+    let should_verify = match db.read_snapshot_err(
+      fn(e : sql_db::SqlError) -> String { e.message },
+      fn() -> Result[Bool, String] {
+        match db.has_schema("table", "meta") {
+          Ok(v) => Ok(v)
+          Err(e) => Err(e.message)
+        }
+      },
+    ) {
+      Ok(v) => v
+      Err(e) => {
+        let _ = db.close()
+        return Err(e)
+      }
+    }
+    if should_verify {
+      match verify_sidecar_integrity(db) {
+        Ok(true) => ()
+        Ok(false) => {
+          let _ = db.close()
+          return Err("sidecar_corrupt")
+        }
+        Err(e) => {
+          let _ = db.close()
+          return Err(e)
+        }
+      }
+    }
+  }
+  Ok(db)
+}
+
+fn apply_sidecar_pragmas(db : sql_db::Db, writer : Bool) -> Result[Unit, String] {
+  if writer {
+    match db.set_journal_wal() {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    match db.set_query_only(true) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  match db.set_synchronous_normal() {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  let cache_kib = if writer { SIDECAR_WRITER_CACHE_KIB } else { SIDECAR_READER_CACHE_KIB }
+  match db.set_cache_size_kib(cache_kib) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match db.set_temp_store_memory() {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match db.set_mmap_size(0L) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn ensure_sidecar_schema(db : sql_db::Db) -> Result[Unit, String] {
+  let ddl = [
+    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS blocks (thread INTEGER NOT NULL, block INTEGER NOT NULL, bid INTEGER NOT NULL UNIQUE, unindexed INTEGER NOT NULL DEFAULT 0, gram_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, block)) WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS blocks_unindexed ON blocks(bid) WHERE unindexed = 1",
+    "CREATE TABLE IF NOT EXISTS unindexed_threads (thread INTEGER PRIMARY KEY) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID",
+  ]
+  for i in 0..<ddl.length() {
+    match db.exec(ddl[i]) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  Ok(())
+}
+
+// ── Salted IEEE CRC32 & 64-bit posting-row hash ──
+
+let CRC32_NIBBLE : Array[Int64] = [
+  0x00000000L, 0x1DB71064L, 0x3B6E20C8L, 0x26D930ACL,
+  0x76DC4190L, 0x6B6B51F4L, 0x4DB26158L, 0x5005713CL,
+  0xEDB88320L, 0xF00F9344L, 0xD6D6A3E8L, 0xCB61B38CL,
+  0x9B64C2B0L, 0x86D3D2D4L, 0xA00AE278L, 0xBDBDF21CL,
+]
+
+fn crc32_update_byte(crc : Int64, byte_val : Int64) -> Int64 {
+  let c1 = crc ^ (byte_val & 0xFFL)
+  let c2 = ((c1 >> 4) & 0x0FFFFFFFL) ^ CRC32_NIBBLE[(c1 & 0x0FL).to_int()]
+  ((c2 >> 4) & 0x0FFFFFFFL) ^ CRC32_NIBBLE[(c2 & 0x0FL).to_int()]
+}
+
+fn crc32_update_u32_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  c = crc32_update_byte(c, v & 0xFFL)
+  c = crc32_update_byte(c, (v >> 8) & 0xFFL)
+  c = crc32_update_byte(c, (v >> 16) & 0xFFL)
+  c = crc32_update_byte(c, (v >> 24) & 0xFFL)
+  c
+}
+
+fn crc32_update_i64_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  for s in 0..<8 {
+    c = crc32_update_byte(c, (v >> (s * 8)) & 0xFFL)
+  }
+  c
+}
+
+fn crc32_update_len_str(crc : Int64, s : String) -> Int64 {
+  let bytes = s.to_bytes()
+  let mut c = crc32_update_u32_le(crc, bytes.length().to_int64())
+  for i in 0..<bytes.length() {
+    c = crc32_update_byte(c, (bytes[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn posting_salted_crc32(gram : Int, chunk : Int64, data : Bytes, payload_len : Int) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  c = crc32_update_u32_le(c, gram.to_int64())
+  c = crc32_update_i64_le(c, chunk)
+  for i in 0..<payload_len {
+    c = crc32_update_byte(c, (data[i].to_int() & 0xFF).to_int64())
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn write_u32_le(buf : Bytes, off : Int, v : Int64) -> Unit {
+  buf[off] = (v & 0xFFL).to_int() as Byte
+  buf[off + 1] = ((v >> 8) & 0xFFL).to_int() as Byte
+  buf[off + 2] = ((v >> 16) & 0xFFL).to_int() as Byte
+  buf[off + 3] = ((v >> 24) & 0xFFL).to_int() as Byte
+}
+
+fn read_u32_le(buf : Bytes, off : Int) -> Int64 {
+  let b0 = (buf[off].to_int() & 0xFF).to_int64()
+  let b1 = (buf[off + 1].to_int() & 0xFF).to_int64()
+  let b2 = (buf[off + 2].to_int() & 0xFF).to_int64()
+  let b3 = (buf[off + 3].to_int() & 0xFF).to_int64()
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn u64_shr(x : Int64, n : Int) -> Int64 {
+  (x >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ u64_shr(x, 31)
+}
+
+fn posting_row_hash64(gram : Int, chunk : Int64, crc32 : Int64) -> Int64 {
+  let h1 = mix64(gram.to_int64() + 0x123456789ABCDEF1L)
+  let h2 = mix64(chunk ^ 0x3C6EF372FE94F82BL)
+  let h3 = mix64(crc32 + 0x517CC1B727220A95L)
+  mix64(h1 ^ (h2 * 31L) ^ (h3 * 1315423911L))
+}
+
+fn block_row_hash64(thread : Int64, block : Int64, bid : Int64, unindexed : Int64, gram_count : Int64) -> Int64 {
+  let mut h = mix64(thread ^ 0x517CC1B727220A95L)
+  h = mix64(h ^ block ^ 0x6A09E667F3BCC908L)
+  h = mix64(h ^ bid ^ 0x3C6EF372FE94F82BL)
+  h = mix64(h ^ ((unindexed << 32) ^ gram_count) ^ 0x1F83D9ABFB41BD6BL)
+  h
+}
+
+fn unidx_thread_hash64(thread : Int64) -> Int64 {
+  mix64(thread ^ 0x243F6A8885A308D3L)
+}
+
+// ── Chunked posting codec (`0x01` delta-varint + 4B CRC / `0x02` 513B bitmap + 4B CRC = 517B) ──
+
+enum ChunkPosting {
+  List(Array[Int])
+  Bitmap(Bytes)
+}
+
+fn push_varint(out : Array[Byte], value : Int) -> Unit {
+  let mut v = value
+  while v >= 0x80 {
+    out.push(((v & 0x7F) | 0x80) as Byte)
+    v = v >> 7
+  }
+  out.push(v as Byte)
+}
+
+fn sort_ints(xs : Array[Int]) -> Unit {
+  sort_by(xs, fn(a : Int, b : Int) -> Int { a - b })
+}
+
+fn sort_i64s(xs : Array[Int64]) -> Unit {
+  sort_by(xs, fn(a : Int64, b : Int64) -> Int {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+  })
+}
+
+fn dedupe_sorted_ints(xs : Array[Int]) -> Array[Int] {
+  if xs.length() <= 1 {
+    return xs
+  }
+  let out : Array[Int] = [xs[0]]
+  let mut prev = xs[0]
+  for i in 1..<xs.length() {
+    let v = xs[i]
+    if v != prev {
+      out.push(v)
+      prev = v
+    }
+  }
+  out
+}
+
+fn dedupe_sorted_i64s(xs : Array[Int64]) -> Array[Int64] {
+  if xs.length() <= 1 {
+    return xs
+  }
+  let out : Array[Int64] = [xs[0]]
+  let mut prev = xs[0]
+  for i in 1..<xs.length() {
+    let v = xs[i]
+    if v != prev {
+      out.push(v)
+      prev = v
+    }
+  }
+  out
+}
+
+fn clone_bytes(src : Bytes) -> Bytes {
+  let out = Bytes::new(src.length())
+  for i in 0..<src.length() {
+    out[i] = src[i]
+  }
+  out
+}
+
+/// Encode strictly sorted unique local IDs (each in `0..4095`) as `0x01` (<= 256) or `0x02` (513B),
+/// appending the 4-byte LE salted CRC32 trailer covering `(gram, chunk, tag, payload)`.
+/// Returns `(encoded_blob, crc32)`.
+fn posting_encode(gram : Int, chunk : Int64, sorted_unique : Array[Int]) -> (Bytes, Int64) {
+  let n = sorted_unique.length()
+  if n > SIDECAR_LIST_MAX {
+    let buf = Bytes::new(SIDECAR_BITMAP_BYTES)
+    buf[0] = SIDECAR_BITMAP_TAG as Byte
+    for i in 0..<n {
+      let loc = sorted_unique[i]
+      if loc >= 0 && loc <= 4095 {
+        let byte_idx = 1 + (loc >> 3)
+        let bit = 1 << (loc & 7)
+        buf[byte_idx] = ((buf[byte_idx].to_int() & 0xFF) | bit) as Byte
+      }
+    }
+    let crc = posting_salted_crc32(gram, chunk, buf, SIDECAR_BITMAP_PAYLOAD_BYTES)
+    write_u32_le(buf, SIDECAR_BITMAP_PAYLOAD_BYTES, crc)
+    return (buf, crc)
+  }
+  let raw : Array[Byte] = [SIDECAR_LIST_TAG as Byte]
+  let mut prev = 0
+  for i in 0..<n {
+    let v = sorted_unique[i]
+    let delta = if i == 0 { v } else { v - prev }
+    push_varint(raw, delta)
+    prev = v
+  }
+  let payload_len = raw.length()
+  let out = Bytes::new(payload_len + SIDECAR_CRC_BYTES)
+  for i in 0..<payload_len {
+    out[i] = raw[i]
+  }
+  let crc = posting_salted_crc32(gram, chunk, out, payload_len)
+  write_u32_le(out, payload_len, crc)
+  (out, crc)
+}
+
+/// Verify tag, length, and salted CRC32 trailer of an encoded posting BLOB.
+/// Returns `Ok((payload_len, crc32))` or `Err("corrupt_posting")`.
+fn posting_verify_crc(gram : Int, chunk : Int64, data : Bytes) -> Result[(Int, Int64), String] {
+  let len = data.length()
+  if len < 1 + 1 + SIDECAR_CRC_BYTES {
+    return Err("corrupt_posting")
+  }
+  let tag = data[0].to_int() & 0xFF
+  if tag == SIDECAR_BITMAP_TAG {
+    if len != SIDECAR_BITMAP_BYTES {
+      return Err("corrupt_posting")
+    }
+  } else if tag != SIDECAR_LIST_TAG {
+    return Err("corrupt_posting")
+  }
+  let payload_len = len - SIDECAR_CRC_BYTES
+  let stored = read_u32_le(data, payload_len)
+  let calc = posting_salted_crc32(gram, chunk, data, payload_len)
+  if stored != calc {
+    return Err("corrupt_posting")
+  }
+  Ok((payload_len, stored))
+}
+
+fn posting_decode_list_payload(data : Bytes, payload_len : Int) -> Result[Array[Int], String] {
+  if payload_len < 2 || (data[0].to_int() & 0xFF) != SIDECAR_LIST_TAG {
+    return Err("corrupt_posting")
+  }
+  let out : Array[Int] = []
+  let mut pos = 1
+  let mut prev = 0
+  let mut first = true
+  while pos < payload_len {
+    let mut v = 0
+    let mut shift = 0
+    let mut done = false
+    while pos < payload_len {
+      let b = data[pos].to_int() & 0xFF
+      pos = pos + 1
+      if shift > 14 {
+        return Err("corrupt_posting")
+      }
+      v = v | ((b & 0x7F) << shift)
+      if (b & 0x80) == 0 {
+        done = true
+        break
+      }
+      shift = shift + 7
+    }
+    if !done {
+      return Err("corrupt_posting")
+    }
+    if !first && v <= 0 {
+      return Err("corrupt_posting")
+    }
+    let cur = if first { v } else { prev + v }
+    if cur < 0 || cur > 4095 {
+      return Err("corrupt_posting")
+    }
+    out.push(cur)
+    if out.length() > SIDECAR_LIST_MAX {
+      return Err("corrupt_posting")
+    }
+    prev = cur
+    first = false
+  }
+  if out.length() == 0 {
+    return Err("corrupt_posting")
+  }
+  Ok(out)
+}
+
+fn posting_decode(gram : Int, chunk : Int64, data : Bytes) -> Result[ChunkPosting, String] {
+  let (payload_len, _) = match posting_verify_crc(gram, chunk, data) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let tag = data[0].to_int() & 0xFF
+  if tag == SIDECAR_LIST_TAG {
+    match posting_decode_list_payload(data, payload_len) {
+      Ok(xs) => Ok(ChunkPosting::List(xs))
+      Err(e) => Err(e)
+    }
+  } else {
+    Ok(ChunkPosting::Bitmap(data))
+  }
+}
+
+/// Merge sorted unique `adds` (each in `0..4095`) into an existing encoded posting while validating
+/// its salted CRC32. Returns `Ok(Some((new_blob, newly_added_locals, old_crc, new_crc)))` when
+/// modified, `Ok(None)` when unchanged, or `Err("corrupt_posting")` / range error.
+fn posting_has_local(p : ChunkPosting, loc : Int) -> Bool {
+  match p {
+    ChunkPosting::Bitmap(bmp) => bitmap_has(bmp, loc)
+    ChunkPosting::List(xs) => {
+      let mut lo = 0
+      let mut hi = xs.length() - 1
+      while lo <= hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] == loc {
+          return true
+        }
+        if xs[mid] < loc {
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      false
+    }
+  }
+}
+
+fn posting_merge_into(
+  gram : Int,
+  chunk : Int64,
+  existing : Bytes,
+  adds : Array[Int],
+) -> Result[Option[(Bytes, Array[Int], Int64, Int64)], String] {
+  if adds.length() == 0 {
+    return Ok(None)
+  }
+  let (payload_len, old_crc) = match posting_verify_crc(gram, chunk, existing) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let tag = existing[0].to_int() & 0xFF
+  if tag == SIDECAR_BITMAP_TAG {
+    let newly_added : Array[Int] = []
+    let mut buf : Option[Bytes] = None
+    for i in 0..<adds.length() {
+      let loc = adds[i]
+      if loc < 0 || loc > 4095 {
+        return Err("posting local id out of range")
+      }
+      let idx = 1 + (loc >> 3)
+      let bit = 1 << (loc & 7)
+      let cur = existing[idx].to_int() & 0xFF
+      if (cur & bit) == 0 {
+        let target = match buf {
+          Some(b) => b
+          None => {
+            let c = clone_bytes(existing)
+            buf = Some(c)
+            c
+          }
+        }
+        target[idx] = ((target[idx].to_int() & 0xFF) | bit) as Byte
+        newly_added.push(loc)
+      }
+    }
+    match buf {
+      Some(target) => {
+        let new_crc = posting_salted_crc32(gram, chunk, target, SIDECAR_BITMAP_PAYLOAD_BYTES)
+        write_u32_le(target, SIDECAR_BITMAP_PAYLOAD_BYTES, new_crc)
+        return Ok(Some((target, newly_added, old_crc, new_crc)))
+      }
+      None => return Ok(None)
+    }
+  }
+  let cur_list = match posting_decode_list_payload(existing, payload_len) {
+    Ok(xs) => xs
+    Err(e) => return Err(e)
+  }
+  let merged : Array[Int] = []
+  let newly_added : Array[Int] = []
+  let mut i = 0
+  let mut j = 0
+  let clen = cur_list.length()
+  let alen = adds.length()
+  while i < clen && j < alen {
+    let a = cur_list[i]
+    let b = adds[j]
+    if b < 0 || b > 4095 {
+      return Err("posting local id out of range")
+    }
+    if a == b {
+      merged.push(a)
+      i = i + 1
+      j = j + 1
+    } else if a < b {
+      merged.push(a)
+      i = i + 1
+    } else {
+      merged.push(b)
+      newly_added.push(b)
+      j = j + 1
+    }
+  }
+  while i < clen {
+    merged.push(cur_list[i])
+    i = i + 1
+  }
+  while j < alen {
+    let b = adds[j]
+    if b < 0 || b > 4095 {
+      return Err("posting local id out of range")
+    }
+    merged.push(b)
+    newly_added.push(b)
+    j = j + 1
+  }
+  if newly_added.length() == 0 {
+    return Ok(None)
+  }
+  let (new_blob, new_crc) = posting_encode(gram, chunk, merged)
+  Ok(Some((new_blob, newly_added, old_crc, new_crc)))
+}
+
+fn bitmap_has(bmp : Bytes, loc : Int) -> Bool {
+  let idx = 1 + (loc >> 3)
+  let bit = 1 << (loc & 7)
+  ((bmp[idx].to_int() & 0xFF) & bit) != 0
+}
+
+fn intersect_list_list(a : Array[Int], b : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut i = 0
+  let mut j = 0
+  let alen = a.length()
+  let blen = b.length()
+  while i < alen && j < blen {
+    let va = a[i]
+    let vb = b[j]
+    if va == vb {
+      out.push(va)
+      i = i + 1
+      j = j + 1
+    } else if va < vb {
+      i = i + 1
+    } else {
+      j = j + 1
+    }
+  }
+  out
+}
+
+fn intersect_list_bitmap(list : Array[Int], bmp : Bytes) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<list.length() {
+    let loc = list[i]
+    if bitmap_has(bmp, loc) {
+      out.push(loc)
+    }
+  }
+  out
+}
+
+fn intersect_bitmap_bitmap(a : Bytes, b : Bytes) -> Option[Bytes] {
+  let out = Bytes::new(SIDECAR_BITMAP_PAYLOAD_BYTES)
+  out[0] = SIDECAR_BITMAP_TAG as Byte
+  let mut any = 0
+  for i in 1..<SIDECAR_BITMAP_PAYLOAD_BYTES {
+    let v = (a[i].to_int() & 0xFF) & (b[i].to_int() & 0xFF)
+    out[i] = v as Byte
+    any = any | v
+  }
+  if any == 0 {
+    None
+  } else {
+    Some(out)
+  }
+}
+
+fn posting_intersect(a : ChunkPosting, b : ChunkPosting) -> Option[ChunkPosting] {
+  match (a, b) {
+    (ChunkPosting::List(la), ChunkPosting::List(lb)) => {
+      let xs = intersect_list_list(la, lb)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::List(la), ChunkPosting::Bitmap(bb)) => {
+      let xs = intersect_list_bitmap(la, bb)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::Bitmap(ba), ChunkPosting::List(lb)) => {
+      let xs = intersect_list_bitmap(lb, ba)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::Bitmap(ba), ChunkPosting::Bitmap(bb)) => {
+      match intersect_bitmap_bitmap(ba, bb) {
+        Some(bm) => Some(ChunkPosting::Bitmap(bm))
+        None => None
+      }
+    }
+  }
+}
+
+fn posting_append_bids(chunk : Int64, p : ChunkPosting, out : Array[Int64]) -> Bool {
+  let base = chunk << SIDECAR_CHUNK_SHIFT
+  match p {
+    ChunkPosting::List(xs) => {
+      for i in 0..<xs.length() {
+        let bid = base | xs[i].to_int64()
+        if bid < 1L || bid > SIDECAR_MAX_BID {
+          return false
+        }
+        out.push(bid)
+      }
+    }
+    ChunkPosting::Bitmap(bmp) => {
+      for byte_off in 0..<512 {
+        let mut word = bmp[1 + byte_off].to_int() & 0xFF
+        if word != 0 {
+          let bit_base = base | (byte_off << 3).to_int64()
+          for bit in 0..<8 {
+            if (word & 1) != 0 {
+              let bid = bit_base | bit.to_int64()
+              if bid < 1L || bid > SIDECAR_MAX_BID {
+                return false
+              }
+              out.push(bid)
+            }
+            word = word >> 1
+          }
+        }
+      }
+    }
+  }
+  true
+}
+
+// ── 3-byte UTF-8 gram extraction (100% consistent with `search_match.pion:has`) ──
+
+fn lower_for_grams(s : String) -> Bytes {
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let mut has_upper = false
+  for i in 0..<n {
+    let b = raw[i].to_int() & 0xFF
+    if b >= 0x80 {
+      return jscase::lower(s).to_bytes()
+    }
+    if b >= 0x41 && b <= 0x5A {
+      has_upper = true
+    }
+  }
+  if !has_upper {
+    return raw
+  }
+  let out = Bytes::new(n)
+  for i in 0..<n {
+    let b = raw[i].to_int() & 0xFF
+    out[i] = (if b >= 0x41 && b <= 0x5A { b | 0x20 } else { b }) as Byte
+  }
+  out
+}
+
+fn pack_gram(b : Bytes, i : Int) -> Int {
+  ((b[i].to_int() & 0xFF) << 16) | ((b[i + 1].to_int() & 0xFF) << 8) | (b[i + 2].to_int() & 0xFF)
+}
+
+/// Extract unique 3-byte UTF-8 grams from `s` into `seen` (and `keys`), returning `false` as soon as
+/// `existing_count + keys.length() >= max_total` (strictly bounds RAM on huge log pastes).
+fn add_grams_bounded(s : String, seen : Map[Int, Bool], keys : Array[Int], existing_count : Int, max_total : Int) -> Bool {
+  let b = lower_for_grams(s)
+  let n = b.length()
+  if n < 3 {
+    return true
+  }
+  let limit = n - 2
+  for i in 0..<limit {
+    let g = pack_gram(b, i)
+    match seen.get(g) {
+      Some(_) => ()
+      None => {
+        if existing_count + keys.length() >= max_total {
+          return false
+        }
+        seen.set(g, true)
+        keys.push(g)
+      }
+    }
+  }
+  true
+}
+
+fn extract_attachment_names(att_opt : Option[String]) -> Array[String] {
+  let out : Array[String] = []
+  match att_opt {
+    Some(att_s) => {
+      if att_s != "" && att_s != "[]" {
+        match js_json::jval_try_parse(att_s) {
+          Some(js_json::JValue::Arr(xs)) => {
+            for j in 0..<xs.length() {
+              match jv_string_of(xs[j].get("name")) {
+                Some(n) => if n != "" { out.push(n) }
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// Extract representative 3-byte grams per word (`>= 3` UTF-8 bytes), capping total at
+/// `SIDECAR_QUERY_SAMPLE_LIMIT` (24) while uniformly covering head, middle, and tail of long words.
+/// `chosen_dedup` and `per_word` only include grams actually inserted into `seen_all` / `unique_all`.
+fn sample_word_grams(words : Array[String]) -> (Array[Array[Int]], Array[Int]) {
+  let per_word : Array[Array[Int]] = []
+  let elig_bytes : Array[Bytes] = []
+  for i in 0..<words.length() {
+    let wb = lower_for_grams(words[i])
+    if wb.length() >= 3 {
+      elig_bytes.push(wb)
+    }
+  }
+  if elig_bytes.length() == 0 {
+    return ([], [])
+  }
+  let cap_each = SIDECAR_QUERY_SAMPLE_LIMIT / elig_bytes.length()
+  let per_cap = if cap_each < 1 { 1 } else { cap_each }
+  let unique_all : Array[Int] = []
+  let seen_all : Map[Int, Bool] = Map::new()
+  for wi in 0..<elig_bytes.length() {
+    let wb = elig_bytes[wi]
+    let total_pos = wb.length() - 2
+    let word_unique : Array[Int] = []
+    let seen_word : Map[Int, Bool] = Map::new()
+    for p in 0..<total_pos {
+      let g = pack_gram(wb, p)
+      match seen_word.get(g) {
+        Some(_) => ()
+        None => {
+          seen_word.set(g, true)
+          word_unique.push(g)
+        }
+      }
+    }
+    let chosen : Array[Int] = []
+    let ulen = word_unique.length()
+    if ulen <= per_cap {
+      for k in 0..<ulen {
+        chosen.push(word_unique[k])
+      }
+    } else if per_cap == 1 {
+      chosen.push(word_unique[0])
+    } else {
+      for k in 0..<per_cap {
+        let idx = k * (ulen - 1) / (per_cap - 1)
+        chosen.push(word_unique[idx])
+      }
+    }
+    let chosen_dedup : Array[Int] = []
+    for k in 0..<chosen.length() {
+      let g = chosen[k]
+      match seen_all.get(g) {
+        Some(_) => ()
+        None => {
+          if unique_all.length() < SIDECAR_QUERY_SAMPLE_LIMIT {
+            seen_all.set(g, true)
+            unique_all.push(g)
+            chosen_dedup.push(g)
+          }
+        }
+      }
+    }
+    if chosen_dedup.length() > 0 {
+      per_word.push(chosen_dedup)
+    }
+  }
+  (per_word, unique_all)
+}
+
+/// Select up to `SIDECAR_QUERY_INTERSECT_LIMIT` rarest grams, ensuring each eligible word
+/// contributes at least its rarest gram first before filling remaining slots by global rarity.
+fn choose_intersect_grams(per_word : Array[Array[Int]], sizes : Map[Int, Int64]) -> Array[Int] {
+  let size_of = fn(g : Int) -> Int64 {
+    match sizes.get(g) {
+      Some(s) => s
+      None => 0L
+    }
+  }
+  let picked : Array[Int] = []
+  let picked_set : Map[Int, Bool] = Map::new()
+  for wi in 0..<per_word.length() {
+    let gs = per_word[wi]
+    if gs.length() == 0 { continue }
+    let mut best_g = gs[0]
+    let mut best_sz = size_of(best_g)
+    for k in 1..<gs.length() {
+      let g = gs[k]
+      let sz = size_of(g)
+      if sz < best_sz {
+        best_g = g
+        best_sz = sz
+      }
+    }
+    match picked_set.get(best_g) {
+      Some(_) => ()
+      None => {
+        if picked.length() < SIDECAR_QUERY_INTERSECT_LIMIT {
+          picked_set.set(best_g, true)
+          picked.push(best_g)
+        }
+      }
+    }
+  }
+  if picked.length() < SIDECAR_QUERY_INTERSECT_LIMIT {
+    let rest : Array[Int] = []
+    let rest_seen : Map[Int, Bool] = Map::new()
+    for wi in 0..<per_word.length() {
+      let gs = per_word[wi]
+      for k in 0..<gs.length() {
+        let g = gs[k]
+        match picked_set.get(g) {
+          Some(_) => ()
+          None => {
+            match rest_seen.get(g) {
+              Some(_) => ()
+              None => {
+                rest_seen.set(g, true)
+                rest.push(g)
+              }
+            }
+          }
+        }
+      }
+    }
+    sort_by(rest, fn(a : Int, b : Int) -> Int {
+      let sa = size_of(a)
+      let sb = size_of(b)
+      if sa < sb { -1 } else if sa > sb { 1 } else { a - b }
+    })
+    for i in 0..<rest.length() {
+      if picked.length() >= SIDECAR_QUERY_INTERSECT_LIMIT { break }
+      picked.push(rest[i])
+    }
+  }
+  sort_by(picked, fn(a : Int, b : Int) -> Int {
+    let sa = size_of(a)
+    let sb = size_of(b)
+    if sa < sb { -1 } else if sa > sb { 1 } else { a - b }
+  })
+  picked
+}
+
+// ── Metadata, anchors, and integrity verification ──
+
+struct SidecarMeta {
+  format_version : String
+  main_file_id : String
+  main_schema_version : String
+  main_schema_sig : String
+  non_append_epoch : String
+  has_last_rowid : Bool
+  first_rowid : Int64
+  last_rowid : Int64
+  last_rowid_thread : String
+  last_rowid_n : String
+  last_rowid_at : String
+  last_att_rev : Int64
+  ready : Bool
+  next_bid : Int64
+  has_non_int_thread : Bool
+  blocks_count : Int64
+  blocks_xor : Int64
+  unidx_threads_count : Int64
+  unidx_threads_xor : Int64
+  postings_count : Int64
+  postings_xor : Int64
+}
+
+fn hex_byte(v : Int) -> Int {
+  if v < 10 { 48 + v } else { 87 + v }
+}
+
+fn anchor_repr(cur : sql_db::RowCursor, index : Int) -> String {
+  let ty = cur.col_type(index)
+  if ty == 1 { // SQLITE_INTEGER
+    cur.raw_i64(index).to_string()
+  } else if ty == 2 { // SQLITE_FLOAT
+    "f:" + cur.double(index).to_string()
+  } else if ty == 3 { // SQLITE_TEXT
+    "s:" + cur.str(index)
+  } else if ty == 4 { // SQLITE_BLOB
+    let b = cur.blob(index)
+    let sb = StringBuilder::new()
+    sb.write_string("b:")
+    for i in 0..<b.length() {
+      let v = b[i].to_int() & 0xFF
+      sb.write_byte(hex_byte(v >> 4) as Byte)
+      sb.write_byte(hex_byte(v & 15) as Byte)
+    }
+    sb.to_string()
+  } else {
+    "n"
+  }
+}
+
+fn meta_get_all(db : sql_db::Db) -> Result[Map[String, String], String] {
+  let m : Map[String, String] = Map::new()
+  match db.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
+    m.set(cur.str(0), cur.str(1))
+  }) {
+    Ok(_) => Ok(m)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn meta_put(db : sql_db::Db, key : String, value : String) -> Result[Unit, String] {
+  match db.run_args(
+    "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+    [sql_db::SqlArg::Str(key), sql_db::SqlArg::Str(value)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn parse_nonneg_i64(s : String) -> Option[Int64] {
+  match base_codec::parse_int64_str(s) {
+    Some(v) => if v >= 0L { Some(v) } else { None }
+    None => None
+  }
+}
+
+fn parse_signed_i64(s : String) -> Option[Int64] {
+  base_codec::parse_int64_str(s)
+}
+
+fn parse_next_bid(s : String) -> Option[Int64] {
+  match parse_signed_i64(s) {
+    Some(v) if v >= 1L && v <= SIDECAR_MAX_BID + 1L => Some(v)
+    _ => None
+  }
+}
+
+/// Computes a deterministic 64-bit dual-CRC32 fingerprint over strictly the main DB schema objects
+/// that sidecar correctness depends on: tables/views (`attachment_changes`, `entries`,
+/// `search_sidecar_epoch`) and the three sidecar tracking triggers (`attachment_changes_entries`,
+/// `search_sidecar_epoch_entries_delete_v2`, `search_sidecar_epoch_entries_update`), queried in
+/// fixed lexicographic `(type, name)` order via `sql_db`'s kept `Db::sqlite_master_sql` cache
+/// (trigger DDL already contains the full `ON <table>` clause). Unrelated indexes and feature
+/// triggers on `entries` are intentionally excluded. Must be called inside a held `main_db` read
+/// snapshot.
+pub fn compute_sidecar_main_schema_sig(main_db : sql_db::Db) -> Result[String, String] {
+  let targets : Array[(String, String)] = [
+    ("table", "attachment_changes"),
+    ("table", "entries"),
+    ("table", "search_sidecar_epoch"),
+    ("trigger", "attachment_changes_entries"),
+    ("trigger", "search_sidecar_epoch_entries_delete_v2"),
+    ("trigger", "search_sidecar_epoch_entries_update"),
+    ("view", "attachment_changes"),
+    ("view", "entries"),
+    ("view", "search_sidecar_epoch"),
+  ]
+  let mut h1 = crc32_update_u32_le(0xFFFFFFFFL, 0x53494731L)
+  let mut h2 = crc32_update_u32_le(0xFFFFFFFFL, 0x53494732L)
+  let mut row_count = 0L
+  for target in targets {
+    let ty = target.0
+    let name = target.1
+    match main_db.sqlite_master_sql(ty, name) {
+      Ok(Some(sql)) => {
+        h1 = crc32_update_len_str(h1, ty)
+        h1 = crc32_update_len_str(h1, name)
+        h1 = crc32_update_len_str(h1, sql)
+        h2 = crc32_update_len_str(h2, sql)
+        h2 = crc32_update_len_str(h2, name)
+        h2 = crc32_update_len_str(h2, ty)
+        row_count = row_count + 1L
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  h1 = crc32_update_i64_le(h1, row_count)
+  h2 = crc32_update_i64_le(h2, row_count)
+  let f1 = (h1 ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+  let f2 = (h2 ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+  Ok("v1:" + f1.to_string() + ":" + f2.to_string())
+}
+
+fn compute_meta_crc(meta : SidecarMeta) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  c = crc32_update_u32_le(c, 0x4D455441L)
+  c = crc32_update_len_str(c, meta.format_version)
+  c = crc32_update_len_str(c, meta.main_file_id)
+  c = crc32_update_len_str(c, meta.main_schema_version)
+  c = crc32_update_len_str(c, meta.main_schema_sig)
+  c = crc32_update_len_str(c, meta.non_append_epoch)
+  c = crc32_update_len_str(c, if meta.has_last_rowid { "1" } else { "0" })
+  c = crc32_update_len_str(c, meta.first_rowid.to_string())
+  c = crc32_update_len_str(c, meta.last_rowid.to_string())
+  c = crc32_update_len_str(c, meta.last_rowid_thread)
+  c = crc32_update_len_str(c, meta.last_rowid_n)
+  c = crc32_update_len_str(c, meta.last_rowid_at)
+  c = crc32_update_len_str(c, meta.last_att_rev.to_string())
+  c = crc32_update_len_str(c, if meta.ready { "1" } else { "0" })
+  c = crc32_update_len_str(c, meta.next_bid.to_string())
+  c = crc32_update_len_str(c, if meta.has_non_int_thread { "1" } else { "0" })
+  c = crc32_update_len_str(c, meta.blocks_count.to_string())
+  c = crc32_update_len_str(c, meta.blocks_xor.to_string())
+  c = crc32_update_len_str(c, meta.unidx_threads_count.to_string())
+  c = crc32_update_len_str(c, meta.unidx_threads_xor.to_string())
+  c = crc32_update_len_str(c, meta.postings_count.to_string())
+  c = crc32_update_len_str(c, meta.postings_xor.to_string())
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn parse_sidecar_meta(m : Map[String, String]) -> Result[SidecarMeta, String] {
+  let fv = match m.get("format_version") { Some(v) => v; None => return Err("corrupt_meta") }
+  if fv != SIDECAR_FORMAT_VERSION {
+    return Err("format_version_changed")
+  }
+  let mfid = match m.get("main_file_id") { Some(v) => v; None => return Err("corrupt_meta") }
+  let msv = match m.get("main_schema_version") { Some(v) => v; None => return Err("corrupt_meta") }
+  let msig = match m.get("main_schema_sig") { Some(v) if v != "" => v; _ => return Err("corrupt_meta") }
+  let mep = match m.get("non_append_epoch") { Some(v) => v; None => return Err("corrupt_meta") }
+  let has_last_rowid = match m.get("has_last_rowid") {
+    Some("1") => true
+    Some("0") => false
+    _ => return Err("corrupt_meta")
+  }
+  let first_rowid = match m.get("first_rowid") {
+    Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let last_rowid = match m.get("last_rowid") {
+    Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let last_rowid_thread = match m.get("last_rowid_thread") { Some(v) => v; None => return Err("corrupt_meta") }
+  let last_rowid_n = match m.get("last_rowid_n") { Some(v) => v; None => return Err("corrupt_meta") }
+  let last_rowid_at = match m.get("last_rowid_at") { Some(v) => v; None => return Err("corrupt_meta") }
+  let last_att_rev = match m.get("last_att_rev") {
+    Some(s) => match parse_nonneg_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let ready = match m.get("ready") {
+    Some("1") => true
+    Some("0") => false
+    _ => return Err("corrupt_meta")
+  }
+  let next_bid = match m.get("next_bid") {
+    Some(s) => match parse_next_bid(s) { Some(v) => v; None => return Err("bid_out_of_range") }
+    None => return Err("corrupt_meta")
+  }
+  let has_non_int_thread = match m.get("has_non_int_thread") {
+    Some("1") => true
+    Some("0") => false
+    _ => return Err("corrupt_meta")
+  }
+  let blocks_count = match m.get("blocks_count") {
+    Some(s) => match parse_nonneg_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let blocks_xor = match m.get("blocks_xor") {
+    Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let unidx_threads_count = match m.get("unidx_threads_count") {
+    Some(s) => match parse_nonneg_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let unidx_threads_xor = match m.get("unidx_threads_xor") {
+    Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let postings_count = match m.get("postings_count") {
+    Some(s) => match parse_nonneg_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let postings_xor = match m.get("postings_xor") {
+    Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let meta = SidecarMeta::{
+    format_version: fv,
+    main_file_id: mfid,
+    main_schema_version: msv,
+    main_schema_sig: msig,
+    non_append_epoch: mep,
+    has_last_rowid,
+    first_rowid,
+    last_rowid,
+    last_rowid_thread,
+    last_rowid_n,
+    last_rowid_at,
+    last_att_rev,
+    ready,
+    next_bid,
+    has_non_int_thread,
+    blocks_count,
+    blocks_xor,
+    unidx_threads_count,
+    unidx_threads_xor,
+    postings_count,
+    postings_xor,
+  }
+  let stored_crc = match m.get("meta_crc") {
+    Some(s) => match parse_nonneg_i64(s) {
+      Some(v) if v <= 0xFFFFFFFFL => v
+      _ => return Err("corrupt_meta")
+    }
+    None => return Err("corrupt_meta")
+  }
+  if stored_crc != compute_meta_crc(meta) {
+    return Err("corrupt_meta")
+  }
+  Ok(meta)
+}
+
+fn meta_cas_equal(a : SidecarMeta, b : SidecarMeta) -> Bool {
+  a.format_version == b.format_version &&
+  a.main_file_id == b.main_file_id &&
+  a.main_schema_version == b.main_schema_version &&
+  a.main_schema_sig == b.main_schema_sig &&
+  a.non_append_epoch == b.non_append_epoch &&
+  a.has_last_rowid == b.has_last_rowid &&
+  a.first_rowid == b.first_rowid &&
+  a.last_rowid == b.last_rowid &&
+  a.last_rowid_thread == b.last_rowid_thread &&
+  a.last_rowid_n == b.last_rowid_n &&
+  a.last_rowid_at == b.last_rowid_at &&
+  a.last_att_rev == b.last_att_rev &&
+  a.ready == b.ready &&
+  a.next_bid == b.next_bid &&
+  a.has_non_int_thread == b.has_non_int_thread &&
+  a.blocks_count == b.blocks_count &&
+  a.blocks_xor == b.blocks_xor &&
+  a.unidx_threads_count == b.unidx_threads_count &&
+  a.unidx_threads_xor == b.unidx_threads_xor &&
+  a.postings_count == b.postings_count &&
+  a.postings_xor == b.postings_xor
+}
+
+/// Verify sidecar structural and logical integrity on open/recovery:
+/// runs `PRAGMA quick_check`, validates `blocks` (count, all-column XOR digest, `bid` bounds),
+/// `unindexed_threads` (count, XOR digest), and every `postings` row's salted CRC32 trailer against
+/// `meta.postings_count` and `meta.postings_xor`.
+/// Detects whole-row deletions and external tampering not caught by O(1) per-query checks.
+pub fn verify_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, String] {
+  sidecar_db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Bool, String] {
+      let mut qc_rows = 0
+      let mut qc_ok = false
+      match sidecar_db.each_row_args("PRAGMA quick_check", [], fn(cur : sql_db::RowCursor) -> Unit {
+        qc_rows = qc_rows + 1
+        if qc_rows == 1 && cur.str(0) == "ok" {
+          qc_ok = true
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if qc_rows != 1 || !qc_ok {
+        return Ok(false)
+      }
+      let raw_meta = meta_get_all(sidecar_db)?
+      let meta = match parse_sidecar_meta(raw_meta) {
+        Ok(m) => m
+        Err(_) => return Ok(false)
+      }
+      if meta.format_version != SIDECAR_FORMAT_VERSION {
+        return Ok(false)
+      }
+      let mut blk_cnt = 0L
+      let mut blk_xor = 0L
+      let mut blk_bad = false
+      match sidecar_db.each_row_args("SELECT thread, block, bid, unindexed, gram_count FROM blocks", [], fn(cur : sql_db::RowCursor) -> Unit {
+        if blk_bad { return }
+        let t = match cur.strict_i64(0) { Some(v) => v; None => { blk_bad = true; return } }
+        let b = match cur.strict_i64(1) { Some(v) => v; None => { blk_bad = true; return } }
+        let bid = match cur.strict_i64(2) {
+          Some(v) if v >= 1L && v <= SIDECAR_MAX_BID && v < meta.next_bid => v
+          _ => { blk_bad = true; return }
+        }
+        let unidx = match cur.strict_i64(3) { Some(v) if v == 0L || v == 1L => v; _ => { blk_bad = true; return } }
+        let gc = match cur.strict_i64(4) { Some(v) if v >= 0L && v <= SIDECAR_MAX_GRAMS_PER_BLOCK.to_int64() => v; _ => { blk_bad = true; return } }
+        blk_cnt = blk_cnt + 1L
+        blk_xor = blk_xor ^ block_row_hash64(t, b, bid, unidx, gc)
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if blk_bad || blk_cnt != meta.blocks_count || blk_xor != meta.blocks_xor {
+        return Ok(false)
+      }
+      let mut ut_cnt = 0L
+      let mut ut_xor = 0L
+      let mut ut_bad = false
+      match sidecar_db.each_row_args("SELECT thread FROM unindexed_threads", [], fn(cur : sql_db::RowCursor) -> Unit {
+        if ut_bad { return }
+        let t = match cur.strict_i64(0) { Some(v) => v; None => { ut_bad = true; return } }
+        ut_cnt = ut_cnt + 1L
+        ut_xor = ut_xor ^ unidx_thread_hash64(t)
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if ut_bad || ut_cnt != meta.unidx_threads_count || ut_xor != meta.unidx_threads_xor {
+        return Ok(false)
+      }
+      let mut p_cnt = 0L
+      let mut p_xor = 0L
+      let mut p_bad = false
+      match sidecar_db.each_row_args("SELECT gram, chunk, data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+        if p_bad { return }
+        let g = match cur.strict_i64(0) { Some(v) => v.to_int(); None => { p_bad = true; return } }
+        let ch = match cur.strict_i64(1) { Some(v) => v; None => { p_bad = true; return } }
+        match posting_verify_crc(g, ch, cur.blob(2)) {
+          Ok((_, crc)) => {
+            p_cnt = p_cnt + 1L
+            p_xor = p_xor ^ posting_row_hash64(g, ch, crc)
+          }
+          Err(_) => p_bad = true
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if p_bad || p_cnt != meta.postings_count || p_xor != meta.postings_xor {
+        return Ok(false)
+      }
+      Ok(true)
+    },
+  )
+}
+
+fn check_main_anchor(main_db : sql_db::Db, meta : SidecarMeta) -> Result[Option[String], String] {
+  if meta.last_att_rev > 0L {
+    let has_att = match main_db.has_schema("table", "attachment_changes") {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    if has_att {
+      let has_seq = match main_db.has_schema("table", "sqlite_sequence") {
+        Ok(v) => v
+        Err(e) => return Err(e.message)
+      }
+      if !has_seq {
+        return Ok(Some("anchor_regressed"))
+      }
+      let mut seq_opt : Option[Int64] = None
+      match main_db.each_row_args(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'attachment_changes'",
+        [],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          seq_opt = cur.strict_i64(0)
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match seq_opt {
+        Some(seq) if seq >= meta.last_att_rev => ()
+        _ => return Ok(Some("anchor_regressed"))
+      }
+    }
+  }
+  if !meta.has_last_rowid {
+    return Ok(None)
+  }
+  if meta.last_rowid == SIDECAR_INT64_MAX {
+    return Ok(Some("rowid_at_int64_max"))
+  }
+  let mut has_min = false
+  let mut min_rid = 0L
+  match main_db.each_row_args("SELECT rowid FROM entries ORDER BY rowid ASC LIMIT 1", [], fn(cur : sql_db::RowCursor) -> Unit {
+    has_min = true
+    min_rid = cur.raw_i64(0)
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if !has_min || min_rid < meta.first_rowid {
+    return Ok(Some("anchor_changed"))
+  }
+  let mut saw_row = false
+  let mut matched = false
+  match main_db.each_row_args(
+    "SELECT thread, n, at FROM entries WHERE rowid = ?1",
+    [sql_db::SqlArg::I64(meta.last_rowid)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      saw_row = true
+      let got_t = anchor_repr(cur, 0)
+      let got_n = anchor_repr(cur, 1)
+      let got_at = anchor_repr(cur, 2)
+      matched = got_t == meta.last_rowid_thread && got_n == meta.last_rowid_n && got_at == meta.last_rowid_at
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if !saw_row || !matched {
+    return Ok(Some("anchor_changed"))
+  }
+  Ok(None)
+}
+
+fn pack_gram_chunk(gram : Int, chunk : Int64) -> Int64 {
+  (gram.to_int64() << 32) | (chunk & 0xFFFFFFFFL)
+}
+
+fn unpack_gram(key : Int64) -> Int {
+  ((key >> 32) & 0xFFFFFFL).to_int()
+}
+
+fn unpack_chunk(key : Int64) -> Int64 {
+  key & 0xFFFFFFFFL
+}
+
+// ── Incremental builder (`SidecarIndexBuilder::step`) ──
+
+enum TxAbort {
+  Rebuild(String)
+  Conflict(String)
+  Err(String)
+}
+
+fn tx_abort_sql(e : sql_db::SqlError) -> TxAbort {
+  TxAbort::Err(e.message)
+}
+
+struct ScannedEntry {
+  rowid : Int64
+  thread_opt : Option[Int64]
+  n_opt : Option[Int64]
+  kind : String
+  target_is_null : Bool
+  target_opt : Option[Int64]
+  text_opt : Option[String]
+  att_opt : Option[String]
+  thread_repr : String
+  n_repr : String
+  at_repr : String
+}
+
+struct AttDeltaRow {
+  rev : Int64
+  thread_opt : Option[Int64]
+  n_opt : Option[Int64]
+}
+
+struct BlockAccum {
+  meta : BlockMeta
+  mut seen_grams : Map[Int, Bool]
+  mut gram_keys : Array[Int]
+}
+
+fn scan_entry_cursor(cur : sql_db::RowCursor) -> ScannedEntry {
+  let rowid = cur.raw_i64(0)
+  let thread_opt = cur.strict_i64(1)
+  let n_opt = cur.strict_i64(2)
+  let kind = cur.str(3)
+  let target_is_null = cur.is_null(4)
+  let target_opt = if target_is_null { None } else { cur.strict_i64(4) }
+  let text_opt = cur.opt_str(5)
+  let att_opt = cur.opt_str(6)
+  let thread_repr = anchor_repr(cur, 1)
+  let n_repr = anchor_repr(cur, 2)
+  let at_repr = anchor_repr(cur, 7)
+  ScannedEntry::{
+    rowid,
+    thread_opt,
+    n_opt,
+    kind,
+    target_is_null,
+    target_opt,
+    text_opt,
+    att_opt,
+    thread_repr,
+    n_repr,
+    at_repr,
+  }
+}
+
+fn get_or_alloc_block(
+  sidecar_db : sql_db::Db,
+  cache : Map[Int64, Map[Int64, BlockAccum]],
+  thread : Int64,
+  block : Int64,
+  next_bid_ref : Array[Int64],
+  blocks_count_ref : Array[Int64],
+  skip_db_reads~ : Bool = false,
+) -> Result[(BlockAccum, Bool), TxAbort] {
+  let tmap = match cache.get(thread) {
+    Some(m) => m
+    None => {
+      let m : Map[Int64, BlockAccum] = Map::new()
+      cache.set(thread, m)
+      m
+    }
+  }
+  match tmap.get(block) {
+    Some(b) => return Ok((b, false))
+    None => ()
+  }
+  let mut found : Option[(Int64, Bool, Int)] = None
+  let mut bad_bid = false
+  if !skip_db_reads {
+    match sidecar_db.each_row_args(
+      "SELECT bid, unindexed, gram_count FROM blocks WHERE thread = ?1 AND block = ?2",
+      [sql_db::SqlArg::I64(thread), sql_db::SqlArg::I64(block)],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        match cur.strict_i64(0) {
+          Some(bid) if bid >= 1L && bid <= SIDECAR_MAX_BID => {
+            found = Some((bid, cur.raw_i64(1) != 0L, cur.raw_i64(2).to_int()))
+          }
+          _ => bad_bid = true
+        }
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
+  }
+  if bad_bid {
+    return Err(TxAbort::Rebuild("bid_out_of_range"))
+  }
+  let meta = match found {
+    Some((bid, unidx, cnt)) => BlockMeta::{
+      thread,
+      block,
+      bid,
+      is_new: false,
+      inserted_unidx: if unidx { 1L } else { 0L },
+      dirty: false,
+      existing_unindexed: unidx,
+      unindexed: unidx,
+      existing_count: cnt,
+      actual_added: 0,
+    }
+    None => {
+      let bid = next_bid_ref[0]
+      if bid < 1L || bid > SIDECAR_MAX_BID {
+        return Err(TxAbort::Rebuild("bid_out_of_range"))
+      }
+      next_bid_ref[0] = bid + 1L
+      blocks_count_ref[0] = blocks_count_ref[0] + 1L
+      BlockMeta::{
+        thread,
+        block,
+        bid,
+        is_new: true,
+        inserted_unidx: 0L,
+        dirty: true,
+        existing_unindexed: false,
+        unindexed: false,
+        existing_count: 0,
+        actual_added: 0,
+      }
+    }
+  }
+  let acc = BlockAccum::{
+    meta,
+    seen_grams: Map::new(),
+    gram_keys: [],
+  }
+  tmap.set(block, acc)
+  Ok((acc, true))
+}
+
+/// Collect up to `SIDECAR_MAX_GRAMS_PER_BLOCK` unique grams for THIS batch (passing `existing_count = 0`)
+/// so duplicate grams already stored in earlier batches never prematurely mark a block `unindexed`.
+fn index_entry_into_block(
+  acc : BlockAccum,
+  text_opt : Option[String],
+  att_opt : Option[String],
+) -> Unit {
+  if acc.meta.unindexed {
+    return
+  }
+  match text_opt {
+    Some(text) => {
+      if text != "" {
+        if !add_grams_bounded(text, acc.seen_grams, acc.gram_keys, 0, SIDECAR_MAX_GRAMS_PER_BLOCK) {
+          acc.meta.unindexed = true
+          acc.meta.dirty = true
+          acc.seen_grams = Map::new()
+          acc.gram_keys = []
+          return
+        }
+      }
+    }
+    None => ()
+  }
+  let names = extract_attachment_names(att_opt)
+  for i in 0..<names.length() {
+    if !add_grams_bounded(names[i], acc.seen_grams, acc.gram_keys, 0, SIDECAR_MAX_GRAMS_PER_BLOCK) {
+      acc.meta.unindexed = true
+      acc.meta.dirty = true
+      acc.seen_grams = Map::new()
+      acc.gram_keys = []
+      return
+    }
+  }
+  if acc.gram_keys.length() > 0 {
+    acc.meta.dirty = true
+  }
+}
+
+fn is_thread_unindexed_opt(
+  sidecar_db : sql_db::Db,
+  skip_db_reads : Bool,
+  cache : Map[Int64, Bool],
+  thread : Int64,
+) -> Result[Bool, TxAbort] {
+  match cache.get(thread) {
+    Some(v) => return Ok(v)
+    None => ()
+  }
+  if skip_db_reads {
+    cache.set(thread, false)
+    return Ok(false)
+  }
+  let mut unidx = false
+  match sidecar_db.each_row_args(
+    "SELECT 1 FROM unindexed_threads WHERE thread = ?1",
+    [sql_db::SqlArg::I64(thread)],
+    fn(_cur : sql_db::RowCursor) -> Unit { unidx = true },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(TxAbort::Err(e.message))
+  }
+  cache.set(thread, unidx)
+  Ok(unidx)
+}
+
+fn is_thread_unindexed(
+  sidecar_db : sql_db::Db,
+  cache : Map[Int64, Bool],
+  thread : Int64,
+) -> Result[Bool, TxAbort] {
+  is_thread_unindexed_opt(sidecar_db, false, cache, thread)
+}
+
+fn entry_target_blocks(
+  row : ScannedEntry,
+) -> (Bool, Bool, Array[Int64]) {
+  let is_msg = row.kind == "message"
+  let is_edit = row.kind == "edit"
+  if !is_msg && !is_edit && row.target_is_null {
+    return (false, false, [])
+  }
+  if is_edit && row.target_is_null {
+    return (true, true, [])
+  }
+  let target_blocks : Array[Int64] = []
+  if is_msg {
+    match row.n_opt {
+      Some(n) if n >= 0L => target_blocks.push(n / SIDECAR_BLOCK_SIZE)
+      _ => return (true, true, [])
+    }
+  }
+  if !row.target_is_null {
+    match row.target_opt {
+      Some(tgt) if tgt >= 0L => {
+        let tb = tgt / SIDECAR_BLOCK_SIZE
+        if target_blocks.length() == 0 || target_blocks[0] != tb {
+          target_blocks.push(tb)
+        }
+      }
+      _ => return (true, true, [])
+    }
+  }
+  (true, false, target_blocks)
+}
+
+fn process_entry_for_batch(
+  sidecar_db : sql_db::Db,
+  row : ScannedEntry,
+  block_cache : Map[Int64, Map[Int64, BlockAccum]],
+  all_blocks : Array[BlockAccum],
+  bid_to_acc : Map[Int64, BlockAccum],
+  unidx_cache : Map[Int64, Bool],
+  new_unidx_threads : Array[Int64],
+  has_non_int_thread : Array[Bool],
+  next_bid_ref : Array[Int64],
+  blocks_count_ref : Array[Int64],
+) -> Result[Unit, TxAbort] {
+  let (relevant, bad_coord, target_blocks) = entry_target_blocks(row)
+  if !relevant {
+    return Ok(())
+  }
+  let thread = match row.thread_opt {
+    Some(t) => t
+    None => {
+      has_non_int_thread[0] = true
+      return Ok(())
+    }
+  }
+  if is_thread_unindexed(sidecar_db, unidx_cache, thread)? {
+    return Ok(())
+  }
+  if bad_coord {
+    unidx_cache.set(thread, true)
+    new_unidx_threads.push(thread)
+    return Ok(())
+  }
+  for i in 0..<target_blocks.length() {
+    let blk = target_blocks[i]
+    let (acc, inserted) = get_or_alloc_block(sidecar_db, block_cache, thread, blk, next_bid_ref, blocks_count_ref)?
+    if inserted {
+      bid_to_acc.set(acc.meta.bid, acc)
+      all_blocks.push(acc)
+    }
+    index_entry_into_block(acc, row.text_opt, row.att_opt)
+  }
+  Ok(())
+}
+
+fn stage_entry_into_block(
+  st : SidecarColdStage,
+  acc : BlockAccum,
+  text_opt : Option[String],
+  att_opt : Option[String],
+) -> Unit {
+  if acc.meta.unindexed {
+    return
+  }
+  let prev_len = acc.gram_keys.length()
+  index_entry_into_block(acc, text_opt, att_opt)
+  if acc.meta.unindexed {
+    st.staged_unique_grams = st.staged_unique_grams - prev_len
+  } else {
+    st.staged_unique_grams = st.staged_unique_grams + (acc.gram_keys.length() - prev_len)
+  }
+}
+
+fn process_entry_for_cold_stage(
+  sidecar_db : sql_db::Db,
+  st : SidecarColdStage,
+  row : ScannedEntry,
+) -> Result[Unit, TxAbort] {
+  let (relevant, bad_coord, target_blocks) = entry_target_blocks(row)
+  if !relevant {
+    return Ok(())
+  }
+  let thread = match row.thread_opt {
+    Some(t) => t
+    None => {
+      st.has_non_int_thread = true
+      return Ok(())
+    }
+  }
+  if is_thread_unindexed_opt(sidecar_db, st.skip_unidx_reads, st.unidx_cache, thread)? {
+    return Ok(())
+  }
+  if bad_coord {
+    st.unidx_cache.set(thread, true)
+    st.new_unidx_threads.push(thread)
+    return Ok(())
+  }
+  let next_bid_ref : Array[Int64] = [st.next_bid]
+  let blocks_count_ref : Array[Int64] = [st.blocks_count]
+  for i in 0..<target_blocks.length() {
+    let blk_idx = target_blocks[i]
+    let (acc, inserted) = get_or_alloc_block(
+      sidecar_db,
+      st.blocks_by_thread,
+      thread,
+      blk_idx,
+      next_bid_ref,
+      blocks_count_ref,
+      skip_db_reads=st.skip_block_reads,
+    )?
+    if inserted {
+      st.bid_to_block.set(acc.meta.bid, acc)
+      st.all_blocks.push(acc)
+    }
+    if acc.meta.unindexed {
+      continue
+    }
+    stage_entry_into_block(st, acc, row.text_opt, row.att_opt)
+  }
+  st.next_bid = next_bid_ref[0]
+  st.blocks_count = blocks_count_ref[0]
+  Ok(())
+}
+
+fn SidecarIndexBuilder::ensure_initialized(
+  self : SidecarIndexBuilder,
+  main_db : sql_db::Db,
+  sidecar_db : sql_db::Db,
+  read_epoch : (sql_db::Db) -> Result[Int64, String],
+  expected_main_file_id : Option[String],
+  clock_us : Option[() -> Int64],
+) -> Result[SidecarMeta, SidecarStepResult] {
+  let file_id = match verify_db_file_id(main_db, expected_main_file_id, "main_file_drifted") {
+    Ok(id) => id
+    Err(r) => return Err(SidecarStepResult::NeedsRebuild(r))
+  }
+  match verify_db_file_id(sidecar_db, None, "sidecar_file_drifted") {
+    Ok(_) => ()
+    Err(r) => return Err(SidecarStepResult::Error(r))
+  }
+  let has_meta = match sidecar_db.has_schema("table", "meta") {
+    Ok(v) => v
+    Err(e) => return Err(SidecarStepResult::Error(e.message))
+  }
+  if !has_meta {
+    // Check legacy, read `schema_version`, compute `main_schema_sig`, and read `epoch` strictly inside ONE main snapshot.
+    let init_snap = main_db.read_snapshot_err(
+      fn(e : sql_db::SqlError) -> String { e.message },
+      fn() -> Result[(Bool, Int64, String, Int64), String] {
+        let leg = has_legacy_said(main_db)?
+        if leg {
+          return Ok((true, 0L, "", 0L))
+        }
+        let sv = match main_db.schema_version_i64() {
+          Ok(v) => v
+          Err(e) => return Err(e.message)
+        }
+        let sig = compute_sidecar_main_schema_sig(main_db)?
+        let ep = match read_epoch(main_db) {
+          Ok(v) => v
+          Err(e) => return Err("epoch_error:" + e)
+        }
+        Ok((false, sv, sig, ep))
+      },
+    )
+    let (schema_ver, schema_sig, init_epoch) = match init_snap {
+      Ok((true, _, _, _)) => return Err(SidecarStepResult::LegacyUnsupported)
+      Ok((false, sv, sig, ep)) => (sv, sig, ep)
+      Err(e) => return Err(SidecarStepResult::Error(e))
+    }
+    match verify_db_file_id(main_db, Some(file_id), "main_file_drifted") {
+      Ok(_) => ()
+      Err(r) => return Err(SidecarStepResult::NeedsRebuild(r))
+    }
+    let init_meta = SidecarMeta::{
+      format_version: SIDECAR_FORMAT_VERSION,
+      main_file_id: file_id,
+      main_schema_version: schema_ver.to_string(),
+      main_schema_sig: schema_sig,
+      non_append_epoch: init_epoch.to_string(),
+      has_last_rowid: false,
+      first_rowid: 0L,
+      last_rowid: 0L,
+      last_rowid_thread: "",
+      last_rowid_n: "",
+      last_rowid_at: "",
+      last_att_rev: 0L,
+      ready: false,
+      next_bid: 1L,
+      has_non_int_thread: false,
+      blocks_count: 0L,
+      blocks_xor: 0L,
+      unidx_threads_count: 0L,
+      unidx_threads_xor: 0L,
+      postings_count: 0L,
+      postings_xor: 0L,
+    }
+    let init_crc = compute_meta_crc(init_meta).to_string()
+    match sidecar_db.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+        match verify_db_file_id(tx, None, "sidecar_file_drifted") {
+          Ok(_) => ()
+          Err(r) => return Err(TxAbort::Err(r))
+        }
+        let already = match tx.has_schema("table", "meta") {
+          Ok(v) => v
+          Err(e) => return Err(TxAbort::Err(e.message))
+        }
+        if already {
+          return Err(TxAbort::Conflict("meta_created_concurrently"))
+        }
+        match ensure_sidecar_schema(tx) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "format_version", SIDECAR_FORMAT_VERSION) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "main_file_id", file_id) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "main_schema_version", schema_ver.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "main_schema_sig", schema_sig) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "non_append_epoch", init_epoch.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "has_last_rowid", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "first_rowid", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "last_rowid", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "last_rowid_thread", "") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "last_rowid_n", "") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "last_rowid_at", "") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "last_att_rev", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "ready", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "next_bid", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "has_non_int_thread", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "blocks_count", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "blocks_xor", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "unidx_threads_count", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "unidx_threads_xor", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "postings_count", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "postings_xor", "0") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        match meta_put(tx, "meta_crc", init_crc) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        Ok(())
+      },
+      tx_abort_sql,
+    ) {
+      Ok(_) => {
+        self.verified_conn_token = Some(sidecar_db.conn_token())
+        return Ok(init_meta)
+      }
+      Err(TxAbort::Conflict(r)) => return Err(SidecarStepResult::Conflict(r))
+      Err(TxAbort::Rebuild(r)) => return Err(SidecarStepResult::NeedsRebuild(r))
+      Err(TxAbort::Err(e)) => return Err(SidecarStepResult::Error(e))
+    }
+  }
+  let raw_meta = match meta_get_all(sidecar_db) {
+    Ok(m) => m
+    Err(e) => return Err(SidecarStepResult::Error(e))
+  }
+  let meta = match parse_sidecar_meta(raw_meta) {
+    Ok(m) => m
+    Err(r) => return Err(SidecarStepResult::NeedsRebuild(r))
+  }
+  if meta.format_version != SIDECAR_FORMAT_VERSION {
+    return Err(SidecarStepResult::NeedsRebuild("format_version_changed"))
+  }
+  if meta.main_file_id != file_id {
+    return Err(SidecarStepResult::NeedsRebuild("file_id_changed"))
+  }
+  let conn_token = sidecar_db.conn_token()
+  let sc_fid = sidecar_db.opened_file_id().unwrap_or("")
+  let suspect = is_sidecar_suspect(sidecar_db.path(), sc_fid)
+  if suspect || self.verified_conn_token != Some(conn_token) {
+    if suspect || !self.try_reuse_verified(sidecar_db, conn_token) {
+      self.verify_count = self.verify_count + 1
+      let read_now_us = fn() -> Int64 {
+        match clock_us {
+          Some(f) => f()
+          None => clock_monotonic_us()
+        }
+      }
+      let vt0 = read_now_us()
+      let v_res = verify_sidecar_integrity(sidecar_db)
+      let v_dt = (read_now_us() - vt0) / 1000L
+      if v_dt > 0L {
+        self.verify_ms = self.verify_ms + v_dt
+      }
+      match v_res {
+        Ok(true) => {
+          clear_sidecar_suspect(sidecar_db.path())
+          self.verified_conn_token = Some(conn_token)
+        }
+        Ok(false) => {
+          self.verified_conn_token = None
+          return Err(SidecarStepResult::NeedsRebuild("corrupt_sidecar"))
+        }
+        Err(e) => return Err(SidecarStepResult::Error(e))
+      }
+    }
+  }
+  Ok(meta)
+}
+
+// ── Clean-shutdown seal (`v1-<gen>.seal`) ──
+
+fn parse_seal_u64_line(v : String) -> Option[Int64] {
+  if v.length() == 0 || v.length() > 20 { return None }
+  let neg = v.code_unit_at(0) == 45
+  let start = if neg { 1 } else { 0 }
+  if start >= v.length() { return None }
+  let mut acc = 0L
+  let max_i64 = 9223372036854775807L
+  for i in start..<v.length() {
+    let cu = v.code_unit_at(i)
+    if cu < 48 || cu > 57 { return None }
+    let d = (cu - 48).to_int64()
+    if acc > (max_i64 - d) / 10L { return None }
+    acc = acc * 10L + d
+  }
+  Some(if neg { 0L - acc } else { acc })
+}
+
+fn wal_absent_or_empty(db_path : String) -> Bool {
+  match sql_db::file_stat_of(db_path + "-wal") {
+    None => true
+    Some((_, sz, _)) => sz == 0L
+  }
+}
+
+/// Snapshot of committed `meta` watermarks and CRC read atomically from `sidecar_db`.
+pub struct SidecarMetaSnapshot {
+  pub meta_crc : String
+  pub ready : Bool
+  pub has_last_rowid : Bool
+  pub last_rowid : Int64
+  pub last_att_rev : Int64
+  pub non_append_epoch : Int64
+  pub main_schema_version : String
+}
+
+/// Reads the current committed `meta` snapshot (verifying `meta_crc` and format version).
+pub fn read_sidecar_meta_snapshot(sidecar_db : sql_db::Db) -> Result[SidecarMetaSnapshot, String] {
+  let raw_meta = meta_get_all(sidecar_db)?
+  let meta = parse_sidecar_meta(raw_meta)?
+  let ep = match parse_signed_i64(meta.non_append_epoch) {
+    Some(v) if v >= 1L => v
+    _ => return Err("corrupt_meta")
+  }
+  Ok(SidecarMetaSnapshot::{
+    meta_crc: compute_meta_crc(meta).to_string(),
+    ready: meta.ready,
+    has_last_rowid: meta.has_last_rowid,
+    last_rowid: meta.last_rowid,
+    last_att_rev: meta.last_att_rev,
+    non_append_epoch: ep,
+    main_schema_version: meta.main_schema_version,
+  })
+}
+
+/// Reads the current committed `meta_crc` string from `sidecar_db`.
+pub fn read_sidecar_meta_crc(sidecar_db : sql_db::Db) -> Result[String, String] {
+  let raw_meta = meta_get_all(sidecar_db)?
+  let meta = parse_sidecar_meta(raw_meta)?
+  Ok(compute_meta_crc(meta).to_string())
+}
+
+/// Writes `v1-<gen>.seal` atomically AFTER `wal_checkpoint_truncate()` and closing the writer.
+/// Refuses to seal if `-wal` exists and is non-empty, or if live `file_id` does not match `fid`.
+pub fn write_sidecar_seal(db_path : String, fid : String, meta_crc : String) -> Result[Unit, String] {
+  if !is_real_file_path(db_path) || fid == "" || meta_crc == "" {
+    return Err("invalid_seal_args")
+  }
+  if !wal_absent_or_empty(db_path) {
+    return Err("seal_wal_not_empty")
+  }
+  let (live_fid, size, mtime_ns) = match sql_db::file_stat_of(db_path) {
+    Some(s) => s
+    None => return Err("seal_stat_failed")
+  }
+  if live_fid != fid {
+    return Err("seal_file_id_mismatch")
+  }
+  let content = "v=1\nfile_id=" + live_fid +
+  "\nfile_size=" + size.to_string() +
+  "\nmtime_ns=" + mtime_ns.to_string() +
+  "\nmeta_crc=" + meta_crc + "\n"
+  let seal_path = sidecar_seal_path_for_db(db_path)
+  if sql_db::write_file_atomic(seal_path, content) {
+    Ok(())
+  } else {
+    Err("seal_write_failed")
+  }
+}
+
+/// Attempts fast clean-restart verification via `v1-<gen>.seal`.
+/// Succeeds ONLY when:
+/// 1. seal exists and parses strictly as `v=1`,
+/// 2. `-wal` is absent or 0 bytes,
+/// 3. live `(file_id, file_size, mtime_ns)` matches seal exactly,
+/// 4. read-only open parses `meta` cleanly with `ready == true` and `meta_crc == seal.meta_crc`.
+/// On success marks `(db_path, cur_fid)` verified in-process; on any mismatch returns `false`
+/// so callers fall back to full `verify_sidecar_integrity`.
+pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
+  if !is_real_file_path(db_path) || cur_fid == "" { return false }
+  if is_sidecar_suspect(db_path, cur_fid) { return false }
+  if !wal_absent_or_empty(db_path) { return false }
+  let seal_path = sidecar_seal_path_for_db(db_path)
+  let raw = match sql_db::read_small_file(seal_path, 512) {
+    Some(s) => s
+    None => return false
+  }
+  let mut ver = ""
+  let mut s_fid = ""
+  let mut s_size : Option[Int64] = None
+  let mut s_mtime : Option[Int64] = None
+  let mut s_crc = ""
+  for line in raw.split("\n") {
+    let t = line.trim()
+    if t == "" { continue }
+    if t.starts_with("v=") {
+      ver = t.slice(2, t.length())
+    } else if t.starts_with("file_id=") {
+      s_fid = t.slice(8, t.length())
+    } else if t.starts_with("file_size=") {
+      s_size = parse_seal_u64_line(t.slice(10, t.length()))
+    } else if t.starts_with("mtime_ns=") {
+      s_mtime = parse_seal_u64_line(t.slice(9, t.length()))
+    } else if t.starts_with("meta_crc=") {
+      s_crc = t.slice(9, t.length())
+    } else {
+      return false
+    }
+  }
+  if ver != "1" || s_fid == "" || s_fid != cur_fid || s_crc == "" { return false }
+  let (expected_sz, expected_mt) = match (s_size, s_mtime) {
+    (Some(sz), Some(mt)) if sz >= 0L => (sz, mt)
+    _ => return false
+  }
+  let (live_fid, live_sz, live_mt) = match sql_db::file_stat_of(db_path) {
+    Some(s) => s
+    None => return false
+  }
+  if live_fid != cur_fid || live_sz != expected_sz || live_mt != expected_mt {
+    return false
+  }
+  let r = match open_sidecar_reader(db_path, verify=false) {
+    Ok(d) => d
+    Err(_) => return false
+  }
+  let ok = if r.opened_file_id() != Some(cur_fid) {
+    false
+  } else {
+    match meta_get_all(r) {
+      Ok(raw_meta) => match parse_sidecar_meta(raw_meta) {
+        Ok(meta) => meta.ready && compute_meta_crc(meta).to_string() == s_crc
+        Err(_) => false
+      }
+      Err(_) => false
+    }
+  }
+  r.close()
+  if !ok || !wal_absent_or_empty(db_path) { return false }
+  match sql_db::file_stat_of(db_path) {
+    Some((post_fid, post_sz, post_mt)) if post_fid == cur_fid && post_sz == expected_sz && post_mt == expected_mt => {
+      mark_sidecar_verified(db_path, cur_fid)
+      true
+    }
+    _ => false
+  }
+}
+
+/// Checks whether a `(sidecar_db)` connection already holds a verified identity or passes seal fast-verify.
+fn SidecarIndexBuilder::try_reuse_verified(self : SidecarIndexBuilder, sidecar_db : sql_db::Db, conn_token : Int64) -> Bool {
+  match sidecar_db.opened_file_id() {
+    Some(fid) if fid != "" => {
+      if is_sidecar_suspect(sidecar_db.path(), fid) {
+        return false
+      }
+      if is_sidecar_verified(sidecar_db.path(), fid) {
+        self.verified_conn_token = Some(conn_token)
+        return true
+      }
+      if try_verify_sidecar_seal(sidecar_db.path(), fid) {
+        self.verified_conn_token = Some(conn_token)
+        return true
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+pub fn SidecarIndexBuilder::step(
+  self : SidecarIndexBuilder,
+  main_db : sql_db::Db,
+  sidecar_db : sql_db::Db,
+  max_rows : Int,
+  read_epoch : (sql_db::Db) -> Result[Int64, String],
+  expected_main_file_id~ : Option[String] = None,
+  clock_us~ : Option[() -> Int64] = None,
+) -> SidecarStepResult {
+  if max_rows <= 0 {
+    return SidecarStepResult::Error("max_rows must be positive")
+  }
+  if is_uri_path(main_db.path()) || is_uri_path(sidecar_db.path()) {
+    return SidecarStepResult::Error("uri_path_unsupported")
+  }
+  if dbs_are_same(main_db, sidecar_db) {
+    return SidecarStepResult::Error("sidecar_same_as_main")
+  }
+  match check_db_clean_guard(main_db, "main_in_tx", "main_active_cursor", "main_handle_exposed") {
+    Some(r) => return SidecarStepResult::Error(r)
+    None => ()
+  }
+  match check_db_clean_guard(sidecar_db, "sidecar_in_tx", "sidecar_active_cursor", "sidecar_handle_exposed") {
+    Some(r) => return SidecarStepResult::Error(r)
+    None => ()
+  }
+  let pre_meta = match self.ensure_initialized(main_db, sidecar_db, read_epoch, expected_main_file_id, clock_us) {
+    Ok(m) => m
+    Err(r) => return r
+  }
+
+  // Read one consistent snapshot batch from `main_db`, validating legacy, schema_version, snapshot-local
+  // `read_epoch`, file identity, `first_rowid` lower bound, and `last_rowid` anchor BEFORE scanning `entries`.
+  let mut active_stage : Option[SidecarColdStage] = match self.stage {
+    Some(st) => {
+      if !pre_meta.ready && st.conn_token == sidecar_db.conn_token() && meta_cas_equal(st.base_meta, pre_meta) {
+        Some(st)
+      } else {
+        self.stage = None
+        None
+      }
+    }
+    None => None
+  }
+  let anchor_meta = match active_stage {
+    Some(st) => st.anchor_meta()
+    None => pre_meta
+  }
+
+  let entries_batch : Array[ScannedEntry] = []
+  let att_batch : Array[AttDeltaRow] = []
+  let att_entries : Array[ScannedEntry] = []
+  let mut snap_outcome : Option[SidecarStepResult] = None
+  let mut refreshed_main_sv : Option[String] = None
+  match main_db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Unit, String] {
+      match verify_db_file_id(main_db, Some(pre_meta.main_file_id), "main_file_drifted") {
+        Ok(_) => ()
+        Err(r) => {
+          snap_outcome = Some(SidecarStepResult::NeedsRebuild(r))
+          return Ok(())
+        }
+      }
+      match has_legacy_said(main_db) {
+        Ok(true) => {
+          snap_outcome = Some(SidecarStepResult::LegacyUnsupported)
+          return Ok(())
+        }
+        Ok(false) => ()
+        Err(e) => return Err(e)
+      }
+      let sv = match main_db.schema_version_i64() {
+        Ok(v) => v.to_string()
+        Err(e) => return Err(e.message)
+      }
+      let already_verified_sv = match active_stage {
+        Some(st) => st.pending_main_schema_version == Some(sv)
+        None => false
+      }
+      if sv != pre_meta.main_schema_version && !already_verified_sv {
+        let cur_sig = compute_sidecar_main_schema_sig(main_db)?
+        if cur_sig != pre_meta.main_schema_sig {
+          snap_outcome = Some(SidecarStepResult::NeedsRebuild("schema_changed"))
+          return Ok(())
+        }
+        refreshed_main_sv = Some(sv)
+      }
+      let snap_epoch = match read_epoch(main_db) {
+        Ok(v) => v.to_string()
+        Err(e) => return Err("epoch_error:" + e)
+      }
+      if snap_epoch != pre_meta.non_append_epoch {
+        snap_outcome = Some(SidecarStepResult::NeedsRebuild("epoch_changed"))
+        return Ok(())
+      }
+      match check_main_anchor(main_db, anchor_meta)? {
+        Some(r) => {
+          snap_outcome = Some(SidecarStepResult::NeedsRebuild(r))
+          return Ok(())
+        }
+        None => ()
+      }
+      let has_att_table = match main_db.has_schema("table", "attachment_changes") {
+        Ok(v) => v
+        Err(e) => return Err(e.message)
+      }
+      if anchor_meta.has_last_rowid {
+        match main_db.each_row_args(
+          "SELECT rowid, thread, n, kind, target, text, attachments, at FROM entries WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2",
+          [sql_db::SqlArg::I64(anchor_meta.last_rowid), sql_db::SqlArg::I64(max_rows.to_int64())],
+          fn(cur : sql_db::RowCursor) -> Unit {
+            entries_batch.push(scan_entry_cursor(cur))
+          },
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      } else {
+        match main_db.each_row_args(
+          "SELECT rowid, thread, n, kind, target, text, attachments, at FROM entries ORDER BY rowid ASC LIMIT ?1",
+          [sql_db::SqlArg::I64(max_rows.to_int64())],
+          fn(cur : sql_db::RowCursor) -> Unit {
+            entries_batch.push(scan_entry_cursor(cur))
+          },
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      if has_att_table {
+        match main_db.each_row_args(
+          "SELECT rev, thread, n FROM attachment_changes WHERE letter = 0 AND rev > ?1 ORDER BY rev ASC LIMIT ?2",
+          [sql_db::SqlArg::I64(anchor_meta.last_att_rev), sql_db::SqlArg::I64(max_rows.to_int64())],
+          fn(cur : sql_db::RowCursor) -> Unit {
+            att_batch.push(AttDeltaRow::{
+              rev: cur.raw_i64(0),
+              thread_opt: cur.strict_i64(1),
+              n_opt: cur.strict_i64(2),
+            })
+          },
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        for i in 0..<att_batch.length() {
+          let ar = att_batch[i]
+          match (ar.thread_opt, ar.n_opt) {
+            (Some(t), Some(n)) => {
+              match main_db.each_row_args(
+                "SELECT rowid, thread, n, kind, target, text, attachments, at FROM entries WHERE thread = ?1 AND n = ?2",
+                [sql_db::SqlArg::I64(t), sql_db::SqlArg::I64(n)],
+                fn(cur : sql_db::RowCursor) -> Unit {
+                  att_entries.push(scan_entry_cursor(cur))
+                },
+              ) {
+                Ok(_) => ()
+                Err(e) => return Err(e.message)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      match verify_db_file_id(main_db, Some(pre_meta.main_file_id), "main_file_drifted") {
+        Ok(_) => ()
+        Err(r) => snap_outcome = Some(SidecarStepResult::NeedsRebuild(r))
+      }
+      Ok(())
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => {
+      self.stage = None
+      return SidecarStepResult::Error(e)
+    }
+  }
+  match snap_outcome {
+    Some(r) => {
+      self.stage = None
+      return r
+    }
+    None => ()
+  }
+
+  for i in 0..<entries_batch.length() {
+    if entries_batch[i].rowid == SIDECAR_INT64_MAX {
+      self.stage = None
+      return SidecarStepResult::NeedsRebuild("rowid_at_int64_max")
+    }
+  }
+
+  let reached_end = entries_batch.length() < max_rows && att_batch.length() < max_rows
+  let batch_entries_n = entries_batch.length()
+  let batch_att_n = att_batch.length()
+
+  // For unpublished builds (`ready == 0`), immediately extract and deduplicate 3-grams per
+  // block into `SidecarColdStage` (reusing `BlockAccum`), dropping raw `ScannedEntry` strings right away.
+  if !pre_meta.ready {
+    let st = match active_stage {
+      Some(s) => s
+      None => {
+        let s = SidecarColdStage::new(sidecar_db.conn_token(), pre_meta)
+        self.stage = Some(s)
+        s
+      }
+    }
+    match refreshed_main_sv {
+      Some(v) => st.pending_main_schema_version = Some(v)
+      None => ()
+    }
+    for i in 0..<entries_batch.length() {
+      let row = entries_batch[i]
+      match process_entry_for_cold_stage(sidecar_db, st, row) {
+        Ok(()) => ()
+        Err(TxAbort::Rebuild(r)) => {
+          self.stage = None
+          return SidecarStepResult::NeedsRebuild(r)
+        }
+        Err(TxAbort::Conflict(r)) => {
+          self.stage = None
+          return SidecarStepResult::Conflict(r)
+        }
+        Err(TxAbort::Err(e)) => {
+          self.stage = None
+          return SidecarStepResult::Error(e)
+        }
+      }
+      if !st.has_last_rowid {
+        st.has_last_rowid = true
+        st.first_rowid = row.rowid
+      }
+      st.last_rowid = row.rowid
+      st.last_rowid_thread = row.thread_repr
+      st.last_rowid_n = row.n_repr
+      st.last_rowid_at = row.at_repr
+      st.staged_entries = st.staged_entries + 1
+      st.staged_entry_rows = st.staged_entry_rows + 1
+    }
+    for i in 0..<att_batch.length() {
+      let ar = att_batch[i]
+      st.last_att_rev = ar.rev
+      st.staged_att_batch_rows = st.staged_att_batch_rows + 1
+      match (ar.thread_opt, ar.n_opt) {
+        (Some(t), None) => {
+          match is_thread_unindexed_opt(sidecar_db, st.skip_unidx_reads, st.unidx_cache, t) {
+            Ok(false) => {
+              st.unidx_cache.set(t, true)
+              st.new_unidx_threads.push(t)
+            }
+            Ok(true) => ()
+            Err(TxAbort::Rebuild(r)) => {
+              self.stage = None
+              return SidecarStepResult::NeedsRebuild(r)
+            }
+            Err(TxAbort::Conflict(r)) => {
+              self.stage = None
+              return SidecarStepResult::Conflict(r)
+            }
+            Err(TxAbort::Err(e)) => {
+              self.stage = None
+              return SidecarStepResult::Error(e)
+            }
+          }
+        }
+        (None, _) => st.has_non_int_thread = true
+        _ => ()
+      }
+    }
+    for i in 0..<att_entries.length() {
+      match process_entry_for_cold_stage(sidecar_db, st, att_entries[i]) {
+        Ok(()) => ()
+        Err(TxAbort::Rebuild(r)) => {
+          self.stage = None
+          return SidecarStepResult::NeedsRebuild(r)
+        }
+        Err(TxAbort::Conflict(r)) => {
+          self.stage = None
+          return SidecarStepResult::Conflict(r)
+        }
+        Err(TxAbort::Err(e)) => {
+          self.stage = None
+          return SidecarStepResult::Error(e)
+        }
+      }
+      st.staged_entries = st.staged_entries + 1
+    }
+    let staged_rows = st.staged_entries
+    let staged_bytes = st.estimated_bytes()
+    if staged_rows > self.stage_peak_rows { self.stage_peak_rows = staged_rows }
+    if st.staged_unique_grams > self.stage_peak_postings { self.stage_peak_postings = st.staged_unique_grams }
+    if staged_bytes > self.stage_peak_bytes { self.stage_peak_bytes = staged_bytes }
+    let should_flush = reached_end ||
+    st.staged_unique_grams >= SIDECAR_COLD_STAGE_MAX_GRAMS ||
+    st.all_blocks.length() >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
+    staged_bytes >= SIDECAR_COLD_STAGE_MAX_EST_BYTES
+    if !should_flush {
+      return SidecarStepResult::Progress(batch_entries_n, batch_att_n)
+    }
+    self.stage = None
+    if st.staged_entries == 0 && st.staged_att_batch_rows == 0 {
+      return self.mark_ready_empty(sidecar_db, pre_meta, st.pending_main_schema_version)
+    }
+    return self.flush_cold_stage_tx(sidecar_db, st, reached_end)
+  }
+
+  if entries_batch.length() == 0 && att_batch.length() == 0 {
+    match refreshed_main_sv {
+      Some(new_sv) => return self.refresh_main_schema_version_tx(sidecar_db, pre_meta, new_sv)
+      None => return SidecarStepResult::Done(0, 0)
+    }
+  }
+
+  self.flush_batch_tx(sidecar_db, pre_meta, entries_batch, att_batch, att_entries, reached_end, refreshed_main_sv)
+}
+
+/// Explicitly flushes any staged unpublished rows to `sidecar_db` without marking `ready = 1`.
+pub fn SidecarIndexBuilder::flush_staged(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+) -> SidecarStepResult {
+  let st = match self.stage {
+    Some(s) => {
+      self.stage = None
+      s
+    }
+    None => return SidecarStepResult::Progress(0, 0)
+  }
+  if st.staged_entries == 0 && st.staged_att_batch_rows == 0 {
+    return SidecarStepResult::Progress(0, 0)
+  }
+  if st.conn_token != sidecar_db.conn_token() {
+    return SidecarStepResult::NeedsRebuild("sidecar_conn_changed")
+  }
+  self.flush_cold_stage_tx(sidecar_db, st, false)
+}
+
+fn SidecarIndexBuilder::refresh_main_schema_version_tx(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+  pre_meta : SidecarMeta,
+  new_main_sv : String,
+) -> SidecarStepResult {
+  match sidecar_db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+      match verify_db_file_id(tx, None, "sidecar_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(TxAbort::Err(r))
+      }
+      let cur_raw = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+      let cur_meta = match parse_sidecar_meta(cur_raw) { Ok(m) => m; Err(r) => return Err(TxAbort::Rebuild(r)) }
+      if !meta_cas_equal(pre_meta, cur_meta) {
+        return Err(TxAbort::Conflict("meta_cas_mismatch"))
+      }
+      let next_meta = SidecarMeta::{
+        format_version: cur_meta.format_version,
+        main_file_id: cur_meta.main_file_id,
+        main_schema_version: new_main_sv,
+        main_schema_sig: cur_meta.main_schema_sig,
+        non_append_epoch: cur_meta.non_append_epoch,
+        has_last_rowid: cur_meta.has_last_rowid,
+        first_rowid: cur_meta.first_rowid,
+        last_rowid: cur_meta.last_rowid,
+        last_rowid_thread: cur_meta.last_rowid_thread,
+        last_rowid_n: cur_meta.last_rowid_n,
+        last_rowid_at: cur_meta.last_rowid_at,
+        last_att_rev: cur_meta.last_att_rev,
+        ready: cur_meta.ready,
+        next_bid: cur_meta.next_bid,
+        has_non_int_thread: cur_meta.has_non_int_thread,
+        blocks_count: cur_meta.blocks_count,
+        blocks_xor: cur_meta.blocks_xor,
+        unidx_threads_count: cur_meta.unidx_threads_count,
+        unidx_threads_xor: cur_meta.unidx_threads_xor,
+        postings_count: cur_meta.postings_count,
+        postings_xor: cur_meta.postings_xor,
+      }
+      let next_crc = compute_meta_crc(next_meta).to_string()
+      match meta_put(tx, "main_schema_version", new_main_sv) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+      match meta_put(tx, "meta_crc", next_crc) { Ok(_) => Ok(()); Err(e) => Err(TxAbort::Err(e)) }
+    },
+    tx_abort_sql,
+  ) {
+    Ok(_) => {
+      self.commit_count = self.commit_count + 1
+      SidecarStepResult::Done(0, 0)
+    }
+    Err(TxAbort::Conflict(r)) => SidecarStepResult::Conflict(r)
+    Err(TxAbort::Rebuild(r)) => SidecarStepResult::NeedsRebuild(r)
+    Err(TxAbort::Err(e)) => SidecarStepResult::Error(e)
+  }
+}
+
+fn SidecarIndexBuilder::mark_ready_empty(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+  pre_meta : SidecarMeta,
+  refreshed_main_sv : Option[String],
+) -> SidecarStepResult {
+  match sidecar_db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+      match verify_db_file_id(tx, None, "sidecar_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(TxAbort::Err(r))
+      }
+      let cur_raw = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+      let cur_meta = match parse_sidecar_meta(cur_raw) { Ok(m) => m; Err(r) => return Err(TxAbort::Rebuild(r)) }
+      if !meta_cas_equal(pre_meta, cur_meta) {
+        return Err(TxAbort::Conflict("meta_cas_mismatch"))
+      }
+      let next_msv = match refreshed_main_sv { Some(s) => s; None => cur_meta.main_schema_version }
+      let ready_meta = SidecarMeta::{
+        format_version: cur_meta.format_version,
+        main_file_id: cur_meta.main_file_id,
+        main_schema_version: next_msv,
+        main_schema_sig: cur_meta.main_schema_sig,
+        non_append_epoch: cur_meta.non_append_epoch,
+        has_last_rowid: cur_meta.has_last_rowid,
+        first_rowid: cur_meta.first_rowid,
+        last_rowid: cur_meta.last_rowid,
+        last_rowid_thread: cur_meta.last_rowid_thread,
+        last_rowid_n: cur_meta.last_rowid_n,
+        last_rowid_at: cur_meta.last_rowid_at,
+        last_att_rev: cur_meta.last_att_rev,
+        ready: true,
+        next_bid: cur_meta.next_bid,
+        has_non_int_thread: cur_meta.has_non_int_thread,
+        blocks_count: cur_meta.blocks_count,
+        blocks_xor: cur_meta.blocks_xor,
+        unidx_threads_count: cur_meta.unidx_threads_count,
+        unidx_threads_xor: cur_meta.unidx_threads_xor,
+        postings_count: cur_meta.postings_count,
+        postings_xor: cur_meta.postings_xor,
+      }
+      let ready_crc = compute_meta_crc(ready_meta).to_string()
+      match refreshed_main_sv {
+        Some(s) => match meta_put(tx, "main_schema_version", s) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        None => ()
+      }
+      match meta_put(tx, "ready", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+      match meta_put(tx, "meta_crc", ready_crc) { Ok(_) => Ok(()); Err(e) => Err(TxAbort::Err(e)) }
+    },
+    tx_abort_sql,
+  ) {
+    Ok(_) => {
+      self.commit_count = self.commit_count + 1
+      SidecarStepResult::Done(0, 0)
+    }
+    Err(TxAbort::Conflict(r)) => SidecarStepResult::Conflict(r)
+    Err(TxAbort::Rebuild(r)) => SidecarStepResult::NeedsRebuild(r)
+    Err(TxAbort::Err(e)) => SidecarStepResult::Error(e)
+  }
+}
+
+let SIDECAR_PREFETCH_WINDOW : Int = 4096
+
+fn posting_prefetch_bucket(rem : Int) -> Int {
+  if rem <= 8 {
+    8
+  } else if rem <= 16 {
+    16
+  } else if rem <= 32 {
+    32
+  } else if rem <= 64 {
+    64
+  } else {
+    128
+  }
+}
+
+fn build_posting_prefetch_sql(k : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("SELECT gram, data FROM postings WHERE chunk = ?1 AND gram IN (")
+  for i in 0..<k {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("?")
+    sb.write_string((i + 2).to_string())
+  }
+  sb.write_string(")")
+  sb.to_string()
+}
+
+fn prefetch_postings_window(
+  tx : sql_db::Db,
+  posting_keys : Array[Int64],
+  postings_batch : Map[Int64, Array[Int]],
+  win_start : Int,
+  win_end : Int,
+  existing_map : Map[Int64, Bytes],
+) -> Result[Int, TxAbort] {
+  let chunk_groups : Map[Int64, Array[Int]] = Map::new()
+  let chunk_order : Array[Int64] = []
+  for i in win_start..<win_end {
+    let pk = posting_keys[i]
+    if postings_batch.get(pk).is_none() { continue }
+    let gram = unpack_gram(pk)
+    let chunk = unpack_chunk(pk)
+    match chunk_groups.get(chunk) {
+      Some(gs) => gs.push(gram)
+      None => {
+        chunk_groups.set(chunk, [gram])
+        chunk_order.push(chunk)
+      }
+    }
+  }
+  let mut selects = 0
+  for ci in 0..<chunk_order.length() {
+    let chunk = chunk_order[ci]
+    let grams = match chunk_groups.get(chunk) {
+      Some(gs) => gs
+      None => continue
+    }
+    let total = grams.length()
+    let mut pos = 0
+    while pos < total {
+      let rem = total - pos
+      let k = posting_prefetch_bucket(rem)
+      let take = if rem < k { rem } else { k }
+      let args : Array[sql_db::SqlArg] = [sql_db::SqlArg::I64(chunk)]
+      for j in 0..<take {
+        args.push(sql_db::SqlArg::I64(grams[pos + j].to_int64()))
+      }
+      // Sentinel `-1L` can never match a packed 24-bit unsigned gram (`0..0xFFFFFF`).
+      for _ in take..<k {
+        args.push(sql_db::SqlArg::I64(-1L))
+      }
+      selects = selects + 1
+      match tx.each_row_args(
+        build_posting_prefetch_sql(k),
+        args,
+        fn(cur : sql_db::RowCursor) -> Unit {
+          let g = cur.raw_i64(0).to_int()
+          existing_map.set(pack_gram_chunk(g, chunk), cur.blob(1))
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(TxAbort::Err(e.message))
+      }
+      pos = pos + take
+    }
+  }
+  Ok(selects)
+}
+
+struct PostingWriteRow {
+  gram : Int64
+  chunk : Int64
+  data : Bytes
+}
+
+fn posting_write_batch_size(rem : Int) -> Int {
+  if rem >= 64 {
+    64
+  } else if rem >= 32 {
+    32
+  } else if rem >= 16 {
+    16
+  } else if rem >= 8 {
+    8
+  } else if rem >= 4 {
+    4
+  } else if rem >= 2 {
+    2
+  } else {
+    1
+  }
+}
+
+fn build_posting_write_sql(n : Int, upsert : Bool) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("INSERT INTO postings(gram, chunk, data) VALUES ")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    let b = i * 3 + 1
+    sb.write_string("(?")
+    sb.write_string(b.to_string())
+    sb.write_string(",?")
+    sb.write_string((b + 1).to_string())
+    sb.write_string(",?")
+    sb.write_string((b + 2).to_string())
+    sb.write_string(")")
+  }
+  if upsert {
+    sb.write_string(" ON CONFLICT(gram, chunk) DO UPDATE SET data = excluded.data")
+  }
+  sb.to_string()
+}
+
+fn flush_posting_writes(
+  tx : sql_db::Db,
+  rows : Array[PostingWriteRow],
+  upsert : Bool,
+) -> Result[Int, TxAbort] {
+  let total = rows.length()
+  let mut pos = 0
+  let mut stmts = 0
+  while pos < total {
+    let take = posting_write_batch_size(total - pos)
+    let args : Array[sql_db::SqlArg] = []
+    for j in 0..<take {
+      let r = rows[pos + j]
+      args.push(sql_db::SqlArg::I64(r.gram))
+      args.push(sql_db::SqlArg::I64(r.chunk))
+      args.push(sql_db::SqlArg::Blob(r.data))
+    }
+    stmts = stmts + 1
+    match tx.run_args(build_posting_write_sql(take, upsert), args) {
+      Ok(_) => ()
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
+    pos = pos + take
+  }
+  rows.clear()
+  Ok(stmts)
+}
+
+fn commit_sidecar_state_tx(
+  tx : sql_db::Db,
+  cur_meta : SidecarMeta,
+  has_last_rowid : Bool,
+  first_rowid : Int64,
+  last_rowid : Int64,
+  last_rowid_thread : String,
+  last_rowid_n : String,
+  last_rowid_at : String,
+  last_att_rev : Int64,
+  has_non_int_thread : Bool,
+  next_bid : Int64,
+  blocks_count : Int64,
+  new_unidx_threads : Array[Int64],
+  all_blocks : Array[BlockMeta],
+  bid_to_block : Map[Int64, BlockMeta],
+  postings_batch : Map[Int64, Array[Int]],
+  posting_keys : Array[Int64],
+  reached_end : Bool,
+  refreshed_main_sv : Option[String],
+) -> Result[(Int, Int, Int), TxAbort] {
+  let mut tx_selects = 0
+  let mut tx_inserts = 0
+  let mut tx_updates = 0
+  let mut blocks_xor = cur_meta.blocks_xor
+  let mut unidx_threads_count = cur_meta.unidx_threads_count
+  let mut unidx_threads_xor = cur_meta.unidx_threads_xor
+  let mut postings_count = cur_meta.postings_count
+  let mut postings_xor = cur_meta.postings_xor
+
+  // 1. Persist newly unindexed threads and maintain exact count/XOR digest.
+  for i in 0..<new_unidx_threads.length() {
+    let changed = match tx.run_args(
+      "INSERT OR IGNORE INTO unindexed_threads(thread) VALUES(?1)",
+      [sql_db::SqlArg::I64(new_unidx_threads[i])],
+    ) {
+      Ok(c) => c
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
+    if changed == 1 {
+      unidx_threads_count = unidx_threads_count + 1L
+      unidx_threads_xor = unidx_threads_xor ^ unidx_thread_hash64(new_unidx_threads[i])
+    }
+  }
+
+  // 2. Insert new blocks strictly with INSERT (never INSERT OR REPLACE).
+  for i in 0..<all_blocks.length() {
+    let acc = all_blocks[i]
+    if acc.is_new {
+      let init_unidx = if acc.unindexed { 1L } else { 0L }
+      acc.inserted_unidx = init_unidx
+      match tx.run_args(
+        "INSERT INTO blocks(thread, block, bid, unindexed, gram_count) VALUES(?1, ?2, ?3, ?4, 0)",
+        [
+          sql_db::SqlArg::I64(acc.thread),
+          sql_db::SqlArg::I64(acc.block),
+          sql_db::SqlArg::I64(acc.bid),
+          sql_db::SqlArg::I64(init_unidx),
+        ],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(TxAbort::Conflict("block_insert_conflict:" + e.message))
+      }
+    }
+  }
+
+  // 3. Sort posting keys in ascending `(gram, chunk)` order matching `PRIMARY KEY (gram, chunk)`
+  //    for sequential B-tree writes (avoid signed-bit ordering surprises on packed Int64).
+  //    Skip `SELECT` entirely when `postings` is empty at flush start.
+  sort_by(posting_keys, fn(a : Int64, b : Int64) -> Int {
+    let ga = unpack_gram(a)
+    let gb = unpack_gram(b)
+    if ga < gb { -1 } else if ga > gb { 1 } else {
+      let ca = unpack_chunk(a)
+      let cb = unpack_chunk(b)
+      if ca < cb { -1 } else if ca > cb { 1 } else { 0 }
+    }
+  })
+  let empty_postings = cur_meta.postings_count == 0L
+  let existing_map : Map[Int64, Bytes] = Map::new()
+  let pending_inserts : Array[PostingWriteRow] = []
+  let pending_updates : Array[PostingWriteRow] = []
+  let mut win_end = 0
+  for i in 0..<posting_keys.length() {
+    if !empty_postings && i >= win_end {
+      existing_map.clear()
+      let next_end = i + SIDECAR_PREFETCH_WINDOW
+      win_end = if next_end < posting_keys.length() { next_end } else { posting_keys.length() }
+      let s = prefetch_postings_window(tx, posting_keys, postings_batch, i, win_end, existing_map)?
+      tx_selects = tx_selects + s
+    }
+    let pk = posting_keys[i]
+    let gram = unpack_gram(pk)
+    let chunk = unpack_chunk(pk)
+    let locals_raw = match postings_batch.get(pk) {
+      Some(xs) => xs
+      None => continue
+    }
+    sort_ints(locals_raw)
+    let locals = dedupe_sorted_ints(locals_raw)
+    let existing : Option[Bytes] = if empty_postings { None } else { existing_map.get(pk) }
+    let base_bid = chunk << SIDECAR_CHUNK_SHIFT
+    match existing {
+      None => {
+        let allowed_locals : Array[Int] = []
+        for li in 0..<locals.length() {
+          let loc = locals[li]
+          match bid_to_block.get(base_bid | loc.to_int64()) {
+            Some(acc) => {
+              if acc.unindexed { continue }
+              if acc.existing_count + acc.actual_added + 1 > SIDECAR_MAX_GRAMS_PER_BLOCK {
+                acc.unindexed = true
+                continue
+              }
+              acc.actual_added = acc.actual_added + 1
+              allowed_locals.push(loc)
+            }
+            None => ()
+          }
+        }
+        if allowed_locals.length() == 0 {
+          continue
+        }
+        let (encoded, crc) = posting_encode(gram, chunk, allowed_locals)
+        pending_inserts.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: encoded })
+        if pending_inserts.length() >= 64 {
+          tx_inserts = tx_inserts + flush_posting_writes(tx, pending_inserts, false)?
+        }
+        postings_count = postings_count + 1L
+        postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, crc)
+      }
+      Some(old_blob) => {
+        let old_p = match posting_decode(gram, chunk, old_blob) {
+          Ok(p) => p
+          Err(e) => return Err(TxAbort::Rebuild(e))
+        }
+        let allowed_new_locals : Array[Int] = []
+        for li in 0..<locals.length() {
+          let loc = locals[li]
+          if posting_has_local(old_p, loc) {
+            continue
+          }
+          match bid_to_block.get(base_bid | loc.to_int64()) {
+            Some(acc) => {
+              if acc.unindexed { continue }
+              if acc.existing_count + acc.actual_added + 1 > SIDECAR_MAX_GRAMS_PER_BLOCK {
+                acc.unindexed = true
+                continue
+              }
+              acc.actual_added = acc.actual_added + 1
+              allowed_new_locals.push(loc)
+            }
+            None => ()
+          }
+        }
+        if allowed_new_locals.length() == 0 {
+          continue
+        }
+        let merged = match posting_merge_into(gram, chunk, old_blob, allowed_new_locals) {
+          Ok(v) => v
+          Err(e) => return Err(TxAbort::Rebuild(e))
+        }
+        match merged {
+          None => ()
+          Some((new_blob, _newly_added, old_crc, new_crc)) => {
+            pending_updates.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: new_blob })
+            if pending_updates.length() >= 64 {
+              tx_updates = tx_updates + flush_posting_writes(tx, pending_updates, true)?
+            }
+            postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
+          }
+        }
+      }
+    }
+  }
+  if pending_inserts.length() > 0 {
+    tx_inserts = tx_inserts + flush_posting_writes(tx, pending_inserts, false)?
+  }
+  if pending_updates.length() > 0 {
+    tx_updates = tx_updates + flush_posting_writes(tx, pending_updates, true)?
+  }
+
+  // 4. Persist final `unindexed` / exact `gram_count` using guarded UPDATE (never REPLACE)
+  //    and maintain exact `blocks_xor`.
+  for i in 0..<all_blocks.length() {
+    let acc = all_blocks[i]
+    let final_unidx_i = if acc.unindexed { 1L } else { 0L }
+    let final_count = (acc.existing_count + acc.actual_added).to_int64()
+    if acc.is_new {
+      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
+      if final_unidx_i == acc.inserted_unidx && final_count == 0L {
+        continue
+      }
+    } else {
+      let old_unidx_i = if acc.existing_unindexed { 1L } else { 0L }
+      let old_count = acc.existing_count.to_int64()
+      if final_unidx_i == old_unidx_i && final_count == old_count {
+        continue
+      }
+      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, old_unidx_i, old_count)
+      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
+    }
+    let updated = match tx.run_args(
+      "UPDATE blocks SET unindexed = ?1, gram_count = ?2 WHERE thread = ?3 AND block = ?4 AND bid = ?5",
+      [
+        sql_db::SqlArg::I64(final_unidx_i),
+        sql_db::SqlArg::I64(final_count),
+        sql_db::SqlArg::I64(acc.thread),
+        sql_db::SqlArg::I64(acc.block),
+        sql_db::SqlArg::I64(acc.bid),
+      ],
+    ) {
+      Ok(c) => c
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
+    if updated != 1 {
+      return Err(TxAbort::Conflict("block_update_mismatch"))
+    }
+  }
+
+  // 5. Advance sidecar metadata atomically.
+  let hlr_s = if has_last_rowid { "1" } else { "0" }
+  match meta_put(tx, "has_last_rowid", hlr_s) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "first_rowid", first_rowid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid", last_rowid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid_thread", last_rowid_thread) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid_n", last_rowid_n) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid_at", last_rowid_at) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_att_rev", last_att_rev.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "next_bid", next_bid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "blocks_count", blocks_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "blocks_xor", blocks_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "unidx_threads_count", unidx_threads_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "unidx_threads_xor", unidx_threads_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "postings_count", postings_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "postings_xor", postings_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  let next_ready = cur_meta.ready || reached_end
+  let next_has_non_int = cur_meta.has_non_int_thread || has_non_int_thread
+  let next_msv = match refreshed_main_sv { Some(s) => s; None => cur_meta.main_schema_version }
+  let next_meta = SidecarMeta::{
+    format_version: cur_meta.format_version,
+    main_file_id: cur_meta.main_file_id,
+    main_schema_version: next_msv,
+    main_schema_sig: cur_meta.main_schema_sig,
+    non_append_epoch: cur_meta.non_append_epoch,
+    has_last_rowid,
+    first_rowid,
+    last_rowid,
+    last_rowid_thread,
+    last_rowid_n,
+    last_rowid_at,
+    last_att_rev,
+    ready: next_ready,
+    next_bid,
+    has_non_int_thread: next_has_non_int,
+    blocks_count,
+    blocks_xor,
+    unidx_threads_count,
+    unidx_threads_xor,
+    postings_count,
+    postings_xor,
+  }
+  let next_crc = compute_meta_crc(next_meta).to_string()
+  match refreshed_main_sv {
+    Some(s) => match meta_put(tx, "main_schema_version", s) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+    None => ()
+  }
+  if has_non_int_thread {
+    match meta_put(tx, "has_non_int_thread", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  }
+  if reached_end {
+    match meta_put(tx, "ready", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  }
+  match meta_put(tx, "meta_crc", next_crc) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  Ok((tx_selects, tx_inserts, tx_updates))
+}
+
+fn SidecarIndexBuilder::flush_cold_stage_tx(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+  st : SidecarColdStage,
+  reached_end : Bool,
+) -> SidecarStepResult {
+  let mut tx_selects = 0
+  let mut tx_inserts = 0
+  let mut tx_updates = 0
+  let tx_res = sidecar_db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+      tx_selects = 0
+      tx_inserts = 0
+      tx_updates = 0
+      match verify_db_file_id(tx, None, "sidecar_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(TxAbort::Err(r))
+      }
+      let cur_raw = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+      let cur_meta = match parse_sidecar_meta(cur_raw) { Ok(m) => m; Err(r) => return Err(TxAbort::Rebuild(r)) }
+      if !meta_cas_equal(st.base_meta, cur_meta) {
+        return Err(TxAbort::Conflict("meta_cas_mismatch"))
+      }
+      let all_block_metas : Array[BlockMeta] = []
+      let bid_to_meta : Map[Int64, BlockMeta] = Map::new()
+      let postings_batch : Map[Int64, Array[Int]] = Map::new()
+      let posting_keys : Array[Int64] = []
+      for i in 0..<st.all_blocks.length() {
+        let acc = st.all_blocks[i]
+        all_block_metas.push(acc.meta)
+        bid_to_meta.set(acc.meta.bid, acc.meta)
+        if !acc.meta.unindexed && acc.gram_keys.length() > 0 {
+          let chunk = acc.meta.bid >> SIDECAR_CHUNK_SHIFT
+          let local = (acc.meta.bid & SIDECAR_CHUNK_MASK).to_int()
+          for gi in 0..<acc.gram_keys.length() {
+            let pk = pack_gram_chunk(acc.gram_keys[gi], chunk)
+            match postings_batch.get(pk) {
+              Some(xs) => xs.push(local)
+              None => {
+                postings_batch.set(pk, [local])
+                posting_keys.push(pk)
+              }
+            }
+          }
+        }
+        acc.seen_grams = Map::new()
+        acc.gram_keys = []
+      }
+      st.blocks_by_thread = Map::new()
+      st.bid_to_block = Map::new()
+      st.all_blocks = []
+      st.staged_unique_grams = 0
+      let (s, ins, upd) = commit_sidecar_state_tx(
+        tx,
+        cur_meta,
+        st.has_last_rowid,
+        st.first_rowid,
+        st.last_rowid,
+        st.last_rowid_thread,
+        st.last_rowid_n,
+        st.last_rowid_at,
+        st.last_att_rev,
+        st.has_non_int_thread,
+        st.next_bid,
+        st.blocks_count,
+        st.new_unidx_threads,
+        all_block_metas,
+        bid_to_meta,
+        postings_batch,
+        posting_keys,
+        reached_end,
+        st.pending_main_schema_version,
+      )?
+      tx_selects = s
+      tx_inserts = ins
+      tx_updates = upd
+      Ok(())
+    },
+    tx_abort_sql,
+  )
+  match tx_res {
+    Ok(_) => {
+      self.postings_select_count = self.postings_select_count + tx_selects
+      self.postings_insert_count = self.postings_insert_count + tx_inserts
+      self.postings_update_count = self.postings_update_count + tx_updates
+      self.flush_count = self.flush_count + 1
+      self.commit_count = self.commit_count + 1
+      self.total_rows_flushed = self.total_rows_flushed + st.staged_entries
+      if reached_end {
+        SidecarStepResult::Done(st.staged_entry_rows, st.staged_att_batch_rows)
+      } else {
+        SidecarStepResult::Progress(st.staged_entry_rows, st.staged_att_batch_rows)
+      }
+    }
+    Err(TxAbort::Conflict(r)) => SidecarStepResult::Conflict(r)
+    Err(TxAbort::Rebuild(r)) => SidecarStepResult::NeedsRebuild(r)
+    Err(TxAbort::Err(e)) => SidecarStepResult::Error(e)
+  }
+}
+
+fn SidecarIndexBuilder::flush_batch_tx(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+  pre_meta : SidecarMeta,
+  entries_batch : Array[ScannedEntry],
+  att_batch : Array[AttDeltaRow],
+  att_entries : Array[ScannedEntry],
+  reached_end : Bool,
+  refreshed_main_sv : Option[String],
+) -> SidecarStepResult {
+  // Persist atomically in one `BEGIN IMMEDIATE` transaction with full optimistic `meta` CAS.
+  let mut tx_selects = 0
+  let mut tx_inserts = 0
+  let mut tx_updates = 0
+  let tx_res = sidecar_db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+      tx_selects = 0
+      tx_inserts = 0
+      tx_updates = 0
+      match verify_db_file_id(tx, None, "sidecar_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(TxAbort::Err(r))
+      }
+      let cur_raw = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+      let cur_meta = match parse_sidecar_meta(cur_raw) { Ok(m) => m; Err(r) => return Err(TxAbort::Rebuild(r)) }
+      if !meta_cas_equal(pre_meta, cur_meta) {
+        return Err(TxAbort::Conflict("meta_cas_mismatch"))
+      }
+
+      let mut has_last_rowid = cur_meta.has_last_rowid
+      let mut first_rowid = cur_meta.first_rowid
+      let mut last_rowid = cur_meta.last_rowid
+      let mut last_rowid_thread = cur_meta.last_rowid_thread
+      let mut last_rowid_n = cur_meta.last_rowid_n
+      let mut last_rowid_at = cur_meta.last_rowid_at
+      let mut last_att_rev = cur_meta.last_att_rev
+      let has_non_int_thread : Array[Bool] = [cur_meta.has_non_int_thread]
+      let next_bid_ref : Array[Int64] = [cur_meta.next_bid]
+      let blocks_count_ref : Array[Int64] = [cur_meta.blocks_count]
+
+      let block_cache : Map[Int64, Map[Int64, BlockAccum]] = Map::new()
+      let all_blocks : Array[BlockAccum] = []
+      let bid_to_acc : Map[Int64, BlockAccum] = Map::new()
+      let unidx_cache : Map[Int64, Bool] = Map::new()
+      let new_unidx_threads : Array[Int64] = []
+
+      for i in 0..<entries_batch.length() {
+        let row = entries_batch[i]
+        process_entry_for_batch(
+          tx, row, block_cache, all_blocks, bid_to_acc, unidx_cache, new_unidx_threads,
+          has_non_int_thread, next_bid_ref, blocks_count_ref,
+        )?
+        if !has_last_rowid {
+          has_last_rowid = true
+          first_rowid = row.rowid
+        }
+        last_rowid = row.rowid
+        last_rowid_thread = row.thread_repr
+        last_rowid_n = row.n_repr
+        last_rowid_at = row.at_repr
+      }
+      for i in 0..<att_batch.length() {
+        let ar = att_batch[i]
+        last_att_rev = ar.rev
+        match (ar.thread_opt, ar.n_opt) {
+          (Some(t), None) => {
+            if !is_thread_unindexed(tx, unidx_cache, t)? {
+              unidx_cache.set(t, true)
+              new_unidx_threads.push(t)
+            }
+          }
+          (None, _) => has_non_int_thread[0] = true
+          _ => ()
+        }
+      }
+      for i in 0..<att_entries.length() {
+        process_entry_for_batch(
+          tx, att_entries[i], block_cache, all_blocks, bid_to_acc, unidx_cache, new_unidx_threads,
+          has_non_int_thread, next_bid_ref, blocks_count_ref,
+        )?
+      }
+
+      let all_block_metas : Array[BlockMeta] = []
+      let bid_to_meta : Map[Int64, BlockMeta] = Map::new()
+      let postings_batch : Map[Int64, Array[Int]] = Map::new()
+      let posting_keys : Array[Int64] = []
+      for i in 0..<all_blocks.length() {
+        let acc = all_blocks[i]
+        all_block_metas.push(acc.meta)
+        bid_to_meta.set(acc.meta.bid, acc.meta)
+        if !acc.meta.dirty || acc.meta.unindexed {
+          continue
+        }
+        let chunk = acc.meta.bid >> SIDECAR_CHUNK_SHIFT
+        let local = (acc.meta.bid & SIDECAR_CHUNK_MASK).to_int()
+        for gi in 0..<acc.gram_keys.length() {
+          let g = acc.gram_keys[gi]
+          let pk = pack_gram_chunk(g, chunk)
+          match postings_batch.get(pk) {
+            Some(xs) => xs.push(local)
+            None => {
+              postings_batch.set(pk, [local])
+              posting_keys.push(pk)
+            }
+          }
+        }
+      }
+
+      let (s, ins, upd) = commit_sidecar_state_tx(
+        tx,
+        cur_meta,
+        has_last_rowid,
+        first_rowid,
+        last_rowid,
+        last_rowid_thread,
+        last_rowid_n,
+        last_rowid_at,
+        last_att_rev,
+        has_non_int_thread[0],
+        next_bid_ref[0],
+        blocks_count_ref[0],
+        new_unidx_threads,
+        all_block_metas,
+        bid_to_meta,
+        postings_batch,
+        posting_keys,
+        reached_end,
+        refreshed_main_sv,
+      )?
+      tx_selects = s
+      tx_inserts = ins
+      tx_updates = upd
+      Ok(())
+    },
+    tx_abort_sql,
+  )
+  match tx_res {
+    Ok(_) => {
+      self.postings_select_count = self.postings_select_count + tx_selects
+      self.postings_insert_count = self.postings_insert_count + tx_inserts
+      self.postings_update_count = self.postings_update_count + tx_updates
+      self.flush_count = self.flush_count + 1
+      self.commit_count = self.commit_count + 1
+      self.total_rows_flushed = self.total_rows_flushed + entries_batch.length() + att_entries.length()
+      if reached_end {
+        SidecarStepResult::Done(entries_batch.length(), att_batch.length())
+      } else {
+        SidecarStepResult::Progress(entries_batch.length(), att_batch.length())
+      }
+    }
+    Err(TxAbort::Conflict(r)) => SidecarStepResult::Conflict(r)
+    Err(TxAbort::Rebuild(r)) => SidecarStepResult::NeedsRebuild(r)
+    Err(TxAbort::Err(e)) => SidecarStepResult::Error(e)
+  }
+}
+
+// ── Query path (strict snapshot order + fail-open + live delta + rarest-gram intersection) ──
+
+fn add_candidate_all(cands : Map[Int64, ThreadCandidate], cand_keys : Array[Int64], thread : Int64) -> Unit {
+  if cands.get(thread).is_none() {
+    cand_keys.push(thread)
+  }
+  cands.set(thread, ThreadCandidate::AllBlocks)
+}
+
+fn add_candidate_block(cands : Map[Int64, ThreadCandidate], cand_keys : Array[Int64], thread : Int64, block : Int64) -> Unit {
+  match cands.get(thread) {
+    Some(ThreadCandidate::AllBlocks) => ()
+    Some(ThreadCandidate::Blocks(xs)) => xs.push(block)
+    None => {
+      cand_keys.push(thread)
+      cands.set(thread, ThreadCandidate::Blocks([block]))
+    }
+  }
+}
+
+fn finalize_candidates(
+  cands : Map[Int64, ThreadCandidate],
+  cand_keys : Array[Int64],
+  delta_rows : Int,
+  query_grams : Int,
+  used_grams : Int,
+  schema_sv_stale : Bool,
+  snap_epoch : Int64,
+) -> SidecarCandidates {
+  let mut cand_blocks = 0
+  let mut all_block_threads = 0
+  for i in 0..<cand_keys.length() {
+    let t = cand_keys[i]
+    match cands.get(t) {
+      Some(ThreadCandidate::AllBlocks) => all_block_threads = all_block_threads + 1
+      Some(ThreadCandidate::Blocks(xs)) => {
+        sort_i64s(xs)
+        let dedup = dedupe_sorted_i64s(xs)
+        cand_blocks = cand_blocks + dedup.length()
+        cands.set(t, ThreadCandidate::Blocks(dedup))
+      }
+      None => ()
+    }
+  }
+  SidecarCandidates::{
+    threads: cands,
+    cand_threads: cands.length(),
+    cand_blocks,
+    all_block_threads,
+    delta_rows,
+    query_grams,
+    used_grams,
+    schema_sv_stale,
+    snap_epoch,
+  }
+}
+
+struct SidecarPhase1 {
+  meta : SidecarMeta
+  cands : Map[Int64, ThreadCandidate]
+  cand_keys : Array[Int64]
+  used_grams : Int
+}
+
+/// Scoped sidecar lookup with strict snapshot ordering (`T_side_start <= T_side_end <= T_main_start`):
+/// 1. Refuses same-DB handles and callers already inside a transaction (`caller_in_tx`).
+/// 2. Opens, reads, and CLOSES `sidecar_db.read_snapshot_err` completely first (no nested cross-DB locks).
+/// 3. Opens ONE `main_db.read_snapshot_err` to validate legacy/schema/`first_rowid`/`last_rowid` anchor,
+///    collect live `entries` & `attachment_changes` deltas, and invoke `f(Candidates(...))` while STILL
+///    holding that exact `main_db` read snapshot.
+/// On `Fallback(reason)`, invokes `f(Fallback(reason))` outside the snapshot.
+pub fn with_sidecar_candidates[T](
+  main_db : sql_db::Db,
+  sidecar_db : sql_db::Db,
+  words : Array[String],
+  read_epoch : (sql_db::Db) -> Result[Int64, String],
+  f : (SidecarLookup) -> T,
+  expected_main_file_id~ : Option[String] = None,
+  delta_cap~ : Int = SIDECAR_DELTA_CAP,
+  att_delta_cap~ : Int = SIDECAR_ATT_DELTA_CAP,
+) -> T {
+  if is_uri_path(main_db.path()) || is_uri_path(sidecar_db.path()) {
+    return f(SidecarLookup::Fallback("uri_path_unsupported"))
+  }
+  if dbs_are_same(main_db, sidecar_db) {
+    return f(SidecarLookup::Fallback("same_as_main"))
+  }
+  match check_db_clean_guard(main_db, "caller_in_tx", "caller_active_cursor", "main_handle_exposed") {
+    Some(r) => return f(SidecarLookup::Fallback(r))
+    None => ()
+  }
+  match check_db_clean_guard(sidecar_db, "sidecar_in_tx", "sidecar_active_cursor", "sidecar_handle_exposed") {
+    Some(r) => return f(SidecarLookup::Fallback(r))
+    None => ()
+  }
+  let (per_word, unique_grams) = sample_word_grams(words)
+  if unique_grams.length() == 0 {
+    return f(SidecarLookup::Fallback("short_query"))
+  }
+  let pre_main_fid = match verify_db_file_id(main_db, expected_main_file_id, "main_file_drifted") {
+    Ok(id) => id
+    Err(r) => return f(SidecarLookup::Fallback(r))
+  }
+  match verify_db_file_id(sidecar_db, None, "sidecar_file_drifted") {
+    Ok(_) => ()
+    Err(r) => return f(SidecarLookup::Fallback(r))
+  }
+
+  // Phase 1: fix, read, and close the sidecar snapshot completely BEFORE opening `main_db`'s snapshot.
+  let p1_res = sidecar_db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { "sidecar_error:" + e.message },
+    fn() -> Result[SidecarPhase1, String] {
+      let raw_meta = match meta_get_all(sidecar_db) {
+        Ok(m) => m
+        Err(e) => return Err("sidecar_error:" + e)
+      }
+      let meta = match parse_sidecar_meta(raw_meta) {
+        Ok(m) => m
+        Err(r) => return Err(r)
+      }
+      if meta.format_version != SIDECAR_FORMAT_VERSION || !meta.ready {
+        return Err("not_ready")
+      }
+      if meta.has_non_int_thread {
+        return Err("non_int_thread")
+      }
+      if meta.main_file_id != pre_main_fid {
+        return Err("file_id_changed")
+      }
+
+      let q_marks : Array[String] = []
+      let q_args : Array[sql_db::SqlArg] = []
+      for i in 0..<unique_grams.length() {
+        q_marks.push("?" + (i + 1).to_string())
+        q_args.push(sql_db::SqlArg::I64(unique_grams[i].to_int64()))
+      }
+      let sizes_sql = "SELECT gram, SUM(length(data)) AS sz FROM postings WHERE gram IN (" +
+      join_strs(q_marks, ",") +
+      ") GROUP BY gram"
+      let sizes : Map[Int, Int64] = Map::new()
+      match sidecar_db.each_row_args(sizes_sql, q_args, fn(cur : sql_db::RowCursor) -> Unit {
+        sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err("sidecar_error:" + e.message)
+      }
+
+      let mut missing_gram = false
+      for i in 0..<unique_grams.length() {
+        if sizes.get(unique_grams[i]).is_none() {
+          missing_gram = true
+          break
+        }
+      }
+
+      let cands : Map[Int64, ThreadCandidate] = Map::new()
+      let cand_keys : Array[Int64] = []
+      let mut used_grams = 0
+      let surviving_bids : Array[Int64] = []
+      if !missing_gram {
+        let intersect_grams = choose_intersect_grams(per_word, sizes)
+        used_grams = intersect_grams.length()
+        if used_grams > 0 {
+          let mut active : Map[Int64, ChunkPosting] = Map::new()
+          let mut active_keys : Array[Int64] = []
+          let mut corrupt : Option[String] = None
+          let g0 = intersect_grams[0]
+          match sidecar_db.each_row_args(
+            "SELECT chunk, data FROM postings WHERE gram = ?1",
+            [sql_db::SqlArg::I64(g0.to_int64())],
+            fn(cur : sql_db::RowCursor) -> Unit {
+              if corrupt.is_some() { return }
+              let ch = cur.raw_i64(0)
+              match posting_decode(g0, ch, cur.blob(1)) {
+                Ok(p) => {
+                  active.set(ch, p)
+                  active_keys.push(ch)
+                }
+                Err(e) => corrupt = Some(e)
+              }
+            },
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err("sidecar_error:" + e.message)
+          }
+          match corrupt { Some(r) => return Err(r); None => () }
+          for gi in 1..<intersect_grams.length() {
+            if active_keys.length() == 0 {
+              break
+            }
+            let g = intersect_grams[gi]
+            let next_active : Map[Int64, ChunkPosting] = Map::new()
+            let next_keys : Array[Int64] = []
+            if active_keys.length() <= 16 {
+              for ci in 0..<active_keys.length() {
+                let ch = active_keys[ci]
+                let prev_p = match active.get(ch) { Some(p) => p; None => continue }
+                match sidecar_db.each_row_args(
+                  "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
+                  [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(ch)],
+                  fn(cur : sql_db::RowCursor) -> Unit {
+                    if corrupt.is_some() { return }
+                    match posting_decode(g, ch, cur.blob(0)) {
+                      Ok(p2) => {
+                        match posting_intersect(prev_p, p2) {
+                          Some(inter) => {
+                            next_active.set(ch, inter)
+                            next_keys.push(ch)
+                          }
+                          None => ()
+                        }
+                      }
+                      Err(e) => corrupt = Some(e)
+                    }
+                  },
+                ) {
+                  Ok(_) => ()
+                  Err(e) => return Err("sidecar_error:" + e.message)
+                }
+                match corrupt { Some(r) => return Err(r); None => () }
+              }
+            } else {
+              match sidecar_db.each_row_args(
+                "SELECT chunk, data FROM postings WHERE gram = ?1",
+                [sql_db::SqlArg::I64(g.to_int64())],
+                fn(cur : sql_db::RowCursor) -> Unit {
+                  if corrupt.is_some() { return }
+                  let ch = cur.raw_i64(0)
+                  match active.get(ch) {
+                    None => ()
+                    Some(prev_p) => {
+                      match posting_decode(g, ch, cur.blob(1)) {
+                        Ok(p2) => {
+                          match posting_intersect(prev_p, p2) {
+                            Some(inter) => {
+                              next_active.set(ch, inter)
+                              next_keys.push(ch)
+                            }
+                            None => ()
+                          }
+                        }
+                        Err(e) => corrupt = Some(e)
+                      }
+                    }
+                  }
+                },
+              ) {
+                Ok(_) => ()
+                Err(e) => return Err("sidecar_error:" + e.message)
+              }
+              match corrupt { Some(r) => return Err(r); None => () }
+            }
+            active = next_active
+            active_keys = next_keys
+          }
+          for ci in 0..<active_keys.length() {
+            let ch = active_keys[ci]
+            match active.get(ch) {
+              Some(p) => {
+                if !posting_append_bids(ch, p, surviving_bids) {
+                  return Err("bid_out_of_range")
+                }
+              }
+              None => ()
+            }
+          }
+        }
+      }
+
+      let mut pos = 0
+      while pos < surviving_bids.length() {
+        let mut end = pos + 128
+        if end > surviving_bids.length() { end = surviving_bids.length() }
+        let marks : Array[String] = []
+        let args : Array[sql_db::SqlArg] = []
+        for i in pos..<end {
+          marks.push("?" + (i - pos + 1).to_string())
+          args.push(sql_db::SqlArg::I64(surviving_bids[i]))
+        }
+        let sql = "SELECT thread, block FROM blocks WHERE bid IN (" + join_strs(marks, ",") + ")"
+        let mut mapped = 0
+        match sidecar_db.each_row_args(sql, args, fn(cur : sql_db::RowCursor) -> Unit {
+          mapped = mapped + 1
+          add_candidate_block(cands, cand_keys, cur.raw_i64(0), cur.raw_i64(1))
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err("sidecar_error:" + e.message)
+        }
+        if mapped != end - pos {
+          return Err("corrupt_sidecar")
+        }
+        pos = end
+      }
+
+      match sidecar_db.each_row_args(
+        "SELECT thread, block FROM blocks WHERE unindexed = 1",
+        [],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          add_candidate_block(cands, cand_keys, cur.raw_i64(0), cur.raw_i64(1))
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("sidecar_error:" + e.message)
+      }
+      match sidecar_db.each_row_args(
+        "SELECT thread FROM unindexed_threads",
+        [],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          add_candidate_all(cands, cand_keys, cur.raw_i64(0))
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("sidecar_error:" + e.message)
+      }
+      Ok(SidecarPhase1::{ meta, cands, cand_keys, used_grams })
+    },
+  )
+  let p1 = match p1_res {
+    Ok(v) => v
+    Err(reason) => return f(SidecarLookup::Fallback(reason))
+  }
+  match verify_db_file_id(sidecar_db, None, "sidecar_file_drifted") {
+    Ok(_) => ()
+    Err(r) => return f(SidecarLookup::Fallback(r))
+  }
+
+  // Phase 2: open ONE `main_db` read snapshot, validate all main-side invariants + deltas,
+  // and invoke `f(Candidates(...))` while STILL holding that exact snapshot.
+  let mut invoked_res : Option[T] = None
+  let p2_res = main_db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { "main_error:" + e.message },
+    fn() -> Result[Unit, String] {
+      match verify_db_file_id(main_db, Some(p1.meta.main_file_id), "main_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(r)
+      }
+      match has_legacy_said(main_db) {
+        Ok(true) => return Err("legacy")
+        Ok(false) => ()
+        Err(e) => return Err("legacy_check_error:" + e)
+      }
+      let main_sv = match main_db.schema_version_i64() {
+        Ok(v) => v.to_string()
+        Err(e) => return Err("schema_check_error:" + e.message)
+      }
+      let mut schema_sv_stale = false
+      if main_sv != p1.meta.main_schema_version {
+        let cur_sig = match compute_sidecar_main_schema_sig(main_db) {
+          Ok(s) => s
+          Err(e) => return Err("schema_check_error:" + e)
+        }
+        if cur_sig != p1.meta.main_schema_sig {
+          return Err("schema_changed")
+        }
+        schema_sv_stale = true
+      }
+      let snap_epoch_i64 = match read_epoch(main_db) {
+        Ok(v) => v
+        Err(e) => return Err("epoch_error:" + e)
+      }
+      let snap_epoch = snap_epoch_i64.to_string()
+      if snap_epoch != p1.meta.non_append_epoch {
+        return Err("epoch_changed")
+      }
+      let has_att_table = match main_db.has_schema("table", "attachment_changes") {
+        Ok(v) => v
+        Err(e) => return Err("schema_check_error:" + e.message)
+      }
+      match check_main_anchor(main_db, p1.meta) {
+        Ok(None) => ()
+        Ok(Some(r)) => return Err(r)
+        Err(e) => return Err("anchor_error:" + e)
+      }
+
+      let cands = p1.cands
+      let cand_keys = p1.cand_keys
+      let mut delta_rows = 0
+      let mut delta_overflow = false
+      let mut delta_at_max = false
+      let mut delta_non_int_thread = false
+      let eff_delta_cap = if delta_cap < 0 { 0 } else { delta_cap }
+      let delta_limit_arg = (eff_delta_cap + 1).to_int64()
+      let on_delta_row = fn(cur : sql_db::RowCursor) -> Bool {
+        delta_rows = delta_rows + 1
+        if delta_rows > eff_delta_cap {
+          delta_overflow = true
+          return false
+        }
+        if cur.raw_i64(0) == SIDECAR_INT64_MAX {
+          delta_at_max = true
+          return false
+        }
+        let thread = match cur.strict_i64(1) {
+          Some(t) => t
+          None => {
+            delta_non_int_thread = true
+            return false
+          }
+        }
+        let kind = cur.str(3)
+        let target_is_null = cur.is_null(4)
+        if kind != "message" && target_is_null {
+          if kind == "edit" {
+            add_candidate_all(cands, cand_keys, thread)
+          }
+          return true
+        }
+        if !target_is_null {
+          match cur.strict_i64(4) {
+            Some(tgt) if tgt >= 0L => add_candidate_block(cands, cand_keys, thread, tgt / SIDECAR_BLOCK_SIZE)
+            _ => add_candidate_all(cands, cand_keys, thread)
+          }
+        }
+        if kind == "message" {
+          match cur.strict_i64(2) {
+            Some(n) if n >= 0L => add_candidate_block(cands, cand_keys, thread, n / SIDECAR_BLOCK_SIZE)
+            _ => add_candidate_all(cands, cand_keys, thread)
+          }
+        }
+        true
+      }
+      let delta_sql_res = if p1.meta.has_last_rowid {
+        main_db.each_row_args_while(
+          "SELECT rowid, thread, n, kind, target FROM entries WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2",
+          [sql_db::SqlArg::I64(p1.meta.last_rowid), sql_db::SqlArg::I64(delta_limit_arg)],
+          on_delta_row,
+        )
+      } else {
+        main_db.each_row_args_while(
+          "SELECT rowid, thread, n, kind, target FROM entries ORDER BY rowid ASC LIMIT ?1",
+          [sql_db::SqlArg::I64(delta_limit_arg)],
+          on_delta_row,
+        )
+      }
+      match delta_sql_res {
+        Ok(_) => ()
+        Err(e) => return Err("delta_error:" + e.message)
+      }
+      if delta_overflow {
+        return Err("delta_too_large")
+      }
+      if delta_at_max {
+        return Err("rowid_at_int64_max")
+      }
+      if delta_non_int_thread {
+        return Err("non_int_thread")
+      }
+
+      if has_att_table {
+        let mut att_rows = 0
+        let mut att_overflow = false
+        let mut att_non_int_thread = false
+        let eff_att_cap = if att_delta_cap < 0 { 0 } else { att_delta_cap }
+        let att_limit_arg = (eff_att_cap + 1).to_int64()
+        match main_db.each_row_args_while(
+          "SELECT rev, thread, n FROM attachment_changes WHERE letter = 0 AND rev > ?1 ORDER BY rev ASC LIMIT ?2",
+          [sql_db::SqlArg::I64(p1.meta.last_att_rev), sql_db::SqlArg::I64(att_limit_arg)],
+          fn(cur : sql_db::RowCursor) -> Bool {
+            att_rows = att_rows + 1
+            if att_rows > eff_att_cap {
+              att_overflow = true
+              return false
+            }
+            match cur.strict_i64(1) {
+              Some(t) => add_candidate_all(cands, cand_keys, t)
+              None => {
+                att_non_int_thread = true
+                return false
+              }
+            }
+            true
+          },
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err("att_delta_error:" + e.message)
+        }
+        if att_overflow {
+          return Err("att_delta_too_large")
+        }
+        if att_non_int_thread {
+          return Err("non_int_thread")
+        }
+        delta_rows = delta_rows + att_rows
+      }
+
+      match verify_db_file_id(main_db, Some(p1.meta.main_file_id), "main_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(r)
+      }
+      let final_cands = finalize_candidates(cands, cand_keys, delta_rows, unique_grams.length(), p1.used_grams, schema_sv_stale, snap_epoch_i64)
+      invoked_res = Some(f(SidecarLookup::Candidates(final_cands)))
+      Ok(())
+    },
+  )
+  match p2_res {
+    Ok(_) => match invoked_res {
+      Some(v) => v
+      None => f(SidecarLookup::Fallback("internal_error"))
+    }
+    Err(reason) => f(SidecarLookup::Fallback(reason))
+  }
+}
+
+/// Convenience wrapper returning only the lookup result.
+/// WARNING: releases `main_db`'s read snapshot before returning. Production and shadow-parity
+/// callers MUST use `with_sidecar_candidates` so exact matching runs inside the same snapshot.
+pub fn query_sidecar_candidates(
+  main_db : sql_db::Db,
+  sidecar_db : sql_db::Db,
+  words : Array[String],
+  read_epoch : (sql_db::Db) -> Result[Int64, String],
+  expected_main_file_id~ : Option[String] = None,
+) -> SidecarLookup {
+  with_sidecar_candidates(
+    main_db,
+    sidecar_db,
+    words,
+    read_epoch,
+    fn(r : SidecarLookup) -> SidecarLookup { r },
+    expected_main_file_id~,
+  )
+}
+
+fn join_strs(parts : Array[String], sep : String) -> String {
+  if parts.length() == 0 {
+    return ""
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<parts.length() {
+    if i > 0 { sb.write_string(sep) }
+    sb.write_string(parts[i])
+  }
+  sb.to_string()
+}

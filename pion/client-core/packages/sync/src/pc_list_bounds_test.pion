@@ -253,8 +253,8 @@ test "profile models committed in the overview refresh the account detail before
     _ => panic("the account index has the old profile")
   }
   pl_must(!indexed.contains("\"m2\""), "the old profile has no second model")
-  let stmt = "UPDATE station SET json = json_set(json, '$.profiles[0].models', json(?), '$.profiles[0].disabledModels', json(?), '$.profiles[0].check', json(?)) WHERE kind = 'overview' AND address = ?"
-  match core.db.run(stmt, params=[base_codec::json_str("[\"m1\"]"), base_codec::json_str("[\"m2\"]"), base_codec::json_str("{\"state\":\"ok\",\"models\":[\"m1\",\"m2\"]}"), base_codec::json_str(PL_ST2)]) {
+  let stmt = "UPDATE station SET json = json_set(?, '$.profiles[0].models', json(?), '$.profiles[0].disabledModels', json(?), '$.profiles[0].check', json(?)) WHERE kind = 'overview' AND address = ?"
+  match core.db.run(stmt, params=[outside_overview(core.db, PL_ST2), base_codec::json_str("[\"m1\"]"), base_codec::json_str("[\"m2\"]"), base_codec::json_str("{\"state\":\"ok\",\"models\":[\"m1\",\"m2\"]}"), base_codec::json_str(PL_ST2)]) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic(e.message)
   }

@@ -1,0 +1,120 @@
+// QCC's settings kept on this device (`prefs.qcc`, texts by name; "" is none): whether it is on, its shortcut, how it
+// thinks, and the account it uses. The state itself (skydive.pion) lives in memory alone, so without this each start of
+// the app is QCC's first. Unrestricted control is never kept: it starts off, asked for anew in each run. A token is never
+// kept here either: a Profile's is leased on demand, a direct sign-in's is in the system's keychain.
+
+import "codec"
+import "collections"
+import "signals"
+
+// monoid-process-global: what the prefs keep of QCC as last read or written, by name (none: not put back yet), reset in
+// settings::reset().
+let skydive_kept_said : signals::Ref[Option[collections::OrderedMap[String, String]]] = signals::ref_new(Option::None)
+
+fn skydive_kept_reset() -> Unit {
+  skydive_kept_said.v = Option::None
+}
+
+///|
+/// What is kept of `s`, "" for a default. A direct sign-in on its way or failed says nothing of `direct` and `email`:
+/// what was kept of them stays.
+pub fn skydive_kept_of(s : SkydiveUiState) -> Array[(String, String)] {
+  let on = fn(b : Bool) -> String { if b { "1" } else { "" } }
+  let out : Array[(String, String)] = [
+    ("on", on(s.hotkey_enabled)),
+    ("keys", s.hotkey_accel),
+    ("dryRun", on(s.dry_run)),
+    ("reasoning", if s.reasoning == "medium" { "" } else { s.reasoning }),
+    ("source", s.auth_source),
+    ("station", s.auth_profile_station),
+    ("profile", s.auth_profile_id),
+    ("label", s.auth_profile_label),
+  ]
+  if s.standalone_status == "signed_in" {
+    out.push(("direct", "1"))
+    out.push(("email", s.standalone_email))
+  } else if s.standalone_status == "signed_out" {
+    out.push(("direct", ""))
+    out.push(("email", ""))
+  }
+  out
+}
+
+///|
+/// The state as `kept` (`prefs.qcc`) says it. The direct account's sign-in is taken as it was: the helper reads the
+/// keychain as QCC is first used, and says so if the sign-in is gone.
+pub fn skydive_restored(s : SkydiveUiState, kept : Option[codec::Json]) -> SkydiveUiState {
+  let station = text(kept, "station")
+  let profile = text(kept, "profile")
+  let direct = text(kept, "direct") == "1"
+  let email = if direct { text(kept, "email") } else { "" }
+  let source = match text(kept, "source") {
+    "profile" if station != "" && profile != "" => "profile"
+    "standalone" if direct => "standalone"
+    _ => ""
+  }
+  let by_profile = source == "profile"
+  SkydiveUiState::{
+    ..s,
+    hotkey_accel: text(kept, "keys"),
+    dry_run: text(kept, "dryRun") == "1",
+    reasoning: skydive_reasoning_of_index(skydive_reasoning_index(text(kept, "reasoning"))),
+    auth_source: source,
+    auth_profile_station: if by_profile { station } else { "" },
+    auth_profile_id: if by_profile { profile } else { "" },
+    auth_profile_label: if by_profile { text(kept, "label") } else { "" },
+    auth_status: if source == "standalone" { "signed_in" } else { "signed_out" },
+    auth_email: if source == "standalone" { email } else { "" },
+    standalone_status: if direct { "signed_in" } else { "signed_out" },
+    standalone_email: email,
+  }
+}
+
+///|
+/// The prefs came (`kept`: their `qcc`) or QCC's settings changed: what is kept is put back once, before anything was
+/// chosen in this run, and from then on what changes here is kept (`prefs.set {qcc}`, the changed names alone).
+pub fn skydive_keep(
+  kept : Option[codec::Json],
+  call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
+) -> Unit {
+  let now = skydive_kept_of(skydive_state_untracked())
+  let said = match skydive_kept_said.v {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
+      let mut any = false
+      for name in ["on", "keys", "dryRun", "reasoning", "source", "station", "profile", "label", "direct", "email"] {
+        let v = text(kept, name)
+        any = any || v != ""
+        m.set(name, v)
+      }
+      if now == skydive_kept_of(skydive_default_state()) {
+        // (none kept yet: looked at again as the prefs change, an account's opened after the first)
+        if any {
+          skydive_kept_said.v = Some(m)
+          skydive_update_state(fn(s) { skydive_restored(s, kept) })
+          if text(kept, "on") == "1" {
+            skydive_set_hotkey_mode(true)
+          }
+        }
+        return
+      }
+      skydive_kept_said.v = Some(m)
+      m
+    }
+  }
+  let changed : Array[(String, codec::Json)] = []
+  for nv in now {
+    let was = match said.get(nv.0) {
+      Some(v) => v
+      Option::None => ""
+    }
+    if was != nv.1 {
+      said.set(nv.0, nv.1)
+      changed.push((nv.0, if nv.1 == "" { codec::Json::Null } else { codec::Json::String(nv.1) }))
+    }
+  }
+  if !changed.is_empty() {
+    call("prefs.set", obj([("qcc", obj(changed))]), answer_unread)
+  }
+}

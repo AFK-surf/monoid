@@ -1,12 +1,18 @@
 import "base_codec"
 import "host_runtime"
 import "net"
-import "nodepath"
 import "station_common"
+import "station_sys"
+
+/// The last answer, kept over a restart so the pages keep it until this process has asked the Helper: without it each
+/// restart took the grants off the overview and put them back. Only shown: whatever needs a grant asks the Helper.
+let PERMISSIONS_KNOWN_FILE : String = "/run/helper-permissions.json"
 
 struct PermissionSnapshot {
   checked : Int64
   json : String
+  // Whether it is still what the process before this one was told.
+  carried : Bool
 }
 
 struct PermissionWatch {
@@ -20,21 +26,24 @@ struct PermissionWatch {
 
 pub fn ConnectsHandle::follow_permissions(
   self : ConnectsHandle, w : World, s : Scope, helper : Option[DesktopHelper],
-  stop : host_runtime::CancelToken, dirty : Channel[Bool],
+  stop : host_runtime::CancelToken, background : host_runtime::BoundedChan[Bool], person : host_runtime::BoundedChan[Bool],
 ) -> Unit {
-  // Always attach overview dirty channel to Drive so off-actor root refreshes notify even without a macOS Helper.
-  self.drive.attach_dirty(dirty)
+  // Always attached to Drive, so off-actor root refreshes notify even without a macOS Helper. What Drive and its folders'
+  // access learn comes from refreshes and from any file read (`HelperFiles::confirm`), so it is told as background; a
+  // permission a person switched comes with the Helper's own `grants` event, and the watch tells it as theirs.
+  self.drive.attach_dirty(background)
   let helper = match helper { Some(helper) => helper; None => return }
   let opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
   let wake = match opened { Ok(wake) => wake; Err(_) => return }
-  let hf = self.drive.attach_helper(w, helper, dirty)
-  let watch = PermissionWatch::{ helper, helper_files: Some(hf), views: self.screen_views, wake, snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "" }) }
+  let hf = self.drive.attach_helper(w, helper, background)
+  let known = read_permissions_known(w, helper.data)
+  let watch = PermissionWatch::{ helper, helper_files: Some(hf), views: self.screen_views, wake, snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: known, carried: known != "" }) }
   let _ = self.permission_watch.lock()
   self.permission_watch.set(Some(watch))
   self.permission_watch.unlock()
   // (a desktop view opening wakes it too: the curtain's going by itself comes on it)
   self.screen_views.wake_watch_with(wake)
-  spawn(s, fn() -> Unit { watch.run(w, stop, dirty); wake.release(w) })
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("helper_permissions", fn() -> Unit { watch.run(w, stop, person); wake.release(w) }) })
 }
 
 fn PermissionWatch::overview_with(self : PermissionWatch, now_us : Int64, can_request : Bool) -> Option[base_codec::Json] {
@@ -77,7 +86,7 @@ fn helper_permission_json(status : base_codec::Json, lan : String, app : String,
   if base_codec::json_get(status, "asking") is Some(Bool(true)) {
     if let Some(Arr(asked)) = base_codec::json_get(status, "asked") {
       for name in asked {
-        if (name is Str(grant)) && DESKTOP_GRANTS.contains(grant) { asking.push(name) }
+        if (name is Str(grant)) && base_codec::string_in(DESKTOP_GRANTS, grant) { asking.push(name) }
       }
     }
   }
@@ -92,7 +101,7 @@ fn helper_permission_json(status : base_codec::Json, lan : String, app : String,
 
 fn PermissionWatch::refresh_with(
   self : PermissionWatch,
-  dirty : Channel[Bool],
+  dirty : host_runtime::BoundedChan[Bool],
   now_us : Int64,
   app_name : String,
   force : Bool,
@@ -108,25 +117,52 @@ fn PermissionWatch::refresh_with(
     }
     None => ""
   }
+  // (the Helper does not say: what only the process before was told is no longer to be shown)
+  if updated == "" { return self.drop_carried(dirty, now_us=Some(now_us)) }
   let before = self.snapshot.lock()
-  let changed = updated != "" && updated != before.json
-  self.snapshot.set(PermissionSnapshot::{ checked: now_us, json: if updated == "" { before.json } else { updated } })
+  let changed = updated != before.json
+  self.snapshot.set(PermissionSnapshot::{ checked: now_us, json: updated, carried: false })
   self.snapshot.unlock()
   if changed {
-    let _ = dirty.send(true)
+    let _ = station_sys::mkdir_p(self.helper.data + "/run") && station_sys::write_file_atomic(self.helper.data + PERMISSIONS_KNOWN_FILE, updated.to_bytes())
+    let _ = dirty.try_send(true)
     self.views.changed()
   }
   changed
 }
 
-fn PermissionWatch::refresh(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], force : Bool = true) -> Unit {
-  let exe = world_args(w)[0]
-  let app = exe.index_of(".app/Contents/")
-  let name = if app < 0 { "stillfail-station" } else { nodepath::basename("/", exe.slice(0, app)) }
+/// The Helper is not to be had: what the process before this one was told of it goes, here and from the disk. What
+/// this process was told stays, as before.
+fn PermissionWatch::drop_carried(self : PermissionWatch, dirty : host_runtime::BoundedChan[Bool], now_us~ : Option[Int64] = None) -> Bool {
+  let before = self.snapshot.lock()
+  let carried = before.carried
+  self.snapshot.set(PermissionSnapshot::{
+    checked: now_us.unwrap_or(before.checked),
+    json: if carried { "" } else { before.json },
+    carried: false,
+  })
+  self.snapshot.unlock()
+  if !carried { return false }
+  let _ = station_sys::unlink(self.helper.data + PERMISSIONS_KNOWN_FILE)
+  let _ = dirty.try_send(true)
+  self.views.changed()
+  true
+}
+
+/// What the process before this one was told, "" where there is none or it does not read as an answer.
+fn read_permissions_known(w : World, data : String) -> String {
+  let text = match fs_read(w, data + PERMISSIONS_KNOWN_FILE) { Ok(t) => t; Err(_) => return "" }
+  match base_codec::json_parse(text) {
+    Ok(j) if base_codec::json_get(j, "grants") is Some(Arr(_)) => text
+    _ => ""
+  }
+}
+
+fn PermissionWatch::refresh(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], force : Bool = true) -> Unit {
   let _ = self.refresh_with(
     dirty,
     clock_monotonic_us(),
-    name,
+    local_network_app(w),
     force,
     fn(f : Bool) -> Result[base_codec::Json, String] { self.helper.status(w, stop, force=f) },
     fn(st : base_codec::Json) -> String { desktop_grant_state(st, "localNetwork") },
@@ -155,14 +191,15 @@ fn PermissionWatch::handle_watch_note(
   Ok((true, false, false))
 }
 
-fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool]) -> Unit {
+fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool]) -> Unit {
   if let Some(hf) = self.helper_files { hf.refresh_mounts(w, stop) }
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let reactor = match opened { Ok(r) => r; Err(_) => return }
   if reactor.add(w, self.wake.fd, 0, net::EV_READ) && reactor.wait(w, -1).is_ok() {
     while !host_runtime::cancelled(stop) {
       let _ = self.wake.receive()
-      let _ = self.follow(w, stop, dirty, reactor)
+      let followed = self.follow(w, stop, dirty, reactor)
+      if followed.is_err() && !host_runtime::cancelled(stop) { let _ = self.drop_carried(dirty) }
       let before = self.snapshot.lock()
       self.snapshot.set(PermissionSnapshot::{ ..before, checked: clock_monotonic_us() })
       self.snapshot.unlock()
@@ -174,9 +211,9 @@ fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::
   reactor.close(w)
 }
 
-fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], reactor : host_runtime::Reactor[Int]) -> Result[Unit, String] {
+fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], reactor : host_runtime::Reactor[Int]) -> Result[Unit, String] {
   self.helper.ensure(w, stop)?
-  let token = helper_token(self.helper.data)?
+  let token = self.helper.token()?
   let fd = self.helper.dial(w)
   if fd < 0 { return Err("still.fail Helper did not answer") }
   let result = if reactor.add(w, fd, 1, net::EV_READ | net::EV_WRITE) {
@@ -188,12 +225,14 @@ fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtim
   result
 }
 
-fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], reactor : host_runtime::Reactor[Int], fd : Int, wire : String) -> Result[Unit, String] {
+fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], reactor : host_runtime::Reactor[Int], fd : Int, wire : String) -> Result[Unit, String] {
   let output = host_runtime::Stream::new(fd)
   if !output.enqueue(wire) { return Err("invalid Helper watch request") }
+  let dir = self.helper.dir()
   let mut input = ""
   let mut watching = false
-  while !host_runtime::cancelled(stop) {
+  // (elsewhere since the station is in another product's cloud: that one's Helper is watched next)
+  while !host_runtime::cancelled(stop) && self.helper.dir() == dir {
     let mut refresh = false
     let mut recheck_files = false
     for event in reactor.wait(w, if watching { -1 } else { 3000 })? {
@@ -222,6 +261,7 @@ fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host
                   Err(_) => None
                 }
               })?
+              if next_w && !watching { self.helper.screen_window_again(w, stop) }
               watching = next_w
               refresh = refresh || do_ref
               recheck_files = recheck_files || do_files

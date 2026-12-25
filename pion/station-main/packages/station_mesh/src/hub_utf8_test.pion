@@ -18,13 +18,19 @@ test "Hub text keeps valid UTF-8 and replaces incomplete text in replies and syn
 test "Hub caps include the extra bytes of replacement characters, per item for state sync" {
   for limit in [HUB_MSG_MAX_BYTES, HUB_STATE_MAX_BYTES] {
     let sb = StringBuilder::new()
-    // Quotes and the single truncated byte bring the raw JSON string to the limit.
-    for _ in 0..<(limit - 3) { sb.write_string("a") }
+    // Two quotes, three bytes for 界, four for 🌱 and three for the replacement.
+    for _ in 0..<(limit - 12) { sb.write_string("a") }
+    sb.write_string("界🌱")
     sb.write_byte((0xe7).to_byte())
-    let item = base_codec::json_str(sb.to_string())
-    let frame = if limit == HUB_MSG_MAX_BYTES { item } else {
-      base_codec::json_obj([("type", base_codec::json_str("state.sync.ok")), ("items", base_codec::json_arr([item]))])
+    let raw = sb.to_string()
+    let frame = fn(s : String) -> base_codec::Json {
+      let item = base_codec::json_str(s)
+      if limit == HUB_MSG_MAX_BYTES { item } else {
+        base_codec::json_obj([("type", base_codec::json_str("state.sync.ok")), ("items", base_codec::json_arr([item]))])
+      }
     }
-    check(hub_encode(frame) == Err((limit + 2, limit)), "check after encoding")
+    check(hub_encode(frame(raw)) is Ok(_), "exactly at the wire limit")
+    check(hub_encode(frame(raw + "a")) == Err((limit + 1, limit)), "one byte over after replacement")
+    check(hub_encode(frame(raw + "aa")) == Err((limit + 2, limit)), "raw text at the limit")
   }
 }

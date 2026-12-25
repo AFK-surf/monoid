@@ -13,8 +13,9 @@ fn cap_example(borrowed~ : String = "", limit~ : Int = 1, alias~ : Bool = false)
   let cfg = "{\"profiles\":[" + extra +
   "{" + (if borrowed == "cc" { share } else { "" }) + "\"id\":\"cc\",\"name\":\"A\",\"runtime\":\"claude\",\"home\":\"cc\",\"models\":[\"opus\"],\"maxConcurrentSessions\":" + limit.to_string() + ",\"newAccountProtection\":true,\"access\":{\"kind\":\"subscription\"}}," +
   "{" + (if borrowed == "cc2" { share } else { "" }) + "\"id\":\"cc2\",\"name\":\"B\",\"runtime\":\"claude\",\"home\":\"cc2\",\"models\":[\"opus\"],\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}]}"
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 420, false), "write config")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(v) => v; Err(e) => panic(e.message) }
+  let _ = store.db.exec("PRAGMA synchronous = OFF;")
   debug_assert(store.db.exec(
     "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,runtime_session_id) VALUES('chat','ember','chat','claude','cc',0,'opus','/w','tok',1,1,'W1','rs');" +
     "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','C','100.1','chat',1);" +
@@ -40,7 +41,8 @@ fn cap_reply(db : sql_db::Db) -> Unit {
   debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,3,'message','100.3','person','lin@example.com','also this',110); INSERT INTO deliveries(thread,n,session) VALUES(1,3,'chat');").is_ok(), "reply")
 }
 
-test "cap choice: a reply waits through restart and both messages run once on the original account" {
+test "cap choice: a reply waits through restart and both messages run once on the original account" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "existing conversation stays queued")
@@ -62,7 +64,8 @@ test "cap choice: a reply waits through restart and both messages run once on th
   cap_close(store, owner)
 }
 
-test "cap choice: context seeks only turns ending within this runtime session" {
+test "cap choice: context seeks only turns ending within this runtime session" (w : World) {
+  station_sys::set_world(w)
   for scale in [1, 3] {
     let (store, owner) = cap_example()
     let db = store.db
@@ -96,7 +99,8 @@ test "cap choice: context seeks only turns ending within this runtime session" {
   }
 }
 
-test "cap choice: imported transcripts wait at eight of eight until release or an explicit switch" {
+test "cap choice: imported transcripts wait at eight of eight until release or an explicit switch" (w : World) {
+  station_sys::set_world(w)
   for setup in ["DELETE FROM runtime_sessions; UPDATE sessions SET cwd='/work'", "DELETE FROM runtime_sessions", "UPDATE sessions SET cwd='/work'"] {
     for action in ["release", "switch", "release before processing"] {
       let (store, owner) = cap_example(limit=8)
@@ -127,7 +131,8 @@ test "cap choice: imported transcripts wait at eight of eight until release or a
   }
 }
 
-test "cap choice: an interrupted first open preserves the sole imported id without a directory" {
+test "cap choice: an interrupted first open preserves the sole imported id without a directory" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(db.exec("DELETE FROM turns; DELETE FROM runtime_sessions").is_ok(), "unopened import")
@@ -141,7 +146,8 @@ test "cap choice: an interrupted first open preserves the sole imported id witho
   cap_close(store, owner)
 }
 
-test "cap choice: an import cannot override a conflicting source and a recorded warm start still spills" {
+test "cap choice: an import cannot override a conflicting source and a recorded warm start still spills" (w : World) {
+  station_sys::set_world(w)
   for setup in ["UPDATE sessions SET cwd='/work',runtime_session_id=NULL", "UPDATE sessions SET cwd='/work'; UPDATE runtime_sessions SET profile='other'", "UPDATE sessions SET cwd='/work'; UPDATE runtime_sessions SET runtime='codex'", "UPDATE runtime_sessions SET profile=NULL; INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat','prior','cc',0,'claude')", "UPDATE runtime_sessions SET profile='cc'"] {
     let (store, owner) = cap_example(limit=8)
     let db = store.db
@@ -152,7 +158,8 @@ test "cap choice: an import cannot override a conflicting source and a recorded 
   }
 }
 
-test "cap choice: consecutive refusals tell once and a later click can switch" {
+test "cap choice: consecutive refusals tell once and a later click can switch" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "queued")
@@ -163,13 +170,12 @@ test "cap choice: consecutive refusals tell once and a later click can switch" {
   }
   debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountCapChoiceUnavailable%'"), "c") == 1L, "one refusal")
   let _ = owner.active.remove("other")
-  debug_assert(nac_run_deliver(db, owner, 130L).length() == 0, "no deferred authorization")
-  debug_assert(request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "try after release")
-  debug_assert(nac_run_deliver(db, owner, 140L).length() == 1 && owner.active["chat"].profile == "cc2", "later click succeeds")
+  debug_assert(nac_run_deliver(db, owner, 130L).length() == 1 && owner.active["chat"].profile == "cc2", "FB-185: remembered switch intent auto-switches when B opens")
   cap_close(store, owner)
 }
 
-test "cap choice: a restored ordinary pause needs a new reply even if another account is now free" {
+test "cap choice: a restored ordinary pause needs a new reply even if another account is now free" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   owner.active.set("other", nac_fake_running("cc2", "other", 2L))
@@ -190,7 +196,8 @@ test "cap choice: a restored ordinary pause needs a new reply even if another ac
   cap_close(store, owner)
 }
 
-test "cap choice: a mismatched notice timestamp cannot authorize a switch even after restart" {
+test "cap choice: a mismatched notice timestamp cannot authorize a switch even after restart" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "queued")
@@ -206,7 +213,8 @@ test "cap choice: a mismatched notice timestamp cannot authorize a switch even a
   cap_close(store, owner)
 }
 
-test "cap choice: a suspended turn keeps its place until the same notice can switch once" {
+test "cap choice: a suspended turn keeps its place until the same notice can switch once" (w : World) {
+  station_sys::set_world(w)
   for carry in [false, true] {
     let (store, owner) = cap_example()
     let db = store.db
@@ -233,7 +241,8 @@ test "cap choice: a suspended turn keeps its place until the same notice can swi
   }
 }
 
-test "cap choice: only the latest bound request switches with original pending input" {
+test "cap choice: only the latest bound request switches with original pending input" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "queued")
@@ -252,7 +261,8 @@ test "cap choice: only the latest bound request switches with original pending i
   cap_close(store, owner)
 }
 
-test "cap choice: last slot lost, stopped and stale profile keep the original notice harmless" {
+test "cap choice: last slot lost, stopped and stale profile keep the original notice harmless" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "queued")
@@ -263,15 +273,16 @@ test "cap choice: last slot lost, stopped and stale profile keep the original no
   debug_assert(text_column(cap_row(db), "profile") == "cc" && cap_admitted(db, "chat") == "", "unchanged")
   debug_assert(text_column(ma_row(db, "SELECT notice FROM entries WHERE n=3"), "notice").contains("accountCapChoiceUnavailable"), "told once")
   debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%runAccountChanged%'"), "c") == 0L, "no switch notice")
-  let _ = owner.active.remove("other")
-  debug_assert(nac_run_deliver(db, owner, 120L).length() == 0, "no deferred permission")
+  debug_assert(nac_run_deliver(db, owner, 120L).length() == 0, "still waiting while B is full")
+  debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountCapChoiceUnavailable%'"), "c") == 1L, "no duplicate unavailable notice")
   debug_assert(db.exec("UPDATE sessions SET profile='cc2'").is_ok() && !request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "different profile")
   debug_assert(db.exec("UPDATE sessions SET profile='cc'").is_ok() && stop_waiting_session(db, owner, "chat"), "stop")
   debug_assert(!request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "stopped")
   cap_close(store, owner)
 }
 
-test "cap choice: warm first turn spills, and a pinned, aliased or restricted backup offers no switch" {
+test "cap choice: warm first turn spills, and a pinned, aliased or restricted backup offers no switch" (w : World) {
+  station_sys::set_world(w)
   for setup in ["DELETE FROM turns", "UPDATE runtime_sessions SET profile='elsewhere'", "UPDATE runtime_sessions SET runtime='codex'", "UPDATE sessions SET profile_pinned=1", "UPDATE sessions SET profiles='[\"cc\"]'", "INSERT INTO profile_status(profile,check_json) VALUES('cc','{\"state\":\"ok\",\"account\":\"same\"}'),('cc2','{\"state\":\"ok\",\"account\":\"same\"}')"] {
     let (store, owner) = cap_example()
     let db = store.db
@@ -296,7 +307,8 @@ test "cap choice: a real owner grant alone confirms a borrowed slot" {
   }
 }
 
-test "cap choice: old source without profile and an unrelated failure keep the original context" {
+test "cap choice: old source without profile and an unrelated failure keep the original context" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(db.exec("UPDATE runtime_sessions SET profile=NULL; INSERT INTO turns(id,session_key,kind,outcome,thread,started_at,ended_at) VALUES('later','chat','message','failed',1,55,58)").is_ok(), "legacy history")
@@ -317,7 +329,8 @@ fn cap_answer(owner : TurnOwner, id : String, raw : String, now : Int64) -> Unit
   debug_assert(owner.borrow.drain_slots(now), "owner answer")
 }
 
-test "cap choice: a borrowed follow-up waits for its original account when the owner is full" {
+test "cap choice: a borrowed follow-up waits for its original account when the owner is full" (w : World) {
+  station_sys::set_world(w)
   for kind in ["nudge", "title"] {
     let (store, owner) = cap_example(borrowed="cc")
     let db = store.db
@@ -374,7 +387,8 @@ test "cap choice: a borrowed follow-up waits for its original account when the o
   }
 }
 
-test "cap choice: a remote rejection waits on the same account until its owner grants a retry" {
+test "cap choice: a remote rejection waits on the same account until its owner grants a retry" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example(borrowed="cc")
   let db = store.db
   let _ = owner.active.remove("busy")
@@ -392,7 +406,8 @@ test "cap choice: a remote rejection waits on the same account until its owner g
   cap_close(store, owner)
 }
 
-test "cap choice: a borrowed pause survives restart and timeout before any slot snapshot" {
+test "cap choice: a borrowed pause survives restart and timeout before any slot snapshot" (w : World) {
+  station_sys::set_world(w)
   for configured in [false, true] {
     let (store, owner) = cap_example(borrowed="cc")
     let db = store.db
@@ -420,7 +435,8 @@ test "cap choice: a borrowed pause survives restart and timeout before any slot 
   }
 }
 
-test "cap choice: lost remote target keeps the input for a later explicit request" {
+test "cap choice: lost remote target keeps the input for a later explicit request" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example(borrowed="cc2")
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "queued")
@@ -438,7 +454,8 @@ test "cap choice: lost remote target keeps the input for a later explicit reques
   cap_close(store, owner)
 }
 
-test "cap choice: only a confirmed warm first turn can omit read-back instructions" {
+test "cap choice: only a confirmed warm first turn can omit read-back instructions" (w : World) {
+  station_sys::set_world(w)
   for setup in [
     "DELETE FROM turns WHERE id='current'",
     "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat','prior','cc',1,'claude')",
@@ -471,15 +488,18 @@ fn cap_warm_prompt(active : Int) -> Unit {
   cap_close(store, owner)
 }
 
-test "cap choice: a warm first message at seven of eight starts without a history prompt" {
+test "cap choice: a warm first message at seven of eight starts without a history prompt" (w : World) {
+  station_sys::set_world(w)
   cap_warm_prompt(7)
 }
 
-test "cap choice: a warm first message at eight of eight starts without a history prompt" {
+test "cap choice: a warm first message at eight of eight starts without a history prompt" (w : World) {
+  station_sys::set_world(w)
   cap_warm_prompt(8)
 }
 
-test "cap choice: an inherited last slot moves only a warm first message, never a returning or reconfigured chat" {
+test "cap choice: an inherited last slot moves only a warm first message, never a returning or reconfigured chat" (w : World) {
+  station_sys::set_world(w)
   for setup in [
     "DELETE FROM turns",
     "DELETE FROM turns; UPDATE sessions SET runtime_session_id=NULL",
@@ -501,7 +521,8 @@ test "cap choice: an inherited last slot moves only a warm first message, never 
   }
 }
 
-test "cap choice: an alias outside the allowed list counts on creation and again when six of eight becomes seven" {
+test "cap choice: an alias outside the allowed list counts on creation and again when six of eight becomes seven" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example(limit=8, alias=true)
   let db = store.db
   debug_assert(db.exec("DELETE FROM turns; UPDATE sessions SET profiles='[\"cc\",\"cc2\"]'; INSERT INTO profile_status(profile,check_json) VALUES('cc','{\"state\":\"ok\",\"account\":\"same\"}'),('alias','{\"state\":\"ok\",\"account\":\"same\"}')").is_ok(), "aliases")
@@ -513,7 +534,8 @@ test "cap choice: an alias outside the allowed list counts on creation and again
   cap_close(store, owner)
 }
 
-test "cap choice: a click before the first delivery after restart restores only the bound notice" {
+test "cap choice: a click before the first delivery after restart restores only the bound notice" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0, "queued")
@@ -527,7 +549,8 @@ test "cap choice: a click before the first delivery after restart restores only 
   cap_close(store, owner)
 }
 
-test "cap choice: a remote denial carries the owner's counts and protection" {
+test "cap choice: a remote denial carries the owner's counts and protection" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example(borrowed="cc")
   let db = store.db
   let _ = owner.active.remove("busy")
@@ -538,7 +561,8 @@ test "cap choice: a remote denial carries the owner's counts and protection" {
   cap_close(store, owner)
 }
 
-test "cap choice: a locally full account needs no RPC and cannot use a grant arriving late" {
+test "cap choice: a locally full account needs no RPC and cannot use a grant arriving late" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example(borrowed="cc")
   let db = store.db
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0 && owner.failover.cap_queue.is_queued("chat"), "local queue")
@@ -551,7 +575,8 @@ test "cap choice: a locally full account needs no RPC and cannot use a grant arr
   cap_close(store, owner)
 }
 
-test "cap choice: only explicit lack of slot support permits a local-only move" {
+test "cap choice: only explicit lack of slot support permits a local-only move" (w : World) {
+  station_sys::set_world(w)
   for legacy in [false, true] {
     let (store, owner) = cap_example(borrowed="cc2")
     let db = store.db
@@ -567,7 +592,8 @@ test "cap choice: only explicit lack of slot support permits a local-only move" 
   }
 }
 
-test "cap choice: a refused B and all its aliases are skipped for C in the same request" {
+test "cap choice: a refused B and all its aliases are skipped for C in the same request" (w : World) {
+  station_sys::set_world(w)
   for failure in ["slot", "lend"] {
     let (store, owner) = cap_example(borrowed="cc2")
     let db = store.db
@@ -601,7 +627,8 @@ fn cap_pool_config(owner : TurnOwner) -> base_codec::Json {
   match failover_disk_json(None, path) { Ok(c) => c; Err(e) => panic(e) }
 }
 
-test "cap choice: pool copy is cap-queued normally when full" {
+test "cap choice: pool copy is cap-queued normally when full" (w : World) {
+  station_sys::set_world(w)
   let (store, owner) = cap_example(borrowed="cc")
   let db = store.db
   let cfg = cap_pool_config(owner)
@@ -611,7 +638,8 @@ test "cap choice: pool copy is cap-queued normally when full" {
   cap_close(store, owner)
 }
 
-test "cap choice: pool copy as alternative offers switch in authorized workspace and excludes outside" {
+test "cap choice: pool copy as alternative offers switch in authorized workspace and excludes outside" (w : World) {
+  station_sys::set_world(w)
   // 1) In workspace W1 (listed in pool copy's share.workspaces), switching to cc2 is offered.
   let (store1, owner1) = cap_example(borrowed="cc2")
   let db1 = store1.db

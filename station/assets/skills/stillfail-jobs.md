@@ -17,13 +17,18 @@ available to workspace members through its returned link.
   Keep clones and outputs in that workspace.
 - Tell people what is running, carry on with whatever does not depend on it, and end `waiting` only when nothing
   else is left; use `need_human` instead if you also need their input.
-- To wait on CI or another remote run, start a job (or background command) that polls it and exits on the first
-  failure: its completion wakes you. Do not end `waiting` on a guessed duration with nothing watching.
-- Never wait with `sleep` in a shell command (Claude Code blocks it): wait on a condition with `Monitor` or a
-  background job, and for a notice or a job's completion end the turn `waiting`.
+- To wait on CI or another remote run, start a job that polls it and exits on the first failure: its completion
+  wakes you, even after your process ended, which ends a background command untold. Do not end `waiting` on a
+  guessed duration with nothing watching.
+- Never wait with `sleep` in a shell command (Claude Code blocks it): within a turn wait on a condition with
+  `Monitor`, past it with a job, and for a notice or a job's completion end the turn `waiting`.
 - Inside long jobs, `stillfail-job notify "<words>"` reports meaningful milestones or trouble, not every line.
-  Scripts in Node, Python, Go, etc. can invoke `stillfail-job` directly or `POST` plain text to `$STILLFAIL_JOB_NOTIFY`
-  with `Authorization: Bearer $STILLFAIL_JOB_TOKEN`. Notices arrive via="station"; relay only what matters and act on failures.
+  In Node, Python, Go, or similar scripts, send an HTTP `POST` directly to `$STILLFAIL_JOB_NOTIFY` instead of spawning a subprocess.
+  Set `Authorization: Bearer $STILLFAIL_JOB_TOKEN`, set `Content-Type: text/plain; charset=utf-8`, and put the message in the request body.
+  If a script runs `stillfail-job` on Windows, invoke `stillfail-job.exe` directly without `shell: true` or `cmd.exe`.
+  Enterprise Windows Defender ASR rule `C1DB55AB` blocks `cmd.exe` from launching an unsigned `stillfail-job.exe` with `Access is denied`.
+  Check the HTTP response status or process exit code before marking an event as sent.
+  Notices arrive via="station". Relay only what matters and act on failures.
 - Completion includes the exit code and log tail. `job_log` reads more (up to 1000 lines); `job_list` shows your
   jobs; `job_stop` stops one. A completed step needs no separate user post unless it is useful news.
 
@@ -31,11 +36,14 @@ available to workspace members through its returned link.
 
 For an explicitly requested ongoing watch (CI, deployment, metrics, review queue) that outlives your own work, set `watch: true` and loop,
 notifying on changes. The chat appears under 监控中, does not auto-archive, and asks before manual archiving.
+In a custom watch loop, use `stillfail-job report "<summary>"` or `job_manage(action="report")` after a clean check so people can tell it ran even when nothing changed.
 End `waiting` with `watch: true` when the watch is all you wait on: people see the chat as watching, and its timeout will not
 wake you; a notice, completion or user message will. Waiting on anything else meanwhile (a build, a CI loop), leave
 `watch` out: people see what you wait for, and the timeout asks you again as usual.
 Give the next post a title naming the watch (e.g. 监控 · PR #482 的 CI); watch chats can be renamed immediately.
 Stop the job when no longer needed; the chat then becomes ordinary again.
+Something to do at set times (每天 9 点, every 30 minutes, a reminder) is no loop: `job_start` with `schedule` (skill
+stillfail-cron), which the station runs itself and people can pause, resume or run now.
 
 Watch with a loop that checks and notifies on changes. A check that fails (a command erroring or timing out, an empty
 answer) is news too: count the failures and notify while they go on, never hide them (`2>/dev/null`, `|| true`) in a
@@ -100,14 +108,15 @@ one): the system shares the cores. You end `waiting` as for any task; its end is
 
 For a brief offscreen task such as a single picture made with a prebuilt renderer, `station_task` prepare takes
 `small: true`: one such task may run beside the rest even while the memory is under pressure (not when it is about
-to run out). It is told to use one CPU, and waits while another small task has run for less than 10 minutes (one
-running longer goes on, beside the next). Do not use it for builds, test suites, video, waiting on CI, or work needing
-the screen. An older target that cannot do this says so at prepare.
+to run out). It is told to use one CPU, and is for work of seconds: it waits while another small task has run for less
+than 30 seconds. One running longer goes on beside the next, but counts as an ordinary task for the station's CPU
+slots, and while the memory is under pressure at most 3 small tasks run at once. Do not use it for builds, test suites,
+video, waiting on CI, or work needing the screen. An older target that cannot do this says so at prepare.
 
 The screen (windows, GUI tests, simulators, emulators, screenshots of what is on it) is one task's at a time. Run just
 the command that uses it as `stillfail-job screen <command>…`: it waits while another task has the screen, has it while
 that command runs, and gives it back when it ends, so the builds and tests around it run beside the other tasks. A
-script that knows it opens windows may do this itself (mbui's do). `screen: true` at prepare has the screen for the
+script that knows it opens windows may do this itself (the app's do). `screen: true` at prepare has the screen for the
 whole task instead: only for a task that uses it from start to end. What draws offscreen needs neither. The screen is
 for work done in minutes: a window you put up for a person and leave there (a virtual machine to try, a simulator,
 an app to look at) is `stillfail-job show <command>…`, which waits for the screen to be free, puts the window up and
@@ -136,7 +145,7 @@ on the host station. The chat's next task gets the same VM while it is kept (3 m
 tasks left in it; tasks wait in turn when every account holds its 3 of that GPU. All tasks of this session share one directory on the target (the working
 directory of each task), so a later task can build in what an earlier one cloned. Keep checkouts, worktrees and build
 output inside it rather than elsewhere on that machine (or over ssh): it is removed with anything still running when
-this chat is archived or deleted, or after 14 days unused, which is what keeps the target's disk free. Pin inputs and
+this chat is archived or deleted, or after 3 days unused, which is what keeps the target's disk free. Pin inputs and
 versions: clone or fetch the intended revision there, or upload a bundle.
 
 If prepare fails or is interrupted, start refuses that key until a prepare succeeds. Retry the intended prepare; use a
@@ -244,6 +253,19 @@ time, when its owner takes it back, or when this chat is archived; you are told.
 for is finished), hand it back with `done: true`: its port here closes and, for a phone, it is no longer lent for this
 chat and you are no longer told how it comes and goes. Hand it back only once the whole of that is done: one grant covers its time,
 so do not give it back between steps nor ask for it again for each use.
+
+## Installing a new station
+
+To install still.fail on another computer without sending people to Settings → Station → Add, call
+`station_enroll {name, reason}` (with `mode: "full"` for a workspace station, or `mode: "tasks"` for a personal
+tasks-only rig; `person` optionally names the approving member — leave it unset for `full` so any owner/admin can
+approve). It posts an approval card in this chat — end your turn with `need_human`. When approved in the still.fail
+app (workspace owner/admin for `full`; the rig's owner for `tasks`), the app mints a one-time enrollment token and
+delivers it to station memory only (never written to SQLite, chat, or model context). Execute the installation via
+`station_enroll {run: "en_...", command: "..."}` using `$STILLFAIL_ENROLL_INSTALL`, `$STILLFAIL_ENROLL_WINDOWS`,
+`$STILLFAIL_ENROLL_DOCKER`, `$STILLFAIL_ENROLL_COMMAND`, or `$STILLFAIL_ENROLL_TOKEN` (all redacted from stdout/stderr),
+verify the new station appears in `station_list`, and withdraw a pending card or revoke an active grant with
+`station_enroll {cancel: "en_..."}`.
 
 ## Station rescue (out-of-band recovery)
 

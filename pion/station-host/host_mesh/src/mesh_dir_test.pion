@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_shim"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_sys"
 
@@ -20,7 +21,7 @@ fn md_id(seed : Bytes) -> String {
 }
 
 fn md_db(name : String) -> sql_db::Db {
-  let path = "/tmp/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
   let _ = station_sys::unlink(path)
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -30,8 +31,8 @@ fn md_db(name : String) -> sql_db::Db {
 fn md_dir(seed : Bytes, db : sql_db::Db, plane : PlaneInbox) -> MeshDir {
   MeshDir::{
     db, seed, id: md_id(seed), plane, answers: ReplyQueue::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(),
-    known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: HydrateSlot::new(false), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false,
-    rosters_again: false, last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
+    known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: HydrateSlot::new(false), records_cache: Map::new(), records_gen: 1L, records_verifies: 0, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false,
+    rosters_again: false, last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false, endpoint_gen: 0L,
   }
 }
 
@@ -172,7 +173,8 @@ fn md_count(db : sql_db::Db, sql : String) -> Int64 {
   match db.first(sql, []) { Ok(Some(row)) => match sql_db::row_val(row, "n") { Num(n, _) => n.to_int64(); _ => -1L }; _ => -1L }
 }
 
-test "mesh directory: relay records and announcements brought level between two stations, a revocation through its issuer" {
+test "mesh directory: relay records and announcements brought level between two stations, a revocation through its issuer" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(1, "a")
   let b = md_station(2, "b")
   let ids = [a.dir.id, b.dir.id]
@@ -208,7 +210,8 @@ test "mesh directory: relay records and announcements brought level between two 
   b.dir.db.close()
 }
 
-test "mesh directory: a forged or foreign record refused whole, a station off the roster answered nothing" {
+test "mesh directory: a forged or foreign record refused whole, a station off the roster answered nothing" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(3, "c")
   let b = md_station(4, "d")
   let ids = [a.dir.id, b.dir.id]
@@ -244,7 +247,8 @@ test "mesh directory: a forged or foreign record refused whole, a station off th
   b.dir.db.close()
 }
 
-test "mesh directory: an endpoint that refuses a configure is asked again only after a pause, never in a loop" {
+test "mesh directory: an endpoint that refuses a configure is asked again only after a pause, never in a loop" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(5, "e")
   let b_id = md_id(md_seed(6))
   a.dir.last_rosters = md_rosters([a.dir.id, b_id])
@@ -291,7 +295,8 @@ test "mesh plane: a scope configured before the endpoint is bound waits for it, 
   debug_assert(p.mesh_ops.held.length() == 0 && p.mesh_ops.calls.length() == 1, "asked once bound")
 }
 
-test "P1-1: launcher front_drain dispatches meshConfigure and meshRemove through shared SSOT helper" {
+test "P1-1: launcher front_drain dispatches meshConfigure and meshRemove through shared SSOT helper" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp/front-mesh-op-ssot", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", true)
   plane.net.endpoint = 7L
   let queue = ReplyQueue::new()
@@ -324,7 +329,8 @@ test "P1-1: launcher front_drain dispatches meshConfigure and meshRemove through
   }
 }
 
-test "P1-2: relay enrollment redeems one-use token once, rejects replay, and supports resume" {
+test "P1-2: relay enrollment redeems one-use token once, rejects replay, and supports resume" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(11, "enroll")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   a.dir.last_rosters = md_rosters([a.dir.id])
@@ -357,7 +363,8 @@ test "P1-2: relay enrollment redeems one-use token once, rejects replay, and sup
   a.dir.db.close()
 }
 
-test "P2-1: hub-carried workspace exchanges mesh directory via HUB_PEER and reacts to HubChanged" {
+test "P2-1: hub-carried workspace exchanges mesh directory via HUB_PEER and reacts to HubChanged" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(31, "hub_a")
   let b_id = md_id(md_seed(32))
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
@@ -384,14 +391,15 @@ test "P2-1: hub-carried workspace exchanges mesh directory via HUB_PEER and reac
   a.dir.db.close()
 }
 
-test "P2-2: front failure backoff grows across roster refreshes and resets only after apply succeeds" {
+test "P2-2: front failure backoff grows across roster refreshes and resets only after apply succeeds" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(41, "backoff")
   let b_id = md_id(md_seed(42))
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let rosters = md_rosters([a.dir.id, b_id])
   let step_roster_then_fail = fn(at : Int64) -> Unit {
     a.dir.asking_rosters = true
-    a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false, stopped: false, stopping: false, no_bytes: false }, at)
+    a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }, at)
     let mut found_op = false
     while true {
       match a.plane.input.try_recv() {
@@ -417,7 +425,7 @@ test "P2-2: front failure backoff grows across roster refreshes and resets only 
   debug_assert(a.dir.roster_wait == 4000L && a.dir.roster_due == 7000L, "third failure doubles to 4s")
   // Now roster + configure succeeds -> roster_wait resets to 0
   a.dir.asking_rosters = true
-  a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false, stopped: false, stopping: false, no_bytes: false }, 7000L)
+  a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }, 7000L)
   debug_assert(a.dir.roster_wait == 4000L, "still 4s until configure answers")
   let mut found_ok = false
   while true {
@@ -439,7 +447,8 @@ test "P2-2: front failure backoff grows across roster refreshes and resets only 
   a.dir.db.close()
 }
 
-test "mesh directory: no peer is asked to exchange before the endpoint answered a configure" {
+test "mesh directory: no peer is asked to exchange before the endpoint answered a configure" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(7, "g")
   let b_id = md_id(md_seed(8))
   a.dir.last_rosters = md_rosters([a.dir.id, b_id])
@@ -468,13 +477,14 @@ test "mesh directory: no peer is asked to exchange before the endpoint answered 
   a.dir.db.close()
 }
 
-test "mesh directory: exchange_failed handles short peer ids like HUB_PEER and empty string without slice panic" {
+test "mesh directory: exchange_failed handles short peer ids like HUB_PEER and empty string without slice panic" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(51, "short_peer")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   for peer in [station_mesh::HUB_PEER, "", "ab"] {
     let j = DirJob::{
       key: sid + ":" + peer, sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
-      phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+      phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
     }
     a.dir.active = 1
     a.dir.exchange_failed(j, "the Hub is not connected", true, 1000L)
@@ -539,7 +549,8 @@ test "P1-2: hub_dir_exchange waits for state.put.ok, never writes unconfirmed di
   debug_assert(p.hub.dir_state.contains(map_key), "dir_state kept after state.put.ok")
 }
 
-test "P2-1: hub_changed arriving during in-flight exchange triggers immediate follow-up round" {
+test "P2-1: hub_changed arriving during in-flight exchange triggers immediate follow-up round" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(62, "hub_mid")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let rosters = base_codec::json_obj([
@@ -688,7 +699,8 @@ test "R6 P1-1 & P1-2: unconfirmed sibling is retried immediately before timeout,
   debug_assert(p.hub.outbox.length() == outbox_before && p.hub.dir_exchanges.length() == 0, "no frame sent or exchange leaked at cap")
 }
 
-test "R5 P1-2: confirmed station removal (removed_at) evicts scopes, closes active relay watch, and rejects reopen" {
+test "R5 P1-2: confirmed station removal (removed_at) evicts scopes, closes active relay watch, and rejects reopen" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(75, "removed_issuer")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let relay_seed = md_seed(76)
@@ -764,4 +776,303 @@ test "R6 P2: enroll_take_line scans multi-chunk lines incrementally and advances
   debug_assert(ec.chunks.length() == 1 && ec.head_off == 9, "head_off advanced without copying chunk")
   debug_assert(enroll_take_line(ec) == Ok(Some("{\"b\":3}")), "pipelined third line extracted via head_off")
   debug_assert(enroll_take_line(ec) == Ok(None) && ec.bytes_len == 4 && ec.head_off == 17 && ec.scan_ci == 1, "trailing partial preserved via head_off")
+}
+
+fn md_full_inbox() -> MeshDirInbox {
+  let inbox = MeshDirInbox::new()
+  for _ in 0..<256 { debug_assert(inbox.input.try_send(MeshDirMsg::Changed), "fill directory input") }
+  debug_assert(!inbox.input.try_send(MeshDirMsg::Changed), "directory input is full")
+  inbox
+}
+
+test "mesh_dir coalesces hub changes when no wake fits" {
+  let inbox = md_full_inbox()
+  for _ in 0..<4000 { inbox.notify_hub("ws-a") }
+  for _ in 0..<100 { inbox.notify_hub("ws-b") }
+  let dirty = inbox.take_hub_dirty()
+  debug_assert(dirty.length() == 2 && dirty.contains("ws-a") && dirty.contains("ws-b"), "one change per workspace")
+  debug_assert(!inbox.has_pending(), "all changes taken")
+  inbox.close()
+}
+
+test "mesh_dir admits watch control messages in FIFO order under backpressure" {
+  let inbox = md_full_inbox()
+  for i in 0..<MESH_DIR_ENROLL_MAX {
+    debug_assert(inbox.send_enroll(WatchUpdate(99L, i.to_string())), "accept update")
+  }
+  debug_assert(!inbox.send_enroll(Enroll(100L, "remote", "line")), "reject excess enrollment")
+  debug_assert(!inbox.send_enroll(WatchUpdate(99L, "extra")), "reject excess update")
+  debug_assert(inbox.send_enroll(WatchFlushed(99L)), "accept flush")
+  debug_assert(inbox.send_enroll(WatchClosed(99L)), "accept close")
+  let batch = inbox.take_enroll()
+  debug_assert(batch.length() == 258 && !inbox.has_pending(), "take the entire queue")
+  for i in 0..<MESH_DIR_ENROLL_MAX {
+    match batch[i] {
+      WatchUpdate(eid, line) => debug_assert(eid == 99L && line == i.to_string(), "updates in order")
+      _ => panic("expected update")
+    }
+  }
+  debug_assert(batch[256] is WatchFlushed(99L) && batch[257] is WatchClosed(99L), "flush then close")
+  inbox.close()
+}
+
+test "mesh_dir close drops queued work and refuses further messages" {
+  let inbox = MeshDirInbox::new()
+  let plane = PlaneInbox::new()
+  let _ = plane.mesh_dir.lock()
+  plane.mesh_dir.set(Some(inbox))
+  plane.mesh_dir.unlock()
+  inbox.notify_hub(MD_WS)
+  debug_assert(inbox.send_enroll(WatchUpdate(99L, "queued")), "queued before close")
+  inbox.close()
+  inbox.notify_hub(MD_WS)
+  debug_assert(!inbox.send_enroll(Enroll(100L, "remote", "line")), "enrollment stopped")
+  debug_assert(!inbox.send_enroll(WatchClosed(99L)), "control stopped")
+  debug_assert(!inbox.has_pending(), "no pending work after close")
+  debug_assert(plane.mesh_tool("list", MD_WS, "", "", "") is Err("mesh directory stopped"), "tool stopped")
+}
+
+test "mesh_dir: a tool's wait for the directory ends as its station stops" (w : World) {
+  let inbox = MeshDirInbox::new()
+  let plane = PlaneInbox::new()
+  let _ = plane.mesh_dir.lock()
+  plane.mesh_dir.set(Some(inbox))
+  plane.mesh_dir.unlock()
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      debug_assert(inbox.input.recv() is Some(Tool(_, _, _, _, _, _)), "asked")
+      host_runtime::cancel(stop)
+    })
+    debug_assert(plane.mesh_tool("list", MD_WS, "", "", "", stop~) == Err(ASK_STOPPED), "told of the stop")
+  })
+  inbox.close()
+}
+
+fn md_next_roster(plane : PlaneInbox) -> Reply {
+  while true {
+    match plane.input.recv() {
+      Some(MeshRosters(to)) => return to
+      Some(_) => ()
+      None => panic("plane stopped before roster request")
+    }
+  }
+  panic("missing roster request")
+}
+
+test "mesh_dir wakes on a hub change and requests a roster for an unknown workspace" (w : World) {
+  station_sys::set_world(w)
+  let data = mh_mk_dir("mesh-dir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  db.close()
+  scope(w, fn(s : Scope) -> Unit {
+    let p = stream_test_plane(data, "", false)
+    let h = MeshDirHandle::start(w, s, data, seed_hex(md_seed(1)), p.inbox)
+    let first = md_next_roster(p.inbox)
+    // Finish the initial request before the tool answers. Only hub_changed can ask again.
+    let r = PeerReply::{ token: first.token, result: Ok(PeerAnswer::of(base_codec::json_null(), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+    debug_assert(h.inbox.input.send(Heard(r)), "answer initial request")
+    debug_assert(p.inbox.mesh_tool("list", MD_WS, "", "", "") is Err("mesh workspace is not ready"), "workspace unknown")
+    p.hub_notify_dir(MD_WS)
+    let next = md_next_roster(p.inbox)
+    debug_assert(next.token != first.token, "hub change requested a fresh roster")
+    h.stop()
+  })
+  mh_rm_dir(data)
+}
+
+fn md_rosters_with_gen(ids : Array[String], endpoint_gen : Int64) -> base_codec::Json {
+  let nodes : Array[base_codec::Json] = []
+  for id in ids { nodes.push(base_codec::json_str(id)) }
+  base_codec::json_obj([
+    ("station", base_codec::json_str(ids[0])),
+    ("current", base_codec::json_bool(true)),
+    ("endpointGen", base_codec::json_int64(endpoint_gen)),
+    ("scopes", base_codec::json_arr([base_codec::json_obj([
+      ("workspace", base_codec::json_str(MD_WS)), ("scope", base_codec::json_str(workspace_scope(MD_ORIGIN, MD_WS))),
+      ("nodes", base_codec::json_arr(nodes)), ("relayUrls", base_codec::json_arr([])), ("off", base_codec::json_arr([])),
+      ("globals", base_codec::json_arr([])), ("endpoint", base_codec::json_obj([("id", base_codec::json_str(ids[0]))])),
+    ])])),
+  ])
+}
+
+test "mesh_dir reconfigures unchanged scopes immediately when endpointGen advances after a front reconnect" (w : World) {
+  station_sys::set_world(w)
+  let a = md_station(81, "ep-gen-reconfig")
+  let b_id = md_id(md_seed(82))
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let desc = md_descriptor(a.seed, sid, 1001L)
+
+  // 1) Initial bind (endpointGen = 1) configures the scope and marks it ready.
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 1L)
+  debug_assert(a.dir.apply_rosters().is_ok(), "apply gen=1")
+  let mut ops1 = 0
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(op, _, reply))) => {
+        debug_assert(op == "iroh.meshConfigure", "gen=1 configure op")
+        ops1 += 1
+        reply.tell(Ok(PeerAnswer::of(desc, None)))
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(ops1 == 1, "initial bind issues one meshConfigure")
+  match a.dir.answers.try_recv() {
+    Ok(Some(r)) => match a.dir.asks.get(r.token) {
+      Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, 10L) }
+      None => debug_assert(false, "missing gen=1 ask")
+    }
+    _ => debug_assert(false, "missing gen=1 reply")
+  }
+  debug_assert(a.dir.applied.contains(sid), "scope marked applied on gen=1")
+  while a.plane.input.try_recv() is Ok(Some(_)) {}
+
+  // 2) Same endpointGen with unchanged roster does not re-issue meshConfigure.
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 1L)
+  debug_assert(a.dir.apply_rosters().is_ok(), "re-apply same gen=1")
+  let mut ops_same = 0
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(_, _, _))) => ops_same += 1
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(ops_same == 0, "unchanged roster on same endpointGen must not re-configure")
+
+  // 3) Front restarts and rebinds (endpointGen = 2): clears applied/old_front/backoff and re-configures immediately.
+  a.dir.old_front = true
+  a.dir.roster_wait = 4000L
+  a.dir.roster_due = 5000L
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 2L)
+  debug_assert(a.dir.apply_rosters().is_ok(), "apply gen=2 after front reconnect")
+  debug_assert(!a.dir.old_front && a.dir.roster_wait == 0L && a.dir.roster_due == -1L, "new endpointGen resets old_front and backoff")
+  let mut ops2 = 0
+  let mut saw_unready = false
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(op, _, reply))) => {
+        debug_assert(op == "iroh.meshConfigure", "gen=2 re-issues meshConfigure")
+        ops2 += 1
+        reply.tell(Ok(PeerAnswer::of(desc, None)))
+      }
+      Ok(Some(LeafScopeUpdate(ws, Some(raw)))) => {
+        if ws == MD_WS && raw.contains("\"ready\":false") { saw_unready = true }
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(ops2 == 1, "reconnected front immediately re-issues meshConfigure")
+  debug_assert(saw_unready, "leaf snapshot pushed ready=false while reconfiguring")
+  match a.dir.answers.try_recv() {
+    Ok(Some(r)) => match a.dir.asks.get(r.token) {
+      Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, 20L) }
+      None => debug_assert(false, "missing gen=2 ask")
+    }
+    _ => debug_assert(false, "missing gen=2 reply")
+  }
+  debug_assert(a.dir.applied.contains(sid), "scope re-applied on gen=2")
+  a.dir.db.close()
+}
+
+test "mesh_dir ignores stale Configure and Remove replies from a dead endpointGen and reconciles immediately" (w : World) {
+  station_sys::set_world(w)
+  let a = md_station(83, "ep-gen-stale")
+  let b_id = md_id(md_seed(84))
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+
+  // Start Configure on endpointGen = 1 and leave it in flight.
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 1L)
+  debug_assert(a.dir.apply_rosters().is_ok(), "apply gen=1")
+  debug_assert(a.dir.configuring, "gen=1 configure in flight")
+  let mut gen1_reply : Option[Reply] = None
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(op, _, reply))) => {
+        debug_assert(op == "iroh.meshConfigure", "gen=1 configure")
+        gen1_reply = Some(reply)
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+
+  // Front reconnects (endpointGen = 2) before gen=1's failure is processed.
+  a.dir.last_rosters = md_rosters_with_gen([a.dir.id, b_id], 2L)
+  debug_assert(a.dir.apply_rosters().is_ok(), "apply gen=2 while gen=1 in flight")
+  debug_assert(a.dir.endpoint_gen == 2L && a.dir.reconcile_again, "endpoint_gen updated and reconcile queued")
+  while a.plane.input.try_recv() is Ok(Some(_)) {}
+
+  // Stale gen=1 error arrives: must not trigger backoff and must immediately issue gen=2 configure.
+  match gen1_reply { Some(r) => r.tell(Err("mesh front link lost")); None => debug_assert(false, "gen1 reply") }
+  match a.dir.answers.try_recv() {
+    Ok(Some(r)) => match a.dir.asks.get(r.token) {
+      Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, 100L) }
+      None => debug_assert(false, "missing gen=1 ask")
+    }
+    _ => debug_assert(false, "missing gen=1 answer")
+  }
+  debug_assert(a.dir.roster_due == -1L && a.dir.roster_wait == 0L, "stale failure must not enter backoff")
+  debug_assert(!a.dir.applied.contains(sid), "stale reply must not mark applied")
+  let mut gen2_ops = 0
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(op, _, _))) => {
+        debug_assert(op == "iroh.meshConfigure", "gen=2 configure issued immediately")
+        gen2_ops += 1
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(gen2_ops == 1, "gen=2 configure issued once stale gen=1 reply settled")
+
+  // Stale Remove from gen=2 failing after endpointGen advances to 3 is also ignored without backoff.
+  a.dir.configuring = true
+  a.dir.endpoint_gen = 3L
+  a.dir.heard(Remove("old-scope", 2L), PeerReply::{ token: 0L, result: Err("mesh front link lost"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }, 200L)
+  debug_assert(a.dir.roster_due == -1L && a.dir.roster_wait == 0L, "stale Remove failure must not enter backoff")
+  a.dir.db.close()
+}
+
+test "mesh plane: detach_transport and bind_anew reset ready leaf scopes and rebind bumps endpointGen" (w : World) {
+  station_sys::set_world(w)
+  let p = wr_plane(wr_cloud(""))
+  let peer_id = md_id(md_seed(91))
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  p.net.endpoint = 5L
+  p.members.leaves.available = true
+  p.members.leaves.scopes.set(MD_WS, LeafScopeSnapshot::{
+    sid, peers: [], relay_urls: [], global_relays: base_codec::json_arr([]), stations: [p.client.key.id, peer_id], ready: true,
+  })
+  p.members.leaves.leases.set(77L, [LeafLease::{ scope_id: sid, attachment_id: base_codec::json_str("att-1") }])
+  debug_assert(p.mesh_scope_for(MD_WS, peer_id) == Some(sid), "ready scope returned before detach")
+
+  // Detach clears ready flag and stale leases so outbound dials never send an unconfigured mesh_scope.
+  debug_assert(p.detach_transport(5L), "detach_transport returns true")
+  debug_assert(p.mesh_scope_for(MD_WS, peer_id).is_none(), "detach clears ready scope for outbound dials")
+  debug_assert(p.members.leaves.leases.is_empty(), "detach clears stale leaf leases")
+
+  // First bind succeeds -> endpoint_gen advances to 1 and appears in mesh_rosters.
+  p.net.binding = -10L
+  let bound1 = host_shim::ShellDone::{ id: -10L, error: "", json: "{\"id\":0,\"sockets\":[]}", bytes: None }
+  debug_assert(p.peer_completed(bound1, 1000L, 100L), "first bind handled")
+  debug_assert(p.net.endpoint_gen == 1L, "first bind bumps endpoint_gen to 1")
+  debug_assert(station_common::json_int64_field(p.mesh_rosters(100L), "endpointGen") == Some(1L), "mesh_rosters exports endpointGen=1")
+
+  // Re-mark ready, then bind_anew clears ready and second bind bumps endpoint_gen to 2.
+  p.members.leaves.scopes.set(MD_WS, LeafScopeSnapshot::{
+    sid, peers: [], relay_urls: [], global_relays: base_codec::json_arr([]), stations: [p.client.key.id, peer_id], ready: true,
+  })
+  debug_assert(p.mesh_scope_for(MD_WS, peer_id) == Some(sid), "ready scope active again")
+  p.bind_anew(101L)
+  debug_assert(p.mesh_scope_for(MD_WS, peer_id).is_none(), "bind_anew clears ready scope")
+  p.net.binding = -11L
+  let bound2 = host_shim::ShellDone::{ id: -11L, error: "", json: "{\"id\":0,\"sockets\":[]}", bytes: None }
+  debug_assert(p.peer_completed(bound2, 2000L, 102L), "second bind handled")
+  debug_assert(p.net.endpoint_gen == 2L, "second bind bumps endpoint_gen to 2")
+  debug_assert(station_common::json_int64_field(p.mesh_rosters(102L), "endpointGen") == Some(2L), "mesh_rosters exports endpointGen=2")
 }

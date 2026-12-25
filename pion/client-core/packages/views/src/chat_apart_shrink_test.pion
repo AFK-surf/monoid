@@ -1,0 +1,169 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn apart_puts(line : Ptr) -> Int = "puts"
+
+test "apart additions preserve the cold window and use covering lookups" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "apart-window")
+  pic_exec(db, "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<1200) " +
+    "INSERT INTO chat(station,thread,session,id,archived,ord,last_active,mine,json) SELECT 's'||(i%4),i,'a'||i,'c'||i,0,i,2000-i,i%7=0,'{}' FROM r")
+  pic_exec(db, store::sql_ensure_chat_window_indexes())
+  let at = sh.ran.length()
+  let _ = cab_ok(store::chat_ids_for_apart(db, [], []))
+  wd_check(sh.ran.length() == at, "empty lookup")
+  let ids = cab_ok(store::chat_ids_for_apart(db, [("s1",1)], [("s1","a1")]))
+  wd_check(ids == [("s1","c1")], "deduplicated lookup")
+  let plan = pic_plan(db, sh.ran[at], [base_codec::json_str("[]"), base_codec::json_str("[]")])
+  for index in ["chat_thread", "chat_session"] {
+    wd_check(plan.contains("SEARCH chat USING COVERING INDEX " + index) && !plan.contains("SCAN chat"), plan)
+  }
+  let f = store::chat_list_filter_none()
+  for sparse in [false,true] {
+    if sparse { pic_exec(db, "UPDATE chat SET mine=(thread>400 AND thread%7=0)") }
+    for mine in [false,true] {
+      for scenario in ["first","middle","tail","outside","nonmine","short","empty","rename","pin","rollback","many","grouped","paged","unread","tag"] {
+        let warm = store::ChatWindowQuery::{ stations: ["s0","s1","s2","s3"], mine, hidden: 0, watching: false,
+          apart_threads: if scenario == "rollback" { ["s1\u{1}1"] } else { [] }, apart_sessions: [], limit: if scenario == "short" { 1300 } else if scenario == "empty" { 1 } else { 20 } }
+        if scenario == "nonmine" && !mine { continue }
+        let rank = if scenario == "middle" { 10 } else if scenario == "tail" { 20 } else if scenario == "outside" { 75 } else { 1 }
+        let n = if mine && scenario != "nonmine" { (if sparse { 399 } else { 0 }) + rank*7 } else { rank }
+        let station = if scenario == "rollback" { "s1" } else { "s" + (n%4).to_string() }
+        let key = station + "\u{1}" + n.to_string()
+        let added = if scenario == "rollback" || scenario == "rename" || scenario == "pin" { [] } else { [key] }
+        if scenario == "many" { for i in 30..<39 { added.push("s0\u{1}" + i.to_string()) } }
+        let next = store::ChatWindowQuery::{ ..warm, apart_threads: added }
+        let filter = store::ChatListFilter::{ ..f, unread: scenario == "unread", tag: if scenario == "tag" { Some("t") } else { None } }
+        for optimized in [false,true] {
+          let memo = RowsMemo::new()
+          let list = memo.list_for("list")
+          list.begin(warm, filter, None, gen=1L, tag_gen=1L, held=true)
+          let total = cab_ok(list.count(db, warm, filter))
+          let _ = cab_ok(list.window_rows(db, warm, filter, total, None))
+          let from = sh.ran.length()
+          let start = store::md_now_us()
+          if optimized { memo.invalidate_overlay(station) } else { memo.invalidate_station(station) }
+          let prefix = if optimized {
+            list.begin_with_apart_shrink(db,next,filter,None,gen=1L,tag_gen=1L,held=true,flat=scenario != "grouped" && scenario != "paged")
+          } else { list.begin(next,filter,None,gen=1L,tag_gen=1L,held=true); None }
+          let count = cab_ok(list.count(db, next, filter))
+          let before_window = sh.ran.length()
+          let rows = cab_ok(list.window_rows(db, next, filter, count, prefix))
+          let us = store::md_now_us() - start
+          let end = sh.ran.length()
+          let mut steps = 0L
+          for i in from..<end { steps += sh.ran_steps[i] }
+          let line = (if sparse { "sparse " } else { "dense " }) + scenario + " mine=" + mine.to_string() + " optimized=" + optimized.to_string() + " sql=" + (end-from).to_string() + " steps=" + steps.to_string() + " us=" + us.to_string() + "\u{0}"
+          let _ = apart_puts(str_data_ptr(line))
+          if optimized {
+            match scenario {
+              "first" | "middle" | "tail" => wd_check(prefix.is_some() && (wd_keyset(sh, before_window) == 1 || (end - before_window == 1 && sh.ran[before_window].contains("json_extract(j.value, '$[1]')") && sh.ran[before_window].contains("chat_visible"))), "tail seek " + scenario)
+              "outside" | "short" | "rename" | "pin" | "nonmine" => wd_check(end == before_window, "held window " + scenario)
+              _ => wd_check(prefix.is_none(), "full read " + scenario)
+            }
+          }
+          let cold = cab_ok(store::query_chat_window_filtered(db,next,filter))
+          wd_check(rows.length() == cold.length(), "cold row count " + scenario)
+          for i in 0..<rows.length() { wd_check(rows[i].station == cold[i].station && rows[i].id == cold[i].id && rows[i].archived == cold[i].archived && rows[i].pinned_at == cold[i].pinned_at && rows[i].ord == cold[i].ord && rows[i].last_active == cold[i].last_active, "cold order " + scenario) }
+        }
+      }
+    }
+  }
+  sh.dispose()
+}
+
+test "rename and pin on the same exclusion update the rendered row and keep the window" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "apart-body")
+  let memo = RowsMemo::new()
+  let marks = ViewerMarks::new("lin@example.com")
+  let stations = [make_station("w/s", "s", "Station")]
+  let read = fn(cache : RowsMemo) { cab_ok(project_chats(db, "w", stations, 100L, cache, marks, lang="en")) }
+  pic_exec(db, "INSERT INTO chat(station,id,thread,session,archived,ord,last_active,json) VALUES('w/s','c',1,'s',0,1,100,'{\"id\":\"c\",\"thread\":1,\"title\":\"Initial\",\"session\":\"s\"}')")
+  pic_exec(db, "INSERT INTO changing(station,id,json) VALUES('w/s',1,'{\"kind\":\"chat.rename\",\"thread\":1,\"title\":\"Before\"}')")
+  let before = read(memo)
+  wd_check(base_codec::json_stringify(before).contains("Before"), "initial rename")
+  for patch in ["{\"kind\":\"chat.rename\",\"thread\":1,\"title\":\"After\"}", "{\"kind\":\"chat.pin\",\"thread\":1,\"pinned\":true}"] {
+    pic_run(db, "UPDATE changing SET json=? WHERE station='w/s' AND id=1", [base_codec::json_str(patch)])
+    memo.invalidate_overlay("w/s")
+    let list = memo.list_for(memo.list_keys[0])
+    let window = match list.window { Some(v) => v; None => panic("lost window") }
+    let at = sh.ran.length()
+    let value = read(memo)
+    wd_check(list.window is Some(v) && physical_equal(window,v) && list.counts.contains("w/s"), "window and counts held")
+    wd_check(pic_ran(sh,at,"chat_recent WHERE") == 0 && pic_ran(sh,at,"FROM chat_counts") == 0, "no window or count query")
+    wd_check(!base_codec::json_eq(before,value) && base_codec::json_eq(value,read(RowsMemo::new())), "updated body matches cold read")
+  }
+  sh.dispose()
+}
+
+// The mine index skips all non-mine rows. To exercise a long index walk,
+// interleave the selected stations with seven times as many out-of-scope rows.
+test "a thin workspace avoids a second long global prefix when an unseen chat is archived" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "apart-global")
+  pic_exec(db, "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<12000) " +
+    "INSERT INTO chat(station,thread,id,archived,ord,last_active,mine,json) SELECT CASE WHEN i%8=0 THEN 'w'||((i/8)%4) ELSE 'other' END,i,'c'||i,0,i,13000-i,i>400 AND i%10=0,'{}' FROM r")
+  let f = store::chat_list_filter_none()
+  for mine in [false,true] {
+    let q = store::ChatWindowQuery::{ stations:["w0","w1","w2","w3"],mine,hidden:0,watching:false,apart_threads:[],apart_sessions:[],limit:100 }
+    let next = store::ChatWindowQuery::{ ..q,apart_threads:["w0\u{1}12000"] }
+    for optimized in [false,true] {
+      let memo = RowsMemo::new()
+      let list = memo.list_for("thin")
+      list.begin(q,f,None,gen=1L,held=true)
+      let count = cab_ok(list.count(db,q,f))
+      let _ = cab_ok(list.window_rows(db,q,f,count,None))
+      let before = sh.ran.length()
+      let started = store::md_now_us()
+      if optimized { memo.invalidate_overlay("w0") } else { memo.invalidate_station("w0") }
+      let prefix = if optimized { list.begin_with_apart_shrink(db,next,f,None,gen=1L,tag_gen= -1L,held=true,flat=true) } else { list.begin(next,f,None,gen=1L,held=true); None }
+      let total = cab_ok(list.count(db,next,f))
+      let at = sh.ran.length()
+      let rows = cab_ok(list.window_rows(db,next,f,total,prefix))
+      let us = store::md_now_us() - started
+      let end = sh.ran.length()
+      let mut steps = 0L
+      for i in before..<end { steps += sh.ran_steps[i] }
+      wd_check(rows.length() == 100 && (if optimized { end == at } else { pic_ran(sh,at,"ORDER BY pinned_at DESC, last_active DESC LIMIT ?2)") == 1 }), "long global prefix")
+      let cold = cab_ok(store::query_chat_window_filtered(db,next,f))
+      for i in 0..<100 { wd_check(rows[i].id == cold[i].id && rows[i].station == cold[i].station, "thin window") }
+      let line = "thin outside mine=" + mine.to_string() + " optimized=" + optimized.to_string() + " sql=" + (end-before).to_string() + " steps=" + steps.to_string() + " us=" + us.to_string() + "\u{0}"
+      let _ = apart_puts(str_data_ptr(line))
+    }
+  }
+  sh.dispose()
+}
+
+test "thread exclusions skip the lookup while the session index is deferred" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "deferred-apart-index")
+  pic_exec(db, "INSERT INTO chat(station,id,thread,archived,ord,last_active,json) VALUES('s','a',1,0,1,3,'{}'),('s','b',2,0,2,2,'{}'),('s','c',3,0,3,1,'{}')")
+  let memo = RowsMemo::new()
+  let list = memo.list_for("list")
+  let filter = store::chat_list_filter_none()
+  let q = store::ChatWindowQuery::{ stations: ["s"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 2 }
+  list.begin(q, filter, None, gen=1L, held=true)
+  let total = cab_ok(list.count(db, q, filter))
+  let warm = cab_ok(list.window_rows(db, q, filter, total, None))
+  wd_check(warm.length() == 2 && warm[0].id == "a", "full window includes excluded thread")
+  db.indexes_later.set("chat_session", true)
+  memo.invalidate_overlay("s")
+  let next = store::ChatWindowQuery::{ ..q, apart_threads: ["s\u{1}1"] }
+  let at = sh.ran.length()
+  let prefix = list.begin_with_apart_shrink(db, next, filter, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  wd_check(prefix.is_none() && list.window.is_none() && sh.ran.length() == at, "deferred index prevents the lookup")
+  let count = cab_ok(list.count(db, next, filter))
+  let rows = cab_ok(list.window_rows(db, next, filter, count, prefix))
+  let cold = cab_ok(store::query_chat_window_filtered(db, next, filter))
+  wd_check(rows.length() == 2 && rows.length() == cold.length(), "cold row count")
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let c = cold[i]
+    wd_check(r.id == c.id && r.station == c.station && r.archived == c.archived && r.ord == c.ord && r.pinned_at == c.pinned_at && r.last_active == c.last_active, "cold row order and values")
+  }
+  db.indexes_later.remove("chat_session")
+  sh.dispose()
+}

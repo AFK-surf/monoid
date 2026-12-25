@@ -67,6 +67,19 @@ pub let VAULT_STORE_SCHEMA : String =
 ") WITHOUT ROWID;\n" +
 "CREATE INDEX IF NOT EXISTS vaults_workspace_active ON vaults (ws, id DESC)\n" +
 "  WHERE json_valid(body) AND json_extract(body, '$.scope') = 'workspace' AND json_type(body, '$.deleted') IS NOT 'true';\n" +
+"CREATE TABLE IF NOT EXISTS vault_resets (\n" +
+"  ws TEXT NOT NULL,\n" +
+"  sub TEXT NOT NULL,\n" +
+"  gen INTEGER NOT NULL,\n" +
+"  hash TEXT NOT NULL,\n" +
+"  prev TEXT NOT NULL,\n" +
+"  from_root TEXT NOT NULL,\n" +
+"  to_root TEXT NOT NULL,\n" +
+"  device TEXT NOT NULL,\n" +
+"  at INTEGER NOT NULL,\n" +
+"  body TEXT NOT NULL,\n" +
+"  PRIMARY KEY (ws, sub, gen, hash)\n" +
+") WITHOUT ROWID;\n" +
 "CREATE TABLE IF NOT EXISTS vault_ask_signers (\n" +
 "  ws TEXT NOT NULL,\n" +
 "  vault TEXT NOT NULL,\n" +
@@ -426,202 +439,6 @@ fn has_invalid_vault_members_db(db : VaultDbPort, ws : String) -> Result[Bool, s
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
-  }
-}
-
-/// Backfill up to `limit` vaults for `ws` into `vault_member_lookup` and its v2/v3/v4 audit tables
-/// (1:1 with `backfillVaultMembers` in `station/src/vault/member-index.ts:167`).
-/// Returns `Ok(true)` once backfill and all audits are complete.
-pub fn VaultStore::backfill_vault_members(
-  self : VaultStore,
-  ws : String,
-  limit : Int = 32,
-) -> Result[Bool, String] {
-  let db = self.db
-  let mut all_done = false
-  let tx_res = (db.tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
-    let ws_j = base_codec::json_str(ws)
-    for sql in [
-      "INSERT OR IGNORE INTO vault_member_backfill (ws, after_id, done) VALUES (?, NULL, 0)",
-      "INSERT OR IGNORE INTO vault_member_audit_v2 (ws, after_id, done) VALUES (?, NULL, 0)",
-      "INSERT OR IGNORE INTO vault_member_type_audit_v3 (ws, after_id, done) VALUES (?, NULL, 0)",
-      "INSERT OR IGNORE INTO vault_member_nul_audit_v4 (ws, after_id, done) VALUES (?, NULL, 0)",
-    ] {
-      match (txdb.run)(sql, [ws_j]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    let read_cursor = fn(tbl : String) -> Result[(Option[String], Bool), sql_db::SqlError] {
-      match (txdb.first)("SELECT after_id, done FROM " + tbl + " WHERE ws = ?", [ws_j]) {
-        Ok(Some(row)) => Ok((row_str(row, "after_id"), row_i64(row, "done") != 0L))
-        Ok(None) => Ok((None, false))
-        Err(e) => Err(e)
-      }
-    }
-    let (st_after, st_done) = match read_cursor("vault_member_backfill") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let (au_after, au_done) = match read_cursor("vault_member_audit_v2") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let (ty_after, ty_done) = match read_cursor("vault_member_type_audit_v3") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let (nu_after, nu_done) = match read_cursor("vault_member_nul_audit_v4") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    if st_done && au_done && ty_done && nu_done {
-      all_done = true
-      return Ok(())
-    }
-    let opt_eq = fn(a : Option[String], b : Option[String]) -> Bool {
-      match (a, b) {
-        (None, None) => true
-        (Some(x), Some(y)) => x == y
-        _ => false
-      }
-    }
-    let audit_batch = !au_done && (st_done || opt_eq(st_after, au_after))
-    let after = if !st_done { st_after } else if !au_done { au_after } else if !ty_done { ty_after } else { nu_after }
-    let type_batch = !ty_done && opt_eq(ty_after, after)
-    let nul_batch = !nu_done && opt_eq(nu_after, after)
-    let rows = match after {
-      None => match (txdb.all)("SELECT id FROM vaults WHERE ws = ? ORDER BY id LIMIT ?", [ws_j, base_codec::json_int(limit)]) {
-        Ok(rs) => rs
-        Err(e) => return Err(e)
-      }
-      Some(aid) => match (txdb.all)("SELECT id FROM vaults WHERE ws = ? AND id > ? ORDER BY id LIMIT ?", [ws_j, base_codec::json_str(aid), base_codec::json_int(limit)]) {
-        Ok(rs) => rs
-        Err(e) => return Err(e)
-      }
-    }
-    let ids : Array[String] = []
-    for i in 0..<rows.length() {
-      match row_str(rows[i], "id") {
-        Some(id) => ids.push(id)
-        None => ()
-      }
-    }
-    let done = ids.length() < limit
-    let last_id : Option[String] = if ids.length() > 0 { Some(ids[ids.length() - 1]) } else { None }
-    let next_cursor_j = fn(fallback : Option[String]) -> base_codec::Json {
-      match last_id {
-        Some(id) => base_codec::json_str(id)
-        None => match fallback {
-          Some(fb) => base_codec::json_str(fb)
-          None => base_codec::Json::Null
-        }
-      }
-    }
-    let done_j = base_codec::json_int(if done { 1 } else { 0 })
-    if !st_done {
-      for i in 0..<ids.length() {
-        let id_j = base_codec::json_str(ids[i])
-        match (txdb.run)(
-          "INSERT OR IGNORE INTO vault_member_invalid SELECT v.ws, v.id FROM vaults v WHERE v.ws = ? AND v.id = ? AND (CASE WHEN json_valid(v.body) THEN CASE WHEN json_type(v.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 0",
-          [ws_j, id_j],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        match (txdb.run)(
-          "INSERT OR IGNORE INTO vault_member_lookup SELECT v.ws, m.value, v.id FROM vaults v JOIN json_each(CASE WHEN (CASE WHEN json_valid(v.body) THEN CASE WHEN json_type(v.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 1 THEN v.body ELSE '{\"members\":[]}' END, '$.members') m WHERE v.ws = ? AND v.id = ? AND m.type = 'text'",
-          [ws_j, id_j],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-      match (txdb.run)("UPDATE vault_member_backfill SET after_id = ?, done = ? WHERE ws = ?", [next_cursor_j(st_after), done_j, ws_j]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    if audit_batch {
-      for i in 0..<ids.length() {
-        let id_j = base_codec::json_str(ids[i])
-        match (txdb.run)("DELETE FROM vault_member_duplicates_v2 WHERE ws = ? AND vault = ?", [ws_j, id_j]) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        match (txdb.run)(
-          "INSERT OR IGNORE INTO vault_member_duplicates_v2 SELECT v.ws, v.id FROM vaults v WHERE v.ws = ? AND v.id = ? AND (CASE WHEN json_valid(v.body) THEN EXISTS (SELECT 1 FROM json_each(v.body) WHERE key = 'members' LIMIT 1 OFFSET 1) ELSE 0 END) = 1",
-          [ws_j, id_j],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-      match (txdb.run)("UPDATE vault_member_audit_v2 SET after_id = ?, done = ? WHERE ws = ?", [next_cursor_j(au_after), done_j, ws_j]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    if type_batch {
-      for i in 0..<ids.length() {
-        let id_j = base_codec::json_str(ids[i])
-        if st_done {
-          match (txdb.run)(
-            "INSERT OR IGNORE INTO vault_member_lookup SELECT v.ws, m.value, v.id FROM vaults v JOIN json_each(CASE WHEN (CASE WHEN json_valid(v.body) THEN CASE WHEN json_type(v.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 1 THEN v.body ELSE '{\"members\":[]}' END, '$.members') m WHERE v.ws = ? AND v.id = ? AND m.type = 'text'",
-            [ws_j, id_j],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-        }
-        match (txdb.run)(
-          "DELETE FROM vault_member_invalid WHERE ws = ? AND vault = ? AND EXISTS (SELECT 1 FROM vaults v WHERE v.ws = ? AND v.id = ? AND (CASE WHEN json_valid(v.body) THEN CASE WHEN json_type(v.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 1)",
-          [ws_j, id_j, ws_j, id_j],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        if st_done {
-          match (txdb.run)(
-            "INSERT OR IGNORE INTO vault_member_invalid SELECT v.ws, v.id FROM vaults v WHERE v.ws = ? AND v.id = ? AND (CASE WHEN json_valid(v.body) THEN CASE WHEN json_type(v.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 0",
-            [ws_j, id_j],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-        }
-      }
-      match (txdb.run)("UPDATE vault_member_type_audit_v3 SET after_id = ?, done = ? WHERE ws = ?", [next_cursor_j(ty_after), done_j, ws_j]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    if nul_batch {
-      for i in 0..<ids.length() {
-        let id_j = base_codec::json_str(ids[i])
-        match (txdb.run)("DELETE FROM vault_member_nul_v4 WHERE ws = ? AND vault = ?", [ws_j, id_j]) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        match (txdb.run)(
-          "INSERT OR IGNORE INTO vault_member_nul_v4 SELECT v.ws, v.id FROM vaults v WHERE v.ws = ? AND v.id = ? AND (CASE WHEN instr(v.body, '\\u0000') > 0 AND json_valid(v.body) THEN EXISTS (SELECT 1 FROM json_each(v.body) WHERE instr(key, char(0)) > 0 AND substr(key, 1, instr(key, char(0)) - 1) = 'members') ELSE 0 END) = 1",
-          [ws_j, id_j],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-      match (txdb.run)("UPDATE vault_member_nul_audit_v4 SET after_id = ?, done = ? WHERE ws = ?", [next_cursor_j(nu_after), done_j, ws_j]) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    all_done = (st_done || done) && (au_done || (audit_batch && done)) && (ty_done || (type_batch && done)) && (nu_done || (nul_batch && done))
-    Ok(())
-  })
-  match tx_res {
-    Ok(_) => Ok(all_done)
-    Err(e) => Err(e.message)
   }
 }
 
@@ -1308,31 +1125,6 @@ pub fn VaultStore::put_ask_if(
     Ok(())
   }) {
     Ok(_) => Ok(saved)
-    Err(e) => Err(e.message)
-  }
-}
-
-pub fn VaultStore::prune_asks_for_devices(
-  self : VaultStore,
-  ws : String,
-  vault : String,
-  devices : Array[String],
-) -> Result[Unit, String] {
-  if devices.length() == 0 {
-    return Ok(())
-  }
-  let db = self.db
-  match (db.tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<devices.length() {
-      let p = [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(devices[i])]
-      match (txdb.run)("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ? AND device = ?", p) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    Ok(())
-  }) {
-    Ok(_) => Ok(())
     Err(e) => Err(e.message)
   }
 }
@@ -2047,6 +1839,60 @@ pub fn VaultStore::join_dismisses_for_vaults(
     next_cursor = last_visited
   }
   Ok(DismissesPage::{ dismisses: out, next_cursor: next_cursor })
+}
+
+/// One row of the append-only `vault_resets` table.
+pub struct VaultResetRow {
+  pub ws : String
+  pub sub : String
+  pub gen : Int64
+  pub hash : String
+  pub prev : String
+  pub from_root : String
+  pub to_root : String
+  pub device : String
+  pub at : Int64
+  pub body : String
+}
+
+/// Read append-only `vault_resets` rows for `ws` (optionally scoped to `sub`), ordered by `sub, gen ASC, hash ASC`.
+pub fn VaultStore::resets(
+  self : VaultStore,
+  ws : String,
+  sub : Option[String] = None,
+) -> Result[Array[VaultResetRow], String] {
+  let db = self.db
+  let rows = match sub {
+    Some(s) => (db.all)(
+      "SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws = ? AND sub = ? ORDER BY gen ASC, hash ASC",
+      [base_codec::json_str(ws), base_codec::json_str(s)],
+    )
+    None => (db.all)(
+      "SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws = ? ORDER BY sub ASC, gen ASC, hash ASC",
+      [base_codec::json_str(ws)],
+    )
+  }
+  match rows {
+    Ok(rs) => {
+      let out : Array[VaultResetRow] = []
+      for r in rs {
+        out.push(VaultResetRow::{
+          ws: row_str(r, "ws").unwrap_or(""),
+          sub: row_str(r, "sub").unwrap_or(""),
+          gen: row_i64(r, "gen"),
+          hash: row_str(r, "hash").unwrap_or(""),
+          prev: row_str(r, "prev").unwrap_or(""),
+          from_root: row_str(r, "from_root").unwrap_or(""),
+          to_root: row_str(r, "to_root").unwrap_or(""),
+          device: row_str(r, "device").unwrap_or(""),
+          at: row_i64(r, "at"),
+          body: row_str(r, "body").unwrap_or(""),
+        })
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e.message)
+  }
 }
 
 /// Direct O(1) PK lookup of `sub`'s own active join state on each discoverable workspace vault.

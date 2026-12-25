@@ -14,6 +14,8 @@ pub struct ViewerMarks {
   pub hidden : Map[String, Bool]
   /// `"<station>:<thread>"` -> true
   pub muted : Map[String, Bool]
+  /// `"<station>:<thread>"` -> highest message seq that @-mentioned the viewer (monotonic watermark)
+  pub mentioned : Map[String, Int]
   /// `"<station>:<thread>:<seq>"` -> true
   pub dismissed : Map[String, Bool]
   /// `"<station>:<thread>"` -> viewer was quoted / mentioned
@@ -36,6 +38,7 @@ pub fn ViewerMarks::new(me : String) -> ViewerMarks {
     kept: Map::new(),
     hidden: Map::new(),
     muted: Map::new(),
+    mentioned: Map::new(),
     dismissed: Map::new(),
     quoted_threads: Map::new(),
     members: [],
@@ -64,11 +67,73 @@ pub fn ViewerMarks::with_station_slack_users(self : ViewerMarks, parts : Array[(
   ViewerMarks::{ ..self, slack_by_station }
 }
 
+/// The viewer's linked Slack/Feishu user IDs for `station`, falling back to `selves` when the station's overview
+/// has not supplied `slackUsers` yet.
+pub fn ViewerMarks::xshare_slack_users(self : ViewerMarks, station : String) -> Array[String] {
+  match self.slack_by_station.get(station) {
+    Some(ids) => ids
+    None => self.selves
+  }
+}
+
+fn xshare_slack_bare_user(raw : String) -> Option[String] {
+  if !raw.starts_with("slack:") {
+    return None
+  }
+  let rest = raw.slice(6, raw.length())
+  match rest.index_of(":") {
+    idx if idx > 0 && idx < rest.length() - 1 => Some(rest.slice(idx + 1, rest.length()))
+    _ => None
+  }
+}
+
+/// Whether a chat's starter ID (`creator.id` or `thread.createdBy`) matches the viewer by email (case-insensitive)
+/// or by one of the station's linked Slack/Feishu identities. Checks starter ID only — never `creator.email` alone.
+pub fn is_xshare_starter_id(starter_id : String, me : String, slack_users : Array[String]) -> Bool {
+  if starter_id.length() == 0 {
+    return false
+  }
+  if me.length() > 0 && cv_ascii_lower(starter_id) == cv_ascii_lower(me) {
+    return true
+  }
+  if starter_id == "local" || starter_id == "system:auto" || starter_id.starts_with("plugin:") || starter_id.starts_with("channel:") {
+    return false
+  }
+  let bare = xshare_slack_bare_user(starter_id)
+  for i in 0..<slack_users.length() {
+    let su = slack_users[i]
+    if su.length() == 0 {
+      continue
+    }
+    if su == starter_id {
+      return true
+    }
+    match bare {
+      Some(u) if su == u => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Whether `creator` JSON identifies the viewer as the chat's starter for cross-workspace sharing.
+pub fn is_xshare_starter_person(creator : base_codec::Json, me : String, slack_users : Array[String]) -> Bool {
+  is_xshare_starter_id(j_str(creator, "id"), me, slack_users)
+}
+
 pub fn ViewerMarks::set_read(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
   let k = station + ":" + thread.to_string()
   match self.reads.get(k) {
     Some(prev) => if seq > prev { self.reads.set(k, seq) }
     None => self.reads.set(k, seq)
+  }
+}
+
+pub fn ViewerMarks::set_mentioned(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
+  let k = station + ":" + thread.to_string()
+  match self.mentioned.get(k) {
+    Some(prev) => if seq > prev { self.mentioned.set(k, seq) }
+    None => if seq > 0 { self.mentioned.set(k, seq) }
   }
 }
 
@@ -91,4 +156,29 @@ pub fn ViewerMarks::set_quoted(self : ViewerMarks, station : String, thread : In
 
 pub fn ViewerMarks::set_dismissed(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
   self.dismissed.set(station + ":" + thread.to_string() + ":" + seq.to_string(), true)
+}
+
+fn visible_mentioned_seq(raw : base_codec::Json, station : String, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> Option[Int64] {
+  let mut mentioned_seq = j_opt_int64(raw, "mentionedSeq").unwrap_or(0L)
+  let mut read_seq = j_opt_int64(raw, "readSeq").unwrap_or(0L)
+  match thread {
+    Some(th) => {
+      let tk = station + ":" + th.to_string()
+      match marks.mentioned.get(tk) {
+        Some(m) if m.to_int64() > mentioned_seq => mentioned_seq = m.to_int64()
+        _ => ()
+      }
+      match marks.reads.get(tk) {
+        Some(r) if r.to_int64() > read_seq => read_seq = r.to_int64()
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  if mentioned_seq <= 0L { return None }
+  let last_seq_m = match base_codec::json_get(raw, "last") {
+    Some(last_obj) => j_opt_int64(last_obj, "seq").unwrap_or(0L)
+    None => 0L
+  }
+  if read_seq >= mentioned_seq || (db_unread == Some(0) && last_seq_m >= mentioned_seq) { None } else { Some(mentioned_seq) }
 }

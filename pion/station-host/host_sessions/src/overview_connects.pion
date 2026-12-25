@@ -4,6 +4,7 @@ import "host_http"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_sys"
 
 // The local admin door's connect writes, and what the overview shows of a connect beyond its config
 // (api/routes/connects.ts `shown`).
@@ -22,6 +23,7 @@ fn admin_put_connect(
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   pending : Option[PendingOverviews] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> host_http::Reply {
   let patch = match base_codec::json_parse(body) {
     Ok(Obj(fs)) => base_codec::json_obj(fs)
@@ -51,6 +53,8 @@ fn admin_put_connect(
     Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     Ok(_) => ()
   }
+  // (a Telegram connect turned off ends its run now, not once the reload is taken)
+  if base_codec::json_get(patch, "enabled") is Some(Bool(false)) { host_connects::connect_run_cancel(data, connect_id) }
   // P2-1: synchronously clear 401/403 latch on disable or credential/workspace change (no 100 ms supervisor race).
   let clear_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
   || match base_codec::json_get(patch, "comma") {
@@ -87,8 +91,8 @@ fn admin_put_connect(
     }
     None => ()
   }
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
-  admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins)
+  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
+  admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
 }
 
 fn admin_delete_connect_begin(
@@ -118,6 +122,7 @@ fn admin_delete_connect_begin(
     Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
     Ok(_) => ()
   }
+  host_connects::connect_run_cancel(data, connect_id)
   for wc in prev_weixin {
     host_connects::cleanup_weixin_state(data, wc)
   }
@@ -135,12 +140,21 @@ fn admin_delete_connect_begin(
 // ── Presets on the station's own door (api/routes/presets.ts for the home workspace) ──
 
 fn find_preset_by_name_or_id(w : World, data : String, wanted : String, ws : Option[String] = None) -> Option[base_codec::Json] {
-  match presets_at(w,data,ws) { Ok(at) => preset_named(at,wanted); Err(_) => None }
+  match presets_at(w,data,ws) {
+    Ok(at) => match preset_named(at,wanted) { Some(p) => Some(preset_dirs_named(p,station_names_of(w,data))); None => None }
+    Err(_) => None
+  }
+}
+
+// A station's name as this one knows it from its rosters, else its id.
+fn station_names_of(w : World, data : String) -> (String) -> String {
+  let cloud = disk_json(w,data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  fn(station : String) -> String { local_device_station_name(cloud,station) }
 }
 
 fn admin_presets(w : World, data : String, events : MemberEvents, method : String, path : String, body : String) -> host_http::Reply {
   let at = match presets_at(w,data,None) { Ok(a) => a; Err(e) => return presets_error(503,e) }
-  let home_dir = env_get(w,"HOME").unwrap_or("")
+  let home_dir = station_sys::env_homedir()
   match presets_route(at,data,method,path,body,"","",false,clock_now_ms(w),home_dir) {
     Some((r,changed)) => { if changed { tell_presets(events) }; r }
     None => presets_error(404,"no route " + method + " " + path)
@@ -155,7 +169,13 @@ fn tell_presets(events : MemberEvents) -> Unit { events.tell("presets",base_code
 // What api/overview.ts says of every connect beside its kind's part (`createdBy`, a single-session connect's `session`)
 // and Slack's part says of a Slack one (slack/index.ts `slackShown`: its workspace's name, its bot's picture), where
 // the connect's own part said none.
-fn connect_shown_more(db : sql_db::Db, fs : Array[(String, base_codec::Json)], entry : base_codec::Json) -> Unit {
+// Returns `false` if the single-session `bindings` SQL query errored so callers avoid caching partial connect views.
+fn connect_shown_more(
+  db : sql_db::Db,
+  fs : Array[(String, base_codec::Json)],
+  entry : base_codec::Json,
+  batch~ : Option[OverviewBatch] = None,
+) -> Bool {
   let has = fn(k : String) -> Bool { base_codec::json_get(base_codec::json_obj(fs), k).is_some() }
   let kind = if field(entry, "kind") == "" { "slack" } else { field(entry, "kind") }
   let slack = prop(entry, "slack")
@@ -179,18 +199,57 @@ fn connect_shown_more(db : sql_db::Db, fs : Array[(String, base_codec::Json)], e
       }
       _ => ()
     }
+  } else if kind == "feishu" {
+    let feishu = prop(entry, "feishu")
+    let tenant = prop(feishu, "tenant")
+    let existing_team = {
+      let mut found = ""
+      for kv in fs { if kv.0 == "team" { match kv.1 { Str(s) if s.trim() != "" => found = s.trim(); _ => () } } }
+      found
+    }
+    let f_team = {
+      let t0 = field(tenant, "name").trim()
+      if t0 != "" { t0 } else { existing_team }
+    }
+    let f_img = field(feishu, "botImage").trim()
+    base_codec::json_obj_set(fs, "team", if f_team != "" { base_codec::json_str(f_team) } else { base_codec::json_null() })
+    base_codec::json_obj_set(fs, "botImage", if f_img != "" { base_codec::json_str(f_img) } else { base_codec::json_null() })
   } else {
     if !has("team") { base_codec::json_obj_set(fs, "team", base_codec::json_null()) }
     if !has("botImage") { base_codec::json_obj_set(fs, "botImage", base_codec::json_null()) }
   }
+  if kind == "comma" && !has("workerBind") {
+    match prop(entry, "workerBind") {
+      Obj(wfs) => base_codec::json_obj_set(fs, "workerBind", host_connects::normalize_shown_bind(base_codec::json_obj(wfs)))
+      _ => base_codec::json_obj_set(fs, "workerBind", base_codec::json_null())
+    }
+  }
   let by = prop(entry, "createdBy")
   base_codec::json_obj_set(fs, "createdBy", if field(by, "id") != "" { by } else { base_codec::json_null() })
   let single = field(entry, "mode") == "single-session"
+  let mut ok = true
   let bound = if !single { base_codec::json_null() } else {
-    match db.first("SELECT session_key FROM bindings WHERE connect = ?1", [base_codec::json_str(field(entry, "id"))]) {
-      Ok(Some(r)) => base_codec::json_str(text_column(r, "session_key"))
-      _ => base_codec::json_null()
+    let cid = field(entry, "id")
+    match match batch { Some(b) => b.connect_bindings.get(cid); None => None } {
+      Some(v) => v
+      None => match db.first("SELECT session_key FROM bindings WHERE connect = ?1", [base_codec::json_str(cid)]) {
+        Ok(Some(r)) => {
+          let v = base_codec::json_str(text_column(r, "session_key"))
+          match batch { Some(b) => b.connect_bindings.set(cid, v); None => () }
+          v
+        }
+        Ok(None) => {
+          let v = base_codec::json_null()
+          match batch { Some(b) => b.connect_bindings.set(cid, v); None => () }
+          v
+        }
+        Err(_) => {
+          ok = false
+          base_codec::json_null()
+        }
+      }
     }
   }
   base_codec::json_obj_set(fs, "session", bound)
+  ok
 }

@@ -39,8 +39,8 @@ fn dt_link_opened(db : sql_db::Db, parent : String, child : String, child_statio
   )
 }
 
-test "delete_tree: single delete unbinds surviving children (led=0, no row delete), collects remote_unbound, and readops ignores tombstones" {
-  let dir = lw_temp_dir("dt-unbind")
+test "delete_tree: single delete unbinds surviving children (led=0, no row delete), collects remote_unbound, and readops ignores tombstones" (w : World) {
+  let dir = lw_temp_dir(w, "dt-unbind")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   let jobs = abp_jobs(dir)
@@ -94,8 +94,8 @@ test "delete_tree: single delete unbinds surviving children (led=0, no row delet
   db.close()
 }
 
-test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle guard, led=0/NULL, subchats hop>0 mode, protected" {
-  let dir = lw_temp_dir("dt-preview")
+test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle guard, led=0/NULL, subchats hop>0 mode, protected" (w : World) {
+  let dir = lw_temp_dir(w, "dt-preview")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   let owner = wt_test_owner(dir)
@@ -132,8 +132,8 @@ test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle 
   dt_link_opened(db, "root", "tombstone-child", led=Some(1))
   dt_link_opened(db, "root", "other-ws-child", led=Some(1))
 
-  let home_viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let other_viewer = host_mesh::Viewer::{ sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let other_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
 
   let rep = subchats_route(db, owner, Some(home_viewer), "{\"keys\":[\"root\"]}")
   debug_assert(rep.status == 200, "preview 200: " + rep.body)
@@ -168,15 +168,15 @@ test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle 
   db.close()
 }
 
-test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot WaitPool + retiring startup cleanup, cloud_delete_queue" {
-  let dir = lw_temp_dir("dt-cascade")
+test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot WaitPool + retiring startup cleanup, cloud_delete_queue" (w : World) {
+  let dir = lw_temp_dir(w, "dt-cascade")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   let previous_routes = host_upkeep::cloud_delete_routes()
   host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{
     home: "ws-home",
     owner: "here",
-    destinations: "[[\"r\",\"physical\",\"here\"]]",
+    destinations: "[[\"r\",\"physical\",\"here\",\"ws-home\"]]",
   }))
   let jobs = abp_jobs(dir)
   let owner = wt_test_owner(dir)
@@ -203,7 +203,7 @@ test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot W
   dt_link_opened(db, "root", "sub-held", led=Some(1))
   debug_assert(owner.rooms.start_restore("sub-held"), "hold sub-held")
 
-  let home_viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
   let sub_json : Array[base_codec::Json] = []
   for k in sub_keys { sub_json.push(deletable_item_json(k, "", "root", 1000L)) }
   sub_json.push(deletable_item_json("leaf-moved", "", "mid-moved", 1000L))
@@ -218,15 +218,15 @@ test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot W
 
   let mut steps = 0
   while true {
-    match owner.box.try_recv() {
-      Ok(Some(Request::CascadeDeleteStep(op_id))) => {
+    match owner.rooms.take_pending_cascade_step() {
+      Some(op_id) => {
         steps += 1
         cascade_delete_step_at(None, 3000L, db, jobs, owner, op_id, None, None, None, waits=Some(pool))
       }
-      _ => break
+      None => break
     }
   }
-  debug_assert(steps >= 1, "chunked yielding posted CascadeDeleteStep")
+  debug_assert(steps >= 1, "chunked yielding queued pending cascade step")
 
   let mut fs_jobs = 0
   while true {
@@ -279,15 +279,15 @@ test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot W
   let ch2 : Channel[host_http::Reply] = Channel::new(1)
   let done2 = host_http::Pending::waiting(ch2)
   let _ = delete_cascade_start_at(None, 3001L, db, jobs, owner, None, None, None, Some(home_viewer), body2, CascadeWaiter::Local(done2), waits=None)
-  // After 4 subchats, root MUST have yielded via CascadeDeleteStep!
+  // After 4 subchats, root MUST have yielded via actor-local pending_cascade_steps!
   let mut root_steps = 0
   while true {
-    match owner.box.try_recv() {
-      Ok(Some(Request::CascadeDeleteStep(op_id))) => {
+    match owner.rooms.take_pending_cascade_step() {
+      Some(op_id) => {
         root_steps += 1
         cascade_delete_step_at(None, 3001L, db, jobs, owner, op_id, None, None, None, waits=None)
       }
-      _ => break
+      None => break
     }
   }
   debug_assert(root_steps == 1, "4 subchats + root yields once before root")
@@ -307,8 +307,8 @@ test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot W
   db.close()
 }
 
-test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses/resumes, and RBAC routes" {
-  let dir = lw_temp_dir("dt-rbac-pool")
+test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses/resumes, and RBAC routes" (w : World) {
+  let dir = lw_temp_dir(w, "dt-rbac-pool")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   let jobs = abp_jobs(dir)
@@ -317,7 +317,7 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
   let _ = dt_insert_session(db, dir, "child")
   dt_link_opened(db, "root", "child", led=Some(1))
 
-  let home_viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
   let full_pool = WaitPool::new(1, 0)
   let ch : Channel[host_http::Reply] = Channel::new(1)
   let busy = delete_cascade_start_at(None, 4000L, db, jobs, owner, None, None, None, Some(home_viewer), "{\"root\":\"root\",\"subchats\":[\"child\"]}", CascadeWaiter::Local(host_http::Pending::waiting(ch)), waits=Some(full_pool))
@@ -334,7 +334,7 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
   debug_assert(unseen_path(db, home_viewer, "POST", "/sessions/delete", fn() -> String { "moved" }).is_none(), "delete exempt from unseen_path")
 
   // Real route invocation with cross-workspace isolation.
-  let other_viewer = host_mesh::Viewer::{ sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let other_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "bob@example.com", name: "Bob", role: "member", workspace: "ws-other", device: "d2", home: false, lock_base: None, lock_proof: None }
   let ch_other : Channel[host_http::Reply] = Channel::new(1)
   let r_other = delete_cascade_start_at(None, 4001L, db, jobs, owner, None, None, None, Some(other_viewer), "{\"root\":\"root\",\"subchats\":[\"child\"]}", CascadeWaiter::Local(host_http::Pending::waiting(ch_other)), waits=None)
   match r_other {
@@ -364,26 +364,22 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
     waiter: CascadeWaiter::Local(host_http::Pending::waiting(ch_u)),
     budget_ms: INLINE_FS_BUDGET_MS,
   }
-  let m_u = owner.rooms.cascades.lock()
-  m_u.set(op_u, st_u)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(m_u) { m_u.set(op_u, st_u) })
   owner.rooms.set_cascade_usage_wait("child", op_u)
   wake_cascade_usage_wait(owner, "child")
   debug_assert(st_u.usage_flushed.contains("child"), "wake_cascade_usage_wait marks usage_flushed")
-  match owner.box.try_recv() {
-    Ok(Some(Request::CascadeDeleteStep(id))) => debug_assert(id == op_u, "wake_cascade_usage_wait posts CascadeDeleteStep")
-    _ => panic("expected CascadeDeleteStep from wake_cascade_usage_wait")
+  match owner.rooms.take_pending_cascade_step() {
+    Some(id) => debug_assert(id == op_u, "wake_cascade_usage_wait enqueues pending cascade step")
+    None => panic("expected pending cascade step from wake_cascade_usage_wait")
   }
-  let m_u2 = owner.rooms.cascades.lock()
-  let _ = m_u2.remove(op_u)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(m_u2) { let _ = m_u2.remove(op_u) })
 
   // shared_state == Ok(true) schedules CascadeSharedUploads on owner.failover.waits and commits cleanly.
   let prev_routes = host_upkeep::cloud_delete_routes()
   host_upkeep::publish_delete_routes(Some(station_store::DeleteRoutes::{
     home: "ws-home",
     owner: "here",
-    destinations: "[[\"r\",\"physical\",\"here\"]]",
+    destinations: "[[\"r\",\"physical\",\"here\",\"ws-home\"]]",
   }))
   let sh_pool = WaitPool::new(1, 8)
   owner.failover.waits = Some(sh_pool)
@@ -426,13 +422,13 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
   db.close()
 }
 
-test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/maxNodes, shutdown drain, and silent parentUnbind" {
-  let dir = lw_temp_dir("dt-r3-edges")
+test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/maxNodes, shutdown drain, and silent parentUnbind" (w : World) {
+  let dir = lw_temp_dir(w, "dt-r3-edges")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   let jobs = abp_jobs(dir)
   let owner = wt_test_owner(dir)
-  let home_viewer = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
 
   // 1. keepRoot: true deletes local subchat anchored to root while keeping root (skipped empty).
   let _ = dt_insert_session(db, dir, "kr-root", ws=Some("ws-home"))
@@ -480,9 +476,7 @@ test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/
     waiter: CascadeWaiter::Local(host_http::Pending::waiting(ch_stop)), budget_ms: INLINE_FS_BUDGET_MS,
   }
   let _ = owner.rooms.mark_cascade_closing("k-close")
-  let mc = owner.rooms.cascades.lock()
-  mc.set(999L, st_stop)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(mc) { mc.set(999L, st_stop) })
   owner.rooms.set_cascade_usage_wait("k-close", 999L)
   let drained = owner.rooms.drain_cascades_stopping()
   debug_assert(drained.length() == 1, "drain_cascades_stopping returned waiter")
@@ -507,5 +501,76 @@ test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/
   let ask_ok = base_codec::json_obj([("parentUnbind", base_codec::json_obj([("parent", base_codec::json_str("pu-parent")), ("child", base_codec::json_str("pu-child"))]))])
   let r_ok = peer_configure_at(db, owner_told, cloud, "ws-home", "st-peer", ask_ok, 5003L, picker, on_lead)
   debug_assert(r_ok is Ok(_) && lead_called == 0 && emitted.length() == 2, "parentUnbind silent with chatMark + session")
+  db.close()
+}
+
+test "delete_tree: full owner.box (cap=1) never blocks multi-slice cascade delete or wake_cascade_usage_wait" (w : World) {
+  let dir = lw_temp_dir(w, "dt-full-box")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  let jobs = abp_jobs(dir)
+  let full_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let full_box = match full_res { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(full_box.try_send(Request::PublishOverview), "fill 1-slot owner.box")
+  let owner = TurnOwner::{ ..wt_test_owner(dir), box: full_box }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+
+  let _ = dt_insert_session(db, dir, "fb-root", ws=Some("ws-home"))
+  let sub_j : Array[base_codec::Json] = []
+  for i in 1..=6 {
+    let k = "fb-sub-" + i.to_string()
+    let _ = dt_insert_session(db, dir, k, ws=Some("ws-home"))
+    dt_link_opened(db, "fb-root", k, led=Some(1))
+    sub_j.push(deletable_item_json(k, "", "fb-root", 1000L))
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj([("root", base_codec::json_str("fb-root")), ("subchats", base_codec::json_arr(sub_j))]))
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let imm = delete_cascade_start_at(None, 6000L, db, jobs, owner, None, None, None, Some(home_viewer), body, CascadeWaiter::Local(host_http::Pending::waiting(ch)), waits=None)
+  debug_assert(imm.is_none(), "6 subchats + root yields without blocking full owner.box")
+  debug_assert(owner.rooms.has_pending_cascade_steps(), "op_id queued in owner.rooms")
+
+  let mut steps = 0
+  while true {
+    match owner.rooms.take_pending_cascade_step() {
+      Some(op_id) => {
+        steps += 1
+        cascade_delete_step_at(None, 6000L, db, jobs, owner, op_id, None, None, None, waits=None)
+      }
+      None => break
+    }
+  }
+  debug_assert(steps == 1, "6 subchats + root finishes in 2 slices")
+  let rep = match ch.try_recv() { Ok(Some(r)) => r; _ => panic("expected HTTP 200 reply") }
+  debug_assert(rep.status == 200 && rep.body.contains("\"rootKept\":false"), "cascade completed on full owner.box: " + rep.body)
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='fb-root'", []).unwrap_or(None).is_none(), "fb-root deleted")
+  for i in 1..=6 {
+    let k = "fb-sub-" + i.to_string()
+    debug_assert(db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(k)]).unwrap_or(None).is_none(), k + " deleted")
+  }
+
+  // wake_cascade_usage_wait also enqueues locally when owner.box is 100% full.
+  let op_u = 888L
+  let ch_u : Channel[host_http::Reply] = Channel::new(1)
+  let st_u = CascadeDeleteState::{
+    root: None, keep_root: false, subchats: [], index: 0, root_done: true, fs_pending: false, cloud_woken: false,
+    viewer: Some(home_viewer), deleted: [], skipped: [], skipped_keys: Map::new(), closing_keys: [],
+    usage_flushed: Map::new(), cleanups: [], root_kept: false,
+    waiter: CascadeWaiter::Local(host_http::Pending::waiting(ch_u)), budget_ms: INLINE_FS_BUDGET_MS,
+  }
+  owner.rooms.cascades.with_lock(fn(m) { m.set(op_u, st_u) })
+  owner.rooms.set_cascade_usage_wait("uw-key", op_u)
+  wake_cascade_usage_wait(owner, "uw-key")
+  debug_assert(st_u.usage_flushed.contains("uw-key"), "usage_flushed marked")
+  debug_assert(owner.rooms.has_pending_cascade_steps(), "pending step queued on full box")
+  // Deduplicates repeated scheduling of the same op_id.
+  owner.rooms.schedule_cascade_step(op_u)
+  debug_assert(owner.rooms.take_pending_cascade_step() == Some(op_u), "first take returns op_u")
+  debug_assert(owner.rooms.take_pending_cascade_step().is_none(), "deduped queue is now empty")
+
+  // drain_cascades_stopping clears pending_cascade_steps.
+  owner.rooms.schedule_cascade_step(op_u)
+  let _ = owner.rooms.drain_cascades_stopping()
+  debug_assert(!owner.rooms.has_pending_cascade_steps(), "drain_cascades_stopping cleared pending_cascade_steps")
+  debug_assert(full_box.try_recv() is Ok(Some(Request::PublishOverview)), "owner.box dummy item untouched")
   db.close()
 }

@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "sql_db"
+import "station_sys"
 
 test "CMFT session_mcp kind=sse validates same-origin, refreshes headers, and cancels synchronously on drop/stop_all" {
   let servers = base_codec::json_obj([
@@ -47,8 +48,7 @@ test "CMFT session_mcp kind=sse validates same-origin, refreshes headers, and ca
   let refreshed = [CmftMcpSpec::{ name: "cft_sse", kind: "sse", url: "https://cue.example/api/sse", headers: [("Authorization", "Bearer tok-2")] }]
   state.mount(key, refreshed, 1100L)
   debug_assert(!host_runtime::cancelled(srv.conn.stop), "same URL/kind preserves connection on header refresh")
-  let hdrs = srv.conn.headers.lock()
-  srv.conn.headers.unlock()
+  let hdrs = srv.conn.get_headers()
   debug_assert(hdrs == [("Authorization", "Bearer tok-2")], "bearer header refreshed on outer conn")
 
   // Drop cancels stop token synchronously
@@ -63,27 +63,21 @@ test "CMFT SSE stream drop withdraws tools immediately, rejects post-drop calls,
   let spec = CmftMcpSpec::{ name: "cft_sse", kind: "sse", url: "https://cue.example/sse", headers: [("Authorization", "Bearer t1")] }
   state.mount(key, [spec], 1000L)
   let srv = state.servers[key]["cft_sse"]
-  let _ = srv.conn.outcome.lock()
-  srv.conn.outcome.set(Some(Ok("[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\"}}]")))
-  srv.conn.outcome.unlock()
+  srv.conn.set_outcome(Some(Ok("[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\"}}]")))
   let _ = state.settle_outcomes(1050L)
   debug_assert(state.tools(key).length() == 1, "tool exported while healthy")
 
   // Simulate terminal SSE stream drop (as pump on_exit sets)
   srv.conn.dead.store(1)
   host_runtime::cancel(srv.conn.stop)
-  let _ = srv.conn.outcome.lock()
-  srv.conn.outcome.set(Some(Err("SSE stream closed by server")))
-  srv.conn.outcome.unlock()
+  srv.conn.set_outcome(Some(Err("SSE stream closed by server")))
   let (_, errs) = state.settle_outcomes(1100L)
   debug_assert(errs.length() == 1, "drop error logged")
   debug_assert(srv.failed && srv.conn.is_dead(), "server marked failed and dead")
   debug_assert(state.tools(key).length() == 0, "old tools immediately withdrawn on SSE drop")
 
   // Late Ok(tools) from an in-flight Handshake/Relist must NOT resurrect the dead connection
-  let _ = srv.conn.outcome.lock()
-  srv.conn.outcome.set(Some(Ok("[{\"name\":\"zombie\",\"description\":\"Stale\",\"inputSchema\":{\"type\":\"object\"}}]")))
-  srv.conn.outcome.unlock()
+  srv.conn.set_outcome(Some(Ok("[{\"name\":\"zombie\",\"description\":\"Stale\",\"inputSchema\":{\"type\":\"object\"}}]")))
   let _ = state.settle_outcomes(1200L)
   debug_assert(srv.failed && srv.tools.length() == 0, "late Ok cannot revive dead SSE conn")
   debug_assert(state.tools(key).length() == 0, "no zombie tools exported")
@@ -96,7 +90,7 @@ test "cmft_turns: settling waits for UsageCounter flush and honours station_stop
   let state = CmftState::new()
   state.counter = Some(counter)
   let bridge = host_connects::CommaBridge::new()
-  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
   bridge.register_worker("cm", ch)
 
   // Queue a settling turn with flush_gen from UsageCounter
@@ -124,13 +118,14 @@ test "cmft_turns: settling waits for UsageCounter flush and honours station_stop
   db.close()
 }
 
-test "cmft_turns: real cmft_turns_tick_at fallback requests UsageCounter generation instead of bypassing with 0" {
+test "cmft_turns: real cmft_turns_tick_at fallback requests UsageCounter generation instead of bypassing with 0" (w : World) {
+  station_sys::set_world(w)
   let key = "channel:c:cm:t_fallback_wait"
   let db = cmft_test_usage_db(key)
   let owner = wt_test_owner("/tmp/cmft-fallback-tick")
   let counter = UsageCounter::new()
   owner.cmft.counter = Some(counter)
-  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
   owner.comma_bridge.register_worker("cm", ch)
 
   // Seed an active CMFT turn whose session is no longer in `owner.active` and has running=0 in SQLite.

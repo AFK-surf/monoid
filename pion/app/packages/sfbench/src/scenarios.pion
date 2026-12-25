@@ -1,4 +1,4 @@
-// Canonical `monoid-bench` scenarios (S1–S5, S2 also in the dark), supporting deterministic `fake` mode,
+// Canonical `monoid-bench` scenarios (S1–S5, S1 also grouped by folder, S2 also in the dark), supporting deterministic `fake` mode,
 // real platform text-shaping `native` mode, and optional `MBFB1` frame-buffer recording.
 // Every scenario's frames are drawn by Tester::bench, as a device draws them: each timed from its start to its end,
 // before the Tester's own checks of it (who drew each instance, the lines of words drawn), which a device makes none
@@ -329,9 +329,17 @@ fn fbuf_file_for(opts : RunOptions, name : String) -> String {
 /// S1_mobile_home_scroll: 351x805 @ 3.25x, platform=1 (Android), 120fps,
 /// 200-chat Home list, 10 consecutive upward flings entering new rows.
 pub fn run_s1_mobile_home_scroll(opts : RunOptions) -> ScenarioResult {
-  let name = "S1_mobile_home_scroll"
-  let w = 351.0
-  let h = 805.0
+  run_s1_home(opts, "S1_mobile_home_scroll", 351.0, 805.0, false, false)
+}
+
+/// S1_mobile_home_scroll_grouped: S1 with Home grouped by folder (each project's chats under its days, a project's
+/// 还有 N 个对话 under them, the floating group pill over the list): its headings, days and rows each their own height.
+pub fn run_s1_mobile_home_scroll_grouped(opts : RunOptions) -> ScenarioResult {
+  run_s1_home(opts, "S1_mobile_home_scroll_grouped", 351.0, 805.0, true, false)
+}
+
+/// S1's Home `w`x`h`: grouped by folder where `grouped`, its `folder:board` collapsed where `collapsed`.
+fn run_s1_home(opts : RunOptions, name : String, w : Double, h : Double, grouped : Bool, collapsed : Bool) -> ScenarioResult {
   let scale = 3.25
   let platform = 1
   let fps = 120.0
@@ -341,7 +349,19 @@ pub fn run_s1_mobile_home_scroll(opts : RunOptions) -> ScenarioResult {
 
   sfapp::new_run()
   let base = sffixture::fixture("long")
-  let capped_cache : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  // (grouped: the fixture's projects on, its Home grouped by folder, set again as the fixture is opened over it)
+  let set_grouped = fn() {
+    if grouped {
+      sffixture::fx_projects_on.v = true
+      sffixture::fx_folders_mode("projects-arc")
+      if collapsed {
+        sffixture::fx_set_group_collapsed("ws1", "{\"d\":false,\"x\":[\"folder:board\"]}")
+      }
+    }
+  }
+  set_grouped()
+  // (each query's list cut to 200 rows, a grouped one's across its groups: one cut kept for each)
+  let capped_cache : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(tname, params) {
@@ -349,11 +369,12 @@ pub fn run_s1_mobile_home_scroll(opts : RunOptions) -> ScenarioResult {
       if tname == "chats" {
         match top.value {
           Some(v) => {
-            let capped = match capped_cache.v {
+            let ck = codec::Json::Object(params).stringify()
+            let capped = match capped_cache.get(ck) {
               Some(c) => c
               Option::None => {
-                let c = cap_chats_to(v, 200)
-                capped_cache.v = Some(c)
+                let c = cap_groups_to(cap_chats_to(v, 200), 200)
+                capped_cache.set(ck, c)
                 c
               }
             }
@@ -367,6 +388,7 @@ pub fn run_s1_mobile_home_scroll(opts : RunOptions) -> ScenarioResult {
     },
   }
   sfapp::open_fixture_over("long", src)
+  set_grouped()
   let t = ui::Tester::new(
     fn(c) { sfapp::view(c, src) },
     tree=sfapp::app_tree(src),
@@ -434,6 +456,9 @@ pub fn run_s1_mobile_home_scroll(opts : RunOptions) -> ScenarioResult {
     },
   )
   recorder_close(rec)
+  if grouped {
+    sffixture::fx_projects_reset()
+  }
   summarize_samples(name, opts.mode, w, h, scale, platform, fps, samples, fbuf_path, [])
 }
 
@@ -859,6 +884,7 @@ pub fn run_s5_desktop_chat_history_stream(opts : RunOptions) -> ScenarioResult {
 pub fn all_scenario_names() -> Array[String] {
   [
     "S1_mobile_home_scroll",
+    "S1_mobile_home_scroll_grouped",
     "S2_mobile_chat_scroll",
     "S2_mobile_chat_scroll_dark",
     "S3_mobile_ime_open",
@@ -885,8 +911,13 @@ pub fn run_any_scenario(name : String, opts : RunOptions) -> Option[(ScenarioRes
 }
 
 pub fn run_named_scenario(name : String, opts : RunOptions) -> Option[ScenarioResult] {
+  if name.starts_with("B5_recv_during_drag") { return run_b5_named(name, opts) }
   match name {
     "S1_mobile_home_scroll" => Some(run_s1_mobile_home_scroll(opts))
+    "S1_mobile_home_scroll_grouped" => Some(run_s1_mobile_home_scroll_grouped(opts))
+    // (grouped Home on a wider phone, and with a project collapsed: run by name, not in every run)
+    "S1_mobile_home_scroll_grouped_360" => Some(run_s1_home(opts, name, 360.0, 792.0, true, false))
+    "S1_mobile_home_scroll_grouped_collapsed" => Some(run_s1_home(opts, name, 351.0, 805.0, true, true))
     "S2_mobile_chat_scroll" => Some(run_s2_mobile_chat_scroll(opts))
     "S2_mobile_chat_scroll_dark" => Some(run_s2_mobile_chat_scroll_dark(opts))
     "S3_mobile_ime_open" => Some(run_s3_mobile_ime_open(opts))

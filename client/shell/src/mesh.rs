@@ -155,6 +155,17 @@ struct GivenPeer {
     binding: Binding,
     address: EndpointAddr,
 }
+/// A scope's underlay or bootstrap endpoint, as the main endpoint is built (iroh_ops.rs `bind`): home on every relay
+/// of its own, so net_report has no home to choose and runs neither its HTTPS `/ping` probes (three a relay) nor its
+/// captive-portal check, and no portmapper. A scope's relays take no QAD (`scope_relay`), so those probes were the
+/// only way such an endpoint found a home: each bind and network change dialled every relay three times over
+/// (hundreds of short TCP connections, thousands in TIME_WAIT on Windows) and asked the gateway over UPnP.
+fn scope_endpoint_builder() -> iroh::endpoint::Builder {
+    mesh_transport::pq_endpoint_builder()
+        .home_on_every_relay()
+        .net_report_config(iroh::NetReportConfig::minimal())
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+}
 /// A scope endpoint's config of `relay`: the root endpoint's relay token on it, handed on to `own` where that is not the
 /// root's key (a neighbor key, `neighbor_secret`), as still.fail's relays admit only the endpoint a token names.
 pub(crate) fn scope_relay(relay: &RelayUrl, root: &SecretKey, own: &SecretKey, token: Option<&str>) -> RelayConfig {
@@ -419,7 +430,7 @@ impl Scopes {
         Self::hit_hook(&self.test_bind_hook).await;
         let endpoint = tokio::time::timeout(
             SCOPE_BIND_TIMEOUT,
-            mesh_transport::pq_endpoint_builder()
+            scope_endpoint_builder()
                 .relay_mode(relay_mode)
                 .secret_key(own)
                 .alpns(vec![ALPN.to_vec()])
@@ -537,7 +548,7 @@ impl Scopes {
             let (relay_mode, mut token_used) = self.relay_mode_with_token(root.secret_key(), root.secret_key(), &relays);
             let ep = tokio::time::timeout(
                 SCOPE_BIND_TIMEOUT,
-                mesh_transport::pq_endpoint_builder()
+                scope_endpoint_builder()
                     .secret_key(root.secret_key().clone())
                     .relay_allowlist(relays.clone())
                     .relay_mode(relay_mode)

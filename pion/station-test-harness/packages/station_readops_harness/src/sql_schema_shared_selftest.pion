@@ -1,0 +1,343 @@
+// What one connection reads whole of `sqlite_master` shared with the next on the same file (`sql_db` schema.pion's
+// `SHARED_SCHEMA`), on real files (invoked from `station-readops-harness --smoke-sql-db`): asked again under the same
+// cookie, no connection scans it; a cookie moved, a file made or written whole again, a write of a connection's own
+// open, `:memory:` and URIs keep nothing shared; threads attaching and asking at once while another changes the schema
+// answer what is there. Every file is told apart as the same one (`Fixed`), as an inode taken again would be:
+// only the path and the cookie keep them apart.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+
+let SS_SCAN : String = "SELECT rowid, type, name FROM sqlite_master"
+
+fn ss_remove_db(w : World, path : String) -> Unit {
+  for tail in ["", "-wal", "-shm", "-journal"] {
+    let _ = fs_remove(w, path + tail)
+  }
+}
+
+fn ss_e(what : String, e : sql_db::SqlError) -> String {
+  what + ": " + e.message
+}
+
+/// `db` counting its scans of `sqlite_master` whole.
+fn ss_counted(db : sql_db::Db) -> Array[Int] {
+  let scans = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql == SS_SCAN {
+      scans[0] = scans[0] + 1
+    }
+  }))
+  scans
+}
+
+fn ss_has(db : sql_db::Db, kind : String, name : String) -> Result[Bool, String] {
+  match db.has_schema(kind, name) { Ok(b) => Ok(b); Err(e) => Err(ss_e("has " + name, e)) }
+}
+
+fn ss_exec(db : sql_db::Db, sql : String) -> Result[Unit, String] {
+  match db.exec(sql) { Ok(_) => Ok(()); Err(e) => Err(ss_e(sql, e)) }
+}
+
+fn ss_open(path : String, make : Bool) -> Result[sql_db::Db, String] {
+  let got = if make { sql_db::Db::create(path, wait_ms=5000) } else { sql_db::Db::attach(path, wait_ms=5000) }
+  match got { Ok(d) => Ok(d); Err(e) => Err(ss_e("open " + path, e)) }
+}
+
+/// How many scans a connection opened now on `path` makes to answer whether it has `kind` `name` (and the answer).
+fn ss_fresh(path : String, kind : String, name : String) -> Result[(Int, Bool), String] {
+  let db = ss_open(path, false)?
+  let scans = ss_counted(db)
+  let has = ss_has(db, kind, name)
+  db.close()
+  Ok((scans[0], has?))
+}
+
+fn ss_sql_now(db : sql_db::Db, kind : String, name : String) -> Result[Option[String], String] {
+  match db.first("SELECT sql FROM sqlite_master WHERE type = ? AND name = ?", [base_codec::json_str(kind), base_codec::json_str(name)]) {
+    Ok(Some(r)) => match r.get("sql") { Some(base_codec::Json::Str(t)) => Ok(Some(t)); _ => Ok(Some("")) }
+    Ok(None) => Ok(None)
+    Err(e) => Err(ss_e("sql of " + name, e))
+  }
+}
+
+fn ss_hit(w : World, dir : String) -> Result[Unit, String] {
+  let path = dir + "/hit.db"
+  ss_remove_db(w, path)
+  let db1 = ss_open(path, true)?
+  ss_exec(db1, "CREATE TABLE a (x INTEGER); CREATE INDEX a_x ON a(x); CREATE TRIGGER a_t AFTER INSERT ON a BEGIN SELECT 1; END;")?
+  let scans1 = ss_counted(db1)
+  check_cond(ss_has(db1, "table", "a")? && scans1[0] == 1, "hit: the first reads whole once: " + scans1[0].to_string())?
+  let db2 = ss_open(path, false)?
+  let scans2 = ss_counted(db2)
+  check_cond(ss_has(db2, "table", "a")? && ss_has(db2, "index", "a_x")? && ss_has(db2, "trigger", "a_t")?, "hit: names")?
+  check_cond(!ss_has(db2, "table", "b")?, "hit: no b")?
+  for pair in [("table", "a"), ("index", "a_x"), ("trigger", "a_t"), ("table", "b")] {
+    let kept = match db2.sqlite_master_sql(pair.0, pair.1) { Ok(s) => s; Err(e) => return Err(ss_e("kept sql", e)) }
+    check_cond(host_shim::opt_str_eq(kept, ss_sql_now(db2, pair.0, pair.1)?), "hit: sql of " + pair.1)?
+  }
+  check_cond(scans2[0] == 0, "hit: the second scanned " + scans2[0].to_string())?
+  db1.close()
+  db2.close()
+  ss_remove_db(w, path)
+  Ok(())
+}
+
+fn ss_ddl(w : World, dir : String) -> Result[Unit, String] {
+  let path = dir + "/ddl.db"
+  ss_remove_db(w, path)
+  let db1 = ss_open(path, true)?
+  ss_exec(db1, "CREATE TABLE a (x)")?
+  check_cond(ss_has(db1, "table", "a")?, "ddl: a")?
+  ss_exec(db1, "CREATE TABLE b (y)")?
+  let seen = ss_fresh(path, "table", "b")?
+  check_cond(seen.1 && seen.0 == 1, "ddl: a table made since is seen, reading once: " + seen.0.to_string())?
+  let db4 = ss_open(path, false)?
+  let scans4 = ss_counted(db4)
+  check_cond(ss_has(db4, "table", "b")? && ss_has(db4, "table", "a")?, "ddl: shared again")?
+  let b_sql = match db4.sqlite_master_sql("table", "b") { Ok(s) => s; Err(e) => return Err(ss_e("b sql", e)) }
+  check_cond(b_sql == Some("CREATE TABLE b (y)") && scans4[0] == 0, "ddl: shared again scanned " + scans4[0].to_string())?
+  ss_exec(db1, "DROP TABLE a")?
+  check_cond(!ss_has(db4, "table", "a")? && scans4[0] == 1, "ddl: dropped beside, read again once")?
+  db1.close()
+  db4.close()
+  ss_remove_db(w, path)
+  Ok(())
+}
+
+fn ss_remade(w : World, dir : String) -> Result[Unit, String] {
+  let path = dir + "/remade.db"
+  let src_path = dir + "/remade-src.db"
+  ss_remove_db(w, path)
+  ss_remove_db(w, src_path)
+  let db1 = ss_open(path, true)?
+  ss_exec(db1, "CREATE TABLE a (x)")?
+  check_cond(ss_has(db1, "table", "a")?, "remade: a")?
+  db1.close()
+  // made again under the same cookie, told apart as before
+  ss_remove_db(w, path)
+  let db2 = ss_open(path, true)?
+  ss_exec(db2, "CREATE TABLE b (y)")?
+  let b = ss_fresh(path, "table", "b")?
+  let a = ss_fresh(path, "table", "a")?
+  check_cond(b.1 && !a.1, "remade: what was made before answered")?
+  check_cond(a.0 == 0, "remade: then shared again: " + a.0.to_string())?
+  // written whole by a backup
+  let src = ss_open(src_path, true)?
+  ss_exec(src, "CREATE TABLE z (q)")?
+  let keeper = ss_open(path, false)?
+  check_cond(ss_has(keeper, "table", "b")?, "remade: a connection keeping b")?
+  match db2.backup_from(src) { Ok(_) => (); Err(e) => return Err(ss_e("backup", e)) }
+  let z = ss_fresh(path, "table", "z")?
+  let gone = ss_fresh(path, "table", "b")?
+  check_cond(z.1 && !gone.1, "remade: the backup's schema answered")?
+  check_cond(ss_has(keeper, "table", "z")? && !ss_has(keeper, "table", "b")?, "remade: the keeper sees the backup")?
+  db2.close()
+  src.close()
+  keeper.close()
+  ss_remove_db(w, path)
+  ss_remove_db(w, src_path)
+  Ok(())
+}
+
+fn ss_dirty(w : World, dir : String) -> Result[Unit, String] {
+  let path = dir + "/dirty.db"
+  ss_remove_db(w, path)
+  let db1 = ss_open(path, true)?
+  ss_exec(db1, "CREATE TABLE a (x)")?
+  let inside : Array[Bool] = []
+  let rolled = db1.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.exec("CREATE TABLE z (x)")?
+    inside.push(t.has_schema("table", "z")?)
+    inside.push(t.has_schema("table", "a")?)
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  check_cond(rolled.is_err() && inside.length() == 2 && inside[0] && inside[1], "dirty: its own DDL seen inside")?
+  let after = ss_fresh(path, "table", "z")?
+  check_cond(!after.1 && after.0 == 1, "dirty: nothing shared from inside: " + after.0.to_string())?
+  // the rolled-back cookie, handed to the next change
+  ss_exec(db1, "CREATE TABLE y (x)")?
+  let y = ss_fresh(path, "table", "y")?
+  let z = ss_fresh(path, "table", "z")?
+  check_cond(y.1 && !z.1 && !ss_has(db1, "table", "z")?, "dirty: the cookie given again")?
+  db1.close()
+  ss_remove_db(w, path)
+  Ok(())
+}
+
+fn ss_unshared(w : World, dir : String) -> Result[Unit, String] {
+  let mem = ss_open(":memory:", true)?
+  ss_exec(mem, "CREATE TABLE m (x)")?
+  check_cond(ss_has(mem, "table", "m")?, "memory: m")?
+  mem.close()
+  let path = dir + "/uri.db"
+  ss_remove_db(w, path)
+  let made = ss_open(path, true)?
+  ss_exec(made, "CREATE TABLE u (x)")?
+  made.close()
+  for _ in 0..<2 {
+    let u = ss_fresh("file:" + path, "table", "u")?
+    check_cond(u.1 && u.0 == 1, "uri: shared nothing: " + u.0.to_string())?
+  }
+  ss_remove_db(w, path)
+  // past 16 files the least recently asked is let go
+  let paths : Array[String] = []
+  for i in 0..<17 {
+    let p = dir + "/lru" + i.to_string() + ".db"
+    ss_remove_db(w, p)
+    paths.push(p)
+  }
+  sql_db::clear_shared_schema_cache()
+  for i in 0..<16 {
+    let db = ss_open(paths[i], true)?
+    ss_exec(db, "CREATE TABLE t" + i.to_string() + " (x)")?
+    check_cond(ss_has(db, "table", "t" + i.to_string())?, "lru: t")?
+    db.close()
+  }
+  let first = ss_fresh(paths[0], "table", "t0")?
+  check_cond(first.1 && first.0 == 0, "lru: f0 shared")?
+  let last = ss_open(paths[16], true)?
+  ss_exec(last, "CREATE TABLE t16 (x)")?
+  check_cond(ss_has(last, "table", "t16")?, "lru: t16")?
+  last.close()
+  let f0 = ss_fresh(paths[0], "table", "t0")?
+  let f16 = ss_fresh(paths[16], "table", "t16")?
+  let f1 = ss_fresh(paths[1], "table", "t1")?
+  check_cond(f0.0 == 0 && f16.0 == 0 && f1.1 && f1.0 == 1, "lru: f1 let go, f0 and f16 kept")?
+  for p in paths {
+    ss_remove_db(w, p)
+  }
+  Ok(())
+}
+
+fn ss_reader_rounds(path : String, made : AtomicInt, rounds : Int) -> String {
+  for r in 0..<rounds {
+    let seen = made.load()
+    let db = match sql_db::Db::attach(path, wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return "attach: " + e.message
+    }
+    let mut wrong = ""
+    match db.has_schema("table", "base") {
+      Ok(true) => ()
+      Ok(false) => wrong = "base missing in round " + r.to_string()
+      Err(e) => wrong = "base: " + e.message
+    }
+    if wrong == "" && seen > 0 {
+      let name = "t" + (seen - 1).to_string()
+      match db.has_schema("table", name) {
+        Ok(true) => ()
+        Ok(false) => wrong = name + " missing after it was made, round " + r.to_string()
+        Err(e) => wrong = name + ": " + e.message
+      }
+      if wrong == "" {
+        match db.sqlite_master_sql("table", name) {
+          Ok(Some(sql)) if sql == "CREATE TABLE " + name + " (x)" => ()
+          Ok(other) => wrong = name + " sql " + other.unwrap_or("<none>")
+          Err(e) => wrong = name + " sql: " + e.message
+        }
+      }
+    }
+    if wrong == "" {
+      match db.has_schema("table", "never") {
+        Ok(false) => ()
+        Ok(true) => wrong = "a table never made"
+        Err(e) => wrong = "never: " + e.message
+      }
+    }
+    db.close()
+    if wrong != "" {
+      return wrong
+    }
+  }
+  ""
+}
+
+fn ss_threads(w : World, dir : String) -> Result[Unit, String] {
+  let path = dir + "/threads.db"
+  ss_remove_db(w, path)
+  let db0 = ss_open(path, true)?
+  ss_exec(db0, "PRAGMA journal_mode = WAL")?
+  ss_exec(db0, "CREATE TABLE base (x)")?
+  db0.close()
+  let made = AtomicInt::new(0)
+  let readers = 4
+  let rounds = 60
+  let tables = 40
+  let said : Channel[String] = Channel::new(readers + 1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ddl = match sql_db::Db::attach(path, wait_ms=5000) {
+        Ok(d) => d
+        Err(e) => {
+          let _ = said.send("ddl attach: " + e.message)
+          return
+        }
+      }
+      let mut wrong = ""
+      for i in 0..<tables {
+        match ddl.exec("CREATE TABLE t" + i.to_string() + " (x)") {
+          Ok(_) => {
+            let _ = made.fetch_add(1)
+          }
+          Err(e) => {
+            wrong = "ddl " + i.to_string() + ": " + e.message
+            break
+          }
+        }
+        match ddl.has_schema("table", "t" + i.to_string()) {
+          Ok(true) => ()
+          _ => {
+            wrong = "ddl does not see t" + i.to_string()
+            break
+          }
+        }
+      }
+      ddl.close()
+      let _ = said.send(wrong)
+    })
+    for _ in 0..<readers {
+      spawn(s, fn() -> Unit {
+        let _ = said.send(ss_reader_rounds(path, made, rounds))
+      })
+    }
+  })
+  said.close()
+  let mut heard = 0
+  while true {
+    match said.recv() {
+      Some(wrong) => {
+        check_cond(wrong == "", "threads: " + wrong)?
+        heard = heard + 1
+      }
+      None => break
+    }
+  }
+  check_cond(heard == readers + 1 && made.load() == tables, "threads: heard " + heard.to_string())?
+  let last = ss_fresh(path, "table", "t" + (tables - 1).to_string())?
+  check_cond(last.1 && last.0 <= 1, "threads: the last table: " + last.0.to_string())?
+  ss_remove_db(w, path)
+  Ok(())
+}
+
+fn ss_all(w : World, dir : String) -> Result[Unit, String] {
+  ss_hit(w, dir)?
+  ss_ddl(w, dir)?
+  ss_remade(w, dir)?
+  ss_dirty(w, dir)?
+  ss_unshared(w, dir)?
+  ss_threads(w, dir)?
+  Ok(())
+}
+
+fn run_sql_schema_shared_selftest(w : World, dir : String) -> Result[String, String] {
+  let _ = fs_mkdir_p(w, dir)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Fixed("file:test:1"))
+  sql_db::clear_shared_schema_cache()
+  let out = ss_all(w, dir)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  sql_db::clear_shared_schema_cache()
+  out?
+  Ok("{\"ok\":true,\"suite\":\"sql_schema_shared\",\"cases\":6}")
+}

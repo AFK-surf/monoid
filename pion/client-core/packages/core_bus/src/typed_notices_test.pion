@@ -1,0 +1,31 @@
+fn tnv_text() -> String {
+  "{\"items\":[{\"id\":\"I\",\"kind\":\"K\",\"workspace\":\"W\",\"station\":\"W/S\",\"stationId\":\"S\",\"stationName\":\"N\",\"session\":\"C\",\"thread\":86,\"seq\":7,\"title\":\"T\",\"body\":\"B\",\"tag\":\"G\",\"url\":\"U\",\"at\":1791277080000,\"target\":{\"route\":\"profile\",\"station\":\"W/S\",\"id\":\"p\"}}]}"
+}
+
+fn tnv_read(text : String) -> Option[TypedNoticesView] {
+  match view_read("notices", text) { Some(TypedView::Notices(v)) => Some(v); _ => None }
+}
+
+test "the notices read back as they were sent, and compare by every field" {
+  guard tnv_read(tnv_text()) is Some(a) else { panic("not notices") }
+  if tnv_read(view_text(TypedView::Notices(a)).1) != Some(a) { panic("round trip") }
+  let n = a.items.items[0]
+  if n.station_id != "S" || n.station_name != Some("N") || n.thread != Some(86) || n.seq != Some(7) || n.at != 1791277080000L { panic("notice") }
+  if n.target != Some(TypedInboxTarget::{ route: "profile", station: Some("W/S"), id: Some("p") }) { panic("target") }
+  for w in [
+    ("\"I\"", "\"J\""), ("\"K\"", "\"L\""), ("\"N\"", "null"), ("86", "87"), (":7,", ":null,"), ("\"T\"", "\"t\""), ("\"B\"", "\"b\""), ("\"G\"", "\"g\""),
+    ("\"U\"", "\"u\""), ("1791277080000", "0"), ("\"profile\"", "\"connect\""),
+  ] {
+    let text = tnv_text().replace(w.0, w.1)
+    if text == tnv_text() { panic("not in it: " + w.0) }
+    guard tnv_read(text) is Some(b) else { panic("unread: " + w.1) }
+    if typed_view_same(TypedView::Notices(a), TypedView::Notices(b)) { panic("the same with " + w.1) }
+  }
+}
+
+test "a notice without what may be absent has none of it, and what is no list of notices is none" {
+  guard tnv_read("{\"items\":[{\"id\":\"I\",\"kind\":\"K\",\"workspace\":\"W\",\"station\":\"\",\"stationId\":\"\",\"session\":\"\",\"title\":\"\",\"body\":\"\",\"tag\":\"\",\"url\":\"\",\"at\":0}]}") is Some(v) else { panic("not notices") }
+  let n = v.items.items[0]
+  if n.station_name is Some(_) || n.thread is Some(_) || n.seq is Some(_) || n.target is Some(_) { panic("absent") }
+  for odd in ["null", "[]", "{}", "{\"items\":[null]}"] { if tnv_read(odd) is Some(_) { panic("read: " + odd) } }
+}

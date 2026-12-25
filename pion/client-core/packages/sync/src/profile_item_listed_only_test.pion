@@ -1,0 +1,125 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+fn pil_full(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") }
+
+fn pil_compact(p : base_codec::Json) -> base_codec::Json { present::profile_listed_kept(p, "en") }
+
+fn pil_parts(db : sql::Sql, decorate : (base_codec::Json) -> base_codec::Json, keep : Bool = true) -> Array[(String, base_codec::Json, Array[base_codec::Json])] {
+  pcb_ok(views::profile_station_parts(db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=keep))
+}
+
+fn pil_answers(core : ClientCore) -> String {
+  let list = match core.evaluate_view_topic(0L, protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("no profiles")
+  }
+  pir_must(present::cj_arr(list, "items").length() > 0, "nonempty profiles")
+  let mut labeled = 0
+  for item in present::cj_arr(list, "items") {
+    let labels = present::cj_at(present::cj_at(item, "profile"), "labels")
+    if present::cj_string(labels, "team") == Some("alpha") { labeled += 1 }
+  }
+  pir_must(labeled == 1, "profiles topic preserves labels once")
+  let whole = core.profiles_whole_items(OPS_WS)
+  pir_must(whole.length() > 0, "nonempty whole")
+  base_codec::json_stringify(base_codec::json_arr([list, pow_value(core), base_codec::json_arr(whole)]))
+}
+
+test "profile_item_listed_only migrates v6 slots and preserves topics, bindings and whole profiles" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pow_open(rt, 1, 2)
+  core.lang = "en"
+  let db = core.db
+  let profiles = [
+    present::cj_with(pow_profile(1, 0, 30, 1000L), "labels", pwt_json("{\"team\":\"alpha\"}")),
+    present::cj_with(pow_profile(1, 1, 50, 1000L), "machine", base_codec::json_bool(true)),
+    pwt_json("{\"id\":\"c\",\"name\":\"C\",\"runtime\":\"claude\",\"service\":\"colab\",\"access\":{\"kind\":\"service\"},\"sharedFrom\":\"host\",\"serves\":true}"),
+    pwt_json("{\"id\":\"x\",\"name\":\"X\",\"access\":{\"kind\":\"unknown\"},\"machine\":false}"),
+  ]
+  let logins = [pwt_json("{\"runtime\":\"claude\",\"email\":\"free@example.com\",\"loggedIn\":true,\"plan\":\"max\"}")]
+  owf_whole(core, present::cj_fields(present::cj_with(base_codec::json_obj(sab_fields(profiles)), "machineLogins", base_codec::json_arr(logins))))
+  let _ = db.flush_soon()
+  let old = pil_parts(db, pil_full)
+  let project = fn(keep : Bool) -> String {
+    base_codec::json_stringify(pcb_ok(views::project_profiles(db, OPS_WS, present::fm_served, lang="en", whole=true, decorate=Some(pil_full), keep_rows=keep)))
+  }
+  let expected = project(true)
+  let before = pil_answers(core)
+  let _ = db.flush_soon()
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE json_type(row,'$.row')='object' AND json_type(row,'$.listed')='object'") == profiles.length(), "legacy slots")
+  for t in ["profile_item", "profile_row"] {
+    let _ = pcb_ok(db.run("UPDATE " + t + " SET key='pion/1/en/accounts-v6'"))
+  }
+  core.clear_profile_rows_memos()
+  let fresh = pil_parts(db, pil_compact)
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_row WHERE key='pion/1/en/accounts-v8'") == 1, "new key")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_item") == profiles.length(), "no orphan slots")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE key='pion/1/en/accounts-v8' AND json_remove(row,'$.listed')='{}'") == profiles.length(), "only listed")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE json_extract(row,'$.listed.labels.team')='alpha'") == 1, "labels survive the compact rebuild")
+  let bindings = present::cj_arr(old[0].1, "machineProfileBindings")
+  pir_must(bindings.length() == profiles.length(), "legacy bindings")
+  for parts in [fresh, pil_parts(db, pil_compact)] {
+    let now = present::cj_arr(parts[0].1, "machineProfileBindings")
+    pir_must(base_codec::json_stringify(base_codec::json_arr(now)) == base_codec::json_stringify(base_codec::json_arr(bindings)), "bindings")
+    pir_must(base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, now))) == base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, bindings))), "offered")
+    pir_must(base_codec::json_stringify(profile_rows_part(parts[0].1, parts[0].2)) == base_codec::json_stringify(profile_rows_part(old[0].1, old[0].2)), "list inputs")
+  }
+  pir_must(project(true) == expected && project(false) == expected, "whole projection from source")
+  pir_must(pil_answers(core) == before, "profiles, profilesOverview and profilesWhole")
+  let live = pil_parts(db, pil_compact, false)
+  pir_must(base_codec::json_stringify(base_codec::json_arr(live[0].2)) == base_codec::json_stringify(base_codec::json_arr(fresh[0].2)), "live rows")
+}
+
+// POSIX clock() counts process CPU in microseconds. Measure one cold read after truncating a real WAL.
+extern "C" fn pil_cpu() -> Int64 = "clock"
+
+fn pil_sample(compact : Bool) -> (Int64, Int, Int64) {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  for i in 1..<26 {
+    let station = ClientCore::new(OPS_WS, pcs_address(i), rt, db, FileStation::new().transport(), fn() -> Unit {})
+    owf_whole(station, present::cj_fields(pc_parse(pow_overview(i, 14, 0))))
+  }
+  let _ = db.flush_soon()
+  pir_must(pir_count(db, "PRAGMA page_size") == 4096 && pir_count(db, "PRAGMA wal_checkpoint(TRUNCATE)") == 0, "empty WAL")
+  let decorate = if compact { pil_compact } else { pil_full }
+  let start = pil_cpu()
+  let parts = pil_parts(db, decorate)
+  let elapsed = pil_cpu() - start
+  let frames = wci_ckpt_now(db).1
+  pir_must(parts.length() == 25 && pir_count(db, "SELECT count(*) FROM profile_item") == 350 && frames > 0L, "350 disk slots")
+  let size = pir_count(db, "SELECT sum(length(CAST(row AS BLOB))) FROM profile_item")
+  s.dispose()
+  (elapsed, size, frames)
+}
+
+test "profile_item_listed_only reduces stored bytes and physical WAL frames" {
+  let (_, full_bytes, full_frames) = pil_sample(false)
+  let (_, listed_bytes, listed_frames) = pil_sample(true)
+  pir_must(listed_bytes * 100 <= full_bytes * 55, "at least 45% fewer profile bytes")
+  pir_must(listed_frames * 100L <= full_frames * 65L, "at least 35% fewer WAL frames")
+}
+
+test "profile_item_listed_only disk WAL ABBA" {
+  if !fsb_on("PROFILE_ITEM_ABBA") { return }
+  let samples : Array[Array[Int64]] = [[], []]
+  for round in 0..<5 {
+    for i in [0, 1, 1, 0] {
+      let (cpu, size, frames) = pil_sample(i == 1)
+      samples[i].push(cpu)
+      fsb_say("ABBA " + round.to_string() + " " + (if i == 0 { "A" } else { "B" }) + " cpu_us=" + cpu.to_string() + " bytes=" + size.to_string() + " wal_frames=" + frames.to_string())
+    }
+  }
+  for xs in samples {
+    xs.sort()
+    fsb_say("ABBA median cpu_us=" + ((xs[4] + xs[5]) / 2L).to_string())
+  }
+}

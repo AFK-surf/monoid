@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { PlaceRefused } from "../ops/places.ts";
 import { wall } from "../ops/fibers.ts";
 import { formatHistory, parseThreadAddress, threadAddress } from "../agents/instructions.ts";
+import { HUB_PEER, RemoteSurface, describedBotUser, describedTeam, knownOf, type Remote } from "../connects/remote.ts";
 import { log } from "../ops/log.ts";
 import { restingAt } from "../ops/notice-code.ts";
 import { isSlackWrite } from "../tools/mcp.ts";
@@ -14,6 +15,7 @@ import { LegacyEditsUnavailable, makeStore as makeReadStore, statePendingCard as
 import { CARD_POSTS_PENDING } from "../store/card-post-index.ts";
 import { type Attachment, type MessageRow, STILLFAIL_SURFACE, type SessionThread, type ThreadRow } from "../store/store.ts";
 import type { Actor, DeclaredState } from "./actor.ts";
+import { validateWidgetAttachment } from "./widget-validate.ts";
 import {
   type Args,
   MAX_WAIT_SECONDS,
@@ -38,13 +40,12 @@ import { threadsToldOf } from "./afresh.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
 import { readAt } from "../drive/fs.ts";
-import { INLINE_PREVIEW_BYTES, previewFile, previewText } from "../store/rows.ts";
+import { INLINE_PREVIEW_BYTES, previewFile, previewText, slackSurface } from "../store/rows.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 import { keepPosters } from "../drive/posters.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
 import { resolveSessionUploadsDir, sessionUploadsDir } from "./uploads-dir.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
-import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 import { chatOf, header, keptOut, sender } from "./messages.ts";
@@ -188,6 +189,7 @@ async function pendingForState(hub: Hub, key: string, threadsOf: () => number[])
 }
 
 const NEED_VISIBLE_QUESTION = "need_human requires a visible question: post what you need with chat_post kind=need_human, or give about pointing to your question (a pending answer card is used by default). need alone is not a message to the person";
+const UNPOSTED_ALL_DONE = "Your ordinary output is not visible in the chat, and done alone is not a message to the person. Post your reply with chat_post kind=all_done, or give about pointing to a message if no new reply is needed.";
 
 /// As for a named question, the latest default card must be checked in the state-writing transaction.
 async function recordPendingForTurn(hub: Hub, key: string, actor: Actor, turn: string, kind: DeclaredState,
@@ -335,7 +337,9 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
   await mkdir(dir, { recursive: true });
   // Copied off the station's thread: a large file, or one read back from disk on a machine short of memory, held it
   // for up to 10 seconds a post (a station, 2026-10-28).
-  const out: Attachment[] = [];
+  // Validate all files (including every .mbui attachment) before copying any file into uploads
+  // so a later validation error never leaves orphaned copies behind.
+  const checked: { path: string; name: string; size: number }[] = [];
   for (const given of paths) {
     const path = isAbsolute(given) ? given : join(row.workspace, given);
     let meta;
@@ -347,9 +351,14 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
     if (!meta.isFile()) throw new Error(`not a file: ${given}`);
     if (meta.size > 50 * 1024 * 1024) throw new Error(`too large (over 50 MB): ${given}`);
     const name = basename(path);
-    const copy = await copyAttachment(path, dir, name, hub.now());
+    await validateWidgetAttachment(path, name);
+    checked.push({ path, name, size: meta.size });
+  }
+  const out: Attachment[] = [];
+  for (const item of checked) {
+    const copy = await copyAttachment(item.path, dir, item.name, hub.now());
     // a picture or a film as it is shown, so pages hold its place (a film's length and frames with it)
-    out.push({ name, path: copy, size: meta.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
+    out.push({ name: item.name, path: copy, size: item.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
   }
   return out;
 }
@@ -449,8 +458,9 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const page = card?.type === "login" && chat.loginCards === true && card.station === undefined ? (hub.logins?.page(String(card.login)) ?? null) : null;
   const loginHere = page !== null;
   // (the page goes only into what the platform shows, never into the card the chat keeps; a login card the platform
-  // cannot show inline is omitted from the platform post while kept in the chat)
-  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE ? null : card;
+  // cannot show inline is omitted from the platform post while kept in the chat; Telegram's is posted as it is, and
+  // says to finish in the app)
+  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE && !surface.startsWith("telegram:") ? null : card;
   if (card !== null && surface !== STILLFAIL_SURFACE && !(chat.cards === true && (card.type === "options" || card.type === "text")) && card.type !== "login") {
     throw new Error('cards (options, a text field) are not shown here; write the choices or the question in the text and end with kind "need_human"');
   }
@@ -537,12 +547,14 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
       const existingRow = store.threadAt(surface, begun.thread.channel, begun.thread.threadTs);
       const members = existingRow ? store.threadSessions(existingRow.id).filter((m) => m.connect === connect && m.leftAt === null) : [];
       if (members.some((m) => m.session === key)) {
+        if (begun.links) store.setThreadLinks(existingRow!.id, begun.links);
         if (paths.length > 0) text = placeFigures(text, files);
         thread = { thread: existingRow!, connect };
         posted = begun.ts;
-        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
       } else {
         const row = existingRow ?? store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, null);
+        if (begun.links) store.setThreadLinks(row.id, begun.links);
         const letterFiles = paths.length > 0 && members.length > 0
           ? await keep(await attach(hub, key, paths, members[0]!.session), thumbsDir(hub.config().dataDir))
           : files;
@@ -586,11 +598,12 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     } else {
       if (paths.length > 0) text = placeFigures(text, files);
       const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, sessionThreadCreator(store, key));
+      if (begun.links) store.setThreadLinks(row.id, begun.links);
       store.joinThread(row.id, key, connect);
       thread = { thread: row, connect };
       posted = begun.ts;
       joinedNew = true;
-      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
     }
   } else {
     thread = existing;
@@ -598,7 +611,11 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     checkQuestionTurn();
     if (slack) {
       try {
-        posted = await chat.post(here, text, files, shown);
+        if (chat.postWithMeta) {
+          const out = await chat.postWithMeta(here, text, files, shown);
+          posted = out.ts;
+          if (out.links) store.setThreadLinks(thread.thread.id, out.links);
+        } else posted = await chat.post(here, text, files, shown);
         text = placeFigures(text, files);
       } catch (error) {
         if (!String((error as Error).message).includes("missing_scope")) throw error;
@@ -606,8 +623,12 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         posted = await chat.post(here, sent, []);
         text = kept;
       }
+    } else if (chat.postWithMeta) {
+      const out = await chat.postWithMeta(here, text, files, shown);
+      posted = out.ts;
+      if (out.links) store.setThreadLinks(thread.thread.id, out.links);
     } else posted = await chat.post(here, text, files, shown);
-    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
   }
   const offered = card !== null ? `${cardSaid(card)} Card message ts: ${posted}.` : "";
   hub.shared(thread.thread.id, n, key, text);
@@ -858,6 +879,16 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
   if (kind.kind === "need_help" && about === null && args.kind !== "block") {
     throw new Error(NEED_VISIBLE_QUESTION);
   }
+  if (
+    kind.kind === "all_done" &&
+    about === null &&
+    args.kind !== "final" &&
+    !hub.isHostIsolated(key) &&
+    actorOf(hub, key)?.hasUnpostedText() === true &&
+    hub.store.hasUnrepliedPersonTurn(key)
+  ) {
+    throw new Error(UNPOSTED_ALL_DONE);
+  }
   if (checkingQuestion) {
     if (questionActor && questionTurn !== null &&
       (hub.actors.get(key) !== questionActor || about === null || !await recordQuestionForTurn(hub, key, questionActor,
@@ -882,7 +913,6 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
       }
     }
   }
-  if (kind.kind === "all_done") suggestArchive(hub, key);
   return `Recorded state ${stateSaid(kind, watch)}.`;
 }
 
@@ -988,30 +1018,320 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
   return formatHistory(messages, thread.surface, threadAddress(thread.channel, thread.threadTs), key, names, cards, deferred, handles);
 }
 
-/// The Slack connect a session calls as when it names none: its own, or (a still.fail chat) the station's Slack bot in its
-/// workspace, `bot` naming one by its id or bot name; with several and no name, the one bound to the session's runtime.
-export function slackConnectOf(hub: Hub, key: string, bot: string | null): string {
+/// A Slack bot of a workspace that slack_api may call as (aligned 1:1 with Pion `host_connects/connect_slack_bot.pion`):
+/// a connect of this station's (`station` ""), or one another station or the Hub serves, called by its `id`.
+export type SlackBot = {
+  id: string;
+  ids: [string, string][];
+  past: [string, string][];
+  station: string;
+  serves: string;
+  names: string[];
+  runtime: string;
+  team: string;
+  botUser: string;
+};
+
+/// Its Slack user, "" unless its team is known too.
+const slackBotUser = (b: SlackBot): string => (b.team !== "" && b.botUser !== "" ? `${b.team}/${b.botUser}` : "");
+
+/// Whether two of `records` say another Slack team or another bot user (checked independently).
+function slackBotsDiffer(records: SlackBot[]): boolean {
+  let team = "";
+  let botUser = "";
+  for (const r of records) {
+    if ((team !== "" && r.team !== "" && r.team !== team) || (botUser !== "" && r.botUser !== "" && r.botUser !== botUser)) return true;
+    if (r.team !== "") team = r.team;
+    if (r.botUser !== "") botUser = r.botUser;
+  }
+  return false;
+}
+
+function slackBotSaid(b: SlackBot): string {
+  for (const n of b.names) if (n !== "") return `${b.id} (${n})`;
+  return b.id;
+}
+
+const slackBotsSaid = (bots: SlackBot[]): string => bots.map(slackBotSaid).join(", ");
+
+/// Whether `self` is `o` told on by a station that kept it under its whole id (`id@origin@station`) and says no user.
+function toldOnFrom(self: SlackBot, o: SlackBot): boolean {
+  if (slackBotUser(self) !== "") return false;
+  for (const a of self.ids) {
+    if (!a[1].includes("@")) continue;
+    for (const b of o.ids) if (a[1] === b[0]) return true;
+  }
+  return false;
+}
+
+/// Which of one bot's records is called: this station's, then the Hub's, then any; then one with a user; then UTF-16 id order.
+function goesBefore(a: SlackBot, b: SlackBot): boolean {
+  const rank = (x: SlackBot) => (x.station === "" ? 2 : x.station === HUB_PEER ? 1 : 0);
+  if (rank(a) !== rank(b)) return rank(a) > rank(b);
+  if ((slackBotUser(a) !== "") !== (slackBotUser(b) !== "")) return slackBotUser(a) !== "";
+  return a.id < b.id;
+}
+
+/// Whether this record is of the Hub's connector itself (`connectId@hub.workspace`), which says who it is now.
+const isCurrentHubBot = (b: SlackBot): boolean => b.station === HUB_PEER && b.id.startsWith(`${b.serves}@${HUB_PEER}.`);
+
+function slackBotOf(records: SlackBot[]): SlackBot {
+  const several = slackBotsDiffer(records);
+  let now = "";
+  if (several) {
+    for (const r of records) if (isCurrentHubBot(r)) now = slackBotUser(r);
+  }
+  const called: SlackBot[] = [];
+  const past: [string, string][] = [];
+  for (const r of records) {
+    for (const i of r.past) past.push(i);
+    if (r.ids.length > 0 && (!several || isCurrentHubBot(r) || (now !== "" && slackBotUser(r) === now))) called.push(r);
+    else for (const i of r.ids) past.push(i);
+  }
+  if (called.length === 0) {
+    const r = records[0]!;
+    return { id: r.id, ids: [], past, station: r.station, serves: r.serves, names: [], runtime: "", team: "", botUser: "" };
+  }
+  let best = called[0]!;
+  for (const r of called) if (goesBefore(r, best)) best = r;
+  const ids: [string, string][] = [];
+  const names: string[] = [...best.names];
+  let said = "";
+  let agreed = true;
+  let team = "";
+  let botUser = "";
+  for (const r of called) {
+    if (r.team !== "") team = r.team;
+    if (r.botUser !== "") botUser = r.botUser;
+    for (const i of r.ids) ids.push(i);
+    for (const n of r.names) if (!names.includes(n)) names.push(n);
+    if (r.runtime !== "") {
+      if (said === "") said = r.runtime;
+      if (said !== r.runtime) agreed = false;
+    }
+  }
+  const runtime = best.runtime !== "" ? best.runtime : agreed ? said : "";
+  return { id: best.id, ids, past, station: best.station, serves: best.serves, names, runtime, team, botUser };
+}
+
+function slackBotsJoined(bots: SlackBot[], sure: boolean, same: (a: SlackBot, b: SlackBot) => boolean): SlackBot[] {
+  let groups: SlackBot[][] = [];
+  for (const b of bots) {
+    const joined: SlackBot[] = [];
+    const next: SlackBot[][] = [];
+    let placed = false;
+    for (const g of groups) {
+      let related = false;
+      for (const o of g) if (same(o, b)) related = true;
+      if (related) {
+        if (!placed) {
+          placed = true;
+          next.push(joined);
+        }
+        for (const o of g) joined.push(o);
+      } else {
+        next.push(g);
+      }
+    }
+    if (!placed) next.push(joined);
+    joined.push(b);
+    groups = next;
+  }
+  const out: SlackBot[] = [];
+  for (const g of groups) {
+    if (sure || !slackBotsDiffer(g)) out.push(slackBotOf(g));
+    else for (const b of g) out.push(b);
+  }
+  return out;
+}
+
+/// The bots `records` are of, each once, whatever order they are kept in.
+export function slackBotsOnce(records: SlackBot[]): SlackBot[] {
+  const served = slackBotsJoined(records, true, (a, b) => a.station === b.station && a.serves === b.serves);
+  const known = slackBotsJoined(served, false, (a, b) => slackBotUser(a) !== "" && slackBotUser(a) === slackBotUser(b));
+  return slackBotsJoined(known, false, (a, b) => toldOnFrom(a, b) || toldOnFrom(b, a));
+}
+
+function oneSlackBot(bots: SlackBot[]): SlackBot | null {
+  if (bots.length === 1) return bots[0]!;
+  const here = bots.filter((b) => b.station === "");
+  return here.length === 1 ? here[0]! : null;
+}
+
+export function ownSlackBots(bots: SlackBot[], own: string, ownHere = false): SlackBot[] {
+  for (const b of bots) for (const i of b.ids) if (i[0] === own) return [b];
+  if (ownHere) return [];
+  return bots.filter((b) => b.ids.some((i) => i[1] === own));
+}
+
+function slackBotsHolding(bots: SlackBot[], id: string): SlackBot[] {
+  const exact = bots.filter((b) => b.ids.some((i) => i[0] === id) || b.past.some((i) => i[0] === id));
+  if (exact.length > 0) return exact;
+  return bots.filter((b) => b.ids.some((i) => i[1] === id) || b.past.some((i) => i[1] === id));
+}
+
+export function slackConnectsSame(bots: SlackBot[], a: string, b: string): boolean {
+  if (a === b) return true;
+  for (const x of slackBotsHolding(bots, a)) {
+    for (const y of slackBotsHolding(bots, b)) {
+      if (x.station === y.station && x.serves === y.serves) return true;
+    }
+  }
+  return false;
+}
+
+const isInternalSlackConnect = (c: string): boolean => c === "" || c === INTERNAL_CONNECT || c === "ember" || c === "stillfail";
+const isPluginConnect = (c: string): boolean => c.startsWith("plugin:");
+
+function remoteConnectRecordsOf(hub: Hub, ws: string | null, home: string | null): [string, Remote][] {
+  if (hub.remoteConnectRecords !== null) return hub.remoteConnectRecords();
+  const out: [string, Remote][] = [];
+  for (const c of hub.config().connects) {
+    if (c.remote !== true || (c.workspace ?? home) !== ws) continue;
+    const chat = hub.chatOf(c.id);
+    if (!(chat instanceof RemoteSurface)) continue;
+    const connectId = chat.known.origin === HUB_PEER ? chat.known.id : undefined;
+    out.push([c.id, { station: chat.station, described: chat.described, ...(connectId !== undefined ? { connectId } : {}) }]);
+  }
+  return out;
+}
+
+/// This station's enabled Slack connects of `ws`, merged with remote/Hub records (each bot once).
+export function workspaceSlackBots(hub: Hub, ws: string | null): SlackBot[] {
+  const home = hub.workspaces()[0] ?? null;
+  const here: SlackBot[] = hub
+    .config()
+    .connects.filter((c) => c.remote !== true && c.kind === "slack" && c.enabled && (c.workspace ?? home) === ws && hub.chatOf(c.id) !== undefined)
+    .map((c) => {
+      const botName = c.slack.botName ?? "";
+      const liveName = hub.chatOf(c.id)?.botName?.() ?? "";
+      const names = [botName, liveName].filter((n) => n !== "");
+      return {
+        id: c.id,
+        ids: [[c.id, knownOf(c.id, "").id]],
+        past: [],
+        station: "",
+        serves: c.id,
+        names,
+        runtime: c.bind.runtime ?? "",
+        team: "",
+        botUser: "",
+      };
+    });
+  if (ws === null || ws === "") return here;
+  const remoteRecords = remoteConnectRecordsOf(hub, ws, home);
+  if (remoteRecords.length === 0) return here;
+  const hereIds = new Set(here.map((b) => b.id));
+  const all: SlackBot[] = [...here];
+  for (const [id, rec] of remoteRecords) {
+    const desc = rec.described;
+    if (rec.station === "" || desc.kind !== "slack" || desc.workspace !== ws) continue;
+    const wire = typeof rec.connectId === "string" ? rec.connectId : "";
+    const serves = wire !== "" ? wire : rec.station === HUB_PEER ? knownOf(id, "").id : id;
+    const kept: [string, string][] = [[id, knownOf(id, "").id]];
+    if (hereIds.has(id)) {
+      all.push({ id, ids: [], past: kept, station: rec.station, serves, names: [], runtime: "", team: "", botUser: "" });
+      continue;
+    }
+    const names = [desc.botName ?? "", desc.identity?.botName ?? "", desc.botNameSaid ?? ""].filter((n) => n !== "");
+    all.push({
+      id,
+      ids: kept,
+      past: [],
+      station: rec.station,
+      serves,
+      names,
+      runtime: desc.bind.runtime ?? "",
+      team: describedTeam(desc),
+      botUser: describedBotUser(desc),
+    });
+  }
+  return slackBotsOnce(all);
+}
+
+function localConnectOfWs(hub: Hub, id: string, ws: string | null, home: string | null): { id: string; kind: string; workspace?: string; enabled?: boolean } | undefined {
+  if (id === "") return undefined;
+  const entries = hub.localConnectEntries?.() ?? hub.config().connects.filter((c) => c.remote !== true);
+  return entries.find((c) => c.id === id && (c.workspace ?? home) === ws);
+}
+
+function chatSlackConnect(hub: Hub, connect: string, ws: string | null, home: string | null): string {
+  if (isInternalSlackConnect(connect) || isPluginConnect(connect)) return "";
+  const local = localConnectOfWs(hub, connect, ws, home);
+  const remoteHit =
+    local === undefined && ws !== null && ws !== ""
+      ? remoteConnectRecordsOf(hub, ws, home).find(([id, rec]) => id === connect && rec.described.workspace === ws)
+      : undefined;
+  // CMFT sessions use connect="channel" on an internal home thread unless an external connect shares that id (hub.ts `surface`).
+  if (connect === "channel" && local === undefined && remoteHit === undefined) return "";
+  const kind = local !== undefined ? local.kind : remoteHit !== undefined ? remoteHit[1].described.kind : "slack";
+  return kind === "slack" ? connect : "";
+}
+
+export function pickSlackBot(kept: SlackBot[], bot: string, own: string, sessionRuntime: string, ownHere = false): SlackBot {
+  const bots = kept.filter((b) => b.ids.length > 0);
+  const known = bots.length === 0 ? "none" : slackBotsSaid(bots);
+  const activeExact = new Set<string>();
+  for (const b of bots) for (const i of b.ids) activeExact.add(i[0]);
+  const isPastExact = (id: string): boolean => kept.some((b) => b.past.some((i) => i[0] === id));
+  const isPastLower = (id: string): boolean => {
+    const wanted = id.toLowerCase();
+    return kept.some((b) => b.past.some((i) => !activeExact.has(i[0]) && i[0].toLowerCase() === wanted));
+  };
+  if (bot !== "") {
+    for (const b of bots) for (const i of b.ids) if (i[0] === bot) return b;
+    if (isPastLower(bot)) {
+      throw new Error(`Slack connect ${bot} conflicts with a newer route on this bot and cannot be used: pass one of: ${known}`);
+    }
+    const wanted = bot.toLowerCase();
+    const found = bots.filter(
+      (b) => b.ids.some((i) => i[0].toLowerCase() === wanted || i[1].toLowerCase() === wanted) || b.names.some((n) => n !== "" && n.toLowerCase() === wanted),
+    );
+    const picked = oneSlackBot(found);
+    if (picked !== null) return picked;
+    if (found.length > 1) throw new Error(`multiple Slack bots named ${bot} (${slackBotsSaid(found)}): pass its id`);
+    throw new Error(`no Slack bot ${JSON.stringify(bot)} here; bot is one of: ${known}`);
+  }
+  if (own !== "") {
+    const exactOwn = bots.filter((b) => b.ids.some((i) => i[0] === own));
+    if (exactOwn.length === 0 && isPastExact(own)) {
+      throw new Error(`this chat's Slack connect ${own} conflicts with a newer route on this bot and cannot be used: pass bot, one of: ${known}`);
+    }
+    const mine = ownSlackBots(bots, own, ownHere);
+    if (mine.length === 1) return mine[0]!;
+    if (mine.length > 1) throw new Error(`this chat's Slack connect ${own} may be any of several (${slackBotsSaid(mine)}): pass bot to choose one`);
+    throw new Error(`this chat's Slack connect ${own} is not enabled in this workspace: pass bot, one of: ${known}`);
+  }
+  if (bots.length === 0) throw new Error("this station has no Slack bot in this chat's workspace");
+  const here = bots.filter((b) => b.station === "");
+  if (here.length === 1) return here[0]!;
+  if (sessionRuntime !== "") {
+    const byRt = oneSlackBot(bots.filter((b) => b.runtime === sessionRuntime));
+    if (byRt !== null) return byRt;
+  }
+  if (bots.length === 1) return bots[0]!;
+  throw new Error(`this chat has no Slack bot of its own: give bot= one of: ${known}`);
+}
+
+/// The Slack connect a session calls as when it names none: core grouping/selection (`slackBotsOnce`, `slackBotsDiffer`,
+/// `ownSlackBots`, `pickSlackBot`), `past` route conflict refusal, and keeping a session's own active remote connect id
+/// align with Pion `host_connects::pick_slack_bot` and `peer_connect_api.pion` over the workspace's Slack bots (this
+/// station, peer stations, and Hub), each once. Node additionally matches `botNameSaid`, uses Unicode lowercase, and
+/// prefers an external `channel` connect over the CMFT internal default (without Pion's remote/Hub-unreachable branches).
+export function slackConnectOf(hub: Hub, key: string, bot: string | null, botsOpt?: SlackBot[]): string {
   const session = hub.store.getSession(key);
-  const own = session?.connect ?? null;
-  if (bot === null && own !== null && own !== INTERNAL_CONNECT) return own;
   const home = hub.workspaces()[0] ?? null;
   const ws = hub.wsOf(session ?? key);
-  const bots = hub
-    .config()
-    .connects.filter((c) => c.kind === "slack" && c.enabled && (c.workspace ?? home) === ws && hub.chatOf(c.id) !== undefined);
-  const named = (c: (typeof bots)[number]) => (c.slack.botName ? `${c.id} (${c.slack.botName})` : c.id);
-  if (bot !== null) {
-    const wanted = bot.trim().toLowerCase();
-    const found = bots.find((c) => c.id.toLowerCase() === wanted || c.slack.botName?.toLowerCase() === wanted);
-    if (!found) throw new Error(`no Slack bot ${JSON.stringify(bot)} here; bot is one of: ${bots.map(named).join(", ") || "none"}`);
-    return found.id;
+  const wantedBot = bot?.trim() ?? "";
+  const bots = botsOpt ?? workspaceSlackBots(hub, ws);
+  const mine = chatSlackConnect(hub, session?.connect ?? "", ws, home);
+  if (wantedBot === "" && mine !== "" && bots.some((b) => b.ids.some((i) => i[0] === mine))) {
+    return mine;
   }
-  if (bots.length === 1) return bots[0].id;
-  const runtime = session?.runtime ?? null;
-  const bound = bots.filter((c) => c.bind.runtime === runtime);
-  if (bound.length === 1) return bound[0].id;
-  if (bots.length === 0) throw new Error("this station has no Slack bot in this chat's workspace");
-  throw new Error(`this chat has no Slack bot of its own: give bot= one of: ${bots.map(named).join(", ")}`);
+  const ownHere =
+    mine !== "" &&
+    (localConnectOfWs(hub, mine, ws, home) !== undefined || (ws !== null && ws !== "" && (hub.hasOriginClaim?.(ws, mine) ?? false)));
+  return pickSlackBot(bots, wantedBot, mine, session?.runtime ?? "", ownHere).id;
 }
 
 /// What withdrawing a card where no conversation began yet is told.
@@ -1074,7 +1394,24 @@ export async function slackApi(hub: Hub, key: string, method: string, params: Re
   const identity = actorOf(hub, key)?.messageIdentity() ?? undefined;
   if (!isSlackMethod(method)) throw new Error(`not a Slack method: ${JSON.stringify(method)}`);
   if (["admin.", "apps.", "oauth."].some((p) => method.startsWith(p)) || method === "auth.revoke") throw new Error(`${method} is not for agents: it manages the Slack app itself`);
-  const connect = via ?? slackConnectOf(hub, key, bot);
+  const ws = hub.wsOf(key);
+  const home = hub.workspaces()[0] ?? null;
+  const bots = workspaceSlackBots(hub, ws);
+  let connect: string;
+  if (via !== null) {
+    if (chatSlackConnect(hub, via, ws, home) === "") {
+      throw new Error(`${via} is not a Slack connect in this workspace`);
+    }
+    if (!bots.some((b) => b.ids.some((i) => i[0] === via))) {
+      if (bots.some((b) => b.past.some((i) => i[0] === via))) {
+        throw new Error(`Slack connect ${via} conflicts with a newer route on this bot and cannot be used`);
+      }
+      throw new Error(`this chat's Slack connect ${via} is not enabled in this workspace`);
+    }
+    connect = via;
+  } else {
+    connect = slackConnectOf(hub, key, bot, bots);
+  }
   const chat = hub.chat(connect);
   const textOf = (name: string): string | null => (typeof params[name] === "string" ? params[name] : null);
   const channel = textOf("channel") ?? textOf("channel_id");
@@ -1085,11 +1422,26 @@ export async function slackApi(hub: Hub, key: string, method: string, params: Re
   const about = textOf("ts") ?? textOf("timestamp");
   let threadTs: string | null = null;
   if (write && channel !== null) {
-    threadTs = named ?? (about !== null ? (store.threadOfMessage(surface, channel, about)?.threadTs ?? about) : null);
-    const known = threadTs !== null ? store.threadAt(surface, channel, threadTs) : null;
-    // Another session of the same bot there: the thread is its (other bots' sessions keep to their own).
-    if (known && store.threadSessions(known.id).some((m) => m.session !== key && m.connect === connect)) {
-      throw new Error(`${channel}/${threadTs ?? ""} is another session's conversation: this session cannot write there`);
+    // Another unarchived active session of the same bot across all `slack:%` surfaces (matches Pion connects_live.pion).
+    const candidateRoots = new Set<string>();
+    if (named !== null) {
+      candidateRoots.add(named);
+      threadTs = named;
+    } else if (about !== null) {
+      const roots = store.slackThreadRoots(channel, about);
+      if (roots.length > 0) {
+        for (const rt of roots) candidateRoots.add(rt);
+        threadTs = roots[0]!;
+      } else {
+        candidateRoots.add(about);
+        threadTs = about;
+      }
+    }
+    for (const rt of candidateRoots) {
+      const others = store.slackThreadOtherConnects(channel, rt, key);
+      if (others.some((c) => slackConnectsSame(bots, connect, c))) {
+        throw new Error(`${channel}/${rt} is another session's conversation: this session cannot write there`);
+      }
     }
   }
   const postedText = textOf("text") ?? "";

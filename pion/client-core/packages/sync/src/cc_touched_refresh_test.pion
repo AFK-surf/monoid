@@ -67,7 +67,7 @@ test "chat tally: a thread's entries told read its chat, its pages, the chats' l
   let mut whole_list = false
   for told in core.chat_tally_refresh(t, [], false, false) {
     match told {
-      ChatRefresh::Topic(name, _) => names.push(name)
+      ChatRefresh::All(name) | ChatRefresh::Topic(name, _) => names.push(name)
       ChatRefresh::Chat(threads, _) => chat_threads = threads
       ChatRefresh::Chats(keys) => whole_list = keys.is_none()
       ChatRefresh::ChatsHead | ChatRefresh::Made(_) => ()
@@ -94,7 +94,7 @@ fn tch_refresh_names(told : Array[ChatRefresh]) -> Array[String] {
   let out : Array[String] = []
   for t in told {
     match t {
-      ChatRefresh::Topic(name, _) => out.push(name)
+      ChatRefresh::All(name) | ChatRefresh::Topic(name, _) => out.push(name)
       ChatRefresh::Chat(_, _) => out.push("chat")
       ChatRefresh::Chats(_) => out.push("chats")
       ChatRefresh::ChatsHead => out.push("chats head")
@@ -134,7 +134,7 @@ test "station tally: a station's overview reads its stations, connects, accounts
   let s3 = StationTally::new()
   tch_must(core.tally_station_event(s3, t3, CoreEvent::LockUpdated(OPS_WS, "h", 0.0, 0)), "the lock is the stations'")
   let locked = tch_refresh_names(core.station_tally_refresh(s3, t3, []))
-  for name in ["lock", "vaults", "rigs", "stations", "station"] {
+  for name in ["lock", "vaults", "rigs", "stations", "station", "chats head"] {
     tch_must(locked.contains(name), "the lock reads again " + name + ": " + locked.join(","))
   }
   tch_must(!locked.contains("connects"), "not the connects: " + locked.join(","))
@@ -222,6 +222,7 @@ test "station and chat tally: dedupes overlapping topics, respects lazy_when_idl
       ChatRefresh::Made(evs) => {
         for pair in evs { made_names.push(pair.0.name) }
       }
+      ChatRefresh::All(name) => topic_counts.set(name, topic_counts.get(name).unwrap_or(0) + 1)
       ChatRefresh::Topic(name, only) => {
         topic_counts.set(name, topic_counts.get(name).unwrap_or(0) + 1)
         if name == "search" {
@@ -285,6 +286,7 @@ test "station and chat tally: dedupes overlapping topics, respects lazy_when_idl
           }
         }
       }
+      ChatRefresh::All(name) => counts2.set(name, counts2.get(name).unwrap_or(0) + 1)
       ChatRefresh::Topic(name, only) => {
         counts2.set(name, counts2.get(name).unwrap_or(0) + 1)
         if name == "overview" {
@@ -371,7 +373,7 @@ test "station tally: fit-only OverviewChanged refreshes station accounts and fra
   let counts1 : Map[String, Int] = Map::new()
   for item in res1 {
     match item {
-      ChatRefresh::Topic(name, _) => counts1.set(name, counts1.get(name).unwrap_or(0) + 1)
+      ChatRefresh::All(name) | ChatRefresh::Topic(name, _) => counts1.set(name, counts1.get(name).unwrap_or(0) + 1)
       _ => ()
     }
   }

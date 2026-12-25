@@ -19,6 +19,10 @@ nothing of Hermes's Java (`com.facebook.*`, `NativeLoader`, fbjni) is staged int
    runs `aapt2 compile` + `aapt2 link --java` (default `beta` variant, exercising
    `app/src/beta/res`), and runs `javac -source 17 -target 17` over the staged Java.
 5. Refuses any staged Java source, R8 rule or `apk.lock` line naming Hermes's Java (`check_zero_facebook`).
+6. Refuses a staged Java source using a system service the manifest's `<queries>` do not name (`check_queries`):
+   Android 11+ shows an app no service it did not query, so it would quietly find none.
+7. Refuses an `<intent-filter>` a browser may open without `android.intent.category.DEFAULT`, and a `<category>` named
+   as an action (`check_link_filters`): Android opens the app with no such link, and `aapt2` takes both.
 """
 from __future__ import annotations
 
@@ -36,13 +40,14 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 DEFAULT_REPOS = (
     "https://dl.google.com/dl/android/maven2",
     "https://repo1.maven.org/maven2",
 )
-USER_AGENT = "mbui-apk/1"
+USER_AGENT = "stillfail-apk/1"
 HTTP_TIMEOUT_S = 30
 HTTP_RETRIES = 3
 
@@ -532,7 +537,7 @@ def stage_via_android_pion(
     app_dir: Path,
     invar_dir: Path,
     out_dir: Path,
-    core_mode: str,
+    stillfail_core: str,
     variant: str,
 ) -> dict:
     """Run `android-pion.sh` in `ANDROID_PION_STAGE_ONLY=1` mode and return its staged `apk.json`."""
@@ -541,9 +546,9 @@ def stage_via_android_pion(
     env["ANDROID_PION_APP_DIR"] = str(app_dir)
     env["ANDROID_PION_INVAR"] = str(invar_dir)
     env["ANDROID_PION_OUT"] = str(out_dir)
-    env["STILLFAIL_CORE"] = core_mode
+    env["STILLFAIL_CORE"] = stillfail_core
     env["VARIANT"] = variant
-    run_checked(["bash", str(stage_script)], f"android-pion.sh stage (STILLFAIL_CORE={core_mode})", env=env)
+    run_checked(["bash", str(stage_script)], f"android-pion.sh stage (STILLFAIL_CORE={stillfail_core})", env=env)
     apk_json = out_dir / "apk.json"
     if not apk_json.is_file():
         raise GateError(f"android-pion.sh did not write {apk_json}")
@@ -580,6 +585,88 @@ def check_zero_facebook(stage_dir: Path, cfg: dict) -> None:
         raise GateError("the staged app carries Hermes's Java:\n  " + "\n  ".join(bad))
 
 
+# The colours Invar's host reads by name that the app gives its own of: its notifications' (Notices.java,
+# LoginService.java: R.color.invar_notice).
+APP_COLOURS = ("invar_notice",)
+
+
+def res_colours(res_dir: Path) -> dict[str, str]:
+    """The `<color>`s a resource directory's values say, by name."""
+    out: dict[str, str] = {}
+    for xml in sorted(res_dir.glob("values*/*.xml")):
+        for name, value in re.findall(r'<color\s+name="([^"]+)"\s*>\s*([^<\s]+)\s*</color>', xml.read_text(encoding="utf-8")):
+            out[name] = value
+    return out
+
+
+def check_app_colours(stage_dir: Path, cfg: dict, variant: dict) -> None:
+    """Each colour of APP_COLOURS is one Invar's resources declare, and the app's own resources (linked after
+    Invar's: the last said wins) give it: an override under another name than the one Invar reads builds and is never
+    seen (the notifications then take Invar's grey)."""
+    dirs = [(stage_dir / r).resolve() for r in (*(cfg.get("res") or ()), *(variant.get("res") or ()))]
+    invar = [d for d in dirs if d.name == "res-invar"]
+    if not invar:
+        raise GateError("the staged resources have no res-invar")
+    declared = res_colours(invar[0])
+    bad: list[str] = []
+    for name in APP_COLOURS:
+        if name not in declared:
+            bad.append(f"{name}: Invar's resources declare no such colour")
+            continue
+        said = [d for d in dirs if d.name != "res-invar" and name in res_colours(d)]
+        if not said:
+            bad.append(f"{name}: none of the app's resources gives it (Invar's {declared[name]} shows)")
+    if bad:
+        raise GateError("the app's colours Invar reads:\n  " + "\n  ".join(bad))
+
+
+# What a staged Java source uses (its code, comments aside) and the `<queries>` intent action it needs.
+QUERIED_FOR = ((re.compile(r"\bSpeechRecognizer\b"), "android.speech.RecognitionService"),)
+
+
+def check_queries(stage_dir: Path, cfg: dict) -> None:
+    """Every system service the staged Java looks for is named in the manifest's `<queries>`."""
+    man = (stage_dir / "AndroidManifest.xml").read_text(encoding="utf-8")
+    queried: set[str] = set()
+    for block in re.findall(r"<queries>(.*?)</queries>", re.sub(r"<!--.*?-->", "", man, flags=re.S), flags=re.S):
+        queried.update(re.findall(r'<action\s+android:name="([^"]+)"', block))
+    bad: list[str] = []
+    for jdir in cfg.get("java") or ():
+        root = (stage_dir / jdir).resolve()
+        for src in sorted(root.rglob("*.java")):
+            for n, line in enumerate(src.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("//", 1)[0]
+                for pat, action in QUERIED_FOR:
+                    if action not in queried and pat.search(code):
+                        bad.append(f"{src.relative_to(root)}:{n}: needs <queries><intent><action android:name=\"{action}\"/>")
+    if bad:
+        raise GateError("the manifest queries no service the app's Java looks for:\n  " + "\n  ".join(bad))
+
+
+ANDROID_NAME = "{http://schemas.android.com/apk/res/android}name"
+
+
+def check_link_filters(stage_dir: Path) -> None:
+    """Every `<intent-filter>` a browser may open is one an implicit intent finds, and no `<category>` is an action."""
+    root = ET.parse(stage_dir / "AndroidManifest.xml").getroot()
+    bad = [
+        f'<category android:name="{c.get(ANDROID_NAME)}"/> names an action'
+        for c in root.iter("category")
+        if "intent.action." in (c.get(ANDROID_NAME) or "")
+    ]
+    for owner in root.iter():
+        for f in owner.findall("intent-filter"):
+            names = {c.get(ANDROID_NAME) for c in f.findall("category")}
+            if "android.intent.category.BROWSABLE" in names and "android.intent.category.DEFAULT" not in names:
+                data = [" ".join(d.attrib.values()) for d in f.findall("data")]
+                bad.append(
+                    f"{owner.get(ANDROID_NAME)}: a BROWSABLE <intent-filter> without android.intent.category.DEFAULT "
+                    f"({'; '.join(data[:2])})"
+                )
+    if bad:
+        raise GateError("the manifest's links open no app:\n  " + "\n  ".join(bad))
+
+
 def run_gate(args: argparse.Namespace) -> None:
     t0 = time.monotonic()
     app_dir = Path(args.app_dir).resolve()
@@ -607,6 +694,8 @@ def run_gate(args: argparse.Namespace) -> None:
         t_stage = time.monotonic() - t_stage0
         for mode in modes:
             check_zero_facebook(staged[mode][0], staged[mode][1])
+            check_queries(staged[mode][0], staged[mode][1])
+            check_link_filters(staged[mode][0])
 
         # Primary config supplies compileSdk/variants/res.
         primary_mode = modes[0]
@@ -615,6 +704,7 @@ def run_gate(args: argparse.Namespace) -> None:
         if args.variant not in variants:
             raise GateError(f"variant {args.variant!r} not in {primary_dir / 'apk.json'}")
         variant = variants[args.variant]
+        check_app_colours(primary_dir, primary_cfg, variant)
         app_id = (variant.get("applicationId") or primary_cfg.get("applicationId") or "") + (
             variant.get("applicationIdSuffix") or ""
         )

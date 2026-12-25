@@ -1,0 +1,528 @@
+// What a station's live bursts hold across bursts (`station_chat_hot.pion`) against what SQLite holds, on real SQLite
+// (`sqlite_shell`): one run of a station's events with what is held kept, beside the same run with it let go of before
+// every burst. After every step each held `chat` row reads as the row alone reads of SQLite, each held mark as
+// `shared_mark` holds it, the `shared` sync tag held gone is gone; and both runs tell the same rows, counts and
+// answers and keep the same tables.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn csh_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sse apply chat shared hot: " + msg)
+  }
+}
+
+/// A bench's core (`csb_core`), the rows it tells written down (`told`).
+fn csh_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, told : Array[String]) -> ClientCore {
+  let core = csb_core(rt, sh, name)
+  let events = core.events
+  let was = events.on_rows_changed
+  events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
+    for t in rows {
+      told.push("told " + t.id + " before=" + cue_opt(t.before) + " after=" + cue_opt(t.after) + " counts=" + cue_counts(t.counts))
+    }
+    was(st, rows, first)
+  })
+  core
+}
+
+/// Chat `i`'s shared row: its time `at` (seconds past a start), its summary and agent's process, and more fields.
+fn csh_row(i : Int, at : Int, summary : String, process : String, more : String = "") -> String {
+  "{\"id\":\"c" + i.to_string() + "\",\"mineOf\":[],\"digest\":\"d-" + summary + "\",\"thread\":" + (100 + i).to_string() +
+  ",\"session\":\"c" + i.to_string() + "\",\"title\":\"Chat " + i.to_string() + "\",\"lastActiveAt\":" + (1797200000000L + at.to_int64() * 1000L).to_string() +
+  ",\"summary\":\"" + summary + "\",\"agents\":[{\"key\":\"a\",\"process\":\"" + process + "\"}]" + more + "}"
+}
+
+fn csh_ev(name : String, data : String) -> wire::Event {
+  wire::Event::{ name, id: None, data }
+}
+
+fn csh_shared(data : String) -> wire::Event {
+  csh_ev("chat-shared", data)
+}
+
+fn csh_dump(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  for q in [
+    "SELECT * FROM chat ORDER BY station, archived, id",
+    "SELECT station, id, digest, said, named, quoted_only, local_admin FROM shared_sidecar ORDER BY station, id",
+    "SELECT station, kind, k, v FROM shared_mark ORDER BY station, kind, k",
+    "SELECT station, kind, etag, scope FROM sync_tag ORDER BY station, kind",
+    "SELECT * FROM chat_tag ORDER BY station, archived, id, tag",
+    "SELECT * FROM chat_counts ORDER BY station, project, project_null, mine, hidden, watched, unread",
+    "SELECT * FROM chat_row ORDER BY station, id",
+  ] {
+    for r in mt_rows(db, q) {
+      out.push(base_codec::json_stringify(base_codec::json_arr(r)) + "\n")
+    }
+  }
+  out.join("")
+}
+
+fn csh_opt_d(v : Option[Option[Double]]) -> String {
+  match v { Some(Some(x)) => x.to_string(); Some(None) => "null"; None => "?" }
+}
+
+fn csh_opt_i(v : Option[Option[Int64]]) -> String {
+  match v { Some(Some(x)) => x.to_string(); Some(None) => "null"; None => "?" }
+}
+
+fn csh_opt_s(v : Option[Option[String]]) -> String {
+  match v { Some(Some(x)) => "'" + x + "'"; Some(None) => "null"; None => "?" }
+}
+
+/// A held row said whole: every column, its kept key, its old count columns and its target columns.
+fn csh_said(r : ChatExistingRow, with_key : Bool) -> String {
+  let head = r.ord.to_string() + "|" + (match r.unread { Some(u) => u.to_string(); None => "-" }) + "|" + r.mine.to_string() + "|" +
+  (match r.pinned_at { Some(p) => p.to_string(); None => "-" }) + "|" + r.running.to_string() + "|" + r.tone.unwrap_or("-") + "|" +
+  r.asks.to_string() + "|" + r.desk.to_string() + "|" + r.json + "|" + (if with_key { r.kept_key.unwrap_or("~") } else { "*" }) + "|" +
+  r.count_shape.to_string() + "|" + cue_count_row(r.count_old)
+  match r.target {
+    None => head + "|no target"
+    Some(t) =>
+    head + "|" + csh_opt_d(t.ord) + "," + csh_opt_i(t.unread) + "," + csh_opt_i(t.mine) + "," + csh_opt_i(t.pinned_at) + "," +
+    csh_opt_i(t.running) + "," + csh_opt_s(t.tone) + "," + csh_opt_i(t.asks) + "," + csh_opt_i(t.desk) + "," + csh_opt_i(t.made) + "," +
+    csh_opt_i(t.thread) + "," + csh_opt_s(t.session) + "," + csh_opt_s(t.client_key) + "," + csh_opt_i(t.last_active) + "," +
+    csh_opt_s(t.state) + "," + csh_opt_i(t.watched) + "," + csh_opt_i(t.waiting) + "," + csh_opt_i(t.hidden) + "," + csh_opt_i(t.led) + "," +
+    csh_opt_s(t.title) + "," + csh_opt_i(t.archived_mark) + "," + csh_opt_d(t.archived_at) + "," + csh_opt_s(t.project) + "," +
+    csh_opt_d(t.origin_thread) + "," + csh_opt_s(t.tags_json) + "," + csh_opt_s(t.agents_json)
+  }
+}
+
+fn csh_shape_read(shape : Int) -> views::CountRead {
+  match shape {
+    1 => views::CountRead::Flags(false)
+    2 => views::CountRead::Flags(true)
+    3 => views::CountRead::Project(false)
+    4 => views::CountRead::Project(true)
+    5 => views::CountRead::Window(false)
+    6 => views::CountRead::Window(true)
+    7 => views::CountRead::TagWindow
+    _ => views::CountRead::Skip
+  }
+}
+
+/// What the hot core holds, each against SQLite as it is (nothing held let go of by looking): the rows held as the row
+/// alone reads, the marks as `shared_mark` holds them, the `shared` sync tag gone where it is held gone. The rows and
+/// marks it checked.
+fn csh_audit(core : ClientCore, step : String) -> (Int, Int) {
+  let db = core.db
+  let rd = core.events.rd
+  let hot = rd.hot_chats
+  let mut rows = 0
+  if hot.held && hot.db == db.id && hot.chat_gen == db.table_generation("chat") && hot.tag_gen == db.table_generation("chat_tag") && hot.losses == db.soon_rollback_count() &&
+  hot.kept == db.verified_tables.contains("chat_row") {
+    csh_must(hot.order.length() <= HOT_CHAT_ROWS_MAX, step + ": at most " + HOT_CHAT_ROWS_MAX.to_string() + " rows held")
+    for key in hot.order {
+      let held = match hot.rows.get(key) { Some(h) => h; None => panic("sse apply chat shared hot: " + step + ": " + key + " in order alone") }
+      let held_row = match held.row {
+        Some(r) => r
+        None => {
+          csh_must(mt_rows(db, "SELECT 1 FROM chat WHERE station = '" + TS_ST + "' AND archived = 0 AND id = '" + key.slice(key.index_of("\u{1}") + 1, key.length()) + "'").length() == 0, step + ": " + key + " held as not kept")
+          rows += 1
+          continue
+        }
+      }
+      let sep = key.index_of("\u{1}")
+      let archived = match key.slice(0, sep) { "1" => 1; _ => 0 }
+      let id = key.slice(sep + 1, key.length())
+      let read = csh_shape_read(held_row.count_shape)
+      let alone = match read_chat_alone(db, TS_ST, archived, id, read) {
+        sql::SqlResult::Ok(Some(r)) => r
+        sql::SqlResult::Ok(None) => panic("sse apply chat shared hot: " + step + ": " + id + " held but not kept")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      let with_key = held.kept_gen == db.table_generation("chat_row")
+      // (its JSON held parsed as parsing what is kept makes it)
+      if held_row.parse_tried {
+        let held_json = match held_row.parsed { Some(j) => base_codec::json_stringify(j); None => "unreadable" }
+        let kept_json = match base_codec::json_parse(alone.json) {
+          base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(j)
+          base_codec::JsonParseResult::Err(_) => "unreadable"
+        }
+        csh_must(held_json == kept_json, step + ": " + id + " held parsed as\n  " + held_json + "\nbut parses as\n  " + kept_json)
+      }
+      let mine = csh_said(held_row, with_key)
+      let theirs = csh_said(alone, with_key)
+      csh_must(mine == theirs, step + ": " + id + " held as\n  " + mine + "\nbut reads\n  " + theirs)
+      rows += 1
+    }
+  }
+  let memo = rd.marks_memo
+  let mut marks = 0
+  if memo.db == db.id && memo.gen == db.table_generation("shared_mark") && memo.losses == db.soon_rollback_count() {
+    csh_must(memo.marks.length() <= SHARED_MARKS_MEMO_MAX, step + ": at most " + SHARED_MARKS_MEMO_MAX.to_string() + " marks held")
+    for key in memo.marks.keys() {
+      let sep = key.index_of(":")
+      let found = mt_rows(db, "SELECT v FROM shared_mark WHERE station = '" + TS_ST + "' AND kind = '" + key.slice(0, sep) + "' AND k = '" + key.slice(sep + 1, key.length()) + "'")
+      let kept = if found.length() == 1 { Some(sql::col_text(found[0], 0)) } else { None }
+      csh_must(memo.marks.get(key) == Some(kept), step + ": mark " + key + " held as it is kept")
+      marks += 1
+    }
+  }
+  let tag_row = mt_rows(db, "SELECT etag, scope FROM sync_tag WHERE station = '" + TS_ST + "' AND kind = 'shared'")
+  let expected_tag = if tag_row.length() == 1 {
+    let etag = sql::col_text(tag_row[0], 0)
+    if etag.length() > 0 { Some((etag, sql::col_text(tag_row[0], 1))) } else { None }
+  } else { None }
+  csh_must(store::read_sync_tag(db, TS_ST, "shared") == expected_tag, step + ": shared tag matches sync_tag table")
+  (rows, marks)
+}
+
+/// Two cores run as one: `hot` keeps what it holds across bursts, `cold` lets it go of before every step.
+struct CshPair {
+  hot : ClientCore
+  cold : ClientCore
+  hot_told : Array[String]
+  cold_told : Array[String]
+  sh : sqlite_shell::SqliteShell
+  hot_ran : Array[String]
+  cold_ran : Array[String]
+  mut rows_checked : Int
+  mut marks_checked : Int
+  // (each step's `chat` reads, held and not)
+  reads : Map[String, (Int, Int)]
+}
+
+/// One step run on both: what each says of it, what each told and keeps, the same; what `hot` holds, as kept.
+fn CshPair::step(self : CshPair, name : String, f : (ClientCore) -> String) -> Unit {
+  self.cold.events.rd.clear_hot()
+  self.cold.db.invalidate_caches()
+  let cold_from = self.cold_ran.length()
+  let hot_from = self.hot_ran.length()
+  let ran_cold = self.sh.ran.length()
+  let said_cold = f(self.cold)
+  for i in ran_cold..<self.sh.ran.length() { self.cold_ran.push(self.sh.ran[i]) }
+  let _ = self.cold.drain_pending_wire_events()
+  let ran_hot = self.sh.ran.length()
+  let said_hot = f(self.hot)
+  for i in ran_hot..<self.sh.ran.length() { self.hot_ran.push(self.sh.ran[i]) }
+  let _ = self.hot.drain_pending_wire_events()
+  csh_must(!said_hot.starts_with("failed "), name + ": " + said_hot)
+  csh_must(said_hot == said_cold, name + ": said " + said_hot + " held, " + said_cold + " not")
+  let told_hot = self.hot_told.join("\n")
+  let told_cold = self.cold_told.join("\n")
+  csh_must(told_hot == told_cold, name + ": told\n" + told_hot + "\nheld, but\n" + told_cold)
+  self.hot_told.clear()
+  self.cold_told.clear()
+  let kept_hot = csh_dump(self.hot.db)
+  let kept_cold = csh_dump(self.cold.db)
+  csh_must(kept_hot == kept_cold, name + ": kept\n" + kept_hot + "\nheld, but\n" + kept_cold)
+  self.reads.set(name, (csh_count_from(self.hot_ran, hot_from, csh_chat_read), csh_count_from(self.cold_ran, cold_from, csh_chat_read)))
+  let (rows, marks) = csh_audit(self.hot, name)
+  self.rows_checked += rows
+  self.marks_checked += marks
+}
+
+fn csh_burst(evs : Array[wire::Event]) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    match core.events.apply_sse_batch(evs) {
+      sql::SqlResult::Ok(n) => "applied " + n.to_string()
+      sql::SqlResult::Err(e) => "failed " + e.message
+    }
+  }
+}
+
+fn csh_raw(q : String) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    mt_run(core.db, q)
+    "raw"
+  }
+}
+
+/// A shared row put in a burst that then fails: rolled back whole.
+fn csh_failed(data : String) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    let payload = cue_json(data)
+    let events = core.events
+    match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      events.rows_told_clear()
+      match events.upsert_chat_shared_in_burst(b, payload, ChatWriteSource::Live, hot=true) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "stopped on purpose" })
+      }
+    }) {
+      sql::SqlResult::Ok(_) => "written"
+      sql::SqlResult::Err(e) => {
+        events.rows_told_clear()
+        "rolled back " + e.message
+      }
+    }
+  }
+}
+
+fn csh_kept(id : String, thread : Int, listed : Bool) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    csb_kept(core, id, thread, listed)
+    "kept " + id
+  }
+}
+
+fn csh_counts(need : views::CountRead) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    core.events.count_read = Some(fn(_ : String) -> views::CountRead { need })
+    "counts"
+  }
+}
+
+fn csh_reconcile() -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    core.events.clear_shared_reconciliation()
+    "reconciled"
+  }
+}
+
+fn csh_count_from(ran : Array[String], from : Int, f : (String) -> Bool) -> Int {
+  let mut n = 0
+  for i in from..<ran.length() {
+    if f(ran[i]) { n += 1 }
+  }
+  n
+}
+
+fn csh_chat_read(s : String) -> Bool {
+  s.starts_with("SELECT c.ord,c.unread") || s.starts_with("SELECT ord, unread, mine")
+}
+
+/// Step `name`'s `chat` reads held at most `most`.
+fn CshPair::reads_at_most(self : CshPair, name : String, most : Int) -> Unit {
+  match self.reads.get(name) {
+    Some((hot, cold)) => csh_must(hot <= most, name + ": " + hot.to_string() + " chat reads held (" + cold.to_string() + " not), at most " + most.to_string())
+    None => panic("sse apply chat shared hot: no step " + name)
+  }
+}
+
+test "sse apply chat shared hot: what is held across bursts reads as SQLite, and tells and keeps the same" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let hot_told : Array[String] = []
+  let cold_told : Array[String] = []
+  let p = CshPair::{
+    hot: csh_core(rt, sh, "csh-hot", hot_told), cold: csh_core(rt, sh, "csh-cold", cold_told), hot_told, cold_told, sh,
+    hot_ran: [], cold_ran: [], rows_checked: 0, marks_checked: 0, reads: Map::new(),
+  }
+  let st = TS_ST
+  p.step("marks", csh_raw("INSERT INTO shared_mark (station, kind, k, v) VALUES ('" + st + "', 'read', '101', '3'), ('" + st + "', 'kept', '102', '1')"))
+  // (new chats, two in a burst: none kept yet)
+  p.step("new", csh_burst([csh_shared(csh_row(1, 10, "s0", "running")), csh_shared(csh_row(2, 11, "s0", "idle"))]))
+  // (kept rows of the list under a key of their own, as a list read leaves them: kept as the rows are written over)
+  p.step("kept planted", csh_kept("c1", 101, true))
+  p.step("kept planted 2", csh_kept("c2", 102, false))
+  // (one row streaming: its time, summary and state)
+  for k in 1..<6 {
+    p.step("stream " + k.to_string(), csh_burst([csh_shared(csh_row(1, 10 + k, "s" + k.to_string(), if k % 2 == 0 { "idle" } else { "running" }))]))
+  }
+  p.step("kept rekeyed", csh_raw("UPDATE chat_row SET key = 'k-1b' WHERE id = 'c1'"))
+  // (its time as it was, its state turning: what a targeted write may take)
+  p.step("state a", csh_burst([csh_shared(csh_row(1, 15, "s6", "running"))]))
+  p.step("state b", csh_burst([csh_shared(csh_row(1, 15, "s6", "idle"))]))
+  p.step("state c", csh_burst([csh_shared(csh_row(1, 15, "s7", "idle"))]))
+  // (told again as it is: nothing written)
+  p.step("same a", csh_burst([csh_shared(csh_row(1, 15, "s7", "idle"))]))
+  p.step("same b", csh_burst([csh_shared(csh_row(1, 15, "s7", "idle"))]))
+  // (its order moved elsewhere, then told as it is: its order alone written, then nothing)
+  p.step("ord moved", csh_raw("UPDATE chat SET ord = 5 WHERE station = '" + st + "' AND id = 'c1'"))
+  p.step("ord alone", csh_burst([csh_shared(csh_row(1, 15, "s7", "idle"))]))
+  p.step("ord after", csh_burst([csh_shared(csh_row(1, 15, "s7", "idle"))]))
+  // (`chat` written elsewhere: a column the row keeps from what it was)
+  p.step("desk elsewhere", csh_raw("UPDATE chat SET desk = 1 WHERE station = '" + st + "' AND id = 'c2'"))
+  p.step("desk kept", csh_burst([csh_shared(csh_row(2, 20, "t1", "running"))]))
+  // (a mark not kept, then kept: read again)
+  p.step("pin none", csh_burst([csh_shared(csh_row(2, 21, "t2", "running"))]))
+  p.step("pin kept", csh_raw("INSERT INTO shared_mark (station, kind, k, v) VALUES ('" + st + "', 'pin', 'c2', '777'), ('" + st + "', 'hidden', '101', '1')"))
+  p.step("pin read", csh_burst([csh_shared(csh_row(2, 22, "t3", "running"))]))
+  p.step("hidden read", csh_burst([csh_shared(csh_row(1, 23, "s8", "running"))]))
+  p.step("pin gone", csh_raw("DELETE FROM shared_mark WHERE kind = 'pin'"))
+  p.step("pin let go", csh_burst([csh_shared(csh_row(2, 24, "t4", "running"))]))
+  // (the shared tag let go of, written elsewhere, let go of again)
+  p.step("tag elsewhere", csh_raw("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES ('" + st + "', 'shared', 'e1', 'all')"))
+  p.step("tag dropped", csh_burst([csh_shared(csh_row(2, 25, "t5", "running"))]))
+  p.step("tag gone", csh_burst([csh_shared(csh_row(2, 26, "t6", "running"))]))
+  // (archived, then back)
+  p.step("archived", csh_burst([csh_shared(csh_row(1, 27, "s9", "idle", more=",\"archived\":{\"at\":1797200027000}"))]))
+  p.step("archived again", csh_burst([csh_shared(csh_row(1, 28, "s10", "idle", more=",\"archived\":{\"at\":1797200027000}"))]))
+  p.step("unarchived", csh_burst([csh_shared(csh_row(1, 29, "s11", "running"))]))
+  p.step("kept replaced", csh_kept("c1", 101, true))
+  // (moved away in the same burst as its row: nothing written of it)
+  p.step("moved", csh_burst([csh_ev("chat-moved", "{\"session\":\"c2\",\"station\":\"st2\",\"thread\":102,\"there\":32}"), csh_shared(csh_row(2, 30, "t7", "running"))]))
+  p.step("moved after", csh_burst([csh_shared(csh_row(2, 31, "t8", "running"))]))
+  // (old count columns of each kind)
+  for need in [views::CountRead::Skip, views::CountRead::Flags(false), views::CountRead::Project(false), views::CountRead::Window(true), views::CountRead::TagWindow, views::CountRead::Window(false)] {
+    p.step("counts", csh_counts(need))
+    for k in 0..<3 {
+      p.step("counted " + k.to_string(), csh_burst([csh_shared(csh_row(1, 40 + k, "c" + k.to_string(), if k == 1 { "idle" } else { "running" }))]))
+    }
+    // (told again as it is: nothing written, no read with the same shape)
+    p.step("counted same", csh_burst([csh_shared(csh_row(1, 42, "c2", "running"))]))
+  }
+  // (a burst rolled back after its write: nothing of it held)
+  p.step("rolled back", csh_failed(csh_row(1, 50, "lost", "running")))
+  p.step("after rollback", csh_burst([csh_shared(csh_row(1, 51, "kept", "running"))]))
+  p.step("kept gone", csh_raw("DELETE FROM chat_row WHERE id = 'c2'"))
+  p.step("kept again", csh_burst([csh_shared(csh_row(1, 52, "kept2", "idle"))]))
+  // (twenty kept, none held: read in one statement)
+  let twenty : Array[wire::Event] = []
+  for i in 10..<30 { twenty.push(csh_shared(csh_row(i, 60, "u0", "running"))) }
+  p.step("twenty new", csh_burst(twenty))
+  p.step("chat elsewhere", csh_raw("UPDATE chat SET ord = ord WHERE 0"))
+  let twenty_again : Array[wire::Event] = []
+  for i in 10..<30 { twenty_again.push(csh_shared(csh_row(i, 61, "u1", "idle"))) }
+  p.step("twenty cold", csh_burst(twenty_again))
+  // (more than are held: the first let go of)
+  let many : Array[wire::Event] = []
+  for i in 30..<100 { many.push(csh_shared(csh_row(i, 70, "v0", "running", more=",\"card\":{\"seq\":3,\"text\":\"ok?\"}"))) }
+  p.step("seventy", csh_burst(many))
+  let many_again : Array[wire::Event] = []
+  for i in 30..<100 { many_again.push(csh_shared(csh_row(i, 71, "v1", "running", more=",\"card\":{\"seq\":3,\"text\":\"ok?\"}"))) }
+  p.step("seventy again", csh_burst(many_again))
+  p.step("first again", csh_burst([csh_shared(csh_row(30, 72, "v2", "idle"))]))
+  // (more of the viewer's marks asked in one burst than are held: read, none of them held past room)
+  let asks = ",\"card\":{\"seq\":3,\"text\":\"ok?\"},\"need\":{\"seq\":4,\"text\":\"n\"},\"decision\":{\"seq\":5,\"text\":\"d\"}"
+  let wide : Array[wire::Event] = []
+  for i in 200..<245 { wide.push(csh_shared(csh_row(i, 75, "x0", "running", more=asks))) }
+  p.step("marks past room", csh_burst(wide))
+  csh_must(p.hot.events.rd.marks_memo.marks.length() <= SHARED_MARKS_MEMO_MAX, "marks past room: held within room")
+  let wide_again : Array[wire::Event] = []
+  for i in 200..<245 { wide_again.push(csh_shared(csh_row(i, 76, "x1", "idle", more=asks))) }
+  p.step("marks past room again", csh_burst(wide_again))
+  // (the viewer's marks read again: all held let go of)
+  p.step("reconciled", csh_reconcile())
+  p.step("after reconcile", csh_burst([csh_shared(csh_row(1, 80, "w1", "running"))]))
+  p.step("held again", csh_burst([csh_shared(csh_row(1, 81, "w2", "idle"))]))
+  // (held rows were checked; a row held is read again of nothing, twenty not held in one statement)
+  csh_must(p.rows_checked > 20 && p.marks_checked > 20, "rows checked " + p.rows_checked.to_string() + ", marks " + p.marks_checked.to_string())
+  for name in ["stream 2", "stream 3", "stream 4", "stream 5", "state a", "state b", "state c", "same a", "same b", "pin read", "tag dropped", "tag gone", "held again", "counted 1", "counted 2"] {
+    p.reads_at_most(name, 0)
+  }
+  p.reads_at_most("twenty new", 1)
+  p.reads_at_most("twenty cold", 1)
+  p.reads_at_most("seventy again", 1)
+  let marks_reads = fn(s : String) -> Bool { s.contains("CROSS JOIN shared_mark") }
+  let tag_drops = fn(s : String) -> Bool { s.starts_with("DELETE FROM sync_tag WHERE station = ? AND kind = ?") }
+  let hot_reads = csh_count_from(p.hot_ran, 0, csh_chat_read)
+  let cold_reads = csh_count_from(p.cold_ran, 0, csh_chat_read)
+  // (what reads remain are of rows let go of: written elsewhere, archived again, moved, rolled back, counted anew, past
+  // those held)
+  // (kept keys were held, made again as their records were written, and read again where `chat_row` was written
+  // elsewhere)
+  let kept_reads = csh_count_from(p.hot_ran, 0, csb_kept_read)
+  let kept_made = csh_count_from(p.hot_ran, 0, csb_kept_made)
+  csh_must(kept_reads > 0 && kept_made == 0, "kept keys read again " + kept_reads.to_string() + ", made again " + kept_made.to_string())
+  csh_must(hot_reads < cold_reads, "chat reads " + hot_reads.to_string() + " held, " + cold_reads.to_string() + " not")
+  csh_must(csh_count_from(p.hot_ran, 0, marks_reads) * 2 < csh_count_from(p.cold_ran, 0, marks_reads), "marks reads")
+  csh_must(csh_count_from(p.hot_ran, 0, tag_drops) * 2 < csh_count_from(p.cold_ran, 0, tag_drops), "tag drops")
+  sh.dispose()
+}
+
+fn CshPair::batch(self : CshPair, name : String, n : Int, at : Int, mixed : Bool, batches : Int) -> Unit {
+  let events : Array[wire::Event] = []
+  for i in 0..<n {
+    let archive = if mixed && i % 3 == 0 { ",\"archived\":{\"at\":1234}" } else { "" }
+    events.push(csh_shared(csh_row(i, at, at.to_string(), "running", more=",\"tags\":[\"z\",\"a\",\"a\"]" + archive)))
+  }
+  let from = self.hot_ran.length()
+  self.step(name, csh_burst(events))
+  let grouped = csh_count_from(self.hot_ran, from, fn(q : String) -> Bool { csh_chat_read(q) && q.contains("FROM json_each(") })
+  csh_must(grouped == batches, name + " batches " + grouped.to_string())
+  self.reads_at_most(name, batches)
+  for i in from..<self.hot_ran.length() {
+    let q = self.hot_ran[i]
+    if !csh_chat_read(q) { continue }
+    let plan = mt_rows_p(self.hot.db, "EXPLAIN QUERY PLAN " + q, [base_codec::json_str(TS_ST), base_codec::json_str("[\"c1\"]")])
+    for line in plan {
+      let detail = sql::col_text(line, 3)
+      csh_must(!detail.contains("USE TEMP B-TREE") && (!detail.starts_with("SCAN ") || detail.contains("VIRTUAL TABLE")), detail)
+    }
+  }
+  csh_must(self.hot.events.rd.hot_chats.burst.is_none(), "discard prefetched chats")
+}
+
+test "sse apply chat shared hot: tag projections and cold batches" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let hot_told : Array[String] = []
+  let cold_told : Array[String] = []
+  let p = CshPair::{
+    hot: csh_core(rt, sh, "tags-hot", hot_told), cold: csh_core(rt, sh, "tags-cold", cold_told), hot_told, cold_told, sh,
+    hot_ran: [], cold_ran: [], rows_checked: 0, marks_checked: 0, reads: Map::new(),
+  }
+  for core in [p.hot, p.cold] {
+    core.events.shared_viewer = Some(SharedViewer::{ me: "m0@example.com", selves: ["m0@example.com"], hidden_known: false, muted_known: false })
+  }
+  let tags = ",\"tags\":[\"😀\",\"中\",\"\\u000b\",\"\\n\",\"a\",\"a\",\"\",7,null,\"b\\\"c\"]"
+  for need in [views::CountRead::Flags(true), views::CountRead::Project(true), views::CountRead::Window(true), views::CountRead::TagWindow] {
+    p.step("shape", csh_counts(need))
+    p.step("tags", csh_burst([csh_shared(csh_row(900, 1, "new", "running", more=tags))]))
+    p.step("targeted", csh_burst([csh_shared(csh_row(900, 2, "next", "running", more=tags))]))
+    p.reads_at_most("targeted", 0)
+    p.step("hide", csh_burst([csh_shared(csh_row(900, 3, "hide", "running", more=tags + ",\"hidden\":true"))]))
+    p.step("led", csh_burst([csh_shared(csh_row(900, 4, "led", "running", more=",\"hidden\":false,\"opener\":{\"led\":true},\"tags\":[\"c\"]"))]))
+    p.step("show", csh_burst([csh_shared(csh_row(900, 5, "visible", "running", more=tags))]))
+    p.step("dirty", csh_raw("UPDATE chat_tag SET hidden = 1 WHERE id = 'c900' AND tag = 'a'"))
+    p.step("summary only", csh_burst([csh_shared(csh_row(900, 5, "summary", "running", more=tags))]))
+    csh_must(p.reads.get("summary only") == Some((1, 1)), "raw tag update invalidates the row")
+    csh_must(!p.hot.events.rd.hot_chats.rows.contains(hot_key(0, "c900")), "dirty tags cannot prove the write")
+    p.step("remove tags", csh_burst([csh_shared(csh_row(900, 6, "none", "idle"))]))
+    p.step("orphan", csh_raw("INSERT INTO chat_tag(station, archived, id, tag) VALUES ('" + TS_ST + "',0,'c900','extra')"))
+    p.step("unchanged tags", csh_burst([csh_shared(csh_row(900, 6, "changed", "idle"))]))
+    csh_must(!p.hot.events.rd.hot_chats.rows.contains(hot_key(0, "c900")), "orphan survives a summary change")
+    p.step("delete", csh_burst([csh_ev("chat-shared-removed", "{\"id\":\"c900\"}")]))
+  }
+  for need in [views::CountRead::Window(true), views::CountRead::TagWindow] {
+    p.step("shape", csh_counts(need))
+    p.batch("cold", 57, 10, false, 1)
+    p.batch("warm", 57, 11, false, 0)
+  }
+  p.hot.events.shared_list_read = true
+  p.cold.events.shared_list_read = true
+  p.step("cold again", csh_raw("UPDATE chat SET ord = ord WHERE 0"))
+  p.batch("mixed", 80, 12, true, 1)
+  p.step("all cold", csh_raw("UPDATE chat SET ord = ord WHERE 0"))
+  p.batch("over two chunks", 267, 13, true, 2)
+  p.hot.events.shared_list_read = false
+  p.cold.events.shared_list_read = false
+  for removal in [csh_ev("chat-shared-removed", "{\"id\":\"c1\"}"), csh_ev("thread-removed", "{\"id\":101}")] {
+    p.step("before removal", csh_raw("UPDATE chat SET json = json_set(json, '$.muted', 1) WHERE id = 'c1'"))
+    let interrupted = [csh_shared(csh_row(0, 14, "first", "idle")), removal]
+    for i in 1..<70 { interrupted.push(csh_shared(csh_row(i, 14, "after", "idle"))) }
+    let from = p.hot_ran.length()
+    p.step("interrupted", csh_burst(interrupted))
+    csh_must(mt_rows(p.hot.db, "SELECT 1 FROM chat WHERE archived=0 AND id='c1' AND json_extract(json,'$.muted') IS NULL").length() == 1, "no inheritance after removal")
+    csh_must(csh_count_from(p.hot_ran, from, fn(q : String) -> Bool { csh_chat_read(q) && q.contains("c.id=?") }) > 0, "read after intervening delete")
+  }
+  // Read-only databases can use the batch within this transaction only.
+  let db = p.hot.db
+  let events = p.hot.events
+  let hot = events.rd.hot_chats
+  let told : Array[Option[ParsedSseEvent]] = []
+  for i in 0..<200 {
+    let ev = csh_shared(csh_row(i, 20, "read", "running"))
+    told.push(Some(ParsedSseEvent::{ ev, payload: Some(cue_json(ev.data)) }))
+  }
+  let archived = csh_shared(csh_row(0, 20, "read", "idle", more=",\"archived\":true"))
+  told.push(Some(ParsedSseEvent::{ ev: archived, payload: Some(cue_json(archived.data)) }))
+  for sql_text in ["", "UPDATE chat_tag SET hidden = hidden WHERE 0", "DELETE FROM chat_row WHERE 0"] {
+    db.set_read_only(sql_text == "")
+    events.rows_told_clear()
+    let b = sql::Burst::new(db)
+    let from = sh.ran.length()
+    let _ = events.hot_burst_begin(b, told, false)
+    csh_must(csh_count_from(sh.ran, from, csh_chat_read) == 1, "200 distinct ids in one read")
+    if sql_text != "" { mt_run(db, sql_text) }
+    match hot.take(b, TS_ST, 0, "c1", events.old_columns()) {
+      sql::SqlResult::Ok(row) => csh_must(row.is_some() == (sql_text == ""), "generation check " + sql_text)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    events.rd.end_hot_burst()
+    csh_must(hot.burst.is_none() && hot.rows.length() == 0, "no rows beyond this burst")
+  }
+  sh.dispose()
+}

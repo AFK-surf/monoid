@@ -1,0 +1,291 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+import "host_shim"
+import "host_mesh"
+import "host_http"
+
+// The one-step tidy (projects_organize.pion, projects_batch.pion), twin of `station/test/arc-organize.test.ts`: a
+// model's plan kept only as far as it names what it was given, the same vectors as Node's; many chats classified in
+// one transaction.
+
+fn organize_input() -> OrganizeInput {
+  OrganizeInput::{
+    folders: [OrganizeFolder::{ name: "Ops", note: "Deploys" }, OrganizeFolder::{ name: "Docs", note: "" }],
+    chats: [
+      OrganizeChat::{ station: "s1", thread: 1L, title: "Fix deploy script", snippet: "", tags: [] },
+      OrganizeChat::{ station: "s1", thread: 2L, title: "Write the API guide", snippet: "the guide", tags: [] },
+      OrganizeChat::{ station: "s2", thread: 1L, title: "Billing bug", snippet: "", tags: ["bug"] },
+      OrganizeChat::{ station: "s2", thread: 2L, title: "Billing refund flow", snippet: "", tags: [] },
+      OrganizeChat::{ station: "s2", thread: 3L, title: "hi", snippet: "", tags: [] },
+    ],
+  }
+}
+
+fn xs(n : Int) -> String { let b = StringBuilder(); for _ in 0..<n { b.write_string("x") }; b.to_string() }
+
+test "a folder plan: folders given and new kept, a model's made-up chats, names and empty folders dropped" {
+  let input = organize_input()
+  let raw = "```json\n{\"newFolders\":[{\"name\":\" Billing \",\"note\":\"" + xs(600) + "\"},{\"name\":\"Empty\",\"note\":\"nobody goes here\"},{\"name\":\"Ops\",\"note\":\"already there\"},{\"name\":\"a,b\"},{\"name\":\"Billing\"}]," +
+  "\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"},{\"station\":\"s1\",\"thread\":2,\"project\":\"Docs\"},{\"station\":\"s2\",\"thread\":1,\"project\":\"Billing\"},{\"station\":\"s2\",\"thread\":2,\"project\":\" Billing\"},{\"station\":\"s2\",\"thread\":2,\"project\":\"Ops\"},{\"station\":\"s9\",\"thread\":1,\"project\":\"Ops\"},{\"station\":\"s2\",\"thread\":3,\"project\":\"Nowhere\"},{\"station\":\"s2\",\"thread\":\"3\",\"project\":\"Ops\"}]}\n```"
+  let plan = match sanitize_plan(raw, input) { Some(p) => p; None => panic("a plan") }
+  let got = organize_plan_json(plan)
+  let want = "{\"newFolders\":[{\"name\":\"Billing\",\"note\":\"" + xs(500) + "\"}],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"},{\"station\":\"s1\",\"thread\":2,\"project\":\"Docs\"},{\"station\":\"s2\",\"thread\":1,\"project\":\"Billing\"},{\"station\":\"s2\",\"thread\":2,\"project\":\"Billing\"}]}"
+  debug_assert(got == want, got)
+  debug_assert(sanitize_plan("no plan here", input).is_none(), "no plan")
+  let worded = match sanitize_plan("Here: {\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]} done", input) { Some(p) => organize_plan_json(p); None => panic("worded") }
+  debug_assert(worded == "{\"newFolders\":[],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}", worded)
+  let folders = StringBuilder()
+  let moves = StringBuilder()
+  for i in 0..<20 {
+    if i > 0 { folders.write_string(","); moves.write_string(",") }
+    folders.write_string("{\"name\":\"F" + i.to_string() + "\"}")
+    moves.write_string("{\"station\":\"s1\",\"thread\":1,\"project\":\"F" + i.to_string() + "\"}")
+  }
+  let many = match sanitize_plan("{\"newFolders\":[" + folders.to_string() + "],\"moves\":[" + moves.to_string() + "]}", input) { Some(p) => organize_plan_json(p); None => panic("many") }
+  debug_assert(many == "{\"newFolders\":[{\"name\":\"F0\"}],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"F0\"}]}", many)
+  let long : Array[OrganizeChat] = [OrganizeChat::{ station: "s", thread: 1L, title: xs(250), snippet: "", tags: [] }]
+  let given = organize_model_input(OrganizeInput::{ folders: [OrganizeFolder::{ name: "A", note: "" }], chats: long.to_imm() })
+  debug_assert(given == "{\"folders\":[{\"name\":\"A\"}],\"chats\":[{\"station\":\"s\",\"thread\":1,\"title\":\"" + xs(200) + "\"}]}", given)
+}
+
+test "a folder plan's body: chats and folders checked, at most 120 chats" {
+  let ok = match base_codec::json_parse("{\"folders\":[{\"name\":\"A\",\"note\":null}],\"chats\":[{\"station\":\"s\",\"thread\":3,\"title\":\"t\",\"tags\":[\"x\"]}]}") { Ok(j) => j; Err(e) => panic(e) }
+  match organize_input_of(ok) {
+    Ok(i) => debug_assert(i.folders.length() == 1 && i.chats.length() == 1 && i.chats[0].thread == 3L && i.chats[0].tags == ["x"], "read")
+    Err(e) => panic(e)
+  }
+  let bad = fn(s : String) -> String { match base_codec::json_parse(s) { Ok(j) => match organize_input_of(j) { Ok(_) => ""; Err(e) => e }; Err(e) => panic(e) } }
+  debug_assert(bad("{\"chats\":\"x\"}") == "chats must be an array", "chats")
+  debug_assert(bad("{\"chats\":[{\"station\":\"s\",\"thread\":0,\"title\":\"t\"}]}") == "each chat needs a station, a thread and a title", "thread")
+  let many = StringBuilder()
+  for i in 0..<121 { if i > 0 { many.write_string(",") }; many.write_string("{\"station\":\"s\",\"thread\":" + (i + 1).to_string() + ",\"title\":\"t\"}") }
+  debug_assert(bad("{\"chats\":[" + many.to_string() + "]}") == "at most 120 chats are allowed", "most")
+}
+
+test "many chats classified at once: one transaction, each locked as a person set it, folders registered once" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-sessions-batch-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir + "/agent")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,tags) VALUES(1,'chat','CHAT','1',1,NULL),(2,'chat','CHAT','2',1,NULL)", []).is_ok(), "threads")
+  let events = open_member_events(dir, db, None)
+  let home = dir + "/agent"
+  let r = batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":1,\"project\":\"Billing\"},{\"thread\":2,\"project\":\"Billing\",\"tags\":[\"bug\"]},{\"thread\":999999,\"project\":\"Billing\"},{\"thread\":1003,\"project\":\"a,b\"}]}", 1000L)
+  debug_assert(r.status == 200 && r.body == "{\"results\":[{\"thread\":1,\"ok\":true,\"changed\":true,\"projectRev\":1},{\"thread\":2,\"ok\":true,\"changed\":true,\"projectRev\":1},{\"thread\":999999,\"ok\":false,\"error\":\"unknown thread 999999\"},{\"thread\":1003,\"ok\":false,\"error\":\"project name must not contain control characters or commas\"}],\"appliedItems\":[{\"thread\":1,\"project\":\"Billing\",\"locked\":true,\"prevProject\":\"\",\"prevLocked\":false},{\"thread\":2,\"project\":\"Billing\",\"locked\":true,\"prevProject\":\"\",\"prevLocked\":false}]}", r.body)
+  match db.first("SELECT project, project_locked, tags FROM threads WHERE id = 2", []) {
+    Ok(Some(row)) => debug_assert(text_column(row, "project") == "Billing" && text_column(row, "tags") == "[\"bug\"]" && (match sql_db::row_val(row, "project_locked") { Num(n, _) => n == 1.0; _ => false }), "kept")
+    _ => panic("thread 2")
+  }
+  debug_assert(projects_read_best(home).get("Billing").is_some(), "registered")
+  let again = batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":1,\"project\":\"Billing\"},{\"thread\":2,\"project\":null}]}", 2000L)
+  debug_assert(again.body == "{\"results\":[{\"thread\":1,\"ok\":true,\"changed\":false,\"projectRev\":1},{\"thread\":2,\"ok\":true,\"changed\":true,\"projectRev\":2}],\"appliedItems\":[{\"thread\":1,\"project\":\"Billing\",\"locked\":true,\"prevProject\":\"Billing\",\"prevLocked\":true},{\"thread\":2,\"project\":\"\",\"locked\":true,\"prevProject\":\"Billing\",\"prevLocked\":true}]}", again.body)
+  debug_assert(batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":\"1\"}]}", 3000L).status == 400, "a thread not a number")
+  let many = StringBuilder()
+  for i in 0..<501 { if i > 0 { many.write_string(",") }; many.write_string("{\"thread\":1}") }
+  debug_assert(batch_classify_route(db, events, home, "w1", "{\"items\":[" + many.to_string() + "]}", 3000L).status == 400, "at most 500")
+}
+
+fn organize_viewer(ws : String) -> host_mesh::Viewer {
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", email: "lin@example.com", sub: "u1", name: "Lin", role: "member", workspace: ws, home: ws == "w1", device: "d1", lock_base: None, lock_proof: None }
+}
+
+// Two workspaces' chats on one station: w1's thread 1 (session a), w2's thread 2 (session b).
+fn organize_two_workspaces(tag : String) -> (String, sql_db::Db) {
+  let dir = station_sys::tmpdir() + "/host-sessions-" + tag + "-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir + "/agent")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,tags) VALUES(1,'chat','CHAT','1',1,NULL),(2,'chat','CHAT','2',1,NULL)", []).is_ok(), "threads")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('a','chat','a','claude','cc','/a','ta',1,1,'w1'),('b','chat','b','claude','cc','/b','tb',1,2,'w2')", []).is_ok(), "sessions")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','chat',1),(2,'b','chat',1)", []).is_ok(), "members")
+  (dir, db)
+}
+
+test "many chats classified at once: a chat of another workspace is none here, never written; `locked` as given" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = organize_two_workspaces("batch-ws")
+  let events = open_member_events(dir, db, None)
+  let home = dir + "/agent"
+  let r = batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":1,\"project\":\"Billing\",\"locked\":false},{\"thread\":2,\"project\":\"Billing\"},{\"thread\":3,\"project\":\"Billing\",\"locked\":\"no\"}]}", 1000L, viewer=Some(organize_viewer("w1")))
+  debug_assert(r.body == "{\"results\":[{\"thread\":1,\"ok\":true,\"changed\":true,\"projectRev\":1},{\"thread\":2,\"ok\":false,\"error\":\"unknown thread 2\"},{\"thread\":3,\"ok\":false,\"error\":\"locked must be a boolean\"}],\"appliedItems\":[{\"thread\":1,\"project\":\"Billing\",\"locked\":false,\"prevProject\":\"\",\"prevLocked\":false}]}", r.body)
+  match db.first("SELECT project FROM threads WHERE id = 2", []) { Ok(Some(row)) => debug_assert(sql_db::row_val(row, "project") is Null, "another workspace's chat is not written"); _ => panic("thread 2") }
+  match db.first("SELECT project_locked FROM threads WHERE id = 1", []) { Ok(Some(row)) => debug_assert((match sql_db::row_val(row, "project_locked") { Num(n, _) => n == 0.0; _ => false }), "kept unlocked as asked"); _ => panic("thread 1") }
+  let back = batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":1,\"project\":\"\"},{\"thread\":1,\"project\":\"Ops\"}]}", 2000L, viewer=Some(organize_viewer("w1")))
+  debug_assert(back.body.contains("\"appliedItems\":[{\"thread\":1,\"project\":\"\",\"locked\":false,\"prevProject\":\"Billing\",\"prevLocked\":false},{\"thread\":1,\"project\":\"Ops\",\"locked\":true,\"prevProject\":\"\",\"prevLocked\":false}]"), back.body)
+  // (asked only where it still is: one moved since by another is left as it is)
+  let raced = batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":1,\"project\":\"Docs\",\"expectProject\":\"\"},{\"thread\":1,\"project\":\"\",\"locked\":false,\"expectProject\":\"Ops\"},{\"thread\":1,\"expectProject\":3}]}", 3000L, viewer=Some(organize_viewer("w1")))
+  debug_assert(raced.body == "{\"results\":[{\"thread\":1,\"ok\":false,\"error\":\"thread 1 is in another project now\",\"skipped\":true},{\"thread\":1,\"ok\":true,\"changed\":true,\"projectRev\":4},{\"thread\":1,\"ok\":false,\"error\":\"expectProject must be a string\"}],\"appliedItems\":[{\"thread\":1,\"project\":\"\",\"locked\":false,\"prevProject\":\"Ops\",\"prevLocked\":true}]}", raced.body)
+}
+
+test "a folder plan's sessions: the chats' and the latest of the viewer's workspace alone" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = organize_two_workspaces("organize-ws")
+  let theirs = OrganizeInput::{ folders: [], chats: [OrganizeChat::{ station: "me", thread: 2L, title: "t", snippet: "", tags: [] }] }
+  let keys = fn(rows : Array[Map[String, base_codec::Json]]) -> Array[String] { let o : Array[String] = []; for r in rows { o.push(text_column(r, "key")) }; o }
+  debug_assert(keys(organize_members(db, "me", "w1", Some("w1"), organize_viewer("w1"), theirs)) == ["a"], "another workspace's chat lends none of its sessions")
+  debug_assert(keys(organize_members(db, "me", "w2", Some("w1"), organize_viewer("w2"), theirs)) == ["b"], "its own")
+}
+
+test "POST /projects/info: a folder kept is never written over (409); one not there made (200); PUT edits as ever" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = organize_two_workspaces("create-only")
+  let events = open_member_events(dir, db, None)
+  let home = dir + "/agent"
+  let put = fn(body : String) -> host_http::Reply { match projects_route(db, events, home, "w1", "PUT", "/projects/info", body, 1000L) { Some(r) => r; None => panic("served") } }
+  let post = fn(body : String) -> host_http::Reply { match projects_route(db, events, home, "w1", "POST", "/projects/info", body, 1000L) { Some(r) => r; None => panic("served") } }
+  debug_assert(put("{\"name\":\"Ops\",\"note\":\"Deploy with care.\"}").status == 200, "made")
+  let again = post("{\"name\":\"Ops\",\"note\":\"something else\"}")
+  debug_assert(again.status == 409 && again.body == "{\"error\":\"project Ops already exists\",\"code\":\"project_already_exists\",\"alreadyExists\":true}", again.body)
+  debug_assert(projects_read_best(home).get("Ops").is_some() && projects_read_lenient(home).is_ok(), "kept")
+  match projects_read_lenient(home) { Ok((p, _)) => debug_assert(base_codec::json_stringify(p).contains("Deploy with care."), "its prompt kept"); Err(e) => panic(e) }
+  let made = post("{\"name\":\"Billing\",\"note\":\"Money.\"}")
+  debug_assert(made.status == 200 && made.body.starts_with("{\"ok\":true,\"created\":true,\"updatedAt\":1000,\"projects\":{") && made.body.contains("\"Money.\""), made.body)
+  // (let go of only as it was made: once edited since, by another device, it is kept)
+  let edit = match projects_route(db, events, home, "w1", "PUT", "/projects/info", "{\"name\":\"Billing\",\"note\":\"Edited by another.\"}", 2000L) { Some(r) => r; None => panic("served") }
+  debug_assert(edit.status == 200, edit.body)
+  let del = fn(path : String, body : String, at : Option[String]) -> host_http::Reply { match projects_route(db, events, home, "w1", "DELETE", path, body, 3000L, home_ws=Some("w1"), only_if_empty=true, if_updated_at=at) { Some(r) => r; None => panic("served") } }
+  let stale = del("/projects/Billing", "", Some("1000"))
+  debug_assert(stale.status == 409 && stale.body == "{\"error\":\"project Billing was modified\",\"code\":\"project_modified\",\"modified\":true}", stale.body)
+  match projects_read_lenient(home) { Ok((p, _)) => debug_assert(base_codec::json_stringify(p).contains("Edited by another."), "its prompt kept"); Err(e) => panic(e) }
+  debug_assert(del("/projects/Billing", "", Some("x")).status == 400, "a number")
+  debug_assert(del("/projects/Billing", "{\"ifUpdatedAt\":\"1\"}", None).status == 400, "a number in the body")
+  let edited_at = match projects_read_best(home).get("Billing") { Some(e) => e.num("updatedAt").unwrap_or(0.0); None => panic("kept") }
+  debug_assert(del("/projects/Billing", "", Some(base_codec::json_stringify(base_codec::json_num(edited_at)))).status == 200, "as it is now")
+  debug_assert(del("/projects/Gone", "", Some("5")).status == 200, "one not there: as ever")
+  debug_assert(post("{\"note\":\"x\"}").status == 400, "a name needed")
+  debug_assert(post("{\"name\":\"Ops\",\"delete\":true}").status == 409, "POST never lets one go")
+  debug_assert(put("{\"name\":\"Ops\",\"note\":\"Edited.\"}").status == 200, "PUT edits")
+  match projects_read_lenient(home) { Ok((p, _)) => debug_assert(base_codec::json_stringify(p).contains("Edited."), "edited"); Err(e) => panic(e) }
+}
+
+test "DELETE /projects/:name `onlyIfEmpty`: refused 409 while a chat of the workspace, archived too, is in it; taken out once none is" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = organize_two_workspaces("only-if-empty")
+  let events = open_member_events(dir, db, None)
+  let home = dir + "/agent"
+  let viewer = Some(organize_viewer("w1"))
+  debug_assert(batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":1,\"project\":\"Ops\"}]}", 1000L, viewer=viewer).status == 200, "in Ops")
+  let del = fn(path : String, body : String, only : Bool) -> host_http::Reply { match projects_route(db, events, home, "w1", "DELETE", path, body, 2000L, viewer=viewer, home_ws=Some("w1"), only_if_empty=only) { Some(r) => r; None => panic("served") } }
+  let full = del("/projects/Ops", "", true)
+  debug_assert(full.status == 409 && full.body == "{\"error\":\"project Ops still has chats\",\"code\":\"project_not_empty\",\"notEmpty\":true}", full.body)
+  debug_assert(projects_read_best(home).get("Ops").is_some(), "kept")
+  debug_assert(del("/projects/Ops", "{\"onlyIfEmpty\":true}", false).status == 409, "the body's asks so too")
+  // (an archived chat in it keeps it too: unarchived, it would come back to none)
+  debug_assert(db.run("UPDATE sessions SET archived_at = 1 WHERE key = 'a'", []).is_ok() && db.run("UPDATE threads SET archived_at = 1 WHERE id = 1", []).is_ok(), "archived")
+  debug_assert(del("/projects/Ops", "", true).status == 409, "an archived chat keeps it")
+  debug_assert(batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":1,\"project\":null}]}", 3000L, viewer=viewer).status == 200, "out")
+  let gone = del("/projects/Ops", "", true)
+  debug_assert(gone.status == 200 && projects_read_best(home).get("Ops").is_none(), gone.body)
+}
+
+test "a chat continued in a folder of its own (`cwd`) does not receive shared project instructions" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = organize_two_workspaces("cwd-folder")
+  debug_assert(db.run("UPDATE threads SET project = 'Ops' WHERE id = 1", []).is_ok(), "in Ops")
+  debug_assert(db.run("UPDATE sessions SET ws = NULL WHERE key = 'a'", []).is_ok(), "the home workspace's")
+  debug_assert(update_project_info(dir + "/agent", "Ops", Some(base_codec::json_str("Deploy with care.")), None, false, 1000.0, None).is_ok(), "note")
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("key", base_codec::json_str("a"))
+  row.set("workspace", base_codec::json_str(dir + "/room"))
+  row.set("cwd", base_codec::json_str(dir + "/own"))
+  row.set("ws", base_codec::json_null())
+  row.set("created_by", base_codec::json_str("lin@example.com"))
+  row.set("runtime_session_id", base_codec::json_str("r1"))
+  let opened = match launch_instructions(db, dir, row, dir + "/own", None, "") { Ok(t) => t; Err(e) => panic(e) }
+  debug_assert(opened == "", opened)
+  debug_assert(update_project_info(dir + "/agent", "Ops", Some(base_codec::json_null()), None, false, 2000.0, None).is_ok(), "note cleared")
+  let bare = match launch_instructions(db, dir, row, dir + "/own", None, "") { Ok(t) => t; Err(e) => panic(e) }
+  debug_assert(bare == "", "no folder of a prompt: the prompt it began with alone")
+}
+
+test "a folder let go of only as it was (`if_updated_at`) is judged on the snapshot it would write over" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-sessions-as-of-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir + "/agent")
+  let home = dir + "/agent"
+  debug_assert(update_project_info(home, "Billing", Some(base_codec::json_str("Money.")), None, false, 1000.0, None, create_only=true).is_ok(), "made")
+  // (edited by another process meanwhile: the file it would write over says so)
+  debug_assert(update_project_info(home, "Billing", Some(base_codec::json_str("Edited meanwhile.")), None, false, 2000.0, None).is_ok(), "edited")
+  match update_project_info(home, "Billing", None, None, true, 3000.0, None, if_updated_at=Some(1000.0)) {
+    Err(e) => debug_assert(e == PROJECT_MODIFIED, e)
+    Ok(_) => panic("let go of though edited since")
+  }
+  match projects_read_lenient(home) { Ok((p, _)) => debug_assert(base_codec::json_stringify(p).contains("Edited meanwhile."), "its prompt kept"); Err(e) => panic(e) }
+  let now_at = match projects_read_best(home).get("Billing") { Some(e) => e.num("updatedAt").unwrap_or(0.0); None => panic("kept") }
+  debug_assert(update_project_info(home, "Billing", None, None, true, 4000.0, None, if_updated_at=Some(now_at)).is_ok(), "as it is now")
+  debug_assert(projects_read_best(home).get("Billing").is_none(), "let go of")
+}
+
+test "DELETE /projects/:name `onlyIfEmpty`: a thread of the home workspace with no session in it keeps it; another workspace sees none of it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = organize_two_workspaces("lone-thread")
+  let events = open_member_events(dir, db, None)
+  let home = dir + "/agent"
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project) VALUES(9001,'chat','CHAT','9001',1,'Lone')", []).is_ok(), "a lone thread")
+  debug_assert(update_project_info(home, "Lone", Some(base_codec::json_str("Keep.")), None, false, 1000.0, None, create_only=true).is_ok(), "made")
+  let kept = match projects_route(db, events, home, "w1", "DELETE", "/projects/Lone", "", 2000L, home_ws=Some("w1"), only_if_empty=true) { Some(r) => r; None => panic("served") }
+  debug_assert(kept.status == 409 && kept.body.contains("project_not_empty"), kept.body)
+  debug_assert(projects_read_best(home).get("Lone").is_some(), "kept")
+  debug_assert(has_local_project(db, "w2", "Lone", Some("w1")) is Ok(false), "another workspace sees none of it")
+  debug_assert(has_local_project(db, "w1", "Lone", Some("w1")) is Ok(true), "the home workspace's")
+}
+
+test "a folder let go of only while empty asks again just before its file is written: a chat put in it meanwhile keeps it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = organize_two_workspaces("last-word")
+  let home = dir + "/agent"
+  debug_assert(update_project_info(home, "F", Some(base_codec::json_str("Prompt.")), None, false, 1000.0, None, create_only=true).is_ok(), "made")
+  // (a chat put in F after the delete was asked, as by a batch, before its file is written)
+  let check = fn() -> Result[Bool, String] {
+    let _ = db.run("UPDATE threads SET project = 'F' WHERE id = 1", [])
+    match has_local_project(db, "w1", "F", Some("w1")) { Ok(used) => Ok(!used); Err(e) => Err(e.message) }
+  }
+  match update_project_info(home, "F", None, None, true, 2000.0, None, if_updated_at=Some(1000.0), check_before_delete=Some(check)) {
+    Err(e) => debug_assert(e == PROJECT_NOT_EMPTY, e)
+    Ok(_) => panic("let go of though a chat is in it")
+  }
+  match projects_read_lenient(home) { Ok((p, _)) => debug_assert(base_codec::json_stringify(p).contains("Prompt."), "its prompt kept"); Err(e) => panic(e) }
+}
+
+test "personal organize input keeps tags but excludes folder context" {
+  guard base_codec::json_parse("{\"folders\":[{\"name\":\"Docs\",\"note\":\"private\",\"prompt\":\"private\",\"refs\":[\"private\"]}],\"chats\":[{\"station\":\"s\",\"thread\":3,\"title\":\"Guide\",\"snippet\":\"Draft\",\"tags\":[\"ui\"]}]}") is Ok(body) else { panic("fixture") }
+  guard organize_input_of(body,personal=true) is Ok(input) else { panic("input") }
+  if input.folders[0].note != "" || input.chats[0].tags != ["ui"] || input.chats[0].snippet != "Draft" { panic("personal input") }
+}
+
+test "a folder plan's helper candidates: api first, CLI runtimes interleaved, DeepSeek thinking disabled" (w : World) {
+  station_sys::set_world(w)
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("organize-order")
+  let cfg_str =
+  "{\"profiles\":[" +
+  "{\"id\":\"p-claude\",\"name\":\"Claude\",\"home\":\"homes/p-claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-5-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-codex-1\",\"name\":\"Codex1\",\"home\":\"homes/p-codex-1\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-luna\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-codex-2\",\"name\":\"Codex2\",\"home\":\"homes/p-codex-2\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-luna\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-agy\",\"name\":\"AGY\",\"home\":\"homes/p-agy\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-hydrogen\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-api\",\"name\":\"Local\",\"home\":\"homes/p-api\",\"runtimes\":[\"dsh\"],\"model\":\"qwen-flash\",\"models\":[\"qwen-flash\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"ollama\",\"endpoint\":\"http://127.0.0.1:11434/v1\"}}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(_) => panic("cfg") }
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let picked = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "claude", "p-claude", "")], Some("w1"), 1800000000000L, allow_all)
+  let ordered = organize_order_candidates(picked)
+  let ids : Array[String] = []
+  for c in ordered { ids.push(c.ip.p.id + ":" + c.runtime) }
+  // api first, then first of each CLI runtime (claude, codex, agy) before the second codex profile
+  debug_assert(ids.length() >= 5, "all 5 candidates present: " + ids.join(","))
+  debug_assert(ids[0] == "p-api:api", "api completion first: " + ids.join(","))
+  debug_assert(ids[1] == "p-claude:claude", "claude first CLI: " + ids.join(","))
+  debug_assert(ids[2] == "p-codex-1:codex", "first codex second CLI: " + ids.join(","))
+  debug_assert(ids[3] == "p-agy:agy", "agy before second codex: " + ids.join(","))
+  debug_assert(ids[4] == "p-codex-2:codex", "second codex after round 1: " + ids.join(","))
+  debug_assert(ORGANIZE_MAX_TOKENS == 8192 && ORGANIZE_ATTEMPTS == 5, "organize bounds")
+  let ds_body = complete_text_body("deepseek-flash", "sys", "usr", ORGANIZE_MAX_TOKENS)
+  debug_assert(ds_body.contains("\"thinking\":{\"type\":\"disabled\"}") && ds_body.contains("\"max_tokens\":8192"), ds_body)
+  let qwen_body = complete_text_body("qwen-flash", "sys", "usr", ORGANIZE_MAX_TOKENS)
+  debug_assert(!qwen_body.contains("\"thinking\"") && qwen_body.contains("\"max_tokens\":8192"), qwen_body)
+  db.close()
+  lrm_rm_dir(data)
+}

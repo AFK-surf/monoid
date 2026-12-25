@@ -1,14 +1,22 @@
 import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
+import { GARDEN_SUMMARY_COLUMNS, workspaceGarden } from "./garden";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, ProvisionKeyView, WorkspaceTransportMode, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
-import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps } from "./types";
+import { insertProvisionKey, mintProvisionKey, provisionKeyMade, provisionKeyNote, provisionKeyTerms } from "./stations";
+import { workspaceLatestSeen } from "./schema";
+import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps, parseUiConfig, validateUiConfigPatch } from "./types";
 
 const ADMIN_KEYS_MAX = 50;
+/** How many moved workspaces adminLocks lists. */
+const MOVED_LISTED = 200;
+/** Each existing workspace's kept chain's last entry (`l`) with the workspace (`w`): a FROM clause, then WHERE. */
+const LOCK_HEADS = `FROM (SELECT workspace, MAX(seq) AS seq FROM lock_entries GROUP BY workspace) h
+  JOIN lock_entries l ON l.workspace = h.workspace AND l.seq = h.seq JOIN workspaces w ON w.id = h.workspace WHERE 1`;
 /** How often the cron's minute keeps what this object counted (keepCounts), in seconds: the console's read keeps it at once. */
 const KEEP_COUNTS_INTERVAL = 600;
 
@@ -173,6 +181,8 @@ export class DirectoryAdmin {
   auditName(ref: string): string {
     const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
     if (kind === "user") return (this.#db.one("SELECT email FROM users WHERE sub = ?", id)?.email as string | undefined) ?? id;
+    const name = this.#db.enterprise.adminTargetName(kind, id);
+    if (name !== null) return name;
     if (kind === "workspace") return (this.#db.one("SELECT name FROM workspaces WHERE id = ?", id)?.name as string | undefined) ?? id;
     if (kind === "feedback") {
       const n = this.#db.one("SELECT number FROM feedback WHERE id = ?", id)?.number;
@@ -316,31 +326,55 @@ export class DirectoryAdmin {
   }
 
   /** The operator removes a workspace as its owner would; one made for a company may have no owner signed in yet. */
-  async adminDeleteWorkspace(id: string): Promise<void> {
+  async adminDeleteWorkspace(id: string, actor: string): Promise<void> {
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", id)) fail(404, "workspace_not_found");
     // (the operator's delete goes past serverless stations: directory/l4es.ts managedGuard)
-    this.#host.removeWorkspace(id, true);
+    this.#host.removeWorkspace(id, true, actor);
     await this.#host.delivered();
   }
 
   /**
    * The admin makes a workspace for a company (「企业 workspace」): its owners by email, members at once or
    * when they first sign in, and limits of its own, the creator's plan aside. The admin is its creator but not in it.
+   * With `provision_key: true` it also gets its first provisioning key (stations.ts), made by the admin in the same
+   * transaction, so a console can enroll its machines before any owner signs in. `auditBy` (the operator) is noted in
+   * that transaction: `workspace.create` first, then the key as `workspace.provision_key_create` is for a workspace that
+   * already exists (never the key itself), both named by the workspace's clean name. With `operator_provision: true`
+   * platform operators may make its provisioning keys later without being its owners, until its owners turn that off.
    */
-  adminCreateWorkspace(by: string, input: { name?: unknown; owners?: unknown; members?: unknown; stations?: unknown }): { id: string; joined: string[]; added: string[] } {
+  async adminCreateWorkspace(by: string, input: AdminCreateWorkspaceInput, auditBy: string): Promise<AdminCreatedWorkspace> {
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
     const owners = emailsOf(input.owners);
     const limits = limitsOf(input);
     if (owners.length > limits.members) fail(429, "too_many_members");
+    const issue = input.provision_key;
+    if (issue !== undefined && issue !== null && typeof issue !== "boolean") fail(400, "invalid_request");
+    const given = (v: unknown) => v !== undefined && v !== null;
+    if (issue !== true && (given(input.provision_key_name) || given(input.provision_key_days))) fail(400, "invalid_request");
+    if (input.operator_provision !== undefined && typeof input.operator_provision !== "boolean") fail(400, "invalid_request");
+    const operatorProvision = input.operator_provision === true;
+    const now = nowSeconds();
+    const terms = issue === true ? provisionKeyTerms(input.provision_key_name ?? "Auto-provisioning", input.provision_key_days, now) : null;
+    // (the key and its hash are made before the transaction, which awaits nothing)
+    const minted = terms ? await mintProvisionKey() : null;
     const id = ulid();
     let result!: { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] };
+    let email = "";
+    const notes: { action: string; written: { at: number; target: string; detail: string } }[] = [];
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?)", id, name, by, nowSeconds(), limits.members, limits.stations);
+      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations, operator_provision) VALUES (?, ?, ?, ?, ?, ?, ?)", id, name, by, now, limits.members, limits.stations, operatorProvision ? 1 : null);
       result = this.#host.addEmailsTx(by, id, "owner", owners);
+      notes.push({ action: "workspace.create", written: this.recordAuditRow(auditBy, "workspace.create", name, `${owners.join(", ")}${operatorProvision ? " · operator_provision=on" : ""}`) });
+      if (!terms || !minted) return;
+      insertProvisionKey(this.#db, id, terms, minted, by, now);
+      email = (this.#db.one("SELECT email FROM users WHERE sub = ?", by)?.email as string | undefined) ?? "";
+      notes.push({ action: "workspace.provision_key_create", written: this.recordAuditRow(auditBy, "workspace.provision_key_create", name, provisionKeyNote({ id: minted.id, prefix: minted.prefix, name: terms.name, created_at: now, expires_at: terms.expiresAt })) });
     });
     this.#host.notifyEmailsAdded(id, "owner", result.joined, result.joinedSubs);
     this.adminChanged("workspaces", "users");
-    return { id, joined: result.joined, added: result.added };
+    for (const { action, written } of notes) this.emitAudit(auditBy, action, written.target, written.detail, written.at);
+    const made = { id, joined: result.joined, added: result.added };
+    return terms && minted ? { ...made, provision_key: provisionKeyMade(id, terms, minted, by, email, now) } : made;
   }
 
   /**
@@ -430,6 +464,19 @@ export class DirectoryAdmin {
     return { ok: true };
   }
 
+  /** The operator turns a workspace's app switches on or off (`validateUiConfigPatch`, a merge of what it has); its
+   * members' lists and views are told at once, its stations nothing (they serve none of it). */
+  adminSetWorkspaceUiConfig(workspace: string, input: unknown): { id: string; ui_config: WorkspaceUiPolicy | null } {
+    const row = this.#db.one(`SELECT ui_config${this.#db.enterprise.hasOrgSchema ? ", org" : ""} FROM workspaces WHERE id = ?`, workspace) ?? fail(404, "workspace_not_found");
+    // (an org's workspace shows its members their own chats alone with nothing kept: what is kept is what differs)
+    const next = validateUiConfigPatch(input, parseUiConfig(row.ui_config), Boolean(row.org));
+    this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", next ? JSON.stringify(next) : null, workspace);
+    this.#host.changed(workspace, true, [], null, "none");
+    // (an org's console reads what its workspace keeps: told as the operator changes it)
+    if (row.org) this.#db.enterprise.notifyOrgWorkspaces(row.org as string);
+    return { id: workspace, ui_config: next };
+  }
+
   /** Every workspace (`ids` null), or those of `ids` (the console's page, or one's own page: nothing read of the rest). */
   adminWorkspaces(ids: readonly string[] | null = null): AdminWorkspace[] {
     const now = nowSeconds();
@@ -453,22 +500,28 @@ export class DirectoryAdmin {
       COALESCE(NULLIF(u.name, ''), u.email, '') AS inviter FROM invitations i LEFT JOIN users u ON u.sub = i.created_by WHERE i.expires_at > ?${i.sql} ORDER BY i.expires_at`, now, ...i.args));
     const added = group<AddedView>(this.#db.rows(`SELECT workspace, email, role, added_by, added_at FROM added${a.sql} ORDER BY added_at`, ...a.args));
     const l4es = new Map(this.#db.rows(`SELECT workspace, ${L4ES_SUMMARY_COLUMNS} FROM workspace_l4es${l.sql}`, ...l.args).map((row) => [row.workspace, workspaceL4es(row)!]));
+    const garden = new Map(this.#db.rows(`SELECT workspace, ${GARDEN_SUMMARY_COLUMNS} FROM workspace_garden${l.sql}`, ...l.args).map((row) => [row.workspace, workspaceGarden(row)!]));
     // As workspaceCaps has it, in the same reads.
     const steps = allReferralSteps(this.#db, ids === null ? null : this.#db.rows(`SELECT DISTINCT created_by FROM workspaces w${w.sql}`, ...w.args).map((r) => r.created_by as string));
     const caps = (w: Row) => {
+      if (w.org) return workspaceCapsOf(w, null, { max_seats: w.pool_seats as number, max_stations: w.pool_stations as number, max_rigs: w.pool_rigs as number });
       if (w.sub === null) return workspaceCapsOf(w, null);
       const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
-      LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
+      LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args);
+    const extra = this.#db.enterprise.adminWorkspacesEnrich(rows.map((row) => row.id as string));
+    for (const row of rows) Object.assign(row, extra.get(row.id as string));
+    return rows.map((w) => ({
       id: w.id as string,
       name: w.name as string,
       created_at: w.created_at as number,
       created_by: w.sub === null ? null : { sub: w.sub as string, email: w.email as string, name: w.user_name as string, picture: w.picture as string },
       members: members.get(w.id as string) ?? [],
+      ...(w.org ? { org: { id: w.org as string, name: (w.org_name as string) ?? "" } } : {}),
       stations: stations.get(w.id as string) ?? [],
       invitations: invitations.get(w.id as string) ?? [],
       added: added.get(w.id as string) ?? [],
@@ -477,10 +530,48 @@ export class DirectoryAdmin {
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
+      ...(w.org ? { transport_mode: (w.transport_mode === "hub_only" ? "hub_only" : "hybrid") as WorkspaceTransportMode } : {}),
+      operator_provision: w.operator_provision === 1,
+      // (an org's workspace shows its members their own chats alone with nothing kept: its switch said as it stands)
+      ...((policy) => (policy ? { ui_config: policy } : {}))(((kept) => (w.org ? { ...kept, chats_mine_only: kept?.chats_mine_only ?? true } : kept))(parseUiConfig(w.ui_config))),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
+      ...(garden.has(w.id) ? { garden: garden.get(w.id) } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
     }));
+  }
+
+  /**
+   * How many workspaces' kept lock chains end in `moved`, in `disable` or in anything else (linear), and the moved ones
+   * themselves (at most MOVED_LISTED): what deciding how moved chains retire needs. Each chain's head read by its
+   * primary key, two aggregates of SQLite's; nothing of a lock's body, nor any member's email, is read out.
+   */
+  adminLocks(): AdminLocksInventory {
+    const now = nowSeconds();
+    workspaceLatestSeen(this.#db);
+    const since = Math.max(0, now - 7 * 86_400);
+    const c = this.#db.one(`SELECT COALESCE(SUM(kind = 'moved'), 0) AS moved, COALESCE(SUM(kind = 'disable'), 0) AS disabled,
+      COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable'), 0) AS linear,
+      COALESCE(SUM(kind = 'moved' AND active), 0) AS active_moved, COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable' AND active), 0) AS active_linear
+      FROM (SELECT json_extract(l.entry, '$.kind') AS kind, (w.latest_seen > ?) AS active ${LOCK_HEADS})`, since)!;
+    const moved = this.#db.rows(`SELECT w.id, w.name, w.latest_seen, json_extract(l.entry, '$.at') AS moved_at,
+      (SELECT COUNT(*) FROM members m WHERE m.workspace = w.id) AS members,
+      (SELECT COUNT(*) FROM station_members sm WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)) AS stations
+      ${LOCK_HEADS} AND json_extract(l.entry, '$.kind') = 'moved'
+      ORDER BY w.latest_seen DESC, moved_at DESC, w.id ASC LIMIT ${MOVED_LISTED}`);
+    return {
+      now,
+      linear: c.linear as number, moved: c.moved as number, disabled: c.disabled as number,
+      active7d_linear: c.active_linear as number, active7d_moved: c.active_moved as number,
+      moved_workspaces: moved.map((r) => {
+        const seen = (r.latest_seen as number | null) ?? 0;
+        const at = r.moved_at;
+        return {
+          id: r.id as string, name: r.name as string, active7d: seen > since, latest_seen: seen > 0 ? seen : null,
+          members: r.members as number, stations: r.stations as number, moved_at: typeof at === "number" ? at : null,
+        };
+      }),
+    };
   }
 
   /**
@@ -557,7 +648,7 @@ export class DirectoryAdmin {
     const now = nowSeconds();
     this.#db.run("INSERT INTO invite_codes (code, note, created_by, created_at, expires_at, beta) VALUES (?, ?, ?, ?, ?, ?)", code, clean, sub, now, now + ttl * 24 * 60 * 60, beta ? 1 : null);
     this.adminChanged("invite-codes");
-    return this.#host.inviteCodes().find((c) => c.code === code)!;
+    return this.#host.inviteCodes(null, [code])[0]!;
   }
 
   /** Stops an unused code from being redeemed; a used one has done its work and stays as it is. */
@@ -682,3 +773,19 @@ export class DirectoryAdmin {
 function seatsOf(caps: WorkspaceCaps): Pick<AdminWorkspace, "seats" | "station_seats" | "rig_seats" | "plan"> {
   return { seats: caps.members, station_seats: caps.stations, rig_seats: caps.rigs, plan: caps.plan };
 }
+
+/** What `POST /v1/admin/workspaces` takes (api.ts): the provisioning key fields only with `provision_key: true`; `operator_provision` a boolean. */
+export type AdminCreateWorkspaceInput = {
+  name?: unknown;
+  owners?: unknown;
+  members?: unknown;
+  stations?: unknown;
+  provision_key?: unknown;
+  provision_key_name?: unknown;
+  /** Whether platform operators may make its provisioning keys without being its owners (stations.ts). */
+  operator_provision?: unknown;
+  provision_key_days?: unknown;
+};
+
+/** A company's workspace made; `provision_key` only when one was asked for, its key shown this once. */
+export type AdminCreatedWorkspace = { id: string; joined: string[]; added: string[]; provision_key?: ProvisionKeyView & { key: string } };

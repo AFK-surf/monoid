@@ -55,6 +55,7 @@ struct CursorHandshake {
 enum InteractiveLoginKind {
   Console
   Kimi
+  KimiGlobal
   Copilot
   Cursor
   Colab
@@ -68,44 +69,69 @@ enum InteractiveLoginKind {
 //   confirms the resulting `Ok(LoginSettled)` receipt even if a timeout fired in the meantime.
 struct LoginCommitGate {
   mu : Mutex[Array[Int]]
+  // The sign-in's page, closed as its commit was asked: a new profile's home moves only once its account's own Chrome
+  // ended (host_connects chrome_account.pion), waited for here, on the worker's thread, never the actor's.
+  page : Mutex[Option[host_connects::LoginPageLife]]
 }
 
 fn LoginCommitGate::new() -> LoginCommitGate {
-  LoginCommitGate::{ mu: Mutex::new([0]) }
+  LoginCommitGate::{ mu: Mutex::new([0]), page: Mutex::new(None) }
 }
+
+fn LoginCommitGate::hold_page(self : LoginCommitGate, life : host_connects::LoginPageLife) -> Unit {
+  let _ = self.page.lock()
+  self.page.set(Some(life))
+  self.page.unlock()
+}
+
+// Once the sign-in's account's own Chrome has ended (at once where none was opened); refused where it did not.
+fn LoginCommitGate::browser_gone(self : LoginCommitGate) -> Result[Unit, String] {
+  let page = self.page.lock()
+  self.page.unlock()
+  match page {
+    Some(life) => life.wait_browser_gone(LOGIN_BROWSER_WAIT_MS)
+    None => Ok(())
+  }
+}
+
+// How long a new profile's commit waits for its sign-in's own Chrome to end (its own time to close, and more).
+let LOGIN_BROWSER_WAIT_MS : Int64 = 15000L
 
 // Microsecond in-memory attempt to cancel before commit. Returns `true` if cancelled (actor may schedule
 // off-actor home cleanup), or `false` if worker already entered `Committing`.
 fn LoginCommitGate::try_cancel(self : LoginCommitGate) -> Bool {
-  let st = self.mu.lock()
-  let ok = if st[0] == 0 {
-    st[0] = 1
-    true
-  } else {
-    st[0] == 1
-  }
-  self.mu.unlock()
+  let ok = self.mu.with_lock(fn(st) {
+    let ok = if st[0] == 0 {
+      st[0] = 1
+      true
+    } else {
+      st[0] == 1
+    }
+    ok
+  })
   ok
 }
 
 // Microsecond in-memory attempt by `LoginFinish` worker to claim commit ownership before touching disk.
 fn LoginCommitGate::try_begin_commit(self : LoginCommitGate, cancel : host_runtime::CancelToken) -> Bool {
-  let st = self.mu.lock()
-  let ok = if st[0] == 0 && !host_runtime::cancelled(cancel) {
-    st[0] = 2
-    true
-  } else {
-    if st[0] == 0 { st[0] = 1 }
-    false
-  }
-  self.mu.unlock()
+  let ok = self.mu.with_lock(fn(st) {
+    let ok = if st[0] == 0 && !host_runtime::cancelled(cancel) {
+      st[0] = 2
+      true
+    } else {
+      if st[0] == 0 { st[0] = 1 }
+      false
+    }
+    ok
+  })
   ok
 }
 
 fn LoginCommitGate::is_committed(self : LoginCommitGate) -> Bool {
-  let st = self.mu.lock()
-  let yes = st[0] == 2
-  self.mu.unlock()
+  let yes = self.mu.with_lock(fn(st) {
+    let yes = st[0] == 2
+    yes
+  })
   yes
 }
 
@@ -122,12 +148,14 @@ struct InteractiveLoginState {
   gate : LoginCommitGate
   mut device_code : String
   mut device_id : String
+  mut auth_base : String
   mut cursor_uuid : String
   mut cursor_verifier : String
   mut poll_interval_ms : Int64
   mut next_poll_at : Int64
   mut in_flight : Bool
   words : Option[host_upkeep::Words]
+  egress_proxy_url : Option[String]
 }
 
 pub enum InteractivePollOutcome {
@@ -164,13 +192,10 @@ fn cursor_urls(_w : World) -> CursorUrls {
 }
 
 fn cursor_key_name(w : World, data : String) -> String {
-  match disk_json(w, data + "/mesh/cloud.json") {
-    Ok(c) => {
-      let name = field(c, "name").trim()
-      if name != "" { "still.fail · " + name } else { "still.fail" }
-    }
-    Err(_) => "still.fail"
-  }
+  let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let product = station_ops::product_of(field(cloud, "origin")).name
+  let name = field(cloud, "name").trim()
+  if name != "" { product + " · " + name } else { product }
 }
 
 fn device_grant_from_core(g : pion_auth_core::DeviceGrant) -> DeviceGrant {
@@ -254,22 +279,6 @@ fn write_copilot_token(home : String, token : String) -> Result[Unit, String] {
   }
   let _ = station_sys::chmod(path, 384)
   Ok(())
-}
-
-fn cursor_in(text : String) -> Option[CursorLogin] {
-  let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return None }
-  let api_key = match prop(j, "apiKey") { Str(s) if s != "" => s; _ => return None }
-  let email = opt_non_empty(prop(j, "email"))
-  let key_name = match prop(j, "keyName") { Str(s) => s; _ => "" }
-  let created_at = match prop(j, "createdAt") { Num(n, _) => n.to_int64(); _ => 0L }
-  Some(CursorLogin::{ api_key, email, key_name, created_at })
-}
-
-fn read_cursor(home : String) -> Option[CursorLogin] {
-  match station_sys::read_file_strict(home + "/cursor/auth.json") {
-    Ok(raw) => cursor_in(raw.to_string())
-    Err(_) => None
-  }
 }
 
 fn write_cursor(home : String, login : CursorLogin) -> Result[Unit, String] {
@@ -412,7 +421,7 @@ fn mint_cursor_key(
 
 fn interactive_error_keys(kind : InteractiveLoginKind) -> (String, String, String) {
   match kind {
-    Kimi => ("station.login.kimiFailed", "station.login.kimiExpired", "station.login.kimiDenied")
+    Kimi | KimiGlobal => ("station.login.kimiFailed", "station.login.kimiExpired", "station.login.kimiDenied")
     Copilot => ("station.login.copilotFailed", "station.login.copilotExpired", "station.login.copilotDenied")
     Console => ("station.login.consoleFailed", "station.login.consoleExpired", "station.login.consoleDenied")
     Cursor => ("station.login.cursorKeyFailed", "station.login.timedOut", "station.login.timedOut")
@@ -425,6 +434,8 @@ fn interactive_kind_of(provider : String, runtime : String) -> Option[Interactiv
     Some(InteractiveLoginKind::Console)
   } else if provider == "kimi" {
     Some(InteractiveLoginKind::Kimi)
+  } else if provider == "kimi-global" {
+    Some(InteractiveLoginKind::KimiGlobal)
   } else if provider == "copilot" || runtime == "copilot" {
     Some(InteractiveLoginKind::Copilot)
   } else if runtime == "cursor" {
@@ -436,14 +447,16 @@ fn interactive_kind_of(provider : String, runtime : String) -> Option[Interactiv
   }
 }
 
+// A sign-in's requests: `home`'s own account where it signs in again, whose way out it keeps, else as the station's
+// agents go out.
 fn interactive_http_fn(
   w : World,
   stop : host_runtime::CancelToken,
+  data : String,
+  home : String,
+  proxy_url~ : Option[String] = None,
 ) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
-  fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-    let (st, text, _) = host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?
-    Ok((st, text))
-  }
+  account_http(w, stop, data, profile_id_of_home(data, home), 20000, proxy_url=proxy_url)
 }
 
 // Off-actor worker step 1: prepare home directory (and reuse Kimi deviceId if present),
@@ -452,28 +465,34 @@ fn run_interactive_device_start(
   w : World,
   stop : host_runtime::CancelToken,
   kind : InteractiveLoginKind,
+  data : String,
   home : String,
-) -> Result[(DeviceGrant, String), String] {
+  proxy_url~ : Option[String] = None,
+) -> Result[(DeviceGrant, String, String), String] {
   if !station_sys::mkdir_p(home) {
     return Err("cannot prepare the profile's home")
   }
-  let http_fn = interactive_http_fn(w, stop)
+  let http_fn = interactive_http_fn(w, stop, data, home, proxy_url=proxy_url)
   match kind {
     Console => {
       let g = start_console_device(console_origin(w), http_fn)?
-      Ok((g, ""))
+      Ok((g, "", ""))
     }
-    Kimi => {
-      let device_id = match read_kimi(home) {
-        Some(prev) if prev.device_id != "" => prev.device_id
+    Kimi | KimiGlobal => {
+      let prev = read_kimi(home)
+      let device_id = match prev {
+        Some(p) if p.device_id != "" => p.device_id
         _ => new_kimi_device_id()?
       }
-      let g = start_kimi_device(kimi_auth_origin(w), device_id, http_fn)?
-      Ok((g, device_id))
+      let prov = if kind is KimiGlobal { "kimi-code-global" } else { "kimi-code" }
+      let saved = match prev { Some(p) => p.auth_base; None => None }
+      let auth_base = kimi_login_auth_origin(w, prov, saved)
+      let g = start_kimi_device(auth_base, device_id, http_fn)?
+      Ok((g, device_id, auth_base))
     }
     Copilot => {
       let g = start_copilot_device(copilot_device_code_url(w), http_fn)?
-      Ok((g, ""))
+      Ok((g, "", ""))
     }
     Cursor => Err("cursor uses handshake, not device start")
     Colab => Err("colab uses OAuth code flow, not device start")
@@ -487,20 +506,31 @@ fn run_interactive_poll(
   kind : InteractiveLoginKind,
   device_code : String,
   device_id : String,
+  auth_base : String,
   cursor_uuid : String,
   cursor_verifier : String,
+  data : String,
+  home : String,
+  proxy_url~ : Option[String] = None,
 ) -> InteractivePollOutcome {
-  let http_fn = interactive_http_fn(w, stop)
+  let http_fn = interactive_http_fn(w, stop, data, home, proxy_url=proxy_url)
   match kind {
     Cursor => match poll_cursor(cursor_urls(w), cursor_uuid, cursor_verifier, http_fn) {
       Ok(None) => InteractivePollOutcome::Pending(false)
       Ok(Some(tok)) => InteractivePollOutcome::Approved(tok, "", 0L, None)
       Err(_) => InteractivePollOutcome::Transient
     }
-    Console | Kimi | Copilot => {
+    Console | Kimi | KimiGlobal | Copilot => {
       let ans = match kind {
         Console => console_device_token(console_origin(w), device_code, http_fn)
-        Kimi => kimi_device_token(kimi_auth_origin(w), device_code, device_id, http_fn)
+        Kimi => {
+          let base = if auth_base != "" { auth_base } else { kimi_login_auth_origin(w, "kimi-code", None) }
+          kimi_device_token(base, device_code, device_id, http_fn)
+        }
+        KimiGlobal => {
+          let base = if auth_base != "" { auth_base } else { kimi_login_auth_origin(w, "kimi-code-global", None) }
+          kimi_device_token(base, device_code, device_id, http_fn)
+        }
         Copilot => copilot_device_token(copilot_access_token_url(w), device_code, http_fn)
         Cursor | Colab => Err("unreachable")
       }
@@ -547,6 +577,7 @@ fn run_interactive_finish_and_settle_with(
   http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
   update_fn : ((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String],
   colab_urls : Option[ColabUrls] = None,
+  kimi_auth_base : String = "",
 ) -> Result[LoginSettled, (String, String)] {
   // Phase 1: outbound network calls (outside gate lock, cancelable via `stop`).
   let (console_who, cursor_minted, colab_auth) = match kind {
@@ -570,12 +601,17 @@ fn run_interactive_finish_and_settle_with(
       }
       (None, None, Some(auth))
     }
-    Kimi | Copilot => (None, None, None)
+    Kimi | KimiGlobal | Copilot => (None, None, None)
   }
   // Phase 2: microsecond in-memory gate check (never held across disk/config I/O).
   // If cancelled or timed out before commit, writes nothing to disk or config.
   if !gate.try_begin_commit(stop) {
     return Err(("station.login.homeFailed", "cancelled"))
+  }
+  // A new profile's home (and the account's browser profile in it) moves below only once that browser has ended: one
+  // not ended keeps the home where it is (the gate is committing, so nobody removes it).
+  if fresh {
+    if let Err(e) = gate.browser_gone() { return Err(("station.login.homeFailed", "the sign-in browser did not end: " + e)) }
   }
   if !station_sys::mkdir_p(home) {
     return Err(("station.login.homeFailed", "cannot prepare the profile's home"))
@@ -617,14 +653,17 @@ fn run_interactive_finish_and_settle_with(
         Ok(LoginSettled::Updated(id))
       }
     }
-    Kimi => {
-      let login = KimiLogin::{ access, refresh, expires_at: now + expires_in_ms, life_ms: expires_in_ms, device_id }
+    Kimi | KimiGlobal => {
+      let is_global = kind is KimiGlobal
+      let prov_id = if is_global { "kimi-code-global" } else { "kimi-code" }
+      let auth_b = if kimi_auth_base != "" { kimi_strip_slash(kimi_auth_base) } else if is_global { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
+      let login = KimiLogin::{ access, refresh, expires_at: now + expires_in_ms, life_ms: expires_in_ms, device_id, auth_base: Some(auth_b) }
       match write_kimi(home, login) {
         Ok(_) => ()
         Err(e) => return Err(("station.login.homeFailed", e))
       }
       if fresh {
-        let profile_id = unique_profile_id_local(data, "kimi-code")
+        let profile_id = unique_profile_id_local(data, prov_id)
         let dest = data + "/homes/" + profile_id
         if !station_sys::rename(home, dest) {
           return Err(("station.login.homeFailed", "cannot move login home"))
@@ -634,7 +673,7 @@ fn run_interactive_finish_and_settle_with(
           ("name", base_codec::json_str("Kimi Code")),
           ("access", base_codec::json_obj([
             ("kind", base_codec::json_str("api-provider")),
-            ("provider", base_codec::json_str("kimi-code")),
+            ("provider", base_codec::json_str(prov_id)),
             ("login", base_codec::json_bool(true)),
           ])),
           ("home", base_codec::json_str("homes/" + profile_id)),
@@ -824,14 +863,25 @@ fn run_interactive_finish_and_settle(
   home : String,
   fresh : Bool,
   device_id : String,
+  auth_base : String,
   access : String,
   refresh : String,
   expires_in_ms : Int64,
   org : Option[String],
+  proxy_url~ : Option[String] = None,
 ) -> Result[LoginSettled, (String, String)] {
   let update_fn = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
     let _ = host_upkeep::update_config(w, data, f)?
     Ok(())
+  }
+  let resolved_kimi_auth = if auth_base != "" {
+    auth_base
+  } else {
+    match kind {
+      Kimi => kimi_login_auth_origin(w, "kimi-code", None)
+      KimiGlobal => kimi_login_auth_origin(w, "kimi-code-global", None)
+      _ => ""
+    }
   }
   run_interactive_finish_and_settle_with(
     stop,
@@ -852,8 +902,9 @@ fn run_interactive_finish_and_settle(
     cursor_urls(w),
     cursor_key_name(w, data),
     Some(host_upkeep::config_lang(w, data)),
-    interactive_http_fn(w, stop),
+    interactive_http_fn(w, stop, data, home, proxy_url=proxy_url),
     update_fn,
     colab_urls=Some(colab_urls_for(w)),
+    kimi_auth_base=resolved_kimi_auth,
   )
 }

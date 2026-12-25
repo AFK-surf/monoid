@@ -162,7 +162,7 @@ fn sm_plane(me : String, peer : String) -> Plane {
 }
 
 fn sm_viewer(role : String) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: "ana",
     email: "ana@example.com",
     name: "Ana",
@@ -438,4 +438,35 @@ test "station-marks refusals: a member's 403 and each bad mark say their code ri
   // (a body that is no object stays words alone: no key names it)
   let (s3, b3) = a.hub_marks_route(sm_viewer("admin"), "PUT", "/station-marks/self", "[]")
   debug_assert(s3 == 400 && b3 == "{\"error\":\"invalid station mark\"}", b3)
+}
+
+test "station-marks parity: refusals for good (task keys, stationMarks method, peer method, other workspaces) asked once, no retry" {
+  let id_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let id_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  for why in [
+    "session and task key are required (at most 256 / 128 bytes)",
+    "unknown stationMarks method",
+    "unsupported peer method stationMarks.get",
+    "stationMarks.get is not open to other workspaces: only reading and writing in the chats shared with them",
+  ] {
+    let c = sm_plane(id_a, id_b)
+    let (st, _) = c.hub_marks_route(sm_viewer("admin"), "PUT", "/station-marks/self", "{\"name\":\"x\"}")
+    debug_assert(st == 200, "PUT 200")
+    let mut asked = 0
+    let ask = fn(now : Int64) -> Unit {
+      let pending : Array[Int64] = []
+      c.marks_sync_step_with(now, WR_SECS, fn(_ws : String, _peer : String, _req : base_codec::Json, token : Int64) -> Result[Unit, String] {
+        asked += 1
+        pending.push(token)
+        Ok(())
+      })
+      for tok in pending { c.marks_sync_handle_reply(tok, Err(why), now, WR_SECS) }
+    }
+    ask(1000L)
+    debug_assert(asked == 1, "asked once: " + why)
+    debug_assert(!c.hub.marks_sync.retries.contains(marks_sync_key("w1", id_b)), "no retry: " + why)
+    c.hub.marks_sync.dirty = true
+    ask(1000L + MARKS_SYNC_RETRY_MS * 200L)
+    debug_assert(asked == 1, "not asked again: " + why)
+  }
 }

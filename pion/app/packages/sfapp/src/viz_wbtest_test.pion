@@ -12,7 +12,7 @@ import "ui"
 import "utf16"
 import "view"
 
-// Visualizations (viz.mbt) over the made-up chat (MBUI_FIXTURE=chat-viz: its last message places release.html and has
+// Visualizations (viz.mbt) over the made-up chat (STILLFAIL_FIXTURE=chat-viz: its last message places release.html and has
 // a mermaid chart, the app's own picture), as Android's Viz.kt and VizFiles.kt have them.
 
 ///|
@@ -240,6 +240,11 @@ test "a page that grows a little with each height it is given (100vh) is held wh
   if !(collections::opt_unwrap(view_rect(t, page)).3 == 900.0) { panic("assert_eq failed at viz_wbtest.mbt:251") }
   t.view_says(page, "{\"vizMessage\":true,\"type\":\"height\",\"height\":400}")
   t.run_for(ui::move_most_ms)
+  // At y = -510 the shorter page ends at -110, so the host hides it. Scroll it back into
+  // the viewport to check that the shorter height took effect.
+  if !(view_rect(t, page) is Option::None) { panic("expected the shorter page to be hidden") }
+  t.wheel(195.0, 300.0, -300.0)
+  t.run_for(ui::move_most_ms)
   if !(collections::opt_unwrap(view_rect(t, page)).3 == 400.0) { panic("assert_eq failed at viz_wbtest.mbt:254") }
 }
 
@@ -336,7 +341,7 @@ test "the whole window with the window's buttons in the app's top row (a Mac's):
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(sfbase::tab_full.get() is Option::Some(_)) { panic("assertion failed at viz_wbtest.mbt:349: its tab over the whole window") }
-  // (the host's buttons: 16 from the window's left, 54 across: mbui's mac_app.m; the bar's words over the page's, at
+  // (the host's buttons: 16 from the window's left, 54 across: Invar's mac_app.m; the bar's words over the page's, at
   // its top)
   let bar = collections::arr_filter(t.words(), fn(w) { w.2 < 45.0 })
   let name = collections::arr_filter(bar, fn(w) { w.0 == "release.html" })
@@ -419,7 +424,7 @@ test "a visualization's document: a fragment in the stylesheet with its tokens a
   if !(doc.contains("--e-line:#f3f5f820")) { panic("assertion failed at viz_wbtest.mbt:432: expected true") }
   if !(doc.contains("{\"widgetState\":{\"a\":\"\\u003cb>\"}}")) { panic("assertion failed at viz_wbtest.mbt:433: expected true") }
   if !(doc.contains(":root:root{background:#f7f6f3}")) { panic("assertion failed at viz_wbtest.mbt:434: expected true") }
-  if !(doc.contains("mbuiHost.post")) { panic("assertion failed at viz_wbtest.mbt:435: expected true") }
+  if !(doc.contains("window.invarHost.post")) { panic("assertion failed at viz_wbtest.mbt:435: expected true") }
   if !(doc.ends_with("<body><p>hi</p></body></html>")) { panic("assertion failed at viz_wbtest.mbt:436: expected true") }
   if !(sfbase::viz_is_fragment("<div>x</div>")) { panic("assertion failed at viz_wbtest.mbt:437: expected true") }
   if sfbase::viz_is_fragment("<!DOCTYPE html><p>x") { panic("assertion failed at viz_wbtest.mbt:438: expected false") }
@@ -480,8 +485,10 @@ test "a page opened over the chat on a wide window (its tab over the whole windo
   let full = opened_views(t, 3)
   let top = full[full.length() - 1]
   if !(view_rect(t, top) is Some(_)) { panic("assertion failed at viz_wbtest.mbt:495: expected true") }
-  // the chat's page still painted under the one opened over it: the host told to stack that one over it
-  if !(view_rect(t, page) is Some(_)) { panic("assertion failed at viz_wbtest.mbt:497: " + t.views().join("\n")) }
+  // Invar b94eb0cc stops reference paints from re-syncing the host, so once the full-window opaque
+  // tab_full cover is at rest on frame 2, the occluded chat inline view stays hidden while `top`
+  // remains shown and stacked over it.
+  if !(view_rect(t, page) is Option::None) { panic("assertion failed at viz_wbtest.mbt:497: " + t.views().join("\n")) }
   let raises = collections::arr_filter(t.views(), fn(l) { l.starts_with("raise ") })
   if !(collections::arr_last(raises) == Some("raise \{top}")) { panic("assert_eq failed at viz_wbtest.mbt:499: " + t.views().join("\n")) }
   let raised_page = collections::arr_search(raises, "raise \{page}")
@@ -637,7 +644,9 @@ test "the whole screen on 小屏 and 大屏: its bar over the page at the window
     t.run_for(ui::move_most_ms)
     sfbase::viz_open_full("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1")
     t.run_for(ui::move_most_ms)
-    let full = opened_views(t, 2)
+    // A wide tab_full opens a site view (3); a narrow screen opens a page view (2).
+    if (sfbase::tab_full.get() is Option::Some(_)) != (name == "大屏") { panic("unexpected full view route on "+name) }
+    let full = opened_views(t, if name == "大屏" { 3 } else { 2 })
     let page = full[full.length() - 1]
     let page_top = match view_rect(t, page) {
       Some((_, y, _, _)) => y
@@ -646,4 +655,21 @@ test "the whole screen on 小屏 and 大屏: its bar over the page at the window
     let titles = collections::arr_filter(t.words(), fn(n) { n.0 == "release.html" })
     if !(collections::arr_iter(titles).any(fn(n) { n.2 >= 0.0 && n.2 + n.4 <= page_top + 1.0 })) { panic("assertion failed at viz_wbtest.mbt:671: \{name}: its name over the page at \{dmath::format_double_shortest(page_top)}: \{repr_array(collections::arr_map(collections::arr_map(titles, fn(n) { (n.1, n.2) }), fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))}") }
   }
+}
+
+///|
+test "a page placed in a chat plays nothing before a tap in it; an HTML file opened in the viewer plays as it asks" {
+  let needs_tap = fn(t : ui::Tester) -> Array[Bool] {
+    collections::arr_map(opened_views(t, 2), fn(id) { t.views().contains("page \{id} settings {\"media_needs_tap\":true}") })
+  }
+  new_run()
+  let src = sffixture::fixture("chat-viz")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/viz_wbtest.pion:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let placed = needs_tap(t)
+  if placed.is_empty() || placed.contains(false) { panic("in the chat: " + t.views().join("\n")) }
+  let file = preview_tester("html")
+  let opened = needs_tap(file)
+  if opened.is_empty() || opened.contains(true) { panic("in the viewer: " + file.views().join("\n")) }
 }

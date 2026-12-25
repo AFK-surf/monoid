@@ -74,8 +74,7 @@ pub fn ClientCore::subchats_searches(self : ClientCore, topic : protocol::Topic)
     None => return out
   }
   let seen : Array[String] = []
-  for e in self.chat_opened_entries(st, row, self.lang, false) {
-    let (_, at, _, _, _) = e
+  for at in self.chat_opened_stations(st, row) {
     // (of a station this account may read alone)
     if seen.contains(at) || !self.can_read_station(at) {
       continue
@@ -153,7 +152,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       ("items", base_codec::json_arr(items)),
       ("words", base_codec::json_arr(ws)),
       ("reading", base_codec::json_bool(reading)),
-    ])), None))
+    ]), tolerant=true), None))
   }
   let (pst, th, sess) = match self.subchats_parent(topic) {
     Some(p) => p
@@ -172,7 +171,30 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
   }
   let named_ids : Array[(String, String)] = []
-  let entries = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, found_ids=Some(named_ids))
+  let pending = self.ensure_chat_opened(pst, parent)
+  let raw_opened = self.chat_opened_raw(pst, parent)
+  let loading = pending && raw_opened.length() == 0
+  let places = topic.param("places") is Some(base_codec::Json::Bool(true))
+  let all_places = places && words.length() == 0
+  let opened = if all_places {
+    self.subchats_placed(pst, parent, named_ids)
+  } else {
+    self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, places~, found_ids=Some(named_ids), source=Some(raw_opened))
+  }
+  let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
+  for e in opened {
+    let at = self.membership.canonicalize(e.1, fallback_ws=self.workspace)
+    let session = j_str(e.0, "session")
+    let id = match e.2 { Some(row) => j_str(row, "id"); None => "" }
+    let mut deleted = false
+    for ov in self.local_outbox.overlays_at.values(at) {
+      if is_delete_overlay(ov) && (ov.chat_id == session || ov.chat_id == id || ov.resolved_session == Some(session) || (e.3.is_some() && e.3 == ov.resolved_thread)) {
+        deleted = true
+        break
+      }
+    }
+    if !deleted { entries.push(e) }
+  }
   let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
   let pst_ws = self.membership.station_workspace(pst, fallback_ws=self.workspace)
   let pth : Option[Int] = match th {
@@ -215,7 +237,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       children.push(pair)
     }
   }
-  for item in present::cj_arr(parent, "opened") {
+  for item in raw_opened {
     let osk = j_str(item, "session")
     if osk.length() > 0 {
       let raw_ost = j_str(item, "station")
@@ -234,12 +256,18 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     for e in entries {
       items.push(e.0)
     }
-    return value(present::opened_ordered(items), [], false)
+    if all_places {
+      // Already shaped and ordered as OpenedChat. Keep that field order on the wire.
+      return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
+        ("items", base_codec::json_arr(items)), ("words", base_codec::json_arr([])), ("reading", base_codec::json_bool(loading)),
+      ]), None))
+    }
+    return value(present::opened_ordered(items), [], loading)
   }
   let targets : Array[(String, Int)] = []
   let stations : Array[String] = []
   for e in entries {
-    let (_, at, _, thread, _) = e
+    let (_, at, _, thread, _, _) = e
     if !self.can_read_station(at) {
       continue
     }
@@ -262,7 +290,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   self.subchats_watch(topic, searches)
   let by_thread : Map[String, (String, Bool)] = Map::new()
   let by_session : Map[String, (String, Bool)] = Map::new()
-  let mut reading = false
+  let mut reading = loading
   for t in searches {
     let at = topic_text(t, "station")
     if !self.link_up(at) || !self.can_read_station(at) {
@@ -341,8 +369,9 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   // (each matched: its item, whether its title has the words, its place among them)
   let matched : Array[(base_codec::Json, Bool, Int)] = []
   for e in entries {
-    let (item, at, row, thread, idx) = e
-    let title_hit = has_all(match present::cj_text(item, "title") { Some(t) => t; None => "" })
+    let (item, at, row, thread, idx, titled) = e
+    // (a chat no one named is shown a new chat's words, which no search finds it by)
+    let title_hit = titled && has_all(match present::cj_text(item, "title") { Some(t) => t; None => "" })
     let state_text = present::cj_text(item, "stateText")
     let state_hit = match state_text { Some(s) => has_all(s); None => false }
     let last_text = match row { Some(r) => present::cj_text(present::cj_at(r, "last"), "text"); None => None }
@@ -474,7 +503,7 @@ fn ClientCore::call_feedback_dismiss(self : ClientCore, id : Int64, params : bas
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   match present::feedback_dismissed_after(self.feedback_record(ws, present::FEEDBACK_DISMISSED), report, reply) {
-    Some(next) => match store::put_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED, base_codec::json_stringify(next)) {
+    Some(next) => match self.put_workspace_pref_soon(ws, present::FEEDBACK_DISMISSED, base_codec::json_stringify(next)) {
       sql::SqlResult::Ok(_) => self.feedback_touched = true
       sql::SqlResult::Err(_) => ()
     }
@@ -532,7 +561,7 @@ fn ClientCore::feedback_needs_fetch(self : ClientCore, ws : String, allow_clear 
         }
       }
       if cached.is_some() {
-        match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, "{\"feedback\":[]}") {
+        match self.put_workspace_pref_soon(ws, present::FEEDBACK_RECORD, "{\"feedback\":[]}") {
           sql::SqlResult::Ok(_) => self.feedback_touched = true
           sql::SqlResult::Err(_) => ()
         }
@@ -598,7 +627,7 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
           self.limited_done("feedback/" + ws)
           self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
           let kept = if present::cj_is_obj(reply.body) { reply.body } else { base_codec::json_obj([("feedback", base_codec::json_arr([]))]) }
-          match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
+          match self.put_workspace_pref_soon(ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
             sql::SqlResult::Ok(_) => self.feedback_touched = true
             sql::SqlResult::Err(_) => ()
           }
@@ -606,8 +635,12 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
           self.feedback_dirty.remove(ws)
           self.limited_done("feedback/" + ws)
           self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
-          let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_RECORD)
-          let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED)
+          let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            match store::delete_workspace_pref_in_burst(b, ws, present::FEEDBACK_RECORD) {
+              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+              _ => store::delete_workspace_pref_in_burst(b, ws, present::FEEDBACK_DISMISSED)
+            }
+          })
           self.feedback_touched = true
         } else if reply.status == 429 {
           self.feedback_synced.remove(ws)
@@ -717,4 +750,57 @@ pub fn ClientCore::take_feedback_touched(self : ClientCore) -> Bool {
 /// A station's link opened: the sub-chats of chats shown read again, their searches of it asked (`LINKED`'s `link`).
 pub fn ClientCore::subchats_link_moved(self : ClientCore) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chatSubchats" })
+}
+
+// A pack keeps the resolved id but not the thread. Read missing thread bindings only where
+// a pending local delete needs them. Keep both the requested and resolved ids live.
+fn ClientCore::subchats_placed(
+  self : ClientCore, station : String, row : base_codec::Json, ids : Array[(String, String)],
+) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] {
+  let items = self.chat_opened_cached(station, row, self.lang).0
+  let (_, _, _, key) = self.opened_parent_keys(station, row, self.lang)
+  let kept = self.opened_kept.entries.get(key)
+  let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
+  let mut read = false
+  for i in 0..<items.length() {
+    let item = items[i]
+    let at = j_str(item, "station")
+    let session = j_str(item, "session")
+    let hit = match kept {
+      Some(e) if physical_equal(e.items, items) => e.dep_targets.get(at + "\u{1}" + session).unwrap_or(None)
+      _ => { read = true; None }
+    }
+    let mut doc : Option[base_codec::Json] = None
+    let mut thread : Option[Int] = None
+    match hit {
+      Some(h) => {
+        thread = h.thread
+        if h.id != session {
+          ids.push((at, h.id))
+          doc = Some(base_codec::json_obj([("id", base_codec::json_str(h.id))]))
+        }
+        if thread.is_none() && self.local_outbox.overlays_at.length() > 0 {
+          for ov in self.local_outbox.overlays_at.values(self.membership.canonicalize(at, fallback_ws=self.workspace)) {
+            if is_delete_overlay(ov) && ov.resolved_thread.is_some() { read = true; break }
+          }
+        }
+      }
+      None => ()
+    }
+    entries.push((item, at, doc, thread, i, false))
+  }
+  if read {
+    let facts : Map[String, (Option[base_codec::Json], Option[Int])] = Map::new()
+    for e in self.chat_opened_entries(station, row, self.lang, false, found_ids=Some(ids)) {
+      facts.set(e.1 + "\u{1}" + j_str(e.0, "session"), (e.2, e.3))
+    }
+    for i in 0..<entries.length() {
+      let e = entries[i]
+      match facts.get(e.1 + "\u{1}" + j_str(e.0, "session")) {
+        Some(f) => entries[i] = (e.0, e.1, f.0, f.1, i, false)
+        None => ()
+      }
+    }
+  }
+  entries
 }

@@ -18,7 +18,7 @@ struct MarksOverlaySummaryCache {
 
 ///|
 /// Whether an overlay or a failure let go of names this row (and no message waiting in the outbox does).
-fn marks_overlay_names_row(row : MarkedRow, changing : MarksChanging, fg_set : Map[String, Bool], ob_threads : Map[Int, Bool]) -> Bool {
+fn marks_overlay_names_row(memo : MarksMemo, row : MarkedRow, changing : MarksChanging, fg_set : Map[String, Bool], ob_threads : Map[Int, Bool]) -> Bool {
   match row.thread {
     Some(th) if ob_threads.contains(th) => return false
     _ => ()
@@ -27,6 +27,7 @@ fn marks_overlay_names_row(row : MarkedRow, changing : MarksChanging, fg_set : M
     Some(fk) => if fg_set.contains(fk) { return true }
     None => ()
   }
+  if memo.ask_row_settled(row) { return true }
   if changing.rev == 0 { return false }
   if changing.by_id.contains(row.id) { return true }
   if row.session != row.id && changing.by_id.contains(row.session) { return true }
@@ -43,11 +44,11 @@ fn marks_overlay_names_row(row : MarkedRow, changing : MarksChanging, fg_set : M
 
 ///|
 /// What an overlay or a failure let go of changes of a row's base contribution.
-fn marks_overlay_row_delta(row : MarkedRow, changing : MarksChanging, fg_set : Map[String, Bool]) -> MarksStationBase {
+fn marks_overlay_row_delta(memo : MarksMemo, row : MarkedRow, changing : MarksChanging, fg_set : Map[String, Bool]) -> MarksStationBase {
   let d = MarksStationBase::new()
   let _ = row_contrib(d, row, false, false, false, false, -1)
   if changing.being_archived(row.id, row.session, row.change_thread) { return d }
-  let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
+  let settled = memo.ask_row_settled(row) || changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
   let is_fg = match row.failure {
     Some(fk) => fg_set.contains(fk)
     None => false
@@ -92,6 +93,11 @@ fn MarksMemo::overlay_summary_delta(
       }
       // (made whole once: every row an overlay or a failure names)
       let ids : Map[String, Bool] = Map::new()
+      if self.ask_settled.length() > 0 {
+        for req in self.ask_settled_order {
+          marks_overlay_add_rows(ids, st.by_ask.get(req))
+        }
+      }
       for fk in st_fg { marks_overlay_add_rows(ids, st.by_failure.get(fk)) }
       if changing.rev > 0 {
         for k in changing.by_id.keys() {
@@ -105,9 +111,9 @@ fn MarksMemo::overlay_summary_delta(
       }
       for id in ids.keys() {
         match st.rows.get(id) {
-          Some(row) => if marks_overlay_names_row(row, changing, fg_set, ob_threads) {
+          Some(row) => if marks_overlay_names_row(self, row, changing, fg_set, ob_threads) {
             self.summary_rows_touched += 1
-            let d = marks_overlay_row_delta(row, changing, fg_set)
+            let d = marks_overlay_row_delta(self, row, changing, fg_set)
             c.by_row_delta.set(id, d)
             c.delta.add_scaled(d, 1)
           }
@@ -183,9 +189,9 @@ fn MarksMemo::overlay_summary_delta(
       None => ()
     }
     match st.rows.get(id) {
-      Some(row) => if marks_overlay_names_row(row, changing, fg_set, ob_threads) {
+      Some(row) => if marks_overlay_names_row(self, row, changing, fg_set, ob_threads) {
         self.summary_rows_touched += 1
-        let d = marks_overlay_row_delta(row, changing, fg_set)
+        let d = marks_overlay_row_delta(self, row, changing, fg_set)
         cache.by_row_delta.set(id, d)
         cache.delta.add_scaled(d, 1)
       }
@@ -193,4 +199,61 @@ fn MarksMemo::overlay_summary_delta(
     }
   }
   cache.delta
+}
+
+fn MarksMemo::ask_row_settled(self : MarksMemo, row : MarkedRow) -> Bool {
+  if self.ask_settled.length() == 0 { return false }
+  match row.ask_key {
+    Some(id) => self.ask_settled.contains(id)
+    None => false
+  }
+}
+
+fn MarksMemo::dirty_ask_rows(self : MarksMemo, id : String) -> Unit {
+  for key in self.stations.keys() {
+    if let Some(st) = self.stations.get(key) {
+      if let Some(rows) = st.by_ask.get(id) {
+        for row in rows {
+          st.dirty_row_ids.set(row.id, true)
+          if let Some(th) = row.thread { st.dirty_threads.set(th, true) }
+        }
+      }
+    }
+  }
+}
+
+/// Keep recent outcomes across a projection rebuild, until the account is cleared.
+pub fn MarksMemo::note_ask_settled(self : MarksMemo, id : String) -> Bool {
+  if id == "" || self.ask_settled.contains(id) { return false }
+  let ids = self.ask_settled_order
+  if ids.length() == 500 {
+    let slot = self.ask_settled_rev % 500
+    let old = ids[slot]
+    self.ask_settled.remove(old)
+    self.dirty_ask_rows(old)
+    ids[slot] = id
+  } else {
+    ids.push(id)
+  }
+  self.ask_settled.set(id, true)
+  self.ask_settled_rev += 1
+  self.dirty_ask_rows(id)
+  true
+}
+
+pub fn MarksMemo::note_vault_settled(self : MarksMemo, id : String) -> Bool {
+  id != "" && self.note_ask_settled("vault:" + id)
+}
+
+pub fn MarksMemo::ask_wait_thread(self : MarksMemo, station : String, key : String) -> Option[Int] {
+  if let Some(st) = self.stations.get(station) {
+    if let Some(rows) = st.by_ask.get(key) {
+      for row in rows { if row.waits && row.thread.is_some() { return row.thread } }
+    }
+  }
+  None
+}
+
+pub fn MarksMemo::is_ask_settled(self : MarksMemo, key : String) -> Bool {
+  self.ask_settled.contains(key)
 }

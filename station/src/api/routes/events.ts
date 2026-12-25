@@ -40,23 +40,21 @@ export const routes = ({ events, sessionExists, store }: Tools): Route[] => [
       // `login=<id>`, repeated: those logins' terminals as they change; not for a read-only member.
       const logins = readOnly(r.viewer) ? [] : all(r, "login").filter((id) => /^[0-9a-z]{1,40}$/.test(id));
       // `running=1`: every session at work the viewer sees, as it runs, the station's to follow (no `live` named then).
-      // With `spare=1` and repeated `open=<key>` (at most 16), only those open sessions' live events are sent.
-      // Every core makes its rows of the shared chat list and a thread's summary itself (`views=1`, `rows=1`,
-      // `shared=1`, which it still says; older ones are refused, api/oldest.ts).
+      // With `spare=1` and repeated `open=<key>` (at most 16), only those open session keys receive full `live` events.
       const running = param(r, "running") === "1";
       const spare = running && param(r, "spare") === "1"
         ? [...new Set(all(r, "open"))]
             .filter((key) => sessionExists(key) && (store === undefined || sessionSeen(store, r.viewer, key)))
             .slice(0, 16)
         : null;
-      // `overviewPatch=1`: client accepts top-level `overview-patch` deltas after its baseline; `runtime-compat.ts`
-      // projects `overview-patch` frames with the same `Overview` rules as full `overview`, so clients behind the
-      // station's newest runtime list stay on incremental patches instead of falling back to full broadcasts.
-      // `profilePatch=1` (orthogonal to `overviewPatch=1` for backward compat): client also accepts per-profile
+      // Every stream takes top-level `overview-patch` deltas after its baseline (every core answered does since 11846,
+      // api/oldest.ts; `overviewPatch=1`, which cores still say, chooses nothing), `runtime-compat.ts` projecting them
+      // with the same `Overview` rules as a whole `overview`. `profilePatch=1`: the stream also takes per-profile
       // `profilesPatch.set` deltas inside `overview-patch` when the profile list order and IDs are unchanged.
-      const overviewPatch = param(r, "overviewPatch") === "1";
-      const profilePatch = overviewPatch && param(r, "profilePatch") === "1";
-      return events.open(r.viewer, langOf(param(r, "lang") ?? r.lang), param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, overviewPatch, { noping: param(r, "noping") === "1", signal: r.signal, hub: r.hubEvents, profilePatch });
+      const overviewResumePatch = param(r, "overviewResumePatch") === "1";
+      const overviewTag = param(r, "overviewTag") ?? null;
+      const profilePatch = param(r, "profilePatch") === "1";
+      return events.open(r.viewer, langOf(param(r, "lang") ?? r.lang), param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, { rates: param(r, "rates") === "1", noping: param(r, "noping") === "1", signal: r.signal, hub: r.hubEvents, profilePatch, overviewResumePatch, overviewTag, headers: r.headers });
     },
   },
 ];

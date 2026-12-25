@@ -91,7 +91,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || !self.choose_ws_held(ws) {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-misc.account.no_access") }))
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let sub = self.membership.effective_sub()
@@ -135,7 +135,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
       Some(e) => return Some(e)
       None => ()
     }
-    if self.membership.has_pending_auth_confirm(ws) || src.membership.has_pending_auth_confirm(home) {
+    if self.workspace_cloud_confirm_pending(ws) || src.station_confirm_pending(st) {
       return Some(ClientCore::pending_confirm_err())
     }
     if self.auth.workspace_auth_gen(ws) != ws_gen || src.auth.workspace_auth_gen(home) != src_gen {
@@ -150,7 +150,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
       Some(e) => return Some(e)
       None => ()
     }
-    if self.membership.has_pending_auth_confirm(ws) || src.membership.has_pending_auth_confirm(home) {
+    if self.workspace_cloud_confirm_pending(ws) || src.station_confirm_pending(st) {
       return Some(ClientCore::pending_confirm_err())
     }
     if src.auth.workspace_auth_gen(home) != src_gen {
@@ -200,7 +200,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
         }
         None => ()
       }
-      let sent = src.station_send_k(st, "POST", "/workspaces/join", base_codec::json_obj(body), "station-join", fn(got : StationGot) -> Unit {
+      let sent = src.station_send_reply_k(st, "POST", "/workspaces/join", base_codec::json_obj(body), "station-join", fn(got : StationReply) -> Unit {
         // (an answer after either side moved on, confirmed again or its permissions changed: nothing of it taken)
         match stands() {
           Some(e) => {
@@ -210,8 +210,9 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
           None => ()
         }
         match got {
-          StationGot::NotAnswered(why) => fail(self.join_error(protocol::CoreError::{ code: "offline", message: why }, 0))
-          StationGot::Answered(status, said) =>
+          StationReply::Refused(ce) => fail(ce)
+          StationReply::NotAnswered(why) => fail(self.join_error(protocol::CoreError::{ code: "offline", message: why }, 0))
+          StationReply::Answered(status, said) =>
           if status < 200 || status >= 300 {
             fail(self.join_error(self.station_refusal(status, said), status))
           } else {
@@ -326,7 +327,7 @@ fn ClientCore::joined(self : ClientCore, id : Int64, src : ClientCore, st : Stri
     ("workspaces", base_codec::json_arr(present::cj_arr(said, "workspaces"))),
     ("canJoin", base_codec::json_bool(present::cj_true(said, "canJoin"))),
   ])
-  let _ = store::put_workspace_pref(src.db, home, "memberships:" + st, base_codec::json_stringify(held))
+  let _ = src.put_workspace_pref_soon_staged(home, "memberships:" + st, base_codec::json_stringify(held))
   src.push_memberships(st)
   // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered, so what the page
   // goes to next lists it)

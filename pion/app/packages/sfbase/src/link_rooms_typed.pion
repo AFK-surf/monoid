@@ -1,0 +1,45 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+
+/// Sensitive values have no last_said entry.
+pub fn link_rooms_typed_of(v : codec::Json) -> Option[core_bus::TypedLinkRoomsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::LinkRooms(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+/// Where this person's AIs say their monoid.link chats stand (a `linkRooms` value).
+pub fn link_rooms_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedLinkRoom] {
+  if v is Some(head) && link_rooms_typed_of(head) is Some(snap) { return snap.items }
+  let out : Array[core_bus::TypedLinkRoom] = []
+  for row in settings::items(v, "items") {
+    let r = Some(row)
+    let texts = fn(key : String) -> ImmArray[String] {
+      let said : Array[String] = []
+      for x in settings::items(r, key) {
+        match x {
+          codec::Json::String(s) => said.push(s)
+          _ => ()
+        }
+      }
+      said.take_imm()
+    }
+    out.push(core_bus::TypedLinkRoom::{
+      channel: settings::text(r, "channel"), waiting: texts("waiting"), done: texts("done"), open: texts("open"),
+      at: settings::number(r, "at").to_int64(), up_to: settings::number(r, "upTo").to_int64(),
+      station: settings::text(r, "station"), session: settings::text(r, "session"),
+    })
+  }
+  out.take_imm()
+}
+
+/// What the topic says of the workspace in view, followed as it changes. Read only where the plugin's page is.
+pub fn link_rooms_shown(src : Source) -> ImmArray[core_bus::TypedLinkRoom] {
+  match workspace_in_view(src).0 {
+    Some(w) if w.id != "" => link_rooms_of(src.topic("linkRooms", collections::ordered_map_from_array([("workspace", codec::Json::String(w.id))])).get().value)
+    _ => ImmArray::from_array([])
+  }
+}

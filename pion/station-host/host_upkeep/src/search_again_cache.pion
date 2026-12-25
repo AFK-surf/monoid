@@ -1,0 +1,506 @@
+// Bounded in-process cache for `again=true` search group reuse (`chat`/`message` and `job` independently),
+// plus zero-PII summary helpers and the 30-minute O(1) corpus-size log throttle.
+// Stores serialized group JSON strings (never mutable `base_codec::Json`) inside a `Mutex` so entries are safe
+// across `AdminPool` and `WaitPool` worker threads.
+
+import "base_codec"
+import "builders_search"
+import "sql_db"
+import "sqlite_ffi"
+
+let SEARCH_AGAIN_CACHE_CAP : Int = 128
+let SEARCH_AGAIN_CACHE_TTL_MS : Int64 = 60000L
+let SEARCH_CORPUS_INTERVAL_MS : Int64 = 1800000L
+
+struct SearchStamp {
+  gen : Int
+  ext_token : Option[(String, Int)]
+  file_id : Option[String]
+  conn_token : Int64
+  db_path : String
+  data_version : Option[Int64]
+  total_changes : Int64
+}
+
+struct SearchThreadsEntry {
+  has_chat : Bool
+  has_message : Bool
+  chat_json : Option[String]
+  message_json : Option[String]
+  stamp : SearchStamp
+  at_ms : Int64
+}
+
+struct SearchJobEntry {
+  job_json : Option[String]
+  stamp : SearchStamp
+  at_ms : Int64
+}
+
+struct SearchAgainEntry {
+  mut threads : Option[SearchThreadsEntry]
+  mut job : Option[SearchJobEntry]
+  mut last_at_ms : Int64
+}
+
+pub struct SearchAgainCache {
+  entries : Mutex[Map[String, SearchAgainEntry]]
+}
+
+pub fn SearchAgainCache::new() -> SearchAgainCache {
+  SearchAgainCache::{ entries: Mutex::new(Map::new()) }
+}
+
+pub let GLOBAL_SEARCH_AGAIN_CACHE : SearchAgainCache = SearchAgainCache::new()
+
+struct SearchCorpusLast {
+  mut ms : Int64
+}
+
+pub struct SearchCorpusState {
+  last_ms : Mutex[SearchCorpusLast]
+}
+
+pub fn SearchCorpusState::new() -> SearchCorpusState {
+  SearchCorpusState::{ last_ms: Mutex::new(SearchCorpusLast::{ ms: 0L }) }
+}
+
+pub let GLOBAL_SEARCH_CORPUS : SearchCorpusState = SearchCorpusState::new()
+
+fn search_again_key(
+  typist : String,
+  viewer : UpkeepViewer,
+  query : String,
+  archived : Option[Bool],
+  limit : Int,
+  offset : Int,
+  cloud_origin : String,
+  cloud_station : String,
+) -> String {
+  let scopes : Array[base_codec::Json] = []
+  for s in viewer.scopes.to_array() { scopes.push(base_codec::json_str(s)) }
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(typist),
+    base_codec::json_str(viewer.workspace),
+    base_codec::json_bool(viewer.home),
+    base_codec::json_arr(scopes),
+    base_codec::json_str(query),
+    match archived { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() },
+    base_codec::json_int(limit),
+    base_codec::json_int(offset),
+    base_codec::json_str(cloud_origin),
+    base_codec::json_str(cloud_station),
+  ]))
+}
+
+fn search_db_data_version(db : sql_db::Db) -> Option[Int64] {
+  match db.data_version() {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+fn search_is_file_backed(path : String) -> Bool {
+  path != "" && path != ":memory:" && !path.starts_with("file:")
+}
+
+fn search_stamp_valid(
+  db : sql_db::Db,
+  saved : SearchStamp,
+  cur_conn : Int64,
+  cur_path : String,
+  cur_dv_opt : Option[Int64],
+  cur_tc : Int64,
+  cur_fid : Option[String],
+) -> Bool {
+  if saved.db_path != cur_path { return false }
+  match saved.ext_token {
+    Some((fk, eg)) => db.external_unchanged(fk, eg)
+    None => {
+      if search_is_file_backed(saved.db_path) {
+        match (saved.file_id, cur_fid) {
+          (Some(a), Some(b)) if a == b => ()
+          _ => return false
+        }
+      }
+      saved.conn_token == cur_conn &&
+      match (saved.data_version, cur_dv_opt) {
+        (Some(a), Some(b)) => a == b && saved.total_changes == cur_tc
+        _ => false
+      }
+    }
+  }
+}
+
+fn search_ttl_ok(now_ms : Int64, at_ms : Int64) -> Bool {
+  let age = now_ms - at_ms
+  age >= 0L && age < SEARCH_AGAIN_CACHE_TTL_MS
+}
+
+fn search_group_kind(group : base_codec::Json) -> String {
+  match base_codec::json_get(group, "kind") {
+    Some(Str(k)) => k
+    _ => ""
+  }
+}
+
+fn search_group_more(group : base_codec::Json) -> Bool {
+  base_codec::json_get(group, "more") is Some(Bool(true))
+}
+
+fn search_parse_group(raw : String) -> Option[base_codec::Json] {
+  match base_codec::json_parse(raw) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+/// Preserves cold-search group order: Pages groups sorted by `compare_units`, then `history`, then `file`.
+fn search_sort_groups(groups : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let pages : Array[base_codec::Json] = []
+  let histories : Array[base_codec::Json] = []
+  let files : Array[base_codec::Json] = []
+  for g in groups {
+    match search_group_kind(g) {
+      "history" => histories.push(g)
+      "file" => files.push(g)
+      _ => pages.push(g)
+    }
+  }
+  for i in 1..<pages.length() {
+    let item = pages[i]
+    let kind = search_group_kind(item)
+    let mut k = i
+    while k > 0 && builders_search::compare_units(search_group_kind(pages[k - 1]), kind) > 0 {
+      pages[k] = pages[k - 1]
+      k = k - 1
+    }
+    pages[k] = item
+  }
+  for g in histories { pages.push(g) }
+  for g in files { pages.push(g) }
+  pages
+}
+
+fn SearchAgainCache::lookup_reuse(
+  self : SearchAgainCache,
+  db : sql_db::Db,
+  key : String,
+  now_ms : Int64,
+  want_chat : Bool,
+  want_msg : Bool,
+  want_job : Bool,
+  cur_conn : Int64,
+  cur_path : String,
+  cur_dv : Option[Int64],
+  cur_tc : Int64,
+  cur_fid : Option[String],
+) -> (Bool, Bool, Array[base_codec::Json]) {
+  let (threads_opt, job_opt) = self.entries.with_lock(fn(m) {
+    match m.get(key) {
+      Some(e) => (e.threads, e.job)
+      None => (None, None)
+    }
+  })
+  let mut reused_threads = false
+  let mut reused_job = false
+  let groups : Array[base_codec::Json] = []
+  if want_chat || want_msg {
+    match threads_opt {
+      Some(te)
+      if search_ttl_ok(now_ms, te.at_ms) &&
+      (!want_chat || te.has_chat) &&
+      (!want_msg || te.has_message) &&
+      !sql_db::search_threads_committing() &&
+      sql_db::search_threads_write_gen() == te.stamp.gen &&
+      search_stamp_valid(db, te.stamp, cur_conn, cur_path, cur_dv, cur_tc, cur_fid) => {
+        let mut parsed_ok = true
+        let got : Array[base_codec::Json] = []
+        if want_chat {
+          match te.chat_json {
+            Some(raw) => match search_parse_group(raw) {
+              Some(g) => got.push(g)
+              None => { parsed_ok = false }
+            }
+            None => ()
+          }
+        }
+        if parsed_ok && want_msg {
+          match te.message_json {
+            Some(raw) => match search_parse_group(raw) {
+              Some(g) => got.push(g)
+              None => { parsed_ok = false }
+            }
+            None => ()
+          }
+        }
+        // Re-check write gen after parsing to guard against a concurrent commit window.
+        if parsed_ok && !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == te.stamp.gen {
+          reused_threads = true
+          for g in got { groups.push(g) }
+        }
+      }
+      _ => ()
+    }
+  }
+  if want_job {
+    match job_opt {
+      Some(je)
+      if search_ttl_ok(now_ms, je.at_ms) &&
+      !sql_db::search_jobs_committing() &&
+      sql_db::search_jobs_write_gen() == je.stamp.gen &&
+      search_stamp_valid(db, je.stamp, cur_conn, cur_path, cur_dv, cur_tc, cur_fid) => {
+        let mut parsed_ok = true
+        let got : Array[base_codec::Json] = []
+        match je.job_json {
+          Some(raw) => match search_parse_group(raw) {
+            Some(g) => got.push(g)
+            None => { parsed_ok = false }
+          }
+          None => ()
+        }
+        if parsed_ok && !sql_db::search_jobs_committing() && sql_db::search_jobs_write_gen() == je.stamp.gen {
+          reused_job = true
+          for g in got { groups.push(g) }
+        }
+      }
+      _ => ()
+    }
+  }
+  (reused_threads, reused_job, groups)
+}
+
+fn search_evict_if_full(m : Map[String, SearchAgainEntry], key : String, now_ms : Int64) -> Unit {
+  if m.contains(key) || m.length() < SEARCH_AGAIN_CACHE_CAP { return }
+  let expired : Array[String] = []
+  for k in m.keys() {
+    if !search_ttl_ok(now_ms, m[k].last_at_ms) { expired.push(k) }
+  }
+  for k in expired { let _ = m.remove(k) }
+  while m.length() >= SEARCH_AGAIN_CACHE_CAP {
+    let mut oldest_k = ""
+    let mut oldest_at = 0L
+    let mut first = true
+    for k in m.keys() {
+      let at = m[k].last_at_ms
+      if first || at < oldest_at {
+        first = false
+        oldest_k = k
+        oldest_at = at
+      }
+    }
+    if first { break }
+    let _ = m.remove(oldest_k)
+  }
+}
+
+fn SearchAgainCache::store(
+  self : SearchAgainCache,
+  key : String,
+  now_ms : Int64,
+  threads : Option[SearchThreadsEntry],
+  job : Option[SearchJobEntry],
+) -> Unit {
+  if threads.is_none() && job.is_none() { return }
+  self.entries.with_lock(fn(m) {
+    search_evict_if_full(m, key, now_ms)
+    match m.get(key) {
+      Some(e) => {
+        match threads { Some(t) => e.threads = Some(t); None => () }
+        match job { Some(j) => e.job = Some(j); None => () }
+        e.last_at_ms = now_ms
+      }
+      None => {
+        m.set(key, SearchAgainEntry::{ threads: threads, job: job, last_at_ms: now_ms })
+      }
+    }
+  })
+}
+
+/// Whitelists the 8 known search kinds for structured logs so arbitrary caller strings never leak into logs.
+fn log_kinds_csv(kinds : Array[String]) -> String {
+  let out : Array[String] = []
+  for k in kinds {
+    let norm = match k {
+      "chat" | "message" | "history" | "job" | "skill" | "memory" | "profile" | "file" => k
+      _ => "other"
+    }
+    if !out.contains(norm) { out.push(norm) }
+  }
+  out.sort()
+  out.join(",")
+}
+
+fn min_word_bytes_bucket(words : Array[String]) -> String {
+  if words.length() == 0 { return "0" }
+  let mut min_b = words[0].to_bytes().length()
+  for i in 1..<words.length() {
+    let n = words[i].to_bytes().length()
+    if n < min_b { min_b = n }
+  }
+  if min_b <= 0 { "0" } else if min_b == 1 { "1" } else if min_b == 2 { "2" } else { "3+" }
+}
+
+fn summarize_search_groups(groups : Array[base_codec::Json]) -> (Bool, Int) {
+  let mut truncated = false
+  let mut hits = 0
+  for g in groups {
+    if search_group_more(g) { truncated = true }
+    match base_codec::json_get(g, "hits") {
+      Some(Arr(xs)) => { hits = hits + xs.length() }
+      _ => ()
+    }
+  }
+  (truncated, hits)
+}
+
+fn search_summary_fields(
+  source : String,
+  again : Bool,
+  kinds_csv : String,
+  words : Array[String],
+  t0_us : Int64,
+  cpu0 : Int64,
+  cache_hit : String,
+  preempted : Bool,
+  truncated : Bool,
+  hits : Int,
+  idx_status~ : String = "disabled",
+  idx_cand_threads~ : Int = 0,
+  idx_cand_blocks~ : Int = 0,
+  idx_delta_rows~ : Int = 0,
+  jobs_idx_status~ : String = "disabled",
+  jobs_idx_cand_rows~ : Int = 0,
+  jobs_idx_delta_rows~ : Int = 0,
+  deadline_truncated~ : Bool = false,
+  more_hits~ : Bool = false,
+  idx_eligible~ : Bool = false,
+  kind_ms~ : (Int64, Int64, Int64, Int64, Int64, Int64) = (0L, 0L, 0L, 0L, 0L, 0L),
+  extra_cpu_ns~ : Int64 = 0L,
+  hist_stats~ : Option[builders_search::HistStats] = None,
+  file_stats~ : Option[FileSearchStats] = None,
+) -> Array[(String, base_codec::Json)] {
+  let elapsed_us = clock_monotonic_us() - t0_us
+  let ms = if elapsed_us > 0L { elapsed_us / 1000L } else { 0L }
+  let main_cpu_ns = sql_db::thread_cpu_ns() - cpu0
+  let total_cpu_ns = (if main_cpu_ns > 0L { main_cpu_ns } else { 0L }) + (if extra_cpu_ns > 0L { extra_cpu_ns } else { 0L })
+  let (msg_ms, chat_ms, history_ms, file_ms, job_ms, other_ms) = kind_ms
+  let kind_ms_json = base_codec::json_obj([
+    ("message", base_codec::json_int64(msg_ms)),
+    ("chat", base_codec::json_int64(chat_ms)),
+    ("history", base_codec::json_int64(history_ms)),
+    ("file", base_codec::json_int64(file_ms)),
+    ("job", base_codec::json_int64(job_ms)),
+    ("other", base_codec::json_int64(other_ms)),
+  ])
+  let fields : Array[(String, base_codec::Json)] = [
+    ("source", base_codec::json_str(source)),
+    ("again", base_codec::json_bool(again)),
+    ("kinds", base_codec::json_str(kinds_csv)),
+    ("wordCount", base_codec::json_int(words.length())),
+    ("minWordBytes", base_codec::json_str(min_word_bytes_bucket(words))),
+    ("ms", base_codec::json_int64(ms)),
+    ("cpuMs", sql_db::double_to_json(sql_db::cpu_ms_of_ns(total_cpu_ns))),
+    ("cacheHit", base_codec::json_str(cache_hit)),
+    ("preempted", base_codec::json_bool(preempted)),
+    ("truncated", base_codec::json_bool(truncated)),
+    ("deadlineTruncated", base_codec::json_bool(deadline_truncated)),
+    ("moreHits", base_codec::json_bool(more_hits)),
+    ("idxEligible", base_codec::json_bool(idx_eligible)),
+    ("kindMs", kind_ms_json),
+    ("hits", base_codec::json_int(hits)),
+    ("idxStatus", base_codec::json_str(idx_status)),
+    ("idxCandThreads", base_codec::json_int(idx_cand_threads)),
+    ("idxCandBlocks", base_codec::json_int(idx_cand_blocks)),
+    ("idxDeltaRows", base_codec::json_int(idx_delta_rows)),
+    ("jobsIdxStatus", base_codec::json_str(jobs_idx_status)),
+    ("jobsIdxCandRows", base_codec::json_int(jobs_idx_cand_rows)),
+    ("jobsIdxDeltaRows", base_codec::json_int(jobs_idx_delta_rows)),
+  ]
+  match hist_stats {
+    Some(hs) => {
+      fields.push((
+        "histStats",
+        base_codec::json_obj([
+          ("initMs", base_codec::json_int64(hs.init_ms)),
+          ("enumMs", base_codec::json_int64(hs.enum_ms)),
+          ("openReadMs", base_codec::json_int64(hs.open_read_ms)),
+          ("matchMs", base_codec::json_int64(hs.match_ms)),
+          ("visMs", base_codec::json_int64(hs.vis_ms)),
+          ("collectMs", base_codec::json_int64(hs.collect_ms)),
+          ("sessions", base_codec::json_int(hs.sessions)),
+          ("totalSessions", base_codec::json_int(hs.total_sessions)),
+          ("files", base_codec::json_int(hs.files)),
+          ("bytes", base_codec::json_int64(hs.bytes)),
+          ("prefilterSkips", base_codec::json_int(hs.prefilter_skips)),
+          ("prefilterMisses", base_codec::json_int(hs.prefilter_misses)),
+          ("prefilterMissNone", base_codec::json_int(hs.prefilter_miss_none)),
+          ("prefilterMissChanged", base_codec::json_int(hs.prefilter_miss_changed)),
+          ("prefilterMissMaybe", base_codec::json_int(hs.prefilter_miss_maybe)),
+          ("prefilterMissBudget", base_codec::json_int(hs.prefilter_miss_budget)),
+          ("collectBytes", base_codec::json_int64(hs.collect_bytes)),
+          ("collectFastLines", base_codec::json_int(hs.collect_fast_lines)),
+          ("collectFallbackLines", base_codec::json_int(hs.collect_fallback_lines)),
+        ]),
+      ))
+    }
+    None => ()
+  }
+  match file_stats {
+    Some(fs) => {
+      fields.push((
+        "fileStats",
+        base_codec::json_obj([
+          ("visited", base_codec::json_int(fs.visited)),
+          ("maxDepth", base_codec::json_int(fs.max_depth)),
+          ("readBytes", base_codec::json_int64(fs.read_bytes)),
+          ("complete", base_codec::json_bool(fs.complete)),
+          ("fromCache", base_codec::json_bool(fs.from_cache)),
+          ("cachedIncomplete", base_codec::json_bool(fs.cached_incomplete)),
+        ]),
+      ))
+    }
+    None => ()
+  }
+  fields
+}
+
+fn search_corpus_max_rowid(db : sql_db::Db, table : String) -> Int64 {
+  match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM " + table, []) {
+    Ok(Some(r)) => match r.get("m") {
+      Some(Num(d, repr)) =>
+      if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+      _ => 0L
+    }
+    _ => 0L
+  }
+}
+
+/// Emits an O(1) database corpus-size summary at most once every 30 minutes per process on an already-open hot db.
+fn maybe_log_search_corpus(
+  db : sql_db::Db,
+  now_ms : Int64,
+  log_info : (String, Array[(String, base_codec::Json)]) -> Unit,
+  state : SearchCorpusState = GLOBAL_SEARCH_CORPUS,
+) -> Bool {
+  if db.is_closed() || db.preempted() || !db.autocommit() { return false }
+  let mut due = false
+  state.last_ms.with_lock(fn(last) {
+    if last.ms == 0L || now_ms - last.ms >= SEARCH_CORPUS_INTERVAL_MS || now_ms < last.ms {
+      last.ms = now_ms
+      due = true
+    }
+  })
+  if !due { return false }
+  let page_count = match db.page_count() { Ok(v) => v; Err(_) => 0L }
+  let page_size = match db.page_size() { Ok(v) => v; Err(_) => 0L }
+  let entries_max = search_corpus_max_rowid(db, "entries")
+  let jobs_max = search_corpus_max_rowid(db, "jobs")
+  log_info("search corpus", [
+    ("pageCount", base_codec::json_int64(page_count)),
+    ("pageSize", base_codec::json_int64(page_size)),
+    ("entriesMaxRowid", base_codec::json_int64(entries_max)),
+    ("jobsMaxRowid", base_codec::json_int64(jobs_max)),
+  ])
+  true
+}

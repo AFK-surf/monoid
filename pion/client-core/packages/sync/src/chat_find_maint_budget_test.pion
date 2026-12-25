@@ -1,0 +1,262 @@
+// `chat.find`'s steps under a budget too small for a few rows (`cc_chat_find.pion` `chat_find_maint_step`), on real
+// SQLite: a step cut smaller as it runs out goes below eight rows, to what fits, and makes every row as a step without
+// a budget does, never stuck; a step out of its budget partway stops at the row that ran out of it, its writes rolled
+// back and nothing noted.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_find_maint_budget_test: " + msg)
+  }
+}
+
+let CB_WS : String = "ws-budget"
+let CB_STATION : String = "ws-budget/maple"
+let CB_LETTERS : String = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+fn cb_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("chat_find_maint_budget_test: open: " + e.message)
+  }
+  let core = ClientCore::new(CB_WS, CB_STATION, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  core.set_maint_web(true)
+  core
+}
+
+/// The `n`th chat's title: as long as every other's and of as many words, so each row costs a step alike.
+fn cb_title(n : Int) -> String {
+  let out = StringBuilder::new()
+  for k in 0..<120 {
+    let at = (k * 7 + n * 3 + k * k) % CB_LETTERS.length()
+    out.write_string(CB_LETTERS.slice(at, at + 1))
+  }
+  out.to_string()
+}
+
+/// `count` chats of one station, their rows left to make (marked by the triggers as they are written).
+fn cb_fill(core : ClientCore, count : Int) -> Unit {
+  let _ = core.db.exec("BEGIN")
+  for n in 0..<count {
+    let id = "c-" + n.to_string()
+    let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + n.to_string() + ",\"title\":\"" + cb_title(n) +
+    "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (1000 + n).to_string() + "}"
+    match core.db.run(SIM_CHAT_UPSERT, params=[
+      base_codec::json_str(CB_STATION), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
+      base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + n),
+      base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+      base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
+      base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+    ]) {
+      sql::SqlResult::Err(e) => panic("chat_find_maint_budget_test: put: " + e.message)
+      _ => ()
+    }
+  }
+  let _ = core.db.exec("COMMIT")
+  cb_must(core.chat_find_left(), "rows left to make")
+}
+
+/// One number of `sql`.
+fn cb_count(db : sql::Sql, q : String) -> Int {
+  let n = [0]
+  match db.query_each(q, [], fn(r : sql::SqlRow) -> Bool {
+    n[0] = r.col_int(0)
+    false
+  }) {
+    sql::SqlResult::Err(e) => panic("chat_find_maint_budget_test: count: " + e.message)
+    _ => ()
+  }
+  n[0]
+}
+
+/// Every gram made, by its chat (the rows' own ids are the database's).
+fn cb_grams(db : sql::Sql) -> String {
+  let out = StringBuilder::new()
+  match db.query_each(
+    "SELECT g.kind, g.gram, f.station, f.id, f.title FROM chat_find_gram AS g JOIN chat_find AS f ON f.rowid = g.cid ORDER BY 1, 2, 3, 4",
+    [],
+    fn(r : sql::SqlRow) -> Bool {
+      out.write_string(r.col_int(0).to_string() + " " + r.col_text(1) + " " + r.col_text(2) + " " + r.col_text(3) + " " + r.col_text(4) + "\n")
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => panic("chat_find_maint_budget_test: grams: " + e.message)
+    _ => ()
+  }
+  out.to_string()
+}
+
+/// The VM steps of the statements `s` ran from `from` on (the step's own `BEGIN` and end aside, as they cost a few).
+fn cb_steps(s : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut sum = 0L
+  for i in from..<s.ran_steps.length() {
+    sum = sum + s.ran_steps[i]
+  }
+  sum
+}
+
+/// What a step of `n` rows costs, made without a budget in a database of its own like the one tested.
+fn cb_cost(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, count : Int, n : Int) -> Int64 {
+  let twin = cb_core(rt, s, name)
+  cb_fill(twin, count)
+  let from = s.ran.length()
+  match twin.chat_find_maint_step(None, n) {
+    store::MaintStepped::More(_) => ()
+    _ => panic("chat_find_maint_budget_test: unbudgeted step")
+  }
+  let cost = cb_steps(s, from)
+  twin.stop()
+  cost
+}
+
+fn cb_budget(steps : Int64) -> sql::Budget {
+  // (the web's step budget, its time aside: a test's clock is not SQLite's)
+  sql::budget(steps=Some(steps), give_way=false)
+}
+
+test "chat.find's step out of its budget is halved below eight rows, to what fits, and makes every row, never stuck" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let count = 96
+  let c2 = cb_cost(rt, s, "acct-cb-two", count, 2)
+  let c4 = cb_cost(rt, s, "acct-cb-four", count, 4)
+  cb_must(c2 > 0L && c4 > c2 + c2 / 2L, "a row costs most of a step: " + c2.to_string() + " / " + c4.to_string())
+  // (two rows fit, four and more do not)
+  let budget = cb_budget(c2 + c2 / 4L)
+  let core = cb_core(rt, s, "acct-cb-steps")
+  cb_fill(core, count)
+  let spec = match store::maint_spec_of("chat.find") {
+    Some(sp) => sp
+    None => panic("chat_find_maint_budget_test: no chat.find")
+  }
+  cb_must(!spec.whole && spec.least == 1 && spec.n == 64, "chat.find: steps of 64 down to one")
+  let size = store::MaintSize::new(spec)
+  let mut least = size.n
+  let mut outs = 0
+  let mut stuck = 0
+  let mut steps = 0
+  while true {
+    steps += 1
+    cb_must(steps < 1000, "ends")
+    match core.chat_find_maint_step(Some(budget), size.n) {
+      store::MaintStepped::More(more) => {
+        size.held()
+        if !more {
+          break
+        }
+      }
+      store::MaintStepped::Out => {
+        outs += 1
+        if size.ran_out() {
+          stuck += 1
+        }
+      }
+      store::MaintStepped::Refused(why) => panic("chat_find_maint_budget_test: refused " + why)
+      store::MaintStepped::Failed(kind) => panic("chat_find_maint_budget_test: failed " + kind)
+    }
+    if size.n < least {
+      least = size.n
+    }
+  }
+  cb_must(outs >= 4, "64, 32, 16 and 8 rows out of it: " + outs.to_string())
+  cb_must(least <= 4, "cut below eight rows: " + least.to_string())
+  cb_must(stuck == 0, "never stuck: " + stuck.to_string())
+  cb_must(!core.chat_find_left(), "none left")
+  cb_must(cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key = ''") == 0, "every row made")
+  cb_must(cb_count(core.db, "SELECT count(*) FROM chat_find") == count, "a row a chat")
+  // (the same grams as made with no budget)
+  let whole = cb_core(rt, s, "acct-cb-whole")
+  cb_fill(whole, count)
+  let mut turns = 0
+  while whole.chat_find_turn() {
+    turns += 1
+    cb_must(turns < 1000, "whole ends")
+  }
+  let made = cb_grams(core.db)
+  cb_must(made != "" && made == cb_grams(whole.db), "grams as made whole")
+  whole.stop()
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find's step out of its budget partway stops at that row, rolled back whole, nothing noted" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let count = 16
+  let n = 8
+  // (where a whole step of eight rows begins its second row, and what that row costs, without a budget)
+  let twin = cb_core(rt, s, "acct-cb-twin")
+  cb_fill(twin, count)
+  let from = s.ran.length()
+  match twin.chat_find_maint_step(None, n) {
+    store::MaintStepped::More(_) => ()
+    _ => panic("chat_find_maint_budget_test: unbudgeted step")
+  }
+  let rows : Array[Int] = []
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with("UPDATE chat_find SET key") {
+      rows.push(i)
+    }
+  }
+  cb_must(rows.length() == n, "a row at a time: " + rows.length().to_string())
+  let before_second = cb_steps(s, from) - cb_steps(s, rows[1])
+  let second = cb_steps(s, rows[1]) - cb_steps(s, rows[2])
+  cb_must(second > before_second / 4L, "a row costs most of what comes before the next: " + before_second.to_string() + " / " + second.to_string())
+  twin.stop()
+  // (budgets from half what comes before the second row up: each out of it partway stops at the row it ran out in,
+  // rolled back whole, and one of them runs out within the second row, its six after it never begun)
+  let mut second_out : Option[ClientCore] = None
+  let mut k = 4
+  while k <= 16 && second_out.is_none() {
+    let core = cb_core(rt, s, "acct-cb-out-" + k.to_string())
+    cb_fill(core, count)
+    let grams = cb_count(core.db, "SELECT count(*) FROM chat_find_gram")
+    let gen = core.station_searches.find_gen
+    let logged = core.station_searches.find_log.length()
+    let at = s.ran.length()
+    let budget = cb_budget((before_second + second) * k.to_int64() / 16L)
+    match core.chat_find_maint_step(Some(budget), n) {
+      store::MaintStepped::Out => {
+        let mut updates = 0
+        for i in at..<s.ran.length() {
+          if s.ran[i].starts_with("UPDATE chat_find SET key") {
+            updates += 1
+          }
+        }
+        cb_must(updates < n, "stopped before the last row: " + updates.to_string())
+        cb_must(cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key <> ''") == 0, "no row made")
+        cb_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") == grams, "no gram written")
+        cb_must(core.station_searches.find_gen == gen && core.station_searches.find_log.length() == logged, "nothing noted")
+        cb_must(core.chat_find_left(), "every row left")
+        if updates == 2 {
+          second_out = Some(core)
+        } else {
+          core.stop()
+        }
+      }
+      _ => core.stop()
+    }
+    k += 1
+  }
+  let core = match second_out {
+    Some(c) => c
+    None => panic("chat_find_maint_budget_test: no budget ran out within the second row")
+  }
+  let gen = core.station_searches.find_gen
+  // (and made as it fits)
+  match core.chat_find_maint_step(None, count) {
+    store::MaintStepped::More(_) => ()
+    _ => panic("chat_find_maint_budget_test: step after")
+  }
+  cb_must(cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key = ''") == 0, "made after")
+  cb_must(core.station_searches.find_gen == gen + count.to_int64(), "each noted once made")
+  core.stop()
+  s.dispose()
+}

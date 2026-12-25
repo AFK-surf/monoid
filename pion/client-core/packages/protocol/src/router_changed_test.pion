@@ -350,3 +350,27 @@ test "changed: a light change goes as a change to both readers; one that weighs 
     rc_must(json_equal(g.1, after), "heavy: reader " + g.0.to_string() + " holds otherwise")
   }
 }
+
+test "refresh shares either root and still handles changed values and generations with bytes" {
+  for keyed in [true, false] {
+    let prev = rc_list(4, -1)
+    let source = rc_list(4, -1)
+    let value = [prev]
+    let gens : Array[(Int64, Int64)] = [(1L, 0L)]
+    let r = rc_router([0], value, gens)
+    rc_sub(r, 1L, keyed, false)
+    value[0] = source
+    rc_must(r.refresh_sub(1L).is_none(), "equal new source")
+    let sub = match r.subs.get(1L) { Some(s) => s; None => panic("missing subscription") }
+    rc_must(physical_equal(sub.last_source.unwrap_or(prev), source), "kept source")
+    rc_must(r.refresh_sub(1L).is_none(), "same source")
+    value[0] = prev
+    rc_must(r.refresh_sub(1L).is_none() && physical_equal(sub.last_source.unwrap_or(source), prev), "published root becomes source")
+    let with_bytes = fn() -> CoreEvent { CoreEvent::Value(1L, prev, Some(Bytes::new(2))) }
+    rc_must(r.refresh_sub(1L, read_value=Some(with_bytes)).is_none(), "same tree with bytes follows ordinary sharing")
+    gens[0] = (2L, 0L)
+    rc_must(r.refresh_sub(1L, read_value=Some(with_bytes)) is Some(CoreEvent::Value(_, _, Some(_))), "new generation sends bytes")
+    value[0] = rc_list(4, 2)
+    rc_must(r.refresh_sub(1L).is_some(), "a renamed item changes the tree")
+  }
+}

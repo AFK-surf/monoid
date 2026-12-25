@@ -11,18 +11,59 @@ import "ui"
 import "utf16"
 import "view"
 
-// The workspace's page (workspace_page.mbt) alone, at each width, with a finger and with a mouse: its people, its
-// relays, leaving it asked first; a person pressed on a phone.
+// The workspace's page (workspace_page.mbt) alone, at each width, with a finger and with a mouse: its
+// relays, what is on for everyone in it; its people on their own page (members_node), one pressed on a phone.
 
 ///|
-test "the workspace, at each width and with either hand: its name, its people and those waiting, leaving it asked first" {
+test "the workspace, at each width and with either hand: its name, what is on for everyone in it; its people on their own page" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(.Workspace, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:10: " + at) }
-    if !(t.find("lin@example.com") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:11: " + at) }
+    if !(t.find("lin@example.com") is Option::None) { panic("its people are 成员's: " + at) }
+    if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("what is on for everyone: " + at) }
     if sf::presenting() { panic("assertion failed at workspace_page_wbtest.mbt:12: " + at) }
+  }
+}
+
+///|
+test "成员, at each width and with either hand: those in it, then those still to come, each under how many; adding at the title's end; its managers' alone" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Members, w, platform=platform, h=1200.0)
+    let y = fn(words : String) -> Double { match t.find(words) { Some(p) => p.1; Option::None => panic("no \{words}: \{at}: " + t.drawn_text()) } }
+    if !(y("已加入 3") < y("ana@example.com") && y("ana@example.com") < y("待加入 2") && y("待加入 2") < y("he@example.com")) { panic("in their parts: " + at) }
+    if !(t.find("添加成员") is Some(_)) { panic("adding: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + at) }
+    let calls : Array[(String, codec::Json)] = []
+    let m = setting_tester(.Members, w, platform=platform, h=1200.0, over=fn(s) { ws_changing(s, calls, workspace=fn(v) { ws_said(v, "role", codec::Json::String("member")) }) })
+    if !(m.find("已加入 3") is Some(_)) { panic("a member sees who is in it: " + at) }
+    if !(m.find("he@example.com") is Option::None && m.find("添加成员") is Option::None) { panic("those to come and adding are its managers': " + at) }
+    // (not read yet: people in their bones, never an empty page)
+    let r = setting_tester(.Members, w, platform=platform, h=1200.0, over=fn(s) { ws_changing(s, calls, workspace=fn(_) { Option::None }) })
+    if !(r.find("已加入 3") is Option::None) { panic("nothing said before it is read: " + at) }
+  }
+}
+
+///|
+test "Antigravity's file input on the workspace's page: its managers turn it for everyone in it, the others see it as it is" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    for manager in [true, false] {
+      let calls : Array[(String, codec::Json)] = []
+      let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) { ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } }) })
+      let sw = t.get(.Switch, label="Antigravity 消息走文件读取")
+      if !(sw.disabled == !manager && sw.check == Some(view::Check::Off)) { panic("manager \{manager}: " + at) }
+      if !((t.find("对这个 workspace 的所有人生效，只有管理员能改") is Some(_)) == !manager) { panic("who may: \{manager}: " + at) }
+      ws_press(t, .Switch, "Antigravity 消息走文件读取")
+      t.frame()
+      let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
+      if !(asked.length() == (if manager { 1 } else { 0 })) { panic("asked \{asked.length()}: \{manager}: " + at) }
+      if manager && !(settings::text(Some(asked[0].1), "workspace") == "ws1" && settings::flag(Some(asked[0].1), "agyFileInput")) { panic("this workspace's, on: " + at) }
+    }
   }
 }
 
@@ -52,7 +93,7 @@ test "the workspace's ways its devices reach its stations, at each width: one ro
 
 ///|
 test "the workspace on a phone: a person pressed, what can be done about them in a sheet; moving them out asked first" {
-  let t = setting_tester(.Workspace, 390.0, platform=2)
+  let t = setting_tester(.Members, 390.0, platform=2)
   if sf::presenting() { panic("assertion failed at workspace_page_wbtest.mbt:43: expected false") }
   t.tap_text("ana@example.com")
   t.frame()
@@ -83,8 +124,9 @@ test "leaving a workspace picks another before going home and asking the core" {
 /// The made-up core of the settings, as test `calls` and what is changed as it goes see it: each call it is asked kept
 /// in `calls` (then made of it), the workspace's view as `workspace` makes it of what it is, its ways as `ways` does,
 /// what is under way as `doing` says while it says one; each read again as what they read changes.
-fn ws_changing(base : sfbase::Source, calls : Array[(String, codec::Json)], workspace? : (Option[codec::Json]) -> Option[codec::Json], ways? : (Option[codec::Json]) -> Option[codec::Json], stations? : (Option[codec::Json]) -> Option[codec::Json], doing? : () -> Option[codec::Json]) -> sfbase::Source {
+fn ws_changing(base : sfbase::Source, calls : Array[(String, codec::Json)], workspace? : (Option[codec::Json]) -> Option[codec::Json], ways? : (Option[codec::Json]) -> Option[codec::Json], stations? : (Option[codec::Json]) -> Option[codec::Json], doing? : () -> Option[codec::Json], lock? : (Option[codec::Json]) -> Option[codec::Json]) -> sfbase::Source {
   let workspace = match workspace { Some(x) => x, None => fn(v) { v } }
+  let lock = match lock { Some(x) => x, None => fn(v) { v } }
   let ways = match ways { Some(x) => x, None => fn(v) { v } }
   let stations = match stations { Some(x) => x, None => fn(v) { v } }
   let doing = match doing { Some(x) => x, None => fn() { Option::None } }
@@ -98,6 +140,7 @@ fn ws_changing(base : sfbase::Source, calls : Array[(String, codec::Json)], work
       "workspace" => sfbase::Topic::{ ..got, value: workspace(got.value) }
       "workspaceWays" => sfbase::Topic::{ ..got, value: ways(got.value) }
       "stations" => sfbase::Topic::{ ..got, value: stations(got.value) }
+      "lock" => sfbase::Topic::{ ..got, value: lock(got.value) }
       "doing" =>
       match doing() {
         Some(d) => sfbase::Topic::{ ..got, value: Some(d) }
@@ -140,11 +183,11 @@ fn ws_said(v : Option[codec::Json], key : String, value : codec::Json) -> Option
 // moved to 00_init_order_test.pion: ws_screens
 
 ///|
-/// The workspace's page on `screen` over the made-up core `over` makes, `words` pressed on it and the panel it opens at
+/// The workspace's page (its people's where a person is pressed) on `screen` over the made-up core `over` makes, `words` pressed on it and the panel it opens at
 /// its rest.
 fn ws_opened(screen : (String, Int, Double, Double), words : String, over : (sfbase::Source) -> sfbase::Source) -> ui::Tester {
   let (_, platform, w, h) = screen
-  let t = setting_tester(.Workspace, w, platform=platform, h=h, over=over)
+  let t = setting_tester(if words.contains("@") { .Members } else { .Workspace }, w, platform=platform, h=h, over=over)
   t.tap_text(words)
   t.run_for(ui::move_most_ms)
   t
@@ -679,4 +722,331 @@ test "L4ES workspace settings open a panel that begins connecting, with no token
     if settings::text(Some(begun[0].1), "workspace") != "ws1" { panic("connecting names the workspace") }
     sf::presenters_reset()
   }
+}
+
+///|
+/// A `lock` topic's value as `json` says it.
+fn ws_lock_of(json : String) -> Option[codec::Json] {
+  match codec::parse_json(json) {
+    Ok(v) => Some(v)
+    Err(_) => panic("invalid lock value")
+  }
+}
+
+///|
+test "a member's role where the lock and the cloud say two: the lower as a station takes it, said only while the lock is on and read" {
+  if !(ws_lower_role("admin", "member") == "member" && ws_lower_role("member", "admin") == "member" && ws_lower_role("owner", "admin") == "admin") { panic("lower of two") }
+  if !(ws_lower_role("viewer", "owner") == "viewer" && ws_lower_role("", "admin") == "viewer" && ws_lower_role("owner", "owner") == "owner") { panic("unknown taken as viewer") }
+  let on = ws_lock_of("{\"locked\":true,\"me\":{\"waiting\":false},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}")
+  if !(ws_member_effective_role("admin", on, "u2") == ("member", Some("member"))) { panic("cloud admin, lock member") }
+  if !(ws_member_effective_role("member", on, "u2") == ("member", Option::None)) { panic("the same: nothing said") }
+  let higher = ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"admin\"}]}")
+  if !(ws_member_effective_role("member", higher, "u2") == ("member", Some("admin"))) { panic("cloud member, lock admin") }
+  if !(ws_member_effective_role("admin", on, "u9") == ("admin", Option::None)) { panic("one the lock does not name") }
+  let off = ws_lock_of("{\"locked\":false,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}")
+  let waiting = ws_lock_of("{\"locked\":true,\"me\":{\"waiting\":true},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}")
+  for l in [off, waiting, Option::None] {
+    if !(ws_member_effective_role("admin", l, "u2") == ("admin", Option::None)) { panic("off, waiting or not read: the cloud's alone") }
+  }
+}
+
+///|
+test "the lock signing ana a member while the cloud says admin, on every screen: her row says so, the panel checks member and says why; admin pressed signs it again" {
+  for screen in ws_screens {
+    let at = screen.0
+    let calls : Array[(String, codec::Json)] = []
+    let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"me\":{\"waiting\":false},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}") }
+    let (_, platform, w, h) = screen
+    let t = setting_tester(.Members, w, platform=platform, h=h, over=fn(s) { ws_changing(s, calls, lock=lock) })
+    if !(t.find("成员（待同步）") is Some(_)) { panic("the row says out of sync: " + at + ": " + t.drawn_text()) }
+    t.tap_text("ana@example.com")
+    t.run_for(ui::move_most_ms)
+    if !(t.get(.Button, label="成员").selected == Some(true)) { panic("checked as the stations take it: " + at) }
+    if !(t.get(.Button, label="管理员").selected == Some(false)) { panic("the cloud's not checked: " + at) }
+    if !(t.find("云端为管理员，安全模式中为成员，当前按较低权限生效。重新选择角色将签名并同步到安全模式。") is Some(_)) { panic("why: " + at + ": " + t.drawn_text()) }
+    ws_press(t, .Button, "管理员")
+    t.run_for(ui::move_most_ms)
+    let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspace.setRole" })
+    if !(asked.length() == 1 && settings::text(Some(asked[0].1), "role") == "admin" && settings::text(Some(asked[0].1), "member") == "u2") { panic("the cloud's role pressed signs it again: " + at) }
+    sf::presenters_reset()
+  }
+}
+
+///|
+test "the lock signing ana an admin while the cloud says member: the lower shown, marked; a lock off or not yet read says nothing of it" {
+  let member = fn(v : Option[codec::Json]) {
+    ws_with(v, "members", fn(ms) {
+      collections::arr_map(ms, fn(m) {
+        if settings::text(Some(m), "sub") == "u2" {
+          match ws_said(Some(m), "role", codec::Json::String("member")) { Some(x) => x; None => m }
+        } else {
+          m
+        }
+      })
+    })
+  }
+  let higher = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"admin\"}]}") }
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=member, lock=higher) })
+  if !(t.find("成员（待同步）") is Some(_)) { panic("the lower, marked: " + t.drawn_text()) }
+  t.tap_text("ana@example.com")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("云端为成员，安全模式中为管理员，当前按较低权限生效。重新选择角色将签名并同步到安全模式。") is Some(_)) { panic("why: " + t.drawn_text()) }
+  // (the role checked pressed again, while the two differ: signed again too)
+  ws_press(t, .Button, "成员")
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "workspace.setRole" }).length() == 1) { panic("pressed while they differ, signed again") }
+  sf::presenters_reset()
+  for l in ["{\"locked\":false,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}", "{\"locked\":true,\"me\":{\"waiting\":true},\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}"] {
+    let quiet : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, quiet, lock=fn(_v) { ws_lock_of(l) }) })
+    if t.find("管理员（待同步）") is Some(_) || t.find("成员（待同步）") is Some(_) { panic("nothing said: " + l) }
+    t.tap_text("ana@example.com")
+    t.run_for(ui::move_most_ms)
+    if !(t.get(.Button, label="管理员").selected == Some(true)) { panic("the cloud's checked: " + l) }
+    if t.find("云端为管理员，安全模式中为成员，当前按较低权限生效。重新选择角色将签名并同步到安全模式。") is Some(_) { panic("no note: " + l) }
+    sf::presenters_reset()
+  }
+}
+
+///|
+test "an admin opening a member whose lock and cloud roles differ: the two said as they are, nothing offered to sign, and only the owner changes it" {
+  let calls : Array[(String, codec::Json)] = []
+  let lock = fn(_v : Option[codec::Json]) { ws_lock_of("{\"locked\":true,\"members\":[{\"sub\":\"u2\",\"role\":\"member\"}]}") }
+  let admin = fn(v : Option[codec::Json]) { ws_said(v, "role", codec::Json::String("admin")) }
+  let t = setting_tester(.Members, 390.0, platform=2, h=960.0, over=fn(s) { ws_changing(s, calls, workspace=admin, lock=lock) })
+  t.tap_text("ana@example.com")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("云端为管理员，安全模式中为成员，当前按较低权限生效。") is Some(_)) { panic("the two said: " + t.drawn_text()) }
+  if t.find("云端为管理员，安全模式中为成员，当前按较低权限生效。重新选择角色将签名并同步到安全模式。") is Some(_) { panic("nothing offered to sign") }
+  if !(t.find("只有 Owner 可以更改已有成员的角色。需要调整时，请联系 Owner。") is Some(_)) { panic("the owner's alone") }
+  sf::presenters_reset()
+}
+
+///|
+test "Monoid Garden workspace settings: connect, pending 202 retry, finish, and disconnect" {
+  let bound_garden = codec::Json::Object(collections::ordered_map_from_array([
+    ("origin", codec::Json::String("https://monoid.garden")),
+    ("tenant_slug", codec::Json::String("spark-lab")),
+    ("handle", codec::Json::String("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+  ]))
+  for case in page_cases {
+    let (width, platform) = case
+    let calls : Array[(String, codec::Json)] = []
+    let finish_n = signals::ref_new(0)
+    let garden_state : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let t = setting_tester(.Workspace, width, platform=platform, h=960.0, over=fn(src) {
+      let wrapped = ws_changing(src, calls, workspace=fn(v) {
+        match garden_state.get() {
+          Some(g) => ws_said(v, "garden", g)
+          Option::None => v
+        }
+      })
+      sfbase::Source::{ ..wrapped, call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "workspace.connectGarden" {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("origin", codec::Json::String("https://monoid.garden")),
+            ("user_code", codec::Json::String("ABCD-EFGH")),
+            ("verification_uri_complete", codec::Json::String("https://monoid.garden/device?user_code=ABCD-EFGH")),
+            ("expires_at", codec::Json::Number(1796544600.0, Option::None)),
+          ]))))
+        } else if name == "workspace.finishGarden" {
+          finish_n.v = finish_n.v + 1
+          if finish_n.v == 1 {
+            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+              ("status", codec::Json::String("pending")),
+            ]))))
+          } else {
+            garden_state.set(Some(bound_garden))
+            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+              ("garden", bound_garden),
+            ]))))
+          }
+        } else if name == "workspace.deleteGarden" {
+          garden_state.set(Option::None)
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("garden", codec::Json::Null),
+            ("revoked", codec::Json::True),
+          ]))))
+        } else {
+          (src.call)(name, params, done)
+        }
+      } }
+    })
+    t.tap_text("Monoid Garden")
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic("Garden row must open panel") }
+    if !(t.audit() == []) { panic("unbound Garden panel audit must be clean") }
+    ws_press(t, .Button, "连接 Monoid Garden")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("ABCD-EFGH") is Some(_)) { panic("pending verification code must show: " + t.drawn_text()) }
+    if !(t.audit() == []) { panic("pending Garden panel audit must be clean") }
+    // First click returns 202 pending: stays in pending state and shows hint.
+    ws_press(t, .Button, "我已批准，完成连接")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("ABCD-EFGH") is Some(_)) { panic("still pending must keep code visible") }
+    if !(t.find("授权尚未生效或尚未批准，请稍后再点下方按钮重试。") is Some(_)) { panic("still pending hint must show: " + t.drawn_text()) }
+    // Second click completes connection and transitions to connected view.
+    ws_press(t, .Button, "我已批准，完成连接")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("spark-lab") is Some(_)) { panic("connected tenant_slug must show: " + t.drawn_text()) }
+    if !(t.find("monoid-agent") is Some(_)) { panic("connected handle must show: " + t.drawn_text()) }
+    if !(t.audit() == []) { panic("connected Garden panel audit must be clean") }
+    // Reconnect from connected state shows the original handle reminder in pending view.
+    t.tap_text("重新连接")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("ABCD-EFGH") is Some(_)) { panic("reconnect pending code must show: " + t.drawn_text()) }
+    if !(t.find("monoid-agent") is Some(_)) { panic("reconnect pending must remind original handle: " + t.drawn_text()) }
+    if !(t.audit() == []) { panic("reconnect pending Garden panel audit must be clean") }
+    sf::presenters_reset()
+  }
+}
+
+///|
+test "Monoid Garden workspace settings: member visibility (hidden when unbound, read-only when bound)" {
+  let bound_garden = codec::Json::Object(collections::ordered_map_from_array([
+    ("origin", codec::Json::String("https://monoid.garden")),
+    ("tenant_slug", codec::Json::String("spark-lab")),
+    ("handle", codec::Json::String("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+  ]))
+  let calls : Array[(String, codec::Json)] = []
+  // Unbound member: row is hidden.
+  let t1 = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(src) {
+    ws_changing(src, calls, workspace=fn(v) { ws_said(v, "role", codec::Json::String("member")) })
+  })
+  if !(t1.find("Monoid Garden") is Option::None) { panic("unbound Garden row must be hidden for non-manager") }
+  sf::presenters_reset()
+  // Bound member: row is visible and panel is read-only (no reconnect/disconnect).
+  let t2 = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(src) {
+    ws_changing(src, calls, workspace=fn(v) { ws_said(ws_said(v, "role", codec::Json::String("member")), "garden", bound_garden) })
+  })
+  if !(t2.find("Monoid Garden") is Some(_)) { panic("bound Garden row must be visible for member") }
+  if !(t2.find("spark-lab") is Some(_)) { panic("bound Garden slug must show for member") }
+  t2.tap_text("Monoid Garden")
+  t2.run_for(ui::move_most_ms)
+  if !(t2.find("monoid-agent") is Some(_)) { panic("member must see agent handle read-only") }
+  if !(t2.find("断开连接") is Option::None) { panic("member must not see disconnect") }
+  if !(t2.find("重新连接") is Option::None) { panic("member must not see reconnect") }
+  if !(t2.audit() == []) { panic("member Garden panel audit must be clean") }
+  sf::presenters_reset()
+}
+
+///|
+test "Monoid Garden pending: focus return auto-finishes once, deduplicates in-flight, handles slow_down, and keeps manual button usable" {
+  let bound_garden = codec::Json::Object(collections::ordered_map_from_array([
+    ("origin", codec::Json::String("https://monoid.garden")),
+    ("tenant_slug", codec::Json::String("spark-lab")),
+    ("handle", codec::Json::String("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+  ]))
+  let calls : Array[(String, codec::Json)] = []
+  let finish_calls = signals::ref_new(0)
+  let held_finish : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let garden_state : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let t = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(src) {
+    let wrapped = ws_changing(src, calls, workspace=fn(v) {
+      match garden_state.get() {
+        Some(g) => ws_said(v, "garden", g)
+        Option::None => v
+      }
+    })
+    sfbase::Source::{ ..wrapped, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "workspace.connectGarden" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+          ("origin", codec::Json::String("https://monoid.garden")),
+          ("user_code", codec::Json::String("ABCD-EFGH")),
+          ("verification_uri_complete", codec::Json::String("https://monoid.garden/device?user_code=ABCD-EFGH")),
+          ("expires_at", codec::Json::Number(1796544600.0, Option::None)),
+        ]))))
+      } else if name == "workspace.finishGarden" {
+        finish_calls.v = finish_calls.v + 1
+        if finish_calls.v == 1 {
+          // Hold first finish in-flight to verify dedupe against both focus return and manual tap.
+          held_finish.v = Some(done)
+        } else if finish_calls.v == 2 {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("status", codec::Json::String("pending")),
+          ]))))
+        } else {
+          garden_state.set(Some(bound_garden))
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("garden", bound_garden),
+          ]))))
+        }
+      } else {
+        (src.call)(name, params, done)
+      }
+    } }
+  })
+  t.tap_text("Monoid Garden")
+  t.run_for(ui::move_most_ms)
+  ws_press(t, .Button, "连接 Monoid Garden")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("ABCD-EFGH") is Some(_)) { panic("pending code must show") }
+  // Initial mount and redraws while focused must NOT trigger finishGarden.
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(finish_calls.v == 0) { panic("initial mount/redraw must not call finishGarden, got \{finish_calls.v}") }
+
+  // Blur alone must NOT trigger finishGarden.
+  t.app_state(true, false)
+  t.draw()
+  if !(finish_calls.v == 0) { panic("blur must not call finishGarden, got \{finish_calls.v}") }
+
+  // Returning focus triggers finishGarden exactly once.
+  t.app_state(true, true)
+  t.draw()
+  if !(finish_calls.v == 1) { panic("focus return must call finishGarden once, got \{finish_calls.v}") }
+  if !(t.get(.Button, label="我已批准，完成连接").disabled) { panic("finish button must be disabled while in-flight") }
+
+  // Another blur->focus and manual tap while in-flight must be deduplicated.
+  t.app_state(true, false)
+  t.draw()
+  t.app_state(true, true)
+  t.draw()
+  ws_press(t, .Button, "我已批准，完成连接")
+  t.draw()
+  if !(finish_calls.v == 1) { panic("in-flight finish must deduplicate, got \{finish_calls.v}") }
+
+  // First finish resolves with slow_down: shows wait hint and re-enables manual button.
+  match held_finish.v {
+    Some(done) => {
+      held_finish.v = Option::None
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+        ("status", codec::Json::String("pending")),
+        ("reason", codec::Json::String("slow_down")),
+      ]))))
+    }
+    Option::None => panic("expected held finish callback")
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("检查过于频繁，请等待几秒后再点下方按钮重试。") is Some(_)) { panic("slow_down hint must show: " + t.drawn_text()) }
+  if t.get(.Button, label="我已批准，完成连接").disabled { panic("manual button must be enabled after slow_down") }
+
+  // Manual button retry still works when not approved yet (returns generic pending).
+  ws_press(t, .Button, "我已批准，完成连接")
+  t.run_for(ui::move_most_ms)
+  if !(finish_calls.v == 2) { panic("manual button must call finishGarden, got \{finish_calls.v}") }
+  if !(t.find("授权尚未生效或尚未批准，请稍后再点下方按钮重试。") is Some(_)) { panic("generic pending hint must show: " + t.drawn_text()) }
+  if t.get(.Button, label="我已批准，完成连接").disabled { panic("manual button must remain enabled after pending") }
+
+  // Second blur->focus return completes connection.
+  t.app_state(true, false)
+  t.draw()
+  t.app_state(true, true)
+  t.run_for(ui::move_most_ms)
+  if !(finish_calls.v == 3) { panic("second focus return must call finishGarden, got \{finish_calls.v}") }
+  if !(t.find("spark-lab") is Some(_)) { panic("connected tenant_slug must show after auto-finish: " + t.drawn_text()) }
+
+  // Once connected (no longer pending), further blur->focus must NOT call finishGarden.
+  t.app_state(true, false)
+  t.draw()
+  t.app_state(true, true)
+  t.draw()
+  if !(finish_calls.v == 3) { panic("connected state must not call finishGarden on focus return, got \{finish_calls.v}") }
+  sf::presenters_reset()
 }

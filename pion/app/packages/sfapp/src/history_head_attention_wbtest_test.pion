@@ -17,7 +17,7 @@ import "utf16"
 test "wide: a long account attention note beside an agent's history's control shrinks instead of crushing the model button, and shows its full text in a tooltip when cut" {
   new_run()
   let base = sffixture::fixture("chat")
-  let full = "「Google AI Pro · hisenxpress@gmail.com」需要重新登录"
+  let full = "「Google AI Pro · mika.chen@example.com」需要重新登录"
   let note : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("account")), ("text", codec::Json::String(full))]))
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
@@ -109,7 +109,7 @@ test "wide: a quota chip and a long account warning together keep the quota figu
   new_run()
   let base = sffixture::fixture("chat")
   let quota_note : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("quota")), ("text", codec::Json::String("每周额度剩 23%")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("left", codec::Json::Number(Double::from_bits(0x4037000000000000UL.reinterpret_as_int64()), Option::None)), ("mark", codec::Json::String("W")), ("level", codec::Json::String("amber"))])))]))
-  let account_note : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("account")), ("text", codec::Json::String("「Google AI Pro · hisenxpress@gmail.com」需要重新登录"))]))
+  let account_note : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("account")), ("text", codec::Json::String("「Google AI Pro · mika.chen@example.com」需要重新登录"))]))
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match (name, got.value) {
@@ -220,7 +220,7 @@ test "wide: multiple quota chips in the history header drop excess chips cleanly
         }
       }
     }
-    let env_list : Array[(String, String)] = if comma { [("MBUI_LOOK", "comma")] } else { [] }
+    let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
     let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1400.0, h=800.0, platform=0, corners_held=!comma, env=env_list, loc="src/sfapp/history_head_attention_wbtest_test.pion:224:13-224:170@stillfail")
     t.run_for(ui::move_most_ms)
     if sf::comma_look_now() != comma {
@@ -297,6 +297,7 @@ test "wide: multiple quota chips in the history header drop excess chips cleanly
 
 ///|
 test "wide: an account warning keeps room and expands when excess quota chips drop in the history header" {
+  new_run()
   for comma in [false, true] {
     let acc : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
       ("kind", codec::Json::String("account")),
@@ -355,7 +356,7 @@ test "wide: an account warning keeps room and expands when excess quota chips dr
         }
       }
     }
-    let env_list : Array[(String, String)] = if comma { [("MBUI_LOOK", "comma")] } else { [] }
+    let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
     let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1400.0, h=800.0, platform=0, corners_held=!comma, env=env_list, loc="src/sfapp/history_head_attention_wbtest_test.pion:359:13-359:170@stillfail")
     t.run_for(ui::move_most_ms)
     if sf::comma_look_now() != comma {
@@ -481,7 +482,7 @@ test "wide: account and disk warnings paired with multiple quota chips in the hi
         }
       }
     }
-    let env_list : Array[(String, String)] = if comma { [("MBUI_LOOK", "comma")] } else { [] }
+    let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
     let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1700.0, h=800.0, platform=0, corners_held=!comma, env=env_list, loc="src/sfapp/history_head_attention_wbtest_test.pion:485:13-485:170@stillfail")
     t.run_for(ui::move_most_ms)
     if sf::comma_look_now() != comma {
@@ -545,5 +546,122 @@ test "wide: account and disk warnings paired with multiple quota chips in the hi
       panic("comma=\{comma}: expected both account and disk warnings visible at wide widths")
     }
     sf::set_comma_look(false)
+  }
+}
+
+///|
+/// The chat fixture with its agent's account's allowance said twice, as the core says it: the model's control's pick
+/// (`account.profile.quota`, its windows) and the agent's attention (the window running out, `W` 0% `↻ 5d`); `more`,
+/// what else the attention says beside it (an account's or the disk's words).
+fn dup_quota_source(more : Array[codec::Json]) -> sfbase::Source {
+  let base = sffixture::fixture("chat")
+  let num = fn(x : Double) { codec::Json::Number(x, Option::None) }
+  let window = fn(mark : String, left : Double, level : String, refill : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String(mark)), ("left", num(left)), ("level", codec::Json::String(level)), ("refillShort", codec::Json::String(refill))]))
+  }
+  let quota = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([window("5H", 64.0, "ok", ""), window("W", 0.0, "red", "5d")]))]))
+  let note = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("quota")), ("text", codec::Json::String("每周额度已用完")), ("quota", window("W", 0.0, "red", "5d"))]))
+  let account = codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Claude Max")), ("profile", codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("claude")), ("quota", quota)])))]))
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match (name, got.value) {
+      ("pick", Some(.Object(p))) => {
+        let p = p.copy()
+        p.set("account", account)
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(p)) }
+      }
+      ("chat", Some(.Object(chat))) => {
+        let agents = collections::arr_map(settings::items(got.value, "agents"), fn(a) {
+          match a {
+            codec::Json::Object(o) => {
+              let o = o.copy()
+              let notes = [note]
+              for m in more {
+                notes.push(m)
+              }
+              o.set("attention", codec::Json::Array(notes))
+              codec::Json::Object(o)
+            }
+            other => other
+          }
+        })
+        let chat = chat.copy()
+        chat.set("agents", codec::Json::Array(agents))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(chat)) }
+      }
+      _ => got
+    }
+  } }
+}
+
+///|
+test "wide: an allowance the model's control shows and the attention says too is drawn once in the history's head, in either look, the model button whole, words beside it still said" {
+  let account_note = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("account")), ("text", codec::Json::String("「Claude Max · lin@example.com」需要重新登录"))]))
+  let disk_note = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("disk")), ("text", codec::Json::String("磁盘只剩 4%"))]))
+  for comma in [false, true] {
+    for more in [[], [account_note, disk_note]] {
+      new_run()
+      let src = dup_quota_source(more)
+      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+      sfbase::open_chat(r)
+      let env_list : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1400.0, h=800.0, platform=0, corners_held=!comma, env=env_list, loc="src/sfapp/history_head_attention_wbtest_test.pion:620:7-620:170@stillfail")
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label="打开侧栏")
+      t.run_for(ui::move_most_ms)
+      let mut saw = false
+      for w in [1100.0, 1250.0, 1400.0, 1600.0, 1800.0] {
+        t.resize(w, 800.0)
+        t.frame()
+        let at = "comma=\{comma} more=\{more.length()} w=\{dmath::format_double_shortest(w)}"
+        let only_io = t.get(.Button, label="只看收发").rect
+        let head_y = only_io.1 + only_io.3 / 2.0
+        let model_btn = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) {
+          s.role == .Button && s.label != "只看收发" && s.label != "详情" && s.rect.0 < only_io.0 && s.rect.1 < head_y && s.rect.1 + s.rect.3 > head_y && s.rect.0 > w / 2.0
+        }))
+        if !(model_btn.rect.2 >= 70.0) {
+          sf::set_comma_look(false)
+          panic("\{at}: model button crushed to \{dmath::format_double_shortest(model_btn.rect.2)}")
+        }
+        let head_words = collections::arr_filter(t.words(), fn(item) {
+          item.5 > 0.5 && item.2 < head_y && item.2 + item.4 > head_y && item.1 >= model_btn.rect.0 - 0.5 && item.1 < only_io.0
+        })
+        let refills = collections::arr_filter(head_words, fn(hw) { hw.0 == "5d" })
+        if refills.length() > 1 {
+          sf::set_comma_look(false)
+          panic("\{at}: the week's allowance drawn \{refills.length()} times in the head: \{collections::arr_map(head_words, fn(hw) { hw.0 }).join("|")}")
+        }
+        if refills.length() == 1 {
+          saw = true
+        }
+        // (what else the attention says still beside the control, after it)
+        if more.length() > 0 {
+          let said = collections::arr_filter(head_words, fn(hw) { hw.0.contains("需要重新登录") || hw.0.contains("磁盘") || hw.0.contains("lin@") })
+          if said.length() == 0 {
+            sf::set_comma_look(false)
+            panic("\{at}: the account's and the disk's words gone: \{collections::arr_map(head_words, fn(hw) { hw.0 }).join("|")}")
+          }
+          for hw in said {
+            if hw.1 < model_btn.rect.0 + model_btn.rect.2 - 0.5 {
+              sf::set_comma_look(false)
+              panic("\{at}: \{hw.0} over the model button")
+            }
+          }
+        }
+        // (the head's own: its chips, its words, the control; the chat's bar above it draws the same pick apart)
+        let faults = collections::arr_filter(t.audit(), fn(f) {
+          f.contains("meter_atoms_node") || f.contains("5d") || f.contains("需要重新登录") || f.contains("磁盘") || f.contains("model_triple") || f.contains("history")
+        })
+        if faults != [] {
+          sf::set_comma_look(false)
+          panic("\{at}: audit: \{faults.join(" / ")}")
+        }
+      }
+      if !saw {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} more=\{more.length()}: the week's allowance never shown at any width")
+      }
+      sf::set_comma_look(false)
+    }
   }
 }

@@ -1,6 +1,7 @@
 // Turns that failed for a while only, tried again by the station itself rather than left for a person's 重试:
 // - A turn whose model service could not be reached (`reason` "network", not an ACP process ended for its silence:
-//   `stalled` reopens on its own, `silent` is left to a person, runtime.ts `TurnOutcome`)
+//   older stations said `stalled`, which leaves retry to a person; current ones say `silent`, retried independently
+//   up to `SILENT_RETRY_MOST` times via `TrySilentAgain` without touching `net_probes`)
 //   ends waiting (`net_retry_of`): tried again after `retry_after` (30 s doubling to 10 min, `transient_step`, shared with the Pion station host) with GO_ON_AFTER_NETWORK
 //   in the same runtime session, as a person's 重试 goes on, so nothing it was handed is handed again and no tool call
 //   it made is made again. Up to `NET_RETRY_MOST` in a row, then it is left for a person as before.
@@ -33,32 +34,36 @@ pub fn ActorsGen::net_retry_of(
   outcome : base_codec::Json,
   stop_requested : Bool,
 ) -> Option[Double] {
+  let stalled = is_opt_json_true(sessions_core::jget(outcome, "stalled"))
+  let silent = is_opt_json_true(sessions_core::jget(outcome, "silent"))
+  let is_silent = had_turn && kind == "failed" && reason == "network" && silent && !stalled
+  let tries = if is_silent { a.silent_retries } else { a.net_failures }
   let step = if had_turn && kind == "failed" {
-    transient_step(
-      reason,
-      true,
-      is_opt_json_true(sessions_core::jget(outcome, "stalled")),
-      is_opt_json_true(sessions_core::jget(outcome, "silent")),
-      stop_requested,
-      a.net_failures,
-    )
+    transient_step(reason, true, stalled, silent, stop_requested, tries)
   } else {
     TransientStep::LeaveForPerson
   }
-  let secs = match step {
-    TransientStep::TryTurnAgain(secs) => secs
+  match step {
+    TransientStep::TryTurnAgain(secs) => {
+      a.net_failures = a.net_failures + 1
+      a.net_waiting = true
+      if !self.net_probes.contains(a.runtime) {
+        self.net_probes.set(a.runtime, "")
+      }
+      Some(secs)
+    }
+    TransientStep::TrySilentAgain(secs) => {
+      a.silent_retries = a.silent_retries + 1
+      a.net_waiting = false
+      Some(secs)
+    }
     _ => {
       a.net_failures = 0
+      a.silent_retries = 0
       a.net_waiting = false
-      return None
+      None
     }
   }
-  a.net_failures = a.net_failures + 1
-  a.net_waiting = true
-  if !self.net_probes.contains(a.runtime) {
-    self.net_probes.set(a.runtime, "")
-  }
-  Some(secs)
 }
 
 /// Whether a session of `a`'s runtime (`a` too) waits on that runtime's model now: one stopped, closed, given up or
@@ -228,11 +233,14 @@ pub fn open_retried(e : effect::EffectError) -> Bool {
   }
 }
 
-/// Whether `e` is a startup that failed for a while: it timed out, or its process did not reach its model service
-/// (`unreached`).
+/// Whether `e` is a startup that failed for a while: it timed out (`openTimeout`), its process did not reach its model
+/// service (`unreached`), or it failed with a transient network error (`openNetwork`, e.g. `AgyNoCatalog`).
 pub fn open_timed_out(e : effect::EffectError) -> Bool {
   match asked_cause(e) {
-    Some(j) => is_opt_json_true(sessions_core::jget(j, "openTimeout")) || is_opt_json_true(sessions_core::jget(j, "unreached"))
+    Some(j) =>
+    is_opt_json_true(sessions_core::jget(j, "openTimeout")) ||
+    is_opt_json_true(sessions_core::jget(j, "unreached")) ||
+    is_opt_json_true(sessions_core::jget(j, "openNetwork"))
     None => false
   }
 }
@@ -266,24 +274,29 @@ pub fn ActorsGen::cancel_open_retry(self : ActorsGen, a : Actor) -> Unit {
 
 /// After a turn's start failed (`e`): a startup that timed out is tried again after a while, or, its tries spent,
 /// counted anew for the next; any other failure is left as it is said, never tried again by an older timer.
-pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::EffectError) -> Unit {
+/// Returns whether this failure left an active retry run (`was_retrying && !open_retried(e)`), so callers do not
+/// deduplicate a new terminal failure notice against an earlier `…Retrying` notice.
+pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::EffectError, net_resuming~ : Bool = false) -> Bool {
+  let was_retrying = a.open_retry_at > 0.0 || a.open_retries > 0 || a.net_waiting
+  let left_retry = was_retrying && !open_retried(e)
   if !open_timed_out(e) {
     // (left for a person: no longer waiting on its model either)
+    a.open_retries = 0
     a.net_failures = 0
+    a.silent_retries = 0
     a.net_waiting = false
     self.net_probe_let_go(a)
     self.cancel_open_retry(a)
-    return
+    return left_retry
   }
   if !open_retried(e) {
     a.open_retries = 0
-    if open_net_wait(e) {
-      a.net_failures = 0
-      a.net_waiting = false
-      self.net_probe_let_go(a)
-    }
+    a.net_failures = 0
+    a.silent_retries = 0
+    a.net_waiting = false
+    self.net_probe_let_go(a)
     self.cancel_open_retry(a)
-    return
+    return left_retry
   }
   if open_net_wait(e) {
     let seconds = match transient_step("unreached", false, false, false, false, a.net_failures) {
@@ -291,8 +304,9 @@ pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::Ef
       _ => {
         a.net_failures = 0
         a.net_waiting = false
+        self.net_probe_let_go(a)
         self.cancel_open_retry(a)
-        return
+        return was_retrying
       }
     }
     a.net_failures = a.net_failures + 1
@@ -307,23 +321,43 @@ pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::Ef
       ("tries", sessions_core::jint(a.net_failures)),
     ])
     self.arm_open_retry(a, seconds * 1000.0)
-    return
+    return false
   }
-  let seconds = match transient_step("open_timeout", false, false, false, false, a.open_retries) {
+  let is_open_network = match asked_cause(e) {
+    Some(j) => is_opt_json_true(sessions_core::jget(j, "openNetwork"))
+    None => false
+  }
+  if is_open_network {
+    // (entering bounded `open_retries` backoff for `openNetwork`: clear any stale `net_waiting` from an earlier
+    // `unreached`, unless this is a `GO_ON_AFTER_NETWORK` turn resume that must keep its `net_waiting`/`net_failures`)
+    if !net_resuming {
+      a.net_failures = 0
+      a.net_waiting = false
+    }
+    self.net_probe_let_go(a)
+  }
+  let reason = if is_open_network { "network" } else { "open_timeout" }
+  let seconds = match transient_step(reason, false, false, false, false, a.open_retries) {
     TransientStep::TryStartAgain(secs) => secs
     _ => {
       a.open_retries = 0
       self.cancel_open_retry(a)
-      return
+      return was_retrying
     }
   }
   a.open_retries = a.open_retries + 1
   a.open_fails = a.open_fails + 1
-  self.log(a, "info", "its startup timed out; trying it again after a while", [
+  let log_msg = if is_open_network {
+    "its startup failed with a network error; trying it again after a while"
+  } else {
+    "its startup timed out; trying it again after a while"
+  }
+  self.log(a, "info", log_msg, [
     ("seconds", sessions_core::jnum(seconds)),
     ("tries", sessions_core::jint(a.open_retries)),
   ])
   self.arm_open_retry(a, seconds * 1000.0)
+  false
 }
 
 /// The wait after a startup that timed out is over: what waited on it (messages, a turn of its own) is taken up again.
@@ -365,22 +399,34 @@ pub fn ActorsGen::fire_open_retry_k(self : ActorsGen, a : Actor, k : (effect::Ex
             effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
             effect::Exit::Succeeded(true) => done(effect::Exit::Succeeded(()))
             effect::Exit::Succeeded(false) => {
-              self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+              if take_kept_retry(a) is Some(r) {
+                self.log(a, "info", "trying again a failed startup", [("kind", sessions_core::jstr(r.kind))])
+                self.start_kept_retry_k(a, r, done)
+                return
+              }
+              self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                 match ex_hp {
                   effect::Exit::Interrupted => done(effect::Exit::Interrupted)
                   effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
                   effect::Exit::Succeeded(true) => {
-                    self.log(a, "info", "trying again a startup that timed out")
+                    self.log(a, "info", "trying again a failed startup")
                     self.pump_k(a, -1, done)
                   }
                   effect::Exit::Succeeded(false) => {
                     match a.queued_retry {
                       Some(r) => {
                         a.queued_retry = None
-                        self.log(a, "info", "trying again a startup that timed out", [("kind", sessions_core::jstr(r.kind))])
+                        self.log(a, "info", "trying again a failed startup", [("kind", sessions_core::jstr(r.kind))])
                         self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, done)
                       }
-                      None => done(effect::Exit::Succeeded(()))
+                      None => {
+                        if a.notices.length() > 0 {
+                          self.log(a, "info", "trying again a failed startup", [("kind", sessions_core::jstr("notice"))])
+                          self.give_notices_k(a, done)
+                        } else {
+                          done(effect::Exit::Succeeded(()))
+                        }
+                      }
                     }
                   }
                 }

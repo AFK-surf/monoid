@@ -1,0 +1,241 @@
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+
+///|
+test "Comma vault duration stays beside pending actions on phones and aligns with the body when wrapped" {
+  for width in [360.0, 390.0, 240.0] {
+    let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:8@stillfail"
+    let t = ui::Tester::new(fn(_) { }, w=width, h=640.0, platform=2, loc=loc)
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+    let base = pw_ask_test_core(signals::signal(obj([])), [])
+    let core = Core::{ ..base, call: fn(_, _, _) { } }
+    let request = "narrow-vault"
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(page) {
+        page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc) |> ignore
+        vault_pass_card_node(page, comma_card=true, fn(card) {
+          card.box(fn(title) {
+            title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("使用密钥"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+          }, loc=loc) |> ignore
+          card.box(fn(foot) {
+            ask_tray_node(foot, words_in=true, fn(tray) {
+              vault_foot_node(tray, core, fn() { "ws" }, fn() { request }, fn() { Some(.Approve("chat")) }, fn() { false }, fn() { Option::None }, fn() { ("idle", 3600) }, foot=true, comma=true)
+            })
+          }, loc=loc) |> ignore
+        })
+      }, loc=loc) |> ignore
+    })
+    t.draw()
+    let duration = "闲置 1 小时后失效"
+    let row = fn() {
+      let chooser = t.get(.Button, label=duration).rect
+      let deny = t.get(.Button, label="拒绝").rect
+      let allow = t.get(.Button, label="允许").rect
+      let y = allow.1 + allow.3 / 2.0
+      if (deny.1 + deny.3 / 2.0 - y).abs() >= 2.0 || deny.0 + deny.2 > allow.0 { panic("actions misaligned") }
+      if width < 300.0 {
+        let title = collections::opt_unwrap(t.rect_of("使用密钥"))
+        if chooser.1 + chooser.3 > deny.1 || (chooser.0 - 32.0).abs() >= 0.5 || (chooser.0 - title.0).abs() >= 0.5 || (allow.0 + allow.2 - (width - 24.0)).abs() >= 0.5 { panic("wrapped duration x \{chooser.0}, title \{title.0}, action end \{allow.0 + allow.2}") }
+      } else if (chooser.1 + chooser.3 / 2.0 - y).abs() >= 2.0 || chooser.0 + chooser.2 > deny.0 {
+        panic("width \{width}: chooser y \{chooser.1}, allow y \{allow.1}")
+      }
+      let faults = t.audit()
+      if faults != [] { panic(faults.join("; ")) }
+      y
+    }
+    let before = row()
+    pw_ask_tap_word(t, "允许")
+    if signals::untracked(fn() { vault_pending.get(request) }) != Some(true) { panic("approval did not start") }
+    if (row() - before).abs() >= 0.5 { panic("pending moved the row") }
+    vault_pending.remove(request)
+    sf::set_comma_look(false)
+    sf::set_language(Option::None)
+  }
+}
+
+///|
+test "FB-211: Comma secret_save login without username stays within card bounds across wide and narrow widths" {
+  for width in [680.0, 390.0, 320.0] {
+    let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:62@stillfail"
+    let t = ui::Tester::new(fn(_) { }, w=width, h=640.0, platform=0, loc=loc)
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+    let base = pw_ask_test_core(signals::signal(obj([])), [])
+    let core = Core::{ ..base, call: fn(_, _, _) { } }
+    let request = "fb211-login-" + width.to_string()
+    let typed = Some(Typed::{ kind: "login", username: "", oauth: "" })
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(page) {
+        page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc) |> ignore
+        vault_pass_card_node(page, comma_card=true, fn(card) {
+          card.box(fn(title) {
+            title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("测试服务登录"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+          }, loc=loc) |> ignore
+          card.box(fn(foot) {
+            ask_tray_node(foot, words_in=true, fn(tray) {
+              vault_foot_node(tray, core, fn() { "ws" }, fn() { request }, fn() { Some(.Approve("chat")) }, fn() { true }, fn() { typed }, fn() { ("", 0) }, foot=true, comma=true)
+            })
+          }, loc=loc) |> ignore
+        })
+      }, loc=loc) |> ignore
+    })
+    t.draw()
+    let deny = t.get(.Button, label="不存").rect
+    let save = t.get(.Button, label="存入").rect
+    if deny.0 + deny.2 > save.0 || save.0 + save.2 > width - 15.0 {
+      panic("width \{width}: buttons overflowed card (deny_end=\{deny.0 + deny.2}, save_x=\{save.0}, save_end=\{save.0 + save.2})")
+    }
+    let faults = t.audit()
+    if faults != [] { panic("width \{width}: " + faults.join("; ")) }
+    sf::set_comma_look(false)
+    sf::set_language(Option::None)
+  }
+}
+
+///|
+test "FB-211: Comma secret_save token single-line stays compact when wide and wraps cleanly when narrow" {
+  for width in [680.0, 320.0] {
+    let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:102@stillfail"
+    let t = ui::Tester::new(fn(_) { }, w=width, h=640.0, platform=0, loc=loc)
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+    let base = pw_ask_test_core(signals::signal(obj([])), [])
+    let core = Core::{ ..base, call: fn(_, _, _) { } }
+    let request = "fb211-token-" + width.to_string()
+    let typed = Some(Typed::{ kind: "token", username: "", oauth: "" })
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(page) {
+        page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc) |> ignore
+        vault_pass_card_node(page, comma_card=true, fn(card) {
+          card.box(fn(title) {
+            title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("Test Token"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+          }, loc=loc) |> ignore
+          card.box(fn(foot) {
+            ask_tray_node(foot, words_in=true, fn(tray) {
+              vault_foot_node(tray, core, fn() { "ws" }, fn() { request }, fn() { Some(.Approve("chat")) }, fn() { true }, fn() { typed }, fn() { ("", 0) }, foot=true, comma=true)
+            })
+          }, loc=loc) |> ignore
+        })
+      }, loc=loc) |> ignore
+    })
+    t.draw()
+    let deny = t.get(.Button, label="不存").rect
+    let save = t.get(.Button, label="存入").rect
+    if deny.0 + deny.2 > save.0 || save.0 + save.2 > width - 15.0 {
+      panic("width \{width}: token buttons overflowed (deny_end=\{deny.0 + deny.2}, save_x=\{save.0}, save_end=\{save.0 + save.2})")
+    }
+    let faults = t.audit()
+    if faults != [] { panic("width \{width}: " + faults.join("; ")) }
+    sf::set_comma_look(false)
+    sf::set_language(Option::None)
+  }
+}
+
+///|
+test "FB-211: vault.approve returning vault_no_key switches card to NoKey with authorize action" {
+  let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:142@stillfail"
+  let t = ui::Tester::new(fn(_) { }, w=680.0, h=640.0, platform=0, loc=loc)
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  let pushed : Array[Route] = []
+  let base = pw_ask_test_core(signals::signal(obj([])), [])
+  let core = Core::{
+    ..base,
+    push: fn(r) { pushed.push(r) },
+    call: fn(method, _, done) {
+      if method == "vault.approve" {
+        done(Err(obj([("code", str("vault_no_key")), ("message", str("no key here"))])))
+      }
+    },
+  }
+  let request = "fb211-nokey-fallback"
+  let typed = Some(Typed::{ kind: "login", username: "", oauth: "" })
+  let secret_field = ui::Field::new()
+  secret_field.set("test-secret")
+  vault_typed.put(request + "/secret", secret_field)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(page) {
+      page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc) |> ignore
+      vault_pass_card_node(page, comma_card=true, fn(card) {
+        card.box(fn(title) {
+          title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("测试服务登录"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+        }, loc=loc) |> ignore
+        card.box(fn(foot) {
+          ask_tray_node(foot, words_in=true, fn(tray) {
+            vault_foot_node(tray, core, fn() { "ws" }, fn() { request }, fn() { Some(.Approve("chat")) }, fn() { true }, fn() { typed }, fn() { ("", 0) }, foot=true, comma=true)
+          })
+        }, loc=loc) |> ignore
+      })
+    }, loc=loc) |> ignore
+  })
+  t.draw()
+  pw_ask_tap_word(t, "存入")
+  t.draw()
+  let auth_btn = t.get(.Button, label=tr("web-pages.vault.approve.authorize"))
+  if auth_btn.rect.2 <= 0.0 { panic("expected authorize button after vault_no_key error") }
+  // (with the button to it right there: only what is so, on the answer's own line beside the buttons, not the two ways
+  // to it again on a line of its own over them)
+  // (once the fields typed in have folded away)
+  t.run_for(ui::move_most_ms)
+  let auth_btn = t.get(.Button, label=tr("web-pages.vault.approve.authorize"))
+  let said = tr("android-settings.vault.noKey")
+  let (_, said_y) = first_at(t, said)
+  if said_y < auth_btn.rect.1 || said_y > auth_btn.rect.1 + auth_btn.rect.3 {
+    panic("noKey line not beside its buttons (line y=\{said_y}, button \{auth_btn.rect.1}..\{auth_btn.rect.1 + auth_btn.rect.3})")
+  }
+  if t.find(tr("web-pages.vault.approve.noKey")) is Some(_) { panic("noKey's two ways said again over a button to one") }
+  let faults = t.audit()
+  if faults != [] { panic("noKey: " + faults.join("; ")) }
+  pw_ask_tap_word(t, tr("web-pages.vault.approve.authorize"))
+  if pushed.length() != 1 || !(pushed[0] is Route::Vault) { panic("clicking authorize should open Route::Vault") }
+  vault_typed.remove(request + "/secret")
+  vault_pending.remove(request)
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
+}
+
+///|
+test "FB-211: Comma secret_save login in intrinsic-width container does not blow up to 1e6" {
+  let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:192@stillfail"
+  let t = ui::Tester::new(fn(_) { }, w=420.0, h=640.0, platform=0, loc=loc)
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  let base = pw_ask_test_core(signals::signal(obj([])), [])
+  let core = Core::{ ..base, call: fn(_, _, _) { } }
+  let typed = Some(Typed::{ kind: "login", username: "", oauth: "" })
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(page) {
+      page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc).lines_up(.Is(Some(.Start)), loc=loc) |> ignore
+      page.box(fn(room) {
+        room.min_width(.Is(Some(320.0)), within=true, loc=loc).max_width(.Is(Some(388.0)), loc=loc) |> ignore
+        vault_pass_card_node(room, comma_card=true, fn(card) {
+          card.box(fn(title) {
+            title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("测试服务登录"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+          }, loc=loc) |> ignore
+          card.box(fn(foot) {
+            ask_tray_node(foot, words_in=true, fn(tray) {
+              vault_foot_node(tray, core, fn() { "ws" }, fn() { "fb211-intrinsic" }, fn() { Some(.Approve("chat")) }, fn() { true }, fn() { typed }, fn() { ("", 0) }, foot=true, comma=true)
+            })
+          }, loc=loc) |> ignore
+        })
+      }, loc=loc) |> ignore
+    }, loc=loc) |> ignore
+  })
+  t.draw()
+  let save = t.get(.Button, label="存入").rect
+  if save.0 + save.2 > 420.0 - 15.0 {
+    panic("intrinsic-width login card overflowed viewport: save_x=\{save.0}, save_w=\{save.2}, save_end=\{save.0 + save.2}")
+  }
+  let faults = t.audit()
+  if faults != [] { panic("intrinsic-width audit: " + faults.join("; ")) }
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
+}

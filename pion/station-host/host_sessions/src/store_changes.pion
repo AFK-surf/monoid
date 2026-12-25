@@ -1,0 +1,62 @@
+import "base_codec"
+import "host_runtime"
+
+// What another thread tells of the store's changes (the cloud archive letting a conversation go or bringing it back:
+// host_upkeep `cloud_evicted_changes_json`), kept here until the sessions actor takes it up and tells it as the store's
+// changes are (`Remoting::store_told`, store.ts `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`). Kept, never
+// carried in the actor's mailbox: one full (a backlog drained, a busy station) refuses a request, and a change lost so
+// is never told again, the conversation being let go already. Each change once (a chat or a session told twice before
+// the actor took it is told once).
+
+pub struct PendingStoreChanges {
+  // (each change as JSON text: what threads hand each other is Send)
+  kept : Mutex[Array[String]]
+  seen : Mutex[Map[String, Bool]]
+}
+
+pub fn PendingStoreChanges::new() -> PendingStoreChanges {
+  PendingStoreChanges::{ kept: Mutex::new([]), seen: Mutex::new(Map::new()) }
+}
+
+fn store_change_key(c : base_codec::Json) -> String {
+  let part = fn(name : String) -> String {
+    match base_codec::json_get(c, name) { Some(v) => base_codec::json_stringify(v); None => "" }
+  }
+  part("type") + "\u{0}" + part("id") + "\u{0}" + part("key")
+}
+
+/// `rows` (a JSON array of changes) kept, each change not kept already.
+pub fn PendingStoreChanges::push(self : PendingStoreChanges, rows : String) -> Unit {
+  let items = match base_codec::json_parse(rows) { Ok(base_codec::Json::Arr(xs)) => xs; _ => return }
+  self.kept.with_lock(fn(kept) {
+    self.seen.with_lock(fn(seen) {
+      for c in items {
+        let k = store_change_key(c)
+        if seen.contains(k) { continue }
+        seen.set(k, true)
+        kept.push(base_codec::json_stringify(c))
+      }
+    })
+  })
+}
+
+/// What is kept, taken (none kept: empty).
+pub fn PendingStoreChanges::take(self : PendingStoreChanges) -> Array[base_codec::Json] {
+  self.kept.with_lock(fn(kept) {
+    self.seen.with_lock(fn(seen) {
+      let out : Array[base_codec::Json] = []
+      for c in kept { match base_codec::json_parse(c) { Ok(j) => out.push(j); Err(_) => () } }
+      kept.clear()
+      seen.clear()
+      out
+    })
+  })
+}
+
+/// `rows` kept, then the actor woken (`Request::StoreChanged`, `wake`): with its mailbox full the request is refused, but
+/// the wake still comes, and the actor takes what is kept as it takes any request.
+pub fn notify_store_changed(box : host_runtime::Mailbox[Request], pending : PendingStoreChanges, rows : String) -> Unit {
+  pending.push(rows)
+  let _ = box.try_send(Request::StoreChanged)
+  wake()
+}

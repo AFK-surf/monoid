@@ -537,14 +537,16 @@ fn suite_background_work_read(w : World) -> Unit {
     t1.complete()
     rig1.wait_idle(wait_key)
 
-    // Seed: (1) refill_key with rate_limit:quota, (2) kick_key with a real undelivered message,
-    // and (3) 500 orphaned deliveries on wait_key before restart.
+    // Seed: (1) refill_key, out of allowance long enough ago to try again, and spent_key, out of it a second ago,
+    // (2) kick_key with a real undelivered message, and (3) 500 orphaned deliveries on wait_key before restart.
     let (refill_key, _refill_tid) = rig1.open_chat(runtime="claude", title="bg-refill")
+    let (spent_key, _spent_tid) = rig1.open_chat(runtime="claude", title="bg-spent")
     let (kick_key, kick_tid) = rig1.open_chat(runtime="claude", title="bg-kick")
     rig1.stop_keep_dir()
 
     let db = match sql_db::Db::attach(data + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => panic(e.message) }
-    let _ = db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('t-rl',?1,'input',1700000000000,1700000001000,'failed','rate_limit:quota')", [base_codec::json_str(refill_key)])
+    let _ = db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('t-rl',?1,'input',1699996000000,1699996001000,'failed','rate_limit:quota')", [base_codec::json_str(refill_key)])
+    let _ = db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('t-spent',?1,'input',1700000000000,1700000001000,'failed','rate_limit:quota')", [base_codec::json_str(spent_key)])
     let _ = db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,1,'5001.000100','message','person','lin@example.com','queued while down',1700000001000)", [base_codec::json_str(kick_tid)])
     let _ = db.run("INSERT INTO deliveries(thread,n,session) VALUES(?1,1,?2)", [base_codec::json_str(kick_tid), base_codec::json_str(kick_key)])
     let _ = db.exec("BEGIN")
@@ -555,7 +557,9 @@ fn suite_background_work_read(w : World) -> Unit {
     db.close()
 
     // Restart actor on same data dir:
-    // 1) kick_key (pending delivery) AND refill_key (rate_limit:quota) BOTH wake immediately on Serving!
+    // 1) kick_key (pending delivery) AND refill_key (its refill due while down) BOTH wake immediately on Serving!
+    //    spent_key does not: it names no model, so it never moves to the other runtime's account that has room, and
+    //    goes on 300s after its limit, when its own is tried again.
     // 2) wait_key's 600s waiting timer is restored from handover.json and fires at +600s (not +599s)!
     let rig2 = HubTestRig::start_in_dir(w, s, data, initial_wall_ms=1700000002000L, initial_mono_ms=200000L)
     let mut saw_kick = false
@@ -577,7 +581,17 @@ fn suite_background_work_read(w : World) -> Unit {
     }
     rig_assert(saw_kick && saw_refill, "both kick and refill recovered on restart")
 
-    rig2.advance_ms(599000L)
+    rig2.advance_ms(298000L)
+    rig_assert(rig2.try_wait_turn(timeout_ms=50L).is_none(), "a chat out of allowance waits for its own account")
+    rig2.advance_ms(1000L)
+    let ts = rig2.wait_turn()
+    rig_assert(ts.key == spent_key, "the chat out of allowance goes on as its own account is tried again: " + ts.key)
+    ts.mark_written()
+    let _ = rig2.mcp_ok(ts.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("recovered"))]))
+    ts.complete()
+    rig2.wait_idle(spent_key)
+
+    rig2.advance_ms(300000L)
     rig_assert(rig2.try_wait_turn(timeout_ms=50L).is_none(), "restored wait must not fire at 599s")
     rig2.advance_ms(1000L)
     let t2 = rig2.wait_turn()
@@ -691,7 +705,7 @@ fn suite_pending_existence(w : World) -> Unit {
     // WorkspaceBack request processed cleanly without error.
     rig_assert(rig.box.send(host_sessions::Request::WorkspaceBack("ws")), "send WorkspaceBack")
     host_sessions::wake()
-    let _ = rig.http(host_sessions::Command::ListChats)
+    rig.list_barrier()
     rig.close()
   })
 }

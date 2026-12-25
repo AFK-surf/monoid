@@ -1,0 +1,274 @@
+// What a chat's opening reads once and hands on, on real SQLite (`sqlite_shell`): a thread's record (`ThreadRead`,
+// `ChatOpenHeld`) and its JSON taken again only while nothing wrote `thread`; an unread opening's held numbers up to
+// its place taken of its window's (`prepare_chat_open_sync`) as the read of them did; `outbox`, a thread's move and a
+// session's jobs kept by their tables' generations, read again after a write, a rollback, and every time on a
+// read-only handle; and a chat's row read by its thread handed to its agents and its opened chats only while
+// nothing wrote `chat`.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn cd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat open sql dedup check failed: " + msg)
+  }
+}
+
+fn cd_asked(s : sqlite_shell::SqliteShell, run : () -> Unit) -> Int {
+  let from = s.ran.length()
+  run()
+  s.ran.length() - from
+}
+
+fn cd_thread(core : ClientCore, th : Int, last : Int, read : Option[Int]) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_int(th)),
+    ("surface", base_codec::json_str("ember")),
+    ("channel", base_codec::json_str("EMBER")),
+    ("threadTs", base_codec::json_str(th.to_string() + ".0")),
+    ("title", base_codec::json_str("会话 " + th.to_string())),
+    ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
+    ("last", base_codec::json_int(last)),
+  ]
+  match read {
+    Some(r) => {
+      fields.push(("read", base_codec::json_int(r)))
+      fields.push(("unread", base_codec::json_int(last - r)))
+    }
+    None => ()
+  }
+  let t = base_codec::json_obj(fields)
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, CO_ST, t, None) })
+}
+
+fn cd_read_thread(core : ClientCore, th : Int, held : Option[store::ThreadRead] = None) -> store::ThreadRead {
+  match store::read_thread(core.db, CO_ST, th, held=held) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("read_thread: " + e.to_string())
+  }
+}
+
+test "a thread's record handed on is taken again only while nothing wrote thread, and never on a read-only handle" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-dedup-thread", 0)
+  let first = [cd_read_thread(core, 7)]
+  cd_must(first[0].rec is Some(r) && r.last == Some(30), "read: " + first[0].rec.is_some().to_string())
+  cd_must(cd_asked(s, fn() { cd_must(physical_eq_read(cd_read_thread(core, 7, held=Some(first[0])), first[0]), "held taken") }) == 0, "held read asks nothing")
+  cd_must(cd_asked(s, fn() { let _ = cd_read_thread(core, 8, held=Some(first[0])) }) == 1, "another thread is read")
+  co_thread(core, 7, "parent-0", 31)
+  let again = [cd_read_thread(core, 7)]
+  cd_must(cd_asked(s, fn() { again[0] = cd_read_thread(core, 7, held=Some(first[0])) }) == 1, "a write of thread reads again")
+  cd_must(again[0].rec is Some(r) && r.last == Some(31), "what was written")
+  core.db.set_read_only(true)
+  cd_must(cd_asked(s, fn() { let _ = cd_read_thread(core, 7, held=Some(again[0])) }) == 1, "read-only reads")
+  core.db.set_read_only(false)
+  // (a page's steps: one read and one parse, the JSON as each read it alone)
+  let held = ChatOpenHeld::new()
+  let asked = cd_asked(s, fn() {
+    let a = core.page_thread(CO_ST, 7, held=Some(held))
+    let b = core.page_summary(CO_ST, 7, held=Some(held))
+    let c = core.xshare_thread(CO_ST, 7, held=Some(held))
+    cd_must(a is Some((_, Some(_))) && b is Some((_, Some(31))) && c.is_some(), "all three see the record")
+  })
+  cd_must(asked == 1, "one read for three steps: " + asked.to_string())
+  cd_must(base_codec::json_stringify(core.page_summary(CO_ST, 7, held=Some(held)).unwrap_or((base_codec::json_null(), None)).0) ==
+    base_codec::json_stringify(core.page_summary(CO_ST, 7).unwrap_or((base_codec::json_null(), None)).0), "same JSON as read alone")
+  co_thread(core, 7, "parent-0", 32)
+  cd_must(core.page_summary(CO_ST, 7, held=Some(held)) is Some((_, Some(32))), "read again after a write")
+  s.dispose()
+}
+
+fn physical_eq_read(a : store::ThreadRead, b : store::ThreadRead) -> Bool {
+  a.station == b.station && a.thread == b.thread && a.gen == b.gen && a.rec.is_some() == b.rec.is_some()
+}
+
+/// Thread 40 of `last` entries, `held` of them kept, read to `read`; opened with its station's stream up. Its page's
+/// first entry and place, or `None` where the opening at its unread place did not open it there.
+fn cd_unread_open(name : String, last : Int, read : Int, held : Array[Int], place : Option[Int] = None) -> (Option[Int], Option[Int], Option[Int]) {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, name, 0)
+  match core.events.apply_snapshot(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("unread-40")), ("session", base_codec::json_str("unread-40")), ("thread", base_codec::json_int(40)),
+    ("title", base_codec::json_str("未读")), ("agents", base_codec::json_arr([co_agent("unread-40")])),
+  ])])) {
+    sql::SqlResult::Err(e) => panic("rows: " + e.to_string())
+    _ => ()
+  }
+  cd_thread(core, 40, last, Some(read))
+  let entries : Array[base_codec::Json] = []
+  for n in held { entries.push(co_entry(n, 0, thread=40)) }
+  let _ = core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(last)), ("entries", base_codec::json_arr(entries))]))
+  let _ = core.db.flush_soon()
+  // (what the opening's second read of `[from..n]` answered, as it read it)
+  match place {
+    Some(p) => {
+      let _ = cw_now(core, 9, "chat.place", "{\"station\":\"" + CO_ST + "\",\"thread\":40,\"seq\":" + p.to_string() + "}")
+    }
+    None => ()
+  }
+  let n = match place { Some(p) => p; None => read + 1 }
+  let from = if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }
+  let up_to_n = core.entry_window_numbers(CO_ST, 40, from, n, false)
+  core.live = true
+  core.events.woke.sql_replay_wait_ms = 1000
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(40))] }
+  let _ = core.answer_chat_topic(1L, topic, core.own_topic_host())
+  let page = core.chat_pages.get(chat_page_key(CO_ST, 40))
+  let expected = if up_to_n.length() == 0 { None } else {
+    let mut i = up_to_n.length() - 1
+    while i > 0 && up_to_n[i - 1] == up_to_n[i] - 1 { i -= 1 }
+    Some(up_to_n[i])
+  }
+  s.dispose()
+  match page {
+    Some(p) if p.at == Some(n) => (p.first, p.at, expected)
+    _ => (None, None, expected)
+  }
+}
+
+test "an unread opening takes what it holds up to its place of its window's read: holes, its window's ends, none" {
+  let range = fn(a : Int, b : Int) -> Array[Int] { let out : Array[Int] = []; for n in a..<(b + 1) { out.push(n) }; out }
+  let join = fn(parts : Array[Array[Int]]) -> Array[Int] { let out : Array[Int] = []; for p in parts { for n in p { out.push(n) } }; out }
+  // holes below and above its place: the run it is in
+  let holes = cd_unread_open("acct-dedup-holes", 30, 20, join([range(1, 5), range(8, 15), range(18, 21), range(25, 30)]))
+  cd_must(holes.0 == holes.2 && holes.0 == Some(18) && holes.1 == Some(21), "holes: " + holes.0.unwrap_or(-1).to_string())
+  // never read in still.fail (`read = 0`, no saved place): opens at latest without `at` (FB-258)
+  let never_read = cd_unread_open("acct-dedup-never-read", 30, 0, range(1, 30))
+  cd_must(never_read.0.is_none() && never_read.1.is_none(), "never read: " + never_read.0.unwrap_or(-1).to_string())
+  // its place the window's first (`n == from == 1`) via saved `chat.place`
+  let at_from = cd_unread_open("acct-dedup-from", 30, 0, range(1, 30), place=Some(1))
+  cd_must(at_from.0 == at_from.2 && at_from.0 == Some(1) && at_from.1 == Some(1), "n == from: " + at_from.0.unwrap_or(-1).to_string())
+  // its place the window's last (`n == to`), a hole just before it
+  let at_to = cd_unread_open("acct-dedup-to", 30, 29, join([range(1, 27), range(29, 30)]))
+  cd_must(at_to.0 == at_to.2 && at_to.0 == Some(29) && at_to.1 == Some(30), "n == to: " + at_to.0.unwrap_or(-1).to_string())
+  // its place past a page in: the window starts a page before it
+  let deep = cd_unread_open("acct-dedup-deep", 120, 80, join([range(20, 40), range(45, 90)]))
+  cd_must(deep.0 == deep.2 && deep.0 == Some(45), "deep: " + deep.0.unwrap_or(-1).to_string())
+  // nothing held up to its place: not opened there
+  let none = cd_unread_open("acct-dedup-none", 30, 20, range(25, 30))
+  cd_must(none.2.is_none() && none.0.is_none() && none.1.is_none(), "none held up to n")
+}
+
+test "outbox rows, a thread's move and a session's jobs are kept by generation: a write, a rollback, read-only" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-dedup-kept", 0)
+  let db = core.db
+  let outbox = fn() -> Option[String] {
+    match store::get_outbox(db, CO_ST, 7) {
+      sql::SqlResult::Ok(r) => match r { Some(row) => Some(row.json); None => None }
+      sql::SqlResult::Err(e) => panic("outbox: " + e.to_string())
+    }
+  }
+  cd_must(cd_asked(s, fn() { cd_must(outbox().is_none(), "none") }) == 1, "first read asks")
+  cd_must(cd_asked(s, fn() { cd_must(outbox().is_none(), "none kept") }) == 0, "none kept")
+  let _ = db.run("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, ?, ?)", params=[base_codec::json_str(CO_ST), base_codec::json_int(7), base_codec::json_str("[{\"clientKey\":\"k1\"}]")])
+  cd_must(cd_asked(s, fn() { cd_must(outbox() == Some("[{\"clientKey\":\"k1\"}]"), "written row") }) == 1, "a write reads again")
+  cd_must(cd_asked(s, fn() { cd_must(outbox() == Some("[{\"clientKey\":\"k1\"}]"), "row kept") }) == 0, "row kept")
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run("DELETE FROM outbox WHERE station = ? AND thread = ?", params=[base_codec::json_str(CO_ST), base_codec::json_int(7)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    cd_must(outbox().is_none(), "deleted within")
+    sql::SqlResult::Err(shell_error("roll back"))
+  })
+  cd_must(cd_asked(s, fn() { cd_must(outbox() == Some("[{\"clientKey\":\"k1\"}]"), "rolled back") }) == 1, "a rollback reads again")
+  db.set_read_only(true)
+  cd_must(cd_asked(s, fn() { let _ = outbox(); let _ = outbox() }) == 2, "read-only reads each time")
+  db.set_read_only(false)
+  // a thread's move
+  let moved = fn() -> Option[String] {
+    match store::get_moved_session_by_thread(db, CO_ST, 7) {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(e) => panic("moved: " + e.to_string())
+    }
+  }
+  cd_must(cd_asked(s, fn() { cd_must(moved().is_none(), "unmoved") }) == 1, "first move read asks")
+  cd_must(cd_asked(s, fn() { cd_must(moved().is_none(), "unmoved kept") }) == 0, "unmoved kept")
+  let _ = store::put_moved(db, CO_ST, "parent-0", Some(store::MovedTo::{ station: "ws/b", thread: Some(7), there: Some(70), at: Some(1L), came: false }))
+  cd_must(moved() == Some("parent-0"), "moved after the write")
+  match store::resolve_chat_now_by_thread(db, CO_ST, 7) {
+    sql::SqlResult::Ok(Some(loc)) => cd_must(loc.station == "ws/b" && loc.thread == Some(70), "resolved where it went")
+    _ => panic("move not followed")
+  }
+  let _ = store::put_moved(db, CO_ST, "parent-0", None)
+  cd_must(moved().is_none() && cd_asked(s, fn() { let _ = moved() }) == 0, "returned, kept as unmoved")
+  // a session's jobs
+  let jobs = fn() -> String {
+    match store::session_jobs(db, CO_ST, "parent-0") {
+      Some(xs) => base_codec::json_stringify(base_codec::json_arr(xs))
+      None => "none"
+    }
+  }
+  cd_must(cd_asked(s, fn() { cd_must(jobs() == "none", "no jobs") }) == 1, "first jobs read asks")
+  cd_must(cd_asked(s, fn() { cd_must(jobs() == "none", "no jobs kept") }) == 0, "none kept")
+  let _ = store::session_detail_put(db, CO_ST, "parent-0", base_codec::json_obj([("jobs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("j1"))])]))]))
+  cd_must(jobs() == "[{\"id\":\"j1\"}]", "jobs after the detail's write: " + jobs())
+  cd_must(cd_asked(s, fn() { let _ = jobs() }) == 0, "jobs kept")
+  let _ = store::session_detail_put(db, CO_ST, "parent-0", base_codec::json_obj([("jobs", base_codec::json_arr([]))]))
+  cd_must(jobs() == "[]", "jobs written again: " + jobs())
+  let _ = db.run("UPDATE session SET listed = 1 WHERE station = ? AND key = ?", params=[base_codec::json_str(CO_ST), base_codec::json_str("parent-0")])
+  cd_must(cd_asked(s, fn() { let _ = jobs() }) == 1, "a session write reads again")
+  db.set_read_only(true)
+  cd_must(cd_asked(s, fn() { let _ = jobs(); let _ = jobs() }) == 2, "read-only reads jobs each time")
+  db.set_read_only(false)
+  s.dispose()
+}
+
+fn shell_error(message : String) -> shell::ShellError {
+  shell::ShellError::{ message, }
+}
+
+test "a chat's row read by its thread is handed to its agents and opened chats only while nothing wrote chat" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-dedup-row", 0)
+  match core.events.apply_snapshot(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("gone-9")), ("session", base_codec::json_str("gone-9")), ("thread", base_codec::json_int(9)),
+    ("title", base_codec::json_str("归档")), ("agents", base_codec::json_arr([co_agent("gone-9")])),
+    ("archived", base_codec::json_bool(true)), ("archivedAt", base_codec::json_int64(1_790_000_000_000L)),
+  ])])) {
+    sql::SqlResult::Err(e) => panic("rows: " + e.to_string())
+    _ => ()
+  }
+  let project = fn(th : Int, sess : String, out : Array[views::ThreadChatRead]) -> String {
+    match views::project_chat_by_params(core.db, CO_ST, Some(th), Some(sess), false, "", 0L, out_thread_chat=Some(out)) {
+      sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+      sql::SqlResult::Err(e) => panic("project: " + e.to_string())
+    }
+  }
+  let agents = fn(xs : Array[base_codec::Json]) -> String { base_codec::json_stringify(base_codec::json_arr(xs)) }
+  // (opened from the list with its session named: its row's agents of what the projection read)
+  let out : Array[views::ThreadChatRead] = []
+  let _ = project(7, "parent-0", out)
+  cd_must(out.length() == 1 && out[0].thread == 7, "its row handed on")
+  let alone = agents(core.chat_row_agents(CO_ST, Some(7), Some("parent-0")))
+  let taken = [""]
+  cd_must(cd_asked(s, fn() { taken[0] = agents(core.chat_row_agents(CO_ST, Some(7), Some("parent-0"), held=Some(out[0]))) }) == 0, "agents of the held row ask nothing")
+  cd_must(taken[0] == alone && alone.contains("parent-0"), "the same agents: " + taken[0])
+  let opened_alone = base_codec::json_stringify(core.with_opened(base_codec::json_obj([]), CO_ST, Some(7), Some("parent-0"), "zh"))
+  let opened_held = base_codec::json_stringify(core.with_opened(base_codec::json_obj([]), CO_ST, Some(7), Some("parent-0"), "zh", held=Some(out[0])))
+  cd_must(opened_alone == opened_held && opened_held.contains("opened"), "the same opened chats")
+  // (an archived chat's row is read by `get_chat_by_thread_any`: none handed on, read as before)
+  let gone : Array[views::ThreadChatRead] = []
+  let _ = project(9, "gone-9", gone)
+  cd_must(gone.length() == 0, "no archived row handed on")
+  cd_must(agents(core.chat_row_agents(CO_ST, Some(9), Some("gone-9"))) == "[]", "archived: none as before")
+  // (its row written: read again)
+  match core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) {
+    sql::SqlResult::Err(e) => panic("rewrite: " + e.to_string())
+    _ => ()
+  }
+  cd_must(!views::thread_chat_holds(core.db, out[0], CO_ST, 7), "a chat write lets it go")
+  cd_must(cd_asked(s, fn() { let _ = core.chat_row_agents(CO_ST, Some(7), Some("parent-0"), held=Some(out[0])) }) >= 1, "read again")
+  cd_must(!views::thread_chat_holds(core.db, out[0], CO_ST, 8), "another thread never")
+  s.dispose()
+}

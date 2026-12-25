@@ -30,7 +30,12 @@ fn lender_name(value : base_codec::Json) -> String {
   ch_s(ps[0], "name")
 }
 
-fn lenders_read(core : ClientCore, s : sqlite_shell::SqliteShell, step : String, name : String, expected : Int) -> Unit {
+fn lenders_read(core : ClientCore, s : sqlite_shell::SqliteShell, step : String, name : String, expected : Int, fit_expected : Option[Int] = None) -> Unit {
+  let fit_want = fit_expected.unwrap_or(expected)
+  // (what `store::station_part_source` holds beneath is let go of, and the profiles kept across evaluations
+  // (`profiled_overviews`, which a write's own page reads may have filled), so the lenders' own point reads are counted)
+  core.db.row_caches.remove("station_part_cold_val")
+  core.overview_cache.profiled_overviews.clear()
   let start = s.ran.length()
   let mut misses = 0
   for i in 1..<16 {
@@ -44,9 +49,10 @@ fn lenders_read(core : ClientCore, s : sqlite_shell::SqliteShell, step : String,
   }
   let end = s.ran.length()
   let fits = pcs_asked(s, start, end, "SELECT readable FROM station_fit ")
-  let parts = pcs_asked(s, start, end, "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles ")
+  let parts = pcs_asked(s, start, end, "SELECT profiled IS NOT NULL, profiled")
   cw_say("lenders " + step + " stations=" + misses.to_string() + " fit=" + fits.to_string() + " profiled=" + parts.to_string() + " total=" + (end - start).to_string())
-  ch_must(misses == expected && fits == expected && parts == expected && end - start == 2 * expected, step + " point reads only")
+  ch_must(misses == expected && fits == fit_want && parts == expected && end - start == expected + fit_want,
+    step + " point reads only: stations=" + misses.to_string() + " fit=" + fits.to_string() + " profiled=" + parts.to_string() + " total=" + (end - start).to_string())
 }
 
 test "lenders: one write in a workspace of fifteen stations" {
@@ -58,9 +64,10 @@ test "lenders: one write in a workspace of fifteen stations" {
     lenders_read(core, s, if kind == "usage" { "usage" } else { "lastSeen" }, "Zed", 0)
   }
   or_patch(core, [("profiles", present::cj_at(lender_overview("Patch"), "profiles"))])
-  lenders_read(core, s, "profiles", "Patch", 1)
+  // (a profile renamed moves no fit: what is readable of it is kept, `drop_borrow_delta`)
+  lenders_read(core, s, "profiles", "Patch", 1, fit_expected=Some(0))
   or_patch(core, [("sharing", base_codec::json_bool(false))])
-  lenders_read(core, s, "sharing", "", 1)
+  lenders_read(core, s, "sharing", "", 1, fit_expected=Some(0))
   ch_must(present::cj_false(core.choose_borrow_overview(DL_ST), "sharing"), "sharing off")
   core.keep_inline_overview(DL_ST, lender_overview("Inline"))
   lenders_read(core, s, "inline", "Inline", 1)

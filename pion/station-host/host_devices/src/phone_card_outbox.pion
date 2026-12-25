@@ -5,15 +5,16 @@ import "sqlite_ffi"
 pub fn card_outbox_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS card_outbox_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,next_id INTEGER NOT NULL) WITHOUT ROWID;" +
   "INSERT OR IGNORE INTO card_outbox_meta VALUES(1,1,0);" +
-  "CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','password','plugin','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
+  "CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
   "CREATE TABLE IF NOT EXISTS card_outbox_head(id INTEGER PRIMARY KEY,thread INTEGER NOT NULL,ts TEXT NOT NULL);"
 }
 
-fn adb_ended_why_text(w : String) -> String {
-  if w == "revoked" { "已收回" } else if w == "expired" { "授权已到期" } else if w == "idle" { "闲置超时" } else if w == "archived" { "对话已归档" } else if w == "released" { "agent 已交还" } else { w }
+// The station's words for why a grant ended (`grants.ts` `endedWhy`); a text Node already translated passes as it is.
+fn adb_ended_why_text(words : host_upkeep::Words, w : String) -> String {
+  if w == "revoked" || w == "expired" || w == "idle" || w == "archived" || w == "released" { words.tr("station.adb.ended." + w, []) } else { w }
 }
 
-pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord) -> String {
+pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord, words~ : host_upkeep::Words = default_adb_words()) -> String {
   let fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(status_to_sql(rec.status)))]
   match rec.grant_scope {
     Some(grant_proto::GrantScope::Hour) => fields.push(("scope", base_codec::json_str("hour")))
@@ -23,7 +24,7 @@ pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord) -> Str
     None => ()
   }
   if !(rec.status is grant_proto::GrantStatus::Denied) {
-    match rec.why { Some(w) if w != "" => fields.push(("why", base_codec::json_str(adb_ended_why_text(w)))); _ => () }
+    match rec.why { Some(w) if w != "" => fields.push(("why", base_codec::json_str(adb_ended_why_text(words, w)))); _ => () }
   }
   if rec.status is grant_proto::GrantStatus::Granted {
     match rec.link { Some(lk) if lk != "" => fields.push(("link", base_codec::json_str(lk))); _ => () }
@@ -56,6 +57,23 @@ fn resolve_card_entry_n_in_tx(db : sqlite_ffi::Db, thread : Int64, card_ts : Str
   out
 }
 
+fn card_outbox_needs_widening_ddl(ddl : String) -> Bool {
+  if ddl == "" { return false }
+  !ddl.contains("'adb'") || !ddl.contains("'enroll'") || !ddl.contains("'folderOrganize'") || !ddl.contains("'password'") || !ddl.contains("'plugin'") || !ddl.contains("'rig'") || !ddl.contains("'signin'") || !ddl.contains("'vault'")
+}
+
+fn widen_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
+  let sql = "DROP TABLE IF EXISTS card_outbox_wider;" +
+  "CREATE TABLE card_outbox_wider(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
+  "INSERT INTO card_outbox_wider(thread,ts,id,agent,field,close_card,outcome) SELECT thread,ts,id,agent,field,close_card,outcome FROM card_outbox;" +
+  "DROP TABLE card_outbox;" +
+  "ALTER TABLE card_outbox_wider RENAME TO card_outbox;"
+  match db.exec(sql) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
+  }
+}
+
 pub fn ensure_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
   if table_exists_in_tx(db, "card_outbox_meta") && table_exists_in_tx(db, "card_outbox") && table_exists_in_tx(db, "card_outbox_head") {
     return Ok(())
@@ -77,6 +95,7 @@ pub fn enqueue_card_outcome_in_tx(
   agent : String,
   close_card : Bool,
   outcome_json : String,
+  field : String = "adb",
 ) -> Result[Int64, String] {
   ensure_card_outbox_in_tx(db)?
   let upd = match db.prepare(
@@ -110,7 +129,7 @@ pub fn enqueue_card_outcome_in_tx(
   }
 
   let ins = match db.prepare(
-    "INSERT INTO card_outbox(thread, ts, id, agent, field, close_card, outcome) VALUES (?1, ?2, ?3, ?4, 'adb', ?5, ?6)",
+    "INSERT INTO card_outbox(thread, ts, id, agent, field, close_card, outcome) VALUES (?1, ?2, ?3, ?4, ?7, ?5, ?6)",
   ) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
@@ -121,6 +140,7 @@ pub fn enqueue_card_outcome_in_tx(
   let _ = ins.bind_text(4, agent)
   let _ = ins.bind_int64(5, if close_card { 1L } else { 0L })
   let _ = ins.bind_text(6, outcome_json)
+  let _ = ins.bind_text(7, field)
   let rc2 = ins.step()
   let _ = ins.finalize()
   if rc2 != sqlite_ffi::SQLITE_DONE {
@@ -141,6 +161,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
   explicit_card : Option[ClosedCard],
   signed_revoke : Option[(String, Int64, String)] = None,
 ) -> Result[Unit, String] {
+  let words = match self.words { Some(f) => f(); None => default_adb_words() }
   self.with_immediate_tx(fn() -> Result[Unit, String] {
     if require_pending {
       decide_pending_phone_in_tx(self.db, req)?
@@ -170,7 +191,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
     }
     match (req.thread, req.card_ts) {
       (Some(th), Some(ts)) if ts != "" => {
-        let outcome = build_adb_card_outcome_json(req)
+        let outcome = build_adb_card_outcome_json(req, words=words)
         let _ = enqueue_card_outcome_in_tx(self.db, th, ts, req.session, close_card, outcome)?
       }
       _ => ()
@@ -192,7 +213,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
   Ok(())
 }
 
-fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
+fn merge_card_outcome(field : String, card_json : String, outcome_json : String) -> String {
   let outcome_val = match base_codec::json_parse(outcome_json) {
     Ok(v) => v
     Err(_) => base_codec::json_obj([])
@@ -202,13 +223,13 @@ fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
     _ => []
   }
   let next_card : Array[(String, base_codec::Json)] = []
-  let mut adb_fields : Array[(String, base_codec::Json)] = []
+  let mut fields : Array[(String, base_codec::Json)] = []
   for pair in base_card {
-    if pair.0 == "adb" {
+    if pair.0 == field {
       match pair.1 {
         Obj(afs) => {
           for ap in afs {
-            if ap.0 != "outcome" { adb_fields.push(ap) }
+            if ap.0 != "outcome" { fields.push(ap) }
           }
         }
         _ => ()
@@ -217,8 +238,8 @@ fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
       next_card.push(pair)
     }
   }
-  adb_fields.push(("outcome", outcome_val))
-  next_card.push(("adb", base_codec::json_obj(adb_fields)))
+  fields.push(("outcome", outcome_val))
+  next_card.push((field, base_codec::json_obj(fields)))
   base_codec::json_stringify(base_codec::json_obj(next_card))
 }
 
@@ -226,10 +247,15 @@ fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
 // returning the number of outcomes applied.
 pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -> Result[Int, String] {
   if !table_exists_in_tx(self.db, "entries") || !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
+  // Standalone stores with a minimal entries table cannot append edits. Leave the heads intact.
+  match self.db.prepare("SELECT target FROM entries LIMIT 0") {
+    Ok(s) => { let _ = s.finalize() }
+    Err(_) => return Ok(0)
+  }
   let mut applied = 0
   while true {
     let stmt = match self.db.prepare(
-      "SELECT q.id, q.thread, q.ts, q.agent, q.close_card, q.outcome FROM card_outbox_head h CROSS JOIN card_outbox q ON q.thread = h.thread AND q.ts = h.ts AND q.id = h.id WHERE q.field = 'adb' ORDER BY h.id LIMIT 1",
+      "SELECT q.id, q.thread, q.ts, q.agent, q.close_card, q.outcome, q.field FROM card_outbox_head h CROSS JOIN card_outbox q ON q.thread = h.thread AND q.ts = h.ts AND q.id = h.id WHERE q.field IN ('adb', 'rig') ORDER BY h.id LIMIT 1",
     ) {
       Ok(s) => s
       Err(e) => return Err(sql_err(e))
@@ -250,6 +276,7 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
     let agent = stmt.column_text(3)
     let close_card = stmt.column_int64(4) != 0L
     let outcome = stmt.column_text(5)
+    let field = stmt.column_text(6)
     let _ = stmt.finalize()
 
     let mut claimed = false
@@ -323,7 +350,7 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
             }
             let _ = s_msg.finalize()
           }
-          let merged_card = merge_card_adb_outcome(cur_card, outcome)
+          let merged_card = merge_card_outcome(field, cur_card, outcome)
           let s_max = match self.db.prepare("SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1") {
             Ok(s) => s
             Err(e) => return Err(sql_err(e))
@@ -717,6 +744,7 @@ pub fn DevicesStore::create_phone_request_with_card(
           if rc != sqlite_ffi::SQLITE_DONE {
             return Err("insert pending adb card failed: " + self.db.errmsg())
           }
+          give_card_to_others(self.db, tid, req.session, next_n)
           let chat_addr = if ch != "" && tts != "" { ch + "/" + tts } else { req.chat }
           final_req = grant_proto::PhoneRequestRecord::{
             ..req,
@@ -761,9 +789,10 @@ fn notify_phone_link_change(
     }
     if grant_ws != workspace { continue }
     if g.link == Some(adb_state) { continue }
-    let updated = grant_proto::PhoneRequestRecord::{ ..g, link: Some(adb_state) }
+    let tell = (adb_state == "connected" || adb_state == "unpaired") && g.told_link != Some(adb_state)
+    let updated = grant_proto::PhoneRequestRecord::{ ..g, link: Some(adb_state), told_link: if tell { Some(adb_state) } else { g.told_link } }
     if store.settle_phone_request_atomic(updated, false, false, owner_lc, now_ms, None).is_ok() {
-      let _ = store.replay_card_outcomes(now_ms)
+      store.flush_card_outbox(event_subs, now_ms)
       emit_device_event(event_subs, DeviceEvent::{
         name: "adb-grant",
         data_json: phone_request_shown_json(store, updated),
@@ -771,6 +800,7 @@ fn notify_phone_link_change(
         email: owner_lc,
         key: "adb-grant\u{0}" + updated.id,
       })
+      if tell { emit_phone_link_notice(event_subs, updated) }
     }
   }
 }

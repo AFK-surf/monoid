@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 
 import { createPionRuntime } from "../js/pion_wasm_rt.mjs";
 import * as pionRules from "../js/rules-wasm.mjs";
-import * as frozenRules from "../../../client/core-ts/src/rules-frozen.js";
 
 const wasmPath = fileURLToPath(new URL("../js/rules.wasm", import.meta.url));
 
@@ -20,6 +19,14 @@ const crypto = {
   endpointProof: () => true,
   taggedSigValid: () => true,
 };
+
+/// What a healthy instance folds `g` to, taken before a test tries to poison it: every later fold must be this.
+function healthyFold(g) {
+  const folded = pionRules.fold_js([g], null, crypto);
+  assert.equal(folded.error, undefined, "the genesis folds");
+  assert.deepEqual(folded.state?.members?.[0]?.[0], "o", "the genesis folds to its owner");
+  return folded;
+}
 
 function makeGenesis(ws = "01HGC000000000000000000000") {
   const key = "ed25519:" + "11".repeat(32);
@@ -264,8 +271,8 @@ test("release, slot reuse and reinitialization isolate live handles even with de
 
 test("deeply nested JSON (3000 & 10000 levels) is cleanly rejected without poisoning Wasm instance", () => {
   const g = makeGenesis();
-  const expectedFold = frozenRules.fold_js([g], null, crypto);
-  const expectedCanon = frozenRules.canonical_of({ a: 1, b: [2, 3] });
+  const expectedFold = healthyFold(g);
+  const expectedCanon = '{"a":1,"b":[2,3]}';
 
   for (const depth of [3000, 10000]) {
     let nested = 1;
@@ -278,7 +285,7 @@ test("deeply nested JSON (3000 & 10000 levels) is cleanly rejected without poiso
     const canonRes = pionRules.canonical_of(nested);
     assert.equal(canonRes, "!nesting too deep");
 
-    // Normal calls right after must stay healthy and match rules-frozen.js
+    // Normal calls right after must stay healthy and answer as before
     assert.deepEqual(pionRules.fold_js([g], null, crypto), expectedFold);
     assert.equal(pionRules.canonical_of({ a: 1, b: [2, 3] }), expectedCanon);
   }
@@ -327,7 +334,7 @@ test("Wasm-side non-recursive JSON depth guard rejects >128 nesting directly", (
 
 test("host callback exceptions (10000x sha256Hex and 10000x sigValid) never leak shadow stack or poison Wasm", () => {
   const g = makeGenesis();
-  const expectedFold = frozenRules.fold_js([g], null, crypto);
+  const expectedFold = healthyFold(g);
 
   const throwingSha = {
     ...crypto,
@@ -351,6 +358,7 @@ test("host callback exceptions (10000x sha256Hex and 10000x sigValid) never leak
 
 test("every export taking an entry accepts and refuses the same nesting depth", () => {
   const g = makeGenesis();
+  const expectedFold = healthyFold(g);
   const nest = (d) => {
     let x = 1;
     for (let i = 0; i < d; i++) x = [x];
@@ -402,5 +410,5 @@ test("every export taking an entry accepts and refuses the same nesting depth", 
   assert.equal(tooDeep(() => pionRules.body_hash_js(at(limit + 1).body, crypto)), false);
   assert.equal(tooDeep(() => pionRules.body_hash_js(at(limit + 2).body, crypto)), true);
   pionRules.releaseLockHandle(held.rules);
-  assert.deepEqual(pionRules.fold_js([g], null, crypto), frozenRules.fold_js([g], null, crypto));
+  assert.deepEqual(pionRules.fold_js([g], null, crypto), expectedFold);
 });

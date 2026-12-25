@@ -19,7 +19,7 @@ import "sf"
 // under it after a moment; 未发送 with 重试 and 删除 when it failed, messages.mbt), and the list goes to its end. A send
 // the core refuses before the outbox (`invalid_params`) gives the words back and says why.
 //
-// With MBUI_READONLY=1 (Source.read_only) nothing leaves: no send, no draft kept, no file put up (said in a toast).
+// With STILLFAIL_READONLY=1 (Source.read_only) nothing leaves: no send, no draft kept, no file put up (said in a toast).
 
 ///|
 /// Whether the files' row (or the station files') is in the capsule's top left corner this frame (capsule_top).

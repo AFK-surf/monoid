@@ -9,6 +9,7 @@
 //    truncating `stillfail.db-wal` via `wal_checkpoint_hard` (`station/test/storage-classes.test.ts`).
 
 import "station_drivers"
+import "station_sys"
 
 extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
 extern "C" fn getpid() -> Int
@@ -272,7 +273,7 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     let dir = rig.data
     rig.stop_keep_dir()
 
-    let sock_path = "/tmp/sf-mr-" + station_sys::random_hex(6).unwrap_or("0") + ".sock"
+    let sock_path = station_sys::tmpdir() + "/sf-mr-" + station_sys::random_hex(6).unwrap_or("0") + ".sock"
     let _ = station_sys::unlink(sock_path)
     let lfd = host_unix_listen_0600(sock_path.as_cstr())
     rig_assert(lfd >= 0, "host_unix_listen_0600 fake runner socket")
@@ -299,13 +300,13 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
           match base_codec::json_parse(ln) {
             Ok(j) => {
               let op = match base_codec::json_get(j, "op") { Some(Str(v)) => v; _ => "" }
-              if op == "write" {
+              if op == "leave" || op == "done" {
+                host_runtime::cancel(runner_stop)
+              } else if op == "write" {
                 let raw_b64 = match base_codec::json_get(j, "data") { Some(Str(v)) => v; _ => "" }
                 match base_codec::base64_decode_strict(raw_b64) {
                   Some(decoded) => {
                     let _ = steer_rx.send(decoded.to_string())
-                    let _ = tcp_write(w, cfd, "{\"op\":\"exit\"}\n")
-                    host_runtime::cancel(runner_stop)
                   }
                   None => ()
                 }
@@ -361,9 +362,12 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     }
     rig_assert(got_ho.contains("waiting on work you started (60 seconds)"), "adopted steer text: " + got_ho)
 
+    // Keep the fake runner socket open until rig2.close() sends `leave` (or EOF), matching real
+    // stillfail-runner: closing after an early `exit` frame while peer.pid == getpid() races
+    // runner_close_fds() into waiting 6 s on our own PID (3 s exit handle + 3 s wait_pid_exited).
+    rig2.close()
     host_runtime::cancel(runner_stop)
     let _ = station_sys::unlink(sock_path)
-    rig2.close()
   })
 }
 
@@ -391,25 +395,27 @@ fn suite_wave7_wal_upkeep_patrol(w : World) -> Unit {
   rig_assert(wal_before > 0L, "wal non-empty before patrol")
 
   scope(w, fn(s : Scope) -> Unit {
-    let cfg = host_upkeep::UpkeepConfig::{ database: db_path, data: dir, routes: None }
+    let cfg = host_upkeep::UpkeepConfig::{ database: db_path, data: dir }
     let upkeep = match host_upkeep::UpkeepHandle::start(w, s, cfg) {
       Ok(h) => h
       Err(e) => panic("UpkeepHandle::start: " + e)
     }
     let ticked : Channel[Bool] = Channel::new(4)
-    let started = upkeep.start_forewarn_patrol(
-      w,
-      s,
-      dir,
-      fn() -> Bool { true },
-      fn(warn : host_upkeep::ForewarnWarning) -> Unit {
-        if warn.message.contains("relay") {
-          let _ = ticked.send(true)
-        }
-      },
-      interval_ms=20,
-      wal_cap=1L,
-    )
+    let started = host_upkeep::start_monitor(fn(ready) {
+      spawn(s, fn() -> Unit {
+        upkeep.run_forewarn_patrol(w, ready,
+          dir,
+          fn() -> Bool { true },
+          fn(warn : host_upkeep::ForewarnWarning) -> Unit {
+            if warn.message.contains("relay") {
+              let _ = ticked.send(true)
+            }
+          },
+          interval_ms=20,
+          wal_cap=1L,
+        )
+      })
+    })
     match started {
       Ok(_) => ()
       Err(e) => panic("start_forewarn_patrol: " + e)

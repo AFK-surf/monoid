@@ -266,6 +266,7 @@ fn pump_all_res(
   fs : MemFs,
   cur : PumpCursor,
   rpc_handler : (String, Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json],
+  shell_handler : Option[(sessions_core::MemShellCall) -> (String, String)] = None,
 ) -> Unit {
   let mut guard_rounds = 0
   while guard_rounds < 500 {
@@ -275,7 +276,10 @@ fn pump_all_res(
     while cur.shell_cursor < mem.shell_calls.length() {
       let call = mem.shell_calls[cur.shell_cursor]
       cur.shell_cursor = cur.shell_cursor + 1
-      let (json, err) = fs.handle_shell(call)
+      let (json, err) = match shell_handler {
+        Some(handle) => handle(call)
+        None => fs.handle_shell(call)
+      }
       host.dispatch_event(
         host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
           id: call.id,
@@ -3277,4 +3281,171 @@ test "sessions_remote: FB-123 sync lease renewal, expiry in task.mirrors/clean, 
     Err(e) => panic("task.clean after lease expiry failed: " + e)
   }
   assert(sessions_core::truthy(sessions_core::field_of(cleaned, "removed")))
+}
+
+test "sync.have checks the link itself and removes the clone on rename failure or interruption" {
+  for scenario in ["rename", "interrupted", "inactive", "sealed-check", "sealed-rename"] {
+    let mem = sessions_core::MemHostTransport::new()
+    let host = sessions_core::SessionHost::for_test(mem)
+    let gen = sessions_core::HubGen::new(host, 1)
+    let state = RemoteState::new_with_fmt(test_fmt_num)
+    let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+    let fs = MemFs::new("/")
+    fs.add_dir("/work/donor")
+    let hash = "0123456789abcdef0123456789abcdef01234567"
+    fs.add_file("/room/mirrors/donor.json", "{\"files\":{\"file\":[\"" + hash + "\",\"100644\",1]}}")
+    let final_path = "/sync/blobs/" + hash
+    let tmp = "/sync/blobs/.reuse-0123456789ab-abcdefgh-0-0.tmp"
+    let req = base_codec::json_arr([base_codec::json_arr([sessions_core::jstr(hash), sessions_core::jint(1)])])
+    let mut outcome = ""
+    fork_test(host, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.sync_have_k("/room", "/work", "current", "/sync", "abcdefghij", req, fn(active) {
+        if scenario == "interrupted" || scenario == "sealed-check" {
+          if scenario == "sealed-check" { gen.counters.sealed = true }
+          active(effect::Exit::Interrupted)
+        } else if scenario == "inactive" {
+          active(effect::Exit::Failed(refusal("inactive")))
+        } else {
+          active(effect::Exit::Succeeded(()))
+        }
+      }, fn(ex) {
+        outcome = match ex {
+          effect::Exit::Succeeded(_) => "rename"
+          effect::Exit::Interrupted => "interrupted"
+          effect::Exit::Failed(_) => "inactive"
+        }
+        tk(effect::Exit::Succeeded(()))
+      })
+    })
+    let mut stats = 0
+    let mut removes = 0
+    let mut renames = 0
+    let handle = fn(call : sessions_core::MemShellCall) -> (String, String) {
+      let args = match sessions_core::parse_json_strict(call.json) {
+        Ok(j) => j
+        Err(e) => panic(e)
+      }
+      if call.op == "fs.stat" {
+        assert(sessions_core::text_of(args, "path") == final_path)
+        assert(call.json.contains("\"lstat\":true"))
+        if stats == 1 { assert(removes == 1) }
+        stats = stats + 1
+        return ("null", "")
+      }
+      if call.op == "fs.clone_verified" {
+        assert(sessions_core::text_of(args, "blobsDir") + "/" + sessions_core::text_of(args, "tmpName") == tmp)
+        fs.add_file(tmp, "x")
+        return ("{\"ok\":true,\"kind\":\"cow\"}", "")
+      }
+      if call.op == "fs.rename" && sessions_core::text_of(args, "from") == tmp {
+        renames = renames + 1
+        // Seal while the rename is in flight. HubGen delivers its reply as Interrupted.
+        if scenario == "sealed-rename" { gen.counters.sealed = true }
+        return ("", "rename failed")
+      }
+      if call.op == "fs.remove" && sessions_core::text_of(args, "path") == tmp {
+        assert(call.json.contains("\"recursive\":false"))
+        assert(fs.files.contains(tmp))
+        removes = removes + 1
+      }
+      fs.handle_shell(call)
+    }
+    pump_all_res(host, gen, mem, fs, PumpCursor::new(), fn(_, _) { Ok(sessions_core::jint(1000)) }, Some(handle))
+    let sealed = scenario == "sealed-check" || scenario == "sealed-rename"
+    assert(gen.counters.sealed == sealed)
+    assert(outcome == (if sealed { "interrupted" } else { scenario }))
+    assert(removes == 1 && !fs.files.contains(tmp))
+    assert(renames == (if scenario == "rename" || scenario == "sealed-rename" { 1 } else { 0 }))
+    assert(stats == (if scenario == "rename" { 2 } else { 1 }))
+  }
+}
+
+test "room donors keep early hits when a single large manifest reaches its deadline" {
+  let early = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let late = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let files : Array[(String, base_codec::Json)] = []
+  for i in 0..<512 {
+    let hash = if i == 5 { early } else if i == 400 { late } else { "cccccccccccccccccccccccccccccccccccccccc" }
+    let path = "f" + (10000 + i).to_string().slice(1, 5) + ".bin"
+    files.push((path, base_codec::json_arr([sessions_core::jstr(hash), sessions_core::jstr("100644"), sessions_core::jint(123)])))
+  }
+  let raw = base_codec::json_stringify(base_codec::json_obj([("files", base_codec::json_obj(files))]))
+  for limit in [1, 6, 100] {
+    let mem = sessions_core::MemHostTransport::new()
+    let host = sessions_core::SessionHost::for_test(mem)
+    let gen = sessions_core::HubGen::new(host, 1)
+    let ctx = RemoteCtx::new(host, gen, "/", RemoteState::new_with_fmt(test_fmt_num), sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+    let fs = MemFs::new("/")
+    fs.add_file("/room/mirrors/other.json", raw)
+    let wanted : Map[String, Double] = Map::new()
+    wanted.set(early, 123.0)
+    wanted.set(late, 123.0)
+    let mut checks = 0
+    let mut finished = false
+    fork_test(host, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.find_room_donors_k("/room", "self", wanted, fn() {
+        checks = checks + 1
+        checks >= limit
+      }, fn(ex) {
+        let hits = match ex { effect::Exit::Succeeded(v) => v; _ => panic("scan failed") }
+        assert(hits.get(early).unwrap_or([]).length() == (if limit > 1 { 1 } else { 0 }))
+        assert(hits.get(late).unwrap_or([]).length() == (if limit > 6 { 1 } else { 0 }))
+        finished = true
+        tk(effect::Exit::Succeeded(()))
+      })
+    })
+    pump_all_res(host, gen, mem, fs, PumpCursor::new(), fn(_, _) { Ok(sessions_core::jint(1000)) })
+    // Entry, manifest, then indices 0, 64, 128, 192, ...
+    assert(finished && checks == (if limit == 100 { 10 } else { limit }))
+    assert(mem.shell_calls.length() == (if limit == 1 { 0 } else { 2 }))
+  }
+}
+
+test "room donors sort and filter candidates, tolerate missing files and propagate interruption" {
+  for scenario in ["scan", "missing", "fs.readdir", "fs.read"] {
+    let mem = sessions_core::MemHostTransport::new()
+    let host = sessions_core::SessionHost::for_test(mem)
+    let gen = sessions_core::HubGen::new(host, 1)
+    let ctx = RemoteCtx::new(host, gen, "/", RemoteState::new_with_fmt(test_fmt_num), sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+    let fs = MemFs::new("/")
+    let wanted : Map[String, Double] = Map::new()
+    wanted.set("h", 3.0)
+    let mut finished = false
+    fork_test(host, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.find_room_donors_k("/room", "self", wanted, fn() { false }, fn(ex) {
+        match ex {
+          effect::Exit::Interrupted => assert(scenario == "fs.readdir" || scenario == "fs.read")
+          effect::Exit::Succeeded(hits) => {
+            if scenario == "missing" {
+              assert(!hits.contains("h"))
+            } else {
+              let rows = hits.get("h").unwrap_or([])
+              assert(scenario == "scan" && rows.length() == 2)
+              assert(rows[0].0 == "a" && rows[0].1 == "file" && rows[0].2 == 3.0)
+              assert(rows[1].0 == "z" && rows[1].1 == "exec")
+            }
+          }
+          _ => panic("scan failed")
+        }
+        finished = true
+        tk(effect::Exit::Succeeded(()))
+      })
+    })
+    fs.add_file("/room/mirrors/a.json", "{\"files\":{\"a\":[\"h\",\"120000\",3],\"b\":[\"h\",\"100644\",2],\"file\":[\"h\",\"100644\",3]}}")
+    fs.add_file("/room/mirrors/bad.json", "{")
+    fs.add_file("/room/mirrors/none.json", "{}")
+    fs.add_file("/room/mirrors/z.json", "{\"files\":{\"z\":[\"h\",\"100644\",3],\"exec\":[\"h\",\"100755\",3]}}")
+    let handle = fn(call : sessions_core::MemShellCall) -> (String, String) {
+      if call.op == scenario { gen.counters.sealed = true }
+      if call.op == "fs.readdir" {
+        if scenario == "missing" { return ("null", "") }
+        return ("[\"z.json\",\"self.json\",\"bad.json\",\".json\",\"a.json\",\"x.txt\",\"none.json\"]", "")
+      }
+      assert(call.op == "fs.read" && call.json.contains("\"strict\":true"))
+      assert(!call.json.contains("/self.json") && !call.json.contains("/.json") && !call.json.contains("/x.txt"))
+      fs.handle_shell(call)
+    }
+    pump_all_res(host, gen, mem, fs, PumpCursor::new(), fn(_, _) { Ok(sessions_core::jint(1000)) }, Some(handle))
+    assert(finished)
+  }
 }

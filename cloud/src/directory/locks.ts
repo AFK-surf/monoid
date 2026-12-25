@@ -1,12 +1,22 @@
 import { nowSeconds } from "../auth";
 import { verifyKeySignature } from "../grants";
-import { advanceLock, asEntry, extendLock, fold, LockAppendRefused, LockRuleError, releaseLock, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState, type LockStations } from "../lock";
+import { succeedBodyOk, succeedLogOk, utf8Bytes } from "../../../shared/lock.ts";
+import { advanceLock, asEntry, entryHash, extendLock, fold, LockAppendRefused, LockRuleError, releaseLock, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState, type LockStations } from "../lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { PushRegistration } from "../directory";
 import { PUSH_COLUMNS, pushRegistration } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
+
+/** The moved chain a kept linear one followed and the owner's `succeed` body it was taken on (`lock_moved_returns`). */
+export type MovedReturn = { from: string; body: unknown; log?: unknown[] };
+
+/** What the kept chain's fold says of its stations and members' roles (`#lockState`). */
+type LockFolded = { stations: Set<string>; members: Map<string, Role> };
+
+/** The kept chain's last entry (`lockAllowsStation`: its kind and hash in one read, by the primary key backwards). */
+export const LOCK_LAST_SQL = "SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1";
 
 const CONFLICT_CODES = new Set(["lock_exists", "lock_fork", "lock_does_not_follow"]);
 
@@ -36,6 +46,14 @@ const LOCK_REQUESTS_MOST = 200;
 /// device asking again (`ready_at`).
 const LOCK_READY_KEPT_SEC = 10 * 60;
 const PUSHED_CAP = 10_000;
+
+/**
+ * Test-only hook for accepting new `moved` lock entries in Miniflare/dev harnesses.
+ * Production Workers (`src/index.ts`) never override this, so no runtime env var can bypass `handover_disabled`.
+ */
+export const testMovedPolicy: { isAllowed: (env: unknown) => boolean } = {
+  isAllowed: () => false,
+};
 
 export class DirectoryLocks {
   #db: DirectoryDb;
@@ -79,7 +97,7 @@ export class DirectoryLocks {
    * it: entries kept before the cloud checked them (until 2026-10-29), which every station refused, and every entry
    * after them with them (a workspace's new devices turned away for days). Its stations and members are told.
    */
-  #lockState(workspace: string): LockStations | null {
+  #lockState(workspace: string): LockFolded | null {
     let state: LockState | null = null;
     try {
       for (const r of this.#db.rows("SELECT seq, entry FROM lock_entries WHERE workspace = ? ORDER BY seq", workspace)) {
@@ -100,7 +118,7 @@ export class DirectoryLocks {
           break;
         }
       }
-      return state === null ? null : { stations: state.stations };
+      return state === null ? null : { stations: new Set(state.stations.keys()), members: new Map([...state.members].map(([sub, m]) => [sub, m.role as Role])) };
     } finally {
       if (state !== null) releaseLock(state);
     }
@@ -108,6 +126,7 @@ export class DirectoryLocks {
 
   #cutLock(workspace: string, seq: SqlStorageValue, error: Error): void {
     this.#db.run("DELETE FROM lock_entries WHERE workspace = ? AND seq >= ?", workspace, seq);
+    this.#lockFolded.delete(workspace);
     console.warn(`lock: ${workspace}'s kept lock cut back before entry ${String(seq)}, which no station takes: ${error.message}`);
     // Not from inside what is being told (a state frame reads the head).
     queueMicrotask(() => this.#host.changed(workspace, false, [], "lock"));
@@ -155,8 +174,31 @@ export class DirectoryLocks {
     return last !== undefined && (JSON.parse(last.entry as string) as LockEntry).kind !== "disable";
   }
 
-  /** The stations the kept chain holds, by the head it was read at (`lockAllowsStation`). */
-  #lockStations = new Map<string, { hash: string; stations: Set<string> }>();
+  /** The stations and members' roles the kept chain holds, by the head it was read at (`#linearFold`). */
+  #lockFolded = new Map<string, { hash: string } & LockFolded>();
+
+  /**
+   * What a linear lock on now holds (its stations, its members' roles as signed there, `pending:<email>` among them),
+   * by its head; null where none is on (none kept, turned off) or the chain moved to its people's logs, which the
+   * cloud does not read (`"moved"`). Folded once a head (`#lockFolded`).
+   */
+  #linearFold(workspace: string): LockFolded | "moved" | null {
+    // (`locked`, `moved` and `lockHead` each read the same last entry: read once, as each would)
+    this.#lockChecked(workspace);
+    const head = this.#db.one(LOCK_LAST_SQL, workspace);
+    if (!head) return null;
+    const kind = (JSON.parse(head.entry as string) as LockEntry).kind;
+    if (kind === "disable") return null;
+    if (kind === "moved") return "moved";
+    const hash = head.hash as string;
+    let kept = this.#lockFolded.get(workspace);
+    if (kept?.hash !== hash) {
+      const state = this.#lockState(workspace);
+      kept = { hash, stations: state?.stations ?? new Set(), members: state?.members ?? new Map() };
+      this.#lockFolded.set(workspace, kept);
+    }
+    return kept;
+  }
 
   /**
    * Whether the workspace's lock lets station `station` in, as a station of it takes the lock: any where none is on;
@@ -164,17 +206,27 @@ export class DirectoryLocks {
    * read (a station's membership token names no such workspace: grants.ts `membershipFrame`).
    */
   lockAllowsStation(workspace: string, station: string): boolean {
-    if (!this.locked(workspace)) return true;
-    if (this.moved(workspace)) return false;
-    const head = this.lockHead(workspace);
-    if (head === null) return true;
-    let kept = this.#lockStations.get(workspace);
-    if (kept?.hash !== head.hash) {
-      const state = this.#lockState(workspace);
-      kept = { hash: head.hash, stations: new Set(state === null ? [] : state.stations.keys()) };
-      this.#lockStations.set(workspace, kept);
-    }
-    return kept.stations.has(station);
+    const kept = this.#linearFold(workspace);
+    return kept === null || (kept !== "moved" && kept.stations.has(station));
+  }
+
+  /** `#linearFold` where it is a linear lock on now. */
+  #linear(workspace: string): LockFolded | null {
+    const kept = this.#linearFold(workspace);
+    return kept === "moved" ? null : kept;
+  }
+
+  /**
+   * The members' roles a linear lock on now signs (`pending:<email>` for one added who has not signed in), so the
+   * cloud's roster never parts from it (directory/members.ts): null where none is on or the chain moved.
+   */
+  lockMembers(workspace: string): Map<string, Role> | null {
+    return this.#linear(workspace)?.members ?? null;
+  }
+
+  /** The stations a linear lock on now holds (directory/stations.ts `removeStation`): null where none is on or moved. */
+  lockStations(workspace: string): Set<string> | null {
+    return this.#linear(workspace)?.stations ?? null;
   }
 
   /** Whether a workspace's chain moved to its people's logs (`moved {root}`, its last entry for good): whether it is on
@@ -195,14 +247,99 @@ export class DirectoryLocks {
     return this.#db.rows("SELECT entry FROM lock_entries WHERE workspace = ? AND seq > ? ORDER BY seq", workspace, after).map((r) => JSON.parse(r.entry as string));
   }
 
-  /** The lock's head and its entries after `after`, for any member. */
-  lock(sub: string, workspace: string, after: number): { head: LockHead | null; entries: unknown[] } {
+  /** The lock's head and its entries after `after`, for any member; with `movedReturn` where the chain followed a moved one. */
+  lock(sub: string, workspace: string, after: number): { head: LockHead | null; entries: unknown[]; movedReturn?: MovedReturn } {
     this.#db.role(sub, workspace);
-    return { head: this.lockHead(workspace), entries: this.lockAfter(workspace, after) };
+    const head = this.lockHead(workspace);
+    const movedReturn = head === null ? null : this.movedReturn(workspace, head.genesis);
+    return { head, entries: this.lockAfter(workspace, after), ...(movedReturn ? { movedReturn } : {}) };
+  }
+
+  /**
+   * The moved chain the kept linear chain of genesis `genesis` followed, and the owner's `succeed` body it was taken on
+   * (`replaceMoved`): carried to a station or device still pinned to the moved one, which checks it with the owner's
+   * own log (pion/rules `moved_return_ok`) and trusts nothing of it here. Null where it followed none.
+   */
+  movedReturn(workspace: string, genesis: string): MovedReturn | null {
+    const row = this.#db.one("SELECT old_genesis, body, log FROM lock_moved_returns WHERE workspace = ? AND new_genesis = ? ORDER BY at DESC LIMIT 1", workspace, genesis);
+    if (!row) return null;
+    try {
+      const log = JSON.parse(row.log as string) as unknown;
+      return { from: row.old_genesis as string, body: JSON.parse(row.body as string), ...(Array.isArray(log) && log.length > 0 ? { log } : {}) };
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return null;
+    }
+  }
+
+  /**
+   * An owner replaces a moved chain with a new linear one (`POST /lock` with `replaceMoved: {fromGenesis, body}`): the
+   * kept chain must be the moved one of genesis `fromGenesis` (409 `lock_exists` with `{head, entries}` otherwise: a
+   * concurrent owner's replacement already took); `log` the writer's own person log committing to `body` under the
+   * workspace's tag (400 otherwise); `entries` a whole new chain from its own other genesis, neither
+   * moved nor turned off, as the rules take it; `body` an owner's `succeed` of the two, carried, never trusted (its
+   * signer is checked by every station and device against the owner's own log, `moved_return_ok`). In one transaction
+   * the moved chain goes to `lock_turned_off` (for a station that missed the change), the return is kept in
+   * `lock_moved_returns`, and the new chain is the kept one.
+   */
+  #replaceMoved(sub: string, workspace: string, raw: unknown, replaceMoved: unknown): { head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
+    this.#db.role(sub, workspace, ["owner"]);
+    const hex64 = /^[0-9a-f]{64}$/;
+    const rm = replaceMoved as { fromGenesis?: unknown; body?: unknown; log?: unknown } | null;
+    if (rm === null || typeof rm !== "object" || typeof rm.fromGenesis !== "string" || !hex64.test(rm.fromGenesis)) fail(400, "invalid_moved_return");
+    const fromGenesis = rm!.fromGenesis as string;
+    const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
+    if (entries.length === 0 || entries.length > 256 || utf8Bytes(JSON.stringify(raw)) > 256 * 1024 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
+    const first = entries[0]!;
+    if (first.kind !== "genesis" || first.seq !== 0 || first.prev !== null) fail(400, "invalid_lock_entries");
+    const newGenesis = entryHash(first);
+    const bodyText = JSON.stringify(rm!.body ?? null);
+    if (newGenesis === fromGenesis || utf8Bytes(bodyText) > 2048 || !succeedBodyOk(rm!.body, workspace, fromGenesis, newGenesis)) fail(400, "invalid_moved_return");
+    // (the writer's own log committing to it: what a device reaching no station checks the return by; a stolen token
+    // alone, no device's key, makes none, so it puts no forged chain here either)
+    if (!succeedLogOk(rm!.log, sub, workspace, rm!.body)) fail(400, "invalid_moved_return");
+    const logText = JSON.stringify(rm!.log);
+    const conflict = () => ({ refused: "lock_exists", status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) });
+    const head = this.lockHead(workspace);
+    const kept = this.lockAfter(workspace, -1) as LockEntry[];
+    if (head === null || head.genesis !== fromGenesis || kept.at(-1)?.kind !== "moved") return conflict();
+    let plan: ReturnType<typeof extendLock>;
+    try {
+      plan = extendLock([], entries as LockEntry[], nowSeconds());
+    } catch (e) {
+      if (e instanceof LockAppendRefused) fail(e.status, e.code);
+      throw e;
+    }
+    const { adding, states } = plan!;
+    if (!states || adding.length !== entries.length || adding.some(({ e }) => e.kind === "moved" || e.kind === "disable")) fail(409, "lock_refused");
+    let state: LockState | undefined;
+    try {
+      state = fold(entries as Entry[], null);
+      if (state.moved !== undefined || state.disabled) fail(409, "lock_refused");
+    } catch (error) {
+      if (error instanceof LockRuleError) fail(409, "lock_refused");
+      throw error;
+    } finally {
+      if (state) releaseLock(state);
+    }
+    this.#withinStationCap(workspace, states!.after, null);
+    // Nothing else runs on this object between the reads above and the writes here (no await between them).
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("INSERT OR IGNORE INTO lock_turned_off (workspace, genesis, seq, entry) SELECT workspace, ?, seq, entry FROM lock_entries WHERE workspace = ?", fromGenesis, workspace);
+      this.#db.run("INSERT OR REPLACE INTO lock_moved_returns (workspace, old_genesis, new_genesis, body, log, at) VALUES (?, ?, ?, ?, ?, ?)", workspace, fromGenesis, newGenesis, bodyText, logText, nowSeconds());
+      this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+      for (const { e, hash } of adding) {
+        this.#db.run("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, e.seq, hash, JSON.stringify(e));
+      }
+      this.#lockFolded.delete(workspace);
+    });
+    this.#host.changed(workspace, false, [], "lock");
+    return { head: this.lockHead(workspace) };
   }
 
   /** Stations and devices can only extend the verified chain or repeat entries already on it. */
   async appendLockInternal(workspace: string, raw: unknown, capStations = false): Promise<LockHead | null> {
+    this.#db.enterprise.checkWorkspaceNoLock(workspace);
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
     if (entries.length === 0 || entries.length > 256 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
     // Nothing else runs on this object between the reads and the writes below (no await between them), so they are
@@ -217,8 +354,8 @@ export class DirectoryLocks {
     }
     const { restart, adding, states } = plan!;
     if (states) {
-      // Replays of an existing moved entry add nothing. Only test clouds can accept a new one.
-      if (this.#db.env.ALLOW_MOVED_FOR_TESTS !== "1" && adding.some(({ e }) => e.kind === "moved")) fail(403, "handover_disabled");
+      // Replays of an existing moved entry add nothing. Production refuses new `moved` entries unconditionally.
+      if (!testMovedPolicy.isAllowed(this.#db.env) && adding.some(({ e }) => e.kind === "moved")) fail(403, "handover_disabled");
       if (capStations) this.#withinStationCap(workspace, states.after, states.before);
       this.#db.ctx.storage.transactionSync(() => {
         if (restart) {
@@ -226,6 +363,7 @@ export class DirectoryLocks {
           const genesisHash = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace)?.hash;
           if (typeof genesisHash === "string") this.#db.run("INSERT OR IGNORE INTO lock_turned_off (workspace, genesis, seq, entry) SELECT workspace, ?, seq, entry FROM lock_entries WHERE workspace = ?", genesisHash, workspace);
           this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+          this.#lockFolded.delete(workspace);
         }
         for (const { e, hash } of adding) {
           this.#db.run("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, e.seq, hash, JSON.stringify(e));
@@ -263,8 +401,12 @@ export class DirectoryLocks {
     sub: string,
     workspace: string,
     entries: unknown,
+    replaceMoved?: unknown,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
+    // An org's workspace trusts the cloud: it takes no lock (directory/orgs.ts; safe mode is the personal workspaces').
+    if (replaceMoved !== undefined) this.#db.enterprise.checkWorkspaceNoLock(workspace);
+    if (replaceMoved !== undefined) return this.#replaceMoved(sub, workspace, entries, replaceMoved);
     try {
       return { head: await this.appendLockInternal(workspace, entries, true) };
     } catch (error) {
@@ -337,7 +479,6 @@ export class DirectoryLocks {
     this.#db.role(sub, workspace, ["owner"]);
     const hex64 = /^[0-9a-f]{64}$/;
     const conflict = () => ({ refused: "lock_exists", status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) });
-    const conditional = genesis !== undefined || head !== undefined;
     if (genesis !== undefined && (typeof genesis !== "string" || !hex64.test(genesis))) return conflict();
     if (head !== undefined && (typeof head !== "string" || !hex64.test(head))) return conflict();
 
@@ -366,34 +507,32 @@ export class DirectoryLocks {
       return allowed;
     };
 
-    // Whether a conditional delete of this head needs verified reset receipts: always for a moved lock, and for a linear
-    // one whenever the caller sent `resets` (a client that has them is held to them).
+    // Whether deleting this head needs verified reset receipts: ALWAYS for a moved lock (even when `genesis` and
+    // `head` are omitted), and for a linear lock whenever the caller sent `resets`.
     const needsReceipts = (entryJson: unknown): boolean => isMovedEntry(entryJson) || resets !== undefined;
 
     // Pre-verify Ed25519 reset receipts outside `transactionSync`.
     let verifiedForGenesis: string | null = null;
     const verifiedStations = new Set<string>();
-    if (conditional) {
-      const preHead = this.#db.one("SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
-      const preGen = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
-      if (preHead !== undefined && preHead !== null && needsReceipts(preHead.entry)) {
-        const curGenesis = typeof preGen?.hash === "string" ? preGen.hash : "";
-        if ((genesis !== undefined && curGenesis !== genesis) || (head !== undefined && preHead.hash !== head)) return conflict();
-        if (!Array.isArray(resets) || resets.length === 0 || resets.length > 64) return conflict();
-        const allowed = allowedResetStations();
-        const parsed: LockResetReceipt[] = [];
-        for (const item of resets) {
-          const r = parseLockResetReceipt(item);
-          if (r === null || r.ws !== workspace || r.genesis !== curGenesis || !allowed.has(r.station)) return conflict();
-          parsed.push(r);
-        }
-        const ok = await Promise.all(
-          parsed.map((r) => verifyKeySignature(r.station, r.sig, lockResetMessage(workspace, r.station, curGenesis, r.at))),
-        );
-        if (ok.includes(false)) return conflict();
-        verifiedForGenesis = curGenesis;
-        for (const r of parsed) verifiedStations.add(r.station);
+    const preHead = this.#db.one("SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
+    const preGen = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
+    if (preHead !== undefined && preHead !== null && needsReceipts(preHead.entry)) {
+      const curGenesis = typeof preGen?.hash === "string" ? preGen.hash : "";
+      if ((genesis !== undefined && curGenesis !== genesis) || (head !== undefined && preHead.hash !== head)) return conflict();
+      if (!Array.isArray(resets) || resets.length === 0 || resets.length > 64) return conflict();
+      const allowed = allowedResetStations();
+      const parsed: LockResetReceipt[] = [];
+      for (const item of resets) {
+        const r = parseLockResetReceipt(item);
+        if (r === null || r.ws !== workspace || r.genesis !== curGenesis || !allowed.has(r.station)) return conflict();
+        parsed.push(r);
       }
+      const ok = await Promise.all(
+        parsed.map((r) => verifyKeySignature(r.station, r.sig, lockResetMessage(workspace, r.station, curGenesis, r.at))),
+      );
+      if (ok.includes(false)) return conflict();
+      verifiedForGenesis = curGenesis;
+      for (const r of parsed) verifiedStations.add(r.station);
     }
 
     let mismatch = false;
@@ -410,7 +549,7 @@ export class DirectoryLocks {
         mismatch = true;
         return;
       }
-      if (conditional && hasLock && needsReceipts(curHead.entry)) {
+      if (hasLock && needsReceipts(curHead.entry)) {
         const curGenesis = typeof curGen?.hash === "string" ? curGen.hash : "";
         const allowedNow = allowedResetStations();
         if (
@@ -423,6 +562,7 @@ export class DirectoryLocks {
         }
       }
       this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+      this.#lockFolded.delete(workspace);
     });
     if (mismatch) return conflict();
     // Tell lock-only: `appendLockInternal` updates no `told` row, so a full view diff sees `lock: null` against a stale
@@ -515,6 +655,23 @@ export class DirectoryLocks {
       workspace, nowSeconds() - 31 * 86400, workspace, manages ? 1 : 0, sub,
     ) as unknown as DeviceView[];
     return { devices };
+  }
+
+  /** Operator read-only view of all devices that asked for credentials in the workspace in the last `days` days (default 31, max 365), plus its current members. */
+  adminDevices(workspace: string, days = 31): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
+    if (!this.#db.one("SELECT id FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
+    const windowDays = Number.isInteger(days) && days >= 1 && days <= 365 ? days : fail(400, "invalid_days");
+    this.flushDevices(true);
+    const devices = this.#db.rows(
+      `SELECT d.sub, COALESCE(u.email, '') AS email, d.device, d.base, d.kind, d.label, d.first_seen, d.last_seen FROM devices d LEFT JOIN users u ON u.sub = d.sub
+        WHERE d.workspace = ? AND d.last_seen >= ? AND d.sub IN (SELECT sub FROM members WHERE workspace = ?) ORDER BY d.sub, d.last_seen DESC`,
+      workspace, nowSeconds() - windowDays * 86400, workspace,
+    ) as unknown as DeviceView[];
+    const members = this.#db.rows(
+      `SELECT m.sub, COALESCE(u.email, '') AS email, m.role FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ? ORDER BY m.sub`,
+      workspace,
+    ) as unknown as { sub: string; email: string; role: Role }[];
+    return { devices, members };
   }
 
   /** A member's new device asks to be confirmed into the lock: its owners and admins, and the member's other devices, are told. */

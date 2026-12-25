@@ -1,0 +1,361 @@
+// What the visible list's prefix (`visible_window`) reads beyond its first `LIMIT`: the tied key it cut through,
+// resumed in station order, how far a prefix thinned by rows it leaves out is read again, and the rows after a prefix
+// already shown, read on by key off the same covering index.
+
+import "sql"
+import "base_codec"
+
+// A full raw prefix can cut through only its oldest time group. Keep all earlier rows and seek
+// just that group in station order, merging the two mine values by ord and id inside SQLite.
+fn resume_tie(db : sql::Sql, q : ChatWindowQuery, stations : Array[String], last : ChatWindowRow, out : Array[ChatWindowRow]) -> sql::SqlResult[Unit] {
+  let at = visible_at + "AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
+  let stmt = (if q.mine { "" } else { at + "0 UNION ALL " }) + at + "1 ORDER BY ord, id LIMIT ?4"
+  let pin = match last.pinned_at { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null }
+  let mut selected = stations
+  let mut pos = 0
+  let mut probed = false
+  while pos < selected.length() {
+    let station = selected[pos]
+    pos += 1
+    let before = out.length()
+    match read_window(db, stmt, [sql::SqlParam::Text(station), pin, sql::SqlParam::Int64(last.last_active), sql::SqlParam::Int(q.limit-out.length())], out) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if out.length() == q.limit { break }
+    // Only after a miss, skip the remaining stations without this key in one round trip.
+    // Each hit supplies at least one row. Never fetch more station names than open slots.
+    if !probed && out.length() == before && selected.length() - pos > 1 {
+      let rest : Array[String] = []
+      for i in pos..<selected.length() { rest.push(selected[i]) }
+      // (wrap single EXISTS in CASE when q.mine is true: SQLite 3.51+ EXISTS-to-JOIN with
+      // ORDER BY k.key LIMIT ?4 jumps top-N IdxLE rejects to inner Next instead of outer VNext,
+      // scanning every matching row of post-LIMIT stations)
+      let hit = "EXISTS (SELECT 1 FROM chat INDEXED BY chat_visible WHERE station = k.value AND archived = 0 " +
+      "AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
+      let mut hits = "SELECT k.value FROM json_each(?1) k WHERE " + (if q.mine { "CASE WHEN " + hit + "1) THEN 1 ELSE 0 END = 1" } else { hit + "0) OR " + hit + "1)" }) + " ORDER BY k.key"
+      let args = [json_array_param(rest), pin, sql::SqlParam::Int64(last.last_active)]
+      let slots = q.limit - out.length()
+      if rest.length() > slots {
+        hits += " LIMIT ?4"
+        args.push(sql::SqlParam::Int(slots))
+      }
+      match rows_typed(db, hits, args, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(kept) => {
+          selected = kept
+          pos = 0
+          probed = true
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// The most rows a visible prefix of `n`'s window reads of the covering index: `n * 8 + 64`, at most 1,536.
+fn window_prefix_hard(n : Int) -> Int {
+  if n * 8 + 64 < 1536 { n * 8 + 64 } else { 1536 }
+}
+
+/// How long a prefix `n`'s window reads first: `n + 1`, and as many more as rows are kept apart (`apart_n`, at most
+/// `2 * n`), which lead the index (pinned and foldered chats) and would leave a prefix of `n + 1` short every time; a
+/// window under 16 rows reads `n + 1` alone, as its rows kept apart cost more than a second read saves.
+fn window_prefix_first_limit(n : Int, apart_n : Int) -> Int {
+  if apart_n <= 0 || n < 16 { return n + 1 }
+  let cap_apart = if apart_n < n * 2 { apart_n } else { n * 2 }
+  let hard = window_prefix_hard(n)
+  if n + 1 + cap_apart < hard { n + 1 + cap_apart } else { hard }
+}
+
+/// How long a prefix to read again of `n`'s window once `found` (at least one, at most `n`) of its first `sampled`
+/// (`n + 1` unless told) rows were these stations' visible ones: the rows read past `n + 1` (those kept apart at its
+/// head) and what the density of the `n + 1` after them says reaches `n + 1` and more, at least `n + 1` past what was
+/// read, at most `window_prefix_hard`.
+fn window_prefix_cap(n : Int, found : Int, sampled : Int = -1) -> Int {
+  if found <= 0 { return 0 }
+  let base = if sampled > 0 { sampled } else { n + 1 }
+  let add = if base > n + 1 { base - (n + 1) } else { 0 }
+  let est = add + ((n + 1) * (n + 1)) / found + 16
+  let min_step = base + n + 1
+  let want = if est > min_step { est } else { min_step }
+  let hard = window_prefix_hard(n)
+  if want < hard { want } else { hard }
+}
+
+// Estimate the raw rows needed from a previous incomplete probe, allowing for keys kept apart.
+fn estimated_prefix(outer : Int, pad : Int, found : Int, sampled : Int, minimum : Int, hard : Int) -> Int {
+  let estimate = pad + (outer * sampled + found - 1) / found + 16
+  let want = if estimate > minimum { estimate } else { minimum }
+  if want < hard { want } else { hard }
+}
+
+fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], stations : Array[String], place : Map[String, Int], density : Option[WindowDensity], apart : Bool, complete : Bool, total : Int, sparse_key : String) -> sql::SqlResult[Array[ChatWindowRow]] {
+  let n = q.limit
+  let outer_want = if n < 16 { n + 1 } else { n + 2 }
+  let apart_n = if apart { q.apart_threads.length() + q.apart_sessions.length() } else { 0 }
+  let apart_pad = if n < 16 { 0 } else if apart_n < n * 2 { apart_n } else { n * 2 }
+  let hard = window_prefix_hard(n)
+  let base = window_prefix_first_limit(n, apart_n)
+  let order_key = in_order(stations)
+  let key = order_key + (if q.mine { "\u{0}1" } else { "\u{0}0" })
+  // A hint changes only how far the index may be read. It never supplies rows or proves completeness.
+  let warm = match density {
+    Some(d) => n >= 16 && d.hint_key == key && d.hint_num > 0 && d.hint_num < d.hint_den
+    None => false
+  }
+  let first_limit = match density {
+    Some(d) if warm => estimated_prefix(outer_want, apart_pad, d.hint_num, d.hint_den, base, hard)
+    _ => base
+  }
+  let args = [sql::SqlParam::Text(order_key), sql::SqlParam::Int64(first_limit.to_int64())]
+  if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
+  let capped = warm || first_limit > outer_want
+  let stmt = if capped {
+    args.push(sql::SqlParam::Int(outer_want))
+    visible_prefix_capped(q.mine, apart)
+  } else { visible_prefix(q.mine, apart) }
+  let rows : Array[ChatWindowRow] = []
+  match read_window(db, stmt, args, rows) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let found = rows.length()
+  let all = !apart && complete && found == total
+  let sampled = if first_limit - apart_pad > n + 1 { first_limit - apart_pad } else { n + 1 }
+  // A full outer LIMIT hides the number of index entries visited. Keep the last measured ratio.
+  let thin = !all && (if warm { found < outer_want && found * 4 < sampled } else { found * 4 < n + 1 })
+  if thin { mark_sparse(density, sparse_key) }
+  let retry = !all && found > 0 && found <= n && !sparse_merges(density, stations.length()) && !(warm && thin)
+  if all || thin || (!warm && found > n) {
+    clear_density_hint(density)
+  } else if retry {
+    match density {
+      Some(d) if found < sampled => { d.hint_key = key; d.hint_num = found; d.hint_den = sampled }
+      _ => clear_density_hint(density)
+    }
+  }
+  if all && found == 0 { return sql::SqlResult::Ok(rows) }
+  if retry && first_limit < hard {
+    let cap = if warm {
+      estimated_prefix(outer_want, apart_pad, found, sampled, first_limit + n + 1, hard)
+    } else { window_prefix_cap(n, found, sampled=first_limit) }
+    args[1] = sql::SqlParam::Int64(cap.to_int64())
+    if !capped { args.push(sql::SqlParam::Int(outer_want)) }
+    rows.clear()
+    match read_window(db, if capped { stmt } else { visible_prefix_capped(q.mine, apart) }, args, rows) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if all || rows.length() > n {
+    // The outer SELECT promises no order. Find the oldest key and count its occurrences.
+    let mut last = rows[0]
+    let mut ties = 1
+    let mut ordered = true
+    for i in 1..<rows.length() {
+      let r = rows[i]
+      let time = window_time(r, last)
+      if time > 0 {
+        last = r
+        ties = 1
+      } else if time == 0 {
+        ties += 1
+      }
+      if ordered && (time < 0 || (time == 0 && window_before(r, rows[i-1], place))) {
+        ordered = false
+      }
+    }
+    // (every row newer than the oldest key read is there: n of them are the window)
+    if all || rows.length() - ties >= n {
+      if !ordered { window_heap_sort(place, rows) }
+      if rows.length() <= n { return sql::SqlResult::Ok(rows) }
+      let cut : Array[ChatWindowRow] = []
+      for i in 0..<n { cut.push(rows[i]) }
+      return sql::SqlResult::Ok(cut)
+    }
+    // (`resume_tie` reads the tied key with nothing kept apart)
+    if !apart {
+      let prior : Array[ChatWindowRow] = []
+      for r in rows {
+        if window_time(r, last) < 0 { prior.push(r) }
+      }
+      if !ordered { window_heap_sort(place, prior) }
+      match resume_tie(db, q, stations, last, prior) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => if prior.length() == n { return sql::SqlResult::Ok(prior) }
+      }
+    }
+  }
+  merge_visible(db, q, counts, stations, place, [])
+}
+
+/// How thinly a list's stations' visible rows lie on the covering index (`chat_recent`, `chat_mine`) among every other
+/// station's and hidden row, as its reads found: once sparse, its next pages merge station by station (`merge_visible`)
+/// and never seek the index first. Held by the list (`ListReads`) for the window it was learned with, and re-probed
+/// periodically after `SPARSE_REPROBE_EVERY` full reads of the same `(stations, mine)` key.
+pub struct WindowDensity {
+  pub mut sparse : Bool
+  mut sparse_key : String
+  mut sparse_uses : Int
+  mut hint_key : String
+  mut hint_num : Int
+  mut hint_den : Int
+}
+
+let SPARSE_REPROBE_EVERY : Int = 16
+
+pub fn WindowDensity::new() -> WindowDensity {
+  WindowDensity::{ sparse: false, sparse_key: "", sparse_uses: 0, hint_key: "", hint_num: 0, hint_den: 0 }
+}
+
+fn window_sparse_key(stations : Array[String], mine : Bool, apart_t : Int, apart_s : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(stations.length().to_string())
+  sb.write_string(";")
+  for st in stations {
+    sb.write_string(st.length().to_string())
+    sb.write_string(":")
+    sb.write_string(st)
+    sb.write_string(";")
+  }
+  sb.write_string(if mine { "1" } else { "0" })
+  sb.write_string(":")
+  sb.write_string(apart_t.to_string())
+  sb.write_string(":")
+  sb.write_string(apart_s.to_string())
+  sb.to_string()
+}
+
+/// Keep a learned `sparse` mark across repeated full reads (`prefix == None`) of the same
+/// `(stations, mine, apart counts)` list, clearing it on key change or every `SPARSE_REPROBE_EVERY` uses.
+pub fn WindowDensity::prepare_full_read(self : WindowDensity, stations : Array[String], mine : Bool, apart_t : Int, apart_s : Int) -> Unit {
+  if !self.sparse { return }
+  let key = window_sparse_key(stations, mine, apart_t, apart_s)
+  if key != self.sparse_key || self.sparse_uses >= SPARSE_REPROBE_EVERY {
+    self.sparse = false
+    self.sparse_key = ""
+    self.sparse_uses = 0
+  } else {
+    self.sparse_uses += 1
+  }
+}
+
+fn clear_density_hint(density : Option[WindowDensity]) -> Unit {
+  match density {
+    Some(d) => { d.hint_key = ""; d.hint_num = 0; d.hint_den = 0 }
+    None => ()
+  }
+}
+
+fn window_sparse(density : Option[WindowDensity]) -> Bool {
+  match density { Some(d) => d.sparse; None => false }
+}
+
+fn mark_sparse(density : Option[WindowDensity], key : String) -> Unit {
+  match density {
+    Some(d) => { d.sparse = true; d.sparse_key = key; d.sparse_uses = 0 }
+    None => ()
+  }
+}
+
+/// How many stations a list found sparse merges station by station rather than read its prefix (again).
+let SPARSE_MERGE_MOST : Int = 16
+
+/// Whether a list of `stations` found sparse (`window_sparse`, as this read or one before found it) merges its window
+/// station by station (`merge_visible`, a seek each), its prefix not read (again): of a few stations, a prefix thinned by
+/// other workspaces' rows, sub-chats or hidden ones reads many more index rows than the window it finds.
+fn sparse_merges(density : Option[WindowDensity], stations : Int) -> Bool {
+  stations <= SPARSE_MERGE_MOST && window_sparse(density)
+}
+
+/// The rows after an unpinned prefix, read on from its tail's time off the covering index as `visible_prefix` reads
+/// its head. One statement walks at most 160 index entries for ordinary growth, 256 for small holes or
+/// 512 with exclusions. The outer limit stops the walk as soon as enough matching rows arrive.
+/// Return None if the read cannot prove the window. Only ordinary growth teaches the list to merge
+/// later pages. The prefix holds every row before its tail; the read takes every row of the tail's time again,
+/// so what it keeps is what comes after the tail in the list's own order (`window_before`). It proves the window when
+/// it holds all the selection's rows (`total`, exact counts), or when it reached past the tail's time and holds `need`
+/// rows newer than the oldest time it read: nothing of an older time can come before them.
+fn visible_after_prefix(
+  db : sql::Sql, q : ChatWindowQuery, place : Map[String, Int], stations : Array[String],
+  prefix : Array[ChatWindowRow], total : Int, apart : Bool, density : Option[WindowDensity], sparse_key : String = "",
+) -> sql::SqlResult[Option[Array[ChatWindowRow]]] {
+  let tail = prefix[prefix.length() - 1]
+  if tail.pinned_at.is_some() { return sql::SqlResult::Ok(None) }
+  let need = q.limit - prefix.length()
+  let mut ties = 0
+  let mut i = prefix.length() - 1
+  while i >= 0 && prefix[i].pinned_at.is_none() && prefix[i].last_active == tail.last_active {
+    ties += 1
+    i -= 1
+  }
+  if ties > 32 { return sql::SqlResult::Ok(None) }
+  let enough = need + ties + 8
+  let hard = if apart {
+    let b = need * 3 + ties + 160
+    if b < 256 { 256 } else if b > 512 { 512 } else { b }
+  } else if need < 8 {
+    let b = need * 3 + ties + 128
+    if b > 256 { 256 } else { b }
+  } else {
+    let b = need * 3 + ties + 16
+    if b > 160 { 160 } else { b }
+  }
+  if enough > hard { return sql::SqlResult::Ok(None) }
+  let at = if apart { "?5" } else { "?3" }
+  // (the inner LIMIT bounds the index walk; the outer one stops it once enough of these stations' rows came)
+  let stmt = "SELECT station, archived, id, pinned_at, last_active, ord FROM (" +
+  "SELECT station, archived, id, pinned_at, last_active, ord, hidden, led" + (if apart { ", thread, session" } else { "" }) +
+  " FROM chat INDEXED BY " +
+  (if q.mine { "chat_mine WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0" } else { "chat_recent WHERE archived = 0" }) +
+  " AND pinned_at IS NULL AND last_active <= " + at + " ORDER BY pinned_at DESC, last_active DESC LIMIT ?2) " +
+  "WHERE coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0" +
+  (if apart { " AND " + visible_apart } else { "" }) + " LIMIT " + (if apart { "?6" } else { "?4" })
+  let args = [sql::SqlParam::Text(in_order(stations)), sql::SqlParam::Int(hard)]
+  if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
+  args.push(sql::SqlParam::Int64(tail.last_active))
+  args.push(sql::SqlParam::Int(enough))
+  let got : Array[ChatWindowRow] = []
+  match read_window(db, stmt, args, got) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let after : Array[ChatWindowRow] = []
+  let mut oldest = tail.last_active
+  let mut oldest_ties = 0
+  for r in got {
+    if !window_before(tail, r, place) { continue }
+    after.push(r)
+    if r.last_active < oldest {
+      oldest = r.last_active
+      oldest_ties = 1
+    } else if r.last_active == oldest {
+      oldest_ties += 1
+    }
+  }
+  if !(total >= 0 && prefix.length() + after.length() == total) && !(oldest < tail.last_active && after.length() - oldest_ties >= need) {
+    // (sparse where the index walk ended before enough rows came; a time tied past them is only merged this once)
+    if !apart && need >= 8 && got.length() < enough {
+      let key = if sparse_key != "" { sparse_key } else { window_sparse_key(q.stations, q.mine, q.apart_threads.length(), q.apart_sessions.length()) }
+      mark_sparse(density, key)
+    }
+    return sql::SqlResult::Ok(None)
+  }
+  window_heap_sort(place, after)
+  let out = prefix.copy()
+  for j in 0..<(if after.length() < need { after.length() } else { need }) { out.push(after[j]) }
+  sql::SqlResult::Ok(Some(out))
+}
+
+pub fn chat_ids_for_apart(db : sql::Sql, added_threads : Array[(String, Int)], added_sessions : Array[(String, String)]) -> sql::SqlResult[Array[(String, String)]] {
+  if added_threads.length() + added_sessions.length() == 0 { return sql::SqlResult::Ok([]) }
+  let threads : Array[base_codec::Json] = []
+  let sessions : Array[base_codec::Json] = []
+  for pair in added_threads { threads.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_int(pair.1)])) }
+  for pair in added_sessions { sessions.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
+  let stmt = "SELECT station,chat.id FROM json_each(?1) k CROSS JOIN chat INDEXED BY chat_thread WHERE archived=0 AND station=json_extract(k.value,'$[0]') AND thread=json_extract(k.value,'$[1]') " +
+  "UNION SELECT station,chat.id FROM json_each(?2) k CROSS JOIN chat INDEXED BY chat_session WHERE archived=0 AND station=json_extract(k.value,'$[0]') AND session=json_extract(k.value,'$[1]')"
+  rows_typed(db, stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(threads))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(sessions)))],
+    fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) })
+}

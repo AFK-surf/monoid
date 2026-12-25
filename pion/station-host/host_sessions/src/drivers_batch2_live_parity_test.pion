@@ -41,7 +41,8 @@ fn db2_find_repo_asset(rel : String) -> Option[String] {
   None
 }
 
-test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/resume on tools fiber, rejects early prompts, reports lacks=tools, and accepts legacy patch" {
+test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/resume on tools fiber, rejects early prompts, reports lacks=tools, and accepts legacy patch" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bridge_rel = match db2_find_repo_asset("station/assets/agents/dsh-bridge.mjs") {
     Some(p) => p
@@ -150,7 +151,8 @@ test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/r
   rl_rm_tree(dir)
 }
 
-test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and followed reattach turn" {
+test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and followed reattach turn" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("dsh-b2-live")
   let log_path = dir + "/dsh-steer.log"
@@ -219,7 +221,8 @@ test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and fol
   rl_rm_tree(dir)
 }
 
-test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and session-id guard" {
+test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and session-id guard" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("cursor-b2-live")
   let log_path = dir + "/cursor-steer.log"
@@ -236,7 +239,7 @@ test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and s
   "      printf '{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\\n'\n" +
   "      ;;\n" +
   "    *'\"op\":\"steer\"'*)\n" +
-  "      printf '{\"ev\":\"end\",\"status\":\"finished\"}\\n'\n" +
+  "      printf '{\"id\":\"steer:2\",\"delivered\":true}\\n{\"ev\":\"end\",\"status\":\"finished\"}\\n'\n" +
   "      exit 0\n" +
   "      ;;\n" +
   "  esac\n" +
@@ -289,7 +292,8 @@ test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and s
   rl_rm_tree(dir)
 }
 
-test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, steer, abort, and resume RuntimeId" {
+test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, steer, abort, and resume RuntimeId" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("pi-b2-live")
   let home = dir + "/home"
@@ -308,10 +312,10 @@ test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, s
   )
   let o = station_drivers::OpenOptions::{ ..o0, instructions: "Pi system rules.", resume: Some("pi-resume-42") }
   let built = match station_drivers::build_pi_launch(o) { Ok(s) => s; Err(e) => panic("build_pi_launch: " + e) }
-  let args_joined = built.args.join(" ")
+  let args_joined = built.args.to_array().join(" ")
   debug_assert(args_joined.contains("--mode") && args_joined.contains("rpc"), "pi argv has --mode rpc")
   debug_assert(args_joined.contains("--session") && args_joined.contains("pi-resume-42"), "pi argv has resume session")
-  debug_assert(station_drivers::env_get(built.env, "PI_CODING_AGENT_DIR").is_some(), "pi env sets PI_CODING_AGENT_DIR")
+  debug_assert(built.env_var("PI_CODING_AGENT_DIR").is_some(), "pi env sets PI_CODING_AGENT_DIR")
 
   // 2. Live subprocess `pi_exchange`: per-delta assertions + inbox steer + resume RuntimeId.
   let log_path = dir + "/pi-steer.log"
@@ -382,7 +386,8 @@ test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, s
   rl_rm_tree(dir)
 }
 
-test "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume" {
+test "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("copilot-b2-live")
   let home = dir + "/home"
@@ -402,7 +407,7 @@ test "parity(copilot): credential isolation, tool restrictions, and live cursor_
   )
   let ob = station_drivers::OpenOptions::{ ..ob0, sdk_dir: Some(dir), resume: Some("cop-res-1") }
   let spec_b = match station_drivers::build_copilot_launch(ob) { Ok(s) => s; Err(e) => panic("borrowed copilot launch: " + e) }
-  debug_assert(station_drivers::env_get(spec_b.env, "GITHUB_TOKEN").is_none(), "borrowed copilot leaks no GITHUB_TOKEN")
+  debug_assert(spec_b.env_var("GITHUB_TOKEN").is_none(), "borrowed copilot leaks no GITHUB_TOKEN")
   debug_assert(spec_b.setup_json.unwrap_or("").contains("cop-res-1"), "copilot setup_json carries resume id")
 
   // Local profile without token is refused.
@@ -429,7 +434,7 @@ test "parity(copilot): credential isolation, tool restrictions, and live cursor_
   "  case \"$line\" in\n" +
   "    *'\"op\":\"open\"'*) printf '{\"id\":\"open\",\"session\":\"cop-res-1\"}\\n' ;;\n" +
   "    *'\"op\":\"prompt\"'*) printf '{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"thinking\"}]}}\\n' ;;\n" +
-  "    *'\"op\":\"steer\"'*) printf '{\"ev\":\"end\",\"status\":\"finished\"}\\n'; exit 0 ;;\n" +
+  "    *'\"op\":\"steer\"'*) printf '{\"id\":\"steer:2\",\"delivered\":true}\\n{\"ev\":\"end\",\"status\":\"finished\"}\\n'; exit 0 ;;\n" +
   "  esac\n" +
   "done\n"
   let stop1 = host_runtime::CancelToken::new()

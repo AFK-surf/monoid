@@ -9,6 +9,12 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
+fn question_rejected(rep : host_http::Reply) -> Bool {
+  if rep.status != 200 { return false }
+  let (text, failed) = rig_mcp_text_and_err(rep.body)
+  failed && text == "that question is no longer pending"
+}
+
 // 1. state-question-reader.test.ts:200,284,491:
 // Concurrent stateQuestion readers sharing handover preparation when one cancels,
 // external busy writer backoff + recheck, and stale-turn post/state race protection.
@@ -21,15 +27,15 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       rig_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','sq-old',1)", []).is_ok(), "sq thread")
       rig_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'worker','ember',1)", []).is_ok(), "join")
       rig_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','agent','worker','May I proceed?',1)", []).is_ok(), "q msg")
-      let _ = db.exec("BEGIN")
-      for n in 2..<160 {
-        rig_assert(
-          db.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1,'edit',1,'agent','worker','May I proceed (v)?',?1)", [base_codec::json_int(n)]).is_ok(),
-          "seed edit",
-        )
-      }
-      let _ = db.exec("COMMIT")
-      let _ = host_sessions::read_indexes(db)
+      rig_assert(
+        db.exec(
+          "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 159) " +
+          "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) " +
+          "SELECT 1, n, 'edit', 1, 'agent', 'worker', 'May I proceed (v)?', n FROM seq;",
+        ).is_ok(),
+        "seed edits",
+      )
+      rig_assert(host_sessions::read_indexes(db).is_ok(), "install state question indexes")
       let _ = db.run("DELETE FROM card_post_scopes WHERE thread=1", [])
       // `wave3_fresh_db` runs `init_schema` on an empty store, which eagerly creates `entries_edits`.
       // Drop edit indexes so `state_question` actually hits `LEGACY_EDITS_PENDING` and waits on the
@@ -113,7 +119,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         ("need", base_codec::json_str("permission")),
         ("about", base_codec::json_str(q_ts)),
       ]))
-      rig_assert(rej_rep.body.contains("isError") || rej_rep.status != 200, "answered question must be rejected: " + rej_rep.body)
+      rig_assert(question_rejected(rej_rep), "answered question must be rejected: " + rej_rep.body)
 
       // End turn 1 and start turn 2; stale turn 1 chat_state must NOT declare turn 2!
       let _ = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("done 1"))]))
@@ -129,7 +135,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         ("need", base_codec::json_str("stale declaration")),
         ("about", base_codec::json_str(q_ts)),
       ]))
-      rig_assert(stale_rep.body.contains("isError") || stale_rep.status != 200, "stale about question refused on turn 2: " + stale_rep.body)
+      rig_assert(question_rejected(stale_rep), "stale about question refused on turn 2: " + stale_rep.body)
       let db2 = rig.db()
       let decl2 = match db2.first("SELECT declared FROM turns WHERE id=?1", [base_codec::json_str(t2.turn)]) {
         Ok(Some(r)) => match sql_db::row_val(r, "declared") { Null => "NULL"; Str(v) => v; _ => "OTHER" }
@@ -333,7 +339,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
     // - card + about -> refused before platform (0 HTTP calls)
     // - invalid about -> refused off-actor before platform (0 HTTP calls)
     // - dropped entries_edits -> off-actor LegacyEditsCoordinator prepares while actor serves concurrent request
-    // - in-flight chat.postMessage turn-end race + stale PostProgress(turn_id) cannot clear turn 2's progress_post/nudge
+    // - in-flight chat.postMessage turn-end race + its stale progress word cannot clear turn 2's progress_post/nudge
     {
       let listener = tcp_listen(w, "127.0.0.1", 0)
       rig_assert(listener >= 0, "tcp_listen fake slack sq")
@@ -345,29 +351,29 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       let post_started : Channel[Bool] = Channel::new(2)
       let post_release : Channel[Bool] = Channel::new(2)
       let update_calls = AtomicInt::new(0)
-      let routes = host_http::Routes::new()
-      routes.add("POST", "/chat.postMessage", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-        host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
-          let n = post_calls.fetch_add(1) + 1
-          if pause_next.load() == 1 {
-            let _ = post_started.send(true)
-            let _ = post_release.recv_timeout(5000L)
-          }
-          host_http::Reply::{ status: 200, body: "{\"ok\":true,\"ts\":\"1700." + (100 + n).to_string() + "\"}" }
-        })
-      }))
-      routes.add("POST", "/chat.update", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-        host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
-          let _ = update_calls.fetch_add(1)
-          host_http::Reply::{ status: 200, body: "{\"ok\":true,\"ts\":\"1700.2\"}" }
-        })
-      }))
       let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
       let pub_box = match pub_res { Ok(b) => b; Err(e) => panic(e) }
       let http_ready : Channel[Bool] = Channel::new(1)
       let http_stop = host_runtime::CancelToken::new()
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+        let routes = host_http::Routes::new()
+        routes.add("POST", "/chat.postMessage", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+          host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
+            let n = post_calls.fetch_add(1) + 1
+            if pause_next.load() == 1 {
+              let _ = post_started.send(true)
+              rig_assert(post_release.recv_timeout(5000L) is Ok(Some(true)), "release late chat_post")
+            }
+            host_http::Reply::{ status: 200, body: "{\"ok\":true,\"ts\":\"1700." + (100 + n).to_string() + "\"}" }
+          })
+        }))
+        routes.add("POST", "/chat.update", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+          host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
+            let _ = update_calls.fetch_add(1)
+            host_http::Reply::{ status: 200, body: "{\"ok\":true,\"ts\":\"1700.2\"}" }
+          })
+        }))
+        let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, routes)
       })
       rig_assert(http_ready.recv_timeout(5000L) is Ok(Some(true)), "fake slack ready")
 
@@ -452,7 +458,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         t1.mark_read()
       }
 
-      // (d4) in-flight chat.postMessage turn-end race + stale PostProgress(turn_id) cannot clear turn 2's progress_post!
+      // (d4) in-flight chat.postMessage turn-end race + its stale progress word cannot clear turn 2's progress_post!
       pause_next.store(1)
       let late_rep_ch : Channel[host_http::Reply] = Channel::new(1)
       let late_body = base_codec::json_stringify(base_codec::json_obj([
@@ -490,13 +496,13 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       let _ = rig.mcp_ok(t2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("t2 early"))]))
       let _ = rig.mcp_ok(t2.credential, "chat_post", base_codec::json_obj([("to", base_codec::json_str(rig.thread_addr(tid))), ("text", base_codec::json_str("still working in t2"))]))
 
-      // Now release turn 1's stale chat.postMessage (which also sends PostProgress(key, t1.turn, false))!
+      // Now release turn 1's stale chat.postMessage !
       pause_next.store(0)
       let _ = post_release.send(true)
       let late_rep = match late_rep_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("timeout waiting for late chat_post") }
       rig_assert(late_rep.body.contains("turn ended before its state was recorded"), "stale external post reports turn ended: " + late_rep.body)
 
-      // Complete turn 2 without re-declaring state -> because t1's stale PostProgress did NOT clear t2.progress_post,
+      // Complete turn 2 without re-declaring state -> because t1's stale word did NOT clear t2.progress_post,
       // actor MUST spawn a nudge turn!
       t2.complete()
       let t_nudge = rig.wait_turn()
@@ -522,7 +528,7 @@ fn suite_wave3_review_pending_card_reader(w : World) -> Unit {
     let (key, tid) = rig.open_chat(runtime="claude", title="rev-card")
     let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
     let db = rig.db()
-    let _ = host_sessions::read_indexes(db)
+    rig_assert(host_sessions::read_indexes(db).is_ok(), "install state question indexes")
     rig_assert(
       db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(?1,1,'message','9000.0001','agent',?2,'original request',?3,1700000001)", [base_codec::json_str(tid), base_codec::json_str(key), base_codec::json_str(card_json)]).is_ok(),
       "insert card msg",
@@ -575,8 +581,8 @@ fn suite_wave3_cold_hub(w : World) -> Unit {
     let cadence = host_upkeep::ArchiveCadence::new(1700000000000L)
     let mut archived_calls = 0
     let owner = host_upkeep::SessionMaintenance::{
-      with_idle: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { archived_calls += 1; f()?; Ok(true) },
+      with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { archived_calls += 1; f()?; Ok(true) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let packed1 = match cadence.pack_unfinished_archived(w, stop, db, dir, -1L, owner) {
@@ -655,8 +661,8 @@ fn suite_wave3_cold_hub(w : World) -> Unit {
     )
     let swept : Array[String] = []
     let idle_owner = host_upkeep::SessionMaintenance::{
-      with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { swept.push(k); f()?; Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { swept.push(k); f()?; Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let state_lock = Mutex::new(0)
@@ -805,25 +811,25 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
     rig_assert(listener >= 0, "tcp_listen loopback slack file server")
     let port = tcp_local_port(w, listener)
     let downloads : Mutex[Array[String]] = Mutex::new([])
-    let routes = host_http::Routes::new()
-    routes.add("GET", "/F1", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
-        let cur = downloads.lock(); cur.push("F1"); downloads.unlock()
-        host_http::Reply::{ status: 200, body: "content-F1" }
-      })
-    }))
-    routes.add("GET", "/F2", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
-        let cur = downloads.lock(); cur.push("F2"); downloads.unlock()
-        host_http::Reply::{ status: 200, body: "content-F2" }
-      })
-    }))
     let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
     let pub_box = match pub_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
     let http_ready : Channel[Bool] = Channel::new(1)
     let http_stop = host_runtime::CancelToken::new()
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+      let routes = host_http::Routes::new()
+      routes.add("GET", "/F1", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
+          downloads.with_lock(fn(cur) { cur.push("F1") })
+          host_http::Reply::{ status: 200, body: "content-F1" }
+        })
+      }))
+      routes.add("GET", "/F2", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
+          downloads.with_lock(fn(cur) { cur.push("F2") })
+          host_http::Reply::{ status: 200, body: "content-F2" }
+        })
+      }))
+      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, routes)
     })
     rig_assert(match http_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "loopback slack server ready")
     let base_url = "http://127.0.0.1:" + port.to_string()
@@ -930,9 +936,7 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
     // Bounded wait while both ConnectFetchJob workers park on the real restore barrier (no production test hooks).
     sleep_ms(w, 80)
     rig_assert(rig.try_wait_turn(timeout_ms=0L).is_none(), "no agent turn opens before cold restore finishes")
-    let dl_early = downloads.lock()
-    let early_cnt = dl_early.length()
-    downloads.unlock()
+    let early_cnt = downloads.with_lock(fn(dl_early) { dl_early.length() })
     rig_assert(early_cnt == 0, "early downloads must be 0 while cold restore is in flight, got " + early_cnt.to_string())
     rig_assert(fetch1_done.recv_timeout(0L) is Err(_) && fetch2_done.recv_timeout(0L) is Err(_), "both fetches blocked on restore barrier")
 
@@ -945,10 +949,7 @@ fn suite_wave3_manual_archive_mention(w : World) -> Unit {
     rig_assert(fr1.status == 200 && fr1.body.contains("Fetched files:"), "C1 fetch ok: " + fr1.body)
     rig_assert(fr2.status == 200 && fr2.body.contains("Fetched files:"), "C2 fetch ok: " + fr2.body)
 
-    let dl_after = downloads.lock()
-    let got_dls : Array[String] = []
-    for d in dl_after { got_dls.push(d) }
-    downloads.unlock()
+    let got_dls = downloads.with_lock(fn(dl_after) { dl_after.to_imm() }).to_array()
     got_dls.sort()
     rig_assert(got_dls == ["F1", "F2"], "both F1 and F2 downloaded after restore")
     let cold_back = match station_sys::read_file_strict(team_ws + "/cold-check.txt") { Ok(b) => b.to_string(); Err(_) => panic("missing cold-check.txt") }

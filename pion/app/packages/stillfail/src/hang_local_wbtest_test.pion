@@ -1,8 +1,8 @@
 import "codec"
 import "collections"
+import "core"
 import "dmath"
 import "hostapi"
-import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -222,10 +222,8 @@ test "a workspace's size is said in bands alone, at their bounds" {
 }
 
 ///|
-test "active_core_kind resolves static entrypoints and dual-core fallback, and hang_summary keeps >60s cumulative decode" {
+test "active_core_kind resolves static entrypoints, and hang_summary keeps >60s cumulative decode" {
   let prev_kind = core_kind_ref.v
-  let prev_host = signals::untracked(fn() { sfbase::core_mode_host.get() })
-  sfbase::core_mode_host.set(Option::None)
   set_core_kind("")
   if active_core_kind() != "" {
     panic("unknown core_kind must stay empty")
@@ -234,24 +232,14 @@ test "active_core_kind resolves static entrypoints and dual-core fallback, and h
   if active_core_kind() != "pion" {
     panic("static pion core_kind failed")
   }
+  // An unknown label is never emitted as it is.
+  set_core_kind("dual")
+  if active_core_kind() != "" {
+    panic("unknown core_kind must be omitted")
+  }
   set_core_kind("ts")
   if active_core_kind() != "ts" {
     panic("static ts core_kind failed")
-  }
-  // Dual build without core_mode_host must not emit literal "dual".
-  set_core_kind("dual")
-  if active_core_kind() != "" {
-    panic("unresolved dual core_kind must be omitted")
-  }
-  // Dual build with core_mode_host: bit 2 set => pion, cleared (fallback to Hermes) => ts.
-  let dual_bits = signals::ref_new(3)
-  sfbase::core_mode_host.set(Some(sfbase::CoreModeHost::{ status: fn() { dual_bits.v }, set: fn(_) { true } }))
-  if active_core_kind() != "pion" {
-    panic("dual active pion must report pion")
-  }
-  dual_bits.v = 9
-  if active_core_kind() != "ts" {
-    panic("dual fallback to Hermes must report ts")
   }
 
   let summary = ui::HangSummary::{
@@ -283,6 +271,18 @@ test "active_core_kind resolves static entrypoints and dual-core fallback, and h
     panic("expected cumulative core_decode_ms=66000.26 preserved")
   }
 
+  // What reading the core's bus frames took said beside it, apart.
+  guard hang_summary_metric_params(summary, 32.5, decode_ms=Some(0.0), bus_decode_ms=Some(62.244)) is codec::Json::Object(top_bus) else {
+    panic("expected object")
+  }
+  guard collections::ordered_map_get_mapkey(top_bus, "attrs") is Some(codec::Json::Object(attrs_bus)) else {
+    panic("expected attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs_bus, "core_bus_decode_ms") == Some(codec::Json::Number(62.24, Option::None))) ||
+  !(collections::ordered_map_get_mapkey(attrs_bus, "core_decode_ms") == Some(codec::Json::Number(0.0, Option::None))) {
+    panic("expected core_bus_decode_ms=62.24 beside core_decode_ms=0")
+  }
+
   // Omitted when absent (never faked as 0).
   guard hang_summary_metric_params(summary, 10.0) is codec::Json::Object(top_none) else {
     panic("expected object")
@@ -290,13 +290,36 @@ test "active_core_kind resolves static entrypoints and dual-core fallback, and h
   guard collections::ordered_map_get_mapkey(top_none, "attrs") is Some(codec::Json::Object(attrs_none)) else {
     panic("expected attrs")
   }
-  if collections::ordered_map_get_mapkey(attrs_none, "core_decode_ms") is Some(_) {
-    panic("core_decode_ms must be omitted when absent")
+  if collections::ordered_map_get_mapkey(attrs_none, "core_decode_ms") is Some(_) || collections::ordered_map_get_mapkey(attrs_none, "core_bus_decode_ms") is Some(_) {
+    panic("core_decode_ms and core_bus_decode_ms must be omitted when absent")
   }
 
   // Restore globals.
   core_kind_ref.v = prev_kind
-  sfbase::core_mode_host.set(prev_host)
+}
+
+///|
+test "severe hang reports mark hidden stalls and have no peak limit" {
+  for counted in [true, false] {
+    for ms in [1999.0, 2000.0, 34009.0, 60000.0, 60001.0] {
+      let h = local_hang(.Stall, ms, ms)
+      for allowed in [true, false] {
+        let context = "counted=\{counted} stall_ms=\{ms} allowed=\{allowed}"
+        if raises_hang_peak(ms, counted, 0.0) != (counted && ms <= 60000.0) {
+          panic("wrong peak decision: " + context)
+        }
+        let report = hang_error_message(h, counted, fn() { allowed })
+        if allowed && ms >= 2000.0 {
+          guard report is Some(message) else { panic("missing report: " + context) }
+          let base = "page=Chat stall_ms=\{ms.to_int()} passes=0 cause=stall"
+          let expected = if counted { base } else { base + " hidden=1" }
+          if message != expected { panic("wrong report: " + context + " got " + message) }
+        } else if report is Some(_) {
+          panic("unexpected report: " + context)
+        }
+      }
+    }
+  }
 }
 
 ///|
@@ -430,6 +453,9 @@ fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Do
     true_gpu_ms: -1.0,
     timed_true_gpu_ms: -1.0,
     timed_true_gpu_frames: -1,
+    surface_part: hostapi::SurfacePart::unknown(),
+    jank_causes: hostapi::JankCauses::unsaid(),
+    rate_diag: hostapi::RateDiag::unknown(),
   }
 }
 
@@ -505,6 +531,79 @@ fn attr_is(attrs : collections::OrderedMap[String, codec::Json], k : String, wan
   match collections::ordered_map_get_mapkey(attrs, k) {
     Some(codec::Json::Number(v, _)) if v == want => ()
     other => panic("unexpected attr \{k}: \{other is Some(_)}")
+  }
+}
+
+///|
+test "hang_summary_moved_laid_dominant_params reports each nonzero count under its own name" {
+  let names = ["mlo8_dom_tree", "mlo8_dom_glyph", "mlo8_dom_paint", "mlo8_dom_msgs", "mlo8_dom_other"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_dominant_params(all, (1, 2, 3, 4, 5))
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_dominant_params(some, (0, 0, 3, 0, 0))
+  attr_is(some, "mlo8_dom_paint", 3.0)
+  if some.length() != 1 {
+    panic("zero dominant-work counts must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in names {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang_summary_moved_laid_cpu_params reports nonzero cpu counts and omits zeros" {
+  let both : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_cpu_params(both, (2, 5))
+  attr_is(both, "mlo8_cpu_over_8", 2.0)
+  attr_is(both, "mlo8_cpu_measured", 5.0)
+  if both.length() != 2 {
+    panic("expected exactly two cpu attrs")
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_cpu_params(some, (0, 3))
+  attr_is(some, "mlo8_cpu_measured", 3.0)
+  if some.length() != 1 {
+    panic("zero mlo8_cpu_over_8 must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in ["mlo8_cpu_over_8", "mlo8_cpu_measured"] {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang summary reports only positive full redraw counts under their own names" {
+  let names = ["dmg_whole_first", "dmg_whole_frame", "dmg_whole_known", "dmg_whole_diff", "dmg_whole_list", "dmg_whole_rebind", "dmg_whole_light", "dmg_whole_capture"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_whole_params(all, (1, 2, 3, 4, 5, 6, 7, 8))
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let zero : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_whole_params(zero, (0, 0, 0, 0, 0, 0, 0, 0))
+  if zero.length() != 0 {
+    panic("an all-zero summary must omit every full redraw count")
+  }
+  let initial = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  attr_is(initial, "dmg_whole_first", 1.0)
+  for i in 1..<names.length() {
+    if collections::ordered_map_get_mapkey(initial, names[i]) is Some(_) {
+      panic(names[i] + " must be omitted after the first presentation")
+    }
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_whole_params(some, (0, 0, 0, 0, 5, 0, 0, 0))
+  attr_is(some, "dmg_whole_list", 5.0)
+  if some.length() != 1 {
+    panic("zero full redraw counts must be omitted")
   }
 }
 
@@ -642,9 +741,18 @@ test "hang_summary_metric_params says Apple's presenting stages and the system, 
     panic("low_power 2: true")
   }
   let none = attrs_of(hang_summary_metric_params(s, 10.0))
-  for k in ["os_major", "low_power"] {
+  for k in ["os_major", "low_power", "thermal_status"] {
     if collections::ordered_map_get_mapkey(none, k) is Some(_) {
       panic(k + " not said: left out")
+    }
+  }
+  // the thermal state on Android's scale, 1 more than it said (0 not said, left out; past shutdown not one it says)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=1)), "thermal_status", 0.0)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=4)), "thermal_status", 3.0)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=7)), "thermal_status", 6.0)
+  for t in [0, -1, 8] {
+    if collections::ordered_map_get_mapkey(attrs_of(hang_summary_metric_params(s, 10.0, thermal=t)), "thermal_status") is Some(_) {
+      panic("thermal_status not said: left out")
     }
   }
 
@@ -671,16 +779,14 @@ test "hang_summary_metric_params says Apple's presenting stages and the system, 
 }
 
 ///|
-test "hang_summary_metric_params says Android's window as it did before Apple's stages, to the byte, but for its worst frame's glyph time" {
-  // (what main said of this window before the stages were added: Android fills no stage, and its host says no system;
-  // since: the worst frame's glyph time, `worst_glyph_ms`, its CPU time unknown here and left out, and no GPU stage
-  // timed by this window's host, so none of them)
+test "hang_summary_metric_params preserves Android's exact attributes including the first full redraw" {
+  // Android reports no Apple stages. The first presentation redraws the whole window.
   let s = sealed_summary(3, 41.256, [
     present_sample_of(2, 3, 12.345, 25.004),
     present_sample_of(1, 1, 30.0, 8.0),
   ])
   let j = codec::Json::Object(attrs_of(hang_summary_metric_params(s, 10.0, decode_ms=Some(3.456), wire=(37, 41_250, 12, 9_004), scale=(20, 230)))).stringify()
-  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0}"
+  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"dmg_whole_first\":1,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0,\"worst_blocks_made\":1,\"worst_glyphs_drawn\":5,\"worst_build_ms\":0,\"worst_layout_ms\":0,\"worst_fx_ms\":0,\"atlas_resets\":1}"
   if j != before {
     panic("Android's attributes changed: " + j)
   }
@@ -801,11 +907,733 @@ test "hang_summary_metric_params says the worst frame's CPU time, its longest pa
 }
 
 ///|
+test "worst frame stages round independently and omit outliers" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_stages_params(attrs, ui::WorstFrameStages::{ build_ms: 1.234, layout_ms: 2.346, fx_ms: 3.456 })
+  attr_is(attrs, "worst_build_ms", 1.23)
+  attr_is(attrs, "worst_layout_ms", 2.35)
+  attr_is(attrs, "worst_fx_ms", 3.46)
+  for bad in [-1.0, 0.0 / 0.0, 1.0 / 0.0, hang_outlier_ms + 1.0] {
+    let omitted : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    hang_summary_worst_stages_params(omitted, ui::WorstFrameStages::{ build_ms: bad, layout_ms: bad, fx_ms: bad })
+    hang_summary_worst_run_delay_params(omitted, bad)
+    if omitted.length() != 0 {
+      panic("invalid stage time or run delay")
+    }
+  }
+  let edge : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_stages_params(edge, ui::WorstFrameStages::{ build_ms: -1.0, layout_ms: hang_outlier_ms + 1.0, fx_ms: 0.0 })
+  attr_is(edge, "worst_fx_ms", 0.0)
+  if edge.length() != 1 {
+    panic("invalid stage times must be omitted")
+  }
+}
+
+///|
+test "worst frame run delay includes zero and reports the change in the host counter" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_run_delay_params(attrs, 0.0)
+  attr_is(attrs, "worst_run_delay_ms", 0.0)
+  let summaries : Array[ui::HangSummary] = []
+  let previous = signals::ref_new(fn() -> Double { -1.0 })
+  let waited = signals::ref_new(10.0)
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) { b.words(view::Live::By(fn() { "tick" })) |> ignore }) |> ignore
+    },
+    begun=fn() {
+      let h = hostapi::host()
+      previous.v = h.thread_run_delay_ms
+      h.thread_run_delay_ms = fn() {
+        waited.v = waited.v + 4.567
+        waited.v
+      }
+      ui::hang_summary_told(Some(fn(s) { summaries.push(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  let h = hostapi::host()
+  h.thread_run_delay_ms = previous.v
+  ui::hang_summary_told(Option::None)
+  t.dispose()
+  if summaries.length() != 1 {
+    panic("expected one summary")
+  }
+  let reported = attrs_of(hang_summary_metric_params(summaries[0], 10.0))
+  attr_is(reported, "worst_run_delay_ms", 4.57)
+}
+
+///|
+test "worst frame minor faults includes zero, reports 4-slot deltas, and omits 3-slot mocks" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_minor_faults_params(attrs, 0)
+  attr_is(attrs, "worst_minor_faults", 0.0)
+  hang_summary_worst_minor_faults_params(attrs, -1)
+  if attrs.length() != 1 { panic("negative minor faults must be omitted") }
+  for mode in 0..<2 {
+    let summaries : Array[ui::HangSummary] = []
+    let prev_ru = signals::ref_new(fn(_ : FixedArray[Double]) -> Bool { false })
+    let call_n = signals::ref_new(0)
+    let t = ui::Tester::tree(
+      fn(root) {
+        root.box(fn(b) { b.words(view::Live::By(fn() { "tick" })) |> ignore }) |> ignore
+      },
+      begun=fn() {
+        let h = hostapi::host()
+        prev_ru.v = h.thread_rusage
+        h.thread_rusage = fn(out) {
+          let n = call_n.v
+          call_n.v = n + 1
+          let is_before = n % 2 == 0
+          out[0] = if is_before { 1.0 } else { 3.0 }
+          out[1] = 0.0
+          out[2] = 0.0
+          if mode == 0 && out.length() >= 4 {
+            out[3] = if is_before { 200.0 } else { 213.0 }
+          }
+          true
+        }
+        ui::hang_summary_told(Some(fn(s) { summaries.push(s) }))
+      },
+    )
+    t.frame(ms=16.0)
+    t.app_state(false, false)
+    let h = hostapi::host()
+    h.thread_rusage = prev_ru.v
+    ui::hang_summary_told(Option::None)
+    t.dispose()
+    if summaries.length() != 1 { panic("expected one summary for mode \{mode}") }
+    let reported = attrs_of(hang_summary_metric_params(summaries[0], 10.0))
+    attr_is(reported, "worst_vol_switches", 2.0)
+    if mode == 0 {
+      attr_is(reported, "worst_minor_faults", 13.0)
+    } else if collections::ordered_map_contains_mapkey(reported, "worst_minor_faults") {
+      panic("3-slot mock must omit worst_minor_faults")
+    }
+  }
+}
+
+///|
+test "hang summary rounds memory and omits missing or invalid readings" {
+  let s = sealed_summary(0, 0.0, [])
+  for bad in [-1.0, 0.0, 0.0 / 0.0, 1.0 / 0.0, 1048577.0] {
+    let attrs = attrs_of(hang_summary_metric_params(s, 10.0, mem_mb=bad))
+    if collections::ordered_map_get_mapkey(attrs, "mem_mb") is Some(_) {
+      panic("invalid memory reading")
+    }
+  }
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, mem_mb=123.456)), "mem_mb", 123.46)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, mem_mb=1048576.0)), "mem_mb", 1048576.0)
+}
+
+///|
+test "hang_summary_metric_params says what the worst frame's glyphs came of, and the atlas's and scale's resets only where some" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_glyphs_params(attrs, ui::WorstFrameGlyphs::{ blocks_made: 14, glyphs_drawn: 230 })
+  attr_is(attrs, "worst_blocks_made", 14.0)
+  attr_is(attrs, "worst_glyphs_drawn", 230.0)
+  // (a frame that made no block and drew no glyph: both 0s said, as invar's own summary says them)
+  let zero : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_glyphs_params(zero, ui::WorstFrameGlyphs::{ blocks_made: 0, glyphs_drawn: 0 })
+  attr_is(zero, "worst_blocks_made", 0.0)
+  attr_is(zero, "worst_glyphs_drawn", 0.0)
+  // (a count not said, negative: left out)
+  let unsaid : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_glyphs_params(unsaid, ui::WorstFrameGlyphs::{ blocks_made: -1, glyphs_drawn: -1 })
+  for k in ["worst_blocks_made", "worst_glyphs_drawn"] {
+    if collections::ordered_map_get_mapkey(unsaid, k) is Some(_) {
+      panic(k + " not said: left out")
+    }
+  }
+  // the atlas started over twice and the scale changed once: both said
+  let resets : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_glyph_resets_params(resets, (2, 1))
+  attr_is(resets, "atlas_resets", 2.0)
+  attr_is(resets, "scale_changes", 1.0)
+  // none (or invar's (0, 0) for a summary not one of the recent kept): left out, so a quiet window costs no bytes
+  let quiet : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_glyph_resets_params(quiet, (0, 0))
+  if quiet.length() != 0 {
+    panic("no reset: none said")
+  }
+  // one without the other
+  let atlas : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_glyph_resets_params(atlas, (3, 0))
+  attr_is(atlas, "atlas_resets", 3.0)
+  if collections::ordered_map_get_mapkey(atlas, "scale_changes") is Some(_) {
+    panic("scale_changes 0: left out")
+  }
+  // a real invar window's summary: its worst frame's block and glyphs, the one time its glyph atlas started over,
+  // and no scale change
+  let s = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(sattrs, "worst_blocks_made", 1.0)
+  attr_is(sattrs, "worst_glyphs_drawn", 5.0)
+  match s.worst_frame_stages() {
+    Some(ws) => {
+      attr_is(sattrs, "worst_build_ms", bar_round2(ws.build_ms))
+      attr_is(sattrs, "worst_layout_ms", bar_round2(ws.layout_ms))
+      attr_is(sattrs, "worst_fx_ms", bar_round2(ws.fx_ms))
+    }
+    Option::None => panic("missing worst frame stages")
+  }
+  attr_is(sattrs, "atlas_resets", 1.0)
+  if collections::ordered_map_get_mapkey(sattrs, "scale_changes") is Some(_) {
+    panic("scale_changes 0: left out")
+  }
+}
+
+///|
+test "hang_summary_metric_params says why the glyph atlas started over and the frames held down for heat, only where some" {
+  // every reason and some throttled frames: each said
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_atlas_reasons_params(all, (1, 2, 3, 4))
+  hang_summary_thermal_throttled_params(all, 37)
+  attr_is(all, "atlas_resets_face", 1.0)
+  attr_is(all, "atlas_resets_host", 2.0)
+  attr_is(all, "atlas_resets_short", 3.0)
+  attr_is(all, "atlas_resets_key_wrap", 4.0)
+  attr_is(all, "thermal_throttled_frames", 37.0)
+  // none: left out, so a quiet window costs no bytes
+  let quiet : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_atlas_reasons_params(quiet, (0, 0, 0, 0))
+  hang_summary_thermal_throttled_params(quiet, 0)
+  if quiet.length() != 0 {
+    panic("no reason and no throttled frame: none said")
+  }
+  // one reason alone: the others left out
+  let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_atlas_reasons_params(one, (0, 0, 0, 2))
+  attr_is(one, "atlas_resets_key_wrap", 2.0)
+  for k in ["atlas_resets_face", "atlas_resets_host", "atlas_resets_short", "thermal_throttled_frames"] {
+    if collections::ordered_map_get_mapkey(one, k) is Some(_) {
+      panic(k + " 0: left out")
+    }
+  }
+  // a real invar window's summary that was never held down for heat: no throttled frames said
+  let s = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  if collections::ordered_map_get_mapkey(sattrs, "thermal_throttled_frames") is Some(_) {
+    panic("thermal_throttled_frames 0: left out")
+  }
+}
+
+///|
+test "hang summary includes only nonzero thermal causes and clears them after a hot window" {
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_thermal_throttled_causes_params(all, (1, 2, 3, 4))
+  attr_is(all, "thermal_throttled_status", 1.0)
+  attr_is(all, "thermal_throttled_headroom", 2.0)
+  attr_is(all, "thermal_throttled_step_down", 3.0)
+  attr_is(all, "thermal_throttled_renderer", 4.0)
+  let sparse : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_thermal_throttled_causes_params(sparse, (0, 0, 0, 0))
+  if sparse.length() != 0 {
+    panic("a cool window has no thermal causes")
+  }
+  hang_summary_thermal_throttled_causes_params(sparse, (0, 2, 0, 0))
+  attr_is(sparse, "thermal_throttled_headroom", 2.0)
+  if sparse.length() != 1 {
+    panic("only headroom should be present")
+  }
+  let tick = signals::signal(0)
+  let summaries : Array[ui::HangSummary] = []
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) { b.words(view::Live::By(fn() { "tick \{tick.get()}" })) |> ignore }) |> ignore
+    },
+    begun=fn() {
+      ui::journal_shows("Chat")
+      ui::hang_summary_told(Some(fn(s) { summaries.push(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  t.set_thermal_throttled(true)
+  t.set_thermal_cause(5)
+  for i in 1..<3 {
+    tick.set(i)
+    t.frame(ms=16.0)
+  }
+  t.set_thermal_cause(10)
+  tick.set(3)
+  t.frame(ms=16.0)
+  t.set_thermal_throttled(false)
+  t.set_thermal_cause(0)
+  tick.set(4)
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  t.app_state(true, true)
+  tick.set(5)
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  t.dispose()
+  if summaries.length() != 2 {
+    panic("expected two windows")
+  }
+  let hot = attrs_of(hang_summary_metric_params(summaries[0], 10.0))
+  attr_is(hot, "thermal_throttled_frames", 3.0)
+  attr_is(hot, "thermal_throttled_status", 2.0)
+  attr_is(hot, "thermal_throttled_headroom", 1.0)
+  attr_is(hot, "thermal_throttled_step_down", 2.0)
+  attr_is(hot, "thermal_throttled_renderer", 1.0)
+  let cool = attrs_of(hang_summary_metric_params(summaries[1], 10.0))
+  for k in ["thermal_throttled_frames", "thermal_throttled_status", "thermal_throttled_headroom", "thermal_throttled_step_down", "thermal_throttled_renderer"] {
+    if collections::ordered_map_get_mapkey(cool, k) is Some(_) {
+      panic(k + " leaked into the next window")
+    }
+  }
+}
+
+///|
+test "rate diagnostics keep the system default and omit unknown readings" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_rate_diag_params(attrs, hostapi::RateDiag::unknown())
+  if attrs.length() != 0 {
+    panic("unknown rate diagnostics")
+  }
+  let r : hostapi::RateDiag = {
+    ..hostapi::RateDiag::unknown(),
+    active_hz_60: 1,
+    active_vote_top: 2,
+    active_settling: 3,
+    settling_redraws: 4,
+    thermal_flags: 5,
+    peak_rate_setting: 0.0,
+    display_mode_hz: 120.0,
+    display_mode_changes: 6,
+    surface_rate_hz: 0.0,
+    surface_rate_calls: 7,
+  }
+  hang_summary_rate_diag_params(attrs, {
+    ..r,
+    thermal_flags: -1,
+    peak_rate_setting: -1.0,
+    display_mode_hz: -1.0,
+    display_mode_changes: -1,
+    surface_rate_hz: -1.0,
+    surface_rate_calls: -1,
+  })
+  if attrs.length() != 4 {
+    panic("unknown flags and peak rate must be absent")
+  }
+  attr_is(attrs, "active_hz_60", 1.0)
+  attr_is(attrs, "active_vote_top", 2.0)
+  attr_is(attrs, "active_settling", 3.0)
+  attr_is(attrs, "settling_redraws", 4.0)
+  let known : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_rate_diag_params(known, r)
+  if known.length() != 10 {
+    panic("expected ten rate diagnostics")
+  }
+  attr_is(known, "active_hz_60", 1.0)
+  attr_is(known, "active_vote_top", 2.0)
+  attr_is(known, "active_settling", 3.0)
+  attr_is(known, "settling_redraws", 4.0)
+  attr_is(known, "thermal_flags", 5.0)
+  attr_is(known, "peak_rate_setting", 0.0)
+  attr_is(known, "display_mode_hz", 120.0)
+  attr_is(known, "display_mode_changes", 6.0)
+  attr_is(known, "surface_rate_hz", 0.0)
+  attr_is(known, "surface_rate_calls", 7.0)
+  for bad in [-1.0, 0.0, 0.0 / 0.0, 1.0 / 0.0, hang_outlier_ms + 1.0] {
+    let filtered : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    hang_summary_rate_diag_params(filtered, {
+      ..r,
+      active_hz_90: 0,
+      active_hz_mid: 0,
+      active_period_min_ms: bad,
+      active_period_max_ms: bad,
+      active_mode_mismatch: 0,
+    })
+    attr_is(filtered, "active_hz_90", 0.0)
+    attr_is(filtered, "active_hz_mid", 0.0)
+    attr_is(filtered, "active_mode_mismatch", 0.0)
+    if filtered.length() != 13 {
+      panic("invalid periods must be omitted")
+    }
+  }
+}
+
+///|
+test "hang summary sums rate counts, combines flags and keeps the last known peak" {
+  let s = sealed_summary(0, 0.0, [
+    {
+      ..present_sample_of(1, 2, 12.0, 16.7),
+      rate_diag: {
+        ..hostapi::RateDiag::unknown(),
+        active_hz_60: 1,
+        active_vote_top: 2,
+        active_settling: 3,
+        settling_redraws: 4,
+        thermal_flags: 5,
+        peak_rate_setting: 120.0,
+        display_mode_hz: 60.0,
+        display_mode_changes: 2,
+        surface_rate_hz: 120.0,
+        surface_rate_calls: 3,
+        active_hz_90: 2,
+        active_hz_mid: 3,
+        active_period_min_ms: 8.334,
+        active_period_max_ms: 11.111,
+        active_mode_mismatch: 4,
+      },
+    },
+    {
+      ..present_sample_of(0, 0, 9.0, 8.4),
+      rate_diag: {
+        ..hostapi::RateDiag::unknown(),
+        active_hz_60: 2,
+        active_vote_top: 3,
+        active_settling: 4,
+        settling_redraws: 5,
+        thermal_flags: 3,
+        peak_rate_setting: 89.976,
+        display_mode_hz: 119.996,
+        display_mode_changes: 4,
+        surface_rate_hz: 0.0,
+        surface_rate_calls: 5,
+        active_hz_90: 5,
+        active_hz_mid: 6,
+        active_period_min_ms: 10.0,
+        active_period_max_ms: 16.667,
+        active_mode_mismatch: 7,
+      },
+    },
+  ])
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(attrs, "active_hz_60", 3.0)
+  attr_is(attrs, "active_vote_top", 5.0)
+  attr_is(attrs, "active_settling", 7.0)
+  attr_is(attrs, "settling_redraws", 9.0)
+  attr_is(attrs, "thermal_flags", 7.0)
+  attr_is(attrs, "peak_rate_setting", 89.98)
+  attr_is(attrs, "display_mode_hz", 120.0)
+  attr_is(attrs, "display_mode_changes", 6.0)
+  attr_is(attrs, "surface_rate_hz", 0.0)
+  attr_is(attrs, "surface_rate_calls", 8.0)
+  attr_is(attrs, "active_hz_90", 7.0)
+  attr_is(attrs, "active_hz_mid", 9.0)
+  attr_is(attrs, "active_period_min_ms", 8.33)
+  attr_is(attrs, "active_period_max_ms", 16.67)
+  attr_is(attrs, "active_mode_mismatch", 11.0)
+}
+
+///|
+test "hang_summary_metric_params says how the frames went at drawing a part of the surface alone, only where the host said it" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(attrs, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 10,
+    misses: 1,
+    last_reason: 9,
+    last_sub: 0xc0000000L,
+    last_age: 2,
+    last_shown: 2,
+  })
+  attr_is(attrs, "sp_hits", 10.0)
+  attr_is(attrs, "sp_misses", 1.0)
+  attr_is(attrs, "sp_last_reason", 9.0)
+  // (a uint32 whole, above Int's range: said as it is)
+  attr_is(attrs, "sp_last_sub", 3221225472.0)
+  attr_is(attrs, "sp_last_age", 2.0)
+  attr_is(attrs, "sp_last_shown", 2.0)
+  // a buffer's age not asked (-1): left out, the rest said; a hit's reason 0 said
+  let aged : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(aged, { ..hostapi::SurfacePart::unknown(), hits: 4, misses: 0, last_reason: 0, last_sub: 0L, last_age: -1, last_shown: 1 })
+  attr_is(aged, "sp_misses", 0.0)
+  attr_is(aged, "sp_last_reason", 0.0)
+  attr_is(aged, "sp_last_sub", 0.0)
+  if collections::ordered_map_get_mapkey(aged, "sp_last_age") is Some(_) {
+    panic("sp_last_age not asked: left out")
+  }
+  // a host that never says it (every host but Android's): none of them
+  let none : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(none, hostapi::SurfacePart::unknown())
+  if none.length() != 0 {
+    panic("surface part unknown: none said")
+  }
+  // end to end through a real invar window: the hits and misses summed over its samples, the last frame's the later's
+  let s = sealed_summary(0, 0.0, [
+    { ..present_sample_of(1, 2, 12.0, 16.7), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 10, misses: 1, last_reason: 0, last_sub: 3L, last_age: 2, last_shown: 2 } },
+    { ..present_sample_of(0, 0, 9.0, 8.4), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 5, misses: 2, last_reason: 9, last_sub: 0xc0000000L, last_age: -1, last_shown: 1 } },
+  ])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(sattrs, "sp_hits", 15.0)
+  attr_is(sattrs, "sp_misses", 3.0)
+  attr_is(sattrs, "sp_last_reason", 9.0)
+  attr_is(sattrs, "sp_last_sub", 3221225472.0)
+  attr_is(sattrs, "sp_last_shown", 1.0)
+  if collections::ordered_map_get_mapkey(sattrs, "sp_last_age") is Some(_) {
+    panic("the later frame's age not asked: left out")
+  }
+  // and a window whose host said none of it: none of them
+  let n = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
+  let nattrs = attrs_of(hang_summary_metric_params(n, 10.0))
+  for k in ["sp_hits", "sp_misses", "sp_last_reason", "sp_last_sub", "sp_last_age", "sp_last_shown"] {
+    if collections::ordered_map_get_mapkey(nattrs, k) is Some(_) {
+      panic(k + " with no surface part said: left out")
+    }
+  }
+}
+
+///|
+test "hang_summary_surface_part_params says the misses by reason, only the reasons that missed" {
+  let all_names = [
+    "sp_miss_precond", "sp_miss_bad_rect", "sp_miss_inst_kind", "sp_miss_cur_area", "sp_miss_glass_plan",
+    "sp_miss_run_key", "sp_miss_age_fail", "sp_miss_age_range", "sp_miss_hist_invalid", "sp_miss_union_area",
+  ]
+  // every reason missed once or more: each said under its own name, in miss_by_reason's order
+  let every : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(every, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 3,
+    misses: 55,
+    last_reason: 10,
+    last_sub: 0L,
+    last_age: 2,
+    last_shown: 1,
+    miss_precond: 1,
+    miss_bad_rect: 2,
+    miss_inst_kind: 3,
+    miss_cur_area: 4,
+    miss_glass_plan: 5,
+    miss_run_key: 6,
+    miss_age_fail: 7,
+    miss_age_range: 8,
+    miss_hist_invalid: 9,
+    miss_union_area: 10,
+  })
+  for i in 0..<all_names.length() {
+    attr_is(every, all_names[i], (i + 1).to_double())
+  }
+  // some reasons missed, others 0 or not said (-1): only those that missed said
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(some, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 7,
+    misses: 3,
+    last_reason: 8,
+    last_sub: 0L,
+    last_age: 2,
+    last_shown: 1,
+    miss_precond: 1,
+    miss_bad_rect: 0,
+    miss_age_range: 2,
+    miss_union_area: 0,
+  })
+  attr_is(some, "sp_miss_precond", 1.0)
+  attr_is(some, "sp_miss_age_range", 2.0)
+  for k in all_names {
+    if k != "sp_miss_precond" && k != "sp_miss_age_range" && collections::ordered_map_get_mapkey(some, k) is Some(_) {
+      panic(k + " 0 or not said: left out")
+    }
+  }
+  attr_is(some, "sp_hits", 7.0)
+  // hits alone, every reason 0: no sp_miss_* at all
+  let hits : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(hits, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 9,
+    misses: 0,
+    last_reason: 0,
+    last_sub: 0L,
+    last_age: 1,
+    last_shown: 1,
+    miss_precond: 0,
+    miss_bad_rect: 0,
+    miss_inst_kind: 0,
+    miss_cur_area: 0,
+    miss_glass_plan: 0,
+    miss_run_key: 0,
+    miss_age_fail: 0,
+    miss_age_range: 0,
+    miss_hist_invalid: 0,
+    miss_union_area: 0,
+  })
+  for k in all_names {
+    if collections::ordered_map_get_mapkey(hits, k) is Some(_) {
+      panic(k + " with hits alone: left out")
+    }
+  }
+  // a host that says no surface part (!known), even with reasons set: none of it said
+  let unknown : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(unknown, { ..hostapi::SurfacePart::unknown(), miss_precond: 4, miss_union_area: 2 })
+  if unknown.length() != 0 {
+    panic("surface part unknown: no sp_miss_* said")
+  }
+  // end to end through a real invar window: the reasons summed over its samples
+  let s = sealed_summary(0, 0.0, [
+    { ..present_sample_of(1, 2, 12.0, 16.7), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 10, misses: 1, last_reason: 1, last_sub: 0L, last_age: 2, last_shown: 2, miss_precond: 1, miss_age_range: 0 } },
+    { ..present_sample_of(0, 0, 9.0, 8.4), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 5, misses: 2, last_reason: 8, last_sub: 0L, last_age: 3, last_shown: 1, miss_precond: 0, miss_age_range: 2 } },
+  ])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(sattrs, "sp_miss_precond", 1.0)
+  attr_is(sattrs, "sp_miss_age_range", 2.0)
+  if collections::ordered_map_get_mapkey(sattrs, "sp_miss_bad_rect") is Some(_) {
+    panic("sp_miss_bad_rect not said: left out")
+  }
+}
+
+///|
+test "surface diagnostics keep the two area counts together and omit empty buckets" {
+  let every : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let part : hostapi::SurfacePart = {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 0,
+    pre_dirty_told: 1,
+    pre_dirty_whole: 2,
+    pre_dirty_n: 3,
+    pre_shift_warm: 4,
+    pre_canvas_ok: 5,
+    pre_pictures: 6,
+    pre_cut_on: 7,
+    pre_over_other: 8,
+    pre_settling: 9,
+    pre_oom: 10,
+    pre_glass_fail: 11,
+    pre_views: 12,
+    pre_size: 13,
+    pre_vhp: 14,
+    pre_stretched: 15,
+    pre_no_age: 16,
+    pre_parts_whole: 17,
+    cur_area_shift: 18,
+    cur_area_non_shift: 19,
+    cur_area_le_45: 20,
+    cur_area_45_70: 21,
+    cur_area_70_90: 22,
+    cur_area_gt_90: 23,
+    ab_mask: 24,
+  }
+  hang_summary_surface_part_params(every, part)
+  let keys = [
+    "sp_pre_dirty_told", "sp_pre_dirty_whole", "sp_pre_dirty_n", "sp_pre_shift_warm", "sp_pre_canvas_ok",
+    "sp_pre_pictures", "sp_pre_cut_on", "sp_pre_over_other", "sp_pre_settling", "sp_pre_oom",
+    "sp_pre_glass_fail", "sp_pre_views", "sp_pre_size", "sp_pre_vhp", "sp_pre_stretched",
+    "sp_pre_no_age", "sp_pre_parts_whole", "sp_cur_area_shift", "sp_cur_area_non_shift", "sp_cur_area_le_45",
+    "sp_cur_area_45_70", "sp_cur_area_70_90", "sp_cur_area_gt_90", "sp_ab_mask",
+  ]
+  for i in 0..<keys.length() {
+    attr_is(every, keys[i], (i + 1).to_double())
+  }
+  let unknown : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(unknown, { ..part, hits: -1 })
+  if unknown.length() != 0 {
+    panic("unknown surface reported diagnostics")
+  }
+  let sparse : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(sparse, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 1,
+    pre_dirty_whole: 0,
+    pre_settling: 2,
+    cur_area_shift: 0,
+    cur_area_non_shift: 1,
+    cur_area_le_45: 0,
+    cur_area_gt_90: 1,
+    ab_mask: 0,
+  })
+  attr_is(sparse, "sp_pre_settling", 2.0)
+  attr_is(sparse, "sp_cur_area_shift", 0.0)
+  attr_is(sparse, "sp_cur_area_non_shift", 1.0)
+  attr_is(sparse, "sp_cur_area_gt_90", 1.0)
+  attr_is(sparse, "sp_ab_mask", 0.0)
+  if sparse.length() != 6 {
+    panic("expected only hits and five diagnostics")
+  }
+  for count in [0, -1] {
+    let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    hang_summary_surface_part_params(empty, { ..hostapi::SurfacePart::unknown(), hits: 0, cur_area_shift: count, cur_area_non_shift: count, cur_area_gt_90: 1 })
+    attr_is(empty, "sp_hits", 0.0)
+    if empty.length() != 1 {
+      panic("no area split or mask")
+    }
+  }
+}
+
+///|
+test "hang_summary_surface_part_params says the redraws over an offscreen layer where the host does, a zero too" {
+  let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(said, { ..hostapi::SurfacePart::unknown(), hits: 5, miss_layer_written: 0, hits_with_layer: 4 })
+  attr_is(said, "sp_miss_layer_written", 0.0)
+  attr_is(said, "sp_hits_with_layer", 4.0)
+  let older : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(older, { ..hostapi::SurfacePart::unknown(), hits: 5 })
+  for k in ["sp_miss_layer_written", "sp_hits_with_layer"] {
+    if collections::ordered_map_get_mapkey(older, k) is Some(_) {
+      panic(k + " from a host that does not say it")
+    }
+  }
+}
+
+///|
+test "a summary says each cause of its jank by its own name, summed over its samples, and none where the host does not" {
+  let keys = [
+    "aj_never_shown", "aj_rate_change", "aj_cpu_late", "aj_gpu_late", "aj_skipped_beat", "aj_system_late",
+    "aj_unknown", "aj_host_drawn", "aj_draw_blocked",
+  ]
+  let causes = hostapi::JankCauses::{
+    never_shown: 1,
+    rate_change: 2,
+    cpu_late: 3,
+    gpu_late: 4,
+    skipped_beat: 5,
+    system_late: 6,
+    unknown: 7,
+    host_drawn: 8,
+    draw_blocked: 9,
+  }
+  let sample = present_sample_of(3, 2, 12.0, 16.7)
+  // (each cause a count of its own, so one sent under another's name shows)
+  let twice = attrs_of(
+    hang_summary_metric_params(sealed_summary(0, 0.0, [{ ..sample, jank_causes: causes }, { ..sample, jank_causes: causes }]), 10.0),
+  )
+  for i in 0..<keys.length() {
+    attr_is(twice, keys[i], 2.0 * (i + 1).to_double())
+  }
+  // (a cause no frame had is left out, the others said)
+  let one = attrs_of(
+    hang_summary_metric_params(sealed_summary(0, 0.0, [{ ..sample, jank_causes: { ..causes, cpu_late: 0, unknown: 0 } }]), 10.0),
+  )
+  attr_is(one, "aj_draw_blocked", 9.0)
+  for k in ["aj_cpu_late", "aj_unknown"] {
+    if collections::ordered_map_get_mapkey(one, k) is Some(_) {
+      panic(k + " at none: left out")
+    }
+  }
+  let unsaid = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, [sample]), 10.0))
+  for k in keys {
+    if collections::ordered_map_get_mapkey(unsaid, k) is Some(_) {
+      panic(k + " with no cause said: left out")
+    }
+  }
+}
+
+///|
+test "sealed_summary sums surface counts and keeps the latest known mask" {
+  let sample = present_sample_of(1, 2, 12.0, 16.7)
+  let first : hostapi::SurfacePart = { ..hostapi::SurfacePart::unknown(), hits: 1, pre_dirty_whole: 2, cur_area_shift: 1, cur_area_non_shift: 0, cur_area_le_45: 1, ab_mask: 3 }
+  let s = sealed_summary(0, 0.0, [
+    { ..sample, surface_part: first },
+    { ..sample, surface_part: { ..first, pre_dirty_whole: 3, cur_area_non_shift: 2, ab_mask: 5 } },
+    { ..sample, surface_part: { ..hostapi::SurfacePart::unknown(), hits: 1, ab_mask: -1 } },
+  ])
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(attrs, "sp_pre_dirty_whole", 5.0)
+  attr_is(attrs, "sp_cur_area_shift", 2.0)
+  attr_is(attrs, "sp_cur_area_non_shift", 2.0)
+  attr_is(attrs, "sp_cur_area_le_45", 2.0)
+  attr_is(attrs, "sp_ab_mask", 5.0)
+}
+
+///|
 test "hang_summary_metric_params says what the core's messages were as a finger dragged, only where there was one" {
   let s = sealed_summary(3, 41.256, [present_sample_of(2, 3, 12.345, 25.004)])
-  let attrs = attrs_of(hang_summary_metric_params(s, 10.0, wire=(80, 1_060_000, 80, 1_010_000), moved_top="chat:3/586k,chats:70/39k,a:chat.read:1/900B", moved_max=600_000))
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0, wire=(80, 1_060_000, 80, 1_010_000), moved_top="chat/v:3/586k,chats/d:70/39k,a:chat.read:1/900B", moved_max=600_000))
   match collections::ordered_map_get_mapkey(attrs, "moved_core_top") {
-    Some(codec::Json::String(t)) if t == "chat:3/586k,chats:70/39k,a:chat.read:1/900B" => ()
+    Some(codec::Json::String(t)) if t == "chat/v:3/586k,chats/d:70/39k,a:chat.read:1/900B" => ()
     _ => panic("moved_core_top")
   }
   attr_is(attrs, "moved_core_max_bytes", 600_000.0)
@@ -871,4 +1699,123 @@ test "an even fifth of the windows a finger moved in is sent marked sampled, qui
     guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else { panic("expected attrs") }
     if collections::ordered_map_get_mapkey(attrs, "sampled") is Some(_) { panic("sampled said where false") }
   }
+}
+
+///|
+test "a summary's window says what the bus's reads grew by in it, never the running total" {
+  let start = signals::ref_new(0.0)
+  if hang_window_ms(10.5, start) != 10.5 || start.v != 10.5 { panic("first window") }
+  if hang_window_ms(10.5, start) != 0.0 { panic("nothing read: none") }
+  if hang_window_ms(73.25, start) != 62.75 || start.v != 73.25 { panic("second window: its own alone") }
+  // (the total gone back, a core started anew: none, the window from there)
+  if hang_window_ms(2.0, start) != 0.0 || start.v != 2.0 { panic("gone back") }
+  // (the bus's reads of a window read by the summary as core::bus_decode_fg_ms_total grows)
+  let bus_start = signals::ref_new(core::bus_decode_fg_ms_total())
+  if hang_window_ms(core::bus_decode_fg_ms_total(), bus_start) != 0.0 { panic("bus window with no read") }
+}
+
+///|
+test "hang summary keeps the slow drag effects together and omits missing counters and outliers" {
+  let s = sealed_summary(0, 0.0, [])
+  let all_keys = [
+    "drag_fx_ms", "drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf", "drag_fx_minf", "drag_fx_kind", "drag_fx_subs",
+    "drag_fx_items", "drag_fx_topic", "drag_fx_wd_ms", "drag_fx_wb_ms", "drag_fx_ed_ms", "drag_fx_eb_ms",
+    "drag_fx_af_ms", "drag_fx_ts_ms", "drag_fx_max_ms", "drag_fx_wn", "drag_fx_wcn", "drag_fx_en", "drag_fx_an",
+    "drag_fx_ts_n", "drag_fx_max_kind",
+  ]
+  let new_keys = [
+    "drag_fx_wd_ms", "drag_fx_wb_ms", "drag_fx_ed_ms", "drag_fx_eb_ms", "drag_fx_af_ms", "drag_fx_ts_ms",
+    "drag_fx_max_ms", "drag_fx_wn", "drag_fx_wcn", "drag_fx_en", "drag_fx_an", "drag_fx_ts_n", "drag_fx_max_kind",
+  ]
+  let w = core::DragFxWorst::{
+    wall_ms: 8.256, cpu_ms: 4.124, vcsw: 0, icsw: 2, majf: 3, minf: 7, kind: "cap", subs: 4, items: 5, topic: "chats",
+    wd_ms: 1.236, wb_ms: 2.344, ed_ms: 0.125, eb_ms: 3.456, af_ms: 0.504, ts_ms: 2.505, max_ms: 3.456,
+    wn: 2, wcn: 1, en: 3, an: 4, ts_n: 5, max_kind: "effect_body",
+  }
+  let attrs = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(w)))
+  attr_is(attrs, "drag_fx_ms", 8.26)
+  attr_is(attrs, "drag_fx_cpu_ms", 4.12)
+  attr_is(attrs, "drag_fx_vcsw", 0.0)
+  attr_is(attrs, "drag_fx_icsw", 2.0)
+  attr_is(attrs, "drag_fx_majf", 3.0)
+  attr_is(attrs, "drag_fx_minf", 7.0)
+  attr_is(attrs, "drag_fx_subs", 4.0)
+  attr_is(attrs, "drag_fx_items", 5.0)
+  attr_is(attrs, "drag_fx_wd_ms", 1.24)
+  attr_is(attrs, "drag_fx_wb_ms", 2.34)
+  attr_is(attrs, "drag_fx_ed_ms", 0.13)
+  attr_is(attrs, "drag_fx_eb_ms", 3.46)
+  attr_is(attrs, "drag_fx_af_ms", 0.5)
+  attr_is(attrs, "drag_fx_ts_ms", 2.51)
+  attr_is(attrs, "drag_fx_max_ms", 3.46)
+  attr_is(attrs, "drag_fx_wn", 2.0)
+  attr_is(attrs, "drag_fx_wcn", 1.0)
+  attr_is(attrs, "drag_fx_en", 3.0)
+  attr_is(attrs, "drag_fx_an", 4.0)
+  attr_is(attrs, "drag_fx_ts_n", 5.0)
+  guard collections::ordered_map_get_mapkey(attrs, "drag_fx_kind") is Some(codec::Json::String("cap")) else { panic("missing kind") }
+  guard collections::ordered_map_get_mapkey(attrs, "drag_fx_topic") is Some(codec::Json::String("chats")) else { panic("missing topic") }
+  guard collections::ordered_map_get_mapkey(attrs, "drag_fx_max_kind") is Some(codec::Json::String("effect_body")) else { panic("missing max_kind") }
+  for valid_kind in ["watch_dirty", "watch_body", "effect_dirty", "effect_body", "after"] {
+    let ok = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(core::DragFxWorst::{ ..w, max_kind: valid_kind })))
+    guard collections::ordered_map_get_mapkey(ok, "drag_fx_max_kind") is Some(codec::Json::String(got)) && got == valid_kind else {
+      panic("rejected valid max_kind " + valid_kind)
+    }
+  }
+  let missing = core::DragFxWorst::{
+    ..w, wall_ms: 4.0, cpu_ms: -1.0, vcsw: -1, icsw: -1, majf: -1, minf: -1,
+    wd_ms: 0.0, wb_ms: -0.5, ed_ms: 0.004, eb_ms: hang_outlier_ms + 1.0,
+    af_ms: 0.0, ts_ms: -1.0, max_ms: 0.004,
+    wn: 0, wcn: -1, en: 0, an: -2, ts_n: 0, max_kind: "none",
+  }
+  let partial = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(missing)))
+  attr_is(partial, "drag_fx_ms", 4.0)
+  for k in ["drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf", "drag_fx_minf"] {
+    if collections::ordered_map_contains_mapkey(partial, k) { panic(k) }
+  }
+  let zero_minf = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(core::DragFxWorst::{ ..missing, minf: 0 })))
+  attr_is(zero_minf, "drag_fx_minf", 0.0)
+  for k in new_keys {
+    if collections::ordered_map_contains_mapkey(partial, k) { panic("expected omitted " + k) }
+  }
+  for bad_kind in ["none", "", "arbitrary"] {
+    let bad = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(core::DragFxWorst::{ ..w, max_kind: bad_kind })))
+    if collections::ordered_map_contains_mapkey(bad, "drag_fx_max_kind") { panic("allowed bad max_kind " + bad_kind) }
+  }
+  for ms in [3.99, hang_outlier_ms + 1.0] {
+    let skipped = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(core::DragFxWorst::{ ..w, wall_ms: ms })))
+    for k in all_keys {
+      if collections::ordered_map_contains_mapkey(skipped, k) { panic(k) }
+    }
+  }
+}
+
+///|
+test "an unsent hang summary drains the slow drag effects too" {
+  let quiet = sealed_summary(0, 0.0, [])
+  if hang_summary_should_send(quiet) { panic("expected quiet window") }
+  core::serve(fn(_) { }) |> ignore
+  core::set_drag_flush_scheduler(Some(fn(_, _) { }))
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", Option::None)
+  let sub = core::subscribe("chats")
+  let update = "{\"id\":\{sub.id},\"value\":{},\"conn\":7,\"authGen\":2}"
+  core::receive(update, Option::None)
+  let clock = signals::ref_new(0.0)
+  for sent in [true, false] {
+    core::set_wire_moving()
+    core::receive(update, Option::None)
+    if !core::has_drag_deferred() { panic("nothing deferred") }
+    hostapi::work_noted_by(Some((fn() { clock.v = clock.v + 5.0; clock.v }, fn(_, _) { })))
+    core::flush_drag_deferred()
+    hostapi::work_noted_by(Option::None)
+    if sent {
+      guard core::take_drag_fx_worst() is Some(_) else { panic("no baseline effects") }
+    } else {
+      report_hang_summary(quiet)
+      if core::take_drag_fx_worst() is Some(_) { panic("effects crossed windows") }
+    }
+  }
+  core::clear_wire_moving()
+  core::set_drag_flush_scheduler(Option::None)
+  core::serve_end()
 }

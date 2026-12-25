@@ -1,0 +1,1108 @@
+import "codec"
+import "collections"
+import "signals"
+
+test "Route::Skydive round-trips via route_of and is made_once" {
+  reset()
+  match route_of("skydive") {
+    Some(.Skydive) => ()
+    _ => panic("route_of(\"skydive\") did not return Some(.Skydive)")
+  }
+  if !made_once(.Skydive) {
+    panic("Route::Skydive must be made_once")
+  }
+}
+
+test "skydive defaults to unrestricted_control off and blocks enabling without confirmation" {
+  reset()
+  let def = skydive_default_state()
+  if def.unrestricted_control {
+    panic("unrestricted_control must default to false")
+  }
+  let calls : signals::Ref[Array[Bool]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    set_unrestricted: fn(next) { calls.v.push(next) },
+  })
+  // Dismissed confirmation dialog: must stay off and never invoke set_unrestricted(true).
+  skydive_request_unrestricted(true, fn(_approve) { })
+  if skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control enabled without confirmation")
+  }
+  if !calls.v.is_empty() {
+    panic("set_unrestricted must not be called before confirmation")
+  }
+  // Explicitly approved confirmation dialog: enables unrestricted_control.
+  skydive_request_unrestricted(true, fn(approve) { approve() })
+  if !skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control did not enable after approval")
+  }
+  if calls.v != [true] {
+    panic("expected set_unrestricted(true) after approval")
+  }
+  // Turning off applies immediately without prompting.
+  let prompted = signals::ref_new(false)
+  skydive_request_unrestricted(false, fn(_approve) { prompted.v = true })
+  if prompted.v {
+    panic("disabling unrestricted_control must not prompt")
+  }
+  if skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control did not turn off")
+  }
+  if calls.v != [true, false] {
+    panic("expected set_unrestricted(false) when turning off")
+  }
+  reset()
+}
+
+test "skydive_capsule_window_spec sets non-activating panel and platform capture exclusions" {
+  let mac_spec = skydive_capsule_window_spec(0)
+  if !skydive_is_capsule_window(mac_spec) {
+    panic("macOS capsule spec must match skydive_is_capsule_window")
+  }
+  if skydive_is_capsule_window("{\"role\":\"other\"}") {
+    panic("unrelated window spec must not match skydive_is_capsule_window")
+  }
+  match codec::parse_json(mac_spec) {
+    Ok(v) => {
+      if !flag(Some(v), "panel") || !flag(Some(v), "borderless") || !flag(Some(v), "clear") || !flag(Some(v), "noActivate") {
+        panic("macOS capsule spec missing non-activating panel flags")
+      }
+      if flag(Some(v), "ignoresMouseEvents") {
+        panic("macOS capsule spec must set ignoresMouseEvents=false for hit-rect pass-through")
+      }
+      if mac_spec.contains("\"cornerRadius\"") || mac_spec.contains("\"atCursor\"") {
+        panic("macOS capsule spec must omit cornerRadius and atCursor")
+      }
+      if mac_spec.contains("\"x\"") || mac_spec.contains("\"y\"") {
+        panic("default zero-work capsule spec must omit x/y")
+      }
+      if !flag(Some(v), "excludeFromOwnCapture") {
+        panic("macOS capsule spec must set excludeFromOwnCapture")
+      }
+      if text(Some(v), "title") != "QCC" {
+        panic("capsule spec title must be QCC")
+      }
+      if text(Some(v), "level") != "status" {
+        panic("macOS capsule spec must use status window level")
+      }
+      if number(Some(v), "w") != 480.0 || number(Some(v), "h") != 440.0 {
+        panic("macOS capsule spec must use full skydive_quick_cua_size (480x440)")
+      }
+    }
+    Err(_) => panic("macOS capsule spec must be valid JSON")
+  }
+  let positioned = skydive_capsule_window_spec(0, work=(100.0, 25.0, 1440.0, 875.0))
+  match codec::parse_json(positioned) {
+    Ok(v) => {
+      if number(Some(v), "x") != 580.0 || number(Some(v), "y") != 456.0 || number(Some(v), "w") != 480.0 || number(Some(v), "h") != 440.0 {
+        panic("positioned capsule spec mismatch against skydive_quick_cua_frame(work, 440)")
+      }
+    }
+    Err(_) => panic("positioned capsule spec must be valid JSON")
+  }
+  let win_spec = skydive_capsule_window_spec(3)
+  match codec::parse_json(win_spec) {
+    Ok(v) => {
+      if !flag(Some(v), "excludeFromCapture") {
+        panic("Windows capsule spec must set excludeFromCapture")
+      }
+    }
+    Err(_) => panic("Windows capsule spec must be valid JSON")
+  }
+  let linux_spec = skydive_capsule_window_spec(5)
+  match codec::parse_json(linux_spec) {
+    Ok(v) => {
+      if flag(Some(v), "excludeFromOwnCapture") || flag(Some(v), "excludeFromCapture") {
+        panic("non-target platform spec should omit capture exclusion flags")
+      }
+    }
+    Err(_) => panic("Linux capsule spec must be valid JSON")
+  }
+}
+
+test "skydive capsule state reducer and command dispatch" {
+  reset()
+  let sent : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    start_prompt: fn(p) { sent.v.push("start:" + p); true },
+    send_text: fn(p) { sent.v.push("send:" + p); true },
+    pause: fn() { sent.v.push("pause") },
+    resume: fn() { sent.v.push("resume") },
+    stop: fn() { sent.v.push("stop") },
+    confirm_reply: fn(id, review) { sent.v.push("confirm:" + id + ":" + review) },
+    close_capsule: fn() { sent.v.push("close") },
+  })
+  // Empty submit is ignored.
+  if skydive_capsule_submit("   \n\t ") {
+    panic("blank capsule submit must return false")
+  }
+  // Idle submit starts a new prompt.
+  if !skydive_capsule_submit("Open Notes") {
+    panic("idle capsule submit must return true")
+  }
+  let s1 = skydive_state_untracked()
+  if s1.phase != "connecting" || s1.activity != "Open Notes" {
+    panic("idle submit did not transition to connecting")
+  }
+  // Running submit sends follow-up text instead of restarting.
+  if !skydive_capsule_submit("Create a checklist") {
+    panic("running capsule submit must return true")
+  }
+  // Pause / resume / confirm / stop transitions.
+  skydive_capsule_dispatch("pause")
+  if !skydive_state_untracked().paused || !skydive_capsule_can_resume(skydive_state_untracked()) {
+    panic("pause did not enter paused state")
+  }
+  skydive_capsule_dispatch("resume")
+  if skydive_state_untracked().paused || !skydive_capsule_can_pause(skydive_state_untracked()) {
+    panic("resume did not clear paused state")
+  }
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, phase: "confirming", confirm_id: "cmd-7", confirm_action: "Delete file" }
+  })
+  skydive_capsule_dispatch("confirm_allow")
+  let after_allow = skydive_state_untracked()
+  if after_allow.phase != "working" || after_allow.confirm_id != "" {
+    panic("confirm_allow did not return to working and clear confirm_id")
+  }
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, phase: "confirming", confirm_id: "cmd-8", confirm_action: "Send email" }
+  })
+  skydive_capsule_dispatch("confirm_deny")
+  skydive_capsule_dispatch("stop")
+  let stopped = skydive_state_untracked()
+  if stopped.phase != "idle" || stopped.activity != "" || stopped.paused {
+    panic("stop did not reset capsule to idle")
+  }
+  skydive_capsule_dispatch("close")
+  let expected = [
+    "start:Open Notes",
+    "send:Create a checklist",
+    "pause",
+    "resume",
+    "confirm:cmd-7:allow",
+    "confirm:cmd-8:deny",
+    "stop",
+    "close",
+  ]
+  if sent.v != expected {
+    panic("unexpected capsule dispatch sequence")
+  }
+  reset()
+}
+
+test "skydive quick_cua height, frame, and accel keycaps match Comma formulas" {
+  let (w, h) = skydive_quick_cua_size()
+  if w != 480.0 || h != 440.0 {
+    panic("quick_cua_size must be 480x440")
+  }
+  if skydive_quick_cua_height(52.0, 0.0) != 82.0 {
+    panic("base quick_cua_height mismatch")
+  }
+  if skydive_quick_cua_height(999.0, 999.0) != 440.0 {
+    panic("quick_cua_height must cap at 440")
+  }
+  if skydive_quick_cua_frame((100.0, 25.0, 1440.0, 875.0), 294.0) != (580.0, 602.0, 480.0, 294.0) {
+    panic("skydive_quick_cua_frame mismatch")
+  }
+  if skydive_accel_caps("Alt+Space", 0) != ["\u{2325}", "\u{2423}"] {
+    panic("macOS accel caps mismatch")
+  }
+  if skydive_accel_caps("Alt+Space", 3) != ["Alt", "\u{2423}"] {
+    panic("Windows accel caps mismatch")
+  }
+}
+
+test "skydive capsule window id tracks arbitrary window ids" {
+  reset()
+  if skydive_capsule_window_id() != 0 {
+    panic("default capsule window id must be 0")
+  }
+  skydive_set_capsule_window_id(42)
+  if skydive_capsule_window_id() != 42 {
+    panic("skydive_capsule_window_id must return 42")
+  }
+  if !skydive_is_capsule_window_id(42) || skydive_is_capsule_window_id(1) {
+    panic("skydive_is_capsule_window_id mismatch for wid 42")
+  }
+  skydive_set_capsule_window_id(0)
+  if skydive_capsule_window_id() != 0 {
+    panic("clearing capsule window id must return 0")
+  }
+  reset()
+}
+
+test "skydive_format_hotkey_accel and skydive_set_hotkey_accel validate and persist combos" {
+  reset()
+  if skydive_format_hotkey_accel(ui::key_space, 0) != Option::None {
+    panic("bare Space must not format as a global hotkey")
+  }
+  if skydive_format_hotkey_accel(ui::key_space, ui::mod_alt) != Some("Alt+Space") {
+    panic("Alt+Space formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_of_char('k'), ui::mod_ctrl | ui::mod_shift_key) != Some("Ctrl+Shift+K") {
+    panic("Ctrl+Shift+K formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_space, ui::mod_cmd | ui::mod_shift_key) != Some("Meta+Shift+Space") {
+    panic("Meta+Shift+Space formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_code_f5, ui::mod_alt) != Some("Alt+F5") {
+    panic("Alt+F5 formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_of_char('+'), ui::mod_ctrl) != Option::None {
+    panic("plus key must be rejected for hotkey_parse.h compatibility")
+  }
+  let calls : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    set_hotkey_accel: fn(accel) { calls.v.push(accel) },
+  })
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, hotkey_recording: true } })
+  skydive_set_hotkey_accel("Ctrl+Shift+K")
+  let s1 = skydive_state_untracked()
+  if s1.hotkey_recording || s1.hotkey_accel != "Ctrl+Shift+K" || calls.v != ["Ctrl+Shift+K"] {
+    panic("skydive_set_hotkey_accel did not persist combo and exit recording")
+  }
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, hotkey_recording: true } })
+  skydive_set_hotkey_accel("")
+  let s2 = skydive_state_untracked()
+  if s2.hotkey_recording || s2.hotkey_accel != "" || calls.v != ["Ctrl+Shift+K", ""] {
+    panic("skydive_set_hotkey_accel reset did not clear accel")
+  }
+  if skydive_hotkey_label("", 0) != "" || skydive_hotkey_label("   ", 3) != "" {
+    panic("skydive_hotkey_label must return empty string for blank accel")
+  }
+  if skydive_hotkey_label("Alt+Space", 0) != "\u{2325}Space" || skydive_hotkey_label("Alt+Space", 3) != "Alt+Space" {
+    panic("skydive_hotkey_label Alt+Space mismatch")
+  }
+  if skydive_hotkey_label("Ctrl+Shift+K", 0) != "\u{2303}\u{21E7}K" || skydive_hotkey_label("Ctrl+Shift+K", 3) != "Ctrl+Shift+K" {
+    panic("skydive_hotkey_label Ctrl+Shift+K mismatch")
+  }
+  reset()
+}
+
+test "skydive_codex_profile_choices filters, deduplicates, prefers host over own/user, and formats labels" {
+  let raw =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com:acct-1",
+  #|      "title": "lin@example.com",
+  #|      "profile": {
+  #|        "id": "cx-pool",
+  #|        "email": "lin@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [
+  #|        { "id": "st-pool", "name": "Pool-1" },
+  #|        { "id": "st-host", "name": "Home-Mac" },
+  #|        { "id": "st-off", "name": "Offline-Box" }
+  #|      ],
+  #|      "members": [
+  #|        { "station": "ws1/st-pool", "stationId": "st-pool", "profileId": "cx-pool", "role": "user", "online": true, "usable": true },
+  #|        { "station": "ws1/st-host", "stationId": "st-host", "profileId": "cx-host", "role": "host", "online": true, "usable": true },
+  #|        { "station": "ws1/st-off", "stationId": "st-off", "profileId": "cx-off", "role": "host", "online": false, "usable": true }
+  #|      ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:pool@example.com",
+  #|      "title": "pool@example.com",
+  #|      "profile": {
+  #|        "id": "cx-u",
+  #|        "email": "pool@example.com",
+  #|        "runtime": "codex",
+  #|        "access": { "kind": "subscription" },
+  #|        "quota": { "plan": "Plus" }
+  #|      },
+  #|      "members": [
+  #|        { "station": "ws1/st-pool2", "stationId": "st-pool2", "stationName": "Team-Pool", "profileId": "cx-u", "role": "user", "online": true, "usable": true }
+  #|      ]
+  #|    },
+  #|    {
+  #|      "key": "dup-host-entry",
+  #|      "profile": {
+  #|        "id": "cx-host",
+  #|        "email": "lin@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "members": [
+  #|        { "station": "ws1/st-host", "stationId": "st-host", "stationName": "Home-Mac", "profileId": "cx-host", "role": "host", "online": true, "usable": true }
+  #|      ]
+  #|    },
+  #|    {
+  #|      "key": "sub:claude:lin@example.com",
+  #|      "profile": { "id": "cc1", "email": "lin@example.com", "runtime": "claude", "access": { "kind": "subscription" } },
+  #|      "members": [ { "station": "ws1/st-host", "profileId": "cc1", "role": "host", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "api:codex:k1",
+  #|      "profile": { "id": "cx-api", "name": "OpenAI Key", "runtime": "codex", "access": { "kind": "api-provider" } },
+  #|      "members": [ { "station": "ws1/st-host", "profileId": "cx-api", "role": "host", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:disabled@example.com",
+  #|      "profile": { "id": "cx-dis", "email": "disabled@example.com", "runtime": "codex", "access": { "kind": "subscription" } },
+  #|      "members": [ { "station": "ws1/st-host", "profileId": "cx-dis", "role": "host", "online": true, "usable": true, "enabled": false } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:offline@example.com",
+  #|      "profile": { "id": "cx-off2", "email": "offline@example.com", "runtime": "codex", "access": { "kind": "subscription" } },
+  #|      "members": [ { "station": "ws1/st-off2", "profileId": "cx-off2", "role": "host", "online": false, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:unusable@example.com",
+  #|      "profile": { "id": "cx-un", "email": "unusable@example.com", "runtime": "codex", "access": { "kind": "subscription" } },
+  #|      "members": [ { "station": "ws1/st-host", "profileId": "cx-un", "role": "host", "online": true, "usable": false } ]
+  #|    }
+  #|  ]
+  #|}
+  let parsed = match codec::parse_json(raw) { Ok(v) => Some(v); Err(_) => panic("invalid fixture json") }
+  let got = skydive_codex_profile_choices(parsed)
+  if got.length() != 2 {
+    panic("expected 2 choices after filtering & dedup, got " + got.length().to_string())
+  }
+  if got[0].station != "ws1/st-host" || got[0].id != "cx-host" || got[0].role != "host" {
+    panic("expected host member to win over user copy, got " + got[0].station + "#" + got[0].id)
+  }
+  if got[0].label != "lin@example.com (Pro)" {
+    panic("unexpected first label: " + got[0].label)
+  }
+  if got[1].station != "ws1/st-pool2" || got[1].id != "cx-u" || got[1].label != "pool@example.com (Plus)" {
+    panic("unexpected pool fallback choice: " + got[1].label)
+  }
+  // Duplicate emails across stations disambiguate with station names (still without middot separators).
+  let dup_raw =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com:home",
+  #|      "profile": { "id": "cx-mac1", "email": "lin@example.com", "runtime": "codex", "planText": "Pro", "access": { "kind": "subscription" } },
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "stationName": "Home-Mac", "profileId": "cx-mac1", "role": "host", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:lin@example.com:pool",
+  #|      "profile": { "id": "cx-pool", "email": "lin@example.com", "runtime": "codex", "planText": "Plus", "access": { "kind": "subscription" } },
+  #|      "members": [ { "station": "ws1/pool1", "stationId": "pool1", "stationName": "Team-Pool", "profileId": "cx-pool", "role": "user", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:solo@example.com",
+  #|      "profile": { "id": "cx-solo", "email": "solo@example.com", "runtime": "codex", "access": { "kind": "subscription" } },
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "stationName": "Home-Mac", "profileId": "cx-solo", "role": "own", "online": true, "usable": true } ]
+  #|    }
+  #|  ]
+  #|}
+  let dup_parsed = match codec::parse_json(dup_raw) { Ok(v) => Some(v); Err(_) => panic("invalid dup fixture json") }
+  let dup_got = skydive_codex_profile_choices(dup_parsed)
+  if dup_got.length() != 3 {
+    panic("expected 3 choices for disambiguation test, got " + dup_got.length().to_string())
+  }
+  if dup_got[0].label != "lin@example.com (Pro, Home-Mac)" {
+    panic("unexpected disambiguated label 0: " + dup_got[0].label)
+  }
+  if dup_got[1].label != "lin@example.com (Plus, Team-Pool)" {
+    panic("unexpected disambiguated label 1: " + dup_got[1].label)
+  }
+  if dup_got[2].label != "solo@example.com" {
+    panic("unexpected no-plan unique email label: " + dup_got[2].label)
+  }
+}
+
+test "skydive lease refresh lead time, bind/unbind hooks, and reset" {
+  reset()
+  if skydive_profile_lease_needs_refresh(0L, 1000000L) {
+    panic("unknown expiry must not trigger proactive refresh")
+  }
+  if skydive_profile_lease_needs_refresh(1000000L, 0L) {
+    panic("unknown clock must not trigger proactive refresh")
+  }
+  if skydive_profile_lease_needs_refresh(1300000L, 1000000L) {
+    panic("exactly 5 min left should not trigger refresh")
+  }
+  if !skydive_profile_lease_needs_refresh(1299999L, 1000000L) {
+    panic("less than 5 min left must trigger refresh")
+  }
+  if !skydive_profile_lease_needs_refresh(900000L, 1000000L) {
+    panic("expired lease must trigger refresh")
+  }
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  let logouts : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_profile_lease_requester(fn(st, id, label, force) {
+    reqs.v.push(st + "#" + id + "|" + label + "|" + force.to_string())
+  })
+  skydive_set_now_ms(fn() { 1700000000000L })
+  if skydive_now_ms() != 1700000000000L {
+    panic("skydive_now_ms hook mismatch")
+  }
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    auth_logout: fn() { logouts.v.push(skydive_state_untracked().auth_source) },
+  })
+  skydive_select_profile("ws1/st-host", "cx-host", "lin@example.com (Pro)")
+  let bound = skydive_state_untracked()
+  if bound.auth_source != "profile" || bound.auth_profile_id != "cx-host" {
+    panic("select_profile did not bind profile state")
+  }
+  if !reqs.v.is_empty() {
+    panic("select_profile must not request lease eagerly")
+  }
+  // In-flight dedup blocks duplicate refresh until timeout elapses or cleared.
+  if !skydive_lease_try_begin(1700000000000L) {
+    panic("first in-flight guard must succeed")
+  }
+  if skydive_lease_try_begin(1700000001000L) {
+    panic("in-flight guard must block duplicate refresh before 15s timeout")
+  }
+  if !skydive_lease_try_begin(1700000015000L) {
+    panic("in-flight guard must allow retry after 15s timeout")
+  }
+  if skydive_lease_try_begin(1700000020000L) {
+    panic("renewed in-flight guard must block duplicate refresh")
+  }
+  skydive_lease_clear_in_flight()
+  if !skydive_lease_try_begin(1700000020000L) {
+    panic("cleared in-flight guard must allow immediate request")
+  }
+  skydive_request_profile_lease("ws1/st-host", "cx-host", "lin@example.com (Pro)", false)
+  if reqs.v != ["ws1/st-host#cx-host|lin@example.com (Pro)|false"] {
+    panic("explicit lease request did not call requester once")
+  }
+  let _ = logouts
+  reset()
+  skydive_request_profile_lease("ws1/st-host", "cx-host", "x", true)
+  if reqs.v.length() != 1 || skydive_now_ms() != 0L {
+    panic("reset must clear profile lease requester and clock hooks")
+  }
+}
+
+test "skydive_codex_profile_choices handles real ProfileRow items without members and resolves stations_json" {
+  let raw_profiles =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com",
+  #|      "station": "ws1/mac1",
+  #|      "title": "lin@example.com",
+  #|      "usable": true,
+  #|      "profile": {
+  #|        "id": "cx-mac1",
+  #|        "name": "Codex Pro",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "access": { "kind": "subscription" }
+  #|      }
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:offline@example.com",
+  #|      "station": "ws1/down1",
+  #|      "title": "offline@example.com",
+  #|      "usable": true,
+  #|      "profile": {
+  #|        "id": "cx-down",
+  #|        "name": "Codex Down",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "access": { "kind": "subscription" }
+  #|      }
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:unusable@example.com",
+  #|      "station": "ws1/mac1",
+  #|      "title": "unusable@example.com",
+  #|      "usable": false,
+  #|      "profile": {
+  #|        "id": "cx-no",
+  #|        "name": "Codex No",
+  #|        "runtime": "codex",
+  #|        "access": { "kind": "subscription" }
+  #|      }
+  #|    }
+  #|  ]
+  #|}
+  let raw_stations =
+  #|[{"station":"ws1/mac1","name":"Home-Mac","online":true},{"station":"ws1/down1","name":"Away-Box","online":false}]
+  let parsed_p = match codec::parse_json(raw_profiles) { Ok(v) => Some(v); Err(_) => panic("invalid profiles json") }
+  let parsed_s = match codec::parse_json(raw_stations) { Ok(v) => Some(v); Err(_) => panic("invalid stations json") }
+  let got = skydive_codex_profile_choices(profiles_rows(parsed_p), stations_json=parsed_s)
+  if got.length() != 1 {
+    panic("expected 1 usable online ProfileRow choice, got " + got.length().to_string())
+  }
+  if got[0].station != "ws1/mac1" || got[0].id != "cx-mac1" || got[0].label != "lin@example.com (Pro)" {
+    panic("unexpected ProfileRow choice: " + got[0].station + "#" + got[0].id + "|" + got[0].label)
+  }
+}
+
+test "skydive_select_profile clears prior lease before updating state and resets email/expiry" {
+  reset()
+  let events : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-a",
+    auth_profile_id: "cx-a",
+    auth_profile_label: "a@example.com (Pro)",
+    auth_status: "signed_in",
+    auth_email: "a@example.com",
+    auth_error: "old err",
+    auth_expires_at_ms: 1700000999000L,
+  })
+  skydive_set_profile_lease_requester(fn(st, id, _label, _force) {
+    events.v.push("req:" + st + "#" + id)
+  })
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    auth_clear_lease: fn() {
+      events.v.push("clear:" + skydive_state_untracked().auth_profile_id)
+    },
+  })
+  skydive_select_profile("ws1/st-b", "cx-b", "b@example.com (Pro)")
+  let next = skydive_state_untracked()
+  if events.v != ["clear:cx-a"] {
+    panic("expected auth_clear_lease before state update and zero lease request, got " + events.v.join(","))
+  }
+  if next.auth_source != "profile" || next.auth_profile_station != "ws1/st-b" || next.auth_profile_id != "cx-b" {
+    panic("select_profile did not switch profile binding to B")
+  }
+  if next.auth_email != "" || next.auth_error != "" || next.auth_expires_at_ms != 0L {
+    panic("select_profile did not clear stale email/error/expiry")
+  }
+  reset()
+}
+
+test "skydive capsule submit and set_mic preserve state when native action rejects" {
+  reset()
+  let ready = signals::ref_new(false)
+  let accepted_starts : signals::Ref[Array[String]] = signals::ref_new([])
+  let mic_calls : signals::Ref[Array[Bool]] = signals::ref_new([])
+  let waiting_msg = "Waiting for workspace Codex subscription authorization"
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-b",
+    auth_profile_id: "cx-b",
+    auth_status: "signing_in",
+    phase: "idle",
+    draft: "Check unread mail",
+    last_error: waiting_msg,
+    mic_on: false,
+  })
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    start_prompt: fn(p) {
+      if !ready.v {
+        return false
+      }
+      accepted_starts.v.push(p)
+      true
+    },
+    set_mic: fn(on) {
+      mic_calls.v.push(on)
+      ready.v
+    },
+  })
+  // Rejected start keeps phase idle, preserves draft and last_error, and records no start.
+  if skydive_capsule_submit("Check unread mail") {
+    panic("rejected start_prompt must make skydive_capsule_submit return false")
+  }
+  let after_reject = skydive_state_untracked()
+  if after_reject.phase != "idle" || after_reject.draft != "Check unread mail" || after_reject.last_error != waiting_msg {
+    panic("rejected submit must preserve idle phase, draft, and last_error")
+  }
+  if !accepted_starts.v.is_empty() {
+    panic("rejected submit must not record an accepted start")
+  }
+  // Rejected set_mic leaves mic_on false.
+  skydive_capsule_dispatch("set_mic", arg="1")
+  if skydive_state_untracked().mic_on || mic_calls.v != [true] {
+    panic("rejected set_mic must leave mic_on false")
+  }
+  // Once ready, retry succeeds, transitions to connecting, and accepts exactly one start.
+  ready.v = true
+  if !skydive_capsule_submit("Check unread mail") {
+    panic("accepted start_prompt must make skydive_capsule_submit return true")
+  }
+  let after_accept = skydive_state_untracked()
+  if after_accept.phase != "connecting" || after_accept.activity != "Check unread mail" || after_accept.draft != "" || after_accept.last_error != "" {
+    panic("accepted submit did not transition to connecting and clear draft/last_error")
+  }
+  if accepted_starts.v != ["Check unread mail"] {
+    panic("expected exactly one accepted start, got " + accepted_starts.v.length().to_string())
+  }
+  skydive_capsule_dispatch("set_mic", arg="1")
+  if !skydive_state_untracked().mic_on || mic_calls.v != [true, true] {
+    panic("accepted set_mic must flip mic_on to true")
+  }
+  reset()
+}
+
+test "skydive_select_profile and skydive_select_standalone reset prior session UI fields" {
+  reset()
+  let dirty = SkydiveUiState::{
+    ..skydive_default_state(),
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-a",
+    auth_profile_id: "cx-a",
+    auth_profile_label: "a@example.com (Pro)",
+    auth_status: "signed_in",
+    auth_email: "a@example.com",
+    auth_expires_at_ms: 1700000999000L,
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+    phase: "working",
+    online: true,
+    paused: true,
+    mic_on: true,
+    activity: "Running A",
+    title: "Task A",
+    speech: "Working on A",
+    agent_message: "Working on A",
+    level: 0.65,
+    annotations_count: 3,
+    confirm_id: "c1",
+    confirm_action: "Delete temp file",
+    confirm_remaining_ms: 4000,
+    confirm_total_ms: 8000,
+    steps: [("Step A", "working")],
+    step_copies: ["Step A full"],
+  }
+  skydive_set_state(dirty)
+  skydive_select_profile("ws1/st-b", "cx-b", "b@example.com (Pro)")
+  let after_bind = skydive_state_untracked()
+  if after_bind.auth_source != "profile" || after_bind.auth_profile_station != "ws1/st-b" || after_bind.auth_profile_id != "cx-b" {
+    panic("select_profile did not update auth fields to profile B")
+  }
+  if after_bind.phase != "idle" || after_bind.online || after_bind.paused || after_bind.mic_on {
+    panic("select_profile did not reset phase/online/paused/mic_on")
+  }
+  if after_bind.activity != "" || after_bind.title != "" || after_bind.speech != "" || after_bind.agent_message != "" || after_bind.level != 0.0 || after_bind.annotations_count != 0 {
+    panic("select_profile did not reset activity/title/speech/agent_message/level/annotations_count")
+  }
+  if after_bind.confirm_id != "" || after_bind.confirm_action != "" || after_bind.confirm_remaining_ms != 0 || after_bind.confirm_total_ms != 0 {
+    panic("select_profile did not reset confirm fields")
+  }
+  if !after_bind.steps.is_empty() || !after_bind.step_copies.is_empty() {
+    panic("select_profile did not reset steps/step_copies")
+  }
+  skydive_set_state(dirty)
+  skydive_select_standalone()
+  let after_local = skydive_state_untracked()
+  if after_local.auth_source != "standalone" || after_local.auth_profile_id != "" || after_local.auth_email != "kai@example.com" {
+    panic("select_standalone did not switch back to standalone account")
+  }
+  if after_local.phase != "idle" || after_local.online || after_local.paused || after_local.mic_on {
+    panic("select_standalone did not reset phase/online/paused/mic_on")
+  }
+  if after_local.activity != "" || after_local.title != "" || after_local.speech != "" || after_local.agent_message != "" || after_local.level != 0.0 || after_local.annotations_count != 0 {
+    panic("select_standalone did not reset activity/title/speech/agent_message/level/annotations_count")
+  }
+  if after_local.confirm_id != "" || after_local.confirm_action != "" || after_local.confirm_remaining_ms != 0 || after_local.confirm_total_ms != 0 {
+    panic("select_standalone did not reset confirm fields")
+  }
+  if !after_local.steps.is_empty() || !after_local.step_copies.is_empty() {
+    panic("select_standalone did not reset steps/step_copies")
+  }
+  reset()
+}
+
+test "skydive capsule submit and set_mic preserve working and done+online state when send_text rejects" {
+  let cases = [("working", true), ("done", true)]
+  for c in cases {
+    let phase = c.0
+    let online = c.1
+    reset()
+    let ready = signals::ref_new(false)
+    let accepted_sends : signals::Ref[Array[String]] = signals::ref_new([])
+    let accepted_starts : signals::Ref[Array[String]] = signals::ref_new([])
+    let mic_calls : signals::Ref[Array[Bool]] = signals::ref_new([])
+    let waiting_msg = "Waiting for workspace Codex subscription authorization"
+    skydive_set_state(SkydiveUiState::{
+      ..skydive_default_state(),
+      auth_source: "profile",
+      auth_profile_station: "ws1/st-b",
+      auth_profile_id: "cx-b",
+      auth_status: "signing_in",
+      phase: phase,
+      online: online,
+      mic_on: false,
+      activity: "Stale A activity",
+      draft: "Follow up B",
+      last_error: waiting_msg,
+    })
+    skydive_set_actions(SkydiveUiActions::{
+      ..skydive_noop_actions(),
+      start_prompt: fn(p) { accepted_starts.v.push(p); true },
+      send_text: fn(p) {
+        if !ready.v {
+          return false
+        }
+        accepted_sends.v.push(p)
+        true
+      },
+      set_mic: fn(on) {
+        mic_calls.v.push(on)
+        ready.v
+      },
+    })
+    if skydive_capsule_submit("Follow up B") {
+      panic(phase + ": rejected send_text must make skydive_capsule_submit return false")
+    }
+    let after_reject = skydive_state_untracked()
+    if after_reject.phase != phase || after_reject.online != online || after_reject.draft != "Follow up B" || after_reject.activity != "Stale A activity" || after_reject.mic_on {
+      panic(phase + ": rejected send_text must preserve phase, online, draft, activity, and mic_on")
+    }
+    if !accepted_sends.v.is_empty() || !accepted_starts.v.is_empty() {
+      panic(phase + ": rejected send_text must not send or start anything")
+    }
+    skydive_capsule_dispatch("set_mic", arg="1")
+    if skydive_state_untracked().mic_on || mic_calls.v != [true] {
+      panic(phase + ": rejected set_mic(true) must leave mic_on false")
+    }
+    ready.v = true
+    if !skydive_capsule_submit("Follow up B") {
+      panic(phase + ": accepted send_text must return true")
+    }
+    let after_accept = skydive_state_untracked()
+    if after_accept.draft != "" || after_accept.activity != "Follow up B" {
+      panic(phase + ": accepted send_text must clear draft and update activity")
+    }
+    if accepted_sends.v != ["Follow up B"] || !accepted_starts.v.is_empty() {
+      panic(phase + ": expected exactly one accepted send_text and no start_prompt")
+    }
+    skydive_capsule_dispatch("set_mic", arg="1")
+    if !skydive_state_untracked().mic_on || mic_calls.v != [true, true] {
+      panic(phase + ": accepted set_mic(true) must flip mic_on to true")
+    }
+  }
+  reset()
+}
+
+test "skydive pure local account selection never leases, opens capsule, or wipes standalone login" {
+  reset()
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  let opens : signals::Ref[Int] = signals::ref_new(0)
+  let logouts : signals::Ref[Int] = signals::ref_new(0)
+  let clears : signals::Ref[Int] = signals::ref_new(0)
+  skydive_set_profile_lease_requester(fn(st, id, _label, _force) {
+    reqs.v.push(st + "#" + id)
+  })
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    auth_clear_lease: fn() { clears.v += 1 },
+    auth_logout: fn() { logouts.v += 1 },
+    open_capsule: fn() { opens.v += 1 },
+    toggle_capsule: fn() { opens.v += 1 },
+  })
+  // Seed a signed-in local standalone account.
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  if !skydive_has_ready_account(skydive_state_untracked()) {
+    panic("signed-in standalone account must be ready")
+  }
+  // Switch Local -> Profile A -> Profile B -> Local -> Profile A.
+  skydive_select_profile("ws1/mac1", "cx-a", "lin@example.com (Pro)")
+  let s_a = skydive_state_untracked()
+  if s_a.auth_source != "profile" || s_a.auth_profile_id != "cx-a" || !skydive_has_ready_account(s_a) {
+    panic("select_profile A failed")
+  }
+  if s_a.standalone_status != "signed_in" || s_a.standalone_email != "kai@example.com" {
+    panic("switching to Profile A must preserve standalone login state")
+  }
+  skydive_select_profile("ws1/pool1", "cx-b", "alex@example.com (Plus)")
+  let s_b = skydive_state_untracked()
+  if s_b.auth_source != "profile" || s_b.auth_profile_id != "cx-b" {
+    panic("select_profile B failed")
+  }
+  skydive_select_standalone()
+  let s_local = skydive_state_untracked()
+  if s_local.auth_source != "standalone" || s_local.auth_status != "signed_in" || s_local.auth_email != "kai@example.com" || !skydive_has_ready_account(s_local) {
+    panic("select_standalone must restore local signed-in account")
+  }
+  skydive_select_profile("ws1/mac1", "cx-a", "lin@example.com (Pro)")
+  if !reqs.v.is_empty() {
+    panic("account selection must NEVER call profile.codexToken, got: " + reqs.v.join(","))
+  }
+  if opens.v != 0 {
+    panic("account selection must NEVER open QCC capsule")
+  }
+  if logouts.v != 0 {
+    panic("account selection must NEVER delete local Keychain login")
+  }
+  if clears.v != 4 {
+    panic("expected 4 auth_clear_lease calls across 4 switches, got " + clears.v.to_string())
+  }
+  // Logging out standalone while Profile A is selected preserves Profile A selection.
+  let after_local_logout = skydive_apply_logout_result(skydive_state_untracked(), false, "")
+  if after_local_logout.auth_source != "profile" || after_local_logout.auth_profile_id != "cx-a" {
+    panic("standalone logout while Profile selected must keep Profile selected")
+  }
+  if after_local_logout.standalone_status != "signed_out" || after_local_logout.standalone_email != "" {
+    panic("standalone logout must clear standalone_status and standalone_email")
+  }
+  // Failed standalone logout while Profile A is selected keeps Profile A selected and records error.
+  let after_local_fail = skydive_apply_logout_result(
+    SkydiveUiState::{
+      ..skydive_state_untracked(),
+      standalone_status: "signed_in",
+      standalone_email: "kai@example.com",
+    },
+    false,
+    "keychain busy",
+  )
+  if after_local_fail.auth_source != "profile" || after_local_fail.auth_profile_id != "cx-a" {
+    panic("failed standalone logout while Profile selected must keep Profile selected")
+  }
+  if !after_local_fail.standalone_logout_failed || after_local_fail.standalone_error != "keychain busy" || after_local_fail.standalone_email != "kai@example.com" {
+    panic("failed standalone logout must keep standalone email and record retryable error")
+  }
+  reset()
+}
+
+test "skydive profile lease sequence numbers reject stale ABA callbacks" {
+  reset()
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/mac1",
+    auth_profile_id: "cx-a",
+  })
+  // Case 1: A starts seq1 -> switch B -> switch back A (no new request) -> late seq1 rejected.
+  if !skydive_lease_try_begin(1000L) {
+    panic("expected seq1 begin to succeed")
+  }
+  let seq1 = skydive_lease_start_request()
+  skydive_select_profile("ws1/pool1", "cx-b", "alex@example.com (Plus)")
+  skydive_select_profile("ws1/mac1", "cx-a", "lin@example.com (Pro)")
+  if skydive_lease_finish_if_current(seq1) {
+    panic("stale seq1 must be rejected after A->B->A switch")
+  }
+  // Case 2: A starts seq2 -> late seq1 rejected without clearing seq2 in-flight guard.
+  if !skydive_lease_try_begin(2000L) {
+    panic("expected seq2 begin to succeed after switch cleared guard")
+  }
+  let seq2 = skydive_lease_start_request()
+  if skydive_lease_finish_if_current(seq1) {
+    panic("stale seq1 must not finish seq2")
+  }
+  if skydive_lease_try_begin(2500L) {
+    panic("stale seq1 rejection must preserve seq2 in-flight guard")
+  }
+  if !skydive_lease_finish_if_current(seq2) {
+    panic("current seq2 must finish successfully")
+  }
+  if !skydive_lease_try_begin(3000L) {
+    panic("after seq2 finishes, next lease begin must succeed")
+  }
+  reset()
+}
+
+test "skydive_codex_profile_choices passes through quota and reauth_text for WorkspaceProfile and ProfileRow" {
+  let raw_ws =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com",
+  #|      "title": "lin@example.com",
+  #|      "profile": {
+  #|        "id": "cx-ws",
+  #|        "email": "lin@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "reauthText": "Re-auth needed",
+  #|        "quota": {
+  #|          "state": "ok",
+  #|          "windows": [
+  #|            { "label": "5 小时", "mark": "5H", "left": 92, "level": "ok" }
+  #|          ]
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "members": [
+  #|        { "station": "ws1/mac1", "stationId": "mac1", "stationName": "Home-Mac", "profileId": "cx-ws", "role": "host", "online": true, "usable": true }
+  #|      ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:alex@example.com",
+  #|      "title": "alex@example.com",
+  #|      "profile": {
+  #|        "id": "cx-null",
+  #|        "email": "alex@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Plus",
+  #|        "quota": null,
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "members": [
+  #|        { "station": "ws1/pool1", "stationId": "pool1", "stationName": "Team-Pool", "profileId": "cx-null", "role": "user", "online": true, "usable": true }
+  #|      ]
+  #|    }
+  #|  ]
+  #|}
+  let parsed_ws = match codec::parse_json(raw_ws) { Ok(v) => Some(v); Err(_) => panic("invalid ws json") }
+  let ws_got = skydive_codex_profile_choices(parsed_ws)
+  if ws_got.length() != 2 {
+    panic("expected 2 WorkspaceProfile choices, got " + ws_got.length().to_string())
+  }
+  if text(ws_got[0].quota, "state") != "ok" || ws_got[0].reauth_text != "Re-auth needed" {
+    panic("WorkspaceProfile did not pass through quota and reauth_text")
+  }
+  if !(ws_got[1].quota is Some(codec::Json::Null)) || ws_got[1].reauth_text != "" {
+    panic("WorkspaceProfile did not preserve explicit null quota")
+  }
+  let raw_row =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:mira@example.com",
+  #|      "station": "ws1/mac1",
+  #|      "title": "mira@example.com",
+  #|      "usable": true,
+  #|      "profile": {
+  #|        "id": "cx-row",
+  #|        "name": "Codex Pro",
+  #|        "email": "mira@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "reauthText": "Sign in again",
+  #|        "quota": {
+  #|          "state": "blocked",
+  #|          "detail": "Weekly limit reached",
+  #|          "windows": []
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      }
+  #|    }
+  #|  ]
+  #|}
+  let raw_stations =
+  #|[{"station":"ws1/mac1","name":"Home-Mac","online":true}]
+  let parsed_row = match codec::parse_json(raw_row) { Ok(v) => Some(v); Err(_) => panic("invalid row json") }
+  let parsed_st = match codec::parse_json(raw_stations) { Ok(v) => Some(v); Err(_) => panic("invalid stations json") }
+  let row_got = skydive_codex_profile_choices(profiles_rows(parsed_row), stations_json=parsed_st)
+  if row_got.length() != 1 {
+    panic("expected 1 ProfileRow choice, got " + row_got.length().to_string())
+  }
+  if text(row_got[0].quota, "state") != "blocked" || text(row_got[0].quota, "detail") != "Weekly limit reached" || row_got[0].reauth_text != "Sign in again" {
+    panic("ProfileRow did not pass through quota and reauth_text")
+  }
+}
+
+test "skydive listening phase is running, submits via send_text, and stop clears all session fields" {
+  reset()
+  let sent : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    start_prompt: fn(p) { sent.v.push("start:" + p); true },
+    send_text: fn(p) { sent.v.push("send:" + p); true },
+    stop: fn() { sent.v.push("stop") },
+  })
+  let listening = SkydiveUiState::{
+    ..skydive_default_state(),
+    capsule_open: true,
+    session_gen: 7,
+    draft: "Pending follow-up",
+    drafts: ["Pending follow-up"],
+    draft_nonce: 3,
+    phase: "listening",
+    online: true,
+    mic_on: true,
+    level: 0.72,
+    annotations_count: 2,
+    activity: "Listening",
+    title: "Voice task",
+    speech: "I am listening",
+    agent_message: "I am listening",
+    confirm_id: "cmd-9",
+    confirm_action: "Confirm action",
+    confirm_remaining_ms: 3000,
+    confirm_total_ms: 8000,
+    steps: [("Opened Finder", "working")],
+    step_copies: ["Opened Finder full"],
+  }
+  if !skydive_capsule_is_running(listening) {
+    panic("phase == listening must count as running")
+  }
+  if !skydive_capsule_can_stop(listening) || !skydive_capsule_can_pause(listening) {
+    panic("phase == listening must allow stop and pause")
+  }
+  let paused_listening = SkydiveUiState::{ ..listening, paused: true }
+  if !skydive_capsule_can_resume(paused_listening) || skydive_capsule_can_pause(paused_listening) {
+    panic("paused listening state must allow resume and disallow pause")
+  }
+  skydive_set_state(listening)
+  if !skydive_capsule_submit("Open Calendar") {
+    panic("submit while listening must succeed")
+  }
+  if sent.v != ["send:Open Calendar"] {
+    panic("submit while listening must call send_text instead of start_prompt, got " + sent.v.join(","))
+  }
+  let stopped = skydive_capsule_reduce(listening, "stop", "")
+  if stopped.phase != "idle" || stopped.online || stopped.paused || stopped.mic_on {
+    panic("stop must reset phase, online, paused, and mic_on")
+  }
+  if stopped.session_gen != -1 || stopped.draft != "" || !stopped.drafts.is_empty() || stopped.draft_nonce != 0 {
+    panic("stop must reset session_gen, draft, drafts, and draft_nonce")
+  }
+  if stopped.activity != "" || stopped.title != "" || stopped.speech != "" || stopped.agent_message != "" {
+    panic("stop must clear activity, title, speech, and agent_message")
+  }
+  if stopped.level != 0.0 || stopped.annotations_count != 0 {
+    panic("stop must clear level and annotations_count")
+  }
+  if stopped.confirm_id != "" || stopped.confirm_action != "" || stopped.confirm_remaining_ms != 0 || stopped.confirm_total_ms != 0 {
+    panic("stop must clear confirm fields")
+  }
+  if !stopped.steps.is_empty() || !stopped.step_copies.is_empty() {
+    panic("stop must clear steps and step_copies")
+  }
+  let reset_fields = skydive_reset_session_fields(listening)
+  if reset_fields.session_gen != -1 || reset_fields.draft != "" || !reset_fields.drafts.is_empty() || reset_fields.draft_nonce != 0 {
+    panic("skydive_reset_session_fields must reset session_gen, draft, drafts, and draft_nonce")
+  }
+  reset()
+}
+
+test "skydive asks again for a refused token once its station is up, without starting a session" {
+  reset()
+  let asked : Array[String] = []
+  let cleared = [0]
+  skydive_set_now_ms(fn() { 1000L })
+  skydive_set_profile_lease_requester(fn(station, id, _label, force) { asked.push(station + "#" + id + "#" + force.to_string()) })
+  skydive_set_actions(SkydiveUiActions::{ ..skydive_noop_actions(), auth_clear_lease: fn() { cleared[0] += 1 } })
+  let failed = SkydiveUiState::{
+    ..skydive_default_state(),
+    auth_source: "profile", auth_status: "error", auth_error: "Studio-Mac offline",
+    auth_profile_station: "ws2/mac2", auth_profile_id: "cx",
+  }
+  let stations = fn(online : Bool) -> Option[codec::Json] {
+    match codec::parse_json("[{\"station\":\"ws2/mac2\",\"online\":" + online.to_string() + "}]") { Ok(v) => Some(v); Err(_) => None }
+  }
+  if skydive_lease_due(stations(false), failed) || skydive_lease_due(None, failed) || !skydive_lease_due(stations(true), failed) {
+    panic("due only once the station is up")
+  }
+  if skydive_lease_due(stations(true), SkydiveUiState::{ ..failed, auth_status: "signed_in" }) {
+    panic("nothing is due where no token was refused")
+  }
+  skydive_set_state(SkydiveUiState::{ ..failed, phase: "listening" })
+  skydive_lease_again()
+  if asked.length() != 0 || cleared[0] != 0 { panic("a running session is left alone") }
+  skydive_set_state(failed)
+  skydive_lease_again()
+  if asked != ["ws2/mac2#cx#false"] { panic("asked " + asked.join(",")) }
+  if cleared[0] != 1 { panic("a session waiting for the refused token must be let go of") }
+  reset()
+}

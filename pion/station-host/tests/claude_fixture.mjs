@@ -17,11 +17,23 @@ url=$(printf '%s' "$cfg" | sed -n 's/.*"stillfail":{[^}]*"url":"\([^"]*\)".*/\1/
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   printf '%s\n' "$line" >> .fixture-prompts.jsonl
+  if [ -n "$sid" ] && [ -n "$CLAUDE_CONFIG_DIR" ]; then
+    mkdir -p "$CLAUDE_CONFIG_DIR/projects/fixture"
+    printf '%s\n' "$line" >> "$CLAUDE_CONFIG_DIR/projects/fixture/$sid.jsonl"
+  fi
   case "$line" in
-    *'Hold this turn'*) cat .hold-notices >/dev/null ;;
-    # Steered mid-turn input is absorbed into the active turn (like real Claude Code),
-    # never emitting a second chat_state/result pair that races with the next turn.
-    *'Mark the parent as already steered'*) continue ;;
+    # Read both steers before declaring which inputs reached the model request.
+    *'Hold this turn'*|*'Mark the parent as already steered'*) continue ;;
+    *'Second concurrent steer'*)
+      cat .hold-steer >/dev/null
+      printf '%s\n' '{"type":"system","subtype":"status","status":"requesting"}'
+      ;;
+    *'"/compact"'*)
+      cat .hold-notices >/dev/null
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"compacted"}'
+      continue
+      ;;
   esac
   printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
   curl -sS --max-time 8 "$url" -H 'content-type: application/json' -H "authorization: Bearer $STILLFAIL_MCP_TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"verified by the child"}}}' >/dev/null

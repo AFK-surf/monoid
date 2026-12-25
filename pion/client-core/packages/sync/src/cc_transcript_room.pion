@@ -5,6 +5,8 @@
 // alone (`store`'s `transcript_room.pion`), past it those no page shows let go of, least recently used first, one a turn,
 // down to `KEPT_TO` of it; a transcript shown or read never.
 
+import "sql"
+
 /// The most the transcripts may take on a phone, and elsewhere (`TRANSCRIPTS_KEPT_PHONE`, `TRANSCRIPTS_KEPT_DESKTOP`).
 pub let TRANSCRIPTS_KEPT_PHONE : Int64 = 268435456L
 
@@ -32,8 +34,12 @@ pub struct TranscriptRoom {
   mut keeping : Bool
   mut owed : Bool
   evicted : Map[String, Bool]
-  // whether `evicted` was read of the database (`logs.ts` `openEvicted`)
-  mut evicted_loaded : Bool
+  // the transcripts whose `evicted` was read of the database or set here (`logs.ts` `openEvicted`, one key at a time)
+  evicted_checked : Map[String, Bool]
+  // the stations forgotten this run (`forgetStation`): none of theirs said let go of but as let go of again after
+  evicted_forgot : Map[String, Bool]
+  // whether the chats' messages an older core let go of were marked kept again this account
+  mut legacy_entry_evicted_cleared : Bool
   // how many times the shown were read up to date for room again (`roomAgain`), for the tests
   mut agains : Int
   // the transcripts let go of since the room was last made (for the tests: `evicted` as `#keepWithin` went)
@@ -41,7 +47,7 @@ pub struct TranscriptRoom {
 }
 
 pub fn TranscriptRoom::new() -> TranscriptRoom {
-  TranscriptRoom::{ cap: None, kept_at: None, kept_until: None, keeping: false, owed: false, evicted: Map::new(), evicted_loaded: false, agains: 0, gone: [] }
+  TranscriptRoom::{ cap: None, kept_at: None, kept_until: None, keeping: false, owed: false, evicted: Map::new(), evicted_checked: Map::new(), evicted_forgot: Map::new(), legacy_entry_evicted_cleared: false, agains: 0, gone: [] }
 }
 
 pub fn TranscriptRoom::clear(self : TranscriptRoom) -> Unit {
@@ -50,7 +56,9 @@ pub fn TranscriptRoom::clear(self : TranscriptRoom) -> Unit {
   self.keeping = false
   self.owed = false
   self.evicted.clear()
-  self.evicted_loaded = false
+  self.evicted_checked.clear()
+  self.evicted_forgot.clear()
+  self.legacy_entry_evicted_cleared = false
   self.agains = 0
   self.gone.clear()
 }
@@ -92,21 +100,30 @@ fn ClientCore::transcript_read_now(self : ClientCore, st : String, key : String)
   self.transcript_watched(st, key)
 }
 
-/// `openEvicted`: the transcripts let go of for room as the database keeps them (`log_use`), read once an account.
-fn ClientCore::transcript_room_evicted_loaded(self : ClientCore) -> Unit {
-  if self.transcripts.room.evicted_loaded {
+/// `openEvicted` of a chat's messages: those an older core let go of marked kept again, once an account, in the
+/// background (the register's turn, `maint_turn`, and `transcript_keep_part`); a database only read is left as it is.
+fn ClientCore::transcript_room_clear_legacy_entries_once(self : ClientCore) -> Unit {
+  if self.db.is_read_only() || self.transcripts.room.legacy_entry_evicted_cleared {
     return
   }
-  self.transcripts.room.evicted_loaded = true
-  for l in store::load_evicted_transcripts(self.db) {
-    self.transcripts.room.evicted.set(tk(l.0, l.1), true)
-  }
+  self.transcripts.room.legacy_entry_evicted_cleared = true
+  store::clear_legacy_evicted_entries(self.db)
 }
 
-/// `evicted`: its items were let go for room and nothing shows or reads it.
+/// `evicted`: its items were let go for room and nothing shows or reads it. The database is asked of a transcript once
+/// (`log_use` by its key), what it said held after.
 pub fn ClientCore::transcript_evicted(self : ClientCore, st : String, key : String) -> Bool {
-  self.transcript_room_evicted_loaded()
-  !self.transcript_read_now(st, key) && self.transcripts.room.evicted.contains(tk(st, key))
+  if self.transcript_read_now(st, key) {
+    return false
+  }
+  let k = tk(st, key)
+  if !self.transcripts.room.evicted_checked.contains(k) {
+    self.transcripts.room.evicted_checked.set(k, true)
+    if !self.transcripts.room.evicted_forgot.contains(st) && store::is_transcript_evicted(self.db, st, key) {
+      self.transcripts.room.evicted.set(k, true)
+    }
+  }
+  self.transcripts.room.evicted.contains(k)
 }
 
 /// `transcriptOverBudget`: the database is past its room with no transcript left to let go and nothing reads this
@@ -136,9 +153,13 @@ pub fn ClientCore::transcript_room_opened(self : ClientCore, st : String, key : 
     self.transcripts.room.kept_until = None
     self.transcripts.room.kept_at = None
   }
-  self.transcript_room_evicted_loaded()
+  // (kept from now on, as written below: nothing read of the database)
   self.transcripts.room.evicted.remove(k)
-  store::transcript_note_opened(self.db, st, key, self.choose_now())
+  self.transcripts.room.evicted_checked.set(k, true)
+  let at = self.choose_now()
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::transcript_note_opened_in_burst(b, st, key, at)
+  })
 }
 
 /// A transcript written: the room looked at (`#committed`): a database owed a reading again told once it has room

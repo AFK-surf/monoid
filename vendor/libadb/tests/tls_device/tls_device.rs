@@ -139,7 +139,15 @@ pub fn device_config(policy: KeyPolicy) -> Arc<ServerConfig> {
 
 /// [`device_config`], counting in `shown` the certificates it checks.
 pub fn device_config_counting(policy: KeyPolicy, shown: Arc<AtomicUsize>) -> Arc<ServerConfig> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // stillfail: adbd's BoringSSL takes the host's X25519 share. A rustls server offering P-384 asks for that
+    // instead with a HelloRetryRequest (aws-lc-rs's defaults put it first; from 0.23.49 rustls ranks it above
+    // X25519 whatever the order), so the device offers only the groups it ranks alike.
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+    ];
+    let provider = Arc::new(provider);
     let (cert, key) = device_identity();
     let config = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])

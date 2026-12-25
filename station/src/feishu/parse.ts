@@ -1,6 +1,7 @@
 // What Feishu's events say, as the station takes them (「收到的内容」): someone's message in a chat or a
 // topic, with its text and files, or an answer from a card's button or form.
 import type { InboundFile } from "../sessions/chat.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 
 type Json = any;
 
@@ -11,6 +12,8 @@ export type FeishuMessage = {
   chat: string;
   /// The topic it is in (omt_…), or null: said in the chat itself.
   topic: string | null;
+  /// Optional Feishu `message_position` when present in payload (never fabricated).
+  messagePosition: string | null;
   /// The topic's first message, for replying in it.
   root: string | null;
   /// The message it replies to (quotes), or null.
@@ -68,12 +71,14 @@ function withMentions(said: string, mentions: Json[], bot: string): [string, boo
   return [out, addressed];
 }
 
+/// Received posts are `{title, content}`; ones of other shapes keep a language level (`{zh_cn: {title, content}}`).
+const postBody = (content: Json): Json => (Array.isArray(content?.content) ? content : (Object.values(content ?? {}).find((v: Json) => Array.isArray(v?.content)) ?? {}));
+
 /// A rich text (`post`) as Markdown, its images and videos as files.
 /// Its `at` elements carry the placeholder (`user_id: "@_user_1"`) in live events: the open_id is the outer
 /// `mentions` entry of that `key`.
 function postText(content: Json, message: string, bot: string, mentions: Json[]): [string, InboundFile[], boolean] {
-  // Received posts are `{title, content}`; ones of other shapes keep a language level (`{zh_cn: {title, content}}`).
-  const body = Array.isArray(content?.content) ? content : (Object.values(content ?? {}).find((v: Json) => Array.isArray(v?.content)) ?? {});
+  const body = postBody(content);
   const files: InboundFile[] = [];
   let addressed = false;
   const lines: string[] = [];
@@ -118,6 +123,28 @@ function postText(content: Json, message: string, bot: string, mentions: Json[])
   return [lines.join("\n").trim(), files, addressed];
 }
 
+/// The files sent with a rich text, each once: Feishu lists them in `files` beside `content`, and some clients put `file`
+/// elements in it. And how many cannot be fetched: a folder, or one with no key. `had`: the keys its text gave already
+/// (a video).
+function postFiles(content: Json, message: string, had: string[]): [InboundFile[], number] {
+  const body = postBody(content);
+  const listed = body?.files ?? content?.files;
+  // (the list first: it names them, an element often does not)
+  const named: Json[] = Array.isArray(listed) ? [...listed] : [];
+  named.push(...(Array.isArray(body?.content) ? body.content : []).flat().filter((el: Json) => el?.tag === "file" || el?.tag === "file_v2"));
+  const files: InboundFile[] = [];
+  const taken = new Set(had);
+  let missed = 0;
+  for (const one of named) {
+    const key = text(one?.file_key).trim();
+    if (key !== "" && taken.has(key)) continue;
+    taken.add(key);
+    if (key === "" || one?.is_folder === true) missed++;
+    else files.push({ id: key, name: text(one?.file_name) || key, size: 0, url: resourceUrl(message, key, "file") });
+  }
+  return [files, missed];
+}
+
 /// An `im.message.receive_v1` event as a message (a person, or another app's bot), or null where it is none of the
 /// station's (this bot's own messages). `bot`: this bot's open_id; `appId`: this app's cli_… id.
 export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage | null {
@@ -148,12 +175,15 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
   const mentions: Json[] = Array.isArray(m?.mentions) ? m.mentions : [];
   const files: InboundFile[] = [];
   let said = "";
+  let unfetched = "";
   let addressed = false;
   if (kind === "text") [said, addressed] = withMentions(text(content?.text), mentions, bot);
   else if (kind === "post") {
     const [t, f, a] = postText(content, id, bot, mentions);
+    const [sent, missed] = postFiles(content, id, f.map((x) => x.id));
     said = t;
-    files.push(...f);
+    files.push(...f, ...sent);
+    if (missed > 0) unfetched = tr(stationLang(), "station.feishu.filesMissed", { n: missed });
     addressed = a || mentions.some((x) => text(x?.id?.open_id) === bot);
   } else if (kind === "image") {
     const key = text(content?.image_key);
@@ -175,15 +205,16 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
     .replace(/@\S+/g, "")
     .trim();
   const fresh = !fromBot && (addressed || p2p) && NEW_SESSION.test(bare);
-  const topic = text(m?.thread_id);
+  const topic = text(m?.thread_id).trim();
   return {
     chat,
     topic: topic === "" ? null : topic,
+    messagePosition: feishuMessagePosition(m?.message_position),
     root: text(m?.root_id) || null,
     parent: text(m?.parent_id) || null,
     id,
     user,
-    text: said,
+    text: [said, unfetched].filter((t) => t !== "").join("\n\n"),
     addressed: addressed || p2p,
     fresh,
     p2p,
@@ -191,6 +222,16 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
     at: Number(text(m?.create_time)) || 0,
     fromBot,
   };
+}
+
+/// Extracts an optional Feishu `message_position` as a non-empty string (never fabricates missing/negative values).
+export function feishuMessagePosition(v: unknown): string | null {
+  if (typeof v === "string") {
+    const t = v.trim();
+    return t === "" ? null : t;
+  }
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return String(v);
+  return null;
 }
 
 /// A message as the OpenAPI lists it (`GET /im/v1/messages`) in the shape its event has: what `messageOf` reads.

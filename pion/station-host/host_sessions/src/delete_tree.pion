@@ -67,7 +67,7 @@ struct CascadeDeleteState {
 pub struct DeleteCascadeFilesJob {
   pub op_id : Int64
   pub data : String
-  pub cleanups : Array[DeleteSessionCleanup]
+  pub cleanups : ImmArray[DeleteSessionCleanup]
   pub reply_body : String
   pub budget_ms : Int64
   pub box : host_runtime::Mailbox[Request]
@@ -485,12 +485,12 @@ fn cascade_reply_json(deleted : Array[String], skipped : Array[(String, String)]
 
 fn wake_cascade_usage_wait(owner : TurnOwner, key : String) -> Unit {
   if let Some(op_id) = owner.rooms.take_cascade_usage_wait(key) {
-    let map = owner.rooms.cascades.lock()
-    if let Some(st) = map.get(op_id) {
-      st.usage_flushed.set(key, true)
-    }
-    owner.rooms.cascades.unlock()
-    if owner.box.send(Request::CascadeDeleteStep(op_id)) { wake() }
+    owner.rooms.cascades.with_lock(fn(map) {
+      if let Some(st) = map.get(op_id) {
+        st.usage_flushed.set(key, true)
+      }
+    })
+    owner.rooms.schedule_cascade_step(op_id)
   }
 }
 
@@ -593,9 +593,9 @@ fn delete_cascade_start_at(
     waiter: waiter,
     budget_ms: budget_ms,
   }
-  let map = owner.rooms.cascades.lock()
-  map.set(op_id, state)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(map) {
+    map.set(op_id, state)
+  })
   cascade_delete_step_at(w, now, db, jobs, owner, op_id, connects, passwords, copies, devices=devices, waits=waits, remoting=remoting)
   None
 }

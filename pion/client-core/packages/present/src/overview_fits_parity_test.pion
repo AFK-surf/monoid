@@ -183,3 +183,57 @@ test "merge sort in ps_stable_sort and sort_raw_overview_profiles preserves stab
     }
   }
 }
+
+test "overview_fits with its stamps' words unsaid matches overview_shown: times, a kept time, decisions' stamps, clocks" {
+  let base = ofp_base_overview()
+  let p0 = cj_arr(base, "profiles")[0]
+  let quota = cj_at(p0, "quota")
+  let cases : Array[(String, base_codec::Json)] = [
+    ("valid base", base),
+    // (a `time` a profile already says: an object of stamps, kept beside what is said; anything else put over)
+    ("kept time object", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "time", base_codec::json_obj([("checkedAt", base_codec::json_str("bad"))]))]))),
+    ("kept time a string", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "time", base_codec::json_str("x"))]))),
+    ("kept time on an object of no times", cj_with(base, "connects", base_codec::json_arr([cj_with(cj_arr(base, "connects")[0], "time", base_codec::json_int(3))]))),
+    ("a time past every clock", cj_with(base, "profiles", base_codec::json_arr([cj_with(p0, "quota", cj_with(quota, "checkedAt", base_codec::Json::Num(1.0e300, "1e300")))]))),
+    ("a time in seconds past every clock", cj_with(base, "logins", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("l")), ("created_at", base_codec::Json::Num(1.0e306, "1e306"))])]))),
+    ("a negative time", cj_with(base, "processes", base_codec::json_arr([base_codec::json_obj([("pgid", base_codec::json_int(1)), ("startedAt", base_codec::json_int(-5)), ("runtime", base_codec::json_str("codex")), ("label", base_codec::json_str("t"))])]))),
+    ("a decision of no time", cj_with(base, "automaticDecisions", cj_with(cj_at(base, "automaticDecisions"), "recent", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_int(2)), ("session", base_codec::json_str("s")), ("title", base_codec::json_str("T")), ("label", base_codec::json_str("completion")), ("accepted", base_codec::json_bool(false)), ("elapsedMs", base_codec::json_int(1)), ("error", base_codec::Json::Null)])])))),
+    ("a decision of a bad stamp kept", cj_with(base, "automaticDecisions", cj_with(cj_at(base, "automaticDecisions"), "recent", base_codec::json_arr([cj_with(cj_arr(cj_at(base, "automaticDecisions"), "recent")[0], "stamp", base_codec::json_int(4))])))),
+  ]
+  for clock in [
+    PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" },
+    PresentClock::{ now: 1791280000000L, offset_min: 480, lang: "en", origin: "" },
+  ] {
+    for c in cases {
+      let slow = cj_is_obj(overview_shown(c.1, clock, "ws/st"))
+      let fast = overview_fits(c.1, clock, "ws/st")
+      ofp_must(fast == slow, c.0 + ": overview_fits=" + fast.to_string() + " != overview_shown=" + slow.to_string())
+    }
+  }
+  // (each stamp unsaid where `present_times` says one, the same everywhere else)
+  let clock = PresentClock::{ now: 1791280000000L, offset_min: 0, lang: "zh", origin: "" }
+  let said = present_times(present_overview_inner(base, clock, Some("ws/st"), true), clock)
+  let unsaid = present_times_fit(present_overview_inner(base, clock, Some("ws/st"), true), clock)
+  ofp_must(base_codec::json_stringify(unsaid).contains("\"ago\":\"\",\"full\":\"\",\"until\":\"\""), "stamps unsaid")
+  ofp_must(base_codec::json_stringify(said).length() > base_codec::json_stringify(unsaid).length(), "stamps said in words")
+  ofp_must(conforms_shape("Overview", said) == conforms_shape("Overview", unsaid), "the same verdict")
+}
+
+test "overview_fits replaces login display fields without changing offers" {
+  let c = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let base = ofp_base_overview()
+  let login = cj_arr(base, "machineLogins")[0]
+  let free = cj_with(cj_with(login, "offered", base_codec::json_str("bad")), "planText", base_codec::json_bool(false))
+  let bound = cj_with(cj_with(free, "runtime", base_codec::json_str("claude")), "email", base_codec::json_str(" A@example.com "))
+  let v = cj_with(base, "machineLogins", base_codec::json_arr([free, bound]))
+  ofp_assert_same("overwritten fields and bound account", v, true)
+  let shown = cj_arr(overview_shown(v, c, "ws/st"), "machineLogins")
+  ofp_must(shown.length() == 2 && cj_true(shown[0], "offered") && cj_string(shown[0], "planText") == Some("Pro 200"), "free Codex login")
+  ofp_must(cj_false(shown[1], "offered") && cj_string(shown[1], "planText") == Some("Pro"), "bound Claude login")
+  let ps = cj_arr(base, "profiles")
+  let taken = cj_with(v, "profiles", base_codec::json_arr([ps[0], cj_with(ps[1], "machine", base_codec::json_bool(true))]))
+  ofp_assert_same("occupied runtime", taken, true)
+  let occupied = cj_arr(overview_shown(taken, c, "ws/st"), "machineLogins")
+  ofp_must(cj_false(occupied[0], "offered") && cj_false(occupied[1], "offered"), "occupied and bound")
+  ofp_assert_same("non-object login", cj_with(v, "machineLogins", base_codec::json_arr([free, base_codec::Json::Null])), false)
+}

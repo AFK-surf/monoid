@@ -1,5 +1,4 @@
 import "base_codec"
-import "host_upkeep"
 import "js_json"
 import "pieces"
 import "reader_serve"
@@ -77,20 +76,9 @@ test "runner-lines parity: Pieces::lines splits across arbitrary chunk sizes, em
   }
 }
 
-test "station-i18n-cards parity: English archive policy, approval cards, list separator, and monoid branding contain no Han or unresolved placeholders" {
+test "station-i18n-cards parity: English approval cards, list separator, and monoid branding contain no Han or unresolved placeholders" {
   let _ = station_ops::set_station_lang(Some("en"))
   let _ = station_ops::set_station_cloud(Some("https://app.monoid.build"))
-
-  let pol = station_sessions::default_archive_policy()
-  debug_assert(!rrs_has_han(pol.policy), "English default policy has Han: " + pol.policy)
-  debug_assert(pol.options.length() == 8, "default policy has 8 options")
-  for o in pol.options {
-    debug_assert(!rrs_has_han(o.name) && !rrs_has_han(o.rubric), "English option has Han: " + o.id)
-  }
-  match station_sessions::checked_policy("", [], lang=station_ops::Lang::En) {
-    Ok(_) => panic("empty policy must fail")
-    Err(msg) => debug_assert(!rrs_has_han(msg), "English validation error has Han: " + msg)
-  }
 
   // Quote fallback author follows station language (reader_serve::quotes_of).
   let q_in = match js_json::parse("[{\"text\":\"earlier\"}]") {
@@ -148,7 +136,8 @@ test "station-i18n-cards parity: English archive policy, approval cards, list se
   let _ = station_ops::set_station_lang(None)
 }
 
-test "runtime-sessions-page-bounded parity: runtime_sessions paged by primary key with no full scan or temp B-tree" {
+test "runtime-sessions-page-bounded parity: runtime_sessions paged by primary key with no full scan or temp B-tree" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("rrs-runtime-page")
   let db = wt_setup_db(data)
   debug_assert(
@@ -250,7 +239,8 @@ test "runner-lines parity: exact boundaries, drop reset via rest(), and 8 MiB si
   debug_assert(big.parts.length() == 0 && big.size == 0, "buffer cleared after emit")
 }
 
-test "runtime-migration-bounded parity: non-rewriting column add, original_runtime trigger, runtime_session_sources, session_of_runtime, and ORIGINAL_RUNTIME_ORDERED index plan" {
+test "runtime-migration-bounded parity: non-rewriting column add, original_runtime trigger, runtime_session_sources, session_of_runtime, and ORIGINAL_RUNTIME_ORDERED index plan" (w : World) {
+  station_sys::set_world(w)
   // 1) Migrating an old schema adds runtime_sessions.runtime & sessions.original_runtime without updating existing runtime_sessions rows.
   let d1 = scratch("rrs-rt-mig-1")
   let p1 = d1 + "/stillfail.db"
@@ -500,23 +490,4 @@ test "runtime-migration-bounded parity: non-rewriting column add, original_runti
   )
   db5.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(d5)
-}
-
-test "station-i18n-cards parity: render_proposal_body preserves [#p1] marker and renders English without Han" {
-  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
-  let body = render_proposal_body(
-    words,
-    base_codec::json_null(),
-    "ws-1",
-    "chat:c-1",
-    Map::new(),
-    1L,
-    "slack",
-    "p1",
-    "infra",
-    Some("Build infra"),
-    None,
-  )
-  debug_assert(body.contains("[#p1]"), "proposal must preserve [#p1] marker: " + body)
-  debug_assert(!rrs_has_han(body), "English proposal must contain no Han: " + body)
 }

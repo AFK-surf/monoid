@@ -523,7 +523,7 @@ test "a request on a device its person's trusted devices have not approved: 批�
 ///|
 test "settings' 共享调试: a grant the phone does not lend keeps its title whole, what it says clear of 收回" {
   let t = sfapptest::settings_tester("adb:", shows="settings-adb-unsigned", platform=2, loc="src/sfapp_pages_test/adb_test.mbt:506:11-506:77@stillfail")
-  let title = collections::opt_unwrap(t.rect_of("定时 · 每 15 分钟审 mbui 三条线"))
+  let title = collections::opt_unwrap(t.rect_of("定时 · 每 15 分钟审 Pion 三条线"))
   if !(title.2 > 200.0) { panic("assertion failed at adb_test.mbt:508: \{repr_tuple([dmath::format_double_shortest(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3)])}") }
   let said = collections::arr_filter(t.words(), fn(w) { w.0 == "待确认" })
   let back = collections::arr_filter(t.words(), fn(w) { w.0 == "收回" })
@@ -576,7 +576,7 @@ test "settings' 共享调试 with no lock of the person's own yet: the page as i
 test "settings' 共享调试 on a device its person's trusted devices have not approved: that step alone, 发送批准请求 asking it" {
   let (t, calls) = adb_settings_calls("settings-adb-lock-outside")
   if !(t.find("此设备尚未获批") is Some(_)) { panic("assertion failed at adb_test.mbt:563: expected true") }
-  if !(t.find("请把两台设备放在一起，在受信任设备上批准本机。获批后可批准电脑任务和手机调试、使用密钥库和批准新设备。") is Some(_)) { panic("assertion failed at adb_test.mbt:564: expected true") }
+  if !(t.find("打开另一台受信任设备批准这台设备，即可使用密钥库、电脑任务和手机调试。") is Some(_)) { panic("assertion failed at adb_test.mbt:564: expected true") }
   // nothing that does anything before it: the switch
   if !(t.find("重启手机、更新 app 后也保持开启") is Option::None) { panic("assertion failed at adb_test.mbt:566: expected true") }
   t.tap_text("发送批准请求")

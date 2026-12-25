@@ -4,9 +4,12 @@
 //
 // A step is one message of the app's (`topic:<topic>`, `call:<call>`, `unsubscribe`, `message`: with what it set going,
 // never the work waiting before it) or one part of a wake that held the thread a millisecond or more: one answer told
-// (`answer:<method> <route>?<query keys>`, a station request's route as its trace names it, `answer:other` for any
-// other), one task (`task:<its name's first letters>`, `task:fibers` for one unnamed), a frame (`frame`), a topic a frame
-// said again (`refresh:<topic>`), a message's own drain (`drain_in:<its step>`, inside it), `flush`,
+// (`answer:<method> <route>?<query keys>`, a station request's route as its trace names it, said in the step its reader
+// goes on in, a stream's chunk's as it is handed on, `answer:other` for any other; a chunk's own parts inside it,
+// `sse:feed`, `sse:parse`, `sse:apply`), one task (`task:<its name's first letters>`, `task:fibers` for one unnamed), the
+// timers fired after a wake's last task (`timer`), what the stations' streams ask for settled (`wake:station_wants`),
+// the client's traces' turn (`telemetry:export`), a frame (`frame`), a topic a frame
+// said again (`refresh:<topic>`; a chat list with why, `refresh:chats:<reason>`, one of the six of `list_reason`), a message's own drain (`drain_in:<its step>`, inside it), `flush`,
 // `md_ahead`, `maintenance:<part>`, `search:chat_find_walk` (titles), `search:said_walk` (messages). Its name is a topic's, a
 // call's, a route's or a part's as the program names them: never what the person asked or wrote, nor a station or an
 // id. A turn of the thread is also counted whole by name, every step of it however short (`turn_begin`, `turn_top`:
@@ -30,6 +33,8 @@ struct CoreSteps {
   /// While an app's message is taken: its step's name (`kind` or `kind:name`), what its drain is said as
   /// (`drain_in:<it>`).
   mut taking : String
+  /// App refreshes run across slots during this message (`drain.pion` `run_own_refreshes`).
+  mut own_ran : Int
   /// The turn under way (`turn_begin`): each step name's own µs summed (what of it no step inside it took), at most
   /// `TURN_NAMES_MOST` names, the rest summed apart; and the steps ended but not yet taken in by one around them, as
   /// spans, so a step's own time is its span less theirs (a step inside another ends before it).
@@ -55,6 +60,7 @@ fn CoreSteps::new() -> CoreSteps {
     taken_at: 0L,
     own_mark: -1L,
     taking: "",
+    own_ran: 0,
     turn_kinds: [],
     turn_names: [],
     turn_us: [],

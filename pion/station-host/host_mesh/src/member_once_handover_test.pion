@@ -8,11 +8,11 @@ test "parity(chat-handover-told): OnceBook kept_sends remaps threads and keep_se
   let slot_ok = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/10/messages\u{0}k1"
   let slot_other = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/99/messages\u{0}k-other"
   let slot_400 = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/10/messages\u{0}k-err"
-  let m_a = book_a.slots.lock()
-  m_a.set(slot_ok, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.1\"}", body_hash: "" })
-  m_a.set(slot_other, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.2\"}", body_hash: "" })
-  m_a.set(slot_400, KeptWrite::{ at: now, status: 400, kind: "application/json", body: "{\"error\":\"bad\"}", body_hash: "" })
-  book_a.slots.unlock()
+  book_a.slots.with_lock(fn(m_a) {
+    m_a.set(slot_ok, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.1\"}", body_hash: "" })
+    m_a.set(slot_other, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"ts\":\"1700.2\"}", body_hash: "" })
+    m_a.set(slot_400, KeptWrite::{ at: now, status: 400, kind: "application/json", body: "{\"error\":\"bad\"}", body_hash: "" })
+  })
 
   let threads : Map[Int64, Int64] = Map::new()
   threads.set(10L, 42L)
@@ -27,10 +27,10 @@ test "parity(chat-handover-told): OnceBook kept_sends remaps threads and keep_se
   let book_b = OnceBook::new()
   let slot_b = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/42/messages\u{0}k1"
   let slot_b_existing = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/42/messages\u{0}k-local"
-  let m_b = book_b.slots.lock()
-  m_b.set(slot_b, KeptWrite::{ at: now, status: 404, kind: "application/json", body: "{\"error\":\"not here yet\"}", body_hash: "" })
-  m_b.set(slot_b_existing, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"local\":1}", body_hash: "" })
-  book_b.slots.unlock()
+  book_b.slots.with_lock(fn(m_b) {
+    m_b.set(slot_b, KeptWrite::{ at: now, status: 404, kind: "application/json", body: "{\"error\":\"not here yet\"}", body_hash: "" })
+    m_b.set(slot_b_existing, KeptWrite::{ at: now, status: 200, kind: "application/json", body: "{\"ok\":true,\"local\":1}", body_hash: "" })
+  })
 
   // Also include an entry trying to overwrite k-local on B.
   let dup_local = base_codec::json_obj([
@@ -44,10 +44,7 @@ test "parity(chat-handover-told): OnceBook kept_sends remaps threads and keep_se
   ])
   debug_assert(book_b.keep_sends([s0, dup_local], ws="w1").is_ok(), "kept (a book with no data directory keeps no store)")
 
-  let m_b2 = book_b.slots.lock()
-  let kept_k1 = m_b2.get(slot_b)
-  let kept_local = m_b2.get(slot_b_existing)
-  book_b.slots.unlock()
+  let (kept_k1, kept_local) = book_b.slots.with_lock(fn(m_b2) { (m_b2.get(slot_b), m_b2.get(slot_b_existing)) })
   match kept_k1 {
     Some(kw) => {
       debug_assert(kw.status == 200, "imported 2xx overwrites prior 404 refusal")
@@ -61,7 +58,8 @@ test "parity(chat-handover-told): OnceBook kept_sends remaps threads and keep_se
   }
 }
 
-test "parity(chat-handover-told): OnceBook take_up before kept_sends and keep_sends preserves kept-sends.json and the store's across restart" {
+test "parity(chat-handover-told): OnceBook take_up before kept_sends and keep_sends preserves kept-sends.json and the store's across restart" (w : World) {
+  station_sys::set_world(w)
   let now = clock_now_ms_host()
   let dir_a = station_sys::tmpdir() + "/sf-once-restart-a-" + clock_monotonic_us().to_string()
   let dir_b = station_sys::tmpdir() + "/sf-once-restart-b-" + clock_monotonic_us().to_string()
@@ -109,9 +107,7 @@ test "parity(chat-handover-told): OnceBook take_up before kept_sends and keep_se
   // (no store to keep them in: refused, nothing taken for kept, so the hand-over's step is asked again)
   debug_assert(book_b.keep_sends(exported, ws="w1").is_err(), "a send the store did not keep is an error")
   let slot_new = "lin@example.com\u{0}w1\u{0}POST\u{0}/threads/55/messages\u{0}k-before-restart"
-  let m0 = book_b.slots.lock()
-  let none_kept = !m0.contains(slot_new)
-  book_b.slots.unlock()
+  let none_kept = book_b.slots.with_lock(fn(m0) { !m0.contains(slot_new) })
   debug_assert(none_kept, "not kept in memory before the store has it")
   let db = match sql_db::Db::create(dir_b + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(book_b.keep_sends(exported, ws="w1").is_ok(), "asked again: kept")

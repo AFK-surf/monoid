@@ -70,7 +70,7 @@ fn DevicePairDesk::start(w : World, s : Scope, data : String, assets : String, s
   let completed : Mutex[Map[String,ReadyDevicePair]] = Mutex::new(Map::new())
   let closing = AtomicInt::new(0)
   let queued = AtomicInt::new(0)
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("device_pairing", fn() -> Unit {
     let actor = DevicePairActor::{w,data,script:assets+"/airplay-worker.py",stop,worker:None,sessions:Map::new(),completed}
     scope(w,fn(workers : Scope) -> Unit {
       while closing.load() == 0 && !host_runtime::cancelled(stop) {
@@ -91,7 +91,7 @@ fn DevicePairDesk::start(w : World, s : Scope, data : String, assets : String, s
     while inbox.try_recv() is Ok(Some((_,ask))) {
       ask.answer(503,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station stopping"))])))
     }
-  })
+  }) })
   DevicePairDesk::{inbox,closing,queued,completed}
 }
 
@@ -137,7 +137,7 @@ fn DevicePairActor::request(self : DevicePairActor, method : String, params : ba
       let python = match env.ready_python { Some(p) => p; None => return Err(missing_pyatv(env)) }
       let child = match proc::child_spawn(self.w,[python,"-u",self.script],proc::spawn_options()) {
         Ok(child) => child
-        Err(e) => return Err(pair_error("worker_failed",e))
+        Err(e) => return Err(pair_error("worker_failed",e.to_string()))
       }
       self.worker = Some(child)
       child
@@ -190,7 +190,7 @@ fn DevicePairActor::begin(self : DevicePairActor, s : Scope, pair : DevicePair) 
   if pair.kind == "android_tv" {
     let address = if pair.address == "" { pair.identifier } else { pair.address }
     if pair.protocols[pair.index] == "atv_remote" {
-      match host_devices::android_remote_pair(self.w,self.stop,address,pair.pair_port,given_remote_port=pair.remote_port) {
+      match host_devices::android_remote_pair(self.w,self.stop,host_upkeep::config_lang(self.w,self.data).product.name,address,pair.pair_port,given_remote_port=pair.remote_port) {
         Ok(remote) => { pair.remote = Some(remote); pair.device_pin = true; return Ok(()) }
         Err(e) => return Err(tv_pair_error(e))
       }
@@ -223,11 +223,12 @@ fn DevicePairActor::begin(self : DevicePairActor, s : Scope, pair : DevicePair) 
 fn DevicePairActor::complete(self : DevicePairActor, pair : DevicePair) -> Unit {
   let paired : Array[String] = []
   for item in pair.credentials { paired.push(item.0) }
-  self.completed.lock().set(pair.id, ReadyDevicePair::{
-    kind:pair.kind,workspace:pair.workspace,identifier:pair.identifier,address:pair.address,model:pair.model,protocols:paired.to_imm(),
-    credentials:base_codec::json_stringify(base_codec::json_obj(pair.credentials)),expires:pair.expires,
+  self.completed.with_lock(fn(items) {
+    items.set(pair.id, ReadyDevicePair::{
+      kind:pair.kind,workspace:pair.workspace,identifier:pair.identifier,address:pair.address,model:pair.model,protocols:paired.to_imm(),
+      credentials:base_codec::json_stringify(base_codec::json_obj(pair.credentials)),expires:pair.expires,
+    })
   })
-  self.completed.unlock()
 }
 
 fn DevicePairActor::start(self : DevicePairActor, s : Scope, workspace : String, body : base_codec::Json) -> Result[base_codec::Json,DevicePairError] {
@@ -264,8 +265,9 @@ fn DevicePairActor::finish(self : DevicePairActor, s : Scope, workspace : String
     _ => return Err(pair_error("invalid_pair_id","pairing session not found or expired"))
   }
   if pair.index >= pair.protocols.length() {
-    let kept = self.completed.lock().contains(id)
-    self.completed.unlock()
+    let kept = self.completed.with_lock(fn(items) {
+      items.contains(id)
+    })
     return if kept { Ok(pair.step()) } else { Err(pair_error("invalid_pair_id","pairing session not found or expired")) }
   }
   pair.expires = pair_time() + DEVICE_PAIR_TTL
@@ -334,8 +336,9 @@ fn DevicePairActor::cancel_token(self : DevicePairActor, pair : DevicePair) -> U
 
 fn DevicePairActor::forget(self : DevicePairActor, pair : DevicePair) -> Unit {
   let _ = self.sessions.remove(pair.id)
-  let _ = self.completed.lock().remove(pair.id)
-  self.completed.unlock()
+  self.completed.with_lock(fn(items) {
+    let _ = items.remove(pair.id)
+  })
   self.cancel_token(pair)
 }
 
@@ -361,8 +364,9 @@ fn expire_due_pairs(
   for id in sessions.keys() {
     let pair = sessions[id]
     let consumed = if pair.index < pair.protocols.length() { false } else {
-      let kept = completed.lock().contains(id)
-      completed.unlock()
+      let kept = completed.with_lock(fn(items) {
+        items.contains(id)
+      })
       !kept
     }
     if pair.expires <= now || consumed { expired.push(pair) }

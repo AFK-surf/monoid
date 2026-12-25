@@ -151,12 +151,13 @@ fn claim_keep_tcp_boot(
   if port == PHONE_TCP_PORT.to_string() || !is_valid_boot_id(boot) {
     return false
   }
-  let m = tcp_asked.lock()
-  let seen = m.get(boot).unwrap_or(false)
-  if !seen {
-    m.set(own_str(boot), true)
-  }
-  tcp_asked.unlock()
+  let seen = tcp_asked.with_lock(fn(m) {
+    let seen = m.get(boot).unwrap_or(false)
+    if !seen {
+      m.set(own_str(boot), true)
+    }
+    seen
+  })
   !seen
 }
 
@@ -228,9 +229,9 @@ fn push_phone_state_locked(
   ph.state = ev
   ph.link.version = ph.link.version + 1L
   if !ph.link.state_wake_released {
-    let q = ph.state_queue.lock()
-    q.push(own_str(ev.to_json()))
-    ph.state_queue.unlock()
+    ph.state_queue.with_lock(fn(q) {
+      q.push(own_str(ev.to_json()))
+    })
     let sent = ph.state_wake.send(1)
     notify_phone_link_change(store, event_subs, ph.owner_email, ph.workspace, adb_state, now_ms)
     sent
@@ -512,16 +513,22 @@ fn regrant_owner_phones_in_actor(
   for k in phones.keys() {
     match phones.get(k) {
       Some(ph) if ascii_lower(ph.owner_email) == want_lc && ph.workspace == workspace && ph.link.streams > 0 && ph.alive.load() != 0 => {
-        if !ph.link.adbd || ph.state.adb == "connected" { continue }
-        ph.link.failures = 0
-        ph.link.retry_at_ms = None
-        if ph.link.connecting {
-          ph.link.connect_again = true
-        } else if find_adb_bin(w).is_some() {
-          let _ = push_phone_state_locked(store, event_subs, ph, "connecting", "", now_ms)
-          spawn_phone_connect_probe(w, s, actor_mailbox, tcp_asked, product, ph)
-        } else {
-          let _ = push_phone_state_locked(store, event_subs, ph, "missing", phone_tr(ph.link.lang, product, "station.adb.install"), now_ms)
+        if ph.link.adbd && ph.state.adb != "connected" {
+          ph.link.failures = 0
+          ph.link.retry_at_ms = None
+          if ph.link.connecting {
+            ph.link.connect_again = true
+          } else if find_adb_bin(w).is_some() {
+            let _ = push_phone_state_locked(store, event_subs, ph, "connecting", "", now_ms)
+            spawn_phone_connect_probe(w, s, actor_mailbox, tcp_asked, product, ph)
+          } else {
+            let _ = push_phone_state_locked(store, event_subs, ph, "missing", phone_tr(ph.link.lang, product, "station.adb.install"), now_ms)
+          }
+        }
+        // Granted while the phone is already offered here: update the new grant's card & notify its agent at once
+        // (`station/src/adb/module.ts:102-104`). Already-synced grants and `"connecting"` are deduplicated/ignored.
+        if ph.state.adb != "" {
+          notify_phone_link_change(store, event_subs, ph.owner_email, ph.workspace, ph.state.adb, now_ms)
         }
       }
       _ => ()
@@ -608,6 +615,7 @@ fn handle_share_phone_reverse(
   actor_token : host_runtime::CancelToken,
   phones : Map[String, ActivePhone],
   retired_phones : Map[Int64, ActivePhone],
+  event_subs : Array[DeviceEventsQueue],
   tcp_asked : Mutex[Map[String, Bool]],
   product : station_ops::Product,
   offer_id : Int64,

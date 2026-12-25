@@ -1,0 +1,48 @@
+import "core_bus"
+
+test "the changelog's typed tabs and news match JSON for repeated keys, odd rows, numbers, has and null news" {
+  let texts = [
+    "{\"app\":\"android\",\"tabs\":[],\"tabs\":[{\"part\":\"android\",\"label\":\"A\",\"label\":\"Android\",\"days\":[" +
+    "{\"day\":20,\"label\":\"Today\",\"entries\":[{\"version\":12,\"versionName\":\"0.1.12\",\"lines\":[{\"kind\":\"fix\",\"label\":\"L\",\"text\":\"T\"},{\"kind\":\"new\",\"text\":\"U\",\"text\":5},7],\"has\":false,\"note\":\"soon\"}," +
+    "{\"version\":\"13\",\"versionName\":1,\"lines\":[{\"label\":\"x\"}],\"lines\":null,\"has\":true,\"note\":null},{\"version\":null,\"has\":null},null]}," +
+    "{\"day\":\"21\",\"label\":\"Old\",\"entries\":{}},3]},7,{\"part\":\"station\",\"days\":null}]," +
+    "\"news\":{\"build\":\"0.1.12\",\"build\":\"0.1.13\",\"entries\":[{\"version\":12,\"text\":[\"a\",3,\"b\"]},{\"text\":\"c\"},{\"version\":11,\"text\":[\"d\"]},5]}}",
+    "{\"tabs\":null,\"news\":null}", "{\"news\":{\"build\":\"\",\"entries\":null}}", "{\"news\":[]}", "{\"news\":{\"build\":7}}", "[]",
+  ]
+  for text in texts {
+    let snap = core_bus::typed_changelog_from_base(tt_base(text))
+    let head = tt_codec("{\"app\":\"android\"}")
+    let was = chats_typed_lookup.v
+    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Changelog(snap)) } else { Option::None } }
+    let (tabs, news) = (changelog_tabs_of(Some(head)), changelog_news_of(Some(head)))
+    let plain = Some(tt_codec(text))
+    let (plain_tabs, plain_news) = (changelog_tabs_of(plain), changelog_news_of(plain))
+    chats_typed_lookup.v = was
+    if !physical_equal(tabs, snap.tabs) { panic("copied") }
+    if tabs != plain_tabs || news != plain_news { panic("typed and JSON differ: " + text) }
+  }
+  let plain = Some(tt_codec(texts[0]))
+  let tabs = changelog_tabs_of(plain)
+  if tabs.length() != 3 || tabs[0].label != "Android" || tabs[1].part != "" || tabs[0].days.length() != 3 || tabs[0].days[1].day is Some(_) { panic("tabs") }
+  let es = tabs[0].days[0].entries
+  if tabs[0].days[0].day != Some(20) || es[0].version != Some(12) || !es[0].has_false || es[0].lines[1].text != "" || !es[0].lines[1].fresh || es[0].lines[0].fresh { panic("change") }
+  if es[1].version is Some(_) || es[1].has_false || es[1].lines.length() != 0 || es[2].has_false || es[3].note != "" { panic("odd changes") }
+  guard changelog_news_of(plain) is Some(n) else { panic("news") }
+  if n.build != Some("0.1.13") || n.versions != [Some(12), Option::None, Some(11), Option::None].take_imm() || n.lines != ["a", "b", "d"].take_imm() { panic("news fields") }
+  if changelog_news_of(Some(tt_codec(texts[1]))) is Some(_) || changelog_news_of(Some(tt_codec(texts[3]))) is Some(_) || changelog_news_of(Option::None) is Some(_) { panic("no news") }
+  guard changelog_news_of(Some(tt_codec(texts[2]))) is Some(e) && e.build == Some("") && changelog_news_of(Some(tt_codec(texts[4]))) is Some(f) && f.build is None else { panic("builds") }
+}
+
+test "a connect's candidates are those it came with, or read of its JSON" {
+  let text = "{\"candidates\":[{\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true}]}"
+  guard core_bus::view_read("connectCandidates", text) is Some(view) && view is core_bus::TypedView::ConnectCandidates(snap) else { panic("made-up candidates") }
+  let mark = codec::Json::String("mark")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(view) } else { Option::None } }
+  let typed = connect_candidates_of(Some(mark))
+  let plain = connect_candidates_of(Some(tt_codec(text)))
+  chats_typed_lookup.v = was
+  if !physical_equal(typed, snap.candidates.items) || typed != plain || plain.length() != 1 { panic("typed and JSON differ") }
+  // (not answered, no such connect as an older recording says it, the Hub's models)
+  for v in [Option::None, Some(tt_codec("null")), Some(tt_codec("{\"hubModels\":[]}"))] { if connect_candidates_of(v).length() != 0 { panic("none") } }
+}

@@ -39,7 +39,7 @@ fn lip_pump_until(lg : Logins, id : String, pred : () -> Bool) -> Bool {
       let _ = host_shim::write_stderr_line("login " + id + " ended before what was waited for; its screen:\n" + lip_screen_text(lg, id))
       return false
     }
-    match host_shim::wait(200L) {
+    match host_shim::wait(20L) {
       Some(host_shim::HostEvent::Sys(eid, bytes)) => {
         let _ = lg.on_sys(eid, bytes)
         lg.read_opened(id)
@@ -61,15 +61,16 @@ fn lip_screen_text(lg : Logins, id : String) -> String {
   }
 }
 
-test "parity(logins): interactive device-code login via Logins::act, auto Enter-to-open, secret masking, and invalid key rejection" {
+test "parity(logins): interactive device-code login via Logins::act, auto Enter-to-open, secret masking, and invalid key rejection" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-lip-dev-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   lip_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir tmp")
   let cloud = "{\"station\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"name\":\"LocalBox\",\"workspace\":\"ws1\",\"origin\":\"https://still.example\"}"
-  lip_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes()), "write cloud.json")
+  lip_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", cloud.to_bytes(), 420, false), "write cloud.json")
 
   let script_path = dir + "/fakegh.sh"
   let script = "#!/bin/sh\nprintf '? Authenticate Git with your GitHub credentials? (Y/n) '\nread answer\necho \"\"\necho \"answered [$answer]\"\necho '! First copy your one-time code: 1A2B-C3D4'\necho 'Press Enter to open https://github.com/login/device in your browser... '\nread go\n\"$BROWSER\" https://github.com/login/device\necho 'Waiting for the browser'\nread finish\necho 'Logged in as octocat'\n"
-  lip_assert(station_sys::write_file_atomic(script_path, script.to_bytes(), mode=448), "write fakegh.sh")
+  lip_assert(station_sys::write_file_mode(script_path, script.to_bytes(), 448, false), "write fakegh.sh")
 
   let clock = lip_clock()
   let lg = open_logins(dir, now_fn=fn() -> Int64 { clock[0] })
@@ -140,7 +141,7 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   // Real PTY test: (a) `stty -echo` triggers real tcgetattr ECHO=0 -> run.secret()==true -> input refused;
   // (b) `node` `process.stdin.setRawMode(true)` succeeds on real PTY and receives key-by-key `\x1b[B` + `\r`.
   let noecho_sh = dir + "/fakenoecho.sh"
-  lip_assert(station_sys::write_file_atomic(noecho_sh, "#!/bin/sh\nstty -echo\nprintf 'Enter value: '\nread val\n".to_bytes(), mode=448), "write fakenoecho.sh")
+  lip_assert(station_sys::write_file_mode(noecho_sh, "#!/bin/sh\nstty -echo\nprintf 'Enter value: '\nread val\n".to_bytes(), 448, false), "write fakenoecho.sh")
   let ne_v = match lg.start(["sh", noecho_sh], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
   lip_assert(lip_pump_until(lg, ne_v.id, fn() -> Bool { lip_screen_text(lg, ne_v.id).contains("Enter value:") }), "noecho prompt shown")
   lg.tick(lip_at(clock, clock[0] + LOGIN_QUIET_MS + 10L))
@@ -166,7 +167,7 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   if station_sys::os_name() == "linux" {
     let sig_out = dir + "/sig-status.txt"
     let sig_sh = dir + "/fakesig.sh"
-    lip_assert(station_sys::write_file_atomic(sig_sh, ("#!/bin/sh\ngrep '^SigBlk:' /proc/self/status > '" + sig_out + "'\n").to_bytes(), mode=448), "write fakesig.sh")
+    lip_assert(station_sys::write_file_mode(sig_sh, ("#!/bin/sh\ngrep '^SigBlk:' /proc/self/status > '" + sig_out + "'\n").to_bytes(), 448, false), "write fakesig.sh")
     let sig_v = match lg.start(["sh", sig_sh], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
     lip_assert(lip_pump_until(lg, sig_v.id, fn() -> Bool { !lg.procs.contains(sig_v.id) }), "fakesig exited")
     match station_sys::read_file_strict(sig_out) {
@@ -180,7 +181,7 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
 
   let raw_js = dir + "/fakeraw.mjs"
   let raw_code = "process.stdin.setRawMode(true);\nprocess.stdin.resume();\nprocess.stdout.write('Pick option:\\n> A\\n  B\\nChoose: ');\nlet seen = '';\nprocess.stdin.on('data', (d) => {\n  seen += d.toString();\n  if (seen.includes('\\x1b[B') && !seen.includes('\\r')) { process.stdout.write('\\nDOWN_SEEN\\n'); }\n  if (seen.includes('\\x1b[B') && seen.includes('\\r')) {\n    process.stdout.write('PICKED_B\\n');\n    process.exit(0);\n  }\n});\n"
-  lip_assert(station_sys::write_file_atomic(raw_js, raw_code.to_bytes()), "write fakeraw.mjs")
+  lip_assert(station_sys::write_file_mode(raw_js, raw_code.to_bytes(), 420, false), "write fakeraw.mjs")
   let raw_v = match lg.start(["node", raw_js], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
   lip_assert(lip_pump_until(lg, raw_v.id, fn() -> Bool { lip_screen_text(lg, raw_v.id).contains("Choose:") }), "raw PTY prompt shown")
   lg.tick(lip_at(clock, clock[0] + LOGIN_QUIET_MS + 10L))
@@ -203,7 +204,7 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   // Same raw-mode (-icanon -echo) PTY with a password prompt MUST still be treated as secret (409 refused).
   let raw_pw_js = dir + "/fakerawpw.mjs"
   let raw_pw_code = "process.stdin.setRawMode(true);\nprocess.stdin.resume();\nprocess.stdout.write('Enter Password: ');\nprocess.stdin.on('data', () => {});\n"
-  lip_assert(station_sys::write_file_atomic(raw_pw_js, raw_pw_code.to_bytes()), "write fakerawpw.mjs")
+  lip_assert(station_sys::write_file_mode(raw_pw_js, raw_pw_code.to_bytes(), 420, false), "write fakerawpw.mjs")
   let raw_pw_v = match lg.start(["node", raw_pw_js], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
   lip_assert(lip_pump_until(lg, raw_pw_v.id, fn() -> Bool { lip_screen_text(lg, raw_pw_v.id).contains("Enter Password:") }), "raw PTY password prompt shown")
   lg.tick(lip_at(clock, clock[0] + LOGIN_QUIET_MS + 10L))
@@ -219,7 +220,7 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   // In-flight backpressure: >2.1 MiB continuous output NEVER drops trailing login prompt.
   let big_js = dir + "/fakebig.mjs"
   let big_code = "const chunk = 'A'.repeat(65536);\nfor (let i = 0; i < 33; i++) process.stdout.write(chunk);\nprocess.stdout.write('\\nFINAL_PROMPT_MARKER\\n');\nprocess.stdin.resume();\nprocess.stdin.on('data', () => process.exit(0));\n"
-  lip_assert(station_sys::write_file_atomic(big_js, big_code.to_bytes()), "write fakebig.mjs")
+  lip_assert(station_sys::write_file_mode(big_js, big_code.to_bytes(), 420, false), "write fakebig.mjs")
   let big_v = match lg.start(["node", big_js], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
   lip_assert(lip_pump_until(lg, big_v.id, fn() -> Bool { lip_screen_text(lg, big_v.id).contains("FINAL_PROMPT_MARKER") }), "2.1 MiB output must preserve trailing prompt")
   let _ = lg.manager.input(big_v.id, Some("go"), Some(station_devices::LoginKey::Enter))
@@ -228,7 +229,7 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
 
   // Write queue full / failure propagation: writing >64 KiB to a child that does not read stdin returns false.
   let blk_sh = dir + "/fakeblk.sh"
-  lip_assert(station_sys::write_file_atomic(blk_sh, "#!/bin/sh\necho READY_BLK\nwhile true; do sleep 1; done\n".to_bytes(), mode=448), "write fakeblk.sh")
+  lip_assert(station_sys::write_file_mode(blk_sh, "#!/bin/sh\necho READY_BLK\nwhile true; do sleep 1; done\n".to_bytes(), 448, false), "write fakeblk.sh")
   let blk_v = match lg.start(["sh", blk_sh], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
   lip_assert(lip_pump_until(lg, blk_v.id, fn() -> Bool { lip_screen_text(lg, blk_v.id).contains("READY_BLK") }), "blk ready")
   let mut overflowed = false
@@ -251,7 +252,8 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after saysDone, byCode switch, again restart, and legacy history name" {
+test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after saysDone, byCode switch, again restart, and legacy history name" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-lip-flow-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   lip_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let clock = lip_clock()
@@ -280,7 +282,7 @@ test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after
   let custom_bin = dir + "/custom-bin"
   lip_assert(station_sys::mkdir_p(custom_bin), "mkdir custom-bin")
   let path_out = dir + "/path-out.txt"
-  lip_assert(station_sys::write_file_atomic(custom_bin + "/onlyinoverridden", ("#!/bin/sh\necho \"dir=$FAKE_DIR mode=$FAKE_MODE\" > '" + path_out + "'\n").to_bytes(), mode=448), "write onlyinoverridden")
+  lip_assert(station_sys::write_file_mode(custom_bin + "/onlyinoverridden", ("#!/bin/sh\necho \"dir=$FAKE_DIR mode=$FAKE_MODE\" > '" + path_out + "'\n").to_bytes(), 448, false), "write onlyinoverridden")
   let env_v = match lg.start(["PATH=" + custom_bin + ":/usr/bin:/bin", "FAKE_DIR=~/sub", "FAKE_MODE=a b", "onlyinoverridden"], None, starter, None) { Ok(v) => v; Err(e) => panic("PATH override must find onlyinoverridden: " + e) }
   lip_assert(lip_pump_until(lg, env_v.id, fn() -> Bool { !lg.procs.contains(env_v.id) }), "onlyinoverridden exited")
   lip_assert(lip_get(lg, env_v.id).state == station_devices::LoginState::Done, "PATH-overridden login succeeded")
@@ -289,9 +291,9 @@ test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after
   // Real C /proc secret-helper detection (Linux-only `#ifdef __linux__` in login_pty.c).
   if station_sys::os_name() == "linux" {
     let helper_sh = dir + "/fake-credential-helper"
-    lip_assert(station_sys::write_file_atomic(helper_sh, "#!/bin/sh\nwhile true; do sleep 1; done\n".to_bytes(), mode=448), "write fake-credential-helper")
+    lip_assert(station_sys::write_file_mode(helper_sh, "#!/bin/sh\nwhile true; do sleep 1; done\n".to_bytes(), 448, false), "write fake-credential-helper")
     let parent_sh = dir + "/parent-helper.sh"
-    lip_assert(station_sys::write_file_atomic(parent_sh, ("#!/bin/sh\n'" + helper_sh + "' &\necho HELPER_UP\nwait\n").to_bytes(), mode=448), "write parent-helper.sh")
+    lip_assert(station_sys::write_file_mode(parent_sh, ("#!/bin/sh\n'" + helper_sh + "' &\necho HELPER_UP\nwait\n").to_bytes(), 448, false), "write parent-helper.sh")
     let sh_v = match lg.start(["sh", parent_sh], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
     lip_assert(lip_pump_until(lg, sh_v.id, fn() -> Bool {
       lip_screen_text(lg, sh_v.id).contains("HELPER_UP") &&
@@ -304,7 +306,7 @@ test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after
   // 2) STALL_MS: silent while person signs in goes on; silent 3 min after saysDone fails with timed_out + last screen.
   let stall_sh = dir + "/fakestuck.sh"
   let stall_script = "#!/bin/sh\necho '! First copy your one-time code: 1A2B-C3D4'\n\"$BROWSER\" https://github.com/login/device\necho 'Waiting for the browser'\nread go\necho 'Authentication complete.'\necho '- gh config set -h github.com git_protocol https'\nread never\n"
-  lip_assert(station_sys::write_file_atomic(stall_sh, stall_script.to_bytes(), mode=448), "write fakestuck.sh")
+  lip_assert(station_sys::write_file_mode(stall_sh, stall_script.to_bytes(), 448, false), "write fakestuck.sh")
   let st_v = match lg.start(["sh", stall_sh], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
   lip_assert(lip_pump_until(lg, st_v.id, fn() -> Bool { lip_screen_text(lg, st_v.id).contains("Waiting for the browser") }), "waiting shown")
   let t0 = clock[0]
@@ -346,7 +348,7 @@ test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after
   // 4) byCode switch (`to_code`): switches loopback login to paste-on-open login, cancels old without ended notice, emits byCode againNotice.
   let bc_sh = dir + "/fakegcloud.sh"
   let bc_script = "#!/bin/sh\nif [ \"$1\" = \"--no-browser\" ]; then\n  echo 'Open https://accounts.example.com/o/oauth2/auth?client_id=1&redirect_uri=https%3A%2F%2Fsdk.example.com%2Fcode'\n  printf 'Enter code: '\n  read code\n  echo \"got [$code]\"\n  exit 0\nfi\necho 'Open https://accounts.example.com/o/oauth2/auth?client_id=1&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F&state=s1'\nread forever\n"
-  lip_assert(station_sys::write_file_atomic(bc_sh, bc_script.to_bytes(), mode=448), "write fakegcloud.sh")
+  lip_assert(station_sys::write_file_mode(bc_sh, bc_script.to_bytes(), 448, false), "write fakegcloud.sh")
   let lb_v = match lg.start(["sh", bc_sh], Some(["sh", bc_sh, "--no-browser"]), starter, None) { Ok(v) => v; Err(e) => panic(e) }
   lip_assert(lip_pump_until(lg, lb_v.id, fn() -> Bool { lip_screen_text(lg, lb_v.id).contains("localhost") }), "loopback url printed")
   lg.tick(lip_at(clock, clock[0] + LOGIN_QUIET_MS + 10L))
@@ -374,7 +376,7 @@ test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after
   // 5) Legacy history.json record named "env" normalizes to "devin" via program_of on reload.
   let hpath = dir + "/logins/history.json"
   let old_rec = "[{\"id\":\"old1\",\"name\":\"env\",\"command\":[\"env\",\"XDG_DATA_HOME=/tmp/x\",\"/x/bin/devin\",\"auth\",\"login\"],\"state\":\"done\",\"waiting\":false,\"by\":{\"email\":\"lin@example.com\",\"name\":\"Lin\"},\"startedAt\":1,\"expiresAt\":2,\"endedAt\":2}]"
-  lip_assert(station_sys::write_file_atomic(hpath, old_rec.to_bytes()), "write legacy history.json")
+  lip_assert(station_sys::write_file_mode(hpath, old_rec.to_bytes(), 420, false), "write legacy history.json")
   let reloaded = open_logins(dir)
   lip_assert(reloaded.history.length() == 1 && field(reloaded.history[0], "name") == "devin", "legacy env record normalized to devin")
 
@@ -382,17 +384,18 @@ test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(logins): cross-station peer login notices, slack_page matrix, and loopback/no-browser agent guidance" {
+test "parity(logins): cross-station peer login notices, slack_page matrix, and loopback/no-browser agent guidance" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-lip-peer-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   lip_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir tmp")
   let here_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let peer_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let peer_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let cloud = "{\"station\":\"" + here_id + "\",\"name\":\"TestStation\",\"workspace\":\"ws1\",\"origin\":\"https://still.example\"}"
-  lip_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes()), "write cloud.json")
+  lip_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", cloud.to_bytes(), 420, false), "write cloud.json")
 
   let script_path = dir + "/peergh.sh"
-  lip_assert(station_sys::write_file_atomic(script_path, "#!/bin/sh\necho '! First copy your one-time code: 1A2B-C3D4'\n\"$BROWSER\" https://github.com/login/device\necho 'Waiting for the browser'\nread ok\n".to_bytes(), mode=448), "write peergh.sh")
+  lip_assert(station_sys::write_file_mode(script_path, "#!/bin/sh\necho '! First copy your one-time code: 1A2B-C3D4'\n\"$BROWSER\" https://github.com/login/device\necho 'Waiting for the browser'\nread ok\n".to_bytes(), 448, false), "write peergh.sh")
 
   let clock = lip_clock()
   let lg = open_logins(dir, now_fn=fn() -> Int64 { clock[0] })
@@ -479,7 +482,7 @@ test "parity(logins): cross-station peer login notices, slack_page matrix, and l
   lip_assert(slack_login_card_display(Some(lg), here_id, "other-ws", "ws1", Some(orig_card_raw)).is_none(), "cross-workspace login card must never attach local page")
 
   // Valid GET + POST callback validation & one-shot replay refusal (409 on 2nd relay) through LoginsManager::check_callback.
-  let cb_mgr = station_devices::LoginsManager::new(None)
+  let cb_mgr = station_devices::LoginsManager::new()
   let cb_starter = station_devices::LoginStarter::{ by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" }, workspace: Some("ws1"), chat: None, chat_title: None }
   let cb_inws = station_devices::InWorkspace::{ workspace: "ws1", home: true }
   let gv = match cb_mgr.start("gh auth login", cb_starter, None, false, 1000L) { Ok(v) => v; Err(e) => panic(e.message) }

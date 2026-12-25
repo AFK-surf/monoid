@@ -722,13 +722,14 @@ test("regaining shared workspace on the same open presence socket catches up a p
 });
 
 test("person_lock_retry: bounded exponential backoff (1s..60s, max 8), dedupe, fresh cursor, cancel on reply/wakeup/close, kept-roots-only & Comma ignore", async (t) => {
-  type Scheduled = { ms: number; fn: () => void; cancelled: boolean };
+  type Scheduled = { ms: number; fn: () => void; cancelled: boolean; onCancel?: () => void };
   const scheduled: Scheduled[] = [];
   const fakeAfter = (ms: number, fn: () => void) => {
     const item: Scheduled = { ms, fn, cancelled: false };
     scheduled.push(item);
     return () => {
       item.cancelled = true;
+      item.onCancel?.();
     };
   };
   const liveTimers = () => scheduled.filter((x) => !x.cancelled);
@@ -823,8 +824,11 @@ test("person_lock_retry: bounded exponential backoff (1s..60s, max 8), dedupe, f
   s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock_retry", sub: "alice", root: alice.genesis }));
   await s.barrier(1);
   assert.equal(liveTimers().length, 1);
+  // The server can see the close before the client cancels the retry.
+  const cancelled = Promise.withResolvers<void>();
+  liveTimers()[0]!.onCancel = cancelled.resolve;
   s.fake.sockets[0]!.close(1001, "bye");
-  await s.fake.when(() => liveTimers().length === 0);
+  await cancelled.promise;
   assert.equal(liveTimers().length, 0, "socket close cancels armed retry timers");
 
   // 8. Comma provider ignores person_lock_retry completely.

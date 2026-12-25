@@ -149,7 +149,8 @@ struct Hosted {
   mut closing : Bool
   /// Replaced by a newer `attach` for the same `n` or torn down by `Agents::close`.
   mut retired : Bool
-  /// Last 3 stderr lines as raw UTF-16 code units (preserving lone surrogates at 300-unit clip).
+  /// Bounded tail of non-empty trimmed stderr lines as raw UTF-16 code units
+  /// (at most 24 lines and 1200 joined units; 300-unit per-line clip preserving lone surrogates).
   stderr : Array[Array[Int]]
   mut routed : Bool
   mut confirm_attach : Bool
@@ -301,10 +302,6 @@ pub struct Agents {
   attach_fibers : Map[Int, effect::Fiber[Unit]]
   deltas : DeltaTimers
   replay_fibers : Map[Int, effect::Fiber[Unit]]
-}
-
-pub fn Agents::new(host : sessions_core::SessionHost) -> Agents {
-  Agents::new_with(host, js_json::num_text)
 }
 
 pub fn Agents::new_with(
@@ -1733,15 +1730,21 @@ fn AgentsState::message(self : AgentsState, h : Hosted, message : js_json::JValu
   }
 }
 
-/// Keep the last 3 non-empty trimmed stderr lines as raw UTF-16 code units,
-/// each truncated to 300 UTF-16 code units (preserving lone surrogates, 1:1 `agents.mbt:550`).
+let STDERR_MAX_LINES : Int = 24
+let STDERR_MAX_LINE_UNITS : Int = 300
+let STDERR_MAX_TOTAL_UNITS : Int = 1200
+
+/// Keep the trailing non-empty trimmed stderr lines as raw UTF-16 code units:
+/// each line clipped to 300 UTF-16 code units (preserving lone surrogates),
+/// bounded to at most 24 lines and 1200 joined UTF-16 code units (including `\n`),
+/// always retaining at least the newest line.
 fn said_on_stderr(h : Hosted, line : Bytes) -> Unit {
   let text = jscase::trim(strip_cr(decode_utf8_lossy_bytes(line)))
   if text != "" {
     let units = js_json::utf16_units(text)
-    let clipped : Array[Int] = if units.length() > 300 {
+    let clipped : Array[Int] = if units.length() > STDERR_MAX_LINE_UNITS {
       let out : Array[Int] = []
-      for i in 0..<300 {
+      for i in 0..<STDERR_MAX_LINE_UNITS {
         out.push(units[i])
       }
       out
@@ -1749,13 +1752,22 @@ fn said_on_stderr(h : Hosted, line : Bytes) -> Unit {
       units
     }
     h.stderr.push(clipped)
-    while h.stderr.length() > 3 {
+    let mut total_units = 0
+    for i in 0..<h.stderr.length() {
+      if i > 0 {
+        total_units = total_units + 1
+      }
+      total_units = total_units + h.stderr[i].length()
+    }
+    while h.stderr.length() > STDERR_MAX_LINES || (h.stderr.length() > 1 && total_units > STDERR_MAX_TOTAL_UNITS) {
+      let dropped = h.stderr[0].length()
       let mut j = 0
       while j + 1 < h.stderr.length() {
         h.stderr[j] = h.stderr[j + 1]
         j = j + 1
       }
       let _ = h.stderr.pop()
+      total_units = total_units - dropped - 1
     }
   }
 }

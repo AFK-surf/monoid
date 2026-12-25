@@ -266,11 +266,11 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   // Part 1: Real ScreenService::run worker thread install & uninstall lifecycle.
   let svc1 = host_connects::ScreenService::new()
   let svc1_w = svc1.clone()
-  let dirty1 : Channel[Bool] = Channel::new(16)
+  let dirty1 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   svc1.notify_overview(dirty1)
   let stop1 = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { (move svc1_w).run(w, stop1, app) })
+    spawn(s, fn() -> Unit { (move svc1_w).run(w, stop1, app, fn() -> String { "monoid" }) })
     // Wait for initial probe notification.
     if dirty1.recv_timeout(5000L) is Ok(Some(true)) {
       let v0 = svc1.view(true)
@@ -289,7 +289,7 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
           let script1 = fs_read(w, last_script).unwrap_or("")
           if !(base_codec::json_get(v1, "on") is Some(Bool(true))) || !(base_codec::json_get(v1, "running") is Some(Bool(true))) {
             err_msg = Some("install did not reach on=true running=true: " + base_codec::json_stringify(v1))
-          } else if !script1.contains("-Verb RunAs") || !script1.contains("'install', '--user-sid', 'S-1-5-21-100-200-300-1001'") {
+          } else if !script1.contains("-Verb RunAs") || !script1.contains("'install', '--user-sid', 'S-1-5-21-100-200-300-1001', '--product', 'monoid'") {
             err_msg = Some("install script mismatch: " + script1)
           } else {
             // Uninstall (on: false)
@@ -324,11 +324,11 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
     let _ = fs_write(w, state_file, "0")
     let svc2 = host_connects::ScreenService::new()
     let svc2_w = svc2.clone()
-    let dirty2 : Channel[Bool] = Channel::new(16)
+    let dirty2 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     svc2.notify_overview(dirty2)
     let stop2 = host_runtime::CancelToken::new()
     scope(w, fn(s : Scope) -> Unit {
-      spawn(s, fn() -> Unit { (move svc2_w).run(w, stop2, app, 300) })
+      spawn(s, fn() -> Unit { (move svc2_w).run(w, stop2, app, fn() -> String { "monoid" }, 300) })
       if dirty2.recv_timeout(5000L) is Ok(Some(true)) {
         let r_hang = svc2.request("{\"on\":true}", true, words)
         if r_hang.status != 200 {
@@ -393,6 +393,20 @@ fn ssr_await_member_told(plane : host_mesh::PlaneInbox, want_tok : Int64) -> Opt
   None
 }
 
+fn ssr_exec(db_path : String, sql : String) -> Result[Unit, String] {
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let done = db.exec(sql)
+  db.close()
+  match done { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+}
+
+fn ssr_last_edit(db_path : String, tid : Int64) -> Result[String, String] {
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let row = db.first("SELECT text FROM entries WHERE thread=?1 AND kind='edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)])
+  db.close()
+  Ok(match row { Ok(Some(r)) => match sql_db::row_val(r, "text") { Str(t) => t; _ => "" }; _ => "" })
+}
+
 fn ssr_seed_unprepared_legacy_edits(db_path : String, tid : Int64, count : Int) -> Result[Unit, String] {
   let db = match sql_db::Db::attach(db_path, wait_ms=5000) {
     Ok(d) => d
@@ -434,7 +448,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
   if !station_sys::mkdir_p(s1_ws) || !station_sys::mkdir_p(data + "/mesh") { return Err("mkdir relay-parity") }
   if !station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"station\":\"st-here\",\"workspace\":\"ws1\"}".to_bytes()) { return Err("write relay cloud.json") }
   let cfg_json =
-  "{\"lang\":\"en\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]," +
+  "{\"lang\":\"en\",\"autoArchiveDays\":0,\"slackArchiveDays\":0,\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]," +
   "\"connects\":[{\"id\":\"cl\",\"kind\":\"slack\",\"slack\":{\"botToken\":\"xoxb-relay\",\"appToken\":\"xapp-relay\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}},\"bind\":{\"runtime\":\"claude\"}}]}"
   if !station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes()) { return Err("write relay config") }
 
@@ -500,12 +514,10 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
           if body.contains("cursor=u2") {
             ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"members\":[{\"id\":\"UBO\",\"real_name\":\"Bo\",\"profile\":{\"display_name\":\"\",\"real_name\":\"Bo\"}},{\"id\":\"UBOT\",\"is_bot\":true,\"profile\":{\"real_name\":\"Bot\"}},{\"id\":\"UOLD\",\"deleted\":true,\"profile\":{\"real_name\":\"Old\"}}],\"response_metadata\":{\"next_cursor\":\"\"}}")
           } else {
-            ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"members\":[{\"id\":\"UANN\",\"profile\":{\"display_name\":\"ann\",\"real_name\":\"Ann Lee\",\"image_72\":\"https://img/ann.png\"}},{\"id\":\"UZW\",\"profile\":{\"display_name\":\"zanwei.guo\",\"real_name\":\"Zanwei.Guo \"}},{\"id\":\"UOUT\",\"profile\":{\"real_name\":\"Not there\"}}],\"response_metadata\":{\"next_cursor\":\"u2\"}}")
+            ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"members\":[{\"id\":\"UANN\",\"profile\":{\"display_name\":\"ann\",\"real_name\":\"Ann Lee\",\"image_72\":\"https://img/ann.png\"}},{\"id\":\"UZW\",\"profile\":{\"display_name\":\"marcus.lin\",\"real_name\":\"Marcus.Lin \"}},{\"id\":\"UOUT\",\"profile\":{\"real_name\":\"Not there\"}}],\"response_metadata\":{\"next_cursor\":\"u2\"}}")
           }
         } else if target == "/conversations.join" {
-          let j = joined_channels.lock()
-          j.push(body)
-          joined_channels.unlock()
+          joined_channels.with_lock(fn(j) { j.push(body) })
           ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"channel\":{\"id\":\"C9\"}}")
         } else if target == "/auth.test" {
           ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"url\":\"https://acme.slack.com/\",\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\"}")
@@ -516,17 +528,26 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
             ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":false,\"error\":\"users_not_found\"}")
           }
         } else if target == "/chat.postMessage" {
-          let pb = posted_bodies.lock()
-          pb.push(body)
-          posted_bodies.unlock()
+          posted_bodies.with_lock(fn(pb) { pb.push(body) })
           let seq = post_seq.fetch_add(1) + 1
           ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"ts\":\"1800.00000" + seq.to_string() + "\"}")
         } else if target == "/chat.update" {
           let _ = update_calls.fetch_add(1)
-          let ub = updated_bodies.lock()
-          ub.push(body)
-          updated_bodies.unlock()
-          if drop_on_update.load() == 1 {
+          updated_bodies.with_lock(fn(ub) { ub.push(body) })
+          if drop_on_update.load() >= 2 {
+            // The turn ends while Slack answers (2: it changes the message, 3: it declines), or the change cannot be kept (4).
+            let what = drop_on_update.load()
+            drop_on_update.store(0)
+            let kept = ssr_exec(db_path, if what == 4 {
+              "CREATE TRIGGER no_edit BEFORE INSERT ON entries WHEN NEW.kind='edit' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"
+            } else {
+              "UPDATE turns SET ended_at=2, outcome='aborted' WHERE ended_at IS NULL"
+            })
+            match kept {
+              Ok(()) => ssr_http_send_hdrs(w, cfd, 200, scope_hdr, if what == 3 { "{\"ok\":false,\"error\":\"cant_update_message\"}" } else { "{\"ok\":true}" })
+              Err(e) => ssr_http_send_hdrs(w, cfd, 500, scope_hdr, "{\"ok\":false,\"error\":\"" + e + "\"}")
+            }
+          } else if drop_on_update.load() == 1 {
             drop_on_update.store(0)
             host_runtime::cancel(stop_actor)
             let tid_drop = ({ let v = drop_tid.lock(); drop_tid.unlock(); v })
@@ -568,7 +589,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       host_sessions::wake()
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("missing MemberQueue") }
-      let viewer = host_mesh::Viewer::{ sub: "u1", email: "ada@example.com", name: "Ada", role: "member", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "ada@example.com", name: "Ada", role: "member", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
       let hdrs = "{\"stillfail-lang\":\"en\"}"
       let mut next_tok = 200L
       let ask_member = fn(method : String, path : String, body : String) -> Result[(Int, String), String] {
@@ -613,9 +634,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       if st3 != 400 || !b3.contains("not in C9") {
         return Err("expected 400 not in C9 without join:true, got " + st3.to_string() + ": " + b3)
       }
-      let j0 = joined_channels.lock()
-      let jn0 = j0.length()
-      joined_channels.unlock()
+      let jn0 = joined_channels.with_lock(fn(j0) { j0.length() })
       if jn0 != 0 { return Err("conversations.join called without join:true") }
 
       // 4) POST /threads/:id/relay to C9 WITH join:true and @Ann Lee / @Bo -> joins C9 and resolves <@UANN>/<@UBO>.
@@ -623,13 +642,9 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       if st4 != 200 || !b4.contains("\"place\":\"#general\"") {
         return Err("POST /relay join:true mismatch (" + st4.to_string() + "): " + b4)
       }
-      let j1 = joined_channels.lock()
-      let joined_c9 = j1.length() == 1 && j1[0].contains("channel=C9")
-      joined_channels.unlock()
+      let joined_c9 = joined_channels.with_lock(fn(j1) { j1.length() == 1 && j1[0].contains("channel=C9") })
       if !joined_c9 { return Err("expected 1 conversations.join for C9") }
-      let pb1 = posted_bodies.lock()
-      let post_c9 = if pb1.length() > 0 { pb1[pb1.length() - 1] } else { "" }
-      posted_bodies.unlock()
+      let post_c9 = posted_bodies.with_lock(fn(pb1) { if pb1.length() > 0 { pb1[pb1.length() - 1] } else { "" } })
       if !post_c9.contains("UADA") || !post_c9.contains("UANN") || !post_c9.contains("UBO") {
         return Err("C9 opening missing @mention resolution: " + post_c9)
       }
@@ -652,7 +667,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       //    MCP chat_post prepares legacy edits off actor, calls chat.update once, and persists edit in SQLite.
       ssr_seed_unprepared_legacy_edits(db_path, c1_tid, 150)?
       let r_fold1 = call_mcp("{\"to\":\"" + c1_to + "\",\"text\":\"Context\"}")?
-      if !r_fold1.contains("Posted to " + c1_to) || update_calls.load() != 1 {
+      if !r_fold1.contains("Posted to " + c1_to + " (added to the station's first message there, ts ") || update_calls.load() != 1 {
         return Err("C1 opening fold failed (" + update_calls.load().to_string() + " updates): " + r_fold1)
       }
       let chk1 = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -667,6 +682,57 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
         return Err("C1 fold did not prepare legacy edits or persist text: scanned=" + scanned1.to_string() + " text=" + folded_txt1)
       }
 
+      // 6b) What does not go into one message is a reply, whole; the station's first message is left as it was.
+      let relayed_c1 = fn() -> Result[(Int64, String), String] {
+        let (st, b) = ask_member("POST", "/threads/" + chat_id.to_string() + "/relay", "{\"connect\":\"cl\",\"channel\":\"C1\",\"note\":\"\"}")?
+        if st != 200 { return Err("POST /relay C1 again failed: " + b) }
+        let doc = match base_codec::json_parse(b) { Ok(d) => d; Err(e) => return Err(e) }
+        let t = match base_codec::json_get(doc, "thread") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        Ok((t, match base_codec::json_get(doc, "to") { Some(Str(s)) => s; _ => "" }))
+      }
+      let posts_made = fn() -> Int { posted_bodies.with_lock(fn(pb) { pb.length() }) }
+      let (long_tid, long_to) = relayed_c1()?
+      let long = StringBuilder::new()
+      for _ in 0..<3500 { long.write_string("x") }
+      let posts_long = posts_made()
+      let r_long = call_mcp("{\"to\":\"" + long_to + "\",\"text\":\"" + long.to_string() + "\"}")?
+      if !r_long.contains("Posted to " + long_to + ".") || update_calls.load() != 1 || posts_made() != posts_long + 1 || ssr_last_edit(db_path, long_tid)? != "" {
+        return Err("a first post too long for one message is not a reply (" + update_calls.load().to_string() + " updates): " + r_long)
+      }
+
+      // 6c) A question's turn ends while Slack changes the opening: the change is kept, its state is not. While Slack
+      //     declines it: nothing is posted.
+      let question = fn(to : String) -> String { "{\"to\":\"" + to + "\",\"text\":\"May I go on?\",\"kind\":\"need_human\",\"need\":\"permission\"}" }
+      for changed in [true, false] {
+        let (q_tid, q_to) = relayed_c1()?
+        ssr_exec(db_path, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('" + (if changed { "q-1" } else { "q-2" }) + "','s1','message',9000000000000)")?
+        let updates = update_calls.load()
+        let posts = posts_made()
+        drop_on_update.store(if changed { 2 } else { 3 })
+        let r_q = call_mcp(question(q_to))?
+        let said = ssr_last_edit(db_path, q_tid)?
+        let right = if changed {
+          r_q.contains("the turn ended before its state was recorded") && said.ends_with("\n\nMay I go on?")
+        } else {
+          r_q.contains("the turn ended before the message was posted; no message was posted") && said == ""
+        }
+        if !right || update_calls.load() != updates + 1 || posts_made() != posts {
+          return Err("a question's turn over as Slack answers (" + (if changed { "changed" } else { "declined" }) + "): " + r_q + " kept: " + said)
+        }
+      }
+
+      // 6d) Changed on Slack but not kept here: said so, and not posted again.
+      let (_, f_to) = relayed_c1()?
+      let f_updates = update_calls.load()
+      let f_posts = posts_made()
+      drop_on_update.store(4)
+      let r_f = call_mcp("{\"to\":\"" + f_to + "\",\"text\":\"Context\"}")?
+      ssr_exec(db_path, "DROP TRIGGER no_edit")?
+      if !r_f.contains("updated on the platform, but could not be recorded here: ") || !r_f.contains("synthetic failure") || update_calls.load() != f_updates + 1 || posts_made() != f_posts {
+        return Err("a change not kept: " + r_f)
+      }
+      let updates_before_stop = update_calls.load()
+
       // 7) Handover AFTER platform edit already succeeded (with new legacy edits arriving during chat.update):
       //    Relay to C3, arm drop_on_update=1 (which drops entries_edits, inserts 65 edits, and cancels stop_actor during chat.update),
       //    and verify MCP chat_post STILL records "\n\nAfterHandover" in SQLite with 0 duplicate chat.update calls!
@@ -680,7 +746,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       drop_tid.unlock()
       drop_on_update.store(1)
       let r_fold2 = call_mcp("{\"to\":\"" + c3_to + "\",\"text\":\"AfterHandover\"}")?
-      if !r_fold2.contains("Posted to " + c3_to) || update_calls.load() != 2 {
+      if !r_fold2.contains("Posted to " + c3_to) || update_calls.load() != updates_before_stop + 1 {
         return Err("C3 handover-after-edit fold failed (" + update_calls.load().to_string() + " updates): " + r_fold2)
       }
       let chk2 = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }

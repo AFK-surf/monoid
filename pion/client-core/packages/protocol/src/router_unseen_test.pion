@@ -91,3 +91,24 @@ test "router: a topic noted and hidden again before its turn stays left behind" 
   ru_must(r.set_in_view(true).length() == 0, "shown again: noted again")
   ru_must(r.take_unseen_shown().join(",") == names.join(","), "the same topics noted")
 }
+
+test "router: machineLogin refreshes while hidden while ordinary topics stay held back" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let vals : Map[String, Int] = Map::new()
+  r.set_topic_evaluator(fn(id : Int64, topic : Topic) -> Option[CoreEvent] {
+    let n = vals.get(topic.name).unwrap_or(0)
+    Some(CoreEvent::Value(id, base_codec::json_obj([("name", base_codec::json_str(topic.name)), ("n", base_codec::json_int(n))]), None))
+  })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (0L, 0L) })
+  let login_topic = Topic::{ name: "machineLogin", params: [("station", base_codec::json_str("ws1/s1")), ("id", base_codec::json_str("login-1"))] }
+  let station_topic = Topic::{ name: "station", params: [("station", base_codec::json_str("ws1/s1"))] }
+  let _ = r.handle(CoreRequest::Subscribe(1L, login_topic, false, None, None, SubGen::none()))
+  let _ = r.handle(CoreRequest::Subscribe(2L, station_topic, false, None, None, SubGen::none()))
+  let _ = r.set_in_view(false)
+  vals.set("machineLogin", 1)
+  vals.set("station", 1)
+  ru_must(r.stage_refresh(1L), "machineLogin refreshes immediately while hidden")
+  ru_must(!r.stage_refresh(2L), "station stays held back while hidden")
+}

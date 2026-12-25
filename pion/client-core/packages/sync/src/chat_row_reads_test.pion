@@ -90,7 +90,7 @@ test "chatRow shares station sources across rows and keeps empty changes only un
   ts_must(base_codec::json_eq(first, cr_read(core, a)), "same answer after another station")
   ts_must(co_ran(s, start, "SELECT part IS NOT NULL, part FROM station_part") == 2, "one source per station")
   ts_must(co_ran(s, start, store::sql_changing_by_station()) == 2, "one empty result per station")
-  ts_must(co_ran(s, start, store::sql_draft_one()) == 3 && co_ran(s, start, store::sql_chat_by_key()) == 3, "read every draft and record")
+  ts_must(co_ran(s, start, store::sql_draft_one()) == 0 && co_ran(s, start, store::sql_chat_by_key()) == 3, "read each record without a draft query")
   mt_run(core.db, "UPDATE station_part SET part = '{\"running\":3}' WHERE address = ?", params=[base_codec::json_str(a)])
   let changed = s.ran.length()
   let _ = cr_read(core, a)
@@ -100,7 +100,7 @@ test "chatRow shares station sources across rows and keeps empty changes only un
   for _i in 0..<2 {
     ts_must(j_str(cr_read(core, a), "title") == "local", "rename visible")
   }
-  ts_must(co_ran(s, renamed, store::sql_changing_by_station()) == 2, "nonempty changes read each time")
+  ts_must(co_ran(s, renamed, store::sql_changing_by_station()) == 1, "nonempty changes cached until next write")
   mt_run(core.db, "DELETE FROM changing")
   ts_must(j_str(cr_read(core, a), "title") == j_str(first, "title"), "deletion committed")
   s.dispose()

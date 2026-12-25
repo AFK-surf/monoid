@@ -1,0 +1,235 @@
+// SQL and wire costs on one database. The profiling worker opens an identical snapshot and
+// resets after the cold read and cursor walk, so no fixture or cost reporting enters the profile.
+import "base_codec"
+
+extern "C" fn gate_compile(compiler : Ptr, bin : Ptr, package_path : Ptr) -> Int
+extern "C" fn gate_profile(bin : Ptr, spec : Ptr, out : Ptr) -> Int
+
+let SLACK : Double = 0.1
+
+fn alloc_binary(w : World, root : String, dir : String) -> Result[String, String] {
+  match env_get(w, "PION_CORE_GATE_ALLOC_BIN") {
+    Some(bin) if bin != "" => return Ok(bin)
+    _ => ()
+  }
+  let bin = dir + "/pc_alloc_gate"
+  let mut compiler = env_get(w, "PION_CI_COMPILER").unwrap_or(env_get(w, "PIONC").unwrap_or(""))
+  if compiler == "" {
+    let home = env_get(w, "HOME").unwrap_or("")
+    let pin = fs_read(w, root + "/pion/app/TOOLCHAIN")?.split("\n")[0]
+    let pinned = home + "/.cache/pion-ui-toolchain/" + pin + "/bin/pionc"
+    compiler = if fs_exists(w, pinned) { pinned } else { home + "/.pion/bin/pionc" }
+  }
+  let pkg = root + "/pion/client-core/packages/pc_alloc_gate"
+  ensure_eq_int(gate_compile(compiler.as_cstr(), bin.as_cstr(), pkg.as_cstr()), 0, "build alloc driver")?
+  let _ = pkg.length() + compiler.length()
+  Ok(bin)
+}
+
+fn allocation(count : Double, bytes : Double) -> base_codec::Json {
+  jobj([("count", base_codec::json_num(count)), ("bytes", base_codec::json_num(bytes))])
+}
+
+fn totals_of(raw : String) -> Result[base_codec::Json, String] {
+  ensure(raw.starts_with("PIONPROF 1\n"), "missing PIONPROF 1 header")?
+  let mut count = 0L
+  let mut bytes = 0L
+  for line in raw.split("\n") {
+    let f = line.split(" ")
+    if f[0] != "TAG" { continue }
+    ensure(f.length() >= 14 && base_codec::mn_digits(f[2]) && base_codec::mn_digits(f[3]), "invalid TAG " + line)?
+    let n = base_codec::parse_int64_str(f[2]).unwrap_or( - 1L)
+    let b = base_codec::parse_int64_str(f[3]).unwrap_or( - 1L)
+    ensure(n >= 0L && b >= 0L, "TAG overflow")?
+    count += n
+    bytes += b
+  }
+  ensure(count > 0L && bytes > 0L, "empty allocation profile")?
+  Ok(allocation(count.to_double() / gate_session::ALLOC_READS.to_double(), bytes.to_double() / gate_session::ALLOC_READS.to_double()))
+}
+
+fn pc_measure(w : World, f : PcFixture, bin : String, dim : String, n : Int) -> Result[base_codec::Json, String] {
+  let xs = workspace_of(f, dim, n)?
+  let path = f.dir + "/" + dim + n.to_string()
+  let gs = pc_db(f, xs, path)?
+  let out = jobj([])
+  let mut viewed = base_codec::json_null()
+  for whole in [false, true] {
+    let name = if whole { "wholeAlloc" } else { "alloc" }
+    let prefix = path + name
+    let copy = gate_session::GateSql::open(prefix + ".sqlite")?
+    match copy.db.backup_from(gs.db) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    copy.close()
+    let spec = prefix + ".json"
+    let raw = prefix + ".raw"
+    let env = "PION_PROF_OUT=" + raw
+    let _ = fs_write(w, spec, encoded(jobj([("db", js(prefix + ".sqlite")), ("now", ji64(f.now)), ("stations", jarr(xs)), ("whole", jb(whole))])))?
+    ensure_eq_int(gate_profile(bin.as_cstr(), spec.as_cstr(), env.as_cstr()), 0, "profile " + prefix)?
+    let _ = spec.length() + env.length() + bin.length()
+    put_field(out, name, totals_of(fs_read(w, raw)?)?)
+    let s = pc_open(gs, xs, f.now)?
+    let (key, reads) = pc_reads(s, whole)?
+    if !whole { viewed = key }
+    for read in reads {
+      let r = pc_read(s, read.1)?
+      let v = r.first()
+      if read.0 == "list" || whole {
+        let items = get_arr(v, "items")
+        ensure(items.length() > 0 && has(by_field(items, "key", viewed), "key"), dim + " " + read.0 + " missing row")?
+        if whole { ensure(!has(v, "total"), "whole list windowed")? }
+      } else {
+        ensure(j_s(v, "state") == "fresh", dim + " " + read.0 + " stale")?
+      }
+      put_field(out, read.0, pc_cost(r))
+    }
+    s.stop()
+  }
+  gs.close()
+  Ok(out)
+}
+
+fn number(j : base_codec::Json, k : String) -> Double {
+  match j_get(j, k) {
+    base_codec::Json::Num(n, _) => n
+    _ => -1.0
+  }
+}
+
+fn faults_of(small : base_codec::Json, big : base_codec::Json) -> Array[String] {
+  let faults : Array[String] = []
+  let aw = j_get(small, "whole")
+  let bw = j_get(big, "whole")
+  let grown = j_i(bw, "said") > j_i(aw, "said")
+  for pair in fields(small) {
+    let name = pair.0
+    let a = pair.1
+    let b = j_get(big, name)
+    let whole = name == "whole" || name == "wholeAlloc"
+    let list = name == "list" || name == "whole"
+    for field in fields(a) {
+      let k = field.0
+      let x = number(a, k)
+      let y = number(b, k)
+      let label = name + " " + k
+      if x < 0.0 || y < 0.0 {
+        faults.push("missing " + label)
+        continue
+      }
+      if list && k == "wire" { continue }
+      if k == "items" || k == "said" {
+        if name == "list" && y > x { faults.push(label) }
+        continue
+      }
+      if whole && grown {
+        if k == "wireBut" { continue }
+        let said = in_list(["statements", "rows", "vm"], k)
+        if said || in_list(["bytes", "count"], k) || name == "wholeAlloc" {
+          let unit = if said { "said" } else { "wire" }
+          if y / number(bw, unit) > x / number(aw, unit) * (1.0 + SLACK) { faults.push(label + " per " + unit) }
+          continue
+        }
+      }
+      let strict = in_list(["statements", "rows", "writes", "others", "values"], k)
+      let most = if strict { x } else { (x * (1.0 + SLACK)).ceil() }
+      // (a window's reads follow what it says: as its rows say more (`wire` grown but `wireBut`, where they are), it
+      // may read twice that more, no slack beside it, and never past `pion/client-core/AGENTS.md`'s 2x what it sends
+      // or 8 KB)
+      let ok_where = if name == "list" && k == "bytes" && y > most {
+        let aw = number(a, "wire")
+        let bw = number(b, "wire")
+        let awb = number(a, "wireBut")
+        let bwb = number(b, "wireBut")
+        let where_grow = if aw >= 0.0 && bw >= 0.0 && awb >= 0.0 && bwb >= 0.0 { (bw - bwb) - (aw - awb) } else { 0.0 }
+        let cap = if bw * 2.0 > 8192.0 { bw * 2.0 } else { 8192.0 }
+        where_grow > 0.0 && y <= (x + where_grow * 2.0).ceil() && y <= cap
+      } else {
+        false
+      }
+      if y > most && !ok_where { faults.push(label) }
+    }
+    if name != "alloc" && name != "wholeAlloc" {
+      if j_i(b, "writes") != 0 { faults.push(name + " read wrote") }
+      if j_i(b, "others") != 0 { faults.push(name + " frames not asked") }
+      if j_i(b, "values") != 1 { faults.push(name + " value count") }
+      if !list && name != "places" && j_i(b, "wire") > DETAIL_BYTES { faults.push(name + " detail cap") }
+      if name == "list" && j_i(b, "wire") > TOPIC_BYTES { faults.push(name + " list cap") }
+    }
+  }
+  faults
+}
+
+fn pc_self(f : PcFixture) -> Result[Unit, String] {
+  let xs = workspace_of(f, "width", 1024)?
+  let gs = pc_db(f, xs, f.dir + "/self")?
+  let s = pc_open(gs, xs, f.now)?
+  let _ = pc_read(s, detail())?
+  let r = pc_read(s, detail())?
+  let cost = pc_cost(r)
+  let fine = jobj([("detail", cost)])
+  gs.measure("scan")
+  let _ = gs.all("SELECT count(*) FROM pc_profile WHERE raw LIKE '%x%'", [])?
+  let scan = patch(cost, [("vm", ji(r.count.vm + gs.measured().vm))])
+  s.close()
+  ensure(in_list(faults_of(fine, jobj([("detail", scan)])), "detail vm"), "judge scan")?
+  ensure(in_list(faults_of(fine, jobj([("detail", patch(cost, [("others", ji(1))]))])), "detail frames not asked"), "judge noisy")?
+  ensure(in_list(faults_of(jobj([("alloc", allocation(1000.0, 64000.0))]), jobj([("alloc", allocation(10000.0, 640000.0))])), "alloc count"),
+    "judge allocations")?
+  ensure(faults_of(fine, fine).length() == 0, "same costs")?
+  let list = jobj([("statements", ji(28)), ("rows", ji(35)), ("bytes", ji(19000)), ("writes", ji(0)), ("vm", ji(1600)), ("wire", ji(8000)),
+    ("wireBut", ji(6000)), ("items", ji(8)), ("others", ji(0)), ("values", ji(1))])
+  let l = jobj([("list", list)])
+  ensure(in_list(faults_of(l, jobj([("list", patch(list, [("wire", ji(9000)), ("wireBut", ji(7000))]))])), "list wireBut"), "judge wireBut")?
+  ensure(faults_of(l, jobj([("list", patch(list, [("wire", ji(20000))]))])).length() == 0, "where growth")?
+  // (a window reading little: its reads may grow with what its rows say, twice that at most, never without it)
+  let small = patch(list, [("bytes", ji(3000))])
+  let s1 = jobj([("list", small)])
+  ensure(faults_of(s1, jobj([("list", patch(small, [("wire", ji(10000)), ("bytes", ji(5200))]))])).length() == 0, "reads following what is said")?
+  ensure(in_list(faults_of(s1, jobj([("list", patch(small, [("wire", ji(10000)), ("bytes", ji(8000))]))])), "list bytes"), "reads past twice what is said")?
+  ensure(in_list(faults_of(s1, jobj([("list", patch(small, [("bytes", ji(3500))]))])), "list bytes"), "reads grown with nothing said")?
+  let mid = patch(list, [("bytes", ji(15900))])
+  ensure(in_list(faults_of(jobj([("list", mid)]), jobj([("list", patch(mid, [("wire", ji(10000)), ("bytes", ji(21000))]))])), "list bytes"), "no slack beside what is said")?
+  ensure(in_list(faults_of(s1, jobj([("list", patch(small, [("wire", ji(8500)), ("wireBut", ji(6500)), ("bytes", ji(3500))]))])), "list bytes"), "reads grown with wireBut alone")?
+  let whole = patch(list, [("items", ji(40)), ("said", ji(42)), ("statements", ji(4)), ("rows", ji(120)), ("vm", ji(900)), ("wire", ji(40000))])
+  let one = jobj([("whole", whole), ("wholeAlloc", allocation(40000.0, 2000000.0))])
+  let big = patch(whole, [("items", ji(400)), ("said", ji(420)), ("rows", ji(1200)), ("vm", ji(9000)), ("bytes", ji(190000)),
+    ("wireBut", ji(60000)), ("wire", ji(400000))])
+  let ten = jobj([("whole", big), ("wholeAlloc", allocation(400000.0, 20000000.0))])
+  ensure(faults_of(one, ten).length() == 0, "proportional growth")?
+  for t in [("vm", 20000, "said"), ("bytes", 900000, "wire")] {
+    ensure(in_list(faults_of(one, patch(ten, [("whole", patch(big, [(t.0, ji(t.1))]))])), "whole " + t.0 + " per " + t.2), "per " + t.2)?
+  }
+  ensure(in_list(faults_of(one, patch(ten, [("wholeAlloc", allocation(900000.0, 20000000.0))])), "wholeAlloc count per wire"), "allocation per byte")?
+  for t in [("vm", 1000), ("wireBut", 7000)] {
+    ensure(in_list(faults_of(one, patch(one, [("whole", patch(whole, [(t.0, ji(t.1))]))])), "whole " + t.0), "unchanged whole " + t.0)?
+  }
+  Ok(())
+}
+
+fn pc_scale(w : World, root : String, dir : String) -> Result[Unit, String] {
+  let path = root + "/pion/client-core/test/fixtures/"
+  let fixture = decoded(fixture_bytes(w, path + "pc-scale.json.gz")?.to_string())?
+  let made = decoded(fs_read(w, path + "ts-core-made.json")?)?
+  let f = PcFixture::{ stations: get_arr(fixture, "stations"), now: j_i64(fixture, "now"), schema: made_lines(made, ["schemas", "migrated"]), dir }
+  let bin = alloc_binary(w, root, dir)?
+  let print = env_get(w, "PC_GATE_PRINT").unwrap_or("") != ""
+  pc_self(f)?
+  io_println(w, "ok - scale judge")
+  for d in PC_DIMS {
+    let a = pc_measure(w, f, bin, d.0, d.1)?
+    let b = pc_measure(w, f, bin, d.0, d.2)?
+    let faults = faults_of(a, b)
+    if print || faults.length() > 0 { io_println(w, d.0 + " " + encoded(a) + " -> " + encoded(b)) }
+    ensure(faults.length() == 0, d.0 + " " + strs_json(faults))?
+    io_println(w, "ok - " + d.0 + " " + d.1.to_string() + " -> " + d.2.to_string())
+  }
+  pc_accounts(f)?
+  io_println(w, "ok - kept accounts and windows")
+  pc_models(f)?
+  io_println(w, "ok - model pages")
+  pc_stations(w, f, print)?
+  io_println(w, "ok - station events 12 -> 120")
+  Ok(())
+}

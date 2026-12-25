@@ -1,0 +1,344 @@
+// Host-side self-verification tests for account-pool restricted reports and `/api/oauth/profile` restriction bodies:
+// 1. `probe_line_restricted` & `probe_output_restricted`: error frames, priority over `rate_limit_event`,
+//    non-zero exit stderr fallback, and zero false positives on exit-0 normal replies.
+// 2. `claude_profile_live_with` & `claude_profile_restricted_body`: non-2xx explicit restriction vs
+//    setup-token `oauth_scope_insufficient` / `scope requirement` / plain 403 pass-through, plus `Checked` stripping `_restricted`.
+// 3. `LentHealthGate` outside self-verification: forged report does not block, 10m cooldown prevents DoS,
+//    single-flight coalesces concurrent asks, login_generation / explicit check clears cooldown, host probe confirmation
+//    writes DB blocked + `restricted: true` + `status_moved` (never using borrower text), regular recheck login/blocked
+//    skips probe, WaitPool full fails open without leaking waiters, and `Probed` `"restricted"` blocks setup-token profiles.
+
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn orv_make_host(dir : String) -> (sql_db::Db, ProfileDoor, WaitPool, TurnOwner) {
+  ssr_write_cloud(dir, "st-pool", "Pool-Host")
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    ("profiles", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("pool-cc")),
+      ("name", base_codec::json_str("lin@example.com")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/pool-cc")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("share", base_codec::json_obj([("id", base_codec::json_str("sh-pool-cc"))])),
+    ])])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let (door, pool) = br_make_door(dir)
+  let owner = mbw_make_owner(dir)
+  (db, door, pool, owner)
+}
+
+fn orv_write_ok_status(db : sql_db::Db, id : String, at : Int64) -> Unit {
+  let chk = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("signed in")),
+    ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-5")])),
+    ("checkedAt", sql_db::int64_to_json(at)),
+  ]))
+  let _ = db.run(
+    "INSERT INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES(?1, ?2, ?3, ?4, ?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json, checked_at=excluded.checked_at, quota_json=excluded.quota_json, quota_at=excluded.quota_at",
+    [base_codec::json_str(id), base_codec::json_str(chk), sql_db::int64_to_json(at), base_codec::json_str(ssr_ok_quota_json(at, 0))],
+  )
+}
+
+fn orv_drain_jobs(pool : WaitPool) -> Array[ProfileJob] {
+  let out : Array[ProfileJob] = []
+  while true {
+    match pool.queue.try_recv() {
+      Ok(Some(Job::Profile(j))) => out.push(j)
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+test "probe_line_restricted: detects error frames, goes before a rate_limit_event, and ignores normal replies" (_w : World) {
+  let portal_frame = "{\"type\":\"result\",\"is_error\":true,\"result\":\"API Error: Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal.\"}"
+  debug_assert(
+    probe_line_restricted(portal_frame) == Some("Your account can't receive replies from Claude right now. Visit the Anthropic Verification Portal."),
+    "result is_error:true Verification Portal detected",
+  )
+
+  let err_frame = "{\"type\":\"error\",\"error\":{\"message\":\"This organization has been disabled.\"}}"
+  debug_assert(
+    probe_line_restricted(err_frame) == Some("This organization has been disabled."),
+    "type:error disabled org detected",
+  )
+
+  // Coexisting rate_limit_event + restricted result frame: restriction takes priority.
+  let rl_frame = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\"}}"
+  debug_assert(probe_line_told(rl_frame).is_some(), "rate_limit_event parsed")
+  // Normal exit-0 reply / assistant frame containing sensitive words must NEVER false-positive.
+  let normal_reply = "{\"type\":\"result\",\"is_error\":false,\"result\":\"The Anthropic Verification Portal says organization has been disabled.\"}"
+  let assistant_reply = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Your account can't receive replies from Claude right now.\"}]}}"
+  debug_assert(probe_line_restricted(normal_reply).is_none(), "exit-0 normal reply never false-positives")
+  debug_assert(probe_line_restricted(assistant_reply).is_none(), "assistant frames excluded")
+
+  // Unified 5-step priority on timeout/killed (`classify_probe_outcome`):
+  let told_info = probe_line_told(rl_frame)
+  match classify_probe_outcome(told_info, None, None, false, false) {
+    ProbeTold(_) => ()
+    _ => panic("rate_limit_event before timeout must return ProbeTold")
+  }
+  match classify_probe_outcome(told_info, probe_line_restricted(portal_frame), None, false, false) {
+    ProbeRestricted(r) => debug_assert(r.contains("Verification Portal"), "restricted frame before timeout must return ProbeRestricted")
+    _ => panic("expected ProbeRestricted on timeout after restricted frame")
+  }
+  match classify_probe_outcome(None, None, None, true, true) {
+    ProbeSilent => ()
+    _ => panic("exit-0 with no error frame or rate_limit_event must return ProbeSilent")
+  }
+}
+
+test "claude_profile_live_with: blocks explicit restriction bodies while sparing setup-token scope 403s" (w : World) {
+  station_sys::set_world(w)
+  let (s1, t1, r1) = claude_profile_live_with("http://mock", "tok", "2.1.100", fn(_, _, _, _, _) {
+    Ok((403, "{\"error\":{\"type\":\"permission_error\",\"message\":\"This organization has been disabled.\"}}"))
+  })
+  debug_assert(s1 == "" && t1 == "" && r1 == "This organization has been disabled.", "403 disabled org returns restricted reason")
+
+  let (_, _, r2) = claude_profile_live_with("http://mock", "tok", "2.1.100", fn(_, _, _, _, _) {
+    Ok((403, "{\"error\":{\"type\":\"permission_error\",\"message\":\"oauth_scope_insufficient: missing user:profile scope requirement\"}}"))
+  })
+  debug_assert(r2 == "", "403 oauth_scope_insufficient must never block")
+
+  let (_, _, r3) = claude_profile_live_with("http://mock", "tok", "2.1.100", fn(_, _, _, _, _) {
+    Ok((403, "{\"error\":{\"message\":\"Token does not meet scope requirement\"}}"))
+  })
+  debug_assert(r3 == "", "403 scope requirement must never block")
+
+  let (_, _, r4) = claude_profile_live_with("http://mock", "tok", "2.1.100", fn(_, _, _, _, _) {
+    Ok((403, "{\"error\":{\"message\":\"Forbidden\"}}"))
+  })
+  debug_assert(r4 == "", "plain 403 must never block")
+
+  // >500-byte JSON error body parses cleanly without falling back to truncated raw JSON.
+  let pad = StringBuilder::new()
+  for _ in 0..<600 { pad.write_string("x") }
+  let long_json = "{\"request_id\":\"req_" + pad.to_string() + "\",\"error\":{\"message\":\"This organization has been disabled.\"}}"
+  let (_, _, r5) = claude_profile_live_with("http://mock", "tok", "2.1.100", fn(_, _, _, _, _) { Ok((403, long_json)) })
+  debug_assert(r5 == "This organization has been disabled.", ">500B JSON error body extracts clean message")
+
+  // Empty error.message falls through to detail.
+  let (_, _, r6) = claude_profile_live_with("http://mock", "tok", "2.1.100", fn(_, _, _, _, _) {
+    Ok((403, "{\"error\":{\"message\":\"   \"},\"detail\":\"Your account is on hold\"}"))
+  })
+  debug_assert(r6 == "Your account is on hold", "whitespace error.message falls through to detail")
+
+  // End-to-end Checked strips `_restricted` from check_json and writes blocked+restricted quota_json.
+  let dir = rl_temp_dir("orv-profile-restricted")
+  let (db, door, _pool, owner) = orv_make_host(dir)
+  let (ticket, _) = door.tokens.begin_check("pool-cc")
+  let gen = "gen:" + door.tokens.login_generation_of("pool-cc").to_string()
+  let chk_json = "{\"state\":\"ok\",\"detail\":\"signed in\",\"models\":[\"claude-sonnet-4-5\"],\"checkedAt\":1000,\"_restricted\":\"This organization has been disabled.\"}"
+  let overview_fn = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  let changed = door.done(w, db, owner, ProfileDone::Checked(0L, "pool-cc", chk_json, false, ticket, gen, ""), overview_fn)
+  debug_assert(changed, "Checked with _restricted reports changed")
+  let (chk_stored, q_stored) = status_of(db, "pool-cc")
+  match chk_stored {
+    Some(c) => debug_assert(field(c, "_restricted") == "", "_restricted stripped from persisted check_json")
+    None => panic("expected check_json persisted")
+  }
+  debug_assert(stored_is_restricted_blocked(q_stored), "profile_restricted wrote blocked+restricted quota_json")
+  match q_stored {
+    Some(q) => debug_assert(field(q, "detail").contains("This organization has been disabled"), "quota detail carries provider error")
+    None => panic("expected quota_json persisted")
+  }
+}
+
+test "outside restricted verify: forged report does not block, 10m cooldown blocks DoS, single-flight coalesces, host probe blocks DB and updates pool health" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("orv-host-verify")
+  let (db, door, pool, owner) = orv_make_host(dir)
+  let t0 : Int64 = 1000000L
+  orv_write_ok_status(db, "pool-cc", t0)
+
+  // 1. Outside report triggers CheckAny first; when CheckAny finishes ok, VerifyOutsideRestricted is queued.
+  let plane1 = host_mesh::PlaneInbox::new()
+  let req1 = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane1)
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req1, t0, owner_opt=Some(owner), verify_restricted=true)
+  let jobs1 = orv_drain_jobs(pool)
+  debug_assert(jobs1.length() == 1, "CheckAny submitted")
+  match jobs1[0].work { CheckAny(pid, _, recheck, _, _, _, _) => debug_assert(pid == "pool-cc" && recheck, "recheck CheckAny"); _ => panic("expected CheckAny") }
+
+  // Regular recheck finishes ok -> transitions waiter and submits VerifyOutsideRestricted.
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  door.settle_lent_health_for(db, "pool-cc", true, t0 + 100L, w_opt=Some(w))
+  debug_assert(ssr_take_answer(plane1).is_none(), "waiter stays parked while VerifyOutsideRestricted runs")
+  let vjobs1 = orv_drain_jobs(pool)
+  debug_assert(vjobs1.length() == 1, "VerifyOutsideRestricted submitted")
+  let mut gen1 = 0L
+  match vjobs1[0].work { VerifyOutsideRestricted(pid, _, _, lg) => { debug_assert(pid == "pool-cc", "verify pid"); gen1 = lg }; _ => panic("expected VerifyOutsideRestricted") }
+
+  // Forged report: host probe returns silent -> account stays ok, cooldown recorded, waiter answered.
+  let ch1 = door.apply_outside_restricted_verified(Some(w), db, "pool-cc", gen1, "silent", "", t0 + 500L)
+  debug_assert(!ch1, "silent probe makes no status change")
+  debug_assert(!stored_is_restricted_blocked(status_of(db, "pool-cc").1), "forged report must NOT block host")
+  debug_assert(ssr_take_answer(plane1).is_some(), "waiter answered after silent probe")
+
+  // 2. Repeat outside report within 10m cooldown: CheckAny runs, then cooldown skips VerifyOutsideRestricted!
+  let plane2 = host_mesh::PlaneInbox::new()
+  let req2 = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane2)
+  let t_cool = t0 + 500L + OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS - 1000L
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req2, t_cool, owner_opt=Some(owner), verify_restricted=true)
+  let _ = orv_drain_jobs(pool)
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  door.settle_lent_health_for(db, "pool-cc", true, t_cool + 10L, w_opt=Some(w))
+  debug_assert(orv_drain_jobs(pool).length() == 0, "cooldown suppresses repeat VerifyOutsideRestricted within 10m")
+  debug_assert(ssr_take_answer(plane2).is_some(), "waiter answered immediately during cooldown")
+
+  // 3. Past 10m cooldown: probe runs again; timeout fails safe (does not block).
+  let t_after = t0 + 500L + OUTSIDE_RESTRICTED_PROBE_COOLDOWN_MS + 1000L
+  let plane3 = host_mesh::PlaneInbox::new()
+  let req3 = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane3)
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req3, t_after, owner_opt=Some(owner), verify_restricted=true)
+  let _ = orv_drain_jobs(pool)
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  door.settle_lent_health_for(db, "pool-cc", true, t_after + 10L, w_opt=Some(w))
+  let vjobs3 = orv_drain_jobs(pool)
+  debug_assert(vjobs3.length() == 1, "VerifyOutsideRestricted runs again past 10m cooldown")
+  let _ = door.apply_outside_restricted_verified(Some(w), db, "pool-cc", gen1, "timeout", "", t_after + 50L)
+  debug_assert(!stored_is_restricted_blocked(status_of(db, "pool-cc").1), "timeout probe fails safe")
+  debug_assert(ssr_take_answer(plane3).is_some(), "waiter answered after timeout probe")
+
+  // 4. login_generation bump clears cooldown; two concurrent outside reports coalesce single-flight into ONE probe.
+  let gen2 = door.tokens.bump_login_generation("pool-cc")
+  let plane4a = host_mesh::PlaneInbox::new()
+  let plane4b = host_mesh::PlaneInbox::new()
+  let req4a = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane4a)
+  let req4b = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane4b)
+  let t_sf = t_after + 100L
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req4a, t_sf, owner_opt=Some(owner), verify_restricted=true)
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req4b, t_sf, owner_opt=Some(owner), verify_restricted=true)
+  let jobs4 = orv_drain_jobs(pool)
+  debug_assert(jobs4.length() == 1, "concurrent outside asks coalesce into 1 CheckAny")
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  door.settle_lent_health_for(db, "pool-cc", true, t_sf + 10L, w_opt=Some(w))
+  let vjobs4 = orv_drain_jobs(pool)
+  debug_assert(vjobs4.length() == 1, "concurrent outside asks coalesce into 1 VerifyOutsideRestricted")
+
+  // Host probe confirms restriction -> DB blocked + restricted:true, detail is host's alone, both waiters get blocked.
+  let ch4 = door.apply_outside_restricted_verified(Some(w), db, "pool-cc", gen2, "restricted", "HOST_DIRECT_PORTAL_ERROR", t_sf + 50L)
+  debug_assert(ch4, "confirmed host restriction reports changed")
+  let (_, q_blk) = status_of(db, "pool-cc")
+  debug_assert(stored_is_restricted_blocked(q_blk), "DB marked blocked+restricted")
+  match q_blk {
+    Some(q) => debug_assert(field(q, "detail").ends_with("HOST_DIRECT_PORTAL_ERROR") && field(q, "state") == "blocked", "detail comes solely from host probe")
+    None => panic("expected blocked quota in DB")
+  }
+  match ssr_take_answer(plane4a) {
+    Some(Ok(ans)) => debug_assert(field(prop(ans.json(), "quota"), "state") == "blocked", "waiter A receives blocked quota")
+    _ => panic("expected waiter A answered")
+  }
+  match ssr_take_answer(plane4b) {
+    Some(Ok(ans)) => debug_assert(field(prop(ans.json(), "quota"), "state") == "blocked", "waiter B receives blocked quota")
+    _ => panic("expected waiter B answered")
+  }
+}
+
+test "outside restricted verify: skips probe when recheck judged login, and WaitPool full fails open without leaking waiters" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("orv-failopen")
+  let (db, door, pool, owner) = orv_make_host(dir)
+  orv_write_ok_status(db, "pool-cc", 1000L)
+
+  // 1. If regular recheck transitions check.state to "login", VerifyOutsideRestricted is NOT submitted.
+  let plane_login = host_mesh::PlaneInbox::new()
+  let req_login = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane_login)
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req_login, 2000L, owner_opt=Some(owner), verify_restricted=true)
+  let _ = orv_drain_jobs(pool)
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  write_revoked_check_status(db, "pool-cc", "sign in expired", 2010L)
+  door.settle_lent_health_for(db, "pool-cc", true, 2020L, w_opt=Some(w))
+  debug_assert(orv_drain_jobs(pool).length() == 0, "no VerifyOutsideRestricted when check.state == login")
+  debug_assert(ssr_take_answer(plane_login).is_some(), "waiter answered with login state")
+
+  // 2. P1-1: recheck_unanswered=true is preserved across VerifyOutsideRestricted when probe is not restricted,
+  //    and does NOT leak onto the next ordinary recheck.
+  orv_write_ok_status(db, "pool-cc", 3000L)
+  let plane_unans = host_mesh::PlaneInbox::new()
+  let req_unans = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane_unans)
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req_unans, 4000L, owner_opt=Some(owner), verify_restricted=true)
+  let _ = orv_drain_jobs(pool)
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  door.tokens.borrowed.lent_gate.recheck_unanswered.set("pool-cc", true)
+  door.settle_lent_health_for(db, "pool-cc", true, 4010L, w_opt=Some(w))
+  let vjobs_u = orv_drain_jobs(pool)
+  debug_assert(vjobs_u.length() == 1, "VerifyOutsideRestricted queued with unanswered flag")
+  debug_assert(!door.tokens.borrowed.lent_gate.recheck_unanswered.contains("pool-cc"), "recheck_unanswered consumed before return")
+  let gen_u = door.tokens.login_generation_of("pool-cc")
+  let _ = door.apply_outside_restricted_verified(Some(w), db, "pool-cc", gen_u, "silent", "", 4050L)
+  match ssr_take_answer(plane_unans) {
+    Some(Ok(ans)) => debug_assert(prop(ans.json(), "quotaUnanswered") is Bool(true), "quotaUnanswered=true preserved on non-restricted probe")
+    _ => panic("expected waiter answered with quotaUnanswered=true")
+  }
+  // Next ordinary recheck must NOT see stale quotaUnanswered.
+  let plane_next = host_mesh::PlaneInbox::new()
+  let req_next = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane_next)
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req_next, 4100L, owner_opt=Some(owner), verify_restricted=false)
+  let _ = orv_drain_jobs(pool)
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  door.settle_lent_health_for(db, "pool-cc", true, 4110L, w_opt=Some(w))
+  match ssr_take_answer(plane_next) {
+    Some(Ok(ans)) => debug_assert(!(prop(ans.json(), "quotaUnanswered") is Bool(true)), "next ordinary recheck has no leaked quotaUnanswered")
+    _ => panic("expected ordinary recheck waiter answered")
+  }
+
+  // 3. P2-1: Disabling profile while VerifyOutsideRestricted is in flight prevents writing blocked status.
+  let gen_dis = door.tokens.bump_login_generation("pool-cc")
+  let plane_dis = host_mesh::PlaneInbox::new()
+  let req_dis = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane_dis)
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", req_dis, 5000L, owner_opt=Some(owner), verify_restricted=true)
+  let _ = orv_drain_jobs(pool)
+  let _ = door.tokens.borrowed.local_recheck.remove("pool-cc")
+  door.settle_lent_health_for(db, "pool-cc", true, 5010L, w_opt=Some(w))
+  let _ = orv_drain_jobs(pool)
+  // Disable profile in config.json while probe is in flight.
+  let disabled_cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    ("profiles", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("pool-cc")),
+      ("name", base_codec::json_str("lin@example.com")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/pool-cc")),
+      ("enabled", base_codec::json_bool(false)),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("share", base_codec::json_obj([("id", base_codec::json_str("sh-pool-cc"))])),
+    ])])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(disabled_cfg).to_bytes(), mode=384), "write disabled config.json")
+  let ch_dis = door.apply_outside_restricted_verified(Some(w), db, "pool-cc", gen_dis, "restricted", "HOST_DIRECT_PORTAL_ERROR", 5050L)
+  debug_assert(!ch_dis, "disabled profile must not be marked blocked")
+  debug_assert(!stored_is_restricted_blocked(status_of(db, "pool-cc").1), "disabled profile quota stays unblocked in DB")
+  debug_assert(ssr_take_answer(plane_dis).is_some(), "waiter still answered cleanly")
+
+  // 4. WaitPool full during VerifyOutsideRestricted submission fails open and answers waiter (zero leak).
+  let dir_full = rl_temp_dir("orv-failopen-full")
+  let (db_f, door_f, pool_f, owner_f) = orv_make_host(dir_full)
+  orv_write_ok_status(db_f, "pool-cc", 6000L)
+  let plane_full = host_mesh::PlaneInbox::new()
+  let req_full = host_mesh::PeerRequest::local("ws-pool", "st-cust", "{}", plane_full)
+  let _ = door_f.handle_host_status_ask(Some(w), db_f, "pool-cc", true, "", req_full, 6100L, owner_opt=Some(owner_f), verify_restricted=true)
+  let _ = orv_drain_jobs(pool_f)
+  let _ = door_f.tokens.borrowed.local_recheck.remove("pool-cc")
+  door_f.tokens.borrowed.lent_gate.recheck_unanswered.set("pool-cc", true)
+  // Fill the WaitPool channel completely so `submit(VerifyOutsideRestricted(...))` returns false.
+  while door_f.submit(RemoveLoginHome("/tmp/filler"), None) {}
+  door_f.settle_lent_health_for(db_f, "pool-cc", true, 6110L, w_opt=Some(w))
+  match ssr_take_answer(plane_full) {
+    Some(Ok(ans)) => debug_assert(prop(ans.json(), "quotaUnanswered") is Bool(true), "WaitPool full fail-open preserves quotaUnanswered=true")
+    _ => panic("WaitPool full fails open and answers waiter")
+  }
+  debug_assert(door_f.tokens.borrowed.lent_gate.waiters.length() == 0, "zero leaked waiters on WaitPool full")
+  debug_assert(!door_f.tokens.borrowed.lent_gate.recheck_unanswered.contains("pool-cc"), "recheck_unanswered cleared on WaitPool full")
+  let _ = orv_drain_jobs(pool_f)
+}

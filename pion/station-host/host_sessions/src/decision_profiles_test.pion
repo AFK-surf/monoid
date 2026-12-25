@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_rules_bridge"
@@ -16,7 +17,8 @@ fn decision_test_status(db : sql_db::Db, dir : String, p : base_codec::Json, sta
   ])
 }
 
-test "parity(decision-profiles): workspace models, priority and transport use fresh per-profile health" {
+test "parity(decision-profiles): workspace models, priority and transport use fresh per-profile health" (w : World) {
+  station_sys::set_world(w)
   for n in [8, 64] {
     let db = sched_db()
     let dir = sched_scratch("decision-models")
@@ -47,7 +49,7 @@ test "parity(decision-profiles): workspace models, priority and transport use fr
     let now = fn() -> Int64 { ticks += 1; at }
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
       if sql.contains("FROM profile_status WHERE") { per_profile_reads += 1 }
-      if sql.contains("FROM profile_status LIMIT") { batch_reads += 1 }
+      if sql.contains("FROM profile_status") && !sql.contains("WHERE") { batch_reads += 1 }
     }))
     let list = fn() -> Array[base_codec::Json] { dec_models_in(db, dir, cfg, Some(None), Some("w1"), now) }
     sched_must(list().length() == 0, "all eligible logins spent")
@@ -65,7 +67,8 @@ test "parity(decision-profiles): workspace models, priority and transport use fr
     for i in 0..<expected.length() { sched_must(transports[i].0 == expected[i], "transport order") }
     let (id, dc) = transports[0]
     sched_must(id == "p2" && dc.model == chosen && dc.provider == "jev" && dc.api_key == "fake-p2" && dc.endpoint == "https://example.invalid/v1/systemone", "first usable transport")
-    sched_must(ticks == 4 * n && per_profile_reads == 0 && batch_reads == 4, "zero per-profile SQL across all four enumerations")
+    // (the table read once and kept: nothing wrote it between the enumerations)
+    sched_must(ticks == 4 * n && per_profile_reads == 0 && batch_reads == 1, "zero per-profile SQL across all four enumerations")
     // Reusing preloaded statuses performs zero profile_status SQL queries.
     let preloaded = statuses_kept(db)
     batch_reads = 0
@@ -84,7 +87,8 @@ test "parity(decision-profiles): workspace models, priority and transport use fr
   }
 }
 
-test "parity(decision-profiles): a changed connection needs a fresh fingerprint before selection" {
+test "parity(decision-profiles): a changed connection needs a fresh fingerprint before selection" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("decision-fingerprint")
   let old = decision_test_entry("one", "fake-old", "")
@@ -102,7 +106,8 @@ test "parity(decision-profiles): a changed connection needs a fresh fingerprint 
   db.close()
 }
 
-test "parity(decision-profiles): first raw lookup preserves duplicates, absent ids and policy marks" {
+test "parity(decision-profiles): first raw lookup preserves duplicates, absent ids and policy marks" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("decision-raw")
   let a = wire_profile("a", "subscription", "")
@@ -124,7 +129,8 @@ test "parity(decision-profiles): first raw lookup preserves duplicates, absent i
   db.close()
 }
 
-test "parity(decision-profiles): candidate_health and candidate_health_at run a single profile_status SQL query" {
+test "parity(decision-profiles): candidate_health and candidate_health_at run a single profile_status SQL query" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, _) = cb_station("candidate-health-sql")
   let mut total_queries = 0
   let mut secondary_queries = 0

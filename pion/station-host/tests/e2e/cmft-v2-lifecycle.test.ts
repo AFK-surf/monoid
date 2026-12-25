@@ -6,13 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { endRunners } from "./end-runners.ts";
 
 type Json = any;
 
@@ -172,14 +173,39 @@ async function main() {
     process.exit(0);
   }
   const rl = readline.createInterface({ input: process.stdin });
-  for await (const line of rl) {
-    if (!line.trim()) continue;
+  const queue = [];
+  let running = false;
+  let closed = false;
+  async function drain() {
+    if (running) return;
+    running = true;
+    try {
+      while (queue.length > 0) {
+        const line = queue.shift();
+        await runTurn(srv, cftSrv, auth, line);
+      }
+    } finally {
+      running = false;
+    }
+    if (closed) process.exit(0);
+  }
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
     let msg = null;
     try { msg = JSON.parse(line); } catch {}
-    if (msg && msg.type === "control_request") continue;
-    await runTurn(srv, cftSrv, auth, line);
-  }
-  process.exit(0);
+    if (msg && msg.type === "control_request") return;
+    process.stdout.write(JSON.stringify({ type: "system", subtype: "status", status: "requesting" }) + "\\n");
+    if (running) {
+      fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ pid: process.pid, prompt: line, sysPrompt, names: [], replyCall: null, steered: true }) + "\\n");
+      return;
+    }
+    queue.push(line);
+    drain().catch((e) => { console.error(e); process.exit(1); });
+  });
+  rl.on("close", () => {
+    closed = true;
+    if (!running && queue.length === 0) process.exit(0);
+  });
 }
 setTimeout(() => main().catch((e) => { console.error(e); process.exit(1); }), 20);
 `;
@@ -189,14 +215,7 @@ async function stopHostAndRunners(host: ChildProcess, data: string) {
     host.kill("SIGTERM");
     await new Promise((r) => host.once("exit", r));
   }
-  const runners = join(data, "run", "runners");
-  for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-    try {
-      const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-      if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-      if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-    } catch {}
-  }
+  await endRunners(data);
 }
 
 test("CMFT v2 real-host lifecycle: mid-turn steer HTTP Bearer refresh & instructions restart, archive MCP drop & cold-restore unarchive, interrupted-wake replay, and out-of-scope refusal", { timeout: 120_000 }, async () => {
@@ -269,10 +288,20 @@ test("CMFT v2 real-host lifecycle: mid-turn steer HTTP Bearer refresh & instruct
       session_mcp: { cft: { type: "http", url: `${comma.base}/mcp`, auth: "bearer", token: "bearer_v2" } },
     });
     assert.deepEqual(r2.result, { ok: true, chat_key: chatKey });
-    // Release turn 1 so it calls cft__reply_to_user (observing in-place refreshed bearer_v2 + batched source_message_ids!) and completes.
-    writeFileSync(release1File, "go");
-
-    await waitFor("turn 1 steered idle draft", () => comma.notices("cmft.draft").filter((d) => d.thread_key === threadKey && d.status === "idle").length >= 1, 20_000);
+    // Release turn 1 once the steered message is actually read (status: requesting -> Request::Read -> acknowledge()),
+    // then wait for turn 1's idle draft so cft__reply_to_user sees refreshed bearer_v2 and batched source_message_ids.
+    let released = false;
+    await waitFor("steered msg-2 acked and turn 1 idle draft", () => {
+      if (!released) {
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 10000 });
+        try {
+          const row = db.prepare("SELECT COUNT(*) n FROM deliveries WHERE session=? AND delivered_at IS NOT NULL").get(chatKey) as { n: number };
+          if (row.n >= 2) { writeFileSync(release1File, "go"); released = true; }
+        } finally { db.close(); }
+        return false;
+      }
+      return comma.notices("cmft.draft").filter((d) => d.thread_key === threadKey && d.status === "idle").length >= 1;
+    }, 20_000);
     const turnsAfterSteer = await waitFor("turn 1 + steered message processed", () => (readTurns().length >= 2 ? readTurns() : null), 20_000);
     assert.equal(comma.mcp.filter((m) => m.body.method === "initialize").length, 1, "in-place HTTP Bearer refresh must NOT re-handshake (connectCount stays 1)");
     const toolCalls = comma.mcp.filter((m) => m.body.method === "tools/call");

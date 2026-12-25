@@ -1,0 +1,108 @@
+import "station_sys"
+// A task asked again under its id after its job ended long ago and was let go here (`JobManager::forget_ended`) is
+// answered as the store keeps it, never made a second time (the store's key would refuse it).
+
+import "base_codec"
+import "nodepath"
+import "station_jobs"
+import "station_sessions_host"
+
+fn rjf_args(id : String) -> Array[base_codec::Json] {
+  [
+    base_codec::json_str("remote:ws1:peer1:sess-rjf"), base_codec::json_str("soak"), base_codec::json_str("echo hi"),
+    base_codec::json_str(""), base_codec::json_null(), base_codec::json_bool(false), base_codec::json_str(id),
+    base_codec::json_null(), base_codec::json_null(),
+  ]
+}
+
+fn rjf_new(st : DsStation, id : String) -> Result[base_codec::Json, String] {
+  let mut got : Option[Result[base_codec::Json, String]] = None
+  st.remoting.new_job(rjf_args(id), fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    got = Some(match r { Ok(v) => Ok(v); Err(e) => Err(e.message) })
+  })
+  match got { Some(r) => r; None => Err("no answer") }
+}
+
+test "remote job: a task asked again after its job was let go is answered from the store, not made twice" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-job-forgotten")
+  let st = ds_open_station("jobs", root + "/data", [1700000000000L], 0L, 1L)
+  let first = match rjf_new(st, "job_rjf_1") { Ok(v) => v; Err(e) => panic("first: " + e) }
+  debug_assert(field(first, "id") == "job_rjf_1", base_codec::json_stringify(first))
+  let job = match st.remoting.jobs.get("job_rjf_1") { Some(j) => j; None => panic("made") }
+  let now = remote_now()
+  st.remoting.jobs.set_state(job, station_jobs::JobState::Exited)
+  job.ended_at = Some(now - 2L * station_jobs::JOB_ENDED_KEPT_MS)
+  debug_assert(st.remoting.jobs.forget_ended(now) == ["job_rjf_1"], "let go")
+  debug_assert(st.remoting.jobs.get("job_rjf_1").is_none(), "not kept here")
+  match rjf_new(st, "job_rjf_1") {
+    Ok(again) => debug_assert(field(again, "id") == "job_rjf_1", base_codec::json_stringify(again))
+    Err(e) => panic("asked again: " + e)
+  }
+  debug_assert(st.remoting.jobs.get("job_rjf_1").is_none(), "answered from the store, not made again")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote job: new_job uses jobs.fs.sep for log_path and spawn_job delegates to jobs.backend.spawn_proc" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-job-win-spawn")
+  let st = ds_open_station("jobs", root + "/data", [1700000000000L], 0L, 1L)
+  let spawned : Array[String] = []
+  let base_backend = station_jobs::real_proc_backend()
+  let backend = station_jobs::ProcBackend::{
+    ..base_backend,
+    spawn_proc: fn(_event : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawned.push(opts.program)
+      Err("stubbed spawn")
+    },
+  }
+  let win_data = root + "/win"
+  let _ = station_sys::mkdir_p(win_data)
+  let custom_jobs = station_jobs::JobManager::new(
+    win_data,
+    station_jobs::sys_fs(sep="\\"),
+    backend,
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let rem = open_remoting_opt(
+    None,
+    st.engine,
+    st.data,
+    "",
+    0,
+    st.db,
+    custom_jobs,
+    InboxNotices::new(),
+    Some(st.plane),
+    st.requests,
+    st.admin,
+    None,
+    rig_only=true,
+    now_fn=fn() -> Int64 { 1700000000000L },
+  )
+  let mut new_res : Option[Result[base_codec::Json, String]] = None
+  rem.new_job(rjf_args("job_win_rem"), fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    new_res = Some(match r { Ok(v) => Ok(v); Err(e) => Err(e.message) })
+  })
+  let row = match new_res {
+    Some(Ok(v)) => v
+    Some(Err(e)) => panic("new_job failed: " + e)
+    None => panic("new_job did not reply")
+  }
+  let want_log = nodepath::join("\\", [custom_jobs.jobs_dir, "logs", "job_win_rem.log"])
+  debug_assert(field(row, "log") == want_log, "expected log_path " + want_log + ", got " + field(row, "log"))
+  let mut spawn_err = ""
+  rem.spawn_job("job_win_rem", false, base_codec::json_obj([]), fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    match r {
+      Ok(_) => panic("expected stubbed spawn error")
+      Err(e) => spawn_err = e.message
+    }
+  })
+  debug_assert(spawned.length() == 1 && spawned[0] == "/bin/sh", "expected backend.spawn_proc to be called once with /bin/sh")
+  debug_assert(spawn_err == "spawn job failed: stubbed spawn", "unexpected spawn error: " + spawn_err)
+  st.close()
+  ds_rm_rf(root)
+}

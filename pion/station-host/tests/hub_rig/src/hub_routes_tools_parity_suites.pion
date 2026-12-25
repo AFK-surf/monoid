@@ -49,29 +49,34 @@ fn hrt_timeline_texts(body : String) -> (Int, Array[String], Int) {
   (start, texts, end)
 }
 
+fn hrt_device(path : String) -> Int64 {
+  match station_sys::stat_raw(path) {
+    Some(st) => match station_jobs::parse_lstat_str(st) { Some(p) => p.dev; None => -1L }
+    None => -1L
+  }
+}
+
+// The rig itself can live on /dev/shm. Stage the upload on a different writable filesystem.
+fn hrt_upload_dir(data : String) -> Option[String] {
+  let data_dev = hrt_device(data)
+  rig_assert(data_dev != -1L, "stat rig data")
+  let roots = ["/dev/shm", "/var/tmp", "/tmp", station_sys::env_get("RUNNER_TEMP").unwrap_or(""), station_sys::getcwd().unwrap_or("")]
+  for root in roots {
+    if root == "" { continue }
+    let dev = hrt_device(root)
+    if dev == -1L || dev == data_dev { continue }
+    let dir = root + "/sf-exdev-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+    if station_sys::mkdir_mode(dir, 448) is Ok { return Some(dir) }
+  }
+  None
+}
+
 fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
   let listener = tcp_listen(w, "127.0.0.1", 0)
   rig_assert(listener >= 0, "tcp_listen title mock")
   let port = tcp_local_port(w, listener)
   let infer_hits = AtomicInt::new(0)
   let infer_bodies : Mutex[Array[String]] = Mutex::new([])
-  let routes = host_http::Routes::new()
-  routes.add("POST", "/v1/chat/completions", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let _ = infer_hits.fetch_add(1)
-      let g = infer_bodies.lock()
-      g.push(raw)
-      infer_bodies.unlock()
-      let resp = base_codec::json_stringify(base_codec::json_obj([
-        ("choices", base_codec::json_arr([
-          base_codec::json_obj([
-            ("message", base_codec::json_obj([("content", base_codec::json_str("Login fix"))])),
-          ]),
-        ])),
-      ]))
-      host_http::Reply::{ status: 200, body: resp }
-    })
-  }))
   let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let pub_box = match pub_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
   let http_ready : Channel[Bool] = Channel::new(1)
@@ -79,7 +84,22 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+      let routes = host_http::Routes::new()
+      routes.add("POST", "/v1/chat/completions", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
+          let _ = infer_hits.fetch_add(1)
+          infer_bodies.with_lock(fn(g) { g.push(raw) })
+          let resp = base_codec::json_stringify(base_codec::json_obj([
+            ("choices", base_codec::json_arr([
+              base_codec::json_obj([
+                ("message", base_codec::json_obj([("content", base_codec::json_str("Login fix"))])),
+              ]),
+            ])),
+          ]))
+          host_http::Reply::{ status: 200, body: resp }
+        })
+      }))
+      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, routes)
     })
     let ok_ready = match http_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
     rig_assert(ok_ready, "loopback completion server ready")
@@ -124,9 +144,7 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
     let (rstat, rbody) = rig.member_post("/threads/" + dsh_tid + "/regenerate-title", "{}")
     rig_assert(rstat == 200, "regenerate-title 200: " + rstat.to_string() + " " + rbody)
     rig_assert(infer_hits.load() == 1, "completion helper hit once")
-    let g_req = infer_bodies.lock()
-    let sent_body = if g_req.length() > 0 { g_req[0] } else { "" }
-    infer_bodies.unlock()
+    let sent_body = infer_bodies.with_lock(fn(g_req) { if g_req.length() > 0 { g_req[0] } else { "" } })
     rig_assert(sent_body.contains("fix login") && sent_body.contains("deepseek-v4-flash"), "completion request carries prompt & model: " + sent_body)
     let rjson = match base_codec::json_parse(rbody) { Ok(j) => j; Err(e) => panic("rbody json: " + e) }
     rig_assert(hrt_json_get_str(rjson, "autoTitle") == "Login fix", "autoTitle == Login fix: " + rbody)
@@ -136,13 +154,11 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
     rig_assert(gth_st == 200 && gth_body.contains("\"autoTitle\":\"Login fix\""), "GET /threads/:id persisted autoTitle: " + gth_body)
 
     // 2) True cross-device EXDEV take_upload fallback via live HTTP POST /uploads + POST /threads/:id/messages + retry.
-    let shm_dir = "/dev/shm/sf-exdev-" + station_sys::random_hex(8).unwrap_or("00000000")
-    let has_exdev = station_sys::mkdir_p(shm_dir)
-    if has_exdev {
+    if let Some(upload_dir) = hrt_upload_dir(rig.data) {
       let staged_path = rig.data + "/uploads"
       let _ = (station_jobs::sys_fs().remove_dir_all)(staged_path)
-      let linked = station_ops::link_os(shm_dir, staged_path, station_ops::StandIns::junction_only())
-      rig_assert(linked is Ok(_), "symlink data/uploads -> /dev/shm")
+      let linked = station_ops::link_os(upload_dir, staged_path, station_ops::StandIns::junction_only())
+      rig_assert(linked is Ok(_), "symlink data/uploads to the other filesystem")
       let (up_st, up_body) = rig.member_req("POST", "/uploads?name=shot.png", "png bytes")
       rig_assert(up_st == 200, "POST /uploads 200: " + up_st.to_string() + " " + up_body)
       let up_json = match base_codec::json_parse(up_body) { Ok(j) => j; Err(e) => panic("up json: " + e) }
@@ -150,14 +166,8 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
       rig_assert(up_path != "", "upload path non-empty")
       let (ckey, ctid) = rig.open_chat(runtime="claude", title="exdev-chat")
       let ws_dir = rig.session_field(ckey, "workspace")
-      let staged_dev = match station_sys::stat_raw(shm_dir) {
-        Some(st) => match station_jobs::parse_lstat_str(st) { Some(p) => p.dev; None => -1L }
-        None => -1L
-      }
-      let ws_dev = match station_sys::stat_raw(ws_dir) {
-        Some(st) => match station_jobs::parse_lstat_str(st) { Some(p) => p.dev; None => -1L }
-        None => -1L
-      }
+      let staged_dev = hrt_device(upload_dir)
+      let ws_dev = hrt_device(ws_dir)
       rig_assert(staged_dev != -1L && ws_dev != -1L && staged_dev != ws_dev, "staged and workspace on different devices for real EXDEV")
       let msg_body = base_codec::json_stringify(base_codec::json_obj([
         ("text", base_codec::json_str("look")),
@@ -182,7 +192,7 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
       // Retry with the same staged path succeeds idempotently.
       let (mst2, mbody2) = rig.member_post("/threads/" + ctid + "/messages", msg_body)
       rig_assert(mst2 == 200, "retry POST /threads/:id/messages 200: " + mst2.to_string() + " " + mbody2)
-      let _ = (station_jobs::sys_fs().remove_dir_all)(shm_dir)
+      let _ = (station_jobs::sys_fs().remove_dir_all)(upload_dir)
     }
 
     // 3) Live HTTP GET /sessions/:key transcriptLength & usage + /timeline after/before/from/to/brief.
@@ -413,6 +423,7 @@ fn suite_hub_tools_cards_notice_auth_live(w : World) -> Unit {
       rig_assert(rig.send_message(atid, "为什么需要？").status == 200, "person asks why")
       let steer = match at1.take_steer(w) { Some(x) => x; None => panic("expected steer for " + field_name) }
       at1.mark_written()
+      at1.mark_read()
       rig_assert(steer.contains("为什么需要？"), "steer has person question: " + steer)
       rig_assert(!steer.contains("no longer pending") && !steer.contains(forbidden_action), "auth card not closed in steer: " + steer)
       // Verify the authorization card is still pending via GET /threads/:id/entries and GET /chats.
@@ -435,51 +446,51 @@ fn suite_hub_tools_cards_notice_auth_live(w : World) -> Unit {
     rig_assert(sl_listener >= 0, "tcp_listen slack live mock")
     let sl_port = tcp_local_port(w, sl_listener)
     let sl_base = "http://127.0.0.1:" + sl_port.to_string()
-    let sl_routes = host_http::Routes::new()
-    sl_routes.add("GET", "/F1/shot.png", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
-        host_http::Reply::{ status: 200, body: "png" }
-      })
-    }))
-    sl_routes.add("POST", "/conversations.replies", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
-        let body = base_codec::json_stringify(base_codec::json_obj([
-          ("ok", base_codec::json_bool(true)),
-          ("messages", base_codec::json_arr([
-            base_codec::json_obj([
-              ("ts", base_codec::json_str("1.1")),
-              ("text", base_codec::json_str("look")),
-              ("files", base_codec::json_arr([
-                base_codec::json_obj([
-                  ("id", base_codec::json_str("F1")),
-                  ("name", base_codec::json_str("shot.png")),
-                  ("size", base_codec::json_int(3)),
-                  ("mode", base_codec::json_str("hosted")),
-                  ("url_private_download", base_codec::json_str(sl_base + "/F1/shot.png")),
-                ]),
-                base_codec::json_obj([
-                  ("id", base_codec::json_str("F2")),
-                  ("name", base_codec::json_str("held.png")),
-                  ("mode", base_codec::json_str("hidden_by_limit")),
-                ]),
-              ])),
-            ]),
-          ])),
-        ]))
-        host_http::Reply::{ status: 200, body: body }
-      })
-    }))
-    sl_routes.add("POST", "/auth.test", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
-        host_http::Reply::{ status: 200, body: "{\"ok\":true,\"user_id\":\"UGPT\"}" }
-      })
-    }))
     let sl_pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
     let sl_pub_box = match sl_pub_res { Ok(b) => b; Err(e) => panic("sl mailbox: " + e) }
     let sl_ready : Channel[Bool] = Channel::new(1)
     let sl_stop = host_runtime::CancelToken::new()
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, sl_stop, sl_listener, host_http::Door::Admin, sl_pub_box, fn() -> String { "{}" }, sl_ready, move sl_routes)
+      let sl_routes = host_http::Routes::new()
+      sl_routes.add("GET", "/F1/shot.png", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
+          host_http::Reply::{ status: 200, body: "png" }
+        })
+      }))
+      sl_routes.add("POST", "/conversations.replies", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
+          let body = base_codec::json_stringify(base_codec::json_obj([
+            ("ok", base_codec::json_bool(true)),
+            ("messages", base_codec::json_arr([
+              base_codec::json_obj([
+                ("ts", base_codec::json_str("1.1")),
+                ("text", base_codec::json_str("look")),
+                ("files", base_codec::json_arr([
+                  base_codec::json_obj([
+                    ("id", base_codec::json_str("F1")),
+                    ("name", base_codec::json_str("shot.png")),
+                    ("size", base_codec::json_int(3)),
+                    ("mode", base_codec::json_str("hosted")),
+                    ("url_private_download", base_codec::json_str(sl_base + "/F1/shot.png")),
+                  ]),
+                  base_codec::json_obj([
+                    ("id", base_codec::json_str("F2")),
+                    ("name", base_codec::json_str("held.png")),
+                    ("mode", base_codec::json_str("hidden_by_limit")),
+                  ]),
+                ])),
+              ]),
+            ])),
+          ]))
+          host_http::Reply::{ status: 200, body: body }
+        })
+      }))
+      sl_routes.add("POST", "/auth.test", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(_raw : String) -> host_http::Reply {
+          host_http::Reply::{ status: 200, body: "{\"ok\":true,\"user_id\":\"UGPT\"}" }
+        })
+      }))
+      let _ = host_http::serve_routes(w, None, sl_stop, sl_listener, host_http::Door::Admin, sl_pub_box, fn() -> String { "{}" }, sl_ready, sl_routes)
     })
     let sl_ok = match sl_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
     rig_assert(sl_ok, "loopback slack server ready")

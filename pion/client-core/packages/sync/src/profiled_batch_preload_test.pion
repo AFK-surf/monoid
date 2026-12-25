@@ -1,0 +1,311 @@
+// Stations' profiled overviews read at once, on real SQLite (`sqlite_shell`), every statement counted
+// (`SqliteShell.ran`): `store::station_part_profiled_batch` answers what each station's own read parses to, a part
+// kept slim read of its slots apart (never spliced whole, never checked by `json_valid`), one whose slots or key are
+// not as named read alone; and the model panel's starred defaults (`choose_liked_first`) and a Hub connect's
+// routed stations read their stations' fits and profiles in one statement each, as reading each alone makes them.
+
+import "base_codec"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pbp_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("profiled batch preload: " + what) }
+}
+
+let PBP_BATCH : String = "SELECT j.value, p.profiled IS NOT NULL"
+let PBP_ONE : String = "SELECT profiled IS NOT NULL, profiled"
+let PBP_FIT : String = "SELECT readable FROM station_fit "
+let PBP_FITS : String = "SELECT f.address, f.readable FROM json_each(?1) AS a CROSS JOIN station_fit f"
+
+/// How many statements asked from `from` to `to` begin with `head` and hold `has`.
+fn pbp_asked(s : sqlite_shell::SqliteShell, from : Int, to : Int, head : String, has : String = "") -> Int {
+  let mut n = 0
+  for i in from..<to {
+    if s.ran[i].starts_with(head) && s.ran[i].contains(has) { n += 1 }
+  }
+  n
+}
+
+/// `n` stations, each of six accounts (`mbb_overview`), sharing them; the second of none.
+fn pbp_open(n : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, dbs) = pool_open(n)
+  for i in 1..<(n + 1) {
+    let ov = if i == 2 { base_codec::json_stringify(j_set_field(store::station_part_parsed(mbb_overview(i, true)), "profiles", base_codec::json_arr([]))) } else { mbb_overview(i, true) }
+    ce_send(core, pcs_address(i), "overview", ov)
+  }
+  pbp_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE profiles IS NULL AND json_type(profiled, '$.profiles') = 'integer'") == n, "every part kept slim")
+  (core, dbs)
+}
+
+/// Everything kept of the stations let go of: the next read reads each cold.
+fn pbp_cold(core : ClientCore) -> Unit {
+  mbb_lenders_cold(core)
+  core.choose.liked_made.clear()
+}
+
+fn pbp_text(v : Option[base_codec::Json]) -> String {
+  base_codec::json_stringify(v.unwrap_or(base_codec::Json::Null))
+}
+
+/// Each of `addrs` as `station_view_part` reads it alone, and as the old batch read and parsed it, nothing held first.
+fn pbp_alone(core : ClientCore, addrs : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for a in addrs {
+    core.db.row_caches.remove("station_part_cold_val")
+    let one = base_codec::json_stringify(store::station_view_part(core.db, a, "profiled"))
+    core.db.row_caches.remove("station_part_cold_val")
+    let old = match pcb_ok(store::station_part_batch(core.db, [a], "profiled")).get(a) {
+      Some((t, _)) => base_codec::json_stringify(store::station_part_parsed(t))
+      None => "null"
+    }
+    pbp_must(one == old, a + ": the old batch reads it so")
+    out.push(one)
+  }
+  core.db.row_caches.remove("station_part_cold_val")
+  out
+}
+
+test "profiled batch: slots read apart answer each station's own read, one not as named read alone" {
+  let (core, dbs) = pbp_open(9)
+  let db = core.db
+  let a = fn(i : Int) -> String { pcs_address(i) }
+  // (a slot not JSON; two slots that spliced whole would read as one (`1,"a` `b"`); a slot holding a bare `char(30)`;
+  // `profiles` named twice; the last slot gone; `profiles` named once more, escaped)
+  mt_run(db, "UPDATE station_profile SET json = '{' WHERE address = ? AND ord = 1", params=[base_codec::json_str(a(3))])
+  mt_run(db, "UPDATE station_profile SET json = '1,\"a' WHERE address = ? AND ord = 0", params=[base_codec::json_str(a(4))])
+  mt_run(db, "UPDATE station_profile SET json = 'b\"' WHERE address = ? AND ord = 1", params=[base_codec::json_str(a(4))])
+  mt_run(db, "UPDATE station_profile SET json = '{\"x\":\"' || char(30) || '\"}' WHERE address = ? AND ord = 0", params=[base_codec::json_str(a(5))])
+  mt_run(db, "UPDATE station_part_profiles SET profiled = '{\"profiles\":' || json_extract(profiled, '$.profiles') || ',' || substr(profiled, 2) WHERE address = ?", params=[base_codec::json_str(a(6))])
+  mt_run(db, "DELETE FROM station_profile WHERE address = ? AND ord = 5", params=[base_codec::json_str(a(7))])
+  mt_run(db, "UPDATE station_part_profiles SET profiled = '{\"\\u0070rofiles\":0,' || substr(profiled, 2) WHERE address = ?", params=[base_codec::json_str(a(8))])
+  let addrs : Array[String] = []
+  for i in 1..<10 { addrs.push(a(i)) }
+  addrs.push(OPS_WS + "/none")
+  let alone = pbp_alone(core, addrs)
+  pbp_must(alone[1].contains("\"profiles\":[]") && alone[0].contains("Account 1-5") && alone[9] == "null", "the fixture: none, six, a station of none")
+  // The overview keeps the count when two invalid slots would form valid JSON together.
+  pbp_must(alone[3].contains("\"profiles\":6") && !alone[3].contains("Account 4-2"), "reject fragments across slots")
+  for ro in [false, true] {
+    db.set_read_only(ro)
+    db.row_caches.remove("station_part_cold_val")
+    let from = dbs.ran.length()
+    let got = pcb_ok(store::station_part_profiled_batch(db, addrs))
+    let to = dbs.ran.length()
+    for i in 0..<addrs.length() {
+      pbp_must(pbp_text(got.get(addrs[i])) == alone[i], addrs[i] + " read only " + ro.to_string() + ": " + pbp_text(got.get(addrs[i])))
+    }
+    pbp_must(pbp_asked(dbs, from, to, PBP_BATCH, has="char(30)") == 1, "one statement")
+    // (those whose slots or key are not as named, each alone; the others none)
+    pbp_must(pbp_asked(dbs, from, to, PBP_ONE) == 6, "six read alone, read " + pbp_asked(dbs, from, to, PBP_ONE).to_string())
+    pbp_must(pbp_asked(dbs, from, to, PBP_BATCH, has="json_valid(sp.json)") == 0, "no slot asked of json_valid at once")
+    // (what is spliced is not held: a station read whole after it reads its part again)
+    let again = dbs.ran.length()
+    pbp_must(base_codec::json_stringify(store::station_view_part(db, a(1), "profiled")) == alone[0], "read whole again")
+    pbp_must(pbp_asked(dbs, again, dbs.ran.length(), PBP_ONE) == 1, "a slim part's splice not held")
+    let repeated = pcb_ok(store::station_part_profiled_batch(db, [a(4)]))
+    pbp_must(pbp_text(repeated.get(a(4))) == alone[3], "repeated batch rejects fragments")
+    if ro { pbp_must(db.row_caches.get("station_part_cold_val").is_none(), "read only: nothing held") }
+  }
+  db.set_read_only(false)
+  // (held parts read of what is held: no statement)
+  db.row_caches.remove("station_part_cold_val")
+  let _ = store::station_view_part(db, a(6), "profiled")
+  let held = dbs.ran.length()
+  let got = pcb_ok(store::station_part_profiled_batch(db, [a(6)]))
+  pbp_must(dbs.ran.length() == held && pbp_text(got.get(a(6))) == alone[5], "a held part read of what is held")
+  dbs.dispose()
+}
+
+/// The panel's starred defaults as `choose_liked_first` makes them, every station's overview read once for them.
+fn pbp_liked(core : ClientCore) -> String {
+  core.with_overview_read_scope(fn() -> String { core.choose_liked_first(OPS_WS, Some(pcs_address(1))).join(",") })
+}
+
+fn pbp_kept(core : ClientCore, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 1..<(n + 1) {
+    let a = pcs_address(i)
+    let fit = match core.overview_cache.fit_readable.get(a) { Some(Some(b)) => b.to_string(); Some(None) => "none"; None => "-" }
+    sb.write_string(a + "=" + fit + ":" +
+      pbp_text(core.overview_cache.profiled_overviews.get(a).unwrap_or(None)) + "\n")
+  }
+  sb.to_string()
+}
+
+test "profiled batch: the starred defaults of twelve stations cold in two statements, as each read alone makes them" {
+  let n = 12
+  let (core, dbs) = pbp_open(n)
+  // (the panel's own station and the fifth do not fit: its own read all the same, the fifth not)
+  for i in [1, 5] { mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(pcs_address(i))]) }
+  // (each read alone first, as `choose_liked_first` reads them, then made of what that kept)
+  pbp_cold(core)
+  let alone_from = dbs.ran.length()
+  let alone = core.with_overview_read_scope(fn() -> String {
+    let _ = core.overview_profiled(pcs_address(1))
+    for i in 2..<(n + 1) {
+      if core.overview_readable_cached(pcs_address(i)) != Some(false) { let _ = core.overview_profiled(pcs_address(i)) }
+    }
+    core.choose_liked_first(OPS_WS, Some(pcs_address(1))).join(",")
+  })
+  let alone_to = dbs.ran.length()
+  pbp_must(pbp_asked(dbs, alone_from, alone_to, PBP_FIT) == n - 1 && pbp_asked(dbs, alone_from, alone_to, PBP_ONE) == n - 1, "alone: point reads")
+  pbp_must(pbp_asked(dbs, alone_from, alone_to, PBP_BATCH) + pbp_asked(dbs, alone_from, alone_to, PBP_FITS) == 0, "alone: nothing at once")
+  let alone_kept = pbp_kept(core, n)
+  pbp_must(alone.contains(present::model_key("claude-opus-5-5")) && alone_kept.contains("Account 5-0") == false, "alone: the defaults, the unfit station not read")
+  // (cold: one statement of fits, one of profiles, no point read)
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  let batched = pbp_liked(core)
+  let to = dbs.ran.length()
+  pbp_must(pbp_asked(dbs, from, to, PBP_FITS) == 1 && pbp_asked(dbs, from, to, PBP_BATCH, has="char(30)") == 1, "cold: one statement of each")
+  pbp_must(pbp_asked(dbs, from, to, PBP_FIT) == 0 && pbp_asked(dbs, from, to, PBP_ONE) == 0, "cold: no point read, fit " +
+    pbp_asked(dbs, from, to, PBP_FIT).to_string() + " profiled " + pbp_asked(dbs, from, to, PBP_ONE).to_string())
+  pbp_must(batched == alone && core.overview_cache.liked_profiles.length() == n - 1 && core.overview_cache.profiled_overviews.length() == 0, "same defaults, only slim profiles kept")
+  // (warm: nothing read)
+  core.choose.liked_made.clear()
+  let warm = dbs.ran.length()
+  pbp_must(pbp_liked(core) == alone && pbp_asked(dbs, warm, dbs.ran.length(), "SELECT") == 0, "warm: no statement")
+  // (read-only: no fit kept, so each read alone as before, the same defaults)
+  pbp_cold(core)
+  core.db.set_read_only(true)
+  let ro = dbs.ran.length()
+  pbp_must(pbp_liked(core) == alone, "read only: the same")
+  pbp_must(pbp_asked(dbs, ro, dbs.ran.length(), PBP_BATCH) + pbp_asked(dbs, ro, dbs.ran.length(), PBP_FITS) == 0, "read only: nothing at once")
+  core.db.set_read_only(false)
+  dbs.dispose()
+}
+
+test "profiled batch: a Hub connect's routed stations read at once, as each read alone makes them" {
+  let n = 8
+  let (core, dbs) = pbp_open(n)
+  mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(pcs_address(4))])
+  // (a Hub connect routed to every other station: each one's fit and the profiles of those that fit, read at once)
+  let ids : Array[String] = []
+  for i in 2..<(n + 1) { ids.push("st" + i.to_string()) }
+  let route = Some(ids.join(","))
+  let routed = fn() -> String {
+    let infos = match core.station_infos(OPS_WS) { Some(x) => x; None => panic("profiled batch preload: infos") }
+    match core.hub_routed_profiled(OPS_WS, "", base_codec::Json::Null, infos, route) {
+      Some((rs, targets)) => {
+        let sb = StringBuilder::new()
+        sb.write_string(targets.to_string())
+        for r in rs { sb.write_string("\n" + r.0.address + "=" + base_codec::json_stringify(r.1)) }
+        sb.to_string()
+      }
+      None => "none"
+    }
+  }
+  // (as each read alone: its fit asked of SQLite, then its profiles)
+  pbp_cold(core)
+  let expect = core.with_overview_read_scope(fn() -> String {
+    let sb = StringBuilder::new()
+    sb.write_string((n - 1).to_string())
+    for i in 2..<(n + 1) {
+      let st = pcs_address(i)
+      if core.overview_readable(st) == Some(false) { continue }
+      match core.overview_profiled(st) { Some(raw) => sb.write_string("\n" + st + "=" + base_codec::json_stringify(raw)); None => () }
+    }
+    sb.to_string()
+  })
+  pbp_must(!expect.contains(pcs_address(4) + "="), "the unfit station left out")
+  for ro in [false, true] {
+    pbp_cold(core)
+    core.db.set_read_only(ro)
+    let h0 = dbs.ran.length()
+    let got = routed()
+    let h1 = dbs.ran.length()
+    pbp_must(got == expect, "hub: the same, read only " + ro.to_string())
+    if ro {
+      pbp_must(pbp_asked(dbs, h0, h1, PBP_FIT) == n - 1 && pbp_asked(dbs, h0, h1, PBP_BATCH) == 0, "hub read only: each alone")
+    } else {
+      pbp_must(pbp_asked(dbs, h0, h1, PBP_FITS) == 1 && pbp_asked(dbs, h0, h1, PBP_BATCH, has="char(30)") == 1, "hub: at once")
+      pbp_must(pbp_asked(dbs, h0, h1, PBP_FIT) == 0 && pbp_asked(dbs, h0, h1, PBP_ONE) == 0, "hub: no point read")
+    }
+    core.db.set_read_only(false)
+  }
+  dbs.dispose()
+}
+
+test "profiled batch: a slot nested as deep as the whole part's parse takes read at once, one deeper read as none" {
+  let (core, dbs) = pbp_open(3)
+  let db = core.db
+  let st = pcs_address(3)
+  // (a slot of `depth` arrays and objects: inside the part's `{` and `[`, the parse takes 510 of them)
+  // (and 510 empty arrays deep under a key said again over them: the parse alone keeps the last, the whole refuses)
+  for depth in [510, 511, 512, -511] {
+    let slot = if depth > 0 { "{\"id\":\"deep\",\"x\":" + om_repeat("[", depth - 1) + "0" + om_repeat("]", depth - 1) + "}" } else {
+      "{\"id\":\"deep\",\"x\":" + om_repeat("[", 510) + om_repeat("]", 510) + ",\"x\":0}"
+    }
+    mt_run(db, "UPDATE station_profile SET json = ? WHERE address = ? AND ord = 0", params=[base_codec::json_str(slot), base_codec::json_str(st)])
+    let alone = pbp_alone(core, [st])[0]
+    pbp_must((alone == "null") == (depth != 510) && (depth != 510 || alone.contains("\"deep\"")), depth.to_string() + ": read alone")
+    let batch = fn() -> String { pbp_text(pcb_ok(store::station_part_profiled_batch(db, [st, pcs_address(1)])).get(st)) }
+    db.row_caches.remove("station_part_cold_val")
+    pbp_must(batch() == alone, depth.to_string() + ": cold")
+    // (what a read alone held, read at once)
+    db.row_caches.remove("station_part_cold_val")
+    let _ = store::station_view_part(db, st, "profiled")
+    pbp_must(batch() == alone, depth.to_string() + ": held")
+    db.set_read_only(true)
+    db.row_caches.remove("station_part_cold_val")
+    pbp_must(batch() == alone, depth.to_string() + ": read only")
+    db.set_read_only(false)
+  }
+  dbs.dispose()
+}
+
+test "profiled batch: invalid or non-object slots take the whole source for default stars" {
+  let (core, dbs) = pbp_open(4)
+  let addrs = [pcs_address(1), pcs_address(3), pcs_address(4)]
+  for i in 0..<3 {
+    let broken = ["{", "null", "[]"]
+    mt_run(core.db, "UPDATE station_profile SET json=? WHERE address=? AND ord=1", params=[base_codec::json_str(broken[i]), base_codec::json_str(addrs[i])])
+  }
+  let expected = pbp_alone(core, addrs)
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  let got = pcb_ok(store::station_part_liked_batch(core.db, addrs))
+  pbp_must(pbp_asked(dbs, from, dbs.ran.length(), PBP_ONE) == 3, "each damaged station read alone")
+  for i in 0..<3 { pbp_must(pbp_text(got.get(addrs[i])) == expected[i], "whole source") }
+  dbs.dispose()
+}
+
+test "profiled batch: stations share parsed catalogs with escaped record and field separators" {
+  let (core, dbs) = pbp_open(3)
+  let addrs = [pcs_address(1), pcs_address(3)]
+  let name = "A\u{1e}B\u{1f}C"
+  let models = base_codec::json_arr([base_codec::json_str("model\u{1f}one\u{1e}two")])
+  let named = base_codec::json_arr([base_codec::json_str("star\u{1e}one\u{1f}two")])
+  for st in addrs {
+    mt_run(core.db, "UPDATE station_profile SET json=json_set(json,'$.name',?,'$.models',json(?),'$.named',json(?)) WHERE address=?",
+      params=[base_codec::json_str(name), base_codec::json_str(base_codec::json_stringify(models)), base_codec::json_str(base_codec::json_stringify(named)), base_codec::json_str(st)])
+  }
+  let whole = pbp_alone(core, addrs)
+  pbp_cold(core)
+  let alone = core.with_overview_read_scope(fn() -> String {
+    for i in 1..<4 { let _ = core.overview_profiled(pcs_address(i)) }
+    core.choose_liked_first(OPS_WS, Some(pcs_address(1))).join(",")
+  })
+  pbp_cold(core)
+  let from = dbs.ran.length()
+  let got = pcb_ok(store::station_part_liked_batch(core.db, addrs))
+  pbp_must(pbp_asked(dbs, from, dbs.ran.length(), PBP_ONE) == 0, "no separator fallback")
+  let first = present::cj_arr(got.get(addrs[0]).unwrap_or(base_codec::Json::Null), "profiles")[0]
+  for i in 0..<addrs.length() {
+    let rows = present::cj_arr(got.get(addrs[i]).unwrap_or(base_codec::Json::Null), "profiles")
+    let full = present::cj_arr(store::station_part_parsed(whole[i]), "profiles")
+    pbp_must(rows.length() == 6, "all accounts")
+    for j in 0..<rows.length() {
+      pbp_must(cj_string(rows[j], "name") == Some(name), "escaped name")
+      for key in ["named", "models"] {
+        let arr = present::cj_at(rows[j], key)
+        pbp_must(arr is base_codec::Json::Arr(_) && physical_equal(arr, present::cj_at(first, key)), "shared " + key)
+        pbp_must(base_codec::json_stringify(arr) == base_codec::json_stringify(present::cj_at(full[j], key)), "same catalog")
+      }
+    }
+  }
+  pbp_must(pbp_liked(core) == alone, "same defaults as each full read")
+  dbs.dispose()
+}

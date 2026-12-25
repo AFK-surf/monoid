@@ -1,0 +1,62 @@
+import "codec"
+import "collections"
+import "sfbase"
+import "settings"
+import "signals"
+import "ui"
+
+// A person's retry of a serverless station (workspace_l4es.pion retry_params, serverless_down): the station page's 重试
+// and a new chat's 唤醒 stay a retry of every station (the Hub's and cloud's connections with them) and ask the core to
+// wake that station too, which the core has the Hub do where it sleeps; any other station's retry asks no wake.
+
+///|
+/// The workspace's settings over the made-up core with one serverless station joined as Maple (st2) and one still
+/// starting: its core and the workspace.
+fn serverless_retry_core() -> (settings::Core, settings::Here) {
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = setting_tester(.Workspace, 390.0, platform=2, mode="settings-stations-serverless", over=fn(base) {
+    made.v = Some(base)
+    base
+  })
+  t.run_for(ui::move_most_ms)
+  let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
+  (core, settings::here_of(core, rig_workspace.id, rig_workspace.name))
+}
+
+///|
+fn serverless_retry_said(params : Array[(String, codec::Json)], key : String) -> String {
+  settings::text(Some(settings::obj(params)), key)
+}
+
+///|
+test "a serverless station's retry tries every station again and asks that one woken" {
+  let (core, here) = serverless_retry_core()
+  let params = retry_params(core, here, "st2")
+  if serverless_retry_said(params, "asleep") != "ws1/st2" { panic("that station not asked woken") }
+  if serverless_retry_said(params, "station") != "" { panic("not a retry of every station") }
+  if !settings::flag(Some(settings::obj(params)), "retry") { panic("not a person's retry") }
+}
+
+///|
+test "any other station's retry is scoped to that station, asking none woken" {
+  let (core, here) = serverless_retry_core()
+  let params = retry_params(core, here, "st1")
+  if serverless_retry_said(params, "station") != "ws1/st1" || serverless_retry_said(params, "asleep") != "" { panic("expected station-scoped retry without asleep") }
+  if !settings::flag(Some(settings::obj(params)), "retry") { panic("not a person's retry") }
+}
+
+///|
+test "with none of its stations up, a new chat offers the serverless station that joined" {
+  let (core, here) = serverless_retry_core()
+  match serverless_down(core, here) {
+    Some(m) => if settings::text(Some(m), "station") != "st2" { panic("not the joined one") }
+    None => panic("none offered")
+  }
+}
+
+///|
+test "a person's ask to wake names the serverless station alone, as its doing row is matched" {
+  let (core, here) = serverless_retry_core()
+  if asleep_of(core, here, "st2") != "ws1/st2" { panic("the serverless station not named") }
+  if asleep_of(core, here, "st1") != "" { panic("another station named") }
+}

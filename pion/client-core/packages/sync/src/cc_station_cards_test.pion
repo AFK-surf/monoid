@@ -43,7 +43,7 @@ test "jobLog: read once as shown, its lines numbered on as its stream tells, its
   let _ = rt.run_ready()
   scd_must(rdc_asked(st, "GET /jobs/j%201/log?lines=20") == 1, "once a run")
   // its stream asks for it while shown (`job=&lines=`)
-  scd_must(events_path(false, None, None, logs=core.job_logs_shown(station)) == "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&job=j%201&lines=20", "asked of the stream: " + events_path(false, None, None, logs=core.job_logs_shown(station)))
+  scd_must(events_path(false, None, None, logs=core.job_logs_shown(station)) == "/events?running=1&overviewPatch=1&profilePatch=1&job=j%201&lines=20", "asked of the stream: " + events_path(false, None, None, logs=core.job_logs_shown(station)))
   // its stream tells it grew: the lines it said before keep their numbers
   core.station_memory_told(station, "job-log", scd_json("{\"id\":\"j 1\",\"lines\":20,\"text\":\"b\\nc\\n\",\"outputAt\":9}"))
   let grown = scd_sub(core, 3, "jobLog", ",\"job\":\"j 1\",\"lines\":20")
@@ -117,6 +117,18 @@ test "previewLoad: each resource counted as it begins, heads and ends; a page's 
   scd_must(core.station_cards.pages.length() == 0, "let go of")
 }
 
+/// The round trips sampled of `station`, oldest first.
+fn scd_rtts(core : ClientCore, station : String) -> String {
+  let out : Array[String] = []
+  match core.station_cards.nets.get(station) {
+    Some(v) => {
+      for s in present::cj_arr(v, "samples") { out.push(present::ch_num_text(present::cj_num(s, "rttMs").unwrap_or(0.0))) }
+    }
+    None => ()
+  }
+  out.join(",")
+}
+
 test "stationNet: sampled while shown, its rates of two readings, null where sampled with none" {
   let rt = effect::Runtime::new()
   let st = HeldStation::new()
@@ -133,12 +145,12 @@ test "stationNet: sampled while shown, its rates of two readings, null where sam
   core.way_sample(station)
   let v = scd_sub(core, 2, "stationNet", "")
   // (sampled as it was shown, and again now: a sample of the two, nothing moved)
-  scd_must(v.contains("\"rtt\":{\"text\":\"42 ms\",\"level\":\"ok\"}") && v.contains("\"downTotal\":\"4.9 KB\"") && v.contains("\"down\":\"0 B/s\"") && v.contains("\"path\":\"中继 r1.example\""), "a first reading: " + v)
+  scd_must(v.contains("\"rtt\":{\"text\":\"42 ms\",\"level\":\"ok\"}") && v.contains("↓ 4.9 KB") && v.contains("\"down\":\"0 B/s\"") && v.contains("\"path\":\"中继 r1.example\""), "a first reading: " + v)
   readings.push(scd_json("{\"path\":\"relay\",\"relay\":\"r1.example\",\"rttMs\":40.0,\"rxBytes\":3048,\"txBytes\":10,\"packets\":{\"path\":\"p\",\"sent\":200,\"lost\":10},\"today\":[7048,60]}"))
   // (sampled again by itself every NET_EVERY_MS while shown)
   rt.advance(2000)
   let rated = scd_sub(core, 3, "stationNet", "")
-  scd_must(rated.contains("\"down\":\"1.0 KB/s\"") && rated.contains("\"rttHistory\":[42,40]") && rated.contains("\"loss\":{\"text\""), "rates and loss: " + rated)
+  scd_must(rated.contains("\"down\":\"1.0 KB/s\"") && scd_rtts(core, station) == "42,40" && rated.contains("\"loss\":{\"text\""), "rates and loss: " + rated)
   core.clear_account_scoped_runtime_state()
   scd_must(core.station_cards.nets.length() == 0, "let go of with the account")
 }
@@ -359,8 +371,6 @@ test "stationNet: what the mesh measured of the other ways and the station's LAN
   let kept = match core.station_cards.nets.get(station) { Some(v) => base_codec::json_stringify(v); None => "none" }
   scd_must(kept.contains("\"measured\":{\"measuring\":false,\"relays\":[{\"relay\":\"direct\",\"rttMs\":23},{\"relay\":\"relay.example.com\",\"rttMs\":61},{\"relay\":\"relay-2.example.com\",\"rttMs\":null}],\"moved\":null}"), "measured as `#sampleNet` keeps it: " + kept)
   scd_must(kept.contains("\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]"), "its LAN addresses: " + kept)
-  let shown = scd_sub(core, 2, "stationNet", "")
-  scd_must(shown.contains("\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]") && shown.contains("\"current\":true") && shown.contains("61 ms"), "shown: " + shown)
   // a reading with neither: none measured, no addresses
   let bare = scd_json("{\"path\":\"direct\",\"rttMs\":20.0,\"rxBytes\":200,\"txBytes\":2,\"packets\":null,\"today\":null}")
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(bare) })
@@ -383,14 +393,13 @@ test "hub: the workspace's Hub on its own row, null with no Hub, its figures as 
   let none = scd_hub_sub(core, 1)
   scd_must(none.contains("\"value\":null"), "no Hub pool: no Hub row: " + none)
   scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "sampled while shown")
-  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":3,\"routedStationIds\":[\"ws/st1\"],\"net\":{\"path\":\"hub\",\"relay\":\"hub.example.com\",\"rttMs\":120.0,\"rxBytes\":4096,\"txBytes\":1024,\"samples\":[{\"at\":1,\"rttMs\":120.0,\"rxBps\":2048,\"txBps\":0}]}}"))
+  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":1,\"routedStationIds\":[\"ws/st1\"],\"net\":{\"path\":\"hub\",\"relay\":\"hub.example.com\",\"rttMs\":120.0,\"rxBytes\":4096,\"txBytes\":1024,\"samples\":[{\"at\":1,\"rttMs\":120.0,\"rxBps\":2048,\"txBps\":0}]}}"))
   let v = scd_hub_sub(core, 2)
-  scd_must(v.contains("\"host\":\"hub.example.com\"") && v.contains("\"online\":true") && v.contains("\"routedStations\":3") && v.contains("\"routedStationIds\":[\"ws/st1\"]") &&
-    v.contains("\"connectorsAvailable\":false") && v.contains("\"connectsCount\":0"), "the row: " + v)
+  scd_must(v.contains("\"host\":\"hub.example.com\"") && v.contains("\"online\":true") && v.contains("\"routedStations\":1") && v.contains("\"routedStationIds\":[\"ws/st1\"]"), "the row: " + v)
   scd_must(v.contains("\"rtt\":{\"text\":\"120 ms\",\"level\":\"ok\"}") && v.contains("\"path\":\"Hub hub.example.com\"") && v.contains("\"down\":\"2.0 KB/s\""), "its figures: " + v)
   core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":false,\"reconnecting\":true,\"routedStations\":0,\"net\":null}"))
   let down = scd_hub_sub(core, 3)
-  scd_must(down.contains("\"online\":false") && down.contains("\"reconnecting\":true") && !down.contains("\"rtt\""), "on its way back: " + down)
+  scd_must(down.contains("\"online\":false") && down.contains("\"reconnecting\":true") && down.contains("\"net\":null"), "on its way back: " + down)
   // (let go of once nothing shows it)
   let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
   let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
@@ -422,8 +431,7 @@ test "hub: real HubClientPool sampler ticks rates only while shown, preserves sa
   scd_must(first.contains("\"host\":\"hub.example.com\"") && first.contains("\"online\":true") &&
     first.contains("\"reconnecting\":false") && first.contains("\"routedStations\":1") &&
     first.contains("\"routedStationIds\":[\"" + OPS_WS + "/station\"]") &&
-    first.contains("\"path\":\"Hub hub.example.com\"") &&
-    first.contains("\"connectorsAvailable\":false") && first.contains("\"connectsCount\":0"),
+    first.contains("\"path\":\"Hub hub.example.com\""),
     "initial live Hub sample: " + first)
 
   // A presence re-sample at the exact same timestamp keeps the last reading without spurious rate samples.
@@ -432,12 +440,12 @@ test "hub: real HubClientPool sampler ticks rates only while shown, preserves sa
   let samples_same_ms = match core.hub_connects.hub_samples.get(OPS_WS) { Some(xs) => xs.length(); None => 0 }
   scd_must(samples_same_ms == samples_before, "same-moment re-sample adds no rate sample")
 
-  // Deliver payload bytes over the Hub link and advance by NET_EVERY_MS -> real sampler computes rxBps & rttHistory.
+  // Deliver payload bytes over the Hub link and advance by NET_EVERY_MS -> real sampler computes rxBps and keeps the sample.
   h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(4096)))
   h.rt.advance(NET_EVERY_MS)
   let after_tick = scd_hub_sub(core, 11)
   scd_must(after_tick.contains("KB/s\"") || after_tick.contains("B/s\""), "real sampler computes down rate: " + after_tick)
-  scd_must(after_tick.contains("\"rttHistory\":["), "real sampler keeps rttHistory: " + after_tick)
+  scd_must(match core.hub_connects.hub_samples.get(OPS_WS) { Some(xs) => xs.length() == samples_before + 1; None => false }, "real sampler keeps the sample: " + after_tick)
 
   // Hub WebSocket drops -> transitions immediately via watcher to reconnecting with no net figures.
   let gone = h.receive
@@ -511,7 +519,7 @@ test "stationNet: subscribing before way/net readers attach samples immediately 
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(reading) })
   core.host_wants_again_all()
   let after = scd_sub(core, 31, "stationNet", "")
-  scd_must(after.contains("\"rtt\":{\"text\":\"18 ms\",\"level\":\"ok\"}") && after.contains("\"downTotal\":\"2.0 KB\""),
+  scd_must(after.contains("\"rtt\":{\"text\":\"18 ms\",\"level\":\"ok\"}") && after.contains("↓ 2.0 KB"),
     "sampled immediately on reader attach without waiting 2s: " + after)
 }
 
@@ -529,7 +537,7 @@ test "stationNet: leaving network card clears baseline and sparkline history bef
   rx[0] = 3000
   rt.advance(2000)
   let before_leave = scd_sub(core, 41, "stationNet", "")
-  scd_must(before_leave.contains("\"rttHistory\":[20]"), "recorded first history point: " + before_leave)
+  scd_must(scd_rtts(core, station) == "20", "recorded first history point: " + before_leave)
   // Unsubscribe every way/net viewer and let 60s pass with traffic while away.
   let _ = core.handle_wire("{\"id\":40,\"unsubscribe\":true}")
   let _ = core.handle_wire("{\"id\":41,\"unsubscribe\":true}")
@@ -538,15 +546,15 @@ test "stationNet: leaving network card clears baseline and sparkline history bef
     "baseline and sparkline cleared immediately on unsubscribe")
   rx[0] = 9000
   rt.advance(60000)
-  // Reopen network card: first sample establishes a clean baseline (em-dash rate, empty rttHistory) instead of averaging 60s.
+  // Reopen network card: first sample establishes a clean baseline (em-dash rate, no sample) instead of averaging 60s.
   let _ = scd_sub(core, 42, "stationNet", "")
   let reopened = scd_sub(core, 43, "stationNet", "")
-  scd_must(reopened.contains("\"downTotal\":\"8.8 KB\"") && reopened.contains("\"down\":\"—\"") && reopened.contains("\"rttHistory\":[]"),
+  scd_must(reopened.contains("↓ 8.8 KB") && reopened.contains("\"down\":\"—\"") && scd_rtts(core, station) == "",
     "reopening starts fresh without stale 60s rate or old history: " + reopened)
   // After one 2s interval with zero new traffic, rate stays 0 B/s and sparkline has only the single fresh point.
   rt.advance(2000)
   let after_tick = scd_sub(core, 44, "stationNet", "")
-  scd_must(after_tick.contains("\"down\":\"0 B/s\"") && after_tick.contains("\"rttHistory\":[20]"),
+  scd_must(after_tick.contains("\"down\":\"0 B/s\"") && scd_rtts(core, station) == "20",
     "fresh 2s tick after reopen computes exact 0 B/s: " + after_tick)
 }
 

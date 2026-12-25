@@ -1,6 +1,6 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 14 runtimes:
-//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx, mar.
+// Pure Pion CLI argv / environment / config / bridge builders for all 15 runtimes:
+//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx, vibe, mar.
 //
 // Security invariant:
 // - Never writes third-party managed MCP configs or secrets into any runtime driver's
@@ -22,6 +22,17 @@ pub let MCP_TOKEN_VAR : String = "STILLFAIL_MCP_TOKEN"
 // 1. Claude Code (`claude`)
 // ---------------------------------------------------------------------------
 
+/// The command Claude Code runs for its key (`apiKeyHelper`): `cat` under a POSIX shell, `type` under the cmd.exe
+/// Windows gives it, whose PATH has no `cat` (Git adds only its `cmd`, not `usr/bin`) -- a missing one failing every
+/// request as a sign-in to renew (1:1 with `station/src/agents/profiles.ts` `keyHelperCommand`).
+pub fn claude_key_helper(file : String, os_name : String) -> String {
+  if os_name == "win32" || os_name == "windows" {
+    "cmd /c type " + cmd_quote(file)
+  } else {
+    "cat " + posix_quote(file)
+  }
+}
+
 pub fn claude_scrubbed() -> Array[String] {
   [
     "ANTHROPIC_API_KEY",
@@ -32,6 +43,29 @@ pub fn claude_scrubbed() -> Array[String] {
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
   ]
+}
+
+// Default privacy and telemetry-suppression variables for Claude Code invocations
+// (`station/src/agents/claude.ts` `CLAUDE_PRIVACY_ENV`). Applied without overwriting explicit values.
+pub fn claude_privacy_env() -> Array[(String, String)] {
+  [
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("BUN_ENABLE_CRASH_REPORTING", "0"),
+    ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1"),
+    ("DISABLE_BUG_COMMAND", "1"),
+    ("DISABLE_FEEDBACK_COMMAND", "1"),
+    ("CLAUDE_CODE_DISABLE_VITALS_EMITTER", "1"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("DO_NOT_TRACK", "1"),
+  ]
+}
+
+pub fn apply_claude_privacy_env(env : Array[(String, String)]) -> Array[(String, String)] {
+  let mut out = env
+  for kv in claude_privacy_env() {
+    out = env_set_default(out, kv.0, kv.1)
+  }
+  out
 }
 
 pub fn claude_disallowed_tools() -> Array[String] {
@@ -53,7 +87,7 @@ pub fn claude_silent_subagents_matcher() -> String {
 
 /// The station's MCP tools an external user's chat may call (host_sessions plugin_external.pion), as Claude Code names
 /// them.
-pub let NO_LOCAL_TOOLS_ALLOWED : Array[String] = ["mcp__stillfail__chat_post", "mcp__stillfail__chat_state", "mcp__stillfail__chat_history", "mcp__stillfail__chat_leave"]
+pub let NO_LOCAL_TOOLS_ALLOWED : ImmArray[String] = ["mcp__stillfail__chat_post", "mcp__stillfail__chat_state", "mcp__stillfail__chat_history", "mcp__stillfail__chat_leave"]
 
 pub let NO_LOCAL_TOOLS_REFUSAL : String = "external plugin chats require a runtime that runs without local shell or file tools (claude)"
 
@@ -207,7 +241,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   if opts.no_local_tools && !opts.text_only {
     args.push("--allowedTools")
-    args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED, ","))
+    args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED.to_array(), ","))
   }
   if ours {
     args.push("--disallowedTools")
@@ -218,8 +252,13 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   let subagent_hook_file = nodepath::join(opts.sep, [opts.assets_dir, "subagent-hook.mjs"])
   let repo_node = hook_node(repo_hook_file, opts.has_path, opts.node_exec, opts.sep)
   let subagent_node = hook_node(subagent_hook_file, opts.has_path, opts.node_exec, opts.sep)
-  let repo_cmd = hook_command(repo_node, repo_hook_file, [])
-  let subagent_cmd = hook_command(subagent_node, subagent_hook_file, [station_common::join_strings(slack_spoken(), ",")])
+  let repo_cmd = hook_command(repo_node, repo_hook_file, [], native=hook_native(repo_hook_file, opts.has_path, opts.sep))
+  let subagent_cmd = hook_command(
+    subagent_node,
+    subagent_hook_file,
+    [station_common::join_strings(slack_spoken(), ",")],
+    native=hook_native(subagent_hook_file, opts.has_path, opts.sep),
+  )
   let fast = if takes_fast(opts.profile) {
     match opts.fast {
       Some(f) => Some(f)
@@ -260,7 +299,6 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     settings_entries.push(("skillOverrides", base_codec::json_obj(skill_overrides)))
   }
   if !bare {
-    settings_entries.push(("disableAllHooks", base_codec::json_bool(false)))
     let hook_entries : Array[(String, base_codec::Json)] = []
     if ours {
       hook_entries.push((
@@ -303,8 +341,8 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     settings_entries.push(("hooks", base_codec::json_obj(hook_entries)))
   }
   match kf {
-    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str("cat " + posix_quote(f))))
-    None => ()
+    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str(claude_key_helper(f, opts.os_name))))
+    None => if opts.profile.key_command != "" { settings_entries.push(("apiKeyHelper", base_codec::json_str(opts.profile.key_command))) }
   }
   match opts.context {
     Some(c) => settings_entries.push(("autoCompactWindow", base_codec::json_int(c)))
@@ -364,6 +402,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   env = env_set_default(env, "CLAUDE_CODE_CERT_STORE", "bundled")
   env = env_set_default(env, "CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
+  env = apply_claude_privacy_env(env)
   if disable_artifacts {
     env = env_set(env, "CLAUDE_CODE_DISABLE_ARTIFACT", "1")
   }
@@ -387,8 +426,8 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Claude,
     program: program,
-    args: launch_args,
-    env: env,
+    args: launch_args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: bridge_script,
     mcp_config_json: Some(mcp_config_str),
@@ -412,9 +451,10 @@ pub fn codex_scrubbed() -> Array[String] {
   ["OPENAI_API_KEY", "CODEX_HOME"]
 }
 
-pub fn codex_host_args(profile : Profile) -> Array[String] {
+pub fn codex_host_args(profile : Profile, sep~ : String = "/", os~ : String = "linux") -> Array[String] {
   let args : Array[String] = ["app-server"]
-  let overrides = codex_overrides(profile.access_kind, profile.model, profile_via(profile))
+  let overrides = codex_overrides(profile.access_kind, profile.model, profile_via(profile), key_file_path=key_file(profile, sep), os=os)
+  for kv in profile.terminal_overrides { overrides.push(kv) }
   for i in 0..<overrides.length() {
     let (k, v) = overrides[i]
     args.push("-c")
@@ -465,7 +505,7 @@ pub fn codex_thread_start_params_json(
     }
     let repo_hook_file = nodepath::join(opts.sep, [opts.assets_dir, "repo-rules-hook.mjs"])
     let repo_node = hook_node(repo_hook_file, opts.has_path, opts.node_exec, opts.sep)
-    let repo_cmd = hook_command(repo_node, repo_hook_file, [])
+    let repo_cmd = hook_command(repo_node, repo_hook_file, [], native=hook_native(repo_hook_file, opts.has_path, opts.sep))
     config_entries.push((
       "hooks",
       base_codec::json_obj([
@@ -494,8 +534,13 @@ pub fn codex_thread_start_params_json(
     Some(e) => config_entries.push(("model_reasoning_effort", base_codec::json_str(e)))
     None => ()
   }
+  // Codex holds model_auto_compact_token_limit to 90% of the model's context_window (272K by default, up to its
+  // max_context_window such as 872K), so the cap sets the window and compacts at 90% of it.
   match opts.context {
-    Some(c) => config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c)))
+    Some(c) => {
+      config_entries.push(("model_context_window", base_codec::json_int(c)))
+      config_entries.push(("model_auto_compact_token_limit", base_codec::json_int64(c.to_int64() * 9L / 10L)))
+    }
     None => ()
   }
   if host_skills_off.length() > 0 {
@@ -581,8 +626,8 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Codex,
     program: "codex",
-    args: codex_host_args(opts.profile),
-    env: env,
+    args: codex_host_args(opts.profile, sep=opts.sep, os=if opts.sep == "\\" { "win32" } else { "linux" }).to_imm(),
+    env: env.to_imm(),
     // (the profile's app-server, shared by its sessions, runs in the profile's home as Node's does, codex.ts `Host.start`:
     // each thread's own directory goes in its `thread/start` and `thread/resume`)
     cwd: opts.profile.home,
@@ -610,12 +655,9 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
 pub let AGY_NO_UPDATES_VAR : String = "AGY_CLI_DISABLE_AUTO_UPDATE"
 pub let AGY_NO_UPDATES_VALUE : String = "true"
 pub let AGY_SKILL_BUDGET : Int = 20000
-pub let AGY_TOOL_BUDGET : Int = 22000
-pub let AGY_TOOL_CEILING : Int = 31000
 pub let AGY_REPO_RULES_TOOLS : String = "run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir"
 pub let AGY_HOOK_SECONDS : Int = 10
 pub let AGY_LENT_RENEW_MS : Int64 = 2400000L
-pub let AGY_LENT_LEAST_MS : Int64 = 600000L
 pub let AGY_LENT_EXPIRE_MARGIN_MS : Int64 = 300000L
 pub let AGY_LENT_MIN_RUN_MS : Int64 = 300000L
 
@@ -723,11 +765,6 @@ pub fn agy_mcp_socket_path(data_dir : String, sep : String) -> String {
   nodepath::join(sep, [data_dir, "run", "mcp.sock"])
 }
 
-/// Pure `unix://` MCP URL for `agy_mcp_socket_path`, used uniformly for `session/new`, `session/load`, and retries.
-pub fn agy_mcp_unix_url(data_dir : String, sep : String) -> String {
-  "unix://" + agy_mcp_socket_path(data_dir, sep)
-}
-
 fn is_ascii_digits(s : String) -> Bool {
   if s.length() == 0 {
     return false
@@ -741,52 +778,8 @@ fn is_ascii_digits(s : String) -> Bool {
   true
 }
 
-/// Parses the first exact whitespace-delimited `MAJOR.MINOR.PATCH` release version token from `agy --version` output,
-/// strictly rejecting prerelease (`-rc.1`), build metadata (`+...`), or 4-part tokens. Matches Node `parseAgyVersion`.
-pub fn parse_agy_version(raw : String) -> Option[String] {
-  let n = raw.length()
-  let mut i = 0
-  while i < n {
-    while i < n {
-      let c = raw.code_unit_at(i)
-      if c != 32 && c != 9 && c != 10 && c != 13 {
-        break
-      }
-      i = i + 1
-    }
-    let start = i
-    while i < n {
-      let c = raw.code_unit_at(i)
-      if c == 32 || c == 9 || c == 10 || c == 13 {
-        break
-      }
-      i = i + 1
-    }
-    if i > start {
-      let mut tok = raw.slice(start, i)
-      if tok.starts_with("v") {
-        tok = tok.slice(1, tok.length())
-      }
-      let parts = tok.split(".")
-      if parts.length() == 3 && is_ascii_digits(parts[0]) && is_ascii_digits(parts[1]) && is_ascii_digits(parts[2]) {
-        return Some(tok)
-      }
-    }
-  }
-  None
-}
-
-/// Exact live-verified `agy` CLI versions for `AGY_LLM_GATEWAY_PROXY_URL` byte-level CONNECT routing and `unix://`
-/// MCP transport (`1.5.20`, `1.5.25`; prerelease and unverified versions fail open to direct `agy`).
-pub fn agy_version_supports_proxy(raw : String) -> Bool {
-  match parse_agy_version(raw) {
-    Some(v) => v == "1.5.20" || v == "1.5.25"
-    None => false
-  }
-}
-
 /// Whether an Antigravity sign-in file belongs to a consumer Google subscription (`daily-cloudcode-pa.googleapis.com`)
-/// without a GCP project, where fast-reset proxying and Mendel/CCPA `ListExperiments` apply. Matches Node `agyIsConsumerToken`.
+/// without a GCP project, where Mendel/CCPA `ListExperiments` applies. Matches Node `agyIsConsumerToken`.
 pub fn agy_is_consumer_token(text : String) -> Bool {
   let parsed = match base_codec::json_parse(text) {
     Ok(v) => v
@@ -811,23 +804,6 @@ pub fn agy_is_consumer_token(text : String) -> Bool {
   project_id == ""
 }
 
-/// Whether the effective launch environment overrides the Cloud Code endpoint or routes traffic through an explicit
-/// proxy (`CLOUD_CODE_URL`, `AGY_LLM_GATEWAY_PROXY_URL`, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`). Matches Node
-/// `agyHasCustomUpstreamEnv`.
-pub fn agy_has_custom_upstream_env(env : Array[(String, String)]) -> Bool {
-  for pair in env {
-    let (k, v) = pair
-    if station_common::trim_ascii(v) == "" {
-      continue
-    }
-    let lower = station_common::ascii_lower(k)
-    if lower == "cloud_code_url" || lower == "agy_llm_gateway_proxy_url" || lower == "https_proxy" || lower == "http_proxy" || lower == "all_proxy" {
-      return true
-    }
-  }
-  false
-}
-
 /// Per-process log file path inside `state_dir` passed via `--log-file` (matches `agy.ts` `agyLogFile`).
 pub fn agy_log_file(state_dir : String, sep : String) -> String {
   nodepath::join(sep, [state_dir, "acp.log"])
@@ -848,6 +824,13 @@ pub fn agy_experiments_failed(log_text : String) -> Bool {
     }
   }
   failed
+}
+
+/// Whether an Antigravity CLI startup log shows that writing lazy MCP tool state failed and the process permanently
+/// fell back to eagerly loading all MCP tools (matches `agy.ts` `agyMcpStateFailed`). Fail-open on empty or
+/// unrecognized logs.
+pub fn agy_mcp_state_failed(log_text : String) -> Bool {
+  log_text.contains("Failed to write server states, eagerly loading all tools:")
 }
 
 /// Whether `line` of an Antigravity CLI log is an error or a warning (`E1210 …`, `W1210 …`; `F` too where `fatal`).
@@ -974,49 +957,14 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       ]),
     )
   }
-  let proxy_bin = match opts.agy_upstream_proxy_bin {
-    Some(p) => station_common::trim_ascii(p)
-    None => ""
-  }
-  let use_proxy = opts.agy_upstream_proxy &&
-  opts.profile.agy_fast_reset &&
-  opts.os_name != "windows" &&
-  opts.os_name != "win32" &&
-  !opts.text_only &&
-  !opts.probe &&
-  opts.mcp_url != "" &&
-  opts.data_dir != "" &&
-  env_get(env, "STILLFAIL_AGY_STATE_DIR").is_some() &&
-  (opts.profile.access_kind is AccessKind::Subscription) &&
-  proxy_bin != "" &&
-  !agy_has_custom_upstream_env(env)
-  let (program, launch_args, bridge_script) = if use_proxy {
-    let scrubbed : Array[(String, String)] = []
-    for pair in env {
-      let lower = station_common::ascii_lower(pair.0)
-      if lower == "node_debug" || lower == "node_debug_native" || lower == "node_trace_events" || lower == "node_diagnostic_dir" || lower == "node_options" {
-        continue
-      }
-      scrubbed.push(pair)
-    }
-    env = scrubbed
-    let wrapped : Array[String] = ["agy-upstream-proxy", "--verified", "--", "agy"]
-    for a in args {
-      wrapped.push(a)
-    }
-    (proxy_bin, wrapped, Some(proxy_bin))
-  } else {
-    ("agy", args, None)
-  }
-  let mcp_url_for_acp = if use_proxy { agy_mcp_unix_url(opts.data_dir, opts.sep) } else { opts.mcp_url }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Agy,
-    program: program,
-    args: launch_args,
-    env: env,
+    program: "agy",
+    args: args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
-    bridge_script: bridge_script,
-    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_split_mcp_servers_json(opts, mcp_url_for_acp) }),
+    bridge_script: None,
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_split_mcp_servers_json(opts, opts.mcp_url) }),
     settings_json: None,
     setup_json: None,
     patch_yaml: None,
@@ -1093,7 +1041,7 @@ pub fn build_cursor_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     runtime: RuntimeKind::Cursor,
     program: opts.node_exec,
     args: [bridge],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1219,7 +1167,7 @@ pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Stri
     runtime: RuntimeKind::Copilot,
     program: opts.node_exec,
     args: [bridge],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1252,6 +1200,82 @@ pub fn pi_scrubbed() -> Array[String] {
 
 fn is_openai_own(base_url : String) -> Bool {
   station_common::str_has_prefix(base_url, "https://api.openai.com/") || base_url == "https://api.openai.com"
+}
+
+fn is_anthropic_model(model : String) -> Bool {
+  let m = station_common::ascii_lower(model)
+  station_common::str_has_prefix(m, "anthropic/") ||
+  station_common::str_has_prefix(m, "claude-") ||
+  station_common::str_contains(m, "/claude-") ||
+  station_common::str_contains(m, ".claude-")
+}
+
+/// The number written in `raw` from `at` on and where it ends (`at` itself: none is there).
+fn number_at(raw : Bytes, at : Int) -> (Int, Int) {
+  let mut end = at
+  let mut n = 0
+  while end < raw.length() && station_common::is_ascii_digit(raw[end].to_int() & 0xFF) {
+    n = n * 10 + (raw[end].to_int() & 0xFF) - 0x30
+    end += 1
+  }
+  (n, end)
+}
+
+/// Whether a model is one of Kimi's K3 family (`k3`, `k3.1-pro`, `moonshotai/Kimi-K3.1-Pro`), whose own API refuses with
+/// HTTP 400 a history where an assistant message lacks its `reasoning_content`, an empty one included: K3.1 Pro may call a
+/// tool with no reasoning at all, and every request after it then fails.
+/// (1:1 with `station/src/agents/profiles.ts` `isKimiK3`).
+pub fn is_kimi_k3(model : String) -> Bool {
+  let parts = station_common::ascii_lower(model).split("/")
+  let last = parts[parts.length() - 1]
+  let name = if station_common::str_has_prefix(last, "kimi-") { last.slice(5, last.length()) } else { last }
+  if !station_common::str_has_prefix(name, "k3") { return false }
+  let raw = name.to_bytes()
+  let mut at = 2
+  if at < raw.length() && (raw[at].to_int() & 0xFF) == 0x2E {
+    let (_, end) = number_at(raw, at + 1)
+    if end == at + 1 { return false }
+    at = end
+  }
+  at == raw.length() || (raw[at].to_int() & 0xFF) == 0x2D
+}
+
+/// What pi-ai (Pi and DeepSeek Harness) is told of a Kimi K3 on Chat Completions, as Pi's own catalog says of it. With no
+/// effort chosen none is sent, and Kimi takes its own.
+fn kimi_k3_compat(effort : Bool) -> Array[(String, base_codec::Json)] {
+  [
+    ("requiresReasoningContentOnAssistantMessages", base_codec::json_bool(true)),
+    ("thinkingFormat", base_codec::json_str("openai")),
+    ("supportsReasoningEffort", base_codec::json_bool(effort)),
+  ]
+}
+
+/// Whether a model is a Claude one that thinks adaptively (4.6 and every one since): Anthropic's protocol then takes its
+/// effort in `output_config.effort`, and 4.7 on refuse `thinking.type: "enabled"` with HTTP 400 (1:1 with
+/// `station/src/agents/profiles.ts` `thinksAdaptively`).
+fn thinks_adaptively(model : String) -> Bool {
+  let named = station_common::ascii_lower(model).split("claude-")
+  if named.length() < 2 {
+    return false
+  }
+  let raw = named[1].to_bytes()
+  let mut at = 0
+  while at < raw.length() && (raw[at].to_int() & 0xFF) >= 0x61 && (raw[at].to_int() & 0xFF) <= 0x7A {
+    at += 1
+  }
+  if at == 0 || at >= raw.length() || (raw[at].to_int() & 0xFF) != 0x2D {
+    return false
+  }
+  let (major, major_end) = number_at(raw, at + 1)
+  if major_end == at + 1 || major != 4 {
+    return major > 4
+  }
+  if major_end >= raw.length() || ((raw[major_end].to_int() & 0xFF) != 0x2D && (raw[major_end].to_int() & 0xFF) != 0x2E) {
+    return false
+  }
+  // (more digits than two are a date: `claude-opus-4-20250514`)
+  let (minor, minor_end) = number_at(raw, major_end + 1)
+  minor_end - major_end <= 3 && minor >= 6
 }
 
 pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
@@ -1348,10 +1372,12 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       } else {
         station_common::json_str_arr(["text"])
       }
+      let k3 = route.api == "openai-completions" && is_kimi_k3(m)
       let pi_model_fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(m)),
         ("name", base_codec::json_str(m)),
-        ("reasoning", base_codec::json_bool(opt_str_is_some(opts.effort))),
+        // (a K3 always reasons, and pi-ai gives reasoning back only for a model said to)
+        ("reasoning", base_codec::json_bool(opt_str_is_some(opts.effort) || k3)),
         ("input", input_arr),
         (
           "cost",
@@ -1379,6 +1405,24 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
         }
         None => ()
       }
+      let compat_entries : Array[(String, base_codec::Json)] = []
+      if route.api == "anthropic-messages" {
+        if thinks_adaptively(m) {
+          compat_entries.push(("forceAdaptiveThinking", base_codec::json_bool(true)))
+        }
+      } else if !is_openai_own(route.base_url) {
+        compat_entries.push(("supportsDeveloperRole", base_codec::json_bool(false)))
+        compat_entries.push(("supportsStore", base_codec::json_bool(false)))
+      }
+      if route.api == "openai-completions" && is_anthropic_model(m) {
+        compat_entries.push(("cacheControlFormat", base_codec::json_str("anthropic")))
+      }
+      if k3 {
+        for pair in kimi_k3_compat(opt_str_is_some(opts.effort)) { compat_entries.push(pair) }
+      }
+      if compat_entries.length() > 0 {
+        pi_model_fields.push(("compat", base_codec::json_obj(compat_entries)))
+      }
       let prov_entries : Array[(String, base_codec::Json)] = [
         ("name", base_codec::json_str(route.name)),
         ("baseUrl", base_codec::json_str(route.base_url)),
@@ -1393,9 +1437,6 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
           hdr_entries.push((exp[i].0, base_codec::json_str(exp[i].1)))
         }
         prov_entries.push(("headers", base_codec::json_obj(hdr_entries)))
-      }
-      if route.api != "anthropic-messages" && !is_openai_own(route.base_url) {
-        prov_entries.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false))])))
       }
       setup_entries.push(("provider", base_codec::json_obj(prov_entries)))
       args.push("--model")
@@ -1447,8 +1488,8 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Pi,
     program: "pi",
-    args: args,
-    env: env,
+    args: args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1485,7 +1526,7 @@ pub let MCP_SCOPE_HEADER : String = "X-Stillfail-Mcp-Scope"
 /// The station's tools as ACP gives them apart, as Claude Code mounts them (acp.ts `splitMcpServers`): `stillfail` its
 /// own (`/mcp/core`), each third-party server `sf-<display>` (`/mcp/x/<server>`) and the workspace's plugins
 /// `sf_plugins` (`/mcp/plugins`), so no one budget pushes a server's tools behind `station_tool`. Over `unix://`
-/// (Antigravity behind its proxy, which always `POST /mcp`) each keeps the socket's URL and names its scope in
+/// each server keeps the socket's URL and names its scope in
 /// `MCP_SCOPE_HEADER`.
 pub fn acp_split_mcp_servers_json(opts : OpenOptions, url : String) -> String {
   let unix = url.starts_with("unix://")
@@ -1510,24 +1551,6 @@ pub fn acp_split_mcp_servers_json(opts : OpenOptions, url : String) -> String {
     None => ()
   }
   base_codec::json_stringify(base_codec::json_arr(out))
-}
-
-/// Whether every server of an ACP `mcpServers` list is reached over `unix://`: a proxied Antigravity process never
-/// falls back to HTTP for any of its mounts.
-pub fn acp_mcp_all_unix(json : String) -> Bool {
-  match base_codec::json_parse(json) {
-    Ok(base_codec::Json::Arr(xs)) => {
-      if xs.length() == 0 { return false }
-      for x in xs {
-        match base_codec::json_get(x, "url") {
-          Some(base_codec::Json::Str(u)) if u.starts_with("unix://") => ()
-          _ => return false
-        }
-      }
-      true
-    }
-    _ => false
-  }
 }
 
 pub fn acp_mcp_servers_json(url : String, token : String) -> String {
@@ -1668,8 +1691,16 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
         }
         prov.push(("headers", base_codec::json_obj(hdrs)))
       }
-      if api != "anthropic-messages" && !is_openai_own(base_url) {
-        prov.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false))])))
+      if api == "anthropic-messages" {
+        if thinks_adaptively(m) {
+          prov.push(("compat", base_codec::json_obj([("forceAdaptiveThinking", base_codec::json_bool(true))])))
+        }
+      } else if !is_openai_own(base_url) {
+        let compat : Array[(String, base_codec::Json)] = [("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))]
+        if api == "openai-completions" && is_kimi_k3(m) {
+          for pair in kimi_k3_compat(reasoning.is_some()) { compat.push(pair) }
+        }
+        prov.push(("compat", base_codec::json_obj(compat)))
       }
       match reasoning {
         Some(r) => prov.push(("reasoning", base_codec::json_str(r)))
@@ -1681,12 +1712,11 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       chosen_model = Some(m)
     }
     Some(DshRoute::Deepseek) => {
+      // Leave `models` unset so dsh keeps its built-in catalog and official /models listing.
+      // Overriding `models` with a bare `{ id }` resets `inputModalities` to `["text"]` and disables live discovery.
       let ds_cfg : Array[(String, base_codec::Json)] = [("apiKeyEnv", base_codec::json_str("DEEPSEEK_API_KEY"))]
       let m = match model {
-        Some(mv) => {
-          ds_cfg.push(("models", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(mv))])])))
-          mv
-        }
+        Some(mv) => mv
         None => "deepseek-v4-flash"
       }
       let reasoning = dsh_deepseek_effort(opts.effort)
@@ -1755,7 +1785,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     runtime: RuntimeKind::Dsh,
     program: "dsh",
     args: ["--profile", "acp", "--patch", patch_file],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1850,8 +1880,8 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Devin,
     program: "devin",
-    args: args,
-    env: env,
+    args: args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
@@ -1885,6 +1915,13 @@ pub fn grok_scrubbed() -> Array[String] {
     "GROK_AGENT_SECRET",
     "GROK_SANDBOX",
   ]
+}
+
+/// Where Grok Build keeps the login a person made in a terminal (`GROK_AUTH_PATH`, else its home's `auth.json`).
+pub fn grok_machine_auth(get : (String) -> Option[String], home_dir : String, sep : String) -> String {
+  match get("GROK_AUTH_PATH") { Some(p) if p != "" => return p; _ => () }
+  let dir = match get("GROK_HOME") { Some(d) if d != "" => d; _ => nodepath::join(sep, [home_dir, ".grok"]) }
+  nodepath::join(sep, [dir, "auth.json"])
 }
 
 pub fn grok_effort(effort : Option[String]) -> Option[String] {
@@ -1934,6 +1971,10 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     ),
   )
   env = env_set(env, "GROK_HOME", nodepath::join(opts.sep, [opts.profile.home, "grok"]))
+  // (one on the machine's login: its own sessions and settings, the login where a terminal's Grok Build keeps it)
+  if opts.profile.machine {
+    env = env_set(env, "GROK_AUTH_PATH", grok_machine_auth(fn(k : String) -> Option[String] { env_get(opts.station_env, k) }, opts.home_dir, opts.sep))
+  }
   env = env_set(env, "GROK_DISABLE_AUTOUPDATER", "1")
   env = env_set_default(env, "GROK_TELEMETRY_ENABLED", "0")
   env = env_set_default(env, "GROK_TELEMETRY_TRACE_UPLOAD", "0")
@@ -1950,8 +1991,8 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Grok,
     program: "grok",
-    args: args,
-    env: env,
+    args: args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
@@ -2120,7 +2161,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     runtime: RuntimeKind::Hermes,
     program: "hermes",
     args: ["acp"],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
@@ -2155,6 +2196,7 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
     RuntimeKind::Fx => build_fx_launch(opts)
+    RuntimeKind::Vibe => build_vibe_launch(opts)
     RuntimeKind::Acp => build_generic_acp_launch(opts)
     RuntimeKind::Mar => build_mar_launch(opts)
   }

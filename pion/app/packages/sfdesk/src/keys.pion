@@ -1,9 +1,11 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "sfnoel"
 import "signals"
 import "ui"
 import "view"
@@ -15,7 +17,22 @@ import "view"
 // window's keymap). What none of them takes the page in the pane answers itself.
 
 ///|
-/// The app's keys as actions of node `v` (the shell's, in every tier: mbui's view keymap.mbt), each done at its key's
+/// The full-page browser is a modal input scope, so it also needs the shell's switch action.
+pub fn switcher_action(v : view::View, src : sfbase::Source) -> Unit {
+  v.on_action("chat.switch", fn(_) {
+    guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+    if !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able() {
+      switcher_toggle(fn() { v.focus_let_go() })
+      attention_set(false)
+    } else {
+      sfpages::search_summon(fn() { switcher_offered(src, w, false) }, sfbase::app.nav.top() != .Home)
+    }
+    true
+  }) |> ignore
+}
+
+///|
+/// The app's keys as actions of node `v` (the shell's, in every tier: Invar's view/keymap.pion), each done at its key's
 /// moment (or its menu's item's: @settings.ask_action), the keys as the window's keymap has them (@settings.keymap_of).
 /// What is the wide frame's alone (the sidebar folded, the chat before or after in the list beside, a workspace by its
 /// place, the chat's side panel's Esc) passes the key on laid out Small; what opens something opens it where the shell
@@ -44,17 +61,7 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     }
     panel
   }
-  // ⌘K: laid out Medium or Large its panel over the page (switcher.mbt); Small, the search's page in the lists' box,
-  // over the page open when it is not the lists (sfpages' search.mbt), what the panel offers in it
-  act("chat.switch", fn(w) {
-    if framed() {
-      switcher_toggle(blur)
-      attention_set(false)
-    } else {
-      sfpages::search_summon(fn() { switcher_offered(src, w, false) }, sfbase::app.nav.top() != .Home)
-    }
-    true
-  })
+  switcher_action(v, src)
   act("chat.new", fn(_) {
     // Home's board takes this action itself, including when the focus is elsewhere in the frame.
     if sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home {
@@ -81,12 +88,14 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   // hosts' own Alt+← and a mouse's back button come so); forward what back took off put back (sfbase's app history:
   // go_forward), also from a mouse's forward button and Alt+→ (the hosts' key_forward: the keymap's nav.forward)
   act("nav.back", fn(_) {
+    guard !window_keys_covered() else { return false }
     ui::go_back() |> ignore
     true
   })
   // (a page of the open web drawn last in this window that can go forward in its own history: there first)
   act("nav.forward", fn(_) {
-    if !sfpages::web_act("nav.forward") {
+    guard !window_keys_covered() else { return false }
+    if !sfbase::surface_act("nav.forward", sole_only=true) {
       sfbase::go_forward(src) |> ignore
     }
     true
@@ -94,7 +103,10 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   // ⌘L its address picked to be written over, ⌘R loaded again: the page of the open web drawn last in this window
   // (sfpages' web_act; where the keyboard's focus is in one, that one's own: web_page_node's `Web` keys)
   for action in ["web.address", "web.reload", "web.find", "web.close"] {
-    v.on_action(action, fn(_) { if action == "web.close" { web_close(src) } else { sfpages::web_act(action) } }) |> ignore
+    v.on_action(action, fn(_) {
+      guard !window_keys_covered() else { return false }
+      if action == "web.close" { sfbase::surface_act(action) || web_close(src) } else { sfbase::surface_act(action, sole_only=action == "web.find") }
+    }) |> ignore
   }
   // ⌥↑ / ⌥↓ the chat before or after, in the list beside (待处理's: its row before or after, attention_neighbour)
   for way in [-1, 1] {
@@ -108,7 +120,7 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   }
   // ⌘⇧A 待处理: opened (its first beside it), or where it is open, back to the chat before it (when `inbox` is ON)
   act("attention.open", fn(_) {
-    guard sfbase::inbox_on(src) else { return false }
+    guard sfbase::inbox_on(src) && sfbase::attention_allowed(src) else { return false }
     let pages = sfbase::app.nav.pages()
     if pages.length() > 0 && pages[0] == .Place("attention") {
       ui::go_back() |> ignore
@@ -118,34 +130,37 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     true
   })
   // ⌘⇧M beside 待处理: the chat open read (its failure, its card let go), on to the next (when `inbox` is ON)
-  act("attention.read", fn(w) { sfbase::inbox_on(src) && attention_read_open(src, w) })
+  act("attention.read", fn(w) { sfbase::inbox_on(src) && sfbase::attention_allowed(src) && attention_read_open(src, w) })
+  // ⌘⇧S beside 待处理: the chat open put off for as long as last chosen, on to the next (when `inbox` is ON)
+  act("attention.snooze", fn(w) { sfbase::inbox_on(src) && sfbase::attention_allowed(src) && attention_snooze_open(src, w) })
   // ⌃1 … ⌃9 on a Mac (Alt elsewhere): the workspace at that place at the rail's foot, as the web's keys (keymap.ts
   // workspaceIndexOf), where the rail shows them
   for k in 0..<9 {
-    act("workspace.\{k + 1}", fn(w) {
+    act("workspace.\{k + 1}", fn(_) {
       guard framed() && !sf::native_on() else { return false }
       let all = sfbase::workspace_in_view(src).1
       guard k < all.length() else { return false }
       let to = all[k].id
-      if to != w.id {
-        sfpages::switch_workspace(src, to)
-      }
+      sfpages::switch_workspace(src, to)
       true
     })
   }
   // Esc: what the frame opened first, then in the open chat (chat_layers.mbt), or the chat beside the board (board.mbt)
   act("frame.escape", fn(_) {
-    frame_escape(blur) || (framed() && (chat_escape(src, blur) || board_escape(src, v.window_w())))
+    frame_escape(blur) ||
+    (framed() && (chat_escape(src, blur) || board_escape(src, v.window_w()))) ||
+    (!framed() && sfbase::app.nav.top() is .Chat(r) && sfpages::find_chat() == "" && sfbase::pk.ts == "" && sfpages::chat_esc_stop(src, r))
   })
   // The Mac's ⌘W is offered here before the system closes the window. Only a visible side panel takes it.
   act("window.close_panel", fn(w) {
+    guard !window_keys_covered() else { return false }
     // (a page of the open web in view: it alone, never the window: web_close)
-    if web_close(src) {
+    if sfbase::surface_act("web.close") || web_close(src) {
       return true
     }
     guard framed() && (!wide.tape.get() || wide.tape_at.get() != Side) else { return false }
     match sfbase::app.nav.top() {
-      .Chat(r) if side_now(src, r).0.length() > 0 => {
+      .Chat(r) if side_visible_now(src, r).0.length() > 0 => {
         side_change(src, r, "clear", Option::None)
         true
       }
@@ -184,6 +199,26 @@ fn frame_escape(blur : () -> Unit) -> Bool {
 }
 
 ///|
+/// Whether a frame, modal, search bar, or selection overlay currently owns Escape above a side chat.
+fn side_escape_blocked() -> Bool {
+  let wid = ui::current_window_id()
+  let same_shell = wid == sfbase::window_shell_of(wid)
+  signals::untracked(fn() {
+    window_keys_covered() ||
+    (same_shell && (wide.editing.get() || sfpages::renaming())) ||
+    sfbase::tab_full.get() is Some(_) ||
+    sfpages::find_chat() != "" ||
+    sf::menu_open_key() != "" ||
+    sfbase::preview_open() ||
+    sfpages::publish_open() ||
+    sfbase::viz_full_open() ||
+    sfnoel::noel_open() ||
+    sfnoel::recap_open() ||
+    ui::picked_now() is Some(_)
+  })
+}
+
+///|
 /// The chat before (-1) or after (1) the one open, in the list as it shows. A list can
 /// hold its rows in place while its core view changes, so use the order last drawn, not the core's current order.
 pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit {
@@ -191,17 +226,13 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     .Chat(r) => r
     _ => return
   }
-  if side_place() == "archive" {
-    let rows : Array[codec::Json] = []
-    for day in settings::items(archive_side.last, "days") {
-      rows.extend(settings::items(Some(day), "items"))
-
-    }
+  let place = side_place()
+  if place == "archive" {
+    let rows : Array[core_bus::TypedArchiveItem] = []
+    for day in sfbase::archive_days_of(archive_side.last) { rows.extend(day.items.items.to_array()) }
     let mut at : Option[Int] = Option::None
     for i, item in rows {
-      let row = Some(item)
-      if settings::text(row, "station") == open.station &&
-      (settings::text(row, "session") == open.session || settings::text(row, "id") == open.session) {
+      if item.station == open.station && (item.session == open.session || item.id == open.session) {
         at = Some(i)
         break
       }
@@ -212,14 +243,16 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     }
     return
   }
-  if side_place() != "chats" {
+  if place != "chats" && place != "mine" && place != "watching" && place != "hidden" {
     return
   }
   let rows : Array[sfbase::ChatItem] = []
   let key = sfbase::pane_scroll_key(src, w.id, sfbase::filter_of(src, w.id))
-  let grouped = sfbase::list_group_by(src, w.id) == "project"
-  for d in collections::ordered_map_get_mapkey(sfbase::shown_days, key).unwrap_or([]) {
-    if !grouped || !sfbase::group_collapsed(src, w.id, d.key) {
+  // (the Arc list: a collapsed folder steps only through the chat open in it)
+  let ds = collections::ordered_map_get_mapkey(sfbase::shown_days, key).unwrap_or([])
+  for d in ds {
+    let lone_bare = d.key == "unclassified" && ds.length() == 1 && d.label == ""
+    if lone_bare || !sfbase::group_collapsed(src, w.id, d.key) {
       rows.extend(d.items)
 
     } else {
@@ -267,7 +300,7 @@ fn web_close(src : sfbase::Source) -> Bool {
   }
   match sfbase::app.nav.top() {
     .WebPage(at) => sfbase::close_page(.WebPage(at))
-    .Chat(r) if web_tab(side_now(src, r).1) is Some(_) => side_close_front(src, r)
+    .Chat(r) if web_tab(side_visible_now(src, r).1) is Some(_) => side_close_front(src, r)
     _ => false
   }
 }

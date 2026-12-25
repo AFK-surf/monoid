@@ -95,7 +95,7 @@ test "the workspaces' list: a workspace dragged by the mouse lands in the slot i
   if wr_switched(calls) { panic("assertion failed at workspaces_reorder_wbtest: a drop switched the workspace") }
   if !(sf::presenting()) { panic("assertion failed at workspaces_reorder_wbtest: the list closed") }
   // (a row pressed still switches to it)
-  let (px, py) = wr_mid(t, "ShoeDex")
+  let (px, py) = wr_mid(t, "RunClub")
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
   if !(wr_switched(calls)) { panic("assertion failed at workspaces_reorder_wbtest: a press no longer switches") }
@@ -147,4 +147,43 @@ test "the workspaces' list: a workspace dragged a slot down by the mouse, the on
     Option::None => panic("abort: fail at workspaces_reorder_wbtest: no order kept")
   }
   if !(wr_mid(t, "个人").1 < wr_mid(t, "星火工作室").1) { panic("assertion failed at workspaces_reorder_wbtest: 个人 drawn first") }
+}
+
+///|
+test "the workspaces' list: a hand resting on the seam between two slots, trembling across it, moves no row; past it by a quarter pitch the row makes way and stays so back to the seam" {
+  let calls : Array[Made] = []
+  let t = wr_opened(calls, false)
+  let (sx, sy) = wr_mid(t, "星火工作室")
+  let (_, ny) = wr_mid(t, "个人")
+  let pitch = ny - sy
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  // (just past the half-way: the row under it stays in its slot)
+  wr_move(t, (sx, sy), (sx, sy + pitch * 0.6), 6)
+  t.run_for(ui::move_most_ms)
+  let rest = wr_mid(t, "个人").1
+  if (rest - ny).abs() > 0.5 { panic("assert failed at workspaces_reorder_wbtest: 个人 moved at the seam: \{rest} for \{ny}") }
+  // (trembling across the half-way, a few points either side, for six rounds: 个人 never leaves its slot)
+  for _ in 0..<6 {
+    wr_move(t, (sx, sy + pitch * 0.6), (sx, sy + pitch * 0.4), 3)
+    if (wr_mid(t, "个人").1 - ny).abs() > 0.5 { panic("assert failed at workspaces_reorder_wbtest: 个人 left its slot as the hand trembled up") }
+    wr_move(t, (sx, sy + pitch * 0.4), (sx, sy + pitch * 0.7), 3)
+    if (wr_mid(t, "个人").1 - ny).abs() > 0.5 { panic("assert failed at workspaces_reorder_wbtest: 个人 left its slot as the hand trembled down") }
+  }
+  // (past the half-way by more than a quarter pitch: it makes way, and stays so as the hand comes back to the seam)
+  wr_move(t, (sx, sy + pitch * 0.7), (sx, sy + pitch * 0.85), 3)
+  t.run_for(ui::move_most_ms)
+  if (wr_mid(t, "个人").1 - sy).abs() > 0.5 { panic("assert failed at workspaces_reorder_wbtest: 个人 did not make way past the seam") }
+  wr_move(t, (sx, sy + pitch * 0.85), (sx, sy + pitch * 0.4), 4)
+  t.run_for(ui::move_most_ms)
+  if (wr_mid(t, "个人").1 - sy).abs() > 0.5 { panic("assert failed at workspaces_reorder_wbtest: 个人 went back at the seam") }
+  // (let go there: it lands where the rows made way for it)
+  t.touch_at(2, sx, sy + pitch * 0.4, t.time())
+  t.run_for(ui::move_most_ms * 2.0)
+  match wr_order(calls) {
+    Some(o) => if collections::array_slice_clamp(o, 0, 2) != ["ws2", "ws1"] { panic("assert_eq failed at workspaces_reorder_wbtest: kept: " + o.join(",")) }
+    Option::None => panic("abort: fail at workspaces_reorder_wbtest: no order kept")
+  }
 }

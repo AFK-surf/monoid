@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "sql"
@@ -41,8 +42,8 @@ fn cow_read(core : ClientCore, kind : String) -> String {
   match kind {
     "notices" => {
       let row = nr_json(nr_row("a", 1, "", 9, true, "U1", "hello"))
-      core.notices_rows_changed(DL_ST, [RowTold::{ counts: None, id: "a", before: None, after: Some(row) }], false)
-      base_codec::json_stringify(views::notices_in_order(core.notices_items(None), core.lang))
+      core.notices_rows_changed(DL_ST, [RowTold::{ opened: None, counts: None, id: "a", before: None, after: Some(row) }], false)
+      core_bus::view_text(core_bus::TypedView::Notices(views::notices_in_order(core.notices_items(None)))).1
     }
     "viewer" => {
       let (viewer, users) = core.page_viewer(DL_ST)
@@ -77,7 +78,11 @@ test "chat overview: first full event, chat part and legacy reads agree for six 
   let expected : Map[String, String] = Map::new()
   let read = "SELECT chat IS NOT NULL, chat FROM station_part WHERE address = ?1"
   for path in ["warm", "part", "legacy"] {
-    if path == "part" { core.events.rd.kept = None }
+    if path == "part" {
+      core.events.rd.kept = None
+      // (a write to the part outside this core's writer: its kept part is asked again once, then held)
+      let _ = pcb_ok(db.run("UPDATE station_part SET chat = chat WHERE address = ?", params=[base_codec::json_str(DL_ST)]))
+    }
     if path == "legacy" { db.verified_tables.remove("station_part") }
     for kind in kinds {
       core.notices_clear_account()
@@ -88,8 +93,9 @@ test "chat overview: first full event, chat part and legacy reads agree for six 
       let result = cow_read(core, kind)
       let end = sh.ran.length()
       let label = path + " " + kind
-      pcs_must(spki_count_station_doc_reads(sh.ran, start) == (if path == "legacy" { 1 } else { 0 }), label + " full reads")
-      pcs_must(pcs_asked(sh, start, end, read) == (if path == "part" { 1 } else { 0 }), label + " part reads")
+      // (legacy: the row read once, then kept at its generation: `overview_kept.pion`)
+      pcs_must(spki_count_station_doc_reads(sh.ran, start) == (if path == "legacy" && kind == kinds[0] { 1 } else { 0 }), label + " full reads")
+      pcs_must(pcs_asked(sh, start, end, read) == (if path == "part" && kind == kinds[0] { 1 } else { 0 }), label + " part reads")
       for i in start..<end { pcs_must(!sh.ran[i].contains("FROM station AS st WHERE st.address = ?1 AND st.kind"), label + " no SQL projection from full document") }
       if path == "warm" {
         pcs_must(core.overview_parses == parsed && core.overview_cache.overviews_read == full, label + " no parse")

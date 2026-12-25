@@ -1,6 +1,10 @@
 import "hostapi"
 import "sf"
+import "sfbase"
+import "sfnoel"
+import "sfpages"
 import "ui"
+import "view"
 
 // What the system has at the window's sides (@ui.system_bars `left` and `right`: iOS's view runs from side to side,
 // and an iPhone Duo's outer screen has its status bar down its right side, iOS 27.1; a phone on its side its cutout):
@@ -8,6 +12,11 @@ import "ui"
 // frost over the paper alone is the paper). Turned sideways for a film or a screen over all of it
 // (@hostapi.turned_sideways) it is over the whole window, its black to the screen's edges as a film app's is, what
 // floats over it keeping clear of the sides itself (@sf.sides_clear).
+//
+// The root's `sides` is only its padding: what the root has directly as `over` (the layers over the whole window: a
+// picture, a visualization, a chat shared as a picture) is laid out over the padding box, not in it, so it does not
+// take the sides by itself. Each takes them as its own (`sides`: its ground to the window's edges, its page and what
+// is pressed in it between), whichever shell is under it.
 
 ///|
 /// The room kept at the window's left and right beside the system's bars there (none beside the system's tab bar, the
@@ -21,4 +30,23 @@ fn sides_room() -> (Double, Double) {
   } else {
     (left, right)
   }
+}
+
+///|
+/// The layers over the whole window, the root's own `over` (a picture opened, a visualization over the whole screen, a
+/// chat shared as a picture), each given the window's sides (sides_room) beside the system's bars and, for the picture,
+/// its stage the window less them and the column of the system's bars down its trailing edge (an iPhone Duo's on its
+/// side: @sf.native_clear), both taken off once (the larger of the sides' right and the column), as the room of the
+/// picture lays them out.
+fn full_layers_node(root : view::View, src : sfbase::Source) -> Unit {
+  sfpages::publish_layer_node(root, src, sides=fn() { sides_room() })
+  sfbase::viz_full_layer_node(root, src, sides=fn() { sides_room() })
+  sfbase::viewer_node(root, src, fn() {
+    let (w, h) = root.window()
+    let (left, right) = sides_room()
+    (sf::dmax(0.0, w - left - sf::dmax(right, sf::native_clear())), h)
+  }, sides=fn() { sides_room() })
+  sfnoel::noel_overlay_node(root, sides=fn() { sides_room() })
+  sfnoel::recap_overlay_node(root, src, sides=fn() { sides_room() })
+  sfnoel::winter_snow_overlay_node(root, sides=fn() { sides_room() }, src=src)
 }

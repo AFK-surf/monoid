@@ -1,0 +1,388 @@
+// Wave 2 #151 real-SQLite tests for non-empty `changing` station caching (`store::changing_for_chat_row`,
+// `store::changing_for_chat_rows`), `read_list_overlays` (`trusted=true` vs `trusted=false`, non-BMP UTF-8
+// BINARY ordering, duplicate/out-of-order station inputs, cross-slot reuse), `chat_view_params` unchatted path,
+// full invalidation lifecycle (INSERT/UPDATE/DELETE/raw exec/Burst savepoint rollback/soon rollback/read_only/close),
+// >64 rows / >65536 bytes fail-open, mutation isolation, SqlResult::Err skip, and 1,000-read A/B counts.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w2151v_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w2_151 views: " + msg)
+  }
+}
+
+fn w2151v_same_rows(a : Array[store::ChangingRow], b : Array[store::ChangingRow], what : String) -> Unit {
+  w2151v_must(a.length() == b.length(), what + " len " + a.length().to_string() + "!=" + b.length().to_string())
+  for i in 0..<a.length() {
+    w2151v_must(
+      a[i].station == b[i].station && a[i].id == b[i].id && a[i].json == b[i].json,
+      what + " mismatch at " + i.to_string() + " got=(" + a[i].station + "," + a[i].id.to_string() + ") want=(" + b[i].station + "," + b[i].id.to_string() + ")",
+    )
+  }
+}
+
+fn w2151v_put(db : sql::Sql, station : String, id : Int, json : String) -> Unit {
+  pic_run(
+    db,
+    "INSERT INTO changing(station,id,json) VALUES(?,?,?) ON CONFLICT(station,id) DO UPDATE SET json=excluded.json",
+    [base_codec::json_str(station), base_codec::json_int(id), base_codec::json_str(json)],
+  )
+}
+
+fn w2151v_repeat(unit : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn w2151v_count_changing_queries(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.contains("FROM changing WHERE") {
+      n += 1
+    }
+  }
+  n
+}
+
+test "w2_151 real SQLite: bijection, hits, cross-API sharing, mutation isolation, invalidation, bounds, err skip, and 1000-read A/B" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w2151-store")
+
+  // Special payloads including negative/boundary ids, colon, newline, NUL, malformed JSON, and non-BMP UTF-8.
+  let st_special = "ws/special"
+  w2151v_put(db, st_special, -2147483648, "")
+  w2151v_put(db, st_special, -42, "a:1\nb{bad-json")
+  w2151v_put(db, st_special, 0, "99:1:x:7:0:")
+  w2151v_put(db, st_special, 1, "中文😀𝔸\u{E000}\u{FFFD}")
+  w2151v_put(db, st_special, 2147483647, "{\"kind\":\"chat.rename\",\"title\":\"hi:there\\n\"}")
+  // Also insert an embedded NUL byte directly via SQLite CAST(X'...' AS TEXT).
+  pic_exec(db, "INSERT INTO changing(station,id,json) VALUES('ws/special', 7, CAST(X'6100623A310A63' AS TEXT))")
+
+  let want_special = cab_ok(store::list_changing_for_station(db, st_special))
+  w2151v_must(want_special.length() == 6, "6 special rows stored in SQLite")
+
+  let at0 = sh.ran.length()
+  let g1 = cab_ok(store::changing_for_chat_row(db, st_special))
+  let g2 = cab_ok(store::changing_for_chat_row(db, st_special))
+  w2151v_must(w2151v_count_changing_queries(sh, at0) == 1, "cold+warm single station runs 1 SQL")
+  w2151v_same_rows(g1, want_special, "cold special parity")
+  w2151v_same_rows(g2, want_special, "warm special parity")
+
+  // Mutating returned array does not pollute cache.
+  g2.push(store::ChangingRow::{ station: st_special, id: 123, json: "{}" })
+  let at_mut = sh.ran.length()
+  let g3 = cab_ok(store::changing_for_chat_row(db, st_special))
+  w2151v_must(w2151v_count_changing_queries(sh, at_mut) == 0, "hit after caller mutation runs 0 SQL")
+  w2151v_same_rows(g3, want_special, "caller mutation isolated")
+
+  // Cross-API sharing: `changing_for_chat_row` -> `changing_for_chat_rows` and back.
+  w2151v_put(db, "ws/b", 1, "{\"kind\":\"chat.pin\",\"pinned\":true}")
+  let at_cross1 = sh.ran.length()
+  let _ = cab_ok(store::changing_for_chat_row(db, st_special))
+  w2151v_must(w2151v_count_changing_queries(sh, at_cross1) == 1, "ws/b write invalidated special")
+  let at_cross2 = sh.ran.length()
+  let m1 = cab_ok(store::changing_for_chat_rows(db, [st_special, "ws/b", "ws/empty", "ws/b"]))
+  w2151v_must(w2151v_count_changing_queries(sh, at_cross2) == 1, "mixed batch fetches only missing stations")
+  w2151v_same_rows(m1.get(st_special).unwrap_or([]), want_special, "batch special parity")
+  w2151v_must(m1.get("ws/b").unwrap_or([]).length() == 1, "batch ws/b")
+  w2151v_must(m1.get("ws/empty").unwrap_or([]).length() == 0, "batch ws/empty")
+  let m1_b = m1.get("ws/b").unwrap_or([])
+  m1_b.push(store::ChangingRow::{ station: "ws/b", id: 99, json: "{}" })
+  let at_cross3 = sh.ran.length()
+  let b_hit = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+  let e_hit = cab_ok(store::changing_for_chat_row(db, "ws/empty"))
+  w2151v_must(w2151v_count_changing_queries(sh, at_cross3) == 0, "cross hit batch->single runs 0 SQL")
+  w2151v_must(b_hit.length() == 1 && b_hit[0].id == 1 && e_hit.length() == 0, "cross hit unpolluted")
+
+  // Invalidation: INSERT, UPDATE, DELETE, raw exec.
+  w2151v_put(db, "ws/b", 2, "{\"kind\":\"chat.rename\",\"title\":\"v1\"}")
+  w2151v_must(cab_ok(store::changing_for_chat_row(db, "ws/b")).length() == 2, "INSERT invalidates")
+  w2151v_put(db, "ws/b", 2, "{\"kind\":\"chat.rename\",\"title\":\"v2\"}")
+  w2151v_must(cab_ok(store::changing_for_chat_row(db, "ws/b"))[1].json.contains("v2"), "UPDATE invalidates")
+  pic_run(db, "DELETE FROM changing WHERE station='ws/b' AND id=2")
+  w2151v_must(cab_ok(store::changing_for_chat_row(db, "ws/b")).length() == 1, "DELETE invalidates")
+  pic_exec(db, "INSERT INTO changing(station,id,json) VALUES('ws/b',3,'{\"kind\":\"chat.archive\"}')")
+  w2151v_must(cab_ok(store::changing_for_chat_row(db, "ws/b")).length() == 2, "raw exec INSERT invalidates")
+
+  // Burst savepoint rollback invalidates uncommitted empty/modified answer.
+  sh.fail_commits = 1
+  let burst_res = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    match tx.run("DELETE FROM changing WHERE station='ws/b'") {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => {
+        let at_tx = sh.ran.length()
+        let tx_a = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+        let tx_b = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+        w2151v_must(tx_a.length() == 0 && tx_b.length() == 0 && w2151v_count_changing_queries(sh, at_tx) == 1, "in-tx cached empty")
+        sql::SqlResult::Ok(n)
+      }
+    }
+  })
+  w2151v_must(burst_res is sql::SqlResult::Err(_), "Burst commit failed as injected")
+  let after_burst = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+  w2151v_must(after_burst.length() == 2, "Burst rollback restored 2 rows")
+
+  // `soon` rollback invalidates cached answer.
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let _ = cab_ok(db.run_soon("DELETE FROM changing WHERE station='ws/b'", [], schedule))
+  let at_soon = sh.ran.length()
+  let s_a = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+  let s_b = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+  w2151v_must(s_a.length() == 0 && s_b.length() == 0 && w2151v_count_changing_queries(sh, at_soon) == 1, "in-soon cached empty")
+  sh.fail_commits = 1
+  w2151v_must(db.flush_soon() is sql::SqlResult::Err(_), "soon flush failed as injected")
+  w2151v_must(cab_ok(store::changing_for_chat_row(db, "ws/b")).length() == 2, "soon rollback restored 2 rows")
+
+  // `set_read_only(true)` bypasses cache; `set_read_only(false)` restores it.
+  db.set_read_only(true)
+  let at_ro = sh.ran.length()
+  let _ = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+  let _ = cab_ok(store::changing_for_chat_row(db, "ws/b"))
+  w2151v_must(w2151v_count_changing_queries(sh, at_ro) == 2, "read-only bypasses cache")
+  db.set_read_only(false)
+
+  // Bounds: 64 rows cached, 65 rows fail-open, >65536 encoded bytes fail-open.
+  for i in 0..<64 {
+    w2151v_put(db, "ws/cap64", i, "{}")
+  }
+  let at_64 = sh.ran.length()
+  let r64a = cab_ok(store::changing_for_chat_row(db, "ws/cap64"))
+  let r64b = cab_ok(store::changing_for_chat_row(db, "ws/cap64"))
+  w2151v_must(r64a.length() == 64 && r64b.length() == 64 && w2151v_count_changing_queries(sh, at_64) == 1, "64 rows cached")
+
+  for i in 0..<65 {
+    w2151v_put(db, "ws/cap65", i, "{}")
+  }
+  let at_65 = sh.ran.length()
+  let r65a = cab_ok(store::changing_for_chat_row(db, "ws/cap65"))
+  let r65b = cab_ok(store::changing_for_chat_row(db, "ws/cap65"))
+  w2151v_must(r65a.length() == 65 && r65b.length() == 65 && w2151v_count_changing_queries(sh, at_65) == 2, "65 rows fail-open uncached")
+
+  let huge_json = w2151v_repeat("x", 65540)
+  w2151v_put(db, "ws/huge", 1, huge_json)
+  let at_huge = sh.ran.length()
+  let ha = cab_ok(store::changing_for_chat_row(db, "ws/huge"))
+  let hb = cab_ok(store::changing_for_chat_row(db, "ws/huge"))
+  w2151v_must(ha.length() == 1 && hb.length() == 1 && ha[0].json == huge_json && hb[0].json == huge_json, "huge row intact")
+  w2151v_must(w2151v_count_changing_queries(sh, at_huge) == 2, "huge row fail-open uncached")
+
+  // Real-SQLite 1,000-read A/B count on non-empty station `ws/special`.
+  db.invalidate_caches()
+  let at_raw1 = sh.ran.length()
+  for _ in 0..<1000 {
+    let _ = cab_ok(store::list_changing_for_station(db, st_special))
+  }
+  let raw_single = w2151v_count_changing_queries(sh, at_raw1)
+
+  db.invalidate_caches()
+  let at_cached1 = sh.ran.length()
+  for _ in 0..<1000 {
+    let _ = cab_ok(store::changing_for_chat_row(db, st_special))
+  }
+  let cached_single = w2151v_count_changing_queries(sh, at_cached1)
+
+  db.invalidate_caches()
+  let at_raw_b = sh.ran.length()
+  for _ in 0..<1000 {
+    let _ = cab_ok(store::list_changing_for_stations(db, [st_special, "ws/b"]))
+  }
+  let raw_batch = w2151v_count_changing_queries(sh, at_raw_b)
+
+  db.invalidate_caches()
+  let at_cached_b = sh.ran.length()
+  for _ in 0..<1000 {
+    let _ = cab_ok(store::changing_for_chat_rows(db, [st_special, "ws/b"]))
+  }
+  let cached_batch = w2151v_count_changing_queries(sh, at_cached_b)
+
+  w2151v_must(
+    raw_single == 1000 && cached_single == 1 && raw_batch == 1000 && cached_batch == 1,
+    "A/B counts: single " + raw_single.to_string() + "->" + cached_single.to_string() +
+    ", batch " + raw_batch.to_string() + "->" + cached_batch.to_string(),
+  )
+
+  // `close()` clears row_caches.
+  db.close()
+  w2151v_must(db.row_caches.length() == 0, "close clears row_caches")
+
+  // Simulated `SqlResult::Err` is never cached and recovers cleanly.
+  let fail_once = [true]
+  let stand = shell::Shell::stood_in(effect::Runtime::new(), fn(_, _, _, _) {}, fn(op, payload) {
+    if op == "sql.open" {
+      return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    }
+    if op == "sql.all" {
+      let s = match base_codec::json_get(payload, "sql") { Some(base_codec::Json::Str(v)) => v; _ => "" }
+      if fail_once[0] && s.contains("FROM changing") {
+        fail_once[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "transient changing err" })
+      }
+      if s.contains("FROM changing") {
+        return shell::AskResult::Ok(base_codec::json_arr([
+          base_codec::json_arr([base_codec::json_str("s0"), base_codec::json_int(1), base_codec::json_str("{\"k\":1}")]),
+        ]))
+      }
+    }
+    shell::AskResult::Ok(base_codec::json_arr([]))
+  }, fn(n) { Bytes::new(n) })
+  let edb = cab_ok(sql::Sql::open(stand, "w2151-err"))
+  edb.verified_tables.set("station_fit", true)
+  w2151v_must(store::changing_for_chat_row(edb, "s0") is sql::SqlResult::Err(_), "single err returned")
+  let ok_after_err = cab_ok(store::changing_for_chat_row(edb, "s0"))
+  w2151v_must(ok_after_err.length() == 1 && ok_after_err[0].id == 1, "retry after err succeeds")
+  edb.close()
+
+  sh.dispose()
+}
+
+test "w2_151 real SQLite: read_list_overlays non-BMP order parity, trusted vs untrusted, slot reuse, and chat_view_params" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w2151-overlays")
+
+  let ordered_stations = [
+    "s-\u{0001}",
+    "s-0",
+    "s-9",
+    "s-A",
+    "s-Z",
+    "s-a",
+    "s-a0",
+    "s-a\u{1F600}",
+    "s-z",
+    "s-\u{00E9}",
+    "s-\u{07FF}",
+    "s-\u{0800}",
+    "s-\u{4E2D}",
+    "s-\u{D7FF}",
+    "s-\u{E000}",
+    "s-\u{FEFF}",
+    "s-\u{FFFD}",
+    "s-\u{FFFF}",
+    "s-\u{10000}",
+    "s-\u{1D538}",
+    "s-\u{1F600}",
+    "s-\u{1F601}",
+    "s-\u{1F9E0}",
+    "s-\u{10FFFF}",
+  ]
+  for i in 0..<ordered_stations.length() {
+    let st = ordered_stations[i]
+    w2151v_put(db, st, -2, "{\"kind\":\"chat.rename\",\"id\":\"c-" + i.to_string() + "\",\"title\":\"T-" + i.to_string() + "\"}")
+    w2151v_put(db, st, 5, "{\"kind\":\"chat.pin\",\"id\":\"c-" + i.to_string() + "\",\"pinned\":true,\"pinnedAt\":100}")
+  }
+  // Out-of-order + duplicate station list including 24 ASCII / BMP / non-BMP / prefix-tie stations.
+  let messy = [
+    "s-\u{10FFFF}", "s-z", "s-\u{E000}", "s-a\u{1F600}", "s-A", "s-\u{10000}", "s-\u{FFFD}",
+    "s-\u{1F600}", "s-0", "s-a", "s-\u{4E2D}", "s-z", "s-\u{0001}", "s-\u{FFFF}", "s-a0",
+    "s-\u{07FF}", "s-\u{D7FF}", "s-\u{1D538}", "s-\u{00E9}", "s-Z", "s-9", "s-\u{FEFF}",
+    "s-\u{1F601}", "s-\u{1F9E0}", "s-\u{0800}", "s-\u{1F600}", "s-empty",
+  ]
+
+  let direct = cab_ok(store::list_changing_for_stations(db, messy))
+  w2151v_must(direct.length() == ordered_stations.length() * 2, "direct row count")
+
+  // `trusted=true` matches SQLite `ORDER BY station, id` row-by-row.
+  let memo_a = ListOverlayMemo::new()
+  let at_t1 = sh.ran.length()
+  let ov_t1 = cab_ok(read_list_overlays(memo_a, db, messy, true))
+  w2151v_must(w2151v_count_changing_queries(sh, at_t1) == 1, "first trusted overlay read runs 1 changing SQL")
+  w2151v_same_rows(ov_t1.changing, direct, "trusted non-BMP ORDER BY station, id parity")
+
+  // Cross-slot reuse: a different `ListOverlayMemo` slot / station subset/order reuses `db.row_caches` with 0 changing SQL!
+  let memo_b = ListOverlayMemo::new()
+  let subset = ["s-a", "s-\u{1F600}", "s-0", "s-empty", "s-a"]
+  let direct_sub = cab_ok(store::list_changing_for_stations(db, subset))
+  let at_t2 = sh.ran.length()
+  let ov_t2 = cab_ok(read_list_overlays(memo_b, db, subset, true))
+  w2151v_must(w2151v_count_changing_queries(sh, at_t2) == 0, "cross-slot trusted overlay reuses db.row_caches (0 SQL)")
+  w2151v_same_rows(ov_t2.changing, direct_sub, "cross-slot subset parity")
+
+  // `trusted=false` bypasses row_cache and reads SQLite directly every time.
+  let at_u = sh.ran.length()
+  let ov_u1 = cab_ok(read_list_overlays(memo_b, db, subset, false))
+  let ov_u2 = cab_ok(read_list_overlays(memo_b, db, subset, false))
+  w2151v_must(w2151v_count_changing_queries(sh, at_u) == 2, "untrusted overlay always hits SQLite")
+  w2151v_same_rows(ov_u1.changing, direct_sub, "untrusted 1 parity")
+  w2151v_same_rows(ov_u2.changing, direct_sub, "untrusted 2 parity")
+
+  // INSERT / DELETE immediately invalidates both `db.row_caches` and `ListOverlayMemo`.
+  w2151v_put(db, "s-a", 9, "{\"kind\":\"chat.archive\",\"id\":\"c-2\"}")
+  let at_ins = sh.ran.length()
+  let ov_ins = cab_ok(read_list_overlays(memo_b, db, subset, true))
+  w2151v_must(w2151v_count_changing_queries(sh, at_ins) == 1 && ov_ins.changing.length() == direct_sub.length() + 1, "INSERT refreshed overlay")
+  pic_run(db, "DELETE FROM changing WHERE station='s-a' AND id=9")
+  let at_del = sh.ran.length()
+  let ov_del = cab_ok(read_list_overlays(memo_b, db, subset, true))
+  w2151v_must(w2151v_count_changing_queries(sh, at_del) == 1 && ov_del.changing.length() == direct_sub.length(), "DELETE refreshed overlay")
+
+  // `chat_view_params` unchatted path (`chat_view_params.pion:641`) reuses `db.row_caches` across calls and refreshes on write.
+  let cv_st = "s-cv"
+  let cv_sess = "sess-unchatted"
+  w2151v_put(db, cv_st, 1, "{\"kind\":\"chat.rename\",\"session\":\"sess-unchatted\",\"title\":\"Optimistic v1\"}")
+  let at_cv = sh.ran.length()
+  let cv1 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  let cv2 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  w2151v_must(w2151v_count_changing_queries(sh, at_cv) == 1, "chat_view_params caches non-empty changing read (1 SQL for 2 calls)")
+  w2151v_must(j_str(cv1, "title") == "Optimistic v1" && j_str(cv2, "title") == "Optimistic v1", "chat_view_params reflects cached rename")
+
+  w2151v_put(db, cv_st, 1, "{\"kind\":\"chat.rename\",\"session\":\"sess-unchatted\",\"title\":\"Optimistic v2\"}")
+  let cv3 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  w2151v_must(j_str(cv3, "title") == "Optimistic v2", "chat_view_params refreshes after UPDATE")
+
+  pic_run(db, "DELETE FROM changing WHERE station='s-cv'")
+  let at_cv_del = sh.ran.length()
+  let cv4 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  let cv5 = cab_ok(project_chat_by_params(db, cv_st, None, Some(cv_sess), false, "lin@example.com", 1000L, lang="en"))
+  w2151v_must(w2151v_count_changing_queries(sh, at_cv_del) == 1, "chat_view_params caches empty after DELETE")
+  w2151v_must(j_str(cv4, "title") != "Optimistic v2" && j_str(cv5, "title") != "Optimistic v2", "chat_view_params dropped deleted rename")
+
+  sh.dispose()
+}
+
+fn w2151v_first_json(xs : Array[store::ChangingRow]) -> String {
+  if xs.length() == 0 { return "(none)" }
+  xs[0].json
+}
+
+test "w2_151 real SQLite: mixed cache hits and SQL misses never return a torn snapshot" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w2151-mixed")
+  for route in ["batch", "trusted", "untrusted"] {
+    pic_run(db, "DELETE FROM changing")
+    pic_run(db, "INSERT INTO changing(station,id,json) VALUES ('a',1,'A0'),('b',1,'B0')")
+    w2151v_must(w2151v_first_json(cab_ok(store::changing_for_chat_row(db, "a"))) == "A0", "primed a")
+    let fired = [false]
+    let memo = ListOverlayMemo::new()
+    let query = ["b", "a", "b"]
+    let result = db.with_read_trace(fn(q : String) -> Unit {
+      if !fired[0] && q.contains("FROM changing WHERE") {
+        fired[0] = true
+        pic_run(db, "UPDATE changing SET json = CASE station WHEN 'a' THEN 'A1' ELSE 'B1' END")
+      }
+    }, fn() -> String {
+      if route == "batch" {
+        let m = cab_ok(store::changing_for_chat_rows(db, query))
+        return w2151v_first_json(m.get("a").unwrap_or([])) + "/" + w2151v_first_json(m.get("b").unwrap_or([]))
+      }
+      let rows = cab_ok(read_list_overlays(memo, db, query, route == "trusted")).changing
+      w2151v_must(rows.length() == 2 && rows[0].station == "a" && rows[1].station == "b", route + " two rows ordered")
+      rows[0].json + "/" + rows[1].json
+    })
+    let raw = w2151v_first_json(cab_ok(store::list_changing_for_station(db, "a"))) + "/" + w2151v_first_json(cab_ok(store::list_changing_for_station(db, "b")))
+    let next = w2151v_first_json(cab_ok(store::changing_for_chat_row(db, "a"))) + "/" + w2151v_first_json(cab_ok(store::changing_for_chat_row(db, "b")))
+    w2151v_must(fired[0] && raw == "A1/B1" && next == raw, route + " trace and next read")
+    w2151v_must(result == raw, route + " torn snapshot: got=" + result + " want=" + raw)
+  }
+  db.close()
+  sh.dispose()
+}

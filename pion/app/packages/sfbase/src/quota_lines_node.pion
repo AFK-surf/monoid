@@ -1,5 +1,5 @@
-import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "view"
 
@@ -16,24 +16,19 @@ import "view"
 /// panel it is in (panel_tips_lent; none outside a panel). `in_row`: what holds it lays what it holds in a row (its
 /// width what that leaves it).
 
-pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], small? : Bool, gap? : Double, in_row? : Bool, loc~ : String = "") -> Unit {
+pub fn quota_lines_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], small? : Bool, gap? : Double, in_row? : Bool, loc~ : String = "") -> Unit {
   let small = match small { Some(v) => v, None => false }
   let gap = match gap { Some(v) => v, None => 8.0 }
   let in_row = match in_row { Some(v) => v, None => false }
 
   let tips = parent.lent(sf::panel_tips_lent)
-  let windows = fn() {
-    match sf::chip_field(q(), "windows") {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
-  }
+  let windows = fn() { quota_windows(q()) }
   // (one chip of windows `of`, the k-th, said as quota_worded's `form` says: its mark, what is left)
-  let chips = fn(r : view::View, of : () -> Array[codec::Json], form : Int) {
+  let chips = fn(r : view::View, of : () -> Array[core_bus::TypedPickQuotaWindow], form : Int) {
     r.each(fn() { collections::arr_makei(of().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       let w = fn() { collections::arr_get(of(), k) }
-      sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() { quota_worded(w(), form).0 }, fn() { quota_worded(w(), form).1 }, small=small, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_lines_node.pion@stillfail")
+      sf::fill_chip_node(c, fn() { quota_left(w()) }, fn() { quota_level(w()) }, fn() { quota_worded(w(), form).0 }, fn() { quota_worded(w(), form).1 }, small=small, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_lines_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
   }
@@ -46,6 +41,7 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], smal
       r.gap(.Is(gap), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       r.drops(.Is(1), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       chips(r, windows, 2)
+      quota_age_node(r, q)
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
     |> ignore
     // (else the account's a line, its models' own under it, each going on in lines: there only while the line is
@@ -70,6 +66,7 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], smal
       }
       part_line(0)
       part_line(1)
+      quota_age_node(r, q)
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
     |> ignore
   })

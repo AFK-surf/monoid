@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -10,55 +11,6 @@ import "view"
 // What a station's page shows of the machine and its software (still.fail web/src/components.tsx MeterDials, Dial;
 // cloud/StationCards.tsx HostDetails; Versions.tsx SoftwareList, SoftwareRow; MachineLogins.tsx LoginsSection,
 // PastRow; their css.ts), all of it as the core says it.
-
-///|
-/// A dial from a meter or GPU JSON object: what is left large by default, or `used` large as `%` when `show_used`
-/// is true. `turns` marks whether pressing the dial toggles idle/busy.
-fn dial_of(v : Option[codec::Json], label : String, label_short : String, used : Int, turns : Bool, show_used : Bool) -> sf::Dial {
-  if show_used {
-    sf::Dial::{
-      number: used.to_string(),
-      unit: "%",
-      fill: used,
-      level: settings::text(v, "level"),
-      label: label,
-      note: settings::text(v, "total"),
-      label_short: label_short,
-      note_short: settings::text(v, "totalShort"),
-      turns: turns,
-    }
-  } else {
-    sf::Dial::{
-      number: settings::text(v, "big"),
-      unit: settings::text(v, "unit"),
-      fill: 100 - sfbase::count(v, "left"),
-      level: settings::text(v, "level"),
-      label: settings::text(v, "title"),
-      note: settings::text(v, "total"),
-      label_short: settings::text(v, "titleShort"),
-      note_short: settings::text(v, "totalShort"),
-      turns: turns,
-    }
-  }
-}
-
-///|
-/// A meter as its dial: what is left large, filled as far as is used, its name and its total under (each its short
-/// words too). The CPU's (`short` CPU) turns: `busy`, how much of it is used large instead, as its cells are filled.
-fn meter_dial(m : codec::Json, busy : Bool) -> sf::Dial {
-  let mv = Some(m)
-  let cpu = settings::text(mv, "short") == "CPU"
-  dial_of(mv, sf::t("web-pages.stations.page.cpuBusy"), sf::t("web-pages.stations.page.cpuBusyShort"), sfbase::count(mv, "percent"), cpu, cpu && busy)
-}
-
-///|
-/// A GPU as its dial: follows the CPU's idle/busy toggle when it reports a percentage (`unit == "%"`); VRAM-only and
-/// unmeasured (`—`) GPUs stay as reported and do not turn.
-fn gpu_dial(g : codec::Json, label : String, busy : Bool) -> sf::Dial {
-  let gv = Some(g)
-  let pct = settings::text(gv, "unit") == "%"
-  dial_of(gv, sf::t("web-pages.stations.page.gpuBusy", args=[("gpu", label)]), sf::t("web-pages.stations.page.gpuBusyShort", args=[("gpu", label)]), 100 - sfbase::count(gv, "left"), pct, pct && busy)
-}
 
 ///|
 /// Whether this device shows its machines' CPU and GPU as how much is used (the prefs' `cpuDial` busy), not how much
@@ -75,32 +27,105 @@ fn cpu_dial_turn(src : sfbase::Source) -> Unit {
 }
 
 ///|
+/// A meter as its dial: what is left large, filled as far as is used, its name and its total under (each its short
+/// words too). The CPU's (`short` CPU) turns: `busy`, how much of it is used large instead, as its cells are filled.
+fn meter_dial(m : core_bus::TypedMeter, busy : Bool) -> sf::Dial {
+  let cpu = m.short == "CPU"
+  if cpu && busy {
+    sf::Dial::{
+      number: m.percent.to_string(),
+      unit: "%",
+      fill: m.percent.to_int(),
+      level: m.level,
+      label: sf::t("web-pages.stations.page.cpuBusy"),
+      note: m.total,
+      label_short: sf::t("web-pages.stations.page.cpuBusyShort"),
+      note_short: m.total_short.unwrap_or(""),
+      turns: true,
+    }
+  } else {
+    sf::Dial::{
+      number: m.big,
+      unit: m.unit,
+      fill: 100 - m.left.to_int(),
+      level: m.level,
+      label: m.title,
+      note: m.total,
+      label_short: m.title_short.unwrap_or(""),
+      note_short: m.total_short.unwrap_or(""),
+      turns: cpu,
+    }
+  }
+}
+
+///|
+/// A GPU as its dial: follows the CPU's idle/busy toggle when it reports a percentage (`unit == "%"`); VRAM-only and
+/// unmeasured (`—`) GPUs stay as reported and do not turn.
+fn gpu_dial(g : core_bus::TypedHostGpu, label : String, busy : Bool) -> sf::Dial {
+  let pct = g.unit == "%"
+  let used = 100 - g.left.to_int()
+  if pct && busy {
+    sf::Dial::{
+      number: used.to_string(),
+      unit: "%",
+      fill: used,
+      level: g.level,
+      label: sf::t("web-pages.stations.page.gpuBusy", args=[("gpu", label)]),
+      note: g.total,
+      label_short: sf::t("web-pages.stations.page.gpuBusyShort", args=[("gpu", label)]),
+      note_short: "",
+      turns: true,
+    }
+  } else {
+    sf::Dial::{
+      number: g.big,
+      unit: g.unit,
+      fill: used,
+      level: g.level,
+      label: g.title,
+      note: g.total,
+      label_short: g.title_short.unwrap_or(""),
+      note_short: "",
+      turns: pct,
+    }
+  }
+}
+
+///|
 /// The machine's meters and its GPUs as one row of dials, and what is said under each (a GPU's model; "" none).
-fn station_dials_of(meters : Array[codec::Json], gpus : Array[codec::Json], busy : Bool) -> (Array[sf::Dial], Array[String]) {
-  let dials = collections::arr_map(meters, fn(m) { meter_dial(m, busy) })
+fn station_dials_of(meters : ImmArray[core_bus::TypedMeter], gpus : ImmArray[core_bus::TypedHostGpu], busy : Bool) -> (Array[sf::Dial], Array[String]) {
+  let dials = collections::arr_map(meters.to_array(), fn(m) { meter_dial(m, busy) })
   let n = gpus.length()
-  for i, g in gpus {
+  for i, g in gpus.to_array() {
     let label = if n == 1 { "GPU" } else { "GPU \{i + 1}" }
     dials.push(gpu_dial(g, label, busy))
   }
-
-  let models = collections::arr_map(meters, fn(_) { "" })
-  models.extend(collections::arr_map(gpus, fn(g) { settings::text(Some(g), "model") }))
-
+  let models = collections::arr_map(meters.to_array(), fn(_) { "" })
+  models.extend(collections::arr_map(gpus.to_array(), fn(g) { g.model }))
   (dials, models)
 }
 
 ///|
 /// The machine's dials, as `host` says them now, the CPU's and percentage GPUs' turned together by a press (cpu_dial_turn).
-fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[codec::Json]) -> Unit {
+fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[core_bus::TypedHost]) -> Unit {
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_cards.pion@stillfail")
   let press = fn(_i : Int) { cpu_dial_turn(src) }
-  p.pick(fn() { settings::items(host(), "gpus").length() > 0 }, fn(d, gpus) {
-    if gpus {
-      let both = fn() { station_dials_of(settings::items(host(), "meters"), settings::items(host(), "gpus"), busy.get()) }
+  p.pick(fn() { match host() { Some(h) => h.gpus.length() > 0; Option::None => false } }, fn(d, has_gpus) {
+    if has_gpus {
+      let both = fn() {
+        match host() {
+          Some(h) => station_dials_of(h.meters, h.gpus, busy.get())
+          Option::None => ([], [])
+        }
+      }
       sf::dials_node(d, fn() { both().0 }, details=fn() { both().1 }, columns=3, press=press, loc="src/sfpages/station_cards.pion@stillfail")
     } else {
-      sf::dials_node(d, fn() { collections::arr_map(settings::items(host(), "meters"), fn(m) { meter_dial(m, busy.get()) }) }, press=press, loc="src/sfpages/station_cards.pion@stillfail")
+      sf::dials_node(d, fn() {
+        match host() {
+          Some(h) => collections::arr_map(h.meters.to_array(), fn(m) { meter_dial(m, busy.get()) })
+          Option::None => []
+        }
+      }, press=press, loc="src/sfpages/station_cards.pion@stillfail")
     }
   }, loc="src/sfpages/station_cards.pion@stillfail")
 }
@@ -108,11 +133,10 @@ fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[
 ///|
 /// An allowance's windows on its profile's page as dials (QuotaBars, not compact; dials_node's): what is left of each,
 /// large over its cells, as far as is left, its name and when it refills.
-fn quota_dials_of(windows : Array[codec::Json]) -> Array[sf::Dial] {
+fn quota_dials_of(windows : Array[core_bus::TypedPickQuotaWindow]) -> Array[sf::Dial] {
   collections::arr_map(windows, fn(w) {
-    let wv = Some(w)
-    let left = sfbase::count(wv, "left")
-    sf::Dial::{ number: left.to_string(), unit: "%", fill: left, level: settings::text(wv, "level"), label: settings::text(wv, "label"), note: settings::text(wv, "refills"), label_short: "", note_short: "", turns: false }
+    let left = w.left.to_int()
+    sf::Dial::{ number: left.to_string(), unit: "%", fill: left, level: w.level, label: w.label, note: w.refills.unwrap_or(""), label_short: "", note_short: "", turns: false }
   })
 }
 
@@ -130,6 +154,12 @@ fn software_row_key(station : String, id : String) -> String {
 ///|
 fn software_row_failed_get(station : String, id : String) -> String {
   software_row_failed.get(software_row_key(station, id)).unwrap_or("")
+}
+
+///|
+fn software_row_failed_clear_station(station : String) -> Unit {
+  let prefix = station + "\u{00}"
+  software_row_failed.retain(fn(k, _v) { !k.starts_with(prefix) }, loc="src/sfpages/station_cards.pion@stillfail")
 }
 
 ///|
@@ -158,7 +188,11 @@ fn software_call(core : settings::Core, station : String, name : String, params 
   software_failed.remove(station, loc="src/sfpages/station_cards.pion@stillfail")
   match row_id {
     Some(id) if id != "" => software_row_failed.remove(software_row_key(station, id), loc="src/sfpages/station_cards.pion@stillfail")
-    _ => ()
+    _ => if name == "software.check" || name == "software.updateAll" {
+      software_row_failed_clear_station(station)
+    } else {
+      software_row_failed.remove(software_row_key(station, "station"), loc="src/sfpages/station_cards.pion@stillfail")
+    }
   }
   let p = [("station", settings::str(station))]
   p.extend(params)

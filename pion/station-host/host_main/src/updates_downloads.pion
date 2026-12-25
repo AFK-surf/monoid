@@ -18,6 +18,8 @@ let KIRO_STAGING : String = "kiro-cli-install-"
 /// The most an npm build fetched here may be.
 let NPM_BUILD_MOST : Int64 = 1073741824L
 let NPM_FETCH_MS : Int = 600000
+// What the directory a package's builds come into is called.
+let NPM_BUILDS : String = "stillfail-npm-"
 
 /// runtimes.ts `isNpmInstall`: npm (npm.cmd) installing a package.
 fn is_npm_install(plan : How) -> Bool {
@@ -225,10 +227,20 @@ fn range_total(head : String) -> Int64 {
   0L
 }
 
+/// The directories of a package's builds, in `tmp`, that a process ended before it was done with them left there, older
+/// than `age` (one still used is made or written to since), taken away.
+fn sweep_npm_builds(w : World, tmp : String, age : Int64) -> Unit {
+  let root = dir_unended(tmp)
+  for name in station_sys::read_dir(tmp).unwrap_or([]) {
+    let at = root + "/" + name
+    if name.starts_with(NPM_BUILDS) && station_sys::lstat_raw(at).unwrap_or("").starts_with("dir|") && older_than(w, at, age) { let _ = host_upkeep::remove_tree_under_root(root, at) }
+  }
+}
+
 /// updates.ts `fetchNpmBuilds`: the version of `kind`'s package whose builds (in the registry `plan`'s npm installs it
 /// from) this put in npm's cache, measured as they came; none where they were not (npm then downloads them itself,
 /// unmeasured, and nothing of this one is said any more).
-fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, kind : String, plan : How, path : String) -> Option[String] {
+fn fetch_npm_builds(w : World, loose : Scope, stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, kind : String, gen : Int, plan : How, path : String) -> Option[String] {
   let pkg = kind_package(kind)
   if pkg == "" || !is_npm_install(plan) { return None }
   let ask = How::{ program: plan.program, args: registry_ask(pkg).to_imm(), node: plan.node, no_update: None }
@@ -239,7 +251,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
     Some(b) => b
     None => return None
   }
-  let dir = station_sys::tmpdir() + "/stillfail-npm-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  let dir = station_sys::tmpdir() + "/" + NPM_BUILDS + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   if !station_sys::mkdir_p(dir) { return None }
   let files : Array[String] = []
   for i in 0..<tarballs.length() { files.push(dir + "/" + i.to_string() + ".tgz") }
@@ -249,8 +261,8 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   }
   let left = fn(why : String) -> Option[String] {
     cleanup()
-    io_eprintln(w, "updates: a runtime's build not fetched; npm downloads it (" + kind + ": " + why + ")")
-    works.put(door, Work::Progress(kind, said("station.updates.downloading", []), None))
+    host_upkeep::station_log_warn(w, "updates", "a runtime's build not fetched; npm downloads it", [("runtime", base_codec::json_str(kind)), ("error", base_codec::json_str(why))])
+    works.put(door, Work::Progress(kind, gen, said("station.updates.downloading", []), None))
     None
   }
   // (their sizes together, where each says its own)
@@ -261,13 +273,13 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   }
   let sized = if total > 0L { total } else { 0L }
   let first = downloading_said(version, 0L, sized)
-  works.put(door, Work::Progress(kind, first.0, first.1))
+  works.put(door, Work::Progress(kind, gen, first.0, first.1))
   // The files as the download's thread writes them, looked at twice a second; nothing said of them once it is done
   // (its end waited for before what comes after is said).
   let measured = host_runtime::CancelToken::new()
   let looked : Channel[Bool] = Channel::new(1)
   let watched = files.to_imm()
-  spawn(s, fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("updates_download_sizes", fn() -> Unit {
     let mut last = -1L
     while !host_runtime::cancelled(stop) && !host_runtime::cancelled(measured) {
       let mut got = 0L
@@ -275,7 +287,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
       if got != last {
         last = got
         let (words, pct) = downloading_said(version, got, sized)
-        works.put(door, Work::Progress(kind, words, pct))
+        works.put(door, Work::Progress(kind, gen, words, pct))
       }
       // timer: a sample of this machine (the files the download's native thread writes, which says nothing as it goes),
       // its half second slept in fifths so its end is not held up by it
@@ -286,10 +298,13 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
       }
     }
     let _ = looked.send(true)
-  })
+  }) })
   let mut failed = ""
   for i in 0..<tarballs.length() {
-    match host_upkeep::fetch_file(w, stop, tarballs[i], "", files[i], NPM_BUILD_MOST, "", NPM_FETCH_MS) {
+    let got = fetch_unstalled(w, stop, files[i], fn(until : host_runtime::CancelToken) -> Result[Unit, String] {
+      host_upkeep::fetch_file(w, until, tarballs[i], "", files[i], NPM_BUILD_MOST, "", NPM_FETCH_MS)
+    })
+    match got {
       Ok(_) => ()
       Err(why) => { failed = why; break }
     }
@@ -299,9 +314,9 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   if failed != "" { return left(failed) }
   if sized > 0L {
     let whole = downloading_said(version, sized, sized)
-    works.put(door, Work::Progress(kind, whole.0, whole.1))
+    works.put(door, Work::Progress(kind, gen, whole.0, whole.1))
   }
-  works.put(door, Work::Progress(kind, said("station.updates.installing", []), None))
+  works.put(door, Work::Progress(kind, gen, said("station.updates.installing", []), None))
   let args = ["cache", "add"]
   for f in files { args.push(f) }
   let add = How::{ program: plan.program, args: args.to_imm(), node: plan.node, no_update: None }
@@ -315,7 +330,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
 /// ~/.claude/downloads, its size in the release's manifest; the zstd one where it writes that), until `watch_stop`
 /// (its installer saying it sets it up) or `stop`.
 /// (as its installers name them: on Windows under %USERPROFILE%, an .exe; on musl Linux its own build)
-fn watch_claude_download(w : World, stop : host_runtime::CancelToken, watch_stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, home : String) -> Unit {
+fn watch_claude_download(w : World, stop : host_runtime::CancelToken, watch_stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, gen : Int, home : String) -> Unit {
   if home == "" { return }
   let windows = station_sys::os_name() == "win32"
   let p = if host_musl() { station_sys_platform() + "-musl" } else { station_sys_platform() }
@@ -346,7 +361,7 @@ fn watch_claude_download(w : World, stop : host_runtime::CancelToken, watch_stop
     match got {
       Some((g, t)) if !host_runtime::cancelled(watch_stop) => {
         let (words, pct) = downloading_said(version, g, t)
-        works.put(door, Work::Progress("claude", words, pct))
+        works.put(door, Work::Progress("claude", gen, words, pct))
       }
       _ => ()
     }
@@ -389,7 +404,7 @@ fn kiro_sizes(manifest : base_codec::Json) -> Option[(String, Map[String, Int64]
 
 /// kiro-download.ts `watchKiroDownload`: how much of the Kiro CLI's package its installer has downloaded, in the
 /// directory it makes for it (the first not in `before`), until it is whole, `watch_stop` or `stop`.
-fn watch_kiro_download(w : World, stop : host_runtime::CancelToken, watch_stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, places : ImmArray[String], before : ImmArray[String]) -> Unit {
+fn watch_kiro_download(w : World, stop : host_runtime::CancelToken, watch_stop : host_runtime::CancelToken, door : host_upkeep::UpdatesDoor, works : Works, gen : Int, places : ImmArray[String], before : ImmArray[String]) -> Unit {
   let (version, sizes) = match get_json(w, watch_stop, KIRO_MANIFEST) {
     Some(m) => match kiro_sizes(m) { Some(x) => x; None => return }
     None => return
@@ -414,11 +429,11 @@ fn watch_kiro_download(w : World, stop : host_runtime::CancelToken, watch_stop :
       match file_size(file) {
         Some(g) => {
           if g >= total {
-            works.put(door, Work::Progress("kiro", said("station.updates.installing", []), None))
+            works.put(door, Work::Progress("kiro", gen, said("station.updates.installing", []), None))
             return
           }
           let (words, pct) = downloading_said(version, g, total)
-          works.put(door, Work::Progress("kiro", words, pct))
+          works.put(door, Work::Progress("kiro", gen, words, pct))
         }
         None => ()
       }
@@ -531,8 +546,6 @@ fn agy_content_length(headers_raw : String) -> Int64 {
   0L
 }
 
-let AGY_MANIFESTS_URL : String = host_connects::AGY_MANIFESTS_URL
-
 fn agy_manifest_url(build : String) -> String {
   host_connects::agy_manifest_url(None, build)
 }
@@ -543,6 +556,7 @@ fn watch_agy_download(
   watch_stop : host_runtime::CancelToken,
   door : host_upkeep::UpdatesDoor,
   works : Works,
+  gen : Int,
   home : String,
 ) -> Unit {
   let build = match agy_host_build() { Some(b) => b; None => return }
@@ -563,7 +577,7 @@ fn watch_agy_download(
   while !host_runtime::cancelled(stop) && !host_runtime::cancelled(watch_stop) {
     let keep = watcher.tick(fn(_ver : String, got : Int64, tot : Int64) -> Unit {
       let pct = if tot > 0L { ((got * 100L) / tot).to_int() } else { 0 }
-      works.put(door, Work::Progress("agy", said("station.updates.downloading", []), Some(pct)))
+      works.put(door, Work::Progress("agy", gen, said("station.updates.downloading", []), Some(pct)))
     })
     if !keep { break }
     sleep_ms(w, 500) // timer: poll agy installer staging file size every 500ms until whole or cancelled

@@ -6,6 +6,7 @@
 // - `project_fleet`, `project_usage`, `project_agent_rates`, `project_chat_jobs`, `project_long_jobs`
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "shell"
@@ -237,10 +238,10 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         ]))
       }
     }
-  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_picker_messages() {
+  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_search_messages() || stmt == store::sql_hydrate_picker_messages() {
     let keys = match base_codec::json_parse(b3_p_str(p, 0)) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => ks; _ => [] }
     for idx in 0..<keys.length() {
-      rows.push(base_codec::json_arr([
+      let row = [
         base_codec::json_int(idx),
         base_codec::json_str("chat1"),
         base_codec::json_int(0),
@@ -248,7 +249,9 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         base_codec::json_null(),
         base_codec::json_null(),
         base_codec::json_null(),
-      ]))
+      ]
+      if stmt == store::sql_hydrate_search_messages() { row.push(base_codec::json_int(0)) }
+      rows.push(base_codec::json_arr(row))
     }
   } else if stmt == store::sql_chat_by_thread() {
     let st = b3_p_str(p, 0)
@@ -445,6 +448,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
       icon: None,
       online: true,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 1,
@@ -457,6 +461,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
       icon: None,
       online: false,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 0,
@@ -475,12 +480,13 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("settings failed")
   }
-  assert_opt_eq(j_opt_int(st_j, "decisionsOn"), Some(1))
-  assert(!j_bool(st_j, "hintNoReview"))
-  assert_eq(j_str(st_j, "hintReviewText"), "")
+  // (the workspace's settings say no archive review: it is gone)
+  assert(j_opt_int(st_j, "decisionsOn") is None)
+  assert(base_codec::json_get(st_j, "hintNoReview") is None)
+  assert_opt_eq(j_opt_int(st_j, "progressMinutes"), Some(10))
 
   let upd_j = match project_station_updates(db, "ws-1", now_ms) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => su_test_json(v)
     sql::SqlResult::Err(_) => panic("stationUpdates failed")
   }
   assert_opt_eq(j_opt_int(upd_j, "offered"), Some(1))
@@ -490,7 +496,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   assert(j_bool(upd_items[0], "stale"))
 
   let arch_j = match project_archive(db, "ws-1", briefs, now_ms) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive failed")
   }
   let arch_days = j_arr(arch_j, "days")
@@ -551,13 +557,13 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
     sql::SqlResult::Err(_) => panic("open failed")
   }
   let briefs = [
-    StationBrief::{ address: "ws-1/st-1", id: "st-1", name: "S1", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
-    StationBrief::{ address: "ws-1/st-2", id: "st-2", name: "S2", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    StationBrief::{ address: "ws-1/st-1", id: "st-1", name: "S1", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    StationBrief::{ address: "ws-1/st-2", id: "st-2", name: "S2", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
   ]
-  let sc : Map[String, (String, Array[Array[base_codec::Json]])] = Map::new()
+  let sc : Map[String, (String, Array[ArchivedRow])] = Map::new()
   let mut offset_calls = 0
   let r1 = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=1, offset_at=fn(_) { offset_calls += 1; 0 }) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive search 1 failed")
   }
   assert_opt_eq(j_opt_int(r1, "total"), Some(3))
@@ -574,7 +580,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   // Warm repeat with the same query runs zero SQL queries for cached stations.
   fake.archive_queries.clear()
   let _ = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=1) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive search warm failed")
   }
   assert_eq(fake.archive_queries.length(), 0)
@@ -582,7 +588,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   // Invalidating st-1 alone re-queries ONLY st-1 while st-2 stays cached.
   sc.remove("ws-1/st-1")
   let r2 = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=5) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive search 2 failed")
   }
   assert_eq(fake.archive_queries.length(), 1)
@@ -597,7 +603,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
 
   // Clearing the query releases retained search_cache entries.
   let _ = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="", limit=5) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive clear failed")
   }
   assert_eq(sc.length(), 0)
@@ -639,6 +645,7 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
       icon: None,
       online: true,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 2,
@@ -722,6 +729,7 @@ test "Batch 3: agentRates rows go by title, then key, whatever their speed (agen
         icon: None,
         online: true,
         updating: false,
+        late: false,
         offline_text: None,
         reconnecting_text: None,
         running: 0,
@@ -792,4 +800,9 @@ test "profiles: grouped as views/profiles.ts groups them, a model server its sta
   if group_title_mpv("local", "zh") != i18n::tr("zh", "core-views.profiles.group.local") {
     panic("title")
   }
+}
+
+/// The archive as it is sent.
+fn b3_archive_json(v : core_bus::TypedArchiveView) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Archive(v)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("not JSON") }
 }

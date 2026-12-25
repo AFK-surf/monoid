@@ -34,6 +34,8 @@ struct StreamHandoff {
   mut first : Bool
   // how the stream before ended, as the next one opened again says it (`link.ts` `previous`): why, how long it lasted
   mut previous : Option[(String, Int64)]
+  // why the stream is opened this time, a code always said (`opening_why`): its trace's, and the return's it is part of
+  mut why : String
   // the last event the one taken over from told: what the new one tells again up to it is not told twice
   mut skip_through : Option[String]
   // what the stream opening or open asks for (`events_path` without its `since`): a change back to it is none
@@ -46,6 +48,45 @@ struct StreamHandoff {
   // at the end of it (`ClientCore::settle_station_wants`); none: looked at at once
   mut wants_queue : Option[Array[String]]
   mut wants_queued : Bool
+  // logical connection lifetime epoch: survives quiet handovers (`probe_opened`), advances on genuine end or reset
+  mut live_epoch : Int64
+  /// The threads this batch deleted, each told gone or with its last session.
+  threads_gone : Array[Int]
+  // a quiet handover retired an in-flight or queued `GET /overview`; resume it once the replacement stream connects
+  mut overview_pending : Bool
+  // non-resumed stream sent `since=` and already triggered its opening snapshot (`on_connected`); suppress its redundant
+  // opening handshake `event: missed` without suppressing any later mid-stream `missed`
+  mut opening_missed_pending : Bool
+  // cold start restored cursor resumed on the stream, but its shared-list reconciliation has not committed yet
+  mut restored_shared_pending : Bool
+  // whether the last `/sessions` list failure was transient (5xx or transport) and eligible for bounded retry
+  mut sessions_retryable : Bool
+  // monotonic request id & active `(req_id, live_epoch, heard_epoch, tr_fence, waiters)` for the in-flight read of the sessions list
+  mut sessions_req_id : Int64
+  mut sessions_active : Option[(Int64, Int64, Int, (Int64, Int64), Array[(Bool) -> Unit])]
+  // per-list retry generation counters so link-recovery retries supersede older backoff timers
+  mut threads_retry_gen : Int64
+  mut sessions_retry_gen : Int64
+  mut shared_retry_gen : Int64
+  // transport_epoch and live_epoch of the latest `read_shared_list` dispatch (same-transport dedup adopts new live_epoch)
+  mut shared_read_transport_epoch : Int64
+  mut shared_read_live_epoch : Int64
+  // active in-flight `chats:<st>` confirm refresh `(req_id, live_epoch, heard_epoch)` and latest coalesced rerun demand
+  mut confirm_refresh_req_id : Int64
+  mut confirm_refresh_active : Option[(Int64, Int64, Int)]
+  mut confirm_refresh_rerun : Option[(Int64, Int)]
+  /// The epoch of the workspace's member credential now (`MembershipAuthority::cred_epoch_of`).
+  mut cred_epoch : () -> Int64
+  // the epoch the stream open (or opening) was asked at: what the Hub carries is served as that credential till it ends
+  mut asked_epoch : Int64
+  /// The email a credential of an epoch names, where it is not the viewer's of now (`MembershipAuthority::email_at`).
+  mut email_at : (Int64) -> Option[String]
+  // the epoch of the credential the stream open is served as (-1: none opened yet, `StationEvents::answered_as`)
+  mut opened_epoch : Int64
+  // the one the new stream asked last would be served as (`StationEvents::tried_as_now`)
+  mut tried_epoch : Int64
+  // invoked when the same live stream recovers from `Reconnecting` back to `Connected`
+  mut on_link_recovered : () -> Unit
 }
 
 fn StreamHandoff::new() -> StreamHandoff {
@@ -56,23 +97,134 @@ fn StreamHandoff::new() -> StreamHandoff {
     tries: 0,
     first: false,
     previous: None,
+    why: "started",
     skip_through: None,
     wants_said: "",
     first_done: false,
     wants_queue: None,
     wants_queued: false,
+    live_epoch: 1L,
+    threads_gone: [],
+    overview_pending: false,
+    opening_missed_pending: false,
+    restored_shared_pending: false,
+    sessions_retryable: false,
+    sessions_req_id: 0L,
+    sessions_active: None,
+    threads_retry_gen: 0L,
+    sessions_retry_gen: 0L,
+    shared_retry_gen: 0L,
+    shared_read_transport_epoch: -1L,
+    shared_read_live_epoch: 0L,
+    confirm_refresh_req_id: 0L,
+    confirm_refresh_active: None,
+    confirm_refresh_rerun: None,
+    cred_epoch: fn() -> Int64 { 1L },
+    asked_epoch: 1L,
+    email_at: fn(_ : Int64) -> Option[String] { None },
+    opened_epoch: -1L,
+    tried_epoch: -1L,
+    on_link_recovered: fn() -> Unit {},
   }
 }
 
-/// What a stream's path asks for, its `since` left out (it is the last of its query, `events_path`).
+/// Restore `Connected` on the current live stream after a `Reconnecting` blip and notify recovery hooks.
+fn StationEvents::restore_connected(self : StationEvents) -> Unit {
+  self.link.opened()
+  self.set_state(ConnectionState::Connected)
+  let cb = self.handoff.on_link_recovered
+  cb()
+}
+
+/// Advance the logical connection epoch and clear opening-handshake state when a stream ends or resets.
+fn StationEvents::end_live_stream(self : StationEvents) -> Unit {
+  self.handoff.live_epoch += 1L
+  self.handoff.opening_missed_pending = false
+  self.handoff.confirm_refresh_rerun = None
+  self.handoff.sessions_active = None
+}
+
+fn is_opening_handshake_event(name : String) -> Bool {
+  name == "made" || name == "login-screen" || name == "live" || name == "job-log" || name == "host"
+}
+
+/// Classify `missed` frames in a committed SSE batch against the opening handshake of a non-resumed stream.
+/// Returns `(saw_real_missed, next_opening_missed_pending)`.
+fn classify_batch_missed(
+  told : Array[Option[ParsedSseEvent]],
+  opening_missed_pending : Bool,
+  saw_id : Bool,
+) -> (Bool, Bool) {
+  let mut pending = opening_missed_pending
+  let mut real_missed = false
+  for i in 0..<told.length() {
+    match told[i] {
+      Some(item) => {
+        let name = item.ev.name
+        if name == "missed" {
+          if pending {
+            pending = false
+          } else {
+            real_missed = true
+          }
+        } else if !is_opening_handshake_event(name) {
+          pending = false
+        }
+      }
+      None => ()
+    }
+  }
+  if saw_id {
+    pending = false
+  }
+  (real_missed, pending)
+}
+
+fn sse_event_establishes_stream(
+  ev : wire::Event,
+  stream_resumed : Bool,
+  has_build_header : Bool,
+  has_replay_end : Bool,
+  saw_made : Bool,
+) -> Bool {
+  if stream_resumed {
+    if has_replay_end {
+      ev.name == "replay-end"
+    } else {
+      ev.name.length() > 0 || match ev.id {
+        Some(id) => id.length() > 0
+        None => false
+      }
+    }
+  } else {
+    match ev.id {
+      Some(ev_id) if ev_id.length() > 0 => true
+      _ =>
+      !has_build_header &&
+      !saw_made &&
+      ev.name.length() > 0 &&
+      ev.name != "made" &&
+      ev.name != "missed" &&
+      ev.name != "login-screen" &&
+      ev.name != "log"
+    }
+  }
+}
+
+/// What a stream's path asks for, without the baseline and cursor used only at open.
 fn wants_of_path(path : String) -> String {
+  let baseline = path.index_of("&overviewResumePatch=")
+  if baseline >= 0 { return path.slice(0, baseline) }
+  let tag = path.index_of("&overviewTag=")
+  if tag >= 0 { return path.slice(0, tag) }
   let i = path.index_of("&since=")
   if i >= 0 { path.slice(0, i) } else { path }
 }
 
 /// What a stream opened now would ask for.
 fn StationEvents::wants_now(self : StationEvents) -> String {
-  events_path(self.wants_host, self.wants_open, None, logins=self.wants_logins, logs=self.wants_logs)
+  let open = if self.wants_rates && self.legacy_rates { None } else { self.wants_open }
+  events_path(self.wants_host, open, None, logins=self.wants_logins, logs=self.wants_logs, rates=self.wants_rates)
 }
 
 /// A new stream opening in the place of one open: what came of it until the stream loop takes it. Each reference it
@@ -80,6 +232,8 @@ fn StationEvents::wants_now(self : StationEvents) -> String {
 struct StreamProbe {
   path : String
   since : Option[String]
+  // the epoch of the credential it was asked with (`StreamHandoff.asked_epoch`)
+  asked_epoch : Int64
   mut fiber : Option[effect::Fiber[Unit]]
   mut deadline : Option[effect::Fiber[Unit]]
   mut opened : Bool
@@ -94,6 +248,9 @@ struct StreamProbe {
   mut epoch : Int64
   // its opening's span (`station.connect`), begun as it is asked for: the loop that takes it ends it as it opens
   mut trace : Option[(ClientReports, ClientSpan)]
+  // the serving P2P link its head came on (0 on the Hub or with none), taken as the head comes: never before the
+  // transport chose the link it opened on
+  mut link_uid : Int
 }
 
 /// What failed a stream's opening, said as its span's `error.type` (`station.connect`, `station.reconnect`): one of these
@@ -109,8 +266,9 @@ enum OpenFailure {
   StreamOpenFailed
   // its transport let it go unasked (a new one opening in the place of one open)
   Interrupted
-  // its transport failed it with one of `client_allowed_error_type`'s codes (`link.ts`: `error.type` is its code)
-  Coded(String)
+  // its transport failed it with one of `client_allowed_error_type`'s codes (`link.ts`: `error.type` is its code), and
+  // where it said one, the bounded cause it failed with (`client_mesh_cause_of`), said as `stillfail.cause`
+  Coded(String, Option[String])
 }
 
 fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
@@ -120,9 +278,14 @@ fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
     OpenFailure::StationTooOld => "station_too_old"
     OpenFailure::StreamOpenFailed => "stream_open_failed"
     OpenFailure::Interrupted => "interrupted"
-    OpenFailure::Coded(code) => code
+    OpenFailure::Coded(code, _) => code
   }
   t.put("error.type", base_codec::json_str(code))
+  match self {
+    OpenFailure::Coded(_, Some(cause)) if client_allowed_mesh_cause(cause) =>
+    t.put("stillfail.cause", base_codec::json_str(cause))
+    _ => ()
+  }
 }
 
 /// What failed an opening its transport failed: a station too old as the transports themselves say it, before any head
@@ -133,7 +296,7 @@ fn open_failed_of(e : effect::EffectError) -> OpenFailure {
     return OpenFailure::StationTooOld
   }
   match client_error_type_of(e) {
-    Some(code) => OpenFailure::Coded(code)
+    Some(code) => OpenFailure::Coded(code, client_mesh_cause_of(e))
     None => OpenFailure::StreamOpenFailed
   }
 }
@@ -201,21 +364,23 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
     None => ()
   }
   self.stop_probe_retry()
-  let path = events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
-  let headers : Array[(String, String)] = [("accept", "text/event-stream")]
+  self.handoff.tried_epoch = self.served_epoch(self.hub_live, (self.handoff.cred_epoch)())
+  let path = self.subscription_path(self.last_event_id)
+  let headers : Array[(String, String)] = [("accept", "text/event-stream"), ("stillfail-shared-slim", "1")]
   // (a stream of its own: `station.connect`, from as it is asked for to as it opens, its `GET /events` under it)
   let trace = match self.woke.reports {
     Some(r) if r.enabled => {
       r.fresh.on_try(self.station)
       let t = r.begin_station_trace(self.station, false)
+      t.put("stillfail.reason", base_codec::json_str("handover"))
       headers.push(t.header())
       Some((r, t))
     }
     _ => None
   }
   let p = StreamProbe::{
-    path, since: self.last_event_id, fiber: None, deadline: None, opened: false, cancelled: false, head: None,
-    hub: false, chunks: [], ended: None, sink: None, epoch: self.stream_epoch, trace,
+    path, since: self.last_event_id, asked_epoch: (self.handoff.cred_epoch)(), fiber: None, deadline: None, opened: false, cancelled: false, head: None,
+    hub: false, chunks: [], ended: None, sink: None, epoch: self.stream_epoch, trace, link_uid: 0,
   }
   self.handoff.probe = Some(p)
   let ev_stream = self.event_stream
@@ -230,6 +395,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       Some(s) => (s.on_headers)(h)
       None => if !p.cancelled {
         p.head = Some(h)
+        p.link_uid = if p.hub { 0 } else { self.current_serving_link_uid() }
         opened()
       }
     }
@@ -269,6 +435,12 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       }
     }
   }
+  let anchor = IdleAnchor::new(rt.now(), self.wall(rt))
+  let on_fallback = fn() -> Unit {
+    if !p.opened && !p.cancelled {
+      anchor.on_fallback(rt.now(), self.wall(rt))
+    }
+  }
   p.fiber = Some(rt.fork_quiet_named("sse-handoff:" + self.station, fn(pk : (effect::Exit[Unit]) -> Unit) -> Unit {
     let done = fn(ex : effect::Exit[Unit]) -> Unit {
       on_done(ex)
@@ -276,25 +448,42 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
     }
     match ev_stream {
       Some(es) => match es.open_live_k {
-        Some(open) => open(path, headers, on_headers, on_chunk, on_hub, done)
+        Some(open) => open(path, headers, on_headers, on_chunk, on_hub, on_fallback, done)
         None => (es.open_k)(path, headers, on_headers, on_chunk, done)
       }
       None => stream_fn(path, headers, on_chunk, done)
     }
   }))
-  // timer: a timeout (`link.ts` races an opening with `STREAM_IDLE_MS`)
+  // timer: a timeout (`link.ts` races an opening with `STREAM_IDLE_MS`, reset on pre-head Hub->P2P fallback)
   p.deadline = Some(rt.fork_quiet_named("sse-handoff-deadline:" + self.station, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::sleep_k(STREAM_IDLE_MS, fn(sex : effect::Exit[Unit]) -> Unit {
-      p.deadline = None
+    self.probe_deadline_k(rt, p, anchor, dk)
+  }))
+}
+
+fn StationEvents::probe_deadline_k(
+  self : StationEvents,
+  rt : effect::Runtime,
+  p : StreamProbe,
+  anchor : IdleAnchor,
+  dk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let due = anchor.mono + STREAM_IDLE_MS.to_int64()
+  let now = rt.now()
+  if now < due {
+    effect::sleep_k((due - now).to_int(), fn(sex : effect::Exit[Unit]) -> Unit {
       match sex {
-        effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
-        _ => {
-          if !p.opened && !p.cancelled { self.probe_failed(rt, p, OpenFailure::Timeout) }
-          dk(effect::Exit::Succeeded(()))
+        effect::Exit::Interrupted => {
+          p.deadline = None
+          dk(effect::Exit::Interrupted)
         }
+        _ => self.probe_deadline_k(rt, p, anchor, dk)
       }
     })
-  }))
+    return
+  }
+  p.deadline = None
+  if !p.opened && !p.cancelled { self.probe_failed(rt, p, OpenFailure::Timeout) }
+  dk(effect::Exit::Succeeded(()))
 }
 
 /// The new one opened: the one open goes, and the stream loop goes on on the new one (`wants_moved`'s handover).
@@ -308,6 +497,10 @@ fn StationEvents::probe_opened(self : StationEvents, rt : effect::Runtime, p : S
   self.handoff.tries = 0
   // (what the one open told up to now the new one tells again where it went on from it)
   self.handoff.skip_through = self.last_event_id
+  if self.overview_unread || self.overview_read_in_flight() {
+    self.handoff.overview_pending = true
+  }
+  self.handoff.opening_missed_pending = false
   self.stream_epoch += 1L
   p.epoch = self.stream_epoch
   self.cancel_active_stream()
@@ -465,6 +658,17 @@ fn StationEvents::take_probe(self : StationEvents, epoch : Int64) -> Option[Stre
   }
 }
 
+/// The serving P2P link that opened this `/events` stream as its head came (0 with none): the one taken over's, taken
+/// as its head came before it was taken (`StreamProbe.link_uid`), else the link serving now, as a head comes. Read in
+/// the head's own turn, never before `connect_k` or `head_race_k` chose the link: one held from before is the link it
+/// replaced.
+fn StationEvents::opened_stream_link_uid(self : StationEvents, adopt : Option[StreamProbe]) -> Int {
+  match adopt {
+    Some(p) if p.link_uid != 0 => p.link_uid
+    _ => self.current_serving_link_uid()
+  }
+}
+
 fn StreamProbe::attach(self : StreamProbe, sink : ProbeSink) -> Unit {
   if self.hub { (sink.on_hub)() }
   match self.head {
@@ -479,6 +683,21 @@ fn StreamProbe::attach(self : StreamProbe, sink : ProbeSink) -> Unit {
       (sink.on_done)(ex)
     }
     None => self.sink = Some(sink)
+  }
+}
+
+/// Why a stream is opened: another taken over from (`adopted`), what it is wanted for changed while it was not alive
+/// (`first`: `reconcile_wants`), how the one before ended, or `started` where none was. Never empty.
+fn opening_why(adopted : Bool, first : Bool, previous : Option[(String, Int64)]) -> String {
+  if adopted {
+    "handover"
+  } else if first {
+    "wants"
+  } else {
+    match previous {
+      Some((why, _)) => why
+      None => "started"
+    }
   }
 }
 

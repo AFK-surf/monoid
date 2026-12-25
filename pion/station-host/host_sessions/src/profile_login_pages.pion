@@ -30,6 +30,16 @@ test "profile browser prefers the last opened OAuth page with a local callback" 
   debug_assert(profile_browser_url("",Some("file:///tmp/manual")) == "")
 }
 
+// Whether a sign-in's page opens in its account's own Chrome (host_connects chrome_account.pion), as Node's
+// `Accounts.loginHome` says: a local account (a subscription or a service, Colab, OpenCode Go and Kimi alike) with a
+// home of its own here; never this machine's own login (no home) nor a borrowed copy, which sign in as before. A new
+// sign-in (no profile yet) is one with its pending home.
+fn login_page_own(home : String, entry : base_codec::Json) -> Bool {
+  if home == "" { return false }
+  if entry is Null { return true }
+  !(prop(entry,"machine") is Bool(true)) && !is_borrowed(entry)
+}
+
 fn ProfileDoor::profile_login_page(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, from_profile : Bool) -> Option[host_http::Reply] {
   if ask.viewer.read_only() { return Some(said(403,"read-only")) }
   if from_profile && config_profile(w,self.data,id).is_none() { return Some(said(404,"unknown profile "+id)) }
@@ -44,7 +54,7 @@ fn ProfileDoor::profile_login_page(self : ProfileDoor, w : World, id : String, a
     _ => return Some(said(409,words.tr("station.loginPage.noBrowser",[])))
   }
   let request = host_connects::LoginPageAsk::{
-    id,generation:p.event_id,workspace:ask.viewer.workspace,home:p.home,url:profile_opened_url(p),life:p.page,pool:false,pool_port:None,
+    id,generation:p.event_id,workspace:ask.viewer.workspace,home:p.home,url:profile_opened_url(p),life:p.page,pool:false,pool_port:None,own:login_page_own(p.home,if p.fresh { base_codec::json_null() } else { profile_entry_json(w,self.data,id) }),egress_source_ip:None,egress_dns:None,egress_proxy_url:None,egress_timezone:None,egress_lang:None,egress_expected_ip:None,egress_strict:false,
   }
   if request.url == "" { return Some(said(409,words.tr("station.loginPage.nothing",[]))) }
   if let Some(st) = self.logins.interactive.get(id) {

@@ -135,6 +135,7 @@ struct PtModel {
   mut turn : String
   mut pending : Bool
   mut unread : Bool
+  mut steer_written : Bool
 }
 
 /// How many times `marker` stands in `text`.
@@ -153,7 +154,7 @@ fn pt_count(text : String, marker : String) -> Int {
 fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCmd], msgs : Array[PtMsg], turns : Array[String], started : Array[String], start_now : Int64) -> Option[prop::PropFailure] {
   let mut now = start_now
   // (the model's turn: none until one starts)
-  let model = PtModel::{ turn: "", pending: false, unread: false }
+  let model = PtModel::{ turn: "", pending: false, unread: false, steer_written: false }
   for i in 0..<steps.length() {
     now += 10L
     let before = owner.active.get(key)
@@ -185,13 +186,19 @@ fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCm
           Err(e) => return pt_fail("store", "Written failed: " + e.message, i)
         }
         if w == 0 && model.turn != "" {
-          model.pending = false
-          for m in msgs {
-            if m.given > 0 && m.turn == model.turn {
-              m.written = true
+          let want = if model.unread {
+            if model.pending { model.steer_written = true }
+            false
+          } else {
+            model.pending = false
+            model.steer_written = false
+            for m in msgs {
+              if m.given > 0 && m.turn == model.turn {
+                m.written = true
+              }
             }
+            pt_waiting(msgs) > 0
           }
-          let want = !model.unread && pt_waiting(msgs) > 0
           if wake != want {
             return pt_fail("steer_delivered_once", "Written(current) woke delivery: " + wake.to_string() + ", want " + want.to_string() + " (" + pt_waiting(msgs).to_string() + " waiting, unread " + model.unread.to_string() + ")", i)
           }
@@ -201,8 +208,20 @@ fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCm
       }
       PtRead(w) => {
         let turn = pt_turn_of(turns, w)
-        wake = handle_turn_read(db, owner, key, turn)
+        match handle_turn_read(db, owner, key, turn, at_ms=now) {
+          Ok(b) => wake = b
+          Err(e) => return pt_fail("store", "Read failed: " + e.message, i)
+        }
         if w == 0 && model.turn != "" {
+          if model.unread && model.steer_written {
+            model.pending = false
+            model.steer_written = false
+            for m in msgs {
+              if m.given > 0 && m.turn == model.turn {
+                m.written = true
+              }
+            }
+          }
           model.unread = false
           let want = !model.pending && pt_waiting(msgs) > 0
           if wake != want {
@@ -217,6 +236,7 @@ fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCm
         let _ = owner.active.remove(key)
         model.turn = ""
         model.unread = false
+        model.steer_written = false
       }
     }
     // What the delivery that follows must give, by the model: all that waits, as a new turn's prompt when none runs,
@@ -263,6 +283,7 @@ fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCm
       model.turn = turns[turns.length() - 1]
       model.pending = true
       model.unread = false
+      model.steer_written = false
     } else if prompts.length() > 0 {
       return pt_fail("steer_delivered_once", "a turn was started with none due: " + prompts[0], i)
     }
@@ -275,6 +296,7 @@ fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCm
       }
       model.pending = true
       model.unread = true
+      model.steer_written = false
     }
     let given_text = texts.join("\n") + prompts.join("\n")
     for j in 0..<msgs.length() {
@@ -290,11 +312,8 @@ fn pt_steps(db : sql_db::Db, owner : TurnOwner, key : String, steps : Array[PtCm
       }
     }
     // The runner's turn as the actor keeps it is the model's.
-    let held = match owner.active.get(key) {
-      Some(r) => r.turn + " pending=" + r.pending.is_some().to_string() + " unread=" + r.unread.to_string()
-      None => "none"
-    }
-    let want_held = if model.turn == "" { "none" } else { model.turn + " pending=" + model.pending.to_string() + " unread=" + model.unread.to_string() }
+    let held = pt_snapshot(owner, key)
+    let want_held = if model.turn == "" { "none" } else { model.turn + " pending=" + model.pending.to_string() + " unread=" + model.unread.to_string() + " steer_written=" + model.steer_written.to_string() }
     if held != want_held {
       return pt_fail("steer_delivered_once", "the turn is " + held + ", want " + want_held, i)
     }
@@ -335,7 +354,7 @@ fn pt_turn_of(turns : Array[String], w : Int) -> String {
 
 fn pt_snapshot(owner : TurnOwner, key : String) -> String {
   match owner.active.get(key) {
-    Some(r) => r.turn + " pending=" + r.pending.is_some().to_string() + " unread=" + r.unread.to_string()
+    Some(r) => r.turn + " pending=" + r.pending.is_some().to_string() + " unread=" + r.unread.to_string() + " steer_written=" + r.has_steer_written().to_string()
     None => "none"
   }
 }
@@ -363,13 +382,15 @@ fn pt_deliver(db : sql_db::Db, owner : TurnOwner, key : String, turns : Array[St
   )
 }
 
-test "pbt pending turns: a steer reaches the runner once, after its turn is free, and stale acks change nothing" {
+test "pbt pending turns: a steer reaches the runner once, after its turn is free, and stale acks change nothing" (w : World) {
+  station_sys::set_world(w)
   prop::check_commands("pending_turns", prop::config(PT_CASES), pt_gen, pt_run, pt_show, simplify=Some(pt_simplify))
 }
 
 // Shrunk from `pending_turns` with #11180's wakes taken out (`handle_turn_written`, `handle_turn_read` answering
 // `false`) and with a stale `Read` taken for the current turn's: replayed with no generator.
-test "pbt pending turns: the shrunk #11180 cases replay held" {
+test "pbt pending turns: the shrunk #11180 cases replay held" (w : World) {
+  station_sys::set_world(w)
   prop::replay_commands("pending_turns written wakes", [PtPost, PtDeliver, PtPost, PtWritten(0)], pt_run, pt_show)
   prop::replay_commands("pending_turns read wakes", [PtPost, PtDeliver, PtWritten(0), PtPost, PtRead(0)], pt_run, pt_show)
   prop::replay_commands("pending_turns read before write", [PtPost, PtDeliver, PtWritten(0), PtPost, PtDeliver, PtPost, PtRead(0), PtWritten(0), PtDeliver, PtRead(0)], pt_run, pt_show)

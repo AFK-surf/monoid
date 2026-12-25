@@ -1,11 +1,10 @@
-import { UNTRACKED_OPERATIONS } from "./operations.ts";
 // The UI's side of the core: one channel to the worker
 // that runs it, calls with request ids, and subscriptions that survive the
 // worker being replaced. Each tab has a dedicated Worker; one of them runs the
 // core and the others' relay to it (worker.ts).
 import { BUILT_AT } from "./built.ts";
 import { workerPage } from "./worker-page.ts";
-import { pageLife } from "../mbui/page-life.ts";
+import { pageLife } from "../app/page-life.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
 import { t } from "../i18n.ts";
@@ -13,8 +12,6 @@ import { DEVICE_GLOBAL_TOPIC_SET } from "../../../client/device-topics.ts";
 
 /** What a UI can subscribe to (`Topic` in client/core-ts/src/protocol.ts). */
 export type Topic =
-  | { topic: "decisionForm"; station: string; form: string }
-  | { topic: "policyForm"; station: string; form: string }
   | { topic: "agentEnvForm"; station: string; form: string }
   | { topic: "profileFlow"; station: string; form: string }
   | { topic: "connectFlow"; station: string; form: string }
@@ -39,7 +36,6 @@ export type Topic =
   | { topic: "messagePeek"; station: string; thread: number; seq: number }
   // One chat's row (active or archived) a link names, read on demand as its card shows.
   | { topic: "chatPeek"; station: string; session: string }
-  | { topic: "threads"; station: string }
   | { topic: "slackApp"; station: string; connect: string }
   // A station's background jobs still up, each with the chat it is in.
   | { topic: "jobs"; station: string }
@@ -51,6 +47,7 @@ export type Topic =
   | { topic: "machineLogin"; station: string; id: string }
   | { topic: "machineLoginScreen"; station: string; id: string }
   | { topic: "loginSessions"; account: string }
+  | { topic: "handover" }
   // Views: put together by the core from the topics above.
   | { topic: "chats"; scope: string; mine: boolean; watching?: boolean }
   // With `drive`: those with a drive, this machine's (`here`) first.
@@ -129,7 +126,7 @@ export type Topic =
   // How its person likes it on this device, and what the device is (prefs.ts).
   | { topic: "prefs" }
   // What people set going on this device and the core has not finished: each call that changes something, until it
-  // answers (client/core-ts/src/doing.ts; doing.ts).
+  // answers (client/core-ts/src/doing.ts).
   | { topic: "doing" }
   | { topic: "composer"; key: string }
   | { topic: "previewLoad"; station: string; port: number }
@@ -165,7 +162,10 @@ export type Topic =
   | { topic: "driveTransfers"; workspace: string }
   // A chat's files being downloaded to this device (client/core-ts views/downloads.ts), how far each has come.
   | { topic: "downloads" }
-  | { topic: "vaultUses"; workspace: string; vault: string; item: string };
+  | { topic: "vaultUses"; workspace: string; vault: string; item: string }
+  // Where this person's AI says each monoid.link chat it is in stands.
+  | { topic: "linkRooms"; workspace: string }
+  | { topic: "vaultGrants"; workspace: string; vault?: string; item?: string };
 
 /** A chat as a page shows it (`client.focus`): by its thread, or its key before it has one; `end`: its end in view. */
 interface ChatShown { station: string; thread: number | null; session: string | null; end?: boolean }
@@ -241,6 +241,7 @@ const PROTECTED_READ_CALLS = new Set([
   "vault.openItem",
   "vault.export",
   "vault.setup",
+  "org.createProvisionKey",
   "workspace.createProvisionKey",
   "workspace.enroll",
   "station.file",
@@ -279,20 +280,6 @@ const RETRY_MS = [0, 1000, 2000, 5000, 10_000, 30_000];
 /** A worker that answered before and says nothing this long after the page is back is taken for gone. */
 export const WAKE_ANSWER_MS = 5000;
 
-// Promise identity survives thin generated bindings. Only identifying scalar params are retained, never bodies/tokens.
-interface CallDetails { name: string; on: Record<string, string | number | boolean>; tracked: boolean }
-const calls = new WeakMap<Promise<unknown>, CallDetails>();
-let capturing: CallDetails[] | undefined;
-/** Identifies the call behind a thin .then/async adapter. Multi-call orchestration keeps local feedback. */
-export function captureCall<T>(run: () => Promise<T>): { promise: Promise<T>; details: CallDetails | undefined } {
-  const parent = capturing;
-  const found: CallDetails[] = [];
-  capturing = found;
-  try { const promise = run(); return { promise, details: calls.get(promise) ?? (found.length === 1 ? found[0] : undefined) }; }
-  finally { capturing = parent; }
-}
-export const callDetails = (promise: Promise<unknown>) => calls.get(promise);
-
 export class CoreClient {
   readonly #open: Opener;
   readonly #schedule: (ms: number, run: () => void) => void;
@@ -323,7 +310,8 @@ export class CoreClient {
   #authScopes = new Map<string, number>();
   #authVaultGlobal = 1;
   #authVaults = new Map<string, number>();
-  #pendingAuthCalls: { id: number; call: string; params: unknown; bytes?: Uint8Array }[] = [];
+  /** Protected calls held until the first handshake, by id in the order asked: a cancel drops one by its id alone. */
+  #pendingAuthCalls = new Map<number, { id: number; call: string; params: unknown; bytes?: Uint8Array }>();
 
   constructor(open: Opener, options: ClientOptions = {}) {
     this.#open = open;
@@ -370,7 +358,7 @@ export class CoreClient {
       const pending: Pending = { resolve: answered(settleResolve), reject: settleReject, onProgress };
       this.#calls.set(id, pending);
       if (needsAuth && this.#authConn === 0) {
-        this.#pendingAuthCalls.push(bytes === undefined ? { id, call: name, params } : { id, call: name, params, bytes });
+        this.#pendingAuthCalls.set(id, bytes === undefined ? { id, call: name, params } : { id, call: name, params, bytes });
       } else {
         const signed = this.#callAuthFor(name, params);
         if (signed !== undefined) pending.authCtx = signed.ctx;
@@ -388,9 +376,7 @@ export class CoreClient {
       if (signal && this.#calls.has(id)) {
         const onAbort = () => {
           if (!this.#calls.has(id)) return;
-          const queuedIdx = this.#pendingAuthCalls.findIndex((q) => q.id === id);
-          if (queuedIdx >= 0) {
-            this.#pendingAuthCalls.splice(queuedIdx, 1);
+          if (this.#pendingAuthCalls.delete(id)) {
             this.#calls.delete(id);
             settleReject(new CoreError({ code: "cancelled", message: t("web-main.core.cancelled") }));
             return;
@@ -408,11 +394,6 @@ export class CoreClient {
         signal.addEventListener("abort", onAbort, { once: true });
       }
     });
-    const on = Object.fromEntries(Object.entries((params ?? {}) as Record<string, unknown>).filter(([k, v]) =>
-      !/token|code|password|secret/i.test(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))) as CallDetails["on"];
-    const details = { name, on, tracked: !UNTRACKED_OPERATIONS.has(name) };
-    calls.set(promise, details);
-    capturing?.push(details);
     return promise;
   }
 
@@ -673,8 +654,8 @@ export class CoreClient {
         if (hit) this.#invalidateSub(id, sub);
       }
       const queued = this.#pendingAuthCalls;
-      this.#pendingAuthCalls = [];
-      for (const q of queued) {
+      this.#pendingAuthCalls = new Map();
+      for (const q of queued.values()) {
         const pending = this.#calls.get(q.id);
         if (!pending) continue;
         const signed = this.#callAuthFor(q.call, q.params);
@@ -754,10 +735,10 @@ export class CoreClient {
         }
       }
       for (const [id, sub] of this.#subs) {
-        if (sub.topic.topic === "vaults" && typeof sub.topic.workspace === "string" && deps.has(sub.topic.workspace)) {
+        if ((sub.topic.topic === "vaults" || (sub.topic.topic === "vaultGrants" && !sub.topic.vault)) && typeof sub.topic.workspace === "string" && deps.has(sub.topic.workspace)) {
           this.#invalidateSub(id, sub);
         } else if (
-          (sub.topic.topic === "vaultItems" || sub.topic.topic === "vaultUses") &&
+          (sub.topic.topic === "vaultItems" || sub.topic.topic === "vaultUses" || sub.topic.topic === "vaultGrants") &&
           sub.topic.workspace === auth.workspace &&
           sub.topic.vault === auth.vault
         ) {
@@ -768,7 +749,7 @@ export class CoreClient {
   }
 
   #isVaultTopic(topic: Topic): boolean {
-    return topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses";
+    return topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses" || topic.topic === "vaultGrants";
   }
 
   #topicWorkspace(topic: Topic): string | undefined {
@@ -834,7 +815,7 @@ export class CoreClient {
   #invalidateConnectionState(): void {
     if (this.#authConn > this.#minAuthConn) this.#minAuthConn = this.#authConn;
     this.#authConn = 0;
-    this.#pendingAuthCalls = [];
+    this.#pendingAuthCalls = new Map();
     for (const sub of this.#subs.values()) {
       if (!DEVICE_GLOBAL_TOPIC_SET.has(sub.topic.topic)) {
         delete sub.value;
@@ -864,7 +845,7 @@ export class CoreClient {
     const calls = [...this.#calls.values()];
     this.#calls.clear();
     this.#queue = [];
-    this.#pendingAuthCalls = [];
+    this.#pendingAuthCalls = new Map();
     for (const call of calls) call.reject(new CoreError({ code: "core_restarted", message }));
   }
 
@@ -891,6 +872,8 @@ export class CoreClient {
 
   #receive(data: unknown): void {
     if (typeof data !== "object" || data === null) return;
+    if (typeof (data as { bootProgress?: { loaded?: unknown } }).bootProgress?.loaded === "number") return;
+    if ((data as { coreReady?: unknown }).coreReady === true) return;
     this.#heard++;
     const message = data as { id?: number; ok?: unknown; value?: unknown; bytes?: Uint8Array; delta?: DeltaOp[]; waiting?: boolean; error?: ErrorBody; fatal?: string; fault?: WorkerFault; retired?: boolean; rejoin?: boolean };
     // A newer build's core took over: this page is of the older build, so it loads the newer one.

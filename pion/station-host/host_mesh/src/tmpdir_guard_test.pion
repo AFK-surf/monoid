@@ -1,0 +1,20 @@
+import "station_sys"
+
+test "the test process owns a private temporary directory and leaves a read-only tree for exit cleanup" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir()
+  tmpdir_require(root.contains("/sfpt-"), "private test root")
+  for key in ["STILLFAIL_PION_TEST_TMP_GUARD", "TMPDIR", "TMP", "TEMP"] {
+    tmpdir_require(station_sys::env_get(key) == Some(root), key)
+  }
+  let nested = root + "/readonly/nested"
+  tmpdir_require(station_sys::mkdir_p(nested), "mkdir")
+  tmpdir_require(station_sys::write_file_mode(nested + "/file", "test".to_bytes(), 256, false), "write")
+  tmpdir_require(station_sys::chmod(nested, 320), "chmod nested")
+  tmpdir_require(station_sys::chmod(root + "/readonly", 320), "chmod parent")
+}
+
+fn tmpdir_require(ok : Bool, what : String) -> Unit {
+  if !ok { panic("test tmpdir: " + what) }
+}

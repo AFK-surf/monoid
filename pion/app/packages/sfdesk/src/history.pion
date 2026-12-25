@@ -67,8 +67,12 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       h.box(fn(id) {
         sf::style_node(id, fn() { wh_identity() }, in_row=true, loc="src/sfdesk/history.mbt:56:9-56:62@stillfail")
         id.min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:57:9-57:36@stillfail").fits(.Is(true), loc="src/sfdesk/history.pion@stillfail") |> ignore
-        sfpages::model_triple_node(id, src, station, "session:" + key, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
-        id.show(at_once=true, fn() { settings::items(a(), "attention").length() > 0 }, fn(s) { wh_summary_node(s, a, tips) }, loc="src/sfdesk/history.mbt:59:9-59:116@stillfail")
+        // (the pick the control shows read once for both: what it shows of its account's allowance not said again
+        // beside it, sfpages' pick_shows_quota)
+        let pick = sfpages::triple_pick_held(src, station, "session:" + key)
+        let skip_quota = fn() { sfpages::pick_shows_quota(pick.get()) }
+        sfpages::model_triple_node(id, src, station, "session:" + key, saved=sf::t("web-pages.chat.pickSaved"), held=pick, chat=r, tips=tips)
+        id.show(at_once=true, fn() { sfpages::history_attention_notes(a, skip_quota=skip_quota).length() > 0 }, fn(s) { wh_summary_node(s, a, tips, skip_quota) }, loc="src/sfdesk/history.mbt:59:9-59:116@stillfail")
       }, loc="src/sfdesk/history.mbt:55:7-60:9@stillfail")
       |> ignore
       h.box(fn(k) {
@@ -76,17 +80,25 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         k.shrink(.Is(0.0), loc="src/sfdesk/history.mbt:64:9-64:26@stillfail") |> ignore
         // 停止 while the agent works (or waits to): its turn stopped (session.stop, as its card's stop and ⌘.), a chip
         // as 只看收发 and 详情 are, faded while asked; gone as it rests (2026-11-14: 「右侧需要有一个停止按钮」; not the
-        // panel's bar, which is the panel's own, nor the card's round stop, which did not match these chips: 左子健,
+        // panel's bar, which is the panel's own, nor the card's round stop, which did not match these chips:
         // 2026-11-17)
         let working = fn() { sfpages::history_working(a()) && !sfbase::chat_moving(src, r) }
         let stop_key = "stop/" + station + "/" + key
         k.show(at_once=true, working, fn(e) {
-          let stop = sf::press_chip_node(e, fn() { sf::t("web-pages.chat.stop") }, fn() {
+          // (asked on its way: said so, as the station takes it)
+          let stopping = fn() { sfbase::doing(stop_key) }
+          let stop = sf::press_chip_node(e, fn() {
+            if stopping() {
+              sf::t("web-pages.chat.stopAsked")
+            } else {
+              sf::t("web-pages.chat.stop")
+            }
+          }, fn() {
             if !sfbase::doing(stop_key) && !sfbase::chat_moving_refused(src, r) {
               sfbase::act(src, sf::t("web-pages.chat.stop"), stop_key, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
             }
-          }, icon="stop", disabled=fn() { sfbase::doing(stop_key) }, loc="src/sfdesk/history.mbt:72:22-89:12@stillfail")
-          sf::tip_node(tips, stop, fn() { sf::t("web-pages.chat.stopTurn") }) |> ignore
+          }, icon="stop", disabled=stopping, loc="src/sfdesk/history.mbt:72:22-89:12@stillfail")
+          sf::tip_node(tips, stop, fn() { sfpages::agent_stop_label(a()) }) |> ignore
         }, loc="src/sfdesk/history.mbt:71:9-91:11@stillfail")
         // 只看收发, its ground the picked one's while it is on
         let io = sf::toggle_chip_node(k, fn() { sf::t("web-main.history.onlyIo") }, fn() { sfpages::history_only_io() }, fn() { sfpages::history_only_io_flip() }, icon="filter", loc="src/sfdesk/history.mbt:93:18-99:10@stillfail")
@@ -137,13 +149,14 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 
 ///|
 /// What needs seeing to now, beside the control (HistorySummary), as `a` says it: sfpages' history_attention_node in a
-/// row of its own. Placed directly on the `show` node `v` so `wh_identity` shrinks text warnings before squeezing
-/// `model_triple_node`, and drops overflowing quota chips whole after `model_triple_node`'s own droppable parts (1..6)
-/// instead of crushing the model button or truncating quota chips.
-fn wh_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
+/// row of its own, the allowance the control shows itself left out (`skip_quota`). Placed directly on the `show` node
+/// `v` so `wh_identity` shrinks text warnings before squeezing `model_triple_node`, and drops overflowing quota chips
+/// whole after `model_triple_node`'s own droppable parts (1..6) instead of crushing the model button or truncating
+/// quota chips.
+fn wh_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer, skip_quota : () -> Bool) -> Unit {
   sf::style_node(v, fn() { wh_summary_row() }, in_row=true, loc="src/sfdesk/history.mbt:164:3-164:58@stillfail")
   let shrinks = fn() {
-    collections::arr_iter(settings::items(a(), "attention")).any(fn(n) { !(settings::field(Some(n), "quota") is Some(codec::Json::Object(_))) })
+    collections::arr_iter(sfpages::history_attention_notes(a, skip_quota=skip_quota)).any(fn(n) { !(settings::field(Some(n), "quota") is Some(codec::Json::Object(_))) })
   }
   v
   .fits(.Is(true), loc="src/sfdesk/history.pion@stillfail")
@@ -152,7 +165,7 @@ fn wh_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf::Tip
   .shrink(.By(fn() { if shrinks() { 100.0 } else { 0.0 } }), loc="src/sfdesk/history.mbt:168:3-169:60@stillfail")
   .min_width(.By(fn() { if shrinks() { Some(0.0) } else { Option::None } }), loc="src/sfdesk/history.mbt:168:3-170:68@stillfail")
   |> ignore
-  sfpages::history_attention_node(v, a, tips, wh_amber, wh_red, quota_drop=7)
+  sfpages::history_attention_node(v, a, tips, wh_amber, wh_red, quota_drop=7, skip_quota=skip_quota)
 }
 
 ///|
@@ -185,7 +198,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
   let host_held = sfbase::topic_value_held(src, host_topic, host_params)
   let host = fn() { host_held.get() }
   let compacts = fn() { settings::flag(s(), "canCompact") }
-  let clears = fn() { settings::flag(s(), "canClear") }
+  let clears = fn() { settings::flag(s(), "canClear") || settings::flag(s(), "canAfresh") }
   // (what is under way and what failed a moment ago, as the core's `doing` says: useContextActions)
   let calls = ["session.compact", "session.clear"]
   let busy = fn() { sfbase::core_doing(src, calls, on) }
@@ -300,7 +313,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
     })
     // its context, by hand (ContextLine)
     d.show(at_once=true, fn() { !sfbase::chat_moving(src, r) && (compacts() || clears()) }, fn(c) {
-      wh_line_node(c, fn(m) { sf::icon_node(m, "shrink", wh_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/history.mbt:350:17-350:91@stillfail") |> ignore }, fn(w) {
+      wh_line_node(c, fn(m) { sf::icon_node(m, "clips", wh_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/history.mbt:350:17-350:91@stillfail") |> ignore }, fn(w) {
         sf::words_node(w, fn() {
           let used = settings::text(settings::field(card(), "context"), "text")
           sf::t("web-pages.chat.context") + (if used != "" { " · " + used } else { "" })

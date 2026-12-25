@@ -240,7 +240,7 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
   let cap0 = match self.vault.call_start { Some(c) => c; None => self.auth.capture() }
   let ws_cap = cap0.workspace(ws, track_vault_global=true, sub=Some(sub))
   let fence = self.personal_fence()
-  let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.personal_fence_broken(fence).is_none() && !self.membership.has_pending_auth_confirm(ws) }
+  let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.personal_fence_broken(fence).is_none() && !self.workspace_cloud_confirm_pending(ws) }
   if sub.length() == 0 || !self.vault_able() || self.vault_safe(ws) {
     k(Err(vault_err("vault_personal_outside", i18n::tr(self.lang, "core-misc.vault.notTrusted", []))))
     return

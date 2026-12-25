@@ -155,7 +155,7 @@ test "core native bridge web_auth escapes JSON for url and error callbacks" {
     "web_auth url callback invoked",
   )
   check_bridge(
-    test_last_posted_str() == "{\"mbui_auth\":7,\"url\":\"stillfail-test://cb?q=\\\"a\\\\b\\\"\\u000a\"}",
+    test_last_posted_str() == "{\"app_auth\":7,\"url\":\"stillfail-test://cb?q=\\\"a\\\\b\\\"\\u000a\"}",
     "web_auth url escaped quotes, backslashes, and control chars",
   )
   let e = "err:bad \"token\"\t!"
@@ -164,7 +164,7 @@ test "core native bridge web_auth escapes JSON for url and error callbacks" {
     "web_auth error callback invoked",
   )
   check_bridge(
-    test_last_posted_str() == "{\"mbui_auth\":9,\"error\":\"bad \\\"token\\\"\\u0009!\"}",
+    test_last_posted_str() == "{\"app_auth\":9,\"error\":\"bad \\\"token\\\"\\u0009!\"}",
     "web_auth error escaped JSON",
   )
   c_test_uninstall()

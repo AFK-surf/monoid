@@ -6,6 +6,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "protocol"
 import "shell"
 import "sql"
 import "store"
@@ -224,6 +225,8 @@ fn mif_moved_twice(answered : Bool) -> Unit {
     ("ws/s2", mif_transport(s2, held2, false, false, moved2), s2),
     ("ws/s3", mif_transport(s3, mif_held(), false, false, []), s3),
   ])
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = ch_ok(core, 900, "client.reports", "{\"on\":true}")
   core.start()
   chaos_pages_pump(core, rt, 500)
   mif_send(core, 1, "ck-a", "")
@@ -256,6 +259,10 @@ fn mif_moved_twice(answered : Bool) -> Unit {
   if landed != "ck-a,ck-b" { panic("the last station has " + landed + "; outbox " + mif_outbox(core)) }
   if core.local_outbox.in_flight_thread_count() != 0 { panic("a lane left held: " + core.local_outbox.in_flight_thread_count().to_string()) }
   if core.local_outbox.queued_messages.length() != 0 { panic("left in the outbox: " + mif_outbox(core)) }
+  // (the source's try failing is a late send as any other's, followed to where the chat is now)
+  let late = sp_named(core.take_client_spans(), "chat.send.late")
+  if late.length() != (if answered { 0 } else { 1 }) || core.client_reports.late_sends.length() != 0 { panic("late sends told: " + base_codec::json_stringify(base_codec::json_arr(late))) }
+  if !answered && j_str(span_attrs(late[0]), "stillfail.first_failure") != "post_failed" { panic(base_codec::json_stringify(late[0])) }
 }
 
 test "chat move in flight: moved on again before the source's POST is answered, its failure sends it where the chat is now" {
@@ -451,4 +458,195 @@ test "chat move in flight: a moving refusal after chat-moved waits for manual re
 test "chat move in flight: a moving refusal leaves a message already sent or removed alone" {
   mif_moving_refusal(true, settled="sent")
   mif_moving_refusal(true, settled="removed")
+}
+
+/// A page still names the old station. The new thread number can also belong to a different chat there.
+/// The destination list has not arrived yet, so the move itself supplies its thread.
+test "send after handover: the open page sends and retries on the destination alone" {
+  let rt = effect::Runtime::new_seeded(12)
+  let src = mif_station(rt, 201)
+  let dest = mif_station(rt, 202)
+  let held = mif_held()
+  let core = mif_core(rt, "mif-after", [
+    ("ws/s1", mif_transport(src, mif_held(), false, false, []), src),
+    ("ws/s2", mif_transport(dest, held, true, false, []), dest),
+  ])
+  core.start()
+  chaos_pages_pump(core, rt, 500)
+  let _ = chaos_persist(src, 42, "unrelated")
+  mif_hand_over(src, 7, dest, 42, MIF_S1_TO_S2)
+  chaos_pages_pump(core, rt, 500)
+  let sent = cw_now(core, 1, "chat.send", "{\"station\":\"ws/s1\",\"session\":\"chat\",\"text\":\"after move\"}")
+  chaos_pages_pump(core, rt, 200)
+  if held.posts.length() != 1 || mif_landed(src, 42) != "unrelated" || mif_landed(src, 7) != "" {
+    panic("expected only a destination POST: " + sent + " " + mif_outbox(core))
+  }
+  let (ck, answer) = held.posts[0]
+  let id = core.local_outbox.queued_messages.values()[0].id
+  let topic = protocol::Topic::{ name: "chat", params: [
+    ("station", base_codec::json_str("ws/s1")), ("session", base_codec::json_str("chat")),
+  ] }
+  match core.evaluate_view_topic(99L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      if !(base_codec::json_get(v, "threadMoved") is Some(base_codec::Json::Bool(true))) {
+        panic("the source page must know that the thread belongs to another station")
+      }
+    }
+    _ => panic("expected the moved chat")
+  }
+  answer(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: "{\"error\":\"moving\",\"errorCode\":{\"key\":\"station.refused.chat.moving\"}}".to_bytes() }))
+  chaos_pages_pump(core, rt, 500)
+  match store::get_outbox(core.db, "ws/s2", 42) {
+    sql::SqlResult::Ok(Some(row)) if row.json.contains(id) && row.json.contains("\"state\":\"failed\"") => ()
+    _ => panic("the destination must keep the failure across a reopen")
+  }
+  let saved = core.local_outbox.queued_messages.values()[0]
+  if saved.station != "ws/s2" || saved.thread != 42 || saved.state != "failed" || saved.text != "after move" {
+    panic("failure missing from the current chat: " + mif_outbox(core))
+  }
+  let retry = cw_now(core, 2, "chat.retry", "{\"station\":\"ws/s1\",\"session\":\"chat\",\"id\":\"" + id + "\"}")
+  chaos_pages_pump(core, rt, 500)
+  if held.posts.length() != 2 || held.posts[1].0 != ck || mif_landed(src, 42) != "unrelated" {
+    panic("retry must use the same message and destination: " + retry)
+  }
+  core.stop()
+}
+
+test "send after handover: an unknown destination thread leaves the draft with the caller" {
+  let rt = effect::Runtime::new_seeded(13)
+  let src = mif_station(rt, 203)
+  let dest = mif_station(rt, 204)
+  let core = mif_core(rt, "mif-unbound", [
+    ("ws/s1", chaos_pages_transport(src), src),
+    ("ws/s2", chaos_pages_transport(dest), dest),
+  ])
+  core.start()
+  chaos_pages_pump(core, rt, 500)
+  mif_hand_over(src, 7, dest, 42, "{\"session\":\"chat\",\"station\":\"s2\",\"thread\":7}")
+  chaos_pages_pump(core, rt, 500)
+  let sent = cw_now(core, 1, "chat.send", "{\"station\":\"ws/s1\",\"session\":\"chat\",\"text\":\"after move\"}")
+  if !sent.contains("invalid_params") || core.local_outbox.total_outbox_count() != 0 || core.local_outbox.first_sends.get(first_sends_key("ws/s2", "chat")).is_some() {
+    panic("a moved chat must not become a new chat: " + sent)
+  }
+  core.stop()
+}
+
+test "move_chat_work preserves pinFolder, held, and changesArchive and releases held archive on online destination" {
+  let rt = effect::Runtime::new_seeded(14)
+  let dest = mif_station(rt, 205)
+  let dest_requests : Array[String] = []
+  let dest_inner = chaos_pages_transport(dest)
+  let dest_transport = StationTransport::{
+    request_k: fn(m : String, path : String, h : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      dest_requests.push(m + " " + path)
+      (dest_inner.request_k)(m, path, h, body, k)
+    },
+    stream_k: dest_inner.stream_k,
+  }
+  // Source ws/s1 has no transport (offline); destination ws/s2 is online.
+  let core = mif_core(rt, "mif-overlay-keep", [
+    ("ws/s2", dest_transport, dest),
+  ])
+  core.start()
+  let pin_ov = ChangingOverlay::{
+    order: 1L,
+    station: "ws/s1",
+    op_id: 101,
+    chat_id: "chat",
+    op_kind: "chat.pin",
+    http_method: "POST",
+    http_path: "/sessions/chat/pin",
+    body_json: Some(base_codec::json_obj([("pinned", base_codec::json_bool(true)), ("folder", base_codec::json_str("f-work"))])),
+    fallback_method: None,
+    fallback_path: None,
+    changes_archive: false,
+    previous_chat_json: None,
+    done: false,
+    row_changed: false,
+    lane_key: overlay_lane_key("ws/s1", "chat.pin", "/sessions/chat/pin", "chat"),
+    resolved_session: Some("chat"),
+    resolved_thread: Some(7),
+    is_restore: false,
+    restore_guard: false,
+    raw_json: "{\"id\":101,\"station\":\"ws/s1\",\"chat\":\"chat\",\"kind\":\"chat.pin\",\"method\":\"POST\",\"path\":\"/sessions/chat/pin\",\"pinned\":true,\"pinFolder\":\"f-work\",\"changesArchive\":false}",
+    done_watermark: None,
+    superseded: false,
+    done_reconcile_epoch: 0,
+    done_rev: None,
+    decision_seq: None,
+    held: false,
+    releasing: false,
+    on_done: None,
+  }
+  let archive_ov = ChangingOverlay::{
+    order: 2L,
+    station: "ws/s1",
+    op_id: 102,
+    chat_id: "thread:7",
+    op_kind: "chat.archive",
+    http_method: "POST",
+    http_path: "/threads/7/archive",
+    body_json: None,
+    fallback_method: None,
+    fallback_path: None,
+    changes_archive: true,
+    previous_chat_json: None,
+    done: false,
+    row_changed: false,
+    lane_key: overlay_lane_key("ws/s1", "chat.archive", "/threads/7/archive", "t:7"),
+    resolved_session: Some("chat"),
+    resolved_thread: Some(7),
+    is_restore: false,
+    restore_guard: false,
+    raw_json: "{\"id\":102,\"station\":\"ws/s1\",\"chat\":\"thread:7\",\"kind\":\"chat.archive\",\"method\":\"POST\",\"path\":\"/threads/7/archive\",\"archived\":true,\"held\":true,\"changesArchive\":true}",
+    done_watermark: None,
+    superseded: false,
+    done_reconcile_epoch: 0,
+    done_rev: None,
+    decision_seq: None,
+    held: true,
+    releasing: false,
+    on_done: None,
+  }
+  core.local_outbox.queue_overlay(pin_ov)
+  core.local_outbox.queue_overlay(archive_ov)
+  let moved_ok = core.local_outbox.move_chat_work(
+    rt,
+    "ws/s1",
+    "chat",
+    Some(7),
+    store::ChatLocation::{ station: "ws/s2", session: "chat", thread: Some(42) },
+  )
+  if !moved_ok {
+    panic("move_chat_work must succeed")
+  }
+  let mut pin_json = ""
+  let mut archive_json = ""
+  match store::list_changing_for_station(core.db, "ws/s2") {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        if row.id == 101 { pin_json = row.json }
+        if row.id == 102 { archive_json = row.json }
+      }
+    }
+    _ => panic("expected moved overlays in changing table")
+  }
+  if !pin_json.contains("\"pinFolder\":\"f-work\"") {
+    panic("moved pin overlay lost pinFolder: " + pin_json)
+  }
+  if !archive_json.contains("\"held\":true") || !archive_json.contains("\"changesArchive\":true") {
+    panic("moved archive overlay lost held or changesArchive: " + archive_json)
+  }
+  // Because ws/s2 is already online, the moved held archive must be released and dispatched immediately.
+  chaos_pages_pump(core, rt, 200)
+  let mut sent_archive = false
+  for req in dest_requests {
+    if req == "POST /threads/42/archive" {
+      sent_archive = true
+    }
+  }
+  if !sent_archive {
+    panic("expected moved held archive to dispatch immediately on online destination: " + dest_requests.join(", "))
+  }
+  core.stop()
 }

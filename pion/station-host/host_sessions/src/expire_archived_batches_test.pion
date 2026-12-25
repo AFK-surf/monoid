@@ -22,23 +22,6 @@ fn eab_rm_rf(path : String) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(path)
 }
 
-test "archived_workspace_days_from_cfg defaults to 7, disables on <=0, and respects positive values" {
-  let missing = base_codec::json_obj([])
-  debug_assert(archived_workspace_days_from_cfg(missing) == 7.0, "missing archivedWorkspaceDays defaults to 7")
-
-  let non_num = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_str("invalid"))])
-  debug_assert(archived_workspace_days_from_cfg(non_num) == 7.0, "non-number archivedWorkspaceDays defaults to 7")
-
-  let zero = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(0.0))])
-  debug_assert(archived_workspace_days_from_cfg(zero) == 0.0, "0 disables workspace expiry")
-
-  let neg = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(-5.0))])
-  debug_assert(archived_workspace_days_from_cfg(neg) == 0.0, "negative disables workspace expiry")
-
-  let pos = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(14.0))])
-  debug_assert(archived_workspace_days_from_cfg(pos) == 14.0, "positive archivedWorkspaceDays respected")
-}
-
 test "next_expire_archived_at reschedules None at +1h and clamps >1h Some to +1h" {
   let now : Int64 = 1000000L
   debug_assert(
@@ -59,11 +42,12 @@ test "next_expire_archived_at reschedules None at +1h and clamps >1h Some to +1h
   )
 }
 
-test "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due" {
+test "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/sf-eab-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
   let data = station_sys::realpath(base).unwrap_or(base)
-  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "default policy")
+  debug_assert(station_sys::write_file_mode(data + "/config.json", "{}".to_bytes(), 420, false), "default policy")
   let db_path = data + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {
     Ok(d) => d
@@ -184,11 +168,12 @@ test "expire_archived_workspaces paginates 1 page (<=64) per step past >64 block
   eab_rm_rf(data)
 }
 
-test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bound, rechecks, early stop, and bounded vm_steps" {
+test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bound, rechecks, early stop, and bounded vm_steps" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/sf-relieve-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
   let data = station_sys::realpath(base).unwrap_or(base)
-  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "default policy")
+  debug_assert(station_sys::write_file_mode(data + "/config.json", "{}".to_bytes(), 420, false), "default policy")
   let db = match sql_db::Db::create(data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => panic("create db: " + e.message)
@@ -332,15 +317,48 @@ test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bou
   for r in fetched4 { sum4 += r }
   debug_assert(sum4 <= 64, "archive rows read <= 64, got " + sum4.to_string())
 
+  // Case 5: a station paused for low disk is relieved up to the mark that ends the pause, not only to the low mark.
+  let resume_mark = station_ops::disk_low_resume(big_total)
+  let emptied5 : Array[String] = []
+  let n5 = relieve_archived_workspaces_with(
+    db, jobs, owner, data, 7.0,
+    fn() -> Option[(Int64, Int64)] {
+      let n = emptied5.length()
+      Some((if n == 0 { low_mark - 1L } else if n < 3 { low_mark + n.to_int64() * gib } else { resume_mark }, big_total))
+    },
+    fn(_k : String, _r : String) -> Bool { true },
+    fn(k : String, _r : String, _w : String) -> Unit { emptied5.push(k) },
+    paused=fn() -> Bool { true },
+  )
+  debug_assert(n5 == 3 && emptied5[2] == "old-002", "paused relief goes on to the resume mark, emptied " + n5.to_string())
+  // A new sweep begun between the marks goes on while paused, and frees nothing on a station that is not.
+  let mut between = low_mark + gib
+  let n5b = relieve_archived_workspaces_with(
+    db, jobs, owner, data, 7.0,
+    fn() -> Option[(Int64, Int64)] { Some((between, big_total)) },
+    fn(_k : String, _r : String) -> Bool { true },
+    fn(_k : String, _r : String, _w : String) -> Unit { between = resume_mark },
+    paused=fn() -> Bool { true },
+  )
+  debug_assert(n5b == 1, "a paused station between the marks is relieved")
+  let n5c = relieve_archived_workspaces_with(
+    db, jobs, owner, data, 7.0,
+    fn() -> Option[(Int64, Int64)] { Some((low_mark + gib, big_total)) },
+    fn(_k : String, _r : String) -> Bool { true },
+    fn(_k : String, _r : String, _w : String) -> Unit { panic("a station that is not paused keeps its archives between the marks") },
+  )
+  debug_assert(n5c == 0, "not paused between the marks")
+
   db.close()
   eab_rm_rf(data)
 }
 
-test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool and drains remaining rooms across rounds" {
+test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool and drains remaining rooms across rounds" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/sf-exp-cap-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
   let data = station_sys::realpath(base).unwrap_or(base)
-  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "default policy")
+  debug_assert(station_sys::write_file_mode(data + "/config.json", "{}".to_bytes(), 420, false), "default policy")
   let db = match sql_db::Db::create(data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => panic("create db: " + e.message)
@@ -362,7 +380,7 @@ test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool 
     let room = data + "/sessions/chat/" + key
     let ws = room + "/workspace"
     debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
-    debug_assert(station_sys::write_file_atomic(ws + "/artifact.txt", "x".to_bytes()), "write artifact")
+    debug_assert(station_sys::write_file_mode(ws + "/artifact.txt", "x".to_bytes(), 420, false), "write artifact")
     debug_assert(
       db.run(
         "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,archived_by) VALUES(?1,'ember','thread','claude','p1',?2,?3,1,1,?4,'manual')",
@@ -409,36 +427,39 @@ test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool 
 fn test_archive_page(
   scan : ArchiveSweep, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner,
   probe : () -> Option[(Int64, Int64)], holds : (String, String) -> Bool, empty : (String, String, String) -> Unit,
+  paused~ : () -> Bool = not_paused,
 ) -> ArchiveStep {
   scan.page(db, owner.stop, probe, fn(key : String, at : Int64, ws : String, low : Bool) -> Bool {
     visit_archive(db, owner.stop, owner.data, key, at, ws, low, probe, holds,
       fn(k : String, a : Int64, path : String, room : String) -> Option[ImmArray[String]] { lease_archive(db, jobs, owner, k, a, path, room) },
-      fn(k : String, room : String) -> Unit { owner.rooms.end(room); owner.rooms.end(k) }, empty, scan.age)
-  })
+      fn(k : String, room : String) -> Unit { owner.rooms.end(room); owner.rooms.end(k) }, empty, scan.age, paused=paused)
+  }, paused=paused)
 }
 
 // Drive successive worker turns with controlled disk samples.
 fn relieve_archived_workspaces_with(
   db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, data : String, days : Double,
   probe : () -> Option[(Int64, Int64)], holds : (String, String) -> Bool, empty : (String, String, String) -> Unit,
+  paused~ : () -> Bool = not_paused,
 ) -> Int {
   debug_assert(data == owner.data, "same station")
-  if !relieve_disk_is_low(probe) { return 0 }
+  if !relieve_disk_is_low(probe, paused=paused) { return 0 }
   let scan = ArchiveSweep::new(0L, (days * 86400000.0).to_int64())
   let mut count = 0
   for _ in 0..<140 {
     let outcome = test_archive_page(scan, db, jobs, owner, probe, holds,
-      fn(k : String, r : String, ws : String) -> Unit { count += 1; empty(k, r, ws) })
+      fn(k : String, r : String, ws : String) -> Unit { count += 1; empty(k, r, ws) }, paused=paused)
     if outcome is Done(_) { return count }
     debug_assert(outcome is More, "page made progress")
   }
   panic("did not finish bounded sweep")
 }
 
-test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyond an unsuccessful attempt" {
+test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyond an unsuccessful attempt" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-order")
   let data = station_sys::realpath(base).unwrap_or(base)
-  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "default policy")
+  debug_assert(station_sys::write_file_mode(data + "/config.json", "{}".to_bytes(), 420, false), "default policy")
   let db = wt_setup_db(data)
   let jobs = activity_test_jobs(data)
   let owner = wt_test_owner(data)
@@ -446,8 +467,8 @@ test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyo
     let key = "a" + eab_pad3(i)
     let ws = data + "/sessions/chat/" + key + "/workspace"
     debug_assert(station_sys::mkdir_p(ws + "/uploads"), "room")
-    if i % 2 == 1 { debug_assert(station_sys::write_file_atomic(ws + "/uploads/file", "keep".to_bytes()), "upload") }
-    if i == 64 || i == 130 { debug_assert(station_sys::write_file_atomic(ws + "/file", "work".to_bytes()), "work") }
+    if i % 2 == 1 { debug_assert(station_sys::write_file_mode(ws + "/uploads/file", "keep".to_bytes()), "upload") }
+    if i == 64 || i == 130 { debug_assert(station_sys::write_file_mode(ws + "/file", "work".to_bytes()), "work") }
     let at = if i < 64 { 1L } else { 2L }
     debug_assert(db.run(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at) VALUES(?1,'cl',?1,'claude','cc',?2,?1,1,1,?3)",
@@ -458,7 +479,7 @@ test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyo
   let sizes : Array[String] = []
   let tried : Array[String] = []
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    if sql.contains("SELECT key,workspace,cwd FROM sessions") { reads += rows }
+    if sql == SESSION_PATHS_PAGE { reads += rows }
     if sql.contains("SELECT key, workspace, archived_at FROM sessions") { sizes.push(rows.to_string()) }
   }))
   let age = 7L * 86400000L
@@ -470,9 +491,9 @@ test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyo
       fn(key : String, _room : String, _ws : String) -> Unit { tried.push(key) })
   }
   debug_assert(page() is More && reads == 0 && tried.length() == 0, "no full scan or lease on first page")
-  debug_assert(page() is More && reads == 130 && tried.join(",") == "a064", "first retained")
-  debug_assert(page() is More && reads == 130 && sizes.length() == 2, "yield after remainder of page")
-  debug_assert(page() is More && reads == 260 && tried.join(",") == "a064,a130", "next room not starved")
+  debug_assert(page() is More && reads == 131 && tried.join(",") == "a064", "first retained")
+  debug_assert(page() is More && reads == 131 && sizes.length() == 2, "yield after remainder of page")
+  debug_assert(page() is More && reads == 131 && tried.join(",") == "a064,a130", "next room not starved")
   match page() {
     Done(Some(at)) => debug_assert(at == age + 2L && sizes.join(",") == "64,64,3", "deadline and one ordered pass")
     _ => panic("expected end of sweep")
@@ -483,10 +504,11 @@ test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyo
   eab_rm_rf(base)
 }
 
-test "expire_archived_workspaces owns key and path, refuses overlap, rechecks identity and releases on cancellation" {
+test "expire_archived_workspaces owns key and path, refuses overlap, rechecks identity and releases on cancellation" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-path")
   let data = station_sys::realpath(base).unwrap_or(base)
-  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "default policy")
+  debug_assert(station_sys::write_file_mode(data + "/config.json", "{}".to_bytes(), 420, false), "default policy")
   let db = wt_setup_db(data)
   let jobs = activity_test_jobs(data)
   let owner = wt_test_owner(data)
@@ -551,7 +573,7 @@ test "expire_archived_workspaces owns key and path, refuses overlap, rechecks id
   debug_assert(owner.box.try_send(request), "posted request")
   owner.box.stop()
   match owner.box.receive() {
-    Some(req) => drain_stopping_request(owner, req)
+    Some(req) => drain_stopping_request(None, db, owner, req)
     None => panic("missing request")
   }
   debug_assert(reply.try_recv() is Ok(Some(None)), "stopping settles the worker")

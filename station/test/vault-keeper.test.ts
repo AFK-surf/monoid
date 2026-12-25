@@ -117,11 +117,11 @@ test("idle grants renew on use while fixed grants expire at the approved deadlin
   keeper.renew("s1", fixed.id);
   now = 4600;
   assert.equal(typeof keeper.usable("s1", idle.id), "object");
-  assert.match(keeper.usable("s1", fixed.id) as string, /ran out/);
+  assert.match(keeper.usable("s1", fixed.id) as string, /fixed 1h/);
   now = 7600;
   assert.match(keeper.usable("s1", idle.id) as string, /ran out/);
   keeper.renew("s1", idle.id);
-  assert.match(keeper.usable("s1", idle.id) as string, /no such grant/);
+  assert.match(keeper.usable("s1", idle.id) as string, /idle 1h/);
   const tooLong = requestOf("r_long", keeper.open("r_long"));
   assert.match(keeper.accept(w.state, w.vault, w.item, tooLong, grantOf(tooLong, w.alice, w.plain, {
     scope: "chat", at: now, exp: now + 30 * 86400 + 1, timeout: { kind: "idle", seconds: 30 * 86400 + 1 },
@@ -669,7 +669,7 @@ test("at a handover a vault's grants and the requests still waiting go over to t
     // The next process, before what the one before held comes: the waiting request is not let go meanwhile.
     coming = true;
     const after = make();
-    assert.match(after.keeper.usable("s1", first!.id) as string, /no such grant/);
+    assert.match(after.keeper.usable("s1", first!.id) as string, /ran out or ended/);
     assert.deepEqual(after.pending(w.state.ws, w.state, alice).map((r) => r.id), [second!.id]);
     after.carry(JSON.parse(carried));
     coming = false;
@@ -723,7 +723,7 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     assert.ok(request && request.vault === PLAIN && request.owner === "bob@x.com" && request.box === "");
     assert.deepEqual(secrets.pending(ws, null, { sub: "carol", email: "carol@x.com" }), [], "only its owner sees it");
     assert.match(secrets.grantPlain(ws, null, "carol@x.com", { request: request.id, scope: "once" })!, /owner decides/);
-    assert.equal(secrets.grantPlain(ws, null, bob.email, { request: request.id, scope: "once" }), null);
+    assert.equal(secrets.grantPlain(ws, null, "bob@x.com", { request: request.id, scope: "once" }), null);
     await asked;
     assert.match(notified.at(-1)![1], /^Granted: 「GitHub」, grant r_/);
     const held = secrets.held("s1")[0]!;
@@ -734,7 +734,7 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     const again = secrets.ask("s1", { item: "GitHub", reason: "again" });
     await new Promise((r) => setImmediate(r));
     const [second] = secrets.pending(ws, null, bob);
-    assert.equal(secrets.denyPlain(ws, bob.email, { request: second!.id }), null);
+    assert.equal(secrets.denyPlain(ws, "bob@x.com", { request: second!.id }), null);
     await again;
     assert.match(notified.at(-1)![1], /refused/);
     const uses = await secrets.uses(ws, null, PLAIN, bob);
@@ -747,9 +747,9 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     await new Promise((r) => setImmediate(r));
     const [pending] = secrets.pending(ws, null, bob);
     lock = world().state;
-    assert.match(secrets.grantPlain(ws, lock, bob.email, { request: pending!.id, scope: "once" })!, /moved into the encrypted vault/);
-    assert.equal(vaultRefusalCode("vault_refused", secrets.grantPlain(ws, lock, bob.email, { request: pending!.id, scope: "once" })!)?.key, "station.refused.vault.nowEncrypted");
-    assert.equal(secrets.denyPlain(ws, bob.email, { request: pending!.id }), null);
+    assert.match(secrets.grantPlain(ws, lock, "bob@x.com", { request: pending!.id, scope: "once" })!, /moved into the encrypted vault/);
+    assert.equal(vaultRefusalCode("vault_refused", secrets.grantPlain(ws, lock, "bob@x.com", { request: pending!.id, scope: "once" })!)?.key, "station.refused.vault.nowEncrypted");
+    assert.equal(secrets.denyPlain(ws, "bob@x.com", { request: pending!.id }), null);
     await third;
   } finally {
     rmSync(dir, { recursive: true, force: true });

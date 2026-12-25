@@ -24,15 +24,21 @@ export const routes = ({ config, cloud, changed, restart }: { config: ConfigFile
     let body: any;
     try { body = JSON.parse(r.body.toString("utf8")); }
     catch { return genericError(400, "invalid JSON"); }
-    const set: { congestion?: "cubic" | "bbr" } = {};
-    if (body !== null && typeof body === "object" && "congestion" in body) {
-      if (body.congestion !== "cubic" && body.congestion !== "bbr") return error(400, "congestion: expected cubic or bbr");
-      set.congestion = body.congestion;
+    const set: { congestion?: "cubic" | "bbr"; dht?: boolean } = {};
+    if (body !== null && typeof body === "object") {
+      if ("congestion" in body) {
+        if (body.congestion !== "cubic" && body.congestion !== "bbr") return error(400, "congestion: expected cubic or bbr");
+        set.congestion = body.congestion;
+      }
+      if ("dht" in body) {
+        if (typeof body.dht !== "boolean") return error(400, "dht: expected a boolean");
+        set.dht = body.dht;
+      }
     }
-    if (Object.keys(set).length === 0) return error(400, "expected congestion");
+    if (Object.keys(set).length === 0) return error(400, "expected congestion or dht");
     await config.updateSoon((raw) => { raw.network = { ...raw.network, ...set }; });
     changed?.();
-    return json(200, JSON.stringify(networkView(config.raw())));
+    return json(200, JSON.stringify(networkView(config.raw(), cloud?.state, process.env.STILLFAIL_NO_DHT === "1")));
   },
 }, {
   // The station started again (ops/restart.ts): its launcher hands over to a new process.
@@ -43,9 +49,17 @@ export const routes = ({ config, cloud, changed, restart }: { config: ConfigFile
     const go = (await restart?.()) ?? null;
     if (go === null) return error(409, tr(r.lang, "station.restart.cannot"));
     log.info("restart", "asked from the station's page", { by: r.viewer.email });
-    // The old process serves on (this answer too) until the new one has taken over.
-    await go();
-    return json(202, JSON.stringify({ restarting: true }));
+    // The old process serves on (this answer too) until the new one has taken over. Kept under its key first: told and
+    // not kept, a retry to the new one would start it again.
+    const answer = JSON.stringify({ restarting: true });
+    r.kept?.put(202, answer);
+    try {
+      await go();
+    } catch (e) {
+      r.kept?.drop();
+      throw e;
+    }
+    return json(202, answer);
   },
 }, {
   // Switch a legacy still.fail station's cloud origin to monoid (`app.monoid.build`), persisting cloud.json
@@ -53,7 +67,7 @@ export const routes = ({ config, cloud, changed, restart }: { config: ConfigFile
   method: "POST",
   pattern: /^\/station\/cloud-origin$/,
   handle: async (r) => {
-    if (!managesStation(r.viewer) || r.viewer.home === false) return error(403, tr(r.lang, "station.cloudOrigin.managersOnly"));
+    if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.cloudOrigin.ownersAdminsOnly"));
     let body: any;
     try { body = JSON.parse(r.body.toString("utf8")); }
     catch { return genericError(400, "invalid JSON"); }

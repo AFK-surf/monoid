@@ -1,0 +1,153 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "headless"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+fn pb_invar_icon_node(parent : view::View, name : String, size : Double, tint : view::Live[Int64]) -> view::View {
+  sf::icon_node(parent, name, size, tint, loc="src/sfpages/labels.pion@stillfail").shrink(.Is(0.0))
+}
+
+fn pb_invar_icon_button(parent : view::View, name : String, label : () -> String, press : () -> Unit, size : Double, icon_size : Double, tint : () -> Int64) -> Unit {
+  let corner = fn() { sf::menu_item_corner() }
+  headless::button(parent, label, fn(_) { press() }, fn(btn, _) {
+    btn
+    .row(.Is(true))
+    .width(.Is(Some(size)))
+    .height(.Is(Some(size)))
+    .shrink(.Is(0.0))
+    .lines_up(.Is(Some(.Middle)))
+    .justify(.Middle)
+    .radius(.By(corner))
+    |> ignore
+    sf::hover_ground_node(btn)
+    sf::focus_ring_node(btn)
+    pb_invar_icon_node(btn, name, icon_size, .By(tint)) |> ignore
+  }) |> ignore
+}
+
+fn label_pairs(labels : ImmArray[core_bus::TypedStrEntry]) -> Array[(String, String)] {
+  collections::arr_map(labels.to_array(), fn(x) { (x.key, x.value) })
+}
+
+fn label_text(pair : (String, String)) -> String {
+  if pair.1 == "true" { pair.0 } else { pair.0 + ": " + pair.1 }
+}
+
+fn pb_label_dot_color(key : String) -> Int64 {
+  let p = sf::theme().p
+  let low = utf16::to_lower(key)
+  let bucket = if low.starts_with("t") || low.starts_with("p") || low.starts_with("c") {
+    1
+  } else if low.starts_with("r") || low.starts_with("e") || low.starts_with("g") || low.starts_with("s") {
+    2
+  } else {
+    0
+  }
+  match bucket {
+    1 => sf::alpha(p.blue, 0.65)
+    2 => sf::alpha(p.green_ink, 0.65)
+    _ => sf::alpha(p.muted, 0.65)
+  }
+}
+
+fn pb_label_dot_node(parent : view::View, key : () -> String, size~ : Double = 6.0) -> Unit {
+  parent.box(fn(dot) {
+    dot.width(.Is(Some(size))).height(.Is(Some(size))).shrink(.Is(0.0)).radius(.Is(size / 2.0)).ground(.By(fn() { pb_label_dot_color(key()) })) |> ignore
+  }) |> ignore
+}
+
+fn labels_node(t : view::View, labels : () -> ImmArray[core_bus::TypedStrEntry]) -> Unit {
+  let pairs = fn() { label_pairs(labels()) }
+  t.show(at_once=true, fn() { !pairs().is_empty() }, fn(row) {
+    sf::style_node(row, fn() { pf_tags() })
+    row.wraps(.Is(Some(pf_tags_line_gap))) |> ignore
+    row.each(pairs, fn(x) { x.0 }, fn(item, pair) {
+      sf::tag_node(item, fn() { label_text(pair.get()) })
+    })
+  })
+}
+
+struct LabelRow {
+  key : ui::Field
+  value : ui::Field
+}
+
+fn label_draft_row(key : String, value : String) -> LabelRow {
+  LabelRow::{ key: ui::Field::new(text=key), value: ui::Field::new(text=value) }
+}
+
+fn label_rows(labels : ImmArray[core_bus::TypedStrEntry]) -> signals::Signal[Array[LabelRow]] {
+  signals::signal_by(collections::arr_map(label_pairs(labels), fn(x) { label_draft_row(x.0, x.1) }), same=fn(a, b) { physical_equal(a, b) })
+}
+
+fn label_input(rows : Array[LabelRow], keys_only : Bool) -> Option[codec::Json] {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for row in rows {
+    let key = utf16::trim(row.key.text(), chars=" \t\n")
+    if key == "" || out.get(key) is Some(_) { return None }
+    let value = if keys_only { "" } else { row.value.text() }
+    out.set(key, settings::str(if value == "" { "true" } else { value }))
+  }
+  Some(if rows.is_empty() { codec::Json::Null } else { codec::Json::Object(out) })
+}
+
+fn label_fields(k : view::View, rows : signals::Signal[Array[LabelRow]], keys_only : Bool, error : signals::Signal[String]) -> Unit {
+  k.box(fn(t) {
+    sf::style_node(t, fn() { pf_env_table() })
+    t.each_of(fn() { rows.get() }, fn(r, row) {
+      sf::style_node(r, fn() { pf_env_row() })
+      let input = fn(field : ui::Field, hint : String) {
+        r.box(fn(c) {
+          sf::style_node(c, fn() { pf_input_grow() }, in_row=true)
+          c.basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+          sf::input_node(c, field, placeholder=hint) |> ignore
+        }) |> ignore
+      }
+      input(row.key, sf::t("web-pages.labels.key"))
+      if !keys_only { input(row.value, sf::t("web-pages.labels.value")) }
+      sf::button_node(r, fn() { sf::t("common.delete") }, fn() {
+        rows.set(collections::arr_filter(rows.untracked(), fn(x) { !physical_equal(x, row) }))
+        error.set("")
+      }, tone=.Ghost) |> ignore
+    })
+    sf::button_node(t, fn() { sf::t("web-pages.labels.add") }, fn() {
+      if rows.untracked().length() >= 64 {
+        error.set(sf::t("web-pages.labels.limit"))
+        return
+      }
+      rows.set(collections::arr_concat(rows.untracked(), [label_draft_row("", "")]))
+    }, tone=.Ghost, icon="plus") |> ignore
+    t.show(fn() { error.get() != "" }, fn(e) {
+      sf::page_said_node(e, fn() { error.get() }, bad=true)
+    })
+  }) |> ignore
+}
+
+fn labels_editor_node(k : view::View, labels : ImmArray[core_bus::TypedStrEntry], busy : () -> Bool, save : (codec::Json) -> Unit) -> Unit {
+  let rows = label_rows(labels)
+  let error = signals::signal("")
+  label_fields(k, rows, false, error)
+  sf::card_foot_node(k, at_end=true, fn(f) {
+    f.show(fn() { !rows.get().is_empty() }, fn(c) {
+      sf::button_node(c, fn() { sf::t("web-pages.labels.clear") }, fn() {
+        rows.set([])
+        error.set("")
+      }, tone=.Ghost) |> ignore
+    })
+    sf::button_node(f, fn() { sf::t("common.save") }, fn() {
+      match label_input(rows.untracked(), false) {
+        None => error.set(sf::t("web-pages.labels.invalid"))
+        Some(value) => {
+          error.set("")
+          save(value)
+        }
+      }
+    }, tone=.Primary, busy=busy) |> ignore
+  })
+}

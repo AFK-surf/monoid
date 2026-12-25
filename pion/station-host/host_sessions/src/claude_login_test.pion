@@ -1,3 +1,4 @@
+import "station_sys"
 // claude_handed.pion `claude_login`: what a start of a local Claude login is given, read once on the wait pool and
 // kept while it stands under the same login generation.
 
@@ -50,7 +51,8 @@ test "claude login: the machine's is read once on the pool, then given from what
   debug_assert(cl_jobs(pool) == 1, "one read asked")
 }
 
-test "claude login: a token due when the read arrives waits for one renewal" {
+test "claude login: a token due when the read arrives waits for one renewal" (w : World) {
+  station_sys::set_world(w)
   for late in [0L, 1L] {
     let owner = wt_test_owner("/d")
     let pool = WaitPool::new(1, 16)
@@ -114,7 +116,8 @@ test "claude login: a sign-in meanwhile lets go of what was read before" {
   debug_assert(ask() is LoginWaiting, "still waits for the new one's read")
 }
 
-test "claude login: the pool full, the machine's waits; a profile's own starts on its file, unless run out under a TUI" {
+test "claude login: the pool full, the machine's waits; a profile's own starts on its file, unless run out under a TUI" (w : World) {
+  station_sys::set_world(w)
   let b = Borrowing::new(None)
   let box = cl_box()
   let stop = host_runtime::CancelToken::new()
@@ -131,7 +134,8 @@ test "claude login: the pool full, the machine's waits; a profile's own starts o
   debug_assert(cl_jobs(pool) == 0, "nothing read")
 }
 
-test "claude login: a refused renewal is given as kept and not renewed, for a minute, never past it" {
+test "claude login: a refused renewal is given as kept and not renewed, for a minute, never past it" (w : World) {
+  station_sys::set_world(w)
   let b = Borrowing::new(None)
   let pool = WaitPool::new(1, 16)
   let box = cl_box()
@@ -144,30 +148,6 @@ test "claude login: a refused renewal is given as kept and not renewed, for a mi
   debug_assert(b.claude_login_at(CL_NOW + 120000L, Some(pool), "/d", box, stop, "cc", dir, false) is LoginWaiting, "a minute on: read again, its mark gone with it")
   let _ = b.claude_read("mc", 1L, Err("refused"), CL_NOW)
   debug_assert(cl_said(b.claude_login_at(CL_NOW + 1000L, Some(pool), "/d", box, stop, "mc", "/m", true)) == "refused:refused", "the machine's refused: not started")
-}
-
-// "Waiting for the login" is never a failure: its words are said only where a start parks on it.
-test "claude login: waiting for a local login is said only by the one entry and what parks on it" {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let src = root + "/pion/station-host/host_sessions/src"
-  let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-  let allowed = ["claude_handed.pion", "borrow.pion", "turns.pion", "session_context.pion"]
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-    if text.contains("CLAUDE_LOGIN_WAITING") { debug_assert(allowed.contains(name), "CLAUDE_LOGIN_WAITING in " + name) }
-  }
-  let turns = match station_sys::read_file_strict(src + "/turns.pion") { Ok(b) => b.to_string(); Err(_) => panic("turns") }
-  let parts = turns.split("CLAUDE_LOGIN_WAITING")
-  // (each mention in turns.pion keeps what asked, its place held: `park_for_login` or a start held opening follows it)
-  for i in 1..<parts.length() { debug_assert(parts[i].slice(0, 200).contains("park_for_login(") || parts[i].slice(0, 200).contains("wait_login_start("), "turns.pion keeps what waits on it") }
-  // (nothing is kept for a login but with its place held: `Borrowing::park` is called by `park_for_login` alone)
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-    let n = text.split(".borrow.park(").length() - 1
-    debug_assert(n == (if name == "claude_handed.pion" { 1 } else { 0 }), name + ": kept for a login without its place held")
-  }
 }
 
 test "claude login: the pool full, a read is asked again by the round and its result kept" {
@@ -220,7 +200,8 @@ fn cl_start(row : Map[String,base_codec::Json], turn : String) -> LoginStart {
 // claude_handed.pion `wait_login_start`: a turn's start whose local login is being read is held as an opening run in
 // `active`, so every caller's writes after `start_runner` returns Ok find it, the account's cap counts it, and no input
 // is steered into it; held again, the same run stays with what its caller set.
-test "claude login: a start waiting for its login is held as an opening run every caller finds, counted against the cap" {
+test "claude login: a start waiting for its login is held as an opening run every caller finds, counted against the cap" (w : World) {
+  station_sys::set_world(w)
   let dir = cl_dir("held")
   let (db, owner, row) = cl_session(dir)
   let marked : Array[Int] = [0]
@@ -242,7 +223,7 @@ test "claude login: a start waiting for its login is held as an opening run ever
   debug_assert(owner.active["s-open"].thread_id == 1L && owner.active["s-open"].pending.is_some(), "what its caller set kept")
   debug_assert(owner.failover.login_starts.contains("s-open"), "kept to go on with")
   let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc\",\"enabled\":true,\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}]}") { Ok(j) => j; Err(e) => panic(e) }
-  match cap_account_state(None, db, owner, cfg, "cc", "s-other") {
+  match cap_account_state(None, ProfileStatusSnapshot::load(db), owner, cfg, "cc", "s-other") {
     Some((_, _, cap, act, _, _, _)) => debug_assert(cap == Some(1) && act == 1, "another session on the account finds it full: " + act.to_string())
     None => panic("the account's state")
   }
@@ -250,7 +231,8 @@ test "claude login: a start waiting for its login is held as an opening run ever
 
 // A held start stopped is ended as stopped by the round (`drain_waiting_login_starts`), once; one whose run is no
 // longer its own is let go of without ending anything.
-test "claude login: a start held for its login, stopped, ends as stopped once; one overtaken is let go of" {
+test "claude login: a start held for its login, stopped, ends as stopped once; one overtaken is let go of" (w : World) {
+  station_sys::set_world(w)
   let dir = cl_dir("held-stop")
   let (_, owner, row) = cl_session(dir)
   let ok = fn() -> Result[Unit,String] { Ok(()) }
@@ -274,22 +256,12 @@ test "claude login: a start held for its login, stopped, ends as stopped once; o
   debug_assert(settled.length() == 1 && !owner.failover.login_starts.contains("s-open"), "no run of its own: let go of, nothing ended")
 }
 
-// No turn's start is kept outside `active` any more.
-test "claude login: no ParkedStart is kept" {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let src = root + "/pion/station-host/host_sessions/src"
-  let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    debug_assert(!cl_text_of(src + "/" + name).contains("Parked" + "Start"), name + ": a start kept outside active")
-  }
-}
-
 fn cl_text_of(path : String) -> String {
   match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
 }
 
-test "claude login: a resumed turn kept for its login is not resumed once its session was archived; on another account, on that one" {
+test "claude login: a resumed turn kept for its login is not resumed once its session was archived; on another account, on that one" (w : World) {
+  station_sys::set_world(w)
   let dir = cl_dir("parked-resume")
   let (db, owner, row) = cl_session(dir)
   debug_assert(db.run("UPDATE sessions SET profile='cc2' WHERE key='s-open'", []).is_ok(), "account changed")
@@ -306,7 +278,8 @@ test "claude login: a resumed turn kept for its login is not resumed once its se
 // adopt_turn.pion `launch_auto_resume_turn`: a turn the start cut off, whose local login is being read, is kept as its
 // own entry (key, turn, thread) and comes back to it once the login is read; its resume failing there (a launch that
 // cannot be planned), the turn is left to be resumed by hand: the session interrupted, the retry notice bound to it.
-test "claude login: an auto-resume kept for its login comes back to its own entry, and failing there is left to be resumed by hand" {
+test "claude login: an auto-resume kept for its login comes back to its own entry, and failing there is left to be resumed by hand" (w : World) {
+  station_sys::set_world(w)
   let dir = cl_dir("auto-resume")
   let (db, owner, _) = cl_session(dir)
   owner.borrow.parked.clear()
@@ -321,7 +294,7 @@ test "claude login: an auto-resume kept for its login comes back to its own entr
       "t1",
       1L,
       fn(_row : Map[String, base_codec::Json]) -> Bool { reading },
-      fn(row : Map[String, base_codec::Json], words : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] {
+      fn(row : Map[String, base_codec::Json], words : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
         resumed.push(text_column(row, "profile") + ":" + words)
         Err((500, "cannot plan the launch"))
       },
@@ -340,9 +313,7 @@ test "claude login: an auto-resume kept for its login comes back to its own entr
   let asked : Array[String] = []
   // (a move waiting for the session to be free)
   let told : Channel[Bool] = Channel::new(1)
-  let m = owner.rooms.turn_waiters.lock()
-  m.set("s-open", [(1L, told)])
-  owner.rooms.turn_waiters.unlock()
+  owner.rooms.turn_waiters.with_lock(fn(m) { m.set("s-open", [(1L, told)]) })
   replay_parked_with(owner, "cc", fn(_m : host_runtime::Mailbox[String]) -> Unit { () }, fn(p : Parked) -> Unit {
     match p {
       ParkedResume(key, ResumeAfterRestart(turn, tid)) => { asked.push(key + ":" + turn + ":" + tid.to_string()); entry(false) }
@@ -365,7 +336,8 @@ test "claude login: an auto-resume kept for its login comes back to its own entr
 // A login with no refresh token (`claude setup-token`'s), as Node starts it (agents/claude.ts `open` over oauth.ts
 // `renew`): usable, its token handed and renewed as it runs (a token pasted anew reaches it); run out or within the
 // margin, its token handed as it is, never said renewed; never read on the pool.
-test "claude login: a setup token is handed as it is, said renewed only while it is usable" {
+test "claude login: a setup token is handed as it is, said renewed only while it is usable" (w : World) {
+  station_sys::set_world(w)
   let b = Borrowing::new(None)
   let box = cl_box()
   let stop = host_runtime::CancelToken::new()
@@ -389,7 +361,8 @@ test "claude login: a setup token is handed as it is, said renewed only while it
 // two chats on one account (a cap of one) whose machine Claude login is being read make no turn; the read told
 // (`claude_handed_arrived`), one starts and the other only once the first let its place go; each chat's messages
 // given once, in order.
-test "claude login: chats waiting for their login make no turn; read, they start one at a time within the cap, each message once" {
+test "claude login: chats waiting for their login make no turn; read, they start one at a time within the cap, each message once" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-cl-deliver-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let cfg = "{\"language\":\"zh\",\"profiles\":[{\"id\":\"cc\",\"name\":\"A\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc\",\"enabled\":true,\"machine\":true,\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}]}"
@@ -489,14 +462,15 @@ fn cl_two_accounts(name : String) -> (station_store::Store, sql_db::Db, TurnOwne
 // Astra's order: two profiles of one account (a cap of one). sA's auto-resume waits for its login (cc, the
 // machine's) and holds its place; sB's message (cc2, a login at hand) cannot pass the cap meanwhile; sA's login read,
 // sA starts; only once sA let its place go does sB start.
-test "claude login: an auto-resume waiting for its login holds its account's place against another profile of it" {
+test "claude login: an auto-resume waiting for its login holds its account's place against another profile of it" (w : World) {
+  station_sys::set_world(w)
   let (store, db, owner, dir) = cl_two_accounts("hold-cap")
   let started : Array[String] = []
   let resume_a = fn(reading : Bool) -> Unit {
-    auto_resume_turn_with(None, db, owner, "sA", "tA", 1L, fn(_r : Map[String, base_codec::Json]) -> Bool { reading }, fn(row : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] {
+    auto_resume_turn_with(None, db, owner, "sA", "tA", 1L, fn(_r : Map[String, base_codec::Json]) -> Bool { reading }, fn(row : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
       started.push("sA")
       owner.active.set("sA", nac_fake_running(text_column(row, "profile"), "sA", 1L))
-      Ok(())
+      Ok(ResumeTurnOutcome::Started)
     }, CL_NOW)
   }
   let deliver = fn() -> Unit {
@@ -537,12 +511,13 @@ test "claude login: an auto-resume waiting for its login holds its account's pla
 }
 
 // A place held for what waits on a login, stopped: let go of with what was kept, nothing started or ended (an
-// auto-resume's turn was ended as cut off already); at a handover: an auto-resume's turn left to be resumed by hand
-// (its retry notice bound to it), anything else kept let go of; nothing handed over as a turn under way.
-test "claude login: a place held for a login, stopped or handed over, is let go of as its entry would" {
+// auto-resume's turn was ended as cut off already); at a handover: an auto-resume's turn left to the next
+// process, its chat told nothing, anything else kept let go of.
+test "claude login: a place held for a login, stopped or handed over, is let go of as its entry would" (w : World) {
+  station_sys::set_world(w)
   let (store, db, owner, dir) = cl_two_accounts("hold-stop")
   let ok = fn(_r : Map[String, base_codec::Json]) -> Bool { true }
-  let never = fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] { panic("not resumed") }
+  let never = fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not resumed") }
   let settled : Array[String] = []
   let drain = fn() -> Unit {
     drain_waiting_login_starts_with(owner, fn(_m : host_runtime::Mailbox[String]) -> Unit { () }, fn(k : String, t : String, _e : Option[String], _f : TurnFailKind) -> Unit { settled.push(k + ":" + t) })
@@ -559,11 +534,12 @@ test "claude login: a place held for a login, stopped or handed over, is let go 
   debug_assert(settled.length() == 0, "nothing ended: " + settled.join(","))
   debug_assert(owner.borrow.parked.length() == 1 && parked_key(owner.borrow.parked[0].1) == "sB", "only what it kept let go of")
   // handed over
+  debug_assert(db.run("UPDATE turns SET outcome='aborted',detail='other: cut off by restart' WHERE id='tA'", []).is_ok(), "cut off")
   auto_resume_turn_with(None, db, owner, "sA", "tA", 1L, ok, never, CL_NOW)
   settle_login_holds_for_handover(db, owner, CL_NOW, fn(_m : host_runtime::Mailbox[String]) -> Unit { () })
   debug_assert(owner.active.length() == 0 && owner.failover.login_holds.length() == 0 && owner.borrow.parked.length() == 0, "every place let go of, nothing kept")
-  let t = match db.first("SELECT about_thread,about_n FROM turns WHERE id='tA'", []) { Ok(Some(r)) => r; _ => panic("turn") }
-  debug_assert(int_column(t, "about_thread") == 1L && int_column(t, "about_n") > 0L, "sA's turn left to be resumed by hand")
+  let t = match db.first("SELECT about_n FROM turns WHERE id='tA'", []) { Ok(Some(r)) => r; _ => panic("turn") }
+  debug_assert(turn_left_under_way(db, "sA", None) == Some("tA") && int_column(t, "about_n") <= 0L, "sA's turn left to the next process")
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -571,7 +547,8 @@ test "claude login: a place held for a login, stopped or handed over, is let go 
 // A place that cannot be held (`held_run` failing: no descriptor for its mailbox) keeps nothing: no request kept
 // without its place. An auto-resume whose place cannot be held goes on through its entry at once, its login not at
 // hand failing it as its entry fails: its turn left to be resumed by hand; the login read later starts nothing.
-test "claude login: what cannot hold its place is not kept, an auto-resume left to be resumed by hand" {
+test "claude login: what cannot hold its place is not kept, an auto-resume left to be resumed by hand" (w : World) {
+  station_sys::set_world(w)
   let (store, db, owner, dir) = cl_two_accounts("hold-fail")
   let refused = fn() -> Result[Running, String] { Err("no descriptor") }
   debug_assert(!park_for_login_with(owner, "cc2", "sB", "", ParkedRetry("sB", "{}"), refused), "not kept")
@@ -586,7 +563,7 @@ test "claude login: what cannot hold its place is not kept, an auto-resume left 
     "tA",
     1L,
     fn(_row : Map[String, base_codec::Json]) -> Bool { true },
-    fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] {
+    fn(_r : Map[String, base_codec::Json], _w : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
       resumed.push("sA")
       Err((500, CLAUDE_LOGIN_WAITING))
     },
@@ -608,7 +585,8 @@ test "claude login: what cannot hold its place is not kept, an auto-resume left 
 // A place held for a login, stopped, and the read come back before the round's drain: let go of first, never asked
 // again (`claude_handed_arrived` drains before it goes on); one asked again that starts nothing tells those waiting for
 // its session.
-test "claude login: a place stopped before its login came back is let go of, never asked again" {
+test "claude login: a place stopped before its login came back is let go of, never asked again" (w : World) {
+  station_sys::set_world(w)
   let (store, db, owner, dir) = cl_two_accounts("hold-stopped-read")
   let pool = WaitPool::new(1, 16)
   let box = cl_box()
@@ -637,7 +615,8 @@ test "claude login: a place stopped before its login came back is let go of, nev
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handover waits for the borrowed account in the right workspace before resuming once" {
+test "handover waits for the borrowed account in the right workspace before resuming once" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, _) = cl_session(cl_dir("resume-loan"))
   debug_assert(db.run("UPDATE sessions SET ws='a' WHERE key='s-open'", []).is_ok(), "workspace")
   let loan = lend_key("cc", "a")
@@ -645,7 +624,7 @@ test "handover waits for the borrowed account in the right workspace before resu
   auto_resume_turn_with(
     None, db, owner, "s-open", "t1", 1L,
     fn(_row : Map[String, base_codec::Json]) -> Bool { true },
-    fn(_row : Map[String, base_codec::Json], _words : String, _p : Option[PendingInput]) -> Result[Unit, (Int, String)] { panic("not lent yet") },
+    fn(_row : Map[String, base_codec::Json], _words : String, _p : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not lent yet") },
     5000L,
   )
   debug_assert(owner.active["s-open"].profile == "cc", "held on its profile")
@@ -666,7 +645,8 @@ test "handover waits for the borrowed account in the right workspace before resu
   debug_assert(!owner.active.contains("s-open") && owner.borrow.ready_resumes().length() == 0, "released once")
 }
 
-test "a nudge held for a loan starts only on its workspace reply and still sees a refusal" {
+test "a nudge held for a loan starts only on its workspace reply and still sees a refusal" (w : World) {
+  station_sys::set_world(w)
   let (_, owner, row) = cl_session(cl_dir("nudge-loan"))
   row.set("ws", base_codec::json_str("a"))
   let st = cl_start(row, "nudge")

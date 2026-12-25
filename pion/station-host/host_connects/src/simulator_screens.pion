@@ -4,12 +4,14 @@ import "host_runtime"
 import "host_upkeep"
 import "http"
 import "js_json"
+import "net"
 import "station_common"
 import "station_sys"
 
 // The CoreSimulator binary avoids xcrun's Xcode first-launch dialog.
 let SIMCTL : String = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl"
 let ENROLLED_NOTIFICATION : String = "com.apple.BiometricKit.enrollmentChanged"
+let SIMULATOR_DEBOUNCE_US : Int64 = 300000L
 
 pub struct SimulatorScreen {
   pub id : String
@@ -20,6 +22,256 @@ pub struct SimulatorScreen {
   details : Option[SimDeviceType]
   since : Int64
   install_folder : String
+}
+
+struct SimulatorEntry {
+  screen : SimulatorScreen
+  stop : host_runtime::CancelToken
+  strikes : Mutex[AndroidStrikes]
+}
+
+pub struct SimulatorScreens {
+  views : ScreenViews
+  debug : Option[SimulatorDebug]
+  types : Mutex[Map[String,SimDeviceType]]
+  simctl : String
+  devices_dir : String
+  darwin : Bool
+  list_timeout_ms : Int
+  refresh_mu : Mutex[Unit]
+  began : AtomicInt
+  done : AtomicInt
+  last_ok : AtomicInt
+  good : AtomicInt // the last read that set the list, by its number in `began` (stored in the lock of `entries`)
+  entries : Mutex[ImmArray[SimulatorEntry]]
+}
+
+pub fn SimulatorScreens::new(views : ScreenViews, debug : Option[SimulatorDebug], types : Mutex[Map[String,SimDeviceType]], simctl : String = SIMCTL, devices_dir : String = "", darwin : Bool = station_sys::os_name() == "darwin", list_timeout_ms : Int = 5000) -> SimulatorScreens {
+  let home = station_sys::env_homedir()
+  let dir = if devices_dir != "" { devices_dir } else if home == "" { "" } else { home + "/Library/Developer/CoreSimulator/Devices" }
+  SimulatorScreens::{views,debug,types,simctl,devices_dir:dir,darwin,list_timeout_ms,refresh_mu:Mutex::new(()),began:AtomicInt::new(0),done:AtomicInt::new(0),last_ok:AtomicInt::new(0),good:AtomicInt::new(0),entries:Mutex::new([])}
+}
+
+fn SimulatorScreens::cached(self : SimulatorScreens) -> Array[SimulatorScreen] {
+  self.entries.with_lock(fn(entries) {
+    let out : Array[SimulatorScreen] = []
+    for entry in entries { out.push(entry.screen) }
+    out
+  })
+}
+
+fn SimulatorScreens::lookup(self : SimulatorScreens, raw_id : String) -> Option[SimulatorEntry] {
+  let wanted = match simulator_screen_id(raw_id) { Some(id) => id; None => return None }
+  self.entries.with_lock(fn(entries) {
+    for entry in entries { if entry.screen.id == wanted { return Some(entry) } }
+    None
+  })
+}
+
+fn SimulatorScreens::lookup_or_refresh(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, raw_id : String) -> Option[SimulatorEntry] {
+  let wanted = match simulator_screen_id(raw_id) { Some(id) => id; None => return None }
+  if let Some(found) = self.lookup(wanted) { return Some(found) }
+  let _ = self.refresh(w,stop)
+  self.lookup(wanted)
+}
+
+fn simulator_shown_key(entries : ImmArray[SimulatorEntry]) -> Array[String] {
+  let keys : Array[String] = []
+  for entry in entries {
+    let s = entry.screen
+    let meta = match s.details { Some(d) => d.width.to_string()+"x"+d.height.to_string()+":"+d.panels.length().to_string()+":"+d.cases.length().to_string(); None => "" }
+    keys.push(s.id+"\n"+s.title+"\n"+s.model+"\n"+s.since.to_string()+"\n"+meta)
+  }
+  keys
+}
+
+fn simulator_debounce_due(deadline : Int64, now : Int64) -> (Bool,Int64) {
+  if deadline > 0L && now >= deadline { (true,0L) } else { (false,deadline) }
+}
+
+fn simulator_debounce_at(now : Int64) -> Int64 {
+  // timer: debounce CoreSimulator's bursts of device.plist writes (300 ms).
+  now + SIMULATOR_DEBOUNCE_US
+}
+
+fn simulator_retry_at(now : Int64, fails : Int) -> Int64 {
+  // timer: a failed read is made again, with a backoff (1 s to 16 s, five at most after a change): `simctl` can take more
+  // than its 5 s just after a boot, and no other change may come.
+  if fails < 1 || fails > 5 { 0L } else { now + (1000000L << (fails-1)) }
+}
+
+/// The last read failed: a simulator the list lacks may still be there.
+fn SimulatorScreens::unread(self : SimulatorScreens) -> Bool { self.done.load() != 0 && self.last_ok.load() == 0 }
+
+fn SimulatorScreens::forget_unlocked(self : SimulatorScreens, id : String, asked : Option[Int] = None) -> Option[SimulatorEntry] {
+  let mut removed : Option[SimulatorEntry] = None
+  self.entries.with_lock(fn(prev) {
+    if let Some(at) = asked { if self.good.load() > at { return () } }
+    let next : Array[SimulatorEntry] = []
+    for entry in prev { if entry.screen.id == id { removed = Some(entry) } else { next.push(entry) } }
+    // (cancelled in the lock: another view's read that finds it gone from the list sees why)
+    if let Some(old) = removed { self.entries.set(next.to_imm()); host_runtime::cancel(old.stop) }
+  })
+  removed
+}
+
+fn SimulatorScreens::finish_forget(self : SimulatorScreens, removed : Option[SimulatorEntry]) -> Unit {
+  if let Some(old) = removed {
+    if let Some(debug) = self.debug { debug.forget_logs(old.screen.udid); debug.forget_recording(old.screen.udid) }
+    self.views.changed()
+  }
+}
+
+fn SimulatorScreens::forget(self : SimulatorScreens, id : String) -> Unit {
+  let mut removed : Option[SimulatorEntry] = None
+  self.refresh_mu.with_lock(fn(_) { removed = self.forget_unlocked(id) })
+  self.finish_forget(removed)
+}
+
+// A view's own read, asked when `began` was `asked`, did not list this one: let go of without `refresh_mu`, unless a read
+// that began later set the list since (it may have started again). An earlier one in flight may add it back; the folders'
+// watch reads again then.
+fn SimulatorScreens::drop_entry(self : SimulatorScreens, id : String, asked : Int) -> Unit {
+  self.finish_forget(self.forget_unlocked(id,asked=Some(asked)))
+}
+
+fn SimulatorScreens::refresh(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, need_fresh : Bool = true, timeout_ms : Int = -1) -> Bool {
+  if !self.darwin || self.simctl == "" || !fs_exists(w,self.simctl) || host_runtime::cancelled(stop) { return false }
+  // (no simulators' folder: none to read, but what is held is still asked after)
+  if self.devices_dir == "" || (!fs_exists(w,self.devices_dir) && self.cached().length() == 0) { return false }
+  let limit = if timeout_ms > 0 { timeout_ms } else { self.list_timeout_ms }
+  // (a read that began after this was asked answers it too, or, with no `need_fresh`, one that ends after)
+  let ask = if need_fresh { self.began.load() } else { self.done.load() }
+  let mut ok = false
+  let mut changed = false
+  let removed : Array[SimulatorEntry] = []
+  self.refresh_mu.with_lock(fn(_) {
+    if self.done.load() > ask { ok = self.last_ok.load() != 0; return () }
+    if host_runtime::cancelled(stop) { return () }
+    let seq = self.began.fetch_add(1) + 1
+    let found = match simulator_screens_from(w,stop,self.simctl,self.darwin,limit) {
+      Ok(screens) => screens
+      Err(_) => {
+        if !host_runtime::cancelled(stop) { self.last_ok.store(0); self.done.store(seq) }
+        return ()
+      }
+    }
+    if host_runtime::cancelled(stop) { return () }
+    let enriched : Array[SimulatorScreen] = []
+    for device in found {
+      if device.type_id != "" {
+        let typed = simulator_type_cached(w,stop,self.types,device.type_id,simctl=self.simctl)
+        enriched.push(SimulatorScreen::{..device,details:Some(typed),model:if typed.name == "" { device.model } else { typed.name }})
+      } else { enriched.push(device) }
+    }
+    if host_runtime::cancelled(stop) { return () }
+    let observed_ms = clock_now_ms(w)
+    self.entries.with_lock(fn(prev) {
+      let prev_map : Map[String,SimulatorEntry] = Map::new()
+      for entry in prev { prev_map.set(entry.screen.id,entry) }
+      let next : Array[SimulatorEntry] = []
+      let seen : Map[String,Bool] = Map::new()
+      for screen in enriched {
+        if seen.contains(screen.id) { continue }
+        seen.set(screen.id,true)
+        match prev_map.get(screen.id) {
+          Some(old) => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { old.screen.since }},stop:old.stop,strikes:old.strikes})
+          None => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { observed_ms }},stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())})
+        }
+      }
+      for old in prev { if !seen.contains(old.screen.id) { host_runtime::cancel(old.stop); removed.push(old) } }
+      let next_imm = next.to_imm()
+      changed = simulator_shown_key(prev) != simulator_shown_key(next_imm)
+      self.entries.set(next_imm)
+      self.good.store(seq)
+    })
+    self.last_ok.store(1)
+    self.done.store(seq)
+    ok = true
+  })
+  for old in removed {
+    if let Some(debug) = self.debug { debug.forget_logs(old.screen.udid); debug.forget_recording(old.screen.udid) }
+  }
+  if changed { self.views.changed() }
+  ok
+}
+
+fn simulator_watch_dirs(w : World, devices_dir : String) -> Array[String] {
+  // (no simulators' folder yet: the nearest folder above it, so its making is seen)
+  let mut root = devices_dir
+  while !fs_exists(w,root) && root.length() > 1 { root = drive_parent_dir(root) }
+  let dirs : Array[String] = [root]
+  if root != devices_dir { return dirs }
+  if let Some(entries) = station_sys::read_dir_under_nofollow(devices_dir,"") {
+    let sub : Array[String] = []
+    for entry in entries { if entry.1 == "dir" && simulator_screen_id("simulator:"+entry.0).is_some() { sub.push(devices_dir+"/"+entry.0) } }
+    sub.sort()
+    for path in sub { dirs.push(path) }
+  }
+  dirs
+}
+
+fn simulator_close_watch(w : World, reactor : host_runtime::Reactor[Int], fd : Int) -> Unit {
+  if fd >= 0 { let _ = hc_watch_drain(fd); reactor.remove(w,fd); hc_watch_close(fd) }
+}
+
+/// A new watch of what is there now in place of `ifd` (a folder made again under its name is another folder), `ifd` where none
+/// could be had.
+fn simulator_rearm_watch(w : World, reactor : host_runtime::Reactor[Int], ifd : Int, devices_dir : String) -> Int {
+  for _ in 0..<8 {
+    let want = simulator_watch_dirs(w,devices_dir)
+    let next_fd = hc_watch_open()
+    if next_fd < 0 { return ifd }
+    let mut watched = 0
+    for dir in want { if hc_watch_add(next_fd,dir.as_cstr()) >= 0 { watched += 1 }; let _ = dir.length() }
+    if watched == 0 || !reactor.add(w,next_fd,next_fd,net::EV_READ) { hc_watch_close(next_fd); return ifd }
+    // Re-list after the new watch is registered so a directory added during open/add triggers a retry.
+    if simulator_watch_dirs(w,devices_dir) != want { reactor.remove(w,next_fd); hc_watch_close(next_fd); continue }
+    simulator_close_watch(w,reactor,ifd)
+    return next_fd
+  }
+  ifd
+}
+
+pub fn SimulatorScreens::run(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, ready : Option[Channel[Unit]] = None, after_scan : Option[Channel[Bool]] = None) -> Unit {
+  if !self.darwin || self.devices_dir == "" { if let Some(ch) = ready { let _ = ch.try_send(()) }; return }
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let reactor = match opened { Ok(r) => r; Err(_) => { if let Some(ch) = ready { let _ = ch.try_send(()) }; return } }
+  let mut watch_fd = simulator_rearm_watch(w,reactor,-1,self.devices_dir)
+  if let Some(ch) = ready { let _ = ch.try_send(()) }
+  // (the first look is due at once)
+  let mut debounce_at = clock_monotonic_us()
+  let mut fails = 0
+  while !host_runtime::cancelled(stop) {
+    let now = clock_monotonic_us()
+    let wait_ms = if debounce_at == 0L { -1 } else if debounce_at <= now { 0 } else { ((debounce_at-now+999L)/1000L).to_int() }
+    let batch = match reactor.wait(w,wait_ms) { Ok(b) => b; Err(_) => break }
+    let mut done = false
+    for ev in batch {
+      match ev {
+        Cancelled => { done = true; break }
+        Source(fd,_) if fd == watch_fd => {
+          if hc_watch_drain(fd) <= 0 { reactor.remove(w,watch_fd); hc_watch_close(watch_fd); watch_fd = -1 }
+          debounce_at = simulator_debounce_at(clock_monotonic_us())
+          fails = 0
+        }
+        _ => ()
+      }
+    }
+    if done || host_runtime::cancelled(stop) { break }
+    let (due,next_at) = simulator_debounce_due(debounce_at,clock_monotonic_us())
+    debounce_at = next_at
+    if due {
+      if fails == 0 || watch_fd < 0 { watch_fd = simulator_rearm_watch(w,reactor,watch_fd,self.devices_dir) }
+      let ok = self.refresh(w,stop)
+      // (with no simulators' folder there is nothing to read again: the watch tells of its making)
+      fails = if watch_fd >= 0 && (ok || !fs_exists(w,self.devices_dir)) { 0 } else { fails+1 }
+      debounce_at = simulator_retry_at(clock_monotonic_us(),fails)
+      if let Some(ch) = after_scan { let _ = ch.try_send(ok) }
+    }
+  }
+  if watch_fd >= 0 { reactor.remove(w,watch_fd); hc_watch_close(watch_fd) }
+  reactor.close(w)
 }
 
 pub fn simulator_screen_id(raw : String) -> Option[String] {
@@ -49,32 +301,44 @@ fn simulator_runtime(raw : String) -> String {
   (if parts[0] == "xrOS" { "visionOS" } else { parts[0] })+" "+version.join(".")
 }
 
-fn simulator_screens(w : World, stop : host_runtime::CancelToken) -> Array[SimulatorScreen] {
-  if station_sys::os_name() != "darwin" || !fs_exists(w,SIMCTL) { return [] }
-  let raw = match host_upkeep::command(w,stop,[SIMCTL,"list","-j","devices","booted"],5000) { Ok(raw) => raw; Err(_) => return [] }
-  let screens = decode_simulator_screens(raw,clock_now_ms(w))
-  if screens.length() == 0 { return screens }
+fn simulator_screens_from(w : World, stop : host_runtime::CancelToken, simctl : String, darwin : Bool, timeout_ms : Int) -> Result[Array[SimulatorScreen],String] {
+  if !darwin || !fs_exists(w,simctl) { return Err("CoreSimulator unavailable") }
+  let raw = host_upkeep::command(w,stop,[simctl,"list","-j","devices","booted"],timeout_ms)?
+  let screens = parse_simulator_screens(raw,0L)?
+  if screens.length() == 0 { return Ok(screens) }
   let home = env_get(w,"HOME").unwrap_or("")
   let relative = ".cache/stillfail/sim-install"
   if home != "" && station_sys::ensure_dir_mode_under_nofollow(home,relative).is_ok() {
     for i in 0..<screens.length() { screens[i] = SimulatorScreen::{..screens[i],install_folder:home+"/"+relative} }
   }
-  screens
+  Ok(screens)
+}
+
+fn SimulatorScreens::cached_ready(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken) -> Array[SimulatorScreen] {
+  // (only the first read is waited for: other screens' changes are told here too, and `run` makes a failed read again)
+  if self.done.load() == 0 { let _ = self.refresh(w,stop,need_fresh=false) }
+  self.cached()
+}
+
+pub fn ConnectsHandle::simulator_cached(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken) -> Array[SimulatorScreen] {
+  self.simulators.cached_ready(w,stop)
 }
 
 pub fn ConnectsHandle::simulator_listing(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken) -> Array[SimulatorScreen] {
-  let screens = simulator_screens(w,stop)
-  for i in 0..<screens.length() {
-    let device = screens[i]
-    let typed = self.simulator_type(w,stop,device.type_id)
-    screens[i] = SimulatorScreen::{..device,details:Some(typed),model:if typed.name == "" { device.model } else { typed.name }}
-  }
-  screens
+  let _ = self.simulators.refresh(w,stop)
+  self.simulators.cached()
 }
 
-pub fn decode_simulator_screens(raw : String, now : Int64) -> Array[SimulatorScreen] {
-  let doc = match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => return [] }
-  let series = match base_codec::json_get(doc,"devices") { Some(Obj(items)) => items; _ => return [] }
+pub fn ConnectsHandle::simulator_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, id : String) -> Option[SimulatorScreen] {
+  match self.simulators.lookup_or_refresh(w,stop,id) {
+    Some(entry) => Some(entry.screen)
+    None => None
+  }
+}
+
+fn parse_simulator_screens(raw : String, now : Int64) -> Result[Array[SimulatorScreen],String] {
+  let doc = match base_codec::json_parse(raw) { Ok(doc) => doc; Err(e) => return Err(e) }
+  let series = match base_codec::json_get(doc,"devices") { Some(Obj(items)) => items; _ => return Err("missing devices object") }
   let screens : Array[SimulatorScreen] = []
   for pair in series {
     let runtime = simulator_runtime(pair.0)
@@ -94,7 +358,11 @@ pub fn decode_simulator_screens(raw : String, now : Int64) -> Array[SimulatorScr
       }
     }
   }
-  screens
+  Ok(screens)
+}
+
+pub fn decode_simulator_screens(raw : String, now : Int64) -> Array[SimulatorScreen] {
+  parse_simulator_screens(raw,now).unwrap_or([])
 }
 
 pub fn SimulatorScreen::shape(self : SimulatorScreen, views : ScreenViews) -> base_codec::Json {
@@ -118,11 +386,6 @@ pub fn SimulatorScreen::shape(self : SimulatorScreen, views : ScreenViews) -> ba
   }
   for field in views.people(self.id) { fields.push(field) }
   base_codec::json_obj(fields)
-}
-
-pub fn simulator_screen(w : World, stop : host_runtime::CancelToken, id : String) -> Option[SimulatorScreen] {
-  for item in simulator_screens(w,stop) { if item.id == id { return Some(item) } }
-  None
 }
 
 fn SimulatorScreen::command(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken, verb : String, args : Array[String]) -> Result[String,String] {
@@ -153,8 +416,8 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
   let parts = path.split("/")
   if parts.length() < 4 { return screen_admin_error(404,words.tr("station.screen.notFound",[])) }
   let id = simulator_screen_id(parts[2]).unwrap_or("")
-  let device = match simulator_screen(w,stop,id) {
-    Some(device) => device
+  let device = match self.simulators.lookup_or_refresh(w,stop,id) {
+    Some(entry) => entry.screen
     None => {
       if id != "" && self.simulator_debug is Some(debug) {
         let udid = id.slice(10,id.length())
@@ -172,15 +435,14 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
       if panel < typed.cases.length() {
         let art = typed.cases[panel]
         let cache_key = art.cache_stem(turn)
-        let cached = self.simulator_chrome_cache.lock().get(cache_key)
-        self.simulator_chrome_cache.unlock()
+        let cached = self.simulator_chrome_cache.with_lock(fn(cache) { cache.get(cache_key) })
         if let Some(body) = cached { return simulator_response(200,body) }
         let rendered = art.picture(stop,turn)
         if let Ok(body) = rendered {
-          let cache = self.simulator_chrome_cache.lock()
-          if cache.length() >= 64 { cache.clear() }
-          cache.set(cache_key,body)
-          self.simulator_chrome_cache.unlock()
+          self.simulator_chrome_cache.with_lock(fn(cache) {
+            if cache.length() >= 64 { cache.clear() }
+            cache.set(cache_key,body)
+          })
         }
         return simulator_debug_response(words,rendered)
       }
@@ -219,11 +481,7 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
     return self.simulator_record(w,stop,words,device,Some(tab_string(args,"panel")))
   }
   let recording = match self.simulator_debug { Some(debug) => debug.recording(device.udid); None => false }
-  let reply = simulator_actions(w,stop,device,views,words,method,verb,args,recording)
-  if method == "POST" && verb == "close" && reply.status == 200 {
-    if let Some(debug) = self.simulator_debug { debug.forget_logs(device.udid); debug.forget_recording(device.udid) }
-  }
-  reply
+  simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording)
 }
 
 fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, device : SimulatorScreen, start : Option[String]) -> host_http::Reply {
@@ -245,7 +503,7 @@ fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,S
   }
 }
 
-fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, views : ScreenViews, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool) -> host_http::Reply {
+fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool) -> host_http::Reply {
   let done = fn(result : Result[String,String]) -> host_http::Reply { simulator_debug_response(words,result) }
   match (method,verb) {
     ("GET","apps") => done(match device.apps(w,stop) {
@@ -284,7 +542,7 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
     }
     ("POST","close") => {
       let result = device.command(w,stop,"shutdown",[])
-      if result.is_ok() { let _ = views.change_view(device.id,"","end",""); views.changed() }
+      if result.is_ok() { simulators.forget(device.id) }
       done(simulator_empty(result))
     }
     ("POST","open-url") => {

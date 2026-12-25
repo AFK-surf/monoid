@@ -50,35 +50,61 @@ trap 'exit 143' TERM
 # ---- GitHub's quota (the same in ci-wait.sh) ----
 now() { date +%s; }
 utc() { jq -rn --argjson t "$1" '$t | todate'; }
-# A GraphQL query with its answer's headers: the body on stdout, the status line and headers in $tmp/head.
-ask() {
+# A `gh api` call with its answer's headers: the body on stdout, the status line and headers in $tmp/head.
+ask_api() {
   local raw
-  raw=$(gh api graphql -i "$@" 2>/dev/null | tr -d '\r')
+  raw=$(gh api "$@" -i 2>/dev/null)
+  raw=${raw//$'\r'/}
   case "$raw" in
     HTTP/*$'\n\n'*) printf '%s\n' "${raw%%$'\n\n'*}" > "$tmp/head"; printf '%s' "${raw#*$'\n\n'}" ;;
     HTTP/*) printf '%s\n' "$raw" > "$tmp/head" ;;
     *) : > "$tmp/head"; printf '%s' "$raw" ;;
   esac
 }
-header() { awk -F': *' -v k="$1" 'NR > 1 && tolower($1) == k { print $2; exit }' "$tmp/head" 2> /dev/null; }
+ask() { ask_api graphql "$@"; }
+# Parse status code and rate-limit headers from $tmp/head in one pure-bash pass (bash 3.2+ safe, no awk forks).
+parse_head() {
+  _h_code= _h_ra= _h_left= _h_reset=
+  [ -r "$tmp/head" ] || return 0
+  local _ln=0 _line _k _v _sp _ncm=0
+  shopt -q nocasematch && _ncm=1 || shopt -s nocasematch
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _ln=$((_ln + 1))
+    if [ "$_ln" -eq 1 ]; then
+      read -r _ _h_code _ <<< "$_line"
+      continue
+    fi
+    case "$_line" in *:*) ;; *) continue ;; esac
+    _k=${_line%%:*}
+    _v=${_line#*:}
+    _sp=${_v%%[![:space:]]*}
+    _v=${_v#"$_sp"}
+    _v=${_v%%:*}
+    if [ -z "$_h_ra" ] && [[ "$_k" == retry-after ]]; then _h_ra=$_v
+    elif [ -z "$_h_left" ] && [[ "$_k" == x-ratelimit-remaining ]]; then _h_left=$_v
+    elif [ -z "$_h_reset" ] && [[ "$_k" == x-ratelimit-reset ]]; then _h_reset=$_v
+    fi
+  done < "$tmp/head"
+  [ "$_ncm" -eq 1 ] || shopt -u nocasematch
+}
 # Whether an answer that did not read says a limit was reached, and if so when to ask again, on stdout: primary (an
 # error of type RATE_LIMIT, or no quota left in its headers) at the quota's reset; secondary (Retry-After, status 429 or
 # its message) after Retry-After, else a minute (what GitHub asks where it gives none). Never sooner than the interval.
-limited() {
-  local t code ra left reset rl wake
-  t=$(now)
-  code=$(awk 'NR == 1 { print $2 }' "$tmp/head" 2> /dev/null)
-  ra=$(header retry-after)
-  left=$(header x-ratelimit-remaining)
-  reset=$(header x-ratelimit-reset)
-  jq -se 'any(.[]; any(.errors[]?; .type == "RATE_LIMIT"))' <<< "$1" > /dev/null 2>&1 && rl=1 || rl=
-  [ -n "$ra$rl" ] || [ "$code" = 429 ] || [ "$left" = 0 ] || jq -se 'any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i")))' <<< "$1" > /dev/null 2>&1 ||
+# $1 is optional pre-classified body limit kind: "primary", "secondary", or "".
+limited_wake() {
+  local lkind=${1-} t ra reset rl= wake
+  parse_head
+  [ -n "$_h_ra" ] || [ "$lkind" = primary ] || [ "$_h_code" = 429 ] || [ "$_h_left" = 0 ] || [ "$lkind" = secondary ] ||
     return 1
+  [ "$lkind" != primary ] || rl=1
+  t=$(now)
+  ra=$_h_ra
+  reset=$_h_reset
   case "$ra" in *[!0-9]*) ra= ;; esac
   case "$reset" in *[!0-9]*) reset= ;; esac
   if [ -n "$ra" ]; then
     wake=$((t + ra))
-  elif [ -n "$reset" ] && [ -n "$rl" ] || [ "$left" = 0 ]; then
+  elif [ -n "$reset" ] && [ -n "$rl" ] || [ "$_h_left" = 0 ]; then
     wake=${reset:-$((t + 60))}
   else
     wake=$((t + 60))
@@ -89,19 +115,32 @@ limited() {
 }
 # Where gh's own commands said a limit was reached (their words in $tmp/rest.err: a rate limit, or 429), when to ask
 # again and which quota: GraphQL's where they named it (gh repo view, pr view and pr checks ask GraphQL), else REST's.
-# The reset is what `gh api rate_limit` (free) says of that quota (REST's only where none of it is left), else a minute.
+# For GraphQL the reset is what `gh api rate_limit` (free) says; for REST, one token can hold separate `core`
+# counters across endpoints, so probe the failed endpoint ($1) once with `gh api -i` for its own headers
+# (Retry-After, or X-RateLimit-Reset when X-RateLimit-Remaining is 0), falling back to `gh api rate_limit`, else a minute.
 rest_limited() {
-  local t core_left core_reset gq_reset kind wake=
+  local ep=${1-} t core_left core_reset gq_reset kind wake=
   grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
   t=$(now)
-  read -r core_left core_reset gq_reset <<< "$(gh api rate_limit \
-    --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)"
   if grep -qi graphql "$tmp/rest.err"; then
     kind=GraphQL
+    read -r _ _ gq_reset <<< "$(gh api rate_limit \
+      --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)" || true
     wake=${gq_reset:-}
   else
     kind=REST
-    [ "${core_left:-}" != 0 ] || wake=${core_reset:-}
+    if [ -n "$ep" ]; then
+      ask_api "$ep" > /dev/null
+      parse_head
+      if [[ "$_h_ra" =~ ^[0-9]+$ ]] || { [ "$_h_left" = 0 ] && [[ "$_h_reset" =~ ^[0-9]+$ ]]; }; then
+        wake=$(limited_wake) || wake=
+      fi
+    fi
+    if [ -z "$wake" ]; then
+      read -r core_left core_reset _ <<< "$(gh api rate_limit \
+        --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)" || true
+      [ "${core_left:-}" != 0 ] || wake=${core_reset:-}
+    fi
   fi
   case "$wake" in '' | *[!0-9]*) wake=$((t + 60)) ;; esac
   [ "$wake" -gt $((t + secs)) ] || wake=$((t + secs))
@@ -167,62 +206,95 @@ query='query($owner: String!, $name: String!, $sha: GitObjectID!) { rateLimit { 
     checkSuites(first: 30) { nodes { status conclusion workflowRun { databaseId url }
       checkRuns(first: 100, filterBy: { checkType: LATEST }) { pageInfo { hasNextPage }
         nodes { id name status conclusion detailsUrl } } } } } } } }'
-# The commit $sha's suites, its GraphQL answer whole: 0; 3 where it said a limit was reached ($tmp/wake); else 1 (the
-# run is then read by REST).
-suites() {
-  local w
-  rm -f "$tmp/rate" "$tmp/wake"
-  ask -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -f sha="$sha" > "$tmp/body"
-  jq -r '.data.rateLimit | select(. != null) | "\(.remaining) \(.resetAt | fromdate)"' "$tmp/body" > "$tmp/rate" 2>/dev/null ||
-    rm -f "$tmp/rate"
-  [ -s "$tmp/rate" ] || rm -f "$tmp/rate"
-  jq -sce 'select(length == 1) | .[0] | select((.errors // []) == [] and .data.repository.object != null)' "$tmp/body" 2>/dev/null &&
-    return 0
-  if w=$(limited "$(cat "$tmp/body" 2>/dev/null)"); then
-    echo "$w GraphQL" > "$tmp/wake"
-    return 3
-  fi
-  return 1
-}
-# A run as `gh run view --json status,conclusion,jobs` gives it (lower case, jobs with name, status, conclusion, url),
-# from its commit's suites; nothing where GraphQL cannot say it whole (3 where it said a limit was reached).
-by_graphql() {
-  local sha=${shas[$2]:-} b rc=0
-  [ -n "$sha" ] || sha=$(gh api "repos/$repo/actions/runs/$1" --jq .head_sha 2>>"$tmp/rest.err") || return 1
-  [ -n "$sha" ] || return 1
-  b=$(suites) || rc=$?
-  [ "$rc" = 0 ] || return "$rc"
-  jq -ce --argjson id "$1" '[.data.repository.object.checkSuites.nodes[] | select(.workflowRun.databaseId == $id)]
+
+# Single-pass jq evaluator: emits RATE, then either OK + precomputed fields, LIMIT, or BAD.
+jq_eval='
+  def said: (.status | type) == "string" and (.conclusion == null or (.conclusion | type) == "string")
+    and (.status != "completed" or (.conclusion // "") != "");
+  def is_whole:
+    type == "object" and said
+    and (.jobs | type) == "array" and all(.jobs[]; type == "object" and said);
+  def emit_run:
+    ([.jobs[] | select(.status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required"))]) as $bad |
+    "OK",
+    "S\t\(.status)",
+    "C\t\(.conclusion // "")",
+    (if ($bad | length) > 0 then
+      "F_IDS\t\([$bad[] | .id // empty] | @json)",
+      ($bad[] | "F_JOB\t\(.name)\t\(.url)")
+    else empty end);
+  def limit_kind:
+    if any(.[]; any(.errors[]?; .type == "RATE_LIMIT")) then "primary"
+    elif any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i"))) then "secondary"
+    else empty end;'
+
+gql_eval="$jq_eval"'
+  ((try (first(.[] | objects | .data.rateLimit | select(. != null)) | "\(.remaining) \(.resetAt | fromdate)") catch "") // "") as $rl |
+  (if $rl != null and $rl != "" then "RATE\t\($rl)" else empty end),
+  (if length == 1 then
+    ((try (.[0] | select((.errors // []) == [] and .data.repository.object != null)
+      | [.data.repository.object.checkSuites.nodes[] | select(.workflowRun.databaseId == $id)]
       | select(length == 1 and (.[0].checkRuns.pageInfo.hasNextPage | not)) | .[0]
       | {status: (.status | ascii_downcase), conclusion: ((.conclusion // "") | ascii_downcase),
          jobs: [.checkRuns.nodes[] | {id, name, url: .detailsUrl, status: (.status | ascii_downcase),
-           conclusion: ((.conclusion // "") | ascii_downcase)}]}' <<< "$b" 2>/dev/null
+           conclusion: ((.conclusion // "") | ascii_downcase)}]}
+      | select(is_whole)) catch empty) // null) as $obj |
+    if $obj != null then ($obj | emit_run)
+    else ((limit_kind // null) as $lk | if $lk != null then "LIMIT\t\($lk)" else "BAD" end)
+    end
+  else
+    ((limit_kind // null) as $lk | if $lk != null then "LIMIT\t\($lk)" else "BAD" end)
+  end)'
+
+rest_eval="$jq_eval"'
+  if length == 1 and (.[0] | is_whole) then (.[0] | emit_run) else "BAD" end'
+
+parse_run() {
+  _r_status= _r_rstatus= _r_rconc= _r_f_ids= _r_f_jobs= _r_lkind=
+  local _line _val
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    case "$_line" in
+      RATE$'\t'*)
+        _val=${_line#RATE$'\t'}
+        if [ -n "$_val" ]; then printf '%s\n' "$_val" > "$tmp/rate"; else rm -f "$tmp/rate"; fi ;;
+      OK) _r_status=OK ;;
+      BAD) _r_status=BAD ;;
+      LIMIT$'\t'*) _r_status=LIMIT; _r_lkind=${_line#LIMIT$'\t'} ;;
+      S$'\t'*) _r_rstatus=${_line#S$'\t'} ;;
+      C$'\t'*) _r_rconc=${_line#C$'\t'} ;;
+      F_IDS$'\t'*) _r_f_ids=${_line#F_IDS$'\t'} ;;
+      F_JOB$'\t'*)
+        _val=${_line#F_JOB$'\t'}
+        if [ -n "$_r_f_jobs" ]; then _r_f_jobs+=$'\n'"$_val"; else _r_f_jobs=$_val; fi ;;
+    esac
+  done < "$1"
 }
-# A run read whole: exactly one JSON object with its status, its conclusion (null or "" until it completed, said once it
-# did) and its jobs as a list of objects, each so too; else nothing, and a failed read. A GraphQL answer with errors is
-# none. Nothing else is judged: a gh that said
-# nothing, no JSON or two documents read as "a job failed" before.
-whole='def said: (.status | type) == "string" and (.conclusion == null or (.conclusion | type) == "string")
-    and (.status != "completed" or (.conclusion // "") != "");
-  select(length == 1) | .[0] | select(type == "object" and said
-    and (.jobs | type) == "array" and all(.jobs[]; type == "object" and said))'
-# 0 with the run on stdout; 3 where a limit was reached ($tmp/wake), sending no read to REST for GraphQL's; else 1.
+
+# 0 with parsed _r_* loaded; 3 where a limit was reached ($tmp/wake), sending no read to REST for GraphQL's; else 1.
 read_run() {
-  local g rc=0 w
-  rm -f "$tmp/rest.err" "$tmp/rate" "$tmp/wake" "$tmp/body" "$tmp/head"
-  g=$(by_graphql "$1" "$2") || rc=$?
-  [ "$rc" != 3 ] || return 3
-  if [ "$rc" = 0 ] && g=$(jq -sce "$whole" <<< "$g" 2>/dev/null); then
-    printf '%s\n' "$g"
-    return 0
+  local sha=${shas[$2]:-} w
+  rm -f "$tmp/rest.err" "$tmp/rate" "$tmp/wake" "$tmp/body" "$tmp/head" "$tmp/look"
+  _r_status= _r_lkind=
+  if [ -z "$sha" ]; then
+    sha=$(gh api "repos/$repo/actions/runs/$1" --jq .head_sha 2>>"$tmp/rest.err") || sha=
   fi
-  # (an answer that cannot say this run whole, a limit beside it: a limit, not REST's turn)
-  if [ -s "$tmp/body" ] && w=$(limited "$(cat "$tmp/body" 2>/dev/null)"); then
-    echo "$w GraphQL" > "$tmp/wake"
-    return 3
+  if [ -n "$sha" ]; then
+    ask -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -f sha="$sha" > "$tmp/body"
+    if jq -sr --argjson id "$1" "$gql_eval" "$tmp/body" > "$tmp/look" 2>/dev/null; then
+      parse_run "$tmp/look"
+      [ "$_r_status" != OK ] || return 0
+    fi
+    # (an answer that cannot say this run whole, a limit beside it: a limit, not REST's turn)
+    if w=$(limited_wake "$_r_lkind"); then
+      echo "$w GraphQL" > "$tmp/wake"
+      return 3
+    fi
   fi
-  gh run view "$1" -R "$repo" --json status,conclusion,jobs 2>>"$tmp/rest.err" | jq -sce "$whole" 2>/dev/null && return 0
-  if w=$(rest_limited); then
+  if gh run view "$1" -R "$repo" --json status,conclusion,jobs 2>>"$tmp/rest.err" | jq -sr "$rest_eval" > "$tmp/look" 2>/dev/null; then
+    parse_run "$tmp/look"
+    [ "$_r_status" != OK ] || return 0
+  fi
+  if w=$(rest_limited "repos/$repo/actions/runs/$1"); then
     echo "$w" > "$tmp/wake"
     return 3
   fi
@@ -231,9 +303,8 @@ read_run() {
 # What the failed jobs said of their failure (their annotations at level failure: scripts/check.sh puts the failing
 # tests there), indented under each.
 notes() {
-  local ids
-  ids=$(jq -c '[.[] | .id // empty]' <<< "$1")
-  [ "$ids" = '[]' ] && return 0
+  local ids=${1-}
+  [ -n "$ids" ] && [ "$ids" != '[]' ] || return 0
   jq -cn --argjson ids "$ids" '{variables: {ids: $ids}, query: "query($ids: [ID!]!) { nodes(ids: $ids) { ... on CheckRun { name annotations(first: 5) { nodes { annotationLevel title message } } } } }"}' |
     gh api graphql --input - 2>/dev/null |
     jq -r '.data.nodes[] | select(. != null) | .name as $name
@@ -260,7 +331,7 @@ while :; do
       continue
     fi
     rc=0
-    run=$(read_run "$id" $((k - 1))) || rc=$?
+    read_run "$id" $((k - 1)) || rc=$?
     if [ "$rc" = 3 ]; then
       # (a limit reached: no look unread; this round waits until it ends)
       read -r w kind < "$tmp/wake"
@@ -284,17 +355,14 @@ while :; do
     fi
     unread[k]=0
     read_at[k]=$SECONDS
-    failed=$(printf '%s' "$run" | jq -c '[.jobs[] | select(.status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required"))]')
-    if [ "$failed" != '[]' ]; then
-      printf 'run %s failed:\n%s\n' "$id" "$(jq -r '.[] | "\(.name)\t\(.url)"' <<< "$failed")" >&2
-      notes "$failed" >&2
+    if [ -n "$_r_f_jobs" ]; then
+      printf 'run %s failed:\n%s\n' "$id" "$_r_f_jobs" >&2
+      notes "$_r_f_ids" >&2
       exit 1
     fi
-    status=$(printf '%s' "$run" | jq -r .status)
-    if [ "$status" = completed ]; then
-      conclusion=$(printf '%s' "$run" | jq -r .conclusion)
-      if [ "$conclusion" != success ]; then
-        printf 'run %s ended: %s\n' "$id" "$conclusion" >&2
+    if [ "$_r_rstatus" = completed ]; then
+      if [ "$_r_rconc" != success ]; then
+        printf 'run %s ended: %s\n' "$id" "$_r_rconc" >&2
         exit 1
       fi
     else

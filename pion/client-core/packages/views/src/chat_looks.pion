@@ -27,13 +27,6 @@ fn cl_is_true(j : base_codec::Json, k : String) -> Bool {
   }
 }
 
-fn cl_is_false(j : base_codec::Json, k : String) -> Bool {
-  match cl_get(j, k) {
-    Some(base_codec::Json::Bool(false)) => true
-    _ => false
-  }
-}
-
 fn cl_arr(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
   match cl_get(j, k) {
     Some(base_codec::Json::Arr(xs)) => xs
@@ -83,7 +76,16 @@ fn cl_without(j : base_codec::Json, keys : Array[String]) -> base_codec::Json {
 
 // ── a link down ──
 
-/// `linkShown`: a chat's link while it is down or coming back, in words; `None` while it is up. What is not the
+/// The minutes a link of cause `update_late` has not been reached for (its `late`), in digits.
+fn link_late(link : base_codec::Json) -> String {
+  match cl_get(link, "late") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int().to_string()
+    _ => "1"
+  }
+}
+
+/// `linkShown`: a chat's link while it is down or coming back (still being opened after a miss within its grace too,
+/// unlike `looks.ts`), in words; `None` while it is up. What is not the
 /// station being out of reach is said as what it is: its update under way (`cause: "updating"`, busy), one side too
 /// old for the other (`old`, a 426), the workspace's safe mode not letting this device in (`cause: "lock"`, with the
 /// station's own words of it).
@@ -103,6 +105,11 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
   if state != Some("online") && cause == Some("updating") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updating") } else { i18n::tr(lang, "core-logic.looks.link.updating.named", [("name", name)]) }
     return Some(base_codec::json_obj([("tone", base_codec::json_str("busy")), ("text", base_codec::json_str(text))]))
+  }
+  if state != Some("online") && cause == Some("update_late") {
+    let n = link_late(link)
+    let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updateLate", [("n", n)]) } else { i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", name), ("n", n)]) }
+    return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
   }
   if (state == Some("offline") || state == Some("error")) && cause == Some("lock") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.lock") } else { i18n::tr(lang, "core-logic.looks.link.lock.named", [("name", name)]) }
@@ -154,7 +161,9 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
     }
     return Some(base_codec::json_obj(fs))
   }
-  if state == Some("reconnecting") || cl_is_true(link, "retrying") {
+  // (one being opened that missed within its grace (its miss said, not found down): coming back, quietly)
+  let missed = state == Some("connecting") && cl_str(link, "message") is Some(_) && cl_str(link, "last") != Some("offline")
+  if state == Some("reconnecting") || cl_is_true(link, "retrying") || missed {
     return Some(base_codec::json_obj([
       ("tone", base_codec::json_str("busy")),
       ("text", base_codec::json_str(said("core-logic.looks.link.reconnecting", "core-logic.looks.link.reconnecting.named"))),
@@ -261,7 +270,7 @@ pub fn station_update(
     fs.push(("canUpdate", base_codec::json_bool(manager && !offline && can_update_station(u))))
     return Some(base_codec::json_obj(fs))
   }
-  if cl_is_true(u, "newer") && can_update_station(u) {
+  if cl_is_true(u, "newer") && can_update_station(u) && !has_auto_when(u) {
     let version = match latest {
       Some(l) => Some((match cl_str(u, "channel") { Some(c) => c; None => "" }) + ":" + l)
       None => None
@@ -381,6 +390,55 @@ pub fn outbox_waits(outbox : Array[base_codec::Json], notice : Option[base_codec
   out
 }
 
+/// Whether `e` failed as its station was not up for it yet, nothing of it sent: it goes by itself as the station is
+/// reached (`flush_station_offline`), so it waits, however its page shows the link (being opened, not down).
+fn outbox_awaits_station(e : base_codec::Json, kept : OutboxKept) -> Bool {
+  match cl_str(e, "error") {
+    Some("waiting_station") | Some("station_unregistered") =>
+    cl_str(e, "state") == Some("failed") && kept_true(e, kept, "unreached") && !kept_true(e, kept, "final")
+    _ => false
+  }
+}
+
+/// Why an entry did not go, as the core keeps it (`error`), in words: its own codes said in `lang`, "" where there is
+/// nothing to say beyond that it did not go (this device's storage and its database's own text); a station's words as
+/// they are.
+pub fn outbox_why(error : String, lang : String) -> String {
+  match error {
+    "network_error" | "upload" => i18n::tr(lang, "core-misc.host.network")
+    "no_new_session" | "bad_response" => i18n::tr(lang, "station.core.invalidReply")
+    "waiting_station" | "station_unregistered" => ""
+    _ => if error.starts_with("storage: ") { "" } else { error }
+  }
+}
+
+/// The outbox with no code of this core's shown as why: what waits for its station says so (`outbox_held`), the rest
+/// says why in words (`outbox_why`). One its station gave no answer to (`unreached`) holds a code alone, never a
+/// station's words: one with no words of its own says none.
+pub fn outbox_worded(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in outbox {
+    if outbox_awaits_station(e, kept) {
+      out.push(outbox_held([e], kept, lang)[0])
+      continue
+    }
+    match cl_str(e, "error") {
+      Some(error) => {
+        let why = outbox_why(error, lang)
+        if why == error && !kept_true(e, kept, "unreached") {
+          out.push(e)
+        } else if why == error || why == "" {
+          out.push(cl_without(e, ["error"]))
+        } else {
+          out.push(cl_with(e, "error", base_codec::json_str(why)))
+        }
+      }
+      None => out.push(e)
+    }
+  }
+  out
+}
+
 /// `outboxHeld`: while the station is taken for down, what failed as it was not reached waits for it (`waits`, sending
 /// again); one whose POST never started may still be taken back (`held`).
 pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
@@ -399,8 +457,9 @@ pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : S
 }
 
 /// `offlineNote`: the line over a chat's composer while its station is taken for down: why, and that what is sent goes
-/// once it is reached.
-pub fn offline_note(link : base_codec::Json, name : String, lang : String) -> String {
+/// once it is reached. `cached=false` avoids claiming previously loaded content when no thread row is cached locally.
+/// Not back since its update, it says for how long and what to look at alone: the composer under it says the rest.
+pub fn offline_note(link : base_codec::Json, name : String, lang : String, cached : Bool = true) -> String {
   let cause = cl_str(link, "cause")
   if cause == Some("lock") {
     match cl_str(link, "message") {
@@ -408,11 +467,23 @@ pub fn offline_note(link : base_codec::Json, name : String, lang : String) -> St
       None => ()
     }
   }
-  let key = match cause {
-    Some("network") => "core-logic.looks.offline.network"
-    Some("unreached") => "core-logic.looks.offline.unreached"
-    Some("updating") => "core-logic.looks.offline.updating"
-    _ => "core-logic.looks.offline.station"
+  if cause == Some("update_late") {
+    return i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", if name == "" { "station" } else { name }), ("n", link_late(link))])
+  }
+  let key = if cached {
+    match cause {
+      Some("network") => "core-logic.looks.offline.network"
+      Some("unreached") => "core-logic.looks.offline.unreached"
+      Some("updating") => "core-logic.looks.offline.updating"
+      _ => "core-logic.looks.offline.station"
+    }
+  } else {
+    match cause {
+      Some("network") => "core-logic.looks.offline.network_uncached"
+      Some("unreached") => "core-logic.looks.offline.unreached_uncached"
+      Some("updating") => "core-logic.looks.offline.updating_uncached"
+      _ => "core-logic.looks.offline.station_uncached"
+    }
   }
   i18n::tr(lang, key, [("name", if name == "" { "station" } else { name })])
 }
@@ -469,6 +540,7 @@ fn move_sessions(item : base_codec::Json) -> Array[String] {
 /// for a stage not known.
 fn moving_stage_words(stage : String, held : Bool, lang : String) -> Option[String] {
   let key = match stage {
+    "queued" => "core-logic.looks.moving.stage.queued"
     "begin" => "core-logic.looks.moving.stage.begin"
     "gather" | "lacking" | "put" => if held { "core-logic.looks.moving.stage.syncHeld" } else { "core-logic.looks.moving.stage.sync" }
     "place" => "core-logic.looks.moving.stage.place"
@@ -528,6 +600,7 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
       let given = match cl_str(c, "toName") { Some(s) => s; None => "" }
       let to = move_target_name(id, given, named)
       let held = cl_is_true(c, "held")
+      let paused = !held && !offline && !checking && cl_is_true(c, "paused")
       let staged = match cl_str(c, "stage") { Some(st) => moving_stage_words(st, held, lang); None => None }
       let stopping = !offline && !checking && cl_is_true(c, "stopping")
       let detail = if offline {
@@ -536,6 +609,8 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
         Some(i18n::tr(lang, "core-logic.looks.moving.checking"))
       } else if stopping {
         Some(i18n::tr(lang, "core-logic.looks.moving.stopping"))
+      } else if paused {
+        Some(i18n::tr(lang, "core-logic.looks.moving.paused"))
       } else {
         staged
       }
@@ -549,6 +624,11 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
         ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving", [("station", to)]))),
         ("held", base_codec::json_bool(held)),
       ]
+      if paused && !stopping { fs.push(("paused", base_codec::json_bool(true))) }
+      if stopping { fs.push(("stopping", base_codec::json_bool(true))) }
+      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") && cl_str(c, "stage") != Some("queued") {
+        fs.push(("canPause", base_codec::json_bool(true)))
+      }
       match detail {
         Some(d) => fs.push(("detail", base_codec::json_str(d)))
         None => ()

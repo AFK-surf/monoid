@@ -1,11 +1,11 @@
 import "collections"
 
-// The pointer's shape over the pages with a mouse (mbui's Ctx::show_cursor): the hand over what takes presses (a
-// message's link, a chat's row, the library's buttons), the I-beam over a message's words, none said by a page itself
-// (detlint cursor-hand).
+// The pointer's shape over the pages with a mouse (Invar's Ctx::show_cursor; invar 15c627e5: hands defaults false):
+// the hand over a message's link, the arrow over a chat's row and the library's buttons, the I-beam over a message's
+// selectable words, none said by a page itself (detlint cursor-hand).
 
 ///|
-test "cursor: a message's link is a hand, its words round it the I-beam, a chat's row a hand" {
+test "cursor: a message's link is a hand, its words round it the I-beam, a chat's row the arrow" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   let link = "example.com/bench/list"
@@ -25,15 +25,15 @@ test "cursor: a message's link is a hand, its words round it the I-beam, a chat'
   if !(t.cursor() == .IBeam) { panic("assert_eq failed at cursor_wbtest.mbt:25") }
   let (x, y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
   t.move_to(x, y)
-  if !(t.cursor() == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:28") }
+  if !(t.cursor() == .Arrow) { panic("assert_eq failed at cursor_wbtest.mbt:28") }
 }
 
 ///|
-test "cursor: the library's icon button in a chat's bar is a hand" {
+test "cursor: the library's icon button in a chat's bar is the arrow" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   let more = t.get(.Button, label="对话信息")
   let (x, y, w, h) = more.rect
   t.move_to(x + w / 2.0, y + h / 2.0)
-  if !(t.cursor() == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:38") }
+  if !(t.cursor() == .Arrow) { panic("assert_eq failed at cursor_wbtest.mbt:38") }
 }

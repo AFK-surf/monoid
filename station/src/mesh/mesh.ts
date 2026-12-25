@@ -13,16 +13,18 @@ import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream 
 import { stationFeature } from "../features.ts";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
-import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
+import { AdminApi, ControlPlane, DarkWake, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
 import { readerBinary } from "../read/mb-reader.ts";
 import { DeviceTools, accessOf } from "../device/tools.ts";
 import { TOOLS_ALPN, adminSessions, presenceTools, serveTools } from "./tools.ts";
+import { orgAccountsRpcHandler } from "../accounts/org-rpc.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "./peer.ts";
 import { DeviceRefused, PEER_HTTP_ALPN, PeerHttp, rigAllowed, serveHttp } from "./peer-http.ts";
 import { followLock } from "./lock-sync.ts";
 import { followPersons } from "./person-sync.ts";
 import { tellLocks } from "./lock-events.ts";
 import { followMarks, stationMarksOf, tellMarks } from "./station-marks.ts";
+import { followRecords, tellRecords, wsRecordsOf } from "./ws-records.ts";
 import { followWays, tellWays, waysOf } from "./ways.ts";
 import { personChainsOf } from "./serve.ts";
 import { deviceBuildsOf } from "./device-builds.ts";
@@ -35,7 +37,7 @@ import { ALPN, type Members, answerGiven, handledGiven, sawBuild, seenDevicesOf,
 import { FRONT_ROUTES, Served } from "./served.ts";
 import { BUILD_HEADER } from "../api/oldest.ts";
 import { accept } from "./accept.ts";
-import { backupTimingOf, congestionOf } from "./settings.ts";
+import { backupTimingOf, congestionOf, dhtOf } from "./settings.ts";
 import { bindStation, type Endpoint } from "./native.ts";
 import { lanAddrs, tailnetAddrs } from "./lan.ts";
 import { Superseded } from "./superseded.ts";
@@ -55,6 +57,7 @@ export const MeshLive = Layer.effectDiscard(
     const native = yield* MeshNative;
     const admin = yield* AdminApi;
     const up = yield* Up;
+    const darkWake = yield* DarkWake;
     // What it shares with the agents' side (services.ts MeshSide), filled by the one that has it.
     const side = yield* MeshSide;
     const own = yield* Own;
@@ -81,6 +84,8 @@ export const MeshLive = Layer.effectDiscard(
       deviceBuildsOf(cloud.state, store);
       // (and the members' devices seen, read before the first hello, not as it comes)
       seenDevicesOf(cloud.state);
+      // (whose emails are kept for good, before a hello lets go of a device not seen for a month)
+      admin?.accountEmails?.takeSeen();
       // The order is the one the endpoint prefers: a station asking for web requests offers the station transport's
       // protocol after it (to tell a station from before it), and is to be answered in the first (peer-http.ts).
       const bound = wantedRelays(cloud.state);
@@ -95,7 +100,7 @@ export const MeshLive = Layer.effectDiscard(
       yield* Effect.acquireRelease(Effect.sync(() => tokens.hear((t) => handOn(rescue.hand(t.token)))), (off) => Effect.sync(off));
       // (whether this machine's rescue said a new id, `<data>/rescue/node_id`)
       yield* Effect.acquireRelease(Effect.sync(() => wall.every(RESCUE_ID_LOOK_MS, () => handOn(rescue.look()))), (off) => Effect.sync(off)); // timer: a sample of this machine
-      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()), ...backupTimingOf(config.raw(), stationFeature("stationBackupSlowTiming", config.raw(), app) && process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING !== "1"), ...(relayToken ? { relayToken } : {}) }));
+      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: dhtOf(config.raw(), cloud.state.state, process.env.STILLFAIL_NO_DHT === "1"), congestion: congestionOf(config.raw()), ...backupTimingOf(config.raw(), stationFeature("stationBackupSlowTiming", config.raw(), app) && process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING !== "1"), ...(relayToken ? { relayToken } : {}) }));
       const acquire = Effect.acquireRelease(
         bind,
         // iroh closes gracefully, waiting on every connection (the keepers' too): up to ~12 s. A station stopping or
@@ -149,7 +154,7 @@ export const MeshLive = Layer.effectDiscard(
       const irohCall = peerCall(endpoint, cloud.state, undefined, { reaches: (target, workspace) => side.outside?.reaches(target, workspace) === true }, undefined, {},
         (target, workspace) => meshDirectory?.scopeFor(target, workspace));
       const hub = yield* followHub(plane, () => config.raw(), {
-        station: endpoint.id(), data, iroh: irohCall, peers, side,
+        darkWake, station: endpoint.id(), data, iroh: irohCall, peers, side,
         admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential, sleep: onHubSleep ? { store, onSleep: onHubSleep } : undefined,
         dial: hubDialFor(native),
         answerDirectory: (peer, workspace, request) => meshDirectory === undefined
@@ -237,6 +242,16 @@ export const MeshLive = Layer.effectDiscard(
         Effect.sync(() => tellMarks(stationMarksOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
         (stop) => Effect.sync(stop),
       );
+      // The workspaces' records (mesh/ws-records.ts): each full station keeps them all, brought level row by row with
+      // the others (through the hub where it serves `records`: hub-sync.ts), and their changes told to the devices.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => followRecords(wsRecordsOf(cloud.state), cloud.state, call, undefined, (ws) => hub()?.carriesRecords(ws) ?? false, watchHub)),
+        (stop) => Effect.sync(stop),
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => tellRecords(wsRecordsOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
+        (stop) => Effect.sync(stop),
+      );
       // Offline rescue trust snapshot (<data>/rescue/trust.json + .bak), debounced on cloud/ways/lock changes.
       yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -273,10 +288,17 @@ export const MeshLive = Layer.effectDiscard(
           await traces.close();
         }),
       );
-      if (traces.enabled) traces.exportTo((spans) => Effect.runPromise(plane.traces(spans)));
+      if (traces.enabled) traces.exportTo((spans, signal) => Effect.runPromise(plane.traces(spans, signal)));
       // The station's log, waiting since it started (ops/log-export.ts).
-      stationLog.sendWith((body) => Effect.runPromise(plane.logs(body)), plane);
-      const members: Members = { ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
+      stationLog.sendWith((body, signal) => Effect.runPromise(plane.logs(body, signal)), plane);
+      const powerListeners = new Set<(paused: boolean) => void>();
+      yield* Effect.forkScoped(SubscriptionRef.changes(darkWake).pipe(
+        Stream.runForEach((paused) => Effect.sync(() => { for (const cb of [...powerListeners]) cb(paused); })),
+      ));
+      const members: Members = {
+        darkWake: () => SubscriptionRef.getUnsafe(darkWake),
+        onDarkWake: (cb) => { powerListeners.add(cb); return () => { powerListeners.delete(cb); }; },
+        ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
       // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.
       const route = endpoint.route?.bind(endpoint);
@@ -348,6 +370,9 @@ export const MeshLive = Layer.effectDiscard(
       // The same tools for requests Comma pushes on the presence socket.
       cloud.state.toolCalls = presenceTools(gateways);
       yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.state.toolCalls = null)));
+      // Allowlisted organization RPCs for agent-station account and subscription management.
+      cloud.state.orgRpcCalls = orgAccountsRpcHandler(() => admin, cloud.state);
+      yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.state.orgRpcCalls = null)));
       // A member's device connecting again: its connections left by a process that died are found and closed.
       const superseded = new Superseded();
       // Connections trading only packets that carry nothing, thousands a second: said, and closed (storms.ts).
@@ -396,6 +421,8 @@ export const MeshLive = Layer.effectDiscard(
           : conn.alpn().equals(ENROLLMENT_ALPN) ? enrollment.serve(conn)
           : conn.alpn().equals(TOOLS_ALPN) ? serveTools(gateways, conn)
           : serve(members, conn),
+        // (a member's device, as serve.ts's own lines name it; every other protocol's is a station's or a program's)
+        other: (conn) => (conn.alpn().equals(ALPN) ? "device" : "peer"),
         closing: STOPPING,
       });
       // (an endpoint that gives no more connections while the station runs, its driver ended, serves nothing again:
@@ -404,6 +431,8 @@ export const MeshLive = Layer.effectDiscard(
       return yield* Effect.fail(new Error("mesh endpoint accept ended"));
     });
     yield* Effect.forkScoped(keptRunning(run));
+    // (LIFO: end active screen views with "stopping" while the mesh transport is open and before screen sources tear down)
+    yield* Effect.addFinalizer(() => Effect.sync(() => screens?.close()));
     // (LIFO: closes the bus before keptRunning is interrupted so shutdown never leaves peers detached waiting MESH_WAIT_MS)
     yield* Effect.addFinalizer(() => Effect.sync(() => peers.close()));
     // Run once on station shutdown, while the last transport is still attached.

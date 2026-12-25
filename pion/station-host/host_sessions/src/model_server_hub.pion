@@ -288,15 +288,16 @@ struct ModelServersHandle {
 let ACTIVE_MODEL_SERVERS : Mutex[Array[Option[ModelServersHandle]]] = Mutex::new([None])
 
 fn register_active_model_servers(h : Option[ModelServersHandle]) -> Unit {
-  let g = ACTIVE_MODEL_SERVERS.lock()
-  g[0] = h
-  ACTIVE_MODEL_SERVERS.unlock()
+  ACTIVE_MODEL_SERVERS.with_lock(fn(g) {
+    g[0] = h
+  })
 }
 
 fn active_model_servers() -> Option[ModelServersHandle] {
-  let g = ACTIVE_MODEL_SERVERS.lock()
-  let h = g[0]
-  ACTIVE_MODEL_SERVERS.unlock()
+  let h = ACTIVE_MODEL_SERVERS.with_lock(fn(g) {
+    let h = g[0]
+    h
+  })
   h
 }
 
@@ -328,10 +329,10 @@ fn ms_refresh_snapshot(ms : ModelServers, snap_lock : Mutex[ModelServersSnapBook
       external: e.external,
     }))
   }
-  let book = snap_lock.lock()
-  book.by_id.clear()
-  for kv in next { book.by_id.set(kv.0, kv.1) }
-  snap_lock.unlock()
+  snap_lock.with_lock(fn(book) {
+    book.by_id.clear()
+    for kv in next { book.by_id.set(kv.0, kv.1) }
+  })
 }
 
 /// Synchronously loads persisted `at` ports from `<data>/run/model-servers.json` into the initial snapshot
@@ -339,20 +340,20 @@ fn ms_refresh_snapshot(ms : ModelServers, snap_lock : Mutex[ModelServersSnapBook
 fn ms_seed_initial_at_ports(data : String, snap_lock : Mutex[ModelServersSnapBook]) -> Unit {
   let (_, given) = read_model_server_ports(data)
   if given.length() == 0 { return }
-  let book = snap_lock.lock()
-  for id in given.keys() {
-    let port = given[id]
-    book.by_id.set(id, ServerSnap::{
-      state: "cold",
-      error_key: "",
-      error_args: [],
-      running: None,
-      address: Some(server_address(port)),
-      offered: false,
-      external: false,
-    })
-  }
-  snap_lock.unlock()
+  snap_lock.with_lock(fn(book) {
+    for id in given.keys() {
+      let port = given[id]
+      book.by_id.set(id, ServerSnap::{
+        state: "cold",
+        error_key: "",
+        error_args: [],
+        running: None,
+        address: Some(server_address(port)),
+        offered: false,
+        external: false,
+      })
+    }
+  })
 }
 
 /// Starts the dedicated `ModelServers` actor thread on `s` using `host_runtime::Reactor` (zero polling).
@@ -413,7 +414,7 @@ fn ModelServerTakeUpGate::abort_all(self : ModelServerTakeUpGate) -> Unit {
   for q in self.pending {
     match q {
       ModelServerCmd::EnsureAsync(id, _, _, sbox) => {
-        if sbox.send(Request::ModelServerEvent(ModelServerEvent::Ready(id, Err("model server manager stopped")))) { wake() }
+        if sbox.try_send(Request::ModelServerEvent(ModelServerEvent::Ready(id, Err("model server manager stopped")))) { wake() }
       }
       ModelServerCmd::UseBegin(_, _, _, ch) => {
         let _ = ch.send(Err("model server manager stopped"))
@@ -440,22 +441,28 @@ fn start_model_servers_actor(
   let stop = host_runtime::CancelToken::new()
   let handle = ModelServersHandle::{ box: box, snap: snap, stop: stop }
   let next_start_tok = AtomicInt::new(1)
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_servers", fn() -> Unit {
     let recipes = default_model_server_recipes(w, stop)
     let wire_exit = fn(recipe_id : String, proc : ServerProcess) -> Unit {
-      let gen = proc.gen
-      (proc.on_exit)(fn() -> Unit {
-        let _ = box.send(ModelServerCmd::ProcessExited(recipe_id, gen, (proc.errors)()))
-      })
+      match proc.sup {
+        Some(sup) => sup.tell_exit(box, recipe_id)
+        None => {
+          let gen = proc.gen
+          (proc.on_exit)(fn() -> Unit {
+            let _ = box.send(ModelServerCmd::ProcessExited(recipe_id, gen, (proc.errors)()))
+          })
+        }
+      }
     }
     let ms = ModelServers::new(ModelServersDeps::{
       data: data,
       now_ms: fn() -> Int64 { clock_monotonic_us() / 1000L },
       recipes: recipes,
       users: fn(id : String) -> Int {
-        let b = snap.lock()
-        let n = b.user_counts.get(id).unwrap_or(0)
-        snap.unlock()
+        let n = snap.with_lock(fn(b) {
+          let n = b.user_counts.get(id).unwrap_or(0)
+          n
+        })
         n
       },
       query_users: Some(fn(id : String, req_id : Int64) -> Unit {
@@ -479,21 +486,24 @@ fn start_model_servers_actor(
         let env = prepared.env.to_imm()
         // (the manager's own deadline for this start, past which it no longer waits for it: no runner started again as
         // before after it)
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_server_start", fn() -> Unit {
           let res = run_prepared_model_server_runner(w, data, stop, assets, dir, id, prog, args, env, fn() -> Bool { model_server_start_wanted(deadline, clock_monotonic_us() / 1000L) })
           let _ = box.send(ModelServerCmd::StartRunnerReady(rid, tok, res))
-        })
+        }) })
         StartOutcome::Pending(tok)
       },
       end_proc: Some(fn(id : String, proc : ServerProcess) -> EndOutcome {
         let gen = proc.gen
-        let end_fn = proc.end
-        let run_end = fn() -> Unit {
-          let res = end_fn()
-          let _ = box.send(ModelServerCmd::EndFinished(id, gen, res))
+        match proc.sup {
+          Some(sup) => {
+            spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_server_end", fn() -> Unit {
+              let res = sup.end(Some(w))
+              let _ = box.send(ModelServerCmd::EndFinished(id, gen, res))
+            }) })
+            EndOutcome::Pending
+          }
+          None => match (proc.end)() { Ok(_) => EndOutcome::Done; Err(e) => EndOutcome::Failed(e) }
         }
-        spawn(s, run_end)
-        EndOutcome::Pending
       }),
       found: fn(recipe : ModelServerRecipe) -> Array[FoundModelServer] {
         let list = found_model_servers(w, s, stop, data, recipe)
@@ -562,7 +572,7 @@ fn start_model_servers_actor(
           Some(ModelServerCmd::TakeUp) => {
             if !gate.in_flight {
               gate.in_flight = true
-              spawn(s, fn() -> Unit {
+              spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_servers_scan", fn() -> Unit {
                 let bg_recipes = default_model_server_recipes(w, stop)
                 let rows : Array[(String, Bool, ImmArray[(ModelRunnerInfo, Int)])] = []
                 for r in bg_recipes {
@@ -571,7 +581,7 @@ fn start_model_servers_actor(
                   rows.push((r.id, runs, scanned))
                 }
                 let _ = box.send(ModelServerCmd::TakeUpReady(rows.to_imm()))
-              })
+              }) })
             }
           }
           Some(ModelServerCmd::TakeUpReady(rows)) => {
@@ -672,7 +682,7 @@ fn start_model_servers_actor(
     ms.close()
     ms_refresh_snapshot(ms, snap)
     box.release(w)
-  })
+  }) })
   Ok(handle)
 }
 
@@ -694,26 +704,29 @@ fn abort_model_server_box(gate : ModelServerTakeUpGate, box : host_runtime::Mail
 }
 
 fn ModelServersHandle::running(self : ModelServersHandle, id : String) -> Option[String] {
-  let b = self.snap.lock()
-  let res = match b.by_id.get(id) { Some(sn) => sn.running; None => None }
-  self.snap.unlock()
+  let res = self.snap.with_lock(fn(b) {
+    let res = match b.by_id.get(id) { Some(sn) => sn.running; None => None }
+    res
+  })
   res
 }
 
 fn ModelServersHandle::address(self : ModelServersHandle, id : String) -> Option[String] {
-  let b = self.snap.lock()
-  let res = match b.by_id.get(id) { Some(sn) => sn.address; None => None }
-  self.snap.unlock()
+  let res = self.snap.with_lock(fn(b) {
+    let res = match b.by_id.get(id) { Some(sn) => sn.address; None => None }
+    res
+  })
   res
 }
 
 fn ModelServersHandle::view_json(self : ModelServersHandle, id : String, lang : String) -> base_codec::Json {
-  let b = self.snap.lock()
-  let res = match b.by_id.get(id) {
-    Some(sn) => ms_snap_view_json(sn, lang)
-    None => base_codec::json_obj([("state", base_codec::json_str("cold"))])
-  }
-  self.snap.unlock()
+  let res = self.snap.with_lock(fn(b) {
+    let res = match b.by_id.get(id) {
+      Some(sn) => ms_snap_view_json(sn, lang)
+      None => base_codec::json_obj([("state", base_codec::json_str("cold"))])
+    }
+    res
+  })
   res
 }
 
@@ -727,10 +740,10 @@ fn ModelServersHandle::settled(self : ModelServersHandle) -> Unit {
 
 fn ModelServersHandle::sync_users(self : ModelServersHandle, counts : Array[(String, Int)]) -> Unit {
   {
-    let b = self.snap.lock()
-    b.user_counts.clear()
-    for kv in counts { b.user_counts.set(kv.0, kv.1) }
-    self.snap.unlock()
+    self.snap.with_lock(fn(b) {
+      b.user_counts.clear()
+      for kv in counts { b.user_counts.set(kv.0, kv.1) }
+    })
   }
   let _ = self.box.send(ModelServerCmd::UsersChanged)
 }
@@ -761,5 +774,6 @@ fn ModelServersHandle::use_blocking[A](self : ModelServersHandle, id : String, l
 
 fn ModelServersHandle::close(self : ModelServersHandle) -> Unit {
   host_runtime::cancel(self.stop)
-  let _ = self.box.send(ModelServerCmd::Close)
+  // Cancellation wakes the reactor even when the command queue is full.
+  let _ = self.box.try_send(ModelServerCmd::Close)
 }

@@ -1,0 +1,95 @@
+import "base_codec"
+import "host_plugins"
+import "host_upkeep"
+import "sql_db"
+import "station_rules_bridge"
+
+// Only immutable text crosses to the connect pool. Capture the same accounts,
+// health and station configuration the actor uses for a live policy evaluation.
+pub struct HandoffLocal {
+  pub input : String
+  pub account : String
+}
+
+fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String, home : String, row : Map[String,base_codec::Json], now : Int64, policy : String, refused~ : Array[RefusedAccount] = [], model~ : String = "") -> HandoffLocal {
+  if policy == "" { return HandoffLocal::{ input:"",account:"" } }
+  let cfg = base_codec::json_obj(read_config_fields_local(owner.data))
+  let (held,_,pending) = backlog_by_account(db,owner)
+  let scheduling = with_key(host_upkeep::station_scheduling_of(cfg),"activeSessions",base_codec::json_int(owner.active.length() + pending))
+  let station = with_key(sched_here_row(here,cfg),"scheduling",scheduling)
+  let usable : Array[UsableAccount] = []
+  let snap = ProfileStatusSnapshot::load(db)
+  for a in usable_accounts(db,owner,cfg,optional(home),ws,held,now) {
+    // (one the chat was refused by is as one out of use: a rule spills over on it rather than keep the chat here)
+    let out = refused_here(refused,snap,ws,here,a.entry,a.prof,a.runtime,optional(model))
+    usable.push(if out { UsableAccount::{ ..a, circuit: AccountCircuit::{ word: "open", spent: true } } } else { a })
+  }
+  let input = sched_world_input([station],cfg,here,ws,optional(home),usable=Some(usable))
+  HandoffLocal::{ input:base_codec::json_stringify(input), account:text_column(row,"profile") }
+}
+
+fn handoff_request(key : String, here : String, reason : String, runtime : String, model : String, account : String, connect : String, surface : String, channel : String, ts : String, speed~ : String = "") -> base_codec::Json {
+  let session = base_codec::json_obj([
+    ("key",base_codec::json_str(key)),("surface",base_codec::json_str(surface)),
+    ("connect",base_codec::json_str(connect)),("channel",base_codec::json_str(channel)),("threadTs",base_codec::json_str(ts)),
+  ])
+  let fields = [
+    ("kind",base_codec::json_str("session_handoff")),("event",base_codec::json_str(reason)),
+    ("key",base_codec::json_str(key)),("stationId",base_codec::json_str(here)),
+    ("source",base_codec::json_str(if handoff_is_native_surface(surface) { "chat" } else { "connect" })),
+    ("connectId",base_codec::json_str(connect)),("channel",base_codec::json_str(channel)),
+    ("runtime",base_codec::json_str(runtime)),("model",base_codec::json_str(model)),("session",session),
+  ]
+  let sp = speed.trim()
+  let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
+  if route_speed != "" { fields.push(("speed",base_codec::json_str(route_speed))) }
+  if account != "" { fields.push(("currentAccountId",base_codec::json_str(account))) }
+  base_codec::json_obj(fields)
+}
+
+// For rate_limit and auth, StayHere and QueueHere leave recovery to the actor.
+// A subscription-only attempt can still fall back to a local metered account.
+// Otherwise the failed turn ends. Neither choice replays it through cap_queue.
+pub enum HandoffChoice {
+  Transfer(String)
+  StayHere(String)
+  QueueHere(String)
+  Declined(String)
+}
+
+fn HandoffChoice::description(self : HandoffChoice, here : String) -> String {
+  match self {
+    StayHere(_) => "stay on " + here
+    QueueHere(_) => "queue on " + here
+    Declined(e) => e
+    Transfer(id) => "handoff to " + id
+  }
+}
+
+// A refusal changes the world's capacity/circuit view and also removes the
+// station from the possible destinations, even if a plugin ignores that view.
+fn handoff_choose(policy : base_codec::Json, local : HandoffLocal, peers : Array[(String,base_codec::Json)], request : base_codec::Json, excluded : Array[String], now : Int64, plugins : Option[host_plugins::SchedPlugins]) -> HandoffChoice {
+  let here = field(request,"stationId")
+  let input = match base_codec::json_parse(local.input) {
+    Ok(j) => j
+    Err(_) => base_codec::json_obj([("stations",base_codec::json_arr([sched_here_row(here,base_codec::json_null())])),("fullAccountStations",strs_json([here])),("allowLegacyFallback",base_codec::json_bool(true))])
+  }
+  let rows = values(prop(input,"stations"))
+  for pair in peers { rows.push(connect_row(pair.0,pair.1,here,0)) }
+  let world = sched_projected(with_key(input,"stations",base_codec::json_arr(rows)),runtime=field(request,"runtime"))
+  let out = sched_decide_with_plugins(plugins,true,[
+    ("policy",station_rules_bridge::base_to_form(policy)),("world",station_rules_bridge::base_to_form(world)),
+    ("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(now))),
+  ],with_key(request,"excludedTargets",strs_json(excluded)))
+  let d = prop(out,"decision")
+  match field(d,"action") {
+    "stay" => StayHere(field(prop(d,"selected"),"accountId"))
+    "queue" => QueueHere(field(prop(d,"selected"),"accountId"))
+    "handoff" => {
+      let id = field(prop(d,"selected"),"targetId")
+      for peer in peers { if id != "" && id == peer.0 && id != here && !excluded.contains(id) { return Transfer(id) } }
+      Declined("scheduler selected an ineligible station")
+    }
+    _ => Declined(optional(field(d,"why")).unwrap_or(optional(field(out,"error")).unwrap_or("no eligible station")))
+  }
+}

@@ -4,17 +4,20 @@ import type { Stream } from "../mesh/endpoint.ts";
 import type { ScreenInput } from "../screens/source.ts";
 
 export const POOL_BROWSER_UPGRADE = "monoid-pool-browser";
+export const POOL_BROWSER_CAPS_HEADER = "x-monoid-pool-browser-caps";
 export const POOL_BROWSER_FRAME_MOST = 480 * 1024;
 const IN_MOST = 128 * 1024;
 const PASTE_MOST = 64 * 1024;
+export const POOL_BROWSER_CLIPBOARD_MOST = PASTE_MOST;
 
 export const PoolBrowserKind = {
-  config: 1, frame: 2, state: 3, cursor: 4, ended: 5, tabs: 6,
+  config: 1, frame: 2, state: 3, cursor: 4, ended: 5, tabs: 6, clipboard: 7,
   input: 16, ack: 17, paste: 18, nav: 19, resize: 20, tab: 21,
 } as const;
 
 export type PoolBrowserEnd = "done" | "cancelled" | "replaced" | "tab_closed" | "not_pool" | "error";
 export type PoolBrowserFit = { width: number; height: number; scale: number };
+export type PoolBrowserViewOptions = { h264?: boolean };
 export type PoolBrowserTab = { id: string; host: string; title: string; primary: boolean };
 export type PoolBrowserTabs = { active: string; tabs: PoolBrowserTab[] };
 export type PoolBrowserNav = "back" | "forward" | "reload";
@@ -32,12 +35,17 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function poolBrowserFrame(kind: number, payload: Buffer): Buffer {
-  if (payload.length > POOL_BROWSER_FRAME_MOST) throw new Error("pool browser frame too large");
+  const most = kind === PoolBrowserKind.clipboard ? POOL_BROWSER_CLIPBOARD_MOST : POOL_BROWSER_FRAME_MOST;
+  if (payload.length > most) throw new Error("pool browser frame too large");
   return frame(kind, payload);
 }
 
 export function poolBrowserRead(read: Stream["read"], head: Buffer): FrameIn {
-  return new FrameIn({ read }, head, (kind) => kind === PoolBrowserKind.paste ? PASTE_MOST : kind === PoolBrowserKind.ack ? 0 : IN_MOST);
+  return new FrameIn(
+    { read },
+    head,
+    (kind) => kind === PoolBrowserKind.paste || kind === PoolBrowserKind.clipboard ? PASTE_MOST : kind === PoolBrowserKind.ack ? 0 : IN_MOST,
+  );
 }
 
 export function poolBrowserAction(kind: number, payload: Buffer): PoolBrowserAction | null {
@@ -76,4 +84,10 @@ export function poolBrowserAction(kind: number, payload: Buffer): PoolBrowserAct
 
 export function poolBrowserUpgrade(connection: string | undefined, upgrade: string | undefined): boolean {
   return upgrade?.toLowerCase() === POOL_BROWSER_UPGRADE && connection?.split(",").some((v) => v.trim().toLowerCase() === "upgrade") === true;
+}
+
+export function poolBrowserHasCap(header: string | string[] | undefined, cap: string): boolean {
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  const want = cap.toLowerCase();
+  return raw?.split(",").some((v) => v.trim().toLowerCase() === want) === true;
 }

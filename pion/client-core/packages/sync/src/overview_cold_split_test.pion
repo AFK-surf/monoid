@@ -1,0 +1,596 @@
+// Cold-start / reconnect split overview proof and profile slot cache (`overview_profiles.pion`,
+// `overview_text_slices.pion`, `overview_write_fast.pion`), on real SQLite (`sqlite_shell`):
+// - Scenario A: cold start + `overview-patch` (2/40 profiles changed) -> 0 station writes, 0 deletes, 2 updates, 0 PUTs
+// - Scenario B: cold start + whole SSE `overview` (B1 0-diff, B2 2/40 profiles + 1 reading, B3 1 non-profile/non-reading field)
+// - Scenario C: `GET /overview` with `overview_tag` (C1 pure profiles + clearing prior held readings, C2 profiles + reading fail-closed)
+// - 6-item fail-closed adversarial matrix (inline made, pid mismatch, non-contiguous ord, non-canonical JSON, rollback + raw SQL, length change)
+// - Realistic `--release` benchmark (40 x ~350B profiles + ~12KB overview, 2/40 and 4/40 changed): station writes, slot writes, WAL dirty bytes.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn ocs_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview cold split: " + msg)
+  }
+}
+
+/// Realistic ~350B profile JSON for benchmarks and cold-start tests.
+fn ocs_profile(i : Int, used : Int, state : String) -> base_codec::Json {
+  let n = i.to_string()
+  let checked = (1797225000000L + used.to_int64()).to_string()
+  let text =
+  "{\"id\":\"p-" + n + "\",\"name\":\"Claude " + n + "\",\"email\":\"lin" + n + "@example.com\",\"runtime\":\"claude\"," +
+  "\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]," +
+  "\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/home/lin/.profiles/c-" + n + "\",\"homeExists\":true,\"env\":[]," +
+  "\"usedBy\":[],\"loginCommand\":\"claude\",\"check\":{\"state\":\"" + state + "\",\"detail\":\"ok\",\"checkedAt\":" + checked + "}," +
+  "\"quota\":{\"state\":\"ok\",\"checkedAt\":" + checked + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":" + used.to_string() + "}]}}"
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("overview cold split: invalid profile JSON")
+  }
+}
+
+fn ocs_profiles(n : Int) -> Array[base_codec::Json] {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    ps.push(ocs_profile(i, i % 90, "ok"))
+  }
+  ps
+}
+
+/// ~12KB overview fields alongside `profiles` and readings.
+fn ocs_fields(ps : Array[base_codec::Json], name : String, cpu : Int, note_count : Int) -> Array[(String, base_codec::Json)] {
+  let fields : Array[(String, base_codec::Json)] = []
+  fields.push(("name", base_codec::json_str(name)))
+  for f in sab_fields(ps) {
+    if f.0 != "processes" {
+      fields.push(f)
+    }
+  }
+  for r in or_readings(cpu, 500, 1, []) {
+    fields.push(r)
+  }
+  let ns : Array[base_codec::Json] = []
+  for i in 0..<note_count {
+    ns.push(base_codec::json_str("note-" + i.to_string() + ": realistic station metadata payload for overview size calibration"))
+  }
+  fields.push(("notes", base_codec::json_arr(ns)))
+  fields
+}
+
+fn ocs_reopen(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, db_name : String, old : ClientCore) -> ClientCore {
+  let _ = pcb_ok(old.db.flush_soon())
+  old.db.close()
+  or_core(rt, sh, db_name)
+}
+
+fn ocs_station_writes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pcs_asked(sh, from, sh.ran.length(), "INSERT INTO station (address, kind, json, confirmed, made)")
+}
+
+fn ocs_profile_updates(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pcs_asked(sh, from, sh.ran.length(), "UPDATE station_profile ")
+}
+
+fn ocs_profile_deletes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pcs_asked(sh, from, sh.ran.length(), "DELETE FROM station_profile ")
+}
+
+fn ocs_profile_puts(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pcs_asked(sh, from, sh.ran.length(), store::sql_station_profile_put())
+}
+
+fn ocs_overview_json(db : sql::Sql) -> String {
+  match store::get_station_overview_json(db, OR_ST) {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => panic("overview cold split: missing overview json")
+  }
+}
+
+fn ocs_profiles_patch(items : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(items))]))]))
+}
+
+fn ocs_slot_profile(i : Int, used : Int, state : String) -> base_codec::Json {
+  let p = ocs_profile(i, used, state)
+  let c = present::cj_with(present::cj_at(p, "check"), "detail", base_codec::json_str("slot-" + used.to_string()))
+  present::cj_with(p, "check", c)
+}
+
+test "overview cold split: Scenario A cold start + overview-patch updates only 2/40 slots with 0 station writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "ocs-scen-a"
+  let warm = or_core(rt, sh, name)
+  let ps = ocs_profiles(40)
+  let fields = ocs_fields(ps, "station-a", 1, 140)
+  owf_whole(warm, fields)
+
+  // Cold start: reopen DB with fresh StationEvents.
+  let cold = ocs_reopen(rt, sh, name, warm)
+  ocs_must(!cold.events.rd.profiles_split_proven && cold.events.rd.kept_json.is_none() && cold.events.rd.kept.is_none(), "cold state starts empty")
+
+  ps[3] = ocs_slot_profile(3, 88, "ok")
+  ps[27] = ocs_slot_profile(27, 91, "warn")
+  let at = sh.ran.length()
+  owf_event(cold, "overview-patch", ocs_profiles_patch([ps[3], ps[27]]))
+
+  ocs_must(ocs_station_writes(sh, at) == 0, "Scenario A: 0 station writes, got " + ocs_station_writes(sh, at).to_string())
+  ocs_must(ocs_profile_deletes(sh, at) == 0, "Scenario A: 0 station_profile deletes")
+  ocs_must(ocs_profile_updates(sh, at) == 2, "Scenario A: 2 station_profile updates, got " + ocs_profile_updates(sh, at).to_string())
+  ocs_must(ocs_profile_puts(sh, at) == 0, "Scenario A: 0 STATION_PROFILE_PUT")
+  ocs_must(cold.events.rd.profiles_split_proven && cold.events.rd.kept_json.is_some(), "Scenario A: proof and kept_json seeded")
+
+  let expected = base_codec::json_stringify(base_codec::json_obj(ocs_fields(ps, "station-a", 1, 140)))
+  ocs_must(ocs_overview_json(cold.db) == expected, "Scenario A: stored overview matches byte for byte")
+  sh.dispose()
+}
+
+test "overview cold split: Scenario B cold start + whole SSE overview (B1 zero diff, B2 profiles+reading, B3 non-profile field)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "ocs-scen-b"
+  let warm = or_core(rt, sh, name)
+  let ps = ocs_profiles(40)
+  let base_fields = ocs_fields(ps, "station-b", 1, 140)
+  owf_whole(warm, base_fields)
+
+  // B1: 0-change reconnect whole overview -> 0 station writes, 0 profile writes.
+  let cold1 = ocs_reopen(rt, sh, name, warm)
+  let at1 = sh.ran.length()
+  owf_whole(cold1, base_fields)
+  ocs_must(ocs_station_writes(sh, at1) == 0, "B1: 0 station writes")
+  ocs_must(ocs_profile_updates(sh, at1) == 0 && ocs_profile_deletes(sh, at1) == 0 && ocs_profile_puts(sh, at1) == 0, "B1: 0 profile writes")
+
+  // B2: 2/40 profiles + 1 reading changed -> 0 station writes, 2 slot updates, reading held in rd.held.
+  let cold2 = ocs_reopen(rt, sh, name, cold1)
+  ps[5] = ocs_slot_profile(5, 77, "ok")
+  ps[19] = ocs_slot_profile(19, 66, "ok")
+  let b2_fields = ocs_fields(ps, "station-b", 4, 140)
+  let at2 = sh.ran.length()
+  owf_whole(cold2, b2_fields)
+  ocs_must(ocs_station_writes(sh, at2) == 0, "B2: 0 station writes")
+  ocs_must(ocs_profile_updates(sh, at2) == 2 && ocs_profile_deletes(sh, at2) == 0 && ocs_profile_puts(sh, at2) == 0, "B2: exactly 2 profile updates")
+  let held_b2 = cold2.events.rd.held.of(cold2.db.id, OR_ST)
+  ocs_must(held_b2.length() > 0, "B2: changed reading held in rd.held")
+  ocs_must(oph_text(Some(or_shown(cold2, "machine"))) == "{\"cpu\":4,\"memory\":12}", "B2: shown machine reflects held reading")
+
+  // B3: 1 non-profile/non-reading field changed -> 0 station_profile writes (all 40 slots skipped).
+  let cold3 = ocs_reopen(rt, sh, name, cold2)
+  let b3_fields = ocs_fields(ps, "station-b-renamed", 1, 140)
+  let at3 = sh.ran.length()
+  owf_whole(cold3, b3_fields)
+  ocs_must(ocs_station_writes(sh, at3) == 1, "B3: station row updated for name change")
+  ocs_must(ocs_profile_updates(sh, at3) == 0 && ocs_profile_deletes(sh, at3) == 0 && ocs_profile_puts(sh, at3) == 0, "B3: all 40 profile slots skipped")
+  ocs_must(ocs_overview_json(cold3.db) == base_codec::json_stringify(base_codec::json_obj(b3_fields)), "B3: stored overview exact")
+  sh.dispose()
+}
+
+test "overview cold split: Scenario C GET /overview with overview_tag pure profiles vs profiles+reading" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "ocs-scen-c"
+  let warm = or_core(rt, sh, name)
+  let ps = ocs_profiles(40)
+  let base_fields = ocs_fields(ps, "station-c", 1, 140)
+  owf_whole(warm, base_fields)
+
+  // C1: cold start + prior held readings replaced + overview_tag with only 2/40 profiles' quotas changed: nothing written.
+  let cold = ocs_reopen(rt, sh, name, warm)
+  // Hold a reading in memory before the tagged GET /overview arrives.
+  or_patch(cold, or_readings(3, 501, 2, []))
+  ocs_must(cold.events.rd.held.of(cold.db.id, OR_ST).length() == 4, "C1: prior readings held")
+  // Simulate cold kept state (e.g., let_go_kept) while held readings exist, then tagged GET /overview.
+  cold.events.rd.let_go_kept()
+  let c2_was = [ps[2], ps[31]]
+  ps[2] = ocs_profile(2, 55, "ok")
+  ps[31] = ocs_profile(31, 44, "ok")
+  let c1_val = base_codec::json_obj(ocs_fields(ps, "station-c", 1, 140))
+  let at1 = sh.ran.length()
+  let r1 = pcb_ok(sql::Burst::new(cold.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    cold.events.write_overview(b, c1_val, [], overview_tag=Some(("\"etag-c1\"", "scope-c")))
+  }))
+  ocs_must(r1 >= 0, "C1: write_overview succeeded")
+  ocs_must(ocs_station_writes(sh, at1) == 0, "C1: 0 station writes with overview_tag")
+  ocs_must(ocs_profile_updates(sh, at1) + ocs_profile_deletes(sh, at1) + ocs_profile_puts(sh, at1) == 0, "C1: 0 profile writes")
+  ocs_must(cold.events.read_sync_tag("overview").is_none(), "C1: no sync_tag beside a row that does not say all of it")
+  let held_c1 = cold.events.rd.held.of(cold.db.id, OR_ST)
+  ocs_must(held_c1.length() == 1 && held_c1[0].0 == "profiles", "C1: prior held readings replaced by the profiles told")
+
+  // C2: overview_tag with a profile + a reading both changed, one profile durably -> that slot alone written, the rest held.
+  ps[8] = ocs_slot_profile(8, 95, "ok")
+  let c2_val = base_codec::json_obj(ocs_fields(ps, "station-c", 6, 140))
+  let at2 = sh.ran.length()
+  let _ = pcb_ok(sql::Burst::new(cold.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    cold.events.write_overview(b, c2_val, [], overview_tag=Some(("\"etag-c2\"", "scope-c")))
+  }))
+  ocs_must(ocs_station_writes(sh, at2) == 0 && ocs_profile_updates(sh, at2) == 1, "C2: the durable slot alone written")
+  ocs_must(cold.events.read_sync_tag("overview").is_none(), "C2: no sync_tag beside a row that does not say all of it")
+  let held_c2 = cold.events.rd.held.of(cold.db.id, OR_ST)
+  ocs_must(base_codec::json_obj_get(held_c2, "profiles").is_some() && oph_text(base_codec::json_obj_get(held_c2, "machine")) == "{\"cpu\":6,\"memory\":18}", "C2: profiles and machine held")
+  let c2_row = ps.copy()
+  c2_row[2] = c2_was[0]
+  c2_row[31] = c2_was[1]
+  ocs_must(ocs_overview_json(cold.db) == base_codec::json_stringify(base_codec::json_obj(ocs_fields(c2_row, "station-c", 1, 140))), "C2: stored overview is the row's own")
+
+  // C3: overview_tag with profiles length change (40 -> 41) -> fail-closed full write, sync_tag updated.
+  let cold_c3 = ocs_reopen(rt, sh, name, cold)
+  let ps_c3 = ps.copy()
+  ps_c3.push(ocs_profile(40, 12, "ok"))
+  let c3_val = base_codec::json_obj(ocs_fields(ps_c3, "station-c", 6, 140))
+  let at3 = sh.ran.length()
+  let _ = pcb_ok(sql::Burst::new(cold_c3.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    cold_c3.events.write_overview(b, c3_val, [], overview_tag=Some(("\"etag-c3\"", "scope-c")))
+  }))
+  ocs_must(ocs_station_writes(sh, at3) == 1, "C3: fail-closed full write on profiles length 40->41")
+  ocs_must(cold_c3.events.read_sync_tag("overview") == Some(("\"etag-c3\"", "scope-c")), "C3: sync_tag updated")
+  ocs_must(oph_row(cold_c3).contains("\"profiles\":41") && pcs_int(cold_c3, "SELECT count(*) FROM station_profile WHERE address='ws/a'") == 41, "C3: count=41")
+  ocs_must(ocs_overview_json(cold_c3.db) == base_codec::json_stringify(c3_val), "C3: stored overview exact")
+
+  // C4: overview_tag with top-level key order change -> fail-closed full write, sync_tag updated.
+  let cold_c4 = ocs_reopen(rt, sh, name, cold_c3)
+  let c4_fields = ocs_fields(ps_c3, "station-c", 6, 140)
+  let first_f = c4_fields[0]
+  let last_idx = c4_fields.length() - 1
+  c4_fields[0] = c4_fields[last_idx]
+  c4_fields[last_idx] = first_f
+  let c4_val = base_codec::json_obj(c4_fields)
+  let at4 = sh.ran.length()
+  let _ = pcb_ok(sql::Burst::new(cold_c4.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    cold_c4.events.write_overview(b, c4_val, [], overview_tag=Some(("\"etag-c4\"", "scope-c")))
+  }))
+  ocs_must(ocs_station_writes(sh, at4) == 1, "C4: fail-closed full write on top-level key reorder")
+  ocs_must(cold_c4.events.read_sync_tag("overview") == Some(("\"etag-c4\"", "scope-c")), "C4: sync_tag updated")
+  ocs_must(ocs_overview_json(cold_c4.db) == base_codec::json_stringify(c4_val), "C4: stored overview preserves new key order")
+  sh.dispose()
+}
+
+test "overview cold split: 6-item fail-closed adversarial matrix" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+
+  // (1) made = NULL or made = 1 (inline row) -> does not skip station, upgrades to split.
+  let c1 = or_core(rt, sh, "ocs-adv-1")
+  let ps1 = ocs_profiles(4)
+  let raw1 = base_codec::json_stringify(base_codec::json_obj(ocs_fields(ps1, "inline-1", 1, 10)))
+  mt_run(c1.db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES (?,'overview',?,1,1)", params=[base_codec::json_str(OR_ST), base_codec::json_str(raw1)])
+  let loaded1 = pcb_ok(store::get_station_overview_split(c1.db, OR_ST))
+  match loaded1 {
+    Some(l) => ocs_must(!l.split_proven, "adv(1): made=1 is not split_proven")
+    None => panic("adv(1): missing row")
+  }
+  ps1[0] = ocs_slot_profile(0, 77, "ok")
+  let at1 = sh.ran.length()
+  owf_event(c1, "overview-patch", ocs_profiles_patch([ps1[0]]))
+  ocs_must(ocs_station_writes(sh, at1) == 1, "adv(1): inline row writes station and upgrades to split")
+  ocs_must(pcs_int(c1, "SELECT made FROM station WHERE address='ws/a' AND kind='overview'") == 2, "adv(1): upgraded to made=2")
+
+  // (2) External tamper station_profile.pid != json.id -> split_proven = false, full write repairs pid.
+  let c2 = or_core(rt, sh, "ocs-adv-2")
+  let ps2 = ocs_profiles(4)
+  owf_whole(c2, ocs_fields(ps2, "pid-tamper", 1, 10))
+  mt_run(c2.db, "UPDATE station_profile SET pid='wrong-id' WHERE address='ws/a' AND ord=1")
+  let c2_cold = ocs_reopen(rt, sh, "ocs-adv-2", c2)
+  match pcb_ok(store::get_station_overview_split(c2_cold.db, OR_ST)) {
+    Some(l) => ocs_must(!l.split_proven, "adv(2): tampered pid fails split proof")
+    None => panic("adv(2): missing row")
+  }
+  ps2[0] = ocs_slot_profile(0, 55, "ok")
+  let at2 = sh.ran.length()
+  owf_event(c2_cold, "overview-patch", ocs_profiles_patch([ps2[0]]))
+  ocs_must(ocs_station_writes(sh, at2) == 1, "adv(2): fail-closed full write on pid tamper")
+  ocs_must(ocs_profile_puts(sh, at2) == 4, "adv(2): repairs all slots via STATION_PROFILE_PUT")
+  let repaired_pid = match c2_cold.db.all("SELECT pid FROM station_profile WHERE address='ws/a' AND ord=1") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_opt_text(rs[0], 0)
+    _ => None
+  }
+  ocs_must(repaired_pid == Some("p-1"), "adv(2): pid repaired")
+
+  // (3) External tamper station_profile.ord non-contiguous (0, 2 with $.profiles = 2) -> split_proven = false, cleans up stray slot.
+  let c3 = or_core(rt, sh, "ocs-adv-3")
+  let ps3 = ocs_profiles(2)
+  owf_whole(c3, ocs_fields(ps3, "ord-gap", 1, 10))
+  mt_run(c3.db, "UPDATE station_profile SET ord=2 WHERE address='ws/a' AND ord=1")
+  let c3_cold = ocs_reopen(rt, sh, "ocs-adv-3", c3)
+  match pcb_ok(store::get_station_overview_split(c3_cold.db, OR_ST)) {
+    Some(l) => ocs_must(!l.split_proven, "adv(3): non-contiguous ord fails split proof")
+    None => panic("adv(3): missing row")
+  }
+  ps3[0] = ocs_slot_profile(0, 42, "ok")
+  let at3 = sh.ran.length()
+  owf_event(c3_cold, "overview-patch", ocs_profiles_patch([ps3[0]]))
+  ocs_must(ocs_station_writes(sh, at3) == 1 && ocs_profile_deletes(sh, at3) == 1, "adv(3): fail-closed cleans stray slot")
+  ocs_must(pcs_int(c3_cold, "SELECT count(*) FROM station_profile WHERE address='ws/a' AND ord=2") == 0, "adv(3): ord=2 deleted")
+
+  // (4) Non-canonical (whitespace / escaped key) station.json or station_profile.json -> ots_seed_split_kept returns None, fail-closed.
+  let c4 = or_core(rt, sh, "ocs-adv-4")
+  let ps4 = ocs_profiles(3)
+  owf_whole(c4, ocs_fields(ps4, "non-canon", 1, 10))
+  let orig_slot0 = oph_slot(c4, 0)
+  mt_run(c4.db, "UPDATE station_profile SET json = ' ' || ? WHERE address='ws/a' AND ord=0", params=[base_codec::json_str(orig_slot0)])
+  let c4_cold = ocs_reopen(rt, sh, "ocs-adv-4", c4)
+  ps4[1] = ocs_slot_profile(1, 33, "ok")
+  let at4 = sh.ran.length()
+  owf_event(c4_cold, "overview-patch", ocs_profiles_patch([ps4[1]]))
+  ocs_must(ocs_station_writes(sh, at4) == 1 && ocs_profile_puts(sh, at4) == 3, "adv(4a): non-canonical slot JSON fails closed")
+
+  // (4b) station.json itself has whitespace after '{' (flip made 2 -> -2 so station_profile survives and split_proven stays true).
+  let c4b = or_core(rt, sh, "ocs-adv-4b")
+  let ps4b = ocs_profiles(3)
+  owf_whole(c4b, ocs_fields(ps4b, "non-canon-ws", 1, 10))
+  let raw4b = oph_row(c4b)
+  let ws_raw4b = "{ " + raw4b.slice(1, raw4b.length())
+  mt_run(c4b.db, "UPDATE station SET json = ?, made = -2 WHERE address='ws/a' AND kind='overview'", params=[base_codec::json_str(ws_raw4b)])
+  let c4b_cold = ocs_reopen(rt, sh, "ocs-adv-4b", c4b)
+  match pcb_ok(store::get_station_overview_split(c4b_cold.db, OR_ST)) {
+    Some(l) => {
+      ocs_must(l.split_proven, "adv(4b): SQL split proof still true with whitespace station.json")
+      let parsed_fs = match base_codec::json_parse(l.merged) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+        _ => panic("adv(4b): expected object")
+      }
+      ocs_must(ots_seed_split_kept(l.raw, l.profiles_json.unwrap_or(""), parsed_fs).is_none(), "adv(4b): ots_seed_split_kept returns None on whitespace station.json")
+    }
+    None => panic("adv(4b): missing row")
+  }
+  ps4b[1] = ocs_slot_profile(1, 41, "ok")
+  let at4b = sh.ran.length()
+  owf_event(c4b_cold, "overview-patch", ocs_profiles_patch([ps4b[1]]))
+  ocs_must(ocs_station_writes(sh, at4b) == 1 && ocs_profile_puts(sh, at4b) == 3, "adv(4b): whitespace station.json fails closed to full write")
+
+  // (4c) station.json itself has an escaped key (`\u0070rofiles` or `\u006eame`) -> ots_seed_split_kept returns None, fail-closed.
+  let c4c = or_core(rt, sh, "ocs-adv-4c")
+  let ps4c = ocs_profiles(3)
+  owf_whole(c4c, ocs_fields(ps4c, "non-canon-esc", 1, 10))
+  let raw4c = oph_row(c4c)
+  let esc_prof_raw = raw4c.replace("\"profiles\":", "\"\\u0070rofiles\":")
+  let esc_name_raw = raw4c.replace("\"name\":", "\"\\u006eame\":")
+  let parsed_fs4c = match base_codec::json_parse(ocs_overview_json(c4c.db)) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => panic("adv(4c): expected object")
+  }
+  let pjson4c = match pcb_ok(store::get_station_overview_split(c4c.db, OR_ST)) {
+    Some(l) => l.profiles_json.unwrap_or("")
+    None => panic("adv(4c): missing row")
+  }
+  ocs_must(ots_seed_split_kept(esc_prof_raw, pjson4c, parsed_fs4c).is_none(), "adv(4c): ots_seed_split_kept rejects \\u0070rofiles")
+  ocs_must(ots_seed_split_kept(esc_name_raw, pjson4c, parsed_fs4c).is_none(), "adv(4c): ots_seed_split_kept rejects \\u006eame")
+  mt_run(c4c.db, "UPDATE station SET json = ?, made = -2 WHERE address='ws/a' AND kind='overview'", params=[base_codec::json_str(esc_name_raw)])
+  let c4c_cold = ocs_reopen(rt, sh, "ocs-adv-4c", c4c)
+  ps4c[2] = ocs_slot_profile(2, 47, "ok")
+  let at4c = sh.ran.length()
+  owf_event(c4c_cold, "overview-patch", ocs_profiles_patch([ps4c[2]]))
+  ocs_must(ocs_station_writes(sh, at4c) == 1 && ocs_profile_puts(sh, at4c) == 3, "adv(4c): escaped key station.json fails closed to full write")
+  let c4d = or_core(rt, sh, "ocs-adv-4d")
+  let ps4d = ocs_profiles(3)
+  owf_whole(c4d, ocs_fields(ps4d, "non-canon-esc-p", 1, 10))
+  let raw4d = oph_row(c4d).replace("\"profiles\":", "\"\\u0070rofiles\":")
+  mt_run(c4d.db, "UPDATE station SET json = ?, made = -2 WHERE address='ws/a' AND kind='overview'", params=[base_codec::json_str(raw4d)])
+  let c4d_cold = ocs_reopen(rt, sh, "ocs-adv-4d", c4d)
+  let at4d = sh.ran.length()
+  owf_whole(c4d_cold, ocs_fields(ps4d, "non-canon-esc-p", 1, 10))
+  ocs_must(ocs_station_writes(sh, at4d) == 1, "adv(4d): \\u0070rofiles station.json fails closed to full write")
+
+  // (5) Cold-start seed -> transaction rollback + external raw SQL update -> generation invalidates proofs & subsequent patch writes cleanly.
+  let c5 = or_core(rt, sh, "ocs-adv-5")
+  let ps5 = ocs_profiles(4)
+  owf_whole(c5, ocs_fields(ps5, "rb-raw", 1, 10))
+  let c5_cold = ocs_reopen(rt, sh, "ocs-adv-5", c5)
+  ps5[1] = ocs_slot_profile(1, 52, "ok")
+  let at5_seed = sh.ran.length()
+  owf_event(c5_cold, "overview-patch", ocs_profiles_patch([ps5[1]]))
+  ocs_must(ocs_station_writes(sh, at5_seed) == 0 && ocs_profile_updates(sh, at5_seed) == 1, "adv(5): cold seed succeeded")
+  ocs_must(c5_cold.events.rd.profiles_split_proven && c5_cold.events.rd.kept_json.is_some(), "adv(5): cold proof active")
+  let gen_before = store::station_overview_row_gen_sync(c5_cold.db, OR_ST)
+  mt_run(c5_cold.db, "CREATE TEMP TRIGGER ocs_boom BEFORE UPDATE OF json ON station_profile BEGIN SELECT RAISE(ABORT, 'boom'); END")
+  ps5[0] = ocs_slot_profile(0, 61, "ok")
+  let rb_res = c5_cold.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: ocs_profiles_patch([ps5[0]]) }])
+  ocs_must(rb_res is sql::SqlResult::Err(_), "adv(5): trigger failure rolled back")
+  ocs_must(!c5_cold.events.rd.profiles_split_proven && c5_cold.events.rd.kept_json.is_none(), "adv(5): rollback cleared proofs")
+  ocs_must(store::station_overview_row_gen_sync(c5_cold.db, OR_ST) != gen_before, "adv(5): rollback bumped generation")
+  mt_run(c5_cold.db, "DROP TRIGGER ocs_boom")
+  // External raw SQL update invalidates generation too; subsequent patch must read fresh state and write cleanly.
+  let gen_pre_raw = store::station_overview_row_gen_sync(c5_cold.db, OR_ST)
+  mt_run(c5_cold.db, "UPDATE station SET json = json_set(json, '$.name', 'ext'), made = -2 WHERE address='ws/a' AND kind='overview'")
+  ocs_must(store::station_overview_row_gen_sync(c5_cold.db, OR_ST) != gen_pre_raw, "adv(5): raw SQL bumped generation")
+  let at5_after = sh.ran.length()
+  owf_event(c5_cold, "overview-patch", ocs_profiles_patch([ps5[0]]))
+  ocs_must(ocs_station_writes(sh, at5_after) == 0 && ocs_profile_updates(sh, at5_after) == 1, "adv(5): patch after raw SQL re-seeds and updates slot")
+  let expected_5 = base_codec::json_stringify(base_codec::json_obj(ocs_fields(ps5, "ext", 1, 10)))
+  ocs_must(ocs_overview_json(c5_cold.db) == expected_5, "adv(5): stored overview reflects both raw SQL name and patched profile")
+
+  // (6) profiles array length change (40 -> 41 and 40 -> 39) -> fail-closed updates station.json count and slots.
+  let c6 = or_core(rt, sh, "ocs-adv-6")
+  let ps6 = ocs_profiles(40)
+  owf_whole(c6, ocs_fields(ps6, "len-chg", 1, 20))
+  let c6_cold = ocs_reopen(rt, sh, "ocs-adv-6", c6)
+  let ps6_41 = ps6.copy()
+  ps6_41.push(ocs_profile(40, 10, "ok"))
+  let at6a = sh.ran.length()
+  owf_event(c6_cold, "overview-patch", base_codec::json_stringify(base_codec::json_obj([("set", base_codec::json_obj([("profiles", base_codec::json_arr(ps6_41))]))])))
+  ocs_must(ocs_station_writes(sh, at6a) == 1, "adv(6): 40->41 writes station row")
+  ocs_must(oph_row(c6_cold).contains("\"profiles\":41") && pcs_int(c6_cold, "SELECT count(*) FROM station_profile WHERE address='ws/a'") == 41, "adv(6): count=41")
+  let c6_cold2 = ocs_reopen(rt, sh, "ocs-adv-6", c6_cold)
+  let ps6_39 = ps6.copy()
+  let _ = ps6_39.pop()
+  let at6b = sh.ran.length()
+  owf_event(c6_cold2, "overview-patch", base_codec::json_stringify(base_codec::json_obj([("set", base_codec::json_obj([("profiles", base_codec::json_arr(ps6_39))]))])))
+  ocs_must(ocs_station_writes(sh, at6b) == 1 && ocs_profile_deletes(sh, at6b) == 1, "adv(6): 41->39 writes station row and deletes tail")
+  ocs_must(oph_row(c6_cold2).contains("\"profiles\":39") && pcs_int(c6_cold2, "SELECT count(*) FROM station_profile WHERE address='ws/a'") == 39, "adv(6): count=39")
+
+  sh.dispose()
+}
+
+test "overview cold split: legacy station_overview_profiles prefix guard keeps 0/1/10 intact" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "ocs-legacy-prefix"
+  let db = css_real_db(sh, name)
+  let triggers = mt_rows(db, "SELECT name,sql FROM sqlite_master WHERE name GLOB 'station_*_overview_profiles'")
+  ocs_must(triggers.length() == 3, "legacy prefix: all three guards present")
+  mt_exec(db, "CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")
+  for r in triggers {
+    mt_exec(db, "DROP TRIGGER " + sql::col_text(r, 0) + "; " + sql::col_text(r, 1).replace("DELETE FROM station_profile ", "DELETE FROM station_overview_profiles "))
+  }
+  mt_exec(
+    db,
+    "DROP TABLE station_profile; " +
+    "INSERT INTO station(address,kind,json,made) VALUES " +
+    "('ws/zero','overview','{\"profiles\":1}',2), " +
+    "('ws/one','overview','{\"profiles\":1}',2), " +
+    "('ws/ten','overview','{\"profiles\":1}',2), " +
+    "('ws/arr','overview','{\"profiles\":1}',2); " +
+    "INSERT INTO station_overview_profiles VALUES " +
+    "('ws/zero','0'), ('ws/one','1'), ('ws/ten','10'), ('ws/arr','[{\"id\":\"p-0\"}]')",
+  )
+  db.close()
+  let ro_shell = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let answer = sh.sh.ask(op, args)
+      if op == "sql.open" && answer is shell::AskResult::Ok(v) {
+        let q = base_codec::json_obj([("id", base_codec::json_int(j_int(v, "id"))), ("sql", base_codec::json_str("PRAGMA query_only=ON"))])
+        ocs_must(sh.sh.ask("sql.exec", q) is shell::AskResult::Ok(_), "legacy prefix: query_only")
+      }
+      answer
+    },
+    fn(n : Int) -> Bytes { sh.sh.random(n) },
+  )
+  let ro = pcb_ok(store::open_account_db(ro_shell, name)).db
+  ocs_must(ro.is_read_only(), "legacy prefix: opened read-only")
+  ocs_must(pcb_ok(store::get_station_overview_json(ro, "ws/zero")) == Some("{\"profiles\":0}"), "legacy prefix: '0' not stripped")
+  ocs_must(pcb_ok(store::get_station_overview_json(ro, "ws/one")) == Some("{\"profiles\":1}"), "legacy prefix: '1' not stripped")
+  ocs_must(pcb_ok(store::get_station_overview_json(ro, "ws/ten")) == Some("{\"profiles\":10}"), "legacy prefix: '10' not stripped")
+  ocs_must(pcb_ok(store::get_station_overview_json(ro, "ws/arr")) == Some("{\"profiles\":[{\"id\":\"p-0\"}]}"), "legacy prefix: array preserved")
+  match pcb_ok(store::get_station_overview_split(ro, "ws/arr")) {
+    Some(l) => ocs_must(!l.split_proven && l.merged == "{\"profiles\":[{\"id\":\"p-0\"}]}", "legacy prefix: split_proven false on legacy table")
+    None => panic("legacy prefix: missing ws/arr")
+  }
+  ro.close()
+  sh.dispose()
+}
+
+test "overview cold split: profile_array_split_sql branches (count mismatch, real ord, negative and zero count)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ocs-sql-branches")
+  let db = css_real_db(sh, "ocs-sql-branches")
+
+  // (1) count(*) != $.profiles ($.profiles = 4, only 3 rows in station_profile) -> split_proven == false.
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/cnt','overview','{\"profiles\":4}',1,2)")
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/cnt',0,'p-0','{\"id\":\"p-0\"}'),('ws/cnt',1,'p-1','{\"id\":\"p-1\"}'),('ws/cnt',2,'p-2','{\"id\":\"p-2\"}')")
+  match pcb_ok(store::get_station_overview_split(db, "ws/cnt")) {
+    Some(l) => ocs_must(!l.split_proven && l.profiles_json.is_none(), "sql branch: count(*) != $.profiles -> split_proven false")
+    None => panic("sql branch: missing ws/cnt")
+  }
+
+  // (2) typeof(ord) != 'integer': non-strict station_profile allows REAL 0.5 with min(ord)=0 and max(ord)=2 -> split_proven == false.
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/real','overview','{\"profiles\":3}',1,2)")
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/real',0,'p-0','{\"id\":\"p-0\"}'),('ws/real',CAST(0.5 AS REAL),'p-1','{\"id\":\"p-1\"}'),('ws/real',2,'p-2','{\"id\":\"p-2\"}')")
+  let ord_types = mt_rows(db, "SELECT typeof(ord) FROM station_profile WHERE address='ws/real' ORDER BY ord")
+  ocs_must(ord_types.length() == 3 && sql::col_text(ord_types[1], 0) == "real", "sql branch: SQLite stored REAL ord")
+  match pcb_ok(store::get_station_overview_split(db, "ws/real")) {
+    Some(l) => ocs_must(!l.split_proven && l.profiles_json.is_some(), "sql branch: typeof(ord)='real' -> split_proven false")
+    None => panic("sql branch: missing ws/real")
+  }
+
+  // (3) $.profiles = -1 (negative integer) -> count(*) = 0 != -1 -> split_proven == false.
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/neg','overview','{\"profiles\":-1}',1,2)")
+  match pcb_ok(store::get_station_overview_split(db, "ws/neg")) {
+    Some(l) => ocs_must(!l.split_proven && l.profiles_json.is_none(), "sql branch: $.profiles=-1 -> split_proven false")
+    None => panic("sql branch: missing ws/neg")
+  }
+
+  // (4) $.profiles = 0 (empty array, 0 rows in station_profile) -> split_proven == true, profiles_json == Some("[]").
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/empty','overview','{\"profiles\":0}',1,2)")
+  match pcb_ok(store::get_station_overview_split(db, "ws/empty")) {
+    Some(l) => ocs_must(l.split_proven && l.profiles_json == Some("[]") && l.merged == "{\"profiles\":[]}", "sql branch: $.profiles=0 -> split_proven true and empty array")
+    None => panic("sql branch: missing ws/empty")
+  }
+
+  db.close()
+  sh.dispose()
+}
+
+fn ocs_write_vm_steps(sh : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut steps = 0L
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.starts_with("INSERT ") || q.starts_with("UPDATE ") || q.starts_with("DELETE ") {
+      if i < sh.ran_steps.length() {
+        steps += sh.ran_steps[i]
+      }
+    }
+  }
+  steps
+}
+
+test "overview cold split bench: 40 profiles + 12KB overview, 2/40 and 4/40 changed (unseeded vs seeded)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  for changed in [2, 4] {
+    let ps_base = ocs_profiles(40)
+    let patch_items : Array[base_codec::Json] = []
+    for k in 0..<changed {
+      patch_items.push(ocs_slot_profile(k * 7, 80 + k, "ok"))
+    }
+    // Realistic coalesced SSE patch after cold start: 2/40 or 4/40 profiles + 1 machine reading.
+    let patch_data = base_codec::json_stringify(base_codec::json_obj([
+      ("set", base_codec::json_obj([or_readings(3, 500, 1, [])[0]])),
+      ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(patch_items))])),
+    ]))
+
+    // Baseline: cold unseeded (simulate pre-Wave-133 by making slot 0 non-canonical so cold seed fails closed).
+    let base_name = "ocs-bench-base-" + changed.to_string()
+    let base_warm = or_core(rt, sh, base_name)
+    owf_whole(base_warm, ocs_fields(ps_base, "bench-base", 1, 140))
+    let s0 = oph_slot(base_warm, 0)
+    mt_run(base_warm.db, "UPDATE station_profile SET json = ' ' || ? WHERE address='ws/a' AND ord=0", params=[base_codec::json_str(s0)])
+    let base_cold = ocs_reopen(rt, sh, base_name, base_warm)
+    base_cold.db.clear_wal_dirty_writes()
+    let b_at = sh.ran.length()
+    owf_event(base_cold, "overview-patch", patch_data)
+    let _ = pcb_ok(base_cold.db.flush_soon())
+    let b_st = ocs_station_writes(sh, b_at)
+    let b_sp = ocs_profile_updates(sh, b_at) + ocs_profile_deletes(sh, b_at) + ocs_profile_puts(sh, b_at)
+    let b_wal = base_cold.db.wal_dirty_bytes()
+    let b_steps = ocs_write_vm_steps(sh, b_at)
+
+    // Seeded: Wave #133 cold start with valid split proof.
+    let opt_name = "ocs-bench-opt-" + changed.to_string()
+    let opt_warm = or_core(rt, sh, opt_name)
+    owf_whole(opt_warm, ocs_fields(ps_base, "bench-opt", 1, 140))
+    let opt_cold = ocs_reopen(rt, sh, opt_name, opt_warm)
+    opt_cold.db.clear_wal_dirty_writes()
+    let o_at = sh.ran.length()
+    owf_event(opt_cold, "overview-patch", patch_data)
+    let _ = pcb_ok(opt_cold.db.flush_soon())
+    let o_st = ocs_station_writes(sh, o_at)
+    let o_sp = ocs_profile_updates(sh, o_at) + ocs_profile_deletes(sh, o_at) + ocs_profile_puts(sh, o_at)
+    let o_wal = opt_cold.db.wal_dirty_bytes()
+    let o_steps = ocs_write_vm_steps(sh, o_at)
+
+    let pct = if b_wal > 0L { ((b_wal - o_wal) * 100L) / b_wal } else { 0L }
+    let steps_pct = if b_steps > 0L { ((b_steps - o_steps) * 100L) / b_steps } else { 0L }
+    cw_say(
+      "overview-cold-split-bench changed=" + changed.to_string() + "/40" +
+      " station_writes=" + b_st.to_string() + "->" + o_st.to_string() +
+      " profile_writes=" + b_sp.to_string() + "->" + o_sp.to_string() +
+      " wal_dirty_bytes=" + b_wal.to_string() + "->" + o_wal.to_string() +
+      " wal_reduction=" + pct.to_string() + "%" +
+      " write_vm_steps=" + b_steps.to_string() + "->" + o_steps.to_string() +
+      " steps_reduction=" + steps_pct.to_string() + "%",
+    )
+    ocs_must(b_st == 1 && o_st == 0, "bench " + changed.to_string() + "/40: station writes 1->0")
+    ocs_must(b_sp == 41 && o_sp == changed, "bench " + changed.to_string() + "/40: profile writes 41->" + changed.to_string() + " (got " + b_sp.to_string() + "->" + o_sp.to_string() + ")")
+    ocs_must(pct >= 50L, "bench " + changed.to_string() + "/40: WAL dirty bytes reduction >= 50%, got " + pct.to_string() + "% (b_wal=" + b_wal.to_string() + " o_wal=" + o_wal.to_string() + ")")
+  }
+  sh.dispose()
+}

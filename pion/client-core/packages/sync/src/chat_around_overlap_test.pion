@@ -8,12 +8,19 @@ import "sql"
 import "sqlite_shell"
 import "store"
 
-fn quote_puts(ran : Array[String], start : Int) -> Int {
-  let mut count = 0
+fn quote_puts(ran : Array[String], start : Int) -> (Int, Int) {
+  let mut rows = 0
+  let mut stmts = 0
   for i in start..<ran.length() {
-    if ran[i] == sql_entry_put() { count += 1 }
+    if ran[i].starts_with("INSERT OR REPLACE INTO entry ") {
+      stmts += 1
+      if ran[i] == sql_entry_put() { rows += 1; continue }
+      for size in [64, 16, 8, 4, 2, 1] {
+        if ran[i] == store::sql_log_put_chunk("entry", size) { rows += size; break }
+      }
+    }
   }
-  count
+  (rows, stmts)
 }
 
 // Record only the response and its consequences, before the test reads the resulting database.
@@ -63,9 +70,9 @@ fn quote_check_range(ran : Array[String], start : Int, expected : String) -> Uni
     } else if stmt.starts_with("INSERT OR REPLACE INTO entry_preview ") {
       ch_must(page, "original outside the range transaction")
       ops.push("preview")
-    } else if stmt == sql_entry_put() || stmt == sql_outbox_put() || stmt == sql_outbox_delete() {
+    } else if stmt.starts_with("INSERT OR REPLACE INTO entry ") || stmt == sql_outbox_put() || stmt == sql_outbox_delete() {
       ch_must(page, "write outside the range transaction")
-      ops.push(if stmt == sql_entry_put() { "entry" } else if stmt == sql_outbox_put() { "pending" } else { "delete" })
+      ops.push(if stmt.starts_with("INSERT OR REPLACE INTO entry ") { "entry" } else if stmt == sql_outbox_put() { "pending" } else { "delete" })
     }
   }
   ch_must(reads == 1 && !page, "one completed range transaction")
@@ -111,23 +118,23 @@ test "chat.around overlap writes only new or byte-different rows of a sparse pag
   let numbers : Array[String] = []
   let writes : Array[String] = []
   let notify = core.events.on_entry_numbers
-  core.events.on_entry_numbers = fn(before, after, pairs) -> Unit {
-    ch_must(after - before == pairs.length().to_int64(), "entry generation follows actual writes")
+  core.events.on_entry_numbers = fn(before, after, pairs, removed) -> Unit {
+    ch_must(after - before == 2L && core.events.last_entry_write_stmts == 2, "entry generation follows actual writes")
     for pair in pairs { numbers.push(pair.1.to_string()) }
-    notify(before, after, pairs)
+    notify(before, after, pairs, removed)
   }
   let invalidate = core.events.on_entry_written
-  core.events.on_entry_written = fn(th, n) -> Unit {
+  core.events.on_entry_written = fn(th, n, edits) -> Unit {
     writes.push(n.to_string())
-    invalidate(th, n)
+    invalidate(th, n, edits)
   }
   quote_test_ask(core, 1, "hit")
   let start = sh.ran.length()
   remote.answer("GET", pt_unanswered(remote), 200, quote_test_page("27", [a, b, hit, changed, end]))
   quote_test_result(core, 1, "27")
   quote_trace("sparse", sh.ran, start)
-  ch_must(quote_puts(sh.ran, start) == 3, "two identical rows must not be replaced")
-  quote_check_range(sh.ran, start, "entry,entry,entry,COMMIT")
+  ch_must(quote_puts(sh.ran, start) == (3, 2), "two identical rows must not be replaced")
+  quote_check_range(sh.ran, start, "entry,entry,COMMIT")
   ch_must(numbers.join(",") == "26,27,28" && writes.join(",") == "26,27,28", "only written numbers invalidate")
   ch_must(quote_events(core).0 == "26,27,28", "only written entries announced")
   ch_must(page.first == Some(24) && page.last == Some(28) && remote.asked.length() == 1, "settle on the real run")
@@ -161,7 +168,7 @@ test "chat.around overlap acknowledges clientKey and idem on a wholly unchanged 
   remote.answer("GET", pt_unanswered(remote), 200, quote_test_page("27", rows))
   quote_test_result(core, 1, "27")
   quote_trace("same", sh.ran, start)
-  ch_must(quote_puts(sh.ran, start) == 0 && core.db.table_generation("entry") == before, "unchanged page must not write entries")
+  ch_must(quote_puts(sh.ran, start) == (0, 0) && core.db.table_generation("entry") == before, "unchanged page must not write entries")
   quote_check_range(sh.ran, start, "pending,delete,COMMIT")
   ch_must(page.first == Some(26) && page.last == Some(27) && remote.asked.length() == 1, "move even without writes")
   let (added, resolved) = quote_events(core)
@@ -196,7 +203,7 @@ test "chat.around overlap rolls back the entry and the unchanged row's acknowled
   let _ = rt.run_ready()
   quote_trace("rollback", sh.ran, start)
   ch_must(err_code(cgl_answer(core, 1)) == "sql_error" && page.first.is_none(), "no jump on failed commit")
-  ch_must(sh.fail_commits == 0 && quote_puts(sh.ran, start) == 1, "only the new row attempted before rollback")
+  ch_must(sh.fail_commits == 0 && quote_puts(sh.ran, start) == (1, 1), "only the new row attempted before rollback")
   ch_must(armed[0], "the page commit was refused")
   // SqliteShell refuses the injected COMMIT before recording it in ran.
   quote_check_range(sh.ran, start, "delete,entry,ROLLBACK")
@@ -225,12 +232,12 @@ test "chat.around overlap a failed range read cannot write a prefix or move the 
   meter.fail = false
   quote_trace("read-error", sh.ran, start)
   ch_must(err_code(cgl_answer(core, 1)) == "sql_error", "range read error must surface")
-  ch_must(quote_puts(sh.ran, start) == 0 && page.first.is_none() && remote.asked.length() == 1, "no write, move or retry")
+  ch_must(quote_puts(sh.ran, start) == (0, 0) && page.first.is_none() && remote.asked.length() == 1, "no write, move or retry")
   ch_must(store::message_at(core.db, core.station, 7, "hit").is_none(), "no stored target")
   sh.dispose()
 }
 
-test "chat.around overlap a legacy page still replaces each row in order" {
+test "chat.around overlap a legacy page announces every row in order and skips identical writes" {
   let rt = effect::Runtime::new()
   let remote = ChStation::new()
   let (core, sh, _) = gap_core(rt, remote)
@@ -241,7 +248,8 @@ test "chat.around overlap a legacy page still replaces each row in order" {
   remote.answer("GET", pt_unanswered(remote), 200, "{\"last\":2,\"entries\":[" + quote_test_row(1, "hit") + "," + same + "]}")
   quote_test_result(core, 1, "1")
   quote_trace("legacy", sh.ran, start)
-  ch_must(quote_puts(sh.ran, start) == 2 && quote_events(core).0 == "1,2" && remote.asked.length() == 1, "ordinary puts and events")
+  ch_must(store::log_range(core.db, "entry", core.station, 7, 2, 2) is sql::SqlResult::Ok(rows) && rows == [(2, same)], "unchanged legacy row")
+  ch_must(quote_puts(sh.ran, start) == (1, 1) && quote_events(core).0 == "1,2" && remote.asked.length() == 1, "ordinary puts and events")
   sh.dispose()
 }
 
@@ -291,10 +299,10 @@ test "chat.around overlap compares preview markers and commits the original with
   let _ = core.outbox.take()
   let writes : Array[Int] = []
   let invalidate = core.events.on_entry_written
-  core.events.on_entry_written = fn(th, n) -> Unit {
+  core.events.on_entry_written = fn(th, n, edits) -> Unit {
     ch_must(th == 8 && n == 1, "only the changed entry")
     writes.push(n)
-    invalidate(th, n)
+    invalidate(th, n, edits)
   }
   // Replay the validated response at the commit boundary. A new lookup would already hit locally.
   let replay = fn(text : String, ops : String, changed : Int, fail : Bool) -> Unit {

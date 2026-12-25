@@ -1,0 +1,83 @@
+// The `handover` the runtime answers, handed typed on the bus (`bus_out.pion` `emit_typed`): whole and typed, never JSON,
+// nothing where it says the same, and nothing of it kept as its subscription ends (it holds a request's nonce).
+
+import "core_bus"
+import "protocol"
+
+fn rth_must(cond : Bool, msg : String) -> Unit { if !cond { panic("runtime typed handover: " + msg + "\nemitted:\n" + emitted_text()) } }
+
+/// What went for subscription `id` since the last clear: all of it typed.
+fn rth_went(id : Int64) -> Array[core_bus::TypedHandoverView] {
+  let out : Array[core_bus::TypedHandoverView] = []
+  rth_must(emitted("{\"id\":" + id.to_string() + ",") == 0, "said as JSON")
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Handover(v)) => out.push(v)
+      core_bus::CoreFrameKind::Unsubscribed(_, token) => rth_must(token is None, "kept as it ended")
+      _ => panic("not typed")
+    }
+  }
+  out
+}
+
+fn rth_subscribe(h : Harness, sess : RuntimeSession, d : HrDisk, id : Int64) -> Array[core_bus::TypedHandoverView] {
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"handover\"}}")
+  hr_run(h, sess, d)
+  rth_went(id)
+}
+
+test "runtime: monoid's side of a handover goes typed, once a change, and is let go of with its subscription" {
+  pion_rt_test_secure_store(1)
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_taker(h, d)
+  let _ = core_bus::enable(typed=true)
+  let first = rth_subscribe(h, sess, d, 42L)
+  rth_must(first.length() == 1 && first[0].give is None && first[0].take is None && !first[0].shut && first[0].said == "", "neither side first")
+  pion_rt_test_emitted_clear()
+  hr_call(h, sess, d, 50, "handover.receive", hr_text("intent", hr_intent_text(hr_intent())))
+  let offered = rth_went(42L)
+  rth_must(offered.length() == 1 && offered[0].take is Some(t) && t.step == "offered" && t.account == "u-b" && t.email == "bob@example.com" && t.end is None, "offered")
+  let refresh = fn() -> Array[core_bus::TypedHandoverView] {
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "handover")
+    rth_went(42L)
+  }
+  rth_must(refresh().length() == 0, "said again though the same")
+  sess.handover.said = "refused"
+  let said = refresh()
+  rth_must(said.length() == 1 && said[0].said == "refused" && said[0].take is Some(_), "a change goes whole")
+  guard sess.runtime_subs.get(42L) is Some(sub) && sub.last_val is Some(v) else { panic("no subscription") }
+  rth_must(sub.last_typed_handover is Some(_) && sub.last_typed is None, "what went last noted")
+  // (let go of: no token, and asked again it goes whole)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":42,\"unsubscribe\":true}")
+  hr_run(h, sess, d)
+  let _ = rth_went(42L)
+  rth_must(sess.runtime_subs.get(42L) is None, "still held")
+  let again = rth_subscribe(h, sess, d, 43L)
+  rth_must(again.length() == 1 && again[0] == said[0], "asked again: whole")
+  // (the bus off: nothing noted as said, the value whole as JSON)
+  guard sess.runtime_subs.get(43L) is Some(sub) else { panic("no subscription") }
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  rth_must(!emit_typed(sess, sub, v, changed=true) && sub.last_typed_handover is None, "said typed with the bus off")
+  emit_runtime(sess, sub, protocol::CoreEvent::Value(43L, v, None))
+  rth_must(emitted("{\"id\":43,\"value\"") == 1 && emitted("\u{1}") == 0, "not said as JSON")
+  hr_done(sess)
+}
+
+test "runtime: still.fail's side of a handover goes typed with the text its host hands over" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_giver(h, d, [0])
+  let intent = hr_offer(h, sess, d)
+  let told = hr_topic(sess, "give", "intent")
+  let _ = core_bus::enable(typed=true)
+  let got = rth_subscribe(h, sess, d, 44L)
+  rth_must(got.length() == 1 && got[0].give is Some(g) && g.intent == Some(told) && g.account == intent.sub && g.exp == intent.exp && g.end is None && got[0].take is None, "its side")
+  core_bus::disable()
+  hr_done(sess)
+}

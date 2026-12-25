@@ -15,7 +15,6 @@
 import "codec"
 import "collections"
 import "hostapi"
-import "halt"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -235,13 +234,13 @@ fn run_b4b(opts : RunOptions, name : String, mode : Int) -> (ScenarioResult, Arr
       for kv in seen.to_array() {
         sb.write_string(" \{kv.0}=\{kv.1}")
       }
-      halt::println(sb.to_string())
+      ui::log(sb.to_string())
     }
-    halt::println("B4B_PUSHES \{name} due=\{pushes} applied=\{applied} deferred=\{deferred}")
+    ui::log("B4B_PUSHES \{name} due=\{pushes} applied=\{applied} deferred=\{deferred}")
     for x in drawn {
       let f = x.1
       let drag = x.0 % fling_frames < fling_held
-      halt::println(
+      ui::log(
         "B4B_FRAME \{name} \{x.0} \{f.ms} \{f.made} \{f.laid} \{f.meas} \{f.bound} \{f.insts} \{if drag { 1 } else { 0 }} \{if pushed[x.0] { 1 } else { 0 }} \{f.comp}",
       )
     }

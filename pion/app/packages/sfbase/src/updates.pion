@@ -26,7 +26,7 @@ import "view"
 //
 // Where a build comes from is the source's: `cloud_updates(feed)` is still.fail cloud's (the core's `app.update`, at
 // most hourly unless asked now: /releases/<feed>/latest.json, an AppRelease; its `file` under /releases/). No source
-// is given by default: src/stillfail gives the cloud's for MBUI_UPDATE_FEED=<feed> (the local cloud's in e2e). A
+// is given by default: src/stillfail gives the cloud's for STILLFAIL_UPDATE_FEED=<feed> (the local cloud's in e2e). A
 // source of a release elsewhere answers the same AppRelease (versionCode, versionName, file: a path under the source's
 // releases or a whole https URL, sha256, size, news) and may say a delta from this build (`delta`, the core's pick of the
 // feed's): handed to the host beside the build, which makes the build of it and downloads it whole if that fails, and
@@ -59,6 +59,7 @@ pub fn update_reset() -> Unit {
   update.dialog = 0
   update_version.v = 0
   stale_build.set(false)
+  update_held.v = Option::None
 }
 
 ///|
@@ -117,10 +118,10 @@ pub fn stale_build_now() -> Bool {
 
 ///|
 /// Updates `stale_build` from the core's `prefs` topic.
-/// Never in the App Store's build (MBUI_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
+/// Never in the App Store's build (STILLFAIL_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
 /// TestFlight to send anyone to.
 pub fn stale_build_from_prefs(prefs : Option[codec::Json]) -> Unit {
-  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("MBUI_STORE") != "appstore")
+  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("STILLFAIL_STORE") != "appstore")
 }
 
 ///|
@@ -139,11 +140,20 @@ pub fn stale_build_kind() -> String {
 }
 
 ///|
+/// Where a newer build of this product is got by hand.
+fn stale_build_page() -> String {
+  if sf::product() == "monoid" { "https://monoid.build/download" } else { "https://still.fail/download" }
+}
+
+///|
 /// Runs the upgrade action for an over-7-day-old build on this platform (zero dead ends on Desktop/Android/iOS/Web).
 pub fn stale_build_action(src : Source) -> Unit {
   match stale_build_kind() {
     "web" => ui::update_apply("")
-    "ios" => ui::open_url("itms-beta://") |> ignore
+    "ios" =>
+    if !ui::open_url("itms-beta://") {
+      ui::open_url(stale_build_page()) |> ignore
+    }
     "feed" =>
     match update_now() {
       UpdateNow::Coming(_, _) | .Installing(_) => update_dialog(src)
@@ -156,7 +166,7 @@ pub fn stale_build_action(src : Source) -> Unit {
         update_go_inner(src, fallback_dialog=true)
       }
     }
-    _ => ui::open_url("https://still.fail/download") |> ignore
+    _ => ui::open_url(stale_build_page()) |> ignore
   }
 }
 
@@ -342,8 +352,13 @@ fn update_file_name(v : codec::Json) -> String {
 
 ///|
 /// The newer build `v` handed to the host to be downloaded and made ready (@ui.update_fetch): `now`, the person's word,
-/// at once on any network.
+/// at once on any network. Found by itself it waits out the host's hold (`update_held`), shown as offered meanwhile; each
+/// later check asks again.
 fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
+  if !now && update_held.v is Some(held) && held(settings::number(Some(v), "versionCode").to_int()) {
+    hostapi::log("update: \{settings::text(Some(v), "versionName")} did not open here; waiting before it is fetched again")
+    return
+  }
   match update.source {
     Some(source) => {
       let file = settings::text(Some(v), "file")
@@ -456,6 +471,23 @@ fn update_go_timer_cancel() -> Unit {
     Option::None => ()
   }
   update_go_timer_stop.v = Option::None
+  match update_go_settle_stop.v {
+    Some(stop) => stop()
+    Option::None => ()
+  }
+  update_go_settle_stop.v = Option::None
+}
+
+///|
+/// Every key a person gives window `root` counted (keys_given) as it comes, before anything takes it, nothing taken:
+/// what update_go reads to tell whether they went on while still.fail cloud was asked (typing in the field the focus
+/// is in moves no focus).
+pub fn keys_given_heard(root : view::View) -> Unit {
+  root.on_key_first(fn(_) {
+    keys_given.v = keys_given.v + 1
+    false
+  })
+  |> ignore
 }
 
 fn update_go_clock_now() -> Double {
@@ -479,7 +511,12 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
   let started_at = update_go_clock_now()
   let start_stay = signals::untracked(fn() { app.nav.top_stay() })
   let start_shown = sf::last_presented()
-  let start_focus = update_go_focus()
+  // (where the press leaves the focus: what it does in its own change is the press's, not a move of the person's. A
+  // layer it closes (⌘K, a menu, a dialog) gives the focus back to what had it as the layer opened only as that change
+  // is committed, after this runs: so the focus is read again as the next frame comes, as the press left it)
+  let start_focus = signals::ref_new(update_go_focus())
+  let settled = signals::ref_new(false)
+  let start_keys = keys_given.v
   update.checking.set(true)
   update_check(src, true, done=fn(_) {
     let expired = update_go_active_gen.v != gen || update_go_clock_now() - started_at > update_go_deadline_ms
@@ -492,11 +529,17 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
       return
     }
     // (the focus let go is no move of the person's: the key pressed takes it and lets it go as checking disables it,
-    // so only a focus that went to something else says they went on)
+    // so only a focus that went to something else since the press left it, or a key given since, says they went on;
+    // answered before the press's change was drawn, the focus is where the press left it)
     let focus_now = update_go_focus()
+    if !settled.v {
+      settled.v = true
+      start_focus.v = focus_now
+    }
     let still_here = signals::untracked(fn() { app.nav.top_stay() }) == start_stay &&
     sf::last_presented() == start_shown &&
-    (focus_now is Option::None || focus_now == start_focus)
+    keys_given.v == start_keys &&
+    (focus_now is Option::None || focus_now == start_focus.v)
     match update_now() {
       .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
       .Ready(v, _) | .Allow(v) =>
@@ -509,6 +552,13 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
   if update_go_active_gen.v == gen {
     if ui::view_tree() is Some(tree) {
       update_go_timer_cancel()
+      update_go_settle_stop.v = Some(tree.root().at_moment(started_at, later=true, fn() { // det-ok(page-at-moment): the focus read again as the press's change is drawn
+        update_go_settle_stop.v = Option::None
+        if update_go_active_gen.v == gen && !settled.v {
+          settled.v = true
+          start_focus.v = update_go_focus()
+        }
+      }, loc="src/sfbase/updates.pion@stillfail"))
       update_go_timer_stop.v = Some(tree.root().at_moment(started_at + update_go_deadline_ms, later=true, fn() { // det-ok(page-at-moment): bounded deadline for interactive update_go cloud check
         update_go_timer_stop.v = Option::None
         if update_go_active_gen.v == gen {
@@ -719,6 +769,56 @@ fn update_stands_of(now : UpdateNow, inline_note? : Bool) -> settings::VersionNo
   }
   let newer = (match now { .Offered(_, _) | UpdateNow::Coming(_, _) | .Ready(_, _) | .Allow(_) | .Installing(_) | UpdateNow::Failed(_, _) => true, _ => false })
   settings::VersionNow::{ newer: newer, label: label, note: note, going: going, part: part, ready: update_ready_version(), asks: update_asks() }
+}
+
+///|
+/// What a card of the update (sfdesk's rail_update_card_node) reads of it, each once, in its own place: this build's
+/// version (`from`, "" where it has none), the newer build's (`to`, "" where none is known), how many builds newer
+/// (`ahead`, 0 where its number is not known), what it downloads (`size`, 0 not known), what it brings (`news`), and
+/// whether its download is waiting for the network to come back (`retrying`).
+pub struct UpdateFacts {
+  pub from : String
+  pub to : String
+  pub ahead : Int
+  pub size : Double
+  pub news : Array[String]
+  pub retrying : Bool
+}
+
+///|
+/// How the update stands as facts (UpdateFacts), of the newer build known (update_now's).
+pub fn update_facts() -> UpdateFacts {
+  let here = this_version()
+  let from = if here > 0 { "0.1.\{here}" } else { "" }
+  match update.available.get() {
+    Some(v) => {
+      let to = settings::text(Some(v), "versionName")
+      let code = settings::number(Some(v), "versionCode").to_int()
+      let build = if code > 0 { code } else { update_build_of(to) }
+      let news : Array[String] = []
+      for n in settings::items(Some(v), "news") {
+        if n is codec::Json::String(line) && line.trim() != "" {
+          news.push(line)
+        }
+      }
+      UpdateFacts::{ from: from, to: to, ahead: if here > 0 && build > here { build - here } else { 0 }, size: update_size(v), news: news, retrying: update_how.get().phase == "retrying" }
+    }
+    Option::None => UpdateFacts::{ from: from, to: "", ahead: 0, size: 0.0, news: [], retrying: false }
+  }
+}
+
+///|
+/// The build number a version name ends in (0.1.16279: 16279), 0 where it ends in none.
+fn update_build_of(name : String) -> Int {
+  let parts = name.split(".")
+  if parts.length() == 0 {
+    return 0
+  }
+  let last = parts[parts.length() - 1]
+  match utf16::parse_int(utf16::slice(last, 0, utf16::len(last))) {
+    Ok(n) if n > 0 => n
+    _ => 0
+  }
 }
 
 ///|
@@ -990,7 +1090,7 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
 ///|
 /// Asked again each time the core says a newer build may be out (still.fail cloud said a release is out, or its socket
 /// opened again), in every frame beside update_first: the build got ready is the newest, not one heard of before (one
-/// put in as the app quits or while it is away, then another as the newer one asks: 2026-11-09, pengxiao, 「不会用最新
+/// put in as the app quits or while it is away, then another as the newer one asks: 2026-11-09, 「不会用最新
 /// 的版本，而是会连续更新好几次」).
 pub fn update_on_release(c : ui::Ctx, src : Source) -> Unit {
   if !update_asks() {

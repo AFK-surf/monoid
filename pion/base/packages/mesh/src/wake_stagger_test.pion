@@ -1,0 +1,130 @@
+// A staggered wake on the simulated network (`Mesh::wake`'s `order` / `batch` / `step_ms`): eight links back at once
+// are raced two at a time, those `order` names first, the endpoint told once at once; a later wake or `close` ends
+// what is left, and `batch` 0 races them all at once as ever.
+
+import "effect"
+
+fn ws_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wake stagger: " + msg)
+  }
+}
+
+/// Eight links to one peer, each its own place (`s1`..`s8`), with the relay they go by down so each race lasts.
+fn ws_eight() -> (SimNet, Mesh, Mesh, String, Array[Place]) {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let places : Array[Place] = []
+  for i in 1..<9 {
+    let sc = "s" + i.to_string()
+    let _ = woke_link(net, client, peer, at_scope=sc)
+    places.push(Place::{ link_scope: sc, peer: peer })
+  }
+  net.rt.advance(tick_ms * 2 + 200)
+  r1.down = true
+  (net, client, server, peer, places)
+}
+
+/// The places raced so far, folded into `seen`.
+fn ws_raced(client : Mesh, places : Array[Place], seen : Map[String, Bool]) -> Int {
+  for p in places {
+    if client.racing.contains(p.map_key()) {
+      seen.set(p.map_key(), true)
+    }
+  }
+  seen.length()
+}
+
+test "wake stagger: eight links raced two at a time, the ordered first, the endpoint told once" {
+  let (net, client, server, peer, places) = ws_eight()
+  let told = woke_told(net)
+  let seen : Map[String, Bool] = Map::new()
+  // s8 and s5 first, as the program orders them
+  client.wake(away_ms=600000L, order=["s8/" + peer, "s5/" + peer], batch=2, step_ms=150)
+  ws_must(woke_told(net) == told + 1, "the endpoint told once at once")
+  ws_must(ws_raced(client, places, seen) == 2, "two raced at once: " + seen.length().to_string())
+  ws_must(seen.contains(places[7].map_key()) && seen.contains(places[4].map_key()), "the ordered first")
+  net.rt.advance(149)
+  ws_must(ws_raced(client, places, seen) == 2, "nothing more before its step")
+  net.rt.advance(1)
+  ws_must(ws_raced(client, places, seen) == 4, "two more at 150 ms: " + seen.length().to_string())
+  net.rt.advance(150)
+  ws_must(ws_raced(client, places, seen) == 6, "two more at 300 ms: " + seen.length().to_string())
+  net.rt.advance(150)
+  ws_must(ws_raced(client, places, seen) == 8, "the last two at 450 ms: " + seen.length().to_string())
+  ws_must(woke_told(net) == told + 1, "still told once")
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}
+
+test "wake stagger: batch 0 races every link at once" {
+  let (net, client, server, _, places) = ws_eight()
+  let told = woke_told(net)
+  let seen : Map[String, Bool] = Map::new()
+  client.wake(away_ms=600000L)
+  ws_must(ws_raced(client, places, seen) == 8, "all eight at once: " + seen.length().to_string())
+  ws_must(woke_told(net) == told + 1, "told once")
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}
+
+test "wake stagger: a later wake ends what an earlier one left" {
+  let (net, client, server, peer, places) = ws_eight()
+  let seen : Map[String, Bool] = Map::new()
+  client.wake(away_ms=600000L, order=["s1/" + peer, "s2/" + peer], batch=2, step_ms=150)
+  net.rt.advance(50)
+  client.wake(away_ms=600000L, order=["s3/" + peer, "s4/" + peer], batch=2, step_ms=150)
+  ws_must(ws_raced(client, places, seen) == 4, "each wake's first two: " + seen.length().to_string())
+  // the first wake's step (150 ms) comes and goes with nothing raced: only the second's (200 ms) races more
+  net.rt.advance(110)
+  ws_must(ws_raced(client, places, seen) == 4, "the earlier wake's rest let go: " + seen.length().to_string())
+  net.rt.advance(40)
+  ws_must(ws_raced(client, places, seen) == 6, "the later wake goes on: " + seen.length().to_string())
+  net.rt.advance(300)
+  ws_must(ws_raced(client, places, seen) == 8, "and ends")
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}
+
+test "wake stagger: close ends what a wake left, dialling nothing more" {
+  let (net, client, server, _, places) = ws_eight()
+  let seen : Map[String, Bool] = Map::new()
+  client.wake(away_ms=600000L, batch=2, step_ms=150)
+  ws_must(ws_raced(client, places, seen) == 2, "two at once")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
+  net.rt.advance(10)
+  let dials = net.connects.length()
+  net.rt.advance(600)
+  ws_must(net.connects.length() == dials, "no dial after close: " + (net.connects.length() - dials).to_string())
+  ws_must(client.racing.length() == 0, "nothing racing after close")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
+  net.rt.advance(200)
+}
+
+/// The places asked so far (or raced once they did not answer), folded into `seen`.
+fn ws_asked(client : Mesh, places : Array[Place], seen : Map[String, Bool]) -> Int {
+  for p in places {
+    if client.woke.checking.contains(p.map_key()) || client.racing.contains(p.map_key()) {
+      seen.set(p.map_key(), true)
+    }
+  }
+  seen.length()
+}
+
+test "wake stagger: a short wake's links asked two at a time" {
+  let (net, client, server, _, places) = ws_eight()
+  let seen : Map[String, Bool] = Map::new()
+  client.wake(away_ms=5000L, checks=true, batch=2, step_ms=150)
+  ws_must(ws_asked(client, places, seen) == 2, "two asked at once: " + seen.length().to_string())
+  net.rt.advance(150)
+  ws_must(ws_asked(client, places, seen) == 4, "two more at 150 ms: " + seen.length().to_string())
+  net.rt.advance(150)
+  ws_must(ws_asked(client, places, seen) == 6, "two more at 300 ms: " + seen.length().to_string())
+  net.rt.advance(150)
+  ws_must(ws_asked(client, places, seen) == 8, "all asked by 450 ms: " + seen.length().to_string())
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}

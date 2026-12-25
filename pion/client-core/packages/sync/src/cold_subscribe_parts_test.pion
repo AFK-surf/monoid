@@ -1,0 +1,439 @@
+// What a cold `chats` subscription reads of the stations and their chats, on real SQLite (`sqlite_shell`): a
+// workspace's station briefs and who schedules read of the brief kept beside each overview (`station_part.brief`)
+// as the overview read them; every station's chat part read in one statement (`store::station_part_batch`), each as
+// `station_part_source` reads it; and a kept chat row whose station's inputs moved read as its record in the same
+// statement, never read twice.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn csp_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("cold subscribe parts: " + msg) }
+}
+
+fn csp_ran(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn csp_put(db : sql::Sql, address : String, json : String, confirmed : Int = 7) -> Unit {
+  mt_run(db, "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)", params=[base_codec::json_str(address), base_codec::json_str(json), base_codec::json_int(confirmed)])
+}
+
+/// Overviews of every brief field's shape: each type, escapes, numbers as written, `schedulingEnforced` of each kind,
+/// fields absent, one not an object and one not JSON.
+fn csp_docs() -> Array[(String, String)] {
+  [
+    ("ws/b01", "{\"id\":\"b01\",\"name\":\"Mapl\\u00e9 \\\"q\\\"\",\"online\":true,\"running\":3,\"updating\":false,\"emoji\":\"\u{1F600}\",\"icon\":{\"k\":[1,2.50,-0]},\"offlineText\":null,\"reconnectingText\":\"r\",\"schedulingEnforced\":true,\"profiles\":[]}"),
+    ("ws/b02", "{\"name\":\"n\",\"running\":1.0e3,\"schedulingEnforced\":false,\"overview\":{\"name\":\"inner\"}}"),
+    ("ws/b03", "{\"id\":7,\"online\":\"yes\",\"schedulingEnforced\":1}"),
+    ("ws/b04", "{\"id\":null,\"name\":[],\"schedulingEnforced\":\"true\",\"emoji\":12345678901234567890}"),
+    ("ws/b05", "{\"schedulingEnforced\":null,\"counts\":{\"running\":2}}"),
+    ("ws/b06", "[]"),
+    ("ws/b07", "not json"),
+    ("ws/b08", "{}"),
+    ("ws/b09", "{\"id\":\"b09\",\"name\":\"B\",\"name\":\"second\",\"schedulingEnforced\":true}"),
+    ("other/b10", "{\"id\":\"b10\",\"name\":\"Elsewhere\",\"schedulingEnforced\":true}"),
+  ]
+}
+
+fn csp_brief_rows(db : sql::Sql, ws : String) -> Array[String] {
+  for key in ["station_brief", "station_enforcing"] { db.row_caches.remove(key) }
+  match store::station_page_documents(db, ws, "brief") {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows {
+        let c = match r.confirmed { Some(n) => n.to_string(); None => "-" }
+        out.push(r.address + " " + c + " " + base_codec::json_stringify(store::station_part_parsed(r.json)))
+      }
+      out
+    }
+    sql::SqlResult::Err(e) => panic("cold subscribe parts: briefs: " + e.message)
+  }
+}
+
+fn csp_enforcing(db : sql::Sql, addresses : Array[String]) -> String {
+  db.row_caches.remove("station_enforcing")
+  let out : Array[String] = []
+  for a in addresses {
+    if store::station_scheduling_enforced(db, a) { out.push(a) }
+  }
+  out.join(",")
+}
+
+test "a workspace's station briefs and who schedules are read of the brief kept as the overview reads them" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, s, "csp-brief")
+  let db = core.db
+  let addresses : Array[String] = []
+  for d in csp_docs() {
+    csp_put(db, d.0, d.1)
+    addresses.push(d.0)
+  }
+  // (one written by this core's own writer, its projections made of the parsed overview)
+  ce_send(core, OR_ST, "overview", "{\"id\":\"a\",\"name\":\"Mine \\u2603\",\"online\":false,\"emoji\":\"x\",\"schedulingEnforced\":true,\"counts\":{\"running\":1}}")
+  addresses.push(OR_ST)
+  csp_must(pcs_int(core, "SELECT count(*) FROM station_part WHERE brief_rev IS NOT NULL") == 10, "every overview that is JSON has its brief kept")
+  csp_must(pcs_int(core, "SELECT count(*) FROM station_part WHERE address = 'ws/b07'") == 0, "one not JSON has none")
+  csp_must(pcs_int(core, "SELECT count(*) FROM station_part WHERE json_type(brief, '$.schedulingEnforced') NOT IN ('true', 'false')") == 0, "said as a boolean alone")
+  let kept = csp_brief_rows(db, "")
+  let kept_ws = csp_brief_rows(db, "ws")
+  let enforcing = csp_enforcing(db, addresses)
+  for r in kept {
+    csp_must(!r.contains("schedulingEnforced"), "the brief says nothing of scheduling: " + r)
+  }
+  csp_must(enforcing == "ws/b01,ws/b09,other/b10," + OR_ST, "who schedules: " + enforcing)
+  // (as the overview reads them where no brief is kept)
+  mt_run(db, "UPDATE station_part SET brief_rev = NULL")
+  let read = csp_brief_rows(db, "")
+  csp_must(kept.length() == 10 && kept.join("\n") == read.join("\n"), "the same briefs, in order:\n" + kept.join("\n") + "\n--\n" + read.join("\n"))
+  csp_must(kept_ws.join("\n") == csp_brief_rows(db, "ws").join("\n") && kept_ws.length() == 9, "a workspace's alone")
+  csp_must(csp_enforcing(db, addresses) == enforcing, "who schedules, as the overview says")
+  s.dispose()
+}
+
+test "a station's brief is written only as what it is made of moves" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, s, "csp-brief-rev")
+  let db = core.db
+  ce_send(core, OR_ST, "overview", "{\"id\":\"a\",\"name\":\"A\",\"counts\":{\"running\":1},\"disk\":{\"free\":1}}")
+  let rev = fn() -> Int { pcs_int(core, "SELECT brief_rev FROM station_part WHERE address = 'ws/a'") }
+  let first = rev()
+  for patch in ["{\"counts\":{\"running\":2}}", "{\"disk\":{\"free\":2}}", "{\"profiles\":[{\"id\":\"p\"}]}", "{\"jobs\":[1]}"] {
+    let at = s.ran.length()
+    ce_send(core, OR_ST, "overview-patch", "{\"set\":" + patch + "}")
+    csp_must(rev() == first && csp_ran(s, at, "brief = ?") == 0, patch + " writes no brief")
+  }
+  ce_send(core, OR_ST, "overview-patch", "{\"set\":{\"name\":\"B\"}}")
+  csp_must(rev() == first + 1, "a name moves it")
+  ce_send(core, OR_ST, "overview-patch", "{\"set\":{\"schedulingEnforced\":true}}")
+  csp_must(rev() == first + 2 && store::station_scheduling_enforced(db, OR_ST), "scheduling moves it")
+  ce_send(core, OR_ST, "overview-patch", "{\"set\":{\"schedulingEnforced\":true}}")
+  csp_must(rev() == first + 2, "the same written again moves nothing")
+  s.dispose()
+}
+
+/// Each address as `station_part_source` reads `column`, every held part let go of first.
+fn csp_sources(db : sql::Sql, stations : Array[String], column : String) -> String {
+  db.row_caches.remove("station_part_hot_val")
+  let out : Array[String] = []
+  for st in stations {
+    match store::station_part_source(db, st, column) {
+      sql::SqlResult::Ok((Some(t), kept)) => out.push(st + " " + kept.to_string() + " " + t)
+      sql::SqlResult::Ok((None, _)) => out.push(st + " none")
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  out.join("\n")
+}
+
+fn csp_batch(db : sql::Sql, stations : Array[String], column : String) -> String {
+  let read = match store::station_part_batch(db, stations, column) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let out : Array[String] = []
+  for st in stations {
+    match read.get(st) {
+      Some((t, kept)) => out.push(st + " " + kept.to_string() + " " + t)
+      None => out.push(st + " none")
+    }
+  }
+  out.join("\n")
+}
+
+test "every station's part is read in one statement, each as station_part_source reads it, and held as it holds it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, s, "csp-batch")
+  let db = core.db
+  let stations : Array[String] = []
+  for i in 1..=15 {
+    let a = "ws/s" + (if i < 10 { "0" } else { "" }) + i.to_string()
+    let origin = if i % 3 == 0 { ",\"mesh\":{\"origin\":\"o" + i.to_string() + "\"}" } else { "" }
+    csp_put(db, a, "{\"id\":\"s" + i.to_string() + "\",\"counts\":{\"running\":" + i.to_string() + "},\"slackUsers\":[\"U" + i.to_string() + "\"]" + origin + "}")
+    stations.push(a)
+  }
+  // (one whose part is not kept, read of its overview; one not JSON; a part with no overview; none at all; twice)
+  mt_run(db, "DELETE FROM station_part WHERE address = 'ws/s03'")
+  mt_run(db, "UPDATE station SET json = 'not json' WHERE address = 'ws/s04'")
+  mt_run(db, "INSERT INTO station_part (address, part, part_rev, origin, origin_rev) VALUES ('ws/orphan', '{\"running\":9}', 0, '\"x\"', 0)")
+  mt_run(db, "UPDATE station_part SET origin_rev = NULL WHERE address = 'ws/s06'")
+  for a in ["ws/orphan", "ws/none", "ws/s01", "ws/s09"] { stations.push(a) }
+  for column in ["part", "origin", "alerts"] {
+    let one = csp_sources(db, stations, column)
+    db.row_caches.remove("station_part_hot_val")
+    let at = s.ran.length()
+    let many = csp_batch(db, stations, column)
+    csp_must(many == one, column + ": as each is read alone:\n" + many + "\n--\n" + one)
+    csp_must(s.ran.length() == at + 1 && csp_ran(s, at, "FROM json_each(?1) AS j LEFT JOIN station_part p") == 1, column + ": one statement for 17 stations")
+    // (each kept part held: read again alone, it asks nothing; the one not kept is read again)
+    let held_at = s.ran.length()
+    for st in (if column == "alerts" { ["ws/s01", "ws/s02"] } else { ["ws/s01", "ws/s02", "ws/orphan"] }) {
+      let _ = store::station_part_source(db, st, column)
+    }
+    csp_must(s.ran.length() == held_at, column + ": the parts kept read nothing again")
+    let _ = store::station_part_source(db, "ws/s03", column)
+    csp_must(s.ran.length() > held_at, column + ": the part not kept is read again")
+    // (held parts let go of as their station's overview is written)
+    let again_at = s.ran.length()
+    csp_must(csp_batch(db, stations, column) == one, column + ": read again from what is held")
+    csp_must(s.ran.length() == again_at + 1, column + ": the rest in one statement")
+  }
+  mt_run(db, "UPDATE station SET json = '{\"counts\":{\"running\":42},\"mesh\":{\"origin\":\"moved\"}}' WHERE address = 'ws/s02'")
+  for column in ["part", "origin"] {
+    let many = csp_batch(db, stations, column)
+    csp_must(many == csp_sources(db, stations, column), column + ": a station written is read anew")
+  }
+  csp_must(csp_batch(db, ["ws/s02"], "part").contains("42"), "its part anew")
+  csp_must(csp_batch(db, ["ws/s02"], "origin").contains("moved"), "its origin anew")
+  // (a table not known made: each read alone)
+  db.verified_tables.remove("station_part")
+  let alone_at = s.ran.length()
+  let _ = csp_batch(db, ["ws/s01", "ws/s02"], "part")
+  csp_must(csp_ran(s, alone_at, "json_each(?1) AS j") == 0, "read alone where the table is not known made")
+  db.verified_tables.set("station_part", true)
+  s.dispose()
+}
+
+test "a list's stations' chat parts are read in one statement and shown as each read alone shows them" {
+  // (no station with Colab accounts: every overview kept whole)
+  let r = cgk_rig(15, 0, colab=[99])
+  let db = r.core.db
+  let briefs : Array[views::StationBrief] = []
+  for a in r.addrs { briefs.push(cf_brief(a, a)) }
+  // (one whose part is not kept)
+  mt_run(db, "DELETE FROM station_part WHERE address = ?", params=[base_codec::json_str(r.addrs[4])])
+  let memo = r.core.overview_cache.station_rows
+  memo.clear_chat_parts()
+  db.row_caches.remove("station_part_hot_val")
+  let readable : Array[String] = []
+  for a in r.addrs {
+    if r.core.can_read_station_key(a, "chats:" + a) { readable.push(a) }
+  }
+  csp_must(readable.length() == 15 && readable.contains(r.addrs[4]), "stations read: " + readable.length().to_string())
+  let parses = r.core.overview_parses
+  let at = r.sh.ran.length()
+  let shown = r.core.chat_station_parts(briefs)
+  csp_must(csp_ran(r.sh, at, "station_part") == 1, "one statement of station_part for every station: " + csp_ran(r.sh, at, "station_part").to_string())
+  csp_must(r.core.overview_parses - parses == readable.length().to_int64(), "each part parsed once")
+  csp_must(shown.length() == readable.length(), "every station read shown")
+  for a in readable {
+    let alone = match store::station_part_source(db, a, "part") {
+      sql::SqlResult::Ok((Some(t), _)) => r.core.puts_overview_shown(a, store::station_part_parsed(t), whole=false)
+      _ => panic("no part of " + a)
+    }
+    csp_must(base_codec::json_eq(shown.get(a).unwrap_or(base_codec::Json::Null), alone), a + " as read alone")
+  }
+  csp_must(memo.chat_parts.length() == readable.length() - 1, "the kept parts held, the one not kept left out: " + memo.chat_parts.length().to_string())
+  // (the list again: what is held, and the one not kept read alone)
+  let again_at = r.sh.ran.length()
+  let again = r.core.chat_station_parts(briefs)
+  csp_must(csp_ran(r.sh, again_at, "station_part") == 1 && again.length() == readable.length(), "again: the part not kept read alone: " + csp_ran(r.sh, again_at, "station_part").to_string())
+  r.sh.dispose()
+}
+
+fn csp_brief(name : String) -> views::StationBrief {
+  views::StationBrief::{
+    address: LR_ST, id: LR_ST, name, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None,
+    reconnecting_text: None, running: 0,
+  }
+}
+
+fn csp_list(db : sql::Sql, memo : views::RowsMemo, marks : views::ViewerMarks, name : String) -> String {
+  match views::project_chats(db, "ws", [csp_brief(name)], 9000L, memo, marks, window_limit=50) {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(e) => panic("cold subscribe parts: list: " + e.message)
+  }
+}
+
+test "a kept chat row whose station's inputs moved is read as its record in the same statement, never twice" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = lr_db(s, "csp-listed")
+  lr_fill(db, 60, "Chat")
+  let marks = views::ViewerMarks::new("me@example.com")
+  let read_marks = views::ViewerMarks::new("me@example.com")
+  read_marks.reads.set(LR_ST + ":145", 1)
+  // (what a list of nothing kept answers, before any row is kept)
+  let plain = csp_list(db, views::RowsMemo::new(), marks, "Maple")
+  let renamed = csp_list(db, views::RowsMemo::new(), marks, "Birch")
+  let marked = csp_list(db, views::RowsMemo::new(), read_marks, "Maple")
+  csp_must(pcs_rows(db) == 0, "nothing kept yet")
+  let first = views::RowsMemo::new()
+  csp_must(csp_list(db, first, marks, "Maple") == plain, "the first list")
+  first.flush_listed(db)
+  csp_must(pcs_rows(db) == 50, "its rows kept: " + pcs_rows(db).to_string())
+  // (a cold list of the same inputs: every row kept read, no record)
+  let same = views::RowsMemo::new()
+  let same_at = s.ran.length()
+  csp_must(csp_list(db, same, marks, "Maple") == plain, "the same list again")
+  csp_must(same.rows_reused == 50 && same.json_reads == 0, "every row kept: " + same.rows_reused.to_string() + "/" + same.json_reads.to_string())
+  csp_must(csp_ran(s, same_at, store::sql_chat_window_payloads()) == 0, "no record read again")
+  // (the station renamed: no kept row holds, each record read in the one statement)
+  let moved = views::RowsMemo::new()
+  let moved_at = s.ran.length()
+  csp_must(csp_list(db, moved, marks, "Birch") == renamed, "the renamed list as a list of nothing kept")
+  csp_must(moved.json_reads == 50 && moved.rows_reused == 0, "every record read: " + moved.json_reads.to_string())
+  csp_must(csp_ran(s, moved_at, "LEFT JOIN chat_row r") == 1, "one statement of the kept rows and records")
+  csp_must(csp_ran(s, moved_at, store::sql_chat_window_payloads()) == 0, "no record read twice")
+  // (the station as it was, a read mark moved: the explicit unread still holds)
+  let mark = views::RowsMemo::new()
+  let mark_at = s.ran.length()
+  csp_must(csp_list(db, mark, read_marks, "Maple") == marked, "the marked list as a list of nothing kept")
+  csp_must(mark.rows_reused == 50 && mark.json_reads == 0, "all rows kept: " + mark.rows_reused.to_string() + "/" + mark.json_reads.to_string())
+  csp_must(csp_ran(s, mark_at, store::sql_chat_window_payloads()) == 0, "no second read")
+  // Without a stored unread the read mark counts. A pin or hidden mark always counts.
+  mt_run(db, "DELETE FROM chat_row")
+  mt_run(db, "UPDATE chat SET unread=NULL,json=json_set(json,'$.last.seq',8) WHERE id='c-45'")
+  let pin = views::ViewerMarks::new("me@example.com")
+  pin.set_pin(LR_ST, "c-45", Some(8000L))
+  let hidden = views::ViewerMarks::new("me@example.com")
+  hidden.hidden.set(LR_ST + ":145", true)
+  let changes = [read_marks, pin, hidden]
+  let answers : Array[String] = []
+  for m in changes { answers.push(csp_list(db, views::RowsMemo::new(), m, "Maple")) }
+  let warm = views::RowsMemo::new()
+  let prior = csp_list(db, warm, marks, "Maple")
+  warm.flush_listed(db)
+  for i in 0..<changes.length() {
+    let changed = views::RowsMemo::new()
+    let from = s.ran.length()
+    let shown = csp_list(db, changed, changes[i], "Maple")
+    csp_must(shown == answers[i] && shown != prior, "changed row as read without kept rows: " + i.to_string())
+    csp_must(changed.rows_reused == 49 && changed.json_reads == 1, "only the changed row read again")
+    csp_must(csp_ran(s, from, store::sql_chat_window_payloads()) == 1, "one lookup by key")
+  }
+  s.dispose()
+}
+
+fn pcs_rows(db : sql::Sql) -> Int {
+  match db.all("SELECT count(*) FROM chat_row") {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn csp_chat(db : sql::Sql, station : String, n : Int) -> Unit {
+  let id = "c-" + n.to_string()
+  let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + (100 + n).to_string() + ",\"title\":\"Chat " + n.to_string() +
+  "\",\"lastActiveAt\":" + (5000 + n).to_string() + "}"
+  match db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
+    base_codec::json_int(100 + n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(5000 + n),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Err(e) => panic("cold subscribe parts: chat: " + e.message)
+    _ => ()
+  }
+}
+
+fn csp_briefs(stations : Array[String], name : String) -> Array[views::StationBrief] {
+  let out : Array[views::StationBrief] = []
+  for st in stations { out.push(cf_brief(st, name + " " + st)) }
+  out
+}
+
+fn csp_wide(db : sql::Sql, memo : views::RowsMemo, marks : views::ViewerMarks, briefs : Array[views::StationBrief], rows : Int) -> String {
+  match views::project_chats(db, "ws", briefs, 9000L, memo, marks, window_limit=rows) {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(e) => panic("cold subscribe parts: wide list: " + e.message)
+  }
+}
+
+/// The VM steps of the kept rows' statement since `from`.
+fn csp_kept_steps(s : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut n = 0L
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("LEFT JOIN chat_row r") { n += s.ran_steps[i] }
+  }
+  n
+}
+
+test "a window of 500 kept rows over 15 stations reads them in one statement, each station's prefix said once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = lr_db(s, "csp-wide")
+  let stations : Array[String] = []
+  for i in 1..=15 {
+    let st = "ws/s" + (if i < 10 { "0" } else { "" }) + i.to_string()
+    stations.push(st)
+    for n in 0..<40 { csp_chat(db, st, i * 100 + n) }
+  }
+  let marks = views::ViewerMarks::new("me@example.com")
+  let old = csp_briefs(stations, "Old")
+  let renamed = csp_briefs(stations, "New")
+  let plain = csp_wide(db, views::RowsMemo::new(), marks, old, 500)
+  let moved = csp_wide(db, views::RowsMemo::new(), marks, renamed, 500)
+  let first = views::RowsMemo::new()
+  csp_must(csp_wide(db, first, marks, old, 500) == plain, "the first wide list")
+  first.flush_listed(db)
+  csp_must(pcs_rows(db) == 500, "its rows kept: " + pcs_rows(db).to_string())
+  // (every row kept and its station's prefix the same)
+  let small = views::RowsMemo::new()
+  let small_at = s.ran.length()
+  let _ = csp_wide(db, small, marks, old, 50)
+  let small_steps = csp_kept_steps(s, small_at)
+  let hit = views::RowsMemo::new()
+  let hit_at = s.ran.length()
+  csp_must(csp_wide(db, hit, marks, old, 500) == plain, "the wide list again")
+  csp_must(hit.rows_reused == 500 && hit.json_reads == 0, "every row kept: " + hit.rows_reused.to_string() + "/" + hit.json_reads.to_string())
+  csp_must(csp_ran(s, hit_at, "LEFT JOIN chat_row r") == 1 && csp_ran(s, hit_at, store::sql_chat_window_payloads()) == 0, "one statement, no record")
+  let hit_steps = csp_kept_steps(s, hit_at)
+  // (10 times the rows: about 10 times the work, never the 100 times a lookup by position each row costs)
+  csp_must(small_steps > 0L && hit_steps <= small_steps * 15L, "its work grows with the window: " + small_steps.to_string() + " -> " + hit_steps.to_string())
+  // (every station renamed: each record read in the same statement, none twice)
+  let miss = views::RowsMemo::new()
+  let miss_at = s.ran.length()
+  csp_must(csp_wide(db, miss, marks, renamed, 500) == moved, "the renamed wide list as a list of nothing kept")
+  csp_must(miss.json_reads == 500 && miss.rows_reused == 0, "every record read: " + miss.json_reads.to_string())
+  csp_must(csp_ran(s, miss_at, "LEFT JOIN chat_row r") == 1 && csp_ran(s, miss_at, store::sql_chat_window_payloads()) == 0, "no record read twice")
+  csp_must(csp_kept_steps(s, miss_at) <= small_steps * 15L, "a miss's work grows with the window too: " + csp_kept_steps(s, miss_at).to_string())
+  s.dispose()
+}
+
+test "a station named with quotes, a backslash, a dot and letters past ASCII keeps its rows by its own prefix alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = lr_db(s, "csp-names")
+  let odd = "ws/\"a\\.b\"/é\u{1F600}"
+  let stations = [odd, "ws/plain", "ws/k"]
+  for i in 0..<stations.length() {
+    for n in 0..<10 { csp_chat(db, stations[i], (i + 1) * 100 + n) }
+  }
+  let marks = views::ViewerMarks::new("me@example.com")
+  let old = csp_briefs(stations, "Old")
+  let plain = csp_wide(db, views::RowsMemo::new(), marks, old, 30)
+  let first = views::RowsMemo::new()
+  let _ = csp_wide(db, first, marks, old, 30)
+  first.flush_listed(db)
+  csp_must(pcs_rows(db) == 30, "every row kept")
+  let hit = views::RowsMemo::new()
+  csp_must(csp_wide(db, hit, marks, old, 30) == plain && hit.rows_reused == 30 && hit.json_reads == 0, "each station's rows by its own prefix: " + hit.rows_reused.to_string())
+  // (one station renamed: its rows alone read as records)
+  let one = csp_briefs(stations, "Old")
+  one[0] = cf_brief(odd, "New")
+  let renamed = csp_wide(db, views::RowsMemo::new(), views::ViewerMarks::new("me@example.com"), one, 30)
+  let _ = renamed
+  let miss = views::RowsMemo::new()
+  let miss_at = s.ran.length()
+  let _ = csp_wide(db, miss, marks, one, 30)
+  csp_must(miss.json_reads == 10 && miss.rows_reused == 20, "the renamed station's rows alone: " + miss.json_reads.to_string() + "/" + miss.rows_reused.to_string())
+  csp_must(csp_ran(s, miss_at, store::sql_chat_window_payloads()) == 0, "no record read twice")
+  // (a kept key holding its station's prefix past its start is not of it)
+  mt_run(db, "UPDATE chat_row SET key = ?1 || key WHERE station = 'ws/plain' AND id = 'c-200'", params=[base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX)])
+  let later = views::RowsMemo::new()
+  csp_must(csp_wide(db, later, marks, old, 30) == plain && later.json_reads == 1 && later.rows_reused == 29, "a prefix found past the start reads the record: " + later.json_reads.to_string())
+  s.dispose()
+}

@@ -4,19 +4,21 @@
 // a connect are every connect's (routes/connects.ts). Config edits go through config.json (ConfigFile.update); what
 // answers with the overview is given it (`overview`).
 import { randomBytes } from "node:crypto";
-import { type Answer, type Request, error, param } from "../request.ts";
+import { type Answer, type Request, error, param, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
+import { beginWrite, outcomeUnknown } from "../kept-writes.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
-import { type Lang, tr } from "../../ops/i18n.ts";
+import { type Lang, productName, tr } from "../../ops/i18n.ts";
 import { log } from "../../ops/log.ts";
 import type { Hub } from "../../sessions/hub.ts";
+import { namesPlatformUser } from "../../store/account-marks.ts";
 import type { Store } from "../../store/store.ts";
 import type { EntryEdit } from "../../connects/connections.ts";
 import { type Input, Refused, connectEdits, connectSlug, field, get, idOf, input, isObject, ok, segment, str, text } from "./connects.ts";
 import {
-  DEFAULT_APP_NAME,
   SLACK_GROUPS,
+  type CreatedApp,
   SlackApiError,
   type SlackAppEdit,
   type SlackService,
@@ -34,6 +36,7 @@ import {
   slackAppLinks,
   slackError,
   slackManifest,
+  slackOutcomeUnknown,
   upsertToken,
   withSocketMode,
   configTokens,
@@ -142,7 +145,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }
@@ -217,7 +220,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
         throw new Refused(400, tr(lang, "station.slackApp.socketModeFailed", { error: slackError(e, lang) }));
       }
     }
-    const name = identity.botName === "" ? DEFAULT_APP_NAME : identity.botName;
+    const name = identity.botName === "" ? productName() : identity.botName;
     const taken = new Set(connectsRaw(raw()).map((c: Json) => c?.id));
     const base = connectSlug(name);
     let id = base;
@@ -239,6 +242,36 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     return ok({ id, overview: shown });
   };
 
+  /// The app made in Slack, kept as begun just before under its asker's key (api/kept-writes.ts); or the answer for one
+  /// that may have been made.
+  const created = async (r: Request, by: string, team: string, manifest: Json): Promise<CreatedApp | Answer> => {
+    let begun = false;
+    try {
+      return await apps.createApp(by, team, manifest, () => {
+        beginWrite(r);
+        begun = true;
+      });
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+      if (begun && slackOutcomeUnknown(e)) {
+        log.warn("slack", "whether a slack app was made is not known", { team, error: (e as Error).message });
+        return outcomeUnknown(r.lang, "station.outcomeUnknown.slackApp");
+      }
+      throw new Refused(400, tr(r.lang, "station.slackApp.createFailed", { error: slackError(e, r.lang) }));
+    }
+  };
+  /// An app made in Slack written in config.json; the answer where it was not (it is in Slack all the same: refused, it
+  /// would be made again).
+  const noted = async (r: Request, what: string, f: (raw: Json) => void): Promise<Answer | null> => {
+    try {
+      await change(r, what, f);
+      return null;
+    } catch (e) {
+      log.error("slack", "a slack app made is not kept in config.json", { what, error: (e as Error).message });
+      return outcomeUnknown(r.lang, "station.outcomeUnknown.slackApp");
+    }
+  };
+
   /// Makes a Slack app for a connect to come. On a station in still.fail cloud it is made to be installed through
   /// Slack's OAuth: `install` is the link, and Slack sends the person back to still.fail cloud's page, which hands the
   /// code to this station (POST /slack/installs), which takes the bot token for it. Elsewhere the token is copied.
@@ -248,7 +281,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     const team = teamFor(i, r);
     const edit = editOf(i.settings) ?? {};
     const trimmed = edit.name?.trim();
-    const name = trimmed !== undefined && trimmed !== "" ? trimmed : DEFAULT_APP_NAME;
+    const name = trimmed !== undefined && trimmed !== "" ? trimmed : productName();
     if (edit.backgroundColor !== undefined && edit.backgroundColor !== "" && !colorOk(edit.backgroundColor)) throw new Refused(400, tr(lang, "station.slackApp.badColor"));
     edit.name = name;
     const place = deps.place?.() ?? null;
@@ -256,12 +289,8 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     const manifest = applySettings(slackManifest(name, null, redirect), edit);
     // Made without Socket Mode: its maker turns it on in Slack, which makes the app-level token with its scope picked;
     // the connect that takes it puts Socket Mode and its events in.
-    let app;
-    try {
-      app = await apps.createApp(by, team, withSocketMode(manifest, false));
-    } catch (e) {
-      throw new Refused(400, tr(lang, "station.slackApp.createFailed", { error: slackError(e, lang) }));
-    }
+    const app = await created(r, by, team, withSocketMode(manifest, false));
+    if ("status" in app) return app;
     const icon = str(i.icon);
     const iconError = icon !== undefined && icon !== "" ? await setIcon(by, app.appId, icon, lang) : null;
     // Kept here until a connect takes it: the pages show it, and it can be installed and finished any time later.
@@ -274,10 +303,10 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
       const install = `https://slack.com/oauth/v2/authorize?client_id=${urlEncode(app.clientId)}&scope=${urlEncode(scopes.join(","))}&redirect_uri=${urlEncode(redirect)}&state=${urlEncode(state)}`;
       made.oauth = { state, clientId: app.clientId, clientSecret: app.clientSecret, redirectUri: redirect, install };
     }
-    await change(r, `slack app ${app.appId}`, (raw) => {
+    const unkept = await noted(r, `slack app ${app.appId}`, (raw) => {
       raw.slackApps = [...(Array.isArray(raw.slackApps) ? raw.slackApps : []), made];
     });
-    return ok({ appId: app.appId, iconError });
+    return unkept ?? ok({ appId: app.appId, iconError });
   };
 
   /// GET /connects/:id/slack-app: the connect's app as its settings form shows it.
@@ -346,37 +375,59 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     const given = str(i.name)?.trim();
     const name = given !== undefined && given !== "" ? given : connectName(connect);
     const team = teamFor(i, r);
-    let app;
-    try {
-      app = await apps.createApp(idOf(r.viewer), team, slackManifest(name));
-    } catch (e) {
-      throw new Refused(400, tr(lang, "station.slackApp.createFailed", { error: slackError(e, lang) }));
-    }
-    await change(r, `create slack app for ${id}`, (raw) => {
+    const app = await created(r, idOf(r.viewer), team, slackManifest(name));
+    if ("status" in app) return app;
+    const unkept = await noted(r, `create slack app for ${id}`, (raw) => {
       for (const c of connectsRaw(raw).filter((c) => c?.id === id)) c.slack = { ...(isObject(c.slack) ? c.slack : {}), appId: app.appId };
     });
-    return ok({ appId: app.appId, links: slackAppLinks(app.appId, team) });
+    return unkept ?? ok({ appId: app.appId, links: slackAppLinks(app.appId, team) });
   };
 
   /// POST /slack/config-tokens: a Slack workspace the station makes apps in, by its configuration token's refresh token.
+  /// Slack takes that token once, so the pair it gives is written at once, before anything else is asked.
   const addConfigToken = async (r: Request, i: Input) => {
     const lang = r.lang;
     const refresh = text(i.refreshToken).trim();
     if (!refresh.startsWith("xoxe-")) throw new Refused(400, tr(lang, "station.slackApp.badRefreshToken"));
+    beginWrite(r);
     let token;
     try {
       token = await rotateConfigToken(slack.client, refresh);
     } catch (e) {
+      if (slackOutcomeUnknown(e)) {
+        log.warn("slack", "whether a slack configuration token was taken is not known", { error: (e as Error).message });
+        return outcomeUnknown(lang, "station.outcomeUnknown.slackToken");
+      }
       throw new Refused(400, tr(lang, "station.slackApp.tokenRefused", { error: (e as Error).message }));
     }
-    const owner = await ownerOfConfigToken(slack.client, token.accessToken);
     const by = idOf(r.viewer);
-    const made = { accessToken: token.accessToken, refreshToken: token.refreshToken, expiresAt: token.expiresAt, teamId: token.teamId, by, ...(owner !== null ? { owner } : {}) };
-    await config.updateSoon((raw) => {
-      raw.slackConfigTokens = upsertToken(Array.isArray(raw.slackConfigTokens) ? raw.slackConfigTokens : [], made);
-    });
-    log.info("slack", "slack configuration token added", { team: token.teamId, by });
-    return ok({ teamId: token.teamId, overview: await overview(r) });
+    const { accessToken, refreshToken, expiresAt, teamId } = token;
+    try {
+      await config.updateSoon((raw) => {
+        raw.slackConfigTokens = upsertToken(Array.isArray(raw.slackConfigTokens) ? raw.slackConfigTokens : [], { accessToken, refreshToken, expiresAt, teamId, by });
+      });
+    } catch (e) {
+      log.error("slack", "a slack configuration token rotated is not kept", { team: teamId, error: (e as Error).message });
+      return outcomeUnknown(lang, "station.outcomeUnknown.slackToken");
+    }
+    log.info("slack", "slack configuration token added", { team: teamId, by });
+    // It is added: what fails from here on (whose it is, the overview) leaves something out of the answer, no more.
+    try {
+      const owner = await ownerOfConfigToken(slack.client, accessToken);
+      if (owner !== null) {
+        await config.updateSoon((raw) => {
+          for (const t of Array.isArray(raw.slackConfigTokens) ? raw.slackConfigTokens : []) if (t?.by === by && t.teamId === teamId) t.owner = owner;
+        });
+      }
+    } catch (e) {
+      log.warn("slack", "whose a slack configuration token is was not kept", { team: teamId, error: (e as Error).message });
+    }
+    try {
+      return ok({ teamId, overview: await overview(r) });
+    } catch (e) {
+      log.warn("slack", "a slack configuration token was added, its overview not made", { team: teamId, error: (e as Error).message });
+      return ok({ teamId });
+    }
   };
 
   /// POST /slack/installs: an app made here was installed; its code becomes its bot token, kept for the connect that
@@ -416,9 +467,10 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
       return given !== undefined && given !== "" ? given : (kept ?? "");
     };
     const appToken = pick("appToken", stored?.appToken);
-    const install = str(i.install);
-    const fromInstall = install !== undefined ? madeApp(install)?.oauth?.botToken : undefined;
-    const botToken = fromInstall ?? pick("botToken", stored?.botToken);
+    const install = str(i.install)?.trim();
+    const hasInstall = install !== undefined && install !== "";
+    const fromInstall = hasInstall ? madeApp(install)?.oauth?.botToken : undefined;
+    const botToken = hasInstall ? (fromInstall ?? null) : pick("botToken", stored?.botToken);
     const [identity, errors] = await apps.verifyTokens(appToken, botToken, r.lang);
     return ok({ identity: identity === null ? null : shownIdentity(identity), errors });
   };
@@ -490,7 +542,10 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
         method,
         pattern: /^\/*me\/+slack\/+([^/]+)\/*$/,
         handle: answer(async (r, [user]) => {
-          store.setSlackIdentity(idOf(r.viewer), segment(user!), method === "PUT");
+          const who = segment(user!);
+          // (an email, or a name marks are put by under, is no platform's user: bound, it would be told as the viewer's)
+          if (method === "PUT" && !namesPlatformUser(who)) throw new Refused(400, `not a platform user: ${who}`);
+          store.setSlackIdentity(idOf(r.viewer), who, method === "PUT");
           return ok(await overview(r));
         }),
       }),

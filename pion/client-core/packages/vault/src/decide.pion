@@ -1,5 +1,5 @@
 // What an answer to an agent's request and a vault to join decide of what they are given, 1:1 with
-// `client/core-ts/src/views/vault.ts` `GRANT_SECS`, `approve`'s timeout check, `requestGone`, `typedFields`,
+// `client/core-ts/src/views/vault.ts` `GRANT_SECS`, `approve`'s timeout check, `typedFields`,
 // `validDiscoverable`, `mineOffered` and `approve`'s `mine` checks (the item's own listing among them): made only of
 // what they are given, no IO; `pion/client-core/test/parity-vault.test.mjs` asks the live TypeScript core the same.
 
@@ -29,53 +29,6 @@ pub fn grant_timeout_of(grant_scope : String, t : Option[base_codec::Json]) -> R
     return Err(())
   }
   Ok(Some(base_codec::json_obj([("kind", base_codec::json_str(kind)), ("seconds", base_codec::json_int64(secs))])))
-}
-
-fn ascii_lower_of(s : String) -> String {
-  let b = s.to_bytes()
-  let out = Bytes::new(b.length())
-  for i in 0..<b.length() {
-    let c = b[i].to_int()
-    out[i] = (if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte
-  }
-  utf8_text(out)
-}
-
-/// Whether a station's refusal says the request is gone (`requestGone`): no such request, or one granted, denied,
-/// expired or withdrawn already.
-pub fn request_gone(code : String, message : String) -> Bool {
-  if code == "vault_no_request" {
-    return true
-  }
-  if code != "vault_refused" {
-    return false
-  }
-  let m = ascii_lower_of(message)
-  let word_end = fn(at : Int) -> Bool {
-    if at >= m.length() {
-      return true
-    }
-    let c = m.code_unit_at(at)
-    !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95)
-  }
-  if m.starts_with("no such ") {
-    // (`/^no such .*request\b/i`: "request" somewhere after it, ending a word)
-    let mut i = m.index_of("request")
-    while i >= 8 {
-      if word_end(i + 7) {
-        return true
-      }
-      let rest = m.slice(i + 1, m.length()).index_of("request")
-      i = if rest >= 0 { i + 1 + rest } else { -1 }
-    }
-  }
-  for w in ["granted", "denied", "expired", "withdrawn"] {
-    let p = "the request is " + w
-    if m.starts_with(p) && word_end(p.length()) {
-      return true
-    }
-  }
-  false
 }
 
 /// What the person typed for a secret an agent asked to keep (`typedFields`), as the item's fields: a token's trimmed,

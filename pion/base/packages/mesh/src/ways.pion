@@ -703,7 +703,7 @@ fn Mesh::sample_k(self : Mesh, place : Place, every : Bool, k : (effect::Exit[Un
       Some(c) => c.uid == l.uid
       None => false
     }
-    if !l.pinging && (every || !is_c) {
+    if every || !is_c {
       links.push(l)
     }
   }
@@ -767,7 +767,7 @@ fn Mesh::choose(self : Mesh, place : Place, asked : Option[String]) -> Unit {
         Some(c) => c.uid == up[i].link.uid
         None => false
       }
-      if !same {
+      if !same && up[i].link.missed == 0 {
         others.push(up[i])
       }
     }

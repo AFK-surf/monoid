@@ -1,0 +1,33 @@
+import "builders_core"
+import "readops_core"
+import "readops_local"
+
+// Verifies built-in fallback pricing for Kimi Code subscription model aliases
+// (`station/src/read/usage.ts` `PRICES`, `readops_local/src/models.pion` `default_prices`,
+// and `releases_catalog.pion` `builtin_price4`).
+
+test "kimi-code pricing: built-in fallback prices match across readops_local and releases_catalog" {
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  let cases : Array[(String, Double, Double, Double, Double)] = [
+    ("kimi-for-coding", 1.0, 4.0, 0.25, 1.25),
+    ("kimi-for-coding-highspeed", 1.9, 8.0, 0.38, 2.375),
+    ("k3.1-pro", 2.0, 10.0, 0.2, 2.0),
+    ("k3.1-pro-highspeed", 4.0, 20.0, 0.2, 4.0),
+    ("k3.2-flash", 0.3, 1.2, 0.006, 0.3),
+    ("k3", 3.0, 15.0, 0.3, 3.0),
+    ("k3-256k", 3.0, 15.0, 0.3, 3.0),
+  ]
+  for c in cases {
+    let (id, inp, outp, cr, cw) = c
+    let p = match readops_local::price(state, id) {
+      Some(v) => v
+      None => panic("missing readops_local price for " + id)
+    }
+    debug_assert(p.input == inp && p.output == outp && p.cache_read == cr && readops_local::cache_write_price(p) == cw, "readops_local mismatch for " + id)
+    let b = match builtin_price4(id) {
+      Some(v) => v
+      None => panic("missing builtin_price4 for " + id)
+    }
+    debug_assert(b.0 == inp && b.1 == outp && b.2 == cr && b.3 == cw, "builtin_price4 mismatch for " + id)
+  }
+}

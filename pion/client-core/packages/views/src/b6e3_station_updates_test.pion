@@ -1,4 +1,4 @@
-// 1:1 parity suite for `client/core-ts/test/station-updates.test.ts` (all 7 cases):
+// 1:1 parity suite for `client/core-ts/test/station-updates.test.ts` (all 8 cases):
 // 1. Owner offered manual station's newer release, auto-updated station omitted.
 // 2. Admin offered too; member sees empty `items: []` and `labelText == ""`.
 // 3. `updating` shows rounded `percent` (`42.4 -> 42`), `progress`, `canUpdate: false`, kept while offline with `cause: "updating"`;
@@ -10,8 +10,11 @@
 //    `builtAt: 0` (dev) never flags stale.
 // 7. `canAuto`: up, `auto: false` and not `overridden`; false where overridden, `auto` missing, away as it hands over,
 //    or stale with `auto: true` already.
+// 8. Waiting on conditions of its own (`autoWhen: ["until …"]`, `auto: false`): omitted; `autoWhen: []` offered with
+//    `canAuto: true`; stale while waiting listed with `stale: true` and `canAuto: false`.
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -68,9 +71,14 @@ fn b6e3_su_open(role : String) -> (Batch3FakeDb, sql::Sql) {
   (fake, db)
 }
 
+/// `project_station_updates`' answer as it is sent.
+fn su_test_json(v : core_bus::TypedStationUpdates) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::StationUpdates(v)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("not JSON") }
+}
+
 fn b6e3_su_read(db : sql::Sql, now_ms : Int64, is_online : Option[(String) -> Bool] = None) -> base_codec::Json {
   match project_station_updates(db, "ws", now_ms, is_online=is_online, lang="zh") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(v) => su_test_json(v)
     sql::SqlResult::Err(e) => panic("project_station_updates failed: " + e.to_string())
   }
 }
@@ -100,11 +108,11 @@ test "b6e3 station-updates [1],[2]: owner and admin offered manual release; memb
 
   // R2 strict role guard: empty `ws_scope`, missing workspace row, and workspace JSON without `"role"` all return empty!
   match project_station_updates(db_owner, "", 1800000000000L, lang="zh") {
-    sql::SqlResult::Ok(j) => b6e3_su_must(j_arr(j, "items").length() == 0 && j_str(j, "labelText") == "", "empty ws_scope returns empty")
+    sql::SqlResult::Ok(v) => b6e3_su_must(v.items.items.length() == 0 && v.label_text == "", "empty ws_scope returns empty")
     sql::SqlResult::Err(e) => panic("empty ws_scope failed: " + e.to_string())
   }
   match project_station_updates(db_owner, "ws-missing", 1800000000000L, lang="zh") {
-    sql::SqlResult::Ok(j) => b6e3_su_must(j_arr(j, "items").length() == 0 && j_str(j, "labelText") == "", "missing workspace returns empty")
+    sql::SqlResult::Ok(v) => b6e3_su_must(v.items.items.length() == 0 && v.label_text == "", "missing workspace returns empty")
     sql::SqlResult::Err(e) => panic("missing workspace failed: " + e.to_string())
   }
   let fake_norole = Batch3FakeDb::new()
@@ -287,7 +295,7 @@ test "b6e3 station-updates [7]: canAuto only where up, auto false and not overri
     let row = j_arr(v, "items")[0]
     b6e3_su_must(j_str(row, "state") == "updating" && j_str(row, "detail") == "50%" && j_str(v, "labelText") != "", "restore progress")
     b6e3_su_must(j_opt_bool(row, "canUpdate") == Some(false) && j_opt_bool(row, "canAuto") == Some(false), "no shortcuts")
-    b6e3_su_must(base_codec::json_get(row, "stale").is_none() && j_opt_int64(v, "offered") == Some(0L), "no reminder")
+    b6e3_su_must(!j_bool(row, "stale") && j_opt_int64(v, "offered") == Some(0L), "no reminder")
     set_a(b6e3_su_overview(Some(item + ",\"state\":\"failed\",\"message\":\"disk full\"}"), built_at=built))
     let failed = b6e3_su_read(db, now)
     b6e3_su_must(j_arr(failed, "items").length() == 0 && j_str(failed, "labelText") == "" && j_opt_int64(failed, "offered") == Some(0L), "retry a failed restore only in Settings")
@@ -307,4 +315,33 @@ test "b6e3 station-updates [7]: canAuto only where up, auto false and not overri
     ),
   )
   only_a(b6e3_su_read(db, now), false, "stale with auto on")
+}
+
+test "b6e3 station-updates [8]: one waiting on conditions of its own is not offered, nor its auto-update, but for its age" {
+  let (fake, db) = b6e3_su_open("owner")
+  let now = 1800000000000L
+  let set_a = fn(ov : String) -> Unit {
+    for i in 0..<fake.stations.length() {
+      if fake.stations[i].0 == "ws/a" && fake.stations[i].1 == "overview" {
+        fake.stations[i] = ("ws/a", "overview", ov)
+      }
+    }
+  }
+  let waits = "\"autoWhen\":[\"until 2026-12-14T08:20:00Z\"]"
+  // (`software.update` with `wait`: `auto` off till its conditions hold, then put back by the station itself)
+  set_a(b6e3_su_overview(Some(b6e3_su_own(extra=waits))))
+  let v0 = b6e3_su_read(db, now)
+  b6e3_su_must(j_arr(v0, "items").length() == 0 && j_opt_int64(v0, "offered") == Some(0L) && j_str(v0, "labelText") == "", "waiting: none")
+  // (none it waits on: off as any other, offered and its auto-update with it)
+  set_a(b6e3_su_overview(Some(b6e3_su_own(extra="\"autoWhen\":[]"))))
+  let v1 = b6e3_su_read(db, now)
+  let i1 = j_arr(v1, "items")
+  b6e3_su_must(i1.length() == 1 && j_str(i1[0], "station") == "ws/a" && j_str(i1[0], "state") == "offered", "empty autoWhen offered")
+  b6e3_su_must(j_opt_bool(i1[0], "canAuto") == Some(true) && !j_bool(i1[0], "stale"), "empty autoWhen canAuto")
+  // (stale while it waits: listed for its age, nothing turned on that would drop what it waits on)
+  set_a(b6e3_su_overview(Some(b6e3_su_own(extra=waits)), built_at=Some(now - STALE_BUILD_MS - 1000L)))
+  let v2 = b6e3_su_read(db, now)
+  let i2 = j_arr(v2, "items")
+  b6e3_su_must(i2.length() == 1 && j_str(i2[0], "state") == "offered" && j_opt_bool(i2[0], "stale") == Some(true), "stale waiting listed")
+  b6e3_su_must(j_opt_bool(i2[0], "canAuto") == Some(false) && j_opt_int64(v2, "offered") == Some(1L), "stale waiting no canAuto")
 }

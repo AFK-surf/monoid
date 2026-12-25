@@ -26,8 +26,8 @@
 // driving asking it gone takes it away unlocked). The Mac's own person ending it (Esc twice) is told on the helper's
 // watch, and heard by `watchCurtain`.
 import { hostname } from "node:os";
-import type { HelperApp } from "../helper/app.ts";
-import { HelperGrants } from "../helper/grants.ts";
+import { type HelperApp, helperName } from "../helper/app.ts";
+import { HelperGrants, screenWindowUp } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -35,7 +35,7 @@ import { ScreenRefused } from "./hub.ts";
 import { MacInput } from "./mac-input.ts";
 import { helperUi } from "./ui.ts";
 export type { HelperStatus } from "../helper/grants.ts";
-import { type AudioCodec, type AudioFrame, type Clip, type ClipType, PRIVACY_CODE, privacyOf, type Codec, type Frame, type FrameConfig, type Region, type ScreenAccess, type ScreenCursor, type ScreenGamepad, type ScreenInput, type ScreenMic, type ScreenResolution, type ScreenCurtain, type ScreenVideo, type ScreenSource, type ScreenView, type ScreenWindows, type ViewOptions, CURSOR_IMAGES_MOST, CURSOR_SHAPE, MIC_PCM_MAX, OPUS_MAX, clipFits, codecFor, cursorImageShape, regionOf, resolutionOf, windowsOf } from "./source.ts";
+import { type AudioCodec, type AudioFrame, type Clip, type ClipType, PRIVACY_CODE, privacyOf, type Codec, type Frame, type FrameConfig, type Region, type ScreenAccess, type ScreenCursor, type ScreenGamepad, type ScreenInput, type ScreenMic, type ScreenResolution, type ScreenCurtain, type ScreenVideo, type ScreenSource, type ScreenView, type ScreenWindows, type ViewOptions, CURSOR_IMAGES_MOST, CURSOR_SHAPE, MIC_PCM_MAX, OPUS_MAX, clipFits, codecFor, cursorImageShape, regionOf, resolutionOf, displayFields, windowsOf } from "./source.ts";
 
 export type DesktopOptions = {
   /// Whether this machine's display can be seen at all (platform.desktopScreen: the helper).
@@ -74,8 +74,31 @@ export function windowWords(lang: Lang): Record<string, unknown> {
       "permission_flow.drag.label": w("dragLabel"),
       "permission_flow.pane.screen_recording": w("capture"),
       "permission_flow.pane.accessibility": w("control"),
+      // (System Settings' own names for that page: macOS 27.0 to 27.2, then 27.3 on)
+      "permission_flow.pane.device_control_and_data_access": w("deviceControl"),
+      "permission_flow.pane.system_and_app_protection_override": w("override"),
       "permission_flow.pane.permission": w("grant"),
-      "permission_flow.app.this_app": "still.fail Helper",
+      "permission_flow.app.this_app": helperName(),
+      // macOS 27.3 on: the app is chosen, its list taking no drop (`%@`: the app's name; a line a step).
+      "permission_flow.picker.screen_recording.title": w("guideCaptureTitle"),
+      "permission_flow.picker.screen_recording": w("pickCapture", { app: "%@" }),
+      "permission_flow.picker.screen_recording.missing": w("pickCaptureMissing"),
+      "permission_flow.picker.accessibility.title": w("guideControlTitle"),
+      "permission_flow.picker.accessibility": w("pickControl", { app: "%@" }),
+      // (the first step where macOS has it in the list for the apps a person chose alone)
+      "permission_flow.picker.accessibility.chosen": w("pickControlChosen", { app: "%@" }),
+      "permission_flow.picker.accessibility.missing": w("pickControlMissing"),
+      "permission_flow.picker.copy": w("copyPath"),
+      "permission_flow.picker.copied": w("copied"),
+      "permission_flow.picker.failed": w("copyFailed"),
+      "permission_flow.picker.paste": w("pasteHint"),
+      // (`missing`, `copied` and `paste` are what a Helper from before these shows)
+      "permission_flow.picker.copy_missing": w("copyMissing"),
+      "permission_flow.picker.copied_control": w("copiedControl"),
+      "permission_flow.picker.copied_list": w("copiedList"),
+      "permission_flow.picker.accessibility.astray": w("astrayControl"),
+      "permission_flow.picker.step_done": w("stepDone"),
+      "permission_flow.picker.close": w("close"),
     },
   };
 }
@@ -92,6 +115,8 @@ export class Desktop implements ScreenSource {
   readonly #views = new Set<HelperView>();
   /// Its window was put up for grants not all taken yet: up again when the helper comes back still lacking one.
   #wanted = false;
+  /// Why that window, asked for, did not come up (null: it did, or was not asked for).
+  #unshown: "signedOut" | "byHand" | null = null;
   /// The display's mode before a view first changed it (its size, and its id where the helper said it), put back once
   /// the last view ends; null while unchanged.
   #originalMode: { width: number; height: number; modeID?: number } | null = null;
@@ -141,7 +166,7 @@ export class Desktop implements ScreenSource {
     // Not looked at yet: nothing said.
     if (s === null) return { capture: true, control: true };
     const who = s.responsible?.path ? { app: s.responsible.name, path: s.responsible.path } : {};
-    return { capture: s.capture, control: s.control, ...who, ...(s.asking ? { asking: true } : {}) };
+    return { capture: s.capture, control: s.control, ...who, ...(screenWindowUp(s) ? { asking: true } : this.#unshown !== null && !(s.capture && s.control) ? { unshown: this.#unshown } : {}) };
   }
 
   /// The grants and the display as macOS has them now (at most a moment old, unless `force`); the helper started for it.
@@ -164,7 +189,7 @@ export class Desktop implements ScreenSource {
     const optimistic = fresh && (synthetic || (cached !== null && cached.capture && cached.control));
     if (!optimistic) {
       await this.refresh(true);
-      if (!synthetic && this.#status === null) throw new ScreenRefused(503, "station.screen.failed", { said: "still.fail Helper did not answer" });
+      if (!synthetic && this.#status === null) throw (await this.#grants?.signedOut()) ? new ScreenRefused(503, "station.permissions.signedOut") : new ScreenRefused(503, "station.permissions.silent", { app: helperName() });
       if (!synthetic && this.#status !== null && (!this.#status.capture || !this.#status.control)) await this.#ask(helper);
       if (!synthetic && this.#status?.capture !== true) throw this.#refused();
     }
@@ -207,16 +232,16 @@ export class Desktop implements ScreenSource {
         return view;
       } catch (error) {
         view.close();
-        const code = (error as HelperError).code;
+        const { code, pid } = error as HelperError;
         if (code === "restart" && attempt === 0) {
           this.#grants?.invalidate();
-          await helper.back();
-          continue;
+          if (await helper.again(pid)) continue;
         }
         if (code === "capture" || code === "restart") {
           await this.refresh(true);
           if (!synthetic && this.#status !== null && (!this.#status.capture || !this.#status.control)) await this.#ask(helper);
-          throw this.#refused();
+          // (granted: it is only still starting again, and nothing of macOS's is missing)
+          if (code !== "restart" || this.#status?.capture !== true) throw this.#refused();
         }
         throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
       }
@@ -225,7 +250,7 @@ export class Desktop implements ScreenSource {
 
   #refused(): ScreenRefused {
     const access = this.access();
-    return new ScreenRefused(503, "station.screen.captureOff", { app: access.app || "still.fail Helper" }, access);
+    return new ScreenRefused(503, "station.screen.captureOff", { app: access.app || helperName() }, access);
   }
 
   /// The helper came back after it ended by itself (macOS's Quit & Reopen after a grant, a crash): its window again,
@@ -250,6 +275,9 @@ export class Desktop implements ScreenSource {
     } catch (error) {
       log.warn("screens", "still.fail Helper's window did not show", { error: (error as Error).message });
     }
+    const s = this.#status;
+    const up = s !== null && (screenWindowUp(s) || (s.capture && s.control));
+    this.#unshown = up ? null : (await this.#grants?.signedOut()) ? "signedOut" : "byHand";
   }
 
   /// Its apps' accessibility trees: agent-desktop in still.fail Helper, with the helper's Accessibility (screens/ui.ts).
@@ -437,7 +465,8 @@ export class Desktop implements ScreenSource {
   }
 }
 
-type HelperError = Error & { code?: string };
+/// `code: "restart"`: the helper starts again (for a grant, or as a newer version), `pid` the process that said it.
+export type HelperError = Error & { code?: string; pid?: number };
 
 /// The helper's messages: a kind byte, the payload's length (4 bytes), the payload (native/helper's ScreenView.swift).
 /// To it: 1 next, 2 keyframe, 3 input, 4 clipboard (flags: bit 0 paste, bits 1..2 the clip's mark, 1 concealed, 2
@@ -504,6 +533,8 @@ export class HelperView implements ScreenView {
   #sentRegion: Region | null = null;
   #regions = false;
   #ended = false;
+  #resolveEnded!: () => void;
+  readonly ended = new Promise<void>((resolve) => (this.#resolveEnded = resolve));
   /// Its connection ended or broke: nothing more reaches the helper.
   #cut = false;
   #settle!: { resolve: (v: { width: number; height: number }) => void; reject: (e: Error) => void };
@@ -530,6 +561,7 @@ export class HelperView implements ScreenView {
   /// The desktop's windows and the one shown alone as the helper last said them (its info, then message 4), and who
   /// hears them; none from a helper from before windows.
   #windows: ScreenWindows | null = null;
+  #preview?: { request: number; left: number; receive: (packet: Buffer) => void };
   #heardWindows: ((windows: ScreenWindows) => void) | null = null;
 
   /// What it was asked for, then what it encodes (its `info`).
@@ -552,6 +584,7 @@ export class HelperView implements ScreenView {
     this.#input = input;
     this.#gone = gone;
     this.ready = new Promise((resolve, reject) => (this.#settle = { resolve, reject }));
+    this.ready.catch(() => {});
     socket.on("data", (chunk: Buffer) => this.#heard(chunk));
     socket.on("error", () => {
       this.#cut = true;
@@ -620,8 +653,11 @@ export class HelperView implements ScreenView {
           this.#fail("invalid helper info frame");
           return;
         }
-        if (typeof info.error === "string") this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
-        else if (typeof info.width !== "number" || typeof info.height !== "number") {
+        if (typeof info.error === "string") {
+          this.#cut = true;
+          this.#settle.reject(Object.assign(new Error(info.error), { code: info.code, ...(typeof info.pid === "number" ? { pid: info.pid } : {}) }));
+          this.close();
+        } else if (typeof info.width !== "number" || typeof info.height !== "number") {
           this.#fail("invalid helper info dimensions");
           return;
         } else {
@@ -631,7 +667,7 @@ export class HelperView implements ScreenView {
           log.info("screens", "a view opened", { capture: this.#capture, width: info.width, height: info.height, encoder: info.encoder });
           if (typeof info.encoder === "string") this.#encoder = info.encoder.slice(0, 200);
           this.#regions = info.regions === true;
-          if (Array.isArray(info.windows)) this.#windows = { windows: windowsOf(info.windows), window: typeof info.window === "number" ? info.window : null };
+          if (Array.isArray(info.windows)) this.#windows = { ...displayFields(info), windows: windowsOf(info.windows), window: typeof info.window === "number" ? info.window : null };
           this.#audio = this.#audio && info.audio === true;
           this.#settle.resolve({ width: info.width, height: info.height });
         }
@@ -720,9 +756,11 @@ export class HelperView implements ScreenView {
           return;
         }
         // The windows changed, or the one shown alone (asked, or it closed): told; anything else is the helper's log.
-        if (said !== null && typeof said === "object" && (Array.isArray(said.windows) || said.window === null || typeof said.window === "number")) {
+        if (said !== null && typeof said === "object" && (Array.isArray(said.displays) || typeof said.displayId === "number" || Array.isArray(said.windows) || said.window === null || typeof said.window === "number")) {
           const was = this.#windows ?? { windows: [], window: null };
           this.#windows = {
+            ...was,
+            ...displayFields(said),
             windows: Array.isArray(said.windows) ? windowsOf(said.windows) : was.windows,
             window: said.window === null || typeof said.window === "number" ? said.window : was.window,
           };
@@ -743,6 +781,13 @@ export class HelperView implements ScreenView {
         const shape = typeof said.shape === "string" && CURSOR_SHAPE.test(said.shape) && (!said.shape.startsWith("custom:") || this.#cursorImages.has(said.shape)) ? said.shape : "default";
         this.#lastCursor = { x: said.x, y: said.y, shape };
         this.#cursor?.(this.#lastCursor);
+        return;
+      }
+      case 13: {
+        const batch = this.#preview;
+        if (!batch || !batch.left || payload.length < 13 || payload.length > 9 + 24 * 1024 || payload.readUInt32BE() !== batch.request) return;
+        batch.left--;
+        batch.receive(payload);
         return;
       }
       case 11: {
@@ -899,6 +944,18 @@ export class HelperView implements ScreenView {
     };
   }
 
+  display(id: number) {
+    if (!this.#windows?.displays?.some((d) => d.id === id)) return;
+    this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ displayId: id })));
+  }
+
+  previews(request: number, receive: (packet: Buffer) => void) {
+    // Older helpers interpret any channel 10 message without a window id as a return to the whole screen.
+    if (this.#windows?.displays === undefined) return;
+    this.#preview = request === 0 ? undefined : { request, left: 36, receive };
+    this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ previews: request })));
+  }
+
   window(id: number | null) {
     if (id !== null && !(this.#windows?.windows ?? []).some((w) => w.id === id)) return;
     this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ window: id })));
@@ -925,11 +982,13 @@ export class HelperView implements ScreenView {
     // What its person holds down is let go of on the machine, else it stays held after them (x11-desktop.ts the same).
     if (!this.#cut) for (const op of this.#input.release?.() ?? []) this.#send(TO_HELPER.input, Buffer.from(JSON.stringify(op)));
     this.#ended = true;
+    this.#resolveEnded();
     this.#bodyParts.length = 0;
     this.#socket.destroy();
     for (const resolve of this.#waiting.splice(0)) resolve(null);
     this.#audioWait?.(null);
     this.#audioWait = null;
+    this.#settle.reject(new Error("the screen's helper view was closed"));
     this.#gone();
   }
 }

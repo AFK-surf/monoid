@@ -1,3 +1,4 @@
+import "station_sys"
 import "host_http"
 import "host_upkeep"
 
@@ -15,7 +16,8 @@ fn rig_pressure(done : host_upkeep::ReliefDone) -> host_upkeep::RemoteMaintenanc
   host_upkeep::RemoteMaintenance::Relieve(1700000000000L, 500L * 1073741824L, true, done)
 }
 
-test "rig upkeep: dispatch job notices off actor, wake the next waiter and answer all pending asks on stop" {
+test "rig upkeep: dispatch job notices off actor, wake the next waiter and answer all pending asks on stop" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("rig-upkeep")
   let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
   let gate = JobUpkeepGate::new()
@@ -58,13 +60,15 @@ test "rig upkeep: dispatch job notices off actor, wake the next waiter and answe
   ds_rm_rf(root)
 }
 
-test "rig upkeep: actor shutdown, superseded and pending requests all refuse relief" {
+test "rig upkeep: actor shutdown, superseded and pending requests all refuse relief" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("rig-pending")
   let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
   let stopping = host_upkeep::ReliefDone::new()
   refuse_stopping(Request::RemoteUpkeep(rig_pressure(stopping)))
   ds_must(stopping.result() == Some(false), "station shutdown replies")
   st.remoting.upkeep_active_since = clock_monotonic_us() / 1000L
+  st.remoting.upkeep_progress_at = st.remoting.upkeep_active_since
   st.remoting.upkeep_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
   let first = host_upkeep::ReliefDone::new()
   let last = host_upkeep::ReliefDone::new()
@@ -79,7 +83,8 @@ test "rig upkeep: actor shutdown, superseded and pending requests all refuse rel
   ds_rm_rf(root)
 }
 
-test "rig upkeep: the watchdog retires stuck relief and a late disk reply cannot touch its successor" {
+test "rig upkeep: the watchdog retires stuck relief and a late disk reply cannot touch its successor" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("rig-watchdog")
   let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
   let remote = st.remoting
@@ -93,6 +98,7 @@ test "rig upkeep: the watchdog retires stuck relief and a late disk reply cannot
   let gen = remote.upkeep_gen
   let fresh = host_upkeep::ReliefDone::new()
   remote.upkeep_active_since -= REMOTE_UPKEEP_TIMEOUT_MS
+  remote.upkeep_progress_at = remote.upkeep_active_since
   remote.remote_upkeep(host_upkeep::RemoteMaintenance::Relieve(1700000180000L, 500L * 1073741824L, false, fresh))
   ds_must(remote.upkeep_gen != gen && old.result() == Some(false), "old waiter released when a new request takes over")
   let threshold = remote.relieve_below

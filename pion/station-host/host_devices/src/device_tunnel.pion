@@ -1,10 +1,13 @@
 import "host_native"
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
+import "net"
 import "rig_proto"
 import "sqlite_ffi"
 import "station_devices"
 import "station_common"
+import "station_sys"
 
 extern "C" fn hd_resolve_device_ip(host : Ptr, buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_link_local_device_ip(ip : Ptr) -> Int
@@ -34,11 +37,11 @@ fn DevicesStore::whole_device_body(self : DevicesStore, workspace : String, devi
 enum DeviceEndpoint {
   Tcp(String, Int)
   Serial(String, Int)
-  Airplay(String)
-  AndroidTv(String, ImmArray[String])
+  Airplay(String, String)
+  AndroidTv(String, String, ImmArray[String])
 }
 
-fn sqlite_device_target(body : String) -> Result[DeviceEndpoint, RigTunnelError] {
+fn sqlite_device_target(ws : String, body : String) -> Result[DeviceEndpoint, RigTunnelError] {
   let invalid = device_tunnel_error(502, "invalid stored device target")
   let row = match base_codec::json_parse(body) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -71,7 +74,7 @@ fn sqlite_device_target(body : String) -> Result[DeviceEndpoint, RigTunnelError]
     Some(station_devices::DeviceKind::Adb) => Ok(DeviceEndpoint::Tcp("127.0.0.1", 5037))
     Some(station_devices::DeviceKind::AirPlay) => {
       match base_codec::json_get(row,"target") {
-        Some(Str(target)) if target != "" && !target.contains("\u{0}") => Ok(DeviceEndpoint::Airplay(target))
+        Some(Str(target)) if target != "" && !target.contains("\u{0}") => Ok(DeviceEndpoint::Airplay(ws,target))
         _ => Err(invalid)
       }
     }
@@ -79,34 +82,37 @@ fn sqlite_device_target(body : String) -> Result[DeviceEndpoint, RigTunnelError]
       let target = station_common::json_str_field(row,"target").unwrap_or("")
       if target == "" || target.contains("\u{0}") { return Err(invalid) }
       let protocols = android_tv_protocols(row)
-      Ok(DeviceEndpoint::AndroidTv(target,protocols.to_imm()))
+      Ok(DeviceEndpoint::AndroidTv(ws,target,protocols.to_imm()))
     }
     None => Err(invalid)
   }
 }
 
 // A signed rig device uses the rig's authorization even if its id also exists in SQLite.
-// Only whole-station workspaces can use a SQLite attachment.
+// Only attachments in the selected full workspaces can be opened.
 fn resolve_device_tunnel(
   store : DevicesStore,
   rigs : Map[String, RigState],
   workspace : String,
   station : String,
   device : String,
-  workspace_is_rig : () -> Result[Bool, RigTunnelError],
+  lookup : () -> Result[DeviceScope, RigTunnelError],
 ) -> Result[Option[DeviceEndpoint], RigTunnelError] {
   match rigs.get(rig_map_key(workspace, station)) {
     Some(rig) if rig.mode is rig_proto::StationMode::Tasks => return Ok(None)
     _ => ()
   }
-  let body = match store.whole_device_body(workspace, device)? {
-    Some(s) => s
-    None => return Err(device_tunnel_error(404, "no such device on this station"))
+  let sources = match lookup()? {
+    PersonalRig => return Err(device_tunnel_error(403, "rig device requires owner approval"))
+    Attached(ids) => ids
   }
-  if workspace_is_rig()? {
-    return Err(device_tunnel_error(403, "rig device requires owner approval"))
+  for ws in sources {
+    match store.whole_device_body(ws, device)? {
+      Some(body) => return Ok(Some(sqlite_device_target(ws, body)?))
+      None => ()
+    }
   }
-  Ok(Some(sqlite_device_target(body)?))
+  Err(device_tunnel_error(404, "no such device on this station"))
 }
 
 fn has_rig_marker(membership : base_codec::Json) -> Bool {
@@ -116,9 +122,39 @@ fn has_rig_marker(membership : base_codec::Json) -> Bool {
   }
 }
 
+enum DeviceScope {
+  PersonalRig
+  Attached(Array[String])
+}
+
+// The workspaces whose devices an organization's one-way binding reaches. A compute node serves no workspace in full:
+// only what is attached to the node itself, in its organization's scope (`org:<id>`) or none's, never a consuming
+// workspace's (one workspace's devices are never another's through a node they share).
+fn org_sources(cloud : base_codec::Json) -> Array[String] {
+  let org = base_codec::json_get(cloud, "org").unwrap_or(base_codec::json_null())
+  if base_codec::json_get(org, "mode") is Some(Str("compute")) {
+    let id = station_common::json_str_field(org, "id").unwrap_or("")
+    return if id == "" { [""] } else { ["org:" + id, ""] }
+  }
+  let allowed = station_common::json_str_list(org, "workspaces")
+  let sources : Array[String] = []
+  let rows = [cloud]
+  match base_codec::json_get(cloud, "joined") { Some(Arr(xs)) => { for x in xs { rows.push(x) } }; _ => () }
+  for row in rows {
+    let ws = station_common::json_str_field(row, "workspace").unwrap_or("")
+    if ws == "" || !allowed.contains(ws) || has_rig_marker(row) || sources.contains(ws) { continue }
+    match base_codec::json_get(row, "access") { None | Some(Str("full")) => sources.push(ws); _ => () }
+  }
+  sources
+}
+
+fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelError] {
+  Ok(device_scope_in(raw, workspace)? is PersonalRig)
+}
+
 // Node's rigIn uses the role marker even if the owner's signing metadata is
 // incomplete. Signature validation is the signed rig route's own check.
-fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelError] {
+fn device_scope_in(raw : String, workspace : String) -> Result[DeviceScope, RigTunnelError] {
   let failed = Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
   let cloud = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(doc) => doc
@@ -129,13 +165,13 @@ fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelErr
     _ => return failed
   }
   if (base_codec::json_get(cloud, "workspace") is Some(base_codec::Json::Str(ws))) && ws == workspace {
-    return Ok(has_rig_marker(cloud))
+    return device_role(cloud, cloud, true)
   }
   match base_codec::json_get(cloud, "joined") {
     Some(base_codec::Json::Arr(joined)) => {
       for membership in joined {
         if (base_codec::json_get(membership, "workspace") is Some(base_codec::Json::Str(ws))) && ws == workspace {
-          return Ok(has_rig_marker(membership))
+          return device_role(cloud, membership, false)
         }
       }
     }
@@ -144,10 +180,17 @@ fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelErr
   failed
 }
 
+fn device_roles(db_path : String) -> Option[String] {
+  match host_native::optional_station_text(host_native::StationFile::Cloud, parent_dir_of(db_path) + "/mesh/cloud.json") {
+    Ok(raw) => raw
+    Err(_) => None
+  }
+}
+
 // The rig watcher may not have loaded the signed registry yet after a role change.
 pub fn sqlite_workspace_is_rig(db_path : String, workspace : String) -> Result[Bool, RigTunnelError] {
-  match host_native::optional_station_text(host_native::StationFile::Cloud, parent_dir_of(db_path) + "/mesh/cloud.json") {
-    Ok(Some(raw)) => sqlite_role_in(raw, workspace)
+  match device_roles(db_path) {
+    Some(raw) => sqlite_role_in(raw, workspace)
     _ => Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
   }
 }
@@ -205,8 +248,8 @@ pub fn DevicesService::open_peer_device(
   let (host,port) = match plan {
     Some(Tcp(host,port)) => (host,port)
     Some(Serial(path,baud)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Serial(path,baud) })
-    Some(Airplay(target)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Airplay(AirplayDevice::{id:device,workspace,target}) })
-    Some(AndroidTv(target,protocols)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::AndroidTv(AndroidTvDevice::{id:device,workspace,target,protocols:protocols.to_array()}) })
+    Some(Airplay(workspace,target)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Airplay(AirplayDevice::{id:device,workspace,target}) })
+    Some(AndroidTv(workspace,target,protocols)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::AndroidTv(AndroidTvDevice::{id:device,workspace,target,protocols:protocols.to_array()}) })
     None => return Ok(PeerDeviceOpen::SignedRig)
   }
   let ip = match check_literal(host, port)? {
@@ -240,6 +283,236 @@ pub fn DevicesService::open_peer_device(
   }
 }
 
+extern "C" fn hd_serial_open(path : Ptr) -> Int
+extern "C" fn hd_fd_read_nb(fd : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_fd_write_nb(fd : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn hd_fd_close(fd : Int) -> Int
+
+// Validate a TCP device target with the same DNS/loopback/link-local checks as `open_peer_device`,
+// then connect and re-validate to guard against TOCTOU reservation changes.
+pub fn connect_checked_device_tcp(
+  w : World,
+  host : String,
+  port : Int,
+  cancel : host_runtime::CancelToken,
+  check_literal : (String, Int) -> Result[Option[String], RigTunnelError],
+) -> Result[Int, RigTunnelError] {
+  if port < 1 || port > 65535 {
+    return Err(device_tunnel_error(502, "invalid device target port"))
+  }
+  let ip = match check_literal(host, port)? {
+    Some(addr) => addr
+    None => {
+      let addr = match resolve_device_hostname(host) {
+        Some(a) => a
+        None => return Err(device_tunnel_error(502, "cannot resolve the device target"))
+      }
+      match check_literal(addr, port)? {
+        Some(a) => a
+        None => return Err(device_tunnel_error(502, "cannot resolve the device target to a numeric address"))
+      }
+    }
+  }
+  if link_local_device_ip(ip) {
+    return Err(device_tunnel_error(403, "link-local device targets are refused"))
+  }
+  let fd = match connect_cancellable(w, ip, port, cancel, 10000) {
+    Ok(fd) => fd
+    Err(_) => return Err(device_tunnel_error(502, "cannot connect to the device target"))
+  }
+  if check_literal(ip, port) is Err(e) {
+    tcp_close(w, fd)
+    return Err(e)
+  }
+  Ok(fd)
+}
+
+pub fn open_serial_device_fd(w : World, stop : host_runtime::CancelToken, path : String, baud : Int) -> Result[Int, String] {
+  if station_sys::os_name() == "win32" {
+    return Err("serial ports are not reached on Windows stations yet")
+  }
+  let stty_flag = if station_sys::os_name() == "darwin" { "-f" } else { "-F" }
+  let speed = if baud > 0 { baud } else { 115200 }
+  let _ = host_upkeep::command(w, stop, ["stty", stty_flag, path, "raw", "-echo", speed.to_string()], 5000)?
+  if host_runtime::cancelled(stop) {
+    return Err("serial connection was cancelled")
+  }
+  let fd = hd_serial_open(path.as_cstr())
+  let _ = path.length()
+  if fd < 0 {
+    return Err("cannot open serial device: " + path)
+  }
+  Ok(fd)
+}
+
+fn write_all_fd_nb(
+  w : World,
+  fd : Int,
+  bytes : Bytes,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+  test_on_eagain~ : Option[() -> Unit] = None,
+) -> Result[Unit, String] {
+  let total = bytes.length()
+  if total == 0 { return Ok(()) }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = opened?
+  if !reactor.add(w, fd, 1, net::EV_WRITE) {
+    reactor.close(w)
+    return Err("cannot watch serial fd for write")
+  }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut offset = 0
+  let mut notified_eagain = false
+  while offset < total {
+    if host_runtime::cancelled(token) {
+      reactor.close(w)
+      return Err("serial write cancelled")
+    }
+    let slice_bytes = if offset == 0 { bytes } else { bytes.slice(offset, total) }
+    let n = hd_fd_write_nb(fd, bytes_data_ptr(slice_bytes), slice_bytes.length())
+    let _ = slice_bytes.length()
+    if n > 0 {
+      offset = offset + n
+      continue
+    }
+    if n == -1 {
+      reactor.close(w)
+      return Err("serial fd closed during write")
+    }
+    if !notified_eagain {
+      notified_eagain = true
+      if let Some(cb) = test_on_eagain { cb() }
+    }
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      reactor.close(w)
+      return Err("serial write timed out")
+    }
+    let batch = match reactor.wait(w, ((remaining + 999L) / 1000L).to_int()) {
+      Ok(b) => b
+      Err(e) => {
+        reactor.close(w)
+        return Err(e)
+      }
+    }
+    for ready in batch {
+      match ready {
+        host_runtime::Ready::Cancelled => {
+          reactor.close(w)
+          return Err("serial write cancelled")
+        }
+        host_runtime::Ready::Timeout => {
+          reactor.close(w)
+          return Err("serial write timed out")
+        }
+        host_runtime::Ready::Source(_, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            reactor.close(w)
+            return Err("serial fd error during write")
+          }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  Ok(())
+}
+
+pub fn bridge_serial_socket(
+  w : World,
+  client_fd : Int,
+  serial_fd : Int,
+  cancel : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  let _ = tcp_set_nonblock(w, client_fd, true)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, cancel)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => {
+      tcp_close(w, client_fd)
+      let _ = hd_fd_close(serial_fd)
+      return Err(e)
+    }
+  }
+  if !reactor.add(w, client_fd, 1, net::EV_READ) || !reactor.add(w, serial_fd, 2, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, client_fd)
+    let _ = hd_fd_close(serial_fd)
+    return Err("cannot watch serial bridge")
+  }
+  let buf = ptr_alloc(16384L)
+  let mut deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut res : Result[Unit, String] = Ok(())
+  let mut stop_loop = false
+  while !stop_loop && !host_runtime::cancelled(cancel) {
+    let remaining = deadline - clock_monotonic_us()
+    if timeout_ms > 0 && remaining <= 0L {
+      res = Err("serial bridge timed out")
+      break
+    }
+    let rem_ms = (remaining + 999L) / 1000L
+    let wait_ms = if timeout_ms <= 0 || rem_ms > 250L { 250 } else { rem_ms.to_int() }
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(e) => { res = Err(e); break }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => { stop_loop = true }
+        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(1, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            stop_loop = true
+          } else {
+            while !stop_loop {
+              let n = hd_tcp_read_nb(client_fd, buf, 16384)
+              if n > 0 {
+                deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+                let chunk = bytes_from_ptr(buf, n)
+                if write_all_fd_nb(w, serial_fd, chunk, cancel, 10000).is_err() {
+                  stop_loop = true
+                }
+              } else if n == 0 || n == -1 {
+                stop_loop = true
+              } else {
+                break
+              }
+            }
+          }
+        }
+        host_runtime::Ready::Source(2, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            stop_loop = true
+          } else {
+            while !stop_loop {
+              let n = hd_fd_read_nb(serial_fd, buf, 16384)
+              if n > 0 {
+                deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+                let chunk = bytes_from_ptr(buf, n)
+                if write_all_bytes_nosig(w, client_fd, chunk, cancel, 10000).is_err() {
+                  stop_loop = true
+                }
+              } else if n == 0 || n == -1 {
+                stop_loop = true
+              } else {
+                break
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  ptr_free(buf)
+  reactor.close(w)
+  tcp_close(w, client_fd)
+  let _ = hd_fd_close(serial_fd)
+  res
+}
+
 // A device can be removed or replaced while the serial port is opening.
 pub fn DevicesService::check_peer_serial(self : DevicesService, workspace : String, station : String, device : String, path : String, baud : Int) -> Result[Unit, RigTunnelError] {
   match self.resolve_device_tunnel(workspace, station, device) {
@@ -247,4 +520,89 @@ pub fn DevicesService::check_peer_serial(self : DevicesService, workspace : Stri
     Err(e) => Err(e)
     _ => Err(device_tunnel_error(409, "device target changed during dial"))
   }
+}
+
+// None is an ordinary membership; Some(vault_allow) a workspace an organization's compute node serves one way, and
+// whether its pool lets the node take the workspace's secrets. `home`: the row is the station's home workspace.
+// What an organization's mode does not let the station serve (state.pion `org_admits`: an agent station its home
+// workspace alone, in full; a compute node one-way workspaces alone; a mode it does not know nothing) and a malformed
+// one-way binding are refused, never taken for a whole station.
+pub fn org_device_binding(cloud : base_codec::Json, row : base_codec::Json, home : Bool) -> Result[Option[Bool], String] {
+  let org = base_codec::json_get(cloud, "org").unwrap_or(base_codec::json_null())
+  let managed = station_common::json_bool_field(org, "managed") == Some(true)
+  let mode = if !managed { "" } else {
+    match base_codec::json_get(org, "mode") {
+      None | Some(Str("")) => ""
+      Some(Str("agent")) => "agent"
+      Some(Str("compute")) => "compute"
+      _ => return Err("invalid organization mode")
+    }
+  }
+  let oneway = match base_codec::json_get(row, "access") {
+    None | Some(Str("full")) => false
+    Some(Str("oneway")) => true
+    _ => return Err("invalid workspace access")
+  }
+  if mode == "agent" {
+    if oneway { return Err("agent station cannot serve oneway") }
+    if !home || has_rig_marker(row) { return Err("agent station serves only its home workspace") }
+  }
+  if mode == "compute" && !oneway { return Err("compute node cannot serve full workspace") }
+  if !oneway { return Ok(None) }
+  let id = station_common::json_str_field(cloud, "station").unwrap_or("")
+  let ws = station_common::json_str_field(row, "workspace").unwrap_or("")
+  if !station_common::is_lower_hex_len(id, 64) || has_rig_marker(row) || ws == "" || !managed ||
+  !station_common::json_str_list(org, "workspaces").contains(ws) { return Err("invalid organization binding") }
+  match base_codec::json_get(row, "vault_allow") {
+    None => Ok(Some(false))
+    Some(Bool(b)) => Ok(Some(b))
+    _ => Err("invalid vault permission")
+  }
+}
+
+fn device_role(cloud : base_codec::Json, row : base_codec::Json, home : Bool) -> Result[DeviceScope, RigTunnelError] {
+  match org_device_binding(cloud, row, home) {
+    Ok(None) => if has_rig_marker(row) { Ok(PersonalRig) } else { Ok(Attached([station_common::json_str_field(row, "workspace").unwrap_or("")])) }
+    Ok(Some(_)) => Ok(Attached(org_sources(cloud)))
+    Err(_) => Err(device_tunnel_error(403, "the organization has not granted device access"))
+  }
+}
+
+fn DevicesStore::org_devices(self : DevicesStore, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let stmt = match self.db.prepare("SELECT id, body FROM devices WHERE ws = ?1 ORDER BY id") { Ok(s) => s; Err(_) => return out }
+  if stmt.bind_text(1, ws) == sqlite_ffi::SQLITE_OK {
+    while stmt.step() == sqlite_ffi::SQLITE_ROW {
+      let doc = match base_codec::json_parse(stmt.column_text(1)) { Ok(v) => v; _ => continue }
+      let fields = [("id", base_codec::json_str(stmt.column_text(0))), ("open", base_codec::json_bool(true))]
+      for k in ["name", "kind", "target", "baud", "model", "protocols", "paired"] {
+        match base_codec::json_get(doc, k) { Some(v) => fields.push((k, v)); None => () }
+      }
+      out.push(base_codec::json_obj(fields))
+    }
+  }
+  let _ = stmt.finalize()
+  out
+}
+
+fn DevicesStore::org_description(self : DevicesStore, db_path : String, ws : String) -> Option[String] {
+  self.org_description_in(device_roles(db_path)?, ws)
+}
+
+fn DevicesStore::org_description_in(self : DevicesStore, raw : String, ws : String) -> Option[String] {
+  let cloud = match base_codec::json_parse(raw) { Ok(j) => j; _ => return None }
+  match base_codec::json_get(cloud, "removed_at") { None | Some(Null) => (); _ => return None }
+  let rows = [cloud]
+  match base_codec::json_get(cloud, "joined") { Some(Arr(xs)) => { for x in xs { rows.push(x) } }; _ => () }
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    if station_common::json_str_field(row, "workspace") != Some(ws) { continue }
+    let vault_allow = match org_device_binding(cloud, row, i == 0) { Ok(Some(v)) => v; _ => return None }
+    let devices : Array[base_codec::Json] = []
+    for source in org_sources(cloud) { for dev in self.org_devices(source) { devices.push(dev) } }
+    let rig = base_codec::json_obj([("managed", base_codec::json_str("org")), ("open", base_codec::json_bool(true)),
+      ("vault_allow", base_codec::json_bool(vault_allow)), ("devices", base_codec::json_arr(devices)), ("grants", base_codec::json_arr([]))])
+    return Some(base_codec::json_stringify(base_codec::json_obj([("rig", rig)])))
+  }
+  None
 }

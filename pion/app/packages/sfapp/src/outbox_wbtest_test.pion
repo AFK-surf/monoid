@@ -15,7 +15,7 @@ import "utf16"
 ///|
 /// The fixture's chat with `out` (the core's ChatView `outbox`) after its messages, its calls kept in `calls`;
 /// `offline`: its station not reached.
-fn outbox_chat(calls : Array[Made], out : codec::Json, offline? : Bool) -> ui::Tester {
+fn outbox_chat(calls : Array[Made], out : codec::Json, offline? : Bool, moved? : Bool) -> ui::Tester {
   let offline = match offline { Some(v) => v, None => false }
 
   // (dropped once the core is asked to (chat.discard, by its id), as the core drops it: a signal, so the chat's topic
@@ -29,6 +29,7 @@ fn outbox_chat(calls : Array[Made], out : codec::Json, offline? : Bool) -> ui::T
   }, over=fn(name, tp) {
     guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
+    if moved == Some(true) { o.set("threadMoved", codec::Json::True) }
     if !gone.get() {
       o.set("outbox", codec::Json::Array([out]))
     }
@@ -79,7 +80,7 @@ test "what did not go says 未发送 under it; 重试 asks the core to send it a
   t.run_for(ui::move_most_ms)
   if !(t.find("这条还在路上") is Some(_)) { panic("assertion failed at outbox_wbtest.mbt:77: expected true") }
   if !(t.find("未发送") is Some(_)) { panic("assertion failed at outbox_wbtest.mbt:78: expected true") }
-  if !(t.find("编辑") is Option::None) { panic("assertion failed at outbox_wbtest.mbt:79: expected true") }
+  if !(t.find("编辑") is Some(_)) { panic("a failed message can also be edited") }
   unsent_press(t, "重试")
   let made = named(calls, "chat.retry")
   if !(made.length() == 1) { panic("assert_eq failed at outbox_wbtest.mbt:82") }
@@ -232,4 +233,22 @@ test "what did not go after it went out with no answer (it may be the station's 
   if !(t.query(.Button, label="删除") is Option::None) { panic("assertion failed at outbox_wbtest.mbt:238: expected true") }
   unsent_press(t, "重试")
   if !(named(calls, "chat.retry").length() == 1) { panic("assert_eq failed at outbox_wbtest.mbt:240") }
+}
+
+///|
+test "send after handover: retry and discard use the same session as the original send" {
+  let calls : Array[Made] = []
+  let t = outbox_chat(calls, outgoing("failed"), moved=true)
+  t.run_for(ui::move_most_ms)
+  unsent_press(t, "重试")
+  unsent_press(t, "删除")
+  for name in ["chat.retry", "chat.discard"] {
+    let made = named(calls, name)
+    if made.length() != 1 { panic("expected one " + name) }
+    let p = Some(made[0].params)
+    if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" ||
+    settings::text(p, "id") != "o-1" || settings::field(p, "thread") is Some(_) {
+      panic("a moved thread must not be paired with the source station")
+    }
+  }
 }

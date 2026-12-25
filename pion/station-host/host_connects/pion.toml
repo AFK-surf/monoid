@@ -3,9 +3,10 @@ name = "host_connects"
 version = "0.1.0"
 
 [dependencies]
+station_sys = { path = "../../station-main/packages/station_sys" }
 host_vault = { path = "../host_vault" }
 cookie = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "28205e0a433d812029db782263e9b7792bca6793", subdir = "packages/cookie" }
-protobuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "protobuf-v0.1.1", subdir = "packages/protobuf" }
+protobuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "protobuf-v0.1.2", subdir = "packages/protobuf" }
 host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 host_http = { path = "../host_http" }
@@ -15,6 +16,7 @@ host_mesh = { path = "../host_mesh" }
 base_codec = { path = "../../base/packages/base_codec" }
 wire = { path = "../../base/packages/wire" }
 js_json = { path = "../../station/packages/js_json" }
+host_shim = { path = "../../station/packages/host_shim" }
 station_common = { path = "../../station-main/packages/station_common" }
 station_connects = { path = "../../station-main/packages/station_connects" }
 station_ops = { path = "../../station-main/packages/station_ops" }
@@ -22,27 +24,23 @@ station_drivers = { path = "../../station-main/packages/station_drivers" }
 sql_db = { path = "../../station/packages/sql_db" }
 connects_proto = { path = "proto/connects_proto" }
 group_proto = { path = "proto/group_proto" }
-comma_proto = { path = "proto/comma_proto" }
 browser_proto = { path = "proto/browser_proto" }
 signin_proto = { path = "proto/signin_proto" }
-drive_io_proto = { path = "proto/drive_io_proto" }
-drive_transfer_proto = { path = "proto/drive_transfer_proto" }
-screens_proto = { path = "proto/screens_proto" }
 terminals_proto = { path = "proto/terminals_proto" }
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.4", subdir = "packages/flate" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/http" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.0", subdir = "packages/url" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/http" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
 websocket = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "websocket-v0.2.1", subdir = "packages/websocket" }
-http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
-json = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/json" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/net" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "8f2cc5088e21b667ef51f0029d25a71aa3e1b31c", subdir = "std/proc" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
+json = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/json" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/net" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/proc" }
 
 [link.linux]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
-libs = ["pthread", "util"]
+libs = ["pthread"]
 
 [link.macos]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
@@ -52,3 +50,9 @@ frameworks = ["CoreGraphics", "ImageIO"]
 [link.windows]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
 libs = ["advapi32", "bcrypt", "ntdll", "ws2_32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

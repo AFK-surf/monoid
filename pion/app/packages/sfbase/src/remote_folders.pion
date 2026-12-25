@@ -1,0 +1,527 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+import "ui"
+import "ws_records"
+
+// 远程's folders and their bookmarks, kept by the workspace's stations as its records (shared/ws-records.ts: kinds
+// `remote_folder` and `remote_item`, the core's `wsRecords` topic and `wsRecords.batch` call): a team's folders,
+// everyone's in the workspace, and the person's own (个人文件夹), each in its order (`rank`). A bookmark keeps where it
+// goes, a station's screen or a terminal's station and working directory (the station bare, without its workspace),
+// never a sign-in waiting to end nor a terminal's one-time id. A bookmark pressed opens what it keeps as a tab of
+// 远程's (sfbase's remote_space), or shows the tab already showing it (a terminal's: one of its station in its working
+// directory): such a tab is the bookmark's while it runs, listed under its folder alone, never under 今日打开 too.
+// Ranks between ranks are shared/ws-records.ts's (`rankBetween`, `ranksBetween`), 1:1, so a rank made here is one every
+// station keeps as it is. What is folded, the plan of 一键整理 shown and whether the workspace has folders are each
+// shell's own (init_window_shell).
+
+///|
+/// The plan of 一键整理 as it is shown before it is applied: the workspace's, the folders it makes (a made-up id each,
+/// whose, its name), and where each tab goes (its tab's key, the folder's id and whose it is ("" none), a new folder's
+/// made-up id or "", and a team's folder it could go to instead, "" none).
+#derive(Eq)
+pub struct RemotePlan {
+  pub ws : String
+  pub folders : Array[RemotePlanFolder]
+  pub moves : Array[RemotePlanMove]
+}
+
+///|
+#derive(Eq)
+pub struct RemotePlanFolder {
+  pub temp : String
+  pub realm : String
+  pub name : String
+  pub note : String
+}
+
+///|
+#derive(Eq)
+pub struct RemotePlanMove {
+  pub key : String
+  pub folder : String
+  pub folder_realm : String
+  pub temp : String
+  pub team : String
+}
+
+///|
+/// What the `wsRecords` topic is asked for 远程's folders of workspace `ws`.
+pub fn remote_records_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("kinds", codec::Json::String("remote_folder,remote_item"))])
+}
+
+///|
+/// Workspace `ws`'s folders of 远程's and their bookmarks, the account in view's (the team's and its own), as the core
+/// has them now. Followed.
+pub fn remote_records(src : Source, ws : String) -> (ImmArray[core_bus::TypedRemoteFolder], ImmArray[core_bus::TypedRemoteItem]) {
+  guard ws != "" else { return ([].take_imm(), [].take_imm()) }
+  remote_records_of(src.topic("wsRecords", remote_records_params(ws)).get().value)
+}
+
+///|
+/// Workspace `ws`'s folders, the team's then the person's own, each in its order. Followed.
+pub fn remote_folders(src : Source, ws : String) -> (Array[core_bus::TypedRemoteFolder], Array[core_bus::TypedRemoteFolder]) {
+  let (team, mine) : (Array[core_bus::TypedRemoteFolder], Array[core_bus::TypedRemoteFolder]) = ([], [])
+  for f in remote_records(src, ws).0 {
+    if f.realm == "team" { team.push(f) } else if f.realm == "personal" { mine.push(f) }
+  }
+  (team, mine)
+}
+
+///|
+/// The bookmarks of folder `id` (whose: `realm`) of workspace `ws`, in their order. Followed.
+pub fn remote_folder_items(src : Source, ws : String, realm : String, id : String) -> Array[core_bus::TypedRemoteItem] {
+  let out : Array[core_bus::TypedRemoteItem] = []
+  for i in remote_records(src, ws).1 {
+    if i.realm == realm && i.folder == id { out.push(i) }
+  }
+  out
+}
+
+///|
+/// The page bookmark `item` of workspace `ws` opens: its screen (kept going till it is closed), or a new terminal of
+/// its station in its working directory.
+pub fn remote_item_page(ws : String, item : core_bus::TypedRemoteItem) -> Page {
+  let station = ws + "/" + item.station
+  if item.kind == "terminal" {
+    Page::Terminal(TerminalAt::{ station, terminal: "new", watch: false, cwd: item.cwd })
+  } else {
+    Page::Screen(ScreenAt::{ station, screen: item.screen, title: item.title, until_gone: false })
+  }
+}
+
+///|
+/// Whether tab page `p` is what bookmark `item` of workspace `ws` keeps: its screen, or a terminal of its station in
+/// its working directory.
+pub fn remote_item_holds(ws : String, item : core_bus::TypedRemoteItem, p : Page) -> Bool {
+  let station = ws + "/" + item.station
+  match p {
+    Page::Screen(at) => item.kind == "screen" && at.station == station && at.screen == item.screen && !at.until_gone
+    Page::Terminal(at) => item.kind == "terminal" && at.station == station && remote_cwd_same(item.cwd, at.cwd)
+    _ => false
+  }
+}
+
+///|
+/// Whether a terminal in `cwd` is in the working directory a bookmark keeps (`kept`): the same, or, kept as the home
+/// (`~`), a home as its station says it once it opens there (`/Users/<name>`, `/home/<name>`, `/root`); a directory in
+/// the home (`~/still.fail`) only the same.
+pub fn remote_cwd_same(kept : String, cwd : String) -> Bool {
+  if kept == cwd {
+    return true
+  }
+  guard kept == "~" || kept == "~/" else { return false }
+  let c = if cwd.length() > 1 && cwd.ends_with("/") { cwd.slice(0, cwd.length() - 1) } else { cwd }
+  if c == "~" || c == "/root" {
+    return true
+  }
+  for base in ["/Users/", "/home/"] {
+    if c.starts_with(base) {
+      let rest = c.slice(base.length(), c.length())
+      return rest != "" && !rest.contains("/")
+    }
+  }
+  false
+}
+
+///|
+/// Whether bind `b` (account, workspace, bookmark, tab) is of workspace `ws` of the account in view.
+fn bind_here(b : (String, String, String, String), ws : String) -> Bool {
+  b.0 == account_principal_now() && b.1 == ws
+}
+
+///|
+/// Bookmark `id` of workspace `ws` holding tab `tab`, as it was kept from it (carried into a folder, put there by
+/// 一键整理, opened from it): that tab its own, whatever else in the same folder of the same station runs. By its id,
+/// which a bookmark keeps whichever folder or whose it is moved to (a move rewrites its row, never makes another), so
+/// what holds a tab never follows a move nor waits on one. The bookmarks a tab was given to before are kept behind it,
+/// the latest first (remote_item_tabs_of: the latest that still stands holds it), so one let go of by a write refused
+/// leaves it to the one before. The account in view's in this shell alone, let go of as the tab goes.
+pub fn remote_item_bind(ws : String, id : String, tab : String) -> Unit {
+  let me = account_principal_now()
+  let next = collections::arr_filter(remote_item_binds.untracked(), fn(b) { !(bind_here(b, ws) && b.2 == id) })
+  next.push((me, ws, id, tab))
+  // (a tab's bookmarks the latest few alone)
+  let mut over = collections::arr_filter(next, fn(b) { b.0 == me && b.1 == ws && b.3 == tab }).length() - remote_item_tab_kept_most
+  let kept : Array[(String, String, String, String)] = []
+  for b in next {
+    if over > 0 && b.0 == me && b.1 == ws && b.3 == tab {
+      over = over - 1
+      continue
+    }
+    kept.push(b)
+  }
+  remote_item_binds.set(kept)
+}
+
+///|
+/// How many bookmarks a tab was given to are kept behind it, the latest.
+let remote_item_tab_kept_most : Int = 16
+
+///|
+/// Bookmark `id` of workspace `ws`, account `owner`'s, holding no tab of its own any more (the write that made it
+/// refused, or it taken away), whatever tab that is now (one named by its station meanwhile too); another account's
+/// left as they are.
+pub fn remote_item_unbind_for(owner : String, ws : String, id : String) -> Unit {
+  let mine = fn(b : (String, String, String, String)) { b.0 == owner && b.1 == ws && b.2 == id }
+  let now = remote_item_binds.untracked()
+  if collections::arr_any(now, mine) {
+    remote_item_binds.set(collections::arr_filter(now, fn(b) { !mine(b) }))
+  }
+}
+
+///|
+/// Tab `tab` of workspace `ws`, account `owner`'s (the one it was opened for: closed as another account comes in view
+/// too), gone (closed, handed to a window of its own): none of that account's bookmarks holds it.
+pub fn remote_item_unbind_tab(owner : String, ws : String, tab : String) -> Unit {
+  let mine = fn(b : (String, String, String, String)) { b.0 == owner && b.1 == ws && b.3 == tab }
+  let now = remote_item_binds.untracked()
+  if collections::arr_any(now, mine) {
+    remote_item_binds.set(collections::arr_filter(now, fn(b) { !mine(b) }))
+  }
+}
+
+///|
+/// Tab `old` of workspace `ws`, account `owner`'s, known by `new` now (a new terminal named by its station): its
+/// bookmark's still.
+pub fn remote_item_rebind_tab(owner : String, ws : String, old : String, new : String) -> Unit {
+  guard old != new else { return }
+  let mine = fn(b : (String, String, String, String)) { b.0 == owner && b.1 == ws }
+  let now = remote_item_binds.untracked()
+  guard collections::arr_any(now, fn(b) { mine(b) && b.3 == old }) else { return }
+  let next : Array[(String, String, String, String)] = []
+  for b in now {
+    if mine(b) && b.3 == new {
+      continue
+    }
+    next.push(if mine(b) && b.3 == old { (b.0, b.1, b.2, new) } else { b })
+  }
+  remote_item_binds.set(next)
+}
+
+///|
+/// What workspace `ws`'s bookmarks were bound to here, the account in view's: (bookmark's id, tab) each. Not followed.
+pub fn remote_item_binds_of(ws : String) -> Array[(String, String)] {
+  collections::arr_map(collections::arr_filter(remote_item_binds.untracked(), fn(b) { bind_here(b, ws) }), fn(b) { (b.2, b.3) })
+}
+
+///|
+/// Return every bookmark-to-tab binding for workspace `ws` in the current shell (all accounts) without mutating it.
+fn remote_item_binds_peek_ws(ws : String) -> Array[(String, String, String, String)] {
+  collections::arr_filter(remote_item_binds.untracked(), fn(b) { b.1 == ws })
+}
+
+///|
+/// Remove every bookmark-to-tab binding for workspace `ws` in the current shell (all accounts).
+fn remote_item_binds_drop_ws(ws : String) -> Unit {
+  let now = remote_item_binds.untracked()
+  if collections::arr_any(now, fn(b) { b.1 == ws }) {
+    remote_item_binds.set(collections::arr_filter(now, fn(b) { b.1 != ws }))
+  }
+}
+
+///|
+/// Merge `incoming` bookmark-to-tab bindings into the current shell, keeping any existing binding for the same
+/// `(owner, ws, item_id)` so newer bindings in the target shell win.
+fn remote_item_binds_adopt(incoming : Array[(String, String, String, String)]) -> Unit {
+  guard !incoming.is_empty() else { return }
+  let now = remote_item_binds.untracked()
+  let out : Array[(String, String, String, String)] = []
+  for b in incoming {
+    if !collections::arr_any(now, fn(cur) { cur.0 == b.0 && cur.1 == b.1 && cur.2 == b.2 }) {
+      out.push(b)
+    }
+  }
+  for cur in now {
+    out.push(cur)
+  }
+  remote_item_binds.set(out)
+}
+
+///|
+/// Every bookmark's tab let go of (sfbase's reset, 远程 turned off).
+fn remote_item_binds_reset() -> Unit {
+  remote_item_binds.set([])
+}
+
+///|
+/// Which tab each of bookmarks `items` of workspace `ws` holds among `tabs`, one each and each tab one bookmark's at
+/// most, by the bookmark's key (realm/id) to the tab's: first each one's kept tab (remote_item_bind, by its id) where it still
+/// holds what that tab shows; then the rest in their order, each the first tab it holds that none took (a screen its
+/// own; a terminal the first in its folder no other bookmark took). Followed (what was kept).
+pub fn remote_item_tabs_of(ws : String, items : ImmArray[core_bus::TypedRemoteItem], tabs : Array[RemoteTabItem]) -> Map[String, String] {
+  let tab_by_id : Map[String, RemoteTabItem] = Map::new()
+  for t in tabs {
+    tab_by_id.set(t.id, t)
+  }
+  let binds = remote_item_binds.get()
+  let out : Map[String, String] = Map::new()
+  let taken : Map[String, Bool] = Map::new()
+  // (each tab to the latest bookmark given it that still stands and holds what it shows; a bookmark one tab, a tab one
+  // bookmark, whichever row of an id asks first where two of one id stand a moment)
+  let mut bi = binds.length() - 1
+  while bi >= 0 {
+    let b = binds[bi]
+    bi = bi - 1
+    if !bind_here(b, ws) || taken.contains(b.3) {
+      continue
+    }
+    match tab_by_id.get(b.3) {
+      Some(t) =>
+      match remote_item_first(items, fn(i) { i.id == b.2 && !out.contains(remote_item_key(i)) && remote_item_holds(ws, i, t.page) }) {
+        Some(i) => {
+          out.set(remote_item_key(i), b.3)
+          taken.set(b.3, true)
+        }
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  for i in items {
+    let k = remote_item_key(i)
+    if out.contains(k) {
+      continue
+    }
+    match collections::arr_find_first(tabs, fn(t) { !taken.contains(t.id) && remote_item_holds(ws, i, t.page) }) {
+      Some(t) => {
+        out.set(k, t.id)
+        taken.set(t.id, true)
+      }
+      Option::None => ()
+    }
+  }
+  out
+}
+
+///|
+/// Which tab each bookmark of workspace `ws` holds (remote_item_tabs_of its bookmarks and tabs now). Followed.
+pub fn remote_item_tabs(src : Source, ws : String) -> Map[String, String] {
+  remote_item_tabs_of(ws, remote_records(src, ws).1, remote_space_tabs(ws))
+}
+
+///|
+/// The first of bookmarks `items` that `ok` says, None none.
+pub fn remote_item_first(items : ImmArray[core_bus::TypedRemoteItem], ok : (core_bus::TypedRemoteItem) -> Bool) -> Option[core_bus::TypedRemoteItem] {
+  for i in items {
+    if ok(i) { return Some(i) }
+  }
+  Option::None
+}
+
+///|
+/// A bookmark's key among its workspace's (whose it is and its id).
+pub fn remote_item_key(i : core_bus::TypedRemoteItem) -> String {
+  i.realm + "/" + i.id
+}
+
+///|
+/// The tabs of workspace `ws` a bookmark holds (remote_item_tabs), by their ids. Followed.
+pub fn remote_kept_tabs(src : Source, ws : String) -> Map[String, Bool] {
+  let m = remote_item_tabs(src, ws)
+  let out : Map[String, Bool] = Map::new()
+  for k in m.keys() {
+    match m.get(k) {
+      Some(id) => out.set(id, true)
+      Option::None => ()
+    }
+  }
+  out
+}
+
+///|
+/// The tab bookmark `item` of workspace `ws` holds (remote_item_tabs), None none. Followed.
+pub fn remote_item_tab(src : Source, ws : String, item : core_bus::TypedRemoteItem) -> Option[RemoteTabItem] {
+  match remote_item_tabs(src, ws).get(remote_item_key(item)) {
+    Some(id) => remote_space_tab(ws, id)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Bookmark `item` of workspace `ws` opened: the tab already showing what it keeps shown, else what it keeps opened as
+/// any screen or terminal is (Shell's `window`: a tab of 远程's).
+pub fn remote_item_open(src : Source, ws : String, item : core_bus::TypedRemoteItem) -> Unit {
+  match signals::untracked(fn() { remote_item_tab(src, ws, item) }) {
+    Some(t) => open_page(t.page)
+    Option::None => {
+      // (a new terminal its own `new#<n>` before it is opened: that very tab this bookmark's, never another's of the
+      // same folder)
+      let p = remote_page_fresh(remote_item_page(ws, item))
+      open_page(p)
+      // (the tab it opened its own, whatever else of the same folder runs)
+      match window_key(p) {
+        Some(key) if signals::untracked(fn() { remote_space_tab(ws, key) }) is Some(_) => remote_item_bind(ws, item.id, key)
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
+/// The station of page `p` without its workspace ("ws1/st1": "st1"), and the workspace's.
+pub fn remote_bare_station(station : String) -> String {
+  let mut i = 0
+  while i < station.length() {
+    if station.code_unit_at(i).to_int() == 47 {
+      return station.slice(i + 1, station.length())
+    }
+    i += 1
+  }
+  station
+}
+
+///|
+/// What a bookmark keeps of tab page `p` (`{kind, station, screen | cwd}`), None where it can keep none of it: a
+/// sign-in waiting to end, a terminal not yet in a working directory.
+pub fn remote_target_of(p : Page) -> Option[codec::Json] {
+  match p {
+    Page::Screen(at) if !at.until_gone && at.screen != "" =>
+    Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("screen")), ("station", codec::Json::String(remote_bare_station(at.station))), ("screen", codec::Json::String(at.screen))])))
+    Page::Terminal(at) if at.cwd != "" =>
+    Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("terminal")), ("station", codec::Json::String(remote_bare_station(at.station))), ("cwd", codec::Json::String(at.cwd))])))
+    _ => Option::None
+  }
+}
+
+///|
+/// A folder written (`wsRecords.batch`'s upsert).
+pub fn remote_op_folder(realm : String, id : String, rank : String, name : String, note : String) -> codec::Json {
+  let body : Array[(String, codec::Json)] = [("name", codec::Json::String(name))]
+  if note != "" {
+    body.push(("note", codec::Json::String(note)))
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("op", codec::Json::String("upsert")), ("kind", codec::Json::String("remote_folder")), ("scope", codec::Json::String(realm)), ("id", codec::Json::String(id)), ("rank", codec::Json::String(rank)), ("body", codec::Json::Object(collections::ordered_map_from_array(body)))]))
+}
+
+///|
+/// A bookmark written: kept in folder `folder` (whose: `realm`), at `rank`, going where `target` says.
+pub fn remote_op_item(realm : String, id : String, rank : String, folder : String, title : String, station_name : String, target : codec::Json) -> codec::Json {
+  let body : Array[(String, codec::Json)] = [("folderId", codec::Json::String(folder)), ("title", codec::Json::String(title))]
+  if station_name != "" {
+    body.push(("stationName", codec::Json::String(station_name)))
+  }
+  body.push(("target", target))
+  codec::Json::Object(collections::ordered_map_from_array([("op", codec::Json::String("upsert")), ("kind", codec::Json::String("remote_item")), ("scope", codec::Json::String(realm)), ("id", codec::Json::String(id)), ("rank", codec::Json::String(rank)), ("body", codec::Json::Object(collections::ordered_map_from_array(body)))]))
+}
+
+///|
+/// What bookmark `item` keeps, as a bookmark's target.
+pub fn remote_item_target(item : core_bus::TypedRemoteItem) -> codec::Json {
+  if item.kind == "terminal" {
+    codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("terminal")), ("station", codec::Json::String(item.station)), ("cwd", codec::Json::String(item.cwd))]))
+  } else {
+    codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("screen")), ("station", codec::Json::String(item.station)), ("screen", codec::Json::String(item.screen))]))
+  }
+}
+
+///|
+/// Bookmark `item` written as it is (put back as it was: an undo).
+pub fn remote_op_item_as(item : core_bus::TypedRemoteItem) -> codec::Json {
+  remote_op_item(item.realm, item.id, item.rank, item.folder, item.title, item.station_name, remote_item_target(item))
+}
+
+///|
+/// A row taken away (`kind` "remote_folder" or "remote_item").
+pub fn remote_op_delete(kind : String, realm : String, id : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("op", codec::Json::String("delete")), ("kind", codec::Json::String(kind)), ("scope", codec::Json::String(realm)), ("id", codec::Json::String(id))]))
+}
+
+///|
+/// Workspace `ws`'s records written at once, all or none (`wsRecords.batch`: the core shows them at once and takes them
+/// back where no station keeps them), `done` told how it went.
+pub fn remote_records_write(src : Source, ws : String, ops : Array[codec::Json], done? : (Bool) -> Unit) -> Unit {
+  guard !ops.is_empty() else { return }
+  let params = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("ops", codec::Json::Array(ops))]))
+  (src.call)("wsRecords.batch", params, fn(r) {
+    match done {
+      Some(d) => d(r is Ok(_))
+      Option::None => ()
+    }
+  })
+}
+
+///|
+/// A new record's id (`prefix` its kind's mark), never one made before in the run, nor by another device at another
+/// moment.
+pub fn remote_record_id(prefix : String) -> String {
+  remote_record_seq.v = remote_record_seq.v + 1
+  prefix + "-" + ui::clock_now().to_int64().to_string() + "-" + remote_record_seq.v.to_string()
+}
+
+///|
+/// The rank after the last of `ranks` (in order), the first where there are none.
+pub fn remote_rank_after(ranks : Array[String]) -> String {
+  ws_records::rank_between(if ranks.is_empty() { Option::None } else { Some(ranks[ranks.length() - 1]) }, Option::None)
+}
+
+///|
+fn folder_fold_key(realm : String, id : String) -> String {
+  realm + "/" + id
+}
+
+///|
+/// Whether folder `id` (whose: `realm`) is folded in this shell, its bookmarks not listed (looked up by its key, whatever
+/// the number folded). Followed.
+pub fn remote_folder_folded(realm : String, id : String) -> Bool {
+  folded_index(remote_folded.get()).contains(folder_fold_key(realm, id))
+}
+
+///|
+/// The folders `folded` names, by key: made once for each list folded (the last one's held), so each row asks its own
+/// in a step whatever their number.
+fn folded_index(folded : Array[String]) -> Map[String, Bool] {
+  if folded_index_held.length() == 1 && physical_equal(folded_index_held[0].0, folded) { return folded_index_held[0].1 }
+  let m : Map[String, Bool] = Map::new()
+  for k in folded { m.set(k, true) }
+  folded_index_held.clear()
+  folded_index_held.push((folded, m))
+  m
+}
+
+///|
+// monoid-process-global: a lookup of the last list asked, by its identity; any shell's list made again as it moves.
+let folded_index_held : Array[(Array[String], Map[String, Bool])] = []
+
+///|
+/// Folder `id` (whose: `realm`) folded or not in this shell.
+pub fn remote_folder_fold(realm : String, id : String, folded : Bool) -> Unit {
+  let key = folder_fold_key(realm, id)
+  let now = remote_folded.untracked()
+  let was = folded_index(now).contains(key)
+  if folded && !was {
+    let next = now.copy()
+    next.push(key)
+    remote_folded.set(next)
+  } else if !folded && was {
+    remote_folded.set(collections::arr_filter(now, fn(k) { k != key }))
+  }
+}
+
+///|
+/// The plan of 一键整理 shown now, None none. Followed.
+pub fn remote_plan() -> Option[RemotePlan] {
+  remote_plan_shown.get()
+}
+
+///|
+/// The plan of 一键整理 shown now, read as it is (not followed).
+pub fn remote_plan_shown_now() -> Option[RemotePlan] {
+  remote_plan_shown.untracked()
+}
+
+///|
+/// The plan of 一键整理 shown (None: taken away).
+pub fn remote_plan_set(p : Option[RemotePlan]) -> Unit {
+  remote_plan_shown.set(p)
+}
+
+///|
+/// What is kept of folders let go of (sfbase's reset).
+fn remote_folders_reset() -> Unit {
+  remote_folded.set([])
+  remote_item_binds_reset()
+  remote_plan_shown.set(Option::None)
+}

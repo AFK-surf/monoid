@@ -1,5 +1,5 @@
-// Dedicated compact profile pace snapshot table (`profile_pace`), lazily initialized on first write so cold-start
-// open/migrate runs zero extra DDL. 1:1 with `client/core-ts/src/db/schema.ts` (`ensureProfilePace`) and `account.ts`.
+// Writable account opens install the snapshot table and its parts together.
+// Standalone stores can still create them on their first write.
 
 import "base_codec"
 import "sql"
@@ -19,6 +19,27 @@ pub fn sql_ensure_profile_pace() -> String {
   "CREATE TRIGGER IF NOT EXISTS profile_pace_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM profile_pace WHERE address = old.address; END;"
 }
 
+/// A table made in the deferred batch open now (`soon_batch`) stands only once that batch commits: it is known made
+/// for that batch alone, never kept as `key`, so a batch rolled back leaves it to be looked up (and made) again.
+fn pace_made(db : sql::Sql, key : String) -> Unit {
+  if db.has_soon_open() {
+    db.verified_tables.remove(key)
+    db.verified_tables.set(key + "@" + db.soon_batch().to_string(), true)
+  } else {
+    db.verified_tables.set(key, true)
+  }
+}
+
+/// Whether `key` was made in the deferred batch open now (`pace_made`).
+fn pace_made_now(db : sql::Sql, key : String) -> Bool {
+  db.has_soon_open() && db.verified_tables.contains(key + "@" + db.soon_batch().to_string())
+}
+
+/// `key`'s table found where it stands: known from now on, but where the batch open now made it (seen in it alone).
+fn pace_found(db : sql::Sql, key : String) -> Unit {
+  if !pace_made_now(db, key) { db.verified_tables.set(key, true) }
+}
+
 fn has_profile_pace_table(db : sql::Sql) -> Bool {
   if db.verified_tables.contains("profile_pace") {
     return true
@@ -26,10 +47,10 @@ fn has_profile_pace_table(db : sql::Sql) -> Bool {
   if db.verified_tables.contains("profile_pace_absent") {
     return false
   }
-  match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'") {
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        db.verified_tables.set("profile_pace", true)
+  match row_typed(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'", [], fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => {
+      if found.is_some() {
+        pace_found(db, "profile_pace")
         true
       } else {
         db.verified_tables.set("profile_pace_absent", true)
@@ -40,29 +61,160 @@ fn has_profile_pace_table(db : sql::Sql) -> Bool {
   }
 }
 
-pub fn get_profile_pace(db : sql::Sql, st : String) -> sql::SqlResult[Option[ProfilePaceRow]] {
+pub fn get_profile_pace_head(db : sql::Sql, st : String) -> sql::SqlResult[Option[ProfilePaceRow]] {
   if !has_profile_pace_table(db) {
     return sql::SqlResult::Ok(None)
   }
-  match db.all(
-    "SELECT etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address = ?",
-    params=[base_codec::json_str(st)],
+  row_typed(db, "SELECT etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address = ?", [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> ProfilePaceRow {
+    ProfilePaceRow::{
+      etag: r.col_text(0),
+      rev: r.col_text(1),
+      from_hour: r.col_int(2),
+      max_hour: r.col_int(3),
+      max_quarter: r.col_int(4),
+      body: r.col_text(5),
+      updated_at: r.col_int64(6),
+    }
+  })
+}
+
+/// Point reads expose the same compact document across storage formats.
+/// A missing part cannot be interpreted as a station reporting an empty list.
+pub fn get_profile_pace(db : sql::Sql, st : String) -> sql::SqlResult[Option[ProfilePaceRow]] {
+  let row = match get_profile_pace_head(db, st) {
+    sql::SqlResult::Ok(Some(r)) => r
+    other => return other
+  }
+  if !row.body.starts_with("{\"compact\":1,\"split\":") { return sql::SqlResult::Ok(Some(row)) }
+  match profile_pace_document(db, st, row) {
+    sql::SqlResult::Ok(Some(doc)) => sql::SqlResult::Ok(Some(ProfilePaceRow::{ ..row, body: doc }))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Only the canonical writer splits a document. The delimiters include an
+/// unescaped closing quote, so they cannot occur inside a JSON string.
+pub fn profile_pace_document(db : sql::Sql, st : String, row : ProfilePaceRow) -> sql::SqlResult[Option[String]] {
+  let head = row.body
+  let prefix = "{\"compact\":1,\"split\":"
+  if !head.starts_with(prefix) { return sql::SqlResult::Ok(Some(head)) }
+  let start = prefix.length()
+  if head.length() <= start + 2 || !head.ends_with("}") || head.code_unit_at(start + 1) != 44 { return sql::SqlResult::Ok(None) }
+  let bits = head.code_unit_at(start) - 48
+  if bits < 1 || bits > 3 { return sql::SqlResult::Ok(None) }
+  let parts = match get_profile_pace_parts(db, st) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+  let now = head.index_of(",\"nowAt\":")
+  let end = if now < 0 { head.length() - 1 } else { now }
+  let cut = if bits >= 2 { head.index_of(",\"speedAgg\":") } else { end }
+  if cut <= start + 2 || cut > end { return sql::SqlResult::Ok(None) }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"compact\":1,")
+  sb.write_substring(head, start + 2, cut)
+  for kind in ["speed", "cache"] {
+    if kind == "speed" && bits < 2 { continue }
+    if kind == "cache" && bits % 2 == 0 {
+      let i = head.index_of(",\"cacheHours\":")
+      if i <= cut || i >= end { return sql::SqlResult::Ok(None) }
+      sb.write_substring(head, i, end)
+      continue
+    }
+    let part = match parts.get(kind) { Some(t) => t; None => return sql::SqlResult::Ok(None) }
+    if !part.starts_with("{\"" + kind + "Hours\":[") || !part.contains("],\"" + kind + "Quarters\":[") || !part.ends_with("]}") { return sql::SqlResult::Ok(None) }
+    sb.write_byte(44 as Byte)
+    sb.write_substring(part, 1, part.length() - 1)
+  }
+  sb.write_substring(head, end, head.length())
+  sql::SqlResult::Ok(Some(sb.to_string()))
+}
+
+/// Drive the join from the keys even after ANALYZE. A station outside this set may have a megabyte body.
+pub let PROFILE_PACES_FOR : String = "SELECT p.address, p.etag, p.rev, p.from_hour, p.max_hour, p.max_quarter, p.body, p.updated_at FROM json_each(?) AS k CROSS JOIN profile_pace AS p ON p.address = k.value"
+
+pub fn get_profile_paces_for(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, ProfilePaceRow]] {
+  if addresses.length() == 0 { return sql::SqlResult::Ok(Map::new()) }
+  let keys : Array[base_codec::Json] = []
+  for a in addresses { keys.push(base_codec::json_str(a)) }
+  query_profile_paces(db, PROFILE_PACES_FOR, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))])
+}
+
+fn query_profile_paces(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Map[String, ProfilePaceRow]] {
+  let out : Map[String, ProfilePaceRow] = Map::new()
+  if !has_profile_pace_table(db) { return sql::SqlResult::Ok(out) }
+  match db.query_each(stmt, params,
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), ProfilePaceRow::{
+        etag: r.col_text(1),
+        rev: r.col_text(2),
+        from_hour: r.col_int(3),
+        max_hour: r.col_int(4),
+        max_quarter: r.col_int(5),
+        body: r.col_text(6),
+        updated_at: r.col_int64(7),
+      })
+      true
+    },
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() == 0 {
-        return sql::SqlResult::Ok(None)
-      }
-      let r = rows[0]
-      sql::SqlResult::Ok(Some(ProfilePaceRow::{
-        etag: sql::col_text(r, 0),
-        rev: sql::col_text(r, 1),
-        from_hour: sql::col_int(r, 2),
-        max_hour: sql::col_int(r, 3),
-        max_quarter: sql::col_int(r, 4),
-        body: sql::col_text(r, 5),
-        updated_at: sql::col_int64(r, 6),
-      }))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// The legacy pace (`station`'s `memory\nprofilePace`, before `profile_pace`) of exactly `addresses`, by address: its
+/// JSON as written. Each is read by the table's key (`json_each` of the addresses, then `station`'s `(address, kind)`),
+/// so no other station's legacy row is read: one moved to `profile_pace` but not deleted yet, or a station gone, may
+/// still hold tens of KB a row (a workspace's range of them read whole made 32 MiB of cold pages).
+pub fn get_legacy_profile_paces_for(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  if addresses.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let keys : Array[base_codec::Json] = []
+  for a in addresses {
+    keys.push(base_codec::json_str(a))
+  }
+  match db.query_each(
+    LEGACY_PACE_FOR,
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), r.col_text(1))
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// `get_legacy_profile_paces_for`'s read: `?` a JSON array of addresses.
+pub let LEGACY_PACE_FOR : String = "SELECT s.address, s.json FROM json_each(?) AS k CROSS JOIN station AS s ON s.address = k.value AND s.kind = 'memory\nprofilePace'"
+
+/// Workspace `ws`'s legacy pace rows whose station is in `profile_pace` already (left by an older core's write, which
+/// kept both), found by the keys alone: `station`'s `(address, kind)` and `profile_pace`'s `address`, no row read.
+let LEGACY_PACE_MIGRATED : String = "FROM station WHERE kind = 'memory\nprofilePace' AND address >= ? AND address < ? AND EXISTS (SELECT 1 FROM profile_pace AS p WHERE p.address = station.address)"
+
+/// Deletes workspace `ws`'s legacy pace rows of stations `profile_pace` holds (`LEGACY_PACE_MIGRATED`): how many. None
+/// found writes nothing, so `station`'s generation (and what is kept by it) stays; those deleted keep `station`'s other
+/// caches as `put_profile_pace` deleting one does.
+pub fn delete_migrated_legacy_profile_paces(db : sql::Sql, ws : String) -> sql::SqlResult[Int] {
+  if ws.length() == 0 || db.is_read_only() || !has_profile_pace_table(db) {
+    return sql::SqlResult::Ok(0)
+  }
+  let range = [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")]
+  match row_typed(db, "SELECT 1 " + LEGACY_PACE_MIGRATED + " LIMIT 1", range, fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(0)
+    sql::SqlResult::Ok(Some(_)) => ()
+  }
+  let before_gen = db.table_generation("station")
+  match db.run_typed("DELETE " + LEGACY_PACE_MIGRATED, params=range) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      station_brief_cache_preserved(db, before_gen)
+      station_usage_cache_preserved(db, before_gen)
+      station_last_seen_cache_preserved(db, before_gen)
+      station_overview_row_preserved(db, before_gen)
+      sql::SqlResult::Ok(n)
     }
   }
 }
@@ -79,86 +231,313 @@ pub fn put_profile_pace(
   updated_at : Int64,
   drop_legacy : Bool = false,
 ) -> sql::SqlResult[Unit] {
+  put_profile_pace_split(db, st, etag, rev, from_hour, max_hour, max_quarter, body, updated_at, None, None, drop_legacy~)
+}
+
+pub fn put_profile_pace_split(
+  db : sql::Sql,
+  st : String,
+  etag : String,
+  rev : String,
+  from_hour : Int,
+  max_hour : Int,
+  max_quarter : Int,
+  body : String,
+  updated_at : Int64,
+  cache : Option[String],
+  speed : Option[String],
+  drop_legacy : Bool = false,
+  write_body : Bool = true,
+  write_cache : Bool = true,
+  write_speed : Bool = true,
+) -> sql::SqlResult[Unit] {
   if db.is_read_only() {
     return sql::SqlResult::Ok(())
   }
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    put_profile_pace_split_in_burst(b, st, etag, rev, from_hour, max_hour, max_quarter, body, updated_at, cache, speed, drop_legacy~, write_body~, write_cache~, write_speed~)
+  })
+}
+
+/// `put_profile_pace_split` in the caller's burst (its transaction, or a step of the account's deferred one), so a
+/// caller writing several stations commits them once. What the caller knows is kept as it would write it is left
+/// unwritten: the head's body (`write_body` false: its etag, rev, bounds and time alone, by key) and either part (a
+/// row, or its absence). Where the head is not there to update (deleted since, never written), all of it is written
+/// whole, both parts too; a legacy row to drop writes all of it whole.
+pub fn put_profile_pace_split_in_burst(
+  b : sql::Burst,
+  st : String,
+  etag : String,
+  rev : String,
+  from_hour : Int,
+  max_hour : Int,
+  max_quarter : Int,
+  body : String,
+  updated_at : Int64,
+  cache : Option[String],
+  speed : Option[String],
+  drop_legacy : Bool = false,
+  write_body : Bool = true,
+  write_cache : Bool = true,
+  write_speed : Bool = true,
+) -> sql::SqlResult[Unit] {
+  let db = b.db
+  if db.is_read_only() {
+    return sql::SqlResult::Ok(())
+  }
+  // (made in the caller's burst: in a deferred batch, a table it makes is known made only while that batch is open,
+  // so one rolled back is made again by the next write, never taken as there: `pace_made`)
   if !has_profile_pace_table(db) {
-    match db.exec(sql_ensure_profile_pace()) {
+    match b.exec(sql_ensure_profile_pace()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         db.verified_tables.remove("profile_pace_absent")
-        db.verified_tables.set("profile_pace", true)
+        pace_made(db, "profile_pace")
       }
     }
   }
-  let addr = base_codec::json_str(st)
-  let insert_params : Array[base_codec::Json] = [
-    addr,
-    base_codec::json_str(etag),
-    base_codec::json_str(rev),
-    base_codec::json_int(from_hour),
-    base_codec::json_int(max_hour),
-    base_codec::json_int(max_quarter),
-    base_codec::json_str(body),
-    base_codec::json_int64(updated_at),
-  ]
-  if !drop_legacy {
-    return match db.run(
-      "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      params=insert_params,
-    ) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  let addr = sql::SqlParam::Text(st)
+  let split = cache.is_some() || speed.is_some()
+  if split {
+    match pace_part_ready(b) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  }
+  // (a part left as it is stands only beside the head it was written with: the head is updated in place, never put
+  // anew, and where it is not there (deleted since, with its parts: `profile_pace_drop`, `profile_pace_part_drop`)
+  // all of it is written)
+  let keeps_part = split && (!write_cache || !write_speed)
+  let mut all_parts = drop_legacy
+  let mut put = true
+  if !drop_legacy && (!write_body || keeps_part) {
+    let updated = if write_body {
+      b.run_typed(
+        "UPDATE profile_pace SET etag = ?, rev = ?, from_hour = ?, max_hour = ?, max_quarter = ?, body = ?, updated_at = ? WHERE address = ?",
+        params=[sql::SqlParam::Text(etag), sql::SqlParam::Text(rev), sql::SqlParam::Int(from_hour), sql::SqlParam::Int(max_hour), sql::SqlParam::Int(max_quarter), sql::SqlParam::Text(body), sql::SqlParam::Int64(updated_at), addr],
+      )
+    } else {
+      b.run_typed(
+        "UPDATE profile_pace SET etag = ?, rev = ?, from_hour = ?, max_hour = ?, max_quarter = ?, updated_at = ? WHERE address = ?",
+        params=[sql::SqlParam::Text(etag), sql::SqlParam::Text(rev), sql::SqlParam::Int(from_hour), sql::SqlParam::Int(max_hour), sql::SqlParam::Int(max_quarter), sql::SqlParam::Int64(updated_at), addr],
+      )
+    }
+    match updated {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => if n > 0 { put = false } else { all_parts = true }
     }
   }
-  let before_gen = db.table_generation("station")
-  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    match b.run(
-      "INSERT OR REPLACE INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      params=insert_params,
+  if put {
+    match b.run_typed(
+      "INSERT INTO profile_pace (address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (address) DO UPDATE SET etag = excluded.etag, rev = excluded.rev, from_hour = excluded.from_hour, max_hour = excluded.max_hour, max_quarter = excluded.max_quarter, body = excluded.body, updated_at = excluded.updated_at WHERE profile_pace.etag IS NOT excluded.etag OR profile_pace.rev IS NOT excluded.rev OR profile_pace.from_hour IS NOT excluded.from_hour OR profile_pace.max_hour IS NOT excluded.max_hour OR profile_pace.max_quarter IS NOT excluded.max_quarter OR profile_pace.body IS NOT excluded.body OR profile_pace.updated_at IS NOT excluded.updated_at",
+      params=[addr, sql::SqlParam::Text(etag), sql::SqlParam::Text(rev), sql::SqlParam::Int(from_hour), sql::SqlParam::Int(max_hour), sql::SqlParam::Int(max_quarter), sql::SqlParam::Text(body), sql::SqlParam::Int64(updated_at)],
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
-    // Remove legacy hot-table row once migrated to dedicated `profile_pace`.
-    b.run("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", params=[addr])
-  })
-  match res {
+  }
+  // (a head without `split` has its parts dropped by `profile_pace_part_put` / `profile_pace_part_set`)
+  if split {
+    for item in [("cache", cache, write_cache), ("speed", speed, write_speed)] {
+      let (kind, part, wanted) = item
+      if !wanted && !all_parts { continue }
+      let written = match part {
+        Some(text) => b.run_typed("INSERT INTO profile_pace_part (address, kind, body) VALUES (?, ?, ?) ON CONFLICT (address, kind) DO UPDATE SET body = excluded.body WHERE profile_pace_part.body IS NOT excluded.body", params=[addr, sql::SqlParam::Text(kind), sql::SqlParam::Text(text)])
+        None => b.run_typed("DELETE FROM profile_pace_part WHERE address = ? AND kind = ?", params=[addr, sql::SqlParam::Text(kind)])
+      }
+      match written { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    }
+  }
+  if !drop_legacy { return sql::SqlResult::Ok(()) }
+  // Remove legacy hot-table row once migrated to dedicated `profile_pace`.
+  let before_gen = db.table_generation("station")
+  match b.run_typed("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", params=[addr]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  station_brief_cache_preserved(db, before_gen)
+  station_usage_cache_preserved(db, before_gen)
+  station_last_seen_cache_preserved(db, before_gen)
+  station_overview_row_preserved(db, before_gen)
+  sql::SqlResult::Ok(())
+}
+
+/// `profile_pace_part` and its triggers made where they are not known to stand, in the burst that writes to it.
+fn pace_part_ready(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let db = b.db
+  if db.verified_tables.contains("profile_pace_part_ready") || pace_made_now(db, "profile_pace_part_ready") { return sql::SqlResult::Ok(()) }
+  // (a table an earlier batch made and committed is there with its triggers, made together: known, nothing made)
+  let there = if db.has_soon_open() {
+    match has_profile_pace_part(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(_) => false }
+  } else { false }
+  if there && !pace_made_now(db, "profile_pace_part") {
+    db.verified_tables.set("profile_pace_part", true)
+    db.verified_tables.set("profile_pace_part_ready", true)
+    return sql::SqlResult::Ok(())
+  }
+  match b.exec(sql_ensure_profile_pace_part()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      station_brief_cache_preserved(db, before_gen)
-      station_usage_cache_preserved(db, before_gen)
-      station_last_seen_cache_preserved(db, before_gen)
-      station_overview_row_preserved(db, before_gen)
+      db.verified_tables.remove("profile_pace_part_absent")
+      pace_made(db, "profile_pace_part")
+      pace_made(db, "profile_pace_part_ready")
       sql::SqlResult::Ok(())
     }
   }
 }
 
-pub fn delete_profile_pace(db : sql::Sql, st : String) -> sql::SqlResult[Unit] {
+/// A station's kept pace, its body and parts as they are, told its etag, rev and time alone (by key): how many rows
+/// it changed (0: none kept, so the caller writes it whole).
+pub fn update_profile_pace_meta(db : sql::Sql, st : String, etag : String, rev : String, updated_at : Int64) -> sql::SqlResult[Int] {
   if db.is_read_only() || !has_profile_pace_table(db) {
-    return sql::SqlResult::Ok(())
+    return sql::SqlResult::Ok(0)
   }
-  match db.run("DELETE FROM profile_pace WHERE address = ?", params=[base_codec::json_str(st)]) {
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { update_profile_pace_meta_in_burst(b, st, etag, rev, updated_at) })
+}
+
+/// `update_profile_pace_meta` in the caller's burst.
+pub fn update_profile_pace_meta_in_burst(b : sql::Burst, st : String, etag : String, rev : String, updated_at : Int64) -> sql::SqlResult[Int] {
+  if b.db.is_read_only() || !has_profile_pace_table(b.db) {
+    return sql::SqlResult::Ok(0)
+  }
+  b.run_typed("UPDATE profile_pace SET etag = ?, rev = ?, updated_at = ? WHERE address = ?", params=[sql::SqlParam::Text(etag), sql::SqlParam::Text(rev), sql::SqlParam::Int64(updated_at), sql::SqlParam::Text(st)])
+}
+
+pub fn delete_workspace_profile_pace(db : sql::Sql, ws : Option[String]) -> sql::SqlResult[Unit] {
+  if db.is_read_only() || !has_profile_pace_table(db) { return sql::SqlResult::Ok(()) }
+  match ws {
+    None => delete_pace_rows(db, "DELETE FROM profile_pace", "DELETE FROM profile_pace_part", [])
+    Some(w) => delete_pace_rows(db, "DELETE FROM profile_pace WHERE address >= ? AND address < ?", "DELETE FROM profile_pace_part WHERE address >= ? AND address < ?", [sql::SqlParam::Text(w + "/"), sql::SqlParam::Text(w + "0")])
+  }
+}
+
+fn delete_pace_rows(db : sql::Sql, main : String, parts : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Unit] {
+  let split = match has_profile_pace_part(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => v
+  }
+  let res = if split {
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      match b.run_typed(parts, params~) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      b.run_typed(main, params~)
+    })
+  } else { db.run_typed(main, params~) }
+  match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
 }
 
-pub fn delete_workspace_profile_pace(db : sql::Sql, ws : Option[String]) -> sql::SqlResult[Unit] {
-  if db.is_read_only() || !has_profile_pace_table(db) {
-    return sql::SqlResult::Ok(())
-  }
-  let res = match ws {
-    None => db.run("DELETE FROM profile_pace", params=[])
-    Some(w) => {
-      db.run(
-        "DELETE FROM profile_pace WHERE address >= ? AND address < ?",
-        params=[base_codec::json_str(w + "/"), base_codec::json_str(w + "0")],
-      )
+/// Old cores replace the head without knowing about these rows.
+let PROFILE_PACE_PART_TABLE : String = "CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))"
+let PROFILE_PACE_PART_DROP : String = "CREATE TRIGGER IF NOT EXISTS profile_pace_part_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM profile_pace_part WHERE address = old.address; END"
+let PROFILE_PACE_PART_PUT : String = "CREATE TRIGGER IF NOT EXISTS profile_pace_part_put AFTER INSERT ON profile_pace WHEN instr(new.body, '\"split\":') = 0 BEGIN DELETE FROM profile_pace_part WHERE address = new.address; END"
+let PROFILE_PACE_PART_SET : String = "CREATE TRIGGER IF NOT EXISTS profile_pace_part_set AFTER UPDATE OF body ON profile_pace WHEN instr(new.body, '\"split\":') = 0 BEGIN DELETE FROM profile_pace_part WHERE address = new.address; END"
+
+pub fn profile_pace_part_defs() -> Array[(String, String)] {
+  [("profile_pace_part", PROFILE_PACE_PART_TABLE), ("profile_pace_part_drop", PROFILE_PACE_PART_DROP), ("profile_pace_part_put", PROFILE_PACE_PART_PUT), ("profile_pace_part_set", PROFILE_PACE_PART_SET)]
+}
+
+pub fn sql_ensure_profile_pace_part() -> String {
+  PROFILE_PACE_PART_TABLE + ";" + PROFILE_PACE_PART_DROP + ";" + PROFILE_PACE_PART_PUT + ";" + PROFILE_PACE_PART_SET + ";"
+}
+
+fn has_profile_pace_part(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if db.verified_tables.contains("profile_pace_part") { return sql::SqlResult::Ok(true) }
+  if db.verified_tables.contains("profile_pace_part_absent") { return sql::SqlResult::Ok(false) }
+  match row_typed(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace_part'", [], fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => {
+      if found.is_some() { pace_found(db, "profile_pace_part") } else { db.verified_tables.set("profile_pace_part_absent", true) }
+      sql::SqlResult::Ok(found.is_some())
     }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
-  match res {
+}
+
+pub let PROFILE_PACE_PARTS_FOR : String = "SELECT p.address, p.body FROM json_each(?) AS k CROSS JOIN profile_pace_part AS p ON p.address = k.value AND p.kind = ?"
+pub let PROFILE_PACE_PARTS : String = "SELECT kind, body FROM profile_pace_part WHERE address = ? AND kind IN ('speed', 'cache')"
+
+fn pace_parts(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  match has_profile_pace_part(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(out)
+    _ => ()
+  }
+  match db.query_each(stmt, params, fn(row : sql::SqlRow) -> Bool {
+    out.set(row.col_text(0), row.col_text(1))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+pub fn get_profile_pace_parts_for(db : sql::Sql, addresses : Array[String], kind : String) -> sql::SqlResult[Map[String, String]] {
+  if addresses.length() == 0 { return sql::SqlResult::Ok(Map::new()) }
+  let keys : Array[base_codec::Json] = []
+  for st in addresses { keys.push(base_codec::json_str(st)) }
+  pace_parts(db, PROFILE_PACE_PARTS_FOR, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))), sql::SqlParam::Text(kind)])
+}
+
+pub fn get_profile_pace_parts(db : sql::Sql, st : String) -> sql::SqlResult[Map[String, String]] {
+  pace_parts(db, PROFILE_PACE_PARTS, [sql::SqlParam::Text(st)])
+}
+
+// What the accounts' overview reads of a station's pace (`present`'s `pace_pack`) stands in two rows beside its parts:
+// `ov` the text, `ov.of` the head it was made of, by the columns that move with whatever a station says (`pace_ov_of`).
+// An older core writes a head and leaves both as they are where it keeps the head apart (the triggers above drop them
+// only where it does not), so `ov` is read only where `ov.of` names the head as it stands; the head's body, which is
+// hundreds of times those columns, is never read for it. The two are apart so that a head that moved with nothing the
+// overview reads writes a line, never the text again.
+
+/// The head a kept `ov` is of, as `ov.of` says it.
+fn pace_ov_of(etag : String, rev : String, from_hour : Int, max_hour : Int, max_quarter : Int) -> String {
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(etag), base_codec::json_str(rev), base_codec::json_int(from_hour), base_codec::json_int(max_hour), base_codec::json_int(max_quarter)]))
+}
+
+/// (`updated_at` is not read: it lies past the body, whose every page is read to reach it)
+pub let PROFILE_PACE_OVS_FOR : String = "SELECT p.address, p.etag, p.rev, p.from_hour, p.max_hour, p.max_quarter, f.body, o.body FROM json_each(?) AS k CROSS JOIN profile_pace AS p ON p.address = k.value CROSS JOIN profile_pace_part AS f ON f.address = p.address AND f.kind = 'ov.of' CROSS JOIN profile_pace_part AS o ON o.address = p.address AND o.kind = 'ov'"
+pub let PROFILE_PACE_OV_PUT : String = "INSERT INTO profile_pace_part AS o (address, kind, body) VALUES (?, ?, ?) ON CONFLICT (address, kind) DO UPDATE SET body = excluded.body WHERE o.body IS NOT excluded.body"
+
+/// What the overview reads of `addresses`' kept pace, by address: each head but its body and time (`""`, 0), with its
+/// `ov`. One whose `ov` is of another head, or none, is not told of: its body is to be read.
+pub fn get_profile_pace_ovs_for(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, (ProfilePaceRow, String)]] {
+  let out : Map[String, (ProfilePaceRow, String)] = Map::new()
+  if addresses.length() == 0 || !has_profile_pace_table(db) { return sql::SqlResult::Ok(out) }
+  match has_profile_pace_part(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(out)
+    _ => ()
+  }
+  let keys : Array[base_codec::Json] = []
+  for a in addresses { keys.push(base_codec::json_str(a)) }
+  match db.query_each(PROFILE_PACE_OVS_FOR, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
+    let row = ProfilePaceRow::{ etag: r.col_text(1), rev: r.col_text(2), from_hour: r.col_int(3), max_hour: r.col_int(4), max_quarter: r.col_int(5), body: "", updated_at: 0L }
+    // (a station that names no version of what it says cannot be told apart from itself a moment ago)
+    if row.etag != "" && r.col_text(6) == pace_ov_of(row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter) {
+      out.set(r.col_text(0), (row, r.col_text(7)))
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// Station `st`'s `ov` in the caller's burst, after the head it is of: the text (`None` where the one kept is known to
+/// be it) and what it is of.
+pub fn put_profile_pace_ov_in_burst(b : sql::Burst, st : String, etag : String, rev : String, from_hour : Int, max_hour : Int, max_quarter : Int, text : Option[String]) -> sql::SqlResult[Unit] {
+  if b.db.is_read_only() { return sql::SqlResult::Ok(()) }
+  match pace_part_ready(b) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  let put = fn(kind : String, body : String) -> sql::SqlResult[Int] {
+    b.run_typed(PROFILE_PACE_OV_PUT, params=[sql::SqlParam::Text(st), sql::SqlParam::Text(kind), sql::SqlParam::Text(body)])
+  }
+  match text {
+    Some(t) => match put("ov", t) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    None => ()
+  }
+  match put("ov.of", pace_ov_of(etag, rev, from_hour, max_hour, max_quarter)) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }

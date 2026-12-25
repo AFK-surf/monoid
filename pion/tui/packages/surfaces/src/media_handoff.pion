@@ -2,6 +2,7 @@ import "base64"
 import "codec"
 import "cellbuf"
 import "input"
+import "tui_words"
 
 pub enum Graphics { Text; Kitty; ITerm2 }
 
@@ -69,10 +70,12 @@ pub struct Handoff {
   mut info : codec::Json
   mut frame : Option[Bytes]
   mut error : String
+  /// The PNG preview could not be decoded: a flag, so the sentence is said at render in the language then.
+  mut png_failed : Bool
 }
 
 pub fn Handoff::new(kind : HandoffKind, station : String, id : String, title : String, url : String, graphics : Graphics, app_url? : String) -> Handoff {
-  Handoff::{ kind, station, id, title, url, graphics, app_url: match app_url { Some(value) => value; None => "" }, params: codec::Json::Null, info: codec::Json::Null, frame: None, error: "" }
+  Handoff::{ kind, station, id, title, url, graphics, app_url: match app_url { Some(value) => value; None => "" }, params: codec::Json::Null, info: codec::Json::Null, frame: None, error: "", png_failed: false }
 }
 
 pub fn Handoff::subscriptions(self : Handoff) -> Array[SurfaceEffect] {
@@ -116,8 +119,10 @@ pub fn Handoff::receive_png(self : Handoff, answer : codec::Json, raw : Option[B
   if png is Some(bytes) && png_size(bytes) is Some(_) {
     self.frame = Some(bytes)
     self.error = ""
+    self.png_failed = false
   } else {
-    self.error = "PNG preview unavailable. Open the link to view it."
+    self.error = ""
+    self.png_failed = true
   }
 }
 
@@ -192,20 +197,26 @@ fn Handoff::has_drive_file(self : Handoff) -> Bool {
 
 pub fn Handoff::render(self : Handoff, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
   let kind = match self.kind {
-    HandoffKind::Screen => "Remote screen"
-    HandoffKind::WebPage => "Web page"
-    HandoffKind::Service => "Web service"
-    HandoffKind::DrivePlay => "Media"
-    HandoffKind::Visualization => "Visualization"
-    HandoffKind::Image => "Image"
-    HandoffKind::File => "File"
+    HandoffKind::Screen => tui_words::tr("tui.ui.handoff.kindScreen")
+    HandoffKind::WebPage => tui_words::tr("tui.ui.handoff.kindWebPage")
+    HandoffKind::Service => tui_words::tr("tui.ui.handoff.kindService")
+    HandoffKind::DrivePlay => tui_words::tr("tui.ui.handoff.kindMedia")
+    HandoffKind::Visualization => tui_words::tr("tui.ui.handoff.kindVisualization")
+    HandoffKind::Image => tui_words::tr("tui.ui.handoff.kindImage")
+    HandoffKind::File => tui_words::tr("tui.ui.handoff.kindFile")
   }
   let link = self.link()
   let show_frame = self.frame is Some(_) && !(self.graphics is Graphics::Text)
-  let help = (if link != "" { "o open live view   y copy link   " } else { "" }) +
-  (if self.kind is HandoffKind::Screen { "r request frame   " } else { "" }) +
-  (if show_frame { "i show PNG   " } else { "" }) +
-  (if self.has_drive_file() { "d download   " } else { "" }) + "Esc back"
+  let atoms : Array[String] = []
+  if link != "" {
+    atoms.push(tui_words::tr("tui.ui.hint.handoffOpen"))
+    atoms.push(tui_words::tr("tui.ui.hint.handoffCopy"))
+  }
+  if self.kind is HandoffKind::Screen { atoms.push(tui_words::tr("tui.ui.hint.handoffRequest")) }
+  if show_frame { atoms.push(tui_words::tr("tui.ui.hint.handoffShowPng")) }
+  if self.has_drive_file() { atoms.push(tui_words::tr("tui.ui.hint.handoffDownload")) }
+  atoms.push(tui_words::tr("tui.ui.hint.back"))
+  let help = footer(atoms, area.w)
   let body = panel(buf, area, kind, help, light=light)
   row(buf, body, 0, self.title, heading, light=light)
   let status = first(self.info, ["statusText", "detail", "line", "state", "note", "text"])
@@ -213,19 +224,28 @@ pub fn Handoff::render(self : Handoff, buf : cellbuf::ScreenBuf, area : cellbuf:
   let parts : Array[String] = []
   for field_name in ["port", "type", "sizeText", "durationText", "width", "height"] {
     let value = words(get(self.info, field_name))
-    if value != "" { parts.push(field_name + " " + value) }
+    let label = match field_name {
+      "port" => tui_words::tr("tui.ui.handoff.metaPort")
+      "type" => tui_words::tr("tui.ui.handoff.metaType")
+      "sizeText" => tui_words::tr("tui.ui.handoff.metaSize")
+      "durationText" => tui_words::tr("tui.ui.handoff.metaDuration")
+      "width" => tui_words::tr("tui.ui.handoff.metaWidth")
+      "height" => tui_words::tr("tui.ui.handoff.metaHeight")
+      _ => field_name
+    }
+    if value != "" { parts.push(label + " " + value) }
   }
   row(buf, body, 2, parts.join("    "), cellbuf::Style::plain(), light=light)
   if self.frame is Some(bytes) && png_size(bytes) is Some((width, height)) {
-    row(buf, body, 3, "PNG frame  " + width.to_string() + " × " + height.to_string() + "  /  " + bytes.length().to_string() + " bytes", good, light=light)
+    row(buf, body, 3, tui_words::fill("tui.ui.handoff.pngFrame", [("width", width.to_string()), ("height", height.to_string()), ("bytes", bytes.length().to_string())]), good, light=light)
   }
   if link != "" {
     let style = cellbuf::Style::{ fg: heading.fg, bg: -1, attrs: 8, link_id: buf.link(link) }
     row(buf, body, 5, link, style, light=light)
   } else if self.has_drive_file() {
-    row(buf, body, 5, "Download this file to open it locally.", muted, light=light)
+    row(buf, body, 5, tui_words::tr("tui.ui.handoff.noteDownload"), muted, light=light)
   } else {
-    row(buf, body, 5, "Open this item in Monoid on desktop or web for the live view.", muted, light=light)
+    row(buf, body, 5, tui_words::tr("tui.ui.handoff.noteOpenInApp"), muted, light=light)
   }
-  row(buf, body, 7, self.error, danger, light=light)
+  row(buf, body, 7, if self.error == "" && self.png_failed { tui_words::tr("tui.ui.handoff.errPng") } else { self.error }, danger, light=light)
 }

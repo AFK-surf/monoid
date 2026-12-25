@@ -165,7 +165,7 @@ fn LocalOutbox::new_slot[T](self : LocalOutbox, value : T) -> OutboxSlot[T] {
 
 fn LocalOutbox::count_key(self : LocalOutbox, key : String, delta : Int) -> Unit {
   let count = self.message_keys.get(key).unwrap_or(0) + delta
-  if count == 0 { self.message_keys.remove(key) } else { self.message_keys.set(key, count) }
+  if count == 0 { self.message_keys.remove(key); self.late_release(key) } else { self.message_keys.set(key, count) }
 }
 
 fn LocalOutbox::count_queue(self : LocalOutbox, queue : Array[base_codec::Json], delta : Int) -> Unit {
@@ -189,6 +189,7 @@ fn LocalOutbox::pending_activity(self : LocalOutbox, op : PendingChatOp) -> Unit
 
 fn LocalOutbox::index_message(self : LocalOutbox, slot : OutboxSlot[OutboxMessage]) -> Unit {
   let m = slot.value
+  self.count_failed(m, 1)
   self.set_awaiting(m.station, slot, outbox_active(m))
   self.messages_at.add(m.station, slot)
   self.threads.add(thread_flight_key(m.station, m.thread), slot)
@@ -198,11 +199,35 @@ fn LocalOutbox::index_message(self : LocalOutbox, slot : OutboxSlot[OutboxMessag
 
 fn LocalOutbox::unindex_message(self : LocalOutbox, slot : OutboxSlot[OutboxMessage]) -> Unit {
   let m = slot.value
+  self.count_failed(m, -1)
   self.set_awaiting(m.station, slot, false)
   self.messages_at.drop(m.station, slot)
   self.threads.drop(thread_flight_key(m.station, m.thread), slot)
   self.by_client.drop(outbox_message_key(m.station, m.thread, m.client_key), slot)
   self.by_id.drop(outbox_message_key(m.station, m.thread, m.id), slot)
+}
+
+/// Counts `m`, held or let go of, among the messages failed (`failed_message_count`) by `by`, where it is `"failed"`.
+fn LocalOutbox::count_failed(self : LocalOutbox, m : OutboxMessage, by : Int) -> Unit {
+  if m.state == "failed" { self.failed_message_count += by }
+}
+
+/// Puts `st` in `m`'s state, counted among the messages failed as it leaves or takes `"failed"` where `m` is held by
+/// its key (a message not yet held, or let go of, is counted as it is held).
+fn LocalOutbox::set_message_state(self : LocalOutbox, m : OutboxMessage, st : String) -> Unit {
+  if m.state == st { return }
+  if (m.state == "failed" || st == "failed") && self.holds_message(m) {
+    self.failed_message_count += if st == "failed" { 1 } else { -1 }
+  }
+  m.state = st
+}
+
+/// Whether `m` itself is a message held by its key.
+fn LocalOutbox::holds_message(self : LocalOutbox, m : OutboxMessage) -> Bool {
+  for slot in self.by_client.slots(outbox_message_key(m.station, m.thread, m.client_key)) {
+    if physical_equal(slot.value, m) { return true }
+  }
+  false
 }
 
 // A file can be on several messages, even more than once on one message.
@@ -255,6 +280,22 @@ fn LocalOutbox::remove_queued_message_in_thread(self : LocalOutbox, station : St
     Some(slot) => {
       self.drop_message(slot)
       Some(slot.value)
+    }
+    None => None
+  }
+}
+
+/// A send its page settled as its entry: by the key it went with, else by its id (the TypeScript core's record, whose
+/// `id` the page names it by and whose `idem` it went with).
+fn LocalOutbox::retire_settled_message(self : LocalOutbox, station : String, thread : Int, send_key : String, id : String) -> Option[OutboxMessage] {
+  let slot = match self.message_slot(station, thread, send_key) {
+    Some(s) => Some(s)
+    None => self.by_id.first(outbox_message_key(station, thread, id))
+  }
+  match slot {
+    Some(s) => {
+      self.drop_message(s)
+      Some(s.value)
     }
     None => None
   }

@@ -1,0 +1,113 @@
+import "base_codec"
+import "station_rig"
+
+let DELEGATE_RIG : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let DELEGATE_CHILD : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let DELEGATE_ACK : String = "{\"delivered\":true,\"until\":1700003600,\"boot\":\"boot-2\",\"rev\":1}"
+
+fn delegate_signed() -> base_codec::Json {
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let key = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let (signed, _) = sign_test_rig_grant(seed, key, "ws", DELEGATE_RIG, DELEGATE_CHILD, "rq", "idle", 3600L, 1700000000L, 1700003600L)
+  signed
+}
+
+fn delegate_bridge(s : Scope, store : DevicesStore, dest : String) -> Unit {
+  let bridge : Channel[RigHostOp] = Channel::new(1)
+  store.rig_host_bridge = Some(bridge)
+  spawn(s, fn() -> Unit {
+    match bridge.recv() {
+      Some(RigHostOp::ForwardRigGrant(ws, peer, _, reply)) => {
+        let _ = reply.send(Ok(DELEGATE_ACK))
+        debug_assert(ws == "ws" && peer == dest)
+      }
+      _ => panic("expected grant delivery")
+    }
+  })
+}
+
+test "a child reports rig order only for a delivered live grant, including a repeated adoption" (w : World) {
+  let store = match DevicesStore::open(":memory:", "ws", station_id=DELEGATE_CHILD) { Ok(v) => v; Err(e) => panic(e) }
+  let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [0L])
+  let raw = "{\"request\":{\"id\":\"rq\",\"session\":\"sess-r4\"},\"signed\":" + base_codec::json_stringify(delegate_signed()) + "}"
+  let adopt = fn() -> base_codec::Json {
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    handle_adopt_delegated_rig_grant(store, state, "ws", raw, reply)
+    match reply.recv().unwrap_or(Err("no reply")) {
+      Ok(body) => match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
+      Err(e) => panic(e)
+    }
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    delegate_bridge(s, store, DELEGATE_RIG)
+    let first = adopt()
+    store.rig_host_bridge = None
+    for ack in [first, adopt()] {
+      debug_assert(base_codec::json_get(ack, "delivered") is Some(Bool(true)))
+      debug_assert(json_str_field(ack, "boot") == "boot-2")
+      match base_codec::json_get(ack, "rev") { Some(Num(n, _)) => debug_assert(n.to_int64() == 1L); _ => panic("missing rev") }
+    }
+  })
+  state.reqs.ended_there("rq", "over")
+  let ended_reply : Channel[Result[String, String]] = Channel::new(1)
+  handle_adopt_delegated_rig_grant(store, state, "ws", raw, ended_reply)
+  match ended_reply.recv() {
+    Some(Err(e)) => debug_assert(e.contains("already released"), "expected permanent refusal after grant ended, got: " + e)
+    _ => panic("expected refusal when re-adopting ended grant")
+  }
+  store.close()
+
+  // A previous snapshot of the same rig cannot confirm a grant that has not reached it.
+  let offline = match DevicesStore::open(":memory:", "ws", station_id=DELEGATE_CHILD) { Ok(v) => v; Err(e) => panic(e) }
+  let pending = build_host_rig_requests(offline, fn() -> Int64 { 1700000000000L }, [0L])
+  let snap = base_codec::json_obj([("boot", base_codec::json_str("boot-2")), ("rev", base_codec::json_int(0))])
+  let _ = rig_snapshot_order_accept(pending.outbox, "ws", DELEGATE_RIG, snap)
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  handle_adopt_delegated_rig_grant(offline, pending, "ws", raw, reply)
+  match reply.recv() {
+    Some(Ok(body)) => {
+      debug_assert(body.contains("\"delivered\":false"))
+      debug_assert(!body.contains("\"boot\"") && !body.contains("\"rev\""))
+    }
+    _ => panic("expected undelivered grant")
+  }
+  offline.close()
+}
+
+test "sync and async delegated delivery reject a stale empty snapshot but accept a later end" (w : World) {
+  for deferred in [false, true] {
+    let store = match DevicesStore::open(":memory:", "ws", station_id="parent") { Ok(v) => v; Err(e) => panic(e) }
+    let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [0L])
+    let r = station_rig::RigRequest::{
+      id: "rq", ws: "ws", session: "sess-r4", chat: "CHAT/r4", rig: DELEGATE_RIG, rig_name: "Rig",
+      owner: "user-lin", owner_email: "lin@example.com", reason: "build", timeout: station_rig::timeout_default(),
+      at: 1700000000L, status: station_rig::RequestStatus::Granted, why: None, title: "Build", by: "lin@example.com",
+      signed: None, signed_json: Some(host_base_to_form(delegate_signed())), chain: None, delivered: false,
+      until: None, told_away: false, device: None, device_name: None, card_session: None, target_station: Some(DELEGATE_CHILD),
+    }
+    state.reqs.restore(r)
+    let dispatch = fn(_ws : String, _rig : String, _rows : ImmArray[(Int64, String, String)], _grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit {
+      panic("no work left to dispatch")
+    }
+    if deferred {
+      let outcomes = [RigGrantDeliveryOutcome::GrantDelivered("rq", 1700003600L, DELEGATE_ACK)]
+      handle_rig_outbox_async_done_with(store, state, "ws", DELEGATE_RIG, [].to_imm(), outcomes.to_imm(), false, 1700000000000L, dispatch)
+    } else {
+      scope(w, fn(s : Scope) -> Unit {
+        delegate_bridge(s, store, DELEGATE_CHILD)
+        state.reqs.deliver("rq")
+        store.rig_host_bridge = None
+      })
+    }
+    let heard = fn(rev : String) -> Unit {
+      let snap = "{\"boot\":\"boot-2\",\"rev\":" + rev + ",\"rig\":{\"grants\":[]}}"
+      handle_rig_heard_async_with(store, state, "ws", DELEGATE_RIG, snap, 1700000000000L, dispatch)
+    }
+    heard("0")
+    debug_assert((r.status is station_rig::RequestStatus::Granted) && r.delivered)
+    heard("2")
+    debug_assert(r.status is station_rig::RequestStatus::Ended)
+    store.close()
+  }
+}

@@ -103,3 +103,20 @@ test "sf_assets_web full lifecycle: absent -> late arrival + redraw -> decompres
   check_web_assets(store.redraw_count() == 5, "disconnect triggered redraw")
   check_web_assets(sf_notifies.v >= 6, "sf::on_assets_changed notified across lifecycle")
 }
+
+test "sf_assets_web late math_glyphs arrival invalidates signals::computed reading math_glyph_table" {
+  sf::reset_assets()
+  let store = WebAssetStore::new()
+  store.install()
+  let has_math = signals::computed(fn(_) {
+    match sf::math_glyph_table() {
+      Some(_) => true
+      None => false
+    }
+  })
+  check_web_assets(!has_math.get(), "computed starts false before math_glyphs arrives")
+  store.provide_math_glyphs(sample_valid_gz())
+  check_web_assets(has_math.get(), "computed recomputes to true when math_glyphs arrives late")
+  store.clear_on_disconnect()
+  check_web_assets(!has_math.get(), "computed recomputes back to false on disconnect")
+}

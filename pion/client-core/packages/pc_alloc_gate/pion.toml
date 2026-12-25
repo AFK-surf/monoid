@@ -1,0 +1,16 @@
+[package]
+name = "pc_alloc_gate"
+version = "0.1.0"
+
+[dependencies]
+base_codec = { workspace = true }
+gate_session = { workspace = true }
+
+# (`station_sqlite.c`: the SQLite `gate_sql.pion` opens; `prof_reset.c`: weak fallback when not built `--profile`)
+[link.linux]
+c_sources = ["native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+libs = ["pthread", "sqlite3"]
+
+[link.macos]
+c_sources = ["native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+libs = ["pthread", "sqlite3"]

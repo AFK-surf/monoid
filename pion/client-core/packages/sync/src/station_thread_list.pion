@@ -3,7 +3,9 @@ import "base_codec"
 import "sql"
 import "store"
 
-let THREAD_APPLY_SLICE_ROWS : Int = 64
+let THREAD_APPLY_SLICE_ROWS : Int = 32
+// The most threads a list's apply unlists in one turn: the rest are unlisted a slice a turn after it yields.
+let THREAD_UNLIST_SLICE : Int = 128
 
 let SQL_THREAD_LIST_SLICE : String =
 "SELECT t.id, t.last, t.read, t.unread, t.json, t.listed FROM json_each(?) AS k CROSS JOIN thread AS t ON t.station = ? AND t.id = k.value"
@@ -27,12 +29,13 @@ fn thread_list_water(
   let mut read = writes.absent.get(id).unwrap_or(-1).to_int64()
   let mut view = row
   if writes.water.contains(id) {
-    match b.all("SELECT read, last FROM thread WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(id)]) {
+    match store::row_typed(b.db, "SELECT read, last FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(st), sql::SqlParam::Int(id)], fn(r : sql::SqlRow) -> (Int64, Int64) {
+      (r.col_opt_int64(0).unwrap_or(-1L), r.col_opt_int64(1).unwrap_or(-1L))
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 {
-        let local = sql::col_opt_int64(rows[0], 0).unwrap_or(-1L)
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Ok(Some((local, last))) => {
         if local > read { read = local }
-        let last = sql::col_opt_int64(rows[0], 1).unwrap_or(-1L)
         if last > j_opt_u64(row, "last").unwrap_or(-1L) {
           view = j_set_field(view, "last", base_codec::json_int64(last))
           change.recheck.set(id, true)
@@ -55,13 +58,16 @@ fn StationEvents::put_thread_changes(
   held : Option[ThreadHeld],
   writes : store::ThreadWrites,
   cut : Int64 = -1L,
+  unlist_limit : Int = -1,
 ) -> Bool {
-  self.put_thread_slice(change, held, writes, 0, change.rows.length(), true, cut=cut)
+  self.put_thread_slice(change, held, writes, 0, change.rows.length(), true, cut=cut, unlist_limit=unlist_limit)
 }
 
 /// Apply `change.rows[start..<end]` in one transaction using a PK lookup (`SQL_THREAD_LIST_SLICE`)
 /// instead of scanning all listed threads. On `is_last`, reconcile `writes`, unlist removed threads
-/// via the covering index `thread_listed_id`, and mark `list('threads')`.
+/// via the covering index `thread_listed_id`, and mark `list('threads')`. With `unlist_limit` set and more removed
+/// threads than it, only the first `unlist_limit` are unlisted here: the rest are left in `change.unlist_left`, and
+/// `list('threads')` waits for the last of them (`unlist_thread_slice`).
 fn StationEvents::put_thread_slice(
   self : StationEvents,
   change : ThreadChanges,
@@ -71,6 +77,7 @@ fn StationEvents::put_thread_slice(
   end : Int,
   is_last : Bool,
   cut : Int64 = -1L,
+  unlist_limit : Int = -1,
 ) -> Bool {
   let st = self.station
   let station = base_codec::json_str(st)
@@ -88,16 +95,15 @@ fn StationEvents::put_thread_slice(
       }
       if ids.length() > 0 {
         let ids_json = base_codec::json_stringify(base_codec::json_arr(ids))
-        match b.all(SQL_THREAD_LIST_SLICE, params=[base_codec::json_str(ids_json), station]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => {
-            for r in rows {
-              if r.length() >= 6 {
-                let id = sql::col_int(r, 0)
-                existing.set(id, (sql::col_opt_int64(r, 1), sql::col_opt_int64(r, 2), sql::col_opt_int64(r, 3), sql::col_text(r, 4), sql::col_opt_int64(r, 5).unwrap_or(0L)))
-              }
-            }
+        match b.query_each(SQL_THREAD_LIST_SLICE, [sql::SqlParam::Text(ids_json), sql::param_of_json(station)], fn(r : sql::SqlRow) -> Bool {
+          if r.col_count() >= 6 {
+            let id = r.col_int(0)
+            existing.set(id, (r.col_opt_int64(1), r.col_opt_int64(2), r.col_opt_int64(3), store::thread_json_read(b.db, st, id, r.col_text(4)), r.col_opt_int64(5).unwrap_or(0L)))
           }
+          true
+        }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
         }
       }
     }
@@ -107,9 +113,9 @@ fn StationEvents::put_thread_slice(
           for id in h.sums.keys() { listed.set(id, true) }
         }
         _ =>
-        match b.all("SELECT id FROM thread WHERE station = ? AND listed = 1", params=[station]) {
+        match b.query_each("SELECT id FROM thread WHERE station = ? AND listed = 1", [sql::param_of_json(station)], fn(r : sql::SqlRow) -> Bool { listed.set(r.col_int(0), true); true }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => { for r in rows { listed.set(sql::col_int(r, 0), true) } }
+          sql::SqlResult::Ok(_) => ()
         }
       }
       // A replacement owns its summary and members. The list can still admit it for the first time.
@@ -129,7 +135,7 @@ fn StationEvents::put_thread_slice(
           }
         }
         match writes.absent.get(id) {
-          Some(n) => match set_read_in_burst(b, st, id, n) {
+          Some(n) => match self.set_read_in_burst(b, st, id, n) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(pos) => if pos.is_some() { change.changed = true }
           }
@@ -145,19 +151,21 @@ fn StationEvents::put_thread_slice(
       }
     }
     let slice_len = if end > start { end - start } else { 0 }
-    let member_batch = if slice_len > 1 && store::thread_list_trusted(self.db) {
-      Some(ThreadMemberBatch::{ rows: [] })
-    } else { None }
+    let batched = slice_len > 1 && store::thread_list_trusted(self.db)
+    let member_batch = if batched { Some(ThreadMemberBatch::{ rows: [] }) } else { None }
+    let row_batch = if batched { Some(ThreadRowBatch::{ ids: [], params: [] }) } else { None }
     for i in start..<end {
       let row = change.rows[i]
       let id = thread_row_id(row).unwrap_or(-1)
       if writes.rows.contains(id) { continue }
       let mut base_view = row
       let mut preserved = false
+      let mut parsed_stored : Option[base_codec::Json] = None
       match existing.get(id) {
         Some((last, _, _, raw, _)) if raw.contains("\"entryRevision\"") || raw.contains("\"letterRevision\"") => {
           match base_codec::json_parse(raw) {
             base_codec::JsonParseResult::Ok(stored) => {
+              parsed_stored = Some(stored)
               if revision_ahead(attachment_versions(stored), attachment_versions(row)) {
                 base_view = preserve_revisions(row, stored, last.unwrap_or(0L).to_int())
                 preserved = true
@@ -173,10 +181,12 @@ fn StationEvents::put_thread_slice(
         _ => ()
       }
       if cut >= 0L && self.revisions.since(id, cut) {
-        let current_stored = match read_thread_view_in_burst(b, st, id) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some((_, s))) => Some(s)
-          sql::SqlResult::Ok(None) => None
+        let current_stored = match parsed_stored {
+          Some(s) => Some(s)
+          None => match existing.get(id) {
+            Some(_) => Some(base_codec::json_obj([]))
+            None => None
+          }
         }
         match current_stored {
           Some(stored) if revision_ahead(attachment_versions(base_view), attachment_versions(stored)) => ()
@@ -210,10 +220,17 @@ fn StationEvents::put_thread_slice(
         }
         None => ()
       }
-      match put_thread_in_burst(b, st, view, Some(1), member_batch=member_batch) {
+      match put_thread_in_burst(b, st, view, Some(1), member_batch=member_batch, row_batch=row_batch) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => change.changed = true
       }
+    }
+    match row_batch {
+      Some(batch) => match batch.flush(b, st) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      None => ()
     }
     match member_batch {
       Some(batch) => match batch.flush(b, st) {
@@ -223,21 +240,29 @@ fn StationEvents::put_thread_slice(
       None => ()
     }
     if is_last {
+      let gone : Array[Int] = []
       for id in listed.keys() {
         if change.order.contains(id) || writes.rows.contains(id) { continue }
-        match store::thread_run(b, st, id, "row", "UPDATE thread SET listed = 0 WHERE station = ? AND id = ?", params=[station, base_codec::json_int(id)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => change.changed = true
-        }
+        gone.push(id)
       }
-      if held.is_none() {
-        match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[station]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => if rows.length() == 0 { change.changed = true }
+      change.unlist_left.clear()
+      let now = if unlist_limit >= 0 && gone.length() > unlist_limit {
+        let first : Array[Int] = []
+        for i in 0..<gone.length() {
+          if i < unlist_limit { first.push(gone[i]) } else { change.unlist_left.push(gone[i]) }
         }
-        match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?1, 'threads'), (?1, 'attachmentRevisions')", params=[station]) {
+        first
+      } else {
+        gone
+      }
+      match unlist_threads(b, st, now, now.length() > 1 && store::thread_list_trusted(self.db)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => if gone.length() > 0 { change.changed = true }
+      }
+      if change.unlist_left.length() == 0 && held.is_none() {
+        match mark_thread_list(b, station) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(fresh) => if fresh { change.changed = true }
         }
       }
     }
@@ -249,6 +274,126 @@ fn StationEvents::put_thread_slice(
       true
     }
     sql::SqlResult::Err(_) => false
+  }
+}
+
+/// Mark the station's list as read whole; true where it was not yet.
+fn mark_thread_list(b : sql::Burst, station : base_codec::Json) -> sql::SqlResult[Bool] {
+  let st = sql::param_of_json(station)
+  let fresh = match store::row_typed(b.db, "SELECT 1 FROM list WHERE station = ? AND list = 'threads'", [st], fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => found.is_none()
+  }
+  let marks = list_marks_before(b.db)
+  match b.run_typed("INSERT OR IGNORE INTO list(station, list) VALUES (?1, 'threads'), (?1, 'attachmentRevisions')", params=[st]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      list_marks_kept(b.db, marks)
+      sql::SqlResult::Ok(fresh)
+    }
+  }
+}
+
+/// One later slice of the threads a list no longer names (`ids`, at most `THREAD_UNLIST_SLICE`), in a transaction
+/// of its own; the last (`is_last`) also marks `list('threads')` where nothing was held.
+fn StationEvents::unlist_thread_slice(
+  self : StationEvents,
+  change : ThreadChanges,
+  held : Option[ThreadHeld],
+  ids : Array[Int],
+  is_last : Bool,
+) -> Bool {
+  let st = self.station
+  let station = base_codec::json_str(st)
+  let result = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match unlist_threads(b, st, ids, ids.length() > 1 && store::thread_list_trusted(self.db)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if is_last && held.is_none() {
+      match mark_thread_list(b, station) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(fresh) => if fresh { change.changed = true }
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  result is sql::SqlResult::Ok(_)
+}
+
+let THREAD_ROW_BATCH : Int = 32
+let THREAD_UNLIST_BATCH : Int = 64
+
+/// Threads the list no longer names, unlisted a batch of them a statement where the handle is trusted
+/// (`SimAccountDb` knows only the one-row statement).
+fn unlist_threads(b : sql::Burst, st : String, ids : Array[Int], batched : Bool) -> sql::SqlResult[Unit] {
+  let station = base_codec::json_str(st)
+  if !batched {
+    for id in ids {
+      match store::thread_run(b, st, id, "row", "UPDATE thread SET listed = 0 WHERE station = ? AND id = ?", params=[station, base_codec::json_int(id)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    return sql::SqlResult::Ok(())
+  }
+  let mut at = 0
+  while at < ids.length() {
+    let end = if at + THREAD_UNLIST_BATCH < ids.length() { at + THREAD_UNLIST_BATCH } else { ids.length() }
+    let part : Array[Int] = []
+    let params = [station]
+    for i in at..<end {
+      part.push(ids[i])
+      params.push(base_codec::json_int(ids[i]))
+    }
+    let statement = "UPDATE thread SET listed = 0 WHERE station = ? AND id IN (" + sql::placeholders(part.length()) + ")"
+    match store::thread_run_batch(b, st, part, "row", statement, params=params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    at = end
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// The list has unique IDs, so one statement never names a thread twice. Rows go in the order the list put them,
+/// each before the members a later flush writes.
+struct ThreadRowBatch {
+  ids : Array[Int]
+  params : Array[base_codec::Json]
+}
+
+fn ThreadRowBatch::add(
+  self : ThreadRowBatch,
+  b : sql::Burst,
+  station : String,
+  id : Int,
+  row : Array[base_codec::Json],
+) -> sql::SqlResult[Unit] {
+  self.ids.push(id)
+  for p in row { self.params.push(p) }
+  if self.ids.length() == THREAD_ROW_BATCH { return self.flush(b, station) }
+  sql::SqlResult::Ok(())
+}
+
+fn ThreadRowBatch::flush(self : ThreadRowBatch, b : sql::Burst, station : String) -> sql::SqlResult[Unit] {
+  let n = self.ids.length()
+  if n == 0 { return sql::SqlResult::Ok(()) }
+  let ids = self.ids.copy()
+  let params = self.params.copy()
+  self.ids.clear()
+  self.params.clear()
+  let result = if n == 1 {
+    store::thread_run(b, station, ids[0], "row", sql_thread_upsert(), params=params)
+  } else {
+    let groups : Array[String] = []
+    for _ in 0..<n { groups.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)") }
+    let statement = "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES " + groups.join(", ")
+    store::thread_run_batch(b, station, ids, "row", statement, params=params)
+  }
+  match result {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
 }
 
@@ -277,24 +422,24 @@ fn ThreadMemberBatch::flush(self : ThreadMemberBatch, b : sql::Burst, station : 
     self.rows.clear()
     return put_thread_members(b, station, id, members)
   }
-  let st = base_codec::json_str(station)
+  let st = sql::SqlParam::Text(station)
   let keys = [st]
-  for row in self.rows { keys.push(base_codec::json_int(row.0)) }
+  for row in self.rows { keys.push(sql::SqlParam::Int(row.0)) }
   let remove = "DELETE FROM thread_member WHERE station = ? AND thread IN (" + sql::placeholders(self.rows.length()) + ")"
-  match b.run(remove, params=keys) {
+  match b.run_typed(remove, params=keys) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  let mut params : Array[base_codec::Json] = []
+  let mut params : Array[sql::SqlParam] = []
   for row in self.rows {
-    let id = base_codec::json_int(row.0)
+    let id = sql::SqlParam::Int(row.0)
     // Keep the set across insert statements when a single thread has many members.
     let seen : Map[String, Bool] = Map::new()
     for session in row.1 {
       if seen.contains(session) { continue }
       seen.set(session, true)
       params.push(st)
-      params.push(base_codec::json_str(session))
+      params.push(sql::SqlParam::Text(session))
       params.push(id)
       if params.length() == 64 * 3 {
         match insert_thread_members(b, params) {
@@ -308,12 +453,12 @@ fn ThreadMemberBatch::flush(self : ThreadMemberBatch, b : sql::Burst, station : 
   insert_thread_members(b, params)
 }
 
-fn insert_thread_members(b : sql::Burst, params : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
+fn insert_thread_members(b : sql::Burst, params : Array[sql::SqlParam]) -> sql::SqlResult[Unit] {
   if params.length() == 0 { return sql::SqlResult::Ok(()) }
   let groups : Array[String] = []
   for _ in 0..<(params.length() / 3) { groups.push("(?, ?, ?)") }
   let statement = "INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES " + groups.join(", ")
-  match b.run(statement, params=params) {
+  match b.run_typed(statement, params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }

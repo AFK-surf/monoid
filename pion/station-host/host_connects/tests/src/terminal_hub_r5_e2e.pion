@@ -138,14 +138,12 @@ fn r5_bad_connect_case(w : World, bad_conn_dir : String, head_rw : String, not_r
     }
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
-    let routes = host_http::Routes::new()
-    let viewer_bc = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
-    host_connects::ConnectsRoutes::new(h_bc.clone(), viewer_bc)
-    .with_offered(fn() -> Bool { true })
-    .register(routes)
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        let routes = host_http::Routes::new()
+        let viewer_bc = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
+        mount_terminals(routes, h_bc.clone(), viewer_bc)
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, routes)
         inbox.stop()
       })
       match ready.recv() {
@@ -244,17 +242,13 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     }
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
-    let routes = host_http::Routes::new()
-    let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
-    host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
-    .with_pty_cmd("/bin/sh")
-    .with_offered(fn() -> Bool { true })
-    .with_chat_dir_entry("c-r5-test", chat_ws)
-    .register(routes)
 
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        let routes = host_http::Routes::new()
+        let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
+        mount_terminals(routes, h.clone(), viewer_of, chat="c-r5-test", chat_dir=chat_ws)
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, routes)
         inbox.stop()
       })
       if ready.recv() != Some(true) {
@@ -738,14 +732,12 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     }
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
-    let routes = host_http::Routes::new()
-    let viewer_bad = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
-    host_connects::ConnectsRoutes::new(h_bad.clone(), viewer_bad)
-    .with_offered(fn() -> Bool { true })
-    .register(routes)
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        let routes = host_http::Routes::new()
+        let viewer_bad = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
+        mount_terminals(routes, h_bad.clone(), viewer_bad)
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, routes)
         inbox.stop()
       })
       if ready.recv() == Some(true) {
@@ -786,15 +778,13 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     }
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
-    let routes = host_http::Routes::new()
-    let viewer_of2 = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
-    host_connects::ConnectsRoutes::new(h2.clone(), viewer_of2)
-    .with_offered(fn() -> Bool { true })
-    .register(routes)
 
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        let routes = host_http::Routes::new()
+        let viewer_of2 = fn(req : host_http::Request) -> host_connects::TerminalViewer { r5_http_viewer(req) }
+        mount_terminals(routes, h2.clone(), viewer_of2)
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, routes)
         inbox.stop()
       })
       if ready.recv() != Some(true) {

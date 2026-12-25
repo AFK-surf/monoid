@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -18,16 +19,8 @@ fn adc_n(v : Int) -> codec::Json {
   codec::Json::Number(v.to_double(), Option::None)
 }
 
-fn adc_row(has_opened : Bool) -> codec::Json {
-  let pairs : Array[(String, codec::Json)] = [
-    ("station", codec::Json::String("ws1/st1")),
-    ("session", codec::Json::String("s-a1")),
-    ("title", codec::Json::String("整理上个月的发票")),
-  ]
-  if has_opened {
-    pairs.push(("hasOpened", codec::Json::True))
-  }
-  adc_obj(pairs)
+fn adc_row(has_opened : Bool) -> core_bus::TypedArchiveItem {
+  core_bus::TypedArchiveItem::{ ..archive_empty_item(), station: "ws1/st1", session: "s-a1", title: "整理上个月的发票", has_opened }
 }
 
 fn adc_plan(deletable : Int, remote : Int, running : Int, unarchived : Int, protected : Int, independent : Int, unreachable : Int, truncated~ : Int = 0, root_outdated~ : Bool = false) -> codec::Json {
@@ -72,8 +65,8 @@ fn adc_setup(w~ : Double = 960.0, h~ : Double = 720.0, platform~ : Int = 0) -> (
   (t, calls, ran)
 }
 
-fn adc_open(row : codec::Json, calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], ran : Array[codec::Json]) -> Unit {
-  archive_delete_confirm(row, sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), fn(name, params, done) { calls.push((name, params, done)) }, fn(params) { ran.push(params) })
+fn adc_open(row : core_bus::TypedArchiveItem, calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], ran : Array[codec::Json]) -> Unit {
+  archive_delete_confirm_item(row, sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), fn(name, params, done) { calls.push((name, params, done)) }, fn(params) { ran.push(params) })
 }
 
 test "archive_delete_confirm: without hasOpened asks as ever with no preview call" {
@@ -101,10 +94,27 @@ test "archive_delete_confirm: loading disables delete; preview choices forward k
   // (preview answers with 3 deletable, 1 remote, 1 running, 2 unarchived, 2 kept)
   (calls[0].2)(Ok(adc_plan(3, 1, 1, 2, 1, 0, 1)))
   t.run_for(ui::move_most_ms)
-  let with_label = sf::t("web-pages.archive.cascade.withSubchats", args=[("n", "3")])
-  let kept_label = sf::t("web-pages.archive.cascade.kept", args=[("n", "2")])
+  let with_label = sf::t("web-pages.archive.cascade.withSubchatsOnly", args=[("n", "3")])
+  let reasons = "1 个受保护，1 个无法连接"
+  let kept_label = sf::t("web-pages.archive.cascade.kept", args=[("n", "2"), ("reasons", reasons)])
   if t.rect_of(with_label) is Option::None { panic("withSubchats choice shown") }
   if t.rect_of(kept_label) is Option::None { panic("kept warning shown") }
+  // (no contradictory deleteText while keptByPreview keeps the main chat)
+  if t.rect_of(sf::t("web-pages.archive.deleteText")) is Some(_) {
+    panic("contradictory deleteText must not appear when main chat will be kept")
+  }
+  // (verify vertical spacing: target line -> choices group and choices group -> kept note do not collapse)
+  let facts_r = match t.rect_of("整理上个月的发票") { Some(r) => r; Option::None => panic("facts title rect") }
+  let with_r = match t.rect_of(with_label) { Some(r) => r; Option::None => panic("withSubchats rect") }
+  let only_r = match t.rect_of(sf::t("web-pages.archive.cascade.onlyMainNote")) { Some(r) => r; Option::None => panic("onlyMainNote rect") }
+  let kept_r = match t.rect_of(kept_label) { Some(r) => r; Option::None => panic("kept warning rect") }
+  if !(with_r.1 - (facts_r.1 + facts_r.3) >= 20.0) {
+    panic("expected S3 breathing room between target line and choices group: facts_bot=\{facts_r.1 + facts_r.3} with_top=\{with_r.1}")
+  }
+  if !(kept_r.1 - (only_r.1 + only_r.3) >= 24.0) {
+    panic("expected S3 breathing room between choices group and kept note: only_bot=\{only_r.1 + only_r.3} kept_top=\{kept_r.1}")
+  }
+  if !(t.contrast_faults() == []) { panic("archive delete confirm contrast faults") }
   // (default selection sends cascade: true + targets + keptByPreview: true)
   t.click(.Button, label=sf::t("common.delete"))
   t.draw()
@@ -123,6 +133,7 @@ test "archive_delete_confirm: loading disables delete; preview choices forward k
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   if t.rect_of(kept_label) is Some(_) { panic("kept warning must hide when onlyMain is selected") }
+  if t.rect_of(sf::t("web-pages.archive.deleteText")) is Option::None { panic("deleteText must show when onlyMain is selected") }
   t.click(.Button, label=sf::t("common.delete"))
   t.draw()
   if ran.length() != 2 { panic("onlyMain delete ran") }
@@ -146,7 +157,7 @@ test "archive_delete_confirm: rootOutdated, zero deletable, and preview failure 
   (calls[1].2)(Ok(adc_plan(0, 0, 0, 0, 1, 2, 0)))
   t.run_for(ui::move_most_ms)
   if t.rect_of(sf::t("web-pages.archive.cascade.onlyMain")) is Some(_) { panic("no choice rows when deletableCount == 0") }
-  if t.rect_of(sf::t("web-pages.archive.cascade.keptAlone", args=[("n", "1")])) is Option::None { panic("keptAlone singular shown") }
+  if t.rect_of(sf::t("web-pages.archive.cascade.keptAlone", args=[("n", "1"), ("reasons", "1 个受保护")])) is Option::None { panic("keptAlone singular shown") }
   t.click(.Button, label=sf::t("common.delete"))
   t.draw()
   if ran.length() != 2 || settings::flag(Some(ran[1]), "cascade") { panic("plain delete on zero deletable") }
@@ -168,8 +179,8 @@ test "archive_delete_confirm: English singular n=1 renders 1 sub-chat without pl
   t.run_for(ui::move_most_ms)
   (calls[0].2)(Ok(adc_plan(1, 1, 1, 1, 1, 0, 0)))
   t.run_for(ui::move_most_ms)
-  if t.rect_of("Delete it with its 1 sub-chat") is Option::None { panic("English singular withSubchats") }
+  if t.rect_of("Delete only the 1 deletable sub-chat") is Option::None { panic("English singular withSubchatsOnly") }
   if t.rect_of("1 on another station, 1 running (stopped first), 1 not archived") is Option::None { panic("English singular notes") }
-  if t.rect_of("1 sub-chat can't be deleted with it (protected, over the limit, or its station is offline or out of date) and will stay as a chat of its own. The main chat will be kept.") is Option::None { panic("English singular kept") }
+  if t.rect_of("1 can't be deleted (1 protected), so the main chat stays.") is Option::None { panic("English singular kept") }
   sf::set_language(Some("zh"))
 }

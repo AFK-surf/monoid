@@ -35,6 +35,8 @@ fn said(status : Int, code : String, error : String, personal : Bool = false) ->
 fn said_grant(e : GrantError, personal : Bool = false) -> (Int, String) {
   match e {
     Gone(_, why) => (409, vault_gone_body("vault_refused", why))
+    Refused(409, why) if why == LIBRARY_CHANGED => said(409, "vault_conflict", why)
+    Refused(503, why) => said(503, "vault_unavailable", why)
     _ => said(409, "vault_refused", grant_error(e), personal=personal)
   }
 }
@@ -43,6 +45,11 @@ fn said_grant(e : GrantError, personal : Bool = false) -> (Int, String) {
 fn routed(r : station_vault::VaultRouteResponse, personal : Bool) -> (Int, String) {
   let body = station_rules_bridge::form_to_base(r.body)
   (r.status, coded_route_body(body, base_codec::json_stringify(body), personal=personal))
+}
+
+fn query_value(query : Array[(String, String)], name : String) -> String {
+  for kv in query { if kv.0 == name { return kv.1 } }
+  ""
 }
 
 // The query's pairs as Node's request gives them (`URLSearchParams`): each name and value decoded.
@@ -67,25 +74,36 @@ pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : Strin
   let files = host_native::cloud_files(w)
   let now_ms = clock_now_ms(w)
   let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
+  let pairs = query_pairs(query)
+  let personal = [false]
   let answer = self.route_with(
     db,
     m,
     method,
     rest,
-    query_pairs(query),
+    pairs,
     raw,
     now_ms,
     home,
     fn() -> Bool { plain_library(w, self.data, m.workspace) },
-    fn(ws : String) -> Option[lock::LockState] { vault_lock_with(self.data, self.station, ws, files, now_ms, db=Some(db)) },
+    fn(ws : String) -> Option[lock::LockState] {
+      let state = vault_lock_with(self.data, self.station, ws, files, now_ms, db=Some(db))
+      personal[0] = match state { Some(l) => l.genesis == ""; None => false }
+      state
+    },
     told=told,
     chains_fn=Some(fn(ws : String) -> form::Json { personal_chains_for_boxes(self.data, ws, files, Some(db)) }),
     own_chains_fn=Some(fn(ws : String, sub : String) -> Array[form::Json] { personal_own_chains_for_boxes(self.data, ws, sub, files, Some(db)) }),
     chain_paths_fn=Some(fn(ws : String) -> form::Json { personal_chain_paths_for_boxes(self.data, ws, files, Some(db)) }),
     cancel=cancel,
     now_ms_fn=Some(fn() -> Int64 { clock_now_ms(w) }),
+    files=Some(files),
   )
   db.close()
+  match vault_refusal_line(method, rest, pairs, answer, personal[0], m.sub, m.device) {
+    Some(line) => io_eprintln(w, line)
+    None => ()
+  }
   answer
 }
 
@@ -107,9 +125,10 @@ fn VaultDoor::member_with(
   cancel : Option[host_runtime::CancelToken] = None,
   prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   now_ms_fn : Option[() -> Int64] = None,
+  files : Option[station_cloud::CloudFs] = None,
 ) -> (Int, String) {
   let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
-  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
+  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn, files=files)
   db.close()
   answer
 }
@@ -133,8 +152,19 @@ fn VaultDoor::route_with(
   cancel : Option[host_runtime::CancelToken] = None,
   prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   now_ms_fn : Option[() -> Int64] = None,
+  files : Option[station_cloud::CloudFs] = None,
 ) -> (Int, String) {
   let handover = self.actor.handover
+  match files {
+    Some(fs) => {
+      let chains_path = self.data + "/mesh/person-chains.json"
+      match (fs.read_text)(chains_path) {
+        Ok(Some(raw_chains)) => handover.set_chains_json(raw_chains)
+        _ => handover.set_chains_json("")
+      }
+    }
+    None => ()
+  }
   if handover.legacy_copied.load() == 0 {
     match handover.try_legacy_copy(db, false) {
       Err(e) => if !sql_db::is_busy(e) { return said(500, "vault_error", e.message) }
@@ -142,16 +172,104 @@ fn VaultDoor::route_with(
     }
   }
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  // Every step on the plain library goes by the name this account's stands under, never by the email it came with. Where
+  // that cannot be said now, what is not the plain library's is answered all the same, with none of it in.
+  let of_plain = rest.starts_with("/plain") || (rest == "/uses" && query_value(query, "vault") == "plain")
+  let library_now = fn() -> Result[String, GrantError] {
+    match plain_library_of(db, self.data, m.workspace, m.sub, m.email) { Err(Refused(_, _)) if !of_plain => Ok(""); said => said }
+  }
+  let reading = fn(read : (String) -> (Int, String)) -> (Int, String) { library_read(db, m, library_now, read) }
+  // (one to write to: taken here once, and looked at again in the write's own transaction, `library_write`)
+  let library = if of_plain && method != "GET" {
+    match library_now() {
+      Ok(name) => name
+      Err(e) => return match e { Refused(s, why) => said(s, "vault_unavailable", why); _ => said(500, "vault_error", "vault storage unavailable") }
+    }
+  } else { "" }
   if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts" {
     let security_locked = match lock_fn(m.workspace) { Some(l) => l.genesis != ""; None => false }
-    match plain_route(db, m, method, rest, query, raw, security_locked, fn(t : VaultTold) -> Unit { match told { Some(f) => f(t); None => () } }) {
+    let route = fn(name : String) -> Option[(Int, String)] {
+      plain_route(db, m, name, method, rest, query, raw, security_locked, fn(t : VaultTold) -> Unit { match told { Some(f) => f(t); None => () } })
+    }
+    if method == "GET" { return reading(fn(name : String) -> (Int, String) { route(name).unwrap_or(said(404, "vault_unknown", "this station does not serve GET /vault" + rest + " yet")) }) }
+    match route(library) {
       Some(answer) => return answer
       None => ()
     }
   }
+  // (a workspace's grants here changed: told with nothing in it, as vault-requests.ts `vault-grants-changed`)
+  let grants_told = fn() -> Unit {
+    match told {
+      Some(f) => f(VaultTold::{ name: "vault-grants-changed", data: base_codec::json_obj([]), to: base_codec::json_obj([("workspace", text(m.workspace))]), key: "vault-grants-changed\x00" + m.workspace })
+      None => ()
+    }
+  }
+  // (a request decided here: told as it is kept now to whom it is told, secrets.ts `#settle` -> `#told`)
+  let request_told = fn(rid : String) -> Unit { self.actor.publish_vault_request_from_db(db, m.workspace, rid.trim()) }
   match (method, rest) {
-    ("GET", "/requests") => return self.requests_at(db, m, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
-    ("GET", "/cross-uses") => return cross_uses(db, m.workspace, m.email)
+    ("GET", "/resets") => return self.actor.handle_get_resets(db, m, query)
+    ("PUT", "/reset") => {
+      let handing_over = handover.previous_gone.load() == 0
+      if handing_over && !self.actor.wait_previous_gone(cancel.unwrap_or(self.actor.stop)) {
+        return said(503, "vault_unavailable", "handover wait cancelled")
+      }
+      let fs = match files {
+        Some(f) => f
+        None => return said(503, "vault_unavailable", "cloud store unavailable for vault reset")
+      }
+      return self.actor.handle_put_reset(db, self.data, self.station, fs, m, body, now_ms, told=told, grants_told=Some(grants_told))
+    }
+    ("GET", "/grants") => {
+      return reading(fn(name : String) -> (Int, String) {
+        (200, self.actor.grants_page(db, m.workspace, GrantViewer::{ sub: m.sub, email: name, lock: lock_fn(m.workspace), device: None }, now_ms / 1000L))
+      })
+    }
+    ("POST", "/grants/revoke") | ("POST", "/plain/grants/revoke") => {
+      let res = if rest == "/grants/revoke" {
+        let lock_opt = lock_fn(m.workspace)
+        let dev = match lock_opt {
+          Some(l) => match lock::admit(l, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+            Ok((d, _)) => Some(d.id)
+            Err(_) => Some("")
+          }
+          None => Some("")
+        }
+        self.actor.revoke_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_opt, device: dev }, body, now_ms / 1000L)
+      } else {
+        self.actor.revoke_grant_plain(db, m.workspace, library, body, now_ms / 1000L, sub=m.sub)
+      }
+      return match res {
+        Ok(ids) => {
+          grants_told()
+          (200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("revoked", strings(ids))])))
+        }
+        Err(e) => e.said()
+      }
+    }
+    ("POST", "/grants/amend") | ("POST", "/plain/grants/amend") => {
+      let res = if rest == "/grants/amend" {
+        let lock_opt = lock_fn(m.workspace)
+        let dev = match lock_opt {
+          Some(l) => match lock::admit(l, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+            Ok((d, _)) => Some(d.id)
+            Err(_) => Some("")
+          }
+          None => Some("")
+        }
+        self.actor.amend_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_opt, device: dev }, body, now_ms / 1000L)
+      } else {
+        self.actor.amend_grant_plain(db, m.workspace, library, body, now_ms / 1000L, sub=m.sub)
+      }
+      return match res {
+        None => { grants_told(); (200, "{\"ok\":true}") }
+        Some(e) => e.said()
+      }
+    }
+    ("GET", "/requests") => return reading(fn(name : String) -> (Int, String) { self.requests_at(db, m, name, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn) })
+    ("GET", "/cross-uses") => return reading(fn(name : String) -> (Int, String) {
+      let st = lock_fn(m.workspace)
+      cross_uses(db, m.workspace, m.sub, account_emails(db, m.workspace, m.sub, m.email, name, st), st)
+    })
     ("GET", "/uses") => {
       // (a vault's uses its members alone read while its lock is pinned; the plain library's, its owner's own)
       let mut vault = ""
@@ -164,8 +282,11 @@ fn VaultDoor::route_with(
           _ => false
         }
       }
-      let r = self.actor.uses(UsesQuery::{ workspace: m.workspace, email: m.email, vault: vault, limit: 500 }, self.stop, member_allowed)
-      return (r.status, r.body)
+      let uses_of = fn(email : String) -> (Int, String) {
+        let r = self.actor.uses(UsesQuery::{ workspace: m.workspace, email, vault, limit: 500 }, self.stop, member_allowed)
+        (r.status, r.body)
+      }
+      return if vault == "plain" { reading(uses_of) } else { uses_of(m.email) }
     }
     ("POST", "/browses") => {
       let l = match lock_fn(m.workspace) {
@@ -173,26 +294,33 @@ fn VaultDoor::route_with(
         None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
       }
       match body { Obj(_) => (); _ => return said(400, "vault_invalid", "a decision, as JSON") }
-      return match browse_answer(db, l, m.sub, body, now_ms / 1000L) {
-        None => (200, "{\"ok\":true}")
+      let rid = field(body, "request")
+      // (its chat ended: the request let go as it was answered)
+      let expired = fn() -> Unit { self.actor.expired_told(db, m.workspace, rid) }
+      let caller_dev = match lock::admit(l, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+        Ok((d, _)) => Some(d.id)
+        Err(_) => Some("")
+      }
+      return match browse_answer(db, l, m.sub, body, now_ms / 1000L, on_expired=Some(expired), caller_device=caller_dev) {
+        None => { request_told(rid); (200, "{\"ok\":true}") }
         Some(why) => said(409, "vault_refused", why, personal=l.genesis == "")
       }
     }
     ("POST", "/plain/saves") => {
       let rid = field(body, "request").trim()
       let extra = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_obj([]))
-      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved), told=told)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      let res = approve_plain_save(db, m.workspace, home, library, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved), handover=Some(self.actor.handover), told=told, sub=m.sub)
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/described") => {
       let rid = field(body, "request").trim()
-      let res = approve_plain_describe(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      let res = approve_plain_describe(db, m.workspace, home, library, rid, now_ms / 1000L, plain_fn, told=told, sub=m.sub)
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/removed") => {
       let rid = field(body, "request").trim()
-      let res = approve_plain_delete(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      let res = approve_plain_delete(db, m.workspace, home, library, rid, now_ms / 1000L, plain_fn, told=told, sub=m.sub)
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/grants") => {
       let rid = field(body, "request").trim()
@@ -212,16 +340,16 @@ fn VaultDoor::route_with(
           }
         }
       }
-      let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, plain_fn)
+      let res = decide_plain(db, m.workspace, home, library, rid, d, now_ms / 1000L, plain_fn, sub=m.sub)
       return match res {
-        Ok(_) => (200, "{\"ok\":true}")
+        Ok(_) => { request_told(rid); grants_told(); (200, "{\"ok\":true}") }
         Err(e) => said_grant(e)
       }
     }
     ("POST", "/plain/denials") => {
       let rid = field(body, "request").trim()
-      let res = deny_plain_any(db, m.workspace, home, m.email, rid, Some(self.actor.unsaved))
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      let res = deny_plain_any(db, m.workspace, home, library, rid, Some(self.actor.unsaved), sub=m.sub)
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/grants") | ("POST", "/denials") => {
       let lock_state = match lock_fn(m.workspace) {
@@ -229,34 +357,39 @@ fn VaultDoor::route_with(
         None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
       }
       let lock = station_vault::lock_view_of(lock_state)
-      let lock_email = match lock_state.members.get(m.sub) {
-        Some(mm) => jscase::lower(mm.email)
-        None => ""
+      let caller_dev = match lock::admit(lock_state, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+        Ok((d, _)) => Some(d.id)
+        Err(_) => Some("")
       }
       let done = if rest == "/grants" {
-        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, viewer_email=lock_email)
+        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, roster=Some(lock_state), caller_device=caller_dev)
       } else {
-        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L, personal_only=lock_state.genesis == "")
+        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=m.email, roster=Some(lock_state), now=now_ms / 1000L, personal_only=lock_state.genesis == "", caller_device=caller_dev)
       }
       return match done {
-        Ok(_) => (200, "{\"ok\":true}")
+        Ok(_) => { request_told(field(body, "request")); if rest == "/grants" { grants_told() }; (200, "{\"ok\":true}") }
         Err(e) => said_grant(e, personal=rest == "/grants" && lock_state.genesis == "")
       }
     }
     ("POST", "/saves") | ("POST", "/described") | ("POST", "/removed") => {
-      let lock = match lock_fn(m.workspace) {
-        Some(l) => station_vault::lock_view_of(l)
+      let lock_state = match lock_fn(m.workspace) {
+        Some(l) => l
         None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
       }
+      let lock = station_vault::lock_view_of(lock_state)
       let res = if rest == "/saves" {
-        self.actor.settle_locked_save(m.workspace, home, m.sub, m.email, lock, body, now_ms / 1000L)
+        let caller_dev = match lock::admit(lock_state, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
+          Ok((d, _)) => Some(d.id)
+          Err(_) => Some("")
+        }
+        self.actor.settle_locked_save(m.workspace, home, m.sub, lock, body, now_ms / 1000L, roster=Some(lock_state), caller_device=caller_dev)
       } else if rest == "/described" {
         self.actor.settle_locked_describe(m.workspace, home, m.sub, lock, body, now_ms / 1000L)
       } else {
         self.actor.settle_locked_remove(m.workspace, home, m.sub, lock, body, now_ms / 1000L)
       }
       return match res {
-        Ok(ok_body) => (200, ok_body)
+        Ok(ok_body) => { request_told(field(body, "request")); (200, ok_body) }
         Err(e) => said_grant(e)
       }
     }
@@ -269,11 +402,12 @@ fn VaultDoor::route_with(
     store: store,
     lock_of: lock_fn,
     on_event: match told {
-      // (an event told to a vault's members alone is not told here: the member streams know no vault's members)
+      // (an event told to a vault's members goes with its vault, which the member streams check as they tell it:
+      // vault.ts `tell(..., { workspace, subs, vault })`)
       Some(f) => Some(fn(ev : station_vault::VaultRouteEvent) -> Unit {
-        if ev.target.vault.is_some() { return }
         let to : Array[(String, base_codec::Json)] = [("workspace", text(ev.target.workspace))]
         match ev.target.subs { Some(subs) => to.push(("subs", strings(subs))); None => () }
+        match ev.target.vault { Some(vid) => to.push(("vault", text(vid))); None => () }
         f(VaultTold::{ name: ev.event, data: station_rules_bridge::form_to_base(ev.data), to: base_codec::json_obj(to), key: ev.dedupe_key })
       })
       None => None
@@ -284,7 +418,11 @@ fn VaultDoor::route_with(
         handover.try_legacy_copy(db, true).is_ok()
       })
     } else { None },
-    boxed: Some(fn(l : lock::LockState, cert : form::Json) -> Bool { self.actor.boxed_in_db(db, l, cert) }),
+    boxed: Some(fn(l : lock::LockState, cert : form::Json) -> Bool {
+      let sealed = self.actor.boxed_in_db(db, l, cert)
+      if !sealed { self.actor.rebox_later(self.data, self.station, station_rules_bridge::form_to_base(cert)) }
+      sealed
+    }),
     verify_fn: None,
   }
   let viewer = station_vault::VaultViewer::{ sub: m.sub, workspace: m.workspace, role: m.role, device: m.device, lock_base: m.lock_base, lock_proof: m.lock_proof }
@@ -294,7 +432,38 @@ fn VaultDoor::route_with(
     ("PUT", "/vaults") => station_vault::handle_put_vault(ctx, viewer, next, query)
     ("POST", "/vaults/latest") => station_vault::handle_post_vaults_latest(ctx, viewer, next)
     ("GET", "/discover") => station_vault::handle_get_discover(ctx, viewer)
-    ("GET", "/boxes") => station_vault::handle_get_boxes(ctx, viewer, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn)
+    ("GET", "/boxes") => {
+      let pre_resets = match personal_reset_summaries_for_boxes(Some(db), m.workspace) {
+        Ok(rs) => rs
+        Err(e) => return said(500, "vault_error", e)
+      }
+      let safe_roots_fn : Option[(String) -> form::Json] = match files {
+        Some(fs) => {
+          let store = station_cloud::CloudStore::open(self.data, fs)
+          match store.lock_off_checked(ws=Some(m.workspace)) {
+            Ok(off) => {
+              let sr_map = station_cloud::lock_off_safe_roots(off, m.workspace)
+              let sr_fields : Array[(String, form::Json)] = []
+              for k in sr_map.keys() {
+                match sr_map.get(k) {
+                  Some(v) if v != "" => sr_fields.push((k, form::Json::Str(v)))
+                  _ => ()
+                }
+              }
+              if sr_fields.length() > 0 {
+                let sr_json = form::Json::Obj(sr_fields)
+                Some(fn(_ws : String) -> form::Json { sr_json })
+              } else {
+                None
+              }
+            }
+            Err(_) => None
+          }
+        }
+        None => None
+      }
+      station_vault::handle_get_boxes(ctx, viewer, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, resets_fn=Some(fn(_ws : String) -> Array[form::Json] { pre_resets }), safe_roots_fn=safe_roots_fn)
+    }
     ("PUT", "/boxes") => station_vault::handle_put_box(ctx, viewer, next, now_ms=now_ms)
     ("GET", "/items") => station_vault::handle_get_items(ctx, viewer, query)
     ("PUT", "/items") => station_vault::handle_put_item(ctx, viewer, next, query)
@@ -312,9 +481,8 @@ fn VaultDoor::route_with(
   routed(r, match lock_fn(m.workspace) { Some(l) => l.genesis == ""; None => false })
 }
 
-fn station_cloud_home(w : World, data : String) -> Option[String] {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  store.home()
+fn station_cloud_home(_w : World, data : String) -> Option[String] {
+  host_native::cloud_home_workspace(data)
 }
 
 fn same_lock_state(a : Option[lock::LockState], b : Option[lock::LockState]) -> Bool {
@@ -333,6 +501,7 @@ fn VaultDoor::requests_at(
   self : VaultDoor,
   db : sql_db::Db,
   m : Member,
+  library : String,
   now_ms : Int64,
   lock_fn : (String) -> Option[lock::LockState],
   cancel : Option[host_runtime::CancelToken] = None,
@@ -376,7 +545,12 @@ fn VaultDoor::requests_at(
       }
     }
   }
-  let (out, ready) = match pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L) {
+  // (those let go as they were read: told, their cards' outcomes sent, secrets.ts `pending` -> `#settle(r, "expired")`)
+  let settled : Array[(String, String)] = []
+  let read = pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L, settled=Some(settled), library=Some(library),
+    kept_for=Some(kept_for(db, m.workspace, m.sub, m.email, library, current)))
+  for x in settled { self.actor.expired_told(db, x.0, x.1) }
+  let (out, ready) = match read {
     Ok(r) => r
     Err(_) => return said(500, "vault_error", "vault storage unavailable")
   }

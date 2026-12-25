@@ -1,0 +1,202 @@
+// The recap's 3D player for a page (`stillfail_web`): one thread draws the scene and answers the person, so nothing here
+// waits for the GPU process before the first frame. Each frame of the app takes the scene one step on: some of its parts
+// are made (`RecapBuild`), then every pipeline is sent to the driver at once, then the driver is asked whether they are
+// compiled, then the first frame is drawn, and read back once the GPU is through with it. From then on a frame is drawn
+// and read in one step, as `recap_threep_player` does. The recap shows itself with its first `Ready`.
+
+import "hostapi"
+import "sfnoel"
+import "threep"
+
+///| What a frame of the app may give to making the scene, in ms: a part is begun only within it.
+let making_ms : Double = 12.0
+
+///| What the steps ask of a scene and its renderer. Only `read` may wait for the GPU (tests: one that records what it is
+///| asked).
+struct WebRecapScene {
+  ///| Makes the next parts of the scene: `true` once it is whole.
+  make : () -> Result[Bool, String]
+  ///| Takes this size and sends the pipelines the scene needs there, all at once.
+  send : (Int, Int, Double) -> Result[Unit, String]
+  ///| Whether every pipeline sent is compiled.
+  compiled : () -> Result[Bool, String]
+  draw : (Double, sfnoel::Recap3dFrame) -> Result[Unit, String]
+  ///| Whether the GPU is through with what was drawn, so that `read` comes back at once.
+  drawn : () -> Result[Bool, String]
+  read : () -> Result[sfnoel::Recap3dStep, String]
+  dispose : () -> Unit
+}
+
+///| How far a page's scene is.
+enum WebRecapStage {
+  ///| Its parts are being made.
+  Making
+  ///| Its pipelines are with the driver.
+  Compiling
+  ///| Its first frame is with the GPU.
+  Drawing
+  ///| Frames are drawn and read in one step.
+  Playing
+  ///| It cannot be made.
+  Broken
+}
+
+struct WebRecap {
+  scene : WebRecapScene
+  size : SizeTaken
+  mut stage : WebRecapStage
+}
+
+///| Takes the scene to this size; `true` where there is nothing to wait for.
+fn WebRecap::fit(self : WebRecap, w : Int, h : Int, dpr : Double) -> Result[Bool, String] {
+  let mut why = "the size was refused"
+  let sent = self.size.ask(w, h, dpr, fn() {
+    match (self.scene.send)(w, h, dpr) {
+      Ok(_) => true
+      Err(e) => {
+        why = e
+        false
+      }
+    }
+  })
+  if sent { (self.scene.compiled)() } else { Err(why) }
+}
+
+fn WebRecap::step(
+  self : WebRecap,
+  w : Int,
+  h : Int,
+  dpr : Double,
+  t : Double,
+  f : sfnoel::Recap3dFrame,
+) -> Result[sfnoel::Recap3dStep, String] {
+  let s = self.scene
+  match self.stage {
+    .Making => {
+      match (s.make)() {
+        Ok(whole) =>
+        if whole {
+          self.stage = WebRecapStage::Compiling
+        }
+        // (as a scene the other players cannot make: no 3D here)
+        Err(_) => self.stage = WebRecapStage::Broken
+      }
+      Ok(.Pending)
+    }
+    .Compiling => {
+      if self.fit(w, h, dpr)? {
+        (s.draw)(t, f)?
+        self.stage = WebRecapStage::Drawing
+        return self.look()
+      }
+      Ok(.Pending)
+    }
+    .Drawing => {
+      if !self.size.holds(w, h, dpr) {
+        // (another size meanwhile: what was drawn is gone with its buffer)
+        self.stage = WebRecapStage::Compiling
+        return Ok(.Pending)
+      }
+      self.look()
+    }
+    .Playing => {
+      if !self.fit(w, h, dpr)? {
+        return Ok(.Pending)
+      }
+      (s.draw)(t, f)?
+      (s.read)()
+    }
+    .Broken => Ok(.Unavailable)
+  }
+}
+
+///| Reads the first frame back once the GPU is through with it.
+fn WebRecap::look(self : WebRecap) -> Result[sfnoel::Recap3dStep, String] {
+  if !(self.scene.drawn)()? {
+    return Ok(.Pending)
+  }
+  self.stage = WebRecapStage::Playing
+  (self.scene.read)()
+}
+
+///| The recap's own scene on a renderer of its own; `None` on a page with no WebGL2.
+fn web_recap_scene(dark : Bool) -> Option[WebRecapScene] {
+  let renderer = match threep::WebGLRenderer::new(16, 16) {
+    Ok(r) => r
+    Err(_) => return None
+  }
+  let build = RecapBuild::new(renderer, dark)
+  let whole : Array[RecapScene] = []
+  let the = fn() -> Result[RecapScene, String] { if whole.length() > 0 { Ok(whole[0]) } else { Err("the scene is not made") } }
+  Some(WebRecapScene::{
+    make: fn() {
+      let begun = hostapi::now()
+      while whole.length() == 0 {
+        match build.step()? {
+          Some(s) => whole.push(s)
+          None => ()
+        }
+        if hostapi::now() - begun >= making_ms {
+          break
+        }
+      }
+      Ok(whole.length() > 0)
+    },
+    send: fn(w, h, dpr) {
+      let s = the()?
+      s.resize(w, h, dpr~)?
+      s.prepare(wait=false)
+    },
+    compiled: fn() { renderer.compile_ready() },
+    draw: fn(t, f) { the()?.draw(t, frame_options(t, f)) },
+    drawn: fn() { renderer.gpu_idle() },
+    read: fn() {
+      let s = the()?
+      let px = s.read_rgba()?
+      let (bw, bh) = s.drawing_buffer_size()
+      Ok(.Ready(bw, bh, px))
+    },
+    dispose: fn() { renderer.dispose() },
+  })
+}
+
+///| The player `stillfail_web` registers (`sfnoel::recap_register_3d_player`).
+pub fn recap_threep_web_player() -> sfnoel::Recap3dPlayer {
+  recap_web_player_on(web_recap_scene)
+}
+
+///| `recap_threep_web_player` on the scenes `make` gives.
+fn recap_web_player_on(make : (Bool) -> Option[WebRecapScene]) -> sfnoel::Recap3dPlayer {
+  let scenes : Map[Int, WebRecap] = Map::new()
+  let made = [0]
+  sfnoel::Recap3dPlayer::{
+    create: fn(dark) {
+      match make(dark) {
+        Some(scene) => {
+          made[0] = made[0] + 1
+          scenes.set(made[0], WebRecap::{ scene, size: SizeTaken::new(), stage: WebRecapStage::Making })
+          made[0]
+        }
+        None => 0
+      }
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(handle) {
+      if scenes.get(handle) is Some(r) {
+        scenes.remove(handle)
+        (r.scene.dispose)()
+      }
+    },
+    step: Some(fn(handle, w, h, dpr, t, f) {
+      match scenes.get(handle) {
+        Some(r) =>
+        match r.step(w, h, dpr, t, f) {
+          Ok(got) => got
+          Err(_) => .Failed
+        }
+        None => .Failed
+      }
+    }),
+  }
+}

@@ -181,21 +181,6 @@ fn backfill_use_audit(db : sql_db::Db, ws : base_codec::Json, limit : Int = 32) 
   })
 }
 
-/// Pure-Pion core of `use_time` with caller-supplied finite-number formatter (enables pure-Pion unit tests).
-pub fn use_time_with_num(
-  v : Option[js_json::JValue],
-  fmt_num : (Double) -> String,
-) -> base_codec::Json {
-  match v {
-    None => base_codec::json_null()
-    Some(js_json::JValue::Null) => base_codec::json_null()
-    Some(js_json::JValue::Bool(b)) => flag(b)
-    Some(js_json::JValue::Num(d)) => base_codec::json_num(d)
-    Some(js_json::JValue::Str(s)) => base_codec::json_str(js_json::sanitize_str(s))
-    Some(other) => base_codec::json_str(js_json::stringify_with_num(other, fmt_num))
-  }
-}
-
 /// What `useTime` binds of a body's `at`: null, a flag as 1 or 0, a number, a string, else its JSON.
 pub fn use_time(v : Option[js_json::JValue]) -> base_codec::Json {
   match v {

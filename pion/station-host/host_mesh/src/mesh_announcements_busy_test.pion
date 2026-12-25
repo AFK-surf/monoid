@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_sys"
 
@@ -53,7 +54,8 @@ fn locked_unlink(path : String) -> Unit {
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(mesh-announcements): a newer batch under another connection's write lock fails at once and is kept on retry" {
+test "parity(mesh-announcements): a newer batch under another connection's write lock fails at once and is kept on retry" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-announcements.test.ts "a newer mesh announcement batch under another connection's
   // write lock fails at once and is kept on retry".
   let st = md_station(65, "busy")
@@ -217,7 +219,8 @@ fn pulled_round(dir : MeshDir, plane : PlaneInbox, peer : String, versions : bas
   }
 }
 
-test "parity(mesh-announcements): a newer announcement pulled while another writer holds the store is not taken as done, and is kept once the lock is gone" {
+test "parity(mesh-announcements): a newer announcement pulled while another writer holds the store is not taken as done, and is kept once the lock is gone" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-announcements.test.ts "a newer announcement pulled while another writer holds the store
   // is not taken as done, and is kept once the lock is gone": the directory's own pump, plane and replies, a peer's
   // signed announcement pulled, the store's write lock held by another connection as the record is handed over.
@@ -368,7 +371,8 @@ test "parity(mesh-announcements): a newer announcement pulled while another writ
   mep_cleanup_md_db("pulled")
 }
 
-test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short backoff before peer warning and non-busy errors warn immediately" {
+test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short backoff before peer warning and non-busy errors warn immediately" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(70, "peer-busy")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let peer = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
@@ -377,7 +381,7 @@ test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short back
   // 1) peer_failed busy streak: 1st (100 ms silent) -> 2nd (200 ms silent) -> 3rd (sanitized peer warning, 5000 ms) -> 4th (10000 ms).
   let jp = DirJob::{
     key: sid + ":" + peer, sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
-    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
   }
 
   st.dir.active = 1
@@ -410,7 +414,7 @@ test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short back
   // 2) Non-busy own error right after a transient busy warns immediately, resets busy_streak, and jumps to >= 1000 ms backoff.
   let jo = DirJob::{
     key: sid + ":own-err", sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
-    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
   }
   st.dir.active = 1
   st.dir.exchange_failed(jo, "database is locked", false, 2000L)
@@ -425,7 +429,7 @@ test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short back
   // 3) Non-busy peer error right after a transient peer busy warns immediately, resets busy_streak, and jumps to PEER_RETRY_MS.
   let jp2 = DirJob::{
     key: sid + ":peer-err", sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
-    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
   }
   st.dir.active = 1
   st.dir.exchange_failed(jp2, "database is locked", true, 3000L)

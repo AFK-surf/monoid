@@ -1,6 +1,5 @@
-import "codec"
 import "collections"
-import "settings"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "text"
@@ -83,7 +82,7 @@ fn senren_art_key(file : String) -> String {
 /// their own corners, grounds and inks, a drawing of something else, not the theme's (the corners', gaps' and
 /// contrast's rules leave it to itself, as they leave 终端's palette). Its tile in the looks' strip is its picture alone
 /// (senren_tile), small: not thirty cards made for tiles 72 wide.
-fn senren(key : String, art : String, draw : (Pen, () -> Option[codec::Json], Bool) -> Pen) -> ShareLook {
+fn senren(key : String, art : String, draw : (Pen, () -> core_bus::TypedFleetView, Bool) -> Pen) -> ShareLook {
   ShareLook::{
     key: key,
     group: "senren",
@@ -117,7 +116,7 @@ fn senren_tile(c : Pen, art : String) -> Pen {
 
 ///|
 /// A 穗织画报 cover's look (sr_gahou, one drawing over each heroine's table) as a line of share_looks draws it.
-fn sr_gahou_of(look : String) -> (Pen, () -> Option[codec::Json], Bool) -> Pen {
+fn sr_gahou_of(look : String) -> (Pen, () -> core_bus::TypedFleetView, Bool) -> Pen {
   fn(c, fleet, flat) { sr_gahou(c, look, fleet, flat) }
 }
 
@@ -255,22 +254,21 @@ fn sr_plain(key : String, args : Array[(String, String)]) -> String {
 }
 
 ///|
-/// still.fail's name (its dot orange), in `ink`.
+/// The product's name (a dot in it orange), in `ink`.
 fn sr_brand(c : Pen, style : ui::TextStyle) -> Unit {
-  sr_rich(c, fn() { [text::span("still"), text::span(".", color=sf::share_orange), text::span("fail")] }, style)
+  sr_rich(c, fn() { product_runs(fn(s, dot) { if dot { text::span(s, color=sf::share_orange) } else { text::span(s) } }) }, style)
 }
 
 ///|
 /// The figures a look says, by name, from the `fleet` view: what `sr_said`'s `{names}` are put in from. `top` the first
 /// kind's first model (its name, tokens, cost), `lead` its accounts (用 6 个 Claude 订阅账号), the week's and today's.
-fn sr_args(fleet : Option[codec::Json]) -> Array[(String, String)] {
-  let spent = settings::items(fleet, "spent")
-  let first = collections::arr_get(spent, 0)
-  let top = collections::arr_get(settings::items(first, "models"), 0)
-  let week = span_stats(settings::field(fleet, "week"))
-  let today = span_stats(settings::field(fleet, "today"))
+fn sr_args(fleet : core_bus::TypedFleetView) -> Array[(String, String)] {
+  let first = fleet_first(fleet)
+  let top = fleet_top(fleet)
+  let week = span_stats(collections::opt_map(fleet.week, fn(w) { w.stats }))
+  let today = span_stats(collections::opt_map(fleet.today, fn(t) { t.stats }))
   let stat = fn(s : Array[(String, String)], i : Int) { if i < s.length() { s[i].1 } else { "" } }
-  [("model", settings::text(top, "name")), ("tokens", settings::text(top, "tokensText")), ("cost", settings::text(top, "costText")), ("accounts", sfbase::count(first, "accounts").to_string()), ("kind", settings::text(first, "name")), ("chats", sfbase::count(fleet, "chats").to_string()), ("archived", stat(week, 0)), ("weekTokens", stat(week, 1)), ("weekCost", stat(week, 2)), ("todayArchived", stat(today, 0)), ("todayCost", stat(today, 1)), ("at", settings::text(fleet, "at")), ("devices", sfbase::count(fleet, "devices").to_string()), ("tasks", sfbase::count(fleet, "tasks").to_string()), ("tasksPer", sr_num(settings::text(fleet, "tasksPer"))), ("days", collections::arr_filter(sr_days(fleet), fn(d) { d.3 > 0.0 }).length().to_string())]
+  [("model", top.name), ("tokens", top.tokens_text), ("cost", top.cost_text), ("accounts", first.accounts.to_string()), ("kind", first.name), ("chats", fleet.chats.to_string()), ("archived", stat(week, 0)), ("weekTokens", stat(week, 1)), ("weekCost", stat(week, 2)), ("todayArchived", stat(today, 0)), ("todayCost", stat(today, 1)), ("at", fleet.at), ("devices", fleet.devices.to_string()), ("tasks", fleet.tasks.unwrap_or(0).to_string()), ("tasksPer", sr_num(fleet.tasks_per.unwrap_or(""))), ("days", collections::arr_filter(sr_days(fleet), fn(d) { d.3 > 0.0 }).length().to_string())]
 }
 
 ///|
@@ -303,26 +301,22 @@ fn sr_num(words : String) -> String {
 }
 
 ///|
-/// Every kind's models one after another, the most tokens first in each kind (the kinds in the view's order): each its
-/// name, tokensText, costText, lineText, and its kind's name.
-fn sr_models(fleet : Option[codec::Json]) -> Array[(String, String, String, String, String)] {
-  let out = []
-  for q in settings::items(fleet, "spent") {
-    let q = Some(q)
-    for m in settings::items(q, "models") {
-      let m = Some(m)
-      out.push((settings::text(m, "name"), settings::text(m, "tokensText"), settings::text(m, "costText"), settings::text(m, "lineText"), settings::text(q, "name")))
-    }
-  }
+/// Every kind's models one after another, the most tokens first in each kind (the kinds in the view's order).
+fn sr_models(fleet : core_bus::TypedFleetView) -> Array[core_bus::TypedFleetModel] {
+  collections::arr_flatten(collections::arr_map(fleet.spent.items.to_array(), fn(q) { q.models.items.to_array() }))
+}
+
+///|
+/// Every kind's models, the most tokens first.
+fn sr_ranked(fleet : core_bus::TypedFleetView) -> Array[core_bus::TypedFleetModel] {
+  let out = sr_models(fleet)
+  collections::arr_sort_by(out, fn(a, b) { b.tokens.compare(a.tokens) })
   out
 }
 
 ///|
 /// The week's days, each its date (10/27), its chats archived (as said: 5 个; and the number alone: 5), its share of the
 /// most on a day (0 to 1) and whether it is today.
-fn sr_days(fleet : Option[codec::Json]) -> Array[(String, String, String, Double, Bool)] {
-  collections::arr_map(settings::items(settings::field(fleet, "week"), "days"), fn(d) {
-    let d = Some(d)
-    (settings::text(d, "label"), settings::text(d, "value"), sr_num(settings::text(d, "value")), settings::number(d, "share"), settings::flag(d, "today"))
-  })
+fn sr_days(fleet : core_bus::TypedFleetView) -> Array[(String, String, String, Double, Bool)] {
+  collections::arr_map(fleet_days(fleet), fn(d) { (d.label, d.value, sr_num(d.value), d.share, d.today) })
 }

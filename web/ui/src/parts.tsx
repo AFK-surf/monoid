@@ -1,7 +1,7 @@
 // The shared parts on Radix primitives (focus, keyboard, layering and dismissal come from Radix), drawn with the
 // tokens: buttons, tips, fields, choices, switches, selects, dialogs, menus, a small panel's parts, a list's first one,
 // a column's edge. Pages compose these instead of styling their own. What they say comes from the words the page gave
-// (i18n.ts); the keys a tip names, from the page's shortcuts (shortcuts.ts).
+// (i18n.ts).
 import {
   AlertDialog as RAlert, Dialog as RDialog, DropdownMenu, Label, Select as RSelect, Switch as RSwitch,
   ToggleGroup, Tooltip,
@@ -12,7 +12,6 @@ import { useBackClose } from "./backClose.ts";
 import { Button, ICON, type IconType } from "./button.tsx";
 import { Check, ChevronDown, Close, Copy, More, Search } from "./icons.tsx";
 import { t } from "./i18n.ts";
-import { shortcutKeys, useShortcuts, type Shortcut } from "./shortcuts.ts";
 import { failure, useToast } from "./toast.tsx";
 import * as controlsCss from "./styles/controls.css.ts";
 import * as pageCss from "./styles/page.css.ts";
@@ -28,10 +27,10 @@ export { StandActions, StandPage, type Illustration } from "./standPage.tsx";
  * pressed again; `failed`: why what it set going failed a moment ago (useDoingFailed), a red mark in its place and the
  * tip saying so.
  */
-export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { label: string; icon: IconType; shortcut?: Shortcut; busy?: boolean | undefined; failed?: string | undefined }>(
-  function IconButton({ label, icon: Icon, className, shortcut, busy, failed, ...rest }, ref) {
+export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { label: string; icon: IconType; busy?: boolean | undefined; failed?: string | undefined }>(
+  function IconButton({ label, icon: Icon, className, busy, failed, ...rest }, ref) {
     return (
-      <Tip label={!busy && failed !== undefined ? failed : label} {...(shortcut ? { shortcut } : {})}>
+      <Tip label={!busy && failed !== undefined ? failed : label}>
         <button ref={ref} type="button" aria-label={label} {...rest} aria-busy={busy || undefined} disabled={rest.disabled || busy}
           className={`${pageCss.iconBtn}${className ? ` ${className}` : ""}`}>
           {busy ? <Spinner />
@@ -43,22 +42,11 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
   },
 );
 
-function TipKeys({ action }: { action: Shortcut }) {
-  useShortcuts();
-  const keys = shortcutKeys(action);
-  return keys ? <span className={partsCss.tipKeys}>{keys}</span> : null;
-}
-
-/** Keys that do something, each as a cap. */
-export function Keys({ caps, className }: { caps: string[]; className?: string }) {
-  return <span className={className ? `${partsCss.keys} ${className}` : partsCss.keys}>{caps.map((k, i) => <kbd key={i} className={partsCss.cap}>{k}</kbd>)}</span>;
-}
-
 /**
- * A tip over a control; with a `shortcut`, the keys that do the same follow what it says. The only way anything here
- * explains itself on hover: no native `title`. With no label it never opens, but keeps its place in the tree.
+ * A tip over a control. The only way anything here explains itself on hover: no native `title`. With no label it never
+ * opens, but keeps its place in the tree.
  */
-export function Tip({ label, children, side = "bottom", shortcut, cut }: { label: ReactNode; children: ReactNode; side?: "top" | "bottom" | "left" | "right"; shortcut?: Shortcut; /** Only says what the trigger already shows, so opens only while that is cut short. */ cut?: boolean }) {
+export function Tip({ label, children, side = "bottom", cut }: { label: ReactNode; children: ReactNode; side?: "top" | "bottom" | "left" | "right"; /** Only says what the trigger already shows, so opens only while that is cut short. */ cut?: boolean }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const root = label == null || label === "" ? { open: false }
@@ -68,7 +56,7 @@ export function Tip({ label, children, side = "bottom", shortcut, cut }: { label
       {/* Focus the browser does not show (a click, or a popover focusing its first item or handing focus back) opens none. */}
       <Tooltip.Trigger ref={trigger} asChild onFocus={(e) => { if (!e.currentTarget.matches(":focus-visible")) e.preventDefault(); }}>{children}</Tooltip.Trigger>
       <Tooltip.Portal>
-        <Tooltip.Content className={partsCss.tooltip} side={side} sideOffset={6} collisionPadding={8}>{label}{shortcut && <TipKeys action={shortcut} />}</Tooltip.Content>
+        <Tooltip.Content className={partsCss.tooltip} side={side} sideOffset={6} collisionPadding={8}>{label}</Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
   );
@@ -324,18 +312,6 @@ export function CopyCommand({ text }: { text: string }) {
         onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600); }, (e: unknown) => toast(t("web-main.copyFailed", { error: failure(e) })))} />
     </div>
   );
-}
-
-/**
- * A phone's screen, where the app is the phone's (mobile/): one column, the list or what is opened from it. Taller than
- * wide and narrow both: a small laptop's window, however narrow, stays the desktop app (whose own narrow widths only
- * fold its side panels over the page: the styles' `max-width: 1100px` blocks). Or a finger's screen no bigger than
- * 1024 either way: a phone on its side, a foldable opened (700–900 wide, some wider than tall); a tablet is bigger.
- */
-export const NARROW = "(orientation: portrait) and (max-width: 700px), (pointer: coarse) and (max-width: 1024px) and (max-height: 1024px)";
-
-export function Empty({ children }: { children: ReactNode }) {
-  return <div className={partsCss.empty}>{children}</div>;
 }
 
 /**

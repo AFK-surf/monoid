@@ -16,7 +16,7 @@ Without the keychain's secrets (a maintainer's own Mac), nothing is set up: the 
     python3 .github/mac_signing.py notarize APP      APP (a signed .app) notarized and its ticket stapled to it
     python3 .github/mac_signing.py notarize APP --no-staple
                                                      notarized only: Gatekeeper asks Apple for its ticket as it
-                                                     opens downloaded (the mbui app: below)
+                                                     opens downloaded (the app: below)
     python3 .github/mac_signing.py notarize APP --best-effort-staple
                                                      notarized (required), then stapled with retries (warns and
                                                      continues with online ticket lookup on CloudKit failure)
@@ -276,7 +276,7 @@ def notarize(app, staple=True, best_effort_staple=False):
     # CloudKit once more, and a connection it dropped failed main's beta with the app notarized and stapled, run
     # 39682975188)
     # (Gatekeeper's verdict only on what is stapled: unstapled, spctl asks Apple for a ticket it may not yet hand out
-    # seconds after Accepted, "Unnotarized Developer ID", which failed main's mbui beta, run 40053983329)
+    # seconds after Accepted, "Unnotarized Developer ID", which failed main's beta of the app, run 40053983329)
     if staple:
         stapled = False
         attempts = 3 if best_effort_staple else 1
@@ -289,12 +289,24 @@ def notarize(app, staple=True, best_effort_staple=False):
                 print(f'mac_signing: stapler attempt {attempt}/{attempts} failed (rc={r.returncode}); retrying in 5s', flush=True)
                 time.sleep(5)
         if not stapled:
+            if is_dmg and os.environ.get('STILLFAIL_STAPLED_MARKER'):
+                marker = Path(os.environ['STILLFAIL_STAPLED_MARKER'])
+                tmp_marker = marker.with_name(f'.{marker.name}.{os.getpid()}.tmp')
+                tmp_marker.write_text('unstapled\n')
+                os.replace(tmp_marker, marker)
             if not best_effort_staple:
                 raise SystemExit(f'mac_signing: xcrun stapler staple {app} failed')
             print(f'mac_signing: warning: stapler failed for {app} after {attempts} attempts; continuing with online notarization ticket', flush=True)
         else:
             if is_dmg:
-                run(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', app])
+                if os.environ.get('STILLFAIL_STAPLED_MARKER'):
+                    marker = Path(os.environ['STILLFAIL_STAPLED_MARKER'])
+                    tmp_marker = marker.with_name(f'.{marker.name}.{os.getpid()}.tmp')
+                    tmp_marker.write_text('stapled\n')
+                    os.replace(tmp_marker, marker)
+                # release.sh runs post-staple spctl in parallel with hdiutil verify when STILLFAIL_DEFER_DMG_SPCTL=1.
+                if os.environ.get('STILLFAIL_DEFER_DMG_SPCTL') != '1':
+                    run(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', app])
             else:
                 run(['spctl', '--assess', '--type', 'execute', '-vv', app])
 

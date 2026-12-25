@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
+import { applyKeyed } from "../../../client/delta-apply.ts";
 import { formerAccountCases } from "./former-account-cases.mjs";
 
 export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD }) {
@@ -156,6 +156,7 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       await core.call(9, "client.device", { app: "desktop", build: BUILD });
       assert.equal((await core.call(1, "station.connect", { station: STATION_ID })).ok?.connecting, true);
       await station.heard(e => e.path === "/events");
+      station.threadPage = { last: 0, entries: [] };
       const seqs = last => Array.from({ length: last }, (_, i) => i + 1);
       core.send({ id: 10, subscribe: { topic: "chat", station: STATION_ID, thread: 1 } });
       const initial = await core.waitFor(m => m.id === 10 && m.value, "open chat");

@@ -1,0 +1,1128 @@
+// Real-SQLite regression tests for decoupled CACHE_ELSEWHERE_MEMBERS and
+// CACHE_ELSEWHERE_THREAD across unrelated and targeted `thread` writes while
+// failing closed on member, raw SQL, transient error, and rollback events.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+fn ecp_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql error: " + e.message)
+  }
+}
+
+fn ecp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("elsewhere_cache_preserve_test failed: " + msg)
+  }
+}
+
+fn ecp_open(name : String) -> (SqliteShell, sql::Sql) {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account(name)
+  let db = ecp_ok(store::open_account_db(s.sh, name)).db
+  (s, db)
+}
+
+fn ecp_is_chat(surface : String) -> Bool {
+  surface == "chat"
+}
+
+fn ecp_session(db : sql::Sql, st : String, key : String, detail : String) -> Unit {
+  let _ = ecp_ok(db.run_typed(
+    "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, 0, '{}', NULL)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key)],
+  ))
+  let _ = ecp_ok(db.run_typed(
+    "INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text(detail)],
+  ))
+}
+
+fn ecp_thread(db : sql::Sql, st : String, id : Int, surface : String) -> Unit {
+  let json = "{\"id\":" + id.to_string() + ",\"surface\":\"" + surface + "\"}"
+  let _ = ecp_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES (?, ?, 1, NULL, ?, ?, ?, ?)",
+    params=[
+      sql::SqlParam::Text(st),
+      sql::SqlParam::Int(id),
+      sql::SqlParam::Int(id),
+      sql::SqlParam::Int(id),
+      sql::SqlParam::Text(surface),
+      sql::SqlParam::Text(json),
+    ],
+  ))
+}
+
+fn ecp_member(db : sql::Sql, st : String, session : String, thread : Int) -> Unit {
+  let _ = ecp_ok(db.run_typed(
+    "INSERT INTO thread_member (station, session, thread) VALUES (?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(session), sql::SqlParam::Int(thread)],
+  ))
+}
+
+fn ecp_counts(s : SqliteShell, from : Int) -> (Int, Int, Int) {
+  let mut member_sql = 0
+  let mut thread_sql = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.contains("thread_member") { member_sql += 1 }
+    if q.contains("FROM json_each(?1) AS k CROSS JOIN thread AS t") { thread_sql += 1 }
+  }
+  (s.ran.length() - from, member_sql, thread_sql)
+}
+
+fn ecp_probe(s : SqliteShell, db : sql::Sql, st : String, key : String) -> (store::ElsewhereProbe, Int, Int, Int) {
+  let from = s.ran.length()
+  let probes = store::elsewhere_probes_many(db, st, [key], true, ecp_is_chat)
+  let (total, member_sql, thread_sql) = ecp_counts(s, from)
+  match probes.get(key) {
+    Some(p) => (p, total, member_sql, thread_sql)
+    None => panic("missing probe for " + st + ":" + key)
+  }
+}
+
+fn ecp_detail_threads(s : SqliteShell, db : sql::Sql, st : String, key : String, ids : Array[Int]) -> (Array[base_codec::Json], Int, Int) {
+  let from = s.ran.length()
+  let got = store::session_detail_threads_many(db, st, [(key, ids)])
+  let (total, member_sql, _) = ecp_counts(s, from)
+  (got.get(key).unwrap_or([]), total, member_sql)
+}
+
+fn ecp_thread_ids_sig(xs : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for x in xs {
+    match base_codec::json_get(x, "id") {
+      Some(base_codec::Json::Num(n, _)) => out.push(n.to_int().to_string())
+      _ => ()
+    }
+  }
+  out.join(",")
+}
+
+test "elsewhere caches survive water and history_raise_last writes" {
+  let (s, db) = ecp_open("ecp-water")
+  let st = "ws/a"
+  ecp_thread(db, st, 10, "chat")
+  ecp_thread(db, st, 11, "chat")
+  ecp_session(db, st, "s1", "{\"threadIds\":[10,99]}")
+  ecp_session(db, st, "s2", "{\"threadIds\":[11]}")
+  ecp_session(db, st, "s_empty", "{\"threadIds\":[]}")
+  ecp_member(db, st, "s1", 10)
+  let (p1_cold, _, m1, t1) = ecp_probe(s, db, st, "s1")
+  ecp_must(p1_cold.has_detail && !p1_cold.heard && m1 == 1 && t1 == 1, "s1 cold read caches member and missing thread 99")
+  let (p2_cold, _, m2, t2) = ecp_probe(s, db, st, "s2")
+  ecp_must(p2_cold.has_detail && !p2_cold.heard && m2 == 1 && t2 == 1, "s2 cold read caches unjoined thread 11")
+  let (pe_cold, _, me, te) = ecp_probe(s, db, st, "s_empty")
+  ecp_must(pe_cold.has_detail && !pe_cold.heard && me == 1 && te == 0, "s_empty cold read")
+  let (th_empty_warm, total_e0, member_e0) = ecp_detail_threads(s, db, st, "s_empty", [])
+  ecp_must(th_empty_warm.length() == 0 && total_e0 == 0 && member_e0 == 0, "s_empty detail threads warm 0 SQL")
+  let (th1_warm, _, member_10) = ecp_detail_threads(s, db, st, "s1", [])
+  ecp_must(ecp_thread_ids_sig(th1_warm) == "10" && member_10 == 0, "s1 detail threads warm skips thread_member")
+  // water write via thread_run
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b, st, 10, "water", "UPDATE thread SET read = 5, unread = 2 WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(10)]))
+  ecp_ok(b.commit())
+  for key in ["s1", "s2", "s_empty"] {
+    let (p, total, m, t) = ecp_probe(s, db, st, key)
+    ecp_must(p.has_detail && !p.heard && total == 0 && m == 0 && t == 0, "water preserves probe cache for " + key)
+  }
+  let (th_empty_w, total_ew, member_ew) = ecp_detail_threads(s, db, st, "s_empty", [])
+  ecp_must(th_empty_w.length() == 0 && total_ew == 0 && member_ew == 0, "water keeps s_empty detail threads 0 SQL")
+  let (th1_w, _, member_1w) = ecp_detail_threads(s, db, st, "s1", [])
+  ecp_must(ecp_thread_ids_sig(th1_w) == "10" && member_1w == 0, "water keeps s1 detail threads member cache")
+  // history_raise_last
+  let _ = store::history_raise_last(db, st, 10, 7)
+  for key in ["s1", "s2", "s_empty"] {
+    let (p, total, m, t) = ecp_probe(s, db, st, key)
+    ecp_must(p.has_detail && !p.heard && total == 0 && m == 0 && t == 0, "history_raise_last preserves probe cache for " + key)
+  }
+  let (th_empty_h, total_eh, member_eh) = ecp_detail_threads(s, db, st, "s_empty", [])
+  ecp_must(th_empty_h.length() == 0 && total_eh == 0 && member_eh == 0, "history_raise_last keeps s_empty detail threads 0 SQL")
+  let (th1_h, _, member_1h) = ecp_detail_threads(s, db, st, "s1", [])
+  ecp_must(ecp_thread_ids_sig(th1_h) == "10" && member_1h == 0, "history_raise_last keeps s1 detail threads member cache")
+  let got_last = match base_codec::json_get(th1_h[0], "last") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => -1
+  }
+  ecp_must(got_last == 7, "history_raise_last updated last to 7")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere caches survive put_thread_json_soon and flush_thread_json for unrelated station" {
+  let (s, db) = ecp_open("ecp-soon")
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  ecp_thread(db, "ws/a", 1, "chat")
+  ecp_thread(db, "ws/b", 2, "chat")
+  ecp_thread(db, "ws/b", 3, "chat")
+  ecp_session(db, "ws/a", "ka", "{\"threadIds\":[1]}")
+  ecp_session(db, "ws/b", "kb", "{\"threadIds\":[3]}")
+  ecp_member(db, "ws/a", "ka", 1)
+  ecp_member(db, "ws/b", "kb", 2)
+  let _ = ecp_probe(s, db, "ws/a", "ka")
+  let _ = ecp_probe(s, db, "ws/b", "kb")
+  let _ = ecp_ok(db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_thread_json_soon(b, "ws/a", 1, "{\"id\":1,\"surface\":\"chat\",\"letters\":1}")
+  }))
+  // While staged in soon_tx, ws/b stays hot with 0 SQL.
+  let (pb_staged, total_bs, mb_s, tb_s) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(pb_staged.has_detail && !pb_staged.heard && total_bs == 0 && mb_s == 0 && tb_s == 0, "ws/b probe stays 0 SQL during staged put_thread_json_soon")
+  let (thb_staged, _, member_bs) = ecp_detail_threads(s, db, "ws/b", "kb", [])
+  ecp_must(ecp_thread_ids_sig(thb_staged) == "2" && member_bs == 0, "ws/b detail threads skips thread_member during staged write")
+  // Re-warm ws/a before flush_soon: row staging evicted only thread 1, keeping CACHE_ELSEWHERE_MEMBERS hot.
+  let (pa_rewarm, _, ma_r, ta_r) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(pa_rewarm.has_detail && !pa_rewarm.heard && ma_r == 0 && ta_r == 1, "ws/a keeps member cache and reloads thread 1 after staging")
+  let (pa_hot, total_ah, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!pa_hot.heard && total_ah == 0, "ws/a hot before flush")
+  ecp_ok(db.flush_soon())
+  let (pb_flush, total_bf, mb_f, tb_f) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(pb_flush.has_detail && !pb_flush.heard && total_bf == 0 && mb_f == 0 && tb_f == 0, "ws/b probe stays 0 SQL after flush_thread_json")
+  let (thb_flush, _, member_bf) = ecp_detail_threads(s, db, "ws/b", "kb", [])
+  ecp_must(ecp_thread_ids_sig(thb_flush) == "2" && member_bf == 0, "ws/b detail threads skips thread_member after flush_thread_json")
+  let (pa_flush, total_af, ma_f, ta_f) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(pa_flush.has_detail && !pa_flush.heard && total_af == 0 && ma_f == 0 && ta_f == 0, "re-warmed ws/a stays 0 SQL after flush_thread_json")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere row writes invalidate target station precisely and isolate prefix-colliding stations" {
+  let (s, db) = ecp_open("ecp-row-iso")
+  for st in ["ws/s", "ws/s1", "ws/b"] {
+    ecp_thread(db, st, 1, "chat")
+    ecp_thread(db, st, 10, "chat")
+    ecp_session(db, st, "k1", "{\"threadIds\":[10]}")
+    ecp_member(db, st, "k1", 1)
+  }
+  ecp_thread(db, "ws/s", 20, "chat")
+  ecp_session(db, "ws/s", "k2", "{\"threadIds\":[20]}")
+  ecp_session(db, "ws/s", "k_orphan", "{\"threadIds\":[]}")
+  ecp_member(db, "ws/s", "k_orphan", 30)
+  ecp_session(db, "ws/s", "k_neg", "{\"threadIds\":[40]}")
+  // Warm every cache entry across all three stations.
+  for pair in [("ws/s", "k1"), ("ws/s", "k2"), ("ws/s", "k_orphan"), ("ws/s", "k_neg"), ("ws/s1", "k1"), ("ws/b", "k1")] {
+    let (p, _, _, _) = ecp_probe(s, db, pair.0, pair.1)
+    ecp_must(p.has_detail && !p.heard, "initial heard=false for " + pair.0 + ":" + pair.1)
+  }
+  // 1) Update surface of unjoined thread 10 on ws/s.
+  let b1 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b1, "ws/s", 10, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/s' AND id = 10"))
+  ecp_ok(b1.commit())
+  for other in ["ws/s1", "ws/b"] {
+    let (p, total, m, t) = ecp_probe(s, db, other, "k1")
+    ecp_must(!p.heard && total == 0 && m == 0 && t == 0, "unrelated station stays 0 SQL on row update: " + other)
+  }
+  let (pk2, _, mk2, tk2) = ecp_probe(s, db, "ws/s", "k2")
+  ecp_must(!pk2.heard && mk2 == 0 && tk2 == 0, "ws/s untouched thread 20 stays cached with 0 SQL")
+  let (pk1, _, mk1, tk1) = ecp_probe(s, db, "ws/s", "k1")
+  ecp_must(pk1.heard && mk1 == 0 && tk1 == 1, "ws/s thread 10 invalidates only thread cache and reads slack")
+  // 2) Insert orphan thread 30 on ws/s.
+  let b2 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b2, "ws/s", 30, "row", "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/s', 30, 1, NULL, 30, 30, 'slack', '{\"id\":30,\"surface\":\"slack\"}')"))
+  ecp_ok(b2.commit())
+  for other in ["ws/s1", "ws/b"] {
+    let (p, total, _, _) = ecp_probe(s, db, other, "k1")
+    ecp_must(!p.heard && total == 0, "unrelated station stays 0 SQL on orphan insert: " + other)
+  }
+  let (po, _, mo, to) = ecp_probe(s, db, "ws/s", "k_orphan")
+  ecp_must(po.heard && mo == 0 && to == 1, "orphan thread_member picked up via point lookup after thread insert")
+  // 3) Insert missing thread 40 on ws/s to invalidate negative cache.
+  let b3 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b3, "ws/s", 40, "row", "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/s', 40, 1, NULL, 40, 40, 'slack', '{\"id\":40,\"surface\":\"slack\"}')"))
+  ecp_ok(b3.commit())
+  for other in ["ws/s1", "ws/b"] {
+    let (p, total, _, _) = ecp_probe(s, db, other, "k1")
+    ecp_must(!p.heard && total == 0, "unrelated station stays 0 SQL on missing thread insert: " + other)
+  }
+  let (pn, _, mn, tn) = ecp_probe(s, db, "ws/s", "k_neg")
+  ecp_must(pn.heard && mn == 0 && tn == 1, "negative cache invalidated on thread 40 insert")
+  // 4) Remove thread 10 on ws/s.
+  let b4 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b4, "ws/s", 10, "removed", "DELETE FROM thread WHERE station = 'ws/s' AND id = 10"))
+  ecp_ok(b4.commit())
+  for other in ["ws/s1", "ws/b"] {
+    let (p, total, _, _) = ecp_probe(s, db, other, "k1")
+    ecp_must(!p.heard && total == 0, "unrelated station stays 0 SQL on remove: " + other)
+  }
+  let (pk2_r, _, mk2_r, tk2_r) = ecp_probe(s, db, "ws/s", "k2")
+  ecp_must(!pk2_r.heard && mk2_r == 0 && tk2_r == 0, "ws/s thread 20 stays cached with 0 SQL on remove of 10")
+  let (pk1_r, _, mk1_r, tk1_r) = ecp_probe(s, db, "ws/s", "k1")
+  ecp_must(!pk1_r.heard && mk1_r == 0 && tk1_r == 1, "ws/s thread 10 removed flips heard back to false")
+  // 5) Update joined thread 1 surface on ws/s.
+  let b5 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b5, "ws/s", 1, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/s' AND id = 1"))
+  ecp_ok(b5.commit())
+  for other in ["ws/s1", "ws/b"] {
+    let (p, total, _, _) = ecp_probe(s, db, other, "k1")
+    ecp_must(!p.heard && total == 0, "unrelated station stays 0 SQL on joined row update: " + other)
+  }
+  let (pk1_j, _, mk1_j, tk1_j) = ecp_probe(s, db, "ws/s", "k1")
+  ecp_must(pk1_j.heard && mk1_j == 0 && tk1_j == 1, "ws/s joined thread 1 update flips heard to true without member scan")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere thread_surface_gen_written handles empty threads and empty station defensively" {
+  let (s, db) = ecp_open("ecp-empty-defense")
+  for st in ["ws/a", "ws/b"] {
+    ecp_thread(db, st, 1, "chat")
+    ecp_thread(db, st, 2, "chat")
+    ecp_session(db, st, "k", "{\"threadIds\":[2]}")
+    ecp_member(db, st, "k", 1)
+  }
+  for st in ["ws/a", "ws/b"] {
+    let _ = ecp_probe(s, db, st, "k")
+  }
+  // Empty threads for ws/a clears all ws/a entries but keeps ws/b.
+  let before1 = db.table_generation("thread")
+  let _ = ecp_ok(db.run("UPDATE thread SET last = 1 WHERE station = 'ws/a' AND id = 1"))
+  store::thread_surface_gen_written(db, before1, "ws/a", [])
+  let (pb1, total_b1, mb1, tb1) = ecp_probe(s, db, "ws/b", "k")
+  ecp_must(!pb1.heard && total_b1 == 0 && mb1 == 0 && tb1 == 0, "ws/b preserved when threads=[] for ws/a")
+  let (pa1, _, ma1, ta1) = ecp_probe(s, db, "ws/a", "k")
+  ecp_must(!pa1.heard && ma1 == 0 && ta1 == 1, "ws/a thread cache cleared when threads=[], members preserved")
+  // Empty station with threads=[] clears every station's thread cache, keeping members.
+  let before2 = db.table_generation("thread")
+  let _ = ecp_ok(db.run("UPDATE thread SET last = 2 WHERE station = 'ws/a' AND id = 1"))
+  store::thread_surface_gen_written(db, before2, "", [])
+  for st in ["ws/a", "ws/b"] {
+    let (p, _, m, t) = ecp_probe(s, db, st, "k")
+    ecp_must(!p.heard && m == 0 && t == 1, "empty station clears thread cache across stations: " + st)
+  }
+  // Empty station with non-empty threads also clears every station's thread cache, keeping members.
+  let before3 = db.table_generation("thread")
+  let _ = ecp_ok(db.run("UPDATE thread SET last = 3 WHERE station = 'ws/a' AND id = 1"))
+  store::thread_surface_gen_written(db, before3, "", [1])
+  for st in ["ws/a", "ws/b"] {
+    let (p, _, m, t) = ecp_probe(s, db, st, "k")
+    ecp_must(!p.heard && m == 0 && t == 1, "empty station with thread id clears thread cache across stations: " + st)
+  }
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere caches invalidate on thread_member insert and delete" {
+  let (s, db) = ecp_open("ecp-member")
+  ecp_thread(db, "ws/a", 1, "chat")
+  ecp_thread(db, "ws/a", 2, "slack")
+  ecp_session(db, "ws/a", "ka", "{\"threadIds\":[]}")
+  ecp_member(db, "ws/a", "ka", 1)
+  let (p0, _, m0, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p0.heard && m0 == 1, "initial heard=false")
+  let (_, total_warm, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(total_warm == 0, "warm 0 SQL")
+  ecp_member(db, "ws/a", "ka", 2)
+  let from1 = s.ran.length()
+  let (p1, _, m1, t1) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(p1.heard && m1 == 1 && t1 == 1, "insert thread_member uses index scan and point lookup")
+  ecp_must(s.ran[from1].contains("SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member") && !s.ran[from1].contains("JOIN thread"), "insert thread_member avoids thread join")
+  let (_, total_warm2, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(total_warm2 == 0, "re-warmed 0 SQL")
+  let _ = ecp_ok(db.run("DELETE FROM thread_member WHERE station = 'ws/a' AND session = 'ka' AND thread = 2"))
+  let from2 = s.ran.length()
+  let (p2, _, m2, t2) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p2.heard && m2 == 1 && t2 == 0, "delete thread_member keeps thread 1 cached")
+  ecp_must(s.ran[from2].contains("SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member") && !s.ran[from2].contains("JOIN thread"), "delete thread_member avoids thread join")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere caches fail open on raw thread SQL writes and rollbacks" {
+  let (s, db) = ecp_open("ecp-failopen")
+  ecp_thread(db, "ws/a", 1, "chat")
+  ecp_thread(db, "ws/a", 2, "chat")
+  ecp_session(db, "ws/a", "ka", "{\"threadIds\":[2]}")
+  ecp_member(db, "ws/a", "ka", 1)
+  // 1) Raw SQL update without thread_surface_gen_* invalidates thread cache while preserving members.
+  let _ = ecp_probe(s, db, "ws/a", "ka")
+  let _ = ecp_ok(db.run("UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 2"))
+  let (p_raw, _, m_raw, t_raw) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(p_raw.heard && m_raw == 0 && t_raw == 1, "raw UPDATE on unjoined thread invalidates only thread cache")
+  // Reset back to chat, re-prime, and verify joined thread raw UPDATE also invalidates thread cache only.
+  let _ = ecp_ok(db.run("UPDATE thread SET surface = 'chat' WHERE station = 'ws/a' AND id = 2"))
+  let (p_reset, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p_reset.heard, "reset thread 2 back to chat")
+  let _ = ecp_ok(db.run("UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 1"))
+  let (p_raw1, _, m_raw1, t_raw1) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(p_raw1.heard && m_raw1 == 0 && t_raw1 == 1, "raw UPDATE on joined thread invalidates only thread cache")
+  let _ = ecp_ok(db.run("UPDATE thread SET surface = 'chat' WHERE station = 'ws/a' AND id = 1"))
+  let (p_reset1, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p_reset1.heard, "reset thread 1 back to chat")
+  // 2) Nested savepoint rollback via Burst inside in_soon_tx.
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let _ = ecp_ok(db.in_soon_tx(schedule, fn(_outer : sql::Burst) -> sql::SqlResult[Unit] {
+    let sp = sql::Burst::new(db)
+    let _ = ecp_ok(store::thread_run(sp, "ws/a", 1, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 1"))
+    let (p_in_sp, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+    ecp_must(p_in_sp.heard, "sees slack inside savepoint")
+    sp.rollback()
+    sql::SqlResult::Ok(())
+  }))
+  let (p_after_sp, _, m_sp, t_sp) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p_after_sp.heard && m_sp == 1 && t_sp == 1, "savepoint rollback invalidates both caches without stale read")
+  ecp_ok(db.flush_soon())
+  // 3) Full Burst rollback.
+  let (p_warm2, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p_warm2.heard, "re-primed before burst rollback")
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b, "ws/a", 2, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 2"))
+  let (p_in_b, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(p_in_b.heard, "sees slack inside burst")
+  b.rollback()
+  let (p_after_b, _, m_b, t_b) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p_after_b.heard && m_b == 1 && t_b == 1, "burst rollback invalidates both caches without stale read")
+  // 4) Raw SQL SAVEPOINT + ROLLBACK TO SAVEPOINT.
+  let _ = ecp_ok(db.exec("SAVEPOINT raw_sp"))
+  let _ = ecp_ok(db.run("UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 2"))
+  let (p_raw_sp_in, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(p_raw_sp_in.heard, "sees slack inside raw savepoint")
+  let _ = ecp_ok(db.exec("ROLLBACK TO SAVEPOINT raw_sp"))
+  let _ = ecp_ok(db.exec("RELEASE SAVEPOINT raw_sp"))
+  let (p_raw_sp_out, _, m_rsp, t_rsp) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!p_raw_sp_out.heard && m_rsp == 1 && t_rsp == 1, "raw ROLLBACK TO SAVEPOINT invalidates both caches")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere session_detail_threads_many coordinates with CACHE_ELSEWHERE_MEMBERS" {
+  let (s, db) = ecp_open("ecp-transcript")
+  let st = "ws/a"
+  ecp_thread(db, st, 1, "chat")
+  ecp_thread(db, st, 2, "slack")
+  ecp_session(db, st, "ka", "{\"threadIds\":[]}")
+  ecp_member(db, st, "ka", 1)
+  // Prime CACHE_ELSEWHERE_MEMBERS via elsewhere_probes_many.
+  let (p0, _, m0, _) = ecp_probe(s, db, st, "ka")
+  ecp_must(!p0.heard && m0 == 1, "probe warmed CACHE_ELSEWHERE_MEMBERS")
+  // session_detail_threads_many hits CACHE_ELSEWHERE_MEMBERS without reading thread_member.
+  let (t0, _, mt0) = ecp_detail_threads(s, db, st, "ka", [])
+  ecp_must(ecp_thread_ids_sig(t0) == "1" && mt0 == 0, "detail_threads hits warmed member cache")
+  // water write preserves hit.
+  let bw = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(bw, st, 1, "water", "UPDATE thread SET read = 3 WHERE station = 'ws/a' AND id = 1"))
+  ecp_ok(bw.commit())
+  let _ = store::history_raise_last(db, st, 1, 4)
+  let (t1, _, mt1) = ecp_detail_threads(s, db, st, "ka", [])
+  ecp_must(ecp_thread_ids_sig(t1) == "1" && mt1 == 0, "detail_threads still skips thread_member after water writes")
+  // row write on ws/a keeps CACHE_ELSEWHERE_MEMBERS hot while detail_threads reads new thread surface.
+  let br = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(br, st, 1, "row", "UPDATE thread SET surface = 'slack', json = '{\"id\":1,\"surface\":\"slack\"}' WHERE station = 'ws/a' AND id = 1"))
+  ecp_ok(br.commit())
+  let (t2, _, mt2) = ecp_detail_threads(s, db, st, "ka", [])
+  ecp_must(ecp_thread_ids_sig(t2) == "1" && mt2 == 0, "detail_threads preserves member cache after row write")
+  let got_surface = match base_codec::json_get(t2[0], "surface") {
+    Some(base_codec::Json::Str(v)) => v
+    _ => ""
+  }
+  ecp_must(got_surface == "slack", "detail_threads returns updated surface")
+  // Re-prime and mutate thread_member.
+  let (p1, _, _, _) = ecp_probe(s, db, st, "ka")
+  ecp_must(p1.heard, "re-primed probe sees slack")
+  ecp_member(db, st, "ka", 2)
+  let (t3, _, mt3) = ecp_detail_threads(s, db, st, "ka", [])
+  ecp_must(ecp_thread_ids_sig(t3) == "2,1" && mt3 == 1, "detail_threads rereads thread_member after member insert")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere thread_run_batch invalidates only listed ids on target station" {
+  let (s, db) = ecp_open("ecp-batch")
+  ecp_thread(db, "ws/s", 10, "chat")
+  ecp_thread(db, "ws/s", 20, "chat")
+  ecp_thread(db, "ws/s", 30, "chat")
+  ecp_thread(db, "ws/b", 10, "chat")
+  ecp_session(db, "ws/s", "k10", "{\"threadIds\":[10]}")
+  ecp_session(db, "ws/s", "k20", "{\"threadIds\":[20]}")
+  ecp_session(db, "ws/s", "k30", "{\"threadIds\":[30]}")
+  ecp_session(db, "ws/b", "kb", "{\"threadIds\":[10]}")
+  for pair in [("ws/s", "k10"), ("ws/s", "k20"), ("ws/s", "k30"), ("ws/b", "kb")] {
+    let (p, _, _, _) = ecp_probe(s, db, pair.0, pair.1)
+    ecp_must(p.has_detail && !p.heard, "initial heard=false for " + pair.0 + ":" + pair.1)
+  }
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run_batch(
+    b,
+    "ws/s",
+    [10, 20],
+    "row",
+    "UPDATE thread SET surface = 'slack' WHERE station = 'ws/s' AND id IN (10, 20)",
+  ))
+  ecp_ok(b.commit())
+  let (pb, total_b, mb, tb) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(!pb.heard && total_b == 0 && mb == 0 && tb == 0, "ws/b keeps 0 SQL hit after ws/s batch update")
+  let (p30, _, m30, t30) = ecp_probe(s, db, "ws/s", "k30")
+  ecp_must(!p30.heard && m30 == 0 && t30 == 0, "ws/s id=30 stays cached with 0 SQL")
+  let (p10, _, m10, t10) = ecp_probe(s, db, "ws/s", "k10")
+  ecp_must(p10.heard && m10 == 0 && t10 == 1, "ws/s id=10 invalidates only thread cache and reads slack")
+  let (p20, _, m20, t20) = ecp_probe(s, db, "ws/s", "k20")
+  ecp_must(p20.heard && m20 == 0 && t20 == 1, "ws/s id=20 invalidates only thread cache and reads slack")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere read-only handle sees external writes and closed handle fails safely" {
+  let (s, db) = ecp_open("ecp-ro-close")
+  let st = "ws/a"
+  ecp_thread(db, st, 1, "chat")
+  ecp_thread(db, st, 10, "chat")
+  ecp_session(db, st, "k10", "{\"threadIds\":[10]}")
+  ecp_session(db, st, "kj", "{\"threadIds\":[]}")
+  ecp_member(db, st, "kj", 1)
+  let (p10_cold, _, _, _) = ecp_probe(s, db, st, "k10")
+  let (pj_cold, _, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(!p10_cold.heard && !pj_cold.heard, "cold reads start as chat")
+  let (_, total10_warm, _, _) = ecp_probe(s, db, st, "k10")
+  let (_, totalj_warm, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(total10_warm == 0 && totalj_warm == 0, "warm reads hit 0 SQL before read-only switch")
+  db.set_read_only(true)
+  let other = ecp_ok(store::open_account_db(s.sh, "ecp-ro-close")).db
+  let _ = ecp_ok(other.run("UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id IN (1, 10)"))
+  let (p10_ro, _, m10_ro, t10_ro) = ecp_probe(s, db, st, "k10")
+  ecp_must(p10_ro.heard && m10_ro == 1 && t10_ro == 1, "read-only handle sees external update for unjoined thread 10")
+  let (pj_ro, _, mj_ro, tj_ro) = ecp_probe(s, db, st, "kj")
+  ecp_must(pj_ro.heard && mj_ro == 1 && tj_ro == 0, "read-only handle sees external update for joined thread 1 without duplicate thread lookup")
+  other.close()
+  db.close()
+  let closed_sql = db.all("SELECT 1 FROM thread")
+  ecp_must(closed_sql is sql::SqlResult::Err(_), "closed db query returns Err")
+  let closed_probes = store::elsewhere_probes_many(db, st, ["k10", "kj"], true, ecp_is_chat)
+  match (closed_probes.get("k10"), closed_probes.get("kj")) {
+    (Some(c10), Some(cj)) => ecp_must(!c10.has_detail && !c10.heard && !cj.has_detail && !cj.heard, "closed db probes fail safely")
+    _ => panic("closed db probes missing keys")
+  }
+  let closed_threads = store::session_detail_threads_many(db, st, [("kj", [])])
+  ecp_must(closed_threads.get("kj").unwrap_or([]).length() == 0, "closed db detail threads empty")
+  s.dispose()
+}
+
+test "elsewhere NULL surface falls back to json, survives flush_thread_json, and invalidates on json surface edit" {
+  let (s, db) = ecp_open("ecp-null-surface")
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let st = "ws/a"
+  let _ = ecp_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES (?, ?, 1, NULL, 10, 10, NULL, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Int(10), sql::SqlParam::Text("{\"id\":10,\"surface\":\"slack\"}")],
+  ))
+  ecp_session(db, st, "k10", "{\"threadIds\":[10]}")
+  ecp_session(db, st, "kj", "{\"threadIds\":[]}")
+  ecp_member(db, st, "kj", 10)
+  // Cold reads fall back to json $.surface and warm reads hit 0 SQL.
+  let (p10_cold, _, m10_c, t10_c) = ecp_probe(s, db, st, "k10")
+  ecp_must(p10_cold.has_detail && p10_cold.heard && m10_c == 1 && t10_c == 1, "NULL surface falls back to json for k10")
+  let (pj_cold, _, mj_c, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(pj_cold.has_detail && pj_cold.heard && mj_c == 1, "NULL surface falls back to json for kj")
+  let (p10_warm, total10_w, _, _) = ecp_probe(s, db, st, "k10")
+  let (pj_warm, totalj_w, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(p10_warm.heard && total10_w == 0 && pj_warm.heard && totalj_w == 0, "NULL surface warm reads hit 0 SQL")
+  // put_thread_json_soon + re-warm + flush_thread_json changing only letters/lettersLast preserves 0 SQL cache.
+  let _ = ecp_ok(db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_thread_json_soon(b, st, 10, "{\"id\":10,\"surface\":\"slack\",\"letters\":2,\"lettersLast\":99}")
+  }))
+  let (p10_re, _, _, _) = ecp_probe(s, db, st, "k10")
+  let (pj_re, _, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(p10_re.heard && pj_re.heard, "re-warmed after staging put_thread_json_soon")
+  let (_, total10_pre, _, _) = ecp_probe(s, db, st, "k10")
+  let (_, totalj_pre, _, _) = ecp_probe(s, db, st, "kj")
+  ecp_must(total10_pre == 0 && totalj_pre == 0, "hot right before flush_thread_json")
+  ecp_ok(db.flush_soon())
+  let (p10_fl, total10_fl, m10_fl, t10_fl) = ecp_probe(s, db, st, "k10")
+  ecp_must(p10_fl.heard && total10_fl == 0 && m10_fl == 0 && t10_fl == 0, "flush_thread_json preserves 0 SQL for k10")
+  let (pj_fl, totalj_fl, mj_fl, tj_fl) = ecp_probe(s, db, st, "kj")
+  ecp_must(pj_fl.heard && totalj_fl == 0 && mj_fl == 0 && tj_fl == 0, "flush_thread_json preserves 0 SQL for kj")
+  let flushed_rows = ecp_ok(db.all("SELECT json FROM thread WHERE station = 'ws/a' AND id = 10"))
+  ecp_must(flushed_rows.length() == 1 && sql::col_text(flushed_rows[0], 0).contains("\"lettersLast\":99"), "flush_thread_json persisted lettersLast")
+  // Changing $.surface in json while surface column stays NULL invalidates via "row" write.
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(
+    b,
+    st,
+    10,
+    "row",
+    "UPDATE thread SET json = ? WHERE station = 'ws/a' AND id = 10",
+    params=[base_codec::json_str("{\"id\":10,\"surface\":\"chat\"}")],
+  ))
+  ecp_ok(b.commit())
+  let (p10_ch, _, m10_ch, t10_ch) = ecp_probe(s, db, st, "k10")
+  ecp_must(!p10_ch.heard && m10_ch == 0 && t10_ch == 1, "json surface change invalidates only thread 10 and flips heard to false")
+  let (pj_ch, _, mj_ch, tj_ch) = ecp_probe(s, db, st, "kj")
+  ecp_must(!pj_ch.heard && mj_ch == 0 && tj_ch == 0, "kj reuses member cache and refreshed thread 10")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere deleting thread and thread_member invalidates CACHE_ELSEWHERE_MEMBERS across all stations" {
+  let (s, db) = ecp_open("ecp-del-seq")
+  ecp_thread(db, "ws/a", 1, "chat")
+  ecp_thread(db, "ws/a", 10, "slack")
+  ecp_thread(db, "ws/b", 1, "chat")
+  ecp_session(db, "ws/a", "ka", "{\"threadIds\":[]}")
+  ecp_session(db, "ws/a", "k_unjoined", "{\"threadIds\":[10]}")
+  ecp_session(db, "ws/b", "kb", "{\"threadIds\":[]}")
+  ecp_member(db, "ws/a", "ka", 1)
+  ecp_member(db, "ws/a", "ka", 10)
+  ecp_member(db, "ws/b", "kb", 1)
+  let (pa0, _, _, _) = ecp_probe(s, db, "ws/a", "ka")
+  let (pu0, _, _, _) = ecp_probe(s, db, "ws/a", "k_unjoined")
+  let (pb0, _, _, _) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(pa0.heard && pu0.heard && !pb0.heard, "initial probes before delete sequence")
+  for pair in [("ws/a", "ka"), ("ws/a", "k_unjoined"), ("ws/b", "kb")] {
+    let (_, total, _, _) = ecp_probe(s, db, pair.0, pair.1)
+    ecp_must(total == 0, "warm 0 SQL before delete for " + pair.0 + ":" + pair.1)
+  }
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b, "ws/a", 10, "removed", "DELETE FROM thread WHERE station = 'ws/a' AND id = 10"))
+  let _ = ecp_ok(b.run("DELETE FROM thread_member WHERE station = 'ws/a' AND thread = 10"))
+  ecp_ok(b.commit())
+  let from_b = s.ran.length()
+  let (pb1, _, mb1, tb1) = ecp_probe(s, db, "ws/b", "kb")
+  ecp_must(!pb1.heard && mb1 == 1 && tb1 == 0, "thread_member delete invalidates ws/b members while keeping thread 1 cached")
+  ecp_must(s.ran[from_b].contains("SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member") && !s.ran[from_b].contains("JOIN thread"), "ws/b uses covering index scan")
+  let (pa1, _, ma1, ta1) = ecp_probe(s, db, "ws/a", "ka")
+  ecp_must(!pa1.heard && ma1 == 1 && ta1 == 0, "deleted thread no longer reports heard=true for ka and keeps thread 1 cached")
+  let (pu1, _, mu1, tu1) = ecp_probe(s, db, "ws/a", "k_unjoined")
+  ecp_must(!pu1.heard && mu1 == 1 && tu1 == 1, "deleted thread 10 evicted for k_unjoined")
+  db.close()
+  s.dispose()
+}
+
+fn ecp_params_text(s : SqliteShell, idx : Int) -> String {
+  base_codec::json_stringify(base_codec::json_arr(s.ran_params[idx]))
+}
+
+fn ecp_seed_range(db : sql::Sql, st : String, session : String, start : Int, count : Int, surface : String) -> Unit {
+  let b = sql::Burst::new(db)
+  for i in 0..<count {
+    let id = start + i
+    ecp_thread(db, st, id, surface)
+    ecp_member(db, st, session, id)
+  }
+  ecp_ok(b.commit())
+}
+
+test "elsewhere 550-thread hot session avoids full thread scans on row writes, +1 member, and short-circuit" {
+  let (s, db) = ecp_open("ecp-550")
+  let st = "ws/a"
+  ecp_session(db, st, "k550", "{\"threadIds\":[]}")
+  ecp_seed_range(db, st, "k550", 1, 550, "chat")
+  ecp_thread(db, st, 999, "chat")
+  let (p0, _, m0, t0) = ecp_probe(s, db, st, "k550")
+  ecp_must(!p0.heard && m0 == 1 && t0 == 0, "initial cold probe loads 550 threads in 1 LEFT JOIN")
+  // (a) Unrelated thread 999 row write -> 0 SQL.
+  let b0 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b0, st, 999, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 999"))
+  ecp_ok(b0.commit())
+  let (pa, total_a, ma, ta) = ecp_probe(s, db, st, "k550")
+  ecp_must(!pa.heard && total_a == 0 && ma == 0 && ta == 0, "unrelated row write 999 gives 0 SQL")
+  // (b) Single member thread 10 row write -> member_sql=0, thread_sql=1 for [10] only.
+  let b1 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b1, st, 10, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 10"))
+  ecp_ok(b1.commit())
+  let from_b = s.ran.length()
+  let (pb, _, mb, tb) = ecp_probe(s, db, st, "k550")
+  ecp_must(pb.heard && mb == 0 && tb == 1, "member row write 10 does 0 member SQL and 1 point lookup")
+  ecp_must(ecp_params_text(s, from_b).contains("[10]"), "point lookup queries only thread 10, got " + ecp_params_text(s, from_b))
+  // Reset thread 10 back to chat so step (c) does not short-circuit on thread 10.
+  let b1r = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b1r, st, 10, "row", "UPDATE thread SET surface = 'chat' WHERE station = 'ws/a' AND id = 10"))
+  ecp_ok(b1r.commit())
+  let (pb_r, _, mb_r, tb_r) = ecp_probe(s, db, st, "k550")
+  ecp_must(!pb_r.heard && mb_r == 0 && tb_r == 1, "reset thread 10 refreshes only thread 10")
+  // (c) +1 new thread 551 + thread_member -> covering index scan (no JOIN thread) + 1 point lookup for [551].
+  let b2 = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b2, st, 551, "row", "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 551, 1, NULL, 551, 551, 'slack', '{\"id\":551,\"surface\":\"slack\"}')"))
+  ecp_ok(b2.commit())
+  ecp_member(db, st, "k550", 551)
+  let from_c = s.ran.length()
+  let (pc, _, mc, tc) = ecp_probe(s, db, st, "k550")
+  ecp_must(pc.heard && mc == 1 && tc == 1, "+1 member uses 1 index scan and 1 point lookup")
+  ecp_must(s.ran[from_c].contains("SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member") && !s.ran[from_c].contains("JOIN thread"), "+1 member query avoids thread join")
+  ecp_must(ecp_params_text(s, from_c + 1).contains("[551]"), "+1 member point lookup queries only thread 551, got " + ecp_params_text(s, from_c + 1))
+  // (d) Early short-circuit: thread 551 stays cached as "slack"; updating 10 other "chat" threads stays 0 SQL
+  // for own=="chat", then queries only those 10 when predicate changes to own=="slack".
+  let b4 = sql::Burst::new(db)
+  let updated : Array[Int] = []
+  for id in 20..<30 { updated.push(id) }
+  let _ = ecp_ok(store::thread_run_batch(b4, st, updated, "row", "UPDATE thread SET surface = CASE WHEN id = 25 THEN 'feishu' ELSE 'chat' END, json = CASE WHEN id = 25 THEN '{\"surface\":\"feishu\"}' ELSE '{\"surface\":\"chat\"}' END WHERE station = 'ws/a' AND id >= 20 AND id < 30"))
+  ecp_ok(b4.commit())
+  let (pd, total_d, md, td) = ecp_probe(s, db, st, "k550")
+  ecp_must(pd.heard && total_d == 0 && md == 0 && td == 0, "short-circuit returns heard=true with 0 SQL")
+  let from_own2 = s.ran.length()
+  let ps = store::elsewhere_probes_many(db, st, ["k550"], true, fn(v : String) -> Bool { v == "chat" || v == "slack" })
+  let (_, ms, ts) = ecp_counts(s, from_own2)
+  ecp_must(ps.get("k550").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard && ms == 0 && ts == 1, "own==chat|slack queries the 10 uncached ids and finds feishu")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere 2x600=1200 threads stays above ROW_CACHE_MAX=1024 without thrashing" {
+  let (s, db) = ecp_open("ecp-1200")
+  let st = "ws/a"
+  ecp_session(db, st, "ka", "{\"threadIds\":[]}")
+  ecp_session(db, st, "kb", "{\"threadIds\":[]}")
+  ecp_seed_range(db, st, "ka", 1, 600, "chat")
+  ecp_seed_range(db, st, "kb", 1001, 600, "chat")
+  let (pa0, _, ma0, _) = ecp_probe(s, db, st, "ka")
+  let (pb0, _, mb0, _) = ecp_probe(s, db, st, "kb")
+  ecp_must(!pa0.heard && !pb0.heard && ma0 == 1 && mb0 == 1, "both 600-thread sessions warmed")
+  let cached_len = match db.row_caches.get("elsewhere_thread") {
+    Some((_, map)) => map.length()
+    None => 0
+  }
+  ecp_must(cached_len == 1200, "expected 1200 cached thread entries without 1024 clear cliff, got " + cached_len.to_string())
+  let b = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b, st, 42, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 42"))
+  ecp_ok(b.commit())
+  let (pb1, total_b1, mb1, tb1) = ecp_probe(s, db, st, "kb")
+  ecp_must(!pb1.heard && total_b1 == 0 && mb1 == 0 && tb1 == 0, "untouched 600-thread session kb stays 0 SQL")
+  let from_a1 = s.ran.length()
+  let (pa1, _, ma1, ta1) = ecp_probe(s, db, st, "ka")
+  ecp_must(pa1.heard && ma1 == 0 && ta1 == 1, "touched session ka refreshes only 1 thread")
+  ecp_must(ecp_params_text(s, from_a1).contains("[42]"), "touched session ka queries only thread 42, got " + ecp_params_text(s, from_a1))
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere orphan members, negative ids, detail_threads_batch dedup/backfill, and SQL error fail-closed" {
+  let (s, db) = ecp_open("ecp-edges")
+  let st = "ws/a"
+  // 1) Negative thread id roundtrip.
+  ecp_thread(db, st, -7, "slack")
+  ecp_thread(db, st, 999, "chat")
+  ecp_session(db, st, "kneg", "{\"threadIds\":[]}")
+  ecp_member(db, st, "kneg", -7)
+  let (pn0, _, mn0, tn0) = ecp_probe(s, db, st, "kneg")
+  ecp_must(pn0.heard && mn0 == 1 && tn0 == 0, "negative thread id cold read")
+  let b_unrel = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b_unrel, st, 999, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 999"))
+  ecp_ok(b_unrel.commit())
+  let (pn1, total_n1, _, _) = ecp_probe(s, db, st, "kneg")
+  ecp_must(pn1.heard && total_n1 == 0, "negative thread id stays 0 SQL across unrelated row write")
+  let (tn_list, _, mtn) = ecp_detail_threads(s, db, st, "kneg", [])
+  ecp_must(ecp_thread_ids_sig(tn_list) == "-7" && mtn == 0, "negative thread id reused by detail_threads_batch")
+  // 2) Orphan thread_member preserved and picked up later (warm thread cache -> covering scan + negative point lookup).
+  ecp_session(db, st, "ko", "{\"threadIds\":[]}")
+  ecp_member(db, st, "ko", 9000)
+  let from_o0 = s.ran.length()
+  let (po0, _, mo0, to0) = ecp_probe(s, db, st, "ko")
+  ecp_must(!po0.heard && mo0 == 1 && to0 == 1, "orphan on warm thread cache uses index scan and negative point lookup")
+  let mut saw_index_scan = false
+  for i in from_o0..<s.ran.length() {
+    if s.ran[i].contains("SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member") && !s.ran[i].contains("JOIN thread") { saw_index_scan = true }
+  }
+  ecp_must(saw_index_scan, "orphan warm lookup avoids thread join")
+  let (to_list, _, mto) = ecp_detail_threads(s, db, st, "ko", [])
+  ecp_must(to_list.length() == 0 && mto == 0, "orphan stays cached for detail_threads_batch")
+  let b_ins = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b_ins, st, 9000, "row", "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 9000, 1, NULL, 9000, 9000, 'slack', '{\"id\":9000,\"surface\":\"slack\"}')"))
+  ecp_ok(b_ins.commit())
+  let (po1, _, mo1, to1) = ecp_probe(s, db, st, "ko")
+  ecp_must(po1.heard && mo1 == 0 && to1 == 1, "orphan thread insert refreshes via 1 point lookup")
+  // Cold LEFT JOIN orphan preservation on a fresh account (1 SQL total, mo=1, to=0).
+  let (so, dbo) = ecp_open("ecp-orphan-cold")
+  ecp_session(dbo, st, "ko_cold", "{\"threadIds\":[]}")
+  ecp_member(dbo, st, "ko_cold", 9001)
+  let (poc0, _, moc0, toc0) = ecp_probe(so, dbo, st, "ko_cold")
+  ecp_must(!poc0.heard && moc0 == 1 && toc0 == 0, "cold orphan read keeps member id and caches None via 1 LEFT JOIN")
+  let (toc_list, _, mtoc) = ecp_detail_threads(so, dbo, st, "ko_cold", [])
+  ecp_must(toc_list.length() == 0 && mtoc == 0, "cold orphan stays cached for detail_threads_batch")
+  let boc = sql::Burst::new(dbo)
+  let _ = ecp_ok(store::thread_run(boc, st, 9001, "row", "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 9001, 1, NULL, 9001, 9001, 'slack', '{\"id\":9001,\"surface\":\"slack\"}')"))
+  ecp_ok(boc.commit())
+  let (poc1, _, moc1, toc1) = ecp_probe(so, dbo, st, "ko_cold")
+  ecp_must(poc1.heard && moc1 == 0 && toc1 == 1, "cold orphan picked up after thread insert with 0 member SQL")
+  dbo.close()
+  so.dispose()
+  // 3) detail_threads_batch deduplicates duplicate keys and backfills CACHE_ELSEWHERE_MEMBERS.
+  ecp_thread(db, st, 50, "chat")
+  ecp_thread(db, st, 51, "slack")
+  ecp_session(db, st, "kd", "{\"threadIds\":[51]}")
+  ecp_member(db, st, "kd", 50)
+  let from_d = s.ran.length()
+  let got_d = store::session_detail_threads_many(db, st, [("kd", [51]), ("kd", [])])
+  let (_, md, _) = ecp_counts(s, from_d)
+  ecp_must(md == 1 && ecp_thread_ids_sig(got_d.get("kd").unwrap_or([])) == "51,50", "detail_threads_batch deduplicates and returns both threads")
+  let cached_kd = match db.row_caches.get("elsewhere_members") {
+    Some((_, map)) => match map.get("4:ws/a:kd") { Some((_, txt)) => txt; None => "missing" }
+    None => "missing_cache"
+  }
+  ecp_must(cached_kd == "50", "detail_threads_batch backfills deduplicated member list, got " + cached_kd)
+  let (pd_warm, _, md_warm, td_warm) = ecp_probe(s, db, st, "kd")
+  ecp_must(pd_warm.heard && md_warm == 0 && td_warm == 1, "probe reuses member list backfilled by detail_threads_batch")
+  // 4) Transient SQL error must not pollute either cache (warm agent_reads first so the
+  // injected failure hits the thread_member/LEFT JOIN query itself).
+  ecp_session(db, st, "kerr", "{\"threadIds\":[51]}")
+  ecp_member(db, st, "kerr", 50)
+  let _ = store::elsewhere_probes_many(db, st, ["kerr"], false, ecp_is_chat)
+  s.refuse.set("sql.all", "injected transient failure")
+  let err_probes = store::elsewhere_probes_many(db, st, ["kerr"], true, ecp_is_chat)
+  s.refuse.clear()
+  let _ = err_probes
+  let kerr_cached = match db.row_caches.get("elsewhere_members") {
+    Some((_, map)) => map.contains("4:ws/a:kerr")
+    None => false
+  }
+  ecp_must(!kerr_cached, "transient SQL error must not populate CACHE_ELSEWHERE_MEMBERS")
+  let (pe_ok, _, me_ok, te_ok) = ecp_probe(s, db, st, "kerr")
+  ecp_must(pe_ok.heard && me_ok == 1 && te_ok == 0, "retry after transient SQL error reloads cleanly")
+  // Also ensure SQL error during thread point lookup does not negative-cache thread 60.
+  ecp_thread(db, st, 60, "slack")
+  ecp_session(db, st, "kerr2", "{\"threadIds\":[60]}")
+  let b_warm_err = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b_warm_err, st, 60, "row", "UPDATE thread SET surface = 'slack' WHERE station = 'ws/a' AND id = 60"))
+  ecp_ok(b_warm_err.commit())
+  let (pe2_pre, _, _, _) = ecp_probe(s, db, st, "kerr2")
+  ecp_must(pe2_pre.heard, "pre-warmed kerr2 member list")
+  let b_chg = sql::Burst::new(db)
+  let _ = ecp_ok(store::thread_run(b_chg, st, 60, "row", "UPDATE thread SET surface = 'chat' WHERE station = 'ws/a' AND id = 60"))
+  ecp_ok(b_chg.commit())
+  s.refuse.set("sql.all", "injected thread lookup failure")
+  let _ = ecp_probe(s, db, st, "kerr2")
+  s.refuse.clear()
+  let (pe2_after, _, me2_after, te2_after) = ecp_probe(s, db, st, "kerr2")
+  ecp_must(!pe2_after.heard && me2_after == 0 && te2_after == 1, "transient thread SQL error must not cache stale or negative entry")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere shared unjoined threadId with no member rows batches into 1 deduplicated thread query" {
+  let (s, db) = ecp_open("ecp-shared-unjoined")
+  let st = "ws/a"
+  ecp_thread(db, st, 77, "slack")
+  ecp_thread(db, st, 78, "chat")
+  ecp_session(db, st, "ku1", "{\"threadIds\":[77,77]}")
+  ecp_session(db, st, "ku2", "{\"threadIds\":[77]}")
+  ecp_session(db, st, "ku3", "{\"threadIds\":[]}")
+  ecp_member(db, st, "ku3", 78)
+  let from = s.ran.length()
+  let probes = store::elsewhere_probes_many(db, st, ["ku1", "ku2", "ku3"], true, ecp_is_chat)
+  let (total, member_sql, thread_sql) = ecp_counts(s, from)
+  ecp_must(total == 3 && member_sql == 1 && thread_sql == 1, "agent_reads + 1 LEFT JOIN + 1 batched thread query, got total=" + total.to_string() + " m=" + member_sql.to_string() + " t=" + thread_sql.to_string())
+  let mut saw_77 = false
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("FROM json_each(?1) AS k CROSS JOIN thread AS t") {
+      ecp_must(ecp_params_text(s, i).contains("[77]"), "shared unjoined id 77 queried once without duplicates, got " + ecp_params_text(s, i))
+      saw_77 = true
+    }
+  }
+  ecp_must(saw_77, "expected batched thread lookup for id 77")
+  ecp_must(probes.get("ku1").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "ku1 heard=true")
+  ecp_must(probes.get("ku2").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "ku2 heard=true")
+  ecp_must(!probes.get("ku3").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "ku3 heard=false")
+  // Second call is completely warm with 0 SQL.
+  let from_w = s.ran.length()
+  let probes_w = store::elsewhere_probes_many(db, st, ["ku1", "ku2", "ku3"], true, ecp_is_chat)
+  let (total_w, _, _) = ecp_counts(s, from_w)
+  ecp_must(total_w == 0 && probes_w.get("ku1").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard && probes_w.get("ku2").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "warm batch hits 0 SQL")
+  db.close()
+  s.dispose()
+}
+
+fn ecp_eqp(db : sql::Sql, query : String, params : Array[base_codec::Json]) -> String {
+  let rows = ecp_ok(db.all("EXPLAIN QUERY PLAN " + query, params=params))
+  let out : Array[String] = []
+  for r in rows {
+    if r.length() >= 4 { out.push(sql::col_text(r, 3)) }
+  }
+  out.join(" | ")
+}
+
+fn ecp_members_cached(db : sql::Sql, st : String, key : String) -> Bool {
+  let suffix = ":" + st + ":" + key
+  match db.row_caches.get("elsewhere_members") {
+    Some((_, map)) => {
+      for k in map.keys() {
+        if k.ends_with(suffix) { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn ecp_thread_cached_none(db : sql::Sql, st : String, id : Int) -> Bool {
+  let suffix = ":" + st + ":" + id.to_string()
+  match db.row_caches.get("elsewhere_thread") {
+    Some((_, map)) => {
+      for k in map.keys() {
+        if k.ends_with(suffix) {
+          match map.get(k) {
+            Some((None, _)) => return true
+            _ => ()
+          }
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+test "elsewhere warm thread_member exact-int queries stay on COVERING INDEX" {
+  let (s, db) = ecp_open("ecp-eqp-cov")
+  let p_one = ecp_eqp(
+    db,
+    "SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member WHERE station = ?1 AND session = ?2",
+    [base_codec::json_str("ws/a"), base_codec::json_str("k1")],
+  )
+  ecp_must(p_one.contains("COVERING INDEX"), "single-key warm query must use COVERING INDEX, got: " + p_one)
+  let p_many = ecp_eqp(
+    db,
+    "SELECT m.session, m.thread, (typeof(m.thread) = 'integer' AND m.thread BETWEEN -2147483648 AND 2147483647) FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
+    [base_codec::json_str("[\"k1\",\"k2\"]"), base_codec::json_str("ws/a")],
+  )
+  ecp_must(p_many.contains("COVERING INDEX"), "multi-key warm query must use COVERING INDEX, got: " + p_many)
+  db.close()
+  s.dispose()
+}
+
+fn ecp_thread_ids_raw_sig(xs : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for x in xs {
+    match base_codec::json_get(x, "id") {
+      Some(base_codec::Json::Num(n, raw)) => out.push(if raw.length() > 0 { raw } else { n.to_int64().to_string() })
+      _ => ()
+    }
+  }
+  out.join(",")
+}
+
+test "elsewhere P1: 64-bit integer member ids stay exact across cold, warm, and detail_threads paths" {
+  let st = "ws/a"
+  let own_chat_or_slack = fn(v : String) -> Bool { v == "chat" || v == "slack" }
+  // Test all three paths independently (cold, warm after another session, detail_threads_many first).
+  for mode in ["cold", "warm", "detail"] {
+    let (s, db) = ecp_open("ecp-p1-big-" + mode)
+    ecp_thread(db, st, 100, "chat")
+    let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 9007199254740993, 1, NULL, 1, 1, 'slack', '{\"id\":9007199254740993,\"surface\":\"slack\"}')"))
+    let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 2147483648, 1, NULL, 2, 2, 'slack', '{\"id\":2147483648,\"surface\":\"slack\"}')"))
+    let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', -2147483649, 1, NULL, 3, 3, 'slack', '{\"id\":-2147483649,\"surface\":\"slack\"}')"))
+    ecp_session(db, st, "kwarm", "{\"threadIds\":[]}")
+    ecp_member(db, st, "kwarm", 100)
+    for pair in [("kb1", "9007199254740993"), ("kb2", "2147483648"), ("kb3", "-2147483649")] {
+      ecp_session(db, st, pair.0, "{\"threadIds\":[]}")
+      let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', '" + pair.0 + "', " + pair.1 + ")"))
+    }
+    if mode == "warm" {
+      let (pw, _, _, _) = ecp_probe(s, db, st, "kwarm")
+      ecp_must(!pw.heard, "warm seed session heard=false")
+    } else if mode == "detail" {
+      let got = store::session_detail_threads_many(db, st, [("kb1", []), ("kb2", []), ("kb3", [])])
+      for pair in [("kb1", "9007199254740993"), ("kb2", "2147483648"), ("kb3", "-2147483649")] {
+        ecp_must(!ecp_members_cached(db, st, pair.0), "detail_threads_batch must not cache unexact key " + pair.0)
+        let sig = ecp_thread_ids_raw_sig(got.get(pair.0).unwrap_or([]))
+        ecp_must(sig == pair.1, "detail_threads_batch must return exact 64-bit id " + pair.1 + ", got " + sig)
+      }
+    }
+    for pair in [("kb1", "9007199254740993"), ("kb2", "2147483648"), ("kb3", "-2147483649")] {
+      let (p, _, _, _) = ecp_probe(s, db, st, pair.0)
+      ecp_must(p.heard, mode + ": expected heard=true for " + pair.0)
+      ecp_must(!ecp_members_cached(db, st, pair.0), mode + ": must not cache unexact member key " + pair.0)
+      let p2 = store::elsewhere_probes_many(db, st, [pair.0], true, own_chat_or_slack)
+      ecp_must(!p2.get(pair.0).unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, mode + ": own=chat|slack gives heard=false for " + pair.0)
+      let dt = store::session_detail_threads_many(db, st, [(pair.0, [])])
+      let sig = ecp_thread_ids_raw_sig(dt.get(pair.0).unwrap_or([]))
+      ecp_must(sig == pair.1, mode + ": post-probe detail returns exact 64-bit id " + pair.1 + ", got " + sig)
+    }
+    db.close()
+    s.dispose()
+  }
+  // Mixed 64-bit + exact 2 thread: probe-then-detail and cold direct detail merge-sort by (sort_at DESC, created_at DESC, id DESC).
+  for order in ["probe_first", "cold_detail"] {
+    let (s, db) = ecp_open("ecp-p1-mix64-" + order)
+    // k_tie: equal sort_at=5, created_at=5 -> id64 DESC yields 9007199254740993 then 2.
+    let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 2, 1, NULL, 5, 5, 'chat', '{\"id\":2,\"surface\":\"chat\"}')"))
+    let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 9007199254740993, 1, NULL, 5, 5, 'slack', '{\"id\":9007199254740993,\"surface\":\"slack\"}')"))
+    // k_sort: exact 3 has higher sort_at=9 -> yields 3,9007199254740993,2.
+    let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 3, 1, NULL, 9, 1, 'chat', '{\"id\":3,\"surface\":\"chat\"}')"))
+    // k_neg64: exact 2 (sort_at=5) beats -2147483649 (sort_at=5, created_at=5) by id64 DESC.
+    let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', -2147483649, 1, NULL, 5, 5, 'chat', '{\"id\":-2147483649,\"surface\":\"chat\"}')"))
+    ecp_session(db, st, "k_tie", "{\"threadIds\":[]}")
+    ecp_member(db, st, "k_tie", 2)
+    let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_tie', 9007199254740993)"))
+    ecp_session(db, st, "k_sort", "{\"threadIds\":[]}")
+    ecp_member(db, st, "k_sort", 2)
+    ecp_member(db, st, "k_sort", 3)
+    let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_sort', 9007199254740993)"))
+    ecp_session(db, st, "k_neg64", "{\"threadIds\":[]}")
+    ecp_member(db, st, "k_neg64", 2)
+    let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_neg64', -2147483649)"))
+    if order == "probe_first" {
+      let (pt, _, _, _) = ecp_probe(s, db, st, "k_tie")
+      let (ps, _, _, _) = ecp_probe(s, db, st, "k_sort")
+      let (pn, _, _, _) = ecp_probe(s, db, st, "k_neg64")
+      ecp_must(pt.heard && ps.heard && !pn.heard, "mix64 probe results")
+    }
+    let got = store::session_detail_threads_many(db, st, [("k_tie", []), ("k_sort", []), ("k_neg64", [])])
+    let s_tie = ecp_thread_ids_raw_sig(got.get("k_tie").unwrap_or([]))
+    let s_sort = ecp_thread_ids_raw_sig(got.get("k_sort").unwrap_or([]))
+    let s_neg = ecp_thread_ids_raw_sig(got.get("k_neg64").unwrap_or([]))
+    ecp_must(s_tie == "9007199254740993,2", order + ": k_tie expected 9007199254740993,2 got " + s_tie)
+    ecp_must(s_sort == "3,9007199254740993,2", order + ": k_sort expected 3,9007199254740993,2 got " + s_sort)
+    ecp_must(s_neg == "2,-2147483649", order + ": k_neg64 expected 2,-2147483649 got " + s_neg)
+    ecp_must(!ecp_members_cached(db, st, "k_tie") && !ecp_members_cached(db, st, "k_sort") && !ecp_members_cached(db, st, "k_neg64"), order + ": mixed 64-bit keys stay uncached")
+    db.close()
+    s.dispose()
+  }
+}
+
+test "elsewhere P1: non-integer orphan members 1.5 and '1x' never poison thread 1 across cold, warm, and detail paths" {
+  let st = "ws/a"
+  for mode in ["cold", "warm", "detail"] {
+    let (s, db) = ecp_open("ecp-p1-nonint-" + mode)
+    ecp_thread(db, st, 1, "slack")
+    ecp_thread(db, st, 100, "chat")
+    ecp_session(db, st, "kwarm", "{\"threadIds\":[]}")
+    ecp_member(db, st, "kwarm", 100)
+    ecp_session(db, st, "k_real", "{\"threadIds\":[]}")
+    ecp_session(db, st, "k_text", "{\"threadIds\":[]}")
+    ecp_session(db, st, "k_real_tid1", "{\"threadIds\":[1]}")
+    ecp_session(db, st, "k_one", "{\"threadIds\":[]}")
+    let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_real', 1.5)"))
+    // Bare '1' coerces to INTEGER 1 under thread_member's INTEGER affinity; '1x' stays TEXT.
+    let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_text', '1x')"))
+    let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_real_tid1', 1.5)"))
+    ecp_member(db, st, "k_one", 1)
+    let ty_r = sql::col_text(ecp_ok(db.all("SELECT typeof(thread) FROM thread_member WHERE station = 'ws/a' AND session = 'k_real'"))[0], 0)
+    let ty_t = sql::col_text(ecp_ok(db.all("SELECT typeof(thread) FROM thread_member WHERE station = 'ws/a' AND session = 'k_text'"))[0], 0)
+    ecp_must(ty_r == "real" && ty_t == "text", mode + ": expected real/text storage, got " + ty_r + "/" + ty_t)
+    if mode == "warm" {
+      let _ = ecp_probe(s, db, st, "kwarm")
+    } else if mode == "detail" {
+      let got = store::session_detail_threads_many(db, st, [("k_real", []), ("k_text", [])])
+      ecp_must(got.get("k_real").unwrap_or([]).length() == 0, "detail must not leak thread 1 into k_real")
+      ecp_must(got.get("k_text").unwrap_or([]).length() == 0, "detail must not leak thread 1 into k_text")
+      ecp_must(!ecp_members_cached(db, st, "k_real"), "detail must not cache k_real")
+      ecp_must(!ecp_members_cached(db, st, "k_text"), "detail must not cache k_text")
+    }
+    // Probe non-integer orphan sessions first and verify thread 1 is never poisoned as None.
+    let (pr, _, _, _) = ecp_probe(s, db, st, "k_real")
+    let (pt, _, _, _) = ecp_probe(s, db, st, "k_text")
+    ecp_must(!pr.heard && !pt.heard, mode + ": orphan 1.5 and '1x' return heard=false")
+    ecp_must(!ecp_thread_cached_none(db, st, 1), mode + ": thread 1 must not be negative-cached by 1.5 or '1x'")
+    ecp_must(!ecp_members_cached(db, st, "k_real") && !ecp_members_cached(db, st, "k_text"), mode + ": non-integer keys stay uncached")
+    let (p_one, _, _, _) = ecp_probe(s, db, st, "k_one")
+    ecp_must(p_one.heard, mode + ": real thread 1 still returns heard=true")
+    let (p_rt1, _, _, _) = ecp_probe(s, db, st, "k_real_tid1")
+    ecp_must(p_rt1.heard, mode + ": orphan 1.5 with threadIds:[1] still returns heard=true")
+    // Also verify same-batch probe of k_real, k_text, k_one stays exact.
+    let batch = store::elsewhere_probes_many(db, st, ["k_real", "k_text", "k_one"], true, ecp_is_chat)
+    ecp_must(!batch.get("k_real").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, mode + ": batch k_real false")
+    ecp_must(!batch.get("k_text").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, mode + ": batch k_text false")
+    ecp_must(batch.get("k_one").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, mode + ": batch k_one true")
+    db.close()
+    s.dispose()
+  }
+  // Mixed orphan 1.5 + exact 2 with real thread 1 (surface='chat') on same station:
+  // both probe-then-detail and cold direct detail must return strictly {2} (never 1).
+  for order in ["probe_first", "cold_detail"] {
+    let (sm, dbm) = ecp_open("ecp-p1-mix-orphan-" + order)
+    ecp_thread(dbm, st, 1, "chat")
+    ecp_thread(dbm, st, 2, "chat")
+    ecp_session(dbm, st, "k_mix", "{\"threadIds\":[]}")
+    ecp_member(dbm, st, "k_mix", 2)
+    let _ = ecp_ok(dbm.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_mix', 1.5)"))
+    if order == "probe_first" {
+      let (pm, _, _, _) = ecp_probe(sm, dbm, st, "k_mix")
+      ecp_must(!pm.heard, "mix orphan probe heard=false")
+    }
+    let got_m = store::session_detail_threads_many(dbm, st, [("k_mix", [])])
+    let sig_m = ecp_thread_ids_raw_sig(got_m.get("k_mix").unwrap_or([]))
+    ecp_must(sig_m == "2", order + ": orphan 1.5 + exact 2 must return strictly 2, got " + sig_m)
+    ecp_must(!ecp_members_cached(dbm, st, "k_mix"), order + ": mixed orphan key stays uncached")
+    dbm.close()
+    sm.dispose()
+  }
+  // Fresh cold same-batch probe combining 1.5, '1x', and real member 1.
+  let (sc, dbc) = ecp_open("ecp-p1-nonint-cold-batch")
+  ecp_thread(dbc, st, 1, "slack")
+  ecp_session(dbc, st, "k_real", "{\"threadIds\":[]}")
+  ecp_session(dbc, st, "k_text", "{\"threadIds\":[]}")
+  ecp_session(dbc, st, "k_one", "{\"threadIds\":[]}")
+  let _ = ecp_ok(dbc.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_real', 1.5)"))
+  let _ = ecp_ok(dbc.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_text', '1x')"))
+  ecp_member(dbc, st, "k_one", 1)
+  let cb = store::elsewhere_probes_many(dbc, st, ["k_real", "k_text", "k_one"], true, ecp_is_chat)
+  ecp_must(!cb.get("k_real").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "cold batch k_real false")
+  ecp_must(!cb.get("k_text").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "cold batch k_text false")
+  ecp_must(cb.get("k_one").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "cold batch k_one true")
+  ecp_must(!ecp_thread_cached_none(dbc, st, 1), "cold batch must not negative-cache thread 1")
+  ecp_must(!ecp_members_cached(dbc, st, "k_real") && !ecp_members_cached(dbc, st, "k_text") && ecp_members_cached(dbc, st, "k_one"), "cold batch caches only exact key k_one")
+  dbc.close()
+  sc.dispose()
+}
+
+test "elsewhere P1: warm fallback transient SQL error preserves exact member check without poisoning cache" {
+  let st = "ws/a"
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  s.seed_empty_account("ecp-p1-fb-err")
+  let fail_once : Array[Bool] = [false]
+  let fired : Array[Bool] = [false]
+  let proxy_sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit { },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_once[0] && op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q.contains("CROSS JOIN thread AS t ON t.station = tm.station") => {
+            fail_once[0] = false
+            fired[0] = true
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected fallback failure" })
+          }
+          _ => ()
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = ecp_ok(store::open_account_db(proxy_sh, "ecp-p1-fb-err")).db
+  ecp_thread(db, st, 100, "chat")
+  ecp_thread(db, st, 2, "slack")
+  let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 9007199254740993, 1, NULL, 1, 1, 'chat', '{\"id\":9007199254740993,\"surface\":\"chat\"}')"))
+  ecp_session(db, st, "kwarm", "{\"threadIds\":[]}")
+  ecp_member(db, st, "kwarm", 100)
+  ecp_session(db, st, "k_fb", "{\"threadIds\":[]}")
+  ecp_member(db, st, "k_fb", 2)
+  let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_fb', 9007199254740993)"))
+  // Warm CACHE_ELSEWHERE_THREAD via kwarm so k_fb takes the warm-path covering scan + fallback CROSS JOIN.
+  let (pw, _, _, _) = ecp_probe(s, db, st, "kwarm")
+  ecp_must(!pw.heard, "kwarm primes CACHE_ELSEWHERE_THREAD")
+  fail_once[0] = true
+  let (p_err, _, m_err, t_err) = ecp_probe(s, db, st, "k_fb")
+  ecp_must(fired[0], "expected fallback CROSS JOIN failure to be injected once")
+  ecp_must(p_err.heard && m_err == 1 && t_err == 1, "fallback failure preserves exact member 2 check and returns heard=true, got heard=" + p_err.heard.to_string() + " m=" + m_err.to_string() + " t=" + t_err.to_string())
+  ecp_must(!ecp_members_cached(db, st, "k_fb"), "k_fb must not be cached after fallback failure")
+  // Subsequent call recovers cleanly with fallback succeeding (covering scan + fallback CROSS JOIN = 2)
+  // and still reports exact results for both predicates.
+  let (p_ok, _, m_ok, t_ok) = ecp_probe(s, db, st, "k_fb")
+  ecp_must(p_ok.heard && m_ok == 2 && t_ok == 0, "retry after fallback failure runs covering scan + fallback CROSS JOIN, got heard=" + p_ok.heard.to_string() + " m=" + m_ok.to_string() + " t=" + t_ok.to_string())
+  ecp_must(!ecp_members_cached(db, st, "k_fb"), "k_fb remains uncached after normal fallback")
+  let p_both = store::elsewhere_probes_many(db, st, ["k_fb"], true, fn(v : String) -> Bool { v == "chat" || v == "slack" })
+  ecp_must(!p_both.get("k_fb").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "own=chat|slack returns heard=false without cache poisoning")
+  db.close()
+  s.dispose()
+}
+
+test "elsewhere P1: 32-bit integer boundary ids -2147483648 and 2147483647 cache cleanly with 0 SQL warm" {
+  let (s, db) = ecp_open("ecp-p1-i32-bounds")
+  let st = "ws/a"
+  let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', -2147483648, 1, NULL, 1, 1, 'slack', '{\"id\":-2147483648,\"surface\":\"slack\"}')"))
+  let _ = ecp_ok(db.run("INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES ('ws/a', 2147483647, 1, NULL, 2, 2, 'slack', '{\"id\":2147483647,\"surface\":\"slack\"}')"))
+  ecp_session(db, st, "k_bounds", "{\"threadIds\":[]}")
+  let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_bounds', -2147483648)"))
+  let _ = ecp_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', 'k_bounds', 2147483647)"))
+  let (p0, _, m0, t0) = ecp_probe(s, db, st, "k_bounds")
+  ecp_must(p0.heard && m0 == 1 && t0 == 0, "boundary i32 cold read loads via 1 LEFT JOIN")
+  ecp_must(ecp_members_cached(db, st, "k_bounds"), "boundary i32 member list cached")
+  let (p1, total1, m1, t1) = ecp_probe(s, db, st, "k_bounds")
+  ecp_must(p1.heard && total1 == 0 && m1 == 0 && t1 == 0, "boundary i32 warm probe hits 0 SQL")
+  let (th_list, _, mt) = ecp_detail_threads(s, db, st, "k_bounds", [])
+  ecp_must(mt == 0 && th_list.length() == 2, "boundary i32 detail_threads_batch reuses cache with 0 member SQL")
+  db.close()
+  s.dispose()
+}

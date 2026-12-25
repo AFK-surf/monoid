@@ -38,7 +38,8 @@ fn fs_hit_paths(group : Option[base_codec::Json]) -> Array[String] {
   out
 }
 
-test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helper grants, BFS enough_named early-stop, and cache/typist debounce" {
+test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helper grants, BFS enough_named early-stop, and cache/typist debounce" (w : World) {
+  station_sys::set_world(w)
   // 1. spotlightQuery parity (station/test/search.test.ts:289-294).
   debug_assert(spotlight_query(["a\"b"], content=true) == Some("(kMDItemFSName == \"*a\\\"b*\"cd || kMDItemTextContent == \"a\\\"b*\"cdw)"), "escaped quote")
   debug_assert(spotlight_query(["abc"], content=false) == Some("kMDItemFSName == \"*abc*\"cd"), "name-only")
@@ -65,16 +66,16 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
     [plan, old, own, mail]
   }
   let writer = FileSearchAsker::{ workspace: "W1", home: true, scopes: ["write"], typist: None, again: false }
-  let g1 = file_search_query(state, home, [home + "/.stillfail"], [home + "/work"], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb))
+  let (g1, _) = file_search_query(state, home, [home + "/.stillfail"], [home + "/work"], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb))
   let p1 = fs_hit_paths(g1)
   debug_assert(p1.length() == 2 && p1.contains(plan) && p1.contains(old), "writer excludes .stillfail and Library/Mail when personal=false")
   debug_assert(asked_within.length() == 3 && asked_within[0][0] == home && asked_within[2][0] == "/Applications", "writer asks home names, home content, and Apps")
   // personal=true includes Library/Mail.
-  let g2 = file_search_query(state, home, [home + "/.stillfail"], [home + "/work"], true, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb))
+  let (g2, _) = file_search_query(state, home, [home + "/.stillfail"], [home + "/work"], true, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb))
   debug_assert(fs_hit_paths(g2).contains(mail), "personal=true includes Library/Mail")
   // read-only member restricted to pinned root with root/rel; other ws with no pinned -> None.
   let reader = FileSearchAsker::{ workspace: "W1", home: true, scopes: [], typist: None, again: false }
-  let g3 = file_search_query(state, home, [home + "/.stillfail"], [home + "/work"], false, ["plan"], reader, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb))
+  let (g3, _) = file_search_query(state, home, [home + "/.stillfail"], [home + "/work"], false, ["plan"], reader, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb))
   debug_assert(fs_hit_paths(g3).length() == 1 && fs_hit_paths(g3)[0] == plan, "reader only sees pinned root")
   match g3 {
     Some(g) => match base_codec::json_get(g, "hits") {
@@ -88,27 +89,27 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
     None => panic("expected reader group")
   }
   let other_ws = FileSearchAsker::{ workspace: "W2", home: false, scopes: [], typist: None, again: false }
-  debug_assert(file_search_query(state, home, [], [], false, ["plan"], other_ws, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb)).is_none(), "other ws with no pinned -> None")
+  debug_assert(file_search_query(state, home, [], [], false, ["plan"], other_ws, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot_cb)).0.is_none(), "other ws with no pinned -> None")
 
   // Helper grants for Documents/Desktop/Downloads (lines 362-392).
   let helper_asked : Array[String] = []
   let helper = FileSearchHelper::{
-    granted: fn(tops : Array[String]) -> Array[String] {
+    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(top : String, _q : String, _most : Int, _prot : Array[String]) -> Array[String] {
+    search: fn(top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       helper_asked.push(top)
       if top.ends_with("Documents") { [doc] } else { [desk] }
     },
   }
   let state_h = FileSearchState::new()
   let empty_spot = fn(_q : String, _w : Array[String], _m : Int, _t : host_runtime::CancelToken) -> Array[String] { [] }
-  let gh = file_search_query(state_h, home, [], [home + "/Documents"], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(empty_spot), helper=Some(helper))
+  let (gh, _) = file_search_query(state_h, home, [], [home + "/Documents"], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(empty_spot), helper=Some(helper))
   debug_assert(fs_hit_paths(gh).length() == 1 && fs_hit_paths(gh)[0] == doc, "helper returns granted Documents hit")
   debug_assert(helper_asked.length() == 1 && helper_asked[0] == home + "/Documents", "helper only queried granted top")
-  let ghr = file_search_query(state_h, home, [], [home + "/Documents"], false, ["plan"], reader, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(empty_spot), helper=Some(helper))
+  let (ghr, _) = file_search_query(state_h, home, [], [home + "/Documents"], false, ["plan"], reader, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(empty_spot), helper=Some(helper))
   debug_assert(fs_hit_paths(ghr).length() == 1 && fs_hit_paths(ghr)[0] == doc, "read-only member uses helper for pinned Documents")
   let _ = remove_tree_under_root(station_sys::tmpdir(), home)
 
@@ -120,10 +121,10 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   let _ = fs_mkfile(top + "/node_modules/x/plan.md", "no")
   let _ = fs_mkfile(top + "/data/plan", "secret")
   let state_w = FileSearchState::new()
-  let gw = file_search_query(state_w, top, [top + "/data"], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L })
+  let (gw, _) = file_search_query(state_w, top, [top + "/data"], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L })
   let pw = fs_hit_paths(gw)
   debug_assert(pw.length() == 2 && pw[0] == p_md && pw[1] == p_txt, "walk ranks name match before content match")
-  let gw2 = file_search_query(state_w, top, [top + "/data"], [], false, ["ship", "search"], writer, 10, stop, fn() -> Int64 { 1000L })
+  let (gw2, _) = file_search_query(state_w, top, [top + "/data"], [], false, ["ship", "search"], writer, 10, stop, fn() -> Int64 { 1000L })
   debug_assert(fs_hit_paths(gw2).length() == 1 && fs_hit_paths(gw2)[0] == p_md, "multi-word content match")
   let late = walk_files([top], ["plan"], [], 10, -1L, fn() -> Int64 { 0L }, stop)
   debug_assert(late.paths.length() == 0 && late.left, "out-of-time walk returns left=true")
@@ -156,7 +157,7 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   debug_assert(station_sys::mkdir_p(lib_home + "/docs"), "mkdir docs")
   let lib_note = fs_mkfile(lib_home + "/library-notes.txt", "x")
   let _ = fs_mkfile(lib_home + "/docs/other.txt", "x")
-  let gl = file_search_query(FileSearchState::new(), lib_home, [], [], false, ["library"], writer, 1, stop, fn() -> Int64 { 0L })
+  let (gl, _) = file_search_query(FileSearchState::new(), lib_home, [], [], false, ["library"], writer, 1, stop, fn() -> Int64 { 0L })
   debug_assert(fs_hit_paths(gl).length() == 1 && fs_hit_paths(gl)[0] == lib_note, "Library excluded from hits")
   debug_assert(match gl { Some(g) => base_codec::json_get(g, "more") is Some(Bool(false)); None => false }, "Library does not count toward more=true")
   let _ = remove_tree_under_root(station_sys::tmpdir(), lib_home)
@@ -223,7 +224,7 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   // 5a. Before agentHome protects vaultbox, search_files_group_with finds secret_file and populates cache.
   let cfg_open = Some("{\"search\":{\"personal\":false}}")
   let r_before = match search_files_group_with(pdata, Some(phome), cfg_open, viewer_w, ["plan"], 10, stop, 10000L, state=pstate, now=fn() -> Int64 { 1000L }) {
-    Ok(g) => g
+    Ok((g, _)) => g
     Err(e) => panic(e)
   }
   debug_assert(fs_hit_paths(r_before).contains(secret_file), "before agentHome change, vaultbox/plan.md is found")
@@ -231,7 +232,7 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   // 5b. Within 5s (t=2000L), config.json sets agentHome to vaultbox -> MUST NOT return cached secret_file!
   let cfg_prot = Some("{\"agentHome\":\"" + phome + "/vaultbox\",\"search\":{\"personal\":false}}")
   let r_after = match search_files_group_with(pdata, Some(phome), cfg_prot, viewer_w, ["plan"], 10, stop, 10000L, state=pstate, now=fn() -> Int64 { 2000L }) {
-    Ok(g) => g
+    Ok((g, _)) => g
     Err(e) => panic(e)
   }
   debug_assert(!fs_hit_paths(r_after).contains(secret_file), "protect change invalidates cache within 5s: secret_file must not leak")
@@ -241,12 +242,12 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   let cfg_pers_off = Some("{\"drive\":{\"roots\":[\"" + phome + "/Library/Mail\"]},\"search\":{\"personal\":false}}")
   let cfg_pers_on = Some("{\"drive\":{\"roots\":[\"" + phome + "/Library/Mail\"]},\"search\":{\"personal\":true}}")
   let r_poff = match search_files_group_with(pdata, Some(phome), cfg_pers_off, viewer_ro, ["plan"], 10, stop, 10000L, state=pstate, now=fn() -> Int64 { 2000L }) {
-    Ok(g) => g
+    Ok((g, _)) => g
     Err(e) => panic(e)
   }
   debug_assert(!fs_hit_paths(r_poff).contains(mail_file), "search.personal=false hides Library/Mail even when pinned")
   let r_pon = match search_files_group_with(pdata, Some(phome), cfg_pers_on, viewer_ro, ["plan"], 10, stop, 10000L, state=pstate, now=fn() -> Int64 { 2000L }) {
-    Ok(g) => g
+    Ok((g, _)) => g
     Err(e) => panic(e)
   }
   debug_assert(fs_hit_paths(r_pon).contains(mail_file), "search.personal=true exposes Library/Mail through search_files_group_with")
@@ -264,7 +265,7 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   let _ = fs_mkfile(sym_real + "/data/plan.md", "secret")
   debug_assert(station_sys::symlink(sym_real, sym_link), "symlink root")
   let sym_state = FileSearchState::new()
-  let sym_g = file_search_query(sym_state, sym_link, [sym_real + "/data"], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L })
+  let (sym_g, _) = file_search_query(sym_state, sym_link, [sym_real + "/data"], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L })
   let sym_paths = fs_hit_paths(sym_g)
   debug_assert(
     sym_paths.length() == 2 && sym_paths[0] == sym_link + "/docs/plan.md" && sym_paths[1] == sym_link + "/docs/notes.txt",
@@ -273,7 +274,8 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   let _ = remove_tree_under_root(station_sys::tmpdir(), sym_base)
 }
 
-test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query" {
+test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query" (w : World) {
+  station_sys::set_world(w)
   let home = fs_tmp("at-once")
   let plan = fs_mkfile(home + "/plan.md", "plan content")
   let state = FileSearchState::new()
@@ -284,10 +286,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   let (id_b, tok_b) = state.begin_typing(None, "bravo")
   debug_assert(state.try_acquire_or_enqueue(id_a, stop, tok_a).is_none(), "slot 1 acquired immediately")
   debug_assert(state.try_acquire_or_enqueue(id_b, stop, tok_b).is_none(), "slot 2 acquired immediately")
-  let s1 = state.slots.lock()
-  let run1 = s1.running
-  let q1 = s1.queue.length()
-  state.slots.unlock()
+  let (run1, q1) = state.slots.with_lock(fn(s1) {
+    let run1 = s1.running
+    let q1 = s1.queue.length()
+    (run1, q1)
+  })
   debug_assert(run1 == FILE_SEARCH_AT_ONCE && q1 == 0, "AT_ONCE=2 slots occupied")
 
   // 2) 3rd search (typist 'pla') must queue instead of exceeding AT_ONCE=2.
@@ -296,10 +299,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
     Some(w) => w
     None => panic("3rd search must wait behind AT_ONCE=2")
   }
-  let s2 = state.slots.lock()
-  let run2 = s2.running
-  let q2 = s2.queue.length()
-  state.slots.unlock()
+  let (run2, q2) = state.slots.with_lock(fn(s2) {
+    let run2 = s2.running
+    let q2 = s2.queue.length()
+    (run2, q2)
+  })
   debug_assert(run2 == 2 && q2 == 1, "peak concurrency stays capped at 2 with 1 waiter queued")
 
   // 3) Same typist types on ('plan'): queued 'pla' is evicted immediately with false without running,
@@ -317,10 +321,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   state.release_slot()
   state.end_typing(id_a)
   debug_assert(wake_plan.wake.recv() == Some(true), "releasing slot wakes next live queued waiter with true")
-  let s3 = state.slots.lock()
-  let run3 = s3.running
-  let q3 = s3.queue.length()
-  state.slots.unlock()
+  let (run3, q3) = state.slots.with_lock(fn(s3) {
+    let run3 = s3.running
+    let q3 = s3.queue.length()
+    (run3, q3)
+  })
   debug_assert(run3 == 2 && q3 == 0, "slot transferred cleanly to queued waiter")
 
   // 5) Release remaining slots and verify file_search_query acquires/releases cleanly on both success & cancel.
@@ -331,7 +336,7 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   state.end_typing(id_pla)
 
   let typist = FileSearchAsker::{ workspace: "W1", home: true, scopes: ["write"], typist: Some("d1"), again: false }
-  let res_ok = file_search_query(state, home, [], [], false, ["plan"], typist, 10, stop, fn() -> Int64 { 100L }, spotlight=Some(fn(_q, _w, _m, _t) { [plan] }))
+  let (res_ok, _) = file_search_query(state, home, [], [], false, ["plan"], typist, 10, stop, fn() -> Int64 { 100L }, spotlight=Some(fn(_q, _w, _m, _t) { [plan] }))
   debug_assert(res_ok.is_some(), "file_search_query succeeds through AT_ONCE slot")
   // P1-7: Verify real file size (12 bytes for "plan content"), never hardcoded 0.
   match res_ok {
@@ -346,7 +351,7 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   }
   let cancelled_stop = host_runtime::CancelToken::new()
   host_runtime::cancel(cancelled_stop)
-  let res_cancel = file_search_query(state, home, [], [], false, ["other"], typist, 10, cancelled_stop, fn() -> Int64 { 100L }, spotlight=Some(fn(_q, _w, _m, _t) { [plan] }))
+  let (res_cancel, _) = file_search_query(state, home, [], [], false, ["other"], typist, 10, cancelled_stop, fn() -> Int64 { 100L }, spotlight=Some(fn(_q, _w, _m, _t) { [plan] }))
   debug_assert(res_cancel.is_none(), "cancelled file_search_query returns None without leaking slot")
 
   // 6) P1-6 handoff-point cancel race: release_slot transfers ownership (state=1) to queued w3;
@@ -389,10 +394,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   state.end_typing(dev_b1)
   state.end_typing(dev_a2)
 
-  let s_end = state.slots.lock()
-  let end_running = s_end.running
-  let end_queued = s_end.queue.length()
-  state.slots.unlock()
+  let (end_running, end_queued) = state.slots.with_lock(fn(s_end) {
+    let end_running = s_end.running
+    let end_queued = s_end.queue.length()
+    (end_running, end_queued)
+  })
   debug_assert(end_running == 0 && end_queued == 0, "all AT_ONCE slots and queue drained cleanly")
   let _ = remove_tree_under_root(station_sys::tmpdir(), home)
 }

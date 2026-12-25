@@ -161,7 +161,7 @@ fn ClientCore::said_mine_step(self : ClientCore, id : Int64, st : String, th : I
   if !self.entry_current(st, walk) || self.account_epoch != epoch || !self.can_read_station(st) || self.auth.workspace_auth_gen(ws) != gen {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let last = self.entry_last(st, th, walk)
@@ -242,7 +242,7 @@ fn ClientCore::said_bring_page(self : ClientCore, id : Int64, st : String, th : 
   let refused = fn() -> Option[protocol::CoreEvent] {
     if !self.entry_current(st, walk) || self.account_epoch != epoch || !self.can_read_station(st) || self.auth.workspace_auth_gen(ws) != gen {
       Some(protocol::CoreEvent::Err(id, self.gate_err()))
-    } else if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+    } else if self.station_confirm_pending(st) {
       Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
     } else { None }
   }

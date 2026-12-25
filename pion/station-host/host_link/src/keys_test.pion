@@ -1,0 +1,226 @@
+/// A key of the room the agent cannot use hides what was written under it and nothing else; a server that fails to give
+/// one is asked again. The room and its server are room_test.pion's.
+
+import "host_runtime"
+import "json"
+import "link_agent"
+import "link_core"
+
+let MAYA_NEXT : String = "66666666-6666-4666-8666-666666666663"
+
+fn box_path(epoch : Int64) -> String { "/api/v1/channels/" + ROOM_ID + "/epochs/" + epoch.to_string() + "/box" }
+
+/// A box whose bytes are no key's.
+fn false_box() -> json::Json {
+  json::Json::obj([("suite_id", json::Json::int(1L)), ("enc_b64", jb(seed("enc"))), ("ct_b64", jb(Bytes::new(48)))])
+}
+
+test "a key that does not open, or was never given, hides its own messages and the agent reads and writes on" (w : World) {
+  for given in [true, false] {
+    let data = a_dir(w)
+    let (room, token, served) = both_in()
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        st.enters(token)
+        served.says(room, room.lin, "Before")
+        room.rotate(room.lin)
+        let hidden = room.state.current_epoch
+        served.says(room, room.lin, "Hidden one")
+        served.says(room, room.lin, "Hidden two")
+        room.rotate(room.lin)
+        served.says(room, room.lin, "After")
+        served.shows(room, MAYA_LINK)
+        if given { served.answers_at(box_path(hidden), false_box()) } else { served.keeps_back(hidden) }
+        served.dirty(w)
+        let _ = st.hears("wake ")
+        let read = st.reads(2L)
+        debug_assert(read.contains("Before") && read.contains("After") && read.contains("\"unreadable\":2") && !read.contains("Hidden"), read)
+        // Known to be of no use, it is not asked for again.
+        let boxes = held(served.boxes)
+        served.says(room, room.lin, "Later")
+        served.dirty(w)
+        let _ = st.hears("wake ")
+        let more = st.reads(4L)
+        debug_assert(more.contains("Later") && !more.contains("unreadable"), more)
+        debug_assert(held(served.boxes) == boxes && st.stops() == 0, "asked for once: " + held(served.boxes))
+      })
+      // Nor after a restart.
+      let boxes = held(served.boxes)
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        let _ = st.hears("stands connected")
+        served.says(room, room.lin, "Still here")
+        served.dirty(w)
+        let _ = st.hears("wake ")
+        let read = st.reads(5L)
+        debug_assert(read.contains("Still here") && !read.contains("unreadable") && held(served.boxes) == boxes, read)
+        debug_assert(st.sends(6L, "Mine") == "tool 6 " + answer_words("en", Answer::Sent), st.heard.join(" | "))
+      })
+    })
+  }
+}
+
+/// The room's people take in the last message, one an agent wrote: the next names it.
+fn Served::follows(self : Served, room : World1) -> Unit {
+  let rows = match json::parse("{\"rows\":" + held(self.rows) + "}") { Ok(j) => j.get_array("rows").unwrap_or([]); Err(_) => panic("rows") }
+  let row = rows[rows.length() - 1]
+  let bytes = fn(key : String) -> Bytes { match link_core::b64url_decode(row.get_str(key).unwrap_or("")) { Ok(b) => b; Err(m) => panic(m) } }
+  let (seq, epoch) = (row.get_i64("seq").unwrap_or(0L), row.get_i64("epoch_id").unwrap_or(0L))
+  let raw = must(link_core::open_envelope_bytes(epoch_secret(epoch), link_core::EnvelopeRecord::{
+    channel_id: ROOM_ID, seq, epoch_id: epoch, sender_tag: bytes("sender_tag"), client_msg_id: row.get_str("client_msg_id").unwrap_or(""),
+    nonce: bytes("nonce_b64"), ct: bytes("ct_b64"),
+  }))
+  room.tail = link_agent::Cursor::{ seq, hash: must(link_core::envelope_inner_hash(must(link_core::envelope_inner_from_cbor_bytes(raw)))) }
+}
+
+/// The room as it is once the agent has no use of its newest key: the box is false, or none was given.
+fn spoils(served : Served, room : World1, given : Bool) -> Unit {
+  room.rotate(room.lin)
+  served.says(room, room.lin, "Hidden")
+  served.shows(room, MAYA_LINK)
+  let now = room.state.current_epoch
+  if given { served.answers_at(box_path(now), false_box()) } else { served.keeps_back(now) }
+}
+
+test "without the room's current key the agent is told that nothing can be sent, and woken once it can" (w : World) {
+  for given in [true, false] {
+    let data = a_dir(w)
+    let (room, token, served) = both_in()
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        st.enters(token)
+        spoils(served, room, given)
+        let sent = served.count()
+        // Neither sent nor kept to be sent: said so, with what to do.
+        let no = "refused 2 " + answer_words("en", Answer::NoKey)
+        debug_assert(st.sends(2L, "Hello") == no && no.contains("Not sent") && no.contains("does not go out by itself") && no.contains("Tell your person"), st.heard.join(" | "))
+        debug_assert(match saved_of(data, SESSION) { Some(s) => s.draft.is_none() && s.turned_away; None => false }, "not kept")
+        let boxes = held(served.boxes)
+        debug_assert(st.sends(3L, "Hello") == "refused 3 " + answer_words("en", Answer::NoKey), st.heard.join(" | "))
+        let _ = st.reads(4L)
+        let wakes = st.wakes()
+        served.dirty(w)
+        let _ = st.reads(5L)
+        let there = served.count()
+        debug_assert(held(served.boxes) == boxes && there == sent && st.wakes() == wakes, "neither asked for, sent nor woken for again: " + st.heard.join(" | "))
+        // The next key opens, but the last message still does not: that is another thing to wait for.
+        room.rotate(room.lin)
+        served.shows(room, MAYA_LINK)
+        served.dirty(w)
+        debug_assert(st.sends(6L, "Hello") == "refused 6 " + answer_words("en", Answer::NoLast), st.heard.join(" | "))
+        let _ = st.reads(7L)
+        debug_assert(st.wakes() == wakes, "not woken before it can speak: " + st.heard.join(" | "))
+        served.says(room, room.lin, "Readable")
+        served.dirty(w)
+        let _ = st.hears("wake ")
+        let read = st.reads(8L)
+        debug_assert(read.contains("Readable") && !read.contains("Hidden") && st.stops() == 0, read)
+        let before = served.count()
+        debug_assert(before == sent + 1, "what was told as not sent never went: " + st.heard.join(" | "))
+        debug_assert(st.sends(9L, "Hello again") == "tool 9 " + answer_words("en", Answer::Sent), st.heard.join(" | "))
+      })
+    })
+  }
+}
+
+test "a message kept before the key was lost still goes out, once, and the one after it is told as not sent" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.fails_with("503")
+      debug_assert(st.sends(2L, "First") == "tool 2 " + answer_words("en", Answer::Unsettled), st.heard.join(" | "))
+      spoils(served, room, true)
+      served.fails_with("")
+      debug_assert(st.sends(3L, "Second") == "refused 3 " + answer_words("en", Answer::NoKey), st.heard.join(" | "))
+      let _ = st.reads(4L)
+      room.rotate(room.lin)
+      served.says(room, room.lin, "Readable")
+      served.shows(room, MAYA_LINK)
+      served.dirty(w)
+      let _ = st.hears("wake ")
+      let _ = st.reads(5L)
+      let rows = held(served.rows)
+      debug_assert(served.count() == 3 && rows.contains(match saved_of(data, SESSION) { Some(s) => if s.draft.is_none() && s.sender_seq == 1L { "client_msg_id" } else { "still kept" }; None => "gone" }), rows)
+    })
+  })
+}
+
+test "a new agent put in the place of one without the key speaks" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      spoils(served, room, true)
+      debug_assert(st.sends(2L, "Hello") == "refused 2 " + answer_words("en", Answer::NoKey), st.heard.join(" | "))
+      room.kick(room.maya, MAYA_LINK)
+      served.shows(room, MAYA_LINK)
+      served.dirty(w)
+      let _ = st.hears("out ")
+    })
+    let next = "chat:bbbbbbbbbbbb"
+    let again = room.token(MAYA_NEXT)
+    room.admit(room.maya, MAYA_NEXT)
+    served.shows(room, MAYA_NEXT)
+    debug_assert(made(clock_now_ms(w), MAYA_NEXT, false, true, "Fields", session=next).keep(data), "kept")
+    let _ = a_life(w, data, server, session=next, fn(st : Station) -> Unit {
+      st.enters(again)
+      let there = served.count()
+      debug_assert(st.sends(2L, "I am the new one") == "tool 2 " + answer_words("en", Answer::Sent), st.heard.join(" | "))
+      let now = served.count()
+      debug_assert(now == there + 1, "in the room")
+      // And hears what is said after it.
+      served.follows(room)
+      served.says(room, room.lin, "Welcome")
+      served.dirty(w)
+      let _ = st.hears("wake ")
+      let read = st.reads(3L)
+      debug_assert(read.contains("Welcome") && !read.contains("unreadable") && !read.contains("Hidden"), read)
+    })
+  })
+}
+
+test "a server that fails to give a key is asked again, and nothing is passed over meanwhile" (w : World) {
+  for failure in ["503", "404"] {
+    let data = a_dir(w)
+    let (room, token, served) = both_in()
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        st.enters(token)
+        room.rotate(room.lin)
+        served.says(room, room.lin, "Under the first")
+        room.rotate(room.lin)
+        served.says(room, room.lin, "Under the second")
+        served.shows(room, MAYA_LINK)
+        // (a page of someone's between here and there says 404 as well, without the server's word for it)
+        served.boxes_fail.update(fn(_ : String) -> String { failure })
+        debug_assert(st.sends(2L, "Mine").contains(answer_words("en", Answer::Unsettled)), "not known to be sent")
+        let read = st.reads(3L)
+        debug_assert(read.contains("\"messages\":[]") && !read.contains("unreadable"), failure + ": " + read)
+        served.boxes_fail.update(fn(_ : String) -> String { "" })
+        served.dirty(w)
+        debug_assert(st.sends(4L, "Mine").starts_with("tool 4 " + answer_words("en", Answer::SentNew)), st.heard.join(" | "))
+        let all = st.reads(5L)
+        debug_assert(all.contains("Under the first") && all.contains("Under the second") && !all.contains("unreadable"), failure + ": " + all)
+      })
+    })
+  }
+}
+
+test "which room it was in is kept once its invite is not, and none is said before it entered one" {
+  let s = made(5L, MAYA_LINK, false, false, "Fields")
+  s.token = new_room().token(MAYA_LINK)
+  let read = fn(s : Saved) -> Saved { match Saved::from_json(s.to_json()) { Some(s) => s; None => panic("read") } }
+  debug_assert(read(s).channel() == "" && read(s.leave("expired", 6L)).channel() == "", "an invite not used is no room")
+  s.entered = true
+  let out = read(read(s).leave("removed", 6L))
+  debug_assert(read(s).channel() == ROOM_ID && out.channel() == ROOM_ID && out.token == "", "the room: " + out.channel())
+  // (one that was out before its room was kept says none)
+  match Saved::from_json(out.to_json().replace(ROOM_ID, "")) { Some(old) => debug_assert(old.channel() == "" && old.out == "removed", "none"); None => panic("read") }
+}

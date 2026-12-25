@@ -4,7 +4,14 @@
 
 let UPDATE_HOLDS : AtomicInt = AtomicInt::new(0)
 let UPDATE_HOLD_NEXT_ID : AtomicInt = AtomicInt::new(1)
-let UPDATE_HOLD_LISTENERS : Mutex[Array[(Int, () -> Unit)]] = Mutex::new([])
+// A listener is a wake it is rung on (a handle, shared by design), never a closure: the hold's releaser may be on any
+// thread.
+struct HoldListener {
+  id : Int
+  wake : WakeBell
+}
+
+let UPDATE_HOLD_LISTENERS : Mutex[Array[HoldListener]] = Mutex::new([])
 
 pub struct UpdateHold {
   released : AtomicInt
@@ -20,14 +27,14 @@ pub fn UpdateHold::acquire() -> UpdateHold {
 pub fn UpdateHold::release(self : UpdateHold) -> Unit {
   if self.released.fetch_add(1) != 0 { return }
   if UPDATE_HOLDS.fetch_add(-1) == 1 {
-    let locked = UPDATE_HOLD_LISTENERS.lock()
-    let cbs : Array[() -> Unit] = []
-    for pair in locked {
-      cbs.push(pair.1)
-    }
-    UPDATE_HOLD_LISTENERS.unlock()
-    for cb in cbs {
-      cb()
+    let wakes : Array[WakeBell] = []
+    UPDATE_HOLD_LISTENERS.with_lock(fn(locked) {
+      for l in locked {
+        wakes.push(l.wake)
+      }
+    })
+    for wake in wakes {
+      wake.ring()
     }
   }
 }
@@ -42,25 +49,25 @@ pub fn update_holds_count() -> Int {
   UPDATE_HOLDS.load()
 }
 
-/// Register a callback invoked whenever the last active hold is released. Returns its listener id.
-pub fn on_update_holds_cleared(cb : () -> Unit) -> Int {
+/// Register a wake rung whenever the last active hold is released. Returns its listener id.
+pub fn on_update_holds_cleared(wake : WakeBell) -> Int {
   let id = UPDATE_HOLD_NEXT_ID.fetch_add(1)
-  let locked = UPDATE_HOLD_LISTENERS.lock()
-  locked.push((id, cb))
-  UPDATE_HOLD_LISTENERS.unlock()
+  UPDATE_HOLD_LISTENERS.with_lock(fn(locked) {
+    locked.push(HoldListener::{ id: id, wake: wake })
+  })
   id
 }
 
-/// Unregister a previously registered hold-cleared callback.
+/// Unregister a previously registered hold-cleared wake.
 pub fn off_update_holds_cleared(id : Int) -> Unit {
-  let locked = UPDATE_HOLD_LISTENERS.lock()
-  let kept : Array[(Int, () -> Unit)] = []
-  for pair in locked {
-    if pair.0 != id { kept.push(pair) }
-  }
-  locked.clear()
-  for pair in kept {
-    locked.push(pair)
-  }
-  UPDATE_HOLD_LISTENERS.unlock()
+  UPDATE_HOLD_LISTENERS.with_lock(fn(locked) {
+    let kept : Array[HoldListener] = []
+    for l in locked {
+      if l.id != id { kept.push(l) }
+    }
+    locked.clear()
+    for l in kept {
+      locked.push(l)
+    }
+  })
 }

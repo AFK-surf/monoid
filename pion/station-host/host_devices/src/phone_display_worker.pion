@@ -175,7 +175,7 @@ fn open_display_off_actor(
     Ok(c) => c
     Err(e) => {
       let _ = run(["forward", "--remove", "tcp:" + fwd_port.to_string()])
-      return Err(e)
+      return Err(e.to_string())
     }
   }
   proc::child_close_stdin(w, child)

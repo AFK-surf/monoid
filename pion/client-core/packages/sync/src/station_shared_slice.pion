@@ -1,0 +1,452 @@
+// A large shared delta, or a whole shared list (`listing`), keeps the scheduler lane until its last savepoint.
+// The account's other work, including live events, can run between savepoints.
+import "base_codec"
+import "effect"
+import "sql"
+
+let SHARED_DELTA_SLICE_ROWS : Int = 16
+
+// Use wire offsets as the budget, without encoding another copy of the response.
+let SHARED_DELTA_SLICE_BYTES : Int = 131072
+let SHARED_DELTA_YIELD_BYTES : Int = 262144
+
+fn shared_delta_needs_slice(raw_rows : Option[(String, Array[RawSharedRow])], changed_len : Int, gone_len : Int) -> Bool {
+  let count = match raw_rows { Some((_, rs)) => rs.length(); None => changed_len }
+  if count + gone_len > SHARED_DELTA_SLICE_ROWS { return true }
+  if raw_rows is Some((raw, rs)) {
+    if raw.length() >= SHARED_DELTA_YIELD_BYTES && count + gone_len > 0 { return true }
+    if count > 1 {
+      let mut bytes = 0
+      for span in rs { bytes += span.end - span.start }
+      return bytes > SHARED_DELTA_SLICE_BYTES
+    }
+  }
+  false
+}
+
+pub fn format_shared_read_fence(shared_epoch : Int64, transport_epoch : Int64, account_epoch : Int64, cred_epoch : Int64, auth_gen : Int, link : Int, admitted : Int64) -> String {
+  shared_epoch.to_string() + ":" + transport_epoch.to_string() + ":" + account_epoch.to_string() + ":" +
+  cred_epoch.to_string() + ":" + auth_gen.to_string() + ":" + link.to_string() + ":" + admitted.to_string()
+}
+
+// 0:0 means Hub or no link. A positive uid with admission 0 names an unadmitted link.
+// Only a read started at 0:0 can cross to a positive uid, with all five epochs
+// unchanged and no pending auth confirmation.
+pub fn shared_read_fence_compatible(start_fence : String, cur_fence : String, pending_auth_confirm : Bool) -> Bool {
+  if start_fence == cur_fence { return true }
+  if pending_auth_confirm || start_fence == "" || cur_fence == "" { return false }
+  let start = start_fence.split(":")
+  let cur = cur_fence.split(":")
+  if start.length() != 7 || cur.length() != 7 { return false }
+  for i in 0..<5 {
+    if start[i] != cur[i] || !all_digits(start[i]) { return false }
+  }
+  start[5] == "0" && start[6] == "0" && all_digits(cur[5]) && !cur[5].starts_with("0") && all_digits(cur[6])
+}
+
+struct SharedDeltaSlice {
+  source_fence : String
+  rows : Array[base_codec::Json]
+  raw_rows : Option[(String, Array[RawSharedRow])]
+  gone : Array[String]
+  viewer : SharedViewer
+  key : String
+  cap_gen : Int64
+  epoch : Int64
+  cred : Int64
+  link : Int
+  admitted : Int64
+  account : Int64
+  fence : String
+  read_gen : Int64
+  dirty : Int
+  tag : Option[(String, String)]
+  // (what it covers, never told over it, and the head kept once written where `tag` stands: `shared_read_cover`)
+  wm : SharedWm
+  archive : Option[Int]
+  losses : Int64
+  touched : Map[String, Bool]
+  affected : Array[String]
+  mut count : Int
+  // (a held event written by one of its slices: its validator never stands)
+  mut replayed : Bool
+  listing : Option[SharedListing]
+  // (what a whole marks answer released: `apply_marks_to_db`, `"marks"` ordered for it)
+  marks_handoff : Bool
+  yield_before_first : Bool
+  done : (effect::Exit[Int]) -> Unit
+}
+
+/// What a whole marks answer left staged for `start_shared_slice`, as `apply_marks_to_db` would have written it in one.
+struct StagedSharedSlice {
+  source_fence : String
+  rows : Array[base_codec::Json]
+  raw_rows : Option[(String, Array[RawSharedRow])]
+  gone : Array[String]
+  listing : Option[SharedListing]
+  viewer : SharedViewer
+  tag : Option[(String, String)]
+  // (what it covers and the head it keeps once written: `shared_read_cover`)
+  wm : SharedWm
+  archive : Option[Int]
+  reading : Int
+  dirty : Int
+}
+
+/// A whole `GET /chats?shared` list told a slice at a time, as `apply_snapshot` writes it in one: the sidecars it no
+/// longer lists are `gone`, the rows kept as they are (`dirty_listing`) are only confirmed (`skipped`, by place in
+/// `rows`) and take no room in a slice, and the station is marked listed with the last slice alone (`first`).
+struct SharedListing {
+  skipped : Array[Bool]
+  mut first : Bool
+  // (a confirmation moved other chat rows: what is left is written whole, as `write_chat_listing_in_burst` stops skipping;
+  // those a slice had no room for are `carry`, written by the slices after it)
+  mut unskip : Bool
+  carry : Array[base_codec::Json]
+  mut carried : Int
+  mut told : Bool
+  targets : MarkTargets // (whose marks a marks answer just moved: never kept as they are)
+}
+
+fn SharedListing::new(targets : MarkTargets = MarkTargets::{ sessions: [], threads: [] }) -> SharedListing {
+  SharedListing::{ skipped: [], first: false, unskip: false, carry: [], carried: 0, told: false, targets }
+}
+
+/// The rows of a whole list sliced: a top-level array of shared rows alone, longer than a slice. Anything else
+/// (the legacy `{chats, ...}` object, a viewer-shaped row) is written whole by `apply_snapshot`.
+fn shared_listing_rows(j : base_codec::Json) -> Option[Array[base_codec::Json]] {
+  guard j is base_codec::Json::Arr(xs) else { return None }
+  if xs.length() <= SHARED_DELTA_SLICE_ROWS || !is_valid_chats_snapshot_payload(j) { return None }
+  for row in xs {
+    if !is_shared_chat_row(row) { return None }
+  }
+  Some(xs)
+}
+
+fn StationEvents::touch_shared_slice(self : StationEvents, id : String) -> Unit {
+  if !self.woke.shared_slice_applying {
+    if let Some(ids) = self.woke.shared_slice_touched { ids.set(id, true) }
+  }
+}
+
+fn StationEvents::cancel_shared_slice(self : StationEvents) -> Unit {
+  self.woke.shared_slice_gen += 1L
+  if let Some(ids) = self.woke.shared_slice_touched {
+    if let Some(box) = self.woke.archive_outbox {
+      if let Some(slices) = box.shared_slices {
+        if let Some(current) = slices.get(self.station) {
+          if physical_equal(current, ids) { slices.remove(self.station) }
+        }
+        if slices.length() == 0 { box.shared_slices = None }
+      }
+    }
+  }
+  self.woke.shared_slice_touched = None
+  self.woke.shared_slice_wm = SharedWm::none()
+  self.woke.shared_slice_read_gen = 0L
+  self.woke.shared_slice_draining = false
+  self.woke.shared_slice_applying = false
+}
+
+fn SyncScheduler::shared_slice_error(self : SyncScheduler, s : SharedDeltaSlice) -> Option[String] {
+  let ev = self.events
+  if self.transport_epoch != s.epoch || ev.stopped { return Some("transport_epoch_changed") }
+  if self.current_cred_epoch() != s.cred { return Some("cred_epoch_changed") }
+  if self.current_auth_gen() != s.cap_gen { return Some("auth_stale") }
+  if !self.is_admitted_for_commit(s.link, s.admitted, s.account) { return Some("admitted_cred_epoch_stale") }
+  if ev.shared_list_read_gen != s.read_gen || !self.shared_fence_compatible(s.fence) ||
+  (s.source_fence != s.fence && !self.shared_fence_compatible(s.source_fence)) ||
+  ev.marks_pending || ev.db.soon_rollback_count() != s.losses { return Some("shared_read_epoch_changed") }
+  match ev.shared_viewer {
+    Some(v) if v.me == s.viewer.me && v.hidden_known == s.viewer.hidden_known &&
+    v.muted_known == s.viewer.muted_known && str_arrays_equal_cc(v.selves, s.viewer.selves) => None
+    _ => Some("shared_read_epoch_changed")
+  }
+}
+
+fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice) -> Unit {
+  if let Some(msg) = self.shared_slice_error(s) {
+    (s.done)(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+    return
+  }
+  let ev = self.events
+  ev.cancel_shared_slice()
+  ev.woke.shared_slice_touched = Some(s.touched)
+  ev.woke.shared_slice_wm = s.wm
+  ev.woke.shared_slice_read_gen = s.read_gen
+  if let Some(box) = ev.woke.archive_outbox {
+    let slices = match box.shared_slices {
+      Some(m) => m
+      None => {
+        let m : Map[String, Map[String, Bool]] = Map::new()
+        box.shared_slices = Some(m)
+        m
+      }
+    }
+    slices.set(ev.station, s.touched)
+  }
+  let gen = ev.woke.shared_slice_gen
+  // (a slice cut off by this one settles what waited on it, once this one is live: they look again, at this one)
+  let old_settled = match self.live_slice {
+    Some((_, was, settled)) if was != gen => Some(settled)
+    _ => None
+  }
+  self.live_slice = Some((s, gen, effect::Deferred::new()))
+  if let Some(settled) = old_settled { let _ = settled.succeed(()) }
+  if !s.yield_before_first { return self.shared_slice_k(s, gen, 0) }
+  // Let app messages run after a marks handoff or a large response scan.
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, 0)
+      effect::Exit::Interrupted => self.abort_slice(s, gen, effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => self.abort_slice(s, gen, effect::Exit::Failed(e))
+    }
+  })
+}
+
+fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice, gen : Int64, ex : effect::Exit[Int]) -> Unit {
+  if gen == self.woke.shared_slice_gen {
+    // (frames held for it, never written: the list is read whole again, each held till then, no head kept covering them)
+    if self.heard_held() && !self.stopped {
+      // (only a list read begun after this one brings them)
+      self.note_shared_unwritten(SharedUnwritten::NeedsList(self.shared_list_read_gen + 1L))
+      self.shared_refetch = true
+      self.woke.shared_watermark = None
+    }
+    self.cancel_shared_slice()
+  }
+  if !self.stopped && s.affected.length() > 0 {
+    self.rows_told_clear()
+    self.publish_changed_rows(s.affected, s.listing is Some(l) && l.first)
+  }
+  (s.done)(ex)
+}
+
+/// A slice of this scheduler's cut short: said as `abort_shared_slice` says it, then the reads waiting behind it run.
+fn SyncScheduler::abort_slice(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, ex : effect::Exit[Int]) -> Unit {
+  self.events.abort_shared_slice(s, gen, ex)
+  self.slice_settled(gen)
+}
+
+/// The slice `gen` ended (its last savepoint or cut short, its `done` said): the shared list reads that waited for it
+/// (`after_live_slice_k`) go on, each in its own fiber, in the order they came.
+fn SyncScheduler::slice_settled(self : SyncScheduler, gen : Int64) -> Unit {
+  match self.live_slice {
+    Some((_, g, settled)) if g == gen => {
+      self.live_slice = None
+      let _ = settled.succeed(())
+    }
+    _ => ()
+  }
+}
+
+/// A shared list read (`fetch_snapshot_k`) begun while a slice of a read before it still commits: where that slice
+/// still stands under what this read would read under (`shared_slice_error`: the same transport, credential,
+/// authorization, admission, fence, viewer, marks known and no lost commit), the read waits for its last savepoint and
+/// then runs (`run`), a check after it (a `304` or a delta of what the slice left), rather than cutting off the
+/// multi-MB answer already read. Where it does not stand, the read runs now and cuts it off (`do_fetch_io`), as before.
+/// The read's fiber interrupted as it waits is answered `Interrupted` (`done`) and runs nothing; a stream stopped
+/// meanwhile asks nothing of the station; a compatible slice that took the place of the one waited for is waited for
+/// in turn. What `run` reads under is for it to look at again.
+fn SyncScheduler::after_live_slice_k(self : SyncScheduler, done : (effect::Exit[base_codec::Json]) -> Unit, run : () -> Unit) -> Unit {
+  if self.events.stopped {
+    done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
+    return
+  }
+  match self.live_slice {
+    Some((s, gen, settled)) if gen == self.events.woke.shared_slice_gen && self.events.woke.shared_slice_touched is Some(_) && self.shared_slice_error(s).is_none() =>
+    settled.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        // (looked at again: a stopped stream answered, a compatible slice that took its place waited for too)
+        effect::Exit::Succeeded(_) => self.after_live_slice_k(done, run)
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+      }
+    })
+    _ => run()
+  }
+}
+
+/// Whether a slice's validator stands: nothing written by an event since it began, nothing held it does not cover, no
+/// row it was to write written by another first.
+fn slice_clean(ev : StationEvents, s : SharedDeltaSlice) -> Bool {
+  !s.replayed && ev.woke.shared_dirty_gen == s.dirty && !ev.has_uncovered_shared_events(s.wm) && s.touched.length() == 0
+}
+
+fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, start : Int) -> Unit {
+  let ev = self.events
+  if start > 0 || s.yield_before_first {
+    let error = if gen != ev.woke.shared_slice_gen { Some("shared_read_epoch_changed") } else { self.shared_slice_error(s) }
+    if let Some(msg) = error {
+      self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(msg)))
+      return
+    }
+  }
+  if start == 0 && s.listing is Some(listing) {
+    match ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.shared_listing_prep_in_burst(b, s.rows, s.viewer, s.gone, listing) }) {
+      sql::SqlResult::Err(e) => {
+        ev.burst_rolled_back()
+        self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+        return
+      }
+      sql::SqlResult::Ok(_) => ev.burst_committed()
+    }
+  }
+  let rows : Array[base_codec::Json] = []
+  let gone : Array[String] = []
+  // (rows of a list kept as they are: confirmed alone, in no slice's room)
+  let kept : Array[base_codec::Json] = []
+  if s.listing is Some(l) {
+    while l.carried < l.carry.length() && rows.length() < SHARED_DELTA_SLICE_ROWS {
+      let row = l.carry[l.carried]
+      l.carried += 1
+      let id = j_str(row, "id")
+      if s.touched.get(id).is_none() && !ev.shared_event_live(id, s.wm) { rows.push(row) }
+    }
+  }
+  let row_total = match s.raw_rows { Some((_, rs)) => rs.length(); None => s.rows.length() }
+  let total = s.gone.length() + row_total
+  let mut slice_bytes = 0
+  let mut end = start
+  while end < total && gone.length() + rows.length() < SHARED_DELTA_SLICE_ROWS {
+    if end < s.gone.length() {
+      let id = s.gone[end]
+      if s.touched.get(id).is_none() && !ev.shared_event_live(id, s.wm) { gone.push(id) }
+    } else if s.raw_rows is Some((raw, rs)) {
+      // Always admit one row, even when it alone exceeds the budget.
+      if rows.length() > 0 && slice_bytes >= SHARED_DELTA_SLICE_BYTES { break }
+      let span = rs[end - s.gone.length()]
+      if s.touched.get(span.id).is_none() && !ev.shared_event_live(span.id, s.wm) {
+        match parse_raw_shared_row(ev.rd.hot_chats.texts, raw, span) {
+          Some(row) => { rows.push(row); slice_bytes += span.end - span.start }
+          None => {
+            self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom("malformed_chats_snapshot")))
+            return
+          }
+        }
+      }
+    } else {
+      let at = end - s.gone.length()
+      let row = s.rows[at]
+      let id = j_str(row, "id")
+      if s.touched.get(id).is_none() && !ev.shared_event_live(id, s.wm) {
+        match s.listing {
+          Some(l) if !l.unskip && at < l.skipped.length() && l.skipped[at] => kept.push(row)
+          _ => rows.push(row)
+        }
+      }
+    }
+    end += 1
+  }
+  // The events held (`shared_events`, the one record of what is still to write of a row: a write of it committed here
+  // since lets go of it) written after the list, a slice's room at a time: read again after every yield, a chat's frame
+  // replaced meanwhile told as it is now, each let go of only once its slice is committed. Once the list's own rows are
+  // written (`shared_slice_draining`) what is heard is written as it comes, so none is added and this ends.
+  let concurrent : Map[String, Option[base_codec::Json]] = Map::new()
+  let consumed : Array[String] = []
+  let mut more = false
+  let mut last = false
+  let carry_done = match s.listing { Some(l) => l.carried == l.carry.length(); None => true }
+  if end >= total && carry_done {
+    for id in ev.shared_events.keys() {
+      if ev.shared_event_live(id, s.wm) {
+        if gone.length() + rows.length() + concurrent.length() >= SHARED_DELTA_SLICE_ROWS {
+          more = true
+          break
+        }
+        if let Some(row) = ev.shared_events.get(id) { concurrent.set(id, row) }
+        consumed.push(id)
+      } else {
+        consumed.push(id)
+      }
+    }
+    last = !more
+  }
+  let room = SHARED_DELTA_SLICE_ROWS - gone.length() - rows.length() - concurrent.length()
+  let affected : Array[String] = []
+  let fin = [last]
+  ev.rows_told_clear()
+  ev.woke.shared_slice_applying = true
+  let result = ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    // A partial baseline must not keep a validator across a flush or restart.
+    if start == 0 {
+      if ev.drop_shared_tag_in_burst(b) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    let moved = [false]
+    let mut n = match ev.apply_shared_delta_in_burst(b, rows, gone, s.viewer, affected, concurrent=Some(concurrent), moved~) {
+      sql::SqlResult::Ok(count) => count
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if s.listing is Some(l) {
+      match ev.confirm_kept_listing_in_burst(b, kept, s.viewer, affected, l, moved[0], room) {
+        sql::SqlResult::Ok(count) => n += count
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      // (rows carried to the slices after this one: it is not the last)
+      if l.carried < l.carry.length() { fin[0] = false }
+      if fin[0] {
+        if ev.mark_chats_listed_in_burst(b, l.told || ev.rows_told.length() > 0) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      } else if ev.rows_told.length() > 0 {
+        l.told = true
+      }
+    }
+    if fin[0] {
+      let tag = if slice_clean(ev, s) { s.tag } else { None }
+      if write_sync_tag_in_burst(b, ev.station, "shared", tag) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if ev.put_shared_meta(b, s.viewer) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(n)
+  })
+  ev.woke.shared_slice_applying = false
+  match result {
+    sql::SqlResult::Err(e) => {
+      ev.burst_rolled_back()
+      ev.rows_told_clear()
+      self.abort_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+      return
+    }
+    sql::SqlResult::Ok(n) => {
+      ev.burst_committed()
+      s.count += n
+      for id in affected { s.affected.push(id) }
+      // (what it told is let go of only now it is committed)
+      if !fin[0] {
+        if concurrent.length() > 0 { s.replayed = true }
+        for id in consumed { ev.forget_shared_event(id) }
+        // (looked at after the slice: one may carry rows of the list to the slices after it)
+        let baseline_done = end >= total && match s.listing { Some(l) => l.carried == l.carry.length(); None => true }
+        if baseline_done { ev.woke.shared_slice_draining = true }
+      }
+    }
+  }
+  if fin[0] {
+    // (as clean as its last savepoint found it, looked at before what is held is let go of)
+    if slice_clean(ev, s) { ev.advance_shared_watermark(s.wm.advance) }
+    ev.cancel_shared_slice()
+    ev.shared_refetch = false
+    ev.clear_staged_shared()
+    ev.clear_shared_events()
+    // (the position heard held back for the frames held for it, written down now they are)
+    ev.settle_shared_unwritten(s.read_gen)
+    ev.clear_staged_delta()
+    let first = match s.listing { Some(l) => l.first; None => false }
+    ev.publish_changed_rows(s.affected, first, listed_now=first)
+    ev.read_committed(OverlayDomain::Shared, s.archive)
+    self.pending_refresh.remove(s.key)
+    if !s.marks_handoff { self.completed_order.push("snapshot") }
+    self.notify_resource_confirmed("chats:" + self.station, s.cap_gen, s.link, s.admitted, s.account)
+    (s.done)(effect::Exit::Succeeded(s.count))
+    self.slice_settled(gen)
+    return
+  }
+  // Cache observers must see this exact write interval before a different
+  // burst borrows rows_told. The frame still gets one RowsCommitted.
+  ev.take_rows_told(s.listing is Some(l) && l.first)
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, end)
+      effect::Exit::Interrupted => self.abort_slice(s, gen, effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => self.abort_slice(s, gen, effect::Exit::Failed(e))
+    }
+  })
+}

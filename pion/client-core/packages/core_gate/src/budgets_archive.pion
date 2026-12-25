@@ -1,0 +1,480 @@
+// Archive windows and filter projections over the real chat and tag indexes.
+import "base_codec"
+import "sync"
+
+fn BudgetDb::archive(self : BudgetDb,id : Int,sub : base_codec::Json,limit : Int = 10) -> Result[base_codec::Json,String] {
+  self.value(id,patch(jobj([("topic", js("archive")), ("scope", js("ws")), ("limit", ji(limit))]),fields(sub)))
+}
+fn BudgetDb::filters(self : BudgetDb,id : Int,params : base_codec::Json) -> Result[base_codec::Json,String] {
+  Ok(ba_get(self.call(id,"archive.filters",patch(jobj([("scope", js("ws"))]),fields(params)))?,"ok"))
+}
+fn ba_total(v : base_codec::Json,ids : Array[String],total : Int) -> Result[Unit,String] {
+  ba_eq(ba_list(v),ba_ids(ids),"archive ids")?
+  ba_eq(ba_get(v,"total"),ji(total),"archive total")
+}
+fn ba_archived(d : BudgetDb,i : Int,place : String) -> base_codec::Json {
+  let at = ji64(BA_NOW-i.to_int64()*60000L)
+  patch(d.row(100+i,place=place),[("archived",jobj([("at", at), ("by", js("manual"))]))])
+}
+/// one more archived chat counts only its station while the archive shows ten
+fn budget_archive_counts(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(4,30,places=ba_places())?
+  for place in d.places {
+    for i in 0..<5 {
+      let r = ba_archived(d,i,place)
+      d.put("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) VALUES (?,1,?,?,?,?,?,1,?,?)",
+        [js("ws/"+place),ba_get(r,"id"),ji(i),ba_get(r,"thread"),ba_get(r,"session"),ba_get(r,"title"),ba_get(ba_get(r,"archived"),"at"),js(encoded(r))])?
+    }
+  }
+  ensure(j_i(d.archive(10,jobj([]))?,"total") == 30,"original total")?
+  let _ = d.snapshot([ba_archived(d,5,"maple")])?
+  d.log.clear()
+  ensure(j_i(d.archive(11,jobj([]))?,"total") == 31,"updated total")?
+  let counted_top : Array[base_codec::Json] = []
+  for q in d.log {
+    if q.sql.contains("chat_station_archive_project_top") && q.sql.contains("GROUP BY coalesce(c.project, '')") { counted_top.push(jarr(q.params)) }
+  }
+  ba_eq(jarr(counted_top),jarr([jarr([js(BA_ST)])]),"stations counted top")?
+  ensure(j_i(d.archive(12,jobj([("subchats", jb(true))]))?,"total") == 31,"all total")?
+  let _ = d.snapshot([ba_archived(d,6,"maple")])?
+  d.log.clear()
+  ensure(j_i(d.archive(13,jobj([("subchats", jb(true))]))?,"total") == 32,"updated all total")?
+  let counted : Array[base_codec::Json] = []
+  for q in d.log {
+    if q.sql.starts_with("SELECT count(*) FROM chat WHERE ") && q.sql.contains("archived = 1") { counted.push(jarr(q.params)) }
+  }
+  ba_eq(jarr(counted),jarr([jarr([js(BA_ST)])]),"stations counted")?
+  Ok(())
+}
+
+/// archive reads a newer read-only account without chat_station_archive or _top indexes
+fn budget_future_archive(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.put("INSERT INTO chat(station, archived, id, ord, archived_mark, archived_at, json) VALUES (?, 1, 'kept', 1, 1, ?, '{}')",[js(BA_ST),ji64(BA_NOW)])?
+  d.exec("DROP INDEX chat_station_archive; DROP INDEX chat_archive_top; DROP INDEX chat_station_archive_top; DROP INDEX chat_station_archive_project_top; DROP INDEX chat_tag_archive_top; PRAGMA user_version = 1000")?
+  d.close()
+  let future = ba_open(g.dir+"/account-"+g.serial.to_string(),["maple"],future=true)?
+  g.dbs.push(future)
+  ensure(future.count.writes == 0,"writes opening future account")?
+  ba_total(future.archive(30,jobj([]))?,["kept"],1)?
+  ba_total(future.archive(31,jobj([("subchats", jb(true))]))?,["kept"],1)?
+  ensure(future.count.writes == 0,"writes reading future archive")?
+  Ok(())
+}
+
+fn ba_seek(d : BudgetDb,q : BudgetQuery,idx : String = "chat_station_archive_top") -> Result[Unit,String] {
+  for analyze in [false,true] {
+    if analyze { d.gs.exec("ANALYZE")? }
+    let lines = d.gs.plan(q.sql,q.params)?
+    let mut seek = false
+    for line in lines {
+      if ba_word(line,idx) && line.contains("(station=?") { seek = true }
+      ensure(!ba_lower(line).contains("temp b-tree"),line)?
+    }
+    ensure(seek,lines.join("\n"))?
+  }
+  Ok(())
+}
+let BA_WINDOW : String = "SELECT id, thread, archived_at"
+let BA_INSERT : String = "INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) VALUES (?,1,?,?,?,?,?,1,?,?)"
+/// an archive window walks chat_station_archive for ten of 1000 and 2000 equally dated chats
+fn budget_archive_ties(g : Budgets, world : World) -> Result[Unit, String] {
+  for size in [1000,2000] {
+    let d = g.list(0,10)?
+    d.exec("BEGIN")?
+    d.put("WITH RECURSIVE cnt(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM cnt WHERE n < ?1) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) SELECT ?2,1,'k'||(?3-n),?3-n,?3-n,'k'||(?3-n),'Chat '||(?3-n),1,?4,'{}' FROM cnt",[ji(size-1),js(BA_ST),ji(size),ji64(BA_NOW)])?
+    d.exec("COMMIT")?
+    ensure(j_i(d.archive(30,jobj([]))?,"total") == size,"archive size")?
+    let windows : Array[base_codec::Json] = []
+    for q in d.log {
+      if q.sql.starts_with(BA_WINDOW) {
+        ba_seek(d,q)?
+        let threads : Array[base_codec::Json] = []
+        for r in q.rows { threads.push(as_arr(r)[1]) }
+        windows.push(jarr(threads))
+      }
+    }
+    ba_eq(jarr(windows),jarr([ba_seq(1,10)]),"tied archive")?
+    d.log.clear()
+    ensure(j_i(d.archive(31,jobj([("subchats", jb(true))]))?,"total") == size,"archive all size")?
+    for q in d.log {
+      if q.sql.starts_with(BA_WINDOW) { ba_seek(d,q,idx="chat_station_archive")? }
+    }
+  }
+  Ok(())
+}
+
+/// archive search matches json last.text-only ASCII/CJK rows via chat_station_archive and handles >256-char queries
+fn budget_archive_search(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  for idx,row in [("k-ascii-last","Ordinary title","Recovered WARP stall"),("k-cjk-last","Daily log","完成性能排查闭环"),("k-wild-hit","100%_test",""),("k-wild-miss","100Xtest","")] { // non-ui: search and wire fixture
+    let (id,title,text) = row
+    let i = idx+1
+    let at = ji64(BA_NOW-i.to_int64()*1000L)
+    let base = jobj([("title", js(title)), ("archived", jobj([("at", at), ("by", js(BA_EMAIL))]))])
+    let r = if text == "" { base } else { patch(base,[("last",jobj([("text", js(text))]))]) }
+    d.put(BA_INSERT,[js(BA_ST),js(id),ji(i),ji(100+i),js(id),js(title),at,js(encoded(r))])?
+  }
+  d.exec("COMMIT")?
+  let mut plans = 0
+  for i,pair in [("warp","k-ascii-last"),("性能排查","k-cjk-last"),("100%_test","k-wild-hit")] { // non-ui: search and wire fixture
+    d.log.clear()
+    let term = pair.0
+    ba_eq(ba_list(d.archive(31+i,jobj([("q", js(term))]))?),ba_ids([pair.1]),pair.0)?
+    for q in d.log {
+      if q.sql.starts_with(BA_WINDOW) && q.sql.contains("instr(lower(replace") { ba_seek(d,q)?; plans += 1 }
+    }
+  }
+  ensure(plans == 3,"search plans")?
+  d.log.clear()
+  ba_eq(ba_list(d.archive(35,jobj([("q", js("warp")), ("subchats", jb(true))]))?),ba_ids(["k-ascii-last"]),"warp all")?
+  for q in d.log {
+    if q.sql.starts_with(BA_WINDOW) && q.sql.contains("instr(lower(replace") { ba_seek(d,q,idx="chat_station_archive")? }
+  }
+  ba_eq(ba_get(d.archive(34,jobj([("q", js(repeat_str("长",300)))]))?,"total"),ji(0),"long query")? // non-ui: search and wire fixture
+  Ok(())
+}
+
+fn BudgetDb::archive_row(self : BudgetDb,id : String,i : Int,thread : Int,title : String,project : base_codec::Json,tags : Array[String],age : Int = -1,last : String = "",omit_empty : Bool = false) -> Result[Unit,String] {
+  let seconds = if age == -1 { i } else { age }
+  let at = ji64(BA_NOW-seconds.to_int64()*1000L)
+  let mut row = jobj([("title", js(title)), ("archived", jobj([("at", at), ("by", js("manual"))]))])
+  if !(project is base_codec::Json::Null) { row = patch(row,[("project",project)]) }
+  if !omit_empty || tags.length() > 0 { row = patch(row,[("tags",ba_ids(tags))]) }
+  if last != "" { row = patch(row,[("last",jobj([("text", js(last))]))]) }
+  self.put("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)",
+    [js(BA_ST),js(id),ji(i),ji(thread),js(id),js(title),at,project,js(encoded(row))])
+}
+fn ba_archive_window(q : String) -> Bool {
+  q.starts_with(BA_WINDOW) || q.starts_with("SELECT c.id, c.thread, c.archived_at")
+}
+/// the archive filtered by a project or a tag lists and counts those alone, walking chat_station_archive_project
+fn budget_archive_filters(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  d.archive_row("d",1,201,"d",js("monoid"),["bug"],omit_empty=true)?
+  d.archive_row("c",2,202,"c",js("monoid"),[],omit_empty=true)?
+  d.archive_row("b",3,203,"b",base_codec::Json::Null,["bug"],omit_empty=true)?
+  d.archive_row("a",4,204,"a",js(""),[],omit_empty=true)?
+  d.exec("COMMIT")?
+  let subs = [jobj([]),jobj([("project", js("monoid"))]),jobj([("project", js(""))]),jobj([("tag", js("bug"))]),jobj([("project", js("monoid")), ("tag", js("bug"))]),jobj([("project", js("monoid")), ("q", js("c"))]),jobj([("project", js("nope"))])]
+  let ids = [["d","c","b","a"],["d","c"],["b","a"],["d","b"],["d"],["c"]]
+  for i,xs in ids { ba_total(d.archive(41+i,subs[i])?,xs,xs.length())? }
+  let empty = d.archive(47,subs[6])?
+  ba_eq(ba_get(empty,"total"),ji(0),"no project")?
+  ensure(j_s(empty,"note") != "","empty note")?
+  let mut filtered = 0
+  for q in d.log {
+    if ba_archive_window(q.sql) && (q.sql.contains("chat_tag") || q.sql.contains("coalesce(c.project")) {
+      let plan = d.gs.plan(q.sql,q.params)?.join("\n")
+      ensure(!ba_lower(plan).contains("temp b-tree"),plan)?
+      if q.sql.contains("chat_tag_archive_top") { ensure(ba_word(plan,"chat_tag_archive_top"),plan)? }
+      else if q.sql.contains("coalesce(c.project, '') = ?") { ensure(ba_word(plan,"chat_station_archive_project_top"),plan)? }
+      filtered += 1
+    }
+  }
+  ensure(filtered >= 5,"filtered statement count")?
+  // Also verify subchats: true walks the full archive indexes with zero temp B-tree.
+  d.log.clear()
+  for i,sub in [jobj([("subchats", jb(true))]),jobj([("project", js("monoid")), ("subchats", jb(true))]),jobj([("tag", js("bug")), ("subchats", jb(true))])] {
+    let _ = d.archive(55+i,sub)?
+  }
+  let mut filtered_all = 0
+  for q in d.log {
+    if ba_archive_window(q.sql) && (q.sql.contains("chat_tag") || q.sql.contains("coalesce(c.project")) {
+      let plan = d.gs.plan(q.sql,q.params)?.join("\n")
+      ensure(!ba_lower(plan).contains("temp b-tree"),plan)?
+      if q.sql.contains("chat_tag_archive ") { ensure(ba_word(plan,"chat_tag_archive"),plan)? }
+      else if q.sql.contains("coalesce(c.project, '') = ?") { ensure(ba_word(plan,"chat_station_archive_project"),plan)? }
+      filtered_all += 1
+    }
+  }
+  ensure(filtered_all >= 2,"filtered all statement count")?
+  // Add a led subchat with its own project and verify filtersVersion matches archive.filters(subchats: true) and differs from default.
+  let sub_at = ji64(BA_NOW - 500L)
+  let sub_row = jobj([("title", js("Sub led")), ("project", js("sub-only")), ("opener", jobj([("led", jb(true))])), ("archived", jobj([("at", sub_at), ("by", js("manual"))]))])
+  d.put("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,led,json) VALUES (?,1,'sub-led',5,205,'sub-led','Sub led',1,?,'sub-only',1,?)",
+    [js(BA_ST),sub_at,js(encoded(sub_row))])?
+  d.core.stop()
+  d.core = sync::ClientCore::new("ws",BA_ST,d.rt,d.db,noop_transport(),fn() -> Unit {})
+  let v_top = d.archive(60,jobj([]))?
+  let f_top = d.filters(61,jobj([("limit", ji(50))]))?
+  let v_all = d.archive(62,jobj([("subchats", jb(true))]))?
+  let f_all = d.filters(63,jobj([("limit", ji(50)), ("subchats", jb(true))]))?
+  ensure(j_s(v_top,"filtersVersion") == j_s(f_top,"version") && j_s(v_top,"filtersVersion") != "","top filtersVersion")?
+  ensure(j_s(v_all,"filtersVersion") == j_s(f_all,"version") && j_s(v_all,"filtersVersion") != j_s(v_top,"filtersVersion"),"all filtersVersion differs")?
+  for i in [0,1,3,6] {
+    let v = d.archive(48,subs[i])?
+    ba_eq(ba_get(v,"projects"),ba_ids(["monoid"]),"projects")?
+    ba_eq(ba_get(v,"unclassified"),jb(true),"unclassified")?
+    ba_eq(ba_get(v,"tags"),ba_ids(["bug"]),"tags")?
+  }
+  Ok(())
+}
+
+/// the archive filtered with no words reads its newest window alone and counts the rest by its index
+fn budget_filtered_window(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2999) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'k'||i,i,10000+i,'k'||i,'k'||i,1,?2-i*1000,'big','{\"title\":\"k'||i||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"big\",\"tags\":[\"ops\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
+  d.exec("COMMIT")?
+  for i,sub in [jobj([("project", js("big"))]),jobj([("tag", js("ops"))]),jobj([("project", js("big")), ("tag", js("ops"))])] {
+    d.log.clear()
+    let v = d.archive(71+i,sub,limit=40)?
+    let items = ba_items(v)
+    ensure(items.length() == 40 && j_s(items[0],"id") == "k0" && j_i(v,"total") == 3000 && j_b(v,"more"),encoded(sub))?
+    let mut reads = 0
+    for q in d.log {
+      if ba_archive_window(q.sql) { reads += 1; ensure(q.rows.length() <= 40,"window overflow")? }
+    }
+    ensure(reads > 0,"missing window")?
+  }
+  Ok(())
+}
+
+fn ba_pad(i : Int,n : Int) -> String {
+  let s = i.to_string()
+  repeat_str("0",n-s.length())+s
+}
+fn ba_filter_name(i : Int,project : Bool) -> String {
+  let prefix = if project { "project-" } else { "tagname-" }
+  prefix+ba_pad(i,3)+"-"+repeat_str(if project { "x" } else { "y" },31)
+}
+/// P2-1: Pion archive(limit=1) stays < 32KB with 201 long filters and archive.filters reaches item #201
+fn budget_long_filters(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  for i in 1..<202 {
+    d.archive_row("k"+i.to_string(),i,20000+i,"Chat "+i.to_string(),js(ba_filter_name(i,true)),[ba_filter_name(i,false)])?
+  }
+  d.exec("COMMIT")?
+  let v = d.archive(81,jobj([]),limit=1)?
+  ba_bar(g,world,"archive.limit1",v,32767)?
+  ensure(j_b(v,"moreFilters") && ba_arr(v,"projects").length() == 4 && ba_arr(v,"tags").length() == 4,"inline filters")?
+  let project = js(ba_filter_name(201,true))
+  let tag = js(ba_filter_name(201,false))
+  let p = d.filters(82,jobj([("q", js("project-201")), ("limit", ji(50))]))?
+  let t = d.filters(83,jobj([("q", js("#tagname-201")), ("limit", ji(50))]))?
+  ba_eq(ba_get(p,"items"),jarr([jobj([("kind", js("project")), ("name", project), ("count", ji(1))])]),"project search")?
+  ba_eq(ba_get(t,"items"),jarr([jobj([("kind", js("tag")), ("name", tag), ("count", ji(1))])]),"tag search")?
+  let all : Array[base_codec::Json] = []
+  let mut id = 90
+  while true {
+    let page = d.filters(id,jobj([("limit", ji(50)), ("offset", ji(all.length()))]))?
+    ensure(j_i(page,"total") == 402,"filter total")?
+    let items = ba_arr(page,"items")
+    all.extend(items)
+    if !j_b(page,"more") { break }
+    ensure(items.length() > 0 && all.length() < 402,"filter pagination")?
+    id += 1
+  }
+  let mut found_project = false
+  let mut found_tag = false
+  for item in all {
+    if j_s(item,"kind") == "project" && j_s(item,"name") == as_text(project) { found_project = true }
+    if j_s(item,"kind") == "tag" && j_s(item,"name") == as_text(tag) { found_tag = true }
+  }
+  ensure(all.length() == 402 && found_project && found_tag,"filter 201")?
+  for i,sub in [jobj([("project", project)]),jobj([("tag", tag)])] { ba_eq(ba_list(d.archive(120+i,sub)?),ba_ids(["k201"]),"selection")? }
+  Ok(())
+}
+
+/// P2-2: Pion rare-tag and project+rare-tag archive queries take constant SQLite VM steps at 1000 vs 10000 rows
+fn budget_rare_tag_steps(g : Budgets, world : World) -> Result[Unit, String] {
+  let small : Array[Int] = []
+  for n in [1000,10000] {
+    let d = g.list(0,10)?
+    d.exec("BEGIN")?
+    d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < ?1) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?2,1,'r'||i,i,30000+i,'r'||i,'r'||i,1,?3-i*1000,'monoid','{\"title\":\"r'||i||'\",\"archived\":{\"at\":'||(?3-i*1000)||',\"by\":\"manual\"},\"project\":\"monoid\",\"tags\":[\"'||CASE WHEN i=?1 THEN 'rare-tag' ELSE 'common' END||'\"]}' FROM cnt",[ji(n-1),js(BA_ST),ji64(BA_NOW)])?
+    d.exec("COMMIT")?
+    for k,sub in [jobj([("tag", js("rare-tag"))]),jobj([("project", js("monoid")), ("tag", js("rare-tag"))])] {
+      d.log.clear()
+      ba_total(d.archive(131+k,sub,limit=1)?,["r"+(n-1).to_string()],1)?
+      let mut steps = 0
+      for q in d.log {
+        if q.sql.contains("chat_tag_archive") && q.sql.contains("LIMIT") {
+          ensure(q.rows.length() == 1,"rare-tag row count")?
+          steps = q.vm
+        }
+      }
+      ensure(steps > 0,"missing rare-tag steps")?
+      if n == 1000 { small.push(steps) }
+      else { ensure(steps < 500 && steps <= 2*small[k],"rare-tag VM steps " + steps.to_string())? }
+    }
+  }
+  Ok(())
+}
+
+fn ba_group_bys(d : BudgetDb) -> Int {
+  let mut n = 0
+  for item in d.log {
+    let q = ba_lower(gs_norm_ws(item.sql))
+    if q.contains("group by coalesce(c.project, '')") || q.contains("group by g.tag") { n += 1 }
+  }
+  n
+}
+/// P2-3: Pion reuses per-station archive filter stats with 0 GROUP BY queries on pagination, search, and archive.filters
+fn budget_filter_cache(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  for i in 0..<40 {
+    let project = if i%2 == 0 { "monoid" } else { "invar" }
+    d.archive_row("f"+i.to_string(),i,40000+i,"Hello "+i.to_string(),js(project),["ops"])?
+  }
+  d.exec("COMMIT")?
+  ba_eq(ba_get(d.archive(141,jobj([]))?,"projects"),ba_ids(["invar","monoid"]),"first projects")?
+  ensure(ba_group_bys(d) == 2,"initial group by")?
+  d.log.clear()
+  let _ = d.archive(142,jobj([]),limit=20)?
+  let _ = d.archive(143,jobj([("q", js("Hello 1"))]),limit=20)?
+  let f = d.filters(144,jobj([("q", js("monoid"))]))?
+  ensure(ba_group_bys(d) == 0,"repeated group by")?
+  ba_eq(ba_get(f,"items"),jarr([jobj([("kind", js("project")), ("name", js("monoid")), ("count", ji(20))])]),"cached projects")?
+  Ok(())
+}
+
+fn BudgetDb::selective(self : BudgetDb,id : Int,sub : base_codec::Json,index : String,hit : String) -> Result[base_codec::Json,String] {
+  self.log.clear()
+  let v = self.archive(id,sub,limit=1)?
+  let mut reads = 0
+  for q in self.log {
+    let target = if index == "" { q.sql.starts_with(BA_WINDOW) } else { q.sql.contains(index) }
+    if target && q.sql.contains("instr(lower(replace") {
+      reads += 1
+      ensure(q.rows.length() == 1,"expected a single SQL result for "+encoded(sub))?
+    }
+  }
+  ensure(reads > 0,"missing prefilter "+index)?
+  ba_eq(ba_list(v),ba_ids([hit]),"selective search")?
+  Ok(v)
+}
+/// R3 P2-2: Pion filtered archive search pushes SQL LIKE (returns 1 of 3000 rows) and scopes remote message hits
+fn budget_selective_search(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2999) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'m'||i,i,50000+i,'m'||i,CASE WHEN i=2500 THEN 'Target needle-r3 title' ELSE 'Ordinary archived chat '||i END,1,?2-i*1000,'monoid','{\"title\":\"'||CASE WHEN i=2500 THEN 'Target needle-r3 title' ELSE 'Ordinary archived chat '||i END||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"monoid\",\"tags\":[\"'||CASE WHEN i IN (10,2500) THEN 'ops' ELSE 'common' END||'\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
+  d.archive_row("other-proj",3001,99001,"Unrelated title",js("other"),["ops"],age=-5)?
+  d.exec("COMMIT")?
+  let v = d.selective(161,jobj([("project", js("monoid")), ("q", js("needle-r3"))]),"chat_station_archive_project","m2500")?
+  ensure(j_i(v,"total") == 1,"needle total")?
+  let _ = d.selective(162,jobj([("tag", js("ops")), ("q", js("needle-r3"))]),"chat_tag_archive","m2500")?
+  Ok(())
+}
+
+/// R3 P3-5 & P3-6: Pion matches localized unclassified in zh and agrees with TS on Unicode code-point tie order
+fn budget_localized_filters(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  for i,p in ["A","B","C","📦","Ａ"] {
+    d.archive_row("u"+i.to_string(),i,60000+i,"Chat "+i.to_string(),js(p),[])?
+  }
+  d.archive_row("uncl",99,60099,"No project",base_codec::Json::Null,[])?
+  d.exec("COMMIT")?
+  ba_eq(ba_get(d.archive(171,jobj([]))?,"projects"),ba_ids(["A","B","C","Ａ"]),"top projects")?
+  for i,q in ["未归类","unclassified"] { // non-ui: search and wire fixture
+    let f = d.filters(172+i,jobj([("q", js(q)), ("limit", ji(50))]))?
+    ba_eq(ba_get(f,"items"),jarr([jobj([("kind", js("unclassified")), ("name", js("")), ("count", ji(1))])]),q)?
+  }
+  let all = d.filters(174,jobj([("limit", ji(50))]))?
+  let names : Array[base_codec::Json] = []
+  for item in ba_arr(all,"items") { if j_s(item,"kind") == "project" { names.push(ba_get(item,"name")) } }
+  ba_eq(jarr(names),ba_ids(["A","B","C","Ａ","📦"]),"code point order")?
+  ensure(j_s(all,"version") != "","missing version")?
+  Ok(())
+}
+
+/// R4 P2-1: Pion SQLite LIKE prefilter matches TAKSİM (q='taksi') and KELVIN (q='kelvin') unfiltered and filtered
+fn budget_unicode_search(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  d.archive_row("tr1",1,70001,"TAKSİM Square",js("monoid"),["travel"])?
+  d.archive_row("k1",2,70002,"KELVIN Scale",js("monoid"),["science"])?
+  d.archive_row("other1",3,70003,"Unrelated chat",js("monoid"),["travel"])?
+  d.exec("COMMIT")?
+  for i,sub in [jobj([("q", js("taksi"))]),jobj([("project", js("monoid")), ("q", js("taksi"))]),jobj([("project", js("monoid")), ("q", js("kelvin"))])] {
+    ba_eq(ba_list(d.archive(181+i,sub)?),ba_ids([if i == 2 { "k1" } else { "tr1" }]),"case folding")?
+  }
+  Ok(())
+}
+
+/// R4 P2-2: Pion filtered archive search (project='big' / tag='big', q='big') returns 1 row of 3000 from SQLite
+fn budget_filter_name_search(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2999) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'b'||i,i,80000+i,'b'||i,CASE WHEN i=2500 THEN 'One big match here' ELSE 'Ordinary archived chat '||i END,1,?2-i*1000,'big','{\"title\":\"'||CASE WHEN i=2500 THEN 'One big match here' ELSE 'Ordinary archived chat '||i END||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"big\",\"tags\":[\"big\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
+  d.exec("COMMIT")?
+  let _ = d.selective(191,jobj([("project", js("big")), ("q", js("big"))]),"chat_station_archive_project","b2500")?
+  let _ = d.selective(192,jobj([("tag", js("big")), ("q", js("big"))]),"chat_tag_archive","b2500")?
+  Ok(())
+}
+
+/// R5 P2-1 & P3-3: Pion instr(lower(replace)) keeps kit selective (1 of 3000) and matches embedded NUL last.text
+fn budget_nul_search(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("BEGIN")?
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2998) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'inc'||i,i,90000+i,'inc'||i,'Incident report '||i,1,?2-i*1000,'ops','{\"title\":\"Incident report '||i||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"ops\",\"tags\":[\"incident\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
+  d.archive_row("kit1",2999,95000,"Kit update",js("ops"),["release"],age=3000)?
+  d.archive_row("nul1",3000,95001,"Ordinary title",js("ops"),["nul"],age=3001,last=as_text(ba_json("\"prefix\\u0000error\"")))?
+  d.exec("COMMIT")?
+  let _ = d.selective(201,jobj([("q", js("kit"))]),"","kit1")?
+  let _ = d.selective(202,jobj([("project", js("ops")), ("q", js("kit"))]),"chat_station_archive_project","kit1")?
+  for i,sub in [jobj([("q", js("error"))]),jobj([("project", js("ops")), ("q", js("error"))]),jobj([("tag", js("nul")), ("q", js("error"))])] {
+    ba_eq(ba_list(d.archive(203+i,sub)?),ba_ids(["nul1"]),"embedded NUL")?
+  }
+  Ok(())
+}
+
+/// R5 P3-2: Pion ArchiveView.filtersVersion changes when P07 is added while filtered on P01
+fn budget_filter_version(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  let mut version = ""
+  for k in 0..<2 {
+    if k == 0 { d.exec("BEGIN")? }
+    let first = if k == 0 { 1 } else { 7 }
+    for i in first..<(7+k) {
+      let p = "P0"+i.to_string()
+      d.archive_row("p"+i.to_string(),i,96000+i,"Chat "+p,js(p),[])?
+    }
+    if k == 0 { d.exec("COMMIT")? } else {
+      d.core.stop()
+      d.core = sync::ClientCore::new("ws",BA_ST,d.rt,d.db,noop_transport(),fn() -> Unit {})
+    }
+    let v = d.archive(211+2*k,jobj([("project", js("P01"))]))?
+    let f = d.filters(212+2*k,jobj([("limit", ji(50))]))?
+    ensure(j_i(v,"total") == 1 && j_b(v,"moreFilters"),"project totals")?
+    ba_eq(ba_get(v,"projects"),ba_ids(["P01","P02","P03","P04"]),"top projects")?
+    let current = j_s(v,"filtersVersion")
+    ensure(current != "" && current != version && current == j_s(f,"version"),"filtersVersion")?
+    version = current
+    if k == 1 { ensure(ba_arr(f,"items").length() == 7,"missing P07")? }
+  }
+  Ok(())
+}
+
+/// ten archived chats take the same SQLite work with 1000 or 2000 newer chats on another station
+fn budget_station_steps(g : Budgets, world : World) -> Result[Unit, String] {
+  let steps : Array[Int] = []
+  let expected : Array[String] = []
+  for i in 1..<11 { expected.push("k"+i.to_string()) }
+  for n in [1000,2000] {
+    let d = g.list(0,10)?
+    let insert = "INSERT INTO chat(station, archived, id, ord, archived_mark, archived_at, json) VALUES (?, 1, ?, ?, 1, ?, '{}')"
+    d.exec("BEGIN")?
+    for k in 0..<10 {
+      let i = 10-k
+      d.put(insert,[js(BA_ST),js("k"+i.to_string()),ji(i),ji64(BA_NOW)])?
+    }
+    d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < ?1) INSERT INTO chat(station, archived, id, ord, archived_mark, archived_at, json) SELECT 'ws/other', 1, 'k'||i, i, 1, ?2+i+1, '{}' FROM cnt",[ji(n-1),ji64(BA_NOW)])?
+    d.exec("COMMIT")?
+    ba_total(d.archive(30,jobj([]))?,expected,10)?
+    let mut windows = 0
+    for q in d.log {
+      if q.sql.starts_with(BA_WINDOW) { windows += 1; steps.push(q.vm); ba_seek(d,q)? }
+    }
+    ensure(windows == 1,"archive window count")?
+  }
+  if g.print { io_println(world,encoded(jobj([("archiveWindowSteps", jarr([ji(steps[0]), ji(steps[1])]))]))) }
+  ensure(steps[0] > 0 && steps[1] == steps[0],"archive VM steps")?
+  Ok(())
+}

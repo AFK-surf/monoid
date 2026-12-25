@@ -1,0 +1,677 @@
+import "collections"
+import "sf"
+import "sfapp"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+
+// Scrolling the app at the sizes the field's phones and tablets have (351×805, a phone's; 692×763, a foldable's open,
+// the chat's page and side by side), Android at 3×, at 120 Hz, project groups on: what the scroll's fast path holds
+// (columns shifted rather than painted again), what it paints whole, and what is drawn at rest, each to the bar it was
+// measured at. Without it an upstream change or one of the app's that flattens a list, paints the window whole or
+// draws past its edges passes every other test: their windows are other sizes, their looks others, or they count
+// nodes, not what the frames paint. A column the scroll flattens is told by why (Tester::scroll_shift_blocks): only the
+// reason each case has now passes, so a new one fails here at once.
+//
+// What is still known to fall back (bars set at what it does now, to be brought down as each is fixed upstream):
+// - a row of a list laid out anew as its cycle mark turns flattens the list at the ride's end (View rides and span
+//   shifts: one row's clip picked for its siblings), so frames past the ride repaint whole (dmg_whole_list);
+// - a list under a backdrop or content lens (Liquid Glass's bars) is flattened as its ride ends;
+// - off-window rows a chat's scroll keeps drawn (the view's cull) and a glass capture or two at the ride's end.
+
+///|
+struct FpGate {
+  rest_tot : Int
+  off_l : Int
+  off_r : Int
+  off_t : Int
+  off_b : Int
+  mpx_other : Double
+  mpx_glass : Double
+  k5 : Int
+  k6 : Int
+  shifts : Int
+  frames : Int
+  whole_dirty : Int
+  avg_insts : Int
+  max_drag_off : Int
+  dmg_diff : Int
+  dmg_list : Int
+  dmg_rebind : Int
+  dmg_capture : Int
+  blocks : Array[String]
+  look : Bool
+  titles_shown : Int
+  moving_frames : Int
+}
+
+///|
+fn fp_r2(v : Double) -> Double {
+  (v * 100.0).round() / 100.0
+}
+
+///|
+/// What instance `a` paints in a window `w` by `h` at 3×, in MP, cut to its clip and the window: glass's (kinds 5-7)
+/// first, the rest's (rects, images, glyphs, frames, shapes: 0-4, 10, 11, a gradient 16, a texture in perspective 17,
+/// a GPU quad 18) second; neither what cuts a hole (9, destination-out) nor a layer's or group's marks (8, 12-15),
+/// which cover nothing of their own.
+fn fp_mpx(a : Array[Double], w : Double, h : Double) -> (Double, Double) {
+  let k = a[5].to_int()
+  // (a clip of all 0 taken as none: the window's)
+  let clipped = !(a[16] == 0.0 && a[17] == 0.0 && a[18] == 0.0 && a[19] == 0.0)
+  let cx0 = if clipped && a[16] > 0.0 { a[16] } else { 0.0 }
+  let cy0 = if clipped && a[17] > 0.0 { a[17] } else { 0.0 }
+  let cx1 = if clipped && a[18] < w { a[18] } else { w }
+  let cy1 = if clipped && a[19] < h { a[19] } else { h }
+  let ix0 = if a[0] > cx0 { a[0] } else { cx0 }
+  let iy0 = if a[1] > cy0 { a[1] } else { cy0 }
+  let ix1 = if a[0] + a[2] < cx1 { a[0] + a[2] } else { cx1 }
+  let iy1 = if a[1] + a[3] < cy1 { a[1] + a[3] } else { cy1 }
+  let mpx = if ix1 > ix0 && iy1 > iy0 { (ix1 - ix0) * (iy1 - iy0) * 9.0 / 1000000.0 } else { 0.0 }
+  if k == 5 || k == 6 || k == 7 {
+    (mpx, 0.0)
+  } else if k <= 4 || k == 10 || k == 11 || k == 16 || k == 17 || k == 18 {
+    (0.0, mpx)
+  } else {
+    (0.0, 0.0)
+  }
+}
+
+///|
+/// How many of the list's `titles` show (more than half seen) between `x0` and `x1` across, in the window's height `h`.
+fn fp_titles_shown(t : ui::Tester, titles : Array[String], x0 : Double, x1 : Double, h : Double) -> Int {
+  let mut n = 0
+  for x in titles {
+    if collections::arr_iter(t.words()).any(fn(wd) { wd.0 == x && wd.5 > 0.5 && wd.1 >= x0 && wd.1 < x1 && wd.2 >= 0.0 && wd.2 < h }) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// How many words shown in both frames (`was`, `now`: each one's words and where it is, by the same words at the same
+/// x, the nearest) moved 4 or more up or down from one to the next.
+fn fp_words_moved(was : Array[(String, Double, Double)], now : Array[(String, Double, Double)]) -> Int {
+  let mut n = 0
+  for b in now {
+    // (the nearest of the same words: a list shows a word many times, one under another)
+    let mut near = -1.0
+    for a in was {
+      if a.0 == b.0 && (a.1 - b.1).abs() < 0.5 {
+        let d = (a.2 - b.2).abs()
+        if near < 0.0 || d < near {
+          near = d
+        }
+      }
+    }
+    if near >= 4.0 {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// The words shown between `x0` and `x1` across (the column dragged), in the window's height `h`.
+fn fp_words(t : ui::Tester, x0 : Double, x1 : Double, h : Double) -> Array[(String, Double, Double)] {
+  let out : Array[(String, Double, Double)] = []
+  for wd in t.words() {
+    if wd.5 > 0.5 && wd.1 >= x0 && wd.1 < x1 && wd.2 >= 0.0 && wd.2 < h {
+      out.push((wd.0, wd.1, wd.2))
+    }
+  }
+  out
+}
+
+///|
+fn fp_offscreen(insts : Array[Array[Double]], w : Double, h : Double) -> Int {
+  let mut n = 0
+  for a in insts {
+    if a[0] + a[2] <= 0.0 || a[0] >= w || a[1] + a[3] <= 0.0 || a[1] >= h {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+fn fp_run(comma : Bool, w : Double, h : Double, mode : String) -> FpGate {
+  sfapp::new_run()
+  let titles : Array[String] = []
+  // (made once the Tester's env is in: STILLFAIL_LOOK is read as the source is made)
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      kept.push(sd_source(25.0))
+    }
+    kept[0]
+  }
+  let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=2, scale=3.0, corners_held=false, env=env, loc="src/sfapp_realsize/scroll_fastpath_gate_test.pion:1@stillfail")
+  t.frames_unjudged(true)
+  t.set_groups(true)
+  ui::set_glass_edge_blurs(comma)
+  t.draw()
+  t.run_for(sd_opening_ms)
+  match signals::untracked(fn() { sfbase::chats_of(made(), "ws1", "all").0 }) {
+    Some(view) => {
+      for d in view.days {
+        for i in d.items {
+          titles.push(i.title)
+        }
+      }
+    }
+    Option::None => ()
+  }
+  if mode != "home" {
+    match collections::arr_iter(titles).find_first(fn(s) { collections::arr_iter(t.words()).any(fn(x) { x.0 == s }) }) {
+      Some(title) => {
+        match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == title }) {
+          Some(at) => {
+            t.tap(at.1 + 4.0, at.2 + 4.0)
+            t.run_for(ui::move_most_ms * 2.0 + 400.0)
+          }
+          None => panic("no chat title to open shown")
+        }
+      }
+      None => panic("no chat title to open shown")
+    }
+  }
+  if mode == "page" {
+    t.tap(500.0, 200.0)
+    t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  }
+  let look = sf::comma_look_now()
+  // (the column dragged: beside the chat, the list's, left of it; else the window across)
+  let col_x1 = if mode == "side" { 300.0 } else { w }
+  // (Home's list shown, or a chat over it: how many of its titles show)
+  let titles_shown = fp_titles_shown(t, titles, 0.0, col_x1, h)
+  let summaries : Array[ui::HangSummary] = []
+  ui::hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  t.app_state(false, false)
+  t.app_state(true, true)
+  t.frame()
+  summaries.clear()
+  // (at rest)
+  let insts = t.drawn_instances()
+  let mut off_l = 0
+  let mut off_r = 0
+  let mut off_t = 0
+  let mut off_b = 0
+  let mut k5 = 0
+  let mut k6 = 0
+  let mut mpx_o = 0.0
+  let mut mpx_g = 0.0
+  for a in insts {
+    let k = a[5].to_int()
+    if a[0] + a[2] <= 0.0 {
+      off_l += 1
+    } else if a[0] >= w {
+      off_r += 1
+    } else if a[1] + a[3] <= 0.0 {
+      off_t += 1
+    } else if a[1] >= h {
+      off_b += 1
+    }
+    let (g_mpx, o_mpx) = fp_mpx(a, w, h)
+    mpx_g = mpx_g + g_mpx
+    mpx_o = mpx_o + o_mpx
+    if k == 5 {
+      k5 += 1
+    }
+    if k == 6 {
+      k6 += 1
+    }
+  }
+  // (two drags and flings at 120 Hz, 30 frames each)
+  let mut frames = 0
+  let mut whole = 0
+  let mut sum_insts = 0
+  let hook_id = ui::on_frame_stats(fn(fs) {
+    frames += 1
+    if fs.dirty_share >= 0.99 {
+      whole += 1
+    }
+    sum_insts += fs.perf.insts
+  })
+  let x = if mode == "page" { 346.0 } else if mode == "side" { 150.0 } else { 175.0 }
+  let (y0, dy, moves) = match mode {
+    "home" => (620.0, -16.0, 18)
+    "chat" => (260.0, 16.0, 18)
+    "page" => (260.0, 16.0, 20)
+    _ => (620.0, -16.0, 20)
+  }
+  let period = 1000.0 / 120.0
+  let mut at = t.time()
+  let mut max_off = 0
+  let mut words_was = fp_words(t, 0.0, col_x1, h)
+  let mut moving = 0
+  let shifts = t.scroll_shift_count(fn() {
+    for _ in 0..<2 {
+      let mut y = y0
+      t.touch_at(0, x, y, at)
+      for s in 0..<30 {
+        at = at + period
+        if s < moves {
+          y = y + dy
+          t.touch_at(1, x, y, at)
+        } else if s == moves {
+          t.touch_at(2, x, y, at)
+        }
+        t.frame_at(at)
+        // (the fling's frames too: rows come in and go fastest there)
+        let o = fp_offscreen(t.drawn_instances(), w, h)
+        if o > max_off {
+          max_off = o
+        }
+        // (a frame the list under the finger moved in: three words or more shown in the frame before moved)
+        let words_now = fp_words(t, 0.0, col_x1, h)
+        if fp_words_moved(words_was, words_now) >= 3 {
+          moving += 1
+        }
+        words_was = words_now
+      }
+    }
+  })
+  ui::remove_frame_stats(hook_id)
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  let (d3, d4, d5, d7) = if summaries.length() > 0 {
+    let (_, _, _, r3, r4, r5, _, r7) = summaries[summaries.length() - 1].damage_whole_reasons()
+    (r3, r4, r5, r7)
+  } else {
+    (-1, -1, -1, -1)
+  }
+  let blocks = t.scroll_shift_blocks()
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  ui::set_glass_edge_blurs(false)
+  FpGate::{
+    rest_tot: insts.length(),
+    off_l,
+    off_r,
+    off_t,
+    off_b,
+    mpx_other: fp_r2(mpx_o),
+    mpx_glass: fp_r2(mpx_g),
+    k5,
+    k6,
+    shifts,
+    frames,
+    whole_dirty: whole,
+    avg_insts: if frames > 0 { sum_insts / frames } else { 0 },
+    max_drag_off: max_off,
+    dmg_diff: d3,
+    dmg_list: d4,
+    dmg_rebind: d5,
+    dmg_capture: d7,
+    blocks,
+    look,
+    titles_shown,
+    moving_frames: moving,
+  }
+}
+
+///|
+fn fp_said(tag : String, g : FpGate) -> String {
+  "\{tag}: rest_tot=\{g.rest_tot} offL=\{g.off_l} offR=\{g.off_r} offT=\{g.off_t} offB=\{g.off_b} mpx_other=\{g.mpx_other} mpx_glass=\{g.mpx_glass} k5=\{g.k5} k6=\{g.k6} | shifts=\{g.shifts} frames=\{g.frames} whole=\{g.whole_dirty} avg_insts=\{g.avg_insts} max_drag_off=\{g.max_drag_off} dmg diff=\{g.dmg_diff} list=\{g.dmg_list} rebind=\{g.dmg_rebind} cap=\{g.dmg_capture} blocks=[\{g.blocks.join(" ; ")}] comma=\{g.look} titles_shown=\{g.titles_shown} moving_frames=\{g.moving_frames}"
+}
+
+///|
+/// Fails with every bar `g` passed over, said with all it measured.
+fn fp_held(tag : String, g : FpGate, over : Array[String]) -> Unit {
+  // (a hook that told nothing would pass every bar above at 0 or -1)
+  if g.frames != 60 {
+    over.push("frame stats told for \{g.frames} frames, not the 60 driven")
+  }
+  if g.dmg_diff < 0 {
+    over.push("no hang summary told: its whole-damage reasons unread")
+  }
+  // (the list under the finger scrolled: a drag that missed it, or none, moves no words)
+  if g.moving_frames < 20 {
+    over.push("words moved in only \{g.moving_frames} of the 60 frames: the list did not scroll")
+  }
+  if !over.is_empty() {
+    panic("\n" + over.join("\n") + "\n" + fp_said(tag, g))
+  }
+}
+
+///|
+fn fp_at_most(over : Array[String], what : String, v : Int, bar : Int) -> Unit {
+  if v > bar {
+    over.push("\{what} \{v} over its bar \{bar}")
+  }
+}
+
+///|
+fn fp_at_most_d(over : Array[String], what : String, v : Double, bar : Double) -> Unit {
+  if v > bar {
+    over.push("\{what} \{v} over its bar \{bar}")
+  }
+}
+
+///|
+fn fp_at_least(over : Array[String], what : String, v : Int, bar : Int) -> Unit {
+  if v < bar {
+    over.push("\{what} \{v} under its bar \{bar}")
+  }
+}
+
+///|
+/// Each column the scroll flattened or painted anew must be for `known` (what follows "column N "): any other reason
+/// is a new fallback.
+fn fp_blocks_known(over : Array[String], g : FpGate, known : Array[String]) -> Unit {
+  for b in g.blocks {
+    if !fp_block_is(b, known) {
+      over.push("a new reason the scroll fell back: " + b)
+    }
+  }
+}
+
+///|
+/// Whether `b` is `column <its number> <one of known>`, optionally followed by `; blocker: #<id>` (as invar b7c19b8 emits).
+fn fp_block_is(b : String, known : Array[String]) -> Bool {
+  if !b.starts_with("column ") {
+    return false
+  }
+  let rest = utf16::slice(b, 7, utf16::len(b))
+  let sp = match utf16::find(rest, " ") {
+    Some(i) => i
+    None => return false
+  }
+  let num = utf16::slice(rest, 0, sp)
+  let n = match utf16::parse_int(num) {
+    Ok(v) => v
+    _ => return false
+  }
+  if n < 0 || n.to_string() != num {
+    return false
+  }
+  let tail = utf16::slice(rest, sp + 1, utf16::len(rest))
+  let marker = "; blocker: #"
+  let why = match utf16::find(tail, marker) {
+    Some(i) => {
+      let id_s = utf16::slice(tail, i + utf16::len(marker), utf16::len(tail))
+      let bid = match utf16::parse_int(id_s) {
+        Ok(v) => v
+        _ => return false
+      }
+      if bid < 0 || bid.to_string() != id_s {
+        return false
+      }
+      utf16::slice(tail, 0, i)
+    }
+    None => tail
+  }
+  collections::arr_iter(known).any(fn(k) { k == why })
+}
+
+///|
+let fp_cycle_mark : String = "flattened at list_ride_end: it holds a cycle mark and is laid out anew"
+
+///|
+let fp_lens : String = "flattened at list_ride_end: it holds a backdrop or content lens (glass backdrop)"
+
+///|
+let fp_clip_off : String = "painted anew as it scrolls: its clip empty or off the window"
+
+///|
+// (measured 2026-12-18: rest 508 drawn, 4 below the window, 4.12 MP other, no glass; 60 frames: 24 shifted, 31
+// whole, whole for diff 8, list 24, rebind 0, capture 0; flattened for its cycle mark alone. Then the changelog's card
+// gone from Home's top: rest 474 drawn, 25 below the window, the rows it held up now past the window's foot)
+test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
+  let g = fp_run(true, 351.0, 805.0, "home")
+  let over : Array[String] = []
+  if !g.look {
+    over.push("not drawn in Comma's look")
+  }
+  // (Home's Arc sidebar shown: pins and folder headers share the first viewport)
+  fp_at_least(over, "Home's titles shown", g.titles_shown, 5)
+  fp_at_most(over, "rest drawn", g.rest_tot, 530)
+  fp_at_most(over, "rest off the window's left, right or top", g.off_l + g.off_r + g.off_t, 0)
+  fp_at_most(over, "rest below the window", g.off_b, 25)
+  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 4.3)
+  fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.05)
+  fp_at_most(over, "rest glass blurs (k5)", g.k5, 0)
+  fp_at_most(over, "rest glass (k6)", g.k6, 0)
+  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 22)
+  fp_at_most(over, "frames painted whole", g.whole_dirty, 33)
+  fp_at_most(over, "whole for diff", g.dmg_diff, 9)
+  // (the cycle mark's flattening)
+  fp_at_most(over, "whole for the list", g.dmg_list, 25)
+  fp_at_most(over, "whole for rebind", g.dmg_rebind, 0)
+  fp_at_most(over, "whole for capture", g.dmg_capture, 0)
+  fp_blocks_known(over, g, [fp_cycle_mark])
+  fp_held("351×805 Comma Home", g, over)
+}
+
+///|
+// (measured 2026-12-18 at invar 8be56038: rest 518 drawn, 144 off the window, 6.01 MP other, 0.20 glass; dragged and
+// flung 528 avg insts/frame, at most 212 off it; 60 frames: 51 shifted, 7 whole, whole for diff 2, list 5, rebind 0,
+// capture 0; flattened for its cycle mark alone)
+test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
+  let g = fp_run(true, 351.0, 805.0, "chat")
+  let over : Array[String] = []
+  if !g.look {
+    over.push("not drawn in Comma's look")
+  }
+  // (the chat over Home: none of its list's titles but the chat's own)
+  fp_at_most(over, "Home's titles shown", g.titles_shown, 2)
+  fp_at_most(over, "rest drawn", g.rest_tot, 535)
+  // (the view's cull keeps rows above the window drawn)
+  fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 150)
+  fp_at_most(over, "drawn a frame dragged", g.avg_insts, 550)
+  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 230)
+  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 6.2)
+  fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.25)
+  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 48)
+  fp_at_most(over, "frames painted whole", g.whole_dirty, 8)
+  fp_at_most(over, "whole for diff", g.dmg_diff, 4)
+  fp_at_most(over, "whole for the list", g.dmg_list, 6)
+  fp_at_most(over, "whole for rebind", g.dmg_rebind, 0)
+  fp_at_most(over, "whole for capture", g.dmg_capture, 0)
+  fp_blocks_known(over, g, [fp_cycle_mark])
+  fp_held("351×805 Comma chat", g, over)
+}
+
+///|
+// (measured 2026-12-18 at invar 8be56038: rest 356 drawn, 0 off the window, 4.43 MP other, 0.93 glass; dragged and
+// flung 480 avg insts/frame, at most 242 off it; 60 frames: 44 shifted, 16 whole, whole for diff 9, list 4, rebind 0,
+// capture 3; flattened under its lens alone)
+test "scroll fastpath gate: 351×805 chat in Liquid Glass" {
+  let g = fp_run(false, 351.0, 805.0, "chat")
+  let over : Array[String] = []
+  if g.look {
+    over.push("drawn in Comma's look")
+  }
+  fp_at_most(over, "Home's titles shown", g.titles_shown, 2)
+  fp_at_most(over, "rest drawn", g.rest_tot, 380)
+  fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 8)
+  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 265)
+  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 4.6)
+  fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 1.0)
+  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 42)
+  fp_at_most(over, "frames painted whole", g.whole_dirty, 18)
+  fp_at_most(over, "whole for diff", g.dmg_diff, 10)
+  fp_at_most(over, "whole for the list", g.dmg_list, 5)
+  fp_at_most(over, "whole for rebind", g.dmg_rebind, 0)
+  // (the glass captured again as the ride ends)
+  fp_at_most(over, "whole for capture", g.dmg_capture, 3)
+  fp_blocks_known(over, g, [fp_lens])
+  fp_held("351×805 Liquid Glass chat", g, over)
+}
+
+///|
+// (measured 2026-12-18 at invar 8be56038: the chat's page at rest 755 drawn, 55 right of the window, dragged 60 frames
+// 935 drawn a frame, 29 whole, capture 2, painted anew a column off the window and flattened its lens's; the side by
+// side at rest 638 drawn, 10 right of the window, 4 glass, dragged 732 drawn a frame, falling back for those two and a
+// cycle mark)
+test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glass" {
+  let page = fp_run(false, 692.0, 763.0, "page")
+  let page_over : Array[String] = []
+  if page.look {
+    page_over.push("drawn in Comma's look")
+  }
+  // (the chat's page opened whole, the list beside it gone off the window: not the side by side it was tapped open from)
+  fp_at_most(page_over, "Home's titles shown", page.titles_shown, 2)
+  fp_at_most(page_over, "rest drawn", page.rest_tot, 790)
+  fp_at_most(page_over, "rest right of the window", page.off_r, 65)
+  fp_at_most(page_over, "whole for capture", page.dmg_capture, 2)
+  fp_at_most(page_over, "drawn a frame dragged", page.avg_insts, 980)
+  fp_at_most(page_over, "frames painted whole", page.whole_dirty, 32)
+  fp_blocks_known(page_over, page, [fp_clip_off, fp_lens])
+  fp_held("692×763 chat's page", page, page_over)
+  let side = fp_run(false, 692.0, 763.0, "side")
+  let over : Array[String] = []
+  if side.look {
+    over.push("drawn in Comma's look")
+  }
+  // (the Arc sidebar beside the chat: pins and folder headers share the first viewport)
+  fp_at_least(over, "Home's titles shown", side.titles_shown, 5)
+  fp_at_most(over, "rest drawn", side.rest_tot, 700)
+  fp_at_most(over, "rest right of the window", side.off_r, 12)
+  fp_at_most(over, "rest glass (k6)", side.k6, 4)
+  fp_at_most(over, "drawn a frame dragged", side.avg_insts, 800)
+  fp_blocks_known(over, side, [fp_lens, fp_clip_off, fp_cycle_mark])
+  fp_held("692×763 side by side", side, over)
+}
+
+///|
+// (measured 2026-12-21 with progressive scroll-edge blur on wide chat bar: the chat's page at rest 899 drawn,
+// 123 left, 36 right, 141 top, 0 below, 19.61 MP other, 0.29 MP glass (k5=1, k6=0); dragged 60 frames 935 avg
+// insts/frame, at most 406 off, 50 shifted, 8 whole, diff 4, list 3, rebind 0, capture 1, clip_off alone; the side
+// by side at rest 752 drawn, 0 left, 3 right, 114 top, 0 below, 20.00 MP other, 0.20 MP glass (k5=1, k6=0); dragged
+// 60 frames 844 avg insts/frame, at most 245 off, 53 shifted, 1 whole, diff 1, list 0, rebind 0, capture 0, clip_off
+// alone)
+test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's look, edge blurs on" {
+  let page = fp_run(true, 692.0, 763.0, "page")
+  let page_over : Array[String] = []
+  if !page.look {
+    page_over.push("not drawn in Comma's look")
+  }
+  fp_at_most(page_over, "Home's titles shown", page.titles_shown, 2)
+  fp_at_most(page_over, "rest drawn", page.rest_tot, 940)
+  fp_at_most(page_over, "rest left of the window", page.off_l, 130)
+  fp_at_most(page_over, "rest right of the window", page.off_r, 45)
+  fp_at_most(page_over, "rest above the window", page.off_t, 155)
+  fp_at_most(page_over, "rest below the window", page.off_b, 5)
+  fp_at_most_d(page_over, "rest MP painted (not glass)", page.mpx_other, 20.5)
+  fp_at_most_d(page_over, "rest MP of glass", page.mpx_glass, 0.35)
+  fp_at_most(page_over, "rest glass blurs (k5)", page.k5, 1)
+  fp_at_most(page_over, "rest glass (k6)", page.k6, 0)
+  fp_at_least(page_over, "columns the scroll's fast path shifted", page.shifts, 46)
+  fp_at_most(page_over, "frames painted whole", page.whole_dirty, 9)
+  fp_at_most(page_over, "drawn a frame dragged", page.avg_insts, 980)
+  fp_at_most(page_over, "most off the window dragged or flung", page.max_drag_off, 430)
+  fp_at_most(page_over, "whole for diff", page.dmg_diff, 6)
+  fp_at_most(page_over, "whole for the list", page.dmg_list, 5)
+  fp_at_most(page_over, "whole for rebind", page.dmg_rebind, 0)
+  fp_at_most(page_over, "whole for capture", page.dmg_capture, 1)
+  fp_blocks_known(page_over, page, [fp_clip_off, fp_cycle_mark])
+  fp_held("692×763 Comma chat's page", page, page_over)
+  let side = fp_run(true, 692.0, 763.0, "side")
+  let over : Array[String] = []
+  if !side.look {
+    over.push("not drawn in Comma's look")
+  }
+  fp_at_least(over, "Home's titles shown", side.titles_shown, 5)
+  fp_at_most(over, "rest drawn", side.rest_tot, 790)
+  fp_at_most(over, "rest left of the window", side.off_l, 0)
+  fp_at_most(over, "rest right of the window", side.off_r, 5)
+  fp_at_most(over, "rest above the window", side.off_t, 125)
+  // invar 13c62d7c: rest_tot=746/shifts=54/avg_insts=841/mpx_other=20.01 unchanged; off_b 4->9 is 5 glyphs already clipped at clip.y1=757 < h=763 (+0.67pt, 0 visible px).
+  fp_at_most(over, "rest below the window", side.off_b, 12)
+  fp_at_most_d(over, "rest MP painted (not glass)", side.mpx_other, 20.8)
+  fp_at_most_d(over, "rest MP of glass", side.mpx_glass, 0.25)
+  fp_at_most(over, "rest glass blurs (k5)", side.k5, 1)
+  fp_at_most(over, "rest glass (k6)", side.k6, 0)
+  fp_at_least(over, "columns the scroll's fast path shifted", side.shifts, 48)
+  fp_at_most(over, "frames painted whole", side.whole_dirty, 3)
+  fp_at_most(over, "drawn a frame dragged", side.avg_insts, 890)
+  fp_at_most(over, "most off the window dragged or flung", side.max_drag_off, 265)
+  fp_at_most(over, "whole for diff", side.dmg_diff, 3)
+  fp_at_most(over, "whole for the list", side.dmg_list, 0)
+  fp_at_most(over, "whole for rebind", side.dmg_rebind, 0)
+  fp_at_most(over, "whole for capture", side.dmg_capture, 0)
+  fp_blocks_known(over, side, [fp_clip_off])
+  fp_held("692×763 Comma side by side", side, over)
+}
+
+///|
+test "scroll fastpath gate: what the gate counts" {
+  // (a gradient over the whole phone's window at 3×: 351 × 805 × 9 px, 2.54 MP; a texture in perspective and a GPU
+  // quad as much; a layer's mark nothing; glass its own)
+  let inst = fn(k : Double) -> Array[Double] {
+    let a = Array::make(64, 0.0)
+    a[2] = 351.0
+    a[3] = 805.0
+    a[5] = k
+    a[16] = -1.0e9
+    a[17] = -1.0e9
+    a[18] = 1.0e9
+    a[19] = 1.0e9
+    a
+  }
+  let whole = 351.0 * 805.0 * 9.0 / 1000000.0
+  let (g16, o16) = fp_mpx(inst(16.0), 351.0, 805.0)
+  let (g18, o18) = fp_mpx(inst(18.0), 351.0, 805.0)
+  let (g17, o17) = fp_mpx(inst(17.0), 351.0, 805.0)
+  let (g8, o8) = fp_mpx(inst(8.0), 351.0, 805.0)
+  let (g6, o6) = fp_mpx(inst(6.0), 351.0, 805.0)
+  if !(g16 == 0.0 && (o16 - whole).abs() < 1.0e-9 && (o16 - 2.54).abs() < 0.01) {
+    panic("a gradient over the window counted \{g16} glass, \{o16} other, not \{whole}")
+  }
+  if !(g18 == 0.0 && (o18 - whole).abs() < 1.0e-9) {
+    panic("a GPU quad over the window counted \{g18} glass, \{o18} other")
+  }
+  if !(g17 == 0.0 && (o17 - whole).abs() < 1.0e-9) {
+    panic("a texture in perspective over the window counted \{g17} glass, \{o17} other")
+  }
+  if !(g8 == 0.0 && o8 == 0.0) {
+    panic("a mark that draws nothing counted \{g8}, \{o8}")
+  }
+  if !((g6 - whole).abs() < 1.0e-9 && o6 == 0.0) {
+    panic("glass over the window counted \{g6} glass, \{o6} other")
+  }
+  // (cut to its clip: the window's top half)
+  let half = inst(0.0)
+  half[16] = 0.0
+  half[17] = 0.0
+  half[18] = 351.0
+  half[19] = 402.5
+  let (_, oh) = fp_mpx(half, 351.0, 805.0)
+  if (oh - whole / 2.0).abs() > 1.0e-9 {
+    panic("a rect cut to the window's top half counted \{oh}")
+  }
+  // (a fallback's reason read whole: its column's number, then exactly a known reason)
+  let k = [fp_cycle_mark, fp_lens]
+  let said : Array[(String, Bool)] = [
+    ("column 47 " + fp_cycle_mark, true),
+    ("column 0 " + fp_cycle_mark, true),
+    ("column 1 NEW " + fp_cycle_mark, false),
+    ("column x " + fp_cycle_mark, false),
+    ("column -1 " + fp_cycle_mark, false),
+    ("column 07 " + fp_cycle_mark, false),
+    ("column 47 " + fp_cycle_mark + " and more", false),
+    ("column 47 " + fp_lens, true),
+    ("column 47 " + fp_lens + "; blocker: #123", true),
+    ("column 47 " + fp_lens + "; blocker: #0", true),
+    ("column 47 " + fp_lens + "; blocker: #07", false),
+    ("column 47 " + fp_lens + "; blocker: #-1", false),
+    ("column 47 " + fp_lens + "; blocker: abc", false),
+    ("column 47 " + fp_lens + "; blocker: #123 extra", false),
+    ("row 47 " + fp_cycle_mark, false),
+    ("column 47", false),
+  ]
+  for p in said {
+    let (b, ok) = p
+    if fp_block_is(b, k) != ok {
+      panic("\{b} read as known: \{!ok}")
+    }
+  }
+  if fp_block_is("column 47 " + fp_lens, [fp_cycle_mark]) {
+    panic("lens accepted when only cycle mark is known")
+  }
+}

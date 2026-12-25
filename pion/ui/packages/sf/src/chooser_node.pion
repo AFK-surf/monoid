@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "headless"
 import "signals"
 import "ui"
@@ -87,7 +88,7 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
     .ground(.By(fn() {
       if outlined && comma_look() {
         let t = theme()
-        if lit() { if t.dark { t.p.raised } else { t.p.paper } } else { t.p.canvas }
+        comma_ui::chooser_trigger_ground(if lit() { 1.0 } else { 0.0 }, rest=t.p.canvas, lit_bg=if t.dark { t.p.raised } else { t.p.paper })
       } else if lit() {
         ui::tree_theme().color(.Hover)
       } else {
@@ -97,8 +98,8 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
     |> ignore
     if outlined {
       b
-      .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/chooser_node.pion@ui")
-      .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/chooser_node.pion@ui")
+      .edge(.By(fn() { surface_outline(width=comma_control_edge_w) }), loc="src/controls/chooser_node.pion@ui")
+      .shadow(.By(control_shadow), loc="src/controls/chooser_node.pion@ui")
       |> ignore
     }
     // (the choice's icon before its words, where its choices have them)

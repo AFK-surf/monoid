@@ -25,6 +25,7 @@ import { USAGE_SHAPES } from "./usage.ts";
 import { HISTORY_SHAPES } from "./history.ts";
 import { PROJECT_SHAPES } from "./projects.ts";
 import { PLUGIN_SHAPES } from "./plugins.ts";
+import { LINK_ROOM_SHAPES } from "./link-rooms.ts";
 
 export { LISTED_CHAT } from "./chat.ts";
 
@@ -46,6 +47,7 @@ export const SHAPES: Record<string, Shape> = {
   ...HISTORY_SHAPES,
   ...PROJECT_SHAPES,
   ...PLUGIN_SHAPES,
+  ...LINK_ROOM_SHAPES,
 };
 
 /// Each topic's shape: what present.ts conforms its value to before it goes out (topics with none go as they are).
@@ -66,7 +68,6 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   overview: "Overview",
   sessions: { vec: "Session" },
   session: "SessionDetail",
-  threads: { vec: "ChatThread" },
   host: "Host",
   status: "StatusView",
   connection: "ConnectionView",
@@ -77,13 +78,17 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   newChat: "NewChatView",
   preset: "PresetOne",
   otherPresets: "OtherPresetsView",
+  folders: "PersonalFoldersView",
+  folder: "PersonalFolderView",
   projects: "ProjectsView",
   project: "ProjectDetailView",
   tags: "TagsView",
   boardDrafts: "BoardDraftsView",
+  wsRecords: "WsRecordsView",
   shareIn: "ShareInView",
   pick: "PickView",
   chatJobs: "ChatJobsView",
+  chatGpus: "ChatGpusView",
   chatLetters: "ChatLettersView",
   chatFeedback: "ChatFeedbackView",
   chatThings: "ChatThingsView",
@@ -104,6 +109,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   profile: { opt: "WorkspaceProfile" },
   usage: "UsageView",
   usageWorkload: "UsageWorkloadView",
+  usageRecap: "UsageRecapView",
   agentRates: "AgentRatesView",
   fleet: "FleetView",
   stationUpdates: "StationUpdates",
@@ -127,6 +133,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   releases: "ReleasesView",
   connectFlow: "ConnectFlowView",
   slackTokens: "SlackTokensView",
+  profileFlow: { opt: "ProfileFlowView" },
   doing: "DoingView",
   adbShare: "AdbShareView",
   workspaceMarks: "WorkspaceMarksView",
@@ -142,6 +149,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   filesTabs: { opt: "FilesTabsView" },
   downloads: "DownloadsView",
   vaultUses: "VaultUsesView",
+  vaultGrants: "VaultGrantsView",
   joinable: "JoinableView",
   memberships: "MembershipsView",
   screens: "ScreensView",
@@ -151,6 +159,8 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   adbCard: "AdbCard",
   rigs: "RigsView",
   devices: "DevicesView",
+  linkRooms: "LinkRoomsView",
   plugins: "PluginsView",
   plugin: { opt: "PluginView" },
+  sttSession: { opt: "SttSessionView" },
 };

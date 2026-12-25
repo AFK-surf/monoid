@@ -92,19 +92,19 @@ fn mode_key(key : String, kind : Option[String], lang : String, args : Array[(St
 }
 
 /// `modeChanges`: the ways a connect's mode could change, each with what it would do (`running`: its sessions at work).
-pub fn mode_changes(c : base_codec::Json, running : Int, lang : String) -> base_codec::Json {
-  let kind = cj_string(c, "kind")
-  let feishu = kind == Some("feishu")
-  let mode = match cj_string(c, "mode") { Some(m) => m; None => "multi-session" }
-  let mention = !cj_false(c, "requireMention")
-  let threads = mode == "multi-session" && cj_true(cj_at(c, "feishu"), "threads")
-  let bound = match cj_string(c, "session") { Some(s) => s != ""; None => false }
-  let effects = fn(next : String, next_mention : Bool, next_threads : Bool) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
-    let say = fn(key : String) { out.push(base_codec::json_str(mode_key(key, kind, lang))) }
+pub fn mode_changes(c : core_bus::TypedConnect, running : Int, lang : String) -> core_bus::Rows[core_bus::TypedModeChange] {
+  let kind = Some(c.kind)
+  let feishu = c.kind == "feishu"
+  let mode = c.mode
+  let mention = c.require_mention
+  let threads = mode == "multi-session" && c.feishu is Some(f) && f.threads == Some(true)
+  let bound = c.session.unwrap_or("") != ""
+  let effects = fn(next : String, next_mention : Bool, next_threads : Bool) -> Array[String] {
+    let out : Array[String] = []
+    let say = fn(key : String) { out.push(mode_key(key, kind, lang)) }
     if mode == "multi-session" && next == "multi-session" {
       if next_threads != threads {
-        out.push(base_codec::json_str(if next_threads { i18n::tr(lang, "web-pages.connect.effects.toThreads.feishu") } else { i18n::tr(lang, "web-pages.connect.effects.toGroups.feishu") }))
+        out.push(if next_threads { i18n::tr(lang, "web-pages.connect.effects.toThreads.feishu") } else { i18n::tr(lang, "web-pages.connect.effects.toGroups.feishu") })
       }
     } else if mode == "multi-session" && next == "single-session" {
       say("web-pages.connect.effects.toSingle")
@@ -114,7 +114,7 @@ pub fn mode_changes(c : base_codec::Json, running : Int, lang : String) -> base_
       }
     } else if mode == "single-session" && next == "multi-session" {
       if next_threads {
-        out.push(base_codec::json_str(i18n::tr(lang, "web-pages.connect.effects.singleToThreads.feishu")))
+        out.push(i18n::tr(lang, "web-pages.connect.effects.singleToThreads.feishu"))
       } else {
         say("web-pages.connect.effects.toMulti")
       }
@@ -124,7 +124,7 @@ pub fn mode_changes(c : base_codec::Json, running : Int, lang : String) -> base_
       say(if next_mention { "web-pages.connect.effects.mentionOnly" } else { "web-pages.connect.effects.noMention" })
     }
     if running > 0 {
-      out.push(base_codec::json_str(mode_key("web-pages.connect.effects.running", kind, lang, args=[("n", running.to_string())])))
+      out.push(mode_key("web-pages.connect.effects.running", kind, lang, args=[("n", running.to_string())]))
     }
     out
   }
@@ -134,7 +134,7 @@ pub fn mode_changes(c : base_codec::Json, running : Int, lang : String) -> base_
   }
   ways.push(("single-session", true, false))
   ways.push(("single-session", false, false))
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedModeChange] = []
   for w in ways {
     let (next, next_mention, next_threads) = w
     let changed = next != mode || (next == "single-session" && next_mention != mention) || next_threads != threads
@@ -145,16 +145,16 @@ pub fn mode_changes(c : base_codec::Json, running : Int, lang : String) -> base_
     } else {
       i18n::tr(lang, "web-pages.connect.toMulti")
     }
-    let fs : Array[(String, base_codec::Json)] = [("mode", base_codec::json_str(next)), ("requireMention", base_codec::json_bool(next_mention))]
-    if feishu {
-      fs.push(("threads", base_codec::json_bool(next_threads)))
-    }
-    fs.push(("changed", base_codec::json_bool(changed)))
-    fs.push(("effects", base_codec::json_arr(if changed { effects(next, next_mention, next_threads) } else { [] })))
-    fs.push(("action", base_codec::json_str(action)))
-    out.push(base_codec::json_obj(fs))
+    out.push(core_bus::TypedModeChange::{
+      mode: next,
+      require_mention: next_mention,
+      threads: if feishu { Some(next_threads) } else { None },
+      changed,
+      effects: core_bus::Rows::of(if changed { effects(next, next_mention, next_threads) } else { [] }),
+      action,
+    })
   }
-  base_codec::json_arr(out)
+  core_bus::Rows::of(out)
 }
 
 fn cp_at_of(v : base_codec::Json) -> Double {
@@ -179,21 +179,22 @@ fn cp_latest_first(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
   out
 }
 
-/// `connectSessions`: a connect's sessions as its page shows them, its latest dozen, the one it delivers into, how many
-/// of its run and the ways it could change. `shown`: a session as the clients show it (`present.ts` `session`);
-/// `chat_of`: the chat of a session's key, by its thread.
+/// The sessions of a connect's page: its latest dozen, the one it delivers into, and how many of its run.
+pub struct ConnectSessions {
+  pub own : core_bus::Rows[core_bus::TypedConnectSession]
+  pub bound : Option[core_bus::TypedConnectSession]
+  pub running : Int
+}
+
+/// `connectSessions`: a connect's sessions as its page shows them, its latest dozen, the one it delivers into and
+/// how many of its run.
+/// `shown`: a session as the clients show it (`present.ts` `session`).
 pub fn connect_sessions(
   connect : base_codec::Json,
   sessions : Array[base_codec::Json],
   shown : (base_codec::Json) -> base_codec::Json,
-  chat_of : (String) -> Option[Int],
-  lang : String,
-) -> Array[(String, base_codec::Json)] {
+) -> ConnectSessions {
   let id = cj_string(connect, "id").unwrap_or("")
-  let page = fn(s : base_codec::Json) -> base_codec::Json {
-    let c = shown(s)
-    cj_with(c, "chat", match chat_of(cj_string(c, "key").unwrap_or("")) { Some(t) => base_codec::json_int(t); None => base_codec::Json::Null })
-  }
   let bound_to = fn(s : base_codec::Json) -> Bool { ch_has(ch_strings(cj_arr(s, "boundTo"), empty=true), id) }
   let own_all : Array[base_codec::Json] = []
   let mut running = 0
@@ -206,31 +207,41 @@ pub fn connect_sessions(
       running += 1
     }
   }
-  let own : Array[base_codec::Json] = []
-  for s in cp_latest_first(own_all) {
-    if own.length() < 12 {
-      own.push(page(s))
-    }
-  }
-  let current = cj_string(connect, "session")
-  let mut bound = base_codec::Json::Null
-  match current {
+  let mut bound : Option[base_codec::Json] = None
+  match cj_string(connect, "session") {
     Some(k) => {
       for s in sessions {
         if cj_string(s, "key").unwrap_or("") == k {
-          bound = page(s)
+          bound = Some(s)
           break
         }
       }
     }
     None => ()
   }
-  [
-    ("sessions", base_codec::json_arr(own)),
-    ("bound", bound),
-    ("running", base_codec::json_int(running)),
-    ("changes", mode_changes(connect, running, lang)),
-  ]
+  connect_session_page(cp_latest_first(own_all), bound, running, shown)
+}
+
+pub fn connect_session_page(latest : Array[base_codec::Json], current : Option[base_codec::Json], running : Int, shown : (base_codec::Json) -> base_codec::Json) -> ConnectSessions {
+  let page = fn(s : base_codec::Json) -> core_bus::TypedConnectSession {
+    let c = shown(s)
+    core_bus::TypedConnectSession::{
+      key: cj_string(c, "key").unwrap_or(""),
+      title: cj_string(c, "title"),
+      title_text: cj_string(c, "titleText").unwrap_or(""),
+      status_text: cj_string(c, "statusText").unwrap_or(""),
+      status_lead: cj_string(c, "statusLead"),
+      status_rest: cj_string(c, "statusRest"),
+      tone: cj_string(c, "tone").unwrap_or(""),
+      time: core_bus::TypedConnectSessionTime::{ last_active_at: pc_part(cj_at(c, "time"), "lastActiveAt", fn(t) { core_bus::TypedConnectAgo::{ ago: cj_string(t, "ago").unwrap_or("") } }) },
+    }
+  }
+  let own : Array[core_bus::TypedConnectSession] = []
+  for s in latest {
+    if own.length() == 12 { break }
+    own.push(page(s))
+  }
+  ConnectSessions::{ own: core_bus::Rows::of(own), bound: match current { Some(s) => Some(page(s)); None => None }, running }
 }
 
 /// `connectCandidates`: the sessions a connect could deliver into instead, its runtime's, the latest first: each its
@@ -242,7 +253,7 @@ pub fn connect_candidates(
   sessions : Array[base_codec::Json],
   shown : (base_codec::Json) -> base_codec::Json,
   c : PresentClock,
-) -> base_codec::Json {
+) -> core_bus::TypedConnectCandidatesView {
   let lang = c.lang
   let id = cj_string(connect, "id").unwrap_or("")
   let name_of = fn(k : String) -> String {
@@ -262,7 +273,7 @@ pub fn connect_candidates(
       of_runtime.push(s)
     }
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedConnectCandidate] = []
   for s in cp_latest_first(of_runtime) {
     let others : Array[String] = []
     for x in cj_arr(s, "boundTo") {
@@ -282,12 +293,7 @@ pub fn connect_candidates(
       description = description + " · " + i18n::tr(lang, "core-views.connect.also_used", [("names", others.join(i18n::tr(lang, "core-views.list_separator")))])
     }
     let key = cj_string(s, "key").unwrap_or("")
-    out.push(base_codec::json_obj([
-      ("key", base_codec::json_str(key)),
-      ("titleText", base_codec::json_str(cj_string(shown(s), "titleText").unwrap_or(""))),
-      ("description", base_codec::json_str(description)),
-      ("current", base_codec::json_bool(current == Some(key))),
-    ]))
+    out.push(core_bus::TypedConnectCandidate::{ key, title_text: cj_string(shown(s), "titleText").unwrap_or(""), description, current: current == Some(key) })
   }
-  base_codec::json_obj([("candidates", base_codec::json_arr(out))])
+  core_bus::TypedConnectCandidatesView::{ candidates: core_bus::Rows::of(out) }
 }

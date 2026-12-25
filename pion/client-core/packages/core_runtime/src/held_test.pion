@@ -1,6 +1,10 @@
 import "base_codec"
 import "effect"
 import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
 
 fn held_must(cond : Bool, what : String) -> Unit {
   if !cond {
@@ -61,6 +65,7 @@ test "a held turn asks the shell for its statements and says them, the window ta
   held_must(said.contains("\"stillfail.holder\":\"call:cache.usage\""), said)
   held_must(said.contains("\"stillfail.sql.turn\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
   held_must(said.contains("\"stillfail.sql.window\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
+  held_must(!said.contains("stillfail.sql.write_top"), said)
   held_must(asked.join(" | ") == "sql.turn {\"ms\":150} | sql.meter {\"take\":true}", asked.join(" | "))
   // (the next within the minute counted, not told, the meter not taken)
   held_must(held_count(h, sh, 200L, "wake").is_none(), "told twice in a minute")
@@ -112,7 +117,7 @@ test "a held turn says where its time went: its steps by their own time, longest
   held_must(tally.calls - calls0 == 3L && tally.us - us0 == 30000L, "calls " + tally.calls.to_string() + " us " + tally.us.to_string())
   // (reads only: no write counted)
   held_must(tally.write_calls == 0L, "writes " + tally.write_calls.to_string())
-  held_must(held_sqlite_us(sh, tally) == Some(12000L), "sqlite")
+  held_must(held_sqlite_us(sh, tally) == (Some(12000L), None), "sqlite, no pages where the shell does not count them")
   // (the turn's steps: a frame of 30 ms with a topic said again inside it for 10 ms, then two answers of one route, 80
   // and 40 ms, all inside 185 ms)
   steps.note_part("refresh", "chat", 20000L, 30000L)
@@ -125,16 +130,17 @@ test "a held turn says where its time went: its steps by their own time, longest
     base_codec::json_stringify(said),
   )
   let h = HeldTurns::new()
-  let turn = HeldTurn::{ steps: said, asked: tally.calls - calls0, asked_us: tally.us - us0, sqlite_us: held_sqlite_us(sh, tally) }
+  let turn = HeldTurn::{ steps: said, asked: tally.calls - calls0, asked_us: tally.us - us0, sqlite_us: held_sqlite_us(sh, tally).0, cache_miss: held_sqlite_us(sh, tally).1 }
   let told = match held_count(h, sh, 185L, "wake", turn=Some(fn() -> HeldTurn { turn })) { Some(a) => a; None => panic("held: not told") }
   let out = base_codec::json_stringify(base_codec::json_obj(told))
   held_must(out.contains("\"stillfail.steps\":" + base_codec::json_stringify(base_codec::json_str(base_codec::json_stringify(said)))), out)
   held_must(out.contains("\"stillfail.sql.calls\":3"), out)
   held_must(out.contains("\"stillfail.sql.ms\":30"), out)
   held_must(out.contains("\"stillfail.sql.sqlite_ms\":12"), out)
+  held_must(!out.contains("cache_miss"), "no pages said where the shell does not count them: " + out)
   // (a turn that asked no statement asks the shell nothing, and says no SQLite time)
   tally.begin()
-  held_must(held_sqlite_us(sh, tally).is_none(), "a turn of no statement said SQLite time")
+  held_must(held_sqlite_us(sh, tally) == (None, None), "a turn of no statement said SQLite time")
   let told = match held_count(HeldTurns::new(), sh, 120L, "wake") { Some(a) => a; None => panic("held: not told") }
   held_must(!base_codec::json_stringify(base_codec::json_obj(told)).contains("sqlite_ms"), "sqlite said")
 }
@@ -260,7 +266,7 @@ test "core.fg counts every foreground subscription and call in its 8 bands, says
   let told = match fg_record(h, 61000L, 1000L, sub("chats")) { Some(a) => a; None => panic("held: core.fg not told at the minute") }
   let said = base_codec::json_stringify(base_codec::json_obj(told))
   held_must(
-    said == "{\"stillfail.sub_n\":8,\"stillfail.sub_over_16\":3,\"stillfail.sub_max_ms\":100,\"stillfail.sub_worst\":\"subscribe:chat\",\"stillfail.sub_buckets\":\"[3,1,0,1,1,0,1,1]\",\"stillfail.call_n\":3,\"stillfail.call_over_16\":1,\"stillfail.call_max_ms\":17,\"stillfail.call_worst\":\"call:chat.read\",\"stillfail.call_buckets\":\"[1,1,0,0,1,0,0,0]\"}",
+    said == "{\"stillfail.sub_n\":8,\"stillfail.sub_over_16\":3,\"stillfail.sub_max_ms\":100,\"stillfail.sub_worst\":\"subscribe:chat\",\"stillfail.sub_buckets\":\"[3,1,0,1,1,0,1,1]\",\"stillfail.call_n\":3,\"stillfail.call_over_16\":1,\"stillfail.call_max_ms\":17,\"stillfail.call_worst\":\"call:chat.read\",\"stillfail.call_buckets\":\"[1,1,0,0,1,0,0,0]\",\"stillfail.fg_seq\":1,\"stillfail.sub_by\":\"{\\\"chat\\\":6,\\\"chats\\\":2}\",\"stillfail.call_by\":\"{\\\"chat.read\\\":2,\\\"chat.send\\\":1}\",\"stillfail.sub_over16_top\":\"[{\\\"k\\\":\\\"subscribe:chat\\\",\\\"n\\\":3,\\\"ms\\\":215}]\",\"stillfail.call_over16_top\":\"[{\\\"k\\\":\\\"call:chat.read\\\",\\\"n\\\":1,\\\"ms\\\":17}]\"}",
     said,
   )
   held_must(!said.contains("secret"), "params said")
@@ -273,4 +279,1342 @@ test "core.fg counts every foreground subscription and call in its 8 bands, says
   held_must(said2.contains("\"stillfail.sub_n\":0") && said2.contains("\"stillfail.sub_worst\":\"\"") && said2.contains("\"stillfail.call_n\":2"), said2)
   held_must(said2.contains("\"stillfail.call_max_ms\":4") && said2.contains("\"stillfail.call_worst\":\"call:cache.usage\""), said2)
   held_must(said2.contains("\"stillfail.call_buckets\":\"[1,0,1,0,0,0,0,0]\""), said2)
+}
+
+/// A host's own SQLite stand-in (`sql::SqlDriver`) answering nothing but its totals: `calls`, `us` and `misses` as set.
+fn held_driver(us : Array[Int64], misses : Array[Int64]) -> sql::SqlDriver {
+  let no = fn() -> shell::ShellError { shell::ShellError::{ message: "held: no database" } }
+  sql::SqlDriver::{
+    open: fn(_d : String, _n : String) -> Result[Int, shell::ShellError] { Err(no()) },
+    attach: fn(_p : String, _c : Bool, _w : Int) -> Result[Int, shell::ShellError] { Err(no()) },
+    delete_db: fn(_d : String, _n : String) -> Result[Unit, shell::ShellError] { Ok(()) },
+    close: fn(_i : Int) -> Unit {},
+    exec: fn(_i : Int, _s : String) -> Result[Unit, shell::ShellError] { Err(no()) },
+    run: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] { Err(no()) },
+    all: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] { Err(no()) },
+    query_each: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _r : (sql::SqlRow) -> Bool, _b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] { Err(no()) },
+    in_transaction: fn(_i : Int) -> Result[Bool, shell::ShellError] { Ok(false) },
+    begin: fn(_i : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] { Err(no()) },
+    end: fn(_i : Int, _c : Bool) -> Result[base_codec::Json, shell::ShellError] { Err(no()) },
+    meter: fn(_t : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([("entries", base_codec::json_arr([]))])) },
+    total: fn() -> (Int64, Int64) { (0L, us[0]) },
+    cache_misses: fn() -> Int64 { misses[0] },
+    turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([("top", base_codec::json_arr([]))]) },
+    open_wal_bytes: fn(_id : Int) -> Int64 { 0L },
+  }
+}
+
+test "a held turn on the host's own SQLite says the pages it read in from the files, as core.held's cache_miss" {
+  let us : Array[Int64] = [1000L]
+  let misses : Array[Int64] = [40L]
+  sql::register_native_driver(Some(held_driver(us, misses)))
+  let sh = shell::Shell::with_hooks(
+    effect::Runtime::new(),
+    0L,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, _a : base_codec::Json) -> shell::AskResult { shell::AskResult::Err(shell::ShellError::{ message: "asked the shell " + op }) },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(_ms : Int64) -> Option[Bytes] { None },
+    direct_sql_dir=Some("/nonexistent-held"),
+  )
+  let tally = sql::statements(sh)
+  tally.mark = "sql.total"
+  tally.begin()
+  // (the turn's first statement marks the totals as it goes: `driver_mark`)
+  tally.marked = Some(shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int64(us[0])), ("cache_miss", base_codec::json_int64(misses[0]))])))
+  us[0] = 9000L
+  misses[0] = 57L
+  let (sqlite_us, cache_miss) = held_sqlite_us(sh, tally)
+  held_must(sqlite_us == Some(8000L) && cache_miss == Some(17L), "the turn's own: " + cache_miss.unwrap_or(-1L).to_string())
+  held_must(sql::total_cache_misses(sh) == Some(57L), "the host's total said")
+  let turn = HeldTurn::{ steps: base_codec::json_arr([]), asked: 2L, asked_us: 9000L, sqlite_us, cache_miss }
+  let told = match held_count(HeldTurns::new(), sh, 150L, "wake", turn=Some(fn() -> HeldTurn { turn })) { Some(a) => a; None => panic("held: not told") }
+  let out = base_codec::json_stringify(base_codec::json_obj(told))
+  held_must(out.contains("\"stillfail.sql.cache_miss\":17"), out)
+  // (a mark that does not say them, as the Rust shell's: none said)
+  tally.marked = Some(shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int64(us[0]))])))
+  held_must(held_sqlite_us(sh, tally).1.is_none(), "none from a mark without them")
+  sql::register_native_driver(None)
+}
+
+test "held reports only the WAL counters from the worst turn" {
+  let wal = base_codec::json_obj([("walKb", base_codec::json_int(10)), ("walWrittenKb", base_codec::json_int(20)), ("commitDbGrowthKb", base_codec::json_int(4)), ("commitMs", base_codec::json_int(5))])
+  let rt = effect::Runtime::new()
+  let present = [true]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj(if op == "sql.turn" && present[0] { [("wal", wal)] } else { [] }))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = HeldTurns::new()
+  let report = fn() -> String {
+    let attrs = match held_count(h, sh, 150L, "wake") { Some(a) => a; None => panic("missing held") }
+    base_codec::json_stringify(base_codec::json_obj(attrs))
+  }
+  let said = report()
+  for field in ["wal_kb\":10", "wal_written_kb\":20", "commit_db_growth_kb\":4", "commit_ms\":5", "wal_dirty_writes\":0"] {
+    held_must(said.contains("stillfail.sql." + field), said)
+  }
+  held_must(held_count(h, sh, 120L, "wake").is_none(), "sent too early")
+  present[0] = false
+  h.sent_at = None
+  let missing = report()
+  held_must(!missing.contains("stillfail.sql.wal") && !missing.contains("stillfail.sql.commit"), missing)
+}
+
+test "held passes the WAL worker's counts, or why there is none, through as they are said" {
+  let with_worker = base_codec::json_obj([
+    ("walKb", base_codec::json_int(10)), ("walWorker", base_codec::json_int(1)), ("walWorkerRuns", base_codec::json_int(7)),
+    ("walWorkerWholes", base_codec::json_int(6)), ("walWorkerHookCkpts", base_codec::json_int(2)), ("walWorkerFallback", base_codec::json_int(0)),
+    ("walWorkerPartials", base_codec::json_int(1)), ("walWorkerHwWaits", base_codec::json_int(3)),
+  ])
+  let without = base_codec::json_obj([("walKb", base_codec::json_int(10)), ("walWorker", base_codec::json_int(0)), ("walSqliteVer", base_codec::json_int(3046001)), ("walWorkerCan", base_codec::json_int(0))])
+  let shown = [with_worker]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj(if op == "sql.turn" { [("wal", shown[0])] } else { [] }))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let report = fn() -> String {
+    let attrs = match held_count(HeldTurns::new(), sh, 150L, "wake") { Some(a) => a; None => panic("missing held") }
+    base_codec::json_stringify(base_codec::json_obj(attrs))
+  }
+  let said = report()
+  for field in ["wal_worker\":1", "wal_worker_runs\":7", "wal_worker_wholes\":6", "wal_worker_hook_ckpts\":2", "wal_worker_fallback\":0", "wal_worker_partials\":1", "wal_worker_hw_waits\":3"] {
+    held_must(said.contains("\"stillfail.sql." + field), said)
+  }
+  held_must(!said.contains("stillfail.sql.wal_sqlite_ver") && !said.contains("stillfail.sql.wal_worker_can"), "no why where a worker is: " + said)
+  shown[0] = without
+  let none = report()
+  for field in ["wal_worker\":0", "wal_sqlite_ver\":3046001", "wal_worker_can\":0"] {
+    held_must(none.contains("\"stillfail.sql." + field), none)
+  }
+  for field in ["runs", "wholes", "hook_ckpts", "fallback", "partials", "hw_waits"] {
+    held_must(!none.contains("stillfail.sql.wal_worker_" + field), "no counts where none is: " + none)
+  }
+  // (a shell saying none of them, the WebAssembly worker's or `sqlite_shell`'s: none said)
+  shown[0] = base_codec::json_obj([("walKb", base_codec::json_int(10))])
+  let bare = report()
+  held_must(bare.contains("stillfail.sql.wal_kb") && !bare.contains("stillfail.sql.wal_worker") && !bare.contains("stillfail.sql.wal_sqlite_ver"), bare)
+}
+
+test "held reports at most four write fingerprints and omits an empty list" {
+  let item = base_codec::json_obj([("fp", base_codec::json_str("a")), ("kb", base_codec::json_int(1)), ("bytes", base_codec::json_int(750)), ("private", base_codec::json_str("omit"))])
+  for items in [[], [item, item, item, item, item]] {
+    let sh = shell::Shell::stood_in(
+      effect::Runtime::new(),
+      fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+      fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+        shell::AskResult::Ok(base_codec::json_obj([("writeTop", base_codec::json_arr(items))]))
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    let told = match held_count(HeldTurns::new(), sh, 150L, "wake") { Some(a) => a; None => panic("held") }
+    let value = base_codec::json_get(base_codec::json_obj(told), "stillfail.sql.write_top")
+    if items.length() == 0 {
+      held_must(value.is_none(), "empty")
+    } else {
+      let row = "{\"fp\":\"a\",\"kb\":1,\"bytes\":750}"
+      let want = "[" + [row, row, row, row].join(",") + "]"
+      match value {
+        Some(base_codec::Json::Str(v)) => held_must(v == want, v)
+        _ => panic("missing write_top")
+      }
+    }
+  }
+}
+
+fn fg_fixture(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad fixture " + text)
+  }
+}
+
+test "core.fg captures only new slow maxima and accounts for every slow turn in five classes plus other" {
+  let h = HeldTurns::new()
+  let steps = fg_fixture("[{\"step\":\"a\",\"ms\":4},{\"step\":\"b\",\"ms\":3},{\"step\":\"c\",\"ms\":2},{\"step\":\"rest\",\"ms\":1}]")
+  let report = fg_fixture("{\"top\":[{\"fp\":\"a\",\"us\":10,\"steps\":3,\"text\":\"secret\"},{\"fp\":\"b\",\"us\":20,\"steps\":2,\"calls\":3},{\"fp\":\"c\",\"us\":30,\"steps\":1}]}")
+  let captures = [0]
+  let make = fn() -> base_codec::Json {
+    captures[0] = captures[0] + 1
+    fg_detail(1000L, 9000L, 6999L, 3L, steps, sql::SqlResult::Ok(report))
+  }
+  let msg = fn(call : Bool, k : String) -> base_codec::Json {
+    let params = base_codec::json_str("secret-station")
+    if call {
+      base_codec::json_obj([("call", base_codec::json_str(k)), ("params", params)])
+    } else {
+      base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", base_codec::json_str(k)), ("params", params)]))])
+    }
+  }
+  for call in [false, true] {
+    let before = captures[0]
+    let add = fn(k : String, us : Int64) -> Unit {
+      held_must(fg_record(h, 1L, us, msg(call, k), detail=Some(make)).is_none(), "early report")
+    }
+    add("a", 15999L)
+    held_must(captures[0] == before, "fast capture")
+    add("a", 16000L)
+    add("a", 16000L)
+    held_must(captures[0] == before + 1, "threshold or tie")
+    add("b", 40000L)
+    add("g", 16600L)
+    add("f", 16600L)
+    add("e", 20000L)
+    add("d", 20000L)
+    add("c", 23000L)
+    held_must(captures[0] == before + 2, "not a new maximum")
+  }
+  let attrs = match fg_record(h, 60001L, 1L, msg(true, "x"), detail=Some(make)) {
+    Some(a) => a
+    None => panic("missing report")
+  }
+  let said = base_codec::json_stringify(base_codec::json_obj(attrs))
+  held_must(attrs.length() == 17 && !said.contains("secret") && !said.contains("text"), said)
+  let old : Array[(String, base_codec::Json)] = []
+  for i in 0..<13 { old.push(attrs[i]) }
+  let extra = said.to_bytes().length() - base_codec::json_stringify(base_codec::json_obj(old)).to_bytes().length()
+  held_must(extra <= 1024, "new bytes: " + extra.to_string())
+  for kind in ["sub", "call"] {
+    let prefix = "stillfail." + kind
+    let k = if kind == "sub" { "subscribe:" } else { "call:" }
+    let read = fn(suffix : String) -> String {
+      match base_codec::json_obj_get(attrs, prefix + suffix) {
+        Some(base_codec::Json::Str(s)) => s
+        _ => panic(prefix + suffix)
+      }
+    }
+    let top = read("_over16_top")
+    held_must(top == "[{\"k\":\"" + k + "a\",\"n\":2,\"ms\":32},{\"k\":\"" + k + "b\",\"n\":1,\"ms\":40},{\"k\":\"" + k + "c\",\"n\":1,\"ms\":23},{\"k\":\"" + k + "d\",\"n\":1,\"ms\":20},{\"k\":\"" + k + "e\",\"n\":1,\"ms\":20},{\"k\":\"other\",\"n\":2,\"ms\":33}]", top)
+    let mut count = 0
+    match fg_fixture(top) {
+      base_codec::Json::Arr(xs) => {
+        for x in xs {
+          match base_codec::json_get(x, "n") {
+            Some(base_codec::Json::Num(n, _)) => count += n.to_int()
+            _ => panic(top)
+          }
+        }
+      }
+      _ => panic(top)
+    }
+    held_must(base_codec::json_stringify(base_codec::json_obj_get(attrs, prefix + "_over_16").unwrap_or(base_codec::Json::Null)) == count.to_string(), top)
+    let detail = read("_worst_detail")
+    held_must(detail == "{\"cpu_ms\":8,\"sql_ms\":6,\"sql_n\":3,\"steps\":[{\"step\":\"a\",\"ms\":4},{\"step\":\"b\",\"ms\":3},{\"step\":\"c\",\"ms\":2}],\"sql\":[{\"fp\":\"a\",\"us\":10,\"st\":3},{\"fp\":\"b\",\"us\":20,\"st\":2}]}", detail)
+  }
+  held_must(h.fg_sub_over16_by.keys().length() == 0 && h.fg_call_over16_by.keys().length() == 0, "classes retained")
+  held_must(h.fg_sub_worst_detail.is_none() && h.fg_call_worst_detail.is_none(), "detail retained")
+  let _ = fg_record(h, 60002L, 15999L, msg(false, "x"), detail=Some(make))
+  match fg_record(h, 120001L, 15999L, msg(true, "y"), detail=Some(make)) {
+    Some(a) => {
+      let fast = base_codec::json_stringify(base_codec::json_obj(a))
+      held_must(a.length() == 13 && !fast.contains("over16_top") && !fast.contains("worst_detail") && captures[0] == 4, fast)
+    }
+    None => panic("missing fast window")
+  }
+}
+
+test "core.fg omits unknown CPU and sends an empty SQL list when the meter fails or has no rows" {
+  let empty = base_codec::json_arr([])
+  let failed = fg_detail(-1L, 100L, 0L, 0L, empty, sql::SqlResult::Err(shell::ShellError::{ message: "secret" }))
+  let backwards = fg_detail(2L, 1L, 0L, 0L, empty, sql::SqlResult::Ok(fg_fixture("{\"top\":[]}")))
+  for j in [failed, backwards] {
+    let s = base_codec::json_stringify(j)
+    held_must(s == "{\"sql_ms\":0,\"sql_n\":0,\"steps\":[],\"sql\":[]}", s)
+  }
+}
+
+extern "C" fn pion_rt_test_set_csw(packed : Int64) -> Unit
+extern "C" fn pion_rt_test_set_faults(packed : Int64) -> Unit
+extern "C" fn pion_rt_test_set_sched_wait_us(us : Int64) -> Unit
+extern "C" fn pion_rt_test_set_nice(nice : Int) -> Unit
+extern "C" fn pion_rt_test_set_process(cpu_us : Int64, asleep_us : Int64) -> Unit
+extern "C" fn pion_rt_test_process_reads() -> Int64
+extern "C" fn pion_rt_test_set_turn_seen(said : Ptr, n : Int64) -> Unit
+extern "C" fn pion_rt_test_turns(which : Int) -> Int64
+
+fn held_quiet_shell(rt : effect::Runtime) -> shell::Shell {
+  shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([("top", base_codec::json_arr([])), ("entries", base_codec::json_arr([])), ("lost", base_codec::json_bool(false))]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+test "core.held says whether its worst turn ran shown, the shown turns apart, and the worst turn's context switches" {
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+  // (the first window: a shown 130 ms turn, told at once, its switches beside it)
+  let first = match held_count(h, sh, 130L, "wake", shown=true, csw=Some((5L, 1L))) { Some(a) => a; None => panic("held: not told") }
+  let out1 = base_codec::json_stringify(base_codec::json_obj(first))
+  held_must(out1.contains("\"stillfail.shown\":true") && out1.contains("\"stillfail.shown_rounds\":1"), out1)
+  held_must(out1.contains("\"stillfail.shown_worst_ms\":130") && out1.contains("\"stillfail.offcpu.nvcsw\":5") && out1.contains("\"stillfail.offcpu.nivcsw\":1"), out1)
+  // (the next: a shown 130 ms turn and a hidden 250 ms one, the worst hidden, the shown kept apart)
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 120L, "wake", shown=true, csw=Some((5L, 1L))).is_some(), "window begun")
+  held_must(held_count(h, sh, 130L, "wake", shown=true, csw=Some((5L, 1L))).is_none(), "within the minute")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let second = match held_count(h, sh, 250L, "wake", csw=Some((20L, 2L))) { Some(a) => a; None => panic("held: next not told") }
+  let out2 = base_codec::json_stringify(base_codec::json_obj(second))
+  held_must(out2.contains("\"stillfail.held_ms\":250") && out2.contains("\"stillfail.shown\":false"), out2)
+  held_must(out2.contains("\"stillfail.shown_rounds\":1") && out2.contains("\"stillfail.shown_worst_ms\":130"), out2)
+  held_must(out2.contains("\"stillfail.offcpu.nvcsw\":20") && out2.contains("\"stillfail.offcpu.nivcsw\":2"), out2)
+  // (the window after begun again: no shown turn, nothing of them said; a worst turn of unknown switches says none,
+  // never those of the turn it put behind it)
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 110L, "wake").is_some(), "window begun again")
+  held_must(held_count(h, sh, 140L, "wake", csw=Some((7L, 3L))).is_none(), "within the minute again")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let third = match held_count(h, sh, 300L, "wake") { Some(a) => a; None => panic("held: third not told") }
+  let out3 = base_codec::json_stringify(base_codec::json_obj(third))
+  held_must(out3.contains("\"stillfail.shown\":false") && !out3.contains("\"stillfail.shown_rounds\"") && !out3.contains("\"stillfail.shown_worst_ms\""), out3)
+  held_must(!out3.contains("\"stillfail.offcpu."), out3)
+}
+
+test "a held turn's context switches are the readings' difference, 31 bits each wrapping, none where either is unknown" {
+  let pack = fn(nv : Int64, niv : Int64) -> Int64 { (nv << 31) | niv }
+  held_must(csw_delta(pack(10L, 4L), pack(25L, 6L)) == Some((15L, 2L)), "a difference")
+  held_must(csw_delta(-1L, pack(25L, 6L)).is_none() && csw_delta(pack(1L, 1L), -1L).is_none(), "unknown")
+  held_must(csw_delta(pack(2147483646L, 2147483647L), pack(1L, 0L)) == Some((3L, 1L)), "wrapped")
+  held_must(csw_delta(pack(0L, 0L), pack(0L, 0L)) == Some((0L, 0L)), "none")
+  // (read through the host's `pion_core_thread_csw`: unknown by default, a packed reading as the test says)
+  held_must(csw_delta(pion_core_thread_csw(), pion_core_thread_csw()).is_none(), "unknown host")
+  pion_rt_test_set_csw(pack(3L, 9L))
+  let from = pion_core_thread_csw()
+  pion_rt_test_set_csw(pack(8L, 10L))
+  let now = pion_core_thread_csw()
+  pion_rt_test_set_csw(-1L)
+  held_must(from >= 0L && csw_delta(from, now) == Some((5L, 1L)), "read through the host")
+}
+
+test "a held turn's switches are read as it ends, before what core.held asks to tell it" {
+  let pack = fn(nv : Int64, niv : Int64) -> Int64 { (nv << 31) | niv }
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  // (the statements of the turn asked after it ended: switches then are its telling's, not the turn's)
+  let asked = [0]
+  h.turn_asked.push(fn() {
+    asked[0] = asked[0] + 1
+    pion_rt_test_set_csw(pack(50L, 40L))
+  })
+  pion_rt_test_set_csw(pack(3L, 1L))
+  pion_rt_test_set_mono_us(1000000L)
+  held_begin(sess)
+  pion_rt_test_set_csw(pack(5L, 2L))
+  pion_rt_test_set_mono_us(1150000L)
+  held_turn(sess, None, 1000000L, wake=true)
+  pion_rt_test_set_csw(-1L)
+  pion_rt_test_set_mono_us(0L)
+  let mut told = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told = text }
+  }
+  held_must(asked[0] > 0, "the turn's statements asked")
+  held_must(told.contains("\"stillfail.offcpu.nvcsw\":2") && told.contains("\"stillfail.offcpu.nivcsw\":1"), "the turn's own: " + told)
+}
+
+test "core.held counts every shown turn of its window and the longest of them" {
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+  held_must(held_count(h, sh, 110L, "wake").is_some(), "window begun")
+  held_must(held_count(h, sh, 130L, "wake", shown=true).is_none(), "within the minute")
+  held_must(held_count(h, sh, 180L, "wake", shown=true).is_none(), "within the minute")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let told = match held_count(h, sh, 100L, "wake") { Some(a) => a; None => panic("held: not told") }
+  let out = base_codec::json_stringify(base_codec::json_obj(told))
+  held_must(out.contains("\"stillfail.shown_rounds\":2") && out.contains("\"stillfail.shown_worst_ms\":180") && out.contains("\"stillfail.shown\":true"), out)
+}
+
+test "core.held says how long its window was, from the last one told, and none where the clock was set back" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  sess.held.held_anew(0L)
+  sess.held.window_from = None
+  sess.held.sent_at = None
+  let _ = sess.core.take_client_spans()
+  let turn = fn(took : Int) -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    h.rt.advance(took)
+    pion_rt_test_set_mono_us(1000000L + took.to_int64() * 1000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  // The first is counted from the first turn, a short one that tells nothing.
+  held_must(turn(5) == "", "a short turn told")
+  h.rt.advance(1000)
+  let first = turn(150)
+  held_must(first.contains("\"stillfail.window_ms\":1155,"), "first: " + first)
+  // Held again within the minute, then not for a while: the window runs until the one told.
+  h.rt.advance(20000)
+  held_must(turn(150) == "", "told twice in a minute")
+  h.rt.advance(300000)
+  held_must(turn(5) == "", "a short turn told")
+  let long = turn(200)
+  held_must(long.contains("\"stillfail.window_ms\":320355,") && long.contains("\"stillfail.rounds\":2,"), "long: " + long)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let next = turn(150)
+  held_must(next.contains("\"stillfail.window_ms\":60150,"), "next: " + next)
+  // Begun, by the clock, after it ends.
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  sess.held.window_from = Some(h.rt.now() + 5000L)
+  let back = turn(150)
+  held_must(back.contains("\"core.held\"") && !back.contains("stillfail.window_ms"), "set back: " + back)
+}
+
+/// Compare the complete wire object with the window attributes and the untrimmed report.
+fn fg_budget_case(both : Bool, pad : String, repeats : Int, keep_detail : Bool, suffix : String = "") -> (Int, Int) {
+  let h = HeldTurns::new()
+  let steps : Array[base_codec::Json] = []
+  for name in ["topic:workspaceMarks" + pad + suffix, "topic:usageWorkload", "call:client.focus"] {
+    steps.push(base_codec::json_obj([("step", base_codec::json_str(name)), ("ms", base_codec::json_int(4))]))
+  }
+  let report = fg_fixture("{\"top\":[{\"fp\":\"93736a2fbd234267\",\"us\":4210,\"steps\":310,\"text\":\"secret\"},{\"fp\":\"8592549da09ce217\",\"us\":1110,\"steps\":250}]}")
+  let detail = fg_detail(1000L, 9000L, 6999L, 3L, base_codec::json_arr(steps), sql::SqlResult::Ok(report))
+  let full : Array[(String, base_codec::Json)] = []
+  let topics = ["workspaceMarks", "usageWorkload", "stationMove", "chat_opened", "workspaceMembers", "stationLogins"]
+  let calls = ["client.focus", "workspace.renameStation", "scheduling.explain", "composer.carry", "chat.place", "client.syncAuth"]
+  let kinds = if both { ["sub", "call"] } else { ["sub"] }
+  for kind in kinds {
+    let sub = kind == "sub"
+    let by = if sub { h.fg_sub_over16_by } else { h.fg_call_over16_by }
+    let names = if sub { topics } else { calls }
+    for name in names {
+      let key = base_codec::json_str(name + pad)
+      let msg = if sub {
+        base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", key)]))])
+      } else {
+        base_codec::json_obj([("call", key)])
+      }
+      let _ = fg_record(h, 1L, 20000L, msg, detail=Some(fn() -> base_codec::Json { detail }))
+      if repeats > 1 {
+        by.set(held_holder(msg), (repeats, repeats.to_int64() * 20000L))
+        let counts = if sub { h.fg_sub_by } else { h.fg_call_by }
+        counts.set(name + pad, repeats)
+      }
+    }
+    // Scale the counters without replaying millions of turns.
+    if repeats > 1 {
+      if sub {
+        h.fg_sub_over_16 = names.length() * repeats
+        h.fg_sub_n = h.fg_sub_over_16
+      } else {
+        h.fg_call_over_16 = names.length() * repeats
+        h.fg_call_n = h.fg_call_over_16
+      }
+    }
+    full.push(("stillfail." + kind + "_over16_top", fg_top(fg_rank(by))))
+    full.push(("stillfail." + kind + "_worst_detail", base_codec::json_str(base_codec::json_stringify(detail))))
+  }
+  let attrs = match fg_record(h, 60001L, 1L, fg_fixture("{\"call\":\"client.focus\"}")) {
+    Some(a) => a
+    None => panic("missing window")
+  }
+  let old : Array[(String, base_codec::Json)] = []
+  for i in 0..<13 { old.push(attrs[i]) }
+  let base = base_codec::json_stringify(base_codec::json_obj(old)).to_bytes().length()
+  for pair in full { old.push(pair) }
+  let untrimmed = base_codec::json_stringify(base_codec::json_obj(old))
+  let said = base_codec::json_stringify(base_codec::json_obj(attrs))
+  let before = untrimmed.to_bytes().length() - base
+  let after = said.to_bytes().length() - base
+  held_must(after <= 1024 && !said.contains("secret") && !said.contains("text"), said)
+  if before <= 1024 { held_must(said == untrimmed, said) }
+  for kind in kinds {
+    let prefix = "stillfail." + kind
+    let number = fn(j : base_codec::Json, key : String) -> Int64 {
+      match base_codec::json_get(j, key) {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => panic(key)
+      }
+    }
+    let top = match base_codec::json_obj_get(attrs, prefix + "_over16_top") {
+      Some(base_codec::Json::Str(s)) => fg_fixture(s)
+      _ => panic(prefix)
+    }
+    let mut count = 0L
+    let mut ms = 0L
+    match top {
+      base_codec::Json::Arr(xs) => {
+        if !keep_detail {
+          held_must(xs.length() == 1 && base_codec::json_stringify(xs[0]).contains("\"other\""), said)
+        }
+        for x in xs {
+          count += number(x, "n")
+          ms += number(x, "ms")
+        }
+      }
+      _ => panic(said)
+    }
+    held_must(count == number(base_codec::json_obj(attrs), prefix + "_over_16") && count == 6L * repeats.to_int64() && ms == count * 20L, said)
+    match base_codec::json_obj_get(attrs, prefix + "_worst_detail") {
+      Some(base_codec::Json::Str(s)) => {
+        let j = fg_fixture(s)
+        held_must(number(j, "cpu_ms") == 8L && number(j, "sql_ms") == 6L && number(j, "sql_n") == 3L, s)
+        for key in ["steps", "sql"] {
+          match base_codec::json_get(j, key) { Some(base_codec::Json::Arr(_)) => (); _ => panic(s) }
+        }
+      }
+      None => held_must(!keep_detail, said)
+      _ => panic(said)
+    }
+  }
+  (before, after)
+}
+
+test "core.fg fits real topic and call names without losing the two worst turns" {
+  let sizes = fg_budget_case(true, "", 1, true)
+  held_must(sizes.0 > 1024, "fixture must exceed the old budget")
+}
+
+test "core.fg folds even the last leader for escaped multibyte names and large counts" {
+  let mut pad = ""
+  for _ in 0..<120 { pad = pad + "界\"\\" }
+  let sizes = fg_budget_case(true, pad, 10000000, false)
+  held_must(sizes.0 > 1024, "long names")
+}
+
+test "core.fg keeps a single side intact until it exceeds the budget" {
+  let small = fg_budget_case(false, "", 1, true)
+  held_must(small.0 <= 1024, "single side")
+  let mut pad = ""
+  // Five keys and one step carry the padding. Fill the last few bytes in the step alone.
+  for _ in 0..<((1024 - small.0) / 6) { pad = pad + "a" }
+  let mut rest = ""
+  for _ in 0..<((1024 - small.0) % 6) { rest = rest + "a" }
+  let exact = fg_budget_case(false, pad, 1, true, suffix=rest)
+  held_must(exact.0 == 1024 && exact.1 == 1024, "exact limit")
+  let large = fg_budget_case(false, pad, 1, true, suffix=rest + "b")
+  held_must(large.0 == 1025, "one byte over")
+}
+
+test "core.held omits stillfail.overview.write_top when empty, reports it after overview writes, and clears next window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  let _ = sess.core.take_overview_writes()
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  // Window 1: no overview write -> omitted
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.overview.write_top") && !w1.contains("stillfail.overview.write_builds"), "window 1 should omit write_top: " + w1)
+  // Window 2: trigger a real overview write -> reported
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let ov = base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("profiles", base_codec::json_arr([]))])
+  match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }]) {
+    sql::SqlResult::Err(e) => panic("held overview write: " + e.to_string())
+    _ => ()
+  }
+  let w2 = run_held()
+  held_must(w2.contains("\"stillfail.overview.write_top\":\"W0!S:whole=1\""), "window 2 should report write_top: " + w2)
+  held_must(w2.contains("\"stillfail.overview.write_builds\":\"?=1/0/0\""), "window 2 build writes: " + w2)
+  // Window 3: no new overview write -> cleared
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.overview.write_top") && !w3.contains("stillfail.overview.write_builds"), "window 3 should omit write_top after clear: " + w3)
+}
+
+test "core.held omits stillfail.overview.profile_diff when empty, reports it on profile writes, and clears next window" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let mk_prof = fn(used : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p1")),
+      ("name", base_codec::json_str("Claude 1")),
+      ("share", base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("host-1"))])),
+      ("quota", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(used))])])),
+      ])),
+    ])
+  }
+  let ov = base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("profiles", base_codec::json_arr([mk_prof(10)]))])
+  match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }]) {
+    sql::SqlResult::Err(e) => panic("held profile_diff seed: " + e.to_string())
+    _ => ()
+  }
+  let _ = sess.core.take_client_spans()
+  let _ = sess.core.take_overview_profile_diffs()
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.overview.profile_diff"), "window 1 should omit profile_diff: " + w1)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let patch = base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([mk_prof(100)]))]))])
+  match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(patch) }]) {
+    sql::SqlResult::Err(e) => panic("held profile_diff patch: " + e.to_string())
+    _ => ()
+  }
+  let w2 = run_held()
+  held_must(w2.contains("\"stillfail.overview.profile_diff\":\"b:q.win=1\""), "window 2 should report profile_diff: " + w2)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.overview.profile_diff"), "window 3 should clear profile_diff: " + w3)
+  sqlite.dispose()
+}
+
+test "core.fg counts fast turns by name and starts fresh at each window" {
+  let h = HeldTurns::new()
+  for raw in ["{\"subscribe\":{}}", "{\"subscribe\":{\"topic\":\"\"}}", "{\"subscribe\":{\"topic\":\"chat\"}}", "{\"call\":\"b\"}", "{\"call\":\"a\"}"] {
+    let _ = fg_record(h, 1L, 500L, fg_fixture(raw))
+  }
+  let attrs = match fg_record(h, 60001L, 500L, fg_fixture("{\"call\":\"b\"}"), stations=0) {
+    Some(a) => a
+    None => panic("missing fast window")
+  }
+  let said = base_codec::json_stringify(base_codec::json_obj(attrs))
+  held_must(said.contains("\"stillfail.fg_seq\":1,\"stillfail.stations_n\":0"), said)
+  held_must(said.contains("\"stillfail.sub_n\":3,") && said.contains("\"stillfail.call_n\":3,"), said)
+  held_must(base_codec::json_obj_get(attrs, "stillfail.sub_by") is Some(base_codec::Json::Str("{\"subscribe\":2,\"chat\":1}")), said)
+  held_must(base_codec::json_obj_get(attrs, "stillfail.call_by") is Some(base_codec::Json::Str("{\"b\":2,\"a\":1}")), said)
+  held_must(h.fg_call_by.length() == 0 && h.fg_sub_by.length() == 0, "retained counts")
+  let next = match fg_record(h, 120001L, 1L, fg_fixture("{\"call\":\"b\"}")) {
+    Some(a) => a
+    None => panic("missing second window")
+  }
+  let text = base_codec::json_stringify(base_codec::json_obj(next))
+  held_must(text.contains("\"stillfail.fg_seq\":2,") && !text.contains("stations_n") && !text.contains("sub_by"), text)
+  held_must(base_codec::json_obj_get(next, "stillfail.call_by") is Some(base_codec::Json::Str("{\"b\":1}")), text)
+}
+
+test "core.fg counts keep twenty-four leaders and fold escaped names into a single other" {
+  let by : Map[String, Int] = Map::new()
+  by.set("other", 9)
+  for key in ["y", "x", "w", "v", "u", "t", "s", "r", "q", "p", "o", "n", "m", "l", "k", "j", "i", "h", "g", "f", "e", "d", "c", "b", "a"] { by.set(key, 1) }
+  let read = fn() -> String {
+    match fg_counts_json(by) {
+      base_codec::Json::Str(s) => s
+      _ => panic("expected a count string")
+    }
+  }
+  let top = read()
+  held_must(
+    top == "{\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1,\"f\":1,\"g\":1,\"h\":1,\"i\":1,\"j\":1,\"k\":1,\"l\":1,\"m\":1,\"n\":1,\"o\":1,\"p\":1,\"q\":1,\"r\":1,\"s\":1,\"t\":1,\"u\":1,\"v\":1,\"w\":1,\"x\":1,\"other\":10}",
+    top,
+  )
+  let mut pad = ""
+  for _ in 0..<85 { pad = pad + "界\"\\" }
+  by.set(pad, 3)
+  let trimmed = read()
+  held_must(trimmed.to_bytes().length() <= 640 && trimmed == "{" + base_codec::json_stringify(base_codec::json_str(pad)) + ":3,\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"other\":30}", trimmed)
+  by.set(pad + pad, 4)
+  held_must(read() == "{\"other\":41}", read())
+}
+
+fn fg_num_is(obj : base_codec::Json, key : String, want : Int) -> Bool {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(d, _)) => d.to_int() == want
+    _ => false
+  }
+}
+
+test "core.fg pinned keys survive 24-leader cap and 640B trim ahead of unpinned keys, without double-counting other" {
+  let by : Map[String, Int] = Map::new()
+  let pinned : Map[String, Bool] = Map::new()
+  for i in 0..<26 {
+    let k = if i < 10 { "h0" + i.to_string() } else { "h" + i.to_string() }
+    by.set(k, 10)
+  }
+  by.set("slow", 1)
+  pinned.set("slow", true)
+  let out1 = match fg_counts_json(by, pinned=pinned) { base_codec::Json::Str(s) => s; _ => panic("expected str") }
+  let obj1 = fg_fixture(out1)
+  held_must(fg_num_is(obj1, "slow", 1), "pinned survives cap: " + out1)
+  held_must(fg_num_is(obj1, "other", 30), "other holds 3 evicted hot keys: " + out1)
+
+  // Trigger 640B trim with an oversized unpinned key and ensure pinned low-count key survives.
+  let mut pad = ""
+  for _ in 0..<85 { pad = pad + "界\"\\" }
+  by.set(pad, 50)
+  let out2 = match fg_counts_json(by, pinned=pinned) { base_codec::Json::Str(s) => s; _ => panic("expected str") }
+  let obj2 = fg_fixture(out2)
+  held_must(out2.to_bytes().length() <= 640, "over 640B: " + out2.to_bytes().length().to_string())
+  held_must(fg_num_is(obj2, "slow", 1), "pinned survives 640B trim: " + out2)
+  held_must(base_codec::json_get(obj2, "h25").is_none(), "unpinned dropped before pinned: " + out2)
+
+  // Literal "other" in both `by` and `pinned` must be counted exactly once.
+  let by3 : Map[String, Int] = Map::new()
+  let pin3 : Map[String, Bool] = Map::new()
+  by3.set("other", 9)
+  pin3.set("other", true)
+  for i in 0..<25 { by3.set("k" + i.to_string(), 1) }
+  let out3 = match fg_counts_json(by3, pinned=pin3) { base_codec::Json::Str(s) => s; _ => panic("expected str") }
+  let obj3 = fg_fixture(out3)
+  let mut other_seen = 0
+  let mut sum = 0
+  match obj3 {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "other" { other_seen += 1 }
+        match f.1 { base_codec::Json::Num(n, _) => sum += n.to_int(); _ => panic("non-num") }
+      }
+    }
+    _ => panic("expected obj")
+  }
+  held_must(other_seen == 1 && sum == 34 && fg_num_is(obj3, "other", 10), "single other invariant: " + out3)
+}
+
+test "core.fg end-to-end pairs 30 topics and calls so rare slow keys satisfy over <= by" {
+  let h = HeldTurns::new()
+  for i in 0..<28 {
+    let name = if i < 10 { "t0" + i.to_string() } else { "t" + i.to_string() }
+    let sub_msg = base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", base_codec::json_str(name))]))])
+    let call_msg = base_codec::json_obj([("call", base_codec::json_str("c_" + name))])
+    for _ in 0..<5 {
+      let _ = fg_record(h, 1L, 500L, sub_msg)
+      let _ = fg_record(h, 1L, 500L, call_msg)
+    }
+  }
+  for slow in ["rare_a", "rare_b"] {
+    let _ = fg_record(h, 1L, 20000L, base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", base_codec::json_str(slow))]))]))
+    let _ = fg_record(h, 1L, 22000L, base_codec::json_obj([("call", base_codec::json_str("c_" + slow))]))
+  }
+  let attrs = match fg_record(h, 60001L, 500L, fg_fixture("{\"call\":\"c_t00\"}")) {
+    Some(a) => a
+    None => panic("missing minute window")
+  }
+  for side in [("stillfail.sub", "subscribe:", ["rare_a", "rare_b"]), ("stillfail.call", "call:", ["c_rare_a", "c_rare_b"])] {
+    let (prefix, key_prefix, expected) = side
+    let by_obj = match base_codec::json_obj_get(attrs, prefix + "_by") {
+      Some(base_codec::Json::Str(s)) => fg_fixture(s)
+      _ => panic("missing " + prefix + "_by")
+    }
+    let top_arr = match base_codec::json_obj_get(attrs, prefix + "_over16_top") {
+      Some(base_codec::Json::Str(s)) => fg_fixture(s)
+      _ => panic("missing " + prefix + "_over16_top")
+    }
+    let over_map : Map[String, Int] = Map::new()
+    match top_arr {
+      base_codec::Json::Arr(xs) => {
+        for x in xs {
+          let k = match base_codec::json_get(x, "k") { Some(base_codec::Json::Str(s)) => s; _ => continue }
+          let n = match base_codec::json_get(x, "n") { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => 0 }
+          if k == "other" { continue }
+          let bare = if k.starts_with(key_prefix) { k.slice(key_prefix.length(), k.length()) } else { k }
+          over_map.set(bare, n)
+          let by_n = match base_codec::json_get(by_obj, bare) { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => -1 }
+          held_must(by_n >= n, prefix + " missing/inverted denominator for " + bare + ": over=" + n.to_string() + " by=" + by_n.to_string())
+        }
+      }
+      _ => panic("top not arr")
+    }
+    for want in expected {
+      held_must(over_map.get(want) == Some(1), prefix + " expected slow key " + want)
+      held_must(fg_num_is(by_obj, want, 1), prefix + " expected denominator key " + want)
+    }
+  }
+}
+
+test "core.held reports stillfail.pref.write_top after workspace_pref writes and clears next window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  let _ = store::take_pref_writes(sess.core.db)
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.pref.write_top"), "window 1 should omit pref.write_top: " + w1)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  match store::put_workspace_pref(sess.core.db, "ws1", "opened", "[]") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("opened write: " + e.to_string())
+  }
+  match store::put_workspace_pref(sess.core.db, "ws1", "secret_dyn_99", "\"x\"") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("unknown write: " + e.to_string())
+  }
+  let w2 = run_held()
+  held_must(w2.contains("\"stillfail.pref.write_top\":\"") && w2.contains("opened=1/") && w2.contains("other=1/") && !w2.contains("secret_dyn_99"), "window 2 should report anonymized pref.write_top: " + w2)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.pref.write_top"), "window 3 should clear pref.write_top: " + w3)
+}
+
+test "core.held reports stillfail.session.summary_diff, sanitizes dirty keys, and clears next window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  let _ = store::take_session_summary_diffs(sess.core.db)
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.session.summary_diff"), "window 1 should omit summary_diff: " + w1)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  store::note_session_summary_diff(sess.core.db, "run:workMs", 120L)
+  sess.core.db.session_summary_diffs.set("dirty=key,99", (2, 30L))
+  let w2 = run_held()
+  held_must(
+    w2.contains("\"stillfail.session.summary_diff\":\"run:workMs=1/120,other=2/30\"") && !w2.contains("dirty=key"),
+    "window 2 should report sanitized summary_diff: " + w2,
+  )
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.session.summary_diff"), "window 3 should clear summary_diff: " + w3)
+}
+
+test "core.fg pairs empty call name, trims oversized slow call into other, and folds literal call:other" {
+  // 1) 24 high-count fast calls + 1 slow empty-string call (`{"call":""}` -> "call:" pairs with `""`).
+  let h1 = HeldTurns::new()
+  for i in 0..<24 {
+    let name = if i < 10 { "f0" + i.to_string() } else { "f" + i.to_string() }
+    for _ in 0..<5 {
+      let _ = fg_record(h1, 1L, 500L, base_codec::json_obj([("call", base_codec::json_str(name))]))
+    }
+  }
+  let _ = fg_record(h1, 1L, 25000L, fg_fixture("{\"call\":\"\"}"))
+  let attrs1 = match fg_record(h1, 60001L, 500L, fg_fixture("{\"call\":\"f00\"}")) {
+    Some(a) => a
+    None => panic("missing window 1")
+  }
+  let by1 = match base_codec::json_obj_get(attrs1, "stillfail.call_by") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_by 1")
+  }
+  let top1 = match base_codec::json_obj_get(attrs1, "stillfail.call_over16_top") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_over16_top 1")
+  }
+  held_must(fg_num_is(by1, "", 1), "empty call key must be pinned in call_by: " + base_codec::json_stringify(by1))
+  let mut saw_empty = false
+  match top1 {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        let k = match base_codec::json_get(x, "k") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if k == "call:" { saw_empty = true }
+      }
+    }
+    _ => panic("top1 not arr")
+  }
+  held_must(saw_empty, "call: must stay in call_over16_top: " + base_codec::json_stringify(top1))
+
+  // 2) Single 700-byte slow call name is trimmed out of call_by and synchronously folded into slow-side "other".
+  let h2 = HeldTurns::new()
+  let mut huge = ""
+  for _ in 0..<70 { huge = huge + "abcdefghij" }
+  let _ = fg_record(h2, 1L, 30000L, base_codec::json_obj([("call", base_codec::json_str(huge))]))
+  let attrs2 = match fg_record(h2, 60001L, 500L, fg_fixture("{\"call\":\"ok\"}")) {
+    Some(a) => a
+    None => panic("missing window 2")
+  }
+  let by2 = match base_codec::json_obj_get(attrs2, "stillfail.call_by") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_by 2")
+  }
+  let top2 = match base_codec::json_obj_get(attrs2, "stillfail.call_over16_top") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_over16_top 2")
+  }
+  held_must(base_codec::json_get(by2, huge).is_none() && fg_num_is(by2, "other", 2), "700B key trimmed to other: " + base_codec::json_stringify(by2))
+  match top2 {
+    base_codec::Json::Arr(xs) => {
+      held_must(xs.length() == 1, "only other should remain in top2: " + base_codec::json_stringify(top2))
+      let k = match base_codec::json_get(xs[0], "k") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      held_must(k == "other" && fg_num_is(xs[0], "n", 1) && fg_num_is(xs[0], "ms", 30), "top2 folded accurately: " + base_codec::json_stringify(top2))
+    }
+    _ => panic("top2 not arr")
+  }
+
+  // 3) Literal {"call":"other"} slow call + trimmed key fold into slow-side "other" with 0 unpaired named keys.
+  let h3 = HeldTurns::new()
+  let _ = fg_record(h3, 1L, 20000L, fg_fixture("{\"call\":\"other\"}"))
+  let _ = fg_record(h3, 1L, 21000L, base_codec::json_obj([("call", base_codec::json_str(huge))]))
+  let _ = fg_record(h3, 1L, 19000L, fg_fixture("{\"call\":\"paired\"}"))
+  let attrs3 = match fg_record(h3, 60001L, 500L, fg_fixture("{\"call\":\"paired\"}")) {
+    Some(a) => a
+    None => panic("missing window 3")
+  }
+  let by3 = match base_codec::json_obj_get(attrs3, "stillfail.call_by") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_by 3")
+  }
+  let top3 = match base_codec::json_obj_get(attrs3, "stillfail.call_over16_top") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_over16_top 3")
+  }
+  held_must(fg_num_is(by3, "paired", 2) && fg_num_is(by3, "other", 2), "by3 counts: " + base_codec::json_stringify(by3))
+  let mut other_n = 0
+  let mut other_ms = 0
+  match top3 {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        let k = match base_codec::json_get(x, "k") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        let n = match base_codec::json_get(x, "n") { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => 0 }
+        let ms = match base_codec::json_get(x, "ms") { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => 0 }
+        if k == "other" {
+          other_n += n
+          other_ms += ms
+        } else {
+          held_must(k == "call:paired" && n == 1, "unpaired named key in top3: " + k)
+          held_must(fg_num_is(by3, "paired", 2), "paired missing in by3")
+        }
+      }
+    }
+    _ => panic("top3 not arr")
+  }
+  held_must(other_n == 2 && other_ms == 41, "top3 other folded both call:other and huge: " + base_codec::json_stringify(top3))
+}
+
+test "core.fg reports the station map size when the turn closes the window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  sess.station_online.clear()
+  sess.station_online.set("one", true)
+  sess.station_online.set("two", false)
+  sess.held.fg_sent_at = Some(sess.sh.rt.now() - HELD_TOLD_EVERY_MS)
+  pion_rt_test_set_mono_us(1020000L)
+  held_begin(sess)
+  held_turn(sess, Some(fg_fixture("{\"call\":\"client.focus\"}")), 1000000L)
+  pion_rt_test_set_mono_us(0L)
+  let mut told = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.fg\"") { told = text }
+  }
+  held_must(told.contains("\"stillfail.stations_n\":2") && told.contains("stillfail.call_by"), told)
+  held_must(told.contains("stillfail.call_over16_top") && told.contains("stillfail.call_worst_detail"), told)
+}
+
+test "offcpu faults, sched_wait_delta and nice_known handle wrapping, unknowns and bounds" {
+  let pack = fn(a : Int64, b : Int64) -> Int64 { (a << 31) | b }
+  // faults reuses 2x31-bit wrapping delta.
+  held_must(csw_delta(pack(100L, 2L), pack(145L, 5L)) == Some((45L, 3L)), "faults diff")
+  held_must(csw_delta(-1L, pack(10L, 1L)).is_none() && csw_delta(pack(10L, 1L), -1L).is_none(), "faults unknown")
+  held_must(csw_delta(pack(2147483645L, 2147483647L), pack(2L, 1L)) == Some((5L, 2L)), "faults wrapped")
+  held_must(csw_delta(pion_core_thread_faults(), pion_core_thread_faults()).is_none(), "faults default unknown")
+  pion_rt_test_set_faults(pack(10L, 3L))
+  let f0 = pion_core_thread_faults()
+  pion_rt_test_set_faults(pack(22L, 4L))
+  let f1 = pion_core_thread_faults()
+  pion_rt_test_set_faults(-1L)
+  held_must(f0 >= 0L && csw_delta(f0, f1) == Some((12L, 1L)), "faults host read")
+
+  // sched_wait_delta rejects negative inputs and backwards readings.
+  held_must(sched_wait_delta(1000L, 2500L) == Some(1500L), "sched wait diff")
+  held_must(sched_wait_delta(1000L, 1000L) == Some(0L), "sched wait zero diff")
+  held_must(sched_wait_delta(-1L, 1000L).is_none() && sched_wait_delta(1000L, -1L).is_none(), "sched wait unknown")
+  held_must(sched_wait_delta(2000L, 1999L).is_none(), "sched wait backwards")
+  held_must(pion_core_thread_sched_wait_us() == -1L, "sched wait default unknown")
+  pion_rt_test_set_sched_wait_us(1234L)
+  let w0 = pion_core_thread_sched_wait_us()
+  pion_rt_test_set_sched_wait_us(2734L)
+  let w1 = pion_core_thread_sched_wait_us()
+  pion_rt_test_set_sched_wait_us(-1L)
+  held_must(sched_wait_delta(w0, w1) == Some(1500L), "sched wait host read")
+
+  // nice_known keeps only POSIX -20..19 (including -1) and omits 1000 / out-of-range.
+  held_must(nice_known(-20) == Some(-20), "nice -20")
+  held_must(nice_known(-4) == Some(-4), "nice -4")
+  held_must(nice_known(-1) == Some(-1), "nice -1")
+  held_must(nice_known(0) == Some(0), "nice 0")
+  held_must(nice_known(19) == Some(19), "nice 19")
+  held_must(nice_known(1000).is_none() && nice_known(-21).is_none() && nice_known(20).is_none(), "nice invalid")
+  held_must(nice_known(pion_core_thread_nice()).is_none(), "nice default unknown")
+  pion_rt_test_set_nice(-1)
+  let n_got = nice_known(pion_core_thread_nice())
+  pion_rt_test_set_nice(1000)
+  held_must(n_got == Some(-1), "nice host read -1")
+}
+
+test "core.held overwrites offcpu fields on longer unknown turns, rounds sched_wait_ms, and clears after flush" {
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+
+  // Window 1: rounding 1499 us -> 1 ms; all 4 offcpu attrs emitted.
+  let w1 = match held_count(h, sh, 120L, "wake", faults=Some((9L, 2L)), sched_wait_us=Some(1499L), nice=Some(-4)) {
+    Some(a) => a
+    None => panic("w1 not told")
+  }
+  let out1 = base_codec::json_stringify(base_codec::json_obj(w1))
+  held_must(out1.contains("\"stillfail.offcpu.minflt\":9") && out1.contains("\"stillfail.offcpu.majflt\":2"), out1)
+  held_must(out1.contains("\"stillfail.offcpu.sched_wait_ms\":1") && out1.contains("\"stillfail.offcpu.nice\":-4"), out1)
+
+  // Window 2: initial turn sets offcpu fields (1500 us -> 2 ms), then a longer unknown turn overwrites all with None.
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 110L, "wake", faults=Some((1L, 0L)), sched_wait_us=Some(1500L), nice=Some(-1)).is_some(), "w2 begun")
+  held_must(held_count(h, sh, 140L, "wake", faults=Some((8L, 3L)), sched_wait_us=Some(1500L), nice=Some(-4)).is_none(), "w2 mid")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w2 = match held_count(h, sh, 260L, "wake") {
+    Some(a) => a
+    None => panic("w2 not told")
+  }
+  let out2 = base_codec::json_stringify(base_codec::json_obj(w2))
+  held_must(out2.contains("\"stillfail.held_ms\":260"), out2)
+  held_must(!out2.contains("stillfail.offcpu.minflt") && !out2.contains("stillfail.offcpu.majflt"), out2)
+  held_must(!out2.contains("stillfail.offcpu.sched_wait_ms") && !out2.contains("stillfail.offcpu.nice"), out2)
+
+  // Window 3: after flushing a populated turn, the next window starts empty and emits no stale fields.
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 150L, "wake", faults=Some((5L, 1L)), sched_wait_us=Some(1500L), nice=Some(0)).is_some(), "w3a begun")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = match held_count(h, sh, 130L, "wake") {
+    Some(a) => a
+    None => panic("w3 not told")
+  }
+  let out3 = base_codec::json_stringify(base_codec::json_obj(w3))
+  held_must(!out3.contains("stillfail.offcpu.minflt") && !out3.contains("stillfail.offcpu.majflt"), out3)
+  held_must(!out3.contains("stillfail.offcpu.sched_wait_ms") && !out3.contains("stillfail.offcpu.nice"), out3)
+}
+
+test "core.held samples faults, sched_wait_us and nice before sql::turn_top and clears from counters on short turns" {
+  let pack = fn(a : Int64, b : Int64) -> Int64 { (a << 31) | b }
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+
+  // Mutate all counters inside turn_asked (sql::turn_top); reported values must reflect pre-snapshot sampling.
+  let asked = [0]
+  h.turn_asked.push(fn() {
+    asked[0] = asked[0] + 1
+    pion_rt_test_set_csw(pack(90L, 80L))
+    pion_rt_test_set_faults(pack(900L, 70L))
+    pion_rt_test_set_sched_wait_us(99000L)
+    pion_rt_test_set_nice(19)
+  })
+  pion_rt_test_set_csw(pack(3L, 1L))
+  pion_rt_test_set_faults(pack(10L, 2L))
+  pion_rt_test_set_sched_wait_us(4000L)
+  pion_rt_test_set_nice(-1)
+  pion_rt_test_set_mono_us(1000000L)
+  held_begin(sess)
+  pion_rt_test_set_csw(pack(5L, 2L))
+  pion_rt_test_set_faults(pack(17L, 5L))
+  pion_rt_test_set_sched_wait_us(6500L)
+  pion_rt_test_set_mono_us(1150000L)
+  held_turn(sess, None, 1000000L, wake=true)
+  pion_rt_test_set_csw(-1L)
+  pion_rt_test_set_faults(-1L)
+  pion_rt_test_set_sched_wait_us(-1L)
+  pion_rt_test_set_nice(1000)
+  pion_rt_test_set_mono_us(0L)
+  let mut told1 = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told1 = text }
+  }
+  held_must(asked[0] > 0, "turn_top was called")
+  held_must(told1.contains("\"stillfail.offcpu.minflt\":7") && told1.contains("\"stillfail.offcpu.majflt\":3"), told1)
+  held_must(told1.contains("\"stillfail.offcpu.sched_wait_ms\":3") && told1.contains("\"stillfail.offcpu.nice\":-1"), told1)
+
+  // A short (<100ms) turn must consume and reset faults_from and sched_wait_us_from so a subsequent turn does not inherit them.
+  h.turn_asked.clear()
+  pion_rt_test_set_faults(pack(50L, 5L))
+  pion_rt_test_set_sched_wait_us(10000L)
+  pion_rt_test_set_mono_us(2000000L)
+  held_begin(sess)
+  pion_rt_test_set_mono_us(2050000L)
+  held_turn(sess, None, 2000000L, wake=true)
+  // Advance past reporting window and end a slow turn without a fresh held_begin; nice=1000 must also be omitted.
+  sess.held.sent_at = Some(sess.sh.rt.now() - HELD_TOLD_EVERY_MS)
+  pion_rt_test_set_faults(pack(80L, 9L))
+  pion_rt_test_set_sched_wait_us(25000L)
+  pion_rt_test_set_nice(1000)
+  pion_rt_test_set_mono_us(2200000L)
+  held_turn(sess, None, 2000000L, wake=true)
+  pion_rt_test_set_faults(-1L)
+  pion_rt_test_set_sched_wait_us(-1L)
+  pion_rt_test_set_nice(1000)
+  pion_rt_test_set_mono_us(0L)
+  let mut told2 = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told2 = text }
+  }
+  held_must(told2.contains("\"core.held\""), "second held span emitted")
+  held_must(!told2.contains("stillfail.offcpu.minflt") && !told2.contains("stillfail.offcpu.majflt"), told2)
+  held_must(!told2.contains("stillfail.offcpu.sched_wait_ms") && !told2.contains("stillfail.offcpu.nice"), told2)
+}
+
+test "core.held aggregates overview, build, profile_diff, pref_write and summary_diff across secondary account slots" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  sqlite.seed_empty_account("account-u-b")
+  let db1 = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("open db1: " + e.message)
+  }
+  let db2 = match store::open_account_db(h.sh, "account-u-b") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("open db2: " + e.message)
+  }
+  let dev = signed_in_db(h, db1, false)
+  let slot2_core = sync::ClientCore::new("", "", h.rt, db2, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
+  let slot2 = new_slot_runtime_session(dev, db2, slot2_core)
+  dev.slots.others.push(slot2)
+  dev.core.client_reports.enabled = true
+  dev.core.client_reports.on = Some(true)
+  let mk_prof = fn(used : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p1")),
+      ("name", base_codec::json_str("Claude 1")),
+      ("share", base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("host-1"))])),
+      ("quota", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(used))])])),
+      ])),
+    ])
+  }
+  let ov = base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("profiles", base_codec::json_arr([mk_prof(10)]))])
+  let _ = slot2.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }])
+  let _ = dev.core.take_client_spans()
+  let _ = sync::take_overview_writes_all([dev.core, slot2.core])
+  let _ = sync::take_overview_write_builds_all([dev.core, slot2.core])
+  let _ = sync::take_overview_profile_diffs_all([dev.core, slot2.core])
+  let _ = store::take_pref_writes(db1)
+  let _ = store::take_pref_writes(db2)
+  let _ = store::take_session_summary_diffs(db1)
+  let _ = store::take_session_summary_diffs(db2)
+  let _ = sync::take_chat_json_diffs_all([dev.core, slot2.core])
+  // Activity ONLY on secondary slot sharing dev.sh
+  let patch = base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([mk_prof(100)]))]))])
+  let _ = slot2.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(patch) }])
+  store::note_pref_write(db2, "w2", "inboxState", "{}")
+  store::note_session_summary_diff(db2, "title", 120L)
+  let _ = slot2.core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d1\",\"thread\":101,\"session\":\"c1\",\"title\":\"Chat 1\",\"lastActiveAt\":1797200000000,\"summary\":\"a\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }])
+  let _ = slot2.core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d2\",\"thread\":101,\"session\":\"c1\",\"title\":\"Chat 1\",\"lastActiveAt\":1797200000000,\"summary\":\"ab\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }])
+  let _ = slot2.core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d3\",\"thread\":101,\"session\":\"c1\",\"title\":\"Chat 1\",\"lastActiveAt\":1797200000000,\"summary\":\"abc\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }])
+  pion_rt_test_set_mono_us(1000000L)
+  held_begin(dev)
+  pion_rt_test_set_mono_us(1150000L)
+  held_turn(dev, None, 1000000L, wake=true)
+  pion_rt_test_set_mono_us(0L)
+  let mut told1 = ""
+  for sp in dev.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told1 = text }
+  }
+  held_must(told1.contains("\"stillfail.overview.write_top\":"), "ov write_top: " + told1)
+  held_must(told1.contains("\"stillfail.overview.write_builds\":"), "ov write_builds: " + told1)
+  held_must(told1.contains("\"stillfail.overview.profile_diff\":\"b:q.win=1\""), "ov profile_diff: " + told1)
+  held_must(told1.contains("\"stillfail.pref.write_top\":\"inboxState=1/14\""), "pref write_top: " + told1)
+  held_must(told1.contains("\"stillfail.session.summary_diff\":\"title=1/120\""), "summary_diff: " + told1)
+  held_must(told1.contains("\"stillfail.chat.json_diff\":\"summary="), "chat.json_diff: " + told1)
+  held_must(sync::take_chat_json_diffs_all([dev.core, slot2.core]) == "", "secondary chat json_diffs cleared")
+  held_must(slot2.core.take_overview_writes() == "" && slot2.core.take_overview_write_builds() == "" && slot2.core.take_overview_profile_diffs() == "", "secondary overview counters cleared")
+  held_must(store::take_pref_writes(db2) == "" && store::take_session_summary_diffs(db2) == "", "secondary db counters cleared")
+  // Overlapping DB buckets across primary and secondary merge and sort by bytes desc, rows desc, key asc
+  store::note_pref_write(db1, "w1", "inboxState", "aa")
+  store::note_pref_write(db2, "w2", "inboxState", "bbbb")
+  store::note_pref_write(db1, "w1", "links", "cccccccc")
+  let merged_pw = sync::merge_db_write_top([db1, db2], store::take_pref_writes)
+  held_must(merged_pw == "inboxState=2/30,links=1/15", "merged pref writes: " + merged_pw)
+  sqlite.dispose()
+}
+
+fn held_process_said(attrs : Array[(String, base_codec::Json)]) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  let obj = base_codec::json_obj(attrs)
+  (base_codec::json_get(obj, "stillfail.offcpu.process_cpu_ms"), base_codec::json_get(obj, "stillfail.offcpu.asleep_ms"))
+}
+
+test "core.held says the process's CPU time and the machine's sleep of its worst turn alone, and never one unknown" {
+  held_must(asleep_delta(5000L, 9000L) == Some(4000L) && asleep_delta(5000L, 4999L) == Some(0L), "asleep diff")
+  held_must(asleep_delta(-1L, 5L).is_none() && asleep_delta(5L, -1L).is_none(), "asleep unknown")
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+  let said = fn(ms : Int64, process : (Option[Int64], Option[Int64])) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+    rt.advance(HELD_TOLD_EVERY_MS.to_int())
+    match held_count(h, sh, ms, "wake", process=process) { Some(a) => held_process_said(a); None => panic("held: not told") }
+  }
+  let is_ms = fn(j : Option[base_codec::Json], want : Int) -> Bool { j is Some(base_codec::Json::Num(n, _)) && n.to_int() == want }
+  // Known: each rounded, a known 0 said.
+  let both = said(120L, (Some(80499L), Some(0L)))
+  held_must(is_ms(both.0, 80) && is_ms(both.1, 0), "both known")
+  // One unknown leaves the other.
+  let one = said(120L, (Some(1500L), None))
+  held_must(is_ms(one.0, 2) && one.1.is_none(), "sleep unknown")
+  // A shorter turn after the worst does not take its place.
+  held_must(held_count(h, sh, 300L, "wake", process=(Some(7000L), Some(9000L))).is_none(), "within the minute")
+  let kept = said(200L, (Some(1000L), Some(1000L)))
+  held_must(is_ms(kept.0, 7) && is_ms(kept.1, 9), "the worst turn's kept")
+  // A longer one does, its unknowns too.
+  held_must(held_count(h, sh, 200L, "wake", process=(Some(7000L), Some(9000L))).is_none(), "within the minute again")
+  let gone = said(300L, (None, None))
+  held_must(gone.0.is_none() && gone.1.is_none(), "the worst replaced by one unknown")
+  // The next window begins with none.
+  let next = said(110L, (None, None))
+  held_must(next.0.is_none() && next.1.is_none(), "told ones let go of")
+}
+
+test "a turn reads the process's CPU time and the machine's sleep as it begins, again only where it held, never unreported" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  // A turn of `ms`, the two readings moved by what is given while it ran: what it told, and how many readings it took.
+  let turn = fn(ms : Int64, to_cpu : Int64, to_asleep : Int64) -> (String, Int64) {
+    let from = pion_rt_test_process_reads()
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_process(to_cpu, to_asleep)
+    pion_rt_test_set_mono_us(1000000L + ms * 1000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    (told, pion_rt_test_process_reads() - from)
+  }
+  pion_rt_test_set_process(5000L, 7000000L)
+  let short = turn(99L, 6000L, 7000000L)
+  held_must(short.0 == "" && short.1 == 2L, "a short turn reads the two once")
+  let long = turn(150L, 46000L, 7030000L)
+  held_must(long.1 == 4L && long.0.contains("\"stillfail.offcpu.process_cpu_ms\":40") && long.0.contains("\"stillfail.offcpu.asleep_ms\":30"), "a held turn's own: " + long.0)
+  // Neither known to this device: neither said, and not asked again as the turn ends.
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  pion_rt_test_set_process(-1L, -1L)
+  let unknown = turn(150L, 46000L, 7030000L)
+  held_must(unknown.0.contains("stillfail.held_ms") && !unknown.0.contains("process_cpu_ms") && !unknown.0.contains("asleep_ms") && unknown.1 == 2L, "unknown: " + unknown.0)
+  // Reporting off: neither read.
+  sess.core.client_reports.on = Some(false)
+  let off = turn(150L, 90000L, 7090000L)
+  held_must(off.0 == "" && off.1 == 0L, "read with reporting off")
+  pion_rt_test_set_process(-1L, -1L)
+}
+
+fn held_set_seen(said : String) -> Unit {
+  let bs = said.to_bytes()
+  pion_rt_test_set_turn_seen(bytes_data_ptr(bs), bs.length().to_int64())
+  let _ = bs.length()
+}
+
+test "core.held says what its worst turn was seen stopped in, asked only of a held turn worse than those before" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  // A turn of `ms`: what it told, how many turns were begun and ended, and how often what was seen was asked.
+  let turn = fn(ms : Int64) -> (String, Int64, Int64, Int64) {
+    let (begun, ended, asked) = (pion_rt_test_turns(0), pion_rt_test_turns(1), pion_rt_test_turns(2))
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1000000L + ms * 1000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    (told, pion_rt_test_turns(0) - begun, pion_rt_test_turns(1) - ended, pion_rt_test_turns(2) - asked)
+  }
+  let first = "{\"at\":[50,70],\"st\":\"SD\",\"late\":0,\"pc\":[\"libc.so:madvise\"]}"
+  let said = fn(text : String) -> String { base_codec::json_stringify(base_codec::json_str(text)) }
+  held_set_seen(first)
+  let short = turn(99L)
+  held_must(short.0 == "" && short.1 == 1L && short.2 == 1L && short.3 == 0L, "a short turn is begun and ended, and asks nothing")
+  let long = turn(150L)
+  held_must(long.0.contains("stillfail.offcpu.seen") && long.0.contains(said(first)) && long.3 == 1L, "a held turn's own: " + long.0)
+  // Within the minute the worst turn's is kept, whatever a shorter one after it was seen in.
+  held_must(turn(300L).0 == "", "within the minute")
+  held_set_seen("{\"other\":1}")
+  held_must(turn(200L).3 == 0L, "a shorter one is not asked of")
+  held_set_seen("")
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let kept = turn(120L)
+  held_must(kept.0.contains("\"stillfail.held_ms\"") && kept.0.contains(said(first)), "the worst turn's kept: " + kept.0)
+  // Told, it is let go of; and where nothing was seen, nothing is said.
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let none = turn(120L)
+  held_must(none.0.contains("stillfail.held_ms") && !none.0.contains("offcpu.seen"), "nothing seen: " + none.0)
+  // Reporting off: no turn is watched.
+  sess.core.client_reports.on = Some(false)
+  held_set_seen(first)
+  let off = turn(150L)
+  held_must(off.0 == "" && off.1 == 0L && off.3 == 0L, "watched with reporting off")
+  held_set_seen("")
 }

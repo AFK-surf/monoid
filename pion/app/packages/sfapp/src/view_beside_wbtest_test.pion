@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "hostapi"
 import "player"
 import "settings"
@@ -22,7 +21,7 @@ import "view"
 // on 小屏 the same press opens the whole window, and nothing offers beside.
 
 ///|
-/// The first row's chat of the made-up core (MBUI_FIXTURE `mode`), in a window `w` by `h` of `platform`'s (its buttons
+/// The first row's chat of the made-up core (STILLFAIL_FIXTURE `mode`), in a window `w` by `h` of `platform`'s (its buttons
 /// in its top row where `inset` says, its corner `corner`), at rest.
 fn beside_tester(mode? : String, w? : Double, h? : Double, platform? : Int, inset? : Bool, corner? : Double) -> ui::Tester {
   let mode = match mode { Some(x) => x, None => "chat" }
@@ -187,7 +186,7 @@ test "大屏: a press on a message's picture opens it in the whole window's view
   if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed at view_beside_wbtest.mbt:168: no tab over the whole window") }
   if !(view_tabs(t).length() == 0) { panic("assert_eq failed at view_beside_wbtest.mbt:169: no tab") }
   for f in t.audit() {
-    halt::println(("audit: \{f}").to_string())
+    ui::log(("audit: \{f}").to_string())
   }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
@@ -227,7 +226,7 @@ test "大屏: each kind in a tab shows what the whole window would: Markdown's w
   // (the reader's tools in the tab's row)
   if !(t.all(.Button, label=sf::t("web-pages.drive.reader.contents")).length() == 1) { panic("assert_eq failed at view_beside_wbtest.mbt:209") }
   for f in t.audit() {
-    halt::println(("audit md: \{f}").to_string())
+    ui::log(("audit md: \{f}").to_string())
   }
   // (its 源码 from the tab's 预览 / 源码: its words as they are written, the reader's tools gone; 预览 the reader again)
   t.tap_text(sf::t("web-main.preview.source"))
@@ -252,7 +251,7 @@ test "大屏: each kind in a tab shows what the whole window would: Markdown's w
   let drawn = collections::arr_filter(t.drawn_images(), fn(i) { i[0] >= px - 1.0 && i[1] >= py - 1.0 && i[0] + i[2] <= px + pw + 1.0 && i[1] + i[3] <= py + ph + 1.0 && i[2] > 100.0 })
   if !(drawn.length() > 0) { panic("assertion failed at view_beside_wbtest.mbt:234: the picture drawn in its stage: \{t.drawn_images().length()} drawn") }
   for f in t.audit() {
-    halt::println(("audit image: \{f}").to_string())
+    ui::log(("audit image: \{f}").to_string())
   }
   if !(tab_apart(t) == []) { panic("assert_eq failed at view_beside_wbtest.mbt:238: nothing of the tab's picture drawn over another's room to be pressed") }
   sfbase::open_preview("ws1/st1", "s-c1", made_file("备份.bin"), beside=true)
@@ -311,7 +310,7 @@ test "大屏: a tab closed lets go of its viewer; a chat opened with a file's ta
   if !(shown_beside(t, "说明.md", "发布前要做的")) { panic("assertion failed at view_beside_wbtest.mbt:292: shown as the chat opens") }
   if !(sfbase::tab_viewer_held(beside_chat, tab)) { panic("assertion failed at view_beside_wbtest.mbt:293: expected true") }
   for f in t.audit() {
-    halt::println(("audit kept: \{f}").to_string())
+    ui::log(("audit kept: \{f}").to_string())
   }
   t.click(.Button, label=sf::t("web-pages.chat.close", args=[("name", "说明.md")]))
   t.run_for(ui::move_most_ms)
@@ -378,7 +377,7 @@ test "大屏: Markdown in a tab 360 wide reads in one column there, its 目录 a
     Option::None => { panic("abort: fail at view_beside_wbtest.mbt:359: 排版 not open") }
   }
   for f in t.audit() {
-    halt::println(("audit 360: \{f}").to_string())
+    ui::log(("audit 360: \{f}").to_string())
   }
   t.click(.Button, label=sf::t("web-pages.drive.reader.layout"))
   t.run_for(ui::move_most_ms)
@@ -1003,7 +1002,7 @@ test "大屏: a film's and a song's player in a tab 373 wide and in a wide one: 
       let name = if mode == "chat-view-side-video" { beside_film } else { beside_song }
       let (_, _, wide, _) = t.get(.Toolbar, label=name).rect
       for f in t.audit() {
-        halt::println(("audit \{mode} \{dmath::format_double_shortest(wide)}: \{f}").to_string())
+        ui::log(("audit \{mode} \{dmath::format_double_shortest(wide)}: \{f}").to_string())
       }
       if !(tab_player_faults(t) == []) { panic("assert_eq failed at view_beside_wbtest.mbt:995: \{mode} in a stage \{dmath::format_double_shortest(wide)} wide") }
       // (the desktop's controls where the stage is wider than Small, the phone's where it is not)
@@ -1536,7 +1535,7 @@ test "大屏: a picture marked in its tab: 标注图片 in its tools, a box draw
   t.draw()
   if !(sfbase::marking.shapes.length() == 1) { panic("assert_eq failed at view_beside_wbtest.mbt:1532: a box drawn on it") }
   for f in t.audit() {
-    halt::println(("audit marking: \{f}").to_string())
+    ui::log(("audit marking: \{f}").to_string())
   }
   if sfbase::marking.note >= 0 {
     press_button(t, sfbase::pv("android-chat.annotate.done"))
@@ -1586,7 +1585,7 @@ test "大屏: a picture's tab steps to the one after it in its chat and back by 
 }
 
 ///|
-test "大屏: a picture's tab over the whole window steps by → there, still over the whole window, the one after in the panel's place under it; Escape closes it, its tab with it (put there only to go over the whole window)" {
+test "大屏: a picture over the whole window alone steps by → there, still over the whole window alone, the panel's tabs never told of either; Escape closes it, nothing left in the panel" {
   let t = beside_tester()
   sfbase::open_preview("ws1/st1", "s-c1", made_file("界面草图.png"), steps=.InChat(Some(1.0), "s-c1"), full=true)
   t.run_for(ui::move_most_ms)
@@ -1594,7 +1593,8 @@ test "大屏: a picture's tab over the whole window steps by → there, still ov
   t.key(ui::key_code_right)
   t.run_for(ui::move_most_ms)
   if !(full_now("第二版.png")) { panic("assertion failed at view_beside_wbtest.mbt:1591: the one after over the whole window") }
-  if !(view_tabs(t).length() == 1) { panic("assert_eq failed at view_beside_wbtest.mbt:1592: one tab") }
+  if !(view_tabs(t).length() == 0) { panic("assert_eq failed at view_beside_wbtest.mbt:1592: none in the panel") }
+  if !(sfbase::tab_full_lone()) { panic("assertion failed: still over the whole window alone") }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed at view_beside_wbtest.mbt:1595: closed") }
@@ -1972,6 +1972,32 @@ test "workspace window retries 查看原图 after failure toast fades (control)"
 }
 
 ///|
+/// `compare.png` opened over the whole of window `wid`, its preview come, its original asked by zooming in and refused:
+/// 查看原图 is offered there. `asked` holds what it asked, from its own first.
+fn beside_original_refused(t : ui::Tester, wid : Int, asked : Array[Bool], finish : signals::Ref[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]) -> Unit {
+  asked.clear()
+  t.in_window(wid, fn() {
+    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "compare.png", path: "uploads/fx/compare.png", size: 3000000.0, width: 600.0, height: 400.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true] { panic("setup: no first preview in window \{wid}") }
+  t.in_window(wid, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: no original fetch in window \{wid}") }
+  t.in_window(wid, fn() {
+    (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  })
+  t.run_for(ui::move_most_ms)
+}
+
+///|
 fn main_window_retry_after_workspace_close(wait_toast : Bool) -> Unit {
   let (t, _, asked, _, finish, _) = beside_preview_async("compare.png", 1280.0, 800.0)
   beside_windows(t, w=1280.0, h=800.0)
@@ -1983,28 +2009,15 @@ fn main_window_retry_after_workspace_close(wait_toast : Bool) -> Unit {
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   })
   t.run_for(ui::move_most_ms)
-  t.in_window(wid, fn() {
-    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "compare.png", path: "uploads/fx/compare.png", size: 3000000.0, width: 600.0, height: 400.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
-  })
-  t.run_for(ui::move_most_ms)
-  if asked != [true] { panic("setup: no first preview in workspace") }
-  t.in_window(wid, fn() {
-    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
-  })
-  t.run_for(ui::move_most_ms)
-  t.in_window(wid, fn() {
-    let v = collections::opt_unwrap(sfbase::viewer.get())
-    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
-  })
-  t.run_for(ui::move_most_ms)
-  if asked != [true, false] { panic("setup: no original fetch in workspace") }
-  t.in_window(wid, fn() {
-    (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
-  })
-  t.run_for(ui::move_most_ms)
+  beside_original_refused(t, wid, asked, finish)
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
   if !t.windows_beside().is_empty() { panic("setup: workspace window still open") }
+  // (each window's viewer is its own, `sfbase::viewer`'s ShellSignal: what the workspace window showed went with it)
+  t.in_window(0, fn() {
+    if sfbase::viewer.untracked() is Some(_) { panic("the workspace window's picture came up in the main window") }
+  })
+  beside_original_refused(t, 0, asked, finish)
   t.in_window(0, fn() { sfbase::toast_later("主窗口通知") })
   t.run_for(ui::move_most_ms)
   if wait_toast {
@@ -2053,6 +2066,8 @@ test "standalone chat attachment presses stay in the physical window that was cl
       sfbase::open_chat(other)
       t.run_for(ui::move_most_ms)
       if notice {
+        enable_notice_window(src)
+        t.run_for(ui::move_most_ms)
         let seq = if name == "compare.png" { "5" } else { "12" }
         tap_chat_notice(t, "/o/ws1/st1/s-c1\n" + seq)
         t.run_for(ui::move_most_ms)

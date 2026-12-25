@@ -23,19 +23,20 @@ import "sql_db"
 let ACTIVE_READ_CANCEL : Mutex[Array[host_runtime::CancelToken]] = Mutex::new([])
 
 pub fn set_active_read_cancel(tok : Option[host_runtime::CancelToken]) -> Unit {
-  let cur = ACTIVE_READ_CANCEL.lock()
-  cur.clear()
-  match tok {
-    Some(t) => cur.push(t)
-    None => ()
-  }
-  ACTIVE_READ_CANCEL.unlock()
+  ACTIVE_READ_CANCEL.with_lock(fn(cur) {
+    cur.clear()
+    match tok {
+      Some(t) => cur.push(t)
+      None => ()
+    }
+  })
 }
 
 fn active_read_cancel() -> host_runtime::CancelToken {
-  let cur = ACTIVE_READ_CANCEL.lock()
-  let out = if cur.length() > 0 { cur[0] } else { host_runtime::CancelToken::new() }
-  ACTIVE_READ_CANCEL.unlock()
+  let out = ACTIVE_READ_CANCEL.with_lock(fn(cur) {
+    let out = if cur.length() > 0 { cur[0] } else { host_runtime::CancelToken::new() }
+    out
+  })
   out
 }
 
@@ -70,13 +71,20 @@ fn s1a_query_scoped(pairs : Array[(String, String)]) -> Bool {
   false
 }
 
+// `event_at`: the event head taken before the read (`stillfail-event`, routes/marks.ts `withEvent`), said on a 2xx answer
+// and on the shared list's `304` (admin.ts `applyS1aTag` keeps it).
 fn answer_member_s1a_or_projected(
   ask : host_mesh::MemberAsk,
   raw_r : host_http::Reply,
   shared_etag : Option[String],
+  event_at~ : Option[String] = None,
 ) -> Unit {
+  let with_event = fn(heads : Array[(String, String)]) -> Array[(String, String)] {
+    if let Some(id) = event_at { heads.push(("stillfail-event", id)) }
+    heads
+  }
   if raw_r.status != 200 {
-    ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+    answer_projected_with_event(ask, raw_r, event_at)
     return
   }
   let at = ask.path.index_of("?")
@@ -105,13 +113,13 @@ fn answer_member_s1a_or_projected(
         let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
         if ps == 200 {
           let rt_csv = readops_core::sorted_runtimes_csv(client_runtimes(heads))
-          let tag = readops_core::s1a_etag("shared", viewer_json(ask.viewer), lang_of(ask.headers) + "\u{0}" + rt_csv, pb)
+          let tag = readops_core::s1a_etag("shared", viewer_json(ask.viewer), readops_core::shared_scope(lang_of(ask.headers), rt_csv, header_ci_opt(heads, "stillfail-shared-slim") == Some("1")), pb)
           if readops_core::if_none_match_hit(inm, tag) {
-            ask.answer_headers(304, [("etag", tag)], "")
+            ask.answer_headers(304, with_event([("etag", tag)]), "")
           } else if s1a_query_has(pairs, "check", "1") {
-            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], "{\"changed\":true}")
+            ask.answer_headers(200, with_event([("content-type", "application/json"), ("etag", tag)]), "{\"changed\":true}")
           } else {
-            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+            ask.answer_headers(200, with_event([("content-type", "application/json"), ("etag", tag)]), pb)
           }
         } else {
           ask.answer(ps, "application/json", pb)
@@ -120,12 +128,22 @@ fn answer_member_s1a_or_projected(
       }
     }
   }
+  // (a person's inbox state written, tagged as a `GET` of it saying the same is: admin.ts `applyS1aTag`)
+  if ask.method == "PUT" && path == "/inbox-state" {
+    let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
+    if ps == 200 {
+      ask.answer_headers(200, [("content-type", "application/json"), ("etag", host_mesh::s1a_get_etag_as_read(ask.viewer, "/inbox-state", ask.headers, pb))], pb)
+    } else {
+      ask.answer(ps, "application/json", pb)
+    }
+    return
+  }
   if ask.method == "POST" && path == "/changed/shared" {
     match shared_etag {
       Some(tag) => {
         let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
         if ps == 200 {
-          ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], pb)
+          ask.answer_headers(200, with_event([("content-type", "application/json"), ("etag", tag)]), pb)
         } else {
           ask.answer(ps, "application/json", pb)
         }
@@ -134,7 +152,21 @@ fn answer_member_s1a_or_projected(
       None => ()
     }
   }
-  ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+  answer_projected_with_event(ask, raw_r, event_at)
+}
+
+// An answer as it was read, with the event head on a 2xx (`answer_member_s1a_or_projected`'s `event_at`).
+fn answer_projected_with_event(ask : host_mesh::MemberAsk, raw : host_http::Reply, at : Option[String]) -> Unit {
+  match at {
+    Some(id) if raw.status >= 200 && raw.status < 300 => {
+      let kind = base_codec::json_stringify(base_codec::json_obj([
+        ("content-type", base_codec::json_str("application/json")),
+        ("stillfail-event", base_codec::json_str(id)),
+      ]))
+      ask.answer_projected(raw.status, kind, raw.body, once_compat_project)
+    }
+    _ => ask.answer_projected(raw.status, "application/json", raw.body, once_compat_project)
+  }
 }
 
 // A member's reads over the mesh (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs, …) and what `GET
@@ -143,12 +175,23 @@ fn answer_member_s1a_or_projected(
 // `route_read`, reader_data's readops) on a read connection (`ReadConn`, the members' read lane's), in one read
 // snapshot. None: not a read the reader serves.
 fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, bring : Option[BringBudget] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
+  if path == "/folders" && changed.is_none() {
+    if who.sub == "" { return Some(said(403,"folders are a person's own")) }
+    return Some(match folder_doc(conn.db,[base_codec::json_str(who.workspace),base_codec::json_str(who.sub)]) {
+      Ok(doc) => reply(200,base_codec::json_stringify(doc))
+      Err(_) => said(500,"cannot read folders")
+    })
+  }
+  if path == "/switchable-chats" && changed.is_none() {
+    return Some(read_switchable_chats(conn, data, who))
+  }
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = station_ops::core_lang(heads)
+  let slim = header_ci_opt(heads, "stillfail-shared-slim") == Some("1")
   let routed = match changed {
-    Some(body) => reader_serve::changed_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, body.to_bytes(), client_runtimes(heads))
-    None => reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang)
+    Some(body) => reader_serve::changed_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, body.to_bytes(), client_runtimes(heads), slim~)
+    None => reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, slim~)
   }
   match routed_refusal(routed) { Some(r) => return Some(r); None => () }
   let (op, args) = match routed {
@@ -183,6 +226,8 @@ pub fn answer_read_at_with_cancel(
   cancel : host_runtime::CancelToken,
   bring : Option[BringBudget] = None,
   etag_out : Option[Array[String]] = None,
+  processes~ : Option[Array[(String, String)]] = None,
+  client_keys~ : Option[Array[(String, String)]] = None,
 ) -> host_http::Reply {
   let db = conn.db
   // (every read but a timeline's is asked as of now: read/pool.ts)
@@ -190,13 +235,19 @@ pub fn answer_read_at_with_cancel(
   // (people's names as their credentials say them, `[email, name]` pairs: read/pool.ts `names`)
   let named : Array[base_codec::Json] = []
   for email in names.keys() { match names.get(email) { Some(n) => named.push(base_codec::json_arr([base_codec::json_str(email), base_codec::json_str(n)])); None => () } }
+  let states : Array[base_codec::Json] = []
+  let live = match processes { Some(p) => p; None => read_processes_for(data) }
+  for pair in live { states.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
+  let cks : Array[base_codec::Json] = []
+  let live_keys = match client_keys { Some(k) => k; None => read_client_keys_for(data, now_ms) }
+  for pair in live_keys { cks.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)])) }
   let asked = base_codec::json_obj([
     ("op", base_codec::json_str(op)), ("args", base_codec::json_obj(fields)), ("lang", base_codec::json_str(lang)),
-    ("names", base_codec::json_arr(named)), ("processes", base_codec::json_arr([])), ("clientKeys", base_codec::json_arr([])),
+    ("names", base_codec::json_arr(named)), ("processes", base_codec::json_arr(states)), ("clientKeys", base_codec::json_arr(cks)),
   ])
-  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, "/", memory_cache=Some(conn.memory_cache))
+  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, peer_path_sep(), memory_cache=Some(conn.memory_cache))
   // (the reads that price calls price them as the catalog says too, as read/pool.ts hands each reader `catalog`)
-  if op == "usage" || op == "outflowUsage" { load_catalog_into_reader_state(reader.state, data) }
+  if op == "usage" || op == "outflowUsage" || op == "usageRecap" { load_catalog_into_reader_state(reader.state, data) }
   let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))
   let mut signals = readops_core::ReadSignals::new()
   if host_runtime::cancelled(cancel) {
@@ -325,9 +376,29 @@ pub fn answer_read_at_with_cancel(
     }
   }
   match got {
-    Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, text)
-    Ok(reader_data::ReadResult::JsonVal(j)) => reply(200, sql_db::stringify_json(j))
+    Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, with_handoff_stage_body(data, op, fields, text))
+    Ok(reader_data::ReadResult::JsonVal(j)) => reply(200, with_handoff_stage_body(data, op, fields, sql_db::stringify_json(j)))
     Err(e) => read_refusal(e)
+  }
+}
+
+fn with_handoff_stage_body(data : String, op : String, fields : Array[(String, base_codec::Json)], body : String) -> String {
+  if op != "summary" { return body }
+  let mut key = ""
+  for f in fields {
+    if f.0 == "key" {
+      match f.1 {
+        Str(s) => key = s
+        _ => ()
+      }
+    }
+  }
+  match read_handoff_stage_for(data, key) {
+    None => body
+    Some(st) => match base_codec::json_parse(body) {
+      Ok(j) => base_codec::json_stringify(with_key(j, "handoffStage", handoff_stage_json(st)))
+      Err(_) => body
+    }
   }
 }
 
@@ -393,7 +464,7 @@ fn member_waiting_tasks(db : sql_db::Db, viewer : host_mesh::Viewer, now_ms : In
   let home = if viewer.home { 1 } else { 0 }
   let mut waiting = 0
   let waiting_since = now_ms - 7L * 24L * 60L * 60L * 1000L
-  match db.all("SELECT s.key, s.title, t.ended_at, t.need FROM sessions s JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u WHERE u.session_key=s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.running=0 AND s.archived_at IS NULL AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) AND t.ended_at>=?3 AND t.declared IN ('need_human','block','need_help','need_decision') AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.session=s.key AND d.delivered_at IS NULL) ORDER BY t.ended_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home), sql_db::int64_to_json(waiting_since)]) {
+  match db.all("SELECT s.key, s.title, t.ended_at, t.need FROM sessions s JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u WHERE u.session_key=s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.running=0 AND s.archived_at IS NULL AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) AND t.ended_at>=?3 AND t.declared IN ('need_human','block','need_help','need_decision') AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session=s.key AND d.delivered_at IS NULL) ORDER BY t.ended_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home), sql_db::int64_to_json(waiting_since)]) {
     Ok(rows) => {
       for r in rows {
         let skey = text_column(r, "key")
@@ -498,7 +569,7 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
     ("version", base_codec::json_str(current_station_version(w, data))), ("station", prop(cloud, "station")),
     ("origin", prop(cloud, "origin")),
     ("workspace", base_codec::json_str(ws_id)), ("workspaceName", base_codec::json_str(ws_name)),
-    ("enrolled", base_codec::json_bool(field(cloud, "station") != "")),
+    ("enrolled", base_codec::json_bool(field(cloud, "workspace") != "" && base_codec::json_get(cloud, "removed_at").is_none())),
     ("reached", base_codec::json_bool(reached)),
     ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("warm", base_codec::json_int(warm)), ("total", base_codec::json_int(busy + warm + waiting))])),
     ("waiting", base_codec::json_int(waiting)),
@@ -518,12 +589,13 @@ fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer,
 // read on its own connection is told apart by these).
 let SEEN_SESSION_SQL : String = "SELECT ws FROM sessions WHERE key=?1"
 let SEEN_THREAD_SQL : String = "SELECT session FROM thread_sessions WHERE thread=?1"
+let SEEN_THREAD_LETTERS_SQL : String = "SELECT DISTINCT author FROM letters WHERE thread=?1"
 let SEEN_THREAD_HERE_SQL : String = "SELECT 1 FROM threads WHERE id=?1"
 let SEEN_JOB_SQL : String = "SELECT session_key FROM jobs WHERE id=?1"
 let SEEN_HANDED_SQL : String = "SELECT h.station,h.ws,h.thread,h.there FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'"
 
 fn seen_sqls() -> Array[String] {
-  [SEEN_SESSION_SQL, SEEN_THREAD_SQL, SEEN_THREAD_HERE_SQL, SEEN_JOB_SQL, SEEN_HANDED_SQL]
+  [SEEN_SESSION_SQL, SEEN_THREAD_SQL, SEEN_THREAD_LETTERS_SQL, SEEN_THREAD_HERE_SQL, SEEN_JOB_SQL, SEEN_HANDED_SQL]
 }
 
 fn job_seen(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
@@ -537,19 +609,29 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
   let parts = path.split("/")
   if parts.length() < 3 { return None }
   let id = http::url_decode(parts[2].replace("+", "%2B"))
+  // A two-segment POST addresses a collection action (hub.ts, marks.ts, projects.ts).
+  // Only a confirmed absent session or a non-id thread can be one. Keep keyed
+  // writes (including a missing chat's pin), moved chats and lookup errors gated.
+  let action = method == "POST" && parts.length() == 3 && id != ""
+  let is_read = method == "GET" || method == "HEAD"
   let (keys, why) = match parts[1] {
     "sessions" => {
-      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`, `subchats`, `delete`)
-      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted" || id == "subchats" || id == "delete") { return None }
-      if session_seen(db, viewer, id, here=true) { return None }
+      if session_seen(db, viewer, id, here=true, action=action, allow_handed_no_row=is_read) { return None }
       ([id], "no such chat in this workspace")
     }
     "threads" => {
-      if thread_in_workspace(db, viewer, parts[2]) { return None }
-      let n = sql_db::parse_int64_strict(parts[2]).unwrap_or(0L)
-      let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => [] }
+      if action && !id.starts_with("+") && !id.starts_with("-") && sql_db::parse_int64_strict(id).is_none() { return None }
+      if thread_in_workspace(db, viewer, parts[2], allow_handed_no_row=is_read) { return None }
+      if is_read { return Some(coded(404, "no such thread in this workspace", "station.refused.chat.gone")) }
+      let digits = if parts[2].starts_with("+") { parts[2].slice(1, parts[2].length()) } else { parts[2] } // cap: strips leading '+' prefix only
       let keys : Array[String] = []
-      for m in members { keys.push(text_column(m, "session")) }
+      match sql_db::parse_int64_strict(digits) {
+        Some(n) if n > 0L => {
+          let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => [] }
+          for m in members { keys.push(text_column(m, "session")) }
+        }
+        _ => ()
+      }
       (keys, "no such thread in this workspace")
     }
     "jobs" => {
@@ -558,7 +640,7 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
     }
     _ => return None
   }
-  if method == "GET" || method == "HEAD" { return Some(coded(404, why, "station.refused.chat.gone")) }
+  if is_read { return Some(coded(404, why, "station.refused.chat.gone")) }
   for key in keys {
     match db.first(SEEN_HANDED_SQL, [base_codec::json_str(key)]) {
       Ok(Some(h)) if sees_ws(viewer, sql_db::row_val(h, "ws")) => {
@@ -571,23 +653,54 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
   Some(coded(404, why, "station.refused.chat.gone"))
 }
 
+// IM zero-file handovers move a connect without writing a `handed_over` row, leaving pre-handover history readable
+// only on the source station (`search_match.pion`). Called only after `SEEN_SESSION_SQL` returned `ws_val` so
+// non-handed and missing sessions never run a second statement on the sessions actor's connection.
+fn handed_no_row_for_ws(db : sql_db::Db, viewer : host_mesh::Viewer, key : String, ws_val : base_codec::Json) -> Bool {
+  if key == "" { return false }
+  let raw_ws = match ws_val {
+    Str(w) => Some(w)
+    _ => None
+  }
+  if !sql_db::handed_ws_matches(raw_ws, viewer.workspace) { return false }
+  match db.first(SEEN_HANDED_SQL, [base_codec::json_str(key)]) {
+    Ok(None) => true
+    Err(e) if e.message.contains("no such table: handed_over") || e.message.contains("no such table: main.handed_over") => true
+    _ => false
+  }
+}
+
 // seen.ts `threadSeen`, of a thread here: one of its sessions is the viewer's (one with none: the home workspace's).
-fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
+fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String, allow_handed_no_row : Bool = false) -> Bool {
   // (`[+-]digits` as marks.ts `thread` reads a path's id: `+8` is thread 8)
   let digits = if id.starts_with("+") { id.slice(1,id.length()) } else { id }
   let n = match sql_db::parse_int64_strict(digits) { Some(n) if n > 0L => n; _ => return false }
   let members = match db.all(SEEN_THREAD_SQL, [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => return false }
-  if members.length() == 0 { return viewer.home && (match db.first(SEEN_THREAD_HERE_SQL, [sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; _ => false }) }
-  for m in members { if session_seen(db, viewer, text_column(m, "session")) { return true } }
+  if members.length() == 0 {
+    let letter_authors = match db.all(SEEN_THREAD_LETTERS_SQL, [sql_db::int64_to_json(n)]) {
+      Ok(rs) => rs
+      Err(e) if e.message.contains("no such table: letters") || e.message.contains("no such table: main.letters") => []
+      Err(_) => return false
+    }
+    if letter_authors.length() > 0 {
+      for a in letter_authors { if session_seen(db, viewer, text_column(a, "author"), here=true) { return true } }
+      return false
+    }
+    return viewer.home && (match db.first(SEEN_THREAD_HERE_SQL, [sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; _ => false })
+  }
+  for m in members { if session_seen(db, viewer, text_column(m, "session"), allow_handed_no_row=allow_handed_no_row) { return true } }
   false
 }
 
 // seen.ts `sessionSeen`: one here by its workspace; one not here (`here`: none then) by `seesMissing` (another
 // station's task its workspace's, anything else the home one's: readops_views `sees_missing`).
-fn session_seen(db : sql_db::Db, viewer : host_mesh::Viewer, key : String, here : Bool = false) -> Bool {
+fn session_seen(db : sql_db::Db, viewer : host_mesh::Viewer, key : String, here : Bool = false, action : Bool = false, allow_handed_no_row : Bool = false) -> Bool {
   match db.first(SEEN_SESSION_SQL, [base_codec::json_str(key)]) {
-    Ok(Some(r)) => sees_ws(viewer, sql_db::row_val(r, "ws"))
-    Ok(None) => !here && readops_views::sees_missing(viewer_json(viewer), key)
+    Ok(Some(r)) => {
+      let ws = sql_db::row_val(r, "ws")
+      sees_ws(viewer, ws) || (allow_handed_no_row && handed_no_row_for_ws(db, viewer, key, ws))
+    }
+    Ok(None) => action || (!here && readops_views::sees_missing(viewer_json(viewer), key))
     Err(_) => false
   }
 }
@@ -609,38 +722,41 @@ let READ_INDEXES_MADE : AtomicInt = AtomicInt::new(0)
 
 // The indexes members' reads go by, as store.ts installs them when the store opens; one installed on a store that had
 // chats before is filled lazily/in-background by ReadIndexBuilder without blocking startup or hot handover.
-pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
+pub fn read_indexes(db : sql_db::Db, fresh_schema~ : Bool = false) -> Result[Unit,String] {
   match install_progress_last_post(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_attachment_changes(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  if !fresh_schema {
+    match station_store::install_attachment_changes(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  }
   match station_store::install_session_list_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_binding_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_cc_and_session_chat_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_archive_mark_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_card_outcomes(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_usage_chat_stats(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_incremental_usage_totals(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_usage_compactions(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_job_ends(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_job_workload_ended(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_turn_workload_ended(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_session_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_workspace_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  if !fresh_schema {
+    match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_card_outcomes(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_usage_chat_stats(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_incremental_usage_totals(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_usage_compactions(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_job_ends(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_job_workload_ended(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_turn_workload_ended(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_session_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_workspace_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  }
   match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_recover_waits(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_decision_check_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_widget_sources(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  station_store::install_said_state_index(db)?
-  match station_store::install_archive_policy_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_latest_thread_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  if !fresh_schema {
+    match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    match station_store::install_widget_sources(db) { Err(e) => return Err(e.message); Ok(_) => () }
+    station_store::install_said_state_index(db)?
+    match station_store::install_latest_thread_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  }
   // O(1) DDL-only startup: never block hot handover on unbounded backfill loops; ReadIndexBuilder/bring_on fills on demand.
   if !made(db,"job_ends_meta") { enqueue_job_ends() }
   if !made(db,"workspace_activity_meta") { enqueue_workspace_activity() }
   if !made(db,"session_recover_wait_meta") || !made(db,"session_awake_wait_meta") { enqueue_awake_waits() }
-  if (match station_store::archive_policy_index_needs_work(db) { Ok(true) => true; _ => false }) { enqueue_archive_policy() }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
 }
@@ -736,7 +852,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
   }
   while !host_runtime::cancelled(token) {
     let db = match sql_db::Db::attach(db_path) {
-      Ok(d) => d
+      Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
       Err(e) => {
         failures = failures + 1
         io_eprintln(w, "usage cache: the store did not open; trying again: " + e.message)
@@ -752,7 +868,12 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
           failures = 0
           // timer: what grew past 9 days let go of again in an hour (usage-cache.ts CACHE_PRUNE_EVERY_MS) unless calls
           // counted wake it sooner
-          match wake.ch.recv_timeout(3600000L) {
+          match host_runtime::recv_rest_idle(
+            3600000L,
+            fn() -> Option[Bool] { wake.ch.recv() },
+            fn(ms : Int64) -> Result[Option[Bool], Unit] { wake.ch.recv_timeout(ms) },
+            fn() -> Unit { db.rest() },
+          ) {
             Ok(Some(_)) => {
               // timer: burst debouncing, the calls counted together made once (usage-cache.ts CACHE_WAKE_AFTER_MS)
               sleep_watch_ms(w, token, 10000)
@@ -783,7 +904,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
 /// Keeps startup `read_indexes` O(1) while converging old v13 stores in bounded 32-row transactions.
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(db_path) {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(e) => {
       io_eprintln(w, "usage: remote runs backfill open failed: " + e.message)
       return

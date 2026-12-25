@@ -233,6 +233,7 @@ test "production walk/visit counts cross-device mount points (including node_mod
         None => (Bytes::new(0), 1)
       }
     },
+    readdir_stat: None,
     exists: fn(p : String) -> Bool {
       match stats.get(p) {
         Some(_) => true
@@ -434,6 +435,7 @@ test "mb-footprint: 18-kind rebuildable sweep, lookalikes, hardlink dedup, symli
         None => (Bytes::new(0), 1)
       }
     },
+    readdir_stat: None,
     exists: fn(p : String) -> Bool { stats.get(p).is_some() },
     is_dir: fn(p : String) -> Bool {
       match stats.get(p) { Some(st) => st.kind == 2L; None => false }
@@ -485,6 +487,7 @@ test "mb-footprint: 18-kind rebuildable sweep, lookalikes, hardlink dedup, symli
   let d_ops = FsOps::{
     lstat: fn(p : String) -> StatInfo { match d_stats.get(p) { Some(s) => s; None => StatInfo::{ code: 1, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L } } },
     readdir: fn(p : String) -> (Bytes, Int) { match d_dirs.get(p) { Some(n) => (pack_nul_names(n), 0); None => (Bytes::new(0), 1) } },
+    readdir_stat: None,
     exists: fn(p : String) -> Bool { d_stats.get(p).is_some() },
     is_dir: fn(p : String) -> Bool { d_stats.get(p).is_some() },
     head: fn(_p : String, _m : Int) -> (Bytes, Int) { (Bytes::new(0), 1) },
@@ -499,6 +502,7 @@ test "mb-footprint: 18-kind rebuildable sweep, lookalikes, hardlink dedup, symli
       if p == "/e" || p == "/e/locked" { StatInfo::{ code: 0, kind: 2L, dev: 1L, ino: if p == "/e" { 1L } else { 2L }, nlink: 1L, blocks: 8L } }
       else { StatInfo::{ code: 1, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L } }
     },
+    readdir_stat: None,
     readdir: fn(p : String) -> (Bytes, Int) {
       if p == "/e" { (pack_nul_names(["locked"]), 0) } else { (Bytes::new(0), 2) }
     },

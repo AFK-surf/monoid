@@ -1,0 +1,186 @@
+import "codec"
+import "core_bus"
+import "json"
+
+/// Topic `name`'s value `v` as the struct the core made it (`core_bus::is_view_topic`): the one it came with, one kept
+/// beside it as it was last said, or read of its JSON (a source of made-up words, a recording).
+fn view_said(name : String, v : Option[codec::Json]) -> Option[core_bus::TypedView] {
+  guard v is Some(value) else { return Option::None }
+  if (chats_typed_lookup.v)(value) is Some(view) { return Some(view) }
+  for l in last_said.v {
+    if physical_equal(l.value, value) && l.typed is Some(view) { return Some(view) }
+  }
+  (json_read_once.v)(value, name, fn() { core_bus::view_read(name, value.stringify()) })
+}
+
+pub fn workload_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkloadView] {
+  match view_said("usageWorkload", v) { Some(core_bus::TypedView::UsageWorkload(x)) => Some(x); _ => Option::None }
+}
+
+pub fn usage_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedUsageView] {
+  match view_said("usage", v) { Some(core_bus::TypedView::Usage(x)) => Some(x); _ => Option::None }
+}
+
+pub fn station_move_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationMoveView] {
+  match view_said("stationMove", v) { Some(core_bus::TypedView::StationMove(x)) => Some(x); _ => Option::None }
+}
+
+pub fn usage_recap_of(v : Option[codec::Json]) -> Option[core_bus::TypedUsageRecapView] {
+  match view_said("usageRecap", v) { Some(core_bus::TypedView::UsageRecap(x)) => Some(x); _ => Option::None }
+}
+
+pub fn connects_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectsView] {
+  match view_said("connects", v) { Some(core_bus::TypedView::Connects(x)) => Some(x); _ => Option::None }
+}
+
+/// A connect's page, none while not answered or where there is no such connect.
+pub fn connect_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectView] {
+  match view_said("connect", v) { Some(core_bus::TypedView::Connect(x)) => Some(x); _ => Option::None }
+}
+
+/// The Profile overview's pools (`profilesOverview`), none while not answered.
+pub fn overview_pools_of(v : Option[codec::Json]) -> Array[core_bus::TypedOverviewPool] {
+  match view_said("profilesOverview", v) { Some(core_bus::TypedView::ProfilesOverview(x)) => x.pools.items.to_array(); _ => [] }
+}
+
+pub fn model_cache_of(v : Option[codec::Json]) -> Option[core_bus::TypedModelCacheView] {
+  match view_said("modelCache", v) { Some(core_bus::TypedView::ModelCache(x)) => Some(x); _ => Option::None }
+}
+
+/// The card of a workspace's agents at work, one of no words while not answered.
+pub fn fleet_of(v : Option[codec::Json]) -> core_bus::TypedFleetView {
+  match view_said("fleet", v) {
+    Some(core_bus::TypedView::Fleet(x)) => x
+    _ => core_bus::TypedFleetView::{
+      at: "", spent: core_bus::Rows::of([]), chats: 0, chats_text: "", used_text: "", devices: 0, today: Option::None, week: Option::None,
+      tasks_text: Option::None, tasks: Option::None, tasks_per: Option::None,
+    }
+  }
+}
+
+pub fn station_updates_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationUpdates] {
+  match view_said("stationUpdates", v) { Some(core_bus::TypedView::StationUpdates(x)) => Some(x); _ => Option::None }
+}
+
+/// What a station offers for a preset (`presets`): its folders and the clones under way, none while not answered.
+pub fn presets_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetsView] {
+  match view_said("presets", v) { Some(core_bus::TypedView::Presets(x)) => Some(x); _ => Option::None }
+}
+
+pub fn preset_one_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetOne] {
+  match view_said("preset", v) { Some(core_bus::TypedView::Preset(x)) => Some(x); _ => Option::None }
+}
+
+pub fn other_presets_of(v : Option[codec::Json]) -> Option[core_bus::TypedOtherPresetsView] {
+  match view_said("otherPresets", v) { Some(core_bus::TypedView::OtherPresets(x)) => Some(x); _ => Option::None }
+}
+
+/// How this device reaches a station (`stationNet`), none while not answered or before a connection of its own is open.
+pub fn station_net_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNet] {
+  match view_said("stationNet", v) { Some(core_bus::TypedView::StationNet(x)) => Some(x); _ => Option::None }
+}
+
+/// What the core has under way (`doing`), oldest first; none while not answered.
+pub fn doing_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedDoing] {
+  match view_said("doing", v) { Some(core_bus::TypedView::Doing(x)) => x.doing.items; _ => ImmArray::new() }
+}
+
+/// What comes to this device (`downloads`): its downloads, and what was opened and let go being brought.
+fn downloads_view_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedDownload], ImmArray[core_bus::TypedKeeping]) {
+  match view_said("downloads", v) { Some(core_bus::TypedView::Downloads(x)) => (x.downloads.items, x.keeping.items); _ => (ImmArray::new(), ImmArray::new()) }
+}
+
+/// Why a station is not reached (`stationDiag`), none while not answered or where it is.
+pub fn station_diag_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationDiag] {
+  match view_said("stationDiag", v) { Some(core_bus::TypedView::StationDiag(x)) => Some(x); _ => Option::None }
+}
+
+/// The workspace's Hub (`hub`), none while not answered or where it has none.
+pub fn hub_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHubView] {
+  match view_said("hub", v) { Some(core_bus::TypedView::Hub(x)) => Some(x); _ => Option::None }
+}
+
+/// Whether `a` and `b` are the very same view, or neither is one.
+pub fn same_held[T](a : Option[T], b : Option[T]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+/// The connect being added (`connectFlow`), its step "" while not answered.
+pub fn connect_flow_of(v : Option[codec::Json]) -> core_bus::TypedConnectFlow {
+  match view_said("connectFlow", v) { Some(core_bus::TypedView::ConnectFlow(x)) => x; _ => core_bus::TypedConnectFlow::blank() }
+}
+
+/// The profile being added (`profileFlow`), its step "" while not answered.
+pub fn profile_flow_of(v : Option[codec::Json]) -> core_bus::TypedProfileFlow {
+  match view_said("profileFlow", v) { Some(core_bus::TypedView::ProfileFlow(x)) => x; _ => core_bus::TypedProfileFlow::blank() }
+}
+
+/// A connect's two tokens as the core has them (`slackTokens`), blank while not answered.
+pub fn slack_tokens_of(v : Option[codec::Json]) -> core_bus::TypedTokenForm {
+  match view_said("slackTokens", v) { Some(core_bus::TypedView::SlackTokens(x)) => x; _ => core_bus::TypedTokenForm::blank() }
+}
+
+/// A station's variables being edited (`agentEnvForm`), none while its form is not opened.
+pub fn agent_env_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentEnvForm] {
+  match view_said("agentEnvForm", v) { Some(core_bus::TypedView::AgentEnvForm(x)) => Some(x); _ => Option::None }
+}
+
+/// What a call is asked with, a part of it a struct, as JSON (`part_of` the other way).
+pub fn part_json[T : json::WriteJson](v : T) -> codec::Json {
+  match codec::parse_json(json::to_string(v)) { Ok(j) => j; Err(_) => codec::Json::Null }
+}
+
+/// A part of a value still told as JSON (a form's, a call's answer) as the struct a view says it as.
+pub fn part_of[T : json::FromJson](v : Option[codec::Json]) -> Option[T] {
+  guard v is Some(j) else { return Option::None }
+  let got : Result[T, json::DecodeError] = json::from_str(j.stringify())
+  match got { Ok(x) => Some(x); Err(_) => Option::None }
+}
+
+/// The sessions a station's connect could deliver into, none while not answered.
+pub fn connect_candidates_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedConnectCandidate] {
+  match view_said("connectCandidates", v) { Some(core_bus::TypedView::ConnectCandidates(x)) => x.candidates.items; _ => ImmArray::new() }
+}
+
+/// 远程's folders and bookmarks of a workspace, each list in its order, none while not answered.
+pub fn remote_records_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedRemoteFolder], ImmArray[core_bus::TypedRemoteItem]) {
+  match view_said("wsRecords", v) { Some(core_bus::TypedView::WsRecords(x)) => (x.folders.items, x.items.items); _ => (ImmArray::new(), ImmArray::new()) }
+}
+
+/// The stations' folders of a workspace and what is in them, each list in its order, none while not answered.
+pub fn station_records_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
+  match view_said("stationRecords", v) { Some(core_bus::TypedView::StationRecords(x)) => (x.folders.items, x.items.items); _ => (ImmArray::new(), ImmArray::new()) }
+}
+
+/// A workspace's archive, none while not answered.
+pub fn archive_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedArchiveView] {
+  match view_said("archive", v) { Some(core_bus::TypedView::Archive(x)) => Some(x); _ => Option::None }
+}
+
+/// The days of an archive, none while not answered.
+pub fn archive_days_of(v : Option[core_bus::TypedArchiveView]) -> ImmArray[core_bus::TypedArchiveDay] {
+  match v { Some(x) => x.days.items; None => ImmArray::new() }
+}
+
+pub fn archive_empty_item() -> core_bus::TypedArchiveItem {
+  core_bus::TypedArchiveItem::{
+    station: "", id: "", session: "", thread: Option::None, title: "", last: "", at: 0L, clock: "", how: "",
+    deletable: false, has_opened: false, place: Option::None, station_emoji: Option::None, station_icon: Option::None,
+  }
+}
+
+/// What a person heard about, oldest first, none while not answered.
+pub fn notices_items_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedNotice] {
+  match view_said("notices", v) { Some(core_bus::TypedView::Notices(x)) => x.items.items; _ => ImmArray::new() }
+}
+
+pub fn notice_item_empty() -> core_bus::TypedNotice {
+  core_bus::TypedNotice::{
+    id: "", kind: "", station: "", workspace: "", station_id: "", station_name: Option::None, session: "", thread: Option::None,
+    seq: Option::None, title: "", body: "", tag: "", url: "", target: Option::None, at: 0L,
+  }
+}

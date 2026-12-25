@@ -28,8 +28,8 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
   let input = RunnerInput::{
-    compact: false, data: "/tmp/lc-codex", profile_home: "", mcp_url: "", credential: "",
-    model: "", effort: "", instructions: "", skills_dir: None, resume: "",
+    compact: false, data: "/tmp/lc-codex", mid_turn_waits: None, profile_home: "", mcp_url: "", credential: "",
+    model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
     sessions: sessions, inbox: inbox, events: events,
     key: "chat:cx", turn: "turn-cx", stop: host_runtime::CancelToken::new(),
   }
@@ -37,9 +37,10 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   turns.set("chat:cx", ThreadTurn::{
     request: CodexTurn::{ input: input, options: "{}", prompt: "", stop: host_runtime::CancelToken::new(), service_tier: "" },
     thread_id: "t", turn_id: "u", fresh: false, restarting: false, cancel_at: 0L, interrupt_sent: false,
+    started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new(),
   })
   let state = CodexState::{
-    profile: "cx", sessions: sessions, next_id: 2, ready: true,
+    profile: "cx", sessions: sessions, next_id: 2, ready: true, waits: CodexWaits::new(),
     pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(),
   }
   let cc = base_codec::json_obj([
@@ -64,6 +65,8 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   ])
   debug_assert(!codex_handle_notification(state, started), "item/started contextCompaction ignored")
   debug_assert(!codex_handle_notification(state, am), "item/completed agentMessage ignored")
+  // (the message says its turn worked, codex_patience.pion, and nothing more)
+  debug_assert(sessions.try_recv() is Ok(Some(Request::Worked("chat:cx", "turn-cx"))), "its turn worked")
   debug_assert(!(sessions.try_recv() is Ok(Some(_))), "no Request::Compacted for started/agentMessage")
   // Missing threadId, missing turnId, or missing both must NEVER match as wildcard!
   let missing_both = base_codec::json_obj([
@@ -96,6 +99,7 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   state.turns.set("chat:cx2", ThreadTurn::{
     request: CodexTurn::{ input: input2, options: "{}", prompt: "", stop: host_runtime::CancelToken::new(), service_tier: "" },
     thread_id: "t2", turn_id: "u2", fresh: false, restarting: false, cancel_at: 0L, interrupt_sent: false,
+    started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new(),
   })
   let cc2 = base_codec::json_obj([
     ("method", base_codec::json_str("item/completed")),
@@ -126,10 +130,12 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:lc", Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t1", thread_id: 5L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   debug_assert(handle_compacted(db, owner, "chat:lc", "t1"), "compacted returns true on long chat")
   let got = steer.try_recv()
@@ -154,10 +160,12 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   let steer2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer2 = match steer2_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:lc", Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p", prompt: "", steerable: false,
     input: steer2, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t2", thread_id: 5L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   debug_assert(handle_compacted(db, owner, "chat:lc", "t2"), "compacted queues one-shot note when unsteerable")
   debug_assert(!(steer2.try_recv() is Ok(Some(_))), "unsteerable turn must not receive steer")
@@ -178,10 +186,12 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   let ssteer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let ssteer = match ssteer_r { Ok(m) => m; Err(e) => panic(e) }
   sowner.active.set("chat:lc", Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
     input: ssteer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t3", thread_id: 5L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   debug_assert(!handle_compacted(sdb, sowner, "chat:lc", "t3"), "short chat does not trigger long-chat read-back")
   debug_assert(!(ssteer.try_recv() is Ok(Some(_))), "short chat sends no steer")

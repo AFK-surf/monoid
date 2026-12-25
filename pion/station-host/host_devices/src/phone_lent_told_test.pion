@@ -1,0 +1,56 @@
+// The members' list of devices is told of a phone as it is lent (station/src/adb/module.ts `share` -> `stated`), not only
+// as its link changes later: one lent with wireless debugging off has no link to change.
+
+import "host_runtime"
+import "station_ops"
+import "station_sys"
+
+// Lends a phone to `ws-a` by `lend` (given its connection's end), and gives the events the members' streams get of it.
+fn plt_told(w : World, lend : (Scope, Int, host_runtime::Mailbox[DeviceCommand], Map[String, ActivePhone], Map[Int64, ActivePhone], Array[DeviceEventsQueue], Channel[Result[SharePhoneResult, String]]) -> Unit) -> Array[DeviceEvent] {
+  station_sys::set_world(w)
+  let (phone, here) = match host_runtime::socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let made : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(8)
+  let mailbox = match made { Ok(m) => m; Err(e) => panic(e) }
+  let phones : Map[String, ActivePhone] = Map::new()
+  let retired : Map[Int64, ActivePhone] = Map::new()
+  let queue = DeviceEventsQueue::new()
+  let (store, path) = pnt_setup_store("lent-told")
+  let lists = PhonesTold::new()
+  let subs = [lists.queue, queue]
+  let told : Array[DeviceEvent] = []
+  let reply : Channel[Result[SharePhoneResult, String]] = Channel::new(1)
+  let _ = tcp_write(w, phone, "{\"adb\":{\"op\":\"share\",\"phone\":\"p1\",\"device\":\"Pixel 9\",\"adbd\":false}}\n")
+  scope(w, fn(s : Scope) -> Unit {
+    lend(s, here, mailbox, phones, retired, subs, reply)
+    match reply.recv() {
+      Some(Ok(_)) => ()
+      Some(Err(e)) => panic(e)
+      None => panic("no answer")
+    }
+    debug_assert(phones.get("p1").is_some(), "lent")
+    // (as the actor does after each step)
+    lists.tell(store, phones, subs, 1800000000000L)
+    for ev in queue.drain() { told.push(ev) }
+    let gone : Channel[Result[Unit, String]] = Channel::new(1)
+    retire_phone_entry(phones, retired, "p1", None, gone)
+  })
+  tcp_close(w, phone)
+  store.close()
+  let _ = station_sys::unlink(path)
+  told
+}
+
+test "phone lent: the members' list is told at once, over the mesh" (w : World) {
+  let told = plt_told(w, fn(s : Scope, fd : Int, mailbox : host_runtime::Mailbox[DeviceCommand], phones : Map[String, ActivePhone], retired : Map[Int64, ActivePhone], subs : Array[DeviceEventsQueue], reply : Channel[Result[SharePhoneResult, String]]) -> Unit {
+    let handoff : Channel[ReverseTunnelHandoff] = Channel::new(1)
+    handle_share_phone_reverse(w, s, mailbox, host_runtime::CancelToken::new(), phones, retired, subs, Mutex::new(Map::new()), station_ops::stillfail_product(), 1L, fd, "p1", "lin@example.com", "Lin", "ws-a", handoff, reply)
+  })
+  debug_assert(told.length() == 1 && told[0].name == "phones" && told[0].workspace == "ws-a" && told[0].data_json.contains("lin@example.com"), "told: " + told.length().to_string())
+}
+
+test "phone lent: the members' list is told at once, over its own port" (w : World) {
+  let told = plt_told(w, fn(s : Scope, fd : Int, mailbox : host_runtime::Mailbox[DeviceCommand], phones : Map[String, ActivePhone], retired : Map[Int64, ActivePhone], subs : Array[DeviceEventsQueue], reply : Channel[Result[SharePhoneResult, String]]) -> Unit {
+    handle_share_phone(w, s, mailbox, host_runtime::CancelToken::new(), phones, retired, subs, 1L, fd, "p1", "lin@example.com", "Lin", "ws-a", "127.0.0.1", 1, reply)
+  })
+  debug_assert(told.length() == 1 && told[0].name == "phones" && told[0].workspace == "ws-a" && told[0].data_json.contains("lin@example.com"), "told: " + told.length().to_string())
+}

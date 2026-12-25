@@ -48,53 +48,35 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   away_told_clear(k1)
   away_told_clear(k2)
 
-  // 3) PeerStopped single retry (`ask_connect_event_with_stopping_retry_with` on typed `PeerReply.stopping`):
-  // - Ordinary message retries once (count == 2) and succeeds;
-  // - `loginCode` / `slack-login-code` NEVER retries (count == 1);
-  // - Ordinary `stopping: false` PeerGone NEVER retries even if error wording mentions stopping.
-  let stop_tok = host_runtime::CancelToken::new()
-  let msg_req = base_codec::json_obj([("method", base_codec::json_str("connect.event")), ("event", base_codec::json_obj([("type", base_codec::json_str("message"))]))])
-  let mut msg_calls = 0
-  let msg_res = ask_connect_event_with_stopping_retry_with(stop_tok, msg_req, fn() -> host_mesh::PeerReply {
-    msg_calls += 1
-    if msg_calls == 1 {
-      host_mesh::PeerReply::{ token: 0L, result: Err("the other station is stopping: the request got no answer from it"), unreached: true, stopped: true, stopping: true, no_bytes: false }
-    } else {
-      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
-    }
-  })
-  debug_assert(msg_calls == 2 && msg_res.result.is_ok(), "ordinary connect.event retries once on typed PeerReply.stopping (calls == 2)")
-
-  for lc_type in ["loginCode", "slack-login-code"] {
-    let lc_req = base_codec::json_obj([("method", base_codec::json_str("connect.event")), ("event", base_codec::json_obj([("type", base_codec::json_str(lc_type))]))])
-    let mut lc_calls = 0
-    let lc_res = ask_connect_event_with_stopping_retry_with(stop_tok, lc_req, fn() -> host_mesh::PeerReply {
-      lc_calls += 1
-      host_mesh::PeerReply::{ token: 0L, result: Err("the other station is stopping: the request got no answer from it"), unreached: true, stopped: true, stopping: true, no_bytes: false }
-    })
-    debug_assert(lc_calls == 1 && lc_res.result.is_err(), lc_type + " MUST NOT retry on PeerStopped (calls == 1)")
+  // 3) PeerStopped single retry (`connect_event_asked_again` on typed `PeerReply.stopping`): an ordinary message goes
+  // once more, `loginCode` / `slack-login-code` never, nor one whose station was only gone, whatever the words say.
+  let gone_reply = fn(stopping : Bool) -> host_mesh::PeerReply {
+    host_mesh::PeerReply::{ token: 0L, result: Err("the other station is stopping: the request got no answer from it"), refused: false, unreached: true, stopped: true, stopping, no_bytes: false }
   }
-  let mut non_stopping_calls = 0
-  let non_stopping_res = ask_connect_event_with_stopping_retry_with(stop_tok, msg_req, fn() -> host_mesh::PeerReply {
-    non_stopping_calls += 1
-    host_mesh::PeerReply::{ token: 0L, result: Err("the other station's connection was gone: the request got no answer from it"), unreached: true, stopped: true, stopping: false, no_bytes: false }
-  })
-  debug_assert(non_stopping_calls == 1 && non_stopping_res.result.is_err(), "ordinary PeerGone (stopping=false) MUST NOT retry")
+  let event_req = fn(kind : String) -> base_codec::Json {
+    base_codec::json_obj([("method", base_codec::json_str("connect.event")), ("event", base_codec::json_obj([("type", base_codec::json_str(kind))]))])
+  }
+  debug_assert(connect_event_asked_again(gone_reply(true), event_req("message")), "an ordinary connect.event goes once more")
+  debug_assert(!connect_event_asked_again(gone_reply(false), event_req("message")), "ordinary PeerGone (stopping=false) MUST NOT retry")
+  for lc_type in ["loginCode", "slack-login-code"] {
+    debug_assert(!connect_event_asked_again(gone_reply(true), event_req(lc_type)), lc_type + " MUST NOT retry on PeerStopped")
+  }
 
   // 4) P1-B typed `may_have_taken_peer_reply`: busy refusal fails over cleanly without pinning.
   let busy_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("the station is busy; try again shortly"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
     no_bytes: false,
   }
   debug_assert(!may_have_taken_peer_reply(busy_rep), "structured busy refusal (unreached=false) must NOT pin")
-  debug_assert(!may_have_taken_connect_error("the station is busy; try again shortly"), "busy refusal string helper also allows failover")
   let pre_write_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("the other station could not open stream before write"),
+    refused: false,
     unreached: true,
     stopped: false,
     stopping: false,
@@ -104,6 +86,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let post_write_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("the other station's connection was gone: the request got no answer from it"),
+    refused: false,
     unreached: true,
     stopped: true,
     stopping: false,
@@ -113,6 +96,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let amb_relay_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("peer request timed out; execution may have happened"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
@@ -125,7 +109,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
     let rep = if cand == "st-busy" {
       busy_rep
     } else {
-      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
+      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
     }
     match rep.result {
       Ok(_) => { routed_to = cand; break }
@@ -140,6 +124,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let post_write_local_stop = host_mesh::PeerReply::{
     token: 0L,
     result: Err("station stopping"),
+    refused: false,
     unreached: true,
     stopped: true,
     stopping: false,
@@ -148,6 +133,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let remote_stopping_refusal = host_mesh::PeerReply::{
     token: 0L,
     result: Err("station stopping"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
@@ -156,6 +142,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let membership_changed = host_mesh::PeerReply::{
     token: 0L,
     result: Err("peer membership changed"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
@@ -169,7 +156,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
     let rep = if cand == "st-a" {
       post_write_local_stop
     } else {
-      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
+      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
     }
     match rep.result {
       Ok(_) => { stop_routed = cand; break }
@@ -228,19 +215,7 @@ test "workspace-connects parity: multi-station allowlist & autoStation ranking, 
   debug_assert(allow.length() == 2 && allow[0] == sid_a && allow[1] == sid_b, "workspace-prefixed station ids normalized & deduped")
 }
 
-test "workspace-connects parity: ambiguous post-write error pinning vs pre-write failover and per-thread route gate" {
-  // Post-write ambiguous failures -> MUST pin (true) to avoid duplicate sessions.
-  debug_assert(may_have_taken_connect_error("peer request timed out; execution may have happened"), "post-write timeout pins")
-  debug_assert(may_have_taken_connect_error("the other station's connection was gone: the request got no answer from it"), "post-write gone pins")
-  debug_assert(may_have_taken_connect_error("the other station answered nothing"), "post-write EOF pins")
-  debug_assert(may_have_taken_connect_error("the other station is stopping: the request got no answer from it"), "stopping pins after retry exhausted")
-
-  // Pre-write / refusal failures -> safe to fail over (false).
-  debug_assert(!may_have_taken_connect_error("peer request timed out"), "pre-write timeout fails over")
-  debug_assert(!may_have_taken_connect_error("the other station could not open stream before write: openBi"), "pre-write openBi fails over")
-  debug_assert(!may_have_taken_connect_error("the other station could not be reached: dial failed"), "dial failure fails over")
-  debug_assert(!may_have_taken_connect_error("peer transport busy"), "transport busy fails over")
-  debug_assert(!may_have_taken_connect_error("station is retiring: refused"), "retiring refusal fails over")
+test "workspace-connects parity: per-thread route gate serializes concurrent arrivals" {
 
   // Per-thread route gate serializes concurrent arrivals and drains FIFO.
   let gkey = thread_route_key("c-gate", "C1", "10.1")

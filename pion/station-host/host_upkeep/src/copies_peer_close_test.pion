@@ -7,26 +7,32 @@ import "js_json"
 import "station_replica"
 import "station_store"
 import "host_runtime"
+import "host_shim"
 
-test "Peer deletion shutdown publishes the same generation with survivors or after the last deletion" {
+test "Peer deletion shutdown publishes the same generation with survivors or after the last deletion" (w : World) {
+  host_shim::set_world(w)
   peer_close_case("survivor")
   peer_close_case("last")
 }
 
-test "Peer deletion shutdown leaves offline, refused, old and non-LAN keepers and absent targets alone" {
-  for scenario in ["offline", "refused", "old", "non-lan", "no-target"] { peer_close_case(scenario) }
+test "Peer deletion shutdown leaves offline, refused, old and non-LAN keepers and absent targets alone" (w : World) {
+  host_shim::set_world(w)
+  for scenario in ["offline", "refused", "old", "non-lan", "direct", "relay", "no-target"] { peer_close_case(scenario) }
 }
 
-test "Peer deletion shutdown does not replace an ahead head or retry an unanswered request" {
+test "Peer deletion shutdown does not replace an ahead head or retry an unanswered request" (w : World) {
+  host_shim::set_world(w)
   peer_close_case("ahead")
   peer_close_case("silent")
 }
 
-test "Peer deletion shutdown skips an expired budget, ordinary exports and an already delivered deletion" {
+test "Peer deletion shutdown skips an expired budget, ordinary exports and an already delivered deletion" (w : World) {
+  host_shim::set_world(w)
   for scenario in ["expired", "no-delete", "delivered"] { peer_close_case(scenario) }
 }
 
-test "Peer deletion shutdown offers S3 first and still brings an online keeper level" {
+test "Peer deletion shutdown offers S3 first and still brings an online keeper level" (w : World) {
+  host_shim::set_world(w)
   peer_close_case("s3")
 }
 
@@ -62,6 +68,7 @@ fn peer_close_case(scenario : String) -> Unit {
   c.accepts.set(peer, scenario != "refused")
   if scenario == "old" { c.old.set(peer,true) }
   if scenario == "non-lan" { c.not_lan.set(peer,100000L) }
+  if scenario == "direct" || scenario == "relay" { c.paths.set(peer,scenario) }
 
   let root = kept_root(rig.root + "/keeper")
   let roots : Map[String,String] = Map::new()
@@ -122,7 +129,7 @@ fn peer_close_case(scenario : String) -> Unit {
           if scenario == "s3" { debug_assert(s3_close_pending(c).length() == 2, "the urgent S3 head was offered first") }
           if scenario == "silent" {
             clock[0] = deadline
-            return Err(Failed::{ why:"peer request timed out", unreached:false })
+            return Err(Failed::{ refused: false, why:"peer request timed out", unreached:false })
           }
           live_ask(w,p,r,b)
         }, sources)

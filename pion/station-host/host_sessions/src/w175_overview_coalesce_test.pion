@@ -1,0 +1,254 @@
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+test "w175 background deadline is bounded and urgent work preempts it" {
+  let t = OverviewsTold::new()
+  for i in 0..<40 {
+    t.accounts_changed_background(i.to_int64() * 3720L / 39L)
+    sched_must(t.due == 5000L, "quiet burst")
+  }
+  t.due = -1L
+  t.told_at = 5000L
+  t.accounts_changed_background(5100L)
+  sched_must(t.due == 15000L, "pace")
+  t.accounts_changed_or_bg(12000L, false)
+  sched_must(t.due == 15000L, "do not postpone")
+  t.accounts_changed(12100L)
+  t.accounts_changed_background(12200L)
+  sched_must(t.due == 12350L, "urgent")
+  t.due = -1L
+  t.accounts_changed_background(16000L)
+  sched_must(t.due == 21000L, "quiet again")
+}
+
+fn w175_quota(used : Int, reset : String) -> String {
+  "{\"state\":\"ok\",\"checkedAt\":3601000,\"windows\":[{\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + reset + "}]}"
+}
+
+test "w175 session changes take the earliest publication deadline" {
+  for last in [0L, 2000L] {
+    let t = OverviewsTold::new()
+    t.told_at = last
+    t.accounts_changed_background(12000L)
+    sched_must(t.due == 17000L, "pending account change")
+    t.soon(12100L)
+    sched_must(t.due == 12100L, "quiet session")
+  }
+  let t = OverviewsTold::new()
+  t.told_at = 1000L
+  t.accounts_changed_background(8000L)
+  sched_must(t.due == 13000L, "burst")
+  t.soon(8100L)
+  sched_must(t.due == 11000L, "paced session")
+  t.accounts_changed(8200L)
+  t.soon(8300L)
+  sched_must(t.due == 8450L, "keep earlier urgent deadline")
+}
+
+test "w175 member events preempt background work only with a listener" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = sched_scratch("w175-listener")
+  let db = sched_db()
+  let ev = open_member_events(dir, db, None)
+  ev.overview_soon()
+  sched_must(ev.overviews.due < 0L, "no listener")
+  ev.register_member(1L, EventClient::{
+    ask: ar_ask("GET", "/events", "", "owner"), lang: "en", noping: true,
+    running: false, spare: false, rates: false, live: [], live_subs: [], host: false,
+    logs: [], logins: Map::new(), profile_patch: true, compat: runtime_compat_from_headers("{}"),
+  })
+  let start = overview_now()
+  ev.overviews.accounts_changed_background(start + 60000L)
+  ev.overview_soon()
+  sched_must(ev.overviews.due >= start && ev.overviews.due <= overview_now(), "listener preempts")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "w175 routine versus routing changes" {
+  let q = sched_j(w175_quota(99, "9000000"))
+  let full = sched_j(w175_quota(100, "9000000"))
+  let half = sched_j(w175_quota(50, "9000000"))
+  sched_must(quota_urgent_transition(None, Some(q)) && quota_urgent_transition(Some(q), None), "presence")
+  sched_must(!quota_urgent_transition(Some(half), Some(q)), "ordinary")
+  sched_must(quota_urgent_transition(Some(q), Some(full)) && quota_urgent_transition(Some(full), Some(half)), "spent and back")
+  for key in ["signedOut", "restricted", "unanswered"] {
+    let flagged = with_key(q, key, base_codec::json_bool(true))
+    sched_must(quota_urgent_transition(Some(q), Some(flagged)) && quota_urgent_transition(Some(flagged), Some(q)), key)
+  }
+  sched_must(quota_urgent_transition(Some(q), Some(with_key(q, "state", base_codec::json_str("unavailable")))), "state")
+}
+
+test "w175 real borrowed and local completions reset urgency for each answer" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let dir = sched_scratch("w175")
+  let d = pcg_door(dir)
+  let owner = wt_test_owner(dir)
+  let finish = fn(done : ProfileDone, urgent : Bool, label : String) -> Unit {
+    let changed = d.done(w, db, owner, done, fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("overview") })
+    sched_must(changed && d.tokens.last_done_urgent == urgent, label)
+  }
+  let local = fn(used : Int, ask : Bool, urgent : Bool) -> Unit {
+    let (ticket, _) = d.tokens.begin_quota("p1")
+    if ask { d.asks.set(ticket, ar_ask("POST", "/", "{}", "owner")) }
+    finish(QuotaChecked(ticket, "p1", w175_quota(used, "9000000"), ticket, 1L), urgent, "local " + used.to_string())
+  }
+  local(45, false, true)
+  local(46, false, false)
+  local(47, true, true)
+  d.tokens.after_sign_in_quota_gen.set("p1", 1L)
+  local(48, false, true)
+  local(99, false, false)
+  local(100, false, true)
+  local(50, false, true)
+  let flagged = fn(used : Int, key : String, value : base_codec::Json) -> Unit {
+    let (ticket, _) = d.tokens.begin_quota("p1")
+    let q = with_key(sched_j(w175_quota(used, "9000000")), key, value)
+    finish(QuotaChecked(ticket, "p1", base_codec::json_stringify(q), ticket, 1L), true, key)
+  }
+  flagged(52, "recheck", base_codec::json_bool(true))
+  flagged(52, "plan", base_codec::json_str("pro"))
+  flagged(52, "plan", base_codec::json_str("max"))
+  local(53, false, true)
+  local(54, false, false)
+  let host = fn(used : Int, mode : String, urgent : Bool) -> Unit {
+    let token = 100L + used.to_int64()
+    if mode == "ask" { d.asks.set(token, ar_ask("POST", "/", "{}", "owner")) }
+    let check = if mode == "changed" { ",\"check\":{\"state\":\"ok\"}" } else { "" }
+    let text = "{\"quota\":" + w175_quota(used, "9000000") + check + "}"
+    finish(HostSaid(token, "p2", mode == "check", text, "", mode == "auth"), urgent, "borrowed " + mode)
+  }
+  host(10, "first", true)
+  host(11, "tick", false)
+  host(12, "ask", true)
+  host(13, "check", true)
+  host(14, "auth", true)
+  host(15, "changed", true)
+  host(99, "tick", false)
+  host(100, "spent", true)
+  host(50, "back", true)
+  owner.active.set("s1", nac_fake_running("p1", "s1", 1L))
+  owner.active.set("s2", nac_fake_running("p2", "s2", 1L))
+  local(51, false, false)
+  local(100, false, true)
+  local(55, false, true)
+  host(51, "active", false)
+  host(100, "active-spent", true)
+  host(55, "active-back", true)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+struct W175Stream {
+  mut told : String
+  mut frames : Int
+  mut rows : Int
+  mut bytes : Int
+}
+
+fn W175Stream::new(view : String) -> W175Stream {
+  W175Stream::{ told: view, frames: 0, rows: 0, bytes: 0 }
+}
+
+fn W175Stream::publish(self : W175Stream, view : String) -> Unit {
+  let change = compare_overview(self.told, view, None)
+  match change.patch(true, false) {
+    Some((patch, merged)) => {
+      self.frames += 1
+      self.rows += (match change.profiles { Some(p) => p.items.length(); None => 0 })
+      self.bytes += ("id: run." + self.frames.to_string() + "\nevent: overview-patch\ndata: " + patch + "\n\n").length()
+      self.told = merged.text()
+    }
+    None => ()
+  }
+  sched_must(self.told == view, "client state")
+}
+
+fn W175Stream::stats(self : W175Stream) -> String {
+  let avg = if self.frames > 0 { self.rows.to_double() / self.frames.to_double() } else { 0.0 }
+  self.frames.to_string() + " frames " + self.rows.to_string() + " rows avg=" + avg.to_string() + " bytes=" + self.bytes.to_string() + " KB=" + (self.bytes.to_double() / 1024.0).to_string()
+}
+
+fn w175_profiles(rows : Array[base_codec::Json]) -> String {
+  "{\"profiles\":" + base_codec::json_stringify(base_codec::json_arr(rows)) + "}"
+}
+
+fn w175_round(old : Bool, mixed : Bool) -> String {
+  let offsets = [0L, 65L, 66L, 476L, 586L, 587L, 713L, 1052L, 1151L, 1500L, 1585L, 1675L, 1923L, 2244L, 2700L, 3288L, 3717L]
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    let used = if i == 9 { 0 } else if i == 2 && mixed { 99 } else { 30 }
+    rows.push(base_codec::json_obj([("id", base_codec::json_str("p" + i.to_string())), ("quota", sched_j(w175_quota(used, "9000000")))]))
+  }
+  let stream = W175Stream::new(w175_profiles(rows))
+  let t = OverviewsTold::new()
+  let mut delay = -1L
+  for i in 0..<offsets.length() {
+    let at = offsets[i]
+    if t.due >= 0L && t.due <= at {
+      stream.publish(w175_profiles(rows))
+      if mixed && delay < 0L {
+        sched_must(stream.told.contains("\"usedPercent\":100"), "spent on first frame")
+        delay = t.due - 66L
+      }
+      t.told_at = t.due
+      t.due = -1L
+    }
+    if i == 3 || i == 10 || i == 12 || i == 14 || i == 16 { continue }
+    let prev = prop(rows[i], "quota")
+    let q = if i == 9 { sched_j(w175_quota(0, "9385000")) } else { sched_j(w175_quota(if mixed && i == 2 { 100 } else { 31 }, "9000000")) }
+    rows[i] = with_key(rows[i], "quota", q)
+    sched_must(!same_profile_quota(Some(prev), q, None, 3601000L), "quota changed")
+    if old { t.accounts_changed(at) } else {
+      t.accounts_changed_or_bg(at, quota_urgent_transition(Some(prev), Some(q)))
+    }
+  }
+  let target = w175_profiles(rows)
+  if t.due >= 0L {
+    stream.publish(target)
+    t.told_at = t.due
+    t.due = -1L
+  }
+  let equivalent = stream.told == target
+  sched_must(t.due < 0L && equivalent, "final client state")
+  sched_must(stream.rows == 12, "changed rows")
+  if !old { sched_must(stream.frames == (if mixed { 2 } else { 1 }), "bounded frames") }
+  if mixed { sched_must(delay >= 0L && delay <= 250L, "urgent latency") }
+  stream.stats() + " equivalent=" + (if equivalent { "true" } else { "false" }) + (if mixed { " spent_ms=" + delay.to_string() } else { "" })
+}
+
+fn w175_replay(w : World, round : Int, old : Bool) -> Unit {
+  // Hold the session scheduling rule constant while varying the account delay.
+  let session = OverviewsTold::new()
+  if old { session.accounts_changed(0L) } else { session.accounts_changed_background(0L) }
+  let prior = session.due
+  session.soon(100L)
+  let session_delay = session.due - 100L
+  sched_must(session_delay == 0L && prior > 100L, "session preempts")
+  let ask = OverviewsTold::new()
+  let spent = OverviewsTold::new()
+  let transition = quota_urgent_transition(Some(sched_j(w175_quota(99, "9000000"))), Some(sched_j(w175_quota(100, "9000000"))))
+  if old {
+    ask.accounts_changed(0L)
+    spent.accounts_changed(0L)
+  } else {
+    ask.accounts_changed_or_bg(0L, true)
+    spent.accounts_changed_or_bg(0L, transition)
+  }
+  sched_must(ask.due == 250L && spent.due == 250L, "isolated urgent latency")
+  io_println(w, "w175 " + round.to_string() + (if old { " A " } else { " B " }) +
+    "routine " + w175_round(old, false) + " mixed " + w175_round(old, true) +
+    " session_ms=" + session_delay.to_string() + " ask_ms=" + ask.due.to_string() + " spent_ms=" + spent.due.to_string())
+}
+
+test "w175 five alternating AB BA replays" (w : World) {
+  for i in 1..<6 {
+    w175_replay(w, i, i % 2 == 1)
+    w175_replay(w, i, i % 2 == 0)
+  }
+}

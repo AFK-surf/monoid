@@ -1,3 +1,4 @@
+import "dmath"
 import "codec"
 import "collections"
 import "hostapi"
@@ -9,6 +10,19 @@ import "utf16"
 // What the app does each frame and between frames whichever frame draws it (the phone's, the desktop's): its light
 // or dark, accent and language as the prefs say, where its attention is (told the core), the system's say (a link it was
 // opened with, back on screen, the menu bar's items, the network), the number on its icon.
+
+///|
+/// What is told as the app is back in front (`Shown`, how long it was away in milliseconds), before the core's
+/// `client.wake`: said once as the app starts, by a package that may know the core's client (sfbase knows none).
+pub fn set_on_shown(f : Option[(Double) -> Unit]) -> Unit {
+  on_shown.v = f
+}
+
+///|
+/// Run before the core wakes on a network change.
+pub fn set_on_network(f : Option[() -> Unit]) -> Unit {
+  on_network.v = f
+}
 
 ///|
 /// The words' language as the core says it (its prefs' `lang`: as chosen, else the device's), I18n.kt's follow, and the
@@ -25,6 +39,8 @@ pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
   // and the product the words name, its cloud's (still.fail, monoid)
   sf::set_product(settings::text(prefs, "product"))
   set_test_channel(if prefs is Some(_) { Some(settings::flag(prefs, "testChannel")) } else { Option::None })
+  // and, on iOS, the language the notification extension says a push in (its app group's)
+  push_lang_sync(prefs)
 }
 
 ///|
@@ -35,7 +51,215 @@ pub fn inbox_on(src : Source) -> Bool {
 }
 
 ///|
-/// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`), told their signals as the
+/// Whether the new 远程 (实验性功能's `remoteWorkspace`: its workspace of tabs, its folders, its machines' lists and
+/// panel, a sign-in's window of its own, the phone's strip of what is open) is on on this device, as its prefs say now.
+/// Off, 远程 is as it was: its workbench beside the stations' list (sfpages' remote_legacy_node).
+pub fn remote_workspace_on(src : Source) -> Bool {
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  settings::feature_from(prefs, "remoteWorkspace")
+}
+
+///|
+/// remote_workspace_on's as the prefs were last told (features_from_prefs), for what has no source at hand. Followed.
+pub fn remote_workspace_on_now() -> Bool {
+  remote_workspace_feature.get()
+}
+
+///|
+// monoid-process-global: the device's 实验性功能 switch for the new 远程 (remoteWorkspace), one for every window as the prefs are
+let remote_workspace_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+///|
+/// What the new 远程 holds of this run let go of as its switch is turned off (features_from_prefs): its tabs (what
+/// each shows let go of: Shell's `release`), the machines' panel, 一键整理's plan and what a mouse carries.
+pub fn remote_workspace_off_reset() -> Unit {
+  remote_space_close_all()
+  (remote_workspace_off_hook.v)()
+}
+
+///|
+/// 实验性功能 › 点击 Agent 直接切换模型 (`agentClickModel`) as the prefs were last told (features_from_prefs): a press on
+/// one of a chat's agents (its segment in the capsule over the composer, a message's picture or name) opens its model
+/// picker in place of its card, which no rest opens then, and a running one's segment has a stop beside it. Followed.
+// monoid-process-global: the device's 实验性功能 switch, one for every window as the prefs are
+pub let agent_click_model_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+///|
+/// Whether 2026's Christmas (the recap, its replay buttons, the winter snow, `/noel`) is on: for everyone but a newcomer
+/// (the prefs' `newcomer`), once the prefs have come (features_from_prefs), so nothing of it shows before what says the
+/// recap was seen. Followed.
+// monoid-process-global: the device's prefs have come, one for every window as they are
+pub let christmas_recap_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+///|
+/// One account's classic mode bitmask inside `ClassicSnapshot`.
+#derive(Eq)
+pub struct ClassicAccountMask {
+  pub sub : String
+  pub mask : Int
+}
+
+///|
+/// Per-account 经典模式 snapshot from raw `prefs.classic` and `prefs.classicByAccount` (no optimistic overlay).
+#derive(Eq)
+pub struct ClassicSnapshot {
+  pub has_accounts : Bool
+  pub fallback : Int
+  pub by_account : Array[ClassicAccountMask]
+}
+
+///|
+pub fn classic_snapshot_empty() -> ClassicSnapshot {
+  ClassicSnapshot::{ has_accounts: false, fallback: 0, by_account: [] }
+}
+
+///|
+fn classic_bit(id : String) -> Int {
+  match id {
+    "stopOnEmpty" => 1
+    "escStop" => 2
+    "composerOpen" => 4
+    "autoScroll" => 8
+    "workingStop" => 16
+    "instantReply" => 32
+    "modelInstant" => 64
+    _ => 0
+  }
+}
+
+///|
+fn classic_mask_has(mask : Int, id : String) -> Bool {
+  let bit = classic_bit(id)
+  bit != 0 && ((mask / bit) % 2) == 1
+}
+
+///|
+fn classic_mask_of_json(raw : Option[codec::Json]) -> Int {
+  let mut mask = 0
+  for id in settings::classic_ids_all() {
+    if settings::field(raw, id) is Some(codec::Json::True) {
+      mask += classic_bit(id)
+    }
+  }
+  mask
+}
+
+///|
+fn classic_mask_for_sub(entries : Array[ClassicAccountMask], sub : String) -> Int {
+  for e in entries {
+    if e.sub == sub {
+      return e.mask
+    }
+  }
+  0
+}
+
+///|
+fn classic_snapshot_same(a : ClassicSnapshot, b : ClassicSnapshot) -> Bool {
+  if a.has_accounts != b.has_accounts || a.fallback != b.fallback || a.by_account.length() != b.by_account.length() {
+    return false
+  }
+  for i in 0..<a.by_account.length() {
+    if a.by_account[i].sub != b.by_account[i].sub || a.by_account[i].mask != b.by_account[i].mask {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Deterministic string key for `ClassicSnapshot` (used in `host_reacts` dependency tuples).
+pub fn classic_snapshot_key(snap : ClassicSnapshot) -> String {
+  let mut out = if snap.has_accounts { "1|" } else { "0|" }
+  out = out + snap.fallback.to_string()
+  for e in snap.by_account {
+    out = out + "|" + e.sub + "=" + e.mask.to_string()
+  }
+  out
+}
+
+///|
+/// Build raw per-account classic mode snapshot from `prefs` (reads raw JSON, not `classic_chosen`).
+pub fn classic_snapshot_of(prefs : Option[codec::Json]) -> ClassicSnapshot {
+  let fallback = classic_mask_of_json(settings::field(prefs, "classic"))
+  match settings::field(prefs, "classicByAccount") {
+    Some(codec::Json::Object(m)) => {
+      let entries : Array[ClassicAccountMask] = []
+      let it = collections::ordered_map_iter_lazy(m)
+      while true {
+        match (it.next)() {
+          Some((sub, v)) => entries.push(ClassicAccountMask::{ sub: sub, mask: classic_mask_of_json(Some(v)) })
+          Option::None => break
+        }
+      }
+      // Simple insertion sort by `sub` for deterministic equality and key.
+      for i in 1..<entries.length() {
+        let cur = entries[i]
+        let mut j = i
+        while j > 0 && entries[j - 1].sub > cur.sub {
+          entries[j] = entries[j - 1]
+          j = j - 1
+        }
+        entries[j] = cur
+      }
+      ClassicSnapshot::{ has_accounts: true, fallback: fallback, by_account: entries }
+    }
+    _ => ClassicSnapshot::{ has_accounts: false, fallback: fallback, by_account: [] }
+  }
+}
+
+///|
+/// 经典模式 switches (`prefs.classicByAccount` + `prefs.classic`), updated by `features_from_prefs`. Followed.
+// monoid-process-global: per-account classic mode preference snapshot, shared across windows like prefs
+pub let classic_snapshot : signals::Signal[ClassicSnapshot] = signals::signal(classic_snapshot_empty(), same=classic_snapshot_same)
+
+///|
+/// Whether classic mode switch `id` is on for account `sub`, combining `classic_snapshot` with optimistic choices.
+pub fn classic_on_account(sub : String, id : String) -> Bool {
+  if sub.starts_with("\u{3}") {
+    return false
+  }
+  match settings::classic_chosen_opt(sub, id) {
+    Some(v) => v
+    Option::None => {
+      let snap = classic_snapshot.get()
+      let mask = if sub != "" && snap.has_accounts {
+        classic_mask_for_sub(snap.by_account, sub)
+      } else {
+        snap.fallback
+      }
+      classic_mask_has(mask, id)
+    }
+  }
+}
+
+///|
+/// Whether classic mode switch `id` is on for the account owning `station`'s workspace (reactive).
+pub fn classic_on_station(station : String, id : String) -> Bool {
+  workspace_owners_version.get() |> ignore
+  let principal = account_principal_sig.get()
+  let ws = settings::workspace_of(station)
+  let sub = if ws != "" {
+    let owner = workspace_owner_of(ws)
+    if owner == "" { principal } else { owner }
+  } else {
+    principal
+  }
+  classic_on_account(sub, id)
+}
+
+///|
+/// Untracked point-in-time read of `classic_on_station`.
+pub fn classic_on_station_now(station : String, id : String) -> Bool {
+  signals::untracked(fn() { classic_on_station(station, id) })
+}
+
+///|
+// monoid-process-global: what sfpages puts away of the new 远程's transient parts as its switch goes off (its panel, the plan, a carry), set once as it is linked
+pub let remote_workspace_off_hook : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+
+///|
+/// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`, `agentClickModel`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
 pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
@@ -49,18 +273,41 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
       (board_listed.v)()
     }
   }
+  // (the new 远程: off again, what it holds of this run let go of, its old workbench in its place)
+  let rw = settings::feature_from(prefs, "remoteWorkspace")
+  if rw != remote_workspace_feature.untracked() {
+    let was_on = remote_workspace_feature.untracked()
+    remote_workspace_feature.set(rw)
+    if was_on && !rw {
+      remote_workspace_off_reset()
+    }
+  }
+  agent_click_model_feature.set(settings::feature_from(prefs, "agentClickModel"))
+  christmas_recap_feature.set(prefs is Some(_) && !settings::flag(prefs, "newcomer"))
+  classic_snapshot.set(classic_snapshot_of(prefs))
+  settings::classic_settle(prefs)
   let cq = settings::feature_from(prefs, "cmdQuote")
   if cq != cmd_quote_told.v {
     cmd_quote_told.v = cq
     cmd_quote_feature.set(cq)
   }
-  let ro = settings::feature_from(prefs, "rateOverlay")
-  if ro != rate_overlay_told.v {
-    rate_overlay_told.v = ro
-    rate_overlay_feature.set(ro)
+  // (Comma's look: sf's own signal, the same told twice nothing. Before the prefs come, the look the host kept from
+  // the last run (cached_comma_look), so what is made before them is made in it; as they say it, kept by the host for
+  // the next run)
+  match prefs {
+    Some(_) => {
+      let on = comma_look_from(prefs)
+      sf::set_comma_look(on)
+      cached_comma_look.v = on
+      if told_comma_look.v != Some(on) {
+        told_comma_look.v = Some(on)
+        if on_comma_look_pref.v is Some(tell) {
+          tell(on)
+        }
+      }
+    }
+    Option::None => sf::set_comma_look(cached_comma_look.v)
   }
-  // (Comma's look: sf's own signal, the same told twice nothing)
-  sf::set_comma_look(settings::feature_from(prefs, "commaLook"))
   let pl = settings::feature_from(prefs, "plugins")
   if pl != plugins_told.v {
     plugins_told.v = pl
@@ -68,6 +315,15 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     // (turned off: every view stops, its memory let go of)
     if !pl {
       plugin_views_clear()
+    }
+  }
+  let ml = settings::feature_from(prefs, "monoidLink") && ui::platform() != 4
+  if ml != monoid_link_told.v {
+    let was_on = monoid_link_told.v
+    monoid_link_told.v = ml
+    monoid_link_feature.set(ml)
+    if was_on && !ml {
+      monoid_link_shutdown()
     }
   }
 }
@@ -165,10 +421,10 @@ pub fn note_workspace_pref(ws : String) -> Unit {
 // moved to 00_init_order.pion: told_list_query_pref
 
 ///|
-/// Records the active workspace's list `filter` and `group_by` (empty when `ws == ""` or default `"all"` + `""`) and
-/// forwards changes to `on_list_query_pref` once.
+/// Records the active workspace's list `filter` and `group_by` (empty when `ws == ""` or the default `"all"`, which
+/// frame 0 always asks) and forwards changes to `on_list_query_pref` once.
 pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> Unit {
-  let encoded = if ws == "" || (filter == "all" && group_by == "") {
+  let encoded = if ws == "" || filter == "all" {
     ""
   } else {
     ws + "|" + filter + "|" + group_by
@@ -185,8 +441,9 @@ pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> 
 }
 
 ///|
-/// Parses `cached_list_query` for workspace `ws`, returning `Some(ListQuery)` only when `ws` matches, `filter` and
-/// `group_by` are allowlisted, and the query differs from the default `"all"` time-mode list.
+/// Parses `cached_list_query` for workspace `ws`, returning the Arc list of its `filter` only when `ws` matches, `filter`
+/// is allowlisted and not the default `"all"` (frame 0 asks that one always), and `group_by` is `"arc"` (or `""`, an
+/// earlier run's list, which is the Arc sidebar's now).
 pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
   if ws == "" || cached_list_query.v == "" {
     return Option::None
@@ -198,26 +455,20 @@ pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
   let filter = parts[1]
   let group_by = parts[2]
   let valid_filter = filter == "all" || filter == "mine" || filter == "watching" || filter == "hidden"
-  let valid_group = group_by == "" || group_by == "project"
-  if !valid_filter || !valid_group || (filter == "all" && group_by != "project") {
+  let valid_group = group_by == "" || group_by == "arc"
+  if !valid_filter || !valid_group || filter == "all" {
     return Option::None
   }
-  Some(ListQuery::{ filter: filter, group_by: group_by, project: ProjectFilter::All, tag: Option::None, unread: false })
+  Some(arc_list_query(filter))
 }
 
 ///|
-/// The glass chosen on this device, from the prefs' `glass` (`frosted`, `solid`; "" liquid glass, the default), or,
-/// where none is set, from the frost an older app set (`glassFrost`, "0".."100": 100 solid, above 0 frosted).
-// (`glassFrost` is read here only till 2026-12-03, 7 days after the three materials ship; then `glass` alone)
-pub fn glass_chosen(glass : String, frost : String) -> String {
+/// The glass chosen on this device, from the prefs' `glass` (`frosted`, `solid`; "" liquid glass, the default; the
+/// frost an older app set is moved into it by the core as the prefs are read).
+pub fn glass_chosen(glass : String) -> String {
   match glass {
     "frosted" | "solid" => glass
-    _ =>
-    match frost {
-      "" | "0" => ""
-      "100" => "solid"
-      _ => "frosted"
-    }
+    _ => ""
   }
 }
 
@@ -232,6 +483,32 @@ fn glass_material_of(chosen : String) -> ui::GlassMaterial {
 }
 
 ///|
+/// Whether the app is in Comma's look as `prefs` say (their `features`), or before they come (none) as the host kept it
+/// from the last run (cached_comma_look): the frame's glass, theme and dark read it alike from the first frame, never a
+/// frame of liquid glass before the prefs say solid.
+fn comma_look_from(prefs : Option[codec::Json]) -> Bool {
+  match prefs {
+    Some(_) => settings::feature_from(prefs, "commaLook")
+    Option::None => cached_comma_look.v
+  }
+}
+
+///|
+/// The host uses this mode before prefs arrive on the next launch. Keep a
+/// system preference as such and never persist an in-progress Studio preview.
+fn effective_theme_pref(prefs : Option[codec::Json]) -> String {
+  if comma_look_from(prefs) {
+    match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
+      Some(.Dark) | Some(.SignalDark) => return "dark"
+      Some(.Custom) => return comma_studio_from(prefs).scheme.pref_id()
+      Some(_) => return "light"
+      None => ()
+    }
+  }
+  settings::appearance(prefs)
+}
+
+///|
 /// What the prefs say of how the app looks and moves (`prefs`, as read), with the system dark or not (`system_dark`):
 /// motion, haptics, the experimental switches, light or dark and the accent, told as the frame (appearance) and the
 /// app's tree tell them, before any page of nodes is made and laid out in what they were before; whether dark.
@@ -242,16 +519,16 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
     "full" => Some(false)
     _ => Option::None
   })
-  // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by mbui
+  // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by Invar
   // (Comma's look has no glass: its surfaces solid whatever is chosen)
-  ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))) })
+  ui::set_glass_material(if comma_look_from(prefs) { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"))) })
   // (but for its scroll edges: the soft blur under a bar's bare title kept, as the system keeps it under a flat bar)
-  ui::set_glass_edge_blurs(settings::feature_from(prefs, "commaLook"))
+  ui::set_glass_edge_blurs(comma_look_from(prefs))
   // haptics as this device is set (the prefs' `haptics`: off), else on
   ui::set_haptics(settings::text(prefs, "haptics") != "off")
   // the experimental switches as chosen here (the prefs' `features`)
   features_from_prefs(prefs)
-  let dark = match prefs {
+  let fallback = match prefs {
     Some(_) => settings::dark(prefs, system_dark)
     Option::None =>
     match cached_theme_pref.v {
@@ -260,7 +537,7 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
       _ => system_dark
     }
   }
-  sf::set_dark(Some(dark))
+  let dark = apply_comma_theme(prefs, system_dark, fallback)
   // the accent as this device is set (the prefs' `accent`, as chosen here a moment ago), else still.fail's orange; one
   // shown a moment over it while 外观's dot is pointed at (accent_preview) kept till it ends
   accent_set_here.v = settings::pref_from(prefs, "accent")
@@ -269,7 +546,7 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
   sf::set_ground_tint(settings::pref_from(prefs, "groundTint") != "off")
   // (the host told once the prefs are read: not the system's first, then the one chosen)
   if prefs is Some(_) {
-    let mode = settings::appearance(prefs)
+    let mode = effective_theme_pref(prefs)
     if told_theme_pref.v != Some(mode) {
       told_theme_pref.v = Some(mode)
       cached_theme_pref.v = mode
@@ -352,6 +629,9 @@ pub fn accent_chosen(key : String) -> Unit {
 ///|
 /// As at the start (the app's reset): nothing shown over the accent set.
 pub fn accent_preview_reset() -> Unit {
+  comma_preview_owner.v = 0
+  comma_preview.set(None)
+  sf::set_comma_theme(None)
   accent_set_here.v = ""
   accent_shown.v = Option::None
   accent_preview_owner.v = 0
@@ -440,12 +720,13 @@ pub fn attend(src : Source, workspace : String, new_chat : Bool) -> Unit {
 }
 
 ///|
-/// `client.focus` told the core with `params` by the window whose tree tells it (current_window_id): the first's as a
-/// UI of one window tells it (no `window`), any other's with its id (`window`), so that each window's attention and the
-/// chat it shows are kept apart (the core's Attend by window: client/core-ts attend.ts), the window let go of as it
-/// closes (focus_window_closed). Never with Source.readonly.
+/// `client.focus` told the core with `params` by the window whose tree tells it (@ui.reactive_window_id: a binding of
+/// one window's tree read again while another window is in place tells it as its own): the first's as a UI of one
+/// window tells it (no `window`), any other's with its id (`window`), so that each window's attention and the chat it
+/// shows are kept apart (the core's Attend by window: client/core-ts attend.ts), the window let go of as it closes
+/// (focus_window_closed). Never with Source.readonly.
 pub fn focus_said(src : Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
-  focus_said_of(src, ui::current_window_id(), params)
+  focus_said_of(src, ui::reactive_window_id(), params)
 }
 
 ///|
@@ -460,12 +741,28 @@ pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[S
 }
 
 ///|
+/// Tells the core the station the page on show in window `wid` is about (`address`; "" as it is left), through `call`
+/// (its source's): the core links it while it shows, whichever workspace it is in, though 同步所有 workspace is off.
+/// Nothing of a window closed already: the core let go of all it told (focus_window_closed).
+pub fn focus_station_said(call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, wid : Int, address : String) -> Unit {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(address))])
+  if wid > 0 {
+    guard collections::arr_iter(ui::windows_open_here()).any(fn(w) { w.0 == wid }) else { return }
+    params.set("window", codec::Json::Number(wid.to_double(), Option::None))
+  }
+  call("client.focus", codec::Json::Object(params), answer_unread)
+}
+
+///|
 /// Tells the core where the attention of window `wid` of this run beside its first is (`client.focus {window, visible,
 /// focused, workspace}`), as the host says of that window alone (@ui.window_visible_of, window_focused_of): its own,
 /// never the first window's nor another's (attend is the first's). Only a change is told.
 pub fn attend_window(src : Source, wid : Int, workspace : String) -> Unit {
   // (a page alone's window, or a workspace's own: window_shell.pion)
   guard wid > 0 && !src.read_only && (window_here_page(wid) is Some(_) || window_shell_of(wid) == wid) else { return }
+  // (closing: no more a window of the run, the host's word on it gone (@ui.window_visible_of false); its `closed` says
+  // the rest, what it showed handed on before it (window.pion's window_here_gone), never a moment told hidden first)
+  guard collections::arr_iter(ui::windows_open_here()).any(fn(w) { w.0 == wid }) else { return }
   let visible = ui::window_visible_of(wid)
   let focused = ui::window_focused_of(wid)
   if collections::ordered_map_get_mapkey(window_attention, wid) == Some((visible, focused, workspace)) {
@@ -480,6 +777,7 @@ pub fn attend_window(src : Source, wid : Int, workspace : String) -> Unit {
 /// attention and of the chat it showed let go of (`client.focus {window, closed}`), its alone, where it told any.
 fn focus_window_closed(wid : Int) -> Unit {
   window_attention.remove(wid)
+  chat_focus_pending_handoffs.remove(wid)
   guard collections::ordered_map_get_mapkey(focus_windows, wid) is Some(src) else { return }
   focus_windows.remove(wid)
   guard !src.read_only else { return }
@@ -506,13 +804,15 @@ fn focus_window_closed(wid : Int) -> Unit {
 /// {away}`, client/core-ts src/wake.ts), and a newer build is asked for again (onStart's checkUpdates); the default
 /// network changed, every link it had is taken for dead (NetworkWatch: `client.wake {away: 0, network: true}`).
 fn system_said(json : String) -> Unit {
+  let mut short_of_memory = false
   if (match codec::parse_json(json) { Ok(x) => x, Err(_) => codec::Json::Null }) is codec::Json::Object(m) {
-    if collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
+    if collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) && !monoid_open_next() {
       toast_later(sf::t("android-misc.link.cantOpen"))
     }
-    // (iOS, short of memory: what is on screen goes on)
+    // (iOS, short of memory: what is on screen goes on; the core lets go of what it can make again, told below)
     if collections::ordered_map_get_mapkey(m, "memory_warning") is Some(codec::Json::True) {
-      viz_mbui_release_idle(false)
+      viz_widget_release_idle(false)
+      short_of_memory = true
     }
   }
   let said = hostapi::system_said(json)
@@ -524,6 +824,10 @@ fn system_said(json : String) -> Unit {
       // shown over another app, or in its own window again (share.mbt)
       // shown over another app, or in its own window again (share.mbt)
       hostapi::SystemSaid::Over(over) => share_over.set(over)
+      // Android 12+ system launch splash overlay state (true until exit callback removes it or fallback fires)
+      hostapi::SystemSaid::Splash(held) => system_splash_held.set(held)
+      // back from the app a link opened: that link did not fail
+      .Shown(_) => monoid_ways.v = monoid_ways_none()
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       .NavTapped(id) => {
@@ -544,8 +848,8 @@ fn system_said(json : String) -> Unit {
       if !names.is_empty() {
         toast_later(sf::t("android-misc.pick.skipped", args=[("names", names.join(", "))]))
       }
-      // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
-      // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
+      // (how far the bars reach in over the view: Invar keeps it, @ui.system_bars, bars.mbt)
+      // (how far the bars reach in over the view: Invar keeps it, @ui.system_bars, bars.mbt)
       _ => ()
     }
   }
@@ -556,6 +860,9 @@ fn system_said(json : String) -> Unit {
   if src.read_only {
     return
   }
+  if short_of_memory {
+    (src.call)("client.memoryWarning", codec::Json::Object(collections::ordered_map_new()), answer_unread)
+  }
   if cellular_pending.v is Some(on) {
     cellular_pending.v = Option::None
     (src.call)("client.network", codec::Json::Object(collections::ordered_map_from_array([("cellular", (if on { codec::Json::True } else { codec::Json::False }))])), answer_unread)
@@ -563,7 +870,13 @@ fn system_said(json : String) -> Unit {
   for s in said {
     match s {
       .Shown(away) => {
+        // (told first: what the app does before its first frames back, the core's wake and its answers after)
+        match on_shown.v {
+          Some(f) => f(away)
+          Option::None => ()
+        }
         (src.call)("client.wake", codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(away, Option::None))])), answer_unread)
+        monoid_link_system_wake()
         update_check(src, false)
       }
       // 检查更新 from the menu bar (menu_bar.mbt)
@@ -576,12 +889,15 @@ fn system_said(json : String) -> Unit {
       // a package handed to the system's installer could not be installed
       .InstallAllow(_) => toast_later(sf::t("android-chat.file.allowInstall", args=[("app", sf::product())]))
       .InstallFailed(_, error) => toast_later(sf::t("android-chat.file.installFailed", args=[("error", error)]))
-      hostapi::SystemSaid::Network =>
-      (src.call)(
-        "client.wake",
-        codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),
-        fn(_) { },
-      )
+      hostapi::SystemSaid::Network => {
+        if on_network.v is Some(f) { f() }
+        monoid_link_system_wake()
+        (src.call)(
+          "client.wake",
+          codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),
+          fn(_) { },
+        )
+      }
       _ => ()
     }
   }
@@ -707,6 +1023,14 @@ pub fn workspace_in_view(src : Source) -> (Option[Workspace], Array[Workspace], 
 }
 
 ///|
+/// Whether `id` is a workspace membership of any signed-in account (including workspaces hidden from the rail).
+pub fn workspace_is_member(src : Source, id : String) -> Bool {
+  let ws = src.topic("workspaces", collections::ordered_map_new()).get().snapshot()
+  let (memberships, _, _) = workspaces_of(ws.value)
+  collections::arr_any(memberships, fn(w) { w.id == id })
+}
+
+///|
 /// The number last put on the app's icon (-1 none yet), as a signal: what said to put it there, from what it read, is
 /// built again as it is put (else what is kept of it says it again, the number put already).
 // kept across runs: put back as a run begins (app_frame_reset)
@@ -742,6 +1066,9 @@ fn app_frame_reset() -> Unit {
   cached_theme_pref.v = "system"
   on_theme_pref.v = Option::None
   told_theme_pref.v = Option::None
+  cached_comma_look.v = false
+  on_comma_look_pref.v = Option::None
+  told_comma_look.v = Option::None
   cached_workspace.v = ""
   on_workspace_pref.v = Option::None
   told_workspace_pref.v = Option::None
@@ -751,7 +1078,6 @@ fn app_frame_reset() -> Unit {
   board_told.v = false
   test_channel_told.v = Option::None
   cmd_quote_told.v = false
-  rate_overlay_told.v = false
   plugins_told.v = false
   attention.told = false
   attention.visible = false
@@ -761,8 +1087,11 @@ fn app_frame_reset() -> Unit {
   attention.src = Option::None
   window_attention.clear()
   focus_windows.clear()
+  chat_focus_pending_handoffs.clear()
+  chat_held_beside_places.clear()
   cellular_pending.v = Option::None
   share_over.set(false)
+  system_splash_held.set(false)
 }
 
 ///|
@@ -856,4 +1185,66 @@ pub fn move_workspace_told(src : Source, id : String, onto : String, done : (Boo
     if result is Err(e) { toast_later(sf::t("android-chat.save.failed", args=[("error", error_words(e))])) }
     done(result is Ok(_))
   })
+}
+
+// Only the picker that started a drag may withdraw it when its page leaves.
+
+pub fn comma_theme_preview_by(owner : Int, draft : Option[sf::CommaStudio]) -> Unit {
+  if draft.is_some() || comma_preview_owner.v == owner {
+    comma_preview_owner.v = if draft.is_some() { owner } else { 0 }
+    comma_preview.set(draft)
+  }
+}
+
+pub fn comma_theme_preview() -> Option[sf::CommaStudio] {
+  comma_preview.get()
+}
+
+pub fn comma_studio_from(prefs : Option[codec::Json]) -> sf::CommaStudio {
+  let d = sf::comma_studio_default
+  let number = fn(key : String, fallback : Double) -> Double {
+    match dmath::parse_double_result(settings::pref_from(prefs, key)) {
+      Ok(v) => v
+      Err(_) => fallback
+    }
+  }
+  sf::CommaStudio::{
+    hue: number("commaCustomHue", d.hue),
+    chroma: number("commaCustomChroma", d.chroma),
+    lightness: number("commaCustomLightness", d.lightness),
+    scheme: sf::comma_scheme_of(settings::pref_from(prefs, "commaCustomScheme")),
+  }
+}
+
+fn comma_studio_shown(prefs : Option[codec::Json]) -> sf::CommaStudio {
+  match comma_preview.get() {
+    Some(st) => st
+    None => comma_studio_from(prefs)
+  }
+}
+
+pub fn comma_dark_from(prefs : Option[codec::Json], sys : Bool, fallback : Bool) -> Bool {
+  if !comma_look_from(prefs) { return fallback }
+  match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
+    Some(k) => sf::comma_theme_is_dark(k, comma_studio_shown(prefs), sys)
+    None => fallback
+  }
+}
+
+// The app root and an individually hosted settings page use the same resolution.
+pub fn apply_comma_theme(prefs : Option[codec::Json], sys : Bool, fallback : Bool) -> Bool {
+  let choice = if sf::comma_look_now() { sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) } else { None }
+  let dark = match choice {
+    Some(k) => {
+      let st = comma_studio_shown(prefs)
+      sf::set_comma_theme(Some(sf::comma_theme_sample_of(k, st)))
+      sf::comma_theme_is_dark(k, st, sys)
+    }
+    None => {
+      sf::set_comma_theme(None)
+      fallback
+    }
+  }
+  sf::set_dark(Some(dark))
+  dark
 }

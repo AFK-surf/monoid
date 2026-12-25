@@ -62,8 +62,11 @@ test "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex" {
 
   let kw = kimi_windows_of(pjson("{\"limits\":[{\"window\":{\"duration\":5,\"timeUnit\":\"TIME_UNIT_HOUR\"},\"detail\":{\"limit\":100,\"remaining\":25}}],\"usage\":{\"limit\":1000,\"used\":400}}"))
   debug_assert(kw.length() == 2, "kimi shorter + weekly")
-  debug_assert(kimi_due(1000L + 200000L, 900000L, 1000L), "kimi due within half life")
-  debug_assert(!kimi_due(1000L + 800000L, 900000L, 1000L), "kimi not due")
+  let kw_monthly = kimi_windows_of(pjson("{\"limits\":[{\"window\":{\"duration\":300,\"timeUnit\":\"TIME_UNIT_MINUTE\"},\"detail\":{\"limit\":\"100\",\"used\":\"84\",\"remaining\":\"16\",\"resetTime\":\"2026-12-23T20:14:00Z\"}}],\"usage\":{\"limit\":\"100\",\"remaining\":\"100\",\"resetTime\":\"2026-12-27T03:00:00Z\"},\"usages\":{\"limit_5h\":{\"used_ratio\":0.84,\"reset_time\":\"2026-12-23T20:14:00Z\"},\"limit_month_total\":{\"used_ratio\":0.07,\"reset_time\":\"2027-01-20T00:00:00Z\"},\"limit_month_code\":{\"used_ratio\":0.07,\"reset_time\":\"2027-01-20T00:00:00Z\"}}}"))
+  debug_assert(kw_monthly.length() == 3, "kimi monthly drops dead weekly placeholder and keeps 5h + month total + month code")
+  debug_assert(field(kw_monthly[0], "kind") == "rolling" && field(kw_monthly[1], "kind") == "monthly" && field(kw_monthly[2], "group") == "Code", "kimi monthly window kinds")
+  let kw_ratio = kimi_windows_of(pjson("{\"usages\":{\"limit_5h\":{\"used_ratio\":0.5},\"limit_7d\":{\"used_ratio\":0.2}}}"))
+  debug_assert(kw_ratio.length() == 2 && field(kw_ratio[0], "kind") == "rolling" && field(kw_ratio[1], "kind") == "weekly", "kimi ratio-only usages")
 
   let mm = minimax_windows_of(pjson("{\"base_resp\":{\"status_code\":0},\"model_remains\":[{\"model_name\":\"general\",\"current_interval_remaining_percent\":70,\"start_time\":1700000000000,\"end_time\":1700018000000}]}"))
   debug_assert(mm.length() == 1, "minimax general window")

@@ -7,7 +7,8 @@ import "station_sys"
 // What this machine gives station_jobs' probe of the jobs' memory fence (job_fence.pion `probe_job_fence`,
 // linux-cgroup.ts `liveIo`), probed once off the startup path (matching Node linux-cgroup.ts `jobFence`: doors open
 // immediately, a background prewarm probes asynchronously, and only a reboot relaunch or first local job spawn waits
-// for it), plus the station's own oom_score_adj lowered (linux-cgroup.ts `protectSelfOomScore`).
+// for it), plus the station's own oom_score_adj lowered (linux-cgroup.ts `protectSelfOomScore`) and the CPU weights set
+// once the probe has answered (`set_cpu_weights`).
 
 // Only immutable scalar fields so `Mutex[Array[JobFenceProbeState]]` (and `JobFenceProbeTask`) is `Send`.
 struct JobFenceProbeState {
@@ -113,6 +114,17 @@ fn JobFenceProbeTask::resolve(self : JobFenceProbeTask, w : World, stop : host_r
   )
 }
 
+/// The prewarm, on a thread of its own at every start: the fence resolved and told to the actor, then the CPU weights
+/// set. A start whose relaunch of a job resolved the fence already needs it too: told again it changes nothing, and that
+/// is a machine started again, whose weights went with its user manager.
+fn JobFenceProbeTask::prewarm(self : JobFenceProbeTask, w : World, s : Scope, box : host_runtime::Mailbox[Request], stop : host_runtime::CancelToken) -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("job_fence", fn() -> Unit {
+    let fence = self.resolve(w, stop)
+    if box.send(Request::JobFenceReady) { wake() }
+    set_cpu_weights(w, fence, stop)
+  }) })
+}
+
 fn JobFenceProbeTask::resolve_with(
   self : JobFenceProbeTask,
   probe : () -> Option[station_jobs::JobFence],
@@ -167,12 +179,8 @@ fn JobFenceProbeTask::ready_result(self : JobFenceProbeTask) -> JobFenceOutcome 
 // Where a command is on PATH, as the shell finds it.
 fn command_on_path(w : World, name : String) -> Option[String] {
   let os = station_sys::os_name()
-  for dir in env_get(w, "PATH").unwrap_or("").split(":") {
-    if dir != "" && host_upkeep::program_on_path_for_os(dir, name, os) && station_sys::is_executable(dir + "/" + name) {
-      return Some(dir + "/" + name)
-    }
-  }
-  None
+  let path = session_env_get(w, "PATH")
+  host_upkeep::resolve_program_on_path_for_os(path.unwrap_or(""), name, os)
 }
 
 fn meminfo_now(key : String) -> Int64 {
@@ -180,6 +188,11 @@ fn meminfo_now(key : String) -> Int64 {
     Ok(info) => station_jobs::meminfo_bytes(info.to_string(), key)
     Err(_) => 0L
   }
+}
+
+// A file of /proc or /sys about this process, whole.
+fn whole_text(path : String) -> Result[Option[String], String] {
+  match station_sys::read_file_strict(path) { Ok(b) => Ok(Some(b.to_string())); Err(_) => Err("cannot read " + path) }
 }
 
 fn live_job_fence_io(w : World, stop : host_runtime::CancelToken) -> station_jobs::JobFenceIo {
@@ -202,7 +215,8 @@ fn probed_job_fence(w : World, stop : host_runtime::CancelToken) -> Option[stati
   if station_sys::os_name() != "linux" {
     return None
   }
-  let said = station_jobs::probe_job_fence(live_job_fence_io(w, stop))
+  let io = live_job_fence_io(w, stop)
+  let said = station_jobs::probe_job_fence(io)
   match said.fence {
     Some(f) => {
       let all = match f.total {
@@ -219,6 +233,25 @@ fn probed_job_fence(w : World, stop : host_runtime::CancelToken) -> Option[stati
     None => io_eprintln(w, "jobs: jobs not fenced in cgroup scopes: " + said.why)
   }
   said.fence
+}
+
+/// The station's own CPU weight set, and its jobs' (Linux; station_jobs background_weight.pion), on the prewarm's
+/// thread once `fence` was told to those who wait for it: no start waits for a weight.
+fn set_cpu_weights(w : World, fence : Option[station_jobs::JobFence], stop : host_runtime::CancelToken) -> Unit {
+  if station_sys::os_name() != "linux" || host_runtime::cancelled(stop) { return }
+  let io = live_job_fence_io(w, stop)
+  io_eprintln(w, "station: " + (match station_jobs::set_station_weight((io.env)("STILLFAIL_STATION_CPU_WEIGHT"), io.find, io.run, whole_text) {
+    Ok(n) => "the station's CPU weight stationCpuWeight=" + n.to_string()
+    Err(why) => "the station's CPU weight not set: " + why
+  }))
+  // (jobs outside the slice are not under BACKGROUND_SLICE: no weight of theirs to set)
+  match fence {
+    Some(f) if f.total is Some(_) => io_eprintln(w, "jobs: " + (match station_jobs::set_background_weight((io.env)("STILLFAIL_BACKGROUND_CPU_WEIGHT"), io.find, io.run, whole_text, f.argv) {
+      Ok(n) => "the background's CPU weight backgroundCpuWeight=" + n.to_string()
+      Err(why) => "the background's CPU weight not set: " + why
+    }))
+    _ => ()
+  }
 }
 
 /// The station's own oom_score_adj lowered as far as it may (Linux; nothing elsewhere), so the kernel's OOM killer

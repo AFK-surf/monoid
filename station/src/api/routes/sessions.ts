@@ -4,13 +4,13 @@
 // itself), and parts after the third do not count.
 import { execFile, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { access, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type Answer, type Request, codedError, error, genericError, json, param, segment, thrownAnswer } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { changed } from "./changed.ts";
 import { ioMessage, mime } from "../../read/sessions.ts";
-import { preview, dir as thumbsDir, thumbnail, wanted as wantedThumb } from "../../drive/thumbs.ts";
+import { idOf, preview, dir as thumbsDir, thumbnail, wanted as wantedThumb } from "../../drive/thumbs.ts";
 import { poster, wanted as wantedPoster } from "../../drive/posters.ts";
 import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
@@ -91,6 +91,29 @@ function deferredOf(tools: Tools, key: string, name: string) {
   return tools.agents.hub.deferredFileForSession(key, base);
 }
 
+/// A restored preview cannot stand in for an original download. Resolve the same
+/// upload paths as uploaded(), even when no upload directory was restored.
+async function cachedOnly(tools: Tools, key: string, name: string, video: boolean, part?: { offset: number; length: number }): Promise<Answer | null> {
+  const row = tools.store?.getSession(key);
+  const base = name.split(/[/\\]/).at(-1) ?? "";
+  if (!row || !tools.data || tools.store?.cloudEvictedSession(key) || !(video ? wantedPoster : wantedThumb)(base)) return null;
+  const cache = thumbsDir(tools.data);
+  if (!(await lstat(cache).catch(() => null))?.isDirectory()) return null;
+  for (const dir of sessionUploadSearchDirs(tools.data, key, row.workspace)) {
+    const hash = idOf(join(dir, base));
+    for (const ext of video ? ["poster.jpg"] : ["jpg", "png"]) {
+      const path = join(cache, hash + "." + ext);
+      const info = await lstat(path).catch(() => null);
+      if (!info?.isFile()) continue;
+      const type = ext === "png" ? "image/png" : "image/jpeg";
+      const headers = { "stillfail-thumb-only": "1" };
+      if (part) return rangeAnswer(path, type, part.offset, part.length, { ...headers, "stillfail-preview": String(Math.max(1, Math.trunc(info.mtimeMs))) });
+      return answered(type, await readFile(path), video ? {} : headers);
+    }
+  }
+  return null;
+}
+
 /// The bytes of a file sent in a chat, answered as files.rs does; an error as it came. With `thumb`, an image's thumbnail
 /// (made by the image codecs off this thread when it is not yet: drive/thumbs.ts), or the image itself when it gets none
 /// (small already, not an image). With `thumb` 2, its preview for the whole-window viewer, or the image itself where it
@@ -103,7 +126,8 @@ async function file(tools: Tools, r: Request, key: string, name: string, thumb: 
   if ("status" in found) {
     if (found.status !== 404) return found;
     const deferred = deferredOf(tools, key, name);
-    if (deferred === null) return (await fromCloud(tools, key, name, thumb !== null)) ?? found;
+    if (deferred === null) return (await fromCloud(tools, key, name, thumb !== null)) ??
+      (thumb && await cachedOnly(tools, key, name, false)) ?? found;
     const hub = tools.agents!.hub;
     if (thumb === "1" && deferred.file.thumbUrl) {
       try {
@@ -156,7 +180,7 @@ async function onDisk(tools: Tools, r: Request, key: string, name: string, allow
             });
           }
         }
-        if (!(await broughtBack(tools, key))) return found;
+        if (!(await broughtBack(tools, key))) return (part && await cachedOnly(tools, key, name, false, part)) ?? found;
       } catch (e) {
         return thrownAnswer(e, 502);
       }
@@ -266,7 +290,8 @@ async function posterOf(tools: Tools, r: Request, key: string, dataDir: string |
   if ("status" in found) {
     if (found.status !== 404) return found;
     const deferred = deferredOf(tools, key, name);
-    if (deferred?.file.thumbUrl) {
+    if (deferred === null) return (await cachedOnly(tools, key, name, true)) ?? found;
+    if (deferred.file.thumbUrl) {
       try {
         const cover = await tools.agents!.hub.downloadDeferredThumb(key, deferred.thread, deferred.connect, deferred.file);
         if (cover !== null) {
@@ -486,7 +511,18 @@ async function openFile(read: Tools["read"], r: Request, key: string): Promise<A
 }
 
 const sessionsOf = (r: Request) => ({ connect: param(r, "connect") ?? null, archived: param(r, "archived") === "1", lang: r.lang, viewer: r.viewer });
-const threadsOf = (r: Request) => ({ viewer: r.viewer, session: param(r, "session") ?? null, lang: r.lang });
+// `archived=0`: only the threads a live chat is in (what a device lists first; it reads an archived one by its session).
+// `page` (GET alone, an empty one too: the first): the list a page at a time, `{ rows, next }`; a changed list is whole.
+const threadsOf = (r: Request, paged = false) => {
+  const page = paged ? param(r, "page") : undefined;
+  return {
+    viewer: r.viewer,
+    session: param(r, "session") ?? null,
+    lang: r.lang,
+    ...(param(r, "archived") === "0" ? { archived: false } : {}),
+    ...(page !== undefined ? { page } : {}),
+  };
+};
 
 /// GET /sessions/:key/skills: slash-invocable skills available for session `key`'s attached runtime and workspace.
 async function sessionSkillsRoute(tools: Tools, _r: Request, key: string): Promise<Answer> {
@@ -540,7 +576,7 @@ export const routes = (tools: Tools): Route[] => {
         return noRoute(r);
       },
     },
-    { method: "GET", pattern: /^\/threads$/, handle: (r) => read(r, "threads", threadsOf(r)) },
+    { method: "GET", pattern: /^\/threads$/, handle: (r) => read(r, "threads", threadsOf(r, true)) },
     {
       // GET /threads/:id/entries is the chats' (routes/chats.ts), …/relay the hub's (routes/hub.ts: where it can be
       // relayed); any other action is none, once the thread is there.

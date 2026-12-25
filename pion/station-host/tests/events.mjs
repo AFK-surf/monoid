@@ -1,8 +1,9 @@
 // A real local listener and a real restart with the same data directory.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
+import { on, once } from "node:events";
+import { watch } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,24 +13,37 @@ assert.ok(binary, "pass the host binary path");
 let child;
 let ended;
 async function start() {
-  // Watch before spawn so a fast startup cannot race registration.
-  const changed = watch(root, { recursive: true, signal: AbortSignal.timeout(5000) });
-  const pending = changed.next();
-  child = spawn(binary, ["run", "--data-dir", root], { stdio: "inherit", env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" } });
-  ended = once(child, "exit");
+  const run = join(root, "run");
+  await mkdir(run, { recursive: true });
+  // A recursive watch can miss both writes before it starts watching a new directory.
+  const watcher = watch(run);
+  const deadline = AbortSignal.timeout(5000);
+  const changes = on(watcher, "change", { signal: deadline });
+  let settled = false;
   try {
-    let event = await pending;
-    while (!event.done) {
-      try {
-        await readFile(join(root, "run/mcp.json"));
-        return JSON.parse(await readFile(join(root, "run/ports.json"))).admin;
-      } catch (e) {
-        if (e.code !== "ENOENT") throw e;
+    child = spawn(binary, ["run", "--data-dir", root], { stdio: "inherit", env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" } });
+    ended = once(child, "exit");
+    const earlyExit = ended.then(([code, signal]) => {
+      if (settled) return;
+      throw new Error(`host exited before startup (code ${code}, signal ${signal})`);
+    });
+    async function ready() {
+      for (;;) {
+        try {
+          JSON.parse(await readFile(join(run, "mcp.json")));
+          return JSON.parse(await readFile(join(run, "ports.json"))).admin;
+        } catch (e) {
+          if (e.code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
+        }
+        deadline.throwIfAborted();
+        if ((await changes.next()).done) throw new Error("startup watch closed");
       }
-      event = await changed.next();
     }
+    return await Promise.race([ready(), earlyExit]);
   } finally {
-    await changed.return();
+    settled = true;
+    watcher.close();
+    await changes.return();
   }
 }
 async function stop() {
@@ -64,7 +78,7 @@ try {
   const ovRes = await fetch(`http://127.0.0.1:${mcpPort}/admin-api/overview`, { signal: AbortSignal.timeout(5000) });
   assert.equal(ovRes.status, 200);
   const ov = await ovRes.json();
-  assert.deepEqual(ov.features, ["terminal", "projects", "stationMove", "scheduling"]);
+  assert.deepEqual(ov.features, ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules"]);
   assert.deepEqual(ov.disabledRuntimes, ["dsh", "pi"]);
   const live = await event(first, null);
   assert.equal(live.name, "health");

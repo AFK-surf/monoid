@@ -1,0 +1,137 @@
+// Chats' files in Garden (`garden_chat_files.pion`): sent to the chat they were said in once its words are, the ones
+// already said too. The same chat stands in `station/test/garden-chat-sync.test.ts`.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_sys"
+
+fn gc_jstr(v : Option[base_codec::Json]) -> String {
+  match v { Some(j) => base_codec::json_stringify(j); None => "none" }
+}
+
+test "garden_chat_files: a chat's files go to its Garden chat after its words, and why one cannot" (w : World) {
+  let data = gct_tmp(w, "files")
+  let uploads = data + "/sessions/s1/workspace/uploads"
+  let _ = station_sys::mkdir_p(uploads)
+  let write = fn(path : String, text : String) -> Unit { let _ = fs_write(w, path, text) }
+  let up = fn(name : String) -> String { uploads + "/" + name }
+  write(up("1-plan.txt"), "plan")
+  write(up("2-fetched.txt"), "fetched")
+  write(up("3-refused.txt"), "refused")
+  write(up("4-letter.txt"), "letter")
+  write(data + "/config.json", "secret")
+  // An archived chat's workspace is packed, its uploads with it.
+  let old_file = data + "/sessions/chat/c-old/workspace/uploads/6-old.txt"
+  let old = data + "/sessions/chat/c-old"
+  let _ = station_sys::mkdir_p(old + "/workspace/uploads")
+  write(old_file, "packed")
+  let packed = host_native::shell_run("tar.pack", base_codec::json_stringify(base_codec::json_obj([
+    ("dir", base_codec::json_str(old + "/workspace")), ("out", base_codec::json_str(old + "/workspace.tar.zst")),
+  ])), None, -1, 0)
+  debug_assert(packed.is_ok(), "packed")
+  let _ = remove_tree_under_root(old, old + "/workspace")
+  debug_assert(stat(old + "/workspace").kind == 0, "the workspace gone whole")
+  let _ = station_sys::symlink_err(data + "/config.json", up("5-link.txt"))
+  let files = fn(given : Array[(String, String)]) -> base_codec::Json {
+    let list : Array[base_codec::Json] = []
+    for f in given { list.push(base_codec::json_obj([("name", base_codec::json_str(f.0)), ("path", base_codec::json_str(f.1)), ("size", base_codec::json_int(4))])) }
+    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))
+  }
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', '1', 'Files', 100, 's-a')", [])
+  let entry = fn(n : Int, kind : String, target : base_codec::Json, attachments : base_codec::Json) -> Unit {
+    gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(1, ?1, ?2, ?3, 'person', 'lin@example.com', 'said', ?4, ?5)", [
+      base_codec::json_int(n), base_codec::json_str(kind), target, attachments, base_codec::json_int(1000 + n),
+    ])
+  }
+  entry(1, "message", base_codec::json_null(), files([("plan.txt", up("1-plan.txt")), ("gone.txt", up("0-gone.txt"))]))
+  entry(2, "message", base_codec::json_null(), files([("refused.txt", up("3-refused.txt")), ("link.txt", up("5-link.txt")), ("config.json", data + "/config.json")]))
+  // A platform's file fetched later: an edit that says every file of the message.
+  entry(3, "edit", base_codec::json_int(1), files([("plan.txt", up("1-plan.txt")), ("fetched.txt", up("2-fetched.txt")), ("old.txt", old_file)]))
+  entry(4, "edit", base_codec::json_int(1), base_codec::json_str("[]"))
+  gct_must_run(sdb, "INSERT INTO letters(thread, n, ts, author_kind, author, text, attachments, at, letter) VALUES(1, 1, 'l1', 'agent', 's-a', 'here', ?1, 1400, '{\"way\":\"out\"}')", [files([("letter.txt", up("4-letter.txt"))])])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  mock.with_lock(fn(st) {
+    st.refused_puts.set("refused", 422)
+    st.refused_puts.set("fetched", 401)
+  })
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  let garden = fn(token : String) -> station_cloud::CloudGarden {
+    station_cloud::CloudGarden::{ origin: "http://127.0.0.1:" + port.to_string(), tenant_slug: "acme", handle: "bot", token }
+  }
+  // What Garden was told of each file: the bytes put, else why there are none.
+  let told = fn() -> String {
+    mock.with_lock(fn(st) {
+      let out : Array[String] = []
+      for r in st.reqs {
+        if gct_is_file_put(r.method, r.path) { out.push(r.body) }
+        if r.path.ends_with("/files/missing") { out.push(r.body) }
+      }
+      out.join(",")
+    })
+  }
+  let gone = fn(path : String) -> String { "{\"uri\":\"file://" + path + "\",\"missing\":\"gone\"}" }
+  let segments = fn() -> Array[String] { mock.with_lock(fn(st) { gct_segs_of(st, "ws-a/chat/CHAT/1") }) }
+  let first = "plan," + gone(up("0-gone.txt")) + ",refused," + gone(up("5-link.txt")) + "," + gone(data + "/config.json") + ",fetched"
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    scope(w, fn(own : Scope) -> Unit {
+      let sync = GardenChatSync::start_with_debounce(w, own, data, sync_stop, 0L)
+      sync.sync_bindings("ws-a", [("ws-a", garden("tok1"))])
+      debug_assert(gct_wait_until(w, 6000L, fn() -> Bool { told() == first }), "one file after another until the target waits: " + told())
+      let seen : Array[String] = []
+      for line in segments().join("").split("\n") {
+        match gc_parse_json(line) { Some(j) if gc_str(j, "type") != "meta" => seen.push(gc_jstr(base_codec::json_get(j, "attachments"))); _ => () }
+      }
+      let said = fn(name : String, path : String) -> String { "{\"name\":\"" + name + "\",\"size\":4,\"uri\":\"file://" + path + "\"}" }
+      debug_assert(seen.length() == 5, "the words wait for no file")
+      debug_assert(seen[0] == "[" + said("plan.txt", up("1-plan.txt")) + "," + said("gone.txt", up("0-gone.txt")) + "]", "named alone: " + seen[0])
+      debug_assert(seen[3] == "none", "an edit of the text says no files")
+
+      mock.with_lock(fn(st) { let _ = st.refused_puts.remove("fetched") })
+      sync.sync_bindings("ws-a", [("ws-a", garden("tok2"))])
+      let all = first + ",fetched,packed,letter"
+      debug_assert(gct_wait_until(w, 6000L, fn() -> Bool { told() == all }), "goes on where it waited: " + told())
+      let mut letter_path = ""
+      mock.with_lock(fn(st) { for r in st.reqs { if gct_is_file_put(r.method, r.path) && r.body == "letter" { letter_path = r.path } } })
+      debug_assert(letter_path == "/api/v1/chats/chat-1/files?uri=" + station_common::encode_uri_component("file://" + up("4-letter.txt")) +
+        "&content_type=" + station_common::encode_uri_component(station_common::mime_for_name("letter.txt")), "the file its record names: " + letter_path)
+      sync.stop()
+    })
+
+    // A chat synced by a station from before, which kept no marks of its files: they go, its words do not again.
+    let words = segments().length()
+    let target = garden_target_key("ws-a", garden("tok2").origin, "acme", "bot")
+    let db = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+    let marks = match gc_load_cursor(db, target, 1L, "") { Ok(c) => (c.file_entry_n, c.file_letter_n); Err(_) => (-1L, -1L) }
+    debug_assert(marks == (4L, 1L), "every row passed")
+    gct_must_run(db, "ALTER TABLE thread_cursors DROP COLUMN file_entry_n", [])
+    gct_must_run(db, "ALTER TABLE thread_cursors DROP COLUMN file_letter_n", [])
+    db.close()
+    mock.with_lock(fn(st) { st.reqs.clear() })
+    let again = GardenChatSync::start_with_debounce(w, s, data, host_runtime::CancelToken::new(), 0L)
+    again.sync_bindings("ws-a", [("ws-a", garden("tok2"))])
+    debug_assert(gct_wait_until(w, 6000L, fn() -> Bool { told() == first + ",packed,letter" }), "sent afterwards: " + told())
+    debug_assert(segments().length() == words, "no word said twice")
+    again.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}

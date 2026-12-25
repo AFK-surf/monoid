@@ -2,13 +2,13 @@ import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
 import "station_mesh"
 
-let HUB_MOVE_LOCK : Mutex[Bool] = Mutex::new(false)
-let HUB_MOVE_ACTIVE : Map[String, Bool] = Map::new()
+let HUB_MOVE_ACTIVE : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 
 fn is_hub_token_byte(c : Int) -> Bool {
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45
@@ -136,49 +136,90 @@ fn hub_normalize_tenant_as_team(raw : base_codec::Json) -> Option[base_codec::Js
   }
 }
 
+fn hub_normalize_auto(raw : base_codec::Json) -> Option[base_codec::Json] {
+  match raw {
+    Obj(_) => ()
+    _ => return None
+  }
+  let dm = hub_trimmed_nonempty(raw, "decisionModel")
+  if dm == "" { return None }
+  let tiers_raw = prop(raw, "tiers")
+  match tiers_raw {
+    Obj(_) => ()
+    _ => return None
+  }
+  let tier_fields : Array[(String, base_codec::Json)] = []
+  for t in TIERS {
+    let tb = prop(tiers_raw, t)
+    match tb {
+      Obj(_) => ()
+      _ => return None
+    }
+    let rt = hub_trimmed_nonempty(tb, "runtime")
+    if station_drivers::runtime_kind_from_str(rt).is_none() { return None }
+    let tfs : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(rt))]
+    let m = hub_trimmed_nonempty(tb, "model")
+    if m != "" { tfs.push(("model", base_codec::json_str(m))) }
+    let ef = hub_trimmed_nonempty(tb, "effort")
+    if ef != "" { tfs.push(("effort", base_codec::json_str(ef))) }
+    tier_fields.push((t, base_codec::json_obj(tfs)))
+  }
+  Some(base_codec::json_obj([
+    ("decisionModel", base_codec::json_str(dm)),
+    ("tiers", base_codec::json_obj(tier_fields)),
+  ]))
+}
+
 fn hub_normalize_bind(raw : base_codec::Json) -> base_codec::Json {
-  let rt = hub_trimmed_nonempty(raw, "runtime")
+  let auto_opt = hub_normalize_auto(prop(raw, "auto"))
+  let top = match auto_opt {
+    Some(a) => prop(prop(a, "tiers"), "medium")
+    None => raw
+  }
+  let rt = hub_trimmed_nonempty(top, "runtime")
   let runtime = if station_drivers::runtime_kind_from_str(rt).is_some() { rt } else { "claude" }
   let fs : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(runtime))]
-  let model = hub_trimmed_nonempty(raw, "model")
+  let model = hub_trimmed_nonempty(top, "model")
   if model != "" { fs.push(("model", base_codec::json_str(model))) }
-  let effort = hub_trimmed_nonempty(raw, "effort")
+  let effort = hub_trimmed_nonempty(top, "effort")
   if effort != "" { fs.push(("effort", base_codec::json_str(effort))) }
-  let profile = hub_trimmed_nonempty(raw, "profile")
-  if profile != "" { fs.push(("profile", base_codec::json_str(profile))) }
-  match prop(raw, "profiles") {
-    Arr(items) => {
-      let ps : Array[String] = []
-      for item in items {
-        match item { Str(s) if s.trim() != "" && !ps.contains(s.trim()) => ps.push(s.trim()); _ => () }
+  if auto_opt.is_none() {
+    let profile = hub_trimmed_nonempty(raw, "profile")
+    if profile != "" { fs.push(("profile", base_codec::json_str(profile))) }
+    match prop(raw, "profiles") {
+      Arr(items) => {
+        let ps : Array[String] = []
+        for item in items {
+          match item { Str(s) if s.trim() != "" && !ps.contains(s.trim()) => ps.push(s.trim()); _ => () }
+        }
+        if ps.length() > 0 {
+          let arr : Array[base_codec::Json] = []
+          for p in ps { arr.push(base_codec::json_str(p)) }
+          fs.push(("profiles", base_codec::json_arr(arr)))
+        }
       }
-      if ps.length() > 0 {
-        let arr : Array[base_codec::Json] = []
-        for p in ps { arr.push(base_codec::json_str(p)) }
-        fs.push(("profiles", base_codec::json_arr(arr)))
-      }
+      _ => ()
     }
-    _ => ()
   }
+  match auto_opt { Some(a) => fs.push(("auto", a)); None => () }
   base_codec::json_obj(fs)
 }
 
 fn hub_move_claim(key : String) -> Bool {
-  let _ = HUB_MOVE_LOCK.lock()
-  let busy = HUB_MOVE_ACTIVE.get(key).is_some()
-  if !busy { HUB_MOVE_ACTIVE.set(key, true) }
-  HUB_MOVE_LOCK.unlock()
+  let busy = HUB_MOVE_ACTIVE.with_lock(fn(active : Map[String, Bool]) -> Bool {
+    let busy = active.get(key).is_some()
+    if !busy { active.set(key, true) }
+    busy
+  })
   !busy
 }
 
 fn hub_move_release(key : String) -> Unit {
-  let _ = HUB_MOVE_LOCK.lock()
-  let _ = HUB_MOVE_ACTIVE.remove(key)
-  HUB_MOVE_LOCK.unlock()
+  HUB_MOVE_ACTIVE.with_lock(fn(active : Map[String, Bool]) -> Unit { let _ = active.remove(key) })
 }
 
 fn hub_move(w : World, job : MemberConnects, asker : Asker, id : String, stage : String, input : base_codec::Json) -> Result[Answered, Refusal] {
-  if asker.viewer.role != "owner" && asker.viewer.role != "admin" { return Err(refusal_coded(403,"Only a workspace owner or admin can move connectors","station.refused.workspace.managersOnly")) }
+  if !asker.viewer.manages() { return Err(refusal_coded(403,"Only a workspace owner or admin can move connectors","station.refused.workspace.managersOnly")) }
   let ws = optional(asker.viewer.workspace).unwrap_or(asker.home)
   let turn_key = ws + "\u{0000}" + id
   if !hub_move_claim(turn_key) { return Err(refusal(409,"A connector move is already in progress")) }
@@ -204,11 +245,16 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   if !is_hub_connect_id(hub_id) { return Err(refusal(400,"Invalid Hub connector ID")) }
   let online = match job.plane { Some(p) => p.has_hub_connectors(); None => false }
   if !online && stage != "import" { return Err(refusal(503,"The workspace Hub is unavailable")) }
+  let paged_export_stage = stage == "routes" || stage == "feishu-threads"
   let current = match job.plane {
-    Some(p) if online => match p.connector_ask(job.stop,ws,"connect.list",base_codec::json_obj([])) { Ok(j) => j; Err(e) => return Err(refusal(503,e)) }
+    Some(p) if online && !paged_export_stage => match p.connector_ask(job.stop,ws,"connect.list",base_codec::json_obj([])) { Ok(j) => j; Err(e) => return Err(refusal(503,e)) }
     _ => base_codec::json_null()
   }
-  let list = match prop(current,"connects") { Arr(rows) => rows; _ if !online => []; _ => return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
+  let list = if paged_export_stage {
+    []
+  } else {
+    match prop(current,"connects") { Arr(rows) => rows; _ if !online => []; _ => return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
+  }
   let mut record = base_codec::json_null()
   for row in list {
     if !(prop(row,"leaseHeld") is Bool(_)) || (!(prop(row,"enabled") is Bool(_)) && field(row,"state") == "") || field(row,"fingerprint") == "" { return Err(refusal(409,"Update the workspace Hub before moving connectors")) }
@@ -232,33 +278,21 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   let token = field(pending,"token")
   let active = hub_move_active(list,fp)
   if stage == "prepare" {
-    if host_upkeep::connect_busy(w,job.data,id) || active { return Err(refusal(409,"Stop the matching Hub connector before preparing this move")) }
-    if fp == "" || !hub_has_required_credentials(kind,own) { return Err(refusal(400,"This connector is missing its credentials")) }
-    let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
-    let transfer = if token != "" { pending } else {
-      let nonce = host_upkeep::random_hex(16)
-      if nonce == "" { return Err(refusal(503,"Could not prepare a connector move")) }
-      let desc = hub_move_description(entry,ws,kind)
-      base_codec::json_obj([("token",base_codec::json_str(nonce)), ("enabled",base_codec::json_bool(!(prop(entry,"enabled") is Bool(false)))), ("described",desc)])
-    }
     let here = here_of(plane).0
-    let _ = hub_move_routes(job.data,id,here,mode)?
-    let paused = with_key(with_key(entry,"enabled",base_codec::json_bool(false)),"hubTransfer",transfer)
-    hub_move_update(w,job.data,id,Some(entry),Some(paused))?
-    let reply : Channel[Bool] = Channel::new(1)
-    if !job.box.send(Request::ConnectsPause(id,reply)) { return Err(refusal(503,"The Station is stopping")) }
-    wake()
-    if reply.recv_timeout(30000L) != Ok(Some(true)) { return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
-    match remote_connect_learn(job.data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
-    let routes = hub_move_routes(job.data,id,here,mode)?
-    hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id,routes=routes)
-    let fields = [("id",base_codec::json_str(hub_id)), ("localId",base_codec::json_str(id)), ("token",prop(transfer,"token")), ("config",hub_move_export(entry,here,kind)), ("threads",routes)]
-    if kind == "feishu" {
-      match host_upkeep::feishu_threads_snapshot(job.data,id) { Ok(Some(snap)) => fields.push(("feishuThreads",snap)); Ok(None) => (); Err(e) => return Err(refusal(503,e)) }
-    }
-    return Ok(route_answer(base_codec::json_obj(fields),"",true))
+    return hub_move_prepare(w,job.data,job.box,ws,id,hub_id,entry,kind,own,fp,pending,token,active,here,input,fn(extra_peers : Array[String], routes : base_codec::Json) -> Unit {
+      hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id,routes=routes,extra_peers=extra_peers)
+    })
   }
   let here = here_of(plane).0
+  if stage == "routes" {
+    hub_move_paged_token_check(token, input)?
+    let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
+    return hub_move_routes_page_answer(job.data,id,hub_id,here,mode,input)
+  }
+  if stage == "feishu-threads" {
+    hub_move_paged_token_check(token, input)?
+    return hub_move_feishu_threads_page_answer(job.data,id,hub_id,kind,input)
+  }
   if stage == "abort" && token == "" && field(input,"token") != "" && field(entry,"hubAbortToken") == field(input,"token") {
     if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
     hub_move_tell_peers(plane,ws,here,id,here)
@@ -278,6 +312,84 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   if stage == "finish" { hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id) }
   else { hub_move_tell_peers(plane,ws,here,id,here) }
   Ok(hub_move_answer(hub_id,local_id=id))
+}
+
+fn hub_move_prepare(
+  w : World,
+  data : String,
+  box : host_runtime::Mailbox[Request],
+  ws : String,
+  id : String,
+  hub_id : String,
+  entry : base_codec::Json,
+  kind : String,
+  own : base_codec::Json,
+  fp : String,
+  pending : base_codec::Json,
+  token : String,
+  active : Bool,
+  here : String,
+  input : base_codec::Json,
+  tell_peers : (Array[String], base_codec::Json) -> Unit,
+) -> Result[Answered, Refusal] {
+  if host_upkeep::connect_busy(w,data,id) || active { return Err(refusal(409,"Stop the matching Hub connector before preparing this move")) }
+  if fp == "" || !hub_has_required_credentials(kind,own) { return Err(refusal(400,"This connector is missing its credentials")) }
+  let mode = if field(entry,"mode") == "single-session" { "single-session" } else { "multi-session" }
+  let paged = prop(input,"paged") is Bool(true)
+  let transfer = if token != "" { pending } else {
+    let nonce = host_upkeep::random_hex(16)
+    if nonce == "" { return Err(refusal(503,"Could not prepare a connector move")) }
+    let desc = hub_move_description(entry,ws,kind)
+    base_codec::json_obj([("token",base_codec::json_str(nonce)), ("enabled",base_codec::json_bool(!(prop(entry,"enabled") is Bool(false)))), ("described",desc)])
+  }
+  if !paged {
+    let _ = hub_move_routes(data,id,here,mode)?
+  } else {
+    let _ = hub_move_route_peers(data,id)?
+    if kind == "feishu" {
+      match host_upkeep::feishu_threads_snapshot(data,id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
+    }
+  }
+  let paused = with_key(with_key(entry,"enabled",base_codec::json_bool(false)),"hubTransfer",transfer)
+  hub_move_update(w,data,id,Some(entry),Some(paused))?
+  let rollback_prepare = fn() -> Unit {
+    if token == "" {
+      let _ = remote_hub_forget(data,id)
+      let _ = hub_move_update(w,data,id,Some(paused),Some(entry))
+      if box.send(Request::ConnectsResumeOne(id)) { wake() }
+    }
+  }
+  let reply : Channel[Bool] = Channel::new(1)
+  if !box.send(Request::ConnectsPause(id,reply)) { rollback_prepare(); return Err(refusal(503,"The Station is stopping")) }
+  wake()
+  if reply.recv_timeout(30000L) != Ok(Some(true)) { rollback_prepare(); return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
+  match remote_connect_learn(data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
+  if paged {
+    let route_peers = match hub_move_route_peers(data,id) { Ok(ps) => ps; Err(r) => { rollback_prepare(); return Err(r) } }
+    let has_feishu_threads = if kind == "feishu" {
+      match host_upkeep::feishu_threads_snapshot(data,id) { Ok(Some(_)) => true; Ok(None) => false; Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
+    } else {
+      false
+    }
+    tell_peers(route_peers,base_codec::json_null())
+    let fields = [
+      ("id",base_codec::json_str(hub_id)),
+      ("localId",base_codec::json_str(id)),
+      ("token",prop(transfer,"token")),
+      ("config",hub_move_export(entry,here,kind)),
+      ("threads",base_codec::json_arr([])),
+      ("paged",base_codec::json_bool(true)),
+      ("hasFeishuThreads",base_codec::json_bool(has_feishu_threads)),
+    ]
+    return Ok(route_answer(base_codec::json_obj(fields),"",true))
+  }
+  let routes = match hub_move_routes(data,id,here,mode) { Ok(rs) => rs; Err(r) => { rollback_prepare(); return Err(r) } }
+  let fields = [("id",base_codec::json_str(hub_id)), ("localId",base_codec::json_str(id)), ("token",prop(transfer,"token")), ("config",hub_move_export(entry,here,kind)), ("threads",routes)]
+  if kind == "feishu" {
+    match host_upkeep::feishu_threads_snapshot(data,id) { Ok(Some(snap)) => fields.push(("feishuThreads",snap)); Ok(None) => (); Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
+  }
+  tell_peers([],routes)
+  Ok(route_answer(base_codec::json_obj(fields),"",true))
 }
 
 fn hub_move_answer(id : String, local_id : String = "") -> Answered {
@@ -477,13 +589,16 @@ fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, 
     None => {
       if kind == "feishu" { match host_upkeep::feishu_threads_import(job.data,local,prop(input,"feishuThreads")) { Ok(_) => (); Err(e) => return Err(refusal(400,e)) } }
       let bind = prop(raw,"bind")
-      let runtime = field(bind,"runtime")
+      let auto_opt = hub_normalize_auto(prop(bind,"auto"))
+      let top = match auto_opt { Some(a) => prop(prop(a,"tiers"),"medium"); None => bind }
+      let runtime = field(top,"runtime")
       if station_drivers::runtime_kind_from_str(runtime).is_none() { return Err(refusal(400,"The connector export names an unknown runtime")) }
       let bind_fields : Array[(String, base_codec::Json)] = [("runtime",base_codec::json_str(runtime))]
-      let model = hub_trimmed_nonempty(bind,"model")
+      let model = hub_trimmed_nonempty(top,"model")
       if model != "" { bind_fields.push(("model",base_codec::json_str(model))) }
-      let effort = hub_trimmed_nonempty(bind,"effort")
+      let effort = hub_trimmed_nonempty(top,"effort")
       if effort != "" { bind_fields.push(("effort",base_codec::json_str(effort))) }
+      match auto_opt { Some(a) => bind_fields.push(("auto",a)); None => () }
       let mode = if field(raw,"mode") == "single-session" { "single-session" } else { "multi-session" }
       let require_mention = if mode == "multi-session" { true } else { !(prop(raw,"requireMention") is Bool(false)) }
       let auto_station = prop(raw,"autoStation") is Bool(true)
@@ -522,6 +637,7 @@ fn hub_move_tell_peers(
   station : String,
   hub_connect_id : String = "",
   routes : base_codec::Json = base_codec::json_null(),
+  extra_peers : Array[String] = [],
 ) -> Unit {
   if ws == "" || here == "" || local_id == "" { return }
   let (cid, origin) = connect_known_of(local_id, here)
@@ -537,6 +653,10 @@ fn hub_move_tell_peers(
   let peers : Array[String] = []
   for p in stations_in(plane, ws) {
     if p != "" && p != here && !peers.contains(p) { peers.push(p) }
+  }
+  for raw_p in extra_peers {
+    let st = hub_bare_station_id(raw_p)
+    if st != "" && st != here && !peers.contains(st) { peers.push(st) }
   }
   match routes {
     Arr(items) => {
@@ -648,5 +768,79 @@ fn remote_hub_resolve_alias(
   if tier1.length() == 1 { return Some(tier1[0]) }
   if tier1.length() > 1 { return None }
   if tier2.length() == 1 { return Some(tier2[0]) }
+  if tier2.length() > 1 { return None }
+  // Tier 3: adopt a unique retired/disabled local connect already bound to `(channel, thread_ts)` in
+  // SQLite within the same workspace and platform kind (never hijacks an enabled local connect).
+  if channel != "" && thread_ts != "" {
+    let want_team = hub_described_team(desc)
+    let desc_fp = field(desc, "fingerprint")
+    let kind_norm = hub_kind_norm(kind)
+    let surface_alt = if kind_norm == "feishu" { "lark" } else { kind_norm }
+    match db.all(
+      "SELECT DISTINCT m.connect, t.surface FROM threads t INDEXED BY threads_at JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect<>'' AND (t.surface=?3 OR t.surface LIKE ?4 OR t.surface LIKE ?5 OR t.surface=?6 OR t.surface LIKE ?7 OR t.surface LIKE ?8) AND COALESCE(s.ws,?9)=?10 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) LIMIT 16",
+      [
+        base_codec::json_str(channel),
+        base_codec::json_str(thread_ts),
+        base_codec::json_str(kind_norm),
+        base_codec::json_str(kind_norm + ":%"),
+        base_codec::json_str(kind_norm + "@%"),
+        base_codec::json_str(surface_alt),
+        base_codec::json_str(surface_alt + ":%"),
+        base_codec::json_str(surface_alt + "@%"),
+        base_codec::json_str(home_ws),
+        base_codec::json_str(ws),
+      ],
+    ) {
+      Ok(rows) => {
+        let tier3 : Array[String] = []
+        let kept_map = remote_connects_kept(data)
+        for r in rows {
+          let cand = text_column(r, "connect")
+          let surf = text_column(r, "surface")
+          if cand == "" || cand == "chat" || cand == "ember" || cand.starts_with("plugin:") || tier3.contains(cand) { continue }
+          if is_active_local_connect_in_ws(data, cand, ws, home_ws) { continue }
+          match base_codec::json_get(kept_map, cand) {
+            Some(rec) => {
+              let rws = field(prop(rec, "described"), "workspace")
+              if rws != "" && rws != ws { continue }
+              if field(rec, "station") == station_mesh::HUB_PEER {
+                let rcid = field(rec, "connectId")
+                if is_hub_connect_id(rcid) && rcid != connect { continue }
+              }
+            }
+            None => ()
+          }
+          if want_team != "" {
+            if kind_norm == "feishu" {
+              match feishu_real_tenant_of(surf, cand) {
+                Some(tk) if tk != want_team => continue
+                _ => ()
+              }
+            } else if kind_norm == "slack" && surf.starts_with("slack:") {
+              let rest = surf.slice(6, surf.length())
+              let at = rest.index_of("@")
+              let head = if at >= 0 { rest.slice(0, at) } else { rest }
+              if head != "" && head != cand && head != connect_id_head(cand) && head != want_team { continue }
+            }
+          }
+          let (known_id, known_origin) = connect_known_of(cand, here)
+          let id_match = cand == connect || known_id == connect || hub_connect_id_for(cand) == connect || hub_connect_id_for(known_id) == connect
+          let fp_match = if !id_match && desc_fp != "" {
+            match host_upkeep::directory_claim_of(data, ws, known_id, known_origin) {
+              Some(c) => field(c, "fingerprint") == desc_fp
+              None => false
+            }
+          } else {
+            false
+          }
+          if id_match || fp_match {
+            tier3.push(cand)
+          }
+        }
+        if tier3.length() == 1 { return Some(tier3[0]) }
+      }
+      Err(_) => ()
+    }
+  }
   None
 }

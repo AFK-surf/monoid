@@ -36,7 +36,7 @@ if [ "$1" = --beta ]; then suffix=-beta; channel=beta/; shift; fi
 [ "$1" = desktop ]
 mkdir -p "$RELEASE_DIR/desktop" "$RELEASE_DIR/mac/$channel"
 printf signed > "$RELEASE_DIR/desktop/$product$suffix-0.1.7232-arm64-mac.zip"
-[ -n "\${MBUI_SKIP_DMG:-}" ] || printf signed-dmg > "$RELEASE_DIR/desktop/$product$suffix-0.1.7232-arm64-mac.dmg"
+[ -n "\${STILLFAIL_SKIP_DMG:-}" ] || printf signed-dmg > "$RELEASE_DIR/desktop/$product$suffix-0.1.7232-arm64-mac.dmg"
 printf feed > "$RELEASE_DIR/mac/\${channel}latest.json"
 [ "\${INCOMPLETE:-}" = 1 ] || [ "$product" != stillfail ] || printf legacy > "$RELEASE_DIR/desktop/stillfail$suffix-mac.yml"
 `);
@@ -54,9 +54,9 @@ printf feed > "$RELEASE_DIR/mac/\${channel}latest.json"
     assert.deepEqual(readdirSync(join(dir, "tmp")), [], "the signing configuration is removed after staging");
   }
   // monoid's: its own names, no Electron feed (it never had an Electron app)
-  // MBUI_SKIP_DMG=1 omits the DMG without failing artifact checks
+  // STILLFAIL_SKIP_DMG=1 omits the DMG without failing artifact checks
   const skipOut = join(dir, "skip-dmg");
-  const skipped = run(skipOut, [], { MBUI_SKIP_DMG: "1" });
+  const skipped = run(skipOut, [], { STILLFAIL_SKIP_DMG: "1" });
   assert.equal(skipped.status, 0, skipped.stderr);
   assert.equal(readFileSync(join(skipOut, "desktop/stillfail-beta-0.1.7232-arm64-mac.zip"), "utf8"), "signed");
   assert.equal(existsSync(join(skipOut, "desktop/stillfail-beta-0.1.7232-arm64-mac.dmg")), false);

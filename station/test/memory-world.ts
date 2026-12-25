@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cloud } from "../src/cloud/state.ts";
 import { MemorySync } from "../src/share/memory.ts";
+import { memoryProgram } from "./memory-program.ts";
 
 export type MemoryStation = { id: string; name: string; data: string; home: string; sync: MemorySync; up: boolean };
 
@@ -30,10 +31,12 @@ export function memoryWorld(stations: { id: string; name: string }[]) {
       cloud: cloudFor(id, name),
       agentHome: () => home,
       still: true,
+      // Share the stateless `--builder memory` child across stations in this test file; memory-program.ts closes it.
+      program: memoryProgram(),
       ask: async (to, ws, request) => {
         const other = all.get(to);
         if (!other || !other.up) throw new Error("peer unavailable");
-        return JSON.parse(JSON.stringify(await other.sync.handle(id, request, ws)));
+        return structuredClone(await other.sync.handle(id, request, ws));
       },
     });
   for (const { id, name } of stations) {

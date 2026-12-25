@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -33,7 +34,8 @@ test "a session silent in its waits is reminded as its starter asked, not before
   db.close()
 }
 
-test "active_progress_live stays off by default and steers between tool calls when duringTurn is enabled" {
+test "active_progress_live stays off by default and steers between tool calls when duringTurn is enabled" (w : World) {
+  station_sys::set_world(w)
   let db = silent_db()
   let min = 60000L
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t_live','s1','input',1000000)", []).is_ok(), "active turn")
@@ -46,6 +48,7 @@ test "active_progress_live stays off by default and steers between tool calls wh
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("s1", Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
@@ -61,6 +64,7 @@ test "active_progress_live stays off by default and steers between tool calls wh
     thread_id: 0L,
     trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   let start_ev = fn(id : String) { "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"" + id + "\"}}" }
   let end_ev = fn(id : String) { "{\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"" + id + "\"}}" }
@@ -104,7 +108,8 @@ test "active_progress_live stays off by default and steers between tool calls wh
   db.close()
 }
 
-test "active_progress_live reads nothing for streamed text, idle sessions or archived ones" {
+test "active_progress_live reads nothing for streamed text, idle sessions or archived ones" (w : World) {
+  station_sys::set_world(w)
   let db = silent_db()
   let min = 60000L
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t_live','s1','input',1000000)", []).is_ok(), "active turn")
@@ -126,6 +131,7 @@ test "active_progress_live reads nothing for streamed text, idle sessions or arc
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("s1", Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
@@ -141,6 +147,7 @@ test "active_progress_live reads nothing for streamed text, idle sessions or arc
     thread_id: 0L,
     trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   // Streamed text during an active turn is dropped before it is parsed (no tracking state is made for it).
   for i = 0; i < 50; i = i + 1 { active_progress_live(db, owner, "s1", home, delta, 1000000L + 12L * min) }
@@ -238,7 +245,8 @@ test "progress posts: one key lookup for a present or missing author" {
   db.close()
 }
 
-test "progress posts: remember one committed post time across threads and restarts without copying history" {
+test "progress posts: remember one committed post time across threads and restarts without copying history" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("progress")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)

@@ -141,11 +141,11 @@ fn ClientCore::projects_ask_k(
 }
 
 /// `pickOnlineStations`: the workspace's stations a write may go to, `preferred` alone where named.
-fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[String], tried : Array[String] = []) -> Result[Array[String], protocol::CoreError] {
+fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[String], tried : Array[String] = [], personal : Bool = false) -> Result[Array[String], protocol::CoreError] {
   if !self.choose_ws_held(ws) {
     return Err(self.gate_err())
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Err(ClientCore::pending_confirm_err())
   }
   let role = match self.choose_workspace(ws) {
@@ -162,9 +162,15 @@ fn ClientCore::projects_pick(self : ClientCore, ws : String, preferred : Option[
     let id = match projects_text(st, "id") { Some(id) => id; None => continue }
     let addr = ws + "/" + id
     if (named != "" && named != addr) || tried.contains(addr) { continue }
+    // (a station whose permissions still wait after a boundary is not written to: refused where named, else passed by)
+    if self.station_confirm_pending(addr) {
+      if named != "" { return Err(ClientCore::pending_confirm_err()) }
+      continue
+    }
     if !self.projects_reached(addr) { continue }
     let mode = projects_text(st, "mode").unwrap_or("")
-    if mode == "tasks" || mode == "rig" || self.projects_enabled(addr) != Some(true) {
+    let supported = if personal { self.folders_enabled(addr) } else { self.projects_enabled(addr) == Some(true) }
+    if mode == "tasks" || mode == "rig" || !supported {
       if named != "" { return Err(no_station) }
       continue
     }
@@ -190,8 +196,7 @@ struct ProjectsAsk {
   mut last : Option[protocol::CoreError]
 }
 
-/// A tasks-only refusal's body: by its valid code (`station.refused.rig.tasksOnly`; the `error` is in the station's
-/// words), a station from before codes by its `error` text (`views/projects.ts` `askWorkspace`).
+/// A tasks-only refusal's body, identified by its valid code (`station.refused.rig.tasksOnly`).
 fn projects_tasks_refusal(said : base_codec::Json) -> Bool {
   match valid_error_code(said) {
     Some(code) =>
@@ -199,10 +204,7 @@ fn projects_tasks_refusal(said : base_codec::Json) -> Bool {
       Some(base_codec::Json::Str(k)) => k == "station.refused.rig.tasksOnly"
       _ => false
     }
-    None => {
-      let words = match base_codec::json_get(said, "error") { Some(base_codec::Json::Str(w)) => ascii_lower(w); _ => "" }
-      words.contains("rig") || words.contains("tasks")
-    }
+    None => false
   }
 }
 
@@ -217,7 +219,7 @@ fn ClientCore::projects_ask_step(self : ClientCore, a : ProjectsAsk) -> Unit {
     }
     _ => ()
   }
-  let candidates = match self.projects_pick(a.ws, a.preferred, tried=a.tried) {
+  let candidates = match self.projects_pick(a.ws, a.preferred, tried=a.tried, personal=a.path == "/folders/organize-plan") {
     Ok(c) => c
     Err(e) => {
       (a.k)(Err(e))
@@ -316,11 +318,22 @@ fn ClientCore::call_projects(self : ClientCore, id : Int64, name : String, param
       let body : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(pname))]
       match base_codec::json_get(params, "note") { Some(v) => body.push(("note", v)); None => () }
       match base_codec::json_get(params, "refs") { Some(v) => body.push(("refs", v)); None => () }
+      // (`icon`: none leaves the folder's, "" clears it; one the station would refuse is refused here)
+      match base_codec::json_get(params, "icon") {
+        Some(v) => match project_icon_asked(v) {
+          Some(i) => body.push(("icon", base_codec::json_str(i)))
+          None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "icon")]))))
+        }
+        None => ()
+      }
       let deleting = match base_codec::json_get(params, "delete") { Some(base_codec::Json::Bool(true)) => true; _ => false }
       if deleting {
         body.push(("delete", base_codec::json_bool(true)))
       }
-      self.project_enqueue(id, ws, station_named, base_codec::json_obj(body), params)
+      // (`createOnly`: made only where there is none, by its own route, POST: a station from before refuses it rather
+      // than write over a folder's prompt, and is never asked by PUT instead)
+      let create = !deleting && (match base_codec::json_get(params, "createOnly") { Some(base_codec::Json::Bool(true)) => true; _ => false })
+      self.project_enqueue(id, ws, station_named, base_codec::json_obj(body), params, create~)
       None
     }
     "project.rename" | "project.merge" => {

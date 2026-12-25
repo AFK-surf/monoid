@@ -137,6 +137,8 @@ test "screen input: checked as the station takes it, bad input refused in the Ty
   sx_must(ok("{\"t\":\"pointer\",\"kind\":\"move\",\"x\":1.5,\"y\":-1,\"buttons\":33,\"dx\":20000,\"dy\":3,\"relative\":true}") == "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":1,\"y\":0,\"buttons\":1,\"dx\":10000,\"dy\":3,\"relative\":true}", "pointer")
   sx_must(ok("{\"t\":\"key\",\"kind\":\"down\",\"key\":\"a\",\"mods\":17}") == "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"a\",\"code\":\"\",\"mods\":1}", "key")
   sx_must(ok("{\"t\":\"gamepad\",\"index\":1,\"connected\":false}").contains("\"connected\":false,\"buttons\":0"), "gamepad let go")
+  sx_must(ok("{\"t\":\"display\",\"id\":42}") == "{\"t\":\"display\",\"id\":42}", "pick a display")
+  sx_must(ok("{\"t\":\"display\",\"id\":4294967296}").starts_with("ERR "), "oversized display id")
   sx_must(ok("{\"t\":\"window\"}") == "{\"t\":\"window\"}", "whole display")
   sx_must(ok("{\"t\":\"fill\",\"host\":\"a.b\",\"password\":\"p\"}") == "{\"t\":\"fill\",\"host\":\"a.b\",\"password\":\"p\"}", "fill")
   sx_must(ok("{\"t\":\"passkey\",\"id\":\"x\",\"error\":\"NotAllowed\"}") == "{\"t\":\"passkey\",\"id\":\"x\",\"error\":\"NotAllowed\"}", "passkey refused")
@@ -225,6 +227,13 @@ test "screen.view: a listed screen opened, its frames said as they come, input a
   sx_must(told[0].0 == "{\"id\":60,\"value\":{\"clipboard\":{\"type\":\"text\",\"text\":\"ok\"}}}", "copied: " + told[0].0)
   let st1 = sv_last_state(told)
   sx_must(st1.contains("\"title\":\"New\"") && st1.contains("\"latency\":{\"frame\":12,\"before\":3}") && st1.contains("\"loss\":1.3") && st1.contains("Fix bug"), "state: " + st1)
+  d.give(sv_frame(SCREEN_STATE, "{\"displays\":[{\"id\":2,\"name\":\"Desk\"},{\"id\":-1,\"name\":\"Bad\"}],\"displayId\":2,\"windows\":[{\"id\":12,\"app\":\"Mail\",\"title\":\"\",\"displayId\":2}],\"window\":null}"))
+  let desktop = sv_last_state(sx_of(sx_said(core), 60))
+  sx_must(desktop.contains("\"windows\":[{\"id\":12,\"app\":\"Mail\",\"title\":\"\",\"displayId\":2}]"), "window on second display")
+  sx_must(desktop.contains("\"displays\":[{\"id\":2,\"name\":\"Desk\"}]") && desktop.contains("\"displayId\":2"), "selected display: " + desktop)
+  d.give(screen_frame(SCREEN_PREVIEW, sv_bytes([0,0,0,7,1,0,0,0,9,255,216,255,217])))
+  let one = sx_of(sx_said(core), 60)
+  sx_must(one.length() == 1 && one[0].0.contains("\"preview\":{\"request\":7,\"window\":true,\"id\":9}") && sx_bytes(one[0].1).length() == 4, "one JPEG outside state")
   // a call of a view gone
   let gone = sv_call(core, 68, "screen.input", "{\"view\":\"nope\",\"input\":{\"t\":\"text\",\"text\":\"x\"}}")
   sx_must(gone.contains("not_found"), "closed: " + gone)
@@ -300,6 +309,9 @@ test "screen.view: a screen not listed is gone; refused its screens it is denied
   let _ = rt.run_ready()
   let _ = sv_call(core, 72, "screen.input", "{\"view\":\"v71\",\"input\":{\"t\":\"text\",\"text\":\"x\"}}")
   sx_must(d.wrote.length() == 0, "no input while looking")
+  let _ = sv_call(core, 74, "screen.input", "{\"view\":\"v71\",\"input\":{\"t\":\"previews\",\"request\":7}}")
+  let _ = rt.run_ready()
+  sx_must(d.wrote.length() == 1 && d.wrote[0][0].to_int() == SCREEN_INPUT, "a viewer can open the preview picker")
   let refused = sv_call(core, 73, "screen.clipboard", "{\"view\":\"v71\",\"text\":\"x\"}")
   sx_must(refused.contains("invalid_params"), "not driving: " + refused)
   // the station refuses its screens: the open view ends denied, its stream let go of
@@ -401,4 +413,756 @@ test "screen.view R2: how long ago each other view came is said as of now, the v
     if i < 0 { "" } else { s.slice(i, i + 30) }
   }
   sx_must(ago(first).length() > 0 && ago(first) != ago(later), "ago moved on: " + ago(first) + " / " + ago(later))
+}
+
+/// A core with `android:emulator-5554` listed (named `title`), viewed as call 200.
+fn sv_android(title : String) -> (effect::Runtime, FileStation, SxStation, ClientCore) {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, sv_phone(title))
+  sv_watch(core, 200, "android:emulator-5554", "")
+  let _ = rt.run_ready()
+  (rt, st, sx, core)
+}
+
+fn sv_phone(title : String) -> String {
+  "[{\"id\":\"android:emulator-5554\",\"title\":\"" + title + "\",\"kind\":\"simulator\",\"peek\":true}]"
+}
+
+fn sv_watch(core : ClientCore, id : Int, screen : String, more : String) -> Unit {
+  let _ = dl_call(core, id, "screen.view", "{\"station\":\"" + DL_ST + "\",\"screen\":\"" + screen + "\",\"view\":\"v" + id.to_string() + "\"" + more + "}")
+}
+
+/// The stream opened last answered, a picture on it.
+fn sv_shown(rt : effect::Runtime, sx : SxStation) -> SxDuplex {
+  let d = sv_up(rt, sx)
+  d.give(join_chunks([sv_frame(SCREEN_CONFIG, "{\"codec\":\"h264\",\"width\":1080,\"height\":2400,\"description\":\"AQID\"}"), sv_video(true, 1000L, "kf")]))
+  let _ = rt.run_ready()
+  d
+}
+
+/// The stream opened last answered.
+fn sv_up(rt : effect::Runtime, sx : SxStation) -> SxDuplex {
+  let d = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  d
+}
+
+/// The station says the screen is gone on `d`.
+fn sv_says_gone(rt : effect::Runtime, d : SxDuplex) -> Unit {
+  d.give(sv_frame(SCREEN_STATE, "{\"ended\":\"gone\"}"))
+  let _ = rt.run_ready()
+}
+
+/// Whether call `id` was answered among `evs`.
+fn sv_answered(evs : Array[(String, Option[Bytes])], id : Int) -> Bool {
+  let of = sx_of(evs, id)
+  for i in 0..<of.length() {
+    if !of[i].0.contains("\"value\":") {
+      return true
+    }
+  }
+  false
+}
+
+test "screen away 1: an Android screen no longer listed is waited for: the call unanswered, nothing asked after" {
+  let (rt, st, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && s.contains("\"message\":\"请在 station 上启动模拟器或重新连接手机。设备恢复后会自动打开此屏幕。\""), "away: " + s)
+  sx_must(!sv_answered(evs, 200) && d.closed, "kept open, its stream let go of")
+  let asked = st.seen.length()
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 1 && st.seen.length() == asked, "nothing asked after: " + sx.opens.length().to_string() + " " + st.seen.join(" | "))
+}
+
+test "screen away 2: the device listed again is opened once" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_phone("Pixel 9"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "opened as it came back: " + sx.opens.length().to_string())
+  sv_screens(core, sv_phone("Pixel 9"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "once: " + sx.opens.length().to_string())
+  let _ = sx_said(core)
+  let _ = sv_shown(rt, sx)
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"live\"") && !s.contains("\"message\":"), "live: " + s)
+}
+
+test "screen away 3: a browser tab said gone is over as before" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, "[{\"id\":\"browser:T1\",\"title\":\"Tab\",\"kind\":\"browser\"}]")
+  sv_watch(core, 200, "browser:T1", "")
+  let _ = rt.run_ready()
+  let d = sv_shown(rt, sx)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"gone\"") && sv_answered(evs, 200), "gone for good: " + s)
+  sv_screens(core, "[{\"id\":\"browser:T1\"}]")
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 1, "never opened again")
+}
+
+test "screen away 4: gone while still listed is opened again as a dropped stream is, as many times at most" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_up(rt, sx)
+  let _ = sx_said(core)
+  sv_says_gone(rt, d)
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"reconnecting\""), "reconnecting: " + s)
+  rt.advance(499)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 1, "waits")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "opened again")
+  for i in 1..<REOPEN_MS.length() {
+    sv_says_gone(rt, sv_up(rt, sx))
+    rt.advance(REOPEN_MS[i])
+    let _ = rt.run_ready()
+  }
+  let _ = sx_said(core)
+  sv_says_gone(rt, sv_up(rt, sx))
+  let evs = sx_said(core)
+  let last = sv_last_state(sx_of(evs, 200))
+  sx_must(last.contains("\"phase\":\"failed\"") && sv_answered(evs, 200), "failed: " + last)
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == REOPEN_MS.length() + 1, "no more: " + sx.opens.length().to_string())
+}
+
+test "screen away 10: gone said before the list moves, then listed no more: waited for" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  sv_says_gone(rt, sv_shown(rt, sx))
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  rt.advance(500)
+  let _ = rt.run_ready()
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && !sv_answered(evs, 200) && sx.opens.length() == 1, "away: " + s)
+}
+
+test "screen away 5: opened with the device not there: one read, and none as the list says other things" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, "[]")
+  sv_watch(core, 200, "android:emulator-5554", "")
+  let _ = rt.run_ready()
+  st.reply(200, [], "{\"screens\":[]}".to_bytes())
+  let _ = rt.run_ready()
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && !sv_answered(evs, 200), "away: " + s)
+  for other in ["[{\"id\":\"browser:T1\"}]", "[]", "[{\"id\":\"android:emulator-5556\"}]"] {
+    sv_screens(core, other)
+    let _ = rt.run_ready()
+  }
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(st.seen.length() == 1 && st.seen[0] == "GET /screens" && sx.opens.length() == 0, "one read: " + st.seen.join(" | "))
+}
+
+test "screen away 6: a device back while the station was out of reach is found as its stream opens, no page showing the list" {
+  let (rt, st, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let before = st.seen.length()
+  core.station_stream_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  let mut read = -1
+  for i in before..<st.seen.length() {
+    if st.seen[i] == "GET /screens" {
+      read = i
+    }
+  }
+  sx_must(read >= 0, "the list read: " + st.seen.join(" | "))
+  let k = st.held[read]
+  k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("{\"screens\":" + sv_phone("Pixel 9") + "}").to_bytes() }))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "opened again: " + sx.opens.length().to_string())
+}
+
+test "screen away 7: a preview of a device gone is over: its card asks again" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, sv_phone("Pixel 9"))
+  sv_watch(core, 200, "android:emulator-5554", ",\"peek\":true")
+  let _ = rt.run_ready()
+  let d = sv_shown(rt, sx)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"gone\"") && sv_answered(evs, 200), "over: " + s)
+}
+
+test "screen away 8: cancelled, or its authorization moved, a view waiting is never opened again" {
+  for moved in [false, true] {
+    let (rt, _, sx, core) = sv_android("Pixel 9")
+    let d = sv_shown(rt, sx)
+    sv_screens(core, "[]")
+    let _ = sx_said(core)
+    sv_says_gone(rt, d)
+    sx_must(sv_last_state(sx_of(sx_said(core), 200)).contains("\"phase\":\"away\""), "away")
+    if moved {
+      let _ = core.auth.bump_workspace(OPS_WS)
+    } else {
+      let _ = core.handle_wire("{\"id\":200,\"cancel\":true}")
+    }
+    let _ = rt.run_ready()
+    let answer = sx_of(sx_said(core), 200)
+    sv_screens(core, sv_phone("Pixel 9"))
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == 1, "not opened: " + sx.opens.length().to_string())
+    if moved {
+      sx_must(answer.length() == 1 && answer[0].0.contains("auth_stale"), "auth_stale")
+    }
+  }
+}
+
+test "screen away 9: the title follows the device that came back" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  d.give(sv_frame(SCREEN_STATE, SV_ALL_SAID))
+  let _ = rt.run_ready()
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let _ = sx_said(core)
+  sv_screens(core, sv_phone("Pixel Tablet"))
+  let _ = rt.run_ready()
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"title\":\"Pixel Tablet\"") && s.contains("\"phase\":\"connecting\""), "the new one's name: " + s)
+  for key in ["turn", "pointerLock", "displays", "displayId", "windows", "window", "login", "mic", "gamepad", "curtain", "curtainEnded", "passkey", "taken", "takenBy", "took", "tookFrom", "site", "address", "userTab", "childScreen", "childOpened", "access", "latency", "loss", "video", "scale", "resolution", "cursor", "codec", "width", "height", "message"] {
+    sx_must(!s.contains("\"" + key + "\":"), "nothing of the one before, " + key + ": " + s)
+  }
+}
+
+/// The station's stream opened again, and each `GET /screens` asked for since `from` answered `list`.
+fn sv_reconnect(rt : effect::Runtime, st : FileStation, core : ClientCore, list : String) -> Unit {
+  let from = st.seen.length()
+  core.station_stream_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  sv_listed(rt, st, from, list)
+}
+
+/// Each `GET /screens` asked for since `from` answered `list`: how many.
+fn sv_listed(rt : effect::Runtime, st : FileStation, from : Int, list : String) -> Int {
+  let mut n = 0
+  for i in from..<st.seen.length() {
+    if st.seen[i] == "GET /screens" {
+      n += 1
+      let k = st.held[i]
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("{\"screens\":" + list + "}").to_bytes() }))
+      let _ = rt.run_ready()
+    }
+  }
+  n
+}
+
+test "screen away 11: a device gone while the station was out of reach, seen live: waited for, and opened once it is back" {
+  let (rt, st, sx, core) = sv_android("Pixel 9")
+  sv_shown(rt, sx).end()
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_reconnect(rt, st, core, "[]")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && !sv_answered(evs, 200), "away: " + s)
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 1, "no stream asked: " + sx.opens.length().to_string())
+  sv_screens(core, sv_phone("Pixel 9"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "opened as it came back: " + sx.opens.length().to_string())
+}
+
+test "screen away 12: the same while the stream is being opened again" {
+  let (rt, st, sx, core) = sv_android("Pixel 9")
+  sv_shown(rt, sx).end()
+  let _ = rt.run_ready()
+  rt.advance(500)
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_reconnect(rt, st, core, "[]")
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"away\""), "away: " + s)
+  sv_screens(core, sv_phone("Pixel 9"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 3, "opened as it came back: " + sx.opens.length().to_string())
+}
+
+test "screen away 13: a device still there after the station was out of reach is opened again as before" {
+  let (rt, st, sx, core) = sv_android("Pixel 9")
+  sv_shown(rt, sx).end()
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_reconnect(rt, st, core, sv_phone("Pixel 9"))
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(!s.contains("\"phase\":\"away\""), "not away: " + s)
+  rt.advance(500)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "opened again: " + sx.opens.length().to_string())
+}
+
+/// A core whose list of `list` is owed (its station's stream opened with nothing showing it), then viewed as call 200.
+fn sv_owed(list : String) -> (effect::Runtime, FileStation, SxStation, ClientCore) {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, list)
+  core.station_stream_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  sv_watch(core, 200, "android:emulator-5554", "")
+  let _ = rt.run_ready()
+  (rt, st, sx, core)
+}
+
+test "screen away 14: a list left owed is read once before it says the device is still there" {
+  let (rt, st, sx, core) = sv_owed(sv_phone("Pixel 9"))
+  let before = st.seen.length()
+  let _ = sv_up_refused(rt, sx)
+  sx_must(sv_listed(rt, st, before, "[]") == 1, "one read: " + st.seen.join(" | "))
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"away\"") && sx.opens.length() == 1, "away: " + s)
+}
+
+test "screen away 15: a list left owed is read once before it says the device is gone" {
+  let (rt, st, sx, core) = sv_owed("[]")
+  sx_must(sv_listed(rt, st, 0, sv_phone("Pixel 9")) == 1, "one read: " + st.seen.join(" | "))
+  rt.advance(500)
+  let _ = rt.run_ready()
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(!s.contains("\"phase\":\"away\"") && sx.opens.length() == 1, "opened: " + s)
+}
+
+test "screen away 16: the owed list not read: retried as many times at most, and over" {
+  let (rt, st, sx, core) = sv_owed(sv_phone("Pixel 9"))
+  for i in 0..<REOPEN_MS.length() + 1 {
+    let before = st.seen.length()
+    let _ = sv_up_refused(rt, sx)
+    for j in before..<st.seen.length() {
+      if st.seen[j] == "GET /screens" {
+        let k = st.held[j]
+        k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{}".to_bytes() }))
+        let _ = rt.run_ready()
+      }
+    }
+    if i < REOPEN_MS.length() {
+      rt.advance(REOPEN_MS[i])
+      let _ = rt.run_ready()
+    }
+  }
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"failed\"") && sv_answered(evs, 200), "failed: " + s)
+}
+
+/// The stream asked for last refused as one of a screen not there.
+fn sv_up_refused(rt : effect::Runtime, sx : SxStation) -> SxDuplex {
+  let d = sx.answer_open(404, "{\"error\":\"no such screen\"}")
+  let _ = rt.run_ready()
+  d
+}
+
+/// Everything a station's state frame may say of a screen driven.
+let SV_ALL_SAID : String = "{\"title\":\"Old\",\"control\":true,\"turn\":1,\"pointerLock\":true,\"displays\":[{\"id\":1,\"name\":\"D\"}],\"displayId\":1,\"windows\":[],\"window\":7,\"login\":{\"host\":\"a.test\",\"field\":\"password\"},\"mic\":{\"available\":true,\"active\":true,\"epoch\":1},\"gamepad\":{\"native\":true,\"driver\":\"uinput\",\"mouse\":false},\"curtain\":{\"on\":false,\"reason\":\"escape\"},\"passkey\":{\"id\":\"p\",\"host\":\"a.test\",\"rpId\":\"a.test\",\"clientData\":\"x\"},\"took\":[\"李雷\"],\"takenBy\":\"李雷\",\"site\":\"a.test\",\"address\":\"https://a.test/\",\"userTab\":true,\"openUrl\":true,\"childScreen\":\"c\",\"access\":{\"control\":true},\"viewers\":[\"韩梅梅\"],\"controlledBy\":[\"韩梅梅\"],\"latency\":{\"frame\":1,\"before\":2},\"loss\":1.5,\"video\":{\"capture\":\"scrcpy\"},\"scale\":2,\"resolution\":{\"width\":100,\"height\":100},\"cursor\":{\"x\":0.5,\"y\":0.5}}"
+
+/// Call `id`'s last state, without its id.
+fn sv_state_of(evs : Array[(String, Option[Bytes])], id : Int) -> String {
+  let s = sv_last_state(sx_of(evs, id))
+  match s.index_of("\"value\":") {
+    i if i >= 0 => s.slice(i, s.length())
+    _ => s
+  }
+}
+
+/// The device of call 200 gone and listed again; its state then, and that of a view opened now.
+fn sv_back_and_new(rt : effect::Runtime, core : ClientCore, d : SxDuplex) -> (String, String) {
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let _ = sx_said(core)
+  sv_screens(core, sv_phone("Pixel Tablet"))
+  let _ = rt.run_ready()
+  let back = sv_state_of(sx_said(core), 200)
+  sv_watch(core, 201, "android:emulator-5554", "")
+  let _ = rt.run_ready()
+  (back, sv_state_of(sx_said(core), 201))
+}
+
+test "screen away 17: the device back is viewed as a view opened now is, nothing said of the one before" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  d.give(sv_frame(SCREEN_STATE, SV_ALL_SAID))
+  let _ = rt.run_ready()
+  let (back, new) = sv_back_and_new(rt, core, d)
+  sx_must(back == new, "as new: " + back + "\n vs " + new)
+}
+
+test "screen away 18: made to only look, on the device before, is not so on the one back; a person's own 只看 is" {
+  for chosen in [false, true] {
+    let (rt, _, sx, core) = sv_android("Pixel 9")
+    let mut d = sv_shown(rt, sx)
+    if chosen {
+      let _ = sv_call(core, 1, "screen.control", "{\"view\":\"v200\",\"control\":false}")
+      let _ = rt.run_ready()
+      d = sv_shown(rt, sx)
+    } else {
+      d.give(sv_frame(SCREEN_STATE, "{\"control\":false,\"takenBy\":\"李雷\"}"))
+      let _ = rt.run_ready()
+    }
+    let _ = sx_said(core)
+    sv_screens(core, "[]")
+    sv_says_gone(rt, d)
+    sv_screens(core, sv_phone("Pixel 9"))
+    let _ = rt.run_ready()
+    let asked = sx.opens[sx.opens.length() - 1].more
+    sx_must(asked.contains("\"control\":false") == chosen, "asked " + chosen.to_string() + ": " + asked)
+    let s = sv_last_state(sx_of(sx_said(core), 200))
+    sx_must(!s.contains("\"watchOnly\"") && !s.contains("\"taken"), "counts anew: " + s)
+  }
+}
+
+test "screen away 19: taken by an agent on the device before, the one back is driven once nobody else drives it" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  d.give(sv_frame(SCREEN_STATE, "{\"control\":false,\"takenBy\":\"agent: a\",\"controlledBy\":[\"agent: a\"]}"))
+  let _ = rt.run_ready()
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_phone("Pixel 9"))
+  let _ = rt.run_ready()
+  let asked = sx.opens[sx.opens.length() - 1].more
+  sx_must(asked.contains("\"control\":true"), "drives: " + asked)
+}
+
+let SV_IOS_ID : String = "simulator:00000000-0000-0000-0000-000000000001"
+
+fn sv_ios_item(title : String) -> String {
+  "[{\"id\":\"" + SV_IOS_ID + "\",\"title\":\"" + title + "\",\"kind\":\"simulator\",\"peek\":true}]"
+}
+
+fn sv_ios(title : String) -> (effect::Runtime, FileStation, SxStation, ClientCore) {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, sv_ios_item(title))
+  sv_watch(core, 200, SV_IOS_ID, "")
+  let _ = rt.run_ready()
+  (rt, st, sx, core)
+}
+
+test "screen away ios 1: an iOS simulator no longer listed enters away with simulator copy, unanswered and no polling" {
+  let (rt, st, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && s.contains("\"message\":\"请在 station 上启动模拟器。启动后会自动打开此屏幕。\""), "ios away: " + s)
+  sx_must(!sv_answered(evs, 200) && d.closed, "kept open, its stream let go of")
+  let asked = st.seen.length()
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 1 && st.seen.length() == asked, "nothing asked after: " + sx.opens.length().to_string())
+}
+
+test "screen away ios 2: the iOS simulator listed again is opened once" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "opened as it came back: " + sx.opens.length().to_string())
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "once: " + sx.opens.length().to_string())
+  let _ = sx_said(core)
+  let _ = sv_shown(rt, sx)
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"live\"") && !s.contains("\"message\":"), "live: " + s)
+}
+
+test "screen away ios 3: old station returning gone or 404 while simulator is still listed retries bounded times then fails" {
+  for refusal in [false, true] {
+    let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+    if refusal {
+      let _ = sv_up_refused(rt, sx)
+    } else {
+      sv_says_gone(rt, sv_up(rt, sx))
+    }
+    let s = sv_last_state(sx_of(sx_said(core), 200))
+    sx_must(s.contains("\"phase\":\"reconnecting\""), "reconnecting: " + s)
+    rt.advance(499)
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == 1, "waits")
+    rt.advance(1)
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == 2, "opened again")
+    for i in 1..<REOPEN_MS.length() {
+      if refusal {
+        let _ = sv_up_refused(rt, sx)
+      } else {
+        sv_says_gone(rt, sv_up(rt, sx))
+      }
+      rt.advance(REOPEN_MS[i])
+      let _ = rt.run_ready()
+    }
+    let _ = sx_said(core)
+    if refusal {
+      let _ = sv_up_refused(rt, sx)
+    } else {
+      sv_says_gone(rt, sv_up(rt, sx))
+    }
+    let evs = sx_said(core)
+    let last = sv_last_state(sx_of(evs, 200))
+    sx_must(last.contains("\"phase\":\"failed\"") && sv_answered(evs, 200), "failed: " + last)
+    rt.advance(3600000)
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == REOPEN_MS.length() + 1, "no more: " + sx.opens.length().to_string())
+  }
+}
+
+test "screen away ios 4: a preview of an iOS simulator gone ends instead of away" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  sv_watch(core, 200, SV_IOS_ID, ",\"peek\":true")
+  let _ = rt.run_ready()
+  let d = sv_shown(rt, sx)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"gone\"") && sv_answered(evs, 200), "over: " + s)
+}
+
+test "screen away ios 5: simulator shutdown and boot while offline settle correctly on reconnect" {
+  // Shutdown while offline -> away on reconnect, then boot -> reopens
+  let (rt, st, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  sv_shown(rt, sx).end()
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_reconnect(rt, st, core, "[]")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && !sv_answered(evs, 200), "away on reconnect: " + s)
+  let before = st.seen.length()
+  core.station_stream_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  sx_must(sv_listed(rt, st, before, sv_ios_item("Demo iPhone · iOS 27.0")) == 1, "list reread on reconnect")
+  sx_must(sx.opens.length() == 2, "reopened after boot while offline: " + sx.opens.length().to_string())
+}
+
+test "screen away ios 6: simulator coming back resets old state and passive watchOnly while keeping chosen watch-only" {
+  for chosen in [false, true] {
+    let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+    let mut d = sv_shown(rt, sx)
+    if chosen {
+      let _ = sv_call(core, 1, "screen.control", "{\"view\":\"v200\",\"control\":false}")
+      let _ = rt.run_ready()
+      d = sv_shown(rt, sx)
+    } else {
+      d.give(sv_frame(SCREEN_STATE, SV_ALL_SAID))
+      let _ = rt.run_ready()
+    }
+    let _ = sx_said(core)
+    sv_screens(core, "[]")
+    sv_says_gone(rt, d)
+    sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+    let _ = rt.run_ready()
+    let asked = sx.opens[sx.opens.length() - 1].more
+    sx_must(asked.contains("\"control\":false") == chosen, "asked " + chosen.to_string() + ": " + asked)
+    let s = sv_last_state(sx_of(sx_said(core), 200))
+    for key in ["turn", "pointerLock", "displays", "displayId", "taken", "takenBy", "took", "tookFrom", "watchOnly", "cursor", "width", "height", "message"] {
+      sx_must(!s.contains("\"" + key + "\":"), "cleared " + key + ": " + s)
+    }
+  }
+}
+
+test "screen away ios 7: cancelled or auth moved while away never reopens" {
+  for moved in [false, true] {
+    let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+    let d = sv_shown(rt, sx)
+    sv_screens(core, "[]")
+    let _ = sx_said(core)
+    sv_says_gone(rt, d)
+    sx_must(sv_last_state(sx_of(sx_said(core), 200)).contains("\"phase\":\"away\""), "away")
+    if moved {
+      let _ = core.auth.bump_workspace(OPS_WS)
+    } else {
+      let _ = core.handle_wire("{\"id\":200,\"cancel\":true}")
+    }
+    let _ = rt.run_ready()
+    let answer = sx_of(sx_said(core), 200)
+    sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == 1, "not opened: " + sx.opens.length().to_string())
+    if moved {
+      sx_must(answer.length() == 1 && answer[0].0.contains("auth_stale"), "auth_stale")
+    }
+  }
+}
+
+test "screen away 20: gone said first, the list then dropping the device and listing another: nothing of the one before" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  d.give(sv_frame(SCREEN_STATE, SV_ALL_SAID))
+  let _ = rt.run_ready()
+  sv_says_gone(rt, d)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_screens(core, sv_phone("Pixel Tablet"))
+  let _ = rt.run_ready()
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"title\":\"Pixel Tablet\"") && !s.contains("\"turn\"") && !s.contains("\"width\""), "the new one's: " + s)
+}
+
+fn sv_up_status(rt : effect::Runtime, sx : SxStation, status : Int, message : String) -> Unit {
+  let _ = sx.answer_open(status, "{\"error\":\"" + message + "\"}")
+  let _ = rt.run_ready()
+}
+
+test "screen away ios 503 a: simulator returning from away retries 503 and opens live" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "reopened after away")
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "simulator still starting")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"reconnecting\"") && !sv_answered(evs, 200), "retries 503: " + s)
+  rt.advance(REOPEN_MS[0] - 1)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "waits backoff")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 3, "retried once")
+  let _ = sv_shown(rt, sx)
+  let live = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(live.contains("\"phase\":\"live\"") && !live.contains("\"message\":"), "live after retry: " + live)
+}
+
+test "screen away ios 503 b: simulator returning from away exhausts 503 retries and fails with station reason" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  for i in 0..<REOPEN_MS.length() {
+    sv_up_status(rt, sx, 503, "simulator boot timeout")
+    rt.advance(REOPEN_MS[i])
+    let _ = rt.run_ready()
+  }
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "simulator boot timeout")
+  let evs = sx_said(core)
+  let last = sv_last_state(sx_of(evs, 200))
+  sx_must(last.contains("\"phase\":\"failed\"") && last.contains("simulator boot timeout") && sv_answered(evs, 200), "failed with reason: " + last)
+  let opens_done = sx.opens.length()
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == opens_done, "no more retries after failed: " + opens_done.to_string())
+}
+
+test "screen away ios 503 c: normal first open getting 503 is still denied" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "helper unavailable")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"denied\"") && s.contains("helper unavailable") && sv_answered(evs, 200), "first open 503 stays denied: " + s)
+}
+
+test "screen away ios 503 d: simulator returning from away getting 403 is immediately denied" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 403, "forbidden")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"denied\"") && s.contains("forbidden") && sv_answered(evs, 200), "403 after away stays denied: " + s)
+}
+
+test "screen away ios 503 e: list emptying during 503 retry returns to away and stops retrying" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sv_up_status(rt, sx, 503, "still starting")
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  let _ = rt.run_ready()
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && !sv_answered(evs, 200), "back to away: " + s)
+  let opens_before = sx.opens.length()
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == opens_before, "stopped retrying after away: " + sx.opens.length().to_string())
+  // Returning again retries 503 cleanly (from_away cleared on away, set again on screen_back)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == opens_before + 1, "reopened again")
+  sv_up_status(rt, sx, 503, "still starting")
+  sx_must(sv_last_state(sx_of(sx_said(core), 200)).contains("\"phase\":\"reconnecting\""), "retries again on new return")
+}
+
+test "screen away ios 503 f: android returning from away also retries 503 and opens live" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_phone("Pixel 9"))
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "device still booting")
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"reconnecting\""), "android retries 503: " + s)
+  rt.advance(REOPEN_MS[0])
+  let _ = rt.run_ready()
+  let _ = sv_shown(rt, sx)
+  let live = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(live.contains("\"phase\":\"live\""), "android live after 503 retry: " + live)
 }

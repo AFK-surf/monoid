@@ -10,19 +10,13 @@ pub struct InvalidJsonFile {
   pub handoff_error : Bool
 }
 
-let json_file_program : Array[String] = [""]
-
 pub fn invalid_json_file(
   path : String,
   lang : Lang = station_lang(),
   product : Product = stillfail_product(),
   program : String = "stillfail",
 ) -> InvalidJsonFile {
-  let prog = if program != "" && program != "stillfail" && program != product.id {
-    program
-  } else if json_file_program[0] != "" {
-    json_file_program[0]
-  } else if program != "" {
+  let prog = if program != "" {
     program
   } else if product.id != "" {
     product.id

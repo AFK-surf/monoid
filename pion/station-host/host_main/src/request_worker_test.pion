@@ -1,0 +1,130 @@
+import "host_runtime"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+test "request worker: a burst before the worker starts needs one scan" {
+  let rw = RequestWorker::new()
+  let mut calls = 0
+  for _ in 0..<10 { debug_assert(rw.kick(), "accepted without a receiver") }
+  debug_assert(rw.run_next(fn(_ : RequestPending) -> Unit { calls += 1 }), "one wake")
+  debug_assert(calls == 1 && rw.take() is None && rw.wake.try_recv().is_err(), "no pending scan or extra wake")
+  rw.stop()
+}
+
+test "request worker: what the launcher asks is kept with a scan already waiting, and its answer said once" {
+  let rw = RequestWorker::new()
+  let _ = rw.kick()
+  rw.hup()
+  rw.look_idle()
+  let _ = rw.kick()
+  let mut hups = 0
+  let mut looks = 0
+  debug_assert(!rw.take_idle(), "nothing said before the store was asked")
+  debug_assert(rw.run_next(fn(asked : RequestPending) -> Unit {
+    if asked.hup { hups += 1 }
+    if asked.idle { looks += 1; rw.idle.store(1) }
+  }), "one wake")
+  debug_assert(hups == 1 && looks == 1 && rw.take() is None, "both in the one scan")
+  debug_assert(rw.take_idle() && !rw.take_idle(), "said once")
+  rw.stop()
+}
+
+test "request worker: stop drops pending work and ends the loop" {
+  let rw = RequestWorker::new()
+  let mut calls = 0
+  debug_assert(rw.kick(), "pending")
+  rw.stop()
+  debug_assert(!rw.kick(), "stopped")
+  while rw.run_next(fn(_ : RequestPending) -> Unit { calls += 1 }) { () }
+  debug_assert(calls == 0, "no scan after stop")
+}
+
+test "request worker: heartbeats continue while the first scan is blocked" (w : World) {
+  let rw = RequestWorker::new()
+  let started : host_runtime::BoundedChan[Int] = host_runtime::BoundedChan::new(1)
+  let release : host_runtime::BoundedChan[Int] = host_runtime::BoundedChan::new(1)
+  let mut clock = 0L
+  let mut beats = 0
+  let mut kicks = 0
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = rw.run_next(fn(_ : RequestPending) -> Unit {
+        let _ = started.send(1)
+        let _ = release.recv()
+      })
+    })
+    let result = supervise_loop_with(AtomicInt::new(-1), CpuProfileCoordinator::new(), SuperviseLoopOps::{
+      add_watch: fn(_fd : Int) -> Bool { false },
+      remove_watch: fn(_fd : Int) -> Unit { () },
+      close_watch: fn(_fd : Int) -> Unit { () },
+      clear_watch: fn(_fd : Int) -> Int { 0 },
+      now_us: fn() -> Int64 { clock },
+      wait_events: fn(_ms : Int) -> Result[Array[host_runtime::Ready[Control]], String] {
+        // Keep the scan blocked across both heartbeats. Advance only the supervisor's clock.
+        if clock == 0L { let _ = started.recv() }
+        if beats == 2 { return Ok([host_runtime::Ready::Cancelled]) }
+        clock += 250000L
+        Ok([host_runtime::Ready::Timeout])
+      },
+      on_heartbeat: fn(_seq : Int) -> Result[Bool, String] { beats += 1; Ok(true) },
+      on_channel_ready: fn() -> Result[Bool, String] { Ok(true) },
+      poll_carried: fn(_us : Int64) -> Int64 { 0L },
+      answer_requests: fn() -> Unit { if rw.kick() { kicks += 1 } },
+      log_err: fn(_msg : String) -> Unit { () },
+      log_slow_sql: fn(_win : sql_db::SqlQueryWindow) -> Unit { () },
+    })
+    release.close()
+    debug_assert(result.is_ok() && beats == 2 && kicks == 3, "startup and both heartbeats returned")
+  })
+  debug_assert(rw.take() is Some(_) && rw.take() is None, "one follow-up scan")
+  rw.stop()
+}
+
+test "request worker: an idle directory needs no claims" (w : World) {
+  station_sys::set_world(w)
+  let dir = cp_test_dir("idle")
+  let coord = CpuProfileCoordinator::new()
+  let now = fn() -> Int64 { 1L }
+  debug_assert(!heap_request_at(dir, 42, now, 0L, fn() -> (Int64, Int) { (0L, 0) }), "no heap request")
+  debug_assert(!cpu_profile_request_at(coord, dir, 42, now), "no profile request")
+  answer_requests(w, dir, cpu_profile=coord)
+  debug_assert(coord.claim_seq.load() == 0, "no claim attempted")
+  debug_assert(station_sys::rmdir(dir), "directory stayed empty")
+}
+
+test "request worker: one wake answers both requests in private files, an ask of the updates left to them" (w : World) {
+  station_sys::set_world(w)
+  let dir = cp_test_dir("worker")
+  let coord = CpuProfileCoordinator::new()
+  let rw = RequestWorker::new()
+  run_test_put(dir, "heap.request", getpid().to_string())
+  run_test_put(dir, "cpu-profile.request", "{}")
+  run_test_put(dir, "channel-ask", "beta")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_request_worker(w, rw, dir, cpu_profile=coord) })
+    debug_assert(rw.kick(), "scan requested")
+    // With one slot, the second send waits until the worker returns to recv after the scan.
+    let _ = rw.wake.send(0)
+    let _ = rw.wake.send(0)
+    rw.stop()
+  })
+  debug_assert(coord.claim_seq.load() == 1, "worker used the supplied coordinator")
+  let snaps = hp_snapshots(dir)
+  debug_assert(snaps.length() == 1 && snaps[0].ends_with(".pion-heap.json"), "one heap snapshot")
+  let heap = hp_read_json(dir + "/heap.answer")
+  debug_assert(station_common::json_str_field(heap, "path") == Some(dir + "/" + snaps[0]), "snapshot path")
+  let cpu = cp_read_json(dir + "/cpu-profile.answer")
+  debug_assert(station_common::json_str_field(cpu, "error") == Some(CPU_PROFILE_NODE_ONLY_ERR), "Pion profile reply")
+  debug_assert(fs_read(w, dir + "/channel-ask") == Ok("beta") && !run_test_has(dir, "channel-answer"), "the channel ask neither taken nor answered")
+  let _ = station_sys::unlink(dir + "/channel-ask")
+  for name in ["heap.answer", snaps[0], "cpu-profile.answer"] {
+    let path = dir + "/" + name
+    if station_sys::os_name() != "win32" {
+      let parts = station_sys::lstat_raw(path).unwrap_or("").split("|")
+      debug_assert(parts.length() >= 7 && parts[6] == "384", "0600 " + name)
+    }
+    let _ = station_sys::unlink(path)
+  }
+  debug_assert(station_sys::rmdir(dir), "all requests consumed")
+}

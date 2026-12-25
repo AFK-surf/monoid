@@ -2,7 +2,8 @@
 // At the next launch the app reads their mask and latest details for Cloud Trace.
 // reports.json stores the device's reporting preference beside the core data.
 // Past structured exceptions, abort() (std::terminate's end), a pure virtual call, a C runtime's invalid parameter and
-// a stack overflow are recorded too (`sf_win_install_monitoring`), with no heap allocated as the process ends.
+// a stack overflow are recorded too (`sf_win_install_monitoring`), with no heap allocated as the process ends. A Pion
+// panic's words (`stillfail_panic.h`), given to the hook Pion's runtime calls before it aborts, go with the abort's.
 //
 // Pure C with Windows system libraries only.
 // Define SF_REPORTS_PURE to compile only the pure JSON/UUID/timestamp/UTF-8 logic for unit tests
@@ -12,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "stillfail_panic.h"
 
 #if !defined(SF_REPORTS_PURE) && defined(_WIN32)
 // `boot_ready` (`packages/stillfail`'s `run_app`, once the core answered `accounts` with no fatal) marks the app
@@ -197,8 +200,9 @@ static const char *sf_rjson_read_str(const char *p, char *out, size_t cap) {
   return end;
 }
 
-static void sf_win_parse_reports_json(const char *text, int *reporting) {
+static void sf_win_parse_reports_json(const char *text, int *reporting, int *comma_look) {
   if (reporting) *reporting = 1;
+  if (comma_look) *comma_look = 1;
   if (!text) return;
   const char *p = sf_rjson_ws(text);
   if (*p != '{') return;
@@ -217,6 +221,14 @@ static void sf_win_parse_reports_json(const char *text, int *reporting) {
       } else if (strncmp(p, "false", 5) == 0 && (p[5] == '\0' || p[5] == ',' || p[5] == '}' || sf_is_ws(p[5]))) {
         if (reporting) *reporting = 0;
       }
+    } else if (strcmp(key, "commaLook") == 0) {
+      // (Comma's look as the prefs last said it, kept so the next run's first frame is made in it: on by default,
+      // off only where false is kept)
+      if (strncmp(p, "true", 4) == 0 && (p[4] == '\0' || p[4] == ',' || p[4] == '}' || sf_is_ws(p[4]))) {
+        if (comma_look) *comma_look = 1;
+      } else if (strncmp(p, "false", 5) == 0 && (p[5] == '\0' || p[5] == ',' || p[5] == '}' || sf_is_ws(p[5]))) {
+        if (comma_look) *comma_look = 0;
+      }
     }
     p = sf_rjson_skip_val(p);
     if (!p) return;
@@ -226,7 +238,9 @@ static void sf_win_parse_reports_json(const char *text, int *reporting) {
   }
 }
 
-static const char *sf_win_format_reports_json(int reporting) {
+static const char *sf_win_format_reports_json(int reporting, int comma_look) {
+  // (Comma's look on by default: only its off is kept)
+  if (!comma_look) return reporting ? "{\"reporting\":true,\"commaLook\":false}" : "{\"reporting\":false,\"commaLook\":false}";
   return reporting ? "{\"reporting\":true}" : "{\"reporting\":false}";
 }
 
@@ -255,7 +269,32 @@ typedef struct {
   uint64_t hang_ms;
   size_t frame_count;
   sf_win_frame frames[SF_WIN_MAX_FRAMES];
+  char panic[256];  // a Pion panic's value (`stillfail_panic.h`), "" for none
+  char app_version[32];
+  char app_build[16];
 } sf_win_crash_rec;
+
+// ── a Pion panic, said by the runtime's hook as it is about to abort (`pion_set_panic_hook`) ──
+
+// Its value, kept for the abort's record (`sf_win_record_fatal_now`): static, as the heap may be what failed. The
+// runtime calls the hook once, on the thread that panicked, which then aborts there.
+static char sf_last_panic[256];
+static volatile long sf_last_panic_len = 0;
+
+// The hook Pion's runtime calls (`PionPanicHook`): the panic's words made safe to leave the device, kept.
+static void sf_win_pion_panic_hook(const char *msg, const char *file, int32_t line) {
+  size_t n = sf_panic_format(msg, file, line, sf_last_panic, sizeof sf_last_panic);
+  sf_last_panic_len = (long)n;
+}
+
+// The kept panic's value into `out` (`cap` bytes, NUL-ended), its length (0: none), taken once.
+static size_t sf_win_take_last_panic(char *out, size_t cap) {
+  if (!out || cap == 0) return 0;
+  out[0] = '\0';
+  if (sf_last_panic_len <= 0) return 0;
+  sf_last_panic_len = 0;
+  return sf_panic_clean(sf_last_panic, out, cap);
+}
 
 typedef struct {
   int reported_this_stall;
@@ -374,6 +413,14 @@ static size_t sf_win_write_crash_json_buf(const sf_win_crash_rec *rec, char *buf
   sf_fbuf_put_json_str(&b, rec->uuid);
   sf_fbuf_put_str(&b, ",\"at\":");
   sf_fbuf_put_json_str(&b, rec->at);
+  if (rec->app_version[0]) {
+    sf_fbuf_put_str(&b, ",\"app_version\":");
+    sf_fbuf_put_json_str(&b, rec->app_version);
+  }
+  if (rec->app_build[0]) {
+    sf_fbuf_put_str(&b, ",\"app_build\":");
+    sf_fbuf_put_json_str(&b, rec->app_build);
+  }
   if (strcmp(rec->kind, "watchdog_hang") == 0) {
     sf_fbuf_put_str(&b, ",\"hang_ms\":");
     sf_fbuf_put_u64(&b, rec->hang_ms);
@@ -399,6 +446,10 @@ static size_t sf_win_write_crash_json_buf(const sf_win_crash_rec *rec, char *buf
     sf_fbuf_put_u64(&b, (uint64_t)rec->exc_code);
     sf_fbuf_put_str(&b, ",\"exception_name\":");
     sf_fbuf_put_json_str(&b, rec->exception_name);
+    if (rec->panic[0]) {
+      sf_fbuf_put_str(&b, ",\"panic\":");
+      sf_fbuf_put_json_str(&b, rec->panic);
+    }
     if (rec->fault_module[0]) {
       sf_fbuf_put_str(&b, ",\"fault_module\":");
       sf_fbuf_put_json_str(&b, rec->fault_module);
@@ -459,6 +510,12 @@ static int sf_win_parse_crash_json(const char *text, sf_win_crash_rec *out) {
       p = sf_rjson_read_str(p, out->exception_name, sizeof out->exception_name);
     } else if (strcmp(key, "fault_module") == 0 && *p == '"') {
       p = sf_rjson_read_str(p, out->fault_module, sizeof out->fault_module);
+    } else if (strcmp(key, "panic") == 0 && *p == '"') {
+      p = sf_rjson_read_str(p, out->panic, sizeof out->panic);
+    } else if (strcmp(key, "app_version") == 0 && *p == '"') {
+      p = sf_rjson_read_str(p, out->app_version, sizeof out->app_version);
+    } else if (strcmp(key, "app_build") == 0 && *p == '"') {
+      p = sf_rjson_read_str(p, out->app_build, sizeof out->app_build);
     } else if (strcmp(key, "exception_code") == 0) {
       uint64_t v = 0;
       p = sf_rjson_read_u64(p, &v);
@@ -607,11 +664,78 @@ static void sf_win_detail_frame(const sf_win_frame *f, char *out, size_t cap) {
   snprintf(out, cap, "%s+0x%llx", mod, (unsigned long long)f->offset);
 }
 
+// Formats VS_FIXEDFILEINFO (dwFileVersionMS, dwFileVersionLS) to match `pion/app/scripts/win.sh`
+// (`FILEVERSION 0,1,$n,0`) and `pion/app/windows/setup.c` (`HIWORD(dwFileVersionLS)`). Leaves both empty when
+// `ms == 0 && ls == 0` so unversioned local binaries never report `0.0.0(0)`.
+static void sf_win_format_fixed_file_version(uint32_t ms, uint32_t ls, char *ver, size_t ver_cap, char *bld,
+                                             size_t bld_cap) {
+  if (ver && ver_cap > 0) ver[0] = '\0';
+  if (bld && bld_cap > 0) bld[0] = '\0';
+  if (ms == 0 && ls == 0) return;
+  unsigned major = (unsigned)((ms >> 16) & 0xFFFFu);
+  unsigned minor = (unsigned)(ms & 0xFFFFu);
+  unsigned patch = (unsigned)((ls >> 16) & 0xFFFFu);
+  if (ver && ver_cap > 0) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof tmp, "%u.%u.%u", major, minor, patch);
+    if (n > 0) {
+      size_t len = (size_t)n < sizeof tmp ? (size_t)n : sizeof tmp - 1;
+      size_t copy = len < ver_cap - 1 ? len : ver_cap - 1;
+      memcpy(ver, tmp, copy);
+      ver[copy] = '\0';
+    }
+  }
+  if (bld && bld_cap > 0) {
+    char tmp[16];
+    int n = snprintf(tmp, sizeof tmp, "%u", patch);
+    if (n > 0) {
+      size_t len = (size_t)n < sizeof tmp ? (size_t)n : sizeof tmp - 1;
+      size_t copy = len < bld_cap - 1 ? len : bld_cap - 1;
+      memcpy(bld, tmp, copy);
+      bld[copy] = '\0';
+    }
+  }
+}
+
+// A name of `[A-Za-z0-9._]` alone (any other byte becomes `_`), at most `most` bytes; returns length (0 for none).
+static size_t sf_win_detail_token(const char *src, char *out, size_t cap, size_t most) {
+  if (!out || cap == 0) return 0;
+  out[0] = '\0';
+  if (!src || !src[0]) return 0;
+  size_t lim = cap - 1 < most ? cap - 1 : most;
+  size_t o = 0;
+  for (const char *p = src; *p && o < lim; p++) {
+    unsigned char c = (unsigned char)*p;
+    int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
+    out[o++] = ok ? (char)c : '_';
+  }
+  out[o] = '\0';
+  return o;
+}
+
+// The app's version and build as one word (`app=0.1.17665(17665)`, `app=0.1.17665`, or `app=(17665)`), matching
+// `stillfail_reports_apple.m`'s `sf_detail_app`; returns length (0 for neither).
+static size_t sf_win_detail_app(const char *ver, const char *bld, char *out, size_t cap) {
+  if (!out || cap == 0) return 0;
+  out[0] = '\0';
+  char v[25], b[17];
+  size_t vl = sf_win_detail_token(ver, v, sizeof v, 24);
+  size_t bl = sf_win_detail_token(bld, b, sizeof b, 16);
+  if (!vl && !bl) return 0;
+  int n = bl ? snprintf(out, cap, "app=%s(%s)", v, b) : snprintf(out, cap, "app=%s", v);
+  if (n < 0) {
+    out[0] = '\0';
+    return 0;
+  }
+  return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
 // What Cloud Trace is told of a crash or a main-thread hang, in `out` (`cap` bytes, NUL-ended), its length (0: none
 // for this record): no path, user name or other personal data, only module base names and offsets, at most
 // SF_WIN_DETAIL_MAX bytes, frames left out whole where they do not fit.
-//   crash:          exc=ACCESS_VIOLATION(0xc0000005) at=stillfail.exe+0x12ab0 frames=stillfail.exe+0x12ab0,d3d11.dll+0x45f0
-//   watchdog_hang:  hang_ms=5200 frames=stillfail.exe+0x12ab0,user32.dll+0x1f00
+//   crash:          exc=ACCESS_VIOLATION(0xc0000005) app=0.1.17665(17665) at=stillfail.exe+0x12ab0 frames=stillfail.exe+0x12ab0,d3d11.dll+0x45f0
+//                   exc=SIGABRT(0xe05f0001) panic=sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3 app=0.1.17665(17665) frames=...
+//   watchdog_hang:  hang_ms=5200 app=0.1.17665(17665) frames=stillfail.exe+0x12ab0,user32.dll+0x1f00
 // A crash's frames begin at its faulting frame where the stack walked to it again (those above it are the
 // reporter's own and the system's dispatching it), at most SF_WIN_DETAIL_FRAMES of them.
 static size_t sf_win_format_trace_detail(const sf_win_crash_rec *rec, char *out, size_t cap) {
@@ -622,12 +746,24 @@ static size_t sf_win_format_trace_detail(const sf_win_crash_rec *rec, char *out,
   int is_wd = strcmp(rec->kind, "watchdog_hang") == 0;
   if (!is_crash && !is_wd) return 0;
   size_t lim = cap - 1 < SF_WIN_DETAIL_MAX ? cap - 1 : SF_WIN_DETAIL_MAX;
-  char head[160];
+  // (panic and app version stay in the head before `at=` and `frames=`, so frame truncation never drops them)
+  char head[224 + SF_PANIC_MAX + 8];
+  char app[64];
+  size_t app_len = sf_win_detail_app(rec->app_version, rec->app_build, app, sizeof app);
   size_t first = 0;
   if (is_crash) {
     char name[41];
     sf_win_short_exception_name(rec, name, sizeof name);
     int n = snprintf(head, sizeof head, "exc=%s(0x%08x)", name, (unsigned)rec->exc_code);
+    char panic[SF_PANIC_MAX + 1];
+    if (n > 0 && (size_t)n < sizeof head && sf_panic_clean(rec->panic, panic, sizeof panic) > 0) {
+      int m = snprintf(head + n, sizeof head - (size_t)n, " panic=%s", panic);
+      if (m > 0) n += m;
+    }
+    if (app_len > 0 && n > 0 && (size_t)n < sizeof head) {
+      int m = snprintf(head + n, sizeof head - (size_t)n, " %s", app);
+      if (m > 0) n += m;
+    }
     if (rec->fault_module[0] && n > 0 && (size_t)n < sizeof head) {
       char mod[49];
       sf_win_safe_module(rec->fault_module, mod, sizeof mod);
@@ -641,7 +777,10 @@ static size_t sf_win_format_trace_detail(const sf_win_crash_rec *rec, char *out,
       }
     }
   } else {
-    snprintf(head, sizeof head, "hang_ms=%llu", (unsigned long long)rec->hang_ms);
+    int n = snprintf(head, sizeof head, "hang_ms=%llu", (unsigned long long)rec->hang_ms);
+    if (app_len > 0 && n > 0 && (size_t)n < sizeof head) {
+      snprintf(head + n, sizeof head - (size_t)n, " %s", app);
+    }
   }
   size_t o = strlen(head);
   if (o > lim) o = lim;
@@ -1329,13 +1468,14 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <winver.h>
 #include <bcrypt.h>
 #include <shlobj.h>
 #include <signal.h>
 #include <knownfolders.h>
 
 // `invar/packages/host` (`native/win_life.h`; `native/win.h` declares them beside MoonBit-ABI calls): NAME as the
-// process's environment, else the program's own RCDATA "MBUI_ENV", has it (NULL: neither); the app's id ("": none)
+// process's environment, else the program's own RCDATA "INVAR_ENV", has it (NULL: neither); the app's id ("": none)
 // and its name.
 const wchar_t *mb_win_env(const wchar_t *name);
 const wchar_t *mb_win_app_id(void);
@@ -1344,9 +1484,22 @@ const wchar_t *mb_win_app_name(void);
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "user32.lib")
 
+// Pion's runtime's panic hook (`AFK-surf/pion` `runtime/pion_rt.h`), where the toolchain the app is built with has
+// it: else the linker takes one that does nothing (MSVC's link and lld-link: `/alternatename`; MinGW's: a weak
+// definition the runtime's overrides), so a build on an older `pion/app/TOOLCHAIN` links and keeps no panic.
+#if defined(__MINGW32__)
+__attribute__((weak)) void pion_set_panic_hook(sf_pion_panic_hook_fn hook) { (void)hook; }
+#else
+void pion_set_panic_hook(sf_pion_panic_hook_fn hook);
+void sf_win_pion_set_panic_hook_none(sf_pion_panic_hook_fn hook);
+void sf_win_pion_set_panic_hook_none(sf_pion_panic_hook_fn hook) { (void)hook; }
+#pragma comment(linker, "/alternatename:pion_set_panic_hook=sf_win_pion_set_panic_hook_none")
+#endif
+
 static SRWLOCK sf_state_lock = SRWLOCK_INIT;
 static int sf_state_loaded = 0;
 static volatile LONG sf_reporting_on = 1;
+static volatile LONG sf_comma_look_on = 1;
 
 static volatile LONG sf_monitor_installed = 0;
 static volatile LONG sf_in_crash = 0;
@@ -1355,6 +1508,8 @@ static DWORD sf_main_tid = 0;
 static WCHAR sf_crashes_dir[MAX_PATH];
 static LPTOP_LEVEL_EXCEPTION_FILTER sf_prev_exception_filter = NULL;
 static sf_win_crash_rec sf_crash_rec_static;
+static char sf_app_version[32];
+static char sf_app_build[16];
 // the latest pending crash's and main-thread hang's details for Cloud Trace (`crash_pending` finds them, `host_detail`
 // takes each once), and when they were, under sf_detail_lock
 static SRWLOCK sf_detail_lock = SRWLOCK_INIT;
@@ -1365,10 +1520,10 @@ static char sf_detail_hang_at[25];
 static char sf_crash_json_static[8192];
 static char sf_wd_json_static[8192];
 
-// still.fail's desktop app's own data (its userData, %APPDATA%\<the app's name>) when built as that app (MBUI_OWN=1),
+// still.fail's desktop app's own data (its userData, %APPDATA%\<the app's name>) when built as that app (INVAR_OWN=1),
 // else NULL.
 static WCHAR *sf_win_desktop_app_data(void) {
-  const wchar_t *own = mb_win_env(L"MBUI_OWN"), *name = mb_win_app_name();
+  const wchar_t *own = mb_win_env(L"INVAR_OWN"), *name = mb_win_app_name();
   if (!own || wcscmp(own, L"1") != 0 || !name || !*name) return NULL;
   PWSTR roaming = NULL;
   if (SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &roaming) != S_OK) return NULL;
@@ -1379,7 +1534,7 @@ static WCHAR *sf_win_desktop_app_data(void) {
   return dir;
 }
 
-// App data directory beside `core/`: `sf_win_desktop_app_data()` when MBUI_OWN=1, else `%LOCALAPPDATA%\<app_id>`.
+// App data directory beside `core/`: `sf_win_desktop_app_data()` when INVAR_OWN=1, else `%LOCALAPPDATA%\<app_id>`.
 static WCHAR *sf_win_reports_dir(void) {
   WCHAR *d = sf_win_desktop_app_data();
   if (d) return d;
@@ -1398,6 +1553,7 @@ static void sf_win_state_load_locked(void) {
   if (sf_state_loaded) return;
   sf_state_loaded = 1;
   sf_reporting_on = 1;
+  sf_comma_look_on = 1;
   WCHAR *dir = sf_win_reports_dir();
   if (!dir) return;
   size_t pn = wcslen(dir) + 16;
@@ -1418,9 +1574,10 @@ static void sf_win_state_load_locked(void) {
       DWORD got = 0;
       if (ReadFile(f, buf, (DWORD)sz.QuadPart, &got, NULL)) {
         buf[got] = '\0';
-        int rep = 1;
-        sf_win_parse_reports_json(buf, &rep);
+        int rep = 1, comma = 1;
+        sf_win_parse_reports_json(buf, &rep, &comma);
         sf_reporting_on = rep ? 1 : 0;
+        sf_comma_look_on = comma ? 1 : 0;
       }
       free(buf);
     }
@@ -1432,7 +1589,7 @@ static void sf_win_state_save_locked(void) {
   WCHAR *dir = sf_win_reports_dir();
   if (!dir) return;
   SHCreateDirectoryExW(NULL, dir, NULL);
-  const char *json = sf_win_format_reports_json((int)sf_reporting_on);
+  const char *json = sf_win_format_reports_json((int)sf_reporting_on, (int)sf_comma_look_on);
   size_t pn = wcslen(dir) + 24;
   WCHAR *dst = (WCHAR *)malloc(pn * sizeof(WCHAR));
   WCHAR *tmp = (WCHAR *)malloc(pn * sizeof(WCHAR));
@@ -1585,6 +1742,52 @@ static int sf_win_persist_crash_buf(const sf_win_crash_rec *rec, char *json_buf,
   return 0;
 }
 
+typedef DWORD(WINAPI *sf_win_get_file_ver_size_fn)(LPCWSTR, LPDWORD);
+typedef BOOL(WINAPI *sf_win_get_file_ver_fn)(LPCWSTR, DWORD, DWORD, LPVOID);
+typedef BOOL(WINAPI *sf_win_ver_query_val_fn)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
+
+// Reads the running executable's fixed file version once on the main thread during startup so crash and watchdog
+// records keep the version that actually failed across updates. Loads version.dll dynamically from System32 so no
+// extra import library is needed in the link scripts.
+static void sf_win_load_app_version(void) {
+  WCHAR exe_path[1024];
+  DWORD len = GetModuleFileNameW(NULL, exe_path, (DWORD)(sizeof exe_path / sizeof exe_path[0]));
+  if (len == 0 || len >= (DWORD)(sizeof exe_path / sizeof exe_path[0])) return;
+  exe_path[len] = L'\0';
+  HMODULE ver_dll = LoadLibraryExW(L"version.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!ver_dll) return;
+  sf_win_get_file_ver_size_fn get_size =
+      (sf_win_get_file_ver_size_fn)(void *)GetProcAddress(ver_dll, "GetFileVersionInfoSizeW");
+  sf_win_get_file_ver_fn get_info =
+      (sf_win_get_file_ver_fn)(void *)GetProcAddress(ver_dll, "GetFileVersionInfoW");
+  sf_win_ver_query_val_fn query_val =
+      (sf_win_ver_query_val_fn)(void *)GetProcAddress(ver_dll, "VerQueryValueW");
+  if (get_size && get_info && query_val) {
+    DWORD ignored = 0;
+    DWORD size = get_size(exe_path, &ignored);
+    if (size > 0 && size <= 16u * 1024u * 1024u) {
+      void *info = malloc((size_t)size);
+      if (info) {
+        if (get_info(exe_path, 0, size, info)) {
+          LPVOID fixed_ptr = NULL;
+          UINT fixed_len = 0;
+          if (query_val(info, L"\\", &fixed_ptr, &fixed_len) && fixed_ptr &&
+              fixed_len >= sizeof(VS_FIXEDFILEINFO)) {
+            const VS_FIXEDFILEINFO *fixed = (const VS_FIXEDFILEINFO *)fixed_ptr;
+            if (fixed->dwSignature == 0xFEEF04BDu) {
+              sf_win_format_fixed_file_version((uint32_t)fixed->dwFileVersionMS, (uint32_t)fixed->dwFileVersionLS,
+                                               sf_app_version, sizeof sf_app_version, sf_app_build,
+                                               sizeof sf_app_build);
+            }
+          }
+        }
+        free(info);
+      }
+    }
+  }
+  FreeLibrary(ver_dll);
+}
+
 // A crash recorded as the process ends: `<sf_crashes_dir>\<uuid>.json` of `exc_name` (NULL: the code's name),
 // `exc_code`, the faulting address (NULL: none known) and this thread's stack, from static buffers alone (no heap: the
 // heap may be what failed). The first to come records; any after, in this or another thread, nothing.
@@ -1594,12 +1797,17 @@ static void sf_win_record_fatal_now(const char *exc_name, uint32_t exc_code, voi
   snprintf(sf_crash_rec_static.kind, sizeof sf_crash_rec_static.kind, "crash");
   sf_win_make_uuid(sf_crash_rec_static.uuid);
   sf_win_now_iso(sf_crash_rec_static.at);
+  memcpy(sf_crash_rec_static.app_version, sf_app_version, sizeof sf_crash_rec_static.app_version);
+  sf_crash_rec_static.app_version[sizeof sf_crash_rec_static.app_version - 1] = '\0';
+  memcpy(sf_crash_rec_static.app_build, sf_app_build, sizeof sf_crash_rec_static.app_build);
+  sf_crash_rec_static.app_build[sizeof sf_crash_rec_static.app_build - 1] = '\0';
   sf_crash_rec_static.exc_code = exc_code;
   if (exc_name && *exc_name) {
     snprintf(sf_crash_rec_static.exception_name, sizeof sf_crash_rec_static.exception_name, "%s", exc_name);
   } else {
     sf_win_format_exception_name(exc_code, sf_crash_rec_static.exception_name, sizeof sf_crash_rec_static.exception_name);
   }
+  (void)sf_win_take_last_panic(sf_crash_rec_static.panic, sizeof sf_crash_rec_static.panic);
   if (fault_addr) {
     sf_win_addr_to_mod(fault_addr, sf_crash_rec_static.fault_module, sizeof sf_crash_rec_static.fault_module,
                        &sf_crash_rec_static.fault_offset);
@@ -1700,6 +1908,10 @@ static DWORD WINAPI sf_win_watchdog_thread(LPVOID param) {
       snprintf(rec.kind, sizeof rec.kind, "watchdog_hang");
       sf_win_make_uuid(rec.uuid);
       sf_win_now_iso(rec.at);
+      memcpy(rec.app_version, sf_app_version, sizeof rec.app_version);
+      rec.app_version[sizeof rec.app_version - 1] = '\0';
+      memcpy(rec.app_build, sf_app_build, sizeof rec.app_build);
+      rec.app_build[sizeof rec.app_build - 1] = '\0';
       rec.hang_ms = hang_ms;
       // Fail-open: persist the frameless record first so even if stack capture later blocks on a loader lock or fails,
       // the next launch can still report the hang.
@@ -1728,6 +1940,7 @@ static void sf_win_install_monitoring(void) {
   // Preload dbghelp.dll on the main thread before starting the watchdog thread so a startup DllMain hang cannot
   // deadlock the watchdog on the loader lock.
   sf_win_wd_preload();
+  sf_win_load_app_version();
   // (and the system's random numbers a crash's record is named by, loaded now rather than inside a crash's handler)
   {
     uint8_t warm[16];
@@ -1740,6 +1953,8 @@ static void sf_win_install_monitoring(void) {
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   sf_prev_purecall = _set_purecall_handler(sf_win_purecall_handler);
   sf_prev_invalid_param = _set_invalid_parameter_handler(sf_win_invalid_param_handler);
+  // (a Pion panic's words, kept as it aborts: the abort's record above says them)
+  pion_set_panic_hook(sf_win_pion_panic_hook);
   // (room left on this thread's stack, once it overflows, for the filter to write its record)
   ULONG stack_guarantee = 32768;
   (void)SetThreadStackGuarantee(&stack_guarantee);
@@ -1787,6 +2002,27 @@ int64_t pion_sf_win_tell(
     ReleaseSRWLockExclusive(&sf_state_lock);
     if (n) sf_win_install_monitoring();
     return 0;
+  }
+  // Comma's look as the prefs last said it (n 1 on, 0 off), kept beside the reports' preference for the next run
+  if (strcmp(what, "set_comma_look") == 0) {
+    free(what);
+    AcquireSRWLockExclusive(&sf_state_lock);
+    sf_win_state_load_locked();
+    if (sf_comma_look_on != (n != 0 ? 1 : 0)) {
+      sf_comma_look_on = n != 0 ? 1 : 0;
+      sf_win_state_save_locked();
+    }
+    ReleaseSRWLockExclusive(&sf_state_lock);
+    return 1;
+  }
+  // Comma's look kept: 1 on or none kept (it is on by default), 0 off
+  if (strcmp(what, "comma_look") == 0) {
+    free(what);
+    AcquireSRWLockExclusive(&sf_state_lock);
+    sf_win_state_load_locked();
+    int on = sf_comma_look_on ? 1 : 0;
+    ReleaseSRWLockExclusive(&sf_state_lock);
+    return on;
   }
   if (strcmp(what, "bar_switch_ready") == 0) {
     free(what);

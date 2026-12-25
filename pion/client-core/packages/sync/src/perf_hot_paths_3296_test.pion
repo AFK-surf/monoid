@@ -172,6 +172,18 @@ test "F64: TurnQueue preserves FIFO order across 2000 items, compacts head point
   p3296_must(seen.length() == 8 && seen[0] == 2 && seen[7] == 9, "each iterates only live slice")
   q.clear()
   p3296_must(q.is_empty() && q.head == 0 && q.items.length() == 0, "clear resets head and items")
+
+  // A slot taken is emptied at once, before any compaction or drain
+  for i in 0..<5 {
+    q.push(i)
+  }
+  p3296_must(q.pop() == Some(0), "pop first of 5")
+  p3296_must(q.head == 1 && q.items.length() == 5, "no compaction or drain after one pop")
+  p3296_must(q.items[0].is_none(), "taken slot no longer holds its item")
+  for i in 1..<5 {
+    p3296_must(q.pop() == Some(i), "rest in order: " + i.to_string())
+  }
+  p3296_must(q.is_empty() && q.items.length() == 0, "drained")
 }
 
 test "F64: serial turn queues (pw_turn, vault_turn_k, vault_disk_turn_k) execute large bursts strictly in FIFO order" {

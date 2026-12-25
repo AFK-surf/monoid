@@ -191,6 +191,14 @@ fn idle_watch_k(last : Array[Int64], headed : Array[Bool], head_ms : Int, body_m
   })
 }
 
+/// The station answer the core's thread is told now, where `streams` says it (`StationStreams.note_answering`).
+fn noted_answering(streams : StationStreams, method_name : String, path : String) -> Unit {
+  match streams.note_answering {
+    Some(note) => note(method_name, path)
+    None => ()
+  }
+}
+
 /// `streams.read_k`, failed `IDLE_TIMEOUT` once silent past `read_idle_bounds` (the request let go of then, as its
 /// task is interrupted): a half-open connection never holds it for good; not `bounded`, as it is. Run it in the task
 /// that reads it.
@@ -215,8 +223,14 @@ pub fn read_within_k(
       return
     }
     (streams.read_k)(method_name, path, headers, body, on_head, fn(piece : Bytes) -> Unit {
-      if piece.length() > 0 { on_piece(piece) }
-    }, k)
+      if piece.length() > 0 {
+        noted_answering(streams, method_name, path)
+        on_piece(piece)
+      }
+    }, fn(ex : effect::Exit[Unit]) -> Unit {
+      noted_answering(streams, method_name, path)
+      k(ex)
+    })
     return
   }
   let (head_ms, body_ms) = read_idle_bounds(method_name, path, json)
@@ -255,7 +269,10 @@ pub fn read_within_k(
             ended[0] = true
             return
           }
-          if piece.length() > 0 { on_piece(piece) }
+          if piece.length() > 0 {
+            noted_answering(streams, method_name, path)
+            on_piece(piece)
+          }
         },
         done,
       )
@@ -269,6 +286,8 @@ pub fn read_within_k(
     },
     fn(ex : effect::Exit[Unit]) -> Unit {
       ended[0] = true
+      // (the reader goes on in this step, after the race's own tasks: the answer said here, where its work runs)
+      noted_answering(streams, method_name, path)
       // (past what it may hold, though its read ended first in the same turn: never its cut-off part as the whole)
       if cap.over {
         k(effect::Exit::Failed(effect::EffectError::Custom(TOO_LONG)))
@@ -308,6 +327,16 @@ fn read_json_reply_k(
     },
     json=true, may=may, cap=cap,
   )
+}
+
+/// `tr`'s whole answer within `JSON_IDLE_MS`, else `IDLE_TIMEOUT`: counted from when it is handed to `tr` (a dial, a way
+/// asked as well and the body are all in it, as `tr` says nothing before its answer is whole). Past it the request is
+/// interrupted, so its stream is reset on the way it was on, and what it says after is dropped. Routed as `tr` alone.
+fn StationTransport::request_within_k(
+  self : StationTransport, method_name : String, path : String, headers : Array[(String, String)], body : Bytes,
+  k : (effect::Exit[HttpReply]) -> Unit,
+) -> Unit {
+  read_json_reply_k(streams_over(self), method_name, path, headers, body, k, fn() -> Bool { true })
 }
 
 /// `read_json_reply_k` in a task of its own on `rt` (named `label`), so it can be cut short (`RequestHandle::cancel`:

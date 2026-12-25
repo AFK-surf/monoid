@@ -511,6 +511,7 @@ pub struct Account {
   ///| The models it runs none of (`disabledModels`): what an account with no `models` list says where it takes any
   ///| model but these.
   disabled_models : Array[String]
+  ultrafast_models : Array[String]
   billing : String
   priority : Double
   host : String
@@ -531,6 +532,7 @@ pub struct Account {
   quota_exhausted : Bool
   quota_unavailable : Bool
   global_active : Double
+  has_global_active : Bool
   max_concurrent : Double
   host_reachable : Bool
   host_last_seen_ms : Double
@@ -554,6 +556,7 @@ pub fn account_of(v : form::Json) -> Account {
     runtime: jstr(v, "runtime", ""),
     models: jstrs(v, "models"),
     disabled_models: jstrs(v, "disabledModels"),
+    ultrafast_models: jstrs(v, "ultrafastModels"),
     billing: billing,
     priority: if priority >= 0.0 { priority } else { -1.0 },
     host: jstr(v, "hostStationId", ""),
@@ -569,6 +572,10 @@ pub fn account_of(v : form::Json) -> Account {
     quota_exhausted: jbool(h, "quotaExhausted", false),
     quota_unavailable: jbool(h, "quotaUnavailable", false),
     global_active: jnum(h, "globalActiveSessions", 0.0),
+    has_global_active: match jget(h, "globalActiveSessions") {
+      Some(form::Json::Num(n)) => is_finite(n)
+      _ => false
+    },
     max_concurrent: jnum(h, "maxConcurrentSessions", 0.0),
     host_reachable: jbool(h, "hostReachable", true),
     host_last_seen_ms: jnum(h, "hostLastSeenMs", -1.0),
@@ -650,6 +657,9 @@ pub fn billing_rank(billing : String) -> Double {
 // ── Request ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 pub struct Request {
+  event : String
+  session : form::Json
+  excluded_targets : Array[String]
   raw : form::Json
   kind : String
   key : String
@@ -661,6 +671,7 @@ pub struct Request {
   requester : String
   runtime : String
   model : String
+  speed : String
   explicit_station : String
   placed_tier : String
   tolerations : Array[Toleration]
@@ -687,6 +698,12 @@ pub fn request_of(v : form::Json) -> Request {
   let cpus = jnum(require, "cpus", 1.0)
   let k = jnum(v, "topK", 0.0)
   Request::{
+    event: jstr(v, "event", ""),
+    session: match jfield(v, "session") {
+      form::Json::Obj(e) => form::Json::Obj(e)
+      _ => form::Json::Null
+    },
+    excluded_targets: jstrs(v, "excludedTargets"),
     raw: v,
     kind: jstr(v, "kind", "chat_placement"),
     key: jstr(v, "key", ""),
@@ -698,6 +715,7 @@ pub fn request_of(v : form::Json) -> Request {
     requester: jstr(v, "requester", ""),
     runtime: jstr(v, "runtime", ""),
     model: jstr(v, "model", ""),
+    speed: jstr(v, "speed", ""),
     explicit_station: jstr(v, "explicitStation", ""),
     placed_tier: jstr(v, "placedTier", ""),
     tolerations: tolerations_of(jfield(v, "tolerations")),
@@ -761,6 +779,8 @@ pub struct Scorer {
 }
 
 pub struct Rule {
+  scheduler : String
+  plugins : Option[Array[String]]
   id : String
   matcher : form::Json
   tolerations : Array[Toleration]
@@ -790,6 +810,7 @@ pub struct Resilience {
   circuit_open_after_failures : Double
   circuit_half_open_after_ms : Double
   circuit_close_after_successes : Double
+  max_calls_per_hour : Option[Int]
 }
 
 ///| `penalize` marks every candidate of an over-share requester with the same cost: it orders requests against each
@@ -811,6 +832,8 @@ pub struct AccountPolicy {
 }
 
 pub struct Policy {
+  default_scheduler : String
+  on_scheduler_fault : String
   mode : String
   pools : Array[Pool]
   rules : Array[Rule]
@@ -861,6 +884,11 @@ pub fn rule_of(v : form::Json) -> Rule {
     i = i + 1
   }
   Rule::{
+    scheduler: jstr(v, "scheduler", ""),
+    plugins: match jget(v, "plugins") {
+      Some(form::Json::Arr(_)) => Some(jstrs(v, "plugins"))
+      _ => None
+    },
     id: jstr(v, "id", ""),
     matcher: jfield(v, "match"),
     tolerations: tolerations_of(jfield(v, "tolerations")),
@@ -916,6 +944,8 @@ pub fn policy_of(v : form::Json) -> Policy {
     i = i + 1
   }
   Policy::{
+    default_scheduler: jstr(v, "defaultScheduler", ""),
+    on_scheduler_fault: jstr(v, "onSchedulerFault", "fallback"),
     mode: jstr(v, "mode", "enforce"),
     pools: pools,
     rules: rules,
@@ -927,6 +957,10 @@ pub fn policy_of(v : form::Json) -> Policy {
       circuit_open_after_failures: jnum(r, "circuitOpenAfterFailures", 3.0),
       circuit_half_open_after_ms: jnum(r, "circuitHalfOpenAfterMs", 60000.0),
       circuit_close_after_successes: jnum(r, "circuitCloseAfterSuccesses", 2.0),
+      max_calls_per_hour: match jget(r, "maxCallsPerHour") {
+        Some(form::Json::Num(n)) if is_finite(n) && n >= 1.0 && n <= 2147483647.0 && n.to_int().to_double() == n => Some(n.to_int())
+        _ => None
+      },
     },
     fair_share: FairShare::{
       max_share: jnum(f, "perRequesterMaxShare", 1.0),
@@ -976,6 +1010,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         runtime: a.runtime,
         models: a.models,
         disabled_models: a.disabled_models,
+        ultrafast_models: a.ultrafast_models,
         billing: billing,
         priority: priority,
         host: a.host,
@@ -991,6 +1026,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         quota_exhausted: a.quota_exhausted,
         quota_unavailable: a.quota_unavailable,
         global_active: a.global_active,
+        has_global_active: a.has_global_active,
         max_concurrent: a.max_concurrent,
         host_reachable: a.host_reachable,
         host_last_seen_ms: a.host_last_seen_ms,
@@ -1054,4 +1090,13 @@ pub fn taints_json(ts : Array[Taint]) -> form::Json {
     i = i + 1
   }
   form::Json::Arr(out)
+}
+
+fn has_choice(xs : ImmArray[String], s : String) -> Bool {
+  for x in xs {
+    if x == s {
+      return true
+    }
+  }
+  false
 }

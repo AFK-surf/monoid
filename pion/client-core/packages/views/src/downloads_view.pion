@@ -11,7 +11,9 @@
 //   on it — cancelling one reader NEVER interrupts a surviving reader.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
+import "json"
 
 pub fn download_part_bytes() -> Int64 { (4 * 1024 * 1024).to_int64() }
 
@@ -480,6 +482,7 @@ pub fn download_title_of(name : String) -> String {
 /// (`kind`: a chat's file by its session `key` and its name there `file`; a drive's file, or a folder zipped, by its
 /// `root` and `path`), how far it has come, how it stands, and where it was opened (`opened`, KeptFrom).
 pub struct DownloadRow {
+  pub purpose : String
   pub id : String
   pub station : String
   /// `chat`, `drive` or `zip`.
@@ -499,7 +502,7 @@ pub struct DownloadRow {
   pub started_at : Int64
   /// How fast it came when it was last told (bytes a second; 0 not known yet).
   pub rate : Int64
-  pub opened : Option[base_codec::Json]
+  pub opened : Option[core_bus::TypedKeptFrom]
 }
 
 /// `format.ts bytes`: the unit that suits, one decimal below 10.
@@ -532,7 +535,7 @@ pub fn download_percent(size : Int64, loaded : Int64, state : String) -> Int {
 
 /// A download as the list shows it (`downloads.ts` `shown`): `active` while it is not failed; how big it is in every
 /// state but zipping, and how fast it comes while it does (`rate`, once known).
-pub fn download_shown(d : DownloadRow, lang : String = "zh") -> base_codec::Json {
+pub fn download_shown(d : DownloadRow, lang : String = "zh") -> core_bus::TypedDownload {
   let zipping = d.state == "going" && d.kind == "zip" && d.zipping
   let rate = if d.state == "going" && !zipping && d.rate > 0L { d.rate } else { 0L }
   let percent = download_percent(d.size, d.loaded, d.state)
@@ -552,64 +555,46 @@ pub fn download_shown(d : DownloadRow, lang : String = "zh") -> base_codec::Json
   } else {
     i18n::tr(lang, "core-logic.download.failed", [("error", match d.error { Some(e) => e; None => "" })])
   }
-  let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(d.id)), ("station", base_codec::json_str(d.station))]
-  if d.kind == "chat" {
-    // (what the person called it as it went up, where its message said, else its name without what the station put)
-    let original = match d.opened {
-      Some(o) =>
-      match base_codec::json_get(o, "file") {
-        Some(f) =>
-        match base_codec::json_get(f, "name") {
-          Some(base_codec::Json::Str(n)) => n
-          _ => ""
-        }
-        None => ""
-      }
-      None => ""
-    }
-    fields.push(("key", base_codec::json_str(d.key)))
-    fields.push(("name", base_codec::json_str(d.file)))
-    fields.push(("title", base_codec::json_str(if original.length() > 0 { original } else { download_title_of(d.name) })))
-  } else {
-    fields.push(("root", base_codec::json_str(d.root)))
-    fields.push(("path", base_codec::json_str(d.path)))
-    fields.push(("name", base_codec::json_str(d.name)))
-    fields.push(("title", base_codec::json_str(d.name)))
-    if d.kind == "zip" {
-      fields.push(("zip", base_codec::json_bool(true)))
-    }
+  let chat = d.kind == "chat"
+  let name = if chat { d.file } else { d.name }
+  core_bus::TypedDownload::{
+    id: d.id,
+    station: d.station,
+    purpose: if d.purpose.length() > 0 && d.purpose != "save" { Some(d.purpose) } else { None },
+    key: if chat { Some(d.key) } else { None },
+    root: if chat { None } else { Some(d.root) },
+    path: if chat { None } else { Some(d.path) },
+    zip: d.kind == "zip",
+    name,
+    title: if chat { kept_title_of(d.opened, d.name) } else { name },
+    size: d.size,
+    loaded: d.loaded,
+    progress: if d.size > 0L {
+      d.loaded.to_double() / d.size.to_double()
+    } else if d.state == "going" || d.state == "waiting" {
+      0.0
+    } else {
+      1.0
+    },
+    state: d.state,
+    active: d.state != "failed",
+    rate: if rate > 0L { Some(rate) } else { None },
+    status_text,
+    error: d.error,
+    started_at: d.started_at,
+    from: d.opened,
   }
-  let progress = if d.size > 0L {
-    d.loaded.to_double() / d.size.to_double()
-  } else if d.state == "going" || d.state == "waiting" {
-    0.0
-  } else {
-    1.0
-  }
-  fields.push(("size", base_codec::json_int64(d.size)))
-  fields.push(("loaded", base_codec::json_int64(d.loaded)))
-  fields.push(("progress", base_codec::json_num(progress)))
-  fields.push(("state", base_codec::json_str(d.state)))
-  fields.push(("active", base_codec::json_bool(d.state != "failed")))
-  if rate > 0L {
-    fields.push(("rate", base_codec::json_int64(rate)))
-  }
-  fields.push(("statusText", base_codec::json_str(status_text)))
-  match d.error {
-    Some(e) => fields.push(("error", base_codec::json_str(e)))
-    None => ()
-  }
-  fields.push(("startedAt", base_codec::json_int64(d.started_at)))
-  match d.opened {
-    Some(o) => fields.push(("from", o))
-    None => ()
-  }
-  base_codec::json_obj(fields)
+}
+
+/// What the person called a chat's file as it went up, where its message said, else its `name` without what the
+/// station put.
+fn kept_title_of(from : Option[core_bus::TypedKeptFrom], name : String) -> String {
+  if from is Some(o) && o.file is Some(f) && f.name.length() > 0 { f.name } else { download_title_of(name) }
 }
 
 /// The `downloads` topic (`downloads.ts` `view`): this device's downloads, newest first (in the order they were asked
 /// where two began at once), and what is being brought after everything else (`keeping`, as fill.ts shows it).
-pub fn project_downloads(rows : Array[DownloadRow], keeping : Array[base_codec::Json], lang : String = "zh") -> base_codec::Json {
+pub fn project_downloads(rows : Array[DownloadRow], keeping : Array[core_bus::TypedKeeping], lang : String = "zh") -> core_bus::TypedDownloadsView {
   let sorted : Array[DownloadRow] = []
   for i in 0..<rows.length() {
     sorted.push(rows[i])
@@ -623,90 +608,24 @@ pub fn project_downloads(rows : Array[DownloadRow], keeping : Array[base_codec::
     }
     sorted[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
-  for i in 0..<sorted.length() {
-    out.push(download_shown(sorted[i], lang=lang))
+  let out : Array[core_bus::TypedDownload] = []
+  for d in sorted {
+    out.push(download_shown(d, lang=lang))
   }
-  base_codec::json_obj([("downloads", base_codec::json_arr(out)), ("keeping", base_codec::json_arr(keeping))])
+  core_bus::TypedDownloadsView::{ downloads: core_bus::Rows::of(out), keeping: core_bus::Rows::of(keeping) }
 }
 
-/// Where a file was opened, as what opened it said it, in the shape `KeptFrom` takes (`conform("KeptFrom", …)`): its
-/// fields of that shape alone; None where one of them is of another kind (then it is left out, as the TypeScript core
-/// leaves out what does not conform).
-pub fn conform_kept_from(raw : base_codec::Json) -> Option[base_codec::Json] {
-  match raw {
-    base_codec::Json::Obj(_) => ()
-    _ => return None
-  }
-  let out : Array[(String, base_codec::Json)] = []
-  match base_codec::json_get(raw, "thread") {
-    Some(base_codec::Json::Null) | None => ()
-    Some(base_codec::Json::Num(n, r)) => if n == n.floor() { out.push(("thread", base_codec::Json::Num(n, r))) } else { return None }
-    Some(_) => return None
-  }
-  match base_codec::json_get(raw, "session") {
-    Some(base_codec::Json::Null) | None => ()
-    Some(base_codec::Json::Str(s)) => out.push(("session", base_codec::json_str(s)))
-    Some(_) => return None
-  }
-  match base_codec::json_get(raw, "file") {
-    Some(base_codec::Json::Null) | None => ()
-    Some(f) =>
-    match conform_attachment_dv(f) {
-      Some(a) => out.push(("file", a))
-      None => return None
-    }
-  }
-  let names = ["root", "path"]
-  for i in 0..<names.length() {
-    match base_codec::json_get(raw, names[i]) {
-      Some(base_codec::Json::Null) | None => ()
-      Some(base_codec::Json::Str(s)) => out.push((names[i], base_codec::json_str(s)))
-      Some(_) => return None
-    }
-  }
-  Some(base_codec::json_obj(out))
+/// Where a file was opened, as what opened it said it (`KeptFrom`); None where it is not of that shape: then it is left
+/// out.
+pub fn conform_kept_from(raw : base_codec::Json) -> Option[core_bus::TypedKeptFrom] {
+  kept_from_read(base_codec::json_stringify(raw))
 }
 
-/// A message's file in the shape `Attachment` takes (`client/core-ts/src/shapes/chat.ts`).
-fn conform_attachment_dv(raw : base_codec::Json) -> Option[base_codec::Json] {
-  match raw {
-    base_codec::Json::Obj(_) => ()
-    _ => return None
+/// `conform_kept_from` of its JSON text, also as `json::to_string` wrote it down.
+pub fn kept_from_read(text : String) -> Option[core_bus::TypedKeptFrom] {
+  let got : Result[core_bus::TypedKeptFrom, json::DecodeError] = json::from_str(text)
+  match got {
+    Ok(from) => Some(from)
+    Err(_) => None
   }
-  let out : Array[(String, base_codec::Json)] = []
-  let strs = ["name", "path"]
-  for i in 0..<strs.length() {
-    match base_codec::json_get(raw, strs[i]) {
-      Some(base_codec::Json::Str(s)) => out.push((strs[i], base_codec::json_str(s)))
-      _ => return None
-    }
-  }
-  match base_codec::json_get(raw, "size") {
-    Some(base_codec::Json::Num(n, r)) => if n == n.floor() { out.push(("size", base_codec::Json::Num(n, r))) } else { return None }
-    _ => return None
-  }
-  let ints = ["width", "height", "duration", "frames"]
-  let texts = ["thumbhash", "owner", "upload", "sub"]
-  let flags = ["unsigned", "join", "oldStation", "held"]
-  let order = ["width", "height", "thumbhash", "duration", "frames", "owner", "upload", "sub", "unsigned", "join", "oldStation", "held"]
-  for i in 0..<order.length() {
-    let k = order[i]
-    match base_codec::json_get(raw, k) {
-      Some(base_codec::Json::Null) | None => ()
-      Some(v) => {
-        let ok = match v {
-          base_codec::Json::Num(n, _) => str_in_dv(ints, k) && n == n.floor()
-          base_codec::Json::Str(_) => str_in_dv(texts, k)
-          base_codec::Json::Bool(_) => str_in_dv(flags, k)
-          _ => false
-        }
-        if !ok {
-          return None
-        }
-        out.push((k, v))
-      }
-    }
-  }
-  Some(base_codec::json_obj(out))
 }

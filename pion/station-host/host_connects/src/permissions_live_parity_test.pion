@@ -1,7 +1,6 @@
 // Parity tests for `station/test/permissions.test.ts:148-225, 367-385, 479-497`:
 // - PermissionWatch overview before first look -> ordered grants -> read-only viewer request=false
-//   -> repeated reads reuse snapshot -> 30s stale refresh -> `{ event: "grants" }` invalidates
-//   grants_fresh immediately and updates both overview and shared Desktop screen view.
+//   -> repeated reads reuse snapshot -> 30s stale refresh -> `{ event: "grants" }` updates both overview and shared Desktop screen view.
 // - DesktopHelper::ensure_with launch failure 30s backoff (SHOWN_MS), immediate force=true retry
 //   on request_grant / refresh_grants(force=true), installed bundle never re-compared/overwritten
 //   after initial install, and clean recovery once Helper launches.
@@ -37,7 +36,8 @@ fn perm_status_doc(cap : Bool, ctl : Bool, up : Array[String]) -> base_codec::Js
   ])
 }
 
-test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} invalidation, and shared Desktop look" {
+test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} invalidation, and shared Desktop look" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/perm-watch-parity-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -58,9 +58,9 @@ test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} in
     helper_files: Some(hf),
     views,
     wake,
-    snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "" }),
+    snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "", carried: false }),
   }
-  let dirty : Channel[Bool] = Channel::new(16)
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   let mut cap = true
   let mut ctl = true
   let mut status_calls = 0
@@ -117,20 +117,15 @@ test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} in
   let g_rev = match base_codec::json_get(ov_revoked, "grants") { Some(Arr(xs)) => xs; _ => [] }
   debug_assert(station_common::json_str_field(g_rev[1], "state") == Some("unknown"), "control state unknown")
 
-  // 4) `{ event: "grants" }` push invalidates grants_fresh IMMEDIATELY while refresh is pending,
-  //    then refresh restores freshness and updates both overview & shared Desktop screen look.
-  debug_assert(helper.grants_fresh(30000L), "fresh before grants event")
   ctl = true
   let ev_grants = match base_codec::json_parse("{\"event\":\"grants\"}") { Ok(v) => v; Err(e) => panic(e) }
   let (w2, r2, f2) = match watch.handle_watch_note(ev_grants, true, fn() -> Option[Bool] { None }) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(w2 && r2 && f2, "grants event schedules forced refresh")
-  debug_assert(!helper.grants_fresh(30000L), "grants event invalidated freshness immediately before refresh")
   debug_assert(watch.refresh_with(dirty, now_us, "stillfail-station", f2, fetch_status, no_lan), "grants event refresh changed")
-  debug_assert(helper.grants_fresh(30000L), "freshness restored after refresh")
   let ov_restored = match watch.overview_with(now_us, true) { Some(v) => v; None => panic("expected restored overview") }
   debug_assert(base_codec::json_get(ov_restored, "screen") is Some(Bool(true)), "screen restored to true")
 
-  // 5) Shared Desktop screen look: desktop reads cached display size (3024) with 0 extra status calls;
+  // 4) Shared Desktop screen look: desktop reads cached display size (3024) with 0 extra status calls;
   //    capture=false + `{ event: "grants" }` updates BOTH desktop_screen_granted and page overview together.
   let calls_before_desktop = status_calls
   let (desktop_st, _) = helper.refresh_grants_with(false, fetch_status)
@@ -149,7 +144,8 @@ test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} in
   helper_rm_tree(base)
 }
 
-test "parity(permissions): failing Helper launch backoff, force retry on ask, and installed bundle stability" {
+test "parity(permissions): failing Helper launch backoff, force retry on ask, and installed bundle stability" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/perm-launch-parity-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -163,12 +159,13 @@ test "parity(permissions): failing Helper launch backoff, force retry on ask, an
   let mut looks = 0
   let fetch_status = fn(force : Bool) -> Result[base_codec::Json, String] {
     looks = looks + 1
-    helper.ensure_with(
+    helper.ensure_with_attempt(
       force,
-      fn() -> Bool { !failing },
+      fn() -> Bool { false },
+      fn() -> HelperHello { if failing { HelloDown } else { HelloUp(100L) } },
       fn() -> Result[HelperInstallResult, String] { install_helper_bundle_fs(app, data + "/helper") },
-      fn() -> Unit { () },
-      fn(_bundle : String) -> Result[Unit, String] {
+      fn(_old_pid : Int64) -> Bool { true },
+      fn(_bundle : String, _attempt : Array[Int64]) -> Result[Unit, String] {
         launches = launches + 1
         if failing { Err("LSOpenURLsWithRole() failed with error -610") } else { Ok(()) }
       },
@@ -181,7 +178,7 @@ test "parity(permissions): failing Helper launch backoff, force retry on ask, an
   debug_assert(st0.is_none() && looks == 1 && launches == 1, "first failed look attempted once")
 
   // Release code changes meanwhile; installed copy must NOT be re-compared or overwritten.
-  debug_assert(write_atomic_bytes(app + "/Contents/MacOS/stillfail-helper", "code 2".to_bytes()), "mutate release code")
+  fake_helper_program(app, "code 2")
 
   // 2) Repeated reads + 29,999ms stay inside 30s SHOWN_MS backoff (0 extra launches).
   for _ in 0..<5 {
@@ -220,7 +217,7 @@ test "parity(permissions): failing Helper launch backoff, force retry on ask, an
     Ok(b) => b.to_string()
     Err(_) => panic("read installed helper binary")
   }
-  debug_assert(installed_code == "code", "installed bundle was not re-compared or overwritten: " + installed_code)
+  debug_assert(installed_code.contains("# code\n"), "installed bundle was not re-compared or overwritten: " + installed_code)
 
   // 6) Helper recovers: forced refresh succeeds immediately and screen becomes true.
   failing = false

@@ -32,19 +32,22 @@ fn personal_retired_roots_of(sub : String, chains : Array[Array[form::Json]], pc
     return retired
   }
   let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+  let keys : Map[String, String] = Map::new()
+  let holds : Map[String, Bool] = Map::new()
   for i in 0..<chains.length() {
     let ch = chains[i]
     if ch.length() == 0 {
       continue
     }
     let r = personal_root_of(ch)
-    if !maybe.contains(r) || personal_check(ch, sub, pc).is_none() {
+    if !maybe.contains(r) {
       continue
     }
-    match by_root.get(r) {
-      None => by_root.set(r, ch)
-      Some(cur) => by_root.set(r, personal_merge_same_root(sub, r, cur, ch, pc))
+    let key = personal_chain_key(ch)
+    if !personal_holds_once(holds, key, ch, sub, pc) {
+      continue
     }
+    personal_merge_into(by_root, keys, sub, r, ch, key, pc)
   }
   let ks = by_root.keys()
   for i in 0..<ks.length() {
@@ -70,11 +73,12 @@ fn ClientCore::personal_heard_of(
   let rd = self.lock_writes.personal.read
   let retired_roots = personal_retired_roots_of(sub, chains, self.verified_person_crypto())
   let roots : Array[String] = []
+  let pin = self.personal_pin_kept()
   for i in 0..<chains.length() {
     if chains[i].length() == 0 || self.personal_is_left(chains[i]) {
       continue
     }
-    let r = personal_root_of(chains[i])
+    let r = personal_root_by(chains[i], pin)
     if retired_roots.contains(r) {
       continue
     }
@@ -123,8 +127,9 @@ fn ClientCore::personal_heard_of(
 fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::Json]]) -> Array[Array[form::Json]] {
   let sub = self.membership.effective_sub()
   let rd = self.lock_writes.personal.read
-  let pinned = self.personal_pinned()
-  let root = if pinned.length() == 0 { "" } else { personal_root_of(pinned) }
+  // (a chain begun with the pinned genesis takes its root, made once a pin)
+  let pin = self.personal_pin_kept()
+  let root = self.personal_pinned_root(pin)
   let words = self.personal_words()
   let told : Array[(String, Array[Array[form::Json]])] = []
   // (each station's own latest word, of those on the lists now: one taken off, or of a workspace left, says nothing;
@@ -149,19 +154,17 @@ fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::
       if ch.length() == 0 || self.personal_is_left(ch) {
         continue
       }
-      let g = personal_root_of(ch)
+      let g = personal_root_by(ch, pin)
       if g.length() == 0 || g == root || rd.rejected.contains(g) || rd.not_mine.contains(g) {
         continue
       }
       if !roots.contains(g) {
         roots.push(g)
       }
-      let of : Array[Array[form::Json]] = match by_root.get(g) {
-        Some(x) => x.copy()
-        None => []
+      match by_root.get(g) {
+        Some(of) => of.push(ch)
+        None => by_root.set(g, [ch])
       }
-      of.push(ch)
-      by_root.set(g, of)
     }
     kept.push(roots)
   }

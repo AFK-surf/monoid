@@ -1,0 +1,334 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+
+///|
+fn stuck_press(t : ui::Tester, label : String) -> Unit {
+  match t.find(label) {
+    Some((x, y)) => {
+      t.tap(x, y)
+      t.run_for(ui::move_most_ms)
+    }
+    Option::None => panic("not on the stuck card: " + label)
+  }
+}
+
+///|
+fn stuck_faults(t : ui::Tester, at : String) -> Unit {
+  let faults = t.first_line_faults().join("; ") + t.line_start_faults().join("; ") + t.squeeze_faults().join("; ") + t.fixed_outgrown().join("; ") + t.words_over_now().join("; ")
+  if faults != "" { panic(at + ": " + faults) }
+}
+
+///|
+fn stuck_called(calls : Array[Made], name : String) -> Array[Made] {
+  collections::arr_filter(calls, fn(c) { c.name == name })
+}
+
+///|
+test "a chat stuck on its quota is one card: 继续, 停止, and 在其他 station 继续 asks which in a dialog, the card as it was" {
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "chat-stuck", wide=true)
+  t.run_for(ui::move_most_ms)
+  let titles = collections::arr_filter(t.words(), fn(w) { w.0.contains("额度已用完") })
+  if titles.length() != 1 { panic("why it is stuck is said once, not \{titles.length()} times") }
+  for label in ["继续", "停止", "在其他 station 继续"] {
+    if !(t.query(.Button, label=label) is Some(_)) { panic("missing: " + label) }
+  }
+  for later in ["切换并继续", "以后账号用不了时，自动切换到其他 station"] {
+    if t.find(later) is Some(_) { panic("shown before it is asked: " + later) }
+  }
+  // when its quota is there again, and where there is some now: the provider's own words fold
+  for now in ["额度将在 2 小时 14 分钟后恢复", "「Maple」还有 84% 额度，可以切过去继续", "详情"] {
+    if !(t.find(now) is Some(_)) { panic("not said: " + now) }
+  }
+  stuck_faults(t, "ways on")
+  // which station, asked over the card, and let go of
+  stuck_press(t, "在其他 station 继续")
+  let read = collections::arr_map(stuck_called(calls, "profile.quota"), fn(c) { settings::text(Some(c.params), "station") + " " + settings::text(Some(c.params), "id") })
+  if !(read == ["ws1/st2 p-maple", "ws1/st3 p-cedar"]) { panic("the quotas not read again as it opens: " + read.join(", ")) }
+  for now in ["切换并继续", "取消", "Cedar", "剩余 84%", "剩余 31%", "以后账号用不了时，自动切换到其他 station"] {
+    if !(t.find(now) is Some(_)) { panic("not asked: " + now) }
+  }
+  if collections::arr_filter(t.words(), fn(w) { w.0.contains("额度已用完") }).length() != 1 { panic("the card changed under the dialog") }
+  stuck_faults(t, "choosing")
+  stuck_press(t, "取消")
+  if !(t.query(.Button, label="停止") is Some(_)) || t.find("切换并继续") is Some(_) { panic("取消 does not shut the dialog") }
+  if stuck_called(calls, "session.handoff").length() != 0 { panic("switched before it was confirmed") }
+  // switched, as asked
+  stuck_press(t, "在其他 station 继续")
+  stuck_press(t, "切换并继续")
+  let asked = stuck_called(calls, "session.handoff")
+  if asked.length() != 1 { panic("session.handoff not asked once") }
+  let p = Some(asked[0].params)
+  if !(settings::text(p, "key") == "s-c1" && settings::text(p, "to") == "st2" && settings::flag(p, "unlockAuto") && settings::flag(p, "resumeUnanswered")) { panic("session.handoff asked otherwise") }
+}
+
+///|
+test "a stuck chat's card: moved once without letting it move by itself; 停止 stops waiting and lets the offer go" {
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "chat-stuck", wide=true)
+  t.run_for(ui::move_most_ms)
+  stuck_press(t, "在其他 station 继续")
+  stuck_press(t, "Cedar")
+  stuck_press(t, "以后账号用不了时，自动切换到其他 station")
+  stuck_press(t, "切换并继续")
+  let asked = stuck_called(calls, "session.handoff")
+  if asked.length() != 1 { panic("session.handoff not asked once") }
+  if settings::flag(Some(asked[0].params), "unlockAuto") { panic("unticked, it may still move by itself") }
+  if settings::text(Some(asked[0].params), "to") != "st3" { panic("switched to another station than the one picked") }
+  let stops : Array[Made] = []
+  let s = decide_core(stops, "chat-stuck", wide=true)
+  s.run_for(ui::move_most_ms)
+  stuck_press(s, "停止")
+  if stuck_called(stops, "session.cancelRetry").length() != 1 { panic("停止 does not stop the wait") }
+  if stuck_called(stops, "chat.dismissSwitchStation").length() != 1 { panic("停止 leaves the switch offered") }
+}
+
+///|
+test "a stuck chat's card fits 390, 320, 1.3x and English, its ways on and its dialog" {
+  for lang in ["zh", "en"] {
+    for size in [("phone", 390.0, 844.0, 2, ""), ("small", 320.0, 568.0, 2, "")] {
+      for scale in [1.0, 1.3] {
+        let t = screen_in("chat-stuck", size, lang, font_scale=scale, loc="src/sfapp/switch_station_wbtest_test.pion:112@stillfail")
+        let at = lang + " " + size.0 + " \{scale}"
+        let ways = t.audit().join("; ")
+        if ways != "" { panic(at + " ways on: " + ways) }
+        stuck_faults(t, at + " ways on")
+        stuck_press(t, if lang == "zh" { "在其他 station 继续" } else { "Use another station" })
+        let choice = t.audit().join("; ")
+        if choice != "" { panic(at + " choosing: " + choice) }
+        stuck_faults(t, at + " choosing")
+      }
+    }
+  }
+}
+
+///|
+/// Where the words of `t` starting with `says` begin across the page.
+fn stuck_words_x(t : ui::Tester, says : String) -> Double {
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with(says) }) {
+    Some(w) => w.1
+    Option::None => panic("not shown: " + says)
+  }
+}
+
+///|
+test "a stuck chat's card that is a row of its own at the chat's foot stands where its notice's card does" {
+  for wide in [true, false] {
+    let xs = collections::arr_map(["chat-stuck", "chat-switch-station"], fn(mode) {
+      let t = decide_core([], mode, wide=wide)
+      t.run_for(ui::move_most_ms)
+      stuck_words_x(t, "额度已用完")
+    })
+    if (xs[0] - xs[1]).abs() > 0.5 { panic("wide \{wide}: the notice's at \{xs[0]}, its own row's at \{xs[1]}") }
+  }
+}
+
+///|
+fn batch_panel_tester(calls : Array[Made], w : Double, h : Double, platform : Int) -> ui::Tester {
+  let core_ref : signals::Ref[Option[settings::Core]] = signals::ref_new(Option::None)
+  let t = wide_tester(calls, mode="station-chats-batch", w=w, h=h, platform=platform, before=fn(src) {
+    core_ref.v = Some(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }))
+  })
+  sfbase::open_setting("station:ws1/st1")
+  sfdesk::bring_page()
+  match core_ref.v {
+    Some(core) => sfpages::open_station_chats_batch_panel(core, "ws1/st1")
+    Option::None => panic("missing core in batch_panel_tester")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "station-chats-batch panel multi-select, batch switch, batch unlock across desktop and narrow" {
+  let calls : Array[Made] = []
+  let t = batch_panel_tester(calls, 1280.0, 800.0, 0)
+  if !(t.find("批量切换与解锁对话") is Some(_)) { panic("batch panel title missing: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  if !(t.find("整理发布清单") is Some(_)) { panic("chat row missing in batch panel") }
+  if !(t.find("全选") is Some(_)) { panic("select all chip missing") }
+  if !(t.find("仅选未解锁") is Some(_)) { panic("select locked chip missing") }
+  if !(t.find("仅选卡住对话") is Some(_)) { panic("select stuck chip missing") }
+  if !(t.find("清空") is Some(_)) { panic("clear chip missing") }
+  // Select stuck (2 chats) -> batch switch
+  match t.find("仅选卡住对话") {
+    Some((x, y)) => {
+      t.tap(x, y)
+      t.run_for(ui::move_most_ms)
+      if !(t.find("批量切换并解锁 (2)") is Some(_)) { panic("expected count 2 after select stuck") }
+      match t.find("批量切换并解锁 (2)") {
+        Some((bx, by)) => {
+          t.tap(bx, by)
+          t.run_for(ui::move_most_ms)
+          if !collections::arr_iter(calls).any(fn(c) {
+            c.name == "session.handoffBatch"
+            && settings::items(Some(c.params), "keys").length() == 2
+            && settings::flag(Some(c.params), "unlockAuto")
+          }) { panic("batch switch did not call session.handoffBatch for 2 stuck chats") }
+        }
+        _ => panic("batch switch button missing")
+      }
+    }
+    _ => panic("select stuck button missing")
+  }
+  // Select locked (3 non-running locked chats) -> batch unlock
+  match t.find("仅选未解锁") {
+    Some((x, y)) => {
+      t.tap(x, y)
+      t.run_for(ui::move_most_ms)
+      if !(t.find("批量解锁自动交接 (3)") is Some(_)) { panic("expected count 3 after select locked") }
+      match t.find("批量解锁自动交接 (3)") {
+        Some((bx, by)) => {
+          t.tap(bx, by)
+          t.run_for(ui::move_most_ms)
+          if !collections::arr_iter(calls).any(fn(c) {
+            c.name == "session.unlockAuto"
+            && settings::items(Some(c.params), "keys").length() == 3
+          }) { panic("batch unlock did not call session.unlockAuto for 3 locked chats") }
+        }
+        _ => panic("batch unlock button missing")
+      }
+    }
+    _ => panic("select locked button missing")
+  }
+  // Narrow 390x844 and 320x568 audits
+  let calls_n : Array[Made] = []
+  let tn = batch_panel_tester(calls_n, 390.0, 844.0, 2)
+  let an = tn.audit().join("; ")
+  if an != "" { panic("390x844 station-chats-batch audit: " + an) }
+  let calls_s : Array[Made] = []
+  let ts = batch_panel_tester(calls_s, 320.0, 568.0, 2)
+  let as_ = ts.audit().join("; ")
+  if as_ != "" { panic("320x568 station-chats-batch audit: " + as_) }
+}
+
+///|
+test "switch dialog shows handoffStage words while running and fits 390, 320, 1.3x, and English" {
+  for lang in ["zh", "en"] {
+    for size in [("phone", 390.0, 844.0, 2, ""), ("small", 320.0, 568.0, 2, "")] {
+      for scale in [1.0, 1.3] {
+        let t = screen_in("chat-stuck-switching", size, lang, font_scale=scale, loc="src/sfapp/switch_station_wbtest_test.pion:218@stillfail")
+        let at = lang + " " + size.0 + " \{scale}"
+        stuck_press(t, if lang == "zh" { "在其他 station 继续" } else { "Use another station" })
+        let expected = if lang == "zh" { "正在传输记录（1/2）…" } else { "Transferring chat (1/2)…" }
+        if t.find(expected) is Some(_) { panic(at + ": stage shown before clicking switch") }
+        stuck_press(t, if lang == "zh" { "切换并继续" } else { "Switch and continue" })
+        if !(t.find(expected) is Some(_)) { panic(at + ": missing stage text: " + expected + " in " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+        let faults = t.audit().join("; ")
+        if faults != "" { panic(at + " running: " + faults) }
+        stuck_faults(t, at + " running")
+      }
+    }
+  }
+}
+
+///|
+test "switch dialog falls back to preparing, updates stages live, prevents regression, stays steady, and toasts on 202 activating" {
+  let stage : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let held : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let base = fixture_app("chat-stuck")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let top = (base.topic_read)(name, params)
+      if name == "chat" {
+        match (top.value, stage.get()) {
+          (Some(codec::Json::Object(m)), Some(st)) => {
+            let o = m.copy()
+            o.set("handoffStage", st)
+            sfbase::Topic::{ ..top, value: Some(codec::Json::Object(o)) }
+          }
+          _ => top
+        }
+      } else {
+        top
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "session.handoff" {
+        held.v = Some(done)
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let word_y = fn(t : ui::Tester, s : String) -> Double {
+    match t.find(s) {
+      Some((_, y)) => y
+      Option::None => panic("missing word for y check: " + s)
+    }
+  }
+  open_fixture_over("chat-stuck", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/switch_station_wbtest_test.pion:260@stillfail")
+  t.run_for(ui::move_most_ms)
+  stuck_press(t, "在其他 station 继续")
+  let title_idle_y = word_y(t, "在其他 station 继续")
+  stuck_press(t, "切换并继续")
+  let title_run_y = word_y(t, "在其他 station 继续")
+  if (title_run_y - title_idle_y).abs() > 0.5 {
+    panic("dialog jumped on click: idle=\{title_idle_y} run=\{title_run_y}")
+  }
+  // No server handoffStage yet -> fallback to preparing.
+  if !(t.find("正在准备切换…") is Some(_)) { panic("missing preparing fallback") }
+  // Stage updates live across contacting / transferring (no total & with total).
+  let mk = fn(s : String, d : Int, tot : Int, nm : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("stage", codec::Json::String(s)),
+      ("done", codec::Json::Number(d.to_double(), Option::None)),
+      ("total", codec::Json::Number(tot.to_double(), Option::None)),
+      ("toName", codec::Json::String(nm)),
+    ]))
+  }
+  stage.set(Some(mk("contacting", 0, 0, "Maple")))
+  t.draw()
+  if !(t.find("正在联系「Maple」…") is Some(_)) { panic("missing contacting stage") }
+  stage.set(Some(mk("transferring", 0, 0, "Maple")))
+  t.draw()
+  if !(t.find("正在传输记录…") is Some(_)) { panic("missing transferring stage without total") }
+  stage.set(Some(mk("transferring", 1, 2, "Maple")))
+  t.draw()
+  if !(t.find("正在传输记录（1/2）…") is Some(_)) { panic("missing transferringProgress stage") }
+  // Clearing summary or receiving activating before 202/error does not regress to preparing.
+  stage.set(Option::None)
+  t.draw()
+  if !(t.find("正在传输记录（1/2）…") is Some(_)) { panic("stage regressed after summary cleared mid-flight") }
+  stage.set(Some(mk("activating", 2, 2, "Maple")))
+  t.draw()
+  if !(t.find("正在传输记录（1/2）…") is Some(_)) { panic("activating must not clobber last_stage in running dialog") }
+  // Error hides stage text, resets last_stage, shows error message with 0dp jump.
+  match held.v {
+    Some(done) => {
+      held.v = Option::None
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("target unreachable"))]))))
+    }
+    Option::None => panic("missing held session.handoff callback for error")
+  }
+  t.draw()
+  let title_err_y = word_y(t, "在其他 station 继续")
+  if (title_err_y - title_idle_y).abs() > 0.5 {
+    panic("dialog jumped on error: idle=\{title_idle_y} err=\{title_err_y}")
+  }
+  if t.find("正在传输记录（1/2）…") is Some(_) { panic("stage text must hide on error") }
+  if !(t.find("target unreachable") is Some(_)) { panic("error message missing after handoff failure") }
+  // Retry after clearing summary falls back to preparing (last_stage was reset on error).
+  stage.set(Option::None)
+  stuck_press(t, "切换并继续")
+  if !(t.find("正在准备切换…") is Some(_)) { panic("last_stage must reset on error/retry") }
+  match held.v {
+    Some(done) => {
+      held.v = Option::None
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True), ("activating", codec::Json::True)]))))
+    }
+    Option::None => panic("missing held session.handoff callback for 202")
+  }
+  t.run_for(ui::move_most_ms)
+  if t.find("切换并继续") is Some(_) { panic("dialog did not close on 202 activating") }
+  if !(t.find("正在切换到「Maple」…") is Some(_)) { panic("missing activating toast after 202: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+}

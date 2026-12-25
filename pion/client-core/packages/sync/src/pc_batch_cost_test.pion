@@ -19,7 +19,7 @@ fn pcb_overview(i : Int, last : Int) -> String {
   pcs_overview(profiles, 0)
 }
 
-test "pc batch: one settle after the host changes 25 shares across 20 stations" {
+test "pc batch: a settling after the host changes 25 shares across 20 stations" {
   let rt = effect::Runtime::new()
   let (core, s) = pcs_open(rt, 20)
   for i in 1..<21 {
@@ -31,28 +31,41 @@ test "pc batch: one settle after the host changes 25 shares across 20 stations" 
   pcs_write(core, 1, pcb_overview(1, 20))
   let _ = or_asked(s)
   let start = s.ran.length()
+  // (its 25 shares placed and their accounts counted `PC_REGROUP_KEYS` a turn)
   core.pc_settle(OPS_WS)
+  let mut turns = 1
+  while core.pc.regroup_left.contains(OPS_WS) && turns < 20 {
+    core.pc_settle(OPS_WS)
+    turns += 1
+  }
   let end = s.ran.length()
   let (calls, steps) = or_asked(s)
   let counts = [0, 0, 0, 0, 0, 0]
+  let mut sums_read = 0
   for i in start..<end {
     let q = s.ran[i]
     if q.contains("pc_account_member") && q.starts_with("SELECT ") {
-      if q.contains("SELECT p.sum") { counts[2] += 1 } else { counts[0] += 1 }
+      if q.starts_with("SELECT m.key, m.address") { counts[2] += 1 } else { counts[0] += 1 }
     }
+    if q.starts_with("SELECT p.address, p.pid, p.sum FROM json_each(?)") { sums_read += 1 }
     if q.contains("FROM pc_profile WHERE ws = ? AND share_id") { counts[1] += 1 }
     if q.starts_with("SELECT ") && q.contains("seed, key FROM pc_account ") { counts[3] += 1 }
     if q.starts_with("INSERT OR IGNORE INTO pc_share_allow") { counts[4] += 1 }
     if q.starts_with("SELECT ") && q.contains("pc_share_allow") { counts[5] += 1 }
   }
-  cw_say("pc-batch calls=" + calls.to_string() + " vm=" + steps.to_string() + " member=" + counts[0].to_string() +
+  cw_say("pc-batch turns=" + turns.to_string() + " calls=" + calls.to_string() + " vm=" + steps.to_string() + " member=" + counts[0].to_string() +
     " shares=" + counts[1].to_string() + " sums=" + counts[2].to_string() + " account=" + counts[3].to_string() +
     " allow=" + counts[4].to_string() + " allowed=" + counts[5].to_string())
   cw_say("pc-batch kept=" + crypto::sha256_hex(pcs_kept(core).to_bytes()))
-  pcs_must(counts[0] == 2 && counts[1] == 1 && counts[2] == 1 && counts[3] == 1, "two member slices and one read of each group")
-  pcs_must(counts[4] == 25 && counts[5] == 0, "write each allow list once without reading it back")
+  // (its shares placed `PC_REGROUP_KEYS` a turn, each placement one read of its members; each turn counting reads its
+  // accounts' members and rows once)
+  pcs_must(counts[1] == (25 + PC_REGROUP_KEYS - 1) / PC_REGROUP_KEYS && counts[0] <= counts[1] + 1, "one read of a slice's shares and their members")
+  pcs_must(counts[2] == counts[3] && counts[3] >= 1 && counts[3] <= turns, "one read of each group a turn")
+  // (every member's sum held as its station's reading wrote it: none read of `pc_profile`)
+  pcs_must(sums_read == 0, "no member's sum read: " + sums_read.to_string())
+  pcs_must(counts[4] == 1 && counts[5] == 0, "batch allow writes without reading back: " + counts[4].to_string())
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE json_extract(seed, '$.shareStationCount') = 20") == 25, "count beyond the first page")
-  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "settled in one turn")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && turns <= (25 + 26 + PC_REGROUP_KEYS - 1) / PC_REGROUP_KEYS + 1, "settled in " + turns.to_string() + " turns")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == 475, "all 19 names per share")
   core.stop()
 }

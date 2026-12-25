@@ -10,6 +10,19 @@ import "sql_db"
 
 let NOTICES_SHOWN : Int = 20
 
+/// How many of a job's notices a list says beside its runs, and how much of each (a job's popover shows its 3 newest).
+let NOTICES_BRIEF : Int = 3
+
+let NOTICE_BRIEF_CHARS : Int = 160
+
+/// As much as a notice keeps (sessions_jobs_live `notified`: 4000).
+let NOTICE_CHARS : Int = 4000
+
+/// How many of a job's runs a view of it shows (a chat's, the open jobs'), and its own read.
+let RUNS_SHOWN : Int = 20
+
+let RUNS_DETAIL : Int = 50
+
 let LOG_BYTES : Int = 65536
 
 /// jobs.ts `outputAt`: when a log last grew (ms), null when it is empty or does not stat.
@@ -54,16 +67,62 @@ pub fn job_row(
   Ok(rows[0])
 }
 
+/// A job's runs (the package `job_runs`), newest first: `most` of them, what woke each (`triggerText`) only for
+/// the job's own read (`detail`). None where the store has no such table yet (a station from before made it).
+fn job_runs_shown(db : sql_db::Db, id : base_codec::Json, most : Int, detail : Bool) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  let rows = match db.all(
+    "SELECT id, trigger_kind, started_at, ended_at, outcome, summary, turn_id, history_entry, message_seq, exit_code" +
+    (if detail { ", trigger_text" } else { "" }) +
+    " FROM job_runs WHERE job_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?",
+    [id, base_codec::json_num(most.to_double())],
+  ) {
+    Ok(rs) => rs
+    Err(e) => if e.message.contains("no such table") { return Ok([]) } else { return Err(readops_core::ReadError::Sql(e)) }
+  }
+  let out : Array[base_codec::Json] = []
+  for r in rows {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", readops_core::field(r, "id")),
+      ("triggerKind", readops_core::field(r, "trigger_kind")),
+      ("at", readops_core::field(r, "started_at")),
+      ("endedAt", readops_core::field(r, "ended_at")),
+      ("outcome", readops_core::field(r, "outcome")),
+      ("summary", readops_core::field(r, "summary")),
+    ]
+    for kc in [("turnId", "turn_id"), ("historyEntry", "history_entry"), ("messageSeq", "message_seq"), ("exitCode", "exit_code")] {
+      match readops_core::field(r, kc.1) {
+        base_codec::Json::Null => ()
+        v => fields.push((kc.0, v))
+      }
+    }
+    if detail {
+      fields.push(("triggerText", readops_core::field(r, "trigger_text")))
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  Ok(out)
+}
+
 /// jobs.ts `shown`: the record as serde writes it (token skipped, `sessionKey` as `session`),
-/// its notices (up to 20), and when its output last grew (`outputAt` via `fs.meta`).
+/// its notices (up to 20; its newest 3 cut to a line in a list where it has runs), and when its output last grew (`outputAt` via `fs.meta`); what it is (`kind`) and is for
+/// (`summary`) where said, and its runs: RUNS_SHOWN, or RUNS_DETAIL with what woke each for its own read (`detail`).
 pub fn shown(
   db : sql_db::Db,
   client : builders_core::ShellClient,
   j : Map[String, base_codec::Json],
+  detail~ : Bool = false,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
+  let runs = job_runs_shown(db, readops_core::field(j, "id"), if detail { RUNS_DETAIL } else { RUNS_SHOWN }, detail)?
+  // (a list's job with runs says what came of each in them: of its notices, each up to 4000 characters, its newest few
+  // alone, cut to a line, what its popover shows; whole only in its own read)
+  let brief = !detail && runs.length() > 0
   let notice_rows = match db.all(
-    "SELECT at, text FROM job_notices WHERE job_id = ? ORDER BY at DESC, rowid DESC LIMIT ?",
-    [readops_core::field(j, "id"), base_codec::json_num(NOTICES_SHOWN.to_double())],
+    "SELECT at, substr(text, 1, ?3) AS text FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2",
+    [
+      readops_core::field(j, "id"),
+      base_codec::json_num((if brief { NOTICES_BRIEF } else { NOTICES_SHOWN }).to_double()),
+      base_codec::json_num((if brief { NOTICE_BRIEF_CHARS } else { NOTICE_CHARS }).to_double()),
+    ],
   ) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
@@ -106,11 +165,50 @@ pub fn shown(
     out.push(("queued", base_codec::json_bool(true)))
   }
   out.push(("notices", base_codec::json_arr(notices)))
+  for col in ["kind", "summary"] {
+    match readops_core::field(j, col) {
+      base_codec::Json::Str(v) if v != "" => out.push((col, base_codec::json_str(v)))
+      _ => ()
+    }
+  }
+  // (a job on its own schedule: what it says, small, whether paused and when next; its prompt in its own read alone)
+  match readops_core::field(j, "schedule_json") {
+    base_codec::Json::Str(text) if text != "" => match base_codec::json_parse(text) {
+      Ok(base_codec::Json::Obj(fields)) => {
+        let said : Array[(String, base_codec::Json)] = []
+        for f in fields { said.push(f) }
+        let paused = match readops_core::field(j, "paused") { base_codec::Json::Num(n, _) => n == 1.0; _ => false }
+        said.push(("paused", base_codec::json_bool(paused)))
+        match readops_core::field(j, "next_run_at") {
+          base_codec::Json::Num(n, r) => said.push(("nextRunAt", base_codec::Json::Num(n, r)))
+          _ => ()
+        }
+        out.push(("schedule", base_codec::json_obj(said)))
+        if detail {
+          match readops_core::field(j, "prompt") {
+            base_codec::Json::Str(p) if p != "" => out.push(("prompt", base_codec::json_str(p)))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  if runs.length() > 0 {
+    out.push(("runs", base_codec::json_arr(runs)))
+    // (how many it had in all: those shown are its newest alone)
+    match readops_core::field(j, "run_count") {
+      base_codec::Json::Num(n, _) => out.push(("runCount", base_codec::json_num(if n > runs.length().to_double() { n } else { runs.length().to_double() })))
+      _ => out.push(("runCount", base_codec::json_num(runs.length().to_double())))
+    }
+  }
   out.push(("outputAt", output_at(client, readops_core::field(j, "log"))))
   Ok(base_codec::json_obj(out))
 }
 
-/// GET /jobs/:id.
+/// GET /jobs/:id; `listed`: as a list carries it (a stream's `job` event, which each chat's list is made of: no prompt,
+/// nor what woke each run).
 pub fn job(
   db : sql_db::Db,
   client : builders_core::ShellClient,
@@ -120,7 +218,8 @@ pub fn job(
     Ok(r) => r
     Err(e) => return Err(e)
   }
-  shown(db, client, row)
+  let listed = match readops_core::json_val_or_null(args, "listed") { base_codec::Json::Bool(b) => b; _ => false }
+  shown(db, client, row, detail=!listed)
 }
 
 /// jobs.ts `rustLines`: split at `\n`, drop a `\r` before it, no trailing empty line.

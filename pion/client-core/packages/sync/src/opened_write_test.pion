@@ -1,0 +1,262 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn slim_item(row : base_codec::Json) -> String {
+  let ctx = present::OpenedItemCtx::of("zh")
+  let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
+  let (item, rank) = present::opened_item_shaped_ctx(base_codec::json_obj([]), "at", "s", Some(f), None, ctx, Some(present::opened_row_view(row, ctx)))
+  base_codec::json_stringify(item) + rank.to_string()
+}
+
+test "opened records keep numbers and types or return the original for the Pion parser" {
+  let body = "{\"id\":\"a\",\"title\":\"A\\u0000B\\\"é\",\"thread\":1.2345678901234567,\"state\":null,\"unread\":true,\"decision\":false,\"need\":-0,\"agents\":[{\"key\":\"a\",\"process\":\"running\",\"n\":1.2345678901234567,\"z\":-0}],\"card\":{},\"last\":{\"seq\":3},\"opened\":[]}"
+  for raw in [body, body + om_repeat(" ", 512), "{\"x\":42}"] {
+    let got = store::chat_opened_slim_json(raw)
+    let ref = store::chat_opened_slim_from_json(nr_json(raw))
+    om_must(got == ref, "same bytes")
+    let a = nr_json(got)
+    let b = nr_json(ref)
+    om_must(protocol::json_equal(a, b) && slim_item(a) == slim_item(b), "opened row " + got)
+    om_must(protocol::json_equal(base_codec::json_arr(present::linked_chat_agents(Some(got), "zh")), base_codec::json_arr(present::linked_chat_agents(Some(ref), "zh"))), "linked agents")
+  }
+}
+
+fn opened_read_one(core : ClientCore, id : String) -> store::ChatNamed {
+  match store::chat_named_many(core.db, [(TS_ST, id)], false, opened_meta=Some(core.opened_meta)) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    sql::SqlResult::Ok(m) => match m.get(TS_ST + "\u{1}" + id) { Some(v) => v; None => panic("missing target " + id) }
+  }
+}
+
+test "opened targets stay warm over shared bursts only for existing records" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "opened-shared")
+  let burst = fn(n : Int) -> Unit {
+    match core.events.apply_sse_batch([csh_shared(csh_row(1, n, n.to_string(), if n == 1 { "idle" } else { "running" })), csh_shared(csh_row(2, n, n.to_string(), "idle"))]) {
+      sql::SqlResult::Err(e) => panic(e.to_string())
+      _ => ()
+    }
+  }
+  let initial = s.ran.length()
+  burst(1)
+  om_must(co_ran(s, initial, "LEFT JOIN chat_opened_named") == 0, "skip empty station joins")
+  om_must(om_meta_rows(core.db) == 0, "no rows made for plain chats")
+  let _ = opened_read_one(core, "c1")
+  core.flush_all_md_stores()
+  let hot = core.events.rd.hot_chats
+  // (a named chat written: the rows held stand, each one's opened flags read again alone as it is next taken)
+  let held_named = match hot.rows.get(hot_key(0, "c1")) { Some(h) => h.named_gen; None => -2L }
+  om_must(hot.stands(core.db) && hot.has_opened_named(core.db, TS_ST) && held_named != core.db.table_generation(store::CHAT_OPENED_NAMED), "named insert leaves rows held, their flags to read again")
+  for n in [2, 3] {
+    let flags_at = s.ran.length()
+    burst(n)
+    om_must(co_ran(s, flags_at, opened_flags_one) == (if n == 2 { 2 } else { 0 }), "flags read again once " + n.to_string())
+    om_must(co_ran(s, flags_at, "LEFT JOIN chat_opened_named") == 0, "rows not read again " + n.to_string())
+    let at = s.ran.length()
+    let v = opened_read_one(core, "c1")
+    om_must(s.ran.length() == at, "held across burst " + n.to_string())
+    om_must(v.json.unwrap_or("").contains("running") && om_meta_rows(core.db) == 1, "updated and no extra row")
+    om_must(om_int(core.db, "SELECT count(*) FROM chat_opened_named WHERE json LIKE '%running%'") == 1, "persisted")
+  }
+  let losses = core.db.soon_rollback_count()
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  match core.db.run_soon("DELETE FROM chat_opened_named", [], schedule) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  om_must(!hot.has_opened_named(core.db, TS_ST), "empty in transaction")
+  hot.clear()
+  let probe_at = s.ran.length()
+  om_must(!hot.has_opened_named(core.db, TS_ST) && s.ran.length() == probe_at, "empty probe survives clear")
+  s.fail_commits = 1
+  let _ = core.db.flush_soon()
+  om_must(core.db.soon_rollback_count() == losses + 1L && hot.has_opened_named(core.db, TS_ST), "rollback restores targets")
+  om_run(core.db, "UPDATE chat SET title='other' WHERE id='c1'")
+  om_must(om_meta_rows(core.db) == 0 && opened_read_one(core, "c1").title == Some("other"), "direct writer invalidates")
+  om_run(core.db, "DELETE FROM chat_opened_named")
+  let start = s.ran.length()
+  burst(4)
+  om_must(co_ran(s, start, "INSERT INTO chat_opened_named") == 0 && co_ran(s, start, "INSERT OR REPLACE INTO chat_opened_named") == 0, "deleted targets stay absent")
+  s.dispose()
+}
+
+test "opened session is rewritten only for a sole candidate" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = lr_db(s, "opened-unique")
+  csp_chat(db, "ws/a", 1)
+  om_run(db, "UPDATE chat SET session='shared'")
+  let put = fn() -> Int {
+    match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      store::rewrite_opened_named_session(b, "ws/a", "shared", "c-1", None, None, 0, 0, "{}")
+    }) {
+      sql::SqlResult::Ok(n) => n
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  om_must(put() == 1, "unique")
+  csp_chat(db, "ws/a", 2)
+  om_run(db, "UPDATE chat SET session='shared' WHERE id='c-2'")
+  om_must(put() == 0 && om_meta_rows(db) == 0, "two sessions")
+  om_run(db, "UPDATE chat SET session='other',id='shared' WHERE id='c-2'")
+  om_must(put() == 0 && om_meta_rows(db) == 0, "an id wins")
+  s.dispose()
+}
+
+// Look for the branch that nulls the first search key on a hit and jumps past
+// both the three-column chat index seek and its table lookup.
+fn listed_seek_guard(db : sql::Sql, q : String) -> Unit {
+  let plan = mt_rows_p(db, "EXPLAIN " + q, [base_codec::json_str("[[\"ws/a\",0,\"c-1\"]]"), base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX)])
+  for i in 0..<plan.length() {
+    let op = plan[i]
+    if sql::col_text(op, 1) != "SeekGE" || sql::col_text(op, 5) != "3" { continue }
+    let reg = sql::col_int(op, 4)
+    for j in 0..<i {
+      if sql::col_text(plan[j], 1) != "NotNull" { continue }
+      let k = sql::col_int(plan[j], 3)
+      if k <= j || k + 1 >= i || sql::col_text(plan[k], 1) != "Null" || sql::col_int(plan[k], 3) != reg { continue }
+      let jump = plan[k + 1]
+      if sql::col_text(jump, 1) == "IsNull" && sql::col_int(jump, 2) == reg && sql::col_int(jump, 3) > i + 2 && sql::col_text(plan[i + 2], 1) == "DeferredSeek" { return }
+    }
+  }
+  panic("a kept row must skip the chat index seek")
+}
+
+test "listed payloads skip chat on a hit, upgrade old rows and read changing rows once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = lr_db(s, "listed-reads")
+  csp_chat(db, "ws/a", 1)
+  let marks = views::ViewerMarks::new("me@example.com")
+  let briefs = csp_briefs(["ws/a"], "A")
+  let read = fn(m : views::RowsMemo) -> String { csp_wide(db, m, marks, briefs, 50) }
+  let first = views::RowsMemo::new()
+  let expected = read(first)
+  first.flush_listed(db)
+  marks.set_read("ws/a", 101, 5)
+  marks.set_quoted("ws/a", 101, true)
+  let at = s.ran.length()
+  let hit = views::RowsMemo::new()
+  om_must(read(hit) == expected && hit.json_reads == 0 && hit.rows_reused == 1, "read marks do not affect explicit unread")
+  om_must(co_ran(s, at, store::sql_chat_window_payloads()) == 0, "no second lookup")
+  let mut query = ""
+  for i in at..<s.ran.length() {
+    if s.ran[i].contains("LEFT JOIN chat_row r") { query = s.ran[i] }
+  }
+  listed_seek_guard(db, query)
+  om_run(db, "UPDATE chat_row SET whole=json_remove(whole,'$.dbUnread')")
+  let start = s.ran.length()
+  let old = views::RowsMemo::new()
+  om_must(read(old) == expected && old.json_reads == 1 && co_ran(s, start, store::sql_chat_window_payloads()) == 1, "upgrade with one fallback")
+  old.flush_listed(db)
+  om_must(om_int(db, "SELECT count(*) FROM chat_row WHERE whole->>'dbUnread'=0") == 1, "upgraded")
+  let upgraded = views::RowsMemo::new()
+  om_must(read(upgraded) == expected && upgraded.json_reads == 0 && upgraded.rows_reused == 1, "reuse after upgrade")
+  om_run(db, "INSERT INTO changing(station,id,json) VALUES ('ws/a',1,'{\"kind\":\"rename\",\"thread\":101,\"title\":\"local\"}')")
+  let changed = s.ran.length()
+  om_must(read(views::RowsMemo::new()).contains("local") && co_ran(s, changed, store::sql_chat_window_payloads()) == 0, "changing station")
+  om_run(db, "DELETE FROM changing")
+  om_run(db, "UPDATE chat SET unread=NULL,json=json_set(json,'$.last',json('{\"seq\":10,\"text\":\"last\"}'))")
+  let fallback = views::RowsMemo::new()
+  om_must(read(fallback).contains("\"unread\":true"), "last above read")
+  fallback.flush_listed(db)
+  marks.set_read("ws/a", 101, 11)
+  om_must(read(views::RowsMemo::new()).contains("\"unread\":false"), "read above last")
+  s.dispose()
+}
+
+test "opened children populate on cold open, update in place, and match a cold full read" (w : World) {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "opened-first-write"
+  let core = csb_core(rt, s, name)
+  let pad = om_repeat("x", 8192)
+  let children = pack_children(20)
+  let make_events = fn(proc : String, p : String) -> Array[wire::Event] {
+    let evs = [csh_shared(oct_row(99, 1, "leader", pack_array(children)))]
+    for i in 0..<20 {
+      let session = "sub-" + i.to_string()
+      let id = if i % 2 == 0 { session } else { "c" + i.to_string() }
+      let opener = if i < 10 { "{\"session\":\"c99\",\"led\":true}" } else { "{\"session\":\"c99\"}" }
+      let raw = csh_row(i, 1, "child", proc, more=",\"opener\":" + opener + ",\"pad\":\"" + p + "\"")
+      let row = j_set_field(nr_json(raw), "session", base_codec::json_str(session))
+      evs.push(csh_shared(base_codec::json_stringify(j_set_field(row, "id", base_codec::json_str(id)))))
+    }
+    evs
+  }
+  let events = make_events("running", pad)
+  // Start tracking the named generation without reading the leader or any of its children.
+  let _ = onc_read(core.db, [(TS_ST, "unrelated")], core.opened_meta)
+  let start = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch(events))
+  // B1 on-demand contract: first SSE writes zero chat_opened_named rows.
+  om_must(co_ran(s, start, "INSERT INTO chat_opened_named") == 0, "no eager write on first SSE")
+  om_must(om_meta_rows(core.db) == 0 && !om_held(core.db, TS_ST, "c99"), "no rows seeded before open")
+  om_must(om_int(core.db, "SELECT count(*) FROM chat WHERE length(json) >= 8192") == 20, "large child records")
+  let hot = core.events.rd.hot_chats
+  om_must(hot.stands(core.db), "mixed burst generations")
+  for i in 0..<20 {
+    let session = "sub-" + i.to_string()
+    let id = if i % 2 == 0 { session } else { "c" + i.to_string() }
+    guard hot.rows.get(hot_key(0, id)) is Some(h) && h.row is Some(r) else { panic("missing child " + id) }
+    om_must(!r.opened_id_kept && r.opened_sess_kept.is_none(), "not held before open " + id)
+  }
+  core.flush_all_md_stores()
+  // First cold chat_opened falls back to chat and fills chat_opened_named.
+  let open = fn(seeded : Bool) -> (base_codec::Json, Int) {
+    let fresh = om_core_again(rt, s, name)
+    let leader = nr_json(r20_text(fresh.db, "SELECT json FROM chat WHERE id='c99'"))
+    let from = s.ran.length()
+    let items = fresh.chat_opened(TS_ST, leader, "en")
+    let queries = s.ran.length() - from
+    let p = fresh.opened_meta
+    let fallback = if seeded { 0 } else { 1 }
+    om_must(items.length() == 20 && p.hits == 20 - fallback * 20 && p.misses == fallback * 20, "child hits and records " + p.hits.to_string() + "/" + p.misses.to_string())
+    om_must(co_ran(s, from, store::sql_chat_named_many()) == fallback && co_ran(s, from, store::sql_chat_records_many()) == fallback, "child fallback queries")
+    if !seeded { fresh.flush_all_md_stores() }
+    (base_codec::json_arr(items), queries)
+  }
+  let (full, before) = open(false)
+  // `unrelated` (negative cache) + `c99` (chats subscription opener lookup) + the 20 requested children.
+  om_must(om_meta_rows(core.db) == 22 && om_int(core.db, "SELECT count(*) FROM chat_opened_named WHERE req_id LIKE 'sub-%' AND found = 1") == 20, "cold open fills 20 requested keys, got " + om_meta_rows(core.db).to_string())
+  let (seeded, after) = open(true)
+  om_must(protocol::json_equal(seeded, full), "identical opened projections")
+  // Subsequent SSE updates kept rows in place; unchanged slim replay is a 0-change no-op.
+  let writer = om_core_again(rt, s, name)
+  writer.events.viewer_email = "m0@example.com"
+  writer.events.shared_viewer = Some(SharedViewer::{ me: "m0@example.com", selves: ["m0@example.com"], hidden_known: true, muted_known: true })
+  writer.events.marks_pending = false
+  om_run(writer.db, "CREATE TABLE w_log (op TEXT)")
+  om_run(writer.db, "CREATE TRIGGER wl_i AFTER INSERT ON chat_opened_named BEGIN INSERT INTO w_log VALUES ('i'); END")
+  om_run(writer.db, "CREATE TRIGGER wl_u AFTER UPDATE ON chat_opened_named BEGIN INSERT INTO w_log VALUES ('u'); END")
+  om_run(writer.db, "CREATE TRIGGER wl_d AFTER DELETE ON chat_opened_named BEGIN INSERT INTO w_log VALUES ('d'); END")
+  let _ = dns_ok(writer.events.apply_sse_batch(make_events("idle", pad)))
+  om_must(om_int(writer.db, "SELECT count(*) FROM w_log WHERE op='u'") == 20 && om_int(writer.db, "SELECT count(*) FROM w_log WHERE op IN ('i','d')") == 0, "in-place update only")
+  om_run(writer.db, "DELETE FROM w_log")
+  let _ = dns_ok(writer.events.apply_sse_batch(make_events("idle", om_repeat("y", 8192))))
+  om_must(om_int(writer.db, "SELECT count(*) FROM w_log") == 0, "unchanged slim replay is 0-change no-op")
+  om_run(writer.db, "DROP TRIGGER wl_i")
+  om_run(writer.db, "DROP TRIGGER wl_u")
+  om_run(writer.db, "DROP TRIGGER wl_d")
+  om_run(writer.db, "DROP TABLE w_log")
+  let _ = om_core_again(rt, s, name)
+  let warm_items = om_core_again(rt, s, name).chat_opened(TS_ST, nr_json(r20_text(core.db, "SELECT json FROM chat WHERE id='c99'")), "en")
+  let cold_after = {
+    let c = om_core_again(rt, s, name)
+    c.db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+    c.chat_opened(TS_ST, nr_json(r20_text(core.db, "SELECT json FROM chat WHERE id='c99'")), "en")
+  }
+  om_must(protocol::json_equal(base_codec::json_arr(warm_items), base_codec::json_arr(cold_after)), "warm after in-place update matches cold")
+  let archived = csh_shared(csh_row(98, 1, "old", "idle", more=",\"archived\":true,\"opener\":{\"session\":\"c99\"}"))
+  let _ = dns_ok(writer.events.apply_sse_batch([archived]))
+  om_must(om_int(writer.db, "SELECT count(*) FROM chat WHERE id='c98' AND archived=1") == 1 && !om_held(writer.db, TS_ST, "c98"), "no archived target")
+  io_println(w, "chat_opened SQL for 20 children, 8 KiB each: " + before.to_string() + " -> " + after.to_string())
+  s.dispose()
+}

@@ -1,0 +1,678 @@
+// Standalone tests for slice 1 profile authorization fixes, PR #14949 P2
+// (explicit pin + Codex ultrafast capability check), and dead-code cleanup.
+// Uses fictional accounts only.
+
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn s1_write_cfg(dir : String, cfg_text : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), 384), "write config.json")
+}
+
+fn s1_write_pool(dir : String, console_only : Bool) -> Unit {
+  debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
+  let mode = if console_only { "console_only" } else { "standard" }
+  let body = "{\"revision\":1,\"role\":\"consumer\",\"profile_mode\":\"" + mode + "\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"paused\":false,\"owned\":{},\"applied_profile_ops\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/share/pool.json", body.to_bytes(), 384), "write pool.json")
+}
+
+fn s1_open_db(dir : String) -> sql_db::Db {
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("open db: " + e.message)
+  }
+  store.db
+}
+
+fn s1_session_count(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM sessions", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => panic("count sessions")
+  }
+}
+
+fn s1_opened_count(db : sql_db::Db, key : String) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM opened_chats WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => panic("count opened_chats")
+  }
+}
+
+fn s1_jp(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    Ok(v) => v
+    Err(e) => panic("json_parse: " + e)
+  }
+}
+
+fn s1_ev(bind_profile : String) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind: "slack", connect_id: "sl1", workspace: "ws1", surface: "slack:T1",
+    channel: "C1", thread_ts: "1700.001", message_ts: "1700.001",
+    author: "U1", text: "hi", is_mention: true, bind_runtime: "claude",
+    bind_profile, attachments: None, explicit_runtime: "", explicit_model: "",
+    ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+  }
+}
+
+fn s1_pool_profile_json(id : String, ws : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"],\"share\":{\"borrowed\":true,\"host\":\"peer-a\",\"origin\":\"pool\",\"id\":\"sh-" + id + "\",\"workspaces\":[\"" + ws + "\"]}}"
+}
+
+test "slice1: resolve_connect_profile skips withheld, copy_serves=false, and non-pool profiles under console_only" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("s1-resolve")
+  s1_write_cfg(dir, "{\"profiles\":[" +
+    "{\"id\":\"withheld-cc\",\"runtime\":\"claude\",\"withheld\":[\"ws1\"],\"access\":{\"kind\":\"subscription\"}}," +
+    "{\"id\":\"copy-ws2\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer-a\",\"id\":\"sh-w2\",\"workspaces\":[\"ws2\"]}}," +
+    "{\"id\":\"local-cc\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}," +
+    s1_pool_profile_json("pool-cc", "ws1") +
+    "]}")
+
+  let (_, p_wh, _) = resolve_connect_profile(dir, "claude", "withheld-cc", ws=Some("ws1"), home=Some("ws1"))
+  debug_assert(p_wh == "local-cc", "withheld want_profile must be skipped, got " + p_wh)
+
+  let (_, p_cp, _) = resolve_connect_profile(dir, "claude", "copy-ws2", ws=Some("ws1"), home=Some("ws1"))
+  debug_assert(p_cp == "local-cc", "copy_serves=false want_profile must be skipped, got " + p_cp)
+
+  let (_, p_co, _) = resolve_connect_profile(dir, "claude", "local-cc", ws=Some("ws1"), home=Some("ws1"), console_only=true)
+  debug_assert(p_co == "pool-cc", "console_only non-pool want_profile must be skipped, got " + p_co)
+
+  let dir_none = fo_temp("s1-resolve-none")
+  s1_write_cfg(dir_none, "{\"profiles\":[{\"id\":\"local-cc\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let (_, p_none, _) = resolve_connect_profile(dir_none, "claude", "local-cc", ws=Some("ws1"), home=Some("ws1"), console_only=true)
+  debug_assert(p_none == "", "console_only with no pool profile must return empty profile, got " + p_none)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_none)
+}
+
+test "slice1: inbound_run and tier_run filter unauthorized, disabled, and missing bound profiles" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("s1-tiers")
+  s1_write_cfg(dir, "{\"profiles\":[" +
+    "{\"id\":\"disabled-cc\",\"runtime\":\"claude\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"}}," +
+    "{\"id\":\"withheld-cc\",\"runtime\":\"claude\",\"withheld\":[\"ws1\"],\"access\":{\"kind\":\"subscription\"}}," +
+    "{\"id\":\"copy-ws2\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer-a\",\"id\":\"sh-w2\",\"workspaces\":[\"ws2\"]}}," +
+    "{\"id\":\"local-cc\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}," +
+    s1_pool_profile_json("pool-cc", "ws1") +
+    "]}")
+
+  // inbound_run: all listed disabled/missing -> profiles null, pinned false
+  let r_dis = inbound_run(dir, s1_ev("disabled-cc"), s1_jp("{\"runtime\":\"claude\",\"profiles\":[\"disabled-cc\",\"missing-cc\"]}"), None, ws=Some("ws1"), home=Some("ws1"))
+  debug_assert(r_dis.profiles is Null, "disabled/missing listed must clear profiles, got " + base_codec::json_stringify(r_dis.profiles))
+  debug_assert(!r_dis.pinned, "disabled/missing listed must set pinned=false")
+  debug_assert(r_dis.profile == "local-cc", "disabled/missing listed must fall back to local-cc, got " + r_dis.profile)
+
+  // inbound_run: console_only filters out withheld, copy_serves=false, and local-cc
+  let r_co_all = inbound_run(dir, s1_ev("local-cc"), s1_jp("{\"runtime\":\"claude\",\"profiles\":[\"withheld-cc\",\"copy-ws2\",\"local-cc\"]}"), None, ws=Some("ws1"), home=Some("ws1"), console_only=true)
+  debug_assert(r_co_all.profiles is Null, "console_only all-filtered listed must clear profiles, got " + base_codec::json_stringify(r_co_all.profiles))
+  debug_assert(!r_co_all.pinned, "console_only all-filtered listed must set pinned=false")
+  debug_assert(r_co_all.profile == "pool-cc", "console_only must pick pool-cc, got " + r_co_all.profile)
+
+  // inbound_run: 2 listed, 1 survives -> narrowed to 1 and pinned=true, even when ev.bind_profile names rejected profile
+  let r_narrow = inbound_run(dir, s1_ev("local-cc"), s1_jp("{\"runtime\":\"claude\",\"profiles\":[\"local-cc\",\"pool-cc\"]}"), None, ws=Some("ws1"), home=Some("ws1"), console_only=true)
+  debug_assert(jtext(r_narrow.profiles) == "[\"pool-cc\"]", "2->1 surviving must store [pool-cc], got " + base_codec::json_stringify(r_narrow.profiles))
+  debug_assert(r_narrow.pinned, "2->1 surviving must set pinned=true")
+  debug_assert(r_narrow.profile == "pool-cc", "2->1 surviving must pick pool-cc, got " + r_narrow.profile)
+
+  // tier_run: all listed disabled/missing -> profiles null, pinned false
+  let t_dis = tier_run(dir, s1_jp("{\"runtime\":\"claude\",\"profiles\":[\"disabled-cc\",\"missing-cc\"]}"))
+  debug_assert(t_dis.profiles is Null, "tier_run disabled/missing listed must clear profiles, got " + base_codec::json_stringify(t_dis.profiles))
+  debug_assert(!t_dis.pinned, "tier_run disabled/missing listed must set pinned=false")
+  debug_assert(t_dis.profile != "disabled-cc" && t_dis.profile != "missing-cc", "tier_run must not select disabled/missing, got " + t_dis.profile)
+
+  // tier_run: 2 listed, 1 survives -> narrowed to 1 and pinned=true
+  let t_narrow = tier_run(dir, s1_jp("{\"runtime\":\"claude\",\"profiles\":[\"disabled-cc\",\"pool-cc\"]}"))
+  debug_assert(jtext(t_narrow.profiles) == "[\"pool-cc\"]", "tier_run 2->1 surviving must store [pool-cc], got " + base_codec::json_stringify(t_narrow.profiles))
+  debug_assert(t_narrow.pinned, "tier_run 2->1 surviving must set pinned=true")
+  debug_assert(t_narrow.profile == "pool-cc", "tier_run 2->1 surviving must pick pool-cc, got " + t_narrow.profile)
+
+  // tier_run: ws/home/console_only filtering
+  let t_co = tier_run(dir, s1_jp("{\"runtime\":\"claude\",\"profiles\":[\"withheld-cc\",\"copy-ws2\",\"local-cc\"]}"), ws=Some("ws1"), home=Some("ws1"), console_only=true)
+  debug_assert(t_co.profiles is Null && !t_co.pinned && t_co.profile == "pool-cc", "tier_run console_only must filter unauthorized profiles")
+  let t_co_narrow = tier_run(dir, s1_jp("{\"runtime\":\"claude\",\"profiles\":[\"local-cc\",\"pool-cc\"]}"), ws=Some("ws1"), home=Some("ws1"), console_only=true)
+  debug_assert(jtext(t_co_narrow.profiles) == "[\"pool-cc\"]" && t_co_narrow.pinned && t_co_narrow.profile == "pool-cc", "tier_run console_only 2->1 must narrow to pool-cc")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "slice1: handle_group_inbound_message enforces console_only/withheld and refuses empty profile without DB row" (w : World) {
+  station_sys::set_world(w)
+
+  // Case A: console_only with only local-cc -> refused with CONNECT_REFUSED + no profile to run on, 0 sessions
+  let dir_co = fo_temp("s1-group-co")
+  s1_write_cfg(dir_co, "{\"profiles\":[{\"id\":\"local-cc\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[{\"id\":\"grp1\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"local-cc\"}}]}")
+  s1_write_pool(dir_co, true)
+  let db_co = s1_open_db(dir_co)
+  let r_co = handle_group_inbound_message(w, db_co, dir_co, "grp1", "ws1", "https://g.example.com", "0123", "sp1", "tp1", "t1", "u1", "hi", true, "", "", "", "", "claude", "local-cc")
+  match r_co {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "group console_only unexpected err: " + e)
+    Ok(_) => panic("group console_only must refuse non-pool profile")
+  }
+  debug_assert(s1_session_count(db_co) == 0L, "group console_only must not insert session")
+  db_co.close()
+
+  // Case B: withheld profile only -> refused, 0 sessions
+  let dir_wh = fo_temp("s1-group-wh")
+  s1_write_cfg(dir_wh, "{\"profiles\":[{\"id\":\"wh-cc\",\"runtime\":\"claude\",\"withheld\":[\"ws1\"],\"access\":{\"kind\":\"subscription\"}}],\"connects\":[{\"id\":\"grp1\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"wh-cc\"}}]}")
+  let db_wh = s1_open_db(dir_wh)
+  let r_wh = handle_group_inbound_message(w, db_wh, dir_wh, "grp1", "ws1", "https://g.example.com", "0123", "sp1", "tp1", "t1", "u1", "hi", true, "", "", "", "", "claude", "wh-cc")
+  match r_wh {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "group withheld unexpected err: " + e)
+    Ok(_) => panic("group withheld must refuse withheld profile")
+  }
+  debug_assert(s1_session_count(db_wh) == 0L, "group withheld must not insert session")
+  db_wh.close()
+
+  // Case C: account callback returns empty profile -> refused, 0 sessions
+  let dir_em = fo_temp("s1-group-empty")
+  s1_write_cfg(dir_em, "{\"profiles\":[" + s1_pool_profile_json("pool-cc", "ws1") + "],\"connects\":[{\"id\":\"grp1\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"pool-cc\"}}]}")
+  let db_em = s1_open_db(dir_em)
+  let empty_cb = fn(_cid : String, _ws : Option[String], rt : String, _prof : String, model : Option[String]) -> Result[InboundRun, String] {
+    Ok(InboundRun::{ runtime: rt, profile: "", profiles: base_codec::json_null(), pinned: false, model, effort: base_codec::json_null() })
+  }
+  let r_em = handle_group_inbound_message(w, db_em, dir_em, "grp1", "ws1", "https://g.example.com", "0123", "sp1", "tp1", "t1", "u1", "hi", true, "", "", "", "", "claude", "pool-cc", account=Some(empty_cb))
+  match r_em {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "group empty account unexpected err: " + e)
+    Ok(_) => panic("group empty account profile must refuse")
+  }
+  debug_assert(s1_session_count(db_em) == 0L, "group empty account must not insert session")
+  db_em.close()
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_co)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_wh)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_em)
+}
+
+test "slice1: handle_comma_put and bind_single_in reject non-pool under console_only and withheld profiles" (w : World) {
+  station_sys::set_world(w)
+  let now = 1700000000000L
+
+  // Console-only with only local-cc
+  let dir_co = fo_temp("s1-comma-single-co")
+  let cfg_co_text = "{\"profiles\":[{\"id\":\"local-cc\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}],\"connects\":[{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"profile\":\"local-cc\"}},{\"id\":\"sg1\",\"kind\":\"slack\",\"mode\":\"single-session\",\"workspace\":\"ws1\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"local-cc\"}}]}"
+  s1_write_cfg(dir_co, cfg_co_text)
+  s1_write_pool(dir_co, true)
+  let db_co = s1_open_db(dir_co)
+  let owner_co = wt_test_owner(dir_co)
+  let engine_co = r2_test_engine(dir_co, owner_co.events)
+  let cfg_co = s1_jp(cfg_co_text)
+  scope(w, fn(s : Scope) -> Unit {
+    let msgs = "[{\"seq\":1,\"id\":\"m1\",\"text\":\"hello\",\"author\":{\"kind\":\"person\",\"id\":\"lin@example.com\"}}]"
+    match handle_comma_put(w, s, engine_co, db_co, dir_co, owner_co, "cm1", "task1", "tts1", "ws1", "{}", msgs, "[]", "claude", "local-cc", 0L) {
+      Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "comma console_only unexpected err: " + e)
+      Ok(_) => panic("comma console_only must refuse non-pool profile")
+    }
+    debug_assert(s1_session_count(db_co) == 0L, "comma console_only must not insert session")
+  })
+  match bind_single_in(db_co, owner_co, dir_co, cfg_co, "ws1", now, "sg1", "", "Room", "lin@example.com") {
+    Err(e) => debug_assert(e == "no profile to run on", "bind_single_in console_only unexpected err: " + e)
+    Ok(k) => panic("bind_single_in console_only must refuse non-pool profile, got " + k)
+  }
+  debug_assert(s1_session_count(db_co) == 0L, "bind_single_in console_only must not insert session")
+  engine_co.close()
+  db_co.close()
+
+  // Withheld profile only
+  let dir_wh = fo_temp("s1-comma-single-wh")
+  let cfg_wh_text = "{\"profiles\":[{\"id\":\"wh-cc\",\"runtime\":\"claude\",\"withheld\":[\"ws1\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}],\"connects\":[{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"profile\":\"wh-cc\"}},{\"id\":\"sg1\",\"kind\":\"slack\",\"mode\":\"single-session\",\"workspace\":\"ws1\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"wh-cc\"}}]}"
+  s1_write_cfg(dir_wh, cfg_wh_text)
+  let db_wh = s1_open_db(dir_wh)
+  let owner_wh = wt_test_owner(dir_wh)
+  let engine_wh = r2_test_engine(dir_wh, owner_wh.events)
+  let cfg_wh = s1_jp(cfg_wh_text)
+  scope(w, fn(s : Scope) -> Unit {
+    let msgs = "[{\"seq\":1,\"id\":\"m1\",\"text\":\"hello\",\"author\":{\"kind\":\"person\",\"id\":\"lin@example.com\"}}]"
+    match handle_comma_put(w, s, engine_wh, db_wh, dir_wh, owner_wh, "cm1", "task1", "tts1", "ws1", "{}", msgs, "[]", "claude", "wh-cc", 0L) {
+      Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "comma withheld unexpected err: " + e)
+      Ok(_) => panic("comma withheld must refuse withheld profile")
+    }
+    debug_assert(s1_session_count(db_wh) == 0L, "comma withheld must not insert session")
+  })
+  match bind_single_in(db_wh, owner_wh, dir_wh, cfg_wh, "ws1", now, "sg1", "", "Room", "lin@example.com") {
+    Err(e) => debug_assert(e == "no profile to run on", "bind_single_in withheld unexpected err: " + e)
+    Ok(k) => panic("bind_single_in withheld must refuse withheld profile, got " + k)
+  }
+  debug_assert(s1_session_count(db_wh) == 0L, "bind_single_in withheld must not insert session")
+  engine_wh.close()
+  db_wh.close()
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_co)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_wh)
+}
+
+test "slice1: peer_profile_at blocks copy_serves=false and console_only non-pool profiles" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("s1-peer-prof")
+  s1_write_cfg(dir, "{\"profiles\":[" +
+    "{\"id\":\"copy-ws2\",\"runtime\":\"claude\",\"home\":\"homes/copy-ws2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"],\"share\":{\"borrowed\":true,\"host\":\"peer-a\",\"origin\":\"pool\",\"id\":\"sh-w2\",\"workspaces\":[\"ws2\"]}}," +
+    "{\"id\":\"local-cc\",\"runtime\":\"claude\",\"home\":\"homes/local-cc\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+    s1_pool_profile_json("pool-cc", "ws1") +
+    "]}")
+  s1_write_pool(dir, true)
+  let db = s1_open_db(dir)
+
+  match peer_profile_at(None, db, dir, "ws2", "ws2", "claude", Some("claude-opus-5-6"), "copy-ws2") {
+    Ok(p) => debug_assert(p.id == "copy-ws2", "expected copy-ws2 on authorized ws2, got " + p.id)
+    Err(e) => panic("peer_profile_at must allow copy-ws2 on authorized ws2: " + e.message)
+  }
+  match peer_profile_at(None, db, dir, "ws1", "ws1", "claude", Some("claude-opus-5-6"), "copy-ws2") {
+    Ok(p) => panic("peer_profile_at must reject copy_serves=false on ws1, got " + p.id)
+    Err(e) => debug_assert(e.message == "no claude profile available in this workspace", "unexpected copy-ws2 err: " + e.message)
+  }
+  match peer_profile_at(None, db, dir, "ws1", "ws1", "claude", Some("claude-opus-5-6"), "local-cc") {
+    Ok(p) => panic("peer_profile_at must reject non-pool under pool.json console_only, got " + p.id)
+    Err(e) => debug_assert(e.message == "no claude profile available in this workspace", "unexpected local-cc err: " + e.message)
+  }
+  match peer_profile_at(None, db, dir, "ws1", "ws1", "claude", Some("claude-opus-5-6"), "pool-cc") {
+    Ok(p) => debug_assert(p.id == "pool-cc", "expected pool-cc, got " + p.id)
+    Err(e) => panic("peer_profile_at must allow pool profile under console_only: " + e.message)
+  }
+
+  // Explicit console_only=Some(true) overrides absence of pool.json on disk.
+  let dir_mem = fo_temp("s1-peer-prof-mem")
+  s1_write_cfg(dir_mem, "{\"profiles\":[" +
+    "{\"id\":\"local-cc\",\"runtime\":\"claude\",\"home\":\"homes/local-cc\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+    s1_pool_profile_json("pool-cc", "ws1") +
+    "]}")
+  let db_mem = s1_open_db(dir_mem)
+  match peer_profile_at(None, db_mem, dir_mem, "ws1", "ws1", "claude", Some("claude-opus-5-6"), "local-cc", console_only=Some(true)) {
+    Ok(p) => panic("peer_profile_at must reject non-pool under explicit console_only=Some(true), got " + p.id)
+    Err(e) => debug_assert(e.message == "no claude profile available in this workspace", "unexpected explicit console_only err: " + e.message)
+  }
+  match peer_profile_at(None, db_mem, dir_mem, "ws1", "ws1", "claude", Some("claude-opus-5-6"), "local-cc", console_only=Some(false)) {
+    Ok(p) => debug_assert(p.id == "local-cc", "expected local-cc when console_only=Some(false), got " + p.id)
+    Err(e) => panic("peer_profile_at must allow local-cc when console_only=Some(false): " + e.message)
+  }
+
+  db_mem.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_mem)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "slice1: explicit pin validates Codex ultrafast before chat creation, keeps non-Codex refusal text, and allows quota-exhausted pin" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w)
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"cx-plain\",\"name\":\"cx-plain\",\"runtime\":\"codex\",\"home\":\"homes/cx1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}," +
+  "{\"id\":\"cx-fast\",\"name\":\"cx-fast\",\"runtime\":\"codex\",\"home\":\"homes/cx2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}," +
+  "{\"id\":\"acct-1\",\"name\":\"acct-1\",\"runtime\":\"claude\",\"home\":\"homes/cc1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+  "]}"
+  let dir = fo_temp("s1-uf-local")
+  let db = ccpp_setup(dir, cfg)
+  let owner = wt_test_owner(dir)
+  fo_set_status(db, "cx-plain", "{\"state\":\"ok\",\"account\":\"cx-1\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db, "cx-fast", "{\"state\":\"ok\",\"account\":\"cx-2\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[\"gpt-6-astra\"],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_blocked(now))
+  fo_set_status(db, "acct-1", ccpp_check_ok(now, "[\"claude-opus-5-6\"]", "cc-1"), ccpp_quota_blocked(now))
+
+  let at = match presets_at(w, dir, Some("ws1")) { Ok(a) => a; Err(e) => panic("presets_at: " + e) }
+  match presets_add(at, base_codec::json_obj([
+    ("name", base_codec::json_str("PinPlainFast")),
+    ("dirs", base_codec::json_arr([])),
+    ("instructions", base_codec::json_str("")),
+    ("model", base_codec::json_obj([
+      ("runtime", base_codec::json_str("codex")),
+      ("model", base_codec::json_str("gpt-6-astra")),
+      ("profile", base_codec::json_str("cx-plain")),
+      ("speed", base_codec::json_str("ultrafast")),
+    ])),
+  ]), "lin@example.com", "", now, dir) {
+    Ok(_) => ()
+    Err(e) => panic("presets_add: " + e)
+  }
+
+  let base_sessions = s1_session_count(db)
+
+  // 1) Preset explicit pin + Codex ultrafast on unsupported account -> refused, 0 rows left
+  match create_chat(w, db, dir, "parent", ccpp_args("s1-preset-bad", [("preset", base_codec::json_str("PinPlainFast"))]), owner=Some(owner)) {
+    Ok(s) => panic("preset pin cx-plain ultrafast must refuse, got ok: " + s)
+    Err(e) => debug_assert(e.message == "selected account does not support Ultrafast for this model", "preset bad err: " + e.message)
+  }
+  debug_assert(s1_opened_count(db, "s1-preset-bad") == 0L && s1_session_count(db) == base_sessions, "preset bad must leave no DB rows")
+
+  // 2) Plain create_chat explicit pin + Codex ultrafast on unsupported account -> refused, 0 rows left
+  match create_chat(w, db, dir, "parent", ccpp_args("s1-plain-bad", [
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-astra")),
+    ("profile", base_codec::json_str("cx-plain")),
+    ("speed", base_codec::json_str("ultrafast")),
+  ]), owner=Some(owner)) {
+    Ok(s) => panic("plain pin cx-plain ultrafast must refuse, got ok: " + s)
+    Err(e) => debug_assert(e.message == "selected account does not support Ultrafast for this model", "plain bad err: " + e.message)
+  }
+  debug_assert(s1_opened_count(db, "s1-plain-bad") == 0L && s1_session_count(db) == base_sessions, "plain bad must leave no DB rows")
+
+  // 3) Non-Codex explicit pin + ultrafast preserves runtime-specific refusal text
+  match create_chat(w, db, dir, "parent", ccpp_args("s1-cc-uf", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+    ("profile", base_codec::json_str("acct-1")),
+    ("speed", base_codec::json_str("ultrafast")),
+  ]), owner=Some(owner)) {
+    Ok(s) => panic("claude pin ultrafast must refuse, got ok: " + s)
+    Err(e) => debug_assert(e.message.contains("only supported on codex"), "claude pin ultrafast err: " + e.message)
+  }
+  debug_assert(s1_opened_count(db, "s1-cc-uf") == 0L && s1_session_count(db) == base_sessions, "claude uf must leave no DB rows")
+
+  // 4) Quota-exhausted explicit pin supporting ultrafast is still allowed
+  match create_chat(w, db, dir, "parent", ccpp_args("s1-pin-ok", [
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-astra")),
+    ("profile", base_codec::json_str("cx-fast")),
+    ("speed", base_codec::json_str("ultrafast")),
+  ]), owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_created_session(db, "s1-pin-ok")
+      debug_assert(text_column(row, "profile") == "cx-fast" && int_column(row, "profile_pinned") == 1L, "quota-exhausted pin must succeed")
+    }
+    Err(e) => panic("quota-exhausted ultrafast pin must succeed, got err: " + e.message)
+  }
+  db.close()
+
+  // Remote peer_create checks
+  let harness = DsHarness::open("s1-uf-peer")
+  let cloud = ccpp_cloud("ws1", "station-b")
+  let p_owner = wt_test_owner(harness.b.data)
+  ds_write(harness.b.data + "/config.json", cfg)
+  fo_set_status(harness.b.db, "cx-plain", "{\"state\":\"ok\",\"account\":\"cx-1\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_ok(now, 0, 0))
+  fo_set_status(harness.b.db, "cx-fast", "{\"state\":\"ok\",\"account\":\"cx-2\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[\"gpt-6-astra\"],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_blocked(now))
+  fo_set_status(harness.b.db, "acct-1", ccpp_check_ok(now, "[\"claude-opus-5-6\"]", "cc-1"), ccpp_quota_blocked(now))
+  let peer_base = s1_session_count(harness.b.db)
+
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("s1-peer-bad")),
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-astra")),
+    ("profile", base_codec::json_str("cx-plain")),
+    ("speed", base_codec::json_str("ultrafast")),
+    ("choose", base_codec::json_bool(false)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ]), owner=Some(p_owner)) {
+    Ok(_) => panic("peer_create cx-plain ultrafast must refuse")
+    Err(e) => debug_assert(e.message == "selected account does not support Ultrafast for this model", "peer bad err: " + e.message)
+  }
+  debug_assert(s1_opened_count(harness.b.db, "s1-peer-bad") == 0L && s1_session_count(harness.b.db) == peer_base, "peer bad must leave no DB rows")
+
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("s1-peer-inh-bad")),
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("no-such-model")),
+    ("profile", base_codec::json_str("cx-plain")),
+    ("speed", base_codec::json_str("ultrafast")),
+    ("inherited", base_codec::json_bool(true)),
+    ("choose", base_codec::json_bool(false)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ]), owner=Some(p_owner)) {
+    Ok(_) => panic("peer_create inherited cx-plain ultrafast must refuse")
+    Err(e) => debug_assert(e.message == "selected account does not support Ultrafast for this model", "peer inherited bad err: " + e.message)
+  }
+  debug_assert(s1_opened_count(harness.b.db, "s1-peer-inh-bad") == 0L && s1_session_count(harness.b.db) == peer_base, "peer inherited bad must leave no DB rows")
+
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("s1-peer-cc-uf")),
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+    ("profile", base_codec::json_str("acct-1")),
+    ("speed", base_codec::json_str("ultrafast")),
+    ("choose", base_codec::json_bool(false)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ]), owner=Some(p_owner)) {
+    Ok(_) => panic("peer_create claude ultrafast must refuse")
+    Err(e) => debug_assert(e.message.contains("only supported on codex"), "peer claude uf err: " + e.message)
+  }
+  debug_assert(s1_opened_count(harness.b.db, "s1-peer-cc-uf") == 0L && s1_session_count(harness.b.db) == peer_base, "peer claude uf must leave no DB rows")
+
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("s1-peer-ok")),
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-astra")),
+    ("profile", base_codec::json_str("cx-fast")),
+    ("speed", base_codec::json_str("ultrafast")),
+    ("choose", base_codec::json_bool(false)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ]), owner=Some(p_owner)) {
+    Ok(_) => {
+      let row = ccpp_peer_session(harness.b.db, "station-a", "p1", "s1-peer-ok")
+      debug_assert(text_column(row, "profile") == "cx-fast" && int_column(row, "profile_pinned") == 1L, "peer quota-exhausted pin must succeed")
+    }
+    Err(e) => panic("peer quota-exhausted pin must succeed, got err: " + e.message)
+  }
+
+  harness.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn s1_write_cloud(dir : String, ws : String) -> Unit {
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let body = "{\"workspace\":\"" + ws + "\",\"name\":\"st-a\"}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", body.to_bytes(), 384), "write cloud.json")
+}
+
+fn s1_enforce_policy(db : sql_db::Db, ws : String, epoch : Int64) -> Unit {
+  debug_assert(sched_policy_ensure(db).is_ok(), "sched_policy_ensure")
+  let policy = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[]}"), epoch }
+  debug_assert(sched_policy_merge(db, ws, policy) is Ok((_, true)), "sched_policy_merge")
+}
+
+fn s1_session_row_for_connect(db : sql_db::Db, connect_id : String, _thread_ts : String) -> Map[String, base_codec::Json] {
+  match db.first("SELECT COUNT(*) AS n FROM sessions WHERE connect=?1", [base_codec::json_str(connect_id)]) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 1L, "expected 1 session for connect=" + connect_id + ", got " + int_column(r, "n").to_string())
+    _ => panic("count sessions for connect=" + connect_id)
+  }
+  match db.first("SELECT profile, profiles, profile_pinned FROM sessions WHERE connect=?1 LIMIT 1", [base_codec::json_str(connect_id)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing session row for connect=" + connect_id)
+  }
+}
+
+test "slice1r2: tier_pick filters disabled and non-pool accounts and bound lists" (w : World) {
+  station_sys::set_world(w)
+
+  // (1) automatic medium binding [disabled-A, enabled-B] -> picks B, profiles=["B"], pinned=true
+  let dir1 = fo_temp("s1r2-tp-dis")
+  s1_write_cloud(dir1, "ws1")
+  let cfg1_text = "{\"profiles\":[" +
+  "{\"id\":\"disabled-A\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"enabled-B\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+  "]}"
+  s1_write_cfg(dir1, cfg1_text)
+  let db1 = s1_open_db(dir1)
+  let owner1 = wt_test_owner(dir1)
+  let cfg1 = s1_jp(cfg1_text)
+  let bind1 = s1_jp("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"profiles\":[\"disabled-A\",\"enabled-B\"]}")
+  match tier_pick(w, db1, owner1, cfg1, Some("ws1"), bind1, new_chat=true) {
+    Some(r) => {
+      debug_assert(r.profile == "enabled-B", "tier_pick must select enabled-B, got " + r.profile)
+      debug_assert(jtext(r.profiles) == "[\"enabled-B\"]", "tier_pick must narrow profiles to [enabled-B], got " + base_codec::json_stringify(r.profiles))
+      debug_assert(r.pinned, "tier_pick must set pinned=true when 1 bound survives")
+    }
+    None => panic("tier_pick must return enabled-B")
+  }
+  db1.close()
+
+  // (2) console_only=true with only local-cc -> returns None
+  let dir2 = fo_temp("s1r2-tp-co-none")
+  s1_write_cloud(dir2, "ws1")
+  s1_write_pool(dir2, true)
+  let cfg2_text = "{\"profiles\":[{\"id\":\"local-cc\",\"runtime\":\"claude\",\"home\":\"homes/local\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}]}"
+  s1_write_cfg(dir2, cfg2_text)
+  let db2 = s1_open_db(dir2)
+  let owner2 = wt_test_owner(dir2)
+  let cfg2 = s1_jp(cfg2_text)
+  let bind2 = s1_jp("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"profiles\":[\"local-cc\"]}")
+  match tier_pick(w, db2, owner2, cfg2, Some("ws1"), bind2, new_chat=true) {
+    Some(r) => panic("tier_pick console_only with only local-cc must return None, got " + r.profile)
+    None => ()
+  }
+  db2.close()
+
+  // (3) console_only=true with local-cc + pool-cc and single bind [local-cc] -> picks pool-cc, profiles=Null, pinned=false
+  let dir3 = fo_temp("s1r2-tp-co-pool")
+  s1_write_cloud(dir3, "ws1")
+  s1_write_pool(dir3, true)
+  let cfg3_text = "{\"profiles\":[" +
+  "{\"id\":\"local-cc\",\"runtime\":\"claude\",\"home\":\"homes/local\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  s1_pool_profile_json("pool-cc", "ws1") +
+  "]}"
+  s1_write_cfg(dir3, cfg3_text)
+  let db3 = s1_open_db(dir3)
+  let owner3 = wt_test_owner(dir3)
+  let cfg3 = s1_jp(cfg3_text)
+  let bind3 = s1_jp("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"profiles\":[\"local-cc\"]}")
+  match tier_pick(w, db3, owner3, cfg3, Some("ws1"), bind3, new_chat=true) {
+    Some(r) => {
+      debug_assert(r.profile == "pool-cc", "tier_pick console_only must avoid local-cc and pick pool-cc, got " + r.profile)
+      debug_assert(r.profiles is Null, "tier_pick console_only must clear profiles, got " + base_codec::json_stringify(r.profiles))
+      debug_assert(!r.pinned, "tier_pick console_only must set pinned=false")
+    }
+    None => panic("tier_pick console_only must return pool-cc")
+  }
+  db3.close()
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir1)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir3)
+}
+
+test "slice1r2: handle_connect_inbound does not restore filtered raw bound under scheduling policy" (w : World) {
+  station_sys::set_world(w)
+
+  let dir = fo_temp("s1r2-sched-bound")
+  s1_write_cloud(dir, "ws1")
+  let cfg_text = "{\"profiles\":[" +
+  "{\"id\":\"disabled-cc\",\"runtime\":\"claude\",\"home\":\"homes/dis\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"local-cc\",\"runtime\":\"claude\",\"home\":\"homes/local\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+  "],\"connects\":[" +
+  "{\"id\":\"sl-dis\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"enabled\":true,\"team\":\"T1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"profiles\":[\"disabled-cc\"]}}," +
+  "{\"id\":\"sl-mix\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"enabled\":true,\"team\":\"T1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"profiles\":[\"disabled-cc\",\"local-cc\"]}}" +
+  "]}"
+  s1_write_cfg(dir, cfg_text)
+  let db = s1_open_db(dir)
+  let owner = wt_test_owner(dir)
+  s1_enforce_policy(db, "ws1", 1L)
+
+  let ev_dis = host_connects::ConnectInboundEvent::{ ..s1_ev(""), connect_id: "sl-dis", thread_ts: "1700.101", message_ts: "1700.101" }
+  debug_assert(handle_connect_inbound(Some(w), db, owner, ev_dis), "sl-dis must succeed on healthy local-cc")
+  let r_dis = s1_session_row_for_connect(db, "sl-dis", "1700.101")
+  debug_assert(text_column(r_dis, "profile") == "local-cc", "sl-dis must run on local-cc, got " + text_column(r_dis, "profile"))
+  debug_assert(sql_db::row_val(r_dis, "profiles") is Null, "sl-dis must store profiles IS NULL, got " + base_codec::json_stringify(sql_db::row_val(r_dis, "profiles")))
+  debug_assert(int_column(r_dis, "profile_pinned") == 0L, "sl-dis must store profile_pinned=0")
+
+  let ev_mix = host_connects::ConnectInboundEvent::{ ..s1_ev(""), connect_id: "sl-mix", thread_ts: "1700.102", message_ts: "1700.102" }
+  debug_assert(handle_connect_inbound(Some(w), db, owner, ev_mix), "sl-mix must succeed on local-cc")
+  let r_mix = s1_session_row_for_connect(db, "sl-mix", "1700.102")
+  debug_assert(text_column(r_mix, "profile") == "local-cc", "sl-mix must run on local-cc, got " + text_column(r_mix, "profile"))
+  debug_assert(text_column(r_mix, "profiles") == "[\"local-cc\"]", "sl-mix must store [local-cc], got " + text_column(r_mix, "profiles"))
+  debug_assert(int_column(r_mix, "profile_pinned") == 1L, "sl-mix must store profile_pinned=1")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "slice1r2: login-expired replacement prefers listed profiles before clearing profiles" (w : World) {
+  station_sys::set_world(w)
+  let unsup_q = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  let now = 1700000000000L
+
+  // Case (1): [A(login), B(ok)] with C(ok) listed BEFORE B -> picks B, keeps profiles=["A","B"], pinned=0
+  let dir1 = fo_temp("s1r2-login-listed")
+  let cfg1_text = "{\"profiles\":[" +
+  "{\"id\":\"prof-c\",\"runtime\":\"claude\",\"home\":\"homes/c\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"prof-a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"prof-b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+  "]}"
+  s1_write_cfg(dir1, cfg1_text)
+  let db1 = s1_open_db(dir1)
+  fo_set_status(db1, "prof-a", "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}", unsup_q)
+  let desc1 = s1_jp("{\"kind\":\"slack\",\"workspace\":\"ws1\",\"team\":\"T1\",\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"prof-a\",\"prof-b\"]}}")
+  let ev1 = host_connects::ConnectInboundEvent::{ ..s1_ev("prof-a"), thread_ts: "1700.201", message_ts: "1700.201" }
+  match handle_connect_inbound_in_db(db1, dir1, Some("ws1"), now, ev1, hub_description=desc1, cfg_json=s1_jp(cfg1_text)) {
+    Ok(true) => {
+      let r1 = s1_session_row_for_connect(db1, "sl1", "1700.201")
+      debug_assert(text_column(r1, "profile") == "prof-b", "listed replacement must pick prof-b over prof-c, got " + text_column(r1, "profile"))
+      debug_assert(text_column(r1, "profiles") == "[\"prof-a\",\"prof-b\"]", "listed replacement must keep [prof-a,prof-b], got " + text_column(r1, "profiles"))
+      debug_assert(int_column(r1, "profile_pinned") == 0L, "listed replacement must keep profile_pinned=0")
+    }
+    Ok(false) => panic("case 1 must deliver")
+    Err(e) => panic("case 1 unexpected err: " + e)
+  }
+  db1.close()
+
+  // Case (2): [A(login), B(login)] with C(ok) -> falls back to prof-c, clears profiles IS NULL, profile_pinned=0
+  let dir2 = fo_temp("s1r2-login-fallback")
+  s1_write_cfg(dir2, cfg1_text)
+  let db2 = s1_open_db(dir2)
+  fo_set_status(db2, "prof-a", "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}", unsup_q)
+  fo_set_status(db2, "prof-b", "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}", unsup_q)
+  let ev2 = host_connects::ConnectInboundEvent::{ ..s1_ev("prof-a"), thread_ts: "1700.202", message_ts: "1700.202" }
+  match handle_connect_inbound_in_db(db2, dir2, Some("ws1"), now, ev2, hub_description=desc1, cfg_json=s1_jp(cfg1_text)) {
+    Ok(true) => {
+      let r2 = s1_session_row_for_connect(db2, "sl1", "1700.202")
+      debug_assert(text_column(r2, "profile") == "prof-c", "fallback replacement must pick prof-c, got " + text_column(r2, "profile"))
+      debug_assert(sql_db::row_val(r2, "profiles") is Null, "fallback replacement must clear profiles IS NULL, got " + base_codec::json_stringify(sql_db::row_val(r2, "profiles")))
+      debug_assert(int_column(r2, "profile_pinned") == 0L, "fallback replacement must set profile_pinned=0")
+    }
+    Ok(false) => panic("case 2 must deliver")
+    Err(e) => panic("case 2 unexpected err: " + e)
+  }
+  db2.close()
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir1)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
+}
+
+test "slice1r3: group_account filters disabled bound profiles under scheduling policy" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("s1r3-group-sched")
+  s1_write_cloud(dir, "ws1")
+  s1_write_cfg(dir, "{\"profiles\":[" +
+    "{\"id\":\"disabled-A\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+    "{\"id\":\"local-B\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+    "],\"connects\":[" +
+    "{\"id\":\"grp-mix\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"disabled-A\",\"local-B\"]}}," +
+    "{\"id\":\"grp-dis\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"disabled-A\"]}}" +
+    "]}")
+  let db = s1_open_db(dir)
+  let owner = wt_test_owner(dir)
+  s1_enforce_policy(db, "ws1", 1L)
+  let eff_co = Some(effective_console_only(owner.borrow.share, dir))
+
+  match handle_group_inbound_message(w, db, dir, "grp-mix", "ws1", "https://g.example.com", "0123", "sp1", "tp1", "t1", "lin@example.com", "hi", true, "", "", "", "", "claude", "disabled-A", account=Some(connect_account_of(w, db, owner)), console_only=eff_co) {
+    Ok(true) => ()
+    Ok(false) => panic("grp-mix must deliver")
+    Err(e) => panic("grp-mix unexpected err: " + e)
+  }
+  let r_mix = s1_session_row_for_connect(db, "grp-mix", "tp1")
+  debug_assert(text_column(r_mix, "profile") == "local-B", "grp-mix must run on local-B, got " + text_column(r_mix, "profile"))
+  debug_assert(text_column(r_mix, "profiles") == "[\"local-B\"]", "grp-mix must store [local-B], got " + text_column(r_mix, "profiles"))
+  debug_assert(int_column(r_mix, "profile_pinned") == 1L, "grp-mix must store profile_pinned=1")
+
+  match handle_group_inbound_message(w, db, dir, "grp-dis", "ws1", "https://g.example.com", "0123", "sp2", "tp2", "t2", "lin@example.com", "hi", true, "", "", "", "", "claude", "disabled-A", account=Some(connect_account_of(w, db, owner)), console_only=eff_co) {
+    Ok(true) => ()
+    Ok(false) => panic("grp-dis must deliver")
+    Err(e) => panic("grp-dis unexpected err: " + e)
+  }
+  let r_dis = s1_session_row_for_connect(db, "grp-dis", "tp2")
+  debug_assert(text_column(r_dis, "profile") == "local-B", "grp-dis must run on local-B, got " + text_column(r_dis, "profile"))
+  debug_assert(sql_db::row_val(r_dis, "profiles") is Null, "grp-dis must store profiles IS NULL, got " + base_codec::json_stringify(sql_db::row_val(r_dis, "profiles")))
+  debug_assert(int_column(r_dis, "profile_pinned") == 0L, "grp-dis must store profile_pinned=0")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

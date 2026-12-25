@@ -1,6 +1,7 @@
 import "host_native"
 import "host_runtime"
 import "base_codec"
+import "station_common"
 import "station_ops"
 import "station_sys"
 
@@ -48,7 +49,9 @@ pub fn with_file_lock[T](w : World, t : host_runtime::CancelToken, path : String
 // Removes only this session room's own git worktree registrations (in `<data>/repos` AND external user repos),
 // handling both unpacked (`<room>/workspace/**/.git`) and packed (`<room>/workspace-locks.json`) workspaces,
 // while preserving unrelated worktrees and any registration with a foreign `locked` file (`reclaim-storage.test.ts:71,125`).
-pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit {
+// Once `stopped` says so it ends before the next entry. One registration goes whole or not at all: half of one names no
+// room any more, so no later round would find it. Its caller keeps the workspace's `.git` files, which name the rest.
+pub fn remove_room_worktrees(data : String, room_paths : Array[String], stopped : () -> Bool = fn() -> Bool { false }) -> Unit {
   let real_data = station_sys::realpath(data).unwrap_or(data)
   let within_rooms = fn(target : String) -> Bool {
     let real_t = station_sys::realpath(target).unwrap_or(target)
@@ -97,6 +100,7 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
         Ok(b) => match base_codec::json_parse(b.to_string()) {
           Ok(Arr(items)) => {
             for item in items {
+              if stopped() { return }
               if let Str(locked_path) = item {
                 if own_lock(locked_path) && stat(locked_path).kind == 2 {
                   try_remove_admin(dirname_posix(locked_path))
@@ -119,6 +123,7 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
         let dir = queue[qi]
         qi += 1
         for name in station_sys::read_dir(dir).unwrap_or([]) {
+          if stopped() { return }
           if visited >= 4096 { break }
           visited += 1
           let p = dir + "/" + name
@@ -129,7 +134,7 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
                 let text = b.to_string().trim()
                 if text.starts_with("gitdir: ") {
                   let given = text.slice(8, text.length()).trim()
-                  let target = if given.starts_with("/") { given } else { dir + "/" + given }
+                  let target = station_sys::resolve_under(dir, given)
                   try_remove_admin(target)
                 }
               }
@@ -153,6 +158,7 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
     let dir = rqueue[ri]
     ri += 1
     for name in station_sys::read_dir(dir).unwrap_or([]) {
+      if stopped() { return }
       if rvisited >= 4096 { break }
       rvisited += 1
       if name.starts_with(".") { continue }
@@ -162,6 +168,7 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
       let wts = p + "/.git/worktrees"
       if stat(wts).kind == 1 {
         for wt_name in station_sys::read_dir(wts).unwrap_or([]) {
+          if stopped() { return }
           try_remove_admin(wts + "/" + wt_name)
         }
       } else if stat(p + "/.git").kind == 0 {
@@ -171,10 +178,28 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
   }
 }
 
-// Whether an archived room still holds anything `empty_workspace` would remove (`archive.ts` `holdsMore`).
+// The Node peer reader cached files under the first 12 hex digits of the station ID.
+fn is_legacy_peer_uploads_dir(name : String) -> Bool {
+  station_common::is_lower_hex_len(name, 12)
+}
+
+fn is_real_dir(path : String) -> Bool {
+  match station_sys::lstat_raw_err(path) {
+    Ok(raw) => raw.starts_with("dir|")
+    _ => false
+  }
+}
+
+// What an interrupted packing, restore or emptying leaves beside a workspace. `workspace.emptying` with no archive is what
+// a stop left of its removal: its uploads were taken before the archive went.
+let WORKSPACE_REMNANTS : ImmArray[String] = ["workspace.retiring", "workspace.restored-old", "workspace.restoring", "workspace.emptying"]
+
+// Whether an archived room still holds anything `empty_workspace` would remove (`archive.ts` `holdsMore`). It says
+// nothing of whether the room is in use: whoever empties one takes its lease and looks that its session is still archived
+// after this (`visit_archive_classified`).
 pub fn holds_more(room : String) -> Bool {
   if stat(room + "/workspace.tar.zst").kind != 0 { return true }
-  for left in ["workspace.retiring", "workspace.restored-old", "workspace.restoring"] {
+  for left in WORKSPACE_REMNANTS {
     if stat(room + "/" + left).kind == 1 { return true }
   }
   let ws_dir = room + "/workspace"
@@ -182,24 +207,40 @@ pub fn holds_more(room : String) -> Bool {
     for entry in station_sys::read_dir(ws_dir).unwrap_or([]) {
       if entry != "uploads" { return true }
     }
+    let uploads = ws_dir + "/uploads"
+    if is_real_dir(uploads) {
+      for entry in station_sys::read_dir(uploads).unwrap_or([]) {
+        if is_legacy_peer_uploads_dir(entry) && is_real_dir(uploads + "/" + entry) { return true }
+      }
+    }
   }
   false
 }
 
+fn remove_workspace_entry(w : World, t : host_runtime::CancelToken, root : String, target : String, on_remove : (String) -> Unit) -> Result[Unit, String] {
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  match check_mounts(w, t, target) {
+    Ok(_) => { on_remove(target); remove_tree_under_root_cancellable(w, t, root, target, 60000) }
+    Err(e) if e == "workspace contains a mount point" => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
 fn take_uploads_dir(from : String, workspace : String) -> Result[Unit, String] {
   let src_uploads = from + "/uploads"
-  match station_sys::stat_raw_err(src_uploads) {
+  match station_sys::lstat_raw_err(src_uploads) {
     Err(-2) => return Ok(())
     Err(_) => return Err("cannot stat " + src_uploads)
     Ok(raw) => if !raw.starts_with("dir|") { return Ok(()) }
   }
   let dst_uploads = workspace + "/uploads"
-  if !station_sys::mkdir_p(dst_uploads) { return Err("cannot create " + dst_uploads) }
+  if !station_sys::mkdir_p(dst_uploads) || !is_real_dir(dst_uploads) { return Err("cannot create " + dst_uploads) }
   let entries = match station_sys::read_dir(src_uploads) {
     Some(xs) => xs
     None => return Err("cannot read " + src_uploads)
   }
   for entry in entries {
+    if is_legacy_peer_uploads_dir(entry) && is_real_dir(src_uploads + "/" + entry) { continue }
     let dst = dst_uploads + "/" + entry
     match station_sys::lstat_raw_err(dst) {
       Err(-2) => {
@@ -236,60 +277,48 @@ fn parse_tar_refused(obj : base_codec::Json) -> Array[(String, String)] {
   out
 }
 
+// What a stop cuts short is left in `stage`: its name says it is no workspace, the archive is still whole beside it, and
+// whoever unpacks next begins by removing it. A stop never waits for that removal.
 fn unpack_archive_native(
+  w : World,
   t : host_runtime::CancelToken,
   rm_root : String,
   archive : String,
   stage : String,
   prefix : Option[String] = None,
+  on_work : (base_codec::Json) -> Unit = fn(_id : base_codec::Json) -> Unit { () },
 ) -> Result[Array[(String, String)], String] {
-  if host_runtime::cancelled(t) {
-    let _ = remove_tree_under_root(rm_root, stage)
-    return Err("upkeep cancelled")
-  }
   let fields : Array[(String, base_codec::Json)] = [
     ("path", base_codec::json_str(archive)),
     ("dest", base_codec::json_str(stage)),
   ]
   if let Some(p) = prefix { fields.push(("prefix", base_codec::json_str(p))) }
-  // Wait synchronously for the in-process Rust `tar.unpack` blocking task to finish (wake=-1, ms=0)
-  // so cancellation never returns and releases the room lock while background writes still mutate `stage`.
-  let res = host_native::shell_run("tar.unpack", base_codec::json_stringify(base_codec::json_obj(fields)), None, -1, 0)
-  if host_runtime::cancelled(t) {
-    let _ = remove_tree_under_root(rm_root, stage)
-    return Err("upkeep cancelled")
-  }
-  match res {
-    Ok((text, _)) => match base_codec::json_parse(text) {
-      Ok(obj) => Ok(parse_tar_refused(obj))
-      Err(e) => {
-        let _ = remove_tree_under_root(rm_root, stage)
-        Err("invalid tar.unpack reply: " + e)
-      }
-    }
+  match shell_work(t, "tar.unpack", fields, on_work=on_work) {
+    Ok(obj) => Ok(parse_tar_refused(obj))
     Err(e) => {
-      let _ = remove_tree_under_root(rm_root, stage)
+      if !host_runtime::cancelled(t) { let _ = remove_tree_under_root_cancellable(w, t, rm_root, stage, 60000) }
       Err(e)
     }
   }
-}
-
-fn tar_zstd_argv(args : Array[String]) -> Array[String] {
-  let out : Array[String] = if station_sys::os_name() == "win32" {
-    ["tar", "--zstd"]
-  } else {
-    ["env", "-u", "TAR_OPTIONS", "tar", "--zstd"]
-  }
-  for a in args { out.push(a) }
-  out
 }
 
 // Empties an archived session's workspace (both unpacked `workspace/` and packed `workspace.tar.zst`),
 // preserving `uploads/` from the archive and any leftover staging directories (`workspace.retiring`,
 // `workspace.restored-old`, `workspace.restoring`), skipping mount points instead of aborting, and
 // removing only this room's own git worktree registrations (`station/src/sessions/archive.ts` `emptyWorkspace`).
+// Once `t` is cancelled every removal ends at its next entry and this answers an error, with the room's marks and all that
+// tells what is left still there (`holds_more`): the next round goes on from it.
 pub fn empty_workspace(w : World, t : host_runtime::CancelToken, data : String, room : String, raw_room : String = "") -> Result[Unit, String] {
+  empty_workspace_with(w, t, data, room, raw_room, fn(_path : String) -> Unit { () })
+}
+
+// `on_remove` is told each tree as its removal begins (a test stops there).
+fn empty_workspace_with(w : World, t : host_runtime::CancelToken, data : String, room : String, raw_room : String, on_remove : (String) -> Unit) -> Result[Unit, String] {
   if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  let rm_tree = fn(root : String, path : String) -> Result[Unit, String] {
+    on_remove(path)
+    remove_tree_under_root_cancellable(w, t, root, path, 60000)
+  }
   let real_data = real(data).unwrap_or(data)
   let room_paths = [room]
   if raw_room != "" && raw_room != room { room_paths.push(raw_room) }
@@ -299,22 +328,25 @@ pub fn empty_workspace(w : World, t : host_runtime::CancelToken, data : String, 
   let archive = room + "/workspace.tar.zst"
   if stat(archive).kind != 0 {
     let stage = room + "/workspace.emptying"
-    if stat(stage).kind != 0 { remove_tree_under_root(rm_root, stage)? }
+    // (with the archive still there it holds nothing the archive does not: taken out again from the start)
+    if stat(stage).kind != 0 { rm_tree(rm_root, stage)? }
     match station_sys::mkdir_mode(stage, 448) { Ok => (); _ => return Err("cannot create " + stage) }
     if !station_sys::chmod(stage, 448) { return Err("cannot set mode on " + stage) }
-    let _ = unpack_archive_native(t, rm_root, archive, stage, prefix=Some("uploads"))?
+    let _ = unpack_archive_native(w, t, rm_root, archive, stage, prefix=Some("uploads"))?
     take_uploads_dir(stage, ws_dir)?
     if !station_sys::unlink(archive) && stat(archive).kind != 0 { return Err("cannot remove " + archive) }
-    remove_tree_under_root(rm_root, stage)?
+    rm_tree(rm_root, stage)?
   }
-  for left in ["workspace.retiring", "workspace.restored-old", "workspace.restoring"] {
+  for left in WORKSPACE_REMNANTS {
     let lp = room + "/" + left
     if stat(lp).kind == 1 {
       take_uploads_dir(lp, ws_dir)?
-      remove_tree_under_root(rm_root, lp)?
+      rm_tree(rm_root, lp)?
     }
   }
-  remove_room_worktrees(data, room_paths)
+  remove_room_worktrees(data, room_paths, stopped=fn() -> Bool { host_runtime::cancelled(t) })
+  // (before the workspace's files: its `.git` files are what the registrations left are found by)
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
   if stat(ws_dir).kind == 1 {
     let entries = match station_sys::read_dir(ws_dir) {
       Some(es) => es
@@ -322,14 +354,19 @@ pub fn empty_workspace(w : World, t : host_runtime::CancelToken, data : String, 
     }
     for entry in entries {
       if entry == "uploads" { continue }
-      if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
-      let target = ws_dir + "/" + entry
-      match check_mounts(w, t, target) {
-        Ok(_) => ()
-        Err(e) if e == "workspace contains a mount point" => continue
-        Err(e) => return Err(e)
+      remove_workspace_entry(w, t, rm_root, ws_dir + "/" + entry, on_remove)?
+    }
+    let uploads = ws_dir + "/uploads"
+    if is_real_dir(uploads) {
+      let files = match station_sys::read_dir(uploads) {
+        Some(es) => es
+        None => return Err("cannot read " + uploads)
       }
-      remove_tree_under_root(rm_root, target)?
+      for entry in files {
+        if !is_legacy_peer_uploads_dir(entry) { continue }
+        let target = uploads + "/" + entry
+        if is_real_dir(target) { remove_workspace_entry(w, t, rm_root, target, on_remove)? }
+      }
     }
   }
   for name in ["workspace.tar.zst.writing", "workspace-locks.json", "cold"] {
@@ -343,9 +380,13 @@ pub fn empty_workspace(w : World, t : host_runtime::CancelToken, data : String, 
 
 // The workspace taken out of `workspace.tar.zst` whole, with what was written beside it since it was packed laid over it
 // (an interrupted packing's `workspace.retiring`, an interrupted restore's `workspace.restored-old`, the live tree), then
-// put at its path; only then are the archive and the trees beside it removed. An interrupted restore is done again from
-// the start, losing nothing. The caller holds the room's lease and its `archive.lock`.
+// put at its path; only then are the archive and the trees beside it removed. `workspace.restoring` is what a restore cut
+// short had made so far, never read as a workspace: the archive is there as long as it is, so the room still says it is
+// cold (`room_cold`) and the restore is done again from the start, losing nothing. The caller holds the room's lease and its `archive.lock`.
 pub fn restore_workspace(w : World, t : host_runtime::CancelToken, data : String, room : String, rooms : Array[String]) -> Result[Unit,String] {
+  // (what a pack told to stop left of its check: `verify_archive_tree`)
+  let verify = room + "/workspace.verify"
+  if stat(verify).kind != 0 { let _ = remove_tree_under_root_cancellable(w,t,real(data).unwrap_or(data),verify,600000) }
   restore_workspace_body(
     t,
     data,
@@ -353,7 +394,7 @@ pub fn restore_workspace(w : World, t : host_runtime::CancelToken, data : String
     rooms,
     fn(archive : String, stage : String) -> Result[Array[(String, String)],String] {
       let trusted = real(data).unwrap_or(data)
-      match unpack_archive_native(t, trusted, archive, stage) {
+      match unpack_archive_native(w, t, trusted, archive, stage) {
         Ok(refused) => Ok(refused)
         Err(e) => Err("restoring the archived workspace: " + e)
       }
@@ -406,8 +447,17 @@ fn restore_workspace_body(
       Err(_) => return Err("cannot stat " + live)
     }
   }
-  if stat(old).kind != 0 { rm_tree_fn(trusted,old)? }
-  if stat(ws).kind != 0 && !rename_fn(ws,old) { return Err("cannot move the workspace aside for its restore") }
+  // (a restore cut short left the live tree at `old`. With no tree at its path, `old` is the only one that holds what was
+  // written since the packing, and it stays until the restored one is in place. With one there, that is laid over `old`
+  // before it goes.)
+  if stat(ws).kind != 0 {
+    if stat(old).kind == 0 {
+      if !rename_fn(ws,old) { return Err("cannot move the workspace aside for its restore") }
+    } else {
+      overlay_dir(t,ws,old,Map::new(),link_fn=link_fn,chmod_fn=chmod_fn)?
+      rm_tree_fn(trusted,ws)?
+    }
+  }
   if !rename_fn(stage,ws) { return Err("cannot put the restored workspace in place") }
   // (the links refused on the way, at their final path now: a link, or a copy standing in; a dangling one is not
   // restored; never discard stand-in errors before deleting retiring/old/archive)
@@ -485,19 +535,6 @@ fn mode_of(fields : Array[String]) -> Int {
   n
 }
 
-// Files written since the snapshot copied into the restored tree (archive.ts `overlay`): the archive's directories come
-// back with their modes, a read-only one too, written into for the overlay only.
-fn overlay(
-  _w : World,
-  t : host_runtime::CancelToken,
-  source : String,
-  dest : String,
-  refused : Map[String,String],
-  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
-) -> Result[Unit,String] {
-  overlay_dir(t,source,dest,refused,link_fn=link_fn)
-}
-
 fn overlay_dir(
   t : host_runtime::CancelToken,
   source : String,
@@ -573,18 +610,6 @@ fn overlay_entries(
   Ok(())
 }
 
-// What stands in for a link the machine refused to make (links.ts `link` with `junction`, `copy`): the link once more,
-// else a junction (directory) or copy (file) of what it names; nothing for one that names nothing.
-fn stand_in(
-  _w : World,
-  _t : host_runtime::CancelToken,
-  target : String,
-  at : String,
-  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
-) -> Unit {
-  let _ = link_fn(target, at, station_ops::StandIns::both())
-}
-
 // Where code unit `c` last is in `s`, -1 where it is not.
 fn last_at(s : String, c : Int) -> Int {
   let mut i = s.length() - 1
@@ -621,14 +646,44 @@ fn restore_transcript_body(path : String, decompress : (String, String) -> Resul
   result
 }
 
+fn decompress_transcript_native(
+  t : host_runtime::CancelToken,
+  source : String,
+  temp : String,
+  on_work : (base_codec::Json) -> Unit = fn(_id : base_codec::Json) -> Unit { () },
+) -> Result[Unit,String] {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(source)),
+    ("into", base_codec::json_str(temp)),
+  ]
+  match seg_read_frames(source) {
+    Some(frames) if frames.length() > 0 => {
+      let tuples : Array[base_codec::Json] = []
+      for fr in frames {
+        let (frame_at, packed, raw_sz) = fr
+        tuples.push(base_codec::json_arr([
+          base_codec::json_int64(frame_at),
+          base_codec::json_int64(packed),
+          base_codec::json_int64(raw_sz),
+        ]))
+      }
+      fields.push(("frames", base_codec::json_arr(tuples)))
+    }
+    _ => ()
+  }
+  // (stopped, it answers once nothing writes `temp` any more: the caller unlinks it and lets the transcript's lock go)
+  let _ = shell_work(t, "zstd.check", fields, on_work=on_work)?
+  Ok(())
+}
+
 // A transcript put away as `<file>.zst` written back whole where it was (archive.ts `restoreFile`): never over a newer
 // one the runtime wrote, its copy removed only once the transcript is in place. Whole zstd frames and Node's segmented
-// ones (a seek table in a skippable frame) alike, every frame's checksum checked.
+// ones (a seek table in a skippable frame) alike, every frame's checksum checked in process via `zstd.check` (no
+// external `zstd` binary needed).
 pub fn restore_transcript(w : World, t : host_runtime::CancelToken, path : String) -> Result[Unit,String] {
   with_file_lock(w,t,with_extension(path,"jsonl.archive-lock"),30000,fn() -> Result[Unit,String] {
     restore_transcript_body(path,fn(source : String, temp : String) -> Result[Unit,String] {
-      let _ = command(w,t,["zstd","-q","-d","-f","-o",temp,"--",source],600000)?
-      Ok(())
+      decompress_transcript_native(t,source,temp)
     })
   })
 }

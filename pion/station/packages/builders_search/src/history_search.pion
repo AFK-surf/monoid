@@ -45,6 +45,9 @@ struct MentionsState {
   mut left : Array[WordMatcher]
   mut tail : Array[Int]
   mut in_file : Bool
+  mut prefilter_skips : Int
+  /// Text read of a packed transcript with a small filter: at 1 MiB, one better served by a block filter. -1: any other.
+  mut packed_bytes : Int64
 }
 
 enum HistPhase {
@@ -60,6 +63,38 @@ pub enum HistStepResult {
   Yielded
   Finished(Option[String]) // Optional serialized history group JSON
   Failed(String)
+}
+
+/// Zero-PII numeric breakdown of mutually exclusive `HistoriesStepper` stages and work counts.
+/// `files`, `bytes`, and `open_read_ms` cover the first-pass `step_mentions_with` scan; `bytes`
+/// counts decoded UTF-8 text byte length (not compressed on-disk size).
+/// `prefilter_misses` is the sum of the four `prefilter_miss_*`, why no filter spared a file: none for it, one of the file
+/// as it was (or written to just now), one saying its words may be there, one not asked to its end for want of time.
+pub struct HistStats {
+  pub init_ms : Int64
+  pub enum_ms : Int64
+  pub open_read_ms : Int64
+  pub match_ms : Int64
+  pub vis_ms : Int64
+  pub collect_ms : Int64
+  pub sessions : Int
+  pub total_sessions : Int
+  pub files : Int
+  pub bytes : Int64
+  pub prefilter_skips : Int
+  pub prefilter_misses : Int
+  pub prefilter_miss_none : Int
+  pub prefilter_miss_changed : Int
+  pub prefilter_miss_maybe : Int
+  pub prefilter_miss_budget : Int
+  pub collect_bytes : Int64
+  pub collect_fast_lines : Int
+  pub collect_fallback_lines : Int
+}
+
+fn add_elapsed_us(cur : Int64, t0 : Int64, t1 : Int64) -> Int64 {
+  let dt = t1 - t0
+  if dt > 0L { cur + dt } else { cur }
 }
 
 pub struct HistoriesStepper {
@@ -85,6 +120,24 @@ pub struct HistoriesStepper {
   mut phase : HistPhase
   /// Explicit active `text.open` handle id; guaranteed closed EXACTLY ONCE on every exit path.
   mut open_text_id : Option[base_codec::Json]
+  mut init_us : Int64
+  mut enum_us : Int64
+  mut open_read_us : Int64
+  mut match_us : Int64
+  mut vis_us : Int64
+  mut collect_us : Int64
+  mut sessions_inspected : Int
+  mut files : Int
+  mut bytes : Int64
+  mut prefilter_skips : Int
+  mut prefilter_miss_none : Int
+  mut prefilter_miss_changed : Int
+  mut prefilter_miss_maybe : Int
+  mut prefilter_miss_budget : Int
+  block_filters : BlockFilterBudget
+  mut fast_counted_lines : Int
+  mut collect_bytes : Int64
+  mut collect_fallback_lines : Int
 }
 
 pub fn HistoriesStepper::new(
@@ -121,6 +174,52 @@ pub fn HistoriesStepper::new(
     looked: 0,
     phase: HistPhase::HistInit,
     open_text_id: None,
+    init_us: 0L,
+    enum_us: 0L,
+    open_read_us: 0L,
+    match_us: 0L,
+    vis_us: 0L,
+    collect_us: 0L,
+    sessions_inspected: 0,
+    files: 0,
+    bytes: 0L,
+    prefilter_skips: 0,
+    prefilter_miss_none: 0,
+    prefilter_miss_changed: 0,
+    prefilter_miss_maybe: 0,
+    prefilter_miss_budget: 0,
+    block_filters: BlockFilterBudget::new(),
+    fast_counted_lines: 0,
+    collect_bytes: 0L,
+    collect_fallback_lines: 0,
+  }
+}
+
+pub fn HistoriesStepper::fast_counted_lines(self : HistoriesStepper) -> Int {
+  self.fast_counted_lines
+}
+
+pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
+  HistStats::{
+    init_ms: self.init_us / 1000L,
+    enum_ms: self.enum_us / 1000L,
+    open_read_ms: self.open_read_us / 1000L,
+    match_ms: self.match_us / 1000L,
+    vis_ms: self.vis_us / 1000L,
+    collect_ms: self.collect_us / 1000L,
+    sessions: self.sessions_inspected,
+    total_sessions: self.total_sessions,
+    files: self.files,
+    bytes: self.bytes,
+    prefilter_skips: self.prefilter_skips,
+    prefilter_misses: self.prefilter_miss_none + self.prefilter_miss_changed + self.prefilter_miss_maybe + self.prefilter_miss_budget,
+    prefilter_miss_none: self.prefilter_miss_none,
+    prefilter_miss_changed: self.prefilter_miss_changed,
+    prefilter_miss_maybe: self.prefilter_miss_maybe,
+    prefilter_miss_budget: self.prefilter_miss_budget,
+    collect_bytes: self.collect_bytes,
+    collect_fast_lines: self.fast_counted_lines,
+    collect_fallback_lines: self.collect_fallback_lines,
   }
 }
 
@@ -129,6 +228,7 @@ pub fn HistoriesStepper::new(
 /// deterministically with controllable clocks and recording `text.open`/`text.next`/`text.close` handles.
 struct HistDriver {
   now_ms : () -> Int64
+  now_us : () -> Int64
   init_sessions : () -> Result[Array[Map[String, base_codec::Json]], String]
   next_sessions_page : () -> Result[Array[Map[String, base_codec::Json]], String]
   close_snapshot : () -> Unit
@@ -142,8 +242,11 @@ struct HistDriver {
   text_open : (String, Bool) -> Result[Option[base_codec::Json], String]
   text_next : (base_codec::Json) -> Result[Option[String], String]
   text_close : (base_codec::Json) -> Unit
+  text_stat : Option[(String) -> Option[HistFileStamp]]
+  wall_ms : Option[() -> Int64]
   thread_of : (base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String]
   parse_line : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]
+  standard_parse_line : Bool
   format_hit : (Array[(String, base_codec::Json)], Array[Int]) -> String
   double_to_json : (Double) -> base_codec::Json
   key_stringify : (base_codec::Json) -> String
@@ -157,6 +260,66 @@ fn HistoriesStepper::close_text_handle_with(self : HistoriesStepper, text_close 
       text_close(id)
     }
     None => ()
+  }
+}
+
+fn HistoriesStepper::close_text_handle_timed_with(self : HistoriesStepper, driver : HistDriver) -> Unit {
+  match self.open_text_id {
+    Some(id) => {
+      self.open_text_id = None
+      let t0 = (driver.now_us)()
+      (driver.text_close)(id)
+      self.open_read_us = add_elapsed_us(self.open_read_us, t0, (driver.now_us)())
+    }
+    None => ()
+  }
+}
+
+fn HistoriesStepper::close_sources_timed_with(self : HistoriesStepper, driver : HistDriver) -> Unit {
+  let t0 = (driver.now_us)()
+  (driver.close_sources)()
+  self.enum_us = add_elapsed_us(self.enum_us, t0, (driver.now_us)())
+}
+
+fn HistoriesStepper::close_snapshot_timed_with(self : HistoriesStepper, driver : HistDriver) -> Unit {
+  let t0 = (driver.now_us)()
+  (driver.close_snapshot)()
+  self.init_us = add_elapsed_us(self.init_us, t0, (driver.now_us)())
+}
+
+fn HistoriesStepper::check_visible_timed_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  key : base_codec::Json,
+) -> Result[Unit, String] {
+  let t0 = (driver.now_us)()
+  let res = (driver.check_visible)(key)
+  self.vis_us = add_elapsed_us(self.vis_us, t0, (driver.now_us)())
+  res
+}
+
+fn HistoriesStepper::recheck_hits_timed_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  hit_sessions : Array[base_codec::Json],
+) -> Result[Unit, String] {
+  let t0 = (driver.now_us)()
+  let res = (driver.recheck_hits)(hit_sessions)
+  self.vis_us = add_elapsed_us(self.vis_us, t0, (driver.now_us)())
+  res
+}
+
+fn HistoriesStepper::add_collect_net_us(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  col_t0 : Int64,
+  other0 : Int64,
+) -> Unit {
+  let col_t1 = (driver.now_us)()
+  let other_dt = (self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us) - other0
+  let net = (col_t1 - col_t0) - other_dt
+  if net > 0L {
+    self.collect_us = self.collect_us + net
   }
 }
 
@@ -219,17 +382,28 @@ fn HistoriesStepper::fail_with(
   driver : HistDriver,
   msg : String,
 ) -> HistStepResult {
-  self.close_text_handle_with(driver.text_close)
-  (driver.close_sources)()
-  (driver.close_snapshot)()
+  self.close_text_handle_timed_with(driver)
+  self.close_sources_timed_with(driver)
+  self.close_snapshot_timed_with(driver)
   self.phase = HistPhase::HistDone
   HistStepResult::Failed(msg)
+}
+
+fn hist_close_text_id(hid : base_codec::Json, client : builders_core::ShellClient) -> Unit {
+  match hid {
+    base_codec::Json::Num(n, _) =>
+    if host_shim::text_close_local(n.to_int64()) {
+      return
+    }
+    _ => ()
+  }
+  let _ = client.shell_sync_json("text.close", base_codec::json_obj([("id", hid)]))
 }
 
 /// Idempotently close any active `text.open` handle via `text.close` (exact-once guarantee).
 pub fn hist_close_text_handle(stepper : HistoriesStepper, client : builders_core::ShellClient) -> Unit {
   stepper.close_text_handle_with(fn(id : base_codec::Json) -> Unit {
-    let _ = client.shell_sync_json("text.close", base_codec::json_obj([("id", id)]))
+    hist_close_text_id(id, client)
   })
 }
 
@@ -266,12 +440,12 @@ fn HistoriesStepper::finish_group_with(
   more : Bool,
   left : Int,
 ) -> HistStepResult {
-  self.close_text_handle_with(driver.text_close)
-  (driver.close_sources)()
-  (driver.close_snapshot)()
+  self.close_text_handle_timed_with(driver)
+  self.close_sources_timed_with(driver)
+  self.close_snapshot_timed_with(driver)
   self.phase = HistPhase::HistDone
   if self.hit_sessions.length() > 0 {
-    match (driver.recheck_hits)(self.hit_sessions) {
+    match self.recheck_hits_timed_with(driver, self.hit_sessions) {
       Ok(_) => ()
       Err(e) => return HistStepResult::Failed(e)
     }
@@ -291,14 +465,14 @@ fn HistoriesStepper::partial_result_with(
   driver : HistDriver,
   current : base_codec::Json,
 ) -> HistStepResult {
-  self.close_text_handle_with(driver.text_close)
-  (driver.close_sources)()
-  (driver.close_snapshot)()
+  self.close_text_handle_timed_with(driver)
+  self.close_sources_timed_with(driver)
+  self.close_snapshot_timed_with(driver)
   self.phase = HistPhase::HistDone
   if self.stopped {
     return HistStepResult::Failed("the search took too long")
   }
-  match (driver.check_visible)(current) {
+  match self.check_visible_timed_with(driver, current) {
     Ok(_) => ()
     Err(e) => return HistStepResult::Failed(e)
   }
@@ -314,10 +488,27 @@ fn HistoriesStepper::collect_session_entries_with(
   paths : Array[(String, String)],
   is_cancelled : Bool,
 ) -> Option[HistStepResult] {
+  let col_t0 = (driver.now_us)()
+  let other0 = self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us
   let room = self.want - self.found.length()
   let latest : Array[HistStep] = []
   let mut oldest = 0
   let mut entry_idx = 0
+  // The words whose raw miss rules a line out (`word_allows_collect_raw_prefilter`): `has`
+  // needs every word, so one of them missing is enough whatever the other words are.
+  let eligible_pats : Array[AsciiCiPattern] = []
+  let eligible_flags : Array[Int] = []
+  if driver.standard_parse_line {
+    for wi in 0..<self.words.length() {
+      if word_allows_collect_raw_prefilter(self.words[wi]) {
+        let pat = compile_ascii_ci_pattern(self.words[wi])
+        eligible_pats.push(pat)
+        eligible_flags.push(word_prefilter_flags(pat))
+      }
+    }
+  }
+  let allow_raw_prefilter = eligible_pats.length() > 0
+  let fast_stack : Array[Int] = []
   for pi in 0..<paths.length() {
     let (fpath, runtime) = paths[pi]
     let state = ReadState::new()
@@ -331,73 +522,119 @@ fn HistoriesStepper::collect_session_entries_with(
         while keep_reading {
           match (driver.text_next)(hid) {
             Ok(Some(text)) => {
-              let lines = str_split_lf(text)
-              for li in 0..<lines.length() {
+              let tlen = text.length()
+              self.collect_bytes = self.collect_bytes + tlen.to_int64()
+              let mut line_start = 0
+              while true {
+                let mut lf = line_start
+                while lf < tlen && text.code_unit_at(lf) != 0x0A {
+                  lf = lf + 1
+                }
                 if !self.keep_with(driver, is_cancelled) {
                   keep_reading = false
                   break
                 }
-                let line = str_strip_cr(lines[li])
-                if line == "" {
-                  continue
+                let line_end = if lf > line_start && text.code_unit_at(lf - 1) == 0x0D {
+                  lf - 1
+                } else {
+                  lf
                 }
-                if can_skip_record_str(runtime, line) {
-                  continue
-                }
-                let record = match js_json::parse(line) {
-                  Ok(v) => v
-                  Err(_) => continue
-                }
-                match (driver.parse_line)(runtime, record, state, out) {
-                  Ok(_) => ()
-                  Err(e) => {
-                    failed = Some(e)
-                    keep_reading = false
-                    break
-                  }
-                }
-                for ei in 0..<out.length() {
-                  if !self.keep_with(driver, is_cancelled) {
-                    keep_reading = false
-                    break
-                  }
-                  let e = out[ei]
-                  match history_text(e) {
-                    Some(ht) => {
-                      if has(ht, self.words) {
-                        let at_ms = match e.at {
-                          Some(a) => date_parse(a)
-                          None => None
-                        }
-                        let raw_ex = match e.text_units {
-                          Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, self.words) } else { excerpt_units(ht, self.words) }
-                          None => excerpt_units(ht, self.words)
-                        }
-                        let item = HistStep::{
-                          index: entry_idx,
-                          entry: e.kind,
-                          tool: e.tool,
-                          at: at_ms,
-                          text_units: raw_ex,
-                        }
-                        if latest.length() < room {
-                          latest.push(item)
-                        } else {
-                          latest[oldest] = item
-                          oldest = (oldest + 1) % room
+                if line_end > line_start {
+                  let mut handled = false
+                  if allow_raw_prefilter {
+                    let mut miss_idx = -1
+                    let mut miss_flags = 99
+                    for wi in 0..<eligible_pats.length() {
+                      if !contains_ascii_ci_bmh_range(text, line_start, line_end, eligible_pats[wi]) {
+                        let flags = eligible_flags[wi]
+                        if flags < miss_flags {
+                          miss_idx = wi
+                          miss_flags = flags
+                          if flags == 0 {
+                            break
+                          }
                         }
                       }
                     }
-                    None => ()
+                    if miss_idx >= 0 {
+                      let ck = (miss_flags & 1) != 0
+                      let ci = (miss_flags & 2) != 0
+                      let ce = (miss_flags & 4) != 0
+                      let na = (miss_flags & 8) != 0
+                      match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce, na) {
+                        Some(cnt) => {
+                          self.fast_counted_lines = self.fast_counted_lines + 1
+                          entry_idx = entry_idx + cnt
+                          handled = true
+                        }
+                        None => ()
+                      }
+                    }
                   }
-                  entry_idx = entry_idx + 1
+                  if !handled && !can_skip_record_str_range(runtime, text, line_start, line_end) {
+                    self.collect_fallback_lines = self.collect_fallback_lines + 1
+                    let line = if line_start == 0 && line_end == tlen { text } else { text.slice(line_start, line_end) }
+                    match js_json::parse(line) {
+                      Ok(record) => {
+                        match (driver.parse_line)(runtime, record, state, out) {
+                          Ok(_) => ()
+                          Err(e) => {
+                            failed = Some(e)
+                            keep_reading = false
+                            break
+                          }
+                        }
+                        for ei in 0..<out.length() {
+                          if !self.keep_with(driver, is_cancelled) {
+                            keep_reading = false
+                            break
+                          }
+                          let e = out[ei]
+                          match history_text(e) {
+                            Some(ht) => {
+                              if has(ht, self.words) {
+                                let at_ms = match e.at {
+                                  Some(a) => date_parse(a)
+                                  None => None
+                                }
+                                let raw_ex = match e.text_units {
+                                  Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, self.words) } else { excerpt_units(ht, self.words) }
+                                  None => excerpt_units(ht, self.words)
+                                }
+                                let item = HistStep::{
+                                  index: entry_idx,
+                                  entry: e.kind,
+                                  tool: e.tool,
+                                  at: at_ms,
+                                  text_units: raw_ex,
+                                }
+                                if latest.length() < room {
+                                  latest.push(item)
+                                } else {
+                                  latest[oldest] = item
+                                  oldest = (oldest + 1) % room
+                                }
+                              }
+                            }
+                            None => ()
+                          }
+                          entry_idx = entry_idx + 1
+                        }
+                        while out.length() > 0 {
+                          let _ = out.pop()
+                        }
+                        if !keep_reading {
+                          break
+                        }
+                      }
+                      Err(_) => ()
+                    }
+                  }
                 }
-                while out.length() > 0 {
-                  let _ = out.pop()
-                }
-                if !keep_reading {
+                if !keep_reading || lf >= tlen {
                   break
                 }
+                line_start = lf + 1
               }
             }
             _ => break
@@ -408,20 +645,30 @@ fn HistoriesStepper::collect_session_entries_with(
       _ => ()
     }
     match failed {
-      Some(e) => return Some(self.fail_with(driver, e))
+      Some(e) => {
+        self.add_collect_net_us(driver, col_t0, other0)
+        return Some(self.fail_with(driver, e))
+      }
       None => ()
     }
     if !self.keep_with(driver, is_cancelled) {
+      self.add_collect_net_us(driver, col_t0, other0)
       return Some(self.partial_result_with(driver, key))
     }
-    match (driver.check_visible)(key) {
+    match self.check_visible_timed_with(driver, key) {
       Ok(_) => ()
-      Err(e) => return Some(self.fail_with(driver, e))
+      Err(e) => {
+        self.add_collect_net_us(driver, col_t0, other0)
+        return Some(self.fail_with(driver, e))
+      }
     }
   }
   let thread_row = match (driver.thread_of)(key) {
     Ok(r) => r
-    Err(e) => return Some(self.fail_with(driver, e))
+    Err(e) => {
+      self.add_collect_net_us(driver, col_t0, other0)
+      return Some(self.fail_with(driver, e))
+    }
   }
   let given = match thread_row {
     Some(t) => {
@@ -493,6 +740,10 @@ fn HistoriesStepper::collect_session_entries_with(
     }
     fields.push(("chat", key))
     fields.push(("chatTitle", base_codec::json_str(chat_title)))
+    match json_text_of(row_field(session, "ws")) {
+      Some(w) if sql_db::is_handed_ws(w) => fields.push(("handedOver", base_codec::json_bool(true)))
+      _ => ()
+    }
     match thread_row {
       Some(t) => fields.push(("thread", row_field(t, "id")))
       None => ()
@@ -511,6 +762,7 @@ fn HistoriesStepper::collect_session_entries_with(
     self.found.push((driver.format_hit)(fields, step.text_units))
   }
   self.looked = self.looked + 1
+  self.add_collect_net_us(driver, col_t0, other0)
   None
 }
 
@@ -523,7 +775,10 @@ fn HistoriesStepper::step_files_with(
 ) -> HistStepResult {
   while true {
     if fw.src_idx >= fw.sources.length() {
-      match (driver.next_sources_page)() {
+      let enum_t0 = (driver.now_us)()
+      let page_res = (driver.next_sources_page)()
+      self.enum_us = add_elapsed_us(self.enum_us, enum_t0, (driver.now_us)())
+      match page_res {
         Ok(more) if more.length() > 0 => {
           fw.sources = more
           fw.src_idx = 0
@@ -538,7 +793,9 @@ fn HistoriesStepper::step_files_with(
     match fw.sources[fw.src_idx] {
       Some(s) => {
         fw.any = true
+        let enum_t0 = (driver.now_us)()
         let found_paths = (driver.find_sources)(self.data, self.profiles, s, fw.places)
+        self.enum_us = add_elapsed_us(self.enum_us, enum_t0, (driver.now_us)())
         for j in 0..<found_paths.length() {
           fw.paths.push(found_paths[j])
         }
@@ -552,7 +809,7 @@ fn HistoriesStepper::step_files_with(
       return HistStepResult::Yielded // P10 (`history.mbt:142`)
     }
   }
-  (driver.close_sources)()
+  self.close_sources_timed_with(driver)
   // Align with `history.mbt:392-395`: check keep() after files() exits before `!fw.any`
   // so a deadline crossing during the final `finder.sources` call with empty paths returns partial_result.
   if !self.keep_with(driver, is_cancelled) {
@@ -571,8 +828,51 @@ fn HistoriesStepper::step_files_with(
     left: [],
     tail: [],
     in_file: false,
+    prefilter_skips: 0,
+    packed_bytes: -1L,
   }
   self.step_mentions_with(driver, sess_idx, ms, is_cancelled)
+}
+
+/// Asks whichever filter `path` should have: by its size, the block filter's or the small one's; of a packed one, whose
+/// text's length its size does not say, the block filter's and then the small one's. With no filter that could answer,
+/// neither a stat nor a lock is spent. Filters are never made here: that is the background's.
+fn HistoriesStepper::ask_filters_with(self : HistoriesStepper, driver : HistDriver, ms : MentionsState, path : String) -> FilterAnswer {
+  if !hist_prefilter_has_entries() && !block_filter_has(path) {
+    return FilterAnswer::Missing
+  }
+  let (stat_fn, wall_fn) = match (driver.text_stat, driver.wall_ms) {
+    (Some(s), Some(w)) => (s, w)
+    _ => return FilterAnswer::Missing
+  }
+  let stat_t0 = (driver.now_us)()
+  let stamp = stat_fn(path)
+  self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
+  let st = match stamp {
+    Some(st) => st
+    None => return FilterAnswer::Missing
+  }
+  let wall = wall_fn()
+  if !hist_stamp_is_stable(st, wall) {
+    return FilterAnswer::Changed
+  }
+  if !st.is_zst && st.size < BLOCK_FILTER_MIN_TEXT {
+    return small_filter_ask(path, st, ms.left)
+  }
+  let said = self.block_filters.ask(path, st, ms.left, self.open_read_us + self.match_us, self.bytes, wall, driver.now_us)
+  if !st.is_zst {
+    return said
+  }
+  match said {
+    FilterAnswer::Missing | FilterAnswer::Changed => {
+      let small = small_filter_ask(path, st, ms.left)
+      if small is FilterAnswer::Maybe {
+        ms.packed_bytes = 0L
+      }
+      if small is FilterAnswer::Missing { said } else { small }
+    }
+    _ => said
+  }
 }
 
 fn HistoriesStepper::step_mentions_with(
@@ -600,8 +900,45 @@ fn HistoriesStepper::step_mentions_with(
       }
       ms.left = left
       ms.tail = []
+      ms.packed_bytes = -1L
+      match self.ask_filters_with(driver, ms, fpath) {
+        FilterAnswer::Absent => {
+          // Definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
+          self.prefilter_skips = self.prefilter_skips + 1
+          if !self.keep_with(driver, is_cancelled) {
+            return self.partial_result_with(driver, ms.key)
+          }
+          match self.check_visible_timed_with(driver, ms.key) {
+            Ok(_) => ()
+            Err(e) => return self.fail_with(driver, e)
+          }
+          ms.path_idx = ms.path_idx + 1
+          ms.prefilter_skips = ms.prefilter_skips + 1
+          if ms.prefilter_skips >= PREFILTER_SKIP_YIELD_EVERY {
+            ms.prefilter_skips = 0
+            self.phase = HistPhase::InMentions(sess_idx, ms)
+            return HistStepResult::Yielded
+          }
+          continue
+        }
+        FilterAnswer::Maybe => self.prefilter_miss_maybe = self.prefilter_miss_maybe + 1
+        FilterAnswer::OutOfTime => self.prefilter_miss_budget = self.prefilter_miss_budget + 1
+        FilterAnswer::Changed => {
+          self.prefilter_miss_changed = self.prefilter_miss_changed + 1
+          hist_prefilter_enqueue_warm(fpath)
+        }
+        FilterAnswer::Missing => {
+          self.prefilter_miss_none = self.prefilter_miss_none + 1
+          hist_prefilter_enqueue_warm(fpath)
+        }
+      }
+      ms.prefilter_skips = 0
       // Open file for chunked reading (`lines: false`)
-      match (driver.text_open)(fpath, false) {
+      self.files = self.files + 1
+      let open_t0 = (driver.now_us)()
+      let open_res = (driver.text_open)(fpath, false)
+      self.open_read_us = add_elapsed_us(self.open_read_us, open_t0, (driver.now_us)())
+      match open_res {
         Ok(Some(hid)) => {
           self.open_text_id = Some(hid)
           ms.in_file = true
@@ -611,7 +948,7 @@ fn HistoriesStepper::step_mentions_with(
           if !self.keep_with(driver, is_cancelled) {
             return self.partial_result_with(driver, ms.key)
           }
-          match (driver.check_visible)(ms.key) {
+          match self.check_visible_timed_with(driver, ms.key) {
             Ok(_) => ()
             Err(e) => return self.fail_with(driver, e)
           }
@@ -629,30 +966,61 @@ fn HistoriesStepper::step_mentions_with(
         continue
       }
     }
-    match (driver.text_next)(hid) {
+    let next_t0 = (driver.now_us)()
+    let next_res = (driver.text_next)(hid)
+    self.open_read_us = add_elapsed_us(self.open_read_us, next_t0, (driver.now_us)())
+    match next_res {
       Ok(Some(text)) => {
+        self.bytes = self.bytes + text.length().to_int64()
+        if ms.packed_bytes >= 0L {
+          ms.packed_bytes = ms.packed_bytes + text.length().to_int64()
+          if ms.packed_bytes >= BLOCK_FILTER_MIN_TEXT {
+            ms.packed_bytes = -1L
+            hist_prefilter_enqueue_warm(ms.paths[ms.path_idx].0)
+          }
+        }
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, ms.key)
         }
-        let view = if ms.tail.length() == 0 { text } else { js_json::sanitize_str(ms.tail) + text }
+        let match_t0 = (driver.now_us)()
+        let mut max_bytes = 0
+        if ms.tail.length() > 0 {
+          for i in 0..<ms.left.length() {
+            let mb = ms.left[i].max_form_bytes()
+            if mb > max_bytes {
+              max_bytes = mb
+            }
+          }
+        }
+        let boundary = if ms.tail.length() > 0 && max_bytes > 0 {
+          let tail_str = js_json::sanitize_str(ms.tail)
+          let prefix_end = utf8_prefix_end(text, max_bytes)
+          if prefix_end == 0 {
+            tail_str
+          } else {
+            tail_str + text.slice(0, prefix_end)
+          }
+        } else {
+          ""
+        }
         let remaining : Array[WordMatcher] = []
-        let mut view_lower : Option[String] = None
         for i in 0..<ms.left.length() {
-          let (hit, next_lower) = matcher_matches_with_lower(ms.left[i], view, view_lower)
-          view_lower = next_lower
+          let m = ms.left[i]
+          let hit = (boundary.length() > 0 && matcher_matches(m, boundary)) || matcher_matches(m, text)
           if !hit {
-            remaining.push(ms.left[i])
+            remaining.push(m)
           }
         }
         ms.left = remaining
         if ms.left.length() == 0 {
+          self.match_us = add_elapsed_us(self.match_us, match_t0, (driver.now_us)())
           // Matched all words! Close handle immediately.
-          self.close_text_handle_with(driver.text_close)
+          self.close_text_handle_timed_with(driver)
           ms.in_file = false
           if !self.keep_with(driver, is_cancelled) {
             return self.partial_result_with(driver, ms.key)
           }
-          match (driver.check_visible)(ms.key) {
+          match self.check_visible_timed_with(driver, ms.key) {
             Ok(_) => ()
             Err(e) => return self.fail_with(driver, e)
           }
@@ -668,17 +1036,29 @@ fn HistoriesStepper::step_mentions_with(
           return self.step_with(driver, is_cancelled)
         }
         ms.tail = next_tail_utf16_units(ms.tail, text, MENTION_OVERLAP)
+        self.match_us = add_elapsed_us(self.match_us, match_t0, (driver.now_us)())
         self.phase = HistPhase::InMentions(sess_idx, ms)
         return HistStepResult::Yielded // P11 (`history.mbt:236`) — handle stays open across yield!
       }
-      _ => {
-        // EOF or read error: close handle and advance to next path
-        self.close_text_handle_with(driver.text_close)
+      Ok(None) => {
+        self.close_text_handle_timed_with(driver)
         ms.in_file = false
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, ms.key)
         }
-        match (driver.check_visible)(ms.key) {
+        match self.check_visible_timed_with(driver, ms.key) {
+          Ok(_) => ()
+          Err(e) => return self.fail_with(driver, e)
+        }
+        ms.path_idx = ms.path_idx + 1
+      }
+      Err(_) => {
+        self.close_text_handle_timed_with(driver)
+        ms.in_file = false
+        if !self.keep_with(driver, is_cancelled) {
+          return self.partial_result_with(driver, ms.key)
+        }
+        match self.check_visible_timed_with(driver, ms.key) {
           Ok(_) => ()
           Err(e) => return self.fail_with(driver, e)
         }
@@ -700,6 +1080,7 @@ fn HistoriesStepper::step_with(
         if is_cancelled {
           return self.fail_with(driver, "the search took too long")
         }
+        let init_t0 = (driver.now_us)()
         match (driver.init_sessions)() {
           Ok(rows) => {
             self.sessions = rows
@@ -708,9 +1089,13 @@ fn HistoriesStepper::step_with(
               Some(_) => ()
             }
           }
-          Err(e) => return self.fail_with(driver, e)
+          Err(e) => {
+            self.init_us = add_elapsed_us(self.init_us, init_t0, (driver.now_us)())
+            return self.fail_with(driver, e)
+          }
         }
         self.profiles = (driver.load_profiles)()
+        self.init_us = add_elapsed_us(self.init_us, init_t0, (driver.now_us)())
         self.phase = HistPhase::SessionLoop(0)
       }
       HistPhase::SessionLoop(sess_idx) => {
@@ -718,7 +1103,10 @@ fn HistoriesStepper::step_with(
           return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
         }
         if sess_idx >= self.sessions.length() {
-          match (driver.next_sessions_page)() {
+          let page_t0 = (driver.now_us)()
+          let page_res = (driver.next_sessions_page)()
+          self.init_us = add_elapsed_us(self.init_us, page_t0, (driver.now_us)())
+          match page_res {
             Ok(more_rows) if more_rows.length() > 0 => {
               self.sessions = more_rows
               self.phase = HistPhase::SessionLoop(0)
@@ -741,7 +1129,8 @@ fn HistoriesStepper::step_with(
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, key)
         }
-        match (driver.check_visible)(key) {
+        self.sessions_inspected = self.sessions_inspected + 1
+        match self.check_visible_timed_with(driver, key) {
           Ok(_) => ()
           Err(e) => return self.fail_with(driver, e)
         }
@@ -754,7 +1143,10 @@ fn HistoriesStepper::step_with(
           Some(c) => if c != workspace { [c, workspace] } else { [workspace] }
           None => [workspace]
         }
-        let sources = match (driver.history_sources)(key) {
+        let enum_t0 = (driver.now_us)()
+        let src_res = (driver.history_sources)(key)
+        self.enum_us = add_elapsed_us(self.enum_us, enum_t0, (driver.now_us)())
+        let sources = match src_res {
           Ok(ss) => ss
           Err(e) => return self.fail_with(driver, e)
         }
@@ -775,7 +1167,7 @@ fn HistoriesStepper::step_with(
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, fw.key)
         }
-        match (driver.check_visible)(fw.key) {
+        match self.check_visible_timed_with(driver, fw.key) {
           Ok(_) => ()
           Err(e) => return self.fail_with(driver, e)
         }
@@ -802,6 +1194,8 @@ pub fn hist_step_prod(
   is_cancelled : Bool,
   now_override : Option[() -> Int64] = None,
   on_text_read : Option[() -> Unit] = None,
+  wall_override : Option[() -> Int64] = None,
+  raw_prefilter : Bool = true,
 ) -> HistStepResult {
   let driver = HistDriver::{
     now_ms: fn() -> Int64 {
@@ -810,6 +1204,7 @@ pub fn hist_step_prod(
         None => host_shim::now_ms()
       }
     },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
     init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
       let snap = match HistorySessionSnapshot::open(db, stepper.asker) {
         Ok(s) => s
@@ -908,18 +1303,32 @@ pub fn hist_step_prod(
       found_paths
     },
     text_open: fn(fpath : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
-      match client.shell_sync_json(
-        "text.open",
-        base_codec::json_obj([("path", base_codec::json_str(fpath)), ("lines", base_codec::json_bool(lines))]),
-      ) {
-        Ok(opened) => Ok(builders_core::json_get_last(opened, "id"))
-        Err(e) => Err(e.message)
+      match host_shim::text_open_local(fpath, lines) {
+        Some(Ok(Some(id))) => Ok(Some(base_codec::json_int64(id)))
+        Some(Ok(None)) => Ok(None)
+        Some(Err(e)) => Err(e)
+        None =>
+        match client.shell_sync_json(
+          "text.open",
+          base_codec::json_obj([("path", base_codec::json_str(fpath)), ("lines", base_codec::json_bool(lines))]),
+        ) {
+          Ok(opened) => Ok(builders_core::json_get_last(opened, "id"))
+          Err(e) => Err(e.message)
+        }
       }
     },
     text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
       match on_text_read {
         Some(f) => f()
         None => ()
+      }
+      match hid {
+        base_codec::Json::Num(n, _) =>
+        match host_shim::text_next_local(n.to_int64()) {
+          Some(res) => return res
+          None => ()
+        }
+        _ => ()
       }
       match client.shell_sync_json("text.next", base_codec::json_obj([("id", hid)])) {
         Ok(base_codec::Json::Str(text)) => Ok(Some(text))
@@ -928,8 +1337,22 @@ pub fn hist_step_prod(
       }
     },
     text_close: fn(hid : base_codec::Json) -> Unit {
-      let _ = client.shell_sync_json("text.close", base_codec::json_obj([("id", hid)]))
+      hist_close_text_id(hid, client)
     },
+    text_stat: Some(fn(fpath : String) -> Option[HistFileStamp] {
+      match host_shim::text_stat_stamp_local(fpath) {
+        Some(Some((is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec))) => {
+          Some(HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec })
+        }
+        _ => None
+      }
+    }),
+    wall_ms: Some(fn() -> Int64 {
+      match wall_override {
+        Some(f) => f()
+        None => host_shim::wall_ms()
+      }
+    }),
     thread_of: fn(key : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
       db_one(
         db,
@@ -940,6 +1363,7 @@ pub fn hist_step_prod(
     parse_line: fn(runtime : String, record : js_json::JValue, state : ReadState, out : Array[Entry]) -> Result[Unit, String] {
       timeline_of(runtime, record, state, out)
     },
+    standard_parse_line: raw_prefilter,
     format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
       stringify_hit_object(fields, units)
     },
@@ -950,6 +1374,22 @@ pub fn hist_step_prod(
 }
 
 // ── ActiveQuery combining ReadingStepper + HistoriesStepper ──
+
+/// The most of a bounded query's time its reading (messages, chats, jobs) keeps when the history is asked for too.
+let READING_CAP_MS : Int64 = 1500L
+/// The most a wire `budgetMs` asks.
+let WIRE_BUDGET_MOST_MS : Double = 60000.0
+
+/// The wire's `budgetMs`: a positive finite number of milliseconds, at most a minute; anything else is none.
+pub fn wire_budget_ms(told : base_codec::Json) -> Option[Int64] {
+  match builders_core::json_get_last(told, "budgetMs") {
+    Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 && d > 0.0 => {
+      let c = if d > WIRE_BUDGET_MOST_MS { WIRE_BUDGET_MOST_MS } else if d < 1.0 { 1.0 } else { d }
+      Some(c.to_int64())
+    }
+    _ => None
+  }
+}
 
 enum QueryStage {
   Reading
@@ -972,9 +1412,15 @@ pub struct ActiveQuery {
   limit : Int
   offset : Int
   wants_history : Bool
+  /// When the whole query ends (the earlier of the caller's `until_ms` and the wire's `budgetMs`); none: unbounded.
   until_ms : Option[Int64]
+  now_ms : () -> Int64
+  /// The time a transcript's stamp is held against; none: `host_shim::wall_ms`.
+  wall_ms : Option[() -> Int64]
   reading : ReadingStepper
   mut reading_yielded : Bool
+  mut history_us : Int64
+  mut history_deadline_truncated : Bool
   mut stage : QueryStage
 }
 
@@ -985,6 +1431,11 @@ pub fn ActiveQuery::new(
   told : base_codec::Json,
   words : Array[String],
   until_ms : Option[Int64] = None,
+  now_ms : () -> Int64 = host_shim::now_ms,
+  sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  expected_main_file_id~ : Option[String] = None,
+  wall_override~ : Option[() -> Int64] = None,
 ) -> ActiveQuery {
   let id_json = sql_db::stringify_json(id)
   let kinds : Option[Array[String]] = match builders_core::json_get_last(told, "kinds") {
@@ -1018,6 +1469,23 @@ pub fn ActiveQuery::new(
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
+  let start = now_ms()
+  let deadline = match (wire_budget_ms(told), until_ms) {
+    (Some(b), Some(at)) => Some(if start + b < at { start + b } else { at })
+    (Some(b), None) => Some(start + b)
+    (None, at) => at
+  }
+  // The messages, chats and jobs keep at most half of a bounded query's time, 1.5 s at most, when the history is asked
+  // for too: it begins whatever they left unread.
+  let reading_until = match deadline {
+    Some(dl) if wants_history => {
+      let total = if dl > start { dl - start } else { 0L }
+      let half = total / 2L
+      let cap = if half < READING_CAP_MS { half } else { READING_CAP_MS }
+      Some(if start + cap < dl { start + cap } else { dl })
+    }
+    other => other
+  }
   ActiveQuery::{
     id_json: id_json,
     key: id_json,
@@ -1028,11 +1496,56 @@ pub fn ActiveQuery::new(
     limit: limit,
     offset: offset,
     wants_history: wants_history,
-    until_ms: until_ms,
-    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset),
+    until_ms: deadline,
+    now_ms: now_ms,
+    wall_ms: wall_override,
+    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~),
     reading_yielded: false,
+    history_us: 0L,
+    history_deadline_truncated: false,
     stage: QueryStage::Reading,
   }
+}
+
+pub fn ActiveQuery::truncated_threads(self : ActiveQuery) -> Bool {
+  self.reading.truncated_threads
+}
+
+pub fn ActiveQuery::truncated_jobs(self : ActiveQuery) -> Bool {
+  self.reading.truncated_jobs
+}
+
+pub fn ActiveQuery::deadline_truncated(self : ActiveQuery) -> Bool {
+  self.reading.truncated_threads || self.reading.truncated_jobs || self.reading.truncated_memory || self.history_deadline_truncated
+}
+
+pub fn ActiveQuery::more_hits(self : ActiveQuery) -> Bool {
+  self.reading.pages.has_more_hits()
+}
+
+pub fn ActiveQuery::kind_ms(self : ActiveQuery) -> (Int64, Int64, Int64, Int64, Int64) {
+  (
+    self.reading.msg_us / 1000L,
+    self.reading.chat_us / 1000L,
+    self.history_us / 1000L,
+    self.reading.job_us / 1000L,
+    self.reading.other_us / 1000L,
+  )
+}
+
+pub fn ActiveQuery::hist_stats(self : ActiveQuery) -> Option[HistStats] {
+  match self.stage {
+    QueryStage::History(_, hist) => Some(hist.stats())
+    QueryStage::Reading => None
+  }
+}
+
+pub fn ActiveQuery::sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Int, Bool, Bool) {
+  self.reading.sidecar_telemetry()
+}
+
+pub fn ActiveQuery::jobs_sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Bool, Bool) {
+  self.reading.jobs_sidecar_telemetry()
 }
 
 pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellClient) -> Unit {
@@ -1063,22 +1576,7 @@ pub fn ActiveQuery::step(
       if self.reading_yielded && is_cancelled {
         return QueryStepResult::Failed("the search took too long")
       }
-      match self.until_ms {
-        Some(at) if host_shim::now_ms() >= at => {
-          let groups : Array[String] = []
-          for raw in self.reading.pages.result_raw() {
-            match base_codec::json_parse(raw) {
-              Ok(Obj(fields)) => {
-                base_codec::json_obj_set(fields,"more",base_codec::json_bool(true))
-                groups.push(base_codec::json_stringify(base_codec::json_obj(fields)))
-              }
-              _ => ()
-            }
-          }
-          return QueryStepResult::Done(stringify_raw_array(groups))
-        }
-        _ => ()
-      }
+      // A bounded reading stops each part at its own deadline and says which kinds it left (`result_raw`).
       match self.reading.step(db, client) {
         ReadStepResult::Yielded => {
           self.reading_yielded = true
@@ -1086,9 +1584,16 @@ pub fn ActiveQuery::step(
         }
         ReadStepResult::Failed(e) => QueryStepResult::Failed(e)
         ReadStepResult::Finished => {
-          let groups = self.reading.pages.result_raw()
+          let groups = self.reading.result_raw()
           if !self.wants_history {
             return QueryStepResult::Done(stringify_raw_array(groups))
+          }
+          match self.until_ms {
+            Some(at) if (self.now_ms)() >= at => {
+              self.history_deadline_truncated = true
+              return QueryStepResult::Done(stringify_raw_array(groups))
+            }
+            _ => ()
           }
           let hist = HistoriesStepper::new(
             self.data,
@@ -1097,18 +1602,23 @@ pub fn ActiveQuery::step(
             self.asker,
             self.limit,
             self.offset,
-            host_shim::now_ms(),
+            (self.now_ms)(),
             until_ms=self.until_ms,
           )
           self.stage = QueryStage::History(groups, hist)
           // Immediately take first history step (matches MoonBit continuing without extra pause into Histories::hits)
-          match hist_step_prod(hist, db, client, finder, is_cancelled) {
+          let ht0 = clock_monotonic_us()
+          let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms), wall_override=self.wall_ms)
+          let hdt = clock_monotonic_us() - ht0
+          if hdt > 0L { self.history_us = self.history_us + hdt }
+          match hres {
             HistStepResult::Yielded => QueryStepResult::Yielded
             HistStepResult::Failed(e) => {
               hist_close_text_handle(hist, client)
               QueryStepResult::Failed(e)
             }
             HistStepResult::Finished(grp_opt) => {
+              if hist.expired { self.history_deadline_truncated = true }
               hist_close_text_handle(hist, client)
               match grp_opt {
                 Some(g) => groups.push(g)
@@ -1121,13 +1631,18 @@ pub fn ActiveQuery::step(
       }
     }
     QueryStage::History(groups, hist) => {
-      match hist_step_prod(hist, db, client, finder, is_cancelled) {
+      let ht0 = clock_monotonic_us()
+      let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms), wall_override=self.wall_ms)
+      let hdt = clock_monotonic_us() - ht0
+      if hdt > 0L { self.history_us = self.history_us + hdt }
+      match hres {
         HistStepResult::Yielded => QueryStepResult::Yielded
         HistStepResult::Failed(e) => {
           hist_close_text_handle(hist, client)
           QueryStepResult::Failed(e)
         }
         HistStepResult::Finished(grp_opt) => {
+          if hist.expired { self.history_deadline_truncated = true }
           hist_close_text_handle(hist, client)
           match grp_opt {
             Some(g) => groups.push(g)

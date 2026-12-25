@@ -1,0 +1,128 @@
+// Mistral Vibe mid-turn steering (`_monoid/steer` + `_monoid/steered`) protocol helpers for `acp_exchange`.
+
+import "base_codec"
+import "js_json"
+
+struct VibePendingSteer {
+  text : String
+  mut steered : Bool
+}
+
+fn drain_vibe_pending_reads(p : AcpProcess, input : RunnerInput) -> Unit {
+  let mut drop = 0
+  while drop < p.warm.vibe_pending_reads.length() && p.warm.vibe_pending_reads[drop].1 {
+    drop += 1
+  }
+  if drop == 0 { return }
+  let mut upto = 0
+  for i in 0..<drop {
+    let id = p.warm.vibe_pending_reads[i].0
+    upto = p.warm.vibe_sequences.get(id).unwrap_or(0)
+    let _ = p.warm.vibe_sequences.remove(id)
+  }
+  let rest : Array[(String, Bool)] = []
+  for i in drop..<p.warm.vibe_pending_reads.length() {
+    rest.push(p.warm.vibe_pending_reads[i])
+  }
+  p.warm.vibe_pending_reads = rest
+  if upto > 0 {
+    let _ = input.receipt(upto, BatchReceipt::Through)
+  } else if p.warm.vibe_pending_reads.length() == 0 {
+    let _ = input.report(Request::Read(input.key, input.turn))
+  }
+}
+
+fn vibe_init_pending_steers(p : AcpProcess, prompt : String) -> Map[String, VibePendingSteer] {
+  let pending : Map[String, VibePendingSteer] = Map::new()
+  if prompt != "" {
+    p.warm.vibe_in_flight = None
+    p.warm.vibe_pending_reads = []
+    p.warm.vibe_sequences.clear()
+  } else {
+    match p.warm.vibe_in_flight {
+      Some((vid, vsteered)) => pending.set(vid, VibePendingSteer::{ text: "", steered: vsteered })
+      None => ()
+    }
+  }
+  pending
+}
+
+fn vibe_send_steer(p : AcpProcess, session : String, steer_text : String, pending : Map[String, VibePendingSteer], seq : Int = 0) -> Result[Unit, String] {
+  let sid = acp_new_id("vibe")
+  acp_call(
+    p.io,
+    sid,
+    "_monoid/steer",
+    base_codec::json_obj([
+      ("sessionId", base_codec::json_str(session)),
+      ("text", base_codec::json_str(steer_text)),
+      ("deliveryId", base_codec::json_str(sid)),
+    ]),
+  )?
+  p.warm.vibe_in_flight = Some((sid, false))
+  if seq > 0 { p.warm.vibe_sequences.set(sid, seq) }
+  pending.set(sid, VibePendingSteer::{ text: steer_text, steered: false })
+  Ok(())
+}
+
+fn vibe_handle_steer_skipped(p : AcpProcess, input : RunnerInput, id : String, asked_stop : Int64, pending : Map[String, VibePendingSteer]) -> Unit {
+  match p.warm.vibe_in_flight { Some((vid, _)) if vid == id => p.warm.vibe_in_flight = None; _ => () }
+  let _ = pending.remove(id)
+  if asked_stop < 0L {
+    let _ = input.receipt(p.warm.vibe_sequences.get(id).unwrap_or(0), BatchReceipt::Rejected)
+  }
+}
+
+fn vibe_handle_steered_notif(p : AcpProcess, input : RunnerInput, frame : base_codec::Json, session : String, stage : Int, asked_stop : Int64, pending : Map[String, VibePendingSteer]) -> Unit {
+  if asked_stop >= 0L || stage != 4 || session == "" { return }
+  let params = prop(frame, "params")
+  let ev_session = field(params, "sessionId")
+  let delivery_id = field(params, "deliveryId")
+  if ev_session != session || !delivery_id.starts_with("vibe:") { return }
+  match pending.get(delivery_id) {
+    Some(st) if !st.steered => {
+      st.steered = true
+      match p.warm.vibe_in_flight { Some((vid, _)) if vid == delivery_id => p.warm.vibe_in_flight = Some((vid, true)); _ => () }
+    }
+    _ => {
+      let mut matched = false
+      for i in 0..<p.warm.vibe_pending_reads.length() {
+        if p.warm.vibe_pending_reads[i].0 == delivery_id {
+          if !p.warm.vibe_pending_reads[i].1 {
+            p.warm.vibe_pending_reads[i] = (delivery_id, true)
+            matched = true
+          }
+          break
+        }
+      }
+      if matched { drain_vibe_pending_reads(p, input) }
+    }
+  }
+}
+
+fn vibe_handle_steer_reply(p : AcpProcess, kept : KeptTranscript, run : AcpRun, input : RunnerInput, id : String, frame : base_codec::Json, asked_stop : Int64, pending : Map[String, VibePendingSteer]) -> Result[Unit, String] {
+  match pending.get(id) {
+    Some(st) => {
+      match p.warm.vibe_in_flight { Some((vid, _)) if vid == id => p.warm.vibe_in_flight = None; _ => () }
+      let _ = pending.remove(id)
+      if asked_stop >= 0L { return Ok(()) }
+      let res = prop(frame, "result")
+      let accepted = matches_null(prop(frame, "error")) && (prop(res, "accepted") is Bool(true))
+      if accepted {
+        if st.text != "" {
+          kept.write_events(
+            kept.session.steered(js_json::utf16_units(st.text)),
+            on_live=acp_emit_live(input, run.secrets),
+          )
+        }
+        if !input.receipt(p.warm.vibe_sequences.get(id).unwrap_or(0), BatchReceipt::Wrote) { return Err("station stopped") }
+        p.warm.vibe_pending_reads.push((id, st.steered))
+        drain_vibe_pending_reads(p, input)
+      } else {
+        let _ = input.receipt(p.warm.vibe_sequences.get(id).unwrap_or(0), BatchReceipt::Rejected)
+      }
+    }
+    None => ()
+  }
+  Ok(())
+}

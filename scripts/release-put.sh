@@ -1,7 +1,7 @@
 #!/bin/sh
 # Puts releases made into a directory (scripts/release.sh or .github/release-desktop.sh with RELEASE_DIR) in the
 # cloud's releases bucket, under the same names: the files first, side by side, then the feeds that say they are out
-# (station*.json, …/latest.json, desktop/*.yml, modules/<id>/*.json), so nothing points at a
+# (station*.json, rescue.json, …/latest.json, desktop/*.yml, modules/<id>/*.json), so nothing points at a
 # file not there yet.
 # CI builds the releases beside the check: an app's files, named by their version, are put by its own job at once
 # (nothing points at them yet: --files); the station's, named the same each time, and every feed, once the check
@@ -20,6 +20,8 @@
 #   release-put.sh [--files | --feeds | --stage | --unstage] <dir>…
 #   release-put.sh --hand <dir> | --unhand <dir> <name>… | --drop <name>…
 #   release-put.sh --clean-uploaded <name> <local copy>
+#   release-put.sh --check-feed station.json|station-beta.json|rescue.json <file>: puts nothing, exits 2 when that feed
+#     would be refused (scripts/release.sh, which puts a release made by hand itself)
 set -eu
 root=${STILLFAIL_RELEASE_TOOLS_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 
@@ -119,33 +121,93 @@ sha256_of() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d'
 # test/release-write-once.test.ts. Such a name is written once: what the cloud's data centers, and any cache between a
 # client and them, kept of it is never asked again, so other bytes put over it are answered with the first for a year
 # against a feed naming the second's (FB-138: a stable run made twice of one version, 2026-12-09).
-immutable_re='^(fonts|natives)/|-[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)(\.blockmap|\.raw\.zst|\.from-[0-9]+\.delta)?$|^desktop/web/stillfail-beta-web-[0-9.]+\.tar\.gz$|-[0-9]+\.apk(\.from-[0-9]+\.delta)?$|^linux/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz\.from-[0-9]+\.delta$|^station/archive/(stable|beta)/[0-9]+-[0-9a-f]{64}-|^node/node-v[0-9.]+-[a-z0-9-]+\.(tar\.gz|zip)(\.sha256)?$|^modules/[a-z][a-z0-9]*/[a-z][a-z0-9]*-0\.1\.[0-9]+(-[a-z0-9-]+)?\.tar\.gz$|^site/film-[a-z]+-[0-9]+\.mp4$|^tui/monoid-tui-[0-9.]+-[0-9a-f]{16}-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz$'
+immutable_re='^(fonts|natives)/|-[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)(\.blockmap|\.raw\.zst|\.from-[0-9]+\.delta)?$|^desktop/web/stillfail-beta-web-[0-9.]+\.tar\.gz$|-[0-9]+\.apk(\.from-[0-9]+\.delta)?$|^linux/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz\.from-[0-9]+\.delta$|^station/archive/(stable|beta)/[0-9]+-[0-9a-f]{64}-|^node/node-v[0-9.]+-[a-z0-9-]+\.(tar\.gz|zip)(\.sha256)?$|^modules/[a-z][a-z0-9]*/[a-z][a-z0-9]*-0\.1\.[0-9]+(-[a-z0-9-]+)?\.tar\.gz$|^site/film-[a-z]+-[0-9]+\.mp4$|^web-deltas/(stillfail_web|core)-[0-9a-f]{16}-to-[0-9a-f]{16}\.delta$|^tui/monoid-tui-[0-9.]+-[0-9a-f]{16}-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz$'
 immutable() { printf '%s\n' "$1" | grep -Eq "$immutable_re"; }
-# published <name in the bucket> <file>: what the bucket holds under the name, by its bytes (never by its size or ETag,
-# which a multipart upload makes no MD5): 0 these very bytes, 1 nothing, 2 other bytes, 3 not known (to try again).
-published() {
-  there_=$(mktemp)
+# fetched <name in the bucket> <file>: the object once, into <file>: 0 got, 1 nothing under that name, 3 not known (to try
+# again).
+fetched() {
   code=""
   if ensure_account_id; then
     # (the answer's status alone on stdout: each route cf_curl tried before says 000, the last answering one its own)
-    code=$(cf_curl -sS -o "$there_" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+    code=$(cf_curl -sS -o "$2" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
       "https://api.cloudflare.com/client/v4/accounts/$account_id/r2/buckets/stillfail-releases/objects/$1" 2>/dev/null) || code=""
     code=${code#"${code%???}"}
   fi
   case $code in
-    200) ;;
-    404) rm -f "$there_"; return 1 ;;
-    *)
-      # (wrangler's, as put falls back to it: its refusal of a key it has not told apart from its failure but by its words)
-      if ! said=$( (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/$1" --file "$there_" --remote) 2>&1); then
-        rm -f "$there_"
-        case $said in *"does not exist"* | *NoSuchKey* | *"not found"* | *"Not Found"*) return 1 ;; esac
-        return 3
-      fi ;;
+    200) return 0 ;;
+    404) return 1 ;;
   esac
-  if cmp -s "$there_" "$2"; then rm -f "$there_"; return 0; fi
+  # (wrangler's, as put falls back to it: its refusal of a key it has not told apart from its failure by its own words
+  # alone. A job without cloud/node_modules says `Command "wrangler" not found`, which is no answer about the key)
+  said=$( (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/$1" --file "$2" --remote) 2>&1) && return 0
+  case $said in *"The specified key does not exist"* | *NoSuchKey*) return 1 ;; esac
+  return 3
+}
+# published <name in the bucket> <file>: what the bucket holds under the name, by its bytes (never by its size or ETag,
+# which a multipart upload makes no MD5): 0 these very bytes, 1 nothing, 2 other bytes, 3 not known (to try again).
+published() {
+  there_=$(mktemp)
+  held_=0
+  fetched "$1" "$there_" || held_=$?
+  if [ $held_ = 0 ] && ! cmp -s "$there_" "$2"; then held_=2; fi
   rm -f "$there_"
-  return 2
+  return $held_
+}
+# forward_only <name>: whether a feed goes only forward: every one feed() below knows, but modules/ (nothing makes one).
+forward_only() { case $1 in modules/*) return 1 ;; station.json | station-beta.json | rescue.json | */latest.json | desktop/*.yml) return 0 ;; *) return 1 ;; esac; }
+# feed_forward <name in the bucket> <file>: whether a feed may be put over the one in the bucket: only forward by its
+# build. The station's, the rescue daemon's and the TUI's say it as `build`, with their `commit`; an app's (scripts/mac-feeds.sh, win-feeds.sh,
+# release.sh, pion/app/scripts/beta.sh) as `versionCode`, with its package's `sha256` and no commit; electron-updater's
+# yml as `version: 0.1.<build>`, with its package's `sha512`. The same build again is a put made again (a failed job
+# re-run: the same commit or package), allowed; of another it is refused, as .github/stable-plan.py refuses it (nothing
+# would update to it). The Linux app's alone may name another package: its archive's name is not written once (immutable),
+# so a job re-run has put its new one there already, and the feed before would name bytes that are gone. No feed there is
+# a channel's first. One not read, either saying no build, or a new one not saying what it is of, is refused:
+# never put blind.
+feed_forward() {
+  there_=$(mktemp)
+  for try in 1 2 3; do
+    held_=0
+    fetched "$1" "$there_" || held_=$?
+    [ $held_ = 3 ] || break
+    echo "could not read $1 in the bucket (try $try)" >&2
+    [ $try = 3 ] || sleep 15
+  done
+  case $held_ in
+    0) set -- "$1" "$2" "$there_" ;;
+    1) ;;
+    *) rm -f "$there_"
+      echo "release-put.sh: $1 not put: the build it says now is not known. Re-run this job when Cloudflare's API answers." >&2
+      return 1 ;;
+  esac
+  held_=0
+  # shellcheck disable=SC2016 # the ${…} are JavaScript's
+  node -e '
+    const [name, made, there] = process.argv.slice(1);
+    const refuse = (why) => { console.error(`release-put.sh: ${name} not put: ${why}`); process.exit(1); };
+    const read = (path, whose) => {
+      const text = require("fs").readFileSync(path, "utf8");
+      let build, of, from;
+      if (name.endsWith(".yml")) {
+        build = Number(/^version: 0\.1\.([1-9][0-9]*)\r?$/m.exec(text)?.[1]);
+        [of, from] = ["sha512", /^sha512: (\S+)\r?$/m.exec(text)?.[1]];
+      } else {
+        let feed;
+        try { feed = JSON.parse(text); } catch (e) { refuse(`${whose} is not JSON (${e.message})`); }
+        [build, of, from] = /^(station|rescue|tui\/)/.test(name) ? [feed?.build, "commit", feed?.commit] : [feed?.versionCode, "sha256", feed?.sha256];
+      }
+      if (!Number.isSafeInteger(build) || build <= 0) refuse(`${whose} says no build (a positive whole number)`);
+      return { build, of, from };
+    };
+    const next = read(made, "the new feed");
+    if (!name.startsWith("station") && (typeof next.from !== "string" || !next.from)) refuse(`the new feed says no ${next.of}`);
+    if (there === undefined) process.exit(0);
+    const now = read(there, "the feed in the bucket");
+    if (next.build < now.build) refuse(`build ${next.build} is older than build ${now.build}, which is out. A superseded run is never run again: release a newer commit`);
+    if (next.build === now.build && next.from !== now.from && !name.startsWith("linux")) refuse(`build ${now.build} is out from ${now.of} ${now.from}, and this one is from ${next.from}: release a commit with a higher build`);
+  ' "$@" || held_=1
+  rm -f "$there_"
+  return $held_
 }
 # put <name in the bucket> <file> <content type>, tried again twice when Cloudflare's API fails on the way. A name
 # written once (immutable) is looked at first: the same bytes there are not put again, other bytes there are never put
@@ -239,31 +301,49 @@ type_of() {
     *) echo application/octet-stream ;;
   esac
 }
-feed() { case $1 in station*.json | */latest.json | desktop/*.yml | modules/*.json) return 0 ;; *) return 1 ;; esac; }
+feed() { case $1 in station*.json | rescue.json | */latest.json | desktop/*.yml | modules/*.json) return 0 ;; *) return 1 ;; esac; }
 # What a pass puts: a Node first (a station's release that names it is fetched by its fixed name, not through a feed),
 # then the other files, then the feeds.
 pass_of() { case $1 in node/*) echo node ;; *) if feed "$1"; then echo feeds; else echo files; fi ;; esac; }
 
 passes="node files feeds"
+unstage() (
+  status=0; pids=""
+  for dir in "$@"; do
+    for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
+      file="$dir/${marker%.staged}"
+      [ -f "$file" ] && continue
+      case ${STILLFAIL_UNSTAGE_MATCH:-} in "") ;; *) case $marker in *"$STILLFAIL_UNSTAGE_MATCH"*) ;; *) continue ;; esac ;; esac
+      {
+        if get "$(cat "$dir/$marker")" "$file.part" && mv "$file.part" "$file"; then
+          if [ -z "$taken" ]; then echo "got ${marker%.staged} back"; fi
+        else
+          rm -f "$file.part"
+          echo "could not get ${marker%.staged} back" >&2
+          exit 1
+        fi
+      } &
+      pids="$pids $!"
+    done
+  done
+  for pid in $pids; do wait "$pid" || status=1; done
+  exit "$status"
+)
 taken=""
 case "${1:-}" in
   --files) passes="node files"; taken=yes; shift ;;
   --feeds) passes=feeds; shift ;;
   --unstage)
     shift
-    for dir in "$@"; do
-      for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
-        file="$dir/${marker%.staged}"
-        [ -f "$file" ] && continue
-        case ${STILLFAIL_UNSTAGE_MATCH:-} in "") ;; *) case $marker in *"$STILLFAIL_UNSTAGE_MATCH"*) ;; *) continue ;; esac ;; esac
-        get "$(cat "$dir/$marker")" "$file.part" || { rm -f "$file.part"; echo "could not get ${marker%.staged} back" >&2; exit 1; }
-        mv "$file.part" "$file"; echo "got ${marker%.staged} back"
-      done
-    done
+    unstage "$@"
     exit 0 ;;
   --clean-uploaded)
     [ "$#" -eq 3 ] || { echo "usage: release-put.sh --clean-uploaded <name> <local copy>" >&2; exit 1; }
     clean_uploaded "$2" "$3"
+    exit 0 ;;
+  --check-feed)
+    case "$#:${2:-}" in 3:station.json | 3:station-beta.json | 3:rescue.json) ;; *) echo "usage: release-put.sh --check-feed station.json|station-beta.json|rescue.json <file>" >&2; exit 1 ;; esac
+    feed_forward "$2" "$3" || exit 2
     exit 0 ;;
   --stage)
     shift
@@ -288,8 +368,14 @@ case "${1:-}" in
   --hand)
     dir=$2; [ -d "$dir" ] || { echo "no releases in $dir" >&2; exit 1; }
     key="staged/$(date -u +%s)-${GITHUB_SHA:-$(git -C "$root" rev-parse HEAD)}/hand-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n').tar"
-    # (COPYFILE_DISABLE: macOS's tar without its ._ files of each file's extended attributes)
-    tar_=$(mktemp); (cd "$dir" && COPYFILE_DISABLE=1 tar -cf "$tar_" .)
+    # (COPYFILE_DISABLE + --no-xattrs --no-mac-metadata on bsdtar: strip macOS ._* AppleDouble and xattr PAX headers)
+    tar_=$(mktemp)
+    case "$(tar --version 2>/dev/null || true)" in
+      *bsdtar*)
+        (cd "$dir" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf "$tar_" .) ;;
+      *)
+        (cd "$dir" && COPYFILE_DISABLE=1 tar -cf "$tar_" .) ;;
+    esac
     if [ -n "${STILLFAIL_HAND_SHA256_OUT:-}" ]; then
       sha256_of "$tar_" > "$STILLFAIL_HAND_SHA256_OUT"
     fi
@@ -320,15 +406,30 @@ case "${1:-}" in
     for key in "$@"; do drop "$key" || echo "deleting $key failed: scripts/release-prune.ts deletes it in two days" >&2; done
     exit 0 ;;
 esac
+# Every feed is looked at before anything is taken back or put: the station's packages have the same names each release, so
+# an older run stopped only at its feed would have put its packages under the newer feed already, and one feed refused
+# leaves none beside it put. The look and the put are two steps: each channel's puts run one at a time (the workflow's
+# concurrency group).
+case $passes in *feeds*)
+  for dir in "$@"; do
+    [ -d "$dir" ] || continue
+    for name in $(cd "$dir" && find . -type f | sed 's|^\./||' | sort); do
+      forward_only "$name" || continue
+      feed_forward "$name" "$dir/$name" || { echo "release-put.sh: nothing put." >&2; exit 2; }
+    done
+  done ;;
+esac
 # The files staged before (--stage), taken back first (by a put of the files: --feeds leaves them).
 staged=""
+case $passes in *files*)
+  # Keep every marker until all directories are ready for the put.
+  STILLFAIL_UNSTAGE_MATCH="" taken=yes unstage "$@" || exit 1 ;;
+esac
 for dir in "$@"; do
   [ -d "$dir" ] || { echo "no releases in $dir" >&2; exit 1; }
   case $passes in *files*) ;; *) continue ;; esac
   for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
     key=$(cat "$dir/$marker")
-    # (taken back already by --unstage)
-    [ -f "$dir/${marker%.staged}" ] || get "$key" "$dir/${marker%.staged}" || { echo "could not get $key back" >&2; exit 1; }
     rm "$dir/$marker"; staged="$staged $key"
     echo "got ${marker%.staged} back from $key"
   done

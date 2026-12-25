@@ -390,13 +390,22 @@ pub struct MembershipAuthority {
   bare_station_owners : Map[String, Array[String]]
   bare_station_owner_sets : Map[String, Map[String, Bool]]
   quarantined_bare_stations : Map[String, Bool]
+  mut bindings_encoded_cache : Option[String]
   cred_epoch : Map[String, Int64]
+  /// The account's email changed and no workspace's credential was replaced for it yet (`ClientCore::set_viewer`).
+  mut email_moved : Bool
+  /// Each change of the account's email this run, the first first (`station_events_viewer.pion`).
+  email_moves : Array[EmailMove]
   static_creds : Map[String, (String, Int64)]
   ws_roles : Map[String, String]
+  /// Workspaces whose operator made every chat list show only the viewer's own chats (cloud `ui_config`
+  /// `chats_mine_only`), as their committed `workspace` rows say: none for every other workspace.
+  ws_chats_mine_only : Map[String, Bool]
   pending_auth_confirm : Map[String, PendingAuthConfirm]
   mut next_seq : Int64
   mut cloud_me_loaded : Bool
   mut cloud_beta : Option[(String, Bool)]
+  pub mut cloud_me_error : Option[protocol::CoreError]
   mut cloud_commit_seq : Int64
   ws_commit_seq : Map[String, Int64]
   workspace_event_base : Map[String, (String, Int)]
@@ -429,13 +438,18 @@ pub fn MembershipAuthority::new(account_sub : String = "") -> MembershipAuthorit
     bare_station_owners: Map::new(),
     bare_station_owner_sets: Map::new(),
     quarantined_bare_stations: Map::new(),
+    bindings_encoded_cache: None,
     cred_epoch: Map::new(),
+    email_moved: false,
+    email_moves: [],
     static_creds: Map::new(),
     ws_roles: Map::new(),
+    ws_chats_mine_only: Map::new(),
     pending_auth_confirm: Map::new(),
     next_seq: 1L,
     cloud_me_loaded: false,
     cloud_beta: None,
+    cloud_me_error: None,
     cloud_commit_seq: 0L,
     ws_commit_seq: Map::new(),
     workspace_event_base: Map::new(),
@@ -467,6 +481,7 @@ pub fn MembershipAuthority::set_unauthenticated(self : MembershipAuthority, v : 
     self.mirror_pending_dirty = false
     self.static_creds.clear()
     self.pending_auth_confirm.clear()
+    self.forget_email_moves()
   }
 }
 
@@ -486,12 +501,16 @@ pub fn MembershipAuthority::reset_for_db_switch(self : MembershipAuthority) -> U
   self.bare_station_owners.clear()
   self.bare_station_owner_sets.clear()
   self.quarantined_bare_stations.clear()
+  self.bindings_encoded_cache = None
   self.cred_epoch.clear()
+  self.forget_email_moves()
   self.static_creds.clear()
   self.ws_roles.clear()
+  self.ws_chats_mine_only.clear()
   self.pending_auth_confirm.clear()
   self.cloud_me_loaded = false
   self.cloud_beta = None
+  self.cloud_me_error = None
   self.cloud_commit_seq = 0L
   self.ws_commit_seq.clear()
   self.workspace_event_base.clear()
@@ -650,7 +669,12 @@ pub fn MembershipAuthority::bind_station_checked(
       m
     }
   }
+  let mut bindings_changed = false
+  let canon_len_before = ws_list.length()
   push_unique_str(ws_list, ws_set, canon)
+  if ws_list.length() != canon_len_before {
+    bindings_changed = true
+  }
   if !raw_station.contains("/") {
     let bare_list = match self.ws_bare_stations.get(eff_ws) {
       Some(xs) => xs
@@ -668,7 +692,11 @@ pub fn MembershipAuthority::bind_station_checked(
         m
       }
     }
+    let bare_len_before = bare_list.length()
     push_unique_str(bare_list, bare_set, raw_station)
+    if bare_list.length() != bare_len_before {
+      bindings_changed = true
+    }
     let owners = match self.bare_station_owners.get(raw_station) {
       Some(xs) => xs
       None => {
@@ -690,9 +718,15 @@ pub fn MembershipAuthority::bind_station_checked(
       self.station_ws.set(raw_station, eff_ws)
     } else {
       // Multi-owner or previously quarantined bare station: fail closed permanently!
+      if self.quarantined_bare_stations.get(raw_station).is_none() {
+        bindings_changed = true
+      }
       self.quarantined_bare_stations.set(raw_station, true)
       self.station_ws.remove(raw_station)
     }
+  }
+  if bindings_changed {
+    self.bindings_encoded_cache = None
   }
   Ok(canon)
 }
@@ -721,6 +755,7 @@ pub fn MembershipAuthority::unbind_workspace_stations(self : MembershipAuthority
   self.ws_station_sets.remove(ws)
   self.ws_bare_stations.remove(ws)
   self.ws_bare_station_sets.remove(ws)
+  self.bindings_encoded_cache = None
   let sks = self.station_ws.keys()
   for i in 0..<sks.length() {
     let k = sks[i]
@@ -947,6 +982,9 @@ pub fn MembershipAuthority::stations_to_purge(
 }
 
 fn MembershipAuthority::encode_station_bindings_json(self : MembershipAuthority) -> String {
+  if self.bindings_encoded_cache is Some(cached) {
+    return cached
+  }
   let all_ws : Array[String] = []
   let seen_ws : Map[String, Bool] = Map::new()
   let cks = self.ws_stations.keys()
@@ -957,6 +995,7 @@ fn MembershipAuthority::encode_station_bindings_json(self : MembershipAuthority)
   for i in 0..<bks.length() {
     push_unique_str(all_ws, seen_ws, bks[i])
   }
+  all_ws.sort() // (one order whatever the maps', so the same bindings are written the same across runs)
   let fields : Array[(String, base_codec::Json)] = []
   for i in 0..<all_ws.length() {
     let ws = all_ws[i]
@@ -988,13 +1027,16 @@ fn MembershipAuthority::encode_station_bindings_json(self : MembershipAuthority)
   }
   let q_arr : Array[base_codec::Json] = []
   let qks = self.quarantined_bare_stations.keys()
+  qks.sort()
   for i in 0..<qks.length() {
     q_arr.push(base_codec::json_str(qks[i]))
   }
   if q_arr.length() > 0 {
     fields.push(("__quarantined_bare__", base_codec::json_arr(q_arr)))
   }
-  base_codec::json_stringify(base_codec::json_obj(fields))
+  let encoded = base_codec::json_stringify(base_codec::json_obj(fields))
+  self.bindings_encoded_cache = Some(encoded)
+  encoded
 }
 
 fn MembershipAuthority::encode_revoked_json(self : MembershipAuthority) -> String {
@@ -1041,19 +1083,30 @@ pub fn MembershipAuthority::persist_station_bindings(
   self : MembershipAuthority,
   db : sql::Sql,
 ) -> sql::SqlResult[Unit] {
-  store::put_meta(db, META_STATION_BINDINGS_KEY, self.encode_station_bindings_json())
+  match self.station_bindings_to_write(db) {
+    Some(encoded) => store::put_meta(db, META_STATION_BINDINGS_KEY, encoded)
+    None => sql::SqlResult::Ok(())
+  }
 }
 
 /// Persist `(ws -> { canonical, bare })` bindings + quarantined bare aliases inside an existing SQLite `Burst`.
+/// Bindings the same as kept write nothing.
 pub fn MembershipAuthority::persist_station_bindings_in_burst(
   self : MembershipAuthority,
   b : sql::Burst,
 ) -> sql::SqlResult[Unit] {
-  match b.run(store::sql_meta_put(), params=[
-    base_codec::json_str(META_STATION_BINDINGS_KEY),
-    base_codec::json_str(self.encode_station_bindings_json()),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  match self.station_bindings_to_write(b.db) {
+    Some(encoded) => store::put_meta_in_burst(b, META_STATION_BINDINGS_KEY, encoded)
+    None => sql::SqlResult::Ok(())
+  }
+}
+
+/// The bindings to write, or none where a writable database keeps them the same.
+pub fn MembershipAuthority::station_bindings_to_write(self : MembershipAuthority, db : sql::Sql) -> Option[String] {
+  let encoded = self.encode_station_bindings_json()
+  if db.is_read_only() || db.is_closed() { return Some(encoded) }
+  match store::get_meta(db, META_STATION_BINDINGS_KEY) {
+    sql::SqlResult::Ok(Some(prev)) if prev == encoded => None
+    _ => Some(encoded)
   }
 }

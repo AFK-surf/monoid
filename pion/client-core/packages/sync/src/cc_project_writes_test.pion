@@ -265,6 +265,7 @@ test "projects info: confirmation includes other projects and delete uses one do
 test "projects info: a failed commit leaves both preferences and the active detail unchanged" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, DK_ACCT)
   let h = match store::open_account_db(s.sh, DK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -331,6 +332,7 @@ test "projects info: a damaged PUT receipt fails once even when chat counts chan
     for outcome in ["Monday", "Friday", "failed"] {
       let rt = effect::Runtime::new()
       let s = sqlite_shell::SqliteShell::new(rt)
+      seed_empty_account(s, DK_ACCT)
       let h = match store::open_account_db(s.sh, DK_ACCT) {
         sql::SqlResult::Ok(h) => h
         sql::SqlResult::Err(e) => panic(e.message)
@@ -730,7 +732,7 @@ fn pj_unsent(fallback : Bool) -> Unit {
   pj_save(core, 1, "\"note\":\"First\"")
   if fallback {
     let _ = rt.run_ready()
-    maple.answer("PUT", "/projects/info", 403, "{\"error\":\"tasks only\"}")
+    maple.answer("PUT", "/projects/info", 403, "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.rig.tasksOnly\"}}")
   }
   core.attach_station_transport(st, next.transport(), workspace=CH_WS)
   let _ = rt.run_ready()
@@ -862,6 +864,7 @@ fn pj_page_counts(page : base_codec::Json, to : String) -> Unit {
 test "projects info: project totals follow a move and return on refusal without changing any chat" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, DK_ACCT)
   let h = match store::open_account_db(s.sh, DK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -922,6 +925,7 @@ test "projects info: only the transport can settle a sent write after a link cha
     for mode in ["success", "interrupted", "refused", "revoked"] {
       let rt = effect::Runtime::new()
       let s = sqlite_shell::SqliteShell::new(rt)
+      seed_empty_account(s, DK_ACCT)
       let h = match store::open_account_db(s.sh, DK_ACCT) {
         sql::SqlResult::Ok(h) => h
         sql::SqlResult::Err(e) => panic(e.message)
@@ -993,5 +997,92 @@ test "projects info: only the transport can settle a sent write after a link cha
       ch_must(core.project_lane(CH_WS).writes.is_empty(), "lane free " + label)
       h.db.close()
     }
+  }
+}
+
+test "projects info: an icon alone keeps the prompt, a prompt alone keeps the icon, \"\" clears it, a bad one is refused" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let core = ch_core(rt, maple)
+  ch_overview(core, "st1", pj_ov())
+  let wire = PjWire::new()
+  let bare = wire.detail(core, 11, "P")
+  let _ = wire.start(12, ch_topic(core, 12, "{\"topic\":\"projects\",\"scope\":\"" + CH_WS + "\",\"q\":\"p\"}"))
+  wire.drain(core)
+  pj_save(core, 1, "\"note\":\"n\",\"refs\":[\"r\"]")
+  let _ = rt.run_ready()
+  maple.answer("PUT", "/projects/info", 200, "{\"projects\":{\"P\":{\"note\":\"n\",\"refs\":[\"r\"],\"updatedAt\":1}}}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  let prompt = wire.detail(core, 13, "P")
+  ch_must(ch_s(prompt, "icon") == "absent", "none yet: " + base_codec::json_stringify(prompt))
+  pj_save(core, 2, "\"icon\":\" glyph:rocket:blue \"")
+  wire.drain(core)
+  let shown = wire.update(11)
+  ch_must(ch_s(shown, "icon") == "glyph:rocket:blue" && ch_s(shown, "note") == "n" && ch_s(shown, "refs") == "[\"r\"]", "shown at once, the prompt kept: " + base_codec::json_stringify(shown))
+  let fresh = base_codec::json_stringify(wire.detail(core, 16, "P"))
+  ch_must(fresh.contains("\"hasInfo\":true,\"icon\":\"glyph:rocket:blue\",\"infoRevision\":"), "after hasInfo: " + fresh)
+  ch_must(ch_s(shown, "infoRevision") != ch_s(prompt, "infoRevision") && ch_s(prompt, "infoRevision") != ch_s(bare, "infoRevision"), "the revision moves")
+  ch_must(ch_s(wire.update(12), "items").contains("\"hasInfo\":true,\"icon\":\"glyph:rocket:blue\""), "the list says it")
+  let _ = rt.run_ready()
+  ch_must(maple.body_of("PUT", "/projects/info") == "{\"name\":\"P\",\"icon\":\"glyph:rocket:blue\"}", "the icon alone, trimmed: " + maple.body_of("PUT", "/projects/info"))
+  maple.answer("PUT", "/projects/info", 200, "{\"projects\":{\"P\":{\"note\":\"n\",\"refs\":[\"r\"],\"updatedAt\":2,\"icon\":\"glyph:rocket:blue\",\"iconAt\":2}}}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  ch_must(pj_pref(core, "choice:projectsInfo").contains("\"refs\":[\"r\"],\"icon\":\"glyph:rocket:blue\",\"updatedAt\":2"), "kept: " + pj_pref(core, "choice:projectsInfo"))
+  pj_save(core, 3, "\"note\":\"m\"")
+  let _ = rt.run_ready()
+  ch_must(!maple.body_of("PUT", "/projects/info").contains("icon"), "a note alone sends no icon")
+  maple.answer("PUT", "/projects/info", 200, "{\"projects\":{\"P\":{\"note\":\"m\",\"refs\":[\"r\"],\"updatedAt\":3,\"icon\":\"glyph:rocket:blue\"}}}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  let noted = wire.detail(core, 14, "P")
+  ch_must(ch_s(noted, "note") == "m" && ch_s(noted, "icon") == "glyph:rocket:blue", "the icon kept: " + base_codec::json_stringify(noted))
+  pj_save(core, 4, "\"icon\":\"\"")
+  wire.drain(core)
+  ch_must(ch_s(wire.update(11), "icon") == "absent" && ch_s(wire.current(11), "note") == "m", "cleared at once, the note kept")
+  let _ = rt.run_ready()
+  ch_must(maple.body_of("PUT", "/projects/info") == "{\"name\":\"P\",\"icon\":\"\"}", "a clear: " + maple.body_of("PUT", "/projects/info"))
+  maple.answer("PUT", "/projects/info", 200, "{\"projects\":{\"P\":{\"note\":\"m\",\"refs\":[\"r\"],\"updatedAt\":4}}}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  ch_must(ch_s(wire.detail(core, 15, "P"), "icon") == "absent" && !pj_pref(core, "choice:projectsInfo").contains("icon"), "cleared")
+  let sent = maple.count("PUT", "/projects/info")
+  let mut n = 20
+  for bad in ["\"https://example.com/i.png\"", "\"data:image/png;base64,AAAA\"", "\"a\\nb\"", "\"glyph:Rocket:Blue\"", "\"glyph:a:b:c\"", "\"glyph:\"", "7"] {
+    let body = "{\"scope\":\"" + CH_WS + "\",\"name\":\"P\",\"icon\":" + bad + "}"
+    ch_must(err_code(ch_call(core, n, "project.updateInfo", body)) == "invalid_params", "refused: " + bad)
+    n += 1
+  }
+  let mut xs = ""
+  for _ in 0..<65 { xs = xs + "x" }
+  let long = "\"" + xs + "\""
+  ch_must(err_code(ch_call(core, n, "project.updateInfo", "{\"scope\":\"" + CH_WS + "\",\"name\":\"P\",\"icon\":" + long + "}")) == "invalid_params", "too long")
+  let _ = rt.run_ready()
+  ch_must(maple.count("PUT", "/projects/info") == sent, "nothing refused was sent")
+  for ok in ["glyph:Rocket", "glyph:a-1:orange", "👩\u{200D}💻"] { ch_must(project_icon_asked(base_codec::json_str(ok)) == Some(ok), "kept: " + ok) }
+}
+
+test "projects info: an older station saves the prompt while ignoring the requested folder icon" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let core = ch_core(rt, maple)
+  ch_overview(core, "st1", pj_ov())
+  let wire = PjWire::new()
+  let _ = wire.detail(core, 11, "P")
+  for i in 0..<2 {
+    let note = if i == 0 { "n" } else { "saved" }
+    pj_save(core, i + 1, "\"icon\":\"glyph:rocket:blue\"" + (if i == 0 { "" } else { ",\"note\":\"saved\"" }))
+    let _ = rt.run_ready()
+    wire.drain(core)
+    ch_must(ch_s(wire.current(11), "icon") == "glyph:rocket:blue", "icon shown while pending")
+    maple.answer("PUT", "/projects/info", 200, "{\"projects\":{\"P\":{\"note\":\"" + note + "\",\"updatedAt\":2}}}")
+    let _ = rt.run_ready()
+    wire.drain(core)
+    ch_must(err_code(Some(wire.reply(i + 1))) == "station_too_old", "icon was ignored")
+    let shown = wire.current(11)
+    ch_must(ch_s(shown, "icon") == "absent" && ch_s(shown, "note") == note, "page shows the receipt")
+    let kept = pj_pref(core, "choice:projectsInfo")
+    ch_must(!kept.contains("\"icon\"") && kept.contains("\"note\":\"" + note + "\""), "cache holds the receipt")
   }
 }

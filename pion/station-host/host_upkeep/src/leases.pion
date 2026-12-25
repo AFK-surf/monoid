@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "station_common"
+import "station_sys"
 
 extern "C" fn upkeep_pool_lock(path : Ptr) -> Int
 
@@ -40,7 +41,7 @@ pub fn ColabLeasePool::reserve(self : ColabLeasePool,w : World,t : host_runtime:
   if state < 0 { return Err("cannot lock Colab pool") }
   let result = self.reserve_locked(w,account,vm,gpu,chat,holder_pid,now)
   let _ = fs_remove(w,lock + "/pid")
-  let _ = rmdir(lock.as_cstr())
+  let _ = station_sys::rmdir(lock)
   result
 }
 
@@ -72,7 +73,7 @@ fn reap_unstarted(w : World,pool : String) -> Result[Unit,String] {
   if acquired < 0 { return Err("cannot lock Colab pool") }
   let result = forget_unstarted(w,pool)
   let _ = fs_remove(w,lock + "/pid")
-  let _ = rmdir(lock.as_cstr())
+  let _ = station_sys::rmdir(lock)
   result
 }
 

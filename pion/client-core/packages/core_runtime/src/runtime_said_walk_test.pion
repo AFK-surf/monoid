@@ -66,14 +66,16 @@ fn rsw_said(h : Harness, station : String, n : Int) -> Array[Int] {
       }
       return Some(out)
     }
-    if stmt == store::sql_hydrate_listed_messages() {
+    if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_search_messages() {
       let out : Array[base_codec::Json] = []
       let keys = rsw_keys(p)
       for i in 0..<keys.length() {
-        out.push(base_codec::json_arr([
+        let row = [
           base_codec::json_int(i), base_codec::json_str("c-1"), base_codec::json_int64(1790000001000L), base_codec::json_str("{\"id\":\"c-1\",\"thread\":101,\"title\":\"Chat 1\"}"),
           base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\"}"), base_codec::json_null(), base_codec::json_int(0),
-        ]))
+        ]
+        if stmt == store::sql_hydrate_search_messages() { row.push(base_codec::json_int(0)) }
+        out.push(base_codec::json_arr(row))
       }
       return Some(out)
     }

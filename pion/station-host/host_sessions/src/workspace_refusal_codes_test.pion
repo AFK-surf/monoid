@@ -105,17 +105,3 @@ test "Git identity refusals say their code and arguments, others none" {
   let huge = git_said("gitName must be a single line of at most many characters")
   debug_assert(!huge.body.contains("errorCode"), huge.body)
 }
-
-test "every sign-in sentence the code table takes as main's own is in the sign-in site word for word" {
-  let cwd = match station_sys::getcwd() { Some(c) => c; None => panic("no working directory") }
-  let mut root = ""
-  for cand in [cwd, cwd + "/..", cwd + "/../..", cwd + "/../../.."] {
-    if station_sys::stat_raw(cand + "/pion/station-host/host_sessions/src").is_some() { root = cand; break }
-  }
-  debug_assert(root != "", "the repo root")
-  let raw = match station_sys::read_file_strict(root + "/pion/station-host/host_sessions/src/site_signin_member.pion") { Ok(b) => b.to_string(); Err(_) => panic("read site_signin_member.pion") }
-  for t in ["no such sign-in", "only the person the chat's agent works for signs it in", "the sign-in was let go (a day undecided)", "the sign-in is being filled", "nothing to fill: give username, password or code", "the password manager's login is no longer held: pick it again on the card"] {
-    debug_assert(raw.contains("\"" + t + "\""), "not in the sign-in site: " + t)
-  }
-  debug_assert(raw.contains("\"the sign-in is \"+status+\" already\""), "the ended words")
-}

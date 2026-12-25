@@ -1,3 +1,4 @@
+import "station_sys"
 // Real member-handshake LAN & tailnet direct-dial address parity tests (`station/src/mesh/serve.ts:931-934`,
 // `station/test/lan.test.ts`): exercises `Plane::member_line(..., first=true, ...)` with multi-NIC,
 // fixed-bind, and IPv6-only bound sockets, plus live OS interface enumeration (`os_ipv4_interfaces`).
@@ -7,6 +8,7 @@ import "crypto"
 import "mesh_door"
 import "station_cloud"
 import "station_mesh"
+import "station_common"
 
 fn lan_json_str_arr(obj : base_codec::Json, key : String) -> Option[Array[String]] {
   match base_codec::json_get(obj, key) {
@@ -24,7 +26,8 @@ fn lan_json_str_arr(obj : base_codec::Json, key : String) -> Option[Array[String
   }
 }
 
-test "parity(lan): Plane::member_line includes lan and tailnet on multi-NIC wildcard, fixed bind, and omits both on IPv6-only" {
+test "parity(lan): Plane::member_line includes lan and tailnet on multi-NIC wildcard, fixed bind, and omits both on IPv6-only" (w : World) {
+  station_sys::set_world(w)
   let grant_seed = seed_of(51)
   let grant_pub = match crypto::ed25519_public_key(grant_seed) { Ok(p) => p; Err(_) => panic("grant pub") }
   let st_seed = seed_of(52)
@@ -63,11 +66,11 @@ test "parity(lan): Plane::member_line includes lan and tailnet on multi-NIC wild
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: st_seed, id: st_pub }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -95,7 +98,7 @@ test "parity(lan): Plane::member_line includes lan and tailnet on multi-NIC wild
   ])
   let hello = base_codec::json_obj([("credential", base_codec::json_str(cred))])
   let make_door = fn() -> Door {
-    Door::{ conn: 21L, device: device, state: mesh_door::DoorConn::new(21L), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+    Door::{ conn: 21L, device: device, state: mesh_door::DoorConn::new(21L), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   }
 
   let multi_nic = [

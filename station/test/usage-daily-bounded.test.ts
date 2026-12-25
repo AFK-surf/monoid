@@ -133,11 +133,10 @@ test("GET /usage daily gives the full rollup before any blocks and reads only th
     const answer = (await request(blocks + "2024-03-01.0")).value;
     const meter = await readers.meterAll({ take: true }) as { entries: { text: string; calls: number; steps: number }[] }[];
     const groups = meter.flatMap((r) => r.entries).filter((s) => s.text.includes("FROM usage_15m c"));
-    assert.equal(groups.length, 1);
-    assert.equal(groups[0].calls, 1);
-    return { answer, steps: groups[0].steps };
+    return { answer, groups };
   };
-  const { answer: one, steps } = await readToday();
+  const { answer: one, groups: warmGroups } = await readToday();
+  assert.equal(warmGroups.length, 0);
   assert.equal(one.blocks.length, 1);
   assert.equal(hash(one.blocks[0].body), updated.blocks[1].sha256);
   assert.equal(JSON.parse(one.blocks[0].body).rows[0].calls, 2);
@@ -167,7 +166,8 @@ test("GET /usage daily gives the full rollup before any blocks and reads only th
   const sparse = (await request(blocks + "2024-02-29.0,2024-03-02.0")).value;
   const meters = await readers.meterAll({ take: true }) as { entries: { text: string; calls: number }[] }[];
   const queries = meters.flatMap((r) => r.entries).filter((s) => s.text.includes("FROM usage_15m c"));
-  assert.equal(queries.reduce((sum, s) => sum + s.calls, 0), 2);
+  // 2024-02-29 (past day) and 2024-03-02 (today) read by `ahead` are both kept by the reader: 0 usage_15m scans.
+  assert.equal(queries.reduce((sum, s) => sum + s.calls, 0), 0);
   assert.deepEqual(sparse.blocks.map((b: { body: string }) => hash(b.body)), [ahead.blocks[0].sha256, ahead.blocks[2].sha256]);
   const remote = window().replace("remoteRuns=0", "remoteRuns=1&remoteFrom=" + today);
   const withRemote = (await request(remote + "&daily=index")).value;
@@ -188,10 +188,22 @@ test("GET /usage daily gives the full rollup before any blocks and reads only th
   assert.notEqual(unpriced.blocks[0].sha256, repriced.blocks[0].sha256);
   store.db.prepare("UPDATE threads SET title = 'changed' WHERE id = ?").run(thread);
   assert.notEqual((await request(index)).value.blocks[0].sha256, unpriced.blocks[0].sha256);
-  // More old quarters must add no work to today's group query.
+  // Older quarters keep March 1 cached. Change March 1 itself to compare cold scans.
+  store.db.prepare(`INSERT INTO usage_15m SELECT 'a', ? - 2000, 'old', 0, '', '', 'claude', '', 0, 1, 1, 1, 0, 0, 0, 0, 0, 0`).run(today / 900_000);
+  assert.equal((await readToday()).groups.length, 0);
+  store.db.prepare("UPDATE usage_15m SET input = input + 1 WHERE scope = 'a' AND quarter = ?").run(today / 900_000);
+  const coldBefore = (await readToday()).groups;
+  assert.equal(coldBefore.length, 1);
+  assert.equal(coldBefore[0].calls, 1);
+  const steps = coldBefore[0].steps;
   store.db.prepare(`WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM q WHERE n < 1024)
     INSERT INTO usage_15m SELECT 'a', ? - n, 'old', 0, '', '', 'claude', '', 0, 1, 1, 1, 0, 0, 0, 0, 0, 0 FROM q`).run(today / 900_000);
-  assert.equal((await readToday()).steps, steps);
+  assert.equal((await readToday()).groups.length, 0);
+  store.db.prepare("UPDATE usage_15m SET input = input + 1 WHERE scope = 'a' AND quarter = ?").run(today / 900_000);
+  const coldAfter = (await readToday()).groups;
+  assert.equal(coldAfter.length, 1);
+  assert.equal(coldAfter[0].calls, 1);
+  assert.equal(coldAfter[0].steps, steps);
   store.db.exec("DELETE FROM usage_15m");
   assert.deepEqual((await request(index)).value.blocks, []);
   assert.deepEqual((await request(blocks + "2024-03-01.0")).value.blocks, []);

@@ -23,7 +23,7 @@ fn keep_changing_overlay(w : ChangingWrites, ov : ChangingOverlay) -> sql::SqlRe
     ("body", ov.body_json.unwrap_or(base_codec::Json::Null)),
   ]
   if ov.done {
-    fields.push(("done", base_codec::json_obj([("rev", base_codec::json_int(ov.done_rev.unwrap_or(0)))])))
+    fields.push(("done", overlay_done_json(ov)))
   }
   let th = overlay_thread_of(ov.http_path)
   if th > 0 {
@@ -44,7 +44,7 @@ fn keep_changing_overlay(w : ChangingWrites, ov : ChangingOverlay) -> sql::SqlRe
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(extra)) => {
       for kv in extra {
         let k = kv.0
-        if k == "title" || k == "pinned" || k == "pinnedAt" || k == "archived" || k == "restore" || k == "restoreGuard" || k == "sendAfterRestore" {
+        if k == "title" || k == "pinned" || k == "pinnedAt" || k == "pinFolder" || k == "archived" || k == "held" || k == "changesArchive" || k == "restore" || k == "restoreGuard" || k == "sendAfterRestore" {
           fields.push(kv)
         }
       }
@@ -131,6 +131,9 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     is_restore: ov.is_restore,
     restore_guard: ov.restore_guard,
     raw_json: ov.raw_json,
+    done_watermark: None,
+    superseded: false,
+    done_reconcile_epoch: ov.done_reconcile_epoch,
     done_rev: if restore_message_key(ov).is_some() { None } else { ov.done_rev },
     decision_seq: ov.decision_seq,
     held: ov.held,
@@ -303,10 +306,16 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
       Some(th) if messages.length() > 0 => self.pump_thread(rt, dest.station, th)
       _ => ()
     }
+    let dest_ready = self.transport_for(dest.station).is_some()
     for item in overlays {
       let old = item.1
+      let moved = item.2
+      if moved.held && dest_ready {
+        moved.releasing = true
+        self.overlay_lanes.rearm(moved.lane_key, self.queued_overlays.link(moved.order).slot)
+      }
       if self.in_flight_overlays.get(old.lane_key).is_none() {
-        self.dispatch_overlay(rt, item.2)
+        self.dispatch_overlay(rt, moved)
       }
     }
   }
@@ -350,6 +359,7 @@ fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, deli
   match station_http_outcome(ex) {
     effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
       match self.send_reports { Some(r) => r.send_ack(send, rt.now()); None => () }
+      self.late_end(client_key, "delivered")
       match base_codec::json_parse(bytes_to_str(reply.body)) {
         base_codec::JsonParseResult::Ok(j) => {
           // (the key it answers for, as `dispatch_message` reads it: none said is the one sent)
@@ -369,7 +379,9 @@ fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, deli
     }
     effect::Exit::Succeeded(reply) => {
       if self.keep_moving_refusal(rt, st, th, client_key, reply, send) { return }
+      self.late_failed_moved(st, th, client_key, SendFailure::PostRefused)
     }
+    effect::Exit::Failed(_) => self.late_failed_moved(st, th, client_key, SendFailure::PostFailed)
     _ => ()
   }
   if self.online {
@@ -414,6 +426,7 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
   }
   if !self.move_chat_work(rt, station, session, dest.thread, target, route=Some(dest), retry_first=first_session.is_some(), send=send) { return false }
   (self.on_moved_reply)(station, session)
+  self.pending_moved_away(station, session)
   if (self.move_draft)(station, target.station, session) {
     self.outbox.tell(CoreEvent::OverlayApplied(station, session, "draft"))
   }
@@ -431,6 +444,20 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
   self.outbox.tell(CoreEvent::ChatsChanged(station, [session]))
   self.outbox.tell(CoreEvent::ChatsChanged(target.station, [session]))
   true
+}
+
+/// A chat asked for here that its station made and handed on before listing it: no row of that station retires its
+/// local row any more, so the move kept does, by every way a move is learned (the stream, a move list, the rows that
+/// came, a `409 moved`). Kept `listed`, as a row told without its key leaves it: its `new:` key still reads.
+fn LocalOutbox::pending_moved_away(self : LocalOutbox, station : String, session : String) -> Unit {
+  let key = match self.unlisted_made_pending.get(station_item_key(station, session)) {
+    Some(k) => k
+    None => return
+  }
+  match self.pending_of(key) {
+    Some(op) if op.station == station && !op.listed && self.made_shown_elsewhere(op, session) => self.mark_pending_listed(op)
+    _ => ()
+  }
 }
 
 fn LocalOutbox::move_queued_thread(self : LocalOutbox, rt : effect::Runtime, st : String, th : Int) -> Bool {
@@ -474,6 +501,7 @@ fn same_rename_target(a : ChangingOverlay, b : ChangingOverlay) -> Bool {
   if a.station != b.station || !is_rename_kind(a.op_kind) || !is_rename_kind(b.op_kind) {
     return false
   }
+  if same_overlay_field(a, b) { return true }
   let thread = overlay_thread_of(a.http_path)
   (a.chat_id.length() > 0 && a.chat_id == b.chat_id) || (thread > 0 && thread == overlay_thread_of(b.http_path))
 }
@@ -492,6 +520,7 @@ fn LocalOutbox::acknowledge_rename(self : LocalOutbox, ov : ChangingOverlay) -> 
         } else {
           // An older ACK can arrive later. Do not give it a new done overlay.
           queued.row_changed = true
+          queued.superseded = true
         }
       } else if queued.op_id > ov.op_id && queued.done {
         keep = false
@@ -514,12 +543,16 @@ fn LocalOutbox::acknowledge_rename(self : LocalOutbox, ov : ChangingOverlay) -> 
     }
   }) {
     sql::SqlResult::Ok(_) => {
+      let changed_ovs : Array[ChangingOverlay] = []
       for old in older {
-        let _ = self.remove_queued_overlay(old.station, old.op_id)
+        if let Some(old_ov) = self.remove_queued_overlay(old.station, old.op_id) {
+          changed_ovs.push(old_ov)
+        }
       }
       if !keep {
         let _ = self.remove_queued_overlay(ov.station, ov.op_id)
-        (self.on_overlay_changed)(ov.station)
+        changed_ovs.push(ov)
+        self.notify_overlay_changed(ov.station, self.merge_overlay_threads(changed_ovs))
       }
       true
     }
@@ -549,7 +582,7 @@ fn rename_row_matches(ov : ChangingOverlay, row : RowTold) -> Bool {
 fn LocalOutbox::retire_renamed_rows(self : LocalOutbox, st : String, rows : Array[RowTold]) -> Unit {
   let ready : Array[ChangingOverlay] = []
   for ov in self.overlays_at.values(st) {
-    if ov.station != st || !is_rename_kind(ov.op_kind) {
+    if ov.done_watermark.is_some() || ov.station != st || !is_rename_kind(ov.op_kind) {
       continue
     }
     let target_title = rename_target_title(ov)

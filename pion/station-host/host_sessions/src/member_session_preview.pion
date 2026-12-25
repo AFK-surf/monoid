@@ -116,7 +116,7 @@ enum SessionPreviewKind {
 struct SessionPreviewJob {
   stop : host_runtime::CancelToken
   data : String
-  names : Map[String, String]
+  names : ImmArray[(String, String)]
   kind : SessionPreviewKind
   ask : host_mesh::MemberAsk
 }
@@ -224,7 +224,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
   let argv = ["git", "-C", repo, "cat-file", "blob", ref_name + ":" + file]
   let child = match proc::child_spawn(w, argv, proc::spawn_options()) {
     Ok(c) => c
-    Err(e) => return Err("git cat-file failed: " + e)
+    Err(e) => return Err("git cat-file failed: " + e.to_string())
   }
   proc::child_close_stdin(w, child)
   let chunks : Array[Bytes] = []
@@ -258,7 +258,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
       }
       Ok(proc::ReadChunk::Eof) => break
       Ok(proc::ReadChunk::Timeout) => continue
-      Err(e) => { failed_msg = e; break }
+      Err(e) => { failed_msg = e.to_string(); break }
     }
   }
   if early || failed_msg != "" { let _ = proc::child_kill_tree(w, child) }
@@ -270,7 +270,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
       Ok(proc::ExitStatus::Exited(0)) => ()
       Ok(proc::ExitStatus::Exited(c)) => return Err("git cat-file exited with " + c.to_string())
       Ok(_) => return Err("git cat-file terminated by signal")
-      Err(e) => return Err(e)
+      Err(e) => return Err(e.to_string())
     }
   }
   Ok(concat_bytes(chunks, collected))
@@ -329,12 +329,12 @@ fn resolve_session_place(w : World, data : String, names : Map[String, String], 
     Ok(d) => d
     Err(e) => return Err(said(503, e.message))
   }
-  match db.exec("PRAGMA query_only = ON") {
+  match db.set_query_only(true) {
     Ok(_) => ()
     Err(e) => { db.close(); return Err(said(500, e.message)) }
   }
   let place_env = base_codec::json_obj([
-    ("home", base_codec::json_str(env_get(w, "HOME").unwrap_or(""))),
+    ("home", base_codec::json_str(station_sys::env_homedir())),
     ("homedir", base_codec::json_str(station_sys::homedir())),
     ("mac", base_codec::json_bool(station_sys::os_name() == "darwin")),
   ])
@@ -620,6 +620,30 @@ fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String)
   }, wait=work.deadline == 0L)
 }
 
+// The same, telling a movie no poster comes of (`Ok(None)`: each maker tried ran to its end with none, or is not here)
+// from one whose poster is not known (`Err`: a maker cut off by its time or a stop, one made but not kept, another's
+// making waited on that gave none).
+fn session_poster_known(work : PosterWork, video : String, thumbs_dir : String) -> Result[Option[String],String] {
+  let tried = [false]
+  let unknown = [false]
+  let seen = PosterWork::{ ..work, run: fn(args : Array[String], ms : Int) -> Result[String,String] {
+    let r = (work.run)(args,ms)
+    tried[0] = true
+    match r {
+      // (sips and ffmpeg name what they write last, qlmanage the movie: a whole JPEG written and no poster after is one
+      // that could not be kept)
+      Ok(_) => { let out = args[args.length() - 1]; if out != video && poster_ready(out) { unknown[0] = true } }
+      // (`run_output`'s words: one that exited by itself, one not installed)
+      Err(e) => if !e.starts_with("exit ") && !e.starts_with("ENOENT: ") { unknown[0] = true }
+    }
+    r
+  } }
+  match ensure_session_poster(seen, video, thumbs_dir) {
+    Some(p) => Ok(Some(p))
+    None => if tried[0] && !unknown[0] && !host_runtime::cancelled(work.stop) { Ok(None) } else { Err("the poster could not be made") }
+  }
+}
+
 fn run_session_poster(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, uploads_dir : String, base : String, thumbs_dir : String, ask : host_mesh::MemberAsk) -> Unit {
   let video = uploads_dir + "/" + base
   let poster_path = match ensure_session_poster(poster_work(w, host_runtime::CancelToken::any(stop, ask.cancel), flight, 0L), video, thumbs_dir) {
@@ -642,7 +666,7 @@ fn SessionPreviewJob::run(self : SessionPreviewJob, w : World) -> Unit {
   }
   match self.kind {
     SessionPreviewKind::Peek(key, path_param, lang, asked_line) => {
-      match resolve_session_place(w, self.data, self.names, key, path_param, lang) {
+      match resolve_session_place(w, self.data, names_of(self.names), key, path_param, lang) {
         Err(rep) => self.ask.answer(rep.status, "application/json", rep.body)
         Ok(found) => {
           let rep = run_session_peek(w, self.stop, found, asked_line)
@@ -651,7 +675,7 @@ fn SessionPreviewJob::run(self : SessionPreviewJob, w : World) -> Unit {
       }
     }
     SessionPreviewKind::Open(key, path_param, lang, raw, have, has_range, range) => {
-      match resolve_session_place(w, self.data, self.names, key, path_param, lang) {
+      match resolve_session_place(w, self.data, names_of(self.names), key, path_param, lang) {
         Err(rep) => self.ask.answer(rep.status, "application/json", rep.body)
         Ok(found) => run_session_open(w, self.stop, found, raw, have, has_range, range, self.ask)
       }
@@ -682,8 +706,7 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
   if action != "peek" && action != "open" && action != "poster" { return None }
   let key = http::url_decode(parts[2].replace("+", "%2B"))
   let params = parse_query_map(query)
-  let copied : Map[String, String] = Map::new()
-  for k in owner.names.keys() { match owner.names.get(k) { Some(v) => copied.set(k, v); None => () } }
+  let copied = names_copy(owner.names)
   if action == "poster" {
     let name = params.get("name").unwrap_or("")
     if !wanted_poster(name) { return Some(Some(generic(404, "no poster"))) }
@@ -694,9 +717,25 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
       Err(e) => return Some(Some(said(500, e.message)))
     }
     if wd == "" { return Some(Some(generic(404, "no poster"))) }
-    let poster_dir = match poster_upload_dir(owner.data, key, wd, base) {
+    let source = poster_upload_dir(owner.data,key,wd,base)
+    if source.is_none() && !host_upkeep::cloud_away(owner.data,[key]) {
+      if let Some(file) = restored_preview(db,owner.data,key,wd,base,true) {
+        let job = Job::SessionFileAsked(MemberSessionFile::{uploads_dir:owner.data+"/thumbs",base:file,kind:SessionFileKind::Whole,thumb:"restored",thumbs_dir:"",ask:FileAsk::Member(ask)})
+        return if pool.submit(job) { Some(None) } else { Some(Some(said(503,"the station is busy; try again shortly"))) }
+      }
+    }
+    let poster_dir = match source {
       Some(dir) => dir
-      None => return Some(Some(generic(404, "no poster")))
+      None => match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
+        (Some((h_ws, cands)), Some(plane)) => {
+          let job = Job::HandoffFileProxy(HandoffFileProxyJob::{
+            stop: owner.stop, plane, ws: h_ws, cands: ImmArray::from_array(cands), key, base,
+            kind: HandoffFileProxyKind::ProxyPoster(ask),
+          })
+          return if pool.submit(job) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
+        }
+        _ => return Some(Some(generic(404, "no poster")))
+      }
     }
     let job = SessionPreviewJob::{ stop: owner.stop, data: owner.data, names: copied, kind: SessionPreviewKind::Poster(poster_dir, base, owner.data + "/thumbs", pool.poster_flight), ask: ask }
     return if pool.submit(Job::SessionPreview(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }

@@ -1,0 +1,178 @@
+// The spans of a session's work kept for diagnosis (actor.ts `emitTrace`; sessions_actors `emit_turn_trace` and
+// `agent.open` in actor_run_agent.pion): `turn.run`, one a turn from its start to its end, and `agent.open`, one a
+// process opened or taken up for a session. They say the runtime, the model, how it ended and how long it took:
+// host_mesh `record_trace_payload` lets nothing else out (no key, path or word of a chat).
+
+let SPANS_RAN_MOST : Int = 4096
+
+struct RunSpan {
+  key : String
+  started_at : Int64
+  mut runtime : String
+  mut model : String
+  mut tools : Int
+  mut first_live_at : Int64
+}
+
+struct OpenSpan {
+  turn : String
+  runtime : String
+  model : String
+  kind : String
+  across : Bool
+  started_at : Int64
+}
+
+struct RunSpans {
+  // Where a span goes, and the wall clock (None: no traces kept, nothing noted).
+  mut tell : Option[((base_codec::Json) -> Unit, () -> Int64)]
+  // turn -> its span
+  runs : Map[String, RunSpan]
+  // session -> its turn under way
+  turn_of : Map[String, String]
+  // session -> the process being opened for it
+  opens : Map[String, OpenSpan]
+  // session -> the runtime its last process ran (`take_across`)
+  ran : Map[String, String]
+  // the messages members sent, from their coming to what was first done for them (send_spans.pion)
+  sends : SendSpans
+}
+
+fn RunSpans::new() -> RunSpans {
+  RunSpans::{ tell: None, runs: Map::new(), turn_of: Map::new(), opens: Map::new(), ran: Map::new(), sends: SendSpans::new() }
+}
+
+fn RunSpans::bind(self : RunSpans, tell : (base_codec::Json) -> Unit, now : () -> Int64) -> Unit {
+  self.tell = Some((tell, now))
+  self.sends.tell = self.tell
+}
+
+fn RunSpans::say(self : RunSpans, name : String, from : Int64, attrs : Array[(String, base_codec::Json)], failed : Bool) -> Unit {
+  match self.tell {
+    Some((tell, now)) => tell(base_codec::json_obj([
+      ("name", base_codec::json_str(name)),
+      ("startMs", base_codec::json_num(from.to_double())),
+      ("endMs", base_codec::json_num(now().to_double())),
+      ("attributes", base_codec::json_obj(attrs)),
+      ("failed", base_codec::json_bool(failed)),
+      ("alwaysKeep", base_codec::json_bool(true)),
+      ("slowMs", base_codec::json_num(-1.0)),
+    ]))
+    None => ()
+  }
+}
+
+// `turn` of `key` runs from `started_at` on `runtime`; one tried again on another account is the same turn.
+fn RunSpans::turn_started(self : RunSpans, key : String, turn : String, runtime : String, model : String, started_at : Int64) -> Unit {
+  if self.tell.is_none() { return }
+  match self.runs.get(turn) {
+    Some(r) => { r.runtime = runtime; r.model = model; return }
+    None => ()
+  }
+  match self.turn_of.get(key) { Some(was) => { let _ = self.runs.remove(was) }; None => () }
+  self.turn_of.set(key, turn)
+  self.runs.set(turn, RunSpan::{ key: key, started_at: started_at, runtime: runtime, model: model, tools: 0, first_live_at: -1L })
+}
+
+// A live step of `key`'s turn came.
+fn RunSpans::live(self : RunSpans, key : String, at : Int64) -> Unit {
+  self.sends.live(key, at)
+  match self.run_of(key) { Some(r) if r.first_live_at < 0L => r.first_live_at = at; _ => () }
+}
+
+fn RunSpans::tool(self : RunSpans, key : String) -> Unit {
+  match self.run_of(key) { Some(r) => r.tools = r.tools + 1; None => () }
+}
+
+fn RunSpans::run_of(self : RunSpans, key : String) -> Option[RunSpan] {
+  match self.turn_of.get(key) { Some(turn) => self.runs.get(turn); None => None }
+}
+
+// `turn` ended as the store keeps it (`endTurn`'s outcome and detail).
+fn RunSpans::turn_ended(self : RunSpans, turn : String, status : String, detail : base_codec::Json) -> Unit {
+  self.sends.turn_ended(turn, status)
+  let run = match self.runs.get(turn) { Some(r) => r; None => return }
+  let _ = self.runs.remove(turn)
+  let _ = self.turn_of.remove(run.key)
+  let failed = status == "failed"
+  match self.opens.get(run.key) {
+    Some(o) if o.turn == turn => self.open_failed(run.key, if failed { open_error(detail) } else { "abort" })
+    _ => ()
+  }
+  let attrs = [
+    ("stillfail.runtime", base_codec::json_str(run.runtime)),
+    ("stillfail.tools_count", base_codec::json_num(run.tools.to_double())),
+    ("stillfail.outcome", base_codec::json_str(if failed { "failed" } else if status == "aborted" { "stopped" } else { "done" })),
+  ]
+  if run.model != "" { attrs.push(("stillfail.model", base_codec::json_str(run.model))) }
+  if run.first_live_at >= run.started_at { attrs.push(("stillfail.ttft_ms", base_codec::json_num((run.first_live_at - run.started_at).to_double()))) }
+  self.say("turn.run", run.started_at, attrs, failed)
+}
+
+// A process is opened for `key`: `kind` "kick" for a turn, "warm" ahead of one, "recover" for one left running.
+fn RunSpans::opening(self : RunSpans, key : String, turn : String, runtime : String, model : String, kind : String) -> Unit {
+  let now = match self.tell { Some((_, now)) => now; None => return }
+  self.sends.launching(key, turn)
+  // (the one before given up for this one)
+  self.open_failed(key, "abort")
+  let across = match self.ran.get(key) { Some(was) => was != runtime; None => false }
+  self.opens.set(key, OpenSpan::{ turn: turn, runtime: runtime, model: model, kind: kind, across: across, started_at: now() })
+}
+
+fn RunSpans::opened(self : RunSpans, key : String) -> Unit {
+  let o = match self.opens.get(key) { Some(o) => o; None => return }
+  let _ = self.opens.remove(key)
+  self.sends.process_opened(key)
+  if self.ran.length() >= SPANS_RAN_MOST { self.ran.clear() }
+  self.ran.set(key, o.runtime)
+  let attrs = open_attrs(o)
+  if o.model != "" { attrs.push(("stillfail.model", base_codec::json_str(o.model))) }
+  self.say("agent.open", o.started_at, attrs, false)
+}
+
+fn RunSpans::open_failed(self : RunSpans, key : String, error : String) -> Unit {
+  let o = match self.opens.get(key) { Some(o) => o; None => return }
+  let _ = self.opens.remove(key)
+  let attrs = open_attrs(o)
+  attrs.push(("error.type", base_codec::json_str(error)))
+  if error == "timeout" { attrs.push(("stillfail.open_timeout", base_codec::json_bool(true))) }
+  self.say("agent.open", o.started_at, attrs, true)
+}
+
+// `turn` of `key` starts, its row in `turns` made before.
+fn turn_span_started(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, runtime : String, model : String) -> Unit {
+  let spans = owner.failover.spans
+  let now = match spans.tell { Some((_, now)) => now; None => return }
+  let from = match db.first("SELECT started_at FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => int_column(r, "started_at")
+    _ => now()
+  }
+  spans.turn_started(key, turn, runtime, model, from)
+}
+
+// Told to the actor as the process `turn` opened answers (`Request::AgentOpened`).
+fn agent_opened(turn : WarmTurn, made : Result[WarmAgent, String]) -> Result[WarmAgent, String] {
+  if made.is_ok() { let _ = turn.input.report(Request::AgentOpened(turn.input.key)) }
+  made
+}
+
+fn open_attrs(o : OpenSpan) -> Array[(String, base_codec::Json)] {
+  [
+    ("stillfail.runtime", base_codec::json_str(o.runtime)),
+    ("stillfail.kind", base_codec::json_str(o.kind)),
+    ("stillfail.take_across", base_codec::json_bool(o.across)),
+  ]
+}
+
+// What kind of failure kept a process from opening, by the reason its turn ended for (actor_run_agent.pion
+// `open_error_type`): never its words.
+fn open_error(detail : base_codec::Json) -> String {
+  let said = match detail { Str(s) => s; _ => return "rpc" }
+  let words = http::ascii_lower(said)
+  if words.contains("timed out") || words.contains("timeout") { return "timeout" }
+  if said.starts_with("auth:") { return "auth" }
+  if said.starts_with("model_unsupported:") { return "model_unsupported" }
+  if words.contains("not installed") { return "missing" }
+  if words.contains("spawn") || words.contains("enoent") { return "spawn" }
+  "rpc"
+}
