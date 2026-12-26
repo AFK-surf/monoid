@@ -28,6 +28,8 @@ struct RelaySample {
   mut home : String
   mut ping_relay : String
   mut round_trip : Int64
+  mut probe_rtt_relay : String
+  mut probe_rtt_ms : Int64
   ranker : station_mesh::RelayRanker
   mut watch : station_mesh::ProbeWatch
   mut watch_loaded : Bool
@@ -56,6 +58,8 @@ fn RelaySample::new() -> RelaySample {
     home: "",
     ping_relay: "",
     round_trip: 0L,
+    probe_rtt_relay: "",
+    probe_rtt_ms: 0L,
     ranker: station_mesh::RelayRanker::new(),
     watch: station_mesh::ProbeWatch::new(0L),
     watch_loaded: false,
@@ -218,6 +222,10 @@ fn Plane::relay_watch_check(
       relay.ping_relay = ""
       relay.round_trip = 0L
     }
+    if relay.probe_rtt_relay != "" && station_mesh::same_url(relay.probe_rtt_relay) != station_mesh::same_url(relay.home) {
+      relay.probe_rtt_relay = ""
+      relay.probe_rtt_ms = 0L
+    }
   }
   match outcome.pinged {
     Some((r, ms)) => {
@@ -307,6 +315,9 @@ fn Plane::sync_relay_endpoint(self : Plane, now : Int64) -> Unit {
     relay.ping_results.clear()
     relay.home = ""
     relay.ping_relay = ""
+    relay.round_trip = 0L
+    relay.probe_rtt_relay = ""
+    relay.probe_rtt_ms = 0L
     relay.last_status = []
     self.inbox.relay_conflict.store(0)
     self.publish_relay_load()
@@ -425,6 +436,10 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
       relay.ping_relay = ""
       relay.round_trip = 0L
     }
+    if relay.home != "" && relay.probe_rtt_relay != "" && station_mesh::same_url(relay.probe_rtt_relay) != station_mesh::same_url(relay.home) {
+      relay.probe_rtt_relay = ""
+      relay.probe_rtt_ms = 0L
+    }
     self.inbox.relay_conflict.store(if conflict { 1 } else { 0 })
     self.publish_relay_load()
     if relay.probe == 0L && relay.home != "" && (station_mesh::same_url(relay.probed_home) != station_mesh::same_url(relay.home) || relay.next_probe <= now) {
@@ -468,12 +483,11 @@ fn Plane::finish_relay_probe(
   let relay = self.net.relay_sample
   if pres is Ok && probed_url != "" {
     if relay.home == "" || station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
-      relay.ping_relay = probed_url
-      relay.round_trip = now - started_at
+      relay.probe_rtt_relay = probed_url
+      relay.probe_rtt_ms = if now > started_at { now - started_at } else { 0L }
       if station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
         relay.next_probe = now + RELAY_LOAD_PROBE_MS
       }
-      self.publish_relay_load()
     }
   } else if probed_url != "" && station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
     relay.next_probe = now + RELAY_LOAD_PROBE_RETRY_MS
