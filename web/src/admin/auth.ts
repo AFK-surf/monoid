@@ -88,7 +88,7 @@ export function readStored(raw: unknown): StoredAccount[] | null {
   for (const a of raw as Record<string, unknown>[]) {
     if (a === null || typeof a !== "object" || Array.isArray(a)) return null;
     const { sub, email, name, picture, access, refresh, access_expires, session } = a;
-    if ([sub, email, name, picture, access, refresh].some((v) => typeof v !== "string") || typeof access_expires !== "number") return null;
+    if ([sub, email, name, picture, access, refresh].some((v) => typeof v !== "string") || typeof access_expires !== "number" || !Number.isFinite(access_expires)) return null;
     if (session !== undefined && typeof session !== "string") return null;
     const entry = { sub, email, name, picture, access, refresh, access_expires } as StoredAccount;
     if (typeof session === "string" && session.length > 0) entry.session = session;
@@ -155,15 +155,26 @@ function parsed(raw: unknown): StoredAccount[] | null {
  * tab writes comes between. What cannot be read is never written over (StorageError). Answers the list as it now is.
  */
 async function update(change: (disk: StoredAccount[]) => StoredAccount[] | null): Promise<StoredAccount[]> {
-  const db = await database();
-  return new Promise<StoredAccount[]>((resolve, reject) => {
-    let tx: IDBTransaction;
+  let asked = database();
+  let db = await asked;
+  let tx: IDBTransaction;
+  try {
+    tx = db.transaction(STORE, "readwrite");
+  } catch (e) {
+    if (opening === asked) opening = null;
+    if (!(e instanceof DOMException && e.name === "InvalidStateError")) {
+      throw new StorageError(e instanceof Error ? e.message : String(e));
+    }
+    asked = database();
+    db = await asked;
     try {
       tx = db.transaction(STORE, "readwrite");
-    } catch (e) {
-      opening = null;
-      return reject(new StorageError(e instanceof Error ? e.message : String(e)));
+    } catch (retryErr) {
+      if (opening === asked) opening = null;
+      throw new StorageError(retryErr instanceof Error ? retryErr.message : String(retryErr));
     }
+  }
+  return new Promise<StoredAccount[]>((resolve, reject) => {
     let result: StoredAccount[] = [];
     let failed: Error | null = null;
     const store = tx.objectStore(STORE);
@@ -274,7 +285,7 @@ export function merged(disk: StoredAccount[], handed: Handed[]): { list: StoredA
   let changed = false;
   for (const item of handed) {
     const { sub, email, access, refresh, accessExpires } = item;
-    if (typeof sub !== "string" || typeof email !== "string" || typeof access !== "string" || typeof refresh !== "string" || typeof accessExpires !== "number") continue;
+    if (typeof sub !== "string" || typeof email !== "string" || typeof access !== "string" || typeof refresh !== "string" || typeof accessExpires !== "number" || !Number.isFinite(accessExpires)) continue;
     const name = item.name ?? "";
     const picture = item.picture ?? "";
     if (typeof name !== "string" || typeof picture !== "string") continue;
@@ -310,18 +321,23 @@ const replied = new Set<number>();
  * known (it could not be asked, or what it answered names no script): never taken for this one. */
 export type Served = "ours" | "other" | "unknown";
 const scriptOf = (html: string): string | null => /<script[^>]*type="module"[^>]*src="([^"]+)"/.exec(html)?.[1] ?? null;
-let served = async (): Promise<Served> => {
+const defaultServed = async (): Promise<Served> => {
   const ours = typeof document === "undefined" ? null : document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.getAttribute("src") ?? null;
+  if (ours === null) return "unknown";
   try {
     const answer = await fetch(`${origin()}/`, { cache: "no-store" });
-    if (!answer.ok) return "unknown";
+    if (!answer.ok) {
+      void answer.body?.cancel().catch(() => undefined);
+      return "unknown";
+    }
     const theirs = scriptOf(await answer.text());
-    if (ours === null || theirs === null) return "unknown";
+    if (theirs === null) return "unknown";
     return theirs === ours ? "ours" : "other";
   } catch {
     return "unknown";
   }
 };
+let served = defaultServed;
 
 /** Tests: how this tab finds out which build the origin serves. */
 export function setServedForTests(check: () => Promise<Served>): void {
@@ -351,7 +367,7 @@ function listen(): void {
     if (typeof other !== "number" || other >= BUILT || retired) return;
     checking ??= served().finally(() => { checking = null; });
     void checking.then((now) => {
-      if (retired) return;
+      if (retired || builds !== told) return;
       if (now === "other") retire();
       else if (now === "ours" && !replied.has(other)) {
         replied.add(other);
@@ -379,7 +395,12 @@ let loading: Promise<Account[]> | null = null;
 export function loadAccounts(): Promise<Account[]> {
   loading ??= (async () => {
     // (no channel where the browser gives none: this tab alone, its accounts read all the same)
-    try { listen(); } catch { channel = builds = null; }
+    try {
+      listen();
+    } catch {
+      for (const c of [channel, builds]) try { c?.close(); } catch { /* gone */ }
+      channel = builds = null;
+    }
     const handed = handedOn();
     try {
       let took = false;
@@ -410,8 +431,11 @@ export const retryAccounts = (): Promise<Account[]> => loadAccounts();
 
 /** The accounts read again (another tab changed them). */
 async function reload(): Promise<void> {
+  const current = channel;
   try {
-    set(await read());
+    const disk = await read();
+    if (retired || channel !== current) return;
+    set(disk);
   } catch { /* kept as they were */ }
 }
 
@@ -431,7 +455,7 @@ async function forget(sub: string, session: string, refresh?: string): Promise<v
   set(next);
 }
 
-const refreshing = new Map<string, Promise<string>>();
+const refreshing = new Map<string, { promise: Promise<string>; rejected: string | undefined }>();
 
 /**
  * A token to call as `sub` with now: the one kept while it is good for another minute (and is not `rejected`, the one
@@ -443,12 +467,22 @@ export function accessToken(sub: string, rejected?: string): Promise<string> {
   if (!a) return Promise.reject(signedOut());
   if (a.access !== rejected && a.access_expires - MARGIN_S > Date.now() / 1000) return Promise.resolve(a.access);
   const key = `${sub}\n${sessionOf(a)}`;
-  let pending = refreshing.get(key);
-  if (!pending) {
-    pending = locked(`stillfail-admin-refresh-${sub}`, () => refresh(sub, a, rejected)).finally(() => refreshing.delete(key));
-    refreshing.set(key, pending);
+  let entry = refreshing.get(key);
+  if (!entry) {
+    const current: { promise: Promise<string>; rejected: string | undefined } = {
+      rejected,
+      promise: undefined!,
+    };
+    current.promise = locked(`stillfail-admin-refresh-${sub}`, () => refresh(sub, a, rejected)).finally(() => {
+      if (refreshing.get(key) === current) refreshing.delete(key);
+    });
+    refreshing.set(key, current);
+    entry = current;
   }
-  return pending;
+  if (rejected !== undefined && entry.rejected !== rejected) {
+    return entry.promise.then((token) => (token === rejected ? accessToken(sub, rejected) : token));
+  }
+  return entry.promise;
 }
 
 const fresh = (a: StoredAccount, rejected?: string) => a.access !== rejected && a.access_expires - MARGIN_S > Date.now() / 1000;
@@ -500,7 +534,7 @@ async function refresh(sub: string, known: StoredAccount, rejected?: string): Pr
     throw signedOut(now.email);
   }
   if (status < 200 || status >= 300) throw new AuthError("refresh_failed", t("core-logic.accounts.refresh_failed", { status }), status);
-  if (!tokens || typeof tokens.access_token !== "string" || typeof tokens.refresh_token !== "string" || typeof tokens.expires_at !== "number") {
+  if (!tokens || typeof tokens.access_token !== "string" || typeof tokens.refresh_token !== "string" || typeof tokens.expires_at !== "number" || !Number.isFinite(tokens.expires_at)) {
     throw new AuthError("refresh_failed", t("core-logic.accounts.refresh_failed", { status }));
   }
   const access = tokens.access_token, rotated = tokens.refresh_token, expires = tokens.expires_at;
@@ -555,10 +589,13 @@ export function resetForTests(): void {
   shown = undefined;
   broken = null;
   loading = null;
+  const previous = opening;
   opening = null;
+  void previous?.then((db) => db.close(), () => undefined);
   refreshing.clear();
   watchers.clear();
   refreshTimeout = REFRESH_TIMEOUT_MS;
+  served = defaultServed;
   retired = false;
   replied.clear();
   checking = null;
