@@ -221,7 +221,7 @@ fn LinkRoom::is_wake(self : LinkRoom, text : String) -> Bool {
 /// started anew hands it on, and its room rings again.
 fn link_wake(db : sql_db::Db, owner : TurnOwner, room : LinkRoom, text : String, now_ms : Int64) -> Bool {
   if note_waits(owner, room.session, text) { return false }
-  match owner.notices.push(db, room.session, text, now_ms) { Ok(pushed) => pushed; Err(_) => false }
+  match owner.notices.push(db, room.session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
 }
 
 /// The room's wakes not taken yet are let go of, and given back: nothing wakes its agent for a room it is out of, or

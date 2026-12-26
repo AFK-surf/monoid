@@ -321,6 +321,19 @@ fn JobManager::run_gone_again(self : JobManager, job : JobRecord, now_ms : Int64
   }
 }
 
+// A job ends on the disk first (`persist_job`), then in the store, where its agent is told. Its station gone between the
+// two, its row still says it is up: kept there now, its agent told.
+fn JobManager::end_store_missed(self : JobManager, row : JobRecord) -> Unit {
+  match self.jobs.get(row.id) {
+    Some(here) if job_state_is_up(row.state) && !job_state_is_up(here.state) && here.port.is_none() => {
+      if here.state is JobState::Exited { self.persist_and_tell(here, self.ended_words(here)); return }
+      self.persist_job(here)
+      if station_common::str_has_prefix(here.session, "remote:") { (self.on_remote_changed)(here) }
+    }
+    _ => ()
+  }
+}
+
 /// Adopts a `JobRecord` hydrated from `stillfail.db` (e.g. a live job started by Node `RigLive`
 /// prior to handover that does not have a Pion `<data>/jobs/state/<id>.json` file).
 /// Follows live process groups via `followed_jobs` or reconciles `.exit` files / dead processes.
@@ -329,7 +342,10 @@ pub fn JobManager::adopt_from_store(
   rec : JobRecord,
   now_ms : Int64,
 ) -> Bool {
-  if !self.load_from_store(rec) { return false }
+  if !self.load_from_store(rec) {
+    self.end_store_missed(rec)
+    return false
+  }
   let is_remote = station_common::str_has_prefix(rec.session, "remote:") || station_common::str_has_prefix(rec.id, "remote_")
   // A job still waiting for its turn has no process to adopt, nor one that is gone.
   if rec.queued && rec.pgid.is_none() && rec.port.is_none() && (rec.state is JobState::Running || rec.state is JobState::Queued) { return true }

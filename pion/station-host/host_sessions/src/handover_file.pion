@@ -349,9 +349,9 @@ fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : St
     let texts = out.get(c.key).unwrap_or([])
     let (text, error) = match c.done.said_behind() {
       Some(body) => moved_answer(body, workspace(c.key), moved_file(c, at))
-      None => ("The station restarted before it answered. What it did is not known: look before you do it again.", true)
+      None => (CALL_CUT_OFF, true)
     }
-    texts.push(moved_call_said(c, text, error))
+    texts.push(job_runs::notice_with_run(moved_call_said(c, text, error), if c.row > 0L { KEPT_RUN + c.row.to_string() } else { "" }))
     out.set(c.key, texts)
   }
   out
@@ -856,7 +856,9 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
       // (the job run each carries kept with it, bound to the turn that takes it here)
       let (text, run) = job_runs::notice_run_of(marked)
       if owner.notices.owed_unread(run) { continue }
-      owner.notices.waking = run
+      if owner.notices.kept_unread(key, run, text) { owner.inbox_changed = true; continue }
+      // (one whose row is gone is any other)
+      owner.notices.waking = if run.starts_with(KEPT_RUN) { "" } else { run }
       match owner.notices.push(db, key, text, at) { Ok(true) => owner.inbox_changed = true; _ => () }
       owner.notices.waking = ""
     }

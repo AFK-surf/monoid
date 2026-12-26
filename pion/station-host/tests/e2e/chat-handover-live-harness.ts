@@ -58,7 +58,7 @@ post() {
 # what a chat it leads told it meanwhile, past what is no such message (a control request): $came, by the name $uuid
 came_told() {
   while IFS= read -r came; do
-    case "$came" in *'"type":"user"'*'The chat you lead'*) ;; *) continue ;; esac
+    case "$came" in *'"type":"user"'*'The chat you lead'*|*'"type":"user"'*'ended with exit code'*) ;; *) continue ;; esac
     uuid=$(printf '%s' "$came" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')
     [ -n "$uuid" ] || continue
     return
