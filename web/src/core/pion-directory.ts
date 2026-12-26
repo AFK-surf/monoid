@@ -33,7 +33,10 @@ export function pionDirectory(dir: string, lockName: string, databasesReady?: ()
     attach() {
       if (leased) throw new Error("Directory lock already attached");
       leased = true;
+      let detached = false;
       return () => {
+        if (detached) return;
+        detached = true;
         leased = false;
         databaseOwner = undefined;
         handle = 0n;
@@ -45,6 +48,7 @@ export function pionDirectory(dir: string, lockName: string, databasesReady?: ()
     async run<T>(use: (held: boolean) => Promise<T>, wait = false) {
       return navigator.locks.request(lockName, { mode: "exclusive", ifAvailable: !wait }, async lock => {
         if (!lock) return use(false);
+        if (leased) throw new Error("Directory lock already attached");
         leased = true;
         const errors: unknown[] = [];
         let result: T;
@@ -74,7 +78,12 @@ export function pionDirectory(dir: string, lockName: string, databasesReady?: ()
         checkShutdown(errors);
       }
       function matches(ptr: bigint, size: bigint) {
-        return size > 0n && size < 3840n && decode.decode(mem.view(ptr, size)) === dir;
+        if (size <= 0n || size >= 3840n) return false;
+        try {
+          return decode.decode(mem.view(ptr, size)) === dir;
+        } catch {
+          return false;
+        }
       }
       function held() {
         return leased && id !== 0n && id === handle;
@@ -85,9 +94,18 @@ export function pionDirectory(dir: string, lockName: string, databasesReady?: ()
       function publish(bytes: Uint8Array | undefined) {
         if (bytes === undefined) return 0;
         if (bytes.length > limit) return -1;
-        len = BigInt(bytes.length);
-        data = mem.alloc(len || 1n);
-        mem.view(data, len).set(bytes);
+        clear();
+        const size = BigInt(bytes.length);
+        const ptr = mem.alloc(size || 1n);
+        try {
+          if (size > 0n) mem.view(ptr, size).set(bytes);
+        } catch (error) {
+          try { mem.view(ptr, size).fill(0) } catch {}
+          try { mem.free(ptr) } catch {}
+          throw error;
+        }
+        data = ptr;
+        len = size;
         return 1;
       }
       const common = {
@@ -148,11 +166,13 @@ export function pionDirectory(dir: string, lockName: string, databasesReady?: ()
           const ticket = id;
           let bytes;
           try { bytes = await accounts.get(key) } catch { return -1 }
-          return ticket === handle && ticket === id ? publish(bytes) : -1;
+          if (!held() || ticket !== id) return -1;
+          try { return publish(bytes) } catch { return -1 }
         },
         async pion_core_accounts_write_atomic(ptr: bigint, size: bigint, value: bigint, n: bigint) {
           if (!owns(ptr, size) || n < 0n || n > BigInt(limit) || (!value && n)) return -1;
-          const copy = mem.view(value, n).slice();
+          let copy: Uint8Array<ArrayBuffer>;
+          try { copy = mem.view(value, n).slice() } catch { return -1 }
           try { await accounts.set(key, copy, "strict"); return 0 }
           catch { return -1 }
           finally { copy.fill(0) }
