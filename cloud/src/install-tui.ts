@@ -15,10 +15,11 @@ umask 077
 
 default_origin=${defaultOrigin}
 origin="\${MONOID_TUI_ORIGIN:-$default_origin}"
-origin="\${origin%/}"
+while [ "\${origin%/}" != "$origin" ]; do origin="\${origin%/}"; done
 channel="\${MONOID_TUI_CHANNEL:-${channel}}"
 install_dir="\${MONOID_TUI_INSTALL_DIR:-$HOME/.local/bin}"
 case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
+while [ "$install_dir" != / ] && [ "\${install_dir%/}" != "$install_dir" ]; do install_dir="\${install_dir%/}"; done
 fail() { printf '%s\\n' "$*" >&2; exit 1; }
 
 case "$(uname -s)-$(uname -m)" in
@@ -33,7 +34,9 @@ case "$channel" in
   *) fail "${say("channel")}" ;;
 esac
 
-tmp=$(mktemp -d "\${TMPDIR:-/tmp}/monoid-tui.XXXXXX")
+tmp_root="\${TMPDIR:-/tmp}"
+while [ "$tmp_root" != / ] && [ "\${tmp_root%/}" != "$tmp_root" ]; do tmp_root="\${tmp_root%/}"; done
+tmp=$(mktemp -d "$tmp_root/monoid-tui.XXXXXX")
 stage=
 trap 'rm -rf "$tmp"; if [ -n "$stage" ]; then rm -f "$stage"; fi' EXIT
 trap 'exit 1' HUP INT TERM
@@ -88,7 +91,7 @@ json_string() {
       }
       if (token ~ /^[}\\],:]$/) exit 1
     }
-    { rest = rest $0 "\\n"; if (length(rest) > 65536) { bad = 1; exit 1 } }
+    { rest = (NR > 1 ? rest "\\n" : "") $0; if (length(rest) > 65536) { bad = 1; exit 1 } }
     END {
       if (bad || next_token() != "{") exit 1
       value("", 0, "{")
@@ -129,12 +132,12 @@ dest="$install_dir/monoid-tui"
 stage=$(mktemp "$install_dir/.monoid-tui.XXXXXX")
 tar -xzOf "$tmp/monoid-tui.tar.gz" monoid-tui > "$stage" || fail "${say("downloadFailed")}"
 chmod 0755 "$stage"
-[ "$("$stage" --version </dev/null)" = "monoid-tui $version" ] || fail "${say("cannotRun")}"
+out=$("$stage" --version </dev/null) && [ "$out" = "monoid-tui $version" ] || fail "${say("cannotRun")}"
 mv -f "$stage" "$dest"
 stage=
 printf '%s\\n' "monoid-tui $version" "${say("installed", { path: "${dest}" })}"
 case ":$PATH:" in
-  *":$install_dir:"*) ;;
+  *":$install_dir:"*|*":$install_dir/:"*) ;;
   *) printf '%s\\n' "${say("pathHint", { dir: "${install_dir}" })}" ;;
 esac
 `;
