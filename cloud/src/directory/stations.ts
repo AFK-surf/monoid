@@ -1,13 +1,26 @@
+import { STILLFAIL } from "../../../client/i18n/brand.ts";
 import { CAP_ORG_ONEWAY, hasCap } from "../station-caps";
-import { monotonicFactory, ulid } from "ulid";
+import { MAX_ULID, incrementBase32, ulid } from "ulid";
 import { b64url, clock, digest, nowSeconds, pastedSecret } from "../auth";
 import { publicOrigins } from "../compat";
 import { langOf, type Lang } from "../i18n.ts";
 import { showsOf, type Shows } from "../noticeText";
+import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
+
+/** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
+const ULID_UPPER = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+
+/** Next monotonic push registration ID strictly above `last` even across DO restarts and backward clock jumps. */
+function nextPushId(last: string | null, nowMs: number): string {
+  const fresh = ulid(nowMs);
+  if (!last || fresh > last) return fresh;
+  if (ULID_UPPER.test(last) && last < MAX_ULID) return incrementBase32(last);
+  return fresh;
+}
 
 /** A provisioning key's beginning, which only `/v1/provision/*` takes (api.ts). */
 export const PROVISION_KEY_PREFIX = "sfpk_";
@@ -23,7 +36,7 @@ const PROVISION_COLUMNS = "k.id, k.workspace, k.name, k.prefix, k.created_by, k.
 export class DirectoryStations {
   #db: DirectoryDb;
   #host: DirectoryHost;
-  #nextPushId: ReturnType<typeof monotonicFactory> | null = null;
+  #lastPushId: string | null = null;
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -636,20 +649,28 @@ export class DirectoryStations {
    */
   registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
     const [column, value] = device.kind === "web" ? ["endpoint", device.endpoint] : ["token", device.token];
-    const id = (this.#nextPushId ??= monotonicFactory())(clock.now());
+    const nowMs = clock.now();
     const now = nowSeconds();
     const said = shows ? JSON.stringify(shows) : null;
+    let id = "";
     this.#db.ctx.storage.transactionSync(() => {
+      // Seed strictly past both SQLite MAX(id) and the in-memory high-water mark so restarts, clock rollbacks, and
+      // rapid re-registrations keep a restart-safe newest-first order and never reuse a deleted registration ID.
+      const maxId = (this.#db.one("SELECT MAX(id) AS id FROM push WHERE id <= ?", MAX_ULID)?.id as string | null | undefined) ?? null;
+      const floor = maxId && this.#lastPushId ? (maxId > this.#lastPushId ? maxId : this.#lastPushId) : (maxId ?? this.#lastPushId);
+      id = nextPushId(floor, nowMs);
+      // Preserve a provider-confirmed app on the same platform and APNs environment even if re-registration arrived
+      // via another product domain (`product` changed): a push service confirms a token for its own app alone.
       const app = device.kind === "web"
         ? null
         : device.kind === "apns"
           ? ((this.#db.one(
-              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'apns' AND sandbox = ? AND product IS ?",
-              sub, device.token, device.sandbox ? 1 : 0, product,
+              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'apns' AND sandbox = ?",
+              sub, device.token, device.sandbox ? 1 : 0,
             )?.app as string | null | undefined) ?? null)
           : ((this.#db.one(
-              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'fcm' AND product IS ?",
-              sub, device.token, product,
+              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'fcm'",
+              sub, device.token,
             )?.app as string | null | undefined) ?? null);
       this.#db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
       if (device.kind === "web") {
@@ -659,12 +680,13 @@ export class DirectoryStations {
       } else {
         this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, now, lang, said, app, product);
       }
-      // An account's oldest go past a few dozen devices; pin the newly inserted row so a backward clock jump never evicts it.
+      // An account's oldest go past a few dozen devices; pin the newly inserted row as a belt-and-suspenders guard.
       this.#db.run(
         "DELETE FROM push WHERE sub = ? AND id != ? AND id NOT IN (SELECT id FROM push WHERE sub = ? AND id != ? ORDER BY id DESC LIMIT ?)",
         sub, id, sub, id, Math.max(0, LIMITS.pushPerUser - 1),
       );
     });
+    if (!this.#lastPushId || id > this.#lastPushId) this.#lastPushId = id;
   }
 
   /** Takes a device's registration off an account (another account's is left alone). */
@@ -673,9 +695,9 @@ export class DirectoryStations {
     else this.#db.run("DELETE FROM push WHERE sub = ? AND token = ?", sub, device.token);
   }
 
-  /** The credential that took each of these tokens (push.ts), kept with their registrations. */
-  pushApps(took: { token: string; app: string }[]): void {
-    for (const { token, app } of took) this.#db.run("UPDATE push SET app = ? WHERE token = ?", app, token);
+  /** The credential that took each of these registrations (push.ts), conditioned on the sent registration ID. */
+  pushApps(took: { id: string; token: string; app: string }[]): void {
+    for (const { id, token, app } of took) this.#db.run("UPDATE push SET app = ? WHERE id = ? AND token = ?", app, id, token);
   }
 
   /** Devices whose push service said they are gone: their registrations with every account. */
@@ -692,7 +714,7 @@ export class DirectoryStations {
    * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
    * returns push registrations of workspace owners and admins. Null for a station not in it.
    */
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[] } | null {
     const memberships = this.#db.memberships(station);
     const workspace = wanted ?? memberships[0];
     if (!workspace || !memberships.includes(workspace)) return null;
@@ -713,7 +735,43 @@ export class DirectoryStations {
           workspace, 200,
         ).map(registration)
       : undefined;
-    return { workspace, devices, ...(includeManagers ? { managers } : {}) };
+    // Check cross-product coexistence against ALL registrations for each selected account that still has a still.fail
+    // mobile row in the capped result, so a muted Monoid row past the 32/200 cap still suppresses still.fail.
+    const checkSubs = new Set<string>();
+    for (const list of Object.values(devices)) {
+      for (const d of list) if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
+    }
+    for (const d of managers ?? []) {
+      if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
+    }
+    const moved: MovedApp[] = [];
+    if (checkSubs.size > 0) {
+      const seen = new Set<string>();
+      const subs = [...checkSubs];
+      for (let i = 0; i < subs.length; i += 100) {
+        const batch = subs.slice(i, i + 100);
+        const placeholders = batch.map(() => "?").join(", ");
+        for (const r of this.#db.rows(
+          `SELECT DISTINCT sub, kind, app, product FROM push WHERE sub IN (${placeholders}) AND kind IN ('fcm', 'apns')`,
+          ...batch,
+        )) {
+          const kind = r.kind as "fcm" | "apns";
+          const sub = r.sub as string;
+          const key = `${kind} ${sub}`;
+          if (seen.has(key)) continue;
+          const product = appProduct({
+            kind,
+            app: typeof r.app === "string" ? r.app : undefined,
+            product: typeof r.product === "string" ? r.product : undefined,
+          });
+          if (product === "monoid") {
+            seen.add(key);
+            moved.push({ kind, sub });
+          }
+        }
+      }
+    }
+    return { workspace, devices, ...(includeManagers ? { managers } : {}), ...(moved.length ? { moved } : {}) };
   }
 }
 

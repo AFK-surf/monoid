@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
+import { encodeTime } from "ulid";
 import { pushSampling } from "../src/push-sampling.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
@@ -1636,7 +1637,7 @@ const IPHONE = { sf: "a1".repeat(32), mo: "b2".repeat(32) };
  * is still.fail's Firebase project's and `mo-` monoid's (IPHONE for APNs), another's credential refused. `heard`: the
  * alerts taken since it was last asked, by token; `cleared`: the dismissals; a token in `gone` is one no longer there.
  */
-async function bothProducts(more: { telemetry?: (request: Request) => Promise<Response>; slow?: true } = {}) {
+async function bothProducts(more: { telemetry?: (request: Request) => Promise<Response>; slow?: true; beforePush?: (request: OutboundRequest) => Promise<void> | void } = {}) {
   const pem = await exportPKCS8((await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }))).privateKey);
   const account = (project: string) => JSON.stringify({ type: "service_account", project_id: project, client_email: `push@${project}.iam.gserviceaccount.com`, private_key: pem, token_uri: "https://oauth.example/token" });
   const p8 = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
@@ -1656,6 +1657,7 @@ async function bothProducts(more: { telemetry?: (request: Request) => Promise<Re
     apnsMore: apnsKey("fail.still.iphone", "KEYSTILLF1"),
     telemetry: more.telemetry,
     push: async (request) => {
+      if (more.beforePush) await more.beforePush(request);
       if (more.slow) await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 }) });
       if (request.url === "https://oauth.example/token") return { status: 200, body: JSON.stringify({ access_token: "access", expires_in: 3600, token_type: "Bearer" }) };
       const text = () => JSON.parse(new TextDecoder().decode(request.body));
@@ -1943,6 +1945,103 @@ test("a shared device still gets a notice when one signed-in account suppresses 
     // When both accounts on the shared device suppress the notice, nothing is sent.
     assert.equal((await sub(aliceTokens, { muted: [id] })).status, 204);
     assert.deepEqual(await (await notify(h, station, [notice([...ALICE, ...BOB])])).json(), { sent: 0 });
+  } finally {
+    await h.close();
+  }
+});
+
+test("muted monoid past the 32-row email cap or 200-row manager cap still suppresses still.fail while preserving approve, dismiss, and revoke", async () => {
+  const { h, heard, cleared, on, directory } = await bothProducts();
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+
+    // Register Alice's muted Monoid FCM first so its ID is older than every filler row, then push it past the 32-row
+    // shared-email cap while Alice's newer still.fail FCM stays inside the cap.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", kinds: {}, preview: true, muted: [id] });
+    const baseMs = h.now() * 1000;
+    const filler: [string, ...unknown[]][] = [
+      ["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('alice_dup', 'Alice@Example.test', 'alice@example.test', 'Alice Dup', ?)", h.now()],
+      ["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'alice_dup', 'member', ?)", id, h.now()],
+    ];
+    for (let i = 0; i < 31; i++) {
+      const pushId = encodeTime(baseMs + 10_000 + i * 10, 10) + "0000000000000000";
+      filler.push([
+        "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, 'alice_dup', ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+        pushId, `dup_${i}`, `https://push.example/dup/${i}`, ua.p256dh, ua.auth, h.now(),
+      ]);
+    }
+    await directory.sqlBatch(filler);
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 60 }) });
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+
+    // Confirm mo-alice falls outside the newest 32 rows for alice@example.test while sf-alice is inside.
+    const top32 = await directory.sqlRows(
+      "SELECT p.token FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE u.email_lower = 'alice@example.test' ORDER BY p.id DESC LIMIT 32",
+      id,
+    );
+    assert.equal(top32.some((r: any) => r.token === "sf-alice"), true);
+    assert.equal(top32.some((r: any) => r.token === "mo-alice"), false);
+
+    // Normal notice must NOT wake Alice's still.fail app while her muted Monoid registration exists.
+    await notify(h, station, [notice(ALICE)]);
+    assert.equal(heard().includes("sf-alice"), false, "muted monoid past 32-row email cap must still suppress still.fail");
+
+    // Safe-mode approval and dismissal must still reach still.fail.
+    await notify(h, station, [notice(ALICE, { kind: "approve" })]);
+    assert.equal(heard().includes("sf-alice"), true, "approve must still reach still.fail");
+    await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
+    assert.deepEqual([heard(), cleared()], [[], ["sf-alice"]], "dismiss must still reach still.fail");
+
+    // Push Alice's muted Monoid registration past the 200-row managers cap while keeping sf-alice inside.
+    const mgrFiller: [string, ...unknown[]][] = [];
+    for (let m = 0; m < 7; m++) {
+      const sub = `mgr_cap_${m}`;
+      mgrFiller.push(["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, ?)", sub, `${sub}@example.test`, `${sub}@example.test`, sub, h.now()]);
+      mgrFiller.push(["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'admin', ?)", id, sub, h.now()]);
+      const count = m < 6 ? 30 : 19; // 6*30 + 19 = 199 newer manager rows
+      for (let d = 0; d < count; d++) {
+        const pushId = encodeTime(baseMs + 20_000 + (m * 30 + d) * 10, 10) + "0000000000000000";
+        mgrFiller.push([
+          "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+          pushId, sub, `msid_${m}_${d}`, `https://push.example/mgr/${m}/${d}`, ua.p256dh, ua.auth, h.now(),
+        ]);
+      }
+    }
+    await directory.sqlBatch(mgrFiller);
+    await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.equal(heard().includes("sf-alice"), false, "muted monoid past 200-row manager cap must still suppress still.fail");
+
+    // Once Alice revokes/unregisters her Monoid registration, still.fail hears notices again.
+    assert.equal((await register(h, aliceTokens, "DELETE", { token: "mo-alice" })).status, 204);
+    await notify(h, station, [notice(ALICE)]);
+    assert.equal(heard().includes("sf-alice"), true, "still.fail must hear again after monoid is unregistered");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a late APNs send receipt does not overwrite app on a newer sandbox re-registration of the same token", async () => {
+  let reregister: (() => Promise<void>) | null = null;
+  const { h, heard, on, directory } = await bothProducts({
+    beforePush: async (request) => {
+      if (request.url.includes("api.push.apple.com") && reregister) {
+        const fn = reregister;
+        reregister = null;
+        await fn();
+      }
+    },
+  });
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: false });
+    reregister = () => on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: true });
+
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), [IPHONE.mo]);
+
+    const kept = await directory.sqlRows("SELECT sandbox, app FROM push WHERE token = ?", IPHONE.mo);
+    assert.deepEqual(kept, [{ sandbox: 1, app: null }]);
   } finally {
     await h.close();
   }

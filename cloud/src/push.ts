@@ -283,7 +283,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   const presenceStarted = clock.now();
   const { map: presence, timedOut: presenceTimedOut } = asking.size ? await presenceOf(env, asking) : { map: new Map<string, ActivePresence[]>(), timedOut: false };
   const presenceMs = asking.size ? Math.max(0, clock.now() - presenceStarted) : 0;
-  const superseded = supersededBy([...Object.values(targets.devices).flat(), ...(targets.managers ?? [])]);
+  const superseded = supersededBy([...Object.values(targets.devices).flat(), ...(targets.managers ?? [])], targets.moved);
   let skippedSuperseded = 0;
   let skippedMuted = 0;
   let skippedResting = 0;
@@ -509,11 +509,11 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
       console.warn(`push: dropPush failed: ${errorText(error)}`);
     });
   }
-  // What took each app's token, where it is not the one kept: tried first next time.
-  const took = new Map<string, string>();
-  for (const r of results) if (r.app && r.device.kind !== "web" && r.device.app !== r.app) took.set(r.device.token, r.app);
+  // What took each app's registration, where it is not the one kept: tried first next time.
+  const took = new Map<string, { id: string; token: string; app: string }>();
+  for (const r of results) if (r.app && r.device.kind !== "web" && r.device.app !== r.app) took.set(r.device.id, { id: r.device.id, token: r.device.token, app: r.app });
   if (took.size) {
-    await dir.pushApps([...took].map(([token, app]) => ({ token, app }))).catch((error) => {
+    await dir.pushApps([...took.values()]).catch((error) => {
       console.warn(`push: pushApps failed: ${errorText(error)}`);
     });
   }

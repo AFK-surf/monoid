@@ -170,7 +170,7 @@ test("pushTargets returns newest pushPerUser registrations when multiple account
   }
 });
 
-test("registerPush keeps app only when kind, sandbox, and product match", (t) => {
+test("registerPush preserves provider-confirmed app across product changes on the same kind and sandbox", (t) => {
   setClockMs(t, 1_700_000_000_000);
   const f = makeFixture();
   t.after(() => f.sqlite.close());
@@ -180,33 +180,61 @@ test("registerPush keeps app only when kind, sandbox, and product match", (t) =>
   const tok = "a1".repeat(32);
 
   f.stations.registerPush("u1", "s1", { kind: "apns", token: tok, sandbox: false }, "en", null, "stillfail");
-  f.stations.pushApps([{ token: tok, app: "fail.still.iphone" }]);
+  const id1 = f.db.one("SELECT id FROM push WHERE sub = 'u1' AND token = ?", tok)?.id as string;
+  f.stations.pushApps([{ id: id1, token: tok, app: "fail.still.iphone" }]);
 
-  // Same kind + sandbox + product keeps cached app.
+  // Same kind + sandbox + product keeps provider-confirmed app.
   f.stations.registerPush("u1", "s2", { kind: "apns", token: tok, sandbox: false }, "en", null, "stillfail");
   assert.equal(f.db.one("SELECT app FROM push WHERE sub = 'u1' AND token = ?", tok)?.app, "fail.still.iphone");
 
-  // Switching product clears stale app so appProduct() and credential selection do not use the old product.
+  // Re-registering via another product domain on the same kind + sandbox preserves provider-confirmed app.
   f.stations.registerPush("u1", "s3", { kind: "apns", token: tok, sandbox: false }, "en", null, "monoid");
-  assert.equal(f.db.one("SELECT app FROM push WHERE sub = 'u1' AND token = ?", tok)?.app, null);
+  assert.equal(f.db.one("SELECT app FROM push WHERE sub = 'u1' AND token = ?", tok)?.app, "fail.still.iphone");
 
   // Switching sandbox clears stale app.
-  f.stations.pushApps([{ token: tok, app: "ai.monoid.iphone" }]);
   f.stations.registerPush("u1", "s4", { kind: "apns", token: tok, sandbox: true }, "en", null, "monoid");
   assert.equal(f.db.one("SELECT app FROM push WHERE sub = 'u1' AND token = ?", tok)?.app, null);
 
   // Switching kind (apns -> fcm) clears stale app.
-  f.stations.pushApps([{ token: tok, app: "ai.monoid.iphone" }]);
+  const id4 = f.db.one("SELECT id FROM push WHERE sub = 'u1' AND token = ?", tok)?.id as string;
+  f.stations.pushApps([{ id: id4, token: tok, app: "build.monoid.iphone" }]);
   f.stations.registerPush("u1", "s5", { kind: "fcm", token: tok }, "en", null, "monoid");
   assert.equal(f.db.one("SELECT app FROM push WHERE sub = 'u1' AND token = ?", tok)?.app, null);
 
-  // Re-registering identical fcm + product preserves its Firebase project app.
-  f.stations.pushApps([{ token: tok, app: "monoid-fcm-prod" }]);
+  // Re-registering FCM via another product domain preserves provider-confirmed Firebase project app.
+  const id5 = f.db.one("SELECT id FROM push WHERE sub = 'u1' AND token = ?", tok)?.id as string;
+  f.stations.pushApps([{ id: id5, token: tok, app: "stillfail" }]);
   f.stations.registerPush("u1", "s6", { kind: "fcm", token: tok }, "en", null, "monoid");
-  assert.equal(f.db.one("SELECT app FROM push WHERE sub = 'u1' AND token = ?", tok)?.app, "monoid-fcm-prod");
+  assert.equal(f.db.one("SELECT app FROM push WHERE sub = 'u1' AND token = ?", tok)?.app, "stillfail");
 });
 
-test("registerPush never evicts the newly registered device across backward clock jumps or same-ms bursts", (t) => {
+test("pushApps conditions app write-back on the registration ID used during send", (t) => {
+  setClockMs(t, 1_700_000_000_000);
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+
+  f.addWorkspaceWithStation("ws_1", "st_1");
+  f.addMember("ws_1", "u1", "u1@example.test", "owner");
+  const tok = "c3".repeat(32);
+
+  f.stations.registerPush("u1", "s1", { kind: "apns", token: tok, sandbox: false }, "en", null, "monoid");
+  const oldId = f.db.one("SELECT id FROM push WHERE sub = 'u1' AND token = ?", tok)?.id as string;
+
+  // Device re-registers to sandbox before the earlier production send receipt returns.
+  f.stations.registerPush("u1", "s2", { kind: "apns", token: tok, sandbox: true }, "en", null, "monoid");
+  const newId = f.db.one("SELECT id FROM push WHERE sub = 'u1' AND token = ?", tok)?.id as string;
+  assert.notEqual(newId, oldId);
+
+  // Stale receipt for oldId must not write app onto newId.
+  f.stations.pushApps([{ id: oldId, token: tok, app: "build.monoid.iphone" }]);
+  assert.equal(f.db.one("SELECT app FROM push WHERE id = ?", newId)?.app, null);
+
+  // Receipt for newId writes app cleanly.
+  f.stations.pushApps([{ id: newId, token: tok, app: "build.monoid.iphone" }]);
+  assert.equal(f.db.one("SELECT app FROM push WHERE id = ?", newId)?.app, "build.monoid.iphone");
+});
+
+test("registerPush preserves restart-safe order across clock rollbacks and back-to-back registrations", (t) => {
   setClockMs(t, 1_700_000_000_000);
   const f = makeFixture();
   t.after(() => f.sqlite.close());
@@ -215,8 +243,10 @@ test("registerPush never evicts the newly registered device across backward cloc
   f.addMember("ws_1", "u1", "u1@example.test", "owner");
 
   // 1. Seed 32 existing rows with timestamps ahead of current clock (simulates backward clock step across DO restart).
+  let maxFutureId = "";
   for (let i = 0; i < LIMITS.pushPerUser; i++) {
     const futureId = encodeTime(Date.now() + 60_000 + i * 10, 10) + "ZZZZZZZZZZZZZZZZ";
+    maxFutureId = futureId;
     f.db.run(
       "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang) VALUES (?, 'u1', ?, 'web', ?, 'k', 'a', 1700000060, 'en')",
       futureId,
@@ -224,26 +254,55 @@ test("registerPush never evicts the newly registered device across backward cloc
       `https://push.example/future/${i}`,
     );
   }
-  f.stations.registerPush(
+  // Fresh DirectoryStations simulates a DO restart with cold in-memory state at a fixed older timestamp.
+  const afterRestart1 = new DirectoryStations(f.db, {} as unknown as DirectoryHost);
+  afterRestart1.registerPush(
     "u1",
-    "s_newest",
-    { kind: "web", endpoint: "https://push.example/newest", p256dh: "k", auth: "a" },
+    "s_newest_1",
+    { kind: "web", endpoint: "https://push.example/newest/1", p256dh: "k", auth: "a" },
     "en",
     null,
     "monoid",
   );
-  const rowsAfterJump = f.db.rows("SELECT endpoint FROM push WHERE sub = 'u1'");
+  afterRestart1.registerPush(
+    "u1",
+    "s_newest_2",
+    { kind: "web", endpoint: "https://push.example/newest/2", p256dh: "k", auth: "a" },
+    "en",
+    null,
+    "monoid",
+  );
+  // A second DO restart at the exact same fixed older timestamp must still keep all newly registered devices in order.
+  const afterRestart2 = new DirectoryStations(f.db, {} as unknown as DirectoryHost);
+  afterRestart2.registerPush(
+    "u1",
+    "s_newest_3",
+    { kind: "web", endpoint: "https://push.example/newest/3", p256dh: "k", auth: "a" },
+    "en",
+    null,
+    "monoid",
+  );
+
+  const rowsAfterJump = f.db.rows("SELECT id, endpoint FROM push WHERE sub = 'u1' ORDER BY id DESC");
   assert.equal(rowsAfterJump.length, LIMITS.pushPerUser);
-  assert.equal(
-    rowsAfterJump.some((r) => r.endpoint === "https://push.example/newest"),
-    true,
-    "newly registered device must not be immediately evicted",
+  assert.deepEqual(
+    rowsAfterJump.slice(0, 3).map((r) => r.endpoint),
+    ["https://push.example/newest/3", "https://push.example/newest/2", "https://push.example/newest/1"],
+    "back-to-back registrations at a fixed older timestamp must stay newest and never evict each other",
+  );
+  assert.ok((rowsAfterJump[2]!.id as string) > maxFutureId, "post-rollback IDs must sort strictly after existing future IDs");
+
+  const targets = afterRestart2.pushTargets("st_1", ["u1@example.test"], "ws_1", false);
+  assert.ok(targets);
+  assert.deepEqual(
+    targets.devices["u1@example.test"]!.slice(0, 3).map((r) => (r.kind === "web" ? r.endpoint : "")),
+    ["https://push.example/newest/3", "https://push.example/newest/2", "https://push.example/newest/1"],
   );
 
   // 2. Same-ms burst of 40 registrations at fixed clock.now() keeps the last 32 in strictly ascending ULID order.
   f.db.run("DELETE FROM push WHERE sub = 'u1'");
   for (let i = 0; i < 40; i++) {
-    f.stations.registerPush(
+    afterRestart2.registerPush(
       "u1",
       `burst_${i}`,
       { kind: "web", endpoint: `https://push.example/burst/${i}`, p256dh: "k", auth: "a" },

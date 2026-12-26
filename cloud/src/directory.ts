@@ -22,6 +22,7 @@ import { setCloud, type Lang } from "./i18n.ts";
 import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
+import type { MovedApp } from "./pushProduct.ts";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
@@ -671,7 +672,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#stations.unregisterPush(sub, device);
   }
 
-  pushApps(took: { token: string; app: string }[]): void {
+  pushApps(took: { id: string; token: string; app: string }[]): void {
     this.#stations.pushApps(took);
   }
 
@@ -679,7 +680,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#stations.dropPush(devices);
   }
 
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[] } | null {
     return this.#stations.pushTargets(station, emails, wanted, includeManagers);
   }
 
