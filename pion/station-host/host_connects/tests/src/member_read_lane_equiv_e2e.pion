@@ -656,6 +656,10 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
           if g > most { wrong.push(name + " " + label + ": the gate ran " + g.to_string() + " statements, at most " + most.to_string()) }
           if r != 0 { wrong.push(name + " " + label + ": " + r.to_string() + " other reads on the actor's connection " + eqv_actor_prints(data)) }
         }
+        // (a write is not metered itself: what is counted here was left to the barrier, the next ask, to do)
+        if !eqv_member_read(method, bare) && (r != 0 || wr != 0) {
+          wrong.push(name + " " + label + ": left " + r.to_string() + " reads and " + wr.to_string() + " writes to the next ask " + eqv_actor_prints(data))
+        }
         // (a route the actor answers itself reads there as it did before the lane, whatever it read: not the lane's to
         // account for, so what it ran there is no part of the comparison (its first answer reads what its overview has
         // not yet kept, at a time no ask sets))

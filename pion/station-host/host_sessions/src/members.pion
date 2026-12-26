@@ -94,6 +94,12 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match member_request_now(w,s,engine,db,jobs,owner,pool,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=updates,previews=previews,etag_out=etag_out,lengths=lengths) {
     Some(r) if is_later(r) => {
       drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
+      // (what a write left to deliver, a chat shown again with a message waiting in it, goes with that write: no later
+      // ask is sure to come, and its answer says the chat as it then is)
+      if owner.inbox_changed && !is_member_read_ask(ask.method,path_of(ask)) {
+        owner.inbox_changed = false
+        match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+      }
       if action == "archive" || action == "title" {
         remoting.events.hand_shared_reads(owner.data)
       } else {
