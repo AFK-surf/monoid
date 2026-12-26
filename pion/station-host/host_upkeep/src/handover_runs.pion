@@ -1,0 +1,20 @@
+// The runs the chats of a hand-over are in, where their station sent no record of them.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// Asked as the chats of hand-over `id` are about to be shown: every record of their runs has come by then (`AFTER_SHOWN`
+// takes none), and a drop still takes out what is put in here.
+fn keep_runs_unrecorded(db : sql_db::Db, id : String) -> Result[Unit, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let note = match station_store::load_handover_in(t, id)? {
+      Some(raw) => match base_codec::json_parse(raw) { Ok(Obj(f)) => f; _ => return Ok(()) }
+      None => return Ok(())
+    }
+    let kept : Array[(String, base_codec::Json)] = []
+    for kv in note { kept.push(if kv.0 == "state" { ("state", import_state_json(station_store::import_runs_unrecorded(t, import_state_of(kv.1))?)) } else { kv }) }
+    let _ = station_store::save_handover_in(t, id, base_codec::json_stringify(base_codec::json_obj(kept)))?
+    Ok(())
+  })
+}
