@@ -48,6 +48,8 @@ struct MentionsState {
   mut prefilter_skips : Int
   /// Text read of a packed transcript with a small filter: at 1 MiB, one better served by a block filter. -1: any other.
   mut packed_bytes : Int64
+  /// Set once Level 2 direct collection falls back on this session so subsequent paths skip retrying it.
+  mut direct_collect_failed : Bool
 }
 
 enum HistPhase {
@@ -485,191 +487,15 @@ fn HistoriesStepper::partial_result_with(
   self.finish_group_with(driver, true, self.total_sessions - self.looked)
 }
 
-/// Synchronously extract matching entries from all `paths` of one session (`history.mbt:417-505`).
-fn HistoriesStepper::collect_session_entries_with(
+fn HistoriesStepper::finish_collected_session_with(
   self : HistoriesStepper,
   driver : HistDriver,
   key : base_codec::Json,
   session : Map[String, base_codec::Json],
-  paths : Array[(String, String)],
-  is_cancelled : Bool,
+  ordered : Array[HistStep],
+  col_t0 : Int64,
+  other0 : Int64,
 ) -> Option[HistStepResult] {
-  let col_t0 = (driver.now_us)()
-  let other0 = self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us
-  let room = self.want - self.found.length()
-  let latest : Array[HistStep] = []
-  let mut oldest = 0
-  let mut entry_idx = 0
-  // The words whose raw miss rules a line out (`word_allows_collect_raw_prefilter`): `has`
-  // needs every word, so one of them missing is enough whatever the other words are.
-  let eligible_pats : Array[AsciiCiPattern] = []
-  let eligible_flags : Array[Int] = []
-  if driver.standard_parse_line {
-    for wi in 0..<self.words.length() {
-      if word_allows_collect_raw_prefilter(self.words[wi]) {
-        let pat = compile_ascii_ci_pattern(self.words[wi])
-        eligible_pats.push(pat)
-        eligible_flags.push(word_prefilter_flags(pat))
-      }
-    }
-  }
-  let allow_raw_prefilter = eligible_pats.length() > 0
-  let fast_stack : Array[Int] = []
-  for pi in 0..<paths.length() {
-    let (fpath, runtime) = paths[pi]
-    let state = ReadState::new()
-    let out : Array[Entry] = []
-    let mut failed : Option[String] = None
-    // Open with lines=true, synchronously consume all chunks, close handle in all paths
-    match (driver.text_open)(fpath, true) {
-      Ok(Some(hid)) => {
-        self.open_text_id = Some(hid)
-        let mut keep_reading = true
-        while keep_reading {
-          match (driver.text_next)(hid) {
-            Ok(Some(text)) => {
-              let tlen = text.length()
-              self.collect_bytes = self.collect_bytes + tlen.to_int64()
-              let mut line_start = 0
-              while true {
-                let mut lf = line_start
-                while lf < tlen && text.code_unit_at(lf) != 0x0A {
-                  lf = lf + 1
-                }
-                if !self.keep_with(driver, is_cancelled) {
-                  keep_reading = false
-                  break
-                }
-                let line_end = if lf > line_start && text.code_unit_at(lf - 1) == 0x0D {
-                  lf - 1
-                } else {
-                  lf
-                }
-                if line_end > line_start {
-                  let mut handled = false
-                  if allow_raw_prefilter {
-                    let mut miss_idx = -1
-                    let mut miss_flags = 99
-                    for wi in 0..<eligible_pats.length() {
-                      if !contains_ascii_ci_bmh_range(text, line_start, line_end, eligible_pats[wi]) {
-                        let flags = eligible_flags[wi]
-                        if flags < miss_flags {
-                          miss_idx = wi
-                          miss_flags = flags
-                          if flags == 0 {
-                            break
-                          }
-                        }
-                      }
-                    }
-                    if miss_idx >= 0 {
-                      let ck = (miss_flags & 1) != 0
-                      let ci = (miss_flags & 2) != 0
-                      let ce = (miss_flags & 4) != 0
-                      let na = (miss_flags & 8) != 0
-                      let cs = (miss_flags & 16) != 0
-                      match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce, na, cs) {
-                        Some(cnt) => {
-                          self.fast_counted_lines = self.fast_counted_lines + 1
-                          entry_idx = entry_idx + cnt
-                          handled = true
-                        }
-                        None => ()
-                      }
-                    }
-                  }
-                  if !handled && !can_skip_record_str_range(runtime, text, line_start, line_end) {
-                    self.collect_fallback_lines = self.collect_fallback_lines + 1
-                    let line = if line_start == 0 && line_end == tlen { text } else { text.slice(line_start, line_end) }
-                    match js_json::parse(line) {
-                      Ok(record) => {
-                        match (driver.parse_line)(runtime, record, state, out) {
-                          Ok(_) => ()
-                          Err(e) => {
-                            failed = Some(e)
-                            keep_reading = false
-                            break
-                          }
-                        }
-                        for ei in 0..<out.length() {
-                          if !self.keep_with(driver, is_cancelled) {
-                            keep_reading = false
-                            break
-                          }
-                          let e = out[ei]
-                          match history_text(e) {
-                            Some(ht) => {
-                              if has(ht, self.words) {
-                                let at_ms = match e.at {
-                                  Some(a) => date_parse(a)
-                                  None => None
-                                }
-                                let raw_ex = match e.text_units {
-                                  Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, self.words) } else { excerpt_units(ht, self.words) }
-                                  None => excerpt_units(ht, self.words)
-                                }
-                                let item = HistStep::{
-                                  index: entry_idx,
-                                  entry: e.kind,
-                                  tool: e.tool,
-                                  at: at_ms,
-                                  text_units: raw_ex,
-                                }
-                                if latest.length() < room {
-                                  latest.push(item)
-                                } else {
-                                  latest[oldest] = item
-                                  oldest = (oldest + 1) % room
-                                }
-                              }
-                            }
-                            None => ()
-                          }
-                          entry_idx = entry_idx + 1
-                        }
-                        while out.length() > 0 {
-                          let _ = out.pop()
-                        }
-                        if !keep_reading {
-                          break
-                        }
-                      }
-                      Err(_) => ()
-                    }
-                  }
-                }
-                if !keep_reading || lf >= tlen {
-                  break
-                }
-                line_start = lf + 1
-              }
-            }
-            _ => break
-          }
-        }
-        self.close_text_handle_with(driver.text_close)
-      }
-      _ => ()
-    }
-    match failed {
-      Some(e) => {
-        self.add_collect_net_us(driver, col_t0, other0)
-        return Some(self.fail_with(driver, e))
-      }
-      None => ()
-    }
-    if !self.keep_with(driver, is_cancelled) {
-      self.add_collect_net_us(driver, col_t0, other0)
-      return Some(self.partial_result_with(driver, key))
-    }
-    match self.check_visible_timed_with(driver, key) {
-      Ok(_) => ()
-      Err(e) => {
-        self.add_collect_net_us(driver, col_t0, other0)
-        return Some(self.fail_with(driver, e))
-      }
-    }
-  }
   let thread_row = match (driver.thread_of)(key) {
     Ok(r) => r
     Err(e) => {
@@ -704,31 +530,8 @@ fn HistoriesStepper::collect_session_entries_with(
       })
     }
   }
-  let ordered : Array[HistStep] = []
-  if latest.length() < room {
-    for i in 0..<latest.length() {
-      ordered.push(latest[i])
-    }
-  } else {
-    for i in oldest..<latest.length() {
-      ordered.push(latest[i])
-    }
-    for i in 0..<oldest {
-      ordered.push(latest[i])
-    }
-  }
   if ordered.length() > 0 {
     self.hit_sessions.push(key)
-  }
-  // Reverse in place (newest entries first)
-  let mut lo = 0
-  let mut hi = ordered.length() - 1
-  while lo < hi {
-    let tmp = ordered[lo]
-    ordered[lo] = ordered[hi]
-    ordered[hi] = tmp
-    lo = lo + 1
-    hi = hi - 1
   }
   let key_str = match json_text_of(key) {
     Some(s) => s
@@ -771,6 +574,107 @@ fn HistoriesStepper::collect_session_entries_with(
   self.looked = self.looked + 1
   self.add_collect_net_us(driver, col_t0, other0)
   None
+}
+
+/// Synchronously extract matching entries from all `paths` of one session (`history.mbt:417-505`).
+fn HistoriesStepper::collect_session_entries_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  key : base_codec::Json,
+  session : Map[String, base_codec::Json],
+  paths : Array[(String, String)],
+  is_cancelled : Bool,
+) -> Option[HistStepResult] {
+  let col_t0 = (driver.now_us)()
+  let other0 = self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us
+  let room = self.want - self.found.length()
+  let latest : Array[HistStep] = []
+  let oldest = [0]
+  let entry_idx = [0]
+  let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
+  let fast_stack : Array[Int] = []
+  for pi in 0..<paths.length() {
+    let (fpath, runtime) = paths[pi]
+    let state = ReadState::new()
+    let out : Array[Entry] = []
+    let mut failed : Option[String] = None
+    // Open with lines=true, synchronously consume all chunks, close handle in all paths
+    match (driver.text_open)(fpath, true) {
+      Ok(Some(hid)) => {
+        self.open_text_id = Some(hid)
+        while true {
+          match (driver.text_next)(hid) {
+            Ok(Some(text)) => {
+              self.collect_bytes = self.collect_bytes + text.length().to_int64()
+              let lr = self.collect_text_lines_with(
+                driver, runtime, text, state, entry_idx, eligible_pats, eligible_flags, fast_stack, out, is_cancelled,
+                fn(item : HistStep) -> Unit {
+                  if latest.length() < room {
+                    latest.push(item)
+                  } else {
+                    latest[oldest[0]] = item
+                    oldest[0] = (oldest[0] + 1) % room
+                  }
+                },
+              )
+              if lr.stop_reason == 1 {
+                break
+              }
+              if lr.stop_reason == 2 {
+                failed = Some(lr.err_msg)
+                break
+              }
+            }
+            _ => break
+          }
+        }
+        self.close_text_handle_with(driver.text_close)
+      }
+      _ => ()
+    }
+    match failed {
+      Some(e) => {
+        self.add_collect_net_us(driver, col_t0, other0)
+        return Some(self.fail_with(driver, e))
+      }
+      None => ()
+    }
+    if !self.keep_with(driver, is_cancelled) {
+      self.add_collect_net_us(driver, col_t0, other0)
+      return Some(self.partial_result_with(driver, key))
+    }
+    match self.check_visible_timed_with(driver, key) {
+      Ok(_) => ()
+      Err(e) => {
+        self.add_collect_net_us(driver, col_t0, other0)
+        return Some(self.fail_with(driver, e))
+      }
+    }
+  }
+  let ordered : Array[HistStep] = []
+  if latest.length() < room {
+    for i in 0..<latest.length() {
+      ordered.push(latest[i])
+    }
+  } else {
+    for i in oldest[0]..<latest.length() {
+      ordered.push(latest[i])
+    }
+    for i in 0..<oldest[0] {
+      ordered.push(latest[i])
+    }
+  }
+  // Reverse in place (newest entries first)
+  let mut lo = 0
+  let mut hi = ordered.length() - 1
+  while lo < hi {
+    let tmp = ordered[lo]
+    ordered[lo] = ordered[hi]
+    ordered[hi] = tmp
+    lo = lo + 1
+    hi = hi - 1
+  }
+  self.finish_collected_session_with(driver, key, session, ordered, col_t0, other0)
 }
 
 fn HistoriesStepper::step_files_with(
@@ -837,6 +741,7 @@ fn HistoriesStepper::step_files_with(
     in_file: false,
     prefilter_skips: 0,
     packed_bytes: -1L,
+    direct_collect_failed: false,
   }
   self.step_mentions_with(driver, sess_idx, ms, is_cancelled)
 }
@@ -845,41 +750,52 @@ fn HistoriesStepper::step_files_with(
 /// text's length its size does not say, the block filter's and then the small one's. With no filter that could answer,
 /// neither a stat nor a lock is spent. Filters are never made here: that is the background's.
 /// Returns `(answer, from_block)` where `from_block` is true when `answer` came from a `.hbf` block filter.
-fn HistoriesStepper::ask_filters_with(self : HistoriesStepper, driver : HistDriver, ms : MentionsState, path : String) -> (FilterAnswer, Bool) {
+fn HistoriesStepper::ask_filters_v2_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  ms : MentionsState,
+  path : String,
+  runtime : String,
+) -> (FilterAnswer, Bool, Option[BlockFilterPlan], Option[BlockFilterAskResult]) {
   if !hist_prefilter_has_entries() && !block_filter_has(path) {
-    return (FilterAnswer::Missing, false)
+    return (FilterAnswer::Missing, false, None, None)
   }
   let (stat_fn, wall_fn) = match (driver.text_stat, driver.wall_ms) {
     (Some(s), Some(w)) => (s, w)
-    _ => return (FilterAnswer::Missing, false)
+    _ => return (FilterAnswer::Missing, false, None, None)
   }
   let stat_t0 = (driver.now_us)()
   let stamp = stat_fn(path)
   self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
   let st = match stamp {
     Some(st) => st
-    None => return (FilterAnswer::Missing, false)
+    None => return (FilterAnswer::Missing, false, None, None)
   }
   let wall = wall_fn()
   if !hist_stamp_is_stable(st, wall) {
-    return (FilterAnswer::Changed, false)
+    return (FilterAnswer::Changed, false, None, None)
   }
   if !st.is_zst && st.size < BLOCK_FILTER_MIN_TEXT {
-    return (small_filter_ask(path, st, ms.left), false)
+    return (small_filter_ask(path, st, ms.left), false, None, None)
   }
-  let said = self.block_filters.ask(path, st, ms.left, self.open_read_us + self.match_us, self.bytes, wall, driver.now_us)
+  let scan_us = self.open_read_us + self.match_us + self.collect_us
+  let read_bytes = self.bytes + self.collect_bytes
+  let allow_l1 = ms.paths.length() == 1
+  let (plan, res) = self.block_filters.ask_v2(
+    path, st, runtime, self.words, ms.left, scan_us, read_bytes, wall, driver.now_us, allow_level1_absent=allow_l1,
+  )
   if !st.is_zst {
-    return (said, true)
+    return (res.answer, true, Some(plan), Some(res))
   }
-  match said {
+  match res.answer {
     FilterAnswer::Missing | FilterAnswer::Changed => {
       let small = small_filter_ask(path, st, ms.left)
       if small is FilterAnswer::Maybe {
         ms.packed_bytes = 0L
       }
-      if small is FilterAnswer::Missing { (said, true) } else { (small, false) }
+      if small is FilterAnswer::Missing { (res.answer, true, Some(plan), Some(res)) } else { (small, false, None, None) }
     }
-    _ => (said, true)
+    _ => (res.answer, true, Some(plan), Some(res))
   }
 }
 
@@ -901,7 +817,7 @@ fn HistoriesStepper::step_mentions_with(
       if !self.keep_with(driver, is_cancelled) {
         return self.partial_result_with(driver, ms.key)
       }
-      let (fpath, _) = ms.paths[ms.path_idx]
+      let (fpath, rt) = ms.paths[ms.path_idx]
       let left : Array[WordMatcher] = []
       for wi in 0..<self.words.length() {
         left.push(make_word_matcher(self.words[wi]))
@@ -909,7 +825,7 @@ fn HistoriesStepper::step_mentions_with(
       ms.left = left.take_imm()
       ms.tail = []
       ms.packed_bytes = -1L
-      let (filter_ans, filter_from_block) = self.ask_filters_with(driver, ms, fpath)
+      let (filter_ans, filter_from_block, block_plan, block_res) = self.ask_filters_v2_with(driver, ms, fpath, rt)
       match filter_ans {
         FilterAnswer::Absent => {
           // Definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
@@ -940,14 +856,35 @@ fn HistoriesStepper::step_mentions_with(
         FilterAnswer::OutOfTime => self.prefilter_miss_budget = self.prefilter_miss_budget + 1
         FilterAnswer::Changed => {
           self.prefilter_miss_changed = self.prefilter_miss_changed + 1
-          hist_prefilter_enqueue_warm(fpath)
+          hist_prefilter_enqueue_warm(fpath, runtime=rt)
         }
         FilterAnswer::Missing => {
           self.prefilter_miss_none = self.prefilter_miss_none + 1
-          hist_prefilter_enqueue_warm(fpath)
+          hist_prefilter_enqueue_warm(fpath, runtime=rt)
         }
       }
       ms.prefilter_skips = 0
+      // Level 2 entry 1: bypass Pass-1 only when a 4-gram filter query returned `Maybe` (never `OutOfTime`,
+      // so cold-LRU searches still pay budget via fast BMH Pass-1, and never short <4-byte queries).
+      let plan_has_grams = match block_plan {
+        Some(p) => p.h.length() > 0
+        None => false
+      }
+      if !ms.direct_collect_failed && filter_from_block && (filter_ans is FilterAnswer::Maybe) && plan_has_grams {
+        match self.try_direct_reverse_collect_with(driver, ms.key, ms.session, ms.paths, ms.path_idx, block_plan, block_res, is_cancelled) {
+          DirectCollectOutcome::Handled(Some(res)) => return res
+          DirectCollectOutcome::Handled(None) => {
+            if self.found.length() >= self.want {
+              return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
+            }
+            self.phase = HistPhase::SessionLoop(sess_idx + 1)
+            return self.step_with(driver, is_cancelled)
+          }
+          DirectCollectOutcome::Fallback => ms.direct_collect_failed = true
+          // Keep `direct_collect_failed` false so Entry 2 can still early-stop if Pass-1 matches.
+          DirectCollectOutcome::DeferToPass1 => ()
+        }
+      }
       // Open file for chunked reading (`lines: false`)
       self.files = self.files + 1
       let open_t0 = (driver.now_us)()
@@ -991,7 +928,7 @@ fn HistoriesStepper::step_mentions_with(
           ms.packed_bytes = ms.packed_bytes + text.length().to_int64()
           if ms.packed_bytes >= BLOCK_FILTER_MIN_TEXT {
             ms.packed_bytes = -1L
-            hist_prefilter_enqueue_warm(ms.paths[ms.path_idx].0)
+            hist_prefilter_enqueue_warm(ms.paths[ms.path_idx].0, runtime=ms.paths[ms.path_idx].1)
           }
         }
         if !self.keep_with(driver, is_cancelled) {
@@ -1038,6 +975,21 @@ fn HistoriesStepper::step_mentions_with(
           match self.check_visible_timed_with(driver, ms.key) {
             Ok(_) => ()
             Err(e) => return self.fail_with(driver, e)
+          }
+          // Level 2 entry 2: after Pass-1 matched (e.g. cold-LRU OutOfTime or short <4-byte words),
+          // try direct reverse chunk early-stop collection before falling back to linear forward Pass-2.
+          if !ms.direct_collect_failed {
+            match self.try_direct_reverse_collect_with(driver, ms.key, ms.session, ms.paths, ms.path_idx, None, None, is_cancelled, already_counted=true) {
+              DirectCollectOutcome::Handled(Some(res)) => return res
+              DirectCollectOutcome::Handled(None) => {
+                if self.found.length() >= self.want {
+                  return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
+                }
+                self.phase = HistPhase::SessionLoop(sess_idx + 1)
+                return self.step_with(driver, is_cancelled)
+              }
+              DirectCollectOutcome::Fallback | DirectCollectOutcome::DeferToPass1 => ms.direct_collect_failed = true
+            }
           }
           // Collect entries from all paths of this session
           match self.collect_session_entries_with(driver, ms.key, ms.session, ms.paths, is_cancelled) {

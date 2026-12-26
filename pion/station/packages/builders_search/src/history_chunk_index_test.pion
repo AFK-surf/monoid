@@ -1,0 +1,558 @@
+// Unit, parity, and adversarial tests for format-v2 bit-sliced chunk filters and Level 1 / Level 2 query paths.
+
+import "base_codec"
+import "fs"
+import "js_json"
+
+fn hc_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_chunk_index_test: " + msg)
+  }
+}
+
+fn hc_repeat(unit : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn hc_fold_oracle(bits : Bytes, half : Int, w : Int, chunks : Int) -> Bool {
+  let total_slices = half / w
+  if total_slices == 0 {
+    return true
+  }
+  let most = total_slices * 45 / 100
+  for c in 0..<chunks {
+    let cb = c >> 3
+    let cm = 1 << (c & 7)
+    let mut ones = 0
+    for s in 0..<total_slices {
+      let pos = s * w + cb
+      if ((bits[pos].to_int() | bits[pos + half].to_int()) & cm) != 0 {
+        ones = ones + 1
+      }
+    }
+    if ones > most {
+      return false
+    }
+  }
+  true
+}
+
+fn hc_claude_line(text : String) -> String {
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":\"" + text + "\"}}\n"
+}
+
+fn hc_stat_plain(w : World, fpath : String) -> Option[HistFileStamp] {
+  match fs::stat(w, fpath) {
+    Ok(m) if m.kind == fs::FileKind::File =>
+    Some(HistFileStamp::{
+      is_zst: false,
+      size: m.size,
+      ino: m.ino,
+      mtime_ms: m.mtime_ms,
+      mtime_nsec: m.mtime_nsec,
+      ctime_ms: m.ctime_ms,
+      ctime_nsec: m.ctime_nsec,
+    })
+    _ => None
+  }
+}
+
+fn hc_read_all_bytes(w : World, fpath : String) -> Option[ImmBytes] {
+  let f = match fs::open_read(w, fpath) {
+    Ok(f) => f
+    Err(_) => return None
+  }
+  let size = match fs::file_metadata(w, f) {
+    Ok(m) if m.kind == fs::FileKind::File => m.size
+    _ => {
+      let _ = fs::close(w, f)
+      return None
+    }
+  }
+  let buf = Bytes::new(size.to_int())
+  let mut off = 0L
+  while off < size {
+    let chunk = if size - off < 262144L { (size - off).to_int() } else { 262144 }
+    let tmp = Bytes::new(chunk)
+    match fs::read_at(w, f, off, tmp) {
+      Ok(got) if got > 0 => {
+        tmp.blit_to(buf, 0, off.to_int(), got)
+        off = off + got.to_int64()
+      }
+      _ => {
+        let _ = fs::close(w, f)
+        return None
+      }
+    }
+  }
+  let _ = fs::close(w, f)
+  Some(buf.take_imm())
+}
+
+/// Pure-Pion test parser covering the minimal `claude`/`codex`/`agy` record shapes used here without
+/// pulling `timeline_of -> js_json::stringify -> sqlite_ffi` into bare `pion/station` unit tests.
+fn hc_mock_parse_line(
+  runtime : String,
+  record : js_json::JValue,
+  state : ReadState,
+  out : Array[Entry],
+) -> Result[Unit, String] {
+  if runtime == "agy" {
+    match jv_get(Some(record), "time") {
+      Some(js_json::JValue::Num(t)) if t > 1.0e18 => return Err("time out of range")
+      _ => ()
+    }
+  }
+  if runtime == "codex" {
+    let payload = jv_get(Some(record), "payload")
+    match jv_get(payload, "type") {
+      Some(js_json::JValue::Str(tu)) => {
+        let kind = js_json::sanitize_str(tu)
+        if kind == "custom_tool_call" {
+          match jv_get(payload, "call_id") {
+            Some(js_json::JValue::Str(cu)) => {
+              state.set_count(js_json::sanitize_str(cu), 2)
+              out.push(make_entry(None, "tool", "exec"))
+            }
+            _ => ()
+          }
+          return Ok(())
+        }
+        if kind == "custom_tool_call_output" {
+          match jv_get(payload, "call_id") {
+            Some(js_json::JValue::Str(cu)) => {
+              let _ = state.inner.remove(js_json::sanitize_str(cu))
+            }
+            _ => ()
+          }
+          out.push(make_entry(None, "result", "done"))
+          return Ok(())
+        }
+      }
+      _ => ()
+    }
+    out.push(make_entry(None, "assistant", "codex"))
+    return Ok(())
+  }
+  mock_pure_parse_line(runtime, record, state, out)
+}
+
+fn hc_make_driver(w : World, paths : Array[(String, String)], wall : Int64) -> HistDriver {
+  let open_bufs : Map[Int64, (ImmBytes, Int, Int, Bool)] = Map::new()
+  let next_hid = [1L]
+  HistDriver::{
+    now_ms: fn() -> Int64 { wall },
+    now_us: fn() -> Int64 { 0L },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-hc")]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      Ok([Some(("rs-hc", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      paths
+    },
+    text_open: fn(fpath : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      let raw = match hc_read_all_bytes(w, fpath) {
+        Some(b) => b
+        None => return Ok(None)
+      }
+      // Match `station_fs_ops/src/text.pion`: `lines == true` drops any trailing bytes after the last `\n`.
+      let usable = if lines {
+        let mut lf = raw.length() - 1
+        while lf >= 0 && raw[lf].to_int() != 0x0A {
+          lf = lf - 1
+        }
+        if lf >= 0 { lf + 1 } else { 0 }
+      } else {
+        raw.length()
+      }
+      let hid = next_hid[0]
+      next_hid[0] = hid + 1L
+      open_bufs.set(hid, (raw, 0, usable, lines))
+      Ok(Some(base_codec::json_int64(hid)))
+    },
+    text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match hid {
+        base_codec::Json::Num(n, _) => {
+          let key = n.to_int64()
+          match open_bufs.get(key) {
+            Some((raw, off, usable, lines)) => {
+              if off >= usable {
+                return Ok(None)
+              }
+              let max_end = if off + 262144 < usable { off + 262144 } else { usable }
+              let mut end = max_end
+              if end < usable {
+                if lines {
+                  let mut lf = end - 1
+                  while lf >= off && raw[lf].to_int() != 0x0A {
+                    lf = lf - 1
+                  }
+                  if lf >= off {
+                    end = lf + 1
+                  } else {
+                    // Never split a single JSONL line when `lines == true` (matches `station_fs_ops/src/text.pion`).
+                    let mut fwd = max_end
+                    while fwd < usable && raw[fwd].to_int() != 0x0A {
+                      fwd = fwd + 1
+                    }
+                    end = if fwd < usable { fwd + 1 } else { usable }
+                  }
+                } else {
+                  while end > off && (raw[end].to_int() & 0xC0) == 0x80 {
+                    end = end - 1
+                  }
+                }
+              }
+              if end <= off {
+                end = max_end
+              }
+              open_bufs.set(key, (raw, end, usable, lines))
+              Ok(Some(raw.view(off, end).to_string()))
+            }
+            None => Ok(None)
+          }
+        }
+        _ => Err("bad id")
+      }
+    },
+    text_close: fn(hid : base_codec::Json) -> Unit {
+      match hid {
+        base_codec::Json::Num(n, _) => { let _ = open_bufs.remove(n.to_int64()) }
+        _ => ()
+      }
+    },
+    text_stat: Some(fn(fpath : String) -> Option[HistFileStamp] { hc_stat_plain(w, fpath) }),
+    wall_ms: Some(fn() -> Int64 { wall }),
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: hc_mock_parse_line,
+    standard_parse_line: true,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+}
+
+fn hc_run_search(w : World, paths : Array[(String, String)], words : Array[String], wall : Int64, limit : Int, use_filter : Bool) -> (Option[String], HistStats) {
+  let d0 = hc_make_driver(w, paths, wall)
+  let driver = if use_filter { d0 } else { HistDriver::{ ..d0, text_stat: None, standard_parse_line: false } }
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/d", "/", words, asker, limit, 0, wall)
+  stepper.open_read_us = 20000L
+  stepper.bytes = 2000000L
+  while true {
+    match stepper.step_with(driver, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(res) => return (res, stepper.stats())
+      other => panic("unexpected step result: " + (match other { HistStepResult::Failed(e) => e; _ => "other" }))
+    }
+  }
+  (None, stepper.stats())
+}
+
+fn hc_write_v2_file(w : World, fpath : String, body : String, idx_dir : String, rt : String, wall : Int64) -> HistFileStamp {
+  bf_write(w, fpath, body.to_bytes())
+  let st = match hc_stat_plain(w, fpath) {
+    Some(st) => st
+    None => panic("stat failed for " + fpath)
+  }
+  let b = BlockFilterBuilder::new(runtime=rt, parse_line=Some(hc_mock_parse_line))
+  b.feed(body, st.size)
+  let built = b.finalize(st.is_zst, st.size)
+  hc_expect(write_block_filter_v2(idx_dir, fpath, rt, st, built, wall).is_some(), "write v2 failed")
+  st
+}
+
+test "v2 fold_fits_45_pct matches reference oracle across widths and slice counts" {
+  let rng = [0xD1B54A32D192ED03UL]
+  for w in [1, 2, 4, 8, 16, 32] {
+    let chunks = w * 8
+    for slices in [0, 1, 254, 255, 256, 511, 512, 1000] {
+      let half = slices * w
+      let bits = Bytes::new(half * 2)
+      for i in 0..<(half * 2) {
+        let r = pf_next_rand(rng)
+        // Sparse-ish bytes so some cases pass and some exceed 45%.
+        bits[i] = ((if (r % 10UL) < 3UL { (r >> 8) & 255UL } else { 0UL }).to_int() as Byte)
+      }
+      let got = fold_fits_45_pct(bits, half, w, chunks)
+      let want = hc_fold_oracle(bits, half, w, chunks)
+      hc_expect(got == want, "w=" + w.to_string() + " slices=" + slices.to_string())
+      // Force one chunk just over the 45% threshold (when slices >= 3).
+      if slices >= 3 {
+        let most = slices * 45 / 100
+        let target_c = chunks - 1
+        let cb = target_c >> 3
+        let cm = 1 << (target_c & 7)
+        let exact = Bytes::new(half * 2)
+        for s in 0..<most {
+          exact[s * w + cb] = cm as Byte
+        }
+        hc_expect(fold_fits_45_pct(exact, half, w, chunks), "exact boundary fits w=" + w.to_string() + " s=" + slices.to_string())
+        exact[most * w + cb] = cm as Byte
+        hc_expect(!fold_fits_45_pct(exact, half, w, chunks), "boundary+1 rejected w=" + w.to_string() + " s=" + slices.to_string())
+      }
+    }
+  }
+}
+
+test "v2 scan_chunk_flags and chunk_flag_conflicts cover all 6 guard bits" {
+  // Safe control \u001b must NOT trigger CHUNK_FLAG_U_ASCII.
+  let safe = "{\"msg\":\"\\u001b[32mok\\u001b[0m\"}"
+  hc_expect(scan_chunk_flags("claude", safe, 0, safe.length()) == 0, "safe \\u001b unflagged")
+  // Control escapes re-encoded as letters (\b\t\n\f\r) and printable ASCII \u0041 and \\u0041 must trigger U_ASCII.
+  for s in ["\\u0041", "\\\\u0041", "\\u0008", "\\u0009", "\\u000a", "\\u000c", "\\u000d", "\\u0021", "\\u00", "\\u00zz"] {
+    let f = scan_chunk_flags("claude", s, 0, s.length())
+    hc_expect((f & CHUNK_FLAG_U_ASCII) != 0, "U_ASCII expected for " + s)
+  }
+  // Non-ASCII \u4e2d triggers U_NON_ASCII (conflicts with k=1, i=2, non-ascii=8, not plain/edge/slash).
+  let f_na = scan_chunk_flags("claude", "\\u4e2d", 0, 6)
+  hc_expect(f_na == CHUNK_FLAG_U_NON_ASCII, "U_NON_ASCII exact")
+  hc_expect(chunk_flag_conflicts(f_na, 1) && chunk_flag_conflicts(f_na, 2) && chunk_flag_conflicts(f_na, 8), "U_NON_ASCII conflicts")
+  hc_expect(!chunk_flag_conflicts(f_na, 0) && !chunk_flag_conflicts(f_na, 4) && !chunk_flag_conflicts(f_na, 16), "U_NON_ASCII no false conflict")
+  // Escaped slash \/ and double-encoded \\/ trigger SLASH_ESC (conflicts with 16 only).
+  for s in ["\\/", "\\\\/"] {
+    let f = scan_chunk_flags("claude", s, 0, s.length())
+    hc_expect(f == CHUNK_FLAG_SLASH_ESC, "SLASH_ESC for " + s)
+    hc_expect(chunk_flag_conflicts(f, 16) && !chunk_flag_conflicts(f, 15), "SLASH_ESC conflicts")
+  }
+  // Raw U+212A and U+0130 trigger KELVIN_OR_DOTTED_I (conflicts with k=1 or i=2).
+  for s in ["\u{212A}", "\u{0130}"] {
+    let f = scan_chunk_flags("claude", s, 0, s.length())
+    hc_expect(f == CHUNK_FLAG_KELVIN_OR_DOTTED_I, "KELVIN_OR_DOTTED_I")
+    hc_expect(chunk_flag_conflicts(f, 1) && chunk_flag_conflicts(f, 2) && !chunk_flag_conflicts(f, 28), "KELVIN_OR_DOTTED_I conflicts")
+  }
+  // U+FFFD triggers INVALID_UTF8 (conflicts with all words including wf=0).
+  let f_bad = scan_chunk_flags("claude", "\u{FFFD}", 0, 3)
+  hc_expect(f_bad == CHUNK_FLAG_INVALID_UTF8 && chunk_flag_conflicts(f_bad, 0), "INVALID_UTF8 conflicts all")
+  // Edge underscore triggers only on cursor/acp ("mcp"/"MCP") and grok ("tool_calls").
+  let f_cur1 = scan_chunk_flags("cursor", "{\"name\":\"mcp\"}", 0, 14)
+  let f_cur2 = scan_chunk_flags("agy", "{\"name\":\"MCP\\u0020Tool x\"}", 0, 26)
+  let f_grok = scan_chunk_flags("grok", "{\"tool_calls\":[]}", 0, 17)
+  let f_cl = scan_chunk_flags("claude", "{\"name\":\"mcp\",\"tool_calls\":[]}", 0, 30)
+  hc_expect((f_cur1 & CHUNK_FLAG_EDGE_US) != 0 && (f_cur2 & CHUNK_FLAG_EDGE_US) != 0 && (f_grok & CHUNK_FLAG_EDGE_US) != 0, "edge_us set")
+  hc_expect(f_cl == 0, "claude skips edge_us")
+  hc_expect(chunk_flag_conflicts(CHUNK_FLAG_EDGE_US, 4) && !chunk_flag_conflicts(CHUNK_FLAG_EDGE_US, 27), "edge_us conflicts")
+  // Even backslash run before U+212A or quote must still inspect the following byte.
+  let bs_kelvin = "C:\\\\\u{212A}elvin"
+  hc_expect((scan_chunk_flags("claude", bs_kelvin, 0, bs_kelvin.length()) & CHUNK_FLAG_KELVIN_OR_DOTTED_I) != 0, "even backslash + U+212A")
+  let bs_mcp = "\\\\\"mcp\""
+  hc_expect((scan_chunk_flags("cursor", bs_mcp, 0, bs_mcp.length()) & CHUNK_FLAG_EDGE_US) != 0, "even backslash + quote mcp")
+  // Codex custom_tool_call + exec sets CHUNK_FLAG_U_ASCII; claude ignores it.
+  let cx_exec = "{\"type\":\"custom_tool_call\",\"name\":\"exec\"}"
+  hc_expect((scan_chunk_flags("codex", cx_exec, 0, cx_exec.length()) & CHUNK_FLAG_U_ASCII) != 0, "codex exec sets U_ASCII")
+  hc_expect(scan_chunk_flags("claude", cx_exec, 0, cx_exec.length()) == 0, "claude ignores codex exec")
+}
+
+test "v2 chunk geometry: oversized single line, >256 chunk merge, plain_exact_utf8, and ReadState dedup" {
+  // Oversized single line (>256 KiB) occupies its own chunk cleanly.
+  let b1 = BlockFilterBuilder::new(runtime="claude", target_chunk_bytes=1024L, parse_line=Some(hc_mock_parse_line))
+  let small = hc_claude_line("small line alpha")
+  let huge = hc_claude_line(hc_repeat("z", 2048))
+  b1.feed(small + huge + small, 0L)
+  let built1 = b1.finalize(false, (small.length() * 2 + huge.length()).to_int64())
+  hc_expect(built1.chunks == 3 && built1.mask_width == 1, "oversized line split into 3 chunks: " + built1.chunks.to_string())
+  hc_expect((built1.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L, "plain_exact_utf8 true")
+  hc_expect((built1.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) != 0L, "has_entries true")
+  hc_expect(built1.total_entries == 3L, "total_entries == 3")
+  // Verify chunk 1 holds exact oversized line bytes.
+  let tbl1 = built1.chunk_table.take_imm()
+  hc_expect(bf_imm_read_i64_le(tbl1, 24) == small.length().to_int64(), "chunk 1 offset")
+  hc_expect(bf_imm_read_u32_le(tbl1, 32) == huge.length().to_int64(), "chunk 1 len")
+  hc_expect(bf_imm_read_u32_le(tbl1, 36) == 1L, "chunk 1 entry_idx_start")
+
+  // >256 chunks merge tail into chunk 255 (`chunks == 256, mask_width == 32`).
+  let b2 = BlockFilterBuilder::new(runtime="claude", target_chunk_bytes=32L, parse_line=Some(hc_mock_parse_line))
+  let line = hc_claude_line("payload_" + hc_repeat("a", 40))
+  for _ in 0..<270 {
+    b2.feed(line, 0L)
+  }
+  let built2 = b2.finalize(false, (line.length() * 270).to_int64())
+  hc_expect(built2.chunks == 256 && built2.mask_width == 32, "capped at 256 chunks W=32: " + built2.chunks.to_string())
+  hc_expect(built2.total_entries == 270L, "all 270 entries counted")
+
+  // is_zst=true skips entry counting and leaves HAS_ENTRIES / PLAIN_EXACT_UTF8 unset.
+  let bz = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
+  bz.feed(small, 0L)
+  let built_z = bz.finalize(true, small.length().to_int64())
+  hc_expect((built_z.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L && (built_z.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) == 0L, "zst skips entries")
+  let bf = BlockFilterBuilder::new(runtime="claude", parse_line=Some(hc_mock_parse_line))
+  bf.feed(small, 0L)
+  hc_expect((bf.finalize(false, small.length().to_int64() + 1L).header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "len mismatch clears plain_exact_utf8")
+  let bu = BlockFilterBuilder::new(runtime="claude", parse_line=Some(hc_mock_parse_line))
+  let bad_line = hc_claude_line("oops \u{FFFD} here")
+  bu.feed(bad_line, 0L)
+  hc_expect((bu.finalize(false, bad_line.length().to_int64()).header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "FFFD clears plain_exact_utf8")
+  // No parse_line callback keeps HAS_ENTRIES unset so pure-Pion callers never pull in `timeline_of`.
+  let bn = BlockFilterBuilder::new(runtime="claude")
+  bn.feed(small, 0L)
+  hc_expect((bn.finalize(false, small.length().to_int64()).header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) == 0L, "None parse_line disables HAS_ENTRIES")
+
+  // Oversized single line past BLOCK_FILTER_MAX_PENDING_LINE stays in one chunk with U_ASCII and has_parse_error
+  // while keeping 4-grams spanning the 4 MiB cut intact.
+  let bo = BlockFilterBuilder::new(runtime="claude", parse_line=Some(hc_mock_parse_line))
+  let pad_half = hc_repeat("a", BLOCK_FILTER_MAX_PENDING_LINE - 2)
+  bo.feed(hc_claude_line("prefix_only_line"), 0L)
+  bo.feed(pad_half, (BLOCK_FILTER_MAX_PENDING_LINE + 64).to_int64())
+  bo.feed("xyzw_boundary_tok", 0L)
+  let built_o = bo.finalize(false, (hc_claude_line("prefix_only_line").length() + pad_half.length() + 17).to_int64())
+  hc_expect((built_o.header_flags & BLOCK_FILTER_HDR_HAS_PARSE_ERROR) != 0L && (built_o.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) == 0L, "pending_line cap disables Level 2")
+  hc_expect(built_o.chunks == 2, "oversized single line stays in dedicated chunk 1: " + built_o.chunks.to_string())
+  let tbl_o = built_o.chunk_table.take_imm()
+  hc_expect((tbl_o[1 * 24 + 16].to_int() & CHUNK_FLAG_U_ASCII) != 0, "oversized line sets CHUNK_FLAG_U_ASCII")
+  let po = bf_words(["xyzw_boundary_tok"])
+  let ko = BlockFilterLook::new(po)
+  let blo = if built_o.bits.length() < BLOCK_FILTER_BLOCK { built_o.bits.length() } else { BLOCK_FILTER_BLOCK }
+  ko.configure(built_o.bits.length() / blo, blo, built_o.chunks, built_o.mask_width)
+  let mut o_absent = false
+  while ko.at < po.h.length() {
+    if ko.asks(po) {
+      let one = Bytes::new(blo)
+      built_o.bits.blit_to(one, ko.block(po) * blo, 0, blo)
+      if ko.take(po, one.take_imm()) {
+        o_absent = true
+        break
+      }
+    }
+    ko.at = ko.at + 1
+  }
+  hc_expect(!o_absent, "4-gram across pending_line flush preserved")
+
+  // Codex non-empty ReadState deduplication across chunks.
+  let bc = BlockFilterBuilder::new(runtime="codex", target_chunk_bytes=120L, parse_line=Some(hc_mock_parse_line))
+  let open_exec = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"c1\",\"input\":\"tools.a({x:1});\\ntools.b({y:2});\"}}\n"
+  let mid_line = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"middle chunk with pending call_id\"}]}}\n"
+  let close_exec = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"c1\",\"output\":\"done\"}}\n"
+  bc.feed(open_exec + mid_line + mid_line + close_exec, 0L)
+  let built_c = bc.finalize(false, (open_exec.length() + mid_line.length() * 2 + close_exec.length()).to_int64())
+  hc_expect(built_c.chunks >= 3, "codex split across chunks")
+  hc_expect((built_c.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) != 0L, "codex has_entries")
+  let tc = built_c.chunk_table.take_imm()
+  let rs1_cnt = tc[1 * 24 + 17].to_int() & 0xFF
+  let rs1_off = bf_imm_read_u16_le(tc, 1 * 24 + 18)
+  let rs2_cnt = tc[2 * 24 + 17].to_int() & 0xFF
+  let rs2_off = bf_imm_read_u16_le(tc, 2 * 24 + 18)
+  hc_expect(rs1_cnt == 1 && rs2_cnt == 1 && rs1_off == rs2_off, "deduplicated ReadState offset reused")
+  let st = match block_filter_parse_read_state(tc, built_c.chunks, rs1_cnt, rs1_off) {
+    Some(s) => s
+    None => panic("decode ReadState failed")
+  }
+  hc_expect(st.inner.get("c1") == Some(2), "ReadState c1=2 round-tripped")
+}
+
+test "v2 Level 1 escape guard, Level 2 multi-path parity, parse_error, TOCTOU, CRC, and v1 retirement" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+
+  // 1. Multi-word query (>1 MiB) where chunk 1 hides word via \u0061 must NOT be falsely pruned by Level 1.
+  let p_esc = dir + "/esc.jsonl"
+  let sb_esc = StringBuilder::new()
+  sb_esc.write_string(hc_claude_line("alpha_marker " + hc_repeat("pad_word_a ", 55000)))
+  sb_esc.write_string(hc_claude_line("\\u0061lpha_marker beta_marker"))
+  sb_esc.write_string(hc_claude_line("gamma_only " + hc_repeat("pad_word_b ", 55000)))
+  let body_esc = sb_esc.to_string()
+  hc_expect(body_esc.length() > BLOCK_FILTER_MIN_TEXT.to_int(), "esc.jsonl > 1 MiB")
+  let st_esc = hc_write_v2_file(w, p_esc, body_esc, dir, "claude", wall)
+  let (got_esc, hs_esc) = hc_run_search(w, [(p_esc, "claude")], ["alpha_marker", "beta_marker"], wall, 9, true)
+  let (ref_esc, _) = hc_run_search(w, [(p_esc, "claude")], ["alpha_marker", "beta_marker"], wall, 9, false)
+  hc_expect(got_esc == ref_esc && got_esc.is_some(), "escape-guarded chunk found")
+  hc_expect(hs_esc.prefilter_skips == 0 && hs_esc.collect_bytes < body_esc.length().to_int64() / 2L, "not skipped and pruned non-conflict chunks")
+  // Clean >1 MiB file with non-co-occurring words across chunks is pruned at Level 1 with zero transcript reads.
+  let p_clean = dir + "/clean.jsonl"
+  let body_clean = hc_claude_line("alpha_only " + hc_repeat("filler_x ", 45000)) +
+  hc_claude_line("beta_only " + hc_repeat("filler_y ", 45000)) +
+  hc_claude_line("gamma_only " + hc_repeat("filler_z ", 45000))
+  let _ = hc_write_v2_file(w, p_clean, body_clean, dir, "claude", wall)
+  let (got_nc, hs_nc) = hc_run_search(w, [(p_clean, "claude")], ["alpha_only", "gamma_only"], wall, 9, true)
+  hc_expect(got_nc.is_none() && hs_nc.prefilter_skips == 1 && hs_nc.files == 0 && hs_nc.collect_bytes == 0L, "Level 1 pruned non-co-occurrence")
+
+  // 2. Multi-path session entry_idx offset parity (both >1 MiB; path 0 has no literal match, path 1 has hit).
+  let p0 = dir + "/mp0.jsonl"
+  let p1 = dir + "/mp1.jsonl"
+  let b0 = hc_claude_line("first_entry_p0") + hc_claude_line("second_entry_p0") + hc_claude_line("third_entry_p0")
+  let b1 = hc_claude_line("fourth_entry_p1") + hc_claude_line("needle_mp_hit fifth_entry_p1")
+  let b0_big = b0 + hc_repeat(hc_claude_line("filler_mp0_line"), 12000)
+  let b1_big = hc_repeat(hc_claude_line("filler_mp1_line"), 12000) + b1
+  let _ = hc_write_v2_file(w, p0, b0_big, dir, "claude", wall)
+  let _ = hc_write_v2_file(w, p1, b1_big, dir, "claude", wall)
+  let (got_mp, hs_mp) = hc_run_search(w, [(p0, "claude"), (p1, "claude")], ["needle_mp_hit"], wall, 9, true)
+  let (ref_mp, _) = hc_run_search(w, [(p0, "claude"), (p1, "claude")], ["needle_mp_hit"], wall, 9, false)
+  hc_expect(got_mp == ref_mp && got_mp.is_some(), "multi-path entry_idx exact parity")
+  hc_expect(hs_mp.collect_bytes < (b0_big.length() + b1_big.length()).to_int64() / 2L, "multi-path reverse collect pruned I/O")
+
+  // 3. parse_line error sets has_parse_error and disables Level 2 (fail-closed).
+  let p_err = dir + "/err.jsonl"
+  let body_err = hc_repeat("{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"ok_agy_line\"}\n", 18000) +
+  "{\"type\":\"assistant\",\"time\":1e20,\"text\":\"bad_time_agy\"}\n"
+  let _ = hc_write_v2_file(w, p_err, body_err, dir, "agy", wall)
+  let err_flags = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Int64 {
+    match x.meta.get(p_err) { Some(m) => m.place.header_flags; None => -1L }
+  })
+  hc_expect((err_flags & BLOCK_FILTER_HDR_HAS_PARSE_ERROR) != 0L && (err_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) == 0L, "has_parse_error set")
+
+  // 4. Mid-query TOCTOU file_metadata mismatch falls back to linear scan without wrong hits.
+  let p_toctou = dir + "/toctou.jsonl"
+  let b_t1 = hc_repeat(hc_claude_line("toctou_needle line"), 12000)
+  let _ = hc_write_v2_file(w, p_toctou, b_t1, dir, "claude", wall)
+  let stale_st = match hc_stat_plain(w, p_toctou) {
+    Some(st) => st
+    None => panic("stat toctou")
+  }
+  // Mutate file on disk while driver.text_stat still reports stale_st so Level 1 returns Maybe
+  // (2-byte "zz" is unasked) and Level 2 catches the mismatch via fs::file_metadata and falls back to linear scan.
+  bf_write(w, p_toctou, (b_t1 + hc_claude_line("toctou_needle zz")).to_bytes())
+  let d_race = HistDriver::{
+    ..hc_make_driver(w, [(p_toctou, "claude")], wall),
+    text_stat: Some(fn(_fp : String) -> Option[HistFileStamp] { Some(stale_st) }),
+  }
+  let stepper_r = HistoriesStepper::new("/d", "/", ["toctou_needle", "zz"], Asker::{ workspace: "W1", home: true, scopes: [] }, 9, 0, wall)
+  stepper_r.open_read_us = 20000L
+  stepper_r.bytes = 2000000L
+  let mut got_race : Option[String] = None
+  while true {
+    match stepper_r.step_with(d_race, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(r) => { got_race = r; break }
+      _ => panic("race search failed")
+    }
+  }
+  hc_expect(got_race.is_some(), "TOCTOU fell back to linear scan and found fresh hit")
+
+  // 5. Chunk table CRC corruption spoils filter and returns Missing (fail-closed).
+  let file_esc = block_filter_dir(dir) + "/" + block_filter_file_name(p_esc)
+  let raw_esc = bf_read(w, file_esc)
+  raw_esc[raw_esc.length() - 1] = ((raw_esc[raw_esc.length() - 1].to_int() ^ 0x55) as Byte)
+  bf_write(w, file_esc, raw_esc)
+  bf_forget_blocks()
+  let place_esc = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> BlockFilterPlace {
+    match x.meta.get(p_esc) { Some(m) => m.place; None => panic("missing esc meta") }
+  })
+  hc_expect(block_filter_read_chunk_table(w, p_esc, place_esc, true) is ChunkTableRead::Spoiled, "corrupted chunk table spoiled")
+  hc_expect(!block_filter_matches(p_esc, st_esc) && !bf_exists(w, file_esc), "spoiled filter removed")
+
+  // 6. BlockFilterLoad auto-deletes synthetic old format=1L .hbf file.
+  let v1_file = block_filter_dir(dir) + "/11111111111111111111111111111111.hbf"
+  let v1 = Bytes::new(200)
+  v1.write_i64_le(0, BLOCK_FILTER_MAGIC)
+  v1.write_i64_le(8, 1L)
+  bf_write(w, v1_file, v1)
+  let (_, dropped) = bf_load(dir, Map::new())
+  hc_expect(dropped >= 1 && !bf_exists(w, v1_file), "format=1 file deleted on load")
+
+  // 7. hist_prefilter_enqueue_warm upgrades empty runtime when a concrete one arrives.
+  clear_history_prefilter_warm_queue()
+  hist_prefilter_enqueue_warm("/rt/upgrade.jsonl")
+  hist_prefilter_enqueue_warm("/rt/upgrade.jsonl", runtime="codex")
+  hc_expect(hist_prefilter_pop_warm_with_runtime() == Some(("/rt/upgrade.jsonl", "codex")), "runtime upgraded on duplicate enqueue")
+  bf_done(w, dir)
+}

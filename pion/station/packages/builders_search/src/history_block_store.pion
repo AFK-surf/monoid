@@ -1,20 +1,17 @@
 // The block filters kept on disk, one file a transcript: `<data>/search-index/history-filter-v2/<hash of its path>.hbf`,
-// and what is held of them in memory: every file's header, and the blocks read last.
+// and what is held of them in memory: every file's header metadata, and the blocks / chunk tables read last.
 //
-// A file is a header (the transcript's path and stamp, how many blocks, a CRC of it all) and the blocks, each with a CRC
-// salted by the header's and its own number, so a block of another file, stamp or place never passes. It is written
-// under a name of its own and renamed into place, with no sync: what a crash leaves half written fails its CRC, and
-// losing one costs only reading its transcript again.
+// Format v2 layout (8-byte aligned throughout, salted IEEE CRC-32):
+// - Header (144 fixed bytes + aligned path + runtime + 8-byte `salt = block_crc(0, 0, header, head_len - 8)`).
+// - Bit-sliced 4-gram matrix (`blocks` x `(block_len + 8)` bytes, CRC salt `(salt, b)`).
+// - On-demand chunk table (`chunks * 24` bytes + deduplicated ReadState pool + align pad + 8-byte CRC `(salt, blocks + 1)`).
+//   LRU matrix blocks use key `id * 4097L + block`; chunk table uses reserved slot `id * 4097L + 4096L`.
 //
 // Never a wrong answer:
-// - A stamp other than the transcript's now is no filter (`Changed`), however the file came to be.
-// - A file that cannot be read, or a block that is short or fails its CRC, is no filter from then on (`Missing`), until it
-//   is made again. Only a file that was read and is wrong is removed; one that could not be read is left on the disk.
-// - A block not read, for want of time or past the most a filter may be asked, says "may be there".
-// - A header not read yet since the start is no filter either: headers are read in the background, a few a step.
-//
-// A search writes nothing here: when a filter was last used is kept in memory and put on its file (its mtime) by the
-// background, a day apart at most.
+// - Old `format = 1` files fail header validation as `Wrong` -> `Useless` and are deleted on load.
+// - A stamp other than the transcript's now is no filter (`Changed`).
+// - A file that cannot be read, or a block / chunk table that is short or fails its CRC, is no filter (`Missing`).
+// - A block not read for want of time or past `BLOCK_FILTER_MOST_READS` says "may be there".
 
 import "fs"
 import "host_shim"
@@ -26,8 +23,7 @@ let BLOCK_FILTER_DISK_BYTES : Int64 = 1073741824L
 
 let BLOCK_FILTER_FREE_PART : Int64 = 50L
 
-/// A filter used this lately is not let go for another's sake: where the transcripts in use need more than the disk may
-/// give, they would only take each other's place, each time at the price of reading a transcript.
+/// A filter used this lately is not let go for another's sake.
 let BLOCK_FILTER_IN_USE_MS : Int64 = 3600000L
 
 /// How old the last use on a file may get before the background writes it again.
@@ -35,11 +31,15 @@ let BLOCK_FILTER_USE_KEPT_MS : Int64 = 86400000L
 
 let BLOCK_FILTER_USES_A_STEP : Int = 256
 
-/// Blocks held in memory.
+/// Blocks and chunk tables held in memory.
 let BLOCK_FILTER_LRU_BYTES : Int = 16777216
 
-/// The most blocks one filter is asked for by one query. A word that is absent mostly shows in its first pieces; past
-/// this many reads the text itself is as near.
+/// Reserved LRU stride per filter id (4096 matrix blocks + slot 4096 for the chunk table).
+let BLOCK_FILTER_LRU_SLOTS_PER_ID : Int64 = 4097L
+
+let BLOCK_FILTER_CHUNK_TABLE_SLOT : Int64 = 4096L
+
+/// The most blocks one filter is asked for by one query.
 let BLOCK_FILTER_MOST_READS : Int = 12
 
 /// A half-written file (another process's too) is let go once this old.
@@ -51,15 +51,21 @@ let BLOCK_FILTER_TMP : String = ".tmp"
 
 let BLOCK_FILTER_MAGIC : Int64 = 0x3246424853494C46L
 
-let BLOCK_FILTER_FORMAT : Int64 = 1L
+let BLOCK_FILTER_FORMAT : Int64 = 2L
 
 let BLOCK_FILTER_CRC_BYTES : Int = 8
 
-/// The header before its path: magic, format, size, ino, mtime_ms, mtime_nsec * 2 + is_zst, ctime_ms, ctime_nsec, blocks,
-/// block length, bytes of the path, 8 bytes each. The path follows, padded to 8, then the CRC.
-let BLOCK_FILTER_FIXED : Int = 88
+/// Fixed header prefix (18 x i64 = 144 bytes):
+/// magic, format, size, ino, mtime_ms, mtime_nsec*2+is_zst, ctime_ms, ctime_nsec,
+/// blocks, block_len, chunks, mask_width, total_entries, header_flags,
+/// chunk_table_off, chunk_table_len, path_len, runtime_len.
+let BLOCK_FILTER_FIXED : Int = 144
 
 let BLOCK_FILTER_LONGEST_PATH : Int64 = 65536L
+
+let BLOCK_FILTER_LONGEST_RUNTIME : Int64 = 1024L
+
+let BLOCK_FILTER_MAX_CHUNK_TABLE : Int64 = 81920L
 
 fn block_filter_dir(index_dir : String) -> String {
   index_dir + "/history-filter-v2"
@@ -110,9 +116,9 @@ fn block_crc(salt : Int64, block : Int, b : Bytes, n : Int) -> Int64 {
 
 // ── What is held in memory ──
 
-/// What a filter's file is, never changed once known (one made anew is another).
+/// Compact header metadata alone; the chunk table is never kept resident here.
 struct BlockFilterPlace {
-  /// Never given twice, so a block kept for a filter that was replaced is never taken for the new one's.
+  /// Monotonic and never reused, so cached slots of a replaced filter are never taken for the new one's.
   id : Int64
   file : String
   stamp : HistFileStamp
@@ -121,25 +127,28 @@ struct BlockFilterPlace {
   head_len : Int
   salt : Int64
   bytes : Int64
+  chunks : Int
+  mask_width : Int
+  total_entries : Int64
+  header_flags : Int64
+  chunk_table_off : Int64
+  chunk_table_len : Int64
+  runtime : String
 }
 
 struct BlockFilterMeta {
   place : BlockFilterPlace
-  /// Its file could not be read: out of use, though the file still counts until another is put in its place.
+  /// Unreadable on disk: kept out of use, while the file remains accounted on disk until replaced.
   mut bad : Bool
   mut used_ms : Int64
-  /// The last use its file says.
   mut kept_ms : Int64
 }
 
-/// A file on the disk that is no filter known here: one that could not be removed or read, or is not written to its end.
 struct LeftFile {
   bytes : Int64
-  /// Not removed before: another process may be writing it still.
   keep_until_ms : Int64
 }
 
-/// A block as it was read, its CRC behind it.
 struct BlockSlot {
   mut key : Int64
   mut bits : ImmBytes
@@ -148,14 +157,10 @@ struct BlockSlot {
 }
 
 struct BlockFilterIndex {
-  /// By the transcript's path.
   meta : Map[String, BlockFilterMeta]
-  /// The other files there, by their own path: they take their room too, and are the first to go when room is made.
   left : Map[String, LeftFile]
-  /// What the files take on disk, those included.
   mut disk_bytes : Int64
   mut next_id : Int64
-  /// By filter id * 4096 + block (a filter has 4096 at most).
   at : Map[Int64, Int]
   slots : Array[BlockSlot]
   free : Array[Int]
@@ -166,7 +171,6 @@ struct BlockFilterIndex {
 
 let BLOCK_FILTER_ENTRIES : AtomicInt = AtomicInt::new(0)
 
-/// 1 once a filter's last use is a day past what its file says.
 let BLOCK_FILTER_USES_DUE : AtomicInt = AtomicInt::new(0)
 
 let BLOCK_FILTERS : Mutex[BlockFilterIndex] = Mutex::new(
@@ -238,6 +242,19 @@ fn BlockFilterIndex::put_block(self : BlockFilterIndex, key : Int64, bits : ImmB
   self.bytes = self.bytes + bits.length()
 }
 
+fn BlockFilterIndex::get_cached(self : BlockFilterIndex, key : Int64) -> Option[ImmBytes] {
+  match self.at.get(key) {
+    Some(s) => {
+      if self.head != s {
+        self.unlink(s)
+        self.to_head(s)
+      }
+      Some(self.slots[s].bits)
+    }
+    None => None
+  }
+}
+
 fn BlockFilterIndex::clear_blocks(self : BlockFilterIndex) -> Unit {
   self.at.clear()
   self.slots.clear()
@@ -254,7 +271,6 @@ fn BlockFilterIndex::set_meta(self : BlockFilterIndex, path : String, m : BlockF
   BLOCK_FILTER_ENTRIES.store(self.meta.length())
 }
 
-/// Counts `file` as left on the disk, or no more as left.
 fn BlockFilterIndex::set_left(self : BlockFilterIndex, file : String, now : Option[LeftFile]) -> Unit {
   match self.left.get(file) {
     Some(old) => {
@@ -272,7 +288,6 @@ fn BlockFilterIndex::set_left(self : BlockFilterIndex, file : String, now : Opti
   }
 }
 
-/// What `file`, `path`'s, takes on the disk.
 fn BlockFilterIndex::bytes_of(self : BlockFilterIndex, path : String, file : String) -> Int64 {
   (match self.meta.get(path) { Some(m) => m.place.bytes; None => 0L }) +
   (match self.left.get(file) { Some(l) => l.bytes; None => 0L })
@@ -289,16 +304,15 @@ fn BlockFilterIndex::drop_meta(self : BlockFilterIndex, path : String) -> Unit {
   BLOCK_FILTER_ENTRIES.store(self.meta.length())
 }
 
-/// Goes on with a filter's asking from the blocks in memory. True where it stopped at a block to be read; with
-/// `may_read` false such a block is passed over.
 fn BlockFilterIndex::walk(self : BlockFilterIndex, id : Int64, k : BlockFilterLook, p : BlockFilterPlan, may_read : Bool) -> Bool {
   let n = p.h.length()
+  let base_key = id * BLOCK_FILTER_LRU_SLOTS_PER_ID
   while k.at < n {
     if k.asks(p) {
       let b = k.block(p)
       let known = k.seen.contains(b)
       if known || k.seen.length() < BLOCK_FILTER_MOST_READS {
-        match self.at.get(id * 4096L + b.to_int64()) {
+        match self.at.get(base_key + b.to_int64()) {
           Some(s) => {
             if !known {
               k.seen.push(b)
@@ -325,16 +339,14 @@ fn BlockFilterIndex::walk(self : BlockFilterIndex, id : Int64, k : BlockFilterLo
   false
 }
 
-/// Whether `path` has a filter at all, whatever its stamp: asked before a stat nothing else needs, with no lock while
-/// there is none.
 fn block_filter_has(path : String) -> Bool {
   BLOCK_FILTER_ENTRIES.load() > 0 && BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Bool { x.meta.contains(path) })
 }
 
-fn block_filter_matches(path : String, stamp : HistFileStamp) -> Bool {
+fn block_filter_matches(path : String, stamp : HistFileStamp, runtime~ : String = "") -> Bool {
   BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Bool {
     match x.meta.get(path) {
-      Some(m) => !m.bad && m.place.stamp.eq(stamp)
+      Some(m) => !m.bad && m.place.stamp.eq(stamp) && (runtime == "" || m.place.runtime == runtime)
       None => false
     }
   })
@@ -352,7 +364,6 @@ pub fn block_filter_stats() -> BlockFilterStats {
   })
 }
 
-/// Forgets what is in memory, the files left as they are.
 pub fn clear_block_filters() -> Unit {
   BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit {
     x.clear_blocks()
@@ -364,17 +375,145 @@ pub fn clear_block_filters() -> Unit {
   })
 }
 
+// ── Chunk table on-demand load & parse ──
+
+enum ChunkTableRead {
+  Loaded(ImmBytes)
+  OutOfTime
+  Spoiled
+  Unread
+}
+
+fn block_filter_read_chunk_table(w : World, path : String, m : BlockFilterPlace, may_read : Bool) -> ChunkTableRead {
+  let key = m.id * BLOCK_FILTER_LRU_SLOTS_PER_ID + BLOCK_FILTER_CHUNK_TABLE_SLOT
+  match BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Option[ImmBytes] { x.get_cached(key) }) {
+    Some(tbl) => return ChunkTableRead::Loaded(tbl)
+    None => ()
+  }
+  if !may_read {
+    return ChunkTableRead::OutOfTime
+  }
+  let f = match fs::open_read(w, m.file) {
+    Ok(f) => f
+    Err(e) => return if ioerr::is_kind(e, ioerr::ErrorKind::NotFound) {
+      let _ = block_filter_spoiled(w, path, m)
+      ChunkTableRead::Spoiled
+    } else {
+      let _ = block_filter_unread(path, m.id)
+      ChunkTableRead::Unread
+    }
+  }
+  let tlen = m.chunk_table_len.to_int()
+  let buf = Bytes::new(tlen)
+  let mut unread = false
+  let got = match fs::read_at(w, f, m.chunk_table_off, buf) {
+    Ok(n) => n
+    Err(_) => {
+      unread = true
+      0
+    }
+  }
+  let _ = fs::close(w, f)
+  if unread {
+    let _ = block_filter_unread(path, m.id)
+    return ChunkTableRead::Unread
+  }
+  if got != tlen || block_crc(m.salt, m.blocks + 1, buf, tlen - BLOCK_FILTER_CRC_BYTES) != buf.read_i64_le(tlen - BLOCK_FILTER_CRC_BYTES) {
+    let _ = block_filter_spoiled(w, path, m)
+    return ChunkTableRead::Spoiled
+  }
+  let imm = buf.take_imm()
+  BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit { x.put_block(key, imm) })
+  ChunkTableRead::Loaded(imm)
+}
+
+fn block_filter_parse_chunk_flags(tbl : ImmBytes, chunks : Int) -> Option[Array[Int]] {
+  let need = chunks * BLOCK_FILTER_CHUNK_REC_BYTES
+  if tbl.length() < need + BLOCK_FILTER_CRC_BYTES {
+    return None
+  }
+  let flags : Array[Int] = []
+  for c in 0..<chunks {
+    let off = c * BLOCK_FILTER_CHUNK_REC_BYTES
+    if bf_imm_read_u32_le(tbl, off + 20) != 0L {
+      return None
+    }
+    flags.push(tbl[off + 16].to_int() & 0xFF)
+  }
+  Some(flags)
+}
+
+fn block_filter_parse_chunk_metas(tbl : ImmBytes, m : BlockFilterPlace) -> Option[Array[ChunkMeta]] {
+  let chunks = m.chunks
+  let pool_base = chunks * BLOCK_FILTER_CHUNK_REC_BYTES
+  let pool_end = tbl.length() - BLOCK_FILTER_CRC_BYTES
+  if pool_end < pool_base {
+    return None
+  }
+  let plain_exact = !m.stamp.is_zst && (m.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L
+  let out : Array[ChunkMeta] = []
+  for c in 0..<chunks {
+    let off = c * BLOCK_FILTER_CHUNK_REC_BYTES
+    let byte_offset = bf_imm_read_i64_le(tbl, off)
+    let byte_len = bf_imm_read_u32_le(tbl, off + 8)
+    let entry_idx_start = bf_imm_read_u32_le(tbl, off + 12)
+    let flags = tbl[off + 16].to_int() & 0xFF
+    let rs_count = tbl[off + 17].to_int() & 0xFF
+    let rs_off = bf_imm_read_u16_le(tbl, off + 18)
+    let reserved = bf_imm_read_u32_le(tbl, off + 20)
+    if reserved != 0L || byte_offset < 0L || byte_len > BLOCK_FILTER_MAX_CHUNK_BYTE_LEN {
+      return None
+    }
+    if plain_exact && byte_offset + byte_len > m.stamp.size {
+      return None
+    }
+    if rs_count > 0 && pool_base + rs_off >= pool_end {
+      return None
+    }
+    out.push(ChunkMeta::{ byte_offset, byte_len, entry_idx_start, flags, rs_count, rs_off })
+  }
+  Some(out)
+}
+
+fn block_filter_parse_read_state(tbl : ImmBytes, chunks : Int, rs_count : Int, rs_off : Int) -> Option[ReadState] {
+  if rs_count <= 0 {
+    return Some(ReadState::new())
+  }
+  let pool_base = chunks * BLOCK_FILTER_CHUNK_REC_BYTES
+  let pool_end = tbl.length() - BLOCK_FILTER_CRC_BYTES
+  let mut p = pool_base + rs_off
+  let st = ReadState::new()
+  for _ in 0..<rs_count {
+    if p + 6 > pool_end {
+      return None
+    }
+    let klen = bf_imm_read_u16_le(tbl, p)
+    let cnt = bf_imm_read_u32_le(tbl, p + 2)
+    if cnt > 2147483647L || p + 6 + klen > pool_end {
+      return None
+    }
+    let kbuf = Bytes::new(klen)
+    tbl.blit_to(kbuf, p + 6, 0, klen)
+    st.set_count(kbuf.to_string(), cnt.to_int())
+    p = p + 6 + klen
+  }
+  Some(st)
+}
+
 // ── Asking ──
 
 enum FilterAnswer {
-  /// Some word is surely not in the transcript.
   Absent
   Maybe
-  /// As `Maybe`, but a block was not read for want of time.
   OutOfTime
-  /// There is one, of the transcript as it was.
   Changed
   Missing
+}
+
+struct BlockFilterAskResult {
+  answer : FilterAnswer
+  place : Option[BlockFilterPlace]
+  look : Option[BlockFilterLook]
 }
 
 fn answer_of(k : BlockFilterLook) -> FilterAnswer {
@@ -387,8 +526,15 @@ fn answer_of(k : BlockFilterLook) -> FilterAnswer {
   }
 }
 
-/// Asks the filter of `path` (its stamp now `stamp`). `may_read` false: of the blocks in memory alone.
-fn block_filter_ask(path : String, stamp : HistFileStamp, p : BlockFilterPlan, may_read : Bool, wall_ms : Int64) -> FilterAnswer {
+fn block_filter_ask_v2(
+  path : String,
+  stamp : HistFileStamp,
+  runtime : String,
+  p : BlockFilterPlan,
+  may_read : Bool,
+  wall_ms : Int64,
+  allow_level1_absent~ : Bool = true,
+) -> BlockFilterAskResult {
   let look = BlockFilterLook::new(p)
   let (known, place, stopped) = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> (Bool, Option[BlockFilterPlace], Bool) {
     match x.meta.get(path) {
@@ -402,8 +548,7 @@ fn block_filter_ask(path : String, stamp : HistFileStamp, p : BlockFilterPlan, m
             BLOCK_FILTER_USES_DUE.store(1)
           }
         }
-        look.blocks = m.place.blocks
-        look.block_len = m.place.block_len
+        look.configure(m.place.blocks, m.place.block_len, m.place.chunks, m.place.mask_width)
         (true, Some(m.place), x.walk(m.place.id, look, p, may_read))
       }
       _ => (false, None, false)
@@ -411,56 +556,93 @@ fn block_filter_ask(path : String, stamp : HistFileStamp, p : BlockFilterPlan, m
   })
   let m = match place {
     Some(m) => m
-    None => return if known { FilterAnswer::Changed } else { FilterAnswer::Missing }
+    None => return BlockFilterAskResult::{
+      answer: if known { FilterAnswer::Changed } else { FilterAnswer::Missing },
+      place: None,
+      look: None,
+    }
   }
-  if !stopped {
-    return answer_of(look)
-  }
-  let w = match host_shim::world() {
-    Some(w) => w
-    None => return FilterAnswer::Maybe
-  }
-  let f = match fs::open_read(w, m.file) {
-    Ok(f) => f
-    Err(e) => return if ioerr::is_kind(e, ioerr::ErrorKind::NotFound) { block_filter_spoiled(w, path, m) } else { block_filter_unread(path, m.id) }
-  }
-  let stride = m.block_len + BLOCK_FILTER_CRC_BYTES
-  let mut need = true
-  let mut whole = true
-  let mut unread = false
-  while need {
-    let b = look.block(p)
-    // (kept as it is read, so no block is copied)
-    let buf = Bytes::new(stride)
-    let got = match fs::read_at(w, f, m.head_len.to_int64() + b.to_int64() * stride.to_int64(), buf) {
-      Ok(n) => n
-      Err(_) => {
-        unread = true
-        0
+  if stopped {
+    let w = match host_shim::world() {
+      Some(w) => w
+      None => return BlockFilterAskResult::{ answer: FilterAnswer::Maybe, place: Some(m), look: Some(look) }
+    }
+    let f = match fs::open_read(w, m.file) {
+      Ok(f) => f
+      Err(e) => {
+        let ans = if ioerr::is_kind(e, ioerr::ErrorKind::NotFound) { block_filter_spoiled(w, path, m) } else { block_filter_unread(path, m.id) }
+        return BlockFilterAskResult::{ answer: ans, place: None, look: None }
       }
     }
-    if got != stride || block_crc(m.salt, b, buf, m.block_len) != buf.read_i64_le(m.block_len) {
-      whole = false
-      break
+    let stride = m.block_len + BLOCK_FILTER_CRC_BYTES
+    let base_key = m.id * BLOCK_FILTER_LRU_SLOTS_PER_ID
+    let mut need = true
+    let mut whole = true
+    let mut unread = false
+    while need {
+      let b = look.block(p)
+      let buf = Bytes::new(stride)
+      let got = match fs::read_at(w, f, m.head_len.to_int64() + b.to_int64() * stride.to_int64(), buf) {
+        Ok(n) => n
+        Err(_) => {
+          unread = true
+          0
+        }
+      }
+      if got != stride || block_crc(m.salt, b, buf, m.block_len) != buf.read_i64_le(m.block_len) {
+        whole = false
+        break
+      }
+      let block = buf.take_imm()
+      need = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Bool {
+        x.put_block(base_key + b.to_int64(), block)
+        x.walk(m.id, look, p, true)
+      })
     }
-    let block = buf.take_imm()
-    need = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Bool {
-      x.put_block(m.id * 4096L + b.to_int64(), block)
-      x.walk(m.id, look, p, true)
-    })
+    let _ = fs::close(w, f)
+    if !whole {
+      let ans = if unread { block_filter_unread(path, m.id) } else { block_filter_spoiled(w, path, m) }
+      return BlockFilterAskResult::{ answer: ans, place: None, look: None }
+    }
   }
-  let _ = fs::close(w, f)
-  if whole {
-    answer_of(look)
-  } else if unread {
-    block_filter_unread(path, m.id)
-  } else {
-    block_filter_spoiled(w, path, m)
+  if look.absent {
+    return BlockFilterAskResult::{ answer: FilterAnswer::Absent, place: Some(m), look: Some(look) }
   }
+  // Level 1: multi-word non-co-occurrence pruning via on-demand chunk table (1 read_at + LRU).
+  // Restricted to single-path sessions whose indexed runtime matches the caller so another path's
+  // escaped or synthesized match (or runtime-specific guard flags) cannot be falsely pruned.
+  let (raw_cnt, pure_cand) = look.pure_raw_intersection(p)
+  if allow_level1_absent && m.runtime == runtime && raw_cnt >= 2 && pure_cand.is_zero() {
+    match host_shim::world() {
+      Some(w) => match block_filter_read_chunk_table(w, path, m, may_read) {
+        ChunkTableRead::Loaded(tbl) => match block_filter_parse_chunk_flags(tbl, m.chunks) {
+          Some(flags) => {
+            let (_, cand) = look.candidate_mask(p, flags)
+            if cand.is_zero() {
+              look.absent = true
+              return BlockFilterAskResult::{ answer: FilterAnswer::Absent, place: Some(m), look: Some(look) }
+            }
+          }
+          None => {
+            let ans = block_filter_spoiled(w, path, m)
+            return BlockFilterAskResult::{ answer: ans, place: None, look: None }
+          }
+        }
+        ChunkTableRead::OutOfTime => look.passed_over = true
+        ChunkTableRead::Spoiled | ChunkTableRead::Unread => {
+          return BlockFilterAskResult::{ answer: FilterAnswer::Missing, place: None, look: None }
+        }
+      }
+      None => ()
+    }
+  }
+  BlockFilterAskResult::{ answer: answer_of(look), place: Some(m), look: Some(look) }
 }
 
-/// Lets filter `m` go, file and all: its file is not what its header said, or is not there. (Where another was just put
-/// in its place, that one's file may go instead: the next asking finds it gone, and it is made again.)
+fn block_filter_ask(path : String, stamp : HistFileStamp, p : BlockFilterPlan, may_read : Bool, wall_ms : Int64) -> FilterAnswer {
+  block_filter_ask_v2(path, stamp, "", p, may_read, wall_ms, allow_level1_absent=true).answer
+}
+
 fn block_filter_spoiled(w : World, path : String, m : BlockFilterPlace) -> FilterAnswer {
   let ours = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Bool {
     match x.meta.get(path) {
@@ -487,7 +669,7 @@ fn block_filter_spoiled(w : World, path : String, m : BlockFilterPlace) -> Filte
   FilterAnswer::Missing
 }
 
-/// Takes filter `id` out of use: its file could not be read, which says nothing of what is in it.
+/// Marks an unreadable filter out of use without deleting its file (only a file read and proven wrong is removed).
 fn block_filter_unread(path : String, id : Int64) -> FilterAnswer {
   BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit {
     match x.meta.get(path) {
@@ -500,10 +682,22 @@ fn block_filter_unread(path : String, id : Int64) -> FilterAnswer {
 
 // ── Files ──
 
-/// A header and its CRC.
-fn block_filter_header(path : String, st : HistFileStamp, blocks : Int, block_len : Int) -> (Bytes, Int64) {
+fn block_filter_header(
+  path : String,
+  runtime : String,
+  st : HistFileStamp,
+  blocks : Int,
+  block_len : Int,
+  chunks : Int,
+  mask_width : Int,
+  total_entries : Int64,
+  header_flags : Int64,
+  chunk_table_off : Int64,
+  chunk_table_len : Int64,
+) -> (Bytes, Int64) {
   let p = path.to_bytes()
-  let end = BLOCK_FILTER_FIXED + (p.length() + 7) / 8 * 8
+  let r = runtime.to_bytes()
+  let end = BLOCK_FILTER_FIXED + (p.length() + r.length() + 7) / 8 * 8
   let h = Bytes::new(end + BLOCK_FILTER_CRC_BYTES)
   h.write_i64_le(0, BLOCK_FILTER_MAGIC)
   h.write_i64_le(8, BLOCK_FILTER_FORMAT)
@@ -515,17 +709,30 @@ fn block_filter_header(path : String, st : HistFileStamp, blocks : Int, block_le
   h.write_i64_le(56, st.ctime_nsec.to_int64())
   h.write_i64_le(64, blocks.to_int64())
   h.write_i64_le(72, block_len.to_int64())
-  h.write_i64_le(80, p.length().to_int64())
+  h.write_i64_le(80, chunks.to_int64())
+  h.write_i64_le(88, mask_width.to_int64())
+  h.write_i64_le(96, total_entries)
+  h.write_i64_le(104, header_flags)
+  h.write_i64_le(112, chunk_table_off)
+  h.write_i64_le(120, chunk_table_len)
+  h.write_i64_le(128, p.length().to_int64())
+  h.write_i64_le(136, r.length().to_int64())
   p.blit_to(h, 0, BLOCK_FILTER_FIXED, p.length())
+  if r.length() > 0 {
+    r.blit_to(h, 0, BLOCK_FILTER_FIXED + p.length(), r.length())
+  }
   let crc = block_crc(0L, 0, h, end)
   h.write_i64_le(end, crc)
   (h, crc)
 }
 
-/// How long the file of a folded filter of `len` bytes is.
-fn block_filter_file_bytes(path : String, len : Int) -> Int {
-  let blocks = if len < BLOCK_FILTER_BLOCK { 1 } else { len / BLOCK_FILTER_BLOCK }
-  BLOCK_FILTER_FIXED + (path.length() + 7) / 8 * 8 + BLOCK_FILTER_CRC_BYTES + len + blocks * BLOCK_FILTER_CRC_BYTES
+fn block_filter_head_len(path : String, runtime : String) -> Int {
+  BLOCK_FILTER_FIXED + (path.length() + runtime.length() + 7) / 8 * 8 + BLOCK_FILTER_CRC_BYTES
+}
+
+fn block_filter_file_bytes(path : String, runtime : String, matrix_len : Int, chunk_table_len : Int) -> Int {
+  let blocks = if matrix_len < BLOCK_FILTER_BLOCK { 1 } else { matrix_len / BLOCK_FILTER_BLOCK }
+  block_filter_head_len(path, runtime) + matrix_len + blocks * BLOCK_FILTER_CRC_BYTES + chunk_table_len
 }
 
 fn block_filter_file_name(path : String) -> String {
@@ -543,16 +750,22 @@ fn note_block_filter(path : String, used_ms : Int64, place : (Int64) -> BlockFil
   })
 }
 
-/// Writes a folded filter's file and takes it into use; how many bytes its file has, None where it was not written.
-fn write_block_filter(index_dir : String, path : String, stamp : HistFileStamp, bits : Bytes, wall_ms : Int64) -> Option[Int] {
+fn write_block_filter_v2(index_dir : String, path : String, runtime : String, stamp : HistFileStamp, built : BlockFilterBuilt, wall_ms : Int64) -> Option[Int] {
   let w = host_shim::world()?
+  let bits = built.bits
   let len = bits.length()
   let block_len = if len < BLOCK_FILTER_BLOCK { len } else { BLOCK_FILTER_BLOCK }
   let blocks = len / block_len
   let stride = block_len + BLOCK_FILTER_CRC_BYTES
-  let (h, salt) = block_filter_header(path, stamp, blocks, block_len)
-  let head_len = h.length()
-  let out = Bytes::new(head_len + blocks * stride)
+  let head_len = block_filter_head_len(path, runtime)
+  let chunk_table_off = head_len.to_int64() + (blocks * stride).to_int64()
+  let tbl = built.chunk_table
+  let chunk_table_len = tbl.length().to_int64()
+  let (h, salt) = block_filter_header(
+    path, runtime, stamp, blocks, block_len, built.chunks, built.mask_width,
+    built.total_entries, built.header_flags, chunk_table_off, chunk_table_len,
+  )
+  let out = Bytes::new(head_len + blocks * stride + tbl.length())
   h.blit_to(out, 0, 0, head_len)
   let one = Bytes::new(block_len)
   for b in 0..<blocks {
@@ -561,13 +774,16 @@ fn write_block_filter(index_dir : String, path : String, stamp : HistFileStamp, 
     one.blit_to(out, 0, at, block_len)
     out.write_i64_le(at + block_len, block_crc(salt, b, one, block_len))
   }
-  // The paths of transcripts are in the headers: the files are the station's user's alone.
+  let tbl_crc_off = tbl.length() - BLOCK_FILTER_CRC_BYTES
+  tbl.write_i64_le(tbl_crc_off, block_crc(salt, blocks + 1, tbl, tbl_crc_off))
+  tbl.blit_to(out, 0, chunk_table_off.to_int(), tbl.length())
   let dir = block_filter_dir(index_dir)
   if !(fs::create_dir(w, index_dir) is Ok(_)) || !(fs::create_dir_mode(w, dir, 448) is Ok(_)) {
     return None
   }
   let name = block_filter_file_name(path)
   let file = dir + "/" + name
+  // Write to a sibling temp file and rename atomically without fsync; a crash leaves either nothing or a CRC-verifiable file.
   let f = match fs::create_temp(w, dir, name.slice(0, 32) + ".*" + BLOCK_FILTER_TMP) {
     Ok(f) => f
     Err(_) => return None
@@ -581,14 +797,32 @@ fn write_block_filter(index_dir : String, path : String, stamp : HistFileStamp, 
     }
     return None
   }
+  let owned_rt = own_str(runtime)
   note_block_filter(path, wall_ms, fn(id : Int64) -> BlockFilterPlace {
-    BlockFilterPlace::{ id, file, stamp, blocks, block_len, head_len, salt, bytes: out.length().to_int64() }
+    BlockFilterPlace::{
+      id,
+      file,
+      stamp,
+      blocks,
+      block_len,
+      head_len,
+      salt,
+      bytes: out.length().to_int64(),
+      chunks: built.chunks,
+      mask_width: built.mask_width,
+      total_entries: built.total_entries,
+      header_flags: built.header_flags,
+      chunk_table_off,
+      chunk_table_len,
+      runtime: owned_rt,
+    }
   })
   Some(out.length())
 }
 
 struct BlockFilterHead {
   path : String
+  runtime : String
   stamp : HistFileStamp
   blocks : Int
   block_len : Int
@@ -596,17 +830,20 @@ struct BlockFilterHead {
   salt : Int64
   bytes : Int64
   mtime_ms : Int64
+  chunks : Int
+  mask_width : Int
+  total_entries : Int64
+  header_flags : Int64
+  chunk_table_off : Int64
+  chunk_table_len : Int64
 }
 
 enum BlockFilterHeadRead {
   Whole(BlockFilterHead)
-  /// It was read, and is no whole file of ours.
   Wrong
-  /// It could not be read: that says nothing of what is in it.
   Unread
 }
 
-/// Reads a filter file's header (into `first` where it fits).
 fn read_block_filter_head(w : World, file : String, first : Bytes) -> BlockFilterHeadRead {
   match fs::open_read(w, file) {
     Ok(f) => {
@@ -622,7 +859,6 @@ fn read_block_filter_head(w : World, file : String, first : Bytes) -> BlockFilte
   }
 }
 
-/// `about`: the open file's length and mtime; `read`: fills from its start. None from either: it could not be done.
 fn block_filter_head_of(about : () -> Option[(Int64, Int64)], read : (Bytes) -> Option[Int], first : Bytes) -> BlockFilterHeadRead {
   let (size, mtime_ms) = match about() {
     Some(a) => a
@@ -635,9 +871,10 @@ fn block_filter_head_of(about : () -> Option[(Int64, Int64)], read : (Bytes) -> 
   }
   let mut need = 0
   if n >= BLOCK_FILTER_FIXED && h.read_i64_le(0) == BLOCK_FILTER_MAGIC && h.read_i64_le(8) == BLOCK_FILTER_FORMAT {
-    let path_len = h.read_i64_le(80)
-    if path_len > 0L && path_len <= BLOCK_FILTER_LONGEST_PATH {
-      need = BLOCK_FILTER_FIXED + (path_len.to_int() + 7) / 8 * 8 + BLOCK_FILTER_CRC_BYTES
+    let path_len = h.read_i64_le(128)
+    let runtime_len = h.read_i64_le(136)
+    if path_len > 0L && path_len <= BLOCK_FILTER_LONGEST_PATH && runtime_len >= 0L && runtime_len <= BLOCK_FILTER_LONGEST_RUNTIME {
+      need = BLOCK_FILTER_FIXED + (path_len.to_int() + runtime_len.to_int() + 7) / 8 * 8 + BLOCK_FILTER_CRC_BYTES
     }
   }
   if need > n && n == h.length() {
@@ -657,16 +894,44 @@ fn block_filter_head_of(about : () -> Option[(Int64, Int64)], read : (Bytes) -> 
   let mtime = h.read_i64_le(40)
   let blocks = h.read_i64_le(64).to_int()
   let block_len = h.read_i64_le(72).to_int()
+  let chunks = h.read_i64_le(80).to_int()
+  let mask_width = h.read_i64_le(88).to_int()
+  let total_entries = h.read_i64_le(96)
+  let header_flags = h.read_i64_le(104)
+  let chunk_table_off = h.read_i64_le(112)
+  let chunk_table_len = h.read_i64_le(120)
+  let path_len = h.read_i64_le(128).to_int()
+  let runtime_len = h.read_i64_le(136).to_int()
   let len_ok = block_len == BLOCK_FILTER_BLOCK || (block_len == BLOCK_FILTER_LEAST_BYTES && blocks == 1)
   if !len_ok || blocks < 1 || blocks > BLOCK_FILTER_MOST_BYTES / BLOCK_FILTER_BLOCK || (blocks & (blocks - 1)) != 0 {
     return BlockFilterHeadRead::Wrong
   }
-  let bytes = need.to_int64() + blocks.to_int64() * (block_len + BLOCK_FILTER_CRC_BYTES).to_int64()
+  if chunks < 1 || chunks > BLOCK_FILTER_MAX_CHUNKS || mask_width != block_filter_mask_width(chunks) {
+    return BlockFilterHeadRead::Wrong
+  }
+  if total_entries < 0L || total_entries > BLOCK_FILTER_MAX_ENTRY_IDX || (header_flags & 7L) != header_flags {
+    return BlockFilterHeadRead::Wrong
+  }
+  if (header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L && (mtime & 1L) != 0L {
+    return BlockFilterHeadRead::Wrong
+  }
+  let expected_off = need.to_int64() + blocks.to_int64() * (block_len + BLOCK_FILTER_CRC_BYTES).to_int64()
+  let min_tbl = chunks.to_int64() * BLOCK_FILTER_CHUNK_REC_BYTES.to_int64() + BLOCK_FILTER_CRC_BYTES.to_int64()
+  if chunk_table_off != expected_off || chunk_table_len < min_tbl || chunk_table_len > BLOCK_FILTER_MAX_CHUNK_TABLE || (chunk_table_len & 7L) != 0L {
+    return BlockFilterHeadRead::Wrong
+  }
+  let bytes = chunk_table_off + chunk_table_len
   if size != bytes {
     return BlockFilterHeadRead::Wrong
   }
+  let rt = if runtime_len > 0 {
+    h.view(BLOCK_FILTER_FIXED + path_len, BLOCK_FILTER_FIXED + path_len + runtime_len).to_string()
+  } else {
+    ""
+  }
   BlockFilterHeadRead::Whole(BlockFilterHead::{
-    path: h.view(BLOCK_FILTER_FIXED, BLOCK_FILTER_FIXED + h.read_i64_le(80).to_int()).to_string(),
+    path: h.view(BLOCK_FILTER_FIXED, BLOCK_FILTER_FIXED + path_len).to_string(),
+    runtime: rt,
     stamp: HistFileStamp::{
       is_zst: (mtime & 1L) == 1L,
       size: h.read_i64_le(16),
@@ -682,5 +947,11 @@ fn block_filter_head_of(about : () -> Option[(Int64, Int64)], read : (Bytes) -> 
     salt,
     bytes,
     mtime_ms,
+    chunks,
+    mask_width,
+    total_entries,
+    header_flags,
+    chunk_table_off,
+    chunk_table_len,
   })
 }
