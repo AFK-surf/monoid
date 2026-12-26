@@ -5,6 +5,7 @@
 // and `client/core-ts/src/station/rows-made.ts` (`RowsMemo`).
 
 import "base_codec"
+import "person_match"
 import "core_bus"
 import "i18n"
 import "protocol"
@@ -226,46 +227,8 @@ fn cv_ascii_lower(s : String) -> String {
   sb.to_string()
 }
 
-fn cv_slack_tail(pid : String) -> String {
-  let mut last_colon = -1
-  for i in 0..<pid.length() {
-    if pid.code_unit_at(i) == 58 {
-      last_colon = i
-    }
-  }
-  if last_colon >= 0 {
-    pid.slice(last_colon + 1, pid.length())
-  } else {
-    pid
-  }
-}
-
 fn is_viewer_person(p : base_codec::Json, marks : ViewerMarks) -> Bool {
-  let pid = j_str(p, "id")
-  let email = j_str(p, "email")
-  let via = j_str(p, "via")
-  if marks.me.length() > 0 {
-    if cv_ascii_lower(pid) == cv_ascii_lower(marks.me) {
-      return true
-    }
-    if email.length() > 0 && cv_ascii_lower(email) == cv_ascii_lower(marks.me) {
-      return true
-    }
-  }
-  if (via == "slack" || (via == "feishu" && pid.starts_with("slack:"))) && pid.length() > 0 {
-    let tail = cv_slack_tail(pid)
-    for i in 0..<marks.selves.length() {
-      if marks.selves[i].length() > 0 && tail == marks.selves[i] {
-        return true
-      }
-    }
-  }
-  for i in 0..<marks.selves.length() {
-    if marks.selves[i].length() > 0 && (pid == marks.selves[i] || email == marks.selves[i]) {
-      return true
-    }
-  }
-  false
+  person_match::viewer_matches_person(marks.me, marks.selves, p)
 }
 
 fn marks_fingerprint(

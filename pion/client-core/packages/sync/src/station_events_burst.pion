@@ -1,6 +1,7 @@
 // `StationEvents` writes inside one `sql::Burst`: shared marks, chats, threads, summaries and read cursors.
 
 import "base_codec"
+import "person_match"
 import "session_state"
 import "sql"
 import "views"
@@ -101,31 +102,9 @@ fn se_ascii_lower(s : String) -> String {
   sb.to_string()
 }
 
-fn se_slack_tail(pid : String) -> String {
-  let mut last_colon = -1
-  for i in 0..<pid.length() {
-    if pid.code_unit_at(i) == 58 {
-      last_colon = i
-    }
-  }
-  if last_colon >= 0 {
-    pid.slice(last_colon + 1, pid.length())
-  } else {
-    pid
-  }
-}
-
-/// The account's email or one of the station's Slack identities (`rows-made.ts` `mineFor`).
+/// The account's email or one of the station's linked platform identities (shared with Station via `person_match`).
 pub fn viewer_matches_person(viewer_email : String, viewer_selves : Array[String], p : base_codec::Json) -> Bool {
-  match p {
-    base_codec::Json::Obj(_) => {
-      let id = j_str(p, "id")
-      let email = j_str(p, "email")
-      (viewer_email.length() > 0 && (se_ascii_lower(id) == se_ascii_lower(viewer_email) || se_ascii_lower(email) == se_ascii_lower(viewer_email))) ||
-      ((j_str(p, "via") == "slack" || (j_str(p, "via") == "feishu" && id.starts_with("slack:"))) && viewer_selves.contains(se_slack_tail(id)))
-    }
-    _ => false
-  }
+  person_match::viewer_matches_person(viewer_email, viewer_selves, p)
 }
 
 /// Upsert a `chat` row aligned 1:1 with `client/core-ts/src/db/chats.ts:125-149`:

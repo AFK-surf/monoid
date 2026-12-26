@@ -2447,6 +2447,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
     "pion/cli/packages/cli/src/main.pion",
     "pion/station/packages/reader_serve/src/foo.pion",
     "pion/rules/packages/usage_summary/src/usage.pion",
+    "pion/rules/packages/person_match/src/person_match.pion",
     "pion/base/packages/base_codec/src/codec.pion",
   ]) {
     checkPlan(p, {}, (flags) => assert.equal(flags.station_win_arm64_tests, "true", `merge_group station_win_arm64_tests true for ${p}`));

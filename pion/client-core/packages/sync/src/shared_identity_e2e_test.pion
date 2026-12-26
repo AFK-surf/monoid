@@ -11,18 +11,22 @@ fn sie_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn sie_project(payload_json : String, email : String) -> (Bool, Bool) {
+  sie_project_with_selves(payload_json, email, [])
+}
+
+fn sie_project_with_selves(payload_json : String, email : String, selves : Array[String]) -> (Bool, Bool) {
   let payload = match base_codec::json_parse(payload_json) {
     base_codec::JsonParseResult::Ok(v) => v
     _ => panic("bad fixture json: " + payload_json)
   }
   let named = shared_field(payload, "named")
   let said = shared_field(payload, "said")
-  let base_row = project_shared_chat_row(payload, named, false, false, "en", email, [])
+  let base_row = project_shared_chat_row(payload, named, false, false, "en", email, selves)
   let marked = project_shared_marks(
     base_row,
     said,
     email,
-    [],
+    selves,
     fn(_k : String, _v : String) -> Option[String] { None },
     false,
     false,
@@ -73,6 +77,9 @@ test "shared_identity_e2e: station-resolved mineOf and said.author yield exact m
   let (m6a, u6a) = sie_project(ambig, "alice@example.com")
   let (m6b, u6b) = sie_project(ambig, "bob@example.com")
   sie_must(!m6a && u6a && !m6b && u6b, "ambiguous multi-owner stays !mine and unread for both")
+  let (m6as, u6as) = sie_project_with_selves(ambig, "alice@example.com", ["ou_shared"])
+  let (m6bs, u6bs) = sie_project_with_selves(ambig, "bob@example.com", ["ou_shared"])
+  sie_must(m6as && u6as && m6bs && u6bs, "ambiguous multi-owner with non-empty selves matches mineOf (has via) yet stays unread (no via)")
 
   // 7. Reused / handed-off email (#16360): station omits ambiguous email and keeps raw author.
   let reused = #|{"id":"s7","session":"s7","thread":7,"title":"","agents":[{"key":"s7"}],"last":null,"unread":false,"mine":false,"createdAt":100,"lastActiveAt":100,"connect":"fs1","origin":null,"creator":{"id":"slack:fs1:ou_reuse","name":"ou_reuse","email":null,"via":"feishu"},"people":[],"mineOf":[{"id":"slack:fs1:ou_reuse","name":"ou_reuse","email":null,"via":"feishu"}],"named":{"thread":{"surface":"feishu:tn1"}},"said":{"n":5,"other":0,"authorKind":"person","author":"ou_reuse"}}
