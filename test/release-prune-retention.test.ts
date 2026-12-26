@@ -142,10 +142,10 @@ test("skewed dual desktop feeds keep every version named by either feed in both 
     }),
   };
   const doomedJsonBehind = new Set(doomedOf([...macKeys, ...macDeltas], jsonBehindFeeds, null, NOW));
-  for (const keep of [mac(4), mac(5), mac(8), mac(9), `${mac(5)}.from-4.delta`]) {
+  for (const keep of [mac(4), mac(5), mac(8), mac(9), ...macDeltas]) {
     assert.ok(!doomedJsonBehind.has(keep), `expected ${keep} to stay when json lags yml`);
   }
-  for (const drop of [mac(6), mac(7), `${mac(8)}.from-7.delta`, `${mac(8)}.from-6.delta`]) {
+  for (const drop of [mac(6), mac(7)]) {
     assert.ok(doomedJsonBehind.has(drop), `expected ${drop} to be pruned when json lags yml`);
   }
   assert.deepEqual(aheadOf(macKeys, jsonBehindFeeds), [mac(9)]);
@@ -170,3 +170,22 @@ test("skewed dual desktop feeds keep every version named by either feed in both 
     assert.ok(doomedBetaSkew.has(drop), `expected unpinned ${drop} past 30-build window to be pruned`);
   }
 });
+
+for (const [platform, yml, json, suffix] of [
+  ["Mac", "desktop/stillfail-mac.yml", "mac/latest.json", "arm64-mac.zip"],
+  ["Windows", "desktop/stillfail.yml", "win/latest.json", "x64-win.exe"],
+] as const) {
+  test(`${platform} keeps new deltas until the JSON feed catches up with YML`, () => {
+    const file = (n: number) => `desktop/stillfail-0.1.${n}-${suffix}`;
+    const offered = `${file(8)}.from-7.delta`;
+    const unused = `${file(8)}.from-6.delta`;
+    const keys = [offered, unused];
+    const feeds = {
+      [yml]: `path: ${file(8).slice("desktop/".length)}\n`,
+      [json]: JSON.stringify({ versionCode: 7, file: file(7), deltas: [] }),
+    };
+    assert.deepEqual(doomedOf(keys, feeds, null, NOW), []);
+    feeds[json] = JSON.stringify({ versionCode: 8, file: file(8), deltas: [{ from: 7, file: offered }] });
+    assert.deepEqual(doomedOf(keys, feeds, null, NOW), [unused]);
+  });
+}
