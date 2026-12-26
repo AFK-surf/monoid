@@ -157,11 +157,11 @@ pub fn new_tab_offered(sr : TopicState) -> Bool {
 
 ///|
 /// Whether 新建终端 stands in its place, quiet, in what opens now, by `terms`, a station's terminals as they are said now:
-/// it has not answered in this run and the person's role, where the core tells it, would let them. A press on it goes
-/// once the station lets it, in this run or by what it said last (cap_said), never by the role alone, which the core
-/// tells of one that refused them too.
+/// it has not answered in this run (nor could not be asked) and the person's role, where the core tells it, would let
+/// them. A press on it goes once the station lets it, in this run or by what it said last (cap_said), never by the role
+/// alone, which the core tells of one that refused them too.
 pub fn new_terminal_waits(terms : TopicState) -> Bool {
-  terms.value is None || (settings::flag(terms.value, "open") && !cap_settled(terms))
+  !cap_settled(terms) && (terms.value is None || settings::flag(terms.value, "open"))
 }
 
 ///|

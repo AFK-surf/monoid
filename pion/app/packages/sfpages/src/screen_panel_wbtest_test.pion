@@ -1938,6 +1938,20 @@ fn switch_saying(terms : signals::Signal[codec::Json], screens : signals::Signal
 }
 
 ///|
+/// `said`, what a station says of its `name` (`screens`, `terminals`), with those of its list alone that `keep` keeps.
+fn switch_only(said : codec::Json, name : String, keep : (codec::Json) -> Bool) -> codec::Json {
+  guard said is codec::Json::Object(m) else { panic("what its station says of its " + name) }
+  m.set(name, codec::Json::Array(collections::arr_filter(settings::items(Some(said), name), keep)))
+  said
+}
+
+///|
+/// Whether a station's screen `sc` is a tab of its browser.
+fn switch_tab(sc : codec::Json) -> Bool {
+  settings::text(Some(sc), "kind") == "browser"
+}
+
+///|
 /// 切换远程会话 pressed in `r`, `ms` later: which of a display, a terminal, a new terminal and a new tab its menu offers, or
 /// that there is none.
 fn switch_offers(r : ScreenRig, ms : Double) -> String {
@@ -1983,7 +1997,7 @@ test "切换远程会话 where the station lets the person in to none of its ter
 }
 
 ///|
-test "切换远程会话 of a station that has said nothing yet: its menu waits for the answers and opens with them; none in 5 s, or let in to nothing, or too old: said so with what to do, no menu" {
+test "切换远程会话 of a station that has said nothing yet: its menu waits for the answers and opens with them; none in 5 s, or let in to nothing, or too old, or with only what is shown: said so, no menu then nor later" {
   let terms = signals::signal(switch_nothing("terminals", false))
   let screens = signals::signal(switch_nothing("screens", false))
   let r = switch_saying(terms, screens)
@@ -2000,11 +2014,20 @@ test "切换远程会话 of a station that has said nothing yet: its menu waits 
     (switch_nothing("terminals", false), switch_nothing("screens", false), 5000.0, "正在连接 st-1，稍等片刻再点"),
     (switch_nothing("terminals", true), switch_nothing("screens", true), 0.0, "你没有 st-1 的远程权限，请联系工作区管理员"),
     (switch_nothing("terminals", true), old, 0.0, "此 station 需要更新才能远程查看屏幕"),
+    // (the tab shown is all there is: ticked in a menu of its own it would be nothing to choose)
+    (switch_nothing("terminals", false), switch_only(switch_screens(false, true), "screens", switch_tab), 5000.0, "正在连接 st-1，稍等片刻再点"),
+    (switch_nothing("terminals", true), switch_only(switch_screens(false, true), "screens", switch_tab), 0.0, "没有其他远程会话"),
+    (switch_only(switch_terminals(false), "terminals", fn(_) { false }), switch_only(switch_screens(true, false), "screens", switch_tab), 0.0, "没有其他远程会话"),
   ] {
-    let (terms, screens, ms, words) = x
-    let r = switch_saying(signals::signal(terms), signals::signal(screens))
+    let (terms_first, screens, ms, words) = x
+    let terms = signals::signal(terms_first)
+    let r = switch_saying(terms, signals::signal(screens))
     let now = switch_offers(r, ms + ui::move_most_ms)
     if now != "none" || sfbase::toast_words() != words { panic(words + ": " + now + ", said: " + sfbase::toast_words()) }
+    terms.set(switch_terminals(true))
+    r.t.run_for(ui::move_most_ms)
+    let now = switch_shown(r)
+    if now != "none" { panic(words + ", its terminals told after: " + now) }
     screen_done(r.t)
   }
 }
@@ -2038,18 +2061,13 @@ test "切换远程会话 of a station that has said one of its lists and not the
 
 ///|
 test "切换远程会话 waiting for somewhere to go: the first of its station's lists with somewhere opens its menu, the other in it too where it is told a moment after; one refused, empty or with only what is shown is waited past" {
-  let with_list = fn(v : codec::Json, name : String, keep : (codec::Json) -> Bool) {
-    guard v is codec::Json::Object(m) else { panic("what its station says of its " + name) }
-    m.set(name, codec::Json::Array(collections::arr_filter(settings::items(Some(v), name), keep)))
-    v
-  }
   for x in [
     ("its screens", switch_nothing("terminals", false), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建"),
     ("its terminals", switch_nothing("terminals", false), switch_nothing("screens", false), Some(switch_terminals(true)), Option::None, "station, 新建终端"),
     ("one a moment after the other", switch_nothing("terminals", false), switch_nothing("screens", false), Some(switch_terminals(true)), Some(switch_screens(true, true)), "Willow 的屏幕, station, 浏览器, 新建"),
     ("its terminals refused", switch_nothing("terminals", true), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建浏览器"),
-    ("no terminal, none to be made", with_list(switch_terminals(false), "terminals", fn(_) { false }), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建浏览器"),
-    ("the tab shown alone", switch_nothing("terminals", false), with_list(switch_screens(false, true), "screens", fn(sc) { settings::text(Some(sc), "kind") == "browser" }), Some(switch_terminals(true)), Option::None, "station, 浏览器, 新建终端"),
+    ("no terminal, none to be made", switch_only(switch_terminals(false), "terminals", fn(_) { false }), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建浏览器"),
+    ("the tab shown alone", switch_nothing("terminals", false), switch_only(switch_screens(false, true), "screens", switch_tab), Some(switch_terminals(true)), Option::None, "station, 浏览器, 新建终端"),
   ] {
     let (what, terms_first, screens_first, terms_then, screens_then, offers) = x
     let terms = signals::signal(terms_first)
@@ -2370,12 +2388,17 @@ test "what a menu's item, a row of 控制中心 or a phone's button copies off a
 test "terminal 控制中心's 字号 is a row as 适应 80 列 under it is, on a computer and a phone: its words begin where that one's do, its ＋ ends where that one's switch ends; what it is now stands between − and ＋, a press moves neither, so the next steps again, and what it is now goes back to 100%; with 80 columns fitted it is never larger than chosen, a step is from what that made it, and lets go of it" {
   sf::set_words(sfbase::fill)
   let fit = tr("web-pages.terminal.fit80")
-  for phone in [false, true] {
-    let on = if phone { "a phone: " } else { "a computer: " }
+  for x in [(false, 1.0), (true, 1.0), (true, 3.0)] {
+    let (phone, words_scale) = x
+    let on = (if phone { "a phone" } else { "a computer" }) + ", words at \{words_scale}: "
     let t = terminal_saying(signals::signal(switch_terminals(true)), switch_screens(true, true), [], shown="ready", phone=phone)
+    t.set_font_scale(words_scale)
+    // (as tall as all of it takes in words this large)
+    if phone { t.resize(390.0, 844.0 * words_scale) }
     terminal_center_up(t)
+    // (its first line's, where words this large take more than one)
     let begins = fn(words : String) {
-      match collections::arr_find_first(t.text_runs(), fn(r) { r.text == words }) {
+      match collections::arr_find_first(t.text_runs(), fn(r) { r.text != "" && words.starts_with(r.text.trim()) }) {
         Some(r) => r.x0
         None => panic(on + words + " is not there")
       }
@@ -2413,7 +2436,8 @@ test "terminal 控制中心's 字号 is a row as 适应 80 列 under it is, on a
     t.get(.Button, label=if phone { "68%" } else { "200%" }) |> ignore
     if phone { step("+", 1, "78%") } else { step("−", 1, "190%") }
     t.get(.Switch, label=fit, checked=.Off) |> ignore
-    if t.audit() != [] || t.corner_faults() != [] { panic(on + t.audit().join("; ") + t.corner_faults().join("; ")) }
+    // (in words of the usual size: larger ones, a phone's keys under the panel take more room than they have)
+    if words_scale == 1.0 && (t.audit() != [] || t.corner_faults() != []) { panic(on + t.audit().join("; ") + t.corner_faults().join("; ")) }
     t.press("Escape")
     t.run_for(motion::presence_out_ms + sf::later_ms)
     screen_done(t)

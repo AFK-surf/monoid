@@ -1064,7 +1064,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         // so a press moves none of them from under the hand)
         sf::panel_control_row_node(g, fn() { sf::t("web-pages.remote.fontSize") }, fn(steps) {
           sf::button_node(steps, fn() { "−" }, fn() { step_zoom(-10) }, disabled=fn() { font_pct() <= zoom_least }, compact=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-          sf::button_node(steps, fn() { font_pct().to_string() + "%" }, fn() { set_zoom(100) }, disabled=fn() { font_pct() == 100 }, min_width=76.0, compact=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::button_node(steps, fn() { font_pct().to_string() + "%" }, fn() { set_zoom(100) }, disabled=fn() { font_pct() == 100 }, in_turn=fn() { [zoom_most.to_string() + "%"] }, compact=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::button_node(steps, fn() { "+" }, fn() { step_zoom(10) }, disabled=fn() { font_pct() >= zoom_most }, compact=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         sf::panel_switch_row_node(g, fn() { sf::t("web-pages.terminal.fit80") }, fn() { fit80.get() }, fn(on) {
