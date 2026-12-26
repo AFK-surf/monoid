@@ -155,6 +155,7 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
   sfbase::Shell::{
     home: home,
     close_overlays: close_overlays,
+    search_put_by: fn(lists) { sfdesk::switcher_put_by(lists=lists) },
     own: fn(action) {
       // (what a dialog or a sheet asks is answered first: this window, come to the front, shows it)
       guard !sf::presenting_modal() else { return }
@@ -306,7 +307,8 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
 /// put in place with it shown; on a phone its page on the stack over what it was opened from, kept going as it is gone
 /// back from (its strip bringing it back). One a chat in view opens beside it in its side panel as before (its card,
 /// its 屏幕 button, 在此对话目录打开终端: station_page_beside), the chat never covered, unless it is a tab of 远程's
-/// already or a sign-in's. Whether it went there.
+/// already or a sign-in's. Asked in another window (a chat's own), this one comes to the front to show it, what it asks
+/// of another workspace answered before (sfbase's shell_asks_first). Whether it went there.
 fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Bool {
   guard sfbase::remote_space_kind(p) else { return false }
   // (never one 远程 holds already (its foot line, ⌘K, its row: its tab shown again), nor, filling the screen, one shown
@@ -314,7 +316,10 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
   // one such beside the chat as main has it, its tab closing as it goes)
   if wide && !signals::untracked(fn() { sfbase::remote_space_has(p) }) && !(p is sfbase::Page::Screen(at) && at.until_gone && ui::full_screen()) {
     match sfbase::app.nav.top() {
-      .Chat(r) => if sfdesk::station_page_beside(src, r, p) { return true }
+      .Chat(r) if asked_of_chat(r) => if sfdesk::station_page_beside(src, r, p) {
+        sfbase::first_window_front()
+        return true
+      }
       _ => ()
     }
   }
@@ -323,7 +328,7 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
   let target_ws = sfbase::remote_space_open_ws(w.id, p)
   if wide && target_ws != w.id {
     guard sfbase::workspace_is_member(src, target_ws) else { return false }
-    if sfbase::in_workspace_window(target_ws, fn() { sfbase::open_page(p) }) {
+    if sfbase::in_workspace_window(target_ws, fn() { sfbase::open_page(p) }) || sfbase::shell_asks_first(sfbase::current_shell(), ws=target_ws) {
       return true
     }
     guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
@@ -331,6 +336,7 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
   let key = sfbase::remote_space_open(target_ws, p)
   guard key != "" else { return false }
   if wide {
+    sfbase::first_window_front()
     sfbase::go_place("remote", kept=true) |> ignore
   } else {
     match signals::untracked(fn() { sfbase::remote_space_tab(target_ws, key) }) {
@@ -339,6 +345,16 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
     }
   }
   true
+}
+
+///|
+/// Whether what is opened now is asked of chat `r`, on top here: in this window, or in that chat's own, never another.
+fn asked_of_chat(r : sfbase::ChatRef) -> Bool {
+  let wid = ui::current_window_id()
+  match signals::untracked(fn() { sfbase::window_here_page(wid) }) {
+    Some(.Chat(asks)) => asks.station == r.station && asks.session == r.session
+    _ => wid == sfbase::current_shell()
+  }
 }
 
 ///|

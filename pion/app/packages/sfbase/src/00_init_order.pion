@@ -2557,7 +2557,7 @@ pub let shell : signals::Ref[Shell] = signals::ref_new(bare_shell())
 let own_asked : signals::Ref[String] = signals::ref_new("")
 
 // origin: shell.mbt:295:1:47:47
-let beside_room_now : signals::Signal[Bool] = signals::signal(false)
+let beside_room_now : ShellSignal[Bool] = ShellSignal::new(signals::signal(false))
 
 // origin: skills.mbt:39:1:46:65
 let skill_fields : collections::OrderedMap[String, SkillField] = collections::ordered_map_new()
@@ -5807,6 +5807,7 @@ let init_window_shell : Unit = {
   })
   shell_kept_ref(window_ws_pin, fn() { "" })
   shell_kept_ref(shell, bare_shell)
+  shell_kept_signal(beside_room_now, fn() { signals::signal(false) })
   shell_kept_ref(own_asked, fn() { "" })
   shell_kept_ref(window_tall, fn() { window_tall.v })
   // (what the settings put up draw with, and how the frame lays them out: the shell's own width's)

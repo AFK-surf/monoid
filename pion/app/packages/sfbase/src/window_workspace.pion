@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "hostapi"
 import "settings"
+import "sf"
 import "signals"
 import "ui"
 
@@ -63,8 +64,9 @@ pub fn workspace_window_opens(ws : String) -> Bool {
 ///|
 /// Workspace `ws` to a window of its own (在新窗口打开): one showing it already brought to the front. The window this
 /// was asked in, showing it, hands it what it shows of it (its stack over Home: the chat read there read on in the new
-/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on). `restore_screen` asks the host
-/// to reopen it on its saved display (startup restore only). Whether a window shows it.
+/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on), what it asks answered before
+/// (shell_asks_first). `restore_screen` asks the host to reopen it on its saved display (startup restore only). Whether a
+/// window shows it.
 pub fn workspace_window_open(ws : String, restore_screen? : Bool) -> Bool {
   guard workspace_window_opens(ws) else { return false }
   match signals::untracked(fn() { workspace_window_of(ws) }) {
@@ -80,6 +82,8 @@ pub fn workspace_window_open(ws : String, restore_screen? : Bool) -> Bool {
   if shell_workspace_now() == ws {
     handed.v = app.nav.pages()
   } else if shell_in.v != 0 && main_workspace.untracked() == ws {
+    // (the first goes on with another)
+    if shell_asks_first(0) { return false }
     in_shell(0, fn() { handed.v = app.nav.pages() })
   }
   let wid = open_workspace_window(ws, restore_screen?=restore_screen)
@@ -224,10 +228,10 @@ pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
 ///|
 /// Workspace `ws` taken back from its window of its own to the first window (移回主窗口 there, 移回此处 here): that window
 /// closed once the press that asked it is done, the first window to the front showing `ws` with what that window showed
-/// of it (its stack over Home), read on there as it was (its topics the run's: nothing asked again). Whether a window
-/// of its own showed it.
+/// of it (its stack over Home), read on there as it was (its topics the run's: nothing asked again); what the first
+/// window asks of another answered before (shell_asks_first). Whether it was.
 pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
-  guard signals::untracked(fn() { workspace_window_of(ws) }) is Some(wid) else { return false }
+  guard signals::untracked(fn() { workspace_window_of(ws) }) is Some(wid) && !shell_asks_first(0, ws=ws) else { return false }
   // (what that window shows of it over its Home, handed back: the first window shows it as that one did)
   let handed : signals::Ref[Array[Page]] = signals::ref_new([])
   if shells_open.contains(wid) {
@@ -269,11 +273,28 @@ fn shell_window_front(sid : Int) -> Unit {
 }
 
 ///|
-/// Shell `sid`'s window to the front for what another window opens in it: what is over its pages put down first (Shell's
-/// `close_overlays`), never opened under its search unseen. One still opening has nothing over them.
+/// Shell `sid`'s window to the front for what another window opens in it: its search put by first, never opened under it
+/// unseen. A dialog there stays, with what is being written in it: answered, what was opened is under it
+/// (shell_asks_first where it would be of another workspace). (A window still opening has neither.)
 fn shell_window_opens(sid : Int) -> Unit {
   shell_window_front(sid)
-  if shell_live(sid) { ui::as_window(sid, fn() { (shell.v.close_overlays)() }) }
+  if shell_live(sid) { ui::as_window(sid, fn() { (shell.v.search_put_by)(false) }) }
+}
+
+///|
+/// Whether shell `sid`'s window asks something (a dialog, a sheet) as another window is about to have it go on from its
+/// workspace, to `ws` where it is said: what is asked is of the one in view, and what is being written there would go, or
+/// be done in the next. Only that window to the front then, nothing else done: answered, the same is asked again.
+pub fn shell_asks_first(sid : Int, ws? : String) -> Bool {
+  let asks = signals::ref_new(false)
+  if ui::current_window_id() != sid && shell_live(sid) && ws != Some("") {
+    ui::as_window(sid, fn() {
+      let now = shell_workspace_now()
+      asks.v = now != "" && ws != Some(now) && signals::untracked(sf::presenting_modal)
+    })
+  }
+  if asks.v { shell_window_front(sid) }
+  asks.v
 }
 
 ///|

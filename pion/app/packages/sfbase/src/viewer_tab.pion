@@ -1700,5 +1700,5 @@ pub fn viewer_window_back(f : TabFull) -> Unit {
   tab_windows_viewing.remove(window_here_tab_key(wid, f))
   window_gives_back(wid)
   viewer_from_tab(f, front) |> ignore
-  hostapi::window_front_id(front) |> ignore
+  shell_window_opens(front)
 }

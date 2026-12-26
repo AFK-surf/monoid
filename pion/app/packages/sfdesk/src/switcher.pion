@@ -61,10 +61,10 @@ fn switcher_close() -> Unit {
 
 ///|
 /// The window's search put by, ⌘K's panel or the one over a page laid out Small: what opens now is to be seen, not
-/// under it (a link's page, a notice's, the app's own actions').
-pub fn switcher_put_by() -> Unit {
+/// under it (a link's page, a notice's, the app's own actions'). `lists`: the lists' own too, which a page opens over.
+pub fn switcher_put_by(lists? : Bool) -> Unit {
   switcher_close()
-  sfpages::search_over_close()
+  if lists.unwrap_or(false) { sfpages::search_close_immediate() } else { sfpages::search_over_close() }
 }
 
 ///|
@@ -379,7 +379,8 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
   if sfbase::update.source is Some(_) && !((match sfbase::update_now() { .Coming(_, _) | .Installing(_) => true, _ => false })) {
     offer(action_offered("update.check", "refresh", fn() { sfbase::update_from_menu(src) }))
   }
-  offer(action_offered("chat.new", "compose", fn() { new_chat() }))
+  // (as its key does it: a task's on the board)
+  offer(action_offered("chat.new", "compose", fn() { own_action(src, "chat.new", wide_frame, fn() { }) }))
   // (the wide frame's alone; not in the settings, whose list never folds: side_stays)
   if wide_frame && !side_stays() {
     offer(action_offered("sidebar.toggle", "sidebar", fn() { sidebar_toggle() }))
