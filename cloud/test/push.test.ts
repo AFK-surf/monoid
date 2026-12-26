@@ -2046,3 +2046,142 @@ test("a late APNs send receipt does not overwrite app on a newer sandbox re-regi
     await h.close();
   }
 });
+
+test("shared FCM token across multiple accounts prefers unsuppressed entries and newest ID settings for managers and shared-email targets", async () => {
+  const fcmBodies: Array<{ token: string; body: string }> = [];
+  const { h, heard, on, directory } = await bothProducts({
+    beforePush: (request) => {
+      if (request.url.includes("fcm.googleapis.com") && request.body) {
+        const raw = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body);
+        const msg = JSON.parse(raw).message;
+        if (msg?.token && msg?.data?.body !== undefined) fcmBodies.push({ token: msg.token, body: msg.data.body });
+      }
+    },
+  });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const alice = h.as(aliceTokens);
+    assert.equal((await alice("PATCH", `/v1/workspaces/${id}/members/${bobTokens.subject}`, { role: "admin" })).status, 200);
+
+    // 1. Admin-target list: Alice registers earlier (preview on, unmuted); Bob registers later on the same FCM token
+    //    (preview off, workspace muted). Alice's eligible registration still receives the notice (per #16932).
+    await on("mo", aliceTokens, { kind: "fcm", token: "shared-mgr-fcm", lang: "en", kinds: {}, preview: true, muted: [] });
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 5 }) });
+    await on("mo", bobTokens, { kind: "fcm", token: "shared-mgr-fcm", lang: "en", kinds: {}, preview: false, muted: [id] });
+
+    await notify(h, station, [{ ...notice([], { text: "SECRET-MGR-TEXT" }), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.deepEqual(heard(), ["shared-mgr-fcm"], "eligible manager registration on shared token still receives delivery");
+
+    // Unmute Bob while keeping preview=false: both are eligible, so Bob's newer preview=false wins over Alice's older preview=true.
+    await on("mo", bobTokens, { kind: "fcm", token: "shared-mgr-fcm", lang: "en", kinds: {}, preview: false, muted: [] });
+    fcmBodies.length = 0;
+    await notify(h, station, [{ ...notice([], { text: "SECRET-MGR-TEXT" }), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    assert.deepEqual(heard(), ["shared-mgr-fcm"]);
+    assert.equal(fcmBodies.some((b) => b.token === "shared-mgr-fcm" && b.body.includes("SECRET-MGR-TEXT")), false, "newer manager preview=false must not leak preview text");
+
+    // 2. Shared-email-target list: Alice registers earlier (preview on, unmuted); second account on alice@example.test
+    //    registers later on the same FCM token (preview off, workspace muted). Eligible Alice still receives the notice.
+    await on("mo", aliceTokens, { kind: "fcm", token: "shared-email-fcm", lang: "en", kinds: {}, preview: true, muted: [] });
+    const newerId = encodeTime((h.now() + 60) * 1000, 10) + "0000000000000000";
+    await directory.sqlBatch([
+      ["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('alice_newer', 'Alice@Example.test', 'alice@example.test', 'Alice Newer', ?)", h.now()],
+      ["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'alice_newer', 'member', ?)", id, h.now()],
+      [
+        "INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, product) VALUES (?, 'alice_newer', 's_newer', 'fcm', 'shared-email-fcm', ?, 'en', ?, 'monoid')",
+        newerId, h.now() + 60, JSON.stringify({ kinds: {}, preview: false, muted: [id] }),
+      ],
+    ]);
+
+    await notify(h, station, [notice(ALICE, { text: "SECRET-EMAIL-TEXT" })]);
+    assert.equal(heard().includes("shared-email-fcm"), true, "eligible shared-email registration on shared token still receives delivery");
+
+    // Unmute alice_newer while keeping preview=false: both are eligible, so newer preview=false wins without leaking preview text.
+    await directory.sqlBatch([
+      ["UPDATE push SET shows = ? WHERE id = ?", JSON.stringify({ kinds: {}, preview: false, muted: [] }), newerId],
+    ]);
+    fcmBodies.length = 0;
+    await notify(h, station, [notice(ALICE, { text: "SECRET-EMAIL-TEXT" })]);
+    assert.equal(heard().includes("shared-email-fcm"), true);
+    assert.equal(fcmBodies.some((b) => b.token === "shared-email-fcm" && b.body.includes("SECRET-EMAIL-TEXT")), false, "newer shared-email preview=false must not leak preview text");
+
+    // 3. Unsuppressed still.fail registration on a shared token still beats a newer superseded registration.
+    await on("sf", bobTokens, { kind: "fcm", token: "shared-sf-coexist", lang: "en", kinds: {}, preview: true });
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 5 }) });
+    await on("sf", aliceTokens, { kind: "fcm", token: "shared-sf-coexist", lang: "en", kinds: {}, preview: true });
+    // Remove Bob's monoid registration so Bob is unsuppressed on still.fail while Alice is superseded by her monoid registration.
+    assert.equal((await register(h, bobTokens, "DELETE", { token: "shared-mgr-fcm" })).status, 204);
+    await notify(h, station, [notice([...ALICE, ...BOB])]);
+    assert.equal(heard().includes("shared-sf-coexist"), true, "unsuppressed account on shared still.fail token must still receive notice");
+  } finally {
+    await h.close();
+  }
+});
+
+test("unmuted monoid still receives normal notices when superseded still.fail + filler rows exceed the 32-row email or 200-row manager cap", async () => {
+  const { h, heard, cleared, on, directory } = await bothProducts();
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const ua = await browser();
+
+    // Register Alice's UNMUTED Monoid FCM oldest, 31 newer filler rows on alice@example.test, then Alice's still.fail FCM newest.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-alice", kinds: {}, preview: true, muted: [] });
+    const baseMs = h.now() * 1000;
+    const filler: [string, ...unknown[]][] = [
+      ["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('alice_dup', 'Alice@Example.test', 'alice@example.test', 'Alice Dup', ?)", h.now()],
+      ["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'alice_dup', 'member', ?)", id, h.now()],
+    ];
+    for (let i = 0; i < 31; i++) {
+      const pushId = encodeTime(baseMs + 10_000 + i * 10, 10) + "0000000000000000";
+      filler.push([
+        "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, 'alice_dup', ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+        pushId, `dup_${i}`, `https://push.example/unmuted-dup/${i}`, ua.p256dh, ua.auth, h.now(),
+      ]);
+    }
+    await directory.sqlBatch(filler);
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 60 }) });
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice" });
+
+    // Confirm raw top-32 excludes mo-alice and includes sf-alice.
+    const top32 = await directory.sqlRows(
+      "SELECT p.token FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE u.email_lower = 'alice@example.test' ORDER BY p.id DESC LIMIT 32",
+      id,
+    );
+    assert.equal(top32.some((r: any) => r.token === "sf-alice"), true);
+    assert.equal(top32.some((r: any) => r.token === "mo-alice"), false);
+
+    // Normal notice must filter superseded sf-alice before the 32-row cap so unmuted mo-alice IS delivered!
+    await notify(h, station, [notice(ALICE)]);
+    const emailDelivered = heard();
+    assert.equal(emailDelivered.includes("mo-alice"), true, "unmuted monoid must receive normal notice past raw 32-row email cap");
+    assert.equal(emailDelivered.includes("sf-alice"), false, "superseded still.fail must not receive normal notice");
+
+    // Approvals and dismissals still use the original candidate set and reach sf-alice.
+    await notify(h, station, [notice(ALICE, { kind: "approve" })]);
+    assert.equal(heard().includes("sf-alice"), true, "approve must still reach sf-alice");
+    await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
+    assert.deepEqual([heard(), cleared()], [[], ["sf-alice"]], "dismiss must still reach sf-alice");
+
+    // Same for the 200-row managers cap: 199 newer manager rows + sf-alice push mo-alice past raw top 200.
+    const mgrFiller: [string, ...unknown[]][] = [];
+    for (let m = 0; m < 7; m++) {
+      const sub = `mgr_unmuted_${m}`;
+      mgrFiller.push(["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, ?)", sub, `${sub}@example.test`, `${sub}@example.test`, sub, h.now()]);
+      mgrFiller.push(["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'admin', ?)", id, sub, h.now()]);
+      const count = m < 6 ? 30 : 19; // 6*30 + 19 = 199 newer manager rows
+      for (let d = 0; d < count; d++) {
+        const pushId = encodeTime(baseMs + 20_000 + (m * 30 + d) * 10, 10) + "0000000000000000";
+        mgrFiller.push([
+          "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, 'en', 'monoid')",
+          pushId, sub, `umsid_${m}_${d}`, `https://push.example/unmuted-mgr/${m}/${d}`, ua.p256dh, ua.auth, h.now(),
+        ]);
+      }
+    }
+    await directory.sqlBatch(mgrFiller);
+    await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }]);
+    const mgrDelivered = heard();
+    assert.equal(mgrDelivered.includes("mo-alice"), true, "unmuted monoid must receive manager notice past raw 200-row manager cap");
+    assert.equal(mgrDelivered.includes("sf-alice"), false, "superseded still.fail must not receive manager notice");
+  } finally {
+    await h.close();
+  }
+});

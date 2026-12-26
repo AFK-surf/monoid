@@ -274,7 +274,11 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   for (const n of notices) {
     // (as `quieted` is asked below: never of a managers' notice nor of one opening the accounts, a bill's)
     if (n.audience === "managers" || n.kind === "billed") continue;
-    for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) if (device.sub && device.shows?.suppressWhenActive !== false) asking.add(device.sub);
+    for (const email of n.to) {
+      const key = email.toLowerCase();
+      const list = n.kind !== "approve" ? (targets.normalDevices?.[key] ?? targets.devices[key]) : targets.devices[key];
+      for (const device of list ?? []) if (device.sub && device.shows?.suppressWhenActive !== false) asking.add(device.sub);
+    }
   }
   // A desktop in front can silence an alert. It must not freeze the user's Live Activity.
   const activities = updateActivities(env, station, targets.workspace, notices, dismiss, now).catch(() => {
@@ -283,7 +287,15 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   const presenceStarted = clock.now();
   const { map: presence, timedOut: presenceTimedOut } = asking.size ? await presenceOf(env, asking) : { map: new Map<string, ActivePresence[]>(), timedOut: false };
   const presenceMs = asking.size ? Math.max(0, clock.now() - presenceStarted) : 0;
-  const superseded = supersededBy([...Object.values(targets.devices).flat(), ...(targets.managers ?? [])], targets.moved);
+  const superseded = supersededBy(
+    [
+      ...Object.values(targets.devices).flat(),
+      ...Object.values(targets.normalDevices ?? {}).flat(),
+      ...(targets.managers ?? []),
+      ...(targets.normalManagers ?? []),
+    ],
+    targets.moved,
+  );
   let skippedSuperseded = 0;
   let skippedMuted = 0;
   let skippedResting = 0;
@@ -341,14 +353,31 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
       const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
       const skip = skipOf(device);
       const prev = devices.get(key);
-      if (!prev || (prev.skip !== null && (skip === null || (prev.skip === "superseded" && skip !== "superseded")))) {
+      // Prefer eligible registrations over suppressed ones (and non-superseded over superseded); break ties by newest ID.
+      if (
+        !prev ||
+        (prev.skip !== null && (skip === null || (prev.skip === "superseded" && skip !== "superseded"))) ||
+        (prev.skip === skip && device.id > prev.device.id)
+      ) {
         devices.set(key, { device, skip });
       }
     };
     if (n.audience === "managers") {
-      for (const device of targets.managers ?? []) addDevice(device);
+      const list = n.kind !== "approve" ? (targets.normalManagers ?? targets.managers ?? []) : (targets.managers ?? []);
+      for (const device of list) addDevice(device);
+      if (n.kind !== "approve" && targets.normalManagers) {
+        for (const device of targets.managers ?? []) if (superseded(device)) addDevice(device);
+      }
     } else {
-      for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) addDevice(device);
+      for (const email of n.to) {
+        const key = email.toLowerCase();
+        const all = targets.devices[key] ?? [];
+        const filtered = n.kind !== "approve" ? targets.normalDevices?.[key] : undefined;
+        for (const device of filtered ?? all) addDevice(device);
+        if (filtered) {
+          for (const device of all) if (superseded(device)) addDevice(device);
+        }
+      }
     }
     for (const { device, skip } of devices.values()) {
       if (skip === "superseded") skippedSuperseded++;

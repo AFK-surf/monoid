@@ -35,6 +35,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_endpoint ON push (sub, endpoint);
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_token ON push (sub, token);
       CREATE INDEX IF NOT EXISTS push_by_user ON push (sub, sid);
+      CREATE TABLE IF NOT EXISTS push_id_seq (id INTEGER PRIMARY KEY CHECK (id = 1), last_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS activity_push (sub TEXT NOT NULL, sid TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL, token TEXT UNIQUE, snapshot TEXT NOT NULL, PRIMARY KEY (sub, sid));
       CREATE INDEX IF NOT EXISTS activity_push_workspace ON activity_push (workspace, expires);
       CREATE INDEX IF NOT EXISTS activity_push_expiry ON activity_push (expires);

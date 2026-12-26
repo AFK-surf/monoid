@@ -14,6 +14,15 @@ import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji
 /** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
 const ULID_UPPER = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
+/** SQL predicates matching `pushProduct.ts` `appProduct()` so coexistence filtering runs before target caps. */
+const sqlIsMonoid = (a: string) =>
+  `((${a}.kind = 'fcm' AND (COALESCE(${a}.app, '') = 'monoid-build' OR (COALESCE(${a}.app, '') != 'stillfail' AND COALESCE(${a}.product, '') = 'monoid'))) OR (${a}.kind = 'apns' AND (COALESCE(${a}.app, '') GLOB 'build.monoid.*' OR (COALESCE(${a}.app, '') NOT GLOB 'fail.still.*' AND COALESCE(${a}.product, '') = 'monoid'))))`;
+
+const sqlIsStillfail = (a: string) =>
+  `((${a}.kind = 'fcm' AND (COALESCE(${a}.app, '') = 'stillfail' OR (COALESCE(${a}.app, '') != 'monoid-build' AND COALESCE(${a}.product, '') = 'stillfail'))) OR (${a}.kind = 'apns' AND (COALESCE(${a}.app, '') GLOB 'fail.still.*' OR (COALESCE(${a}.app, '') NOT GLOB 'build.monoid.*' AND COALESCE(${a}.product, '') = 'stillfail'))))`;
+
+const SQL_NOT_SUPERSEDED = `NOT (${sqlIsStillfail("p")} AND EXISTS (SELECT 1 FROM push pm WHERE pm.sub = p.sub AND pm.kind = p.kind AND ${sqlIsMonoid("pm")}))`;
+
 /** Next monotonic push registration ID strictly above `last` even across DO restarts and backward clock jumps. */
 function nextPushId(last: string | null, nowMs: number): string {
   const fresh = ulid(nowMs);
@@ -654,11 +663,19 @@ export class DirectoryStations {
     const said = shows ? JSON.stringify(shows) : null;
     let id = "";
     this.#db.ctx.storage.transactionSync(() => {
-      // Seed strictly past both SQLite MAX(id) and the in-memory high-water mark so restarts, clock rollbacks, and
-      // rapid re-registrations keep a restart-safe newest-first order and never reuse a deleted registration ID.
+      // Seed strictly past surviving push rows, persisted sequence high-water mark, and in-memory state so restarts,
+      // clock rollbacks, unregisters, and rapid re-registrations never reuse a registration ID.
       const maxId = (this.#db.one("SELECT MAX(id) AS id FROM push WHERE id <= ?", MAX_ULID)?.id as string | null | undefined) ?? null;
-      const floor = maxId && this.#lastPushId ? (maxId > this.#lastPushId ? maxId : this.#lastPushId) : (maxId ?? this.#lastPushId);
+      const seqId = (this.#db.one("SELECT last_id AS id FROM push_id_seq WHERE id = 1")?.id as string | null | undefined) ?? null;
+      let floor = this.#lastPushId;
+      for (const candidate of [maxId, seqId]) {
+        if (candidate && (!floor || candidate > floor)) floor = candidate;
+      }
       id = nextPushId(floor, nowMs);
+      this.#db.run(
+        "INSERT INTO push_id_seq (id, last_id) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET last_id = CASE WHEN excluded.last_id > push_id_seq.last_id THEN excluded.last_id ELSE push_id_seq.last_id END",
+        id,
+      );
       // Preserve a provider-confirmed app on the same platform and APNs environment even if re-registration arrived
       // via another product domain (`product` changed): a push service confirms a token for its own app alone.
       const app = device.kind === "web"
@@ -714,7 +731,7 @@ export class DirectoryStations {
    * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
    * returns push registrations of workspace owners and admins. Null for a station not in it.
    */
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
     const memberships = this.#db.memberships(station);
     const workspace = wanted ?? memberships[0];
     if (!workspace || !memberships.includes(workspace)) return null;
@@ -736,7 +753,7 @@ export class DirectoryStations {
         ).map(registration)
       : undefined;
     // Check cross-product coexistence against ALL registrations for each selected account that still has a still.fail
-    // mobile row in the capped result, so a muted Monoid row past the 32/200 cap still suppresses still.fail.
+    // mobile row in the capped result, so a Monoid row past the 32/200 cap still suppresses still.fail.
     const checkSubs = new Set<string>();
     for (const list of Object.values(devices)) {
       for (const d of list) if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
@@ -745,8 +762,8 @@ export class DirectoryStations {
       if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
     }
     const moved: MovedApp[] = [];
+    const movedKeys = new Set<string>();
     if (checkSubs.size > 0) {
-      const seen = new Set<string>();
       const subs = [...checkSubs];
       for (let i = 0; i < subs.length; i += 100) {
         const batch = subs.slice(i, i + 100);
@@ -758,20 +775,48 @@ export class DirectoryStations {
           const kind = r.kind as "fcm" | "apns";
           const sub = r.sub as string;
           const key = `${kind} ${sub}`;
-          if (seen.has(key)) continue;
+          if (movedKeys.has(key)) continue;
           const product = appProduct({
             kind,
             app: typeof r.app === "string" ? r.app : undefined,
             product: typeof r.product === "string" ? r.product : undefined,
           });
           if (product === "monoid") {
-            seen.add(key);
+            movedKeys.add(key);
             moved.push({ kind, sub });
           }
         }
       }
     }
-    return { workspace, devices, ...(includeManagers ? { managers } : {}), ...(moved.length ? { moved } : {}) };
+    // For normal notices, filter superseded still.fail rows BEFORE taking the newest 32/200 rows so an unmuted Monoid
+    // row displaced by a newer superseded still.fail row still enters the cap, while approvals/dismissals keep `devices`/`managers`.
+    const isSuperseded = (d: PushRegistration) => !!d.sub && appProduct(d) === STILLFAIL.id && movedKeys.has(`${d.kind} ${d.sub}`);
+    const normalDevices: Record<string, PushRegistration[]> = {};
+    if (movedKeys.size > 0) {
+      for (const [email, list] of Object.entries(devices)) {
+        if (!list.some(isSuperseded)) continue;
+        normalDevices[email] = this.#db.rows(
+          `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
+           WHERE u.email_lower = ? AND ${SQL_NOT_SUPERSEDED} ORDER BY p.id DESC LIMIT ?`,
+          workspace, email, LIMITS.pushPerUser,
+        ).map(registration);
+      }
+    }
+    const normalManagers = managers && movedKeys.size > 0 && managers.some(isSuperseded)
+      ? this.#db.rows(
+          `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
+           WHERE m.role IN ('owner', 'admin') AND ${SQL_NOT_SUPERSEDED} ORDER BY p.id DESC LIMIT ?`,
+          workspace, 200,
+        ).map(registration)
+      : undefined;
+    return {
+      workspace,
+      devices,
+      ...(includeManagers ? { managers } : {}),
+      ...(moved.length ? { moved } : {}),
+      ...(Object.keys(normalDevices).length ? { normalDevices } : {}),
+      ...(normalManagers ? { normalManagers } : {}),
+    };
   }
 }
 

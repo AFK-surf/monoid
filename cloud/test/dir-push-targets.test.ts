@@ -350,3 +350,46 @@ test("dropPush scopes APNs and FCM deletions to matching kind and sandbox", (t) 
     .map((r) => ({ sub: r.sub, kind: r.kind, sandbox: r.sandbox }));
   assert.deepEqual(afterFcmDrop, [{ sub: "u1", kind: "apns", sandbox: 0 }]);
 });
+
+test("unregister + restart under clock rollback never reuses a registration ID across prod/sandbox receipts", (t) => {
+  const baseMs = 1_700_000_000_000;
+  setClockMs(t, baseMs);
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+
+  f.addWorkspaceWithStation("ws_1", "st_1");
+  f.addMember("ws_1", "u1", "u1@example.test", "owner");
+  f.addMember("ws_1", "u2", "u2@example.test", "member");
+
+  // Surviving future-ID row F on another user forces allocation above F during clock rollback.
+  const futureId = encodeTime(baseMs + 60_000, 10) + "0000000000000000";
+  f.db.run(
+    "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang) VALUES (?, 'u2', 's_future', 'web', 'https://push.example/future', 'k', 'a', 1700000060, 'en')",
+    futureId,
+  );
+
+  const tok = "c3".repeat(32);
+  f.stations.registerPush("u1", "s_prod", { kind: "apns", token: tok, sandbox: false }, "en", null, "stillfail");
+  const prodRow = f.db.one("SELECT id FROM push WHERE sub = 'u1' AND token = ?", tok) as { id: string };
+  assert.ok(prodRow.id > futureId, "prod registration ID must sort above future row F");
+
+  // Unregister prod row, then simulate DO restart (cold #lastPushId) while clock is still behind F.
+  f.stations.unregisterPush("u1", { token: tok });
+  const afterRestart = new DirectoryStations(f.db, {} as unknown as DirectoryHost);
+  afterRestart.registerPush("u1", "s_sandbox", { kind: "apns", token: tok, sandbox: true }, "en", null, "monoid");
+  const sandboxRow = f.db.one("SELECT id, sandbox, app FROM push WHERE sub = 'u1' AND token = ?", tok) as {
+    id: string;
+    sandbox: number;
+    app: string | null;
+  };
+  assert.ok(sandboxRow.id > prodRow.id, "sandbox re-registration after unregister + restart must not reuse prod registration ID");
+
+  // Late APNs receipt from the prod send must NOT write fail.still.iphone onto the sandbox row.
+  afterRestart.pushApps([{ id: prodRow.id, token: tok, app: "fail.still.iphone" }]);
+  const finalRow = f.db.one("SELECT id, sandbox, app FROM push WHERE sub = 'u1' AND token = ?", tok) as {
+    id: string;
+    sandbox: number;
+    app: string | null;
+  };
+  assert.deepEqual({ ...finalRow }, { id: sandboxRow.id, sandbox: 1, app: null });
+});
