@@ -29,6 +29,13 @@ fn live_note_publish_err(cat : Catalog, prewrite : Option[LivePrewrite]) -> Unit
   }
 }
 
+fn live_adopt_prior_pack_missing_or_corrupt(e : String) -> Bool {
+  e == s3_error_text(station_replica::S3ErrorKind::NotFound) ||
+  e == catalog_bad ||
+  e == "Invalid backup bundle" ||
+  e == "SFB1 frame truncated"
+}
+
 /// Groups `b:s:` priors across `bundles` by bundle locator before `live_adopt_bundle` so
 /// each distinct pack is opened at most once even when a full 2048 cache uses one replay slot.
 fn live_precheck_adopt_small_priors(
@@ -75,9 +82,10 @@ fn live_precheck_adopt_small_priors(
           else { checked_broken.set(stored, true) }
         }
       }
-      Err(_) => {
+      Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
         for stored in group { checked_broken.set(stored, true) }
       }
+      Err(e) => return Err(e)
     }
   }
   Ok(checked_broken)
