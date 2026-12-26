@@ -114,6 +114,48 @@ test("deleteAccount notifies workspaces whose pending lock requests or invitatio
   }
 });
 
+test("deleteAccount sweeps pending, added, invitations, and mail retries for uppercase non-ASCII emails", async (t: TestContext) => {
+  const h = await harness({ mail: () => false });
+  t.after(() => h.close());
+  const aliceTokens = await h.login("alice");
+  const alice = h.as(aliceTokens);
+
+  const flow = await h.begin("sub-omer");
+  h.codes.get(flow.googleCode)!.claims = { email: "Ömer@example.test" };
+  const exchanged = await h.exchange(flow, (await h.complete(flow)).code);
+  assert.equal(exchanged.status, 200);
+  const omerTokens = (await exchanged.json()) as typeof aliceTokens;
+  assert.equal(omerTokens.email, "Ömer@example.test");
+  const omer = h.as(omerTokens);
+
+  const w1 = ((await (await alice("POST", "/v1/workspaces", { name: "Shared" })).json()) as { id: string }).id;
+  const w2 = ((await (await alice("POST", "/v1/workspaces", { name: "Invited" })).json()) as { id: string }).id;
+  const w3 = ((await (await alice("POST", "/v1/workspaces", { name: "Added" })).json()) as { id: string }).id;
+  assert.equal((await alice("POST", `/v1/workspaces/${w1}/members`, { role: "member", emails: ["ömer@example.test"] })).status, 200);
+  assert.equal((await alice("POST", `/v1/workspaces/${w2}/invitations`, { role: "member", email: "ömer@example.test" })).status, 200);
+
+  const dir = await h.object("DIRECTORY", "primary");
+  await dir.sqlRun("INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES (?, 1, 1, 'admin', ?)", "ömer@example.test", h.now());
+  await dir.sqlRun("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, 'member', ?, ?)", w3, "ömer@example.test", aliceTokens.subject, h.now());
+  assert.equal((await dir.sqlRows("SELECT email FROM added_mail_retries WHERE workspace = ? AND email = ?", w1, "ömer@example.test")).length, 1);
+
+  const onAlice = await listen(h, aliceTokens.access_token);
+  t.after(() => onAlice.close());
+  await onAlice.take();
+
+  assert.equal((await omer("DELETE", "/v1/me")).status, 200);
+  const events = await onAlice.take();
+
+  assert.deepEqual(await dir.sqlRows("SELECT email FROM pending WHERE email = ?", "ömer@example.test"), []);
+  assert.deepEqual(await dir.sqlRows("SELECT workspace FROM added WHERE email = ?", "ömer@example.test"), []);
+  assert.deepEqual(await dir.sqlRows("SELECT workspace FROM invitations WHERE email = ?", "ömer@example.test"), []);
+  assert.deepEqual(await dir.sqlRows("SELECT workspace FROM added_mail_retries WHERE email = ?", "ömer@example.test"), []);
+  assert.deepEqual(((await (await alice("GET", `/v1/workspaces/${w2}`)).json()) as { invitations: unknown[] }).invitations, []);
+  assert.deepEqual(((await (await alice("GET", `/v1/workspaces/${w3}`)).json()) as { added: unknown[] }).added, []);
+  assert.ok(events.some((ev) => ev.type === "workspace" && ev.id === w2), `expected update for ${w2}, got ${JSON.stringify(events)}`);
+  assert.ok(events.some((ev) => ev.type === "workspace" && ev.id === w3), `expected update for ${w3}, got ${JSON.stringify(events)}`);
+});
+
 test("DirectoryLocks ignores orphaned lock_requests rows belonging to non-members", async (t: TestContext) => {
   const now = 1_900_000_000;
   t.mock.timers.enable({ apis: ["Date"], now: now * 1000 });

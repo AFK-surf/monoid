@@ -454,12 +454,15 @@ export class DirectoryMembers {
       )];
       this.#db.run("DELETE FROM feedback_replies WHERE feedback IN (SELECT id FROM feedback WHERE account = ?)", sub);
       this.#db.run("DELETE FROM feedback WHERE account = ?", sub);
-      if (email) {
-        this.#db.run("DELETE FROM pending WHERE lower(email) = lower(?)", email);
-        const removedAdded = this.#db.rows("DELETE FROM added WHERE lower(email) = lower(?) RETURNING workspace", email).map((r) => r.workspace as string);
-        const removedInvites = this.#db.rows("DELETE FROM invitations WHERE lower(email) = lower(?) RETURNING workspace", email).map((r) => r.workspace as string);
+      const trimmed = email?.trim();
+      if (trimmed) {
+        // SQLite lower() is ASCII-only; match JS-lowercased Unicode emails alongside legacy mixed-case rows via the lower(email) indexes.
+        const lower = trimmed.toLowerCase();
+        this.#db.run("DELETE FROM pending WHERE lower(email) IN (?, lower(?))", lower, trimmed);
+        const removedAdded = this.#db.rows("DELETE FROM added WHERE lower(email) IN (?, lower(?)) RETURNING workspace", lower, trimmed).map((r) => r.workspace as string);
+        const removedInvites = this.#db.rows("DELETE FROM invitations WHERE lower(email) IN (?, lower(?)) RETURNING workspace", lower, trimmed).map((r) => r.workspace as string);
         pendingEmailWorkspaces = [...new Set([...removedAdded, ...removedInvites])];
-        this.#db.run("DELETE FROM added_mail_retries WHERE lower(email) = lower(?)", email);
+        this.#db.run("DELETE FROM added_mail_retries WHERE lower(email) IN (?, lower(?))", lower, trimmed);
       }
       this.#host.forgetReferrals(sub);
       this.#db.run("DELETE FROM users WHERE sub = ?", sub);
