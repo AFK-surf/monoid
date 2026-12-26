@@ -18,7 +18,7 @@ fn pnt_setup_store(tag : String) -> (DevicesStore, String) {
   let ddl =
   "CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, surface TEXT NOT NULL DEFAULT 'web', channel TEXT NOT NULL DEFAULT 'CHAT', thread_ts TEXT NOT NULL DEFAULT '1.0', title TEXT, auto_title TEXT);" +
   "CREATE TABLE IF NOT EXISTS thread_sessions (session TEXT NOT NULL, thread INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY (session, thread));" +
-  "CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, card TEXT);"
+  "CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, card TEXT);"
   debug_assert(store.db.exec(ddl).is_ok(), "create chat tables")
   (store, path)
 }
@@ -135,19 +135,28 @@ fn pnt_control_revoke(
   }
 }
 
-fn pnt_active_phone(key : String, owner : String, ws : String, adb_state : String) -> ActivePhone {
+fn pnt_active_phone(
+  key : String,
+  owner : String,
+  ws : String,
+  adb_state : String,
+  offer_id : Int64 = 1L,
+  adbd : Bool = true,
+  package_name : String = "surf.stillfail.app",
+  wake_cap : Int = 4,
+) -> ActivePhone {
   let st = adb_proto::AdbStateEvent::{ serial: "127.0.0.1:5555", adb: adb_state, message: "", screens: None }
-  let wake_res : Result[host_runtime::Mailbox[Int], String] = host_runtime::Mailbox::new(4)
+  let wake_res : Result[host_runtime::Mailbox[Int], String] = host_runtime::Mailbox::new(wake_cap)
   let state_wake = match wake_res { Ok(m) => m; Err(e) => panic(e) }
   ActivePhone::{
     key: key,
-    offer_id: 1L,
+    offer_id: offer_id,
     workspace: ws,
     owner_email: owner,
     owner_name: owner,
     device_name: "Pixel",
     android: "15",
-    package_name: "surf.stillfail.app",
+    package_name: package_name,
     pair_open: false,
     serial: "127.0.0.1:5555",
     listen_port: 0,
@@ -160,7 +169,7 @@ fn pnt_active_phone(key : String, owner : String, ws : String, adb_state : Strin
     token: host_runtime::CancelToken::new(),
     alive: AtomicInt::new(1),
     tunnel_tokens: Mutex::new([]),
-    link: new_phone_link_state(station_ops::Lang::En, true, Some(5555), host_runtime::CancelToken::new()),
+    link: new_phone_link_state(station_ops::Lang::En, adbd, Some(5555), host_runtime::CancelToken::new()),
   }
 }
 
