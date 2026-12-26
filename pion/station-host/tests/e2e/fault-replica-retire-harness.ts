@@ -704,7 +704,6 @@ export async function restoreFrom(keeper: string, origin: string, name: string, 
     if ((e as NodeJS.ErrnoException).code === "ENOENT" || e instanceof SyntaxError) return null;
     throw e;
   }
-  const { Store } = await import("../../../../station/src/store/store.ts");
   const to = fresh("restore");
   const copy = join(to, "restore", "copy");
   mkdirSync(join(copy, newest.gen, "log"), { recursive: true });
@@ -712,7 +711,7 @@ export async function restoreFrom(keeper: string, origin: string, name: string, 
   writeFileSync(join(copy, newest.gen, "head.json"), headRaw);
   for (const [p, bytes] of taken) writeFileSync(join(copy, p), bytes);
   writeFileSync(join(to, "restore", "ready.json"), JSON.stringify({ origin, workspace: "w1", gen: newest.gen, name, from }));
-  Store.open(join(to, "stillfail.db"), join(to, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never).close();
+  await emptyStore(to);
   const r = spawnSync(binary!, ["--builder", "replica-restore", "--db", join(to, "stillfail.db"), "--data", to, "--now", "1000", "--sep", "/"], { encoding: "utf8", env: { PATH: bin, HOME: to, TMPDIR: tmpdir() } });
   assert.equal(r.status, 0, r.stderr);
   const said = JSON.parse(r.stdout.trim().split("\n").at(-1)!);

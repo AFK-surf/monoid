@@ -342,10 +342,17 @@ test("transcript cache cost honors catalog writes, long writes, and AGY fast inp
   } finally { learn({}); }
 });
 
-test("the Pion station makes the statistic of the same statements (scripts/gen-usage-cache-pion.ts)", async () => {
+test("the statistic is made of the Pion station's statements and numbers (usage_cache_sql.pion)", async () => {
   const { readFileSync } = await import("node:fs");
-  const { PION_FILE, pionSource } = await import("../../scripts/gen-usage-cache-pion.ts");
-  assert.equal(readFileSync(PION_FILE, "utf8"), pionSource(), "run node scripts/gen-usage-cache-pion.ts");
+  const uc: Record<string, unknown> = await import("../src/store/usage-cache.ts");
+  const pion = readFileSync(new URL("../../pion/station/packages/builders_usage/src/usage_cache_sql.pion", import.meta.url), "utf8");
+  const rows = [...pion.matchAll(/^pub let USAGE_CACHE_(\w+) : (\S+) = (.*)$/gm)];
+  assert.equal(rows.length, pion.split("\npub let ").length - 1);
+  for (const [, name, type, value] of rows) {
+    const here = uc[`USAGE_CACHE_${name}`] ?? uc[`CACHE_${name}`] ?? uc[name!];
+    const there = JSON.parse(type === "Int64" ? value!.replace(/L$/, "") : value!.replaceAll("\\u{0}", "\\u0000")) as unknown;
+    assert.deepEqual(typeof here === "string" ? here.trim() : Array.isArray(here) ? [...here] : here, there, name);
+  }
 });
 
 test("a call of another model between two ends their pair; one model however spelled (model-key.ts key) pairs", () => {

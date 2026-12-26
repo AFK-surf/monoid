@@ -287,7 +287,10 @@ const NOTES = laterNotes('  [\n    (7, "old"),\n    (8, "say \\"hi\\""),\n    (9
 
 test("the later notes told to a session taken over are left out of its prompt, and nothing else of it is", () => {
   assert.deepEqual(NOTES.since, [[8, 'say "hi"'], [9, "second"]]);
-  assert.throws(() => laterNotes('    (7, "old"),\n    (8, words()),\n', 7), /as laterNotes does not read it/);
+  for (const later of ["    (8, words()),", '      (8, "deeper"),', '    (8, "a"), (9, "b"),', '    (\n      8,\n      "split",\n    ),']) {
+    assert.throws(() => laterNotes(`    (7, "old"),\n${later}\n`, 7), /as laterNotes does not read it/, later);
+  }
+  assert.throws(() => laterNotes('    (8, "new"),\n', 7), /holds no note 7/);
   const at = "/d/w/.stillfail-instructions.md";
   const block = `[still.fail changed how you work since this session began]\n- say "hi"\n- second\nToday's whole instructions, tool parameters included, are in ${at}: read them when you need the details (your tool list may not show the new parameters; pass them anyway).\n\n`;
   const prompt = (body: string, notes = "") => `[Delivered at 2027-01-15T08:00:01.000Z (UTC)]\n${notes}<message via="web">\n${body}\n</message>`;
@@ -306,7 +309,8 @@ test("the later notes told to a session taken over are left out of its prompt, a
   }
   assert.ok(against(said, [prompt("first"), prompt(`${block}original`)]).includes("prompt app: later notes"));
   // Told again, not told, told where none were due.
-  assert.notDeepEqual(against(said, [prompt("first", block), prompt("original", block)]), []);
+  assert.ok(against(said, [prompt("first", block), prompt("original", block)]).includes("prompt app: later notes"));
+  assert.ok(against(said, [prompt("first"), prompt("original", block).replace(/^.*\n/, "")]).includes("prompt app: later notes"), "no line saying when it was given");
   assert.deepEqual(against(said, said), ["prompt app: later notes"]);
   assert.deepEqual(against(said, [prompt("first"), prompt("original", block)], false), ["prompt app: later notes"]);
 });

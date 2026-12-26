@@ -272,7 +272,7 @@ test("lock & vault random chains/certs/vaults/items against the TypeScript oracl
 });
 
 test("a moved workspace reads both engines’ carried handles", async () => {
-  const { handover, world } = await import("../../../station/test/lock-moved-world.ts");
+  const { handover, world } = await import("../../../station/test/support/lock/moved-world.ts");
   const { walk, walkOf } = await import("../../../station/test/rules-walk.ts");
   const w = world();
   handover(w);
@@ -971,7 +971,7 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
 });
 
 test("moved_return_ok_js: a moved workspace goes back to a linear chain only on an owner's succeed as the list stands now", async () => {
-  const { world, handover, signed, ed, dev } = await import("../../../station/test/lock-moved-world.ts");
+  const { world, handover, signed, ed, dev } = await import("../../../station/test/support/lock/moved-world.ts");
   const { entryHash, sigValid, validKeyId, endpointProof, taggedSigValid, wsTag, bodyHash } = await import("../../../shared/lock.ts");
   const crypto = { sha256Hex: (s) => createHash("sha256").update(s).digest("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
   const linear = (w, at, tail) => {

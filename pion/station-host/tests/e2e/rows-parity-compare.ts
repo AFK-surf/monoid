@@ -627,12 +627,14 @@ export type LaterNotes = { judge: number; since: [number, string][] };
 
 /// `LaterNotes` as migrations.pion (station_drivers) says them. A later note this cannot read is refused, never left out.
 export function laterNotes(source: string, judge: number): LaterNotes {
-  const since = [...source.matchAll(/^    \((\d+),(.*)$/gm)].filter((m) => Number(m[1]) > judge).map((m): [number, string] => {
-    const text = /^ ("(?:[^"\\]|\\.)*")\),$/.exec(m[2]!)?.[1];
-    if (text === undefined) throw new Error(`note ${m[1]} of migrations.pion is written as laterNotes does not read it`);
-    return [Number(m[1]), JSON.parse(text) as string];
+  // (every note however it is laid out, so one written another way is refused, not passed over)
+  const all = [...source.matchAll(/^[ \t]*\(\s*(\d+)\b(.*)$/gm)].map((m) => ({ n: Number(m[1]), line: m[0], rest: m[2]! }));
+  if (!all.some(({ n }) => n === judge)) throw new Error(`migrations.pion holds no note ${judge}, the judge's last`);
+  const since = all.filter(({ n }) => n > judge).map(({ n, line, rest }): [number, string] => {
+    const text = /^, ("(?:[^"\\]|\\.)*")\),$/.exec(rest)?.[1];
+    if (text === undefined || !line.startsWith("    (")) throw new Error(`note ${n} of migrations.pion is written as laterNotes does not read it`);
+    return [n, JSON.parse(text) as string];
   });
-  if (since.length === 0 && !source.includes(`\n    (${judge},`)) throw new Error("migrations.pion holds no notes laterNotes reads");
   return { judge, since };
 }
 
@@ -656,15 +658,16 @@ ${notes.since.map(([, text]) => `- ${text}`).join("\n")}
 Today's whole instructions, tool parameters included, are in ${instructions}: read them when you need the details (your tool list may not show the new parameters; pass them anyway).
 
 `;
-  let told = false;
+  let told = 0;
   const out = prompts.map((p) => {
-    const at = /^\[Delivered at [^\n]*\]\n/.exec(p)?.[0].length ?? 0;
-    if (told || block === null || !p.startsWith(block, at)) return p;
-    told = true;
-    return p.slice(0, at) + p.slice(at + block.length);
+    const at = /^\[Delivered at [^\n]*\]\n/.exec(p)?.[0].length;
+    if (at === undefined || block === null || !p.startsWith(block, at)) return p;
+    told++;
+    return told > 1 ? p : p.slice(0, at) + p.slice(at + block.length);
   });
-  const said = (is: boolean) => (is ? "told the later notes" : "not told the later notes");
-  return { prompts: out, diffs: told === (due && block !== null) ? [] : [{ key: `prompt ${role}: later notes`, node: said(!told), pion: said(told) }] };
+  const want = due && block !== null ? 1 : 0;
+  const said = (n: number) => `the later notes told ${n} times`;
+  return { prompts: out, diffs: told === want ? [] : [{ key: `prompt ${role}: later notes`, node: said(want), pion: said(told) }] };
 }
 
 /// What a session's agent was given, prompt by prompt (`role`: which chat of the test it is): aligned in order by
