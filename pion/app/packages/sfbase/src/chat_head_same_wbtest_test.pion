@@ -330,3 +330,67 @@ test "chat_head_same detects every ChatView head field and ignores messages" {
   if ran.v != 2 || seen.v != "transferring:1/2" { panic("handoffStage update missed: " + seen.v + " ran=" + ran.v.to_string()) }
   stop()
 }
+
+///|
+test "chat_entries_same rebuilds when switch_station changes or offline toggles with switch_station" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "切站测试", station_name: "Willow" }
+  let base = head_chat(Option::None, false, [head_json("{\"seq\":1,\"authorKind\":\"person\",\"text\":\"hi\"}")])
+  let sw1 = head_json("{\"session\":\"s-c1\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"good\"}]}")
+  let sw2 = head_json("{\"session\":\"s-c1\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st3\",\"name\":\"Birch\",\"fit\":\"good\"}]}")
+  let topic = signals::ref_new(base)
+  let changes = signals::signal(0)
+  let src = head_source(topic, changes)
+  let target_of = fn(entries : Array[Entry]) -> String {
+    for e in entries {
+      if e is Entry::SwitchStation(sw) {
+        return collections::arr_map(sw.targets, fn(t) { t.id }).join(",")
+      }
+    }
+    ""
+  }
+  let read = fn() -> ChatRead {
+    match chat_read.read(src, chat_params(r)).0 {
+      Some(cr) => cr
+      Option::None => panic("missing ChatRead")
+    }
+  }
+  let r_cur = signals::ref_new(read())
+  let stop = signals::effect(fn() { r_cur.v = read() }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  if target_of(r_cur.v.list) != "" { panic("expected no initial switch_station entry") }
+  // 1. Add switch_station with identical messages array
+  let msgs0 = r_cur.v.view.messages
+  topic.v = head_with_field(base, "switchStation", sw1)
+  changes.set(1)
+  if !physical_equal(msgs0, r_cur.v.view.messages) { panic("expected messages array reused on add") }
+  if target_of(r_cur.v.list) != "st2" { panic("expected st2 after add, got: " + target_of(r_cur.v.list)) }
+  // 2. Replace target
+  let with_st2 = topic.v
+  topic.v = head_with_field(with_st2, "switchStation", sw2)
+  changes.set(2)
+  if !physical_equal(msgs0, r_cur.v.view.messages) { panic("expected messages array reused on target change") }
+  if target_of(r_cur.v.list) != "st3" { panic("expected st3 after target change, got: " + target_of(r_cur.v.list)) }
+  // 3. Unrelated head change with identical switch_station keeps list reused
+  let list_st3 = r_cur.v.list
+  let view_st3 = r_cur.v.view
+  let with_st3 = topic.v
+  topic.v = head_with_field(with_st3, "title", codec::Json::String("切站测试 2"))
+  changes.set(3)
+  if !chat_entries_same(view_st3, r_cur.v.view) || !physical_equal(list_st3, r_cur.v.list) {
+    panic("expected list reused when switch_station and messages are unchanged")
+  }
+  // 4. Offline hides Entry::SwitchStation; back online restores it
+  let titled_st3 = topic.v
+  topic.v = head_with_field(titled_st3, "offline", codec::Json::True)
+  changes.set(4)
+  if target_of(r_cur.v.list) != "" { panic("expected switch_station hidden while offline") }
+  topic.v = head_with_field(titled_st3, "offline", codec::Json::False)
+  changes.set(5)
+  if target_of(r_cur.v.list) != "st3" { panic("expected st3 restored online, got: " + target_of(r_cur.v.list)) }
+  // 5. Withdraw switch_station
+  topic.v = head_with_field(titled_st3, "switchStation", codec::Json::Null)
+  changes.set(6)
+  if target_of(r_cur.v.list) != "" { panic("expected switch_station removed after withdrawal") }
+  stop()
+}

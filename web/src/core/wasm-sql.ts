@@ -716,7 +716,7 @@ export class WasmSql implements Sql {
   }
 
   /// Record a transaction-boundary statement (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`) outside `#begin`/`#end`.
-  /// On Web, `onSqlCounted` folds `endStep` `COMMIT`/`ROLLBACK` into `sql.total` (`stillfail.sql.sqlite_ms`), while
+  /// On Web, `SqlMeter.add` folds `endStep` `COMMIT`/`ROLLBACK` into `sql.total` (`stillfail.sql.sqlite_ms`), while
   /// `stillfail.sql.ms` and `stillfail.sql.calls` count only shell-asked statements (`Shell::tally_asks`).
   #recordTx(print: Print, t0: number, t1: number, preempted: boolean, steps: number): void {
     onSqlCounted(t1 - t0, true);

@@ -207,12 +207,12 @@ fn decide_unreachable_runner_cleanup(
   }
 }
 
-// (`over`: another word that it has)
+// (`over`: another word that it has; one that is no child of this process is over unreaped too)
 fn wait_pid_exited(pid : Int, timeout_ms : Int64, group~ : Bool = false, over~ : (Int) -> Bool = fn(_ : Int) -> Bool { false }) -> Result[Unit, String] {
   let deadline = clock_monotonic_us() / 1000L + timeout_ms
   while true {
     let _ = unsafe { host_reap_nohang(pid) }
-    if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, group)) || over(pid) {
+    if host_upkeep::process_over(pid, group~) || over(pid) {
       return Ok(())
     }
     if clock_monotonic_us() / 1000L >= deadline {
@@ -331,7 +331,7 @@ fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, ki
         },
         wait_exit_frame=Some(fn(ms : Int64) -> RunnerExitWait { wait_runner_socket_exit_frame(fd, parts, ms) }),
         group_alive=Some(fn() -> Bool {
-          pgid > 1 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid, station_sys::SIG_PROBE, true))
+          pgid > 1 && !host_upkeep::process_over(pgid, group=true)
         }),
         term_grace_ms=term_grace_ms,
         kill_wait_ms=kill_wait_ms,
@@ -345,7 +345,7 @@ fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, ki
   // Socket missing or unreachable: clean ONLY if confirmed dead (ESRCH) or confirmed PID-reused, or once a runner that
   // no station can reach any more was ended (`end_lost_runner`).
   let _ = unsafe { host_reap_nohang(pid) }
-  let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) && !host_upkeep::runner_pid_taken(pid)
+  let alive = !host_upkeep::process_over(pid) && !host_upkeep::runner_pid_taken(pid)
   let kept = match decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid)) {
     Err(why) => Some(why)
     // (a start time that does not match is no reused pid where the process is this very runner)
@@ -546,8 +546,7 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
       for pg in pgids {
         let _ = unsafe { host_reap_nohang(-pg) } // reap zombie members of process group
         let _ = unsafe { host_reap_nohang(pg) }
-        let rc = station_sys::proc_kill(pg, station_sys::SIG_PROBE, true)
-        if !station_sys::proc_kill_is_esrch(rc) {
+        if !host_upkeep::process_over(pg, group=true) {
           any_alive = true
           let _ = station_sys::proc_kill(pg, station_sys::SIG_KILL, true)
         }

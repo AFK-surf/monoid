@@ -310,7 +310,7 @@ pub fn PublishProjectStepper::new(
     }
     chat_agents_out.push(shown)
   }
-  let names = agents_told_apart(chat_agents_out, joined, lang)
+  let names = agents_told_apart(chat_agents_out, thread_agent_numbers(thread_json), lang)
   let thread_agents = match thread_rec { Some(_) => j_arr(thread_json, "sessions"); None => [] }
   let thread_keys : Map[String, Bool] = Map::new()
   for agent in thread_agents {

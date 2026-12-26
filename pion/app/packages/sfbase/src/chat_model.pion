@@ -161,7 +161,7 @@ pub struct Card {
   pub login : String
   pub station : String
   pub vault : String
-  pub ask : Option[VaultAsk]
+  pub ask : Option[core_bus::TypedVaultAsk]
   pub phone : Option[core_bus::TypedPhoneAsk]
   pub signin : Option[core_bus::TypedSignInAsk]
   pub rig : Option[core_bus::TypedRigAsk]
@@ -172,65 +172,7 @@ pub struct Card {
 }
 
 ///|
-/// An agent's request about a vault item as its card says it (VaultAsk): the item, how it is given, the command it is
-/// for; one to keep a secret (`save_kind` not empty): what kind, the account (a file: its name), whether the person
-/// types it in (`typed`); once decided, how (`status`, `scope`).
-
-#derive(Eq)
-pub struct VaultAsk {
-  pub name : String
-  pub reason : String
-  pub timeout_kind : String
-  pub timeout_seconds : Int
-  pub approved_timeout_kind : String
-  pub approved_timeout_seconds : Int
-  pub mode : String
-  pub command : String
-  pub how_text : String
-  pub save_kind : String
-  pub save_vault_name : String
-  pub save_shared : Bool
-  pub save_targets : Array[(String, String, Bool)]
-  pub username : String
-  pub filename : String
-  pub typed : Bool
-  pub oauth : String
-  pub describe : Bool
-  pub new_name : String
-  pub new_about : String
-  pub was_about : String
-  pub remove : Bool
-  pub browse : Bool
-  pub browse_hint : String
-  pub browse_workspaces : Int
-  pub browse_items : Int
-  pub cross_workspace : String
-  pub cross_workspace_name : String
-  pub cross_vault_name : String
-  pub status : String
-  pub scope_ : String
-  pub station : String
-  pub answer : String
-  pub lasts : String
-  pub hosts : Array[String]
-  pub save_plain : Bool
-  /// The station offers one approval shared by the chats its owner starts there (its card's `mine`).
-  pub mine : Bool
-  /// So offered, its item not shared so yet (its card's `mineAsk`): the card's row starts unticked.
-  pub mine_ask : Bool
-}
-
-///|
 /// Where a card stands (MessageDecision).
-
-#derive(Eq)
-pub struct Decision {
-  pub resolved : Bool
-  pub dismissed : Bool
-  pub text : Option[String]
-  pub chosen : Option[String]
-  pub chosen_options : Array[String]
-}
 
 ///|
 /// Who said a message (MessageBy).
@@ -342,42 +284,26 @@ pub fn install_of(v : Option[codec::Json], key : String) -> Option[Install] {
 }
 
 ///|
-/// A chat a message links to, as the core says it (LinkedChat): its link as written, its title (what the link written
-/// bare reads as), whether it is archived and its words for where it stands then (已归档).
-
-#derive(Eq)
-pub struct LinkedChat {
-  pub href : String
-  pub title : String
-  pub archived : Bool
-  pub note : String
-  pub thread : Option[Double]
-  /// its agents (maker, runtime; maker "" where its model names none), one of each maker in their order, as the core
-  /// says them (its `agents`): the marks its mention leads with
-  pub agents : Array[(String, String)]
-}
-
-///|
-/// How the agent a notice is of stands where it left it (NoticeStanding): waiting to try again (`retry`), for the station
-/// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's
-/// calls of the hour to drop (`calls`), each gone on from by itself, `at` when, where that is known, or `goes` in words;
-/// or `stopped`, till a person has it go on (`at`: when what stopped it is over). `failure` is the bell's key for
-/// this turn alone, where the viewer can dismiss it. Dismissing it leaves the turn stopped.
-
-#derive(Eq)
-pub struct NoticeStanding {
-  pub session : String
-  pub state : String
-  pub at : Option[Double]
-  pub goes : String
-  pub failure : String
-  pub dismissed : Bool
-}
-
-///|
-/// Whether the agent goes on by itself from where it stands.
-pub fn NoticeStanding::goes_on(self : NoticeStanding) -> Bool {
-  self.state != "stopped"
+/// Distinct agents of a linked chat (maker, runtime), keyed by maker or runtime when maker is empty.
+pub fn linked_chat_agents(c : core_bus::TypedLinkedChat) -> Array[(String, String)] {
+  let agents : Array[(String, String)] = []
+  if c.agents is Some(xs) {
+    for a in xs.items {
+      let maker = a.maker.unwrap_or("")
+      let key = if maker != "" { maker } else { a.runtime }
+      let mut has = false
+      for o in agents {
+        if (if o.0 != "" { o.0 } else { o.1 }) == key {
+          has = true
+          break
+        }
+      }
+      if !has {
+        agents.push((maker, a.runtime))
+      }
+    }
+  }
+  agents
 }
 
 ///|
@@ -408,7 +334,7 @@ pub struct Message {
   pub time : Option[Stamp]
   pub options : Option[Array[Choice]]
   pub card : Option[Card]
-  pub decision : Option[Decision]
+  pub decision : Option[core_bus::TypedMessageDecision]
   pub asked : Bool
   pub ending : String
   pub elsewhere : Array[Elsewhere]
@@ -437,8 +363,8 @@ pub struct Message {
   pub notice_note : String
   pub notice_said : String
   pub notice_said_md : Option[codec::Json]
-  pub notice_standing : Option[NoticeStanding]
-  pub chats : Array[LinkedChat]
+  pub notice_standing : Option[core_bus::TypedNoticeStanding]
+  pub chats : Array[core_bus::TypedLinkedChat]
   pub proposal : Option[core_bus::TypedMessageProposal]
 }
 
@@ -505,7 +431,7 @@ fn msg_without_trees(m : codec::Json) -> codec::Json {
 
 ///|
 /// The chat a message's link `href` names, as the core says it with the message (Message's `chats`).
-pub fn Message::linked(self : Message, href : String) -> Option[LinkedChat] {
+pub fn Message::linked(self : Message, href : String) -> Option[core_bus::TypedLinkedChat] {
   collections::arr_iter(self.chats).find_first(fn(c) { c.href == href })
 }
 

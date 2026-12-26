@@ -703,7 +703,7 @@ fn left_runners_sys(runners : String) -> Result[Array[String], String] {
     match base_codec::json_get(info,"runner") {
       Some(Num(n,_)) if n > 1.0 && n.to_int().to_double() == n => {
         let pid = n.to_int()
-        if !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid,station_sys::SIG_PROBE,false)) {
+        if !host_upkeep::process_over(pid) {
           out.push(id)
         }
       }
@@ -937,7 +937,7 @@ fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Opti
   if socket == "" {
     return Err("corrupt runner metadata " + id + ": missing socket")
   }
-  if station_sys::proc_kill(pid,station_sys::SIG_PROBE,false) == 0 { return Ok(Some((socket,pid))) }
+  if station_sys::proc_kill(pid,station_sys::SIG_PROBE,false) == 0 && !host_upkeep::process_over(pid) { return Ok(Some((socket,pid))) }
   // (one out of reach is ended as the new one starts)
   match end_left_on_actor(runners,id).kept() { Some(why) => Err(why); None => Ok(None) }
 }

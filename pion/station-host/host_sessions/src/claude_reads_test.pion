@@ -211,6 +211,9 @@ test "claude reads: what a station before wrote is waited for by its names" (w :
   let t = clr_turn(w, [(0, clr_left([(1, "a"), (2, "b,c")])), (0, clr_left([(0, "a"), (0, "c")]))], [runs, clr_over], moves=true)
   debug_assert(t.told == "" && t.wrote.length() == 0, "told [" + t.told + "], wrote [" + t.wrote.join(" ") + "]")
   clr_says(clr_turn(w, [(0, clr_left([(1, "a"), (2, "b")])), (0, clr_left([(0, "a")]))], [clr_idle, asks("b"), clr_over]), "2:2")
+  // (said so only once its reply was over: the turn ends then, unless something else is unread)
+  clr_says(clr_turn(w, [(0, clr_left([(1, "a")])), (1, clr_left([(0, "a")]))], [clr_over]), "")
+  clr_says(clr_turn(w, [(0, clr_left([(1, "a"), (2, "b")])), (1, clr_left([(0, "a")]))], [clr_over, asks("b"), clr_over]), "2:2")
 }
 
 // A new station reads on from what the one before acknowledged. Its turn ends at the result only if all was read.
@@ -237,7 +240,10 @@ test "claude reads: wherever the station goes, a message past the 64th of its tu
     debug_assert(goes - old.acked == (if goes == 68 || goes == 71 { 1 } else if goes == 69 || goes == 72 { 2 } else { 0 }), "after " + goes.to_string() + ": " + old.acked.to_string() + " acknowledged")
     let left : Array[(Int, String)] = []
     for i in read + 1..=66 { left.push((i - read, name(i))) }
-    let _ = clr_turn(w, if left.length() == 0 { [] } else { [(0, clr_left(left))] }, from(old.acked))
+    // (each that was left unread is told with the request that has it)
+    let want : Array[String] = []
+    for r in [(66, 64), (69, 65), (72, 66)] { if r.1 > read { want.push((r.0 + 1 - old.acked).to_string() + ":" + (r.1 - read).to_string()) } }
+    clr_says(clr_turn(w, if left.length() == 0 { [] } else { [(0, clr_left(left))] }, from(old.acked)), want.join(" "))
   }
 }
 

@@ -755,7 +755,7 @@ fn read_live_runners(w : World, data : String) -> Array[(Int, Int, String)] {
     let j = match fs_read(w, dir + "/" + name) { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => continue }; Err(_) => continue }
     let num = fn(k : String) -> Int { match base_codec::json_get(j, k) { Some(Num(d, _)) => d.to_int(); _ => 0 } }
     let runner = num("runner")
-    if runner <= 0 || station_sys::proc_kill(runner, 0, false) != 0 { continue }
+    if runner <= 0 || station_sys::proc_kill(runner, 0, false) != 0 || process_over(runner) { continue }
     let id = match base_codec::json_get(j, "id") { Some(Str(s)) => s; _ => "" }
     out.push((runner, num("pid"), id))
   }

@@ -682,7 +682,7 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
         guard card.phone is None && card.signin is None && card.rig is None && card.password is None && card.plugin is None else { return Option::None }
         // A legacy vault request may have no ask. The ask itself can select an editor even without a vault ID.
         if card.vault != "" || card.ask is Some(_) {
-          guard card.ask is Some(ask) && !ask.typed else { return Option::None }
+          guard card.ask is Some(ask) && !(match ask.save { Some(sv) => sv.typed.unwrap_or(false); _ => false }) else { return Option::None }
         }
         return Some(chat_approval_shape)
       }

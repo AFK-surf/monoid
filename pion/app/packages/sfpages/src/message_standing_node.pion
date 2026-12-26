@@ -170,14 +170,14 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
     Some(st) => (st.session, st.state)
     Option::None => ("", "")
   }
-  let goes_on = stands is Some(st) && st.goes_on()
+  let goes_on = stands is Some(st) && st.state != "stopped"
   let runs = (n.install is Some(i) && i.state == "installing") || (n.notice_software is Some(s) && s.kind == "updating")
   // The offer belongs to this row. Acknowledge only the failure, never a station offer that may have changed.
   let failure = match stands {
-    Some(st) if state == "stopped" && !runs && n.notice_retry_session == "" && st.failure != "" => Some(st)
+    Some(st) if state == "stopped" && !runs && n.notice_retry_session == "" && st.failure.unwrap_or("") != "" => Some(st)
     _ => Option::None
   }
-  let dismissed = failure is Some(st) && st.dismissed
+  let dismissed = failure is Some(st) && st.dismissed.unwrap_or(false)
   let ways = standing_ways(n, state, goes_on)
   let main = if dismissed {
     Option::None
@@ -191,16 +191,16 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
   if n.notice_retry_session != "" {
     ways.push(.Call(sf::t(if state == "retry" { "web-main.chat.standing.stopRetry" } else { "web-main.chat.standing.stopWait" }), "session.cancelRetry", n.notice_retry_session))
   } else if failure is Some(st) {
-    if !dismissed { ways.push(.DismissFailure(st.failure)) }
+    if !dismissed { ways.push(.DismissFailure(st.failure.unwrap_or(""))) }
   } else if sw is Some(_) {
     // (a wait stopped puts the offer away too: nothing more to say it with)
     ways.push(let_go)
   }
   let clock : StandingClock = match stands {
     Some(st) => match (st.state, st.at) {
-      ("retry", Some(at)) => .Retries(at)
-      ("refill", Some(at)) => .GoesOn(at)
-      ("stopped", Some(at)) => .Refills(at)
+      ("retry", Some(at)) => .Retries(at.to_double())
+      ("refill", Some(at)) => .GoesOn(at.to_double())
+      ("stopped", Some(at)) => .Refills(at.to_double())
       _ => .NoClock
     }
     Option::None => .NoClock
@@ -225,7 +225,7 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
     // (said where its clock says nothing: standing_row_node)
     goes: match (percent, stands) {
       (Some(p), _) => p.to_int().to_string() + "%"
-      (_, Some(st)) => st.goes
+      (_, Some(st)) => st.then.unwrap_or("")
       _ => ""
     },
     clock,
