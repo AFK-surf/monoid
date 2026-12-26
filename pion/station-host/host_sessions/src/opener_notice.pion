@@ -272,7 +272,7 @@ fn Remoting::tell_local_opener(self : Remoting, turn : String, note : OpenerNoti
 }
 
 // `id`: what the leader's station knows it by however often it is asked; one from before passes over it.
-fn opener_request(on : Remoting, note : OpenerNotice, id : Option[String], more : Int) -> base_codec::Json {
+fn opener_request(on : Remoting, note : OpenerNotice, id : Option[String], carried : Array[(String, base_codec::Json)]) -> base_codec::Json {
   let came_from : Array[base_codec::Json] = []
   for st in opener_came_from(on.db,on.data,note.own,note.child) { came_from.push(base_codec::json_str(st)) }
   let fields = [
@@ -282,7 +282,7 @@ fn opener_request(on : Remoting, note : OpenerNotice, id : Option[String], more 
     ("cameFrom",base_codec::json_arr(came_from)),
   ]
   match id { Some(i) => fields.push(("id",base_codec::json_str(i))); None => () }
-  if more > 0 { fields.push(("more",base_codec::json_int(more))) }
+  for f in carried { fields.push(f) }
   base_codec::json_obj(fields)
 }
 
@@ -301,7 +301,7 @@ fn Remoting::tell_opener_on(self : Remoting, turn : String, note : OpenerNotice,
       Err(e) => self.opener_not_told(turn,note.child,e)
     }
   })
-  let _ = plane.try_enqueue_ask_to(Some(note.workspace),station,opener_request(self,note,None,0),None,reply)
+  let _ = plane.try_enqueue_ask_to(Some(note.workspace),station,opener_request(self,note,None,[]),None,reply)
 }
 
 fn Remoting::follow_opener(self : Remoting, turn : String, note : OpenerNotice, was : String, moved : String, hops : Int) -> Unit {

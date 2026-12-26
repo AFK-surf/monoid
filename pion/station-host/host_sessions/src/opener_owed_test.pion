@@ -81,12 +81,17 @@ fn OoStation::owes(self : OoStation) -> String {
 }
 
 // What `from` asks now is answered by `to`; `lost`: the answer never comes. How many asks there were.
-fn oo_carry(from : OoStation, to : OoStation, lost~ : Bool = false) -> Int {
+fn oo_carry(from : OoStation, to : OoStation, lost~ : Bool = false) -> Int { oo_carry_any(from, [to], lost~) }
+
+// The same, each ask answered by the one of `all` it is for.
+fn oo_carry_any(from : OoStation, all : Array[OoStation], lost~ : Bool = false) -> Int {
   let mut n = 0
   while from.plane.input.try_recv() is Ok(Some(msg)) {
     match msg {
       host_mesh::PlaneMessage::Ask(_, peer, raw, _, _, reply) => {
         n += 1
+        let mut to = all[0]
+        for s in all { if s.name == peer { to = s } }
         debug_assert(peer == to.name, "asked " + peer)
         let ask = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
         let cloud = to.remote.cloud_state()

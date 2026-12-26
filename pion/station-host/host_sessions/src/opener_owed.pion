@@ -5,13 +5,14 @@
 //   where that cannot be told, it was read if the leader said anything since, else it is told again;
 // - a leader on another station: this one, until that one answers. It answers once it has written it in its own row of
 //   the chat, and owes it to its leader from then on. One it was told before (`hub_relay_dedup`, never let go of by
-//   time) it does not tell its leader again.
+//   time) it does not tell its leader again, but where it handed that on since and it comes back unread (`over`).
 // A chat or a leader that moves takes none of it along: the station that owes it tells the leader where it is now
 // (`tell_on`), whoever has the chat by then.
 // Told again from the store as a station starts, and as a chat came or went (`InboxNotices::look`). One read just
 // before a kill, its write lost, is told twice: its number says that it is the same one.
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "job_runs"
 import "sql_db"
@@ -53,8 +54,8 @@ fn OwedToOpener::taken(self : OwedToOpener, t : sql_db::Db, turn : String, name 
   Ok(())
 }
 
-// Its reader's turn failed with nothing done: owed again, in its place. False: another leads the chat since, or nobody,
-// and it is told to neither.
+// Its reader's turn failed with nothing done: owed again, in its place, and that turn not counted. False: another leads the
+// chat since, or nobody, and it is told to neither.
 fn OwedToOpener::owed_again(self : OwedToOpener, t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
   let on = owed_rows(t,self.child)
   let station = self.station_now(t)?
@@ -62,7 +63,7 @@ fn OwedToOpener::owed_again(self : OwedToOpener, t : sql_db::Db) -> Result[Bool,
     base_codec::json_str(station),base_codec::json_str(self.child),base_codec::json_str(self.parent),
   ])?.is_some()
   if !leads { let _ = job_runs::opener_owed_strike(on,station,self.child,self.id())?; return Ok(false) }
-  let _ = job_runs::opener_owed_unread(on,station,self.child,self.id(),false)?
+  let _ = job_runs::opener_owed_unread(on,station,self.child,self.id(),false,counted=false)?
   let _ = job_runs::opener_owed_back(on,station,self.child,self.parent,owed_ungiven(self.owed,false))?
   Ok(true)
 }
@@ -114,7 +115,19 @@ fn opener_owed_text(text : String, id : String, more : Int, again~ : Bool = fals
   first + text + left + " (Notice " + number + ".)"
 }
 
-fn owed_more(owed : base_codec::Json) -> Int { match prop(owed,"more") { Num(n,_) => n.to_int(); _ => 0 } }
+// `more`, `tries` or `over` of one, kept or asked.
+fn owed_count(owed : base_codec::Json, name : String) -> Int { match prop(owed,name) { Num(n,_) if n > 0.0 && n < 100000.0 => n.to_int(); _ => 0 } }
+
+fn owed_more(owed : base_codec::Json) -> Int { owed_count(owed,"more") }
+
+// What goes with one as another station is asked to take it over: how often it was handed to a turn, whether one may have
+// read it, and how many stations had it.
+fn owed_carried(owed : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for name in ["more","tries","over"] { if owed_count(owed,name) > 0 { out.push((name,base_codec::json_int(owed_count(owed,name)))) } }
+  if owed_again_said(owed) { out.push(("again",base_codec::json_int(1))) }
+  out
+}
 
 fn owed_turn(id : String) -> String {
   let mut at = -1
@@ -176,14 +189,14 @@ enum GivenOver {
 // the chat says that its leader was not told.
 let OWED_HANDED_MOST : Int = 3
 
-fn owed_handed_out(owed : base_codec::Json) -> Bool { prop(owed,"tries") is Num(n,_) && n.to_int() >= OWED_HANDED_MOST }
+fn owed_handed_out(owed : base_codec::Json) -> Bool { owed_count(owed,"tries") >= OWED_HANDED_MOST }
 
 fn owed_again_said(owed : base_codec::Json) -> Bool { prop(owed,"again") is Num(_,_) }
 
 // `owed` as its row keeps it once it is not handed to a turn any more.
 fn owed_ungiven(owed : base_codec::Json, again : Bool) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
-  for name in ["id","parent","state","words","at","more","tries"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
+  for name in ["id","parent","state","words","at","more","tries","over"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
   if again || owed_again_said(owed) { out.push(("again",base_codec::json_int(1))) }
   base_codec::json_obj(out)
 }
@@ -195,16 +208,31 @@ fn owed_given_over(db : sql_db::Db, notices : InboxNotices, parent : String, owe
   if notices.looked_in.contains(parent) { return GivenWaits }
   match db.first("SELECT ended_at,COALESCE(detail,'') AS detail FROM turns WHERE id=?1",[base_codec::json_str(turn)]) {
     Ok(None) => GivenUnread(true)
-    Ok(Some(r)) => if sql_db::row_val(r,"ended_at") is Null { GivenWaits } else if text_column(r,"detail") != "other: " + TURN_CUT_OFF && text_column(r,"detail") != "other: handed_off" { GivenRead } else { owed_unsure(db,parent,given) }
+    Ok(Some(r)) => if sql_db::row_val(r,"ended_at") is Null { GivenWaits } else if owed_reader_cut(text_column(r,"detail")) { owed_unsure(db,parent,given) } else { GivenRead }
     Err(_) => GivenWaits
   }
 }
 
+// Whether a turn that ended so was cut: with its station, for another to go on with it, or as its agent went, before the
+// station that saw it go had looked in what the agent kept.
+fn owed_reader_cut(detail : String) -> Bool {
+  if detail == "other: " + TURN_CUT_OFF || detail == "other: handed_off" { return true }
+  let colon = detail.index_of(": ")
+  if colon < 0 { return false }
+  let said = detail.slice(colon + 2,detail.length())
+  let words = if said.ends_with(WORDS_UNREAD) { said.slice(0,said.length() - WORDS_UNREAD.length()) } else { said }
+  let kind = match detail.slice(0,colon) { "exited" => TurnFailKind::Exited; "network" if words == CODEX_LINK_LOST => TurnFailKind::Network; _ => TurnFailKind::Other }
+  agent_gone(words,kind)
+}
+
 // Nothing says whether its reader's agent had it, or whether the one that goes on for it elsewhere was told: read if it
-// said anything in a chat since.
+// said anything since, in a chat or to another agent.
 fn owed_unsure(db : sql_db::Db, parent : String, given : base_codec::Json) -> GivenOver {
-  let said = db.first("SELECT 1 FROM (SELECT author_kind,author,at FROM entries ORDER BY rowid DESC LIMIT 4096) WHERE author_kind='agent' AND author=?1 AND at>=?2 LIMIT 1",[base_codec::json_str(parent),prop(given,"at")])
-  if said is Ok(Some(_)) { GivenRead } else { GivenUnread(true) }
+  for from in ["entries","letters"] {
+    let said = db.first("SELECT 1 FROM (SELECT author_kind,author,at FROM " + from + " ORDER BY rowid DESC LIMIT 4096) WHERE author_kind='agent' AND author=?1 AND at>=?2 LIMIT 1",[base_codec::json_str(parent),prop(given,"at")])
+    if said is Ok(Some(_)) { return GivenRead }
+  }
+  GivenUnread(true)
 }
 
 // `turn` of leader `parent` is over (`gone`: its agent went) or was looked for in what its agent kept (`found`): what it
@@ -316,11 +344,15 @@ fn Remoting::tell_on(self : Remoting, station : String, child : String, again : 
       LeaderOn(st) => {
         let title = text_column(row,"title")
         let link = text_column(row,"link")
-        let request = fn() -> base_codec::Json { base_codec::json_obj([
-          ("method",base_codec::json_str("session.notice.owed")),("session",base_codec::json_str(child)),("to",base_codec::json_str(parent)),
-          ("state",prop(owed,"state")),("words",prop(owed,"words")),("title",nullable_text(title)),("link",nullable_text(link)),
-          ("id",base_codec::json_str(id)),("more",prop(owed,"more")),
-        ]) }
+        let request = fn() -> base_codec::Json {
+          let fields = [
+            ("method",base_codec::json_str("session.notice.owed")),("session",base_codec::json_str(child)),("to",base_codec::json_str(parent)),
+            ("state",prop(owed,"state")),("words",prop(owed,"words")),("title",nullable_text(title)),("link",nullable_text(link)),
+            ("id",base_codec::json_str(id)),
+          ]
+          for f in owed_carried(owed) { fields.push(f) }
+          base_codec::json_obj(fields)
+        }
         let moved = fn(to : String, hops : Int) -> Result[(String,Int),String] { if hops >= OPENER_MOVED_HOPS || to == field(self.cloud_state(),"station") { Err("its leader is moving") } else { Ok((to,hops)) } }
         if self.ask_owed(key,station,child,ws,owed,st,0,request,moved,fn() -> Unit { self.tell_on(station,child,again) },fn(why : String) -> Unit {
           io_eprintln(self.world(),"the leader of " + child + ", moved, is not told of its turn " + owed_turn(id) + ": " + why)
@@ -431,12 +463,19 @@ fn Remoting::ask_opener(self : Remoting, note : OpenerNotice, station : String, 
     at = to
     there
   }
-  self.ask_owed(owed_key("",child),"",child,note.workspace,owed,station,hops,fn() -> base_codec::Json { opener_request(self,note,Some(id),owed_more(owed)) },moved,fn() -> Unit { self.send_owed(child,again~) },not_told)
+  self.ask_owed(owed_key("",child),"",child,note.workspace,owed,station,hops,fn() -> base_codec::Json { opener_request(self,note,Some(id),owed_carried(owed)) },moved,fn() -> Unit { self.send_owed(child,again~) },not_told)
+}
+
+// A leader its station has yet to show: neither there nor gone.
+let LEADER_COMING : String = "is on its way here"
+
+fn leader_coming(db : sql_db::Db, parent : String, child : String, at~ : String = "") -> String {
+  if db.first("SELECT 1 FROM sessions WHERE key=?1 AND ws LIKE 'coming:%'",[base_codec::json_str(parent)]) is Ok(Some(_)) { parent + " " + LEADER_COMING } else { parent + " opened no chat " + child + at }
 }
 
 // A refusal of a station that may take it later, no word on what it was asked: its store locked or full, too.
 fn opener_asked_later(why : String) -> Bool {
-  why.contains("busy") || why.contains("stopping") || why.contains("not admitted") || station_connects::tg_failure_transient(why)
+  why.contains("busy") || why.contains(LEADER_COMING) || why.contains("stopping") || why.contains("not admitted") || station_connects::tg_failure_transient(why)
 }
 
 // Those due, asked again; `peer`: those of a station just heard from, at once.
@@ -483,3 +522,17 @@ fn Remoting::tell_owed(self : Remoting) -> Unit {
     if station == "" { self.send_owed(child,again~) } else { self.tell_on(station,child,again) }
   }
 }
+
+// The gate as the hand-overs coming in now stand. One given up puts a leader that was on its way here back where it was,
+// and what it was owed meanwhile was passed over: looked through again.
+fn hand_ins_gate(gate : host_mesh::SpoolGate, box : host_runtime::Mailbox[Request], updates : Array[(String, String, String, Bool)]) -> Unit {
+  let mut ended = false
+  for u in updates {
+    let (origin,ws,id,taking) = u
+    gate.set(origin,ws,id,taking)
+    if !taking { ended = true }
+  }
+  if ended && box.send(Request::HandInsEnded) { wake() }
+}
+
+fn hand_ins_ended(owner : TurnOwner) -> Unit { owner.notices.look = true }

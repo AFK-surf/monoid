@@ -2170,7 +2170,7 @@ pub fn drop_import_in_tx(
     if tbl == "threads" {
       let _ = restore_thread_if_untouched(db, state, old_row)?
     } else {
-      let _ = replace_row_tolerant(db, tbl, old_row)?
+      let _ = replace_row_tolerant(db, tbl, if tbl == "opened_chats" { opener_owed_still(db, old_row)? } else { old_row })?
     }
   }
   if state.session_befores.length() > 0 {

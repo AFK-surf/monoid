@@ -89,6 +89,8 @@ fn writes_at_once(version : String) -> Bool {
 
 let LOOK_CHUNK : Int64 = 1048576L
 
+let LOOK_BEHIND_MS : Int64 = 60000L
+
 // What the file says of each name: whether it is there (true), or surely never was (false). One it does not settle is left
 // out. Read from its end, in chunks, never whole in memory. Only the last chunk's lines are parsed: what came after a
 // write stands behind it, all of it only where they begin before the write.
@@ -115,8 +117,9 @@ fn WrittenLook::run(self : WrittenLook, chunk~ : Int64 = LOOK_CHUNK) -> Map[Stri
       if text.contains("\"uuid\":\"" + name.0 + "\"") || text.contains("\"source_uuid\":\"" + name.0 + "\"") { out.set(name.0, true) } else { left = true }
     }
     if !left { return out }
-    // (what stands before the first of these writes is not theirs: a long conversation is not read through)
-    if first_said_at(text) is Some(at) && at < first { break }
+    // (what stands before the first of these writes is not theirs: a long conversation is not read through. Lines are not
+    // strictly in the order of their times)
+    if first_said_at(text) is Some(at) && at < first - LOOK_BEHIND_MS { break }
     end = from
   }
   if written_file_size(path) != Some(size) { return out }

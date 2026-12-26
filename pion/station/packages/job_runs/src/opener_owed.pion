@@ -6,7 +6,7 @@
 //
 // Each: `{id, parent, state, words, at}` and, on one that stands for others left out, `more`. `given` (`{turn, name, at}`)
 // is on one handed to a turn of its leader, which has yet to be over; `tries`, how many it was handed to; `again`, that
-// one before may have read it. `id` is `<turn>:<state>`,
+// one before may have read it; `over`, how many stations took it over from another. `id` is `<turn>:<state>`,
 // the same however often and from whichever station it is told. `parent` is who led the chat then: another leader since
 // is owed nothing of it.
 
@@ -84,8 +84,10 @@ pub fn opener_owed_given(on : RunsDb, child_station : String, child : String, id
 }
 
 /// The turn `id` was handed to is over and its leader did not read it, or may not have (`again`): to be told once more.
-pub fn opener_owed_unread(on : RunsDb, child_station : String, child : String, id : String, again : Bool) -> Result[Int, sql_db::SqlError] {
-  let value = if again { "json_set(json_remove(j.value,'$.given'),'$.again',1)" } else { "json_remove(j.value,'$.given')" }
+/// `counted` false: that turn failed before it was read, and is none of those it was handed to.
+pub fn opener_owed_unread(on : RunsDb, child_station : String, child : String, id : String, again : Bool, counted~ : Bool = true) -> Result[Int, sql_db::SqlError] {
+  let left = if counted { "j.value" } else { "json_set(j.value,'$.tries',COALESCE(json_extract(j.value,'$.tries'),0)-(json_type(j.value,'$.given') IS NOT NULL))" }
+  let value = if again { "json_set(json_remove(" + left + ",'$.given'),'$.again',1)" } else { "json_remove(" + left + ",'$.given')" }
   unless_old((on.run)(
     each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN " + value + " ELSE j.value END)"),
     [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id)],
