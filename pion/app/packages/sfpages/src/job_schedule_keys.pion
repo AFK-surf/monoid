@@ -44,21 +44,13 @@ pub fn job_schedule_keys_node(keys : view::View, src : sfbase::Source, job : () 
 
   let key = fn(call : () -> String, icon : () -> String, words : () -> String) {
     let doing = fn() { job_scheduling(src, station(), job(), if call() == "job.trigger" { ["job.trigger"] } else { ["job.pause", "job.resume"] }) }
-    sf::action_box_node(keys, words, disabled=fn() { job_chat_moving(src, owner()) }, fn(_) {
-      if !signals::untracked(doing).0 {
-        job_schedule_call(src, signals::untracked(station), signals::untracked(job), signals::untracked(owner), signals::untracked(call))
-      }
+    let running = fn() { doing().0 }
+    sf::action_box_node(keys, words, disabled=fn() { job_chat_moving(src, owner()) }, busy=running, fn(_) {
+      job_schedule_call(src, signals::untracked(station), signals::untracked(job), signals::untracked(owner), signals::untracked(call))
     }, fn(b) {
       sf::style_node(b, fn() { key_style() }, in_row=true, loc="src/sfpages/job_schedule_keys.pion@stillfail")
       sf::tip_node(tips, b, words) |> ignore
-      b.pick(fn() { doing().0 || doing().1 is Some(_) }, fn(k, busy) {
-        if busy {
-          doing_mark_node(k, fn() { doing().0 }, fn() { doing().1 }, tips=tips, size=size)
-        } else {
-          sf::icon_node(k, "", size, .By(fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }), name_now=icon, loc="src/sfpages/job_schedule_keys.pion@stillfail")
-          |> ignore
-        }
-      }, loc="src/sfpages/job_schedule_keys.pion@stillfail")
+      icon_doing_node(b, "", size, fn() { if sf::lit_node(b) && !running() { sf::theme().p.text } else { sf::theme().p.muted } }, running, fn() { doing().1 }, icon_now=icon, tips=tips)
     }, loc="src/sfpages/job_schedule_keys.pion@stillfail")
     |> ignore
   }

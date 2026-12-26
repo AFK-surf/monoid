@@ -184,19 +184,52 @@ pub fn words_at_work_node(holds : view::View, words : view::View, busy : () -> B
 }
 
 ///|
-/// words_at_work_node, its words drawn by what holds them, in no style: their `size` and `ink` said.
-fn words_give_way_node(holds : view::View, words : view::View, busy : () -> Bool, size : () -> Double, ink : () -> Int64, loc~ : String = "") -> Unit {
+/// words_at_work_node of an icon: while `busy`, `icon` (the node it is drawn by, `side` across) gone and a spinner in
+/// `ink` in its place, in the middle of `holds`, as far across as an icon's strokes reach.
+pub fn icon_at_work_node(holds : view::View, icon : view::View, side : Double, ink : () -> Int64, busy : () -> Bool, loc~ : String = "") -> Unit {
+  let across = side * icon_spin_share
+  words_give_way_node(holds, icon, busy, fn() { across }, ink, most=across, loc=loc)
+}
+
+///|
+/// Button `b`, at work while `busy` and taking nothing then, a press on it its own still: a row it stands in that is
+/// pressed too is not pressed for it. Read out as it says it is, at work as one that does nothing now. `disabled`: what
+/// else keeps it from being pressed. The node.
+fn press_kept_node(b : view::View, disabled : () -> Bool, busy : () -> Bool) -> view::View {
+  // (told as its first work begins: one never at work, as nearly every one is, has no more to follow for it)
+  let told = signals::ref_new(false)
+  b.reacts(busy, at_start=signals::untracked(busy), fn(on) {
+    if on && !told.v {
+      told.v = true
+      b.says_over(fn(s) { if busy() { view::Said::{ ..s, disabled: Some(true) } } else { s } }, loc="src/controls/waiting.pion@ui") |> ignore
+    }
+  })
+  b.presses(.By(fn() { busy() || !disabled() }))
+}
+
+///|
+/// words_at_work_node, its words drawn by what holds them, in no style: their `size` and `ink` said. `words` may be an
+/// icon, `most` then its spinner's side at most (words_spinner_node's). All of it is made as the work begins and let go
+/// once the spinner is gone: at rest, as nearly every control is, whether it is at work is all that is watched.
+fn words_give_way_node(holds : view::View, words : view::View, busy : () -> Bool, size : () -> Double, ink : () -> Int64, most? : Double, loc~ : String = "") -> Unit {
   let gone = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
-  holds.reacts(busy, fn(on) { gone.go_ms(holds, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/waiting.pion@ui") })
-  words.alpha(.By(fn() { seen_at(1.0 - gone.shown(words)) }), loc="src/controls/waiting.pion@ui") |> ignore
   holds.show(fn() { busy() || gone.shown(holds) > 0.0 }, at_once=true, fn(o) {
+    o.reacts(busy, fn(on) { gone.go_ms(o, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/waiting.pion@ui") })
+    words.alpha(.By(fn() { seen_at(1.0 - gone.shown(words)) }), loc="src/controls/waiting.pion@ui") |> ignore
+    // (the words whole again as it goes, whatever it was at: work done in the moment it began ends it before its way is
+    // told to turn back)
+    o.owns(fn() {
+      gone.put(0.0, loc="src/controls/waiting.pion@ui")
+      words.alpha(.Is(1.0), loc="src/controls/waiting.pion@ui") |> ignore
+    })
+    |> ignore
     o
     .over(.Is(true), loc="src/controls/waiting.pion@ui")
     .center(loc="src/controls/waiting.pion@ui")
     .points(.Is(false))
     .scale(.By(fn() { dmax(gone.shown(o), 0.0) }), about=view::Pivot::At(0.5, 0.5), loc="src/controls/waiting.pion@ui")
     |> ignore
-    words_spinner_node(o, size, ink, loc=loc).alpha(.By(fn() { seen_at(gone.shown(o)) }), loc="src/controls/waiting.pion@ui") |> ignore
+    words_spinner_node(o, size, ink, most?=most, loc=loc).alpha(.By(fn() { seen_at(gone.shown(o)) }), loc="src/controls/waiting.pion@ui") |> ignore
   }, loc="src/controls/waiting.pion@ui")
 }
 

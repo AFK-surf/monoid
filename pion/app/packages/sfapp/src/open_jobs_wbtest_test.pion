@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "dmath"
 import "settings"
+import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -16,8 +17,8 @@ import "ui"
 
 ///|
 /// Home on 小屏 (390 by 844, touch) over the home fixture's chats, with `long` what is left up long; the calls asked of
-/// the core into `calls`, each answered by `answer` (none: not answered).
-fn open_jobs_tester(long : codec::Json, calls? : Array[(String, codec::Json)], answers? : Array[(Result[codec::Json, codec::Json]) -> Unit], w? : Double, words? : Double) -> ui::Tester {
+/// the core into `calls`, each answered by `answer` (none: not answered); what it says is on its way `doing`'s.
+fn open_jobs_tester(long : codec::Json, calls? : Array[(String, codec::Json)], answers? : Array[(Result[codec::Json, codec::Json]) -> Unit], w? : Double, words? : Double, doing? : signals::Signal[Option[codec::Json]]) -> ui::Tester {
   let calls = match calls { Some(v) => v, None => [] }
   let answers = match answers { Some(v) => v, None => [] }
   let w = match w { Some(v) => v, None => 390.0 }
@@ -29,6 +30,8 @@ fn open_jobs_tester(long : codec::Json, calls? : Array[(String, codec::Json)], a
     let got = base.topic(name, params).get().snapshot()
     if name == "longJobs" {
       sfbase::Topic::{ ..got, value: Some(long) }
+    } else if name == "doing" && doing is Some(d) {
+      sfbase::Topic::{ ..got, value: d.get() }
     } else {
       got
     }
@@ -82,6 +85,94 @@ fn open_bell(t : ui::Tester) -> Unit {
     }
     _ => { { panic("abort: fail at open_jobs_wbtest.mbt:93: no bell") } }
   }
+}
+
+///|
+/// `call` about `params` as the core's `doing` says it: on its way, or `failed` a moment ago.
+fn doing_said(call : String, params : Array[(String, String)], failed? : Bool) -> Option[codec::Json] {
+  let of = collections::ordered_map_from_array(collections::arr_map(params, fn(p) { (p.0, codec::Json::String(p.1)) }))
+  let it : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("call", codec::Json::String(call)), ("params", codec::Json::Object(of))])
+  if failed.unwrap_or(false) {
+    it.set("stage", codec::Json::String("failed"))
+    it.set("error", codec::Json::String("station 没有回应"))
+  }
+  Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(it)]))])))
+}
+
+///|
+/// Job j-web's stop (停止, its button named `label`) as the core says it is on its way, then failed, then no more: a
+/// spinner where its word was, never the red of a hand on it, a red mark there, its word again; the button and its row's
+/// `beside` where they were on every frame, a press on it while it is on its way too; said to take none then alone.
+/// `away`: what is done once it is on its way, in that press's place.
+fn stop_goes(t : ui::Tester, doing : signals::Signal[Option[codec::Json]], label : String, beside : String, away? : () -> Unit) -> Unit {
+  let places = fn() { (t.get(.Button, label=label).rect, t.rect_of(beside)) }
+  let at = places()
+  let (bx, by, bw, bh) = at.0
+  let inside = fn(x : Double, y : Double) { x > bx && x < bx + bw && y > by && y < by + bh }
+  // (what is drawn under the list it is in is not told apart by where it is: its own word, its mark by its red)
+  let word = fn() { collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "停止" && w.5 > 0.01 && inside(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0) }) }
+  guard word() is Some((_, wx, _, ww, _, _)) else { panic(label + ": its word not shown at rest") }
+  let of = [("station", "ws1/st1"), ("id", "j-web")]
+  for stage in ["on its way", "failed", "no more"] {
+    doing.set(match stage {
+      "on its way" => doing_said("job.stop", of)
+      "failed" => doing_said("job.stop", of, failed=true)
+      _ => Option::None
+    })
+    match away {
+      Some(f) if stage == "on its way" => f()
+      _ if stage == "on its way" => {
+        t.frame()
+        t.tap(bx + bw / 2.0, by + bh / 2.0)
+      }
+      _ => ()
+    }
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end && stage != "no more" {
+      t.frame()
+      if places() != at { panic("\{label} \{stage}: it or its row moved") }
+    }
+    t.draw()
+    // (its spinner's arcs, its mark's shape: the middle of each across, in the middle of where its word was)
+    let turning = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && inside(a.0, a.1) })
+    let marks = collections::arr_filter(t.drawn_shapes(), fn(s) { s.5 == sf::theme().p.red && inside(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0) })
+    let shown = (word() is Some(_), !turning.is_empty(), !marks.is_empty())
+    if stage == "no more" && (shown.1 || shown.2) || stage != "no more" && shown != (false, stage == "on its way", stage == "failed") { panic("\{label} \{stage}: its word \{shown.0}, a spinner \{shown.1}, a mark \{shown.2}") }
+    if collections::arr_any(turning, fn(a) { a.6 >> 8 == sf::theme().p.red >> 8 }) { panic("\{label} \{stage}: its spinner red") }
+    // (no more, and the hand gone: its button gone with it, where its row says something else at rest)
+    if t.query(.Button, label=label) is Some(b) && b.disabled != (stage == "on its way") { panic("\{label} \{stage}: said to take a press or not") }
+    let mids = collections::arr_concat(collections::arr_map(turning, fn(a) { a.0 }), collections::arr_map(marks, fn(s) { s.0 + s.2 / 2.0 }))
+    for x in mids {
+      if (x - wx - ww / 2.0).abs() > 0.5 { panic("\{label} \{stage}: its middle at \{x}, its word was \{ww} wide from \{wx}") }
+    }
+  }
+}
+
+///|
+test "小屏 the bell's sheet: a job whose stop asked elsewhere is on its way turns where 停止 was, under a finger or a mouse's hand on it, and says there that it failed; its row as it was" {
+  for mouse in [false, true] {
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls : Array[(String, codec::Json)] = []
+    let t = open_jobs_tester(open_jobs_shared(), calls=calls, doing=doing)
+    open_bell(t)
+    let label = open_jobs_stop_label()
+    let (x, y, w, h) = t.get(.Button, label=label).rect
+    if mouse {
+      t.host_says_finger(Some(false))
+      t.move_to(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    stop_goes(t, doing, label, "Willow · 整理发布清单 · 3 小时")
+    if collections::arr_any(calls, fn(c) { c.0 == "job.stop" }) { panic("mouse=\{mouse}, pressed while on its way: asked again") }
+    t.run_for(ui::move_most_ms)
+    if !collections::arr_iter(t.words()).any(fn(s) { s.0 == "停止" && s.5 > 0.99 && s.1 >= x && s.1 + s.3 <= x + w && s.2 + s.4 / 2.0 > y && s.2 + s.4 / 2.0 < y + h }) { panic("mouse=\{mouse}, no more: its word not back") }
+  }
+}
+
+///|
+/// What the viewer's own service's stop is read out as.
+fn open_jobs_stop_label() -> String {
+  "停止「" + settings::text(Some(sffixture::long_job()), "name") + "」"
 }
 
 ///|

@@ -417,25 +417,13 @@ fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
     sfbase::act(src, sf::t("web-pages.chat.stop"), k, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
   }, fn(b) {
-    let hot = fn() { sf::lit_node(b) }
+    let hot = fn() { sf::lit_node(b) && !stopping() }
     sf::style_node(b, fn() { if hot() { activity_stop_hot() } else { activity_stop() } }, loc="src/sfpages/message_working_node.pion@stillfail")
-    b.pick(stopping, fn(at, on) {
-      if on {
-        sf::spinner_node(at, size=stop_icon, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-      } else {
-        sf::icon_node(at, "stop", stop_icon, .By(fn() {
-          let p = sf::theme().p
-          if hot() {
-            p.text
-          } else {
-            p.muted
-          }
-        }), loc="src/sfpages/message_working_node.pion@stillfail")
-        |> ignore
-      }
-    }, loc="src/sfpages/message_working_node.pion@stillfail")
+    let ink = fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }
+    let mark = sf::icon_node(b, "stop", stop_icon, .By(ink), loc="src/sfpages/message_working_node.pion@stillfail")
+    sf::icon_at_work_node(b, mark, stop_icon, ink, stopping, loc="src/sfpages/message_working_node.pion@stillfail")
     sf::tip_node(here.tips, b, label) |> ignore
-  }, disabled=stopping, loc="src/sfpages/message_working_node.pion@stillfail")
+  }, busy=stopping, loc="src/sfpages/message_working_node.pion@stillfail")
   |> ignore
 }
 

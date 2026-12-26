@@ -509,13 +509,7 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
           if wide {
             sf::action_node(row, fn() { sf::t("web-pages.stations.scheduling.explain.again") }, fn() { sched_check(core, up.untracked(), sched.v.kind.untracked()) |> ignore }, icon="refresh", busy=fn() { sched.v.explain_reading.get() }, loc="src/sfpages/scheduling_page.pion@stillfail")
           } else {
-            row.pick(fn() { sched.v.explain_reading.get() }, fn(p, busy) {
-              if busy {
-                sf::spinner_node(p, size=sf::spinner_size, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-              } else {
-                sf::icon_button_node(p, "refresh", fn() { sf::t("web-pages.stations.scheduling.explain.again") }, fn() { sched_check(core, up.untracked(), sched.v.kind.untracked()) |> ignore }, size=32.0, icon_size=15.0, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-              }
-            }, loc="src/sfpages/scheduling_page.pion@stillfail")
+            sf::icon_button_node(row, "refresh", fn() { sf::t("web-pages.stations.scheduling.explain.again") }, fn() { sched_check(core, up.untracked(), sched.v.kind.untracked()) |> ignore }, size=32.0, icon_size=15.0, busy=fn() { sched.v.explain_reading.get() }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
           }
           sf::segmented_node(row, fn() { [sf::t("web-pages.stations.scheduling.try.chat"), sf::t("web-pages.stations.scheduling.try.task")] }, fn() { if sched.v.kind.get() == "compute_task" { 1 } else { 0 } }, fn(i) {
             sched.v.scene.set("")

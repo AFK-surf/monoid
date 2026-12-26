@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A runtime's 卸载 in its row of a station's 软件与更新 (software_row_node): in its ⋯ after 停用/启用, in red, only
@@ -13,8 +14,8 @@ import "ui"
 
 ///|
 /// A runtime's row (`row`) as its station's page has it for someone (`manager`), its station saying which runtimes it
-/// turned off where `turns_off`; and what the core was asked.
-fn uninstall_rig(row : codec::Json, turns_off : Bool, manager? : Bool, w? : Double, platform? : Int) -> (ui::Tester, Array[(String, codec::Json)]) {
+/// turned off where `turns_off`; and what the core was asked. What is on its way as `doing` says, where given.
+fn uninstall_rig(row : codec::Json, turns_off : Bool, manager? : Bool, w? : Double, platform? : Int, doing? : signals::Signal[Option[codec::Json]]) -> (ui::Tester, Array[(String, codec::Json)]) {
   let manager = match manager { Some(v) => v, None => true }
   let w = match w { Some(v) => v, None => 390.0 }
   let platform = match platform { Some(v) => v, None => 2 }
@@ -30,6 +31,12 @@ fn uninstall_rig(row : codec::Json, turns_off : Bool, manager? : Bool, w? : Doub
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push((name, params))
     done(Ok(codec::Json::Null))
+  }, topic_read: fn(name, params) {
+    if name == "doing" && doing is Some(d) {
+      sfbase::Topic::{ value: d.get(), error: Option::None, version: 1 }
+    } else {
+      (base.topic_read)(name, params)
+    }
   } }
   let core = sfbase::settings_core(src, rig_workspace)
   let t = station_part_tester(fn(p) {
@@ -108,4 +115,28 @@ test "卸载 asks first, then asks the station to remove it" {
   if !(asked.length() == 1) { panic("assert_eq failed at software_uninstall_wbtest.mbt:107") }
   if !(settings::text(Some(asked[0].1), "id") == "claude") { panic("assert_eq failed at software_uninstall_wbtest.mbt:108") }
   if !(settings::text(Some(asked[0].1), "station") == "ws1/st1") { panic("assert_eq failed at software_uninstall_wbtest.mbt:109") }
+}
+
+///|
+test "a runtime being turned off or removed: a spinner where its ⋯'s dots were, that, its name and its version where they were on every frame; its menu shut till it is answered" {
+  for pair in page_cases {
+    let (w, platform) = pair
+    for it in [("runtime.setEnabled", "runtime"), ("software.uninstall", "id")] {
+      let (call, of) = it
+      let tag = "\{call} at \{dmath::format_double_shortest(w)} platform \{platform}"
+      let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+      let (t, _) = uninstall_rig(claude_row(), true, w=w, platform=platform, doing=doing)
+      t.run_for(ui::move_most_ms)
+      let places = fn() { [t.get(.Button, label="更多").rect, collections::opt_unwrap(t.rect_of("Claude Code")), collections::opt_unwrap(t.rect_of("2.1.4"))] }
+      let at = places()
+      guard aw_key_shows(t, "更多") is (Some(icon), Option::None) else { panic(tag + ": at rest, not its dots alone") }
+      doing.set(aw_doing(call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), (of, codec::Json::String("claude"))]))))
+      aw_still(t, at, places, tag)
+      guard aw_key_shows(t, "更多") is (Option::None, Some(turning)) else { panic(tag + ": on its way, not a spinner alone") }
+      aw_there(icon, turning, tag)
+      if !t.get(.Button, label="更多").disabled || !uninstall_menu(t).is_empty() { panic(tag + ": on its way, not said so, or its menu opened") }
+      doing.set(Option::None)
+      if uninstall_menu(t) != ["停用", "卸载"] { panic(tag + ": answered, its menu not its own again") }
+    }
+  }
 }

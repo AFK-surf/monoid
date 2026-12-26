@@ -707,22 +707,17 @@ pub fn archive_active_filter_bar_node(
 ///|
 /// An archived chat (ArchiveRow) in `r`, `it` as it is now: its title, where and when at its first line's end, the
 /// rows' one column (read out as how it was archived, `how`, its tip in `tips` where there are tips), then 恢复 and 删除
-/// (one under way: turning; one that failed: why, by its mark); its last message the line under it. Pressed, its chat
+/// (the one under way turning, the one that failed its red mark); its last message the line under it. Pressed, its chat
 /// (read there, restored from its composer).
 fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core, it : () -> core_bus::TypedArchiveItem, tips? : sf::TipLayer) -> Unit {
   let station = fn() { it().station }
   let session = fn() { it().session }
   let title = fn() { it().title }
-  let busy = fn() {
-    settings::is_doing(core, ["chat.archive"], [("station", station()), ("session", session())]) ||
-    settings::is_doing(core, ["session.delete"], [("station", station()), ("key", session())])
-  }
-  let failed = fn() {
-    match settings::failed_of(core, ["chat.archive"], [("station", station()), ("session", session())]) {
-      Some(f) => Some(f)
-      Option::None => settings::failed_of(core, ["session.delete"], [("station", station()), ("key", session())])
-    }
-  }
+  let restoring_on = fn() { [("station", station()), ("session", session())] }
+  let deleting_on = fn() { [("station", station()), ("key", session())] }
+  let restoring = fn() { settings::is_doing(core, ["chat.archive"], restoring_on()) }
+  let deleting = fn() { settings::is_doing(core, ["session.delete"], deleting_on()) }
+  let busy = fn() { restoring() || deleting() }
   // (its menu where the pointer's other button is pressed on it: its chat opened, restored as its 恢复 does, and where
   // it can be, deleted for good as its 删除 does, after a line and in red; restoring and deleting not while one is
   // under way)
@@ -756,18 +751,10 @@ fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core,
     }, note=fn() { it().last }, note_cut=true, title_cut=true, chevron=false, control=fn(c) {
       c.box(fn(keys) {
         keys.row(.Is(true), loc="src/sfpages/archive_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
-        keys.pick(busy, fn(k, on) {
-          k.row(.Is(true), loc="src/sfpages/archive_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
-          if on {
-            archive_key_box(k, fn(s) { sf::spinner_node(s, loc="src/sfpages/archive_node.pion@stillfail") |> ignore })
-            return
-          }
-          k.show(fn() { failed() is Some(_) }, fn(f) { archive_key_box(f, fn(m) { doing_mark_node(m, fn() { false }, failed) }) }, loc="src/sfpages/archive_node.pion@stillfail")
-          // (the last of them in the row's top end corner: 删除, or 恢复 where it cannot be deleted)
-          archive_key_node(k, "retry", fn() { sf::t("android-misc.archive.restoreNamed", args=[("title", title())]) }, fn() { archive_restore_from(src, signals::untracked(it)) }, fn() { !it().deletable })
-          k.show(fn() { it().deletable }, fn(d) {
-            archive_key_node(d, "trash", fn() { sf::t("android-misc.archive.deleteNamed", args=[("title", title())]) }, fn() { archive_delete_from(core, signals::untracked(it)) }, fn() { true })
-          }, loc="src/sfpages/archive_node.pion@stillfail")
+        // (the last of them in the row's top end corner: 删除, or 恢复 where it cannot be deleted)
+        archive_key_node(keys, "retry", fn() { sf::t("android-misc.archive.restoreNamed", args=[("title", title())]) }, fn() { archive_restore_from(src, signals::untracked(it)) }, fn() { !it().deletable }, restoring, fn() { settings::failed_of(core, ["chat.archive"], restoring_on()) }, held=busy)
+        keys.show(fn() { it().deletable }, fn(d) {
+          archive_key_node(d, "trash", fn() { sf::t("android-misc.archive.deleteNamed", args=[("title", title())]) }, fn() { archive_delete_from(core, signals::untracked(it)) }, fn() { true }, deleting, fn() { settings::failed_of(core, ["session.delete"], deleting_on()) }, held=busy)
         }, loc="src/sfpages/archive_node.pion@stillfail")
       }, loc="src/sfpages/archive_node.pion@stillfail")
       |> ignore
@@ -778,28 +765,23 @@ fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core,
 ///|
 /// A key of a row's first line (its 恢复, its 删除) in `parent`: 34 across, as high as that line is drawn (the system's
 /// size of words applied), so it stands on it and over none of the line under it; round at its ends, its `icon` 16 in
-/// the muted ink in its middle, rippling as it is pressed; read out a button named `label()`, `press` done then.
+/// the muted ink in its middle, rippling as it is pressed; read out a button named `label()`, `press` done then. How that
+/// goes in its icon's place (icon_doing_node: `running`, `failed`); while either of the row's is on its way (`held`) it
+/// takes no press, the other's icon quiet.
 /// The last of a narrow row's keys (`last()`) stands in the row's top end corner, as far in from its top as from its
 /// end (the row's text_in): its ground, lit as it is pointed at or pressed, grows over, under and past it till it stands
 /// corner_inset in, round by small_corner, concentric with the row's (row_corner) as the corner rule has it at any
 /// size of words; its icon and the line it stands on where they were (row_corner_button_node's way).
-fn archive_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, last : () -> Bool) -> Unit {
+fn archive_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, last : () -> Bool, running : () -> Bool, failed : () -> Option[String], held~ : () -> Bool) -> Unit {
   sf::ripple_button_node(parent, label, press, fn(k, _) {
     let corner = archive_key_look(k, last)
-    sf::icon_node(k, icon, archive_key_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+    // (in a box of its own: the key's room at its end is not its icon's, nor its spinner's)
+    k.box(fn(i) {
+      icon_doing_node(i, icon, archive_key_icon, fn() { if held() && !running() { sf::off_ink() } else { sf::theme().p.muted } }, running, failed)
+    }, loc="src/sfpages/archive_node.pion@stillfail")
+    |> ignore
     .By(corner)
-  }, loc="src/sfpages/archive_node.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// The room of a row's key that takes no press (its spinner, its failure's mark) in `parent`, as archive_key_look lays
-/// it out, what `inside` makes in its middle.
-fn archive_key_box(parent : view::View, inside : (view::View) -> Unit) -> Unit {
-  parent.box(fn(k) {
-    archive_key_look(k, fn() { false }) |> ignore
-    inside(k)
-  }, loc="src/sfpages/archive_node.pion@stillfail")
+  }, busy=held, loc="src/sfpages/archive_node.pion@stillfail")
   |> ignore
 }
 

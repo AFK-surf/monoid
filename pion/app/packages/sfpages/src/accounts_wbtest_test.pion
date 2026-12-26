@@ -49,27 +49,31 @@ test "checking a Claude account does not ask for confirmation" {
 }
 
 ///|
-/// Measure the visible glyphs and the mark beside them, including the spinner's rotated strokes.
-fn recheck_edges(t : ui::Tester, y : Double, busy : Bool) -> (Double, Double) {
+/// What the recheck key shows at `t`: the left edges of its icon's ink and of its spinner's.
+fn recheck_marks(t : ui::Tester) -> (Option[Double], Option[Double]) {
+  let (x, y, w, h) = t.get(.Button, label="重新检查").rect
+  let holds = fn(cx : Double, cy : Double, ink : Int64) { (ink & 0xFFL) > 0L && cx >= x && cx <= x + w && cy >= y && cy <= y + h }
+  let left = fn(edges : Array[Double]) { if edges.is_empty() { Option::None } else { Some(collections::arr_fold(edges, 1.0e6, fn(m, e) { dmath::min(m, e) })) } }
+  let icon = collections::arr_filter(t.drawn_shapes(), fn(s) { holds(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0, s.5) })
+  let arcs = collections::arr_filter(t.drawn_arcs(), fn(a) { holds(a.0, a.1, a.6) })
+  (left(collections::arr_map(icon, fn(s) { s.0 })), left(collections::arr_map(arcs, fn(a) { a.0 - a.2 - a.5 / 2.0 })))
+}
+
+///|
+/// Measure the visible glyphs at `y` and the mark after them, its icon's or its spinner's (the key's middle where, one
+/// giving way to the other, neither shows).
+fn recheck_edges(t : ui::Tester, y : Double) -> (Double, Double) {
   let mut right = -1.0
   for g in t.glyphs_shown() {
     if g.1 <= y && g.3 >= y { right = dmath::max(right, g.2) }
   }
-  let mut left = 1.0e6
-  if busy {
-    for l in t.drawn_lines() {
-      if (l.1 - y).abs() < pf_spin && (l.3 - y).abs() < pf_spin {
-        left = dmath::min(left, dmath::min(l.0, l.2) - l.4 / 2.0)
-      }
-    }
-  } else {
-    let (x, _, w, _) = t.get(.Button, label="重新检查").rect
-    for shape in t.drawn_shapes() {
-      let center = shape.0 + shape.2 / 2.0
-      if center >= x && center <= x + w && shape.1 <= y && shape.1 + shape.3 >= y { left = dmath::min(left, shape.0) }
-    }
+  if right < 0.0 { panic("missing status glyphs at y=\{y}") }
+  let (x, _, w, _) = t.get(.Button, label="重新检查").rect
+  let left = match recheck_marks(t) {
+    (Some(i), Some(s)) => dmath::min(i, s)
+    (Some(e), None) | (None, Some(e)) => e
+    (None, None) => x + w / 2.0
   }
-  if right < 0.0 || left == 1.0e6 { panic("missing status glyphs or mark at y=\{y}, right=\{right}, left=\{left}, busy=\{busy}") }
   (right, left)
 }
 
@@ -133,7 +137,6 @@ test "profile recheck keeps the status row steady and the mark clear of its word
       let status = signals::ref_new(idle)
       let moved = signals::ref_new(0.0)
       let overlap = signals::ref_new(0.0)
-      let icon = signals::ref_new(0.0)
       t.each_frame(Some(fn() {
         let words = t.words()
         let rows = collections::arr_filter(words, fn(w) { w.0 == status.v && w.5 > 0.0 })
@@ -154,10 +157,9 @@ test "profile recheck keeps the status row steady and the mark clear of its word
           if has(result) == tagged || has("需要登录") != red.get() || has("此处已停用") != off_here { panic("\{at}: wrong result beside \{status.v}") }
           if tagged && !collections::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= y && g.3 >= y && g.2 <= row.1 }) { panic("\{at}: missing visible pill text") }
         }
-        if busy == (t.query(.Button, label=label) is Some(_)) { panic("\{at}: wrong recheck action") }
-        let (right, left) = recheck_edges(t, row.2 + row.4 / 2.0, busy)
+        if t.get(.Button, label=label).disabled != busy { panic("\{at}: its recheck said to be pressed at work, or not at rest") }
+        let (right, left) = recheck_edges(t, row.2 + row.4 / 2.0)
         overlap.v = dmath::max(overlap.v, right - left)
-        icon.v = left
       }))
       t.click(.Button, label=label)
       t.run_shown(ui::move_least_ms)
@@ -171,11 +173,15 @@ test "profile recheck keeps the status row steady and the mark clear of its word
         audit()
         t.run_shown(ui::move_most_ms)
         audit()
+        // (one mark alone: a spinner in its icon's place while something is asked)
+        let (icon, spinner) = recheck_marks(t)
+        if (icon is Some(_)) != pending.is_empty() || (spinner is Some(_)) == pending.is_empty() { panic("\{at}: \{pending.length()} asked, its icon shown \{icon is Some(_)}, its spinner \{spinner is Some(_)}") }
       }
       status.v = if off_here { "正在检查" } else { " · 正在检查" }
       publish()
       settle()
-      t.tap(icon.v + pf_spin / 2.0, y)
+      let key = t.get(.Button, label=label).rect
+      t.tap(key.0 + key.2 / 2.0, y)
       if calls != expected { panic("\{at}: a second tap sent another request") }
       for name in order {
         let (_, _, done) = collections::arr_remove(pending, if pending[0].0 == name { 0 } else { 1 })
