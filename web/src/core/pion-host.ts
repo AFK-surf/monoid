@@ -158,10 +158,19 @@ async function instantiatePionCore(
     free: ptr => api.pion_ptr_free(ptr),
     answer(bytes, outLen) {
       const len = BigInt(bytes?.length ?? 0);
-      slot(outLen).setBigInt64(0, len, true);
-      if (!bytes?.length) return 0n;
+      slot(outLen);
+      if (!bytes?.length) {
+        slot(outLen).setBigInt64(0, 0n, true);
+        return 0n;
+      }
       const ptr = api.pion_ptr_alloc(len);
-      view(ptr, len).set(bytes);
+      try {
+        view(ptr, len).set(bytes);
+      } catch (error) {
+        try { api.pion_ptr_free(ptr) } catch {}
+        throw error;
+      }
+      slot(outLen).setBigInt64(0, len, true);
       return ptr;
     },
   };
@@ -210,29 +219,58 @@ type Inputs = [
 
 const encoder = new TextEncoder();
 
-function borrowText<T>(mem: PionMemory, text: string, use: (ptr: bigint, len: bigint) => T): T {
-  return borrow(mem, text ? encoder.encode(text) : undefined, use);
+function borrowText<T>(
+  mem: PionMemory,
+  text: string,
+  use: (ptr: bigint, len: bigint) => T,
+  canFreeOnError?: (error: unknown) => boolean,
+): T {
+  return borrow(mem, text ? encoder.encode(text) : undefined, use, canFreeOnError);
 }
 
 // core_runtime.pion send_now: NULL alone means no payload. An empty file needs
 // a valid address for the duration of the call, even though its length stays zero.
-function borrow<T>(mem: PionMemory, data: Uint8Array | undefined, use: (ptr: bigint, len: bigint) => T): T {
+function borrow<T>(
+  mem: PionMemory,
+  data: Uint8Array | undefined,
+  use: (ptr: bigint, len: bigint) => T,
+  canFreeOnError: (error: unknown) => boolean = error => !(error instanceof WebAssembly.RuntimeError),
+): T {
   if (data === undefined) return use(0n, 0n);
   const len = BigInt(data.length);
   const size = len || 1n;
   const ptr = mem.alloc(size);
-  let deferred = false;
+  const freeOnError = (error: unknown) => {
+    if (!canFreeOnError(error)) return;
+    try { mem.free(ptr) } catch {}
+  };
   try {
     mem.view(ptr, size).set(data);
-    const value = use(ptr, len);
-    if (value instanceof Promise) {
-      deferred = true;
-      return value.finally(() => mem.free(ptr)) as T;
-    }
-    return value;
-  } finally {
-    if (!deferred) mem.free(ptr);
+  } catch (error) {
+    freeOnError(error);
+    throw error;
   }
+  let value: T;
+  try {
+    value = use(ptr, len);
+  } catch (error) {
+    freeOnError(error);
+    throw error;
+  }
+  if (value instanceof Promise) {
+    return value.then(
+      result => {
+        mem.free(ptr);
+        return result;
+      },
+      error => {
+        freeOnError(error);
+        throw error;
+      },
+    ) as T;
+  }
+  mem.free(ptr);
+  return value;
 }
 
 export async function loadPionCore(...args: Inputs) {
@@ -272,19 +310,32 @@ export class PendingStorage {
 
   stop(run: (action: () => Promise<void>) => Promise<void>, flush: () => Promise<void>) {
     this.#stops++;
-    return run(async () => {
-      const errors: unknown[] = [];
-      try {
-        try { await flush() } catch (error) { errors.push(error) }
-        for (const result of await Promise.allSettled(this.#calls)) {
-          if (result.status === "rejected") errors.push(result.reason);
+    let done = false;
+    const finishStop = () => {
+      if (done) return;
+      done = true;
+      this.#stops--;
+    };
+    let promise: Promise<void>;
+    try {
+      promise = run(async () => {
+        const errors: unknown[] = [];
+        try {
+          try { await flush() } catch (error) { errors.push(error) }
+          for (const result of await Promise.allSettled(this.#calls)) {
+            if (result.status === "rejected") errors.push(result.reason);
+          }
+        } finally {
+          this.#calls.clear();
+          finishStop();
         }
-      } finally {
-        this.#calls.clear();
-        this.#stops--;
-      }
-      checkShutdown(errors);
-    });
+        checkShutdown(errors);
+      });
+    } catch (error) {
+      finishStop();
+      throw error;
+    }
+    return promise.finally(finishStop);
   }
 }
 
@@ -382,29 +433,41 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
     }
   }
   // Let the worker receive page messages between microtask-chained wakes.
-  const yieldTurn = () => typeof MessageChannel === "function" ? new Promise<void>(resolve => {
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
-    channel.port2.postMessage(0);
-  }) : typeof setTimeout === "function" ? new Promise<void>(resolve => setTimeout(resolve, 0)) : Promise.resolve();
+  const yieldTurn = () => {
+    if (typeof MessageChannel === "function") {
+      try {
+        const channel = new MessageChannel();
+        return new Promise<void>(resolve => {
+          channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+          channel.port2.postMessage(0);
+        });
+      } catch {
+        // Fall back when MessageChannel is unavailable or refuses allocation.
+      }
+    }
+    return typeof setTimeout === "function" ? new Promise<void>(resolve => setTimeout(resolve, 0)) : Promise.resolve();
+  };
   async function pump() {
     if (pumping) return;
     pumping = true;
-    await Promise.resolve(); // Collect this turn's sends before entering Wasm.
-    while (tasks.length || wakeSlot) {
-      if (tasks.length && (!wakeSlot || tasks[0]!.kind !== "send" || sentSinceWake < MSG_FIRST_CAP)) {
-        const task = tasks.shift()!;
-        sentSinceWake = task.kind === "send" ? sentSinceWake + 1 : 0;
-        await task.run();
-      } else {
-        const w = wakeSlot!;
-        wakeSlot = undefined;
-        sentSinceWake = 0;
-        await w.run();
-        if (!tasks.length && wakeSlot) await yieldTurn();
+    try {
+      await Promise.resolve(); // Collect this turn's sends before entering Wasm.
+      while (tasks.length || wakeSlot) {
+        if (tasks.length && (!wakeSlot || tasks[0]!.kind !== "send" || sentSinceWake < MSG_FIRST_CAP)) {
+          const task = tasks.shift()!;
+          sentSinceWake = task.kind === "send" ? sentSinceWake + 1 : 0;
+          await task.run();
+        } else {
+          const w = wakeSlot!;
+          wakeSlot = undefined;
+          sentSinceWake = 0;
+          await w.run();
+          if (!tasks.length && wakeSlot) await yieldTurn();
+        }
       }
+    } finally {
+      pumping = false;
     }
-    pumping = false;
   }
   function pending<T>(action: () => Promise<T>) {
     let run!: () => Promise<void>;
@@ -419,6 +482,7 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
     void pump();
     return task.promise;
   }
+  const canFreeSendError = (error: unknown) => !live && !trap && !(error instanceof WebAssembly.RuntimeError);
   return {
     isTrapped: () => trap !== undefined,
     start(dir: string, origin: string, beta: boolean) {
@@ -426,17 +490,18 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
       stopped = undefined;
       return enqueueBarrier(() => enter(async () => {
         const result = await borrowText(mem, dir, (d, dl) => borrowText(mem, origin, (o, ol) =>
-          start(d, dl, o, ol, Number(beta))));
+          start(d, dl, o, ol, Number(beta)), () => false), () => false);
         if (result) live = true;
         return result;
       }, true));
     },
     send(json: string, bytes?: Uint8Array, sentAt?: number) {
+      if (trap) return Promise.reject(trap.error);
       const payload = bytes?.slice();
       const order = classifySend(json, bytes !== undefined);
       const take = enqueueSend(sentAt, order.prio === CHAT_SUB);
       const task = pending(() => take(() => enter(() => borrowText(mem, json, (j, jl) =>
-        borrow(mem, payload, (b, bl) => send(j, jl, b, bl))))));
+        borrow(mem, payload, (b, bl) => send(j, jl, b, bl), canFreeSendError), canFreeSendError))));
       insertSend(tasks, { kind: "send", ...order, bypassCount: 0, run: task.run });
       void pump();
       return task.promise;
