@@ -17,12 +17,21 @@ export class Handover {
    */
   start(post: (message: unknown) => void): Promise<void> {
     this.#end();
-    const list = handedOn();
+    let list: Handed[] | null = null;
+    try {
+      list = handedOn();
+    } catch {
+      return Promise.resolve();
+    }
     if (!list?.length) return Promise.resolve();
-    this.#handing = list;
+    this.#handing = [...list];
     return new Promise<void>((done) => {
       this.#waiting = done;
-      post({ id: HANDOVER, call: "migrate", params: { accounts: list } });
+      try {
+        post({ id: HANDOVER, call: "migrate", params: { accounts: [...this.#handing] } });
+      } catch {
+        if (this.#waiting === done) this.#end();
+      }
     });
   }
 
@@ -32,14 +41,27 @@ export class Handover {
    * accounts still waiting are handed again (`post` the worker's `postMessage`). Nothing where none wait.
    */
   rejoin(post: (message: unknown) => void): void {
-    if (this.#waiting === null) return;
-    post({ id: HANDOVER, call: "migrate", params: { accounts: this.#handing } });
+    const waiting = this.#waiting;
+    if (waiting === null) return;
+    try {
+      post({ id: HANDOVER, call: "migrate", params: { accounts: [...this.#handing] } });
+    } catch {
+      if (this.#waiting === waiting) this.#end();
+    }
   }
 
   /** The core's answer to HANDOVER: kept unless it is an error. */
   answered(error: boolean): void {
-    if (!error) kept(this.#handing);
+    if (this.#waiting === null) return;
+    const handing = this.#handing;
     this.#end();
+    if (!error) {
+      try {
+        kept(handing);
+      } catch {
+        // The core already accepted these accounts; keep the handover settled.
+      }
+    }
   }
 
   /** The worker failed or ended before answering: the accounts stay for the next one. */
