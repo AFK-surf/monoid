@@ -3833,8 +3833,11 @@ test("pion-ui: test_check_android_java whole-lane path gate fails closed and kee
   }
   const uiCheck = jobBlock(pionUi, "pion-ui-check");
   assert.match(uiCheck, /PY_JAVA:\s*\$\{\{\s*needs\.plan\.outputs\.py_java\s*\}\}/);
-  assert.match(uiCheck, /"\$\{PY_JAVA:-true\}"\s*=\s*"false"/);
-  assert.match(uiCheck, /py_java: skipped \(unchanged inputs\)/);
+  assert.ok(uiCheck.includes('if [ "${PY_JAVA:-true}" = "false" ]; then skipped py_java; fi'));
+  const skipBody = uiCheck.match(/skipped\(\) \{([^}]+)\}/)?.[1];
+  assert.ok(skipBody, "missing early Python skip helper");
+  assert.ok(skipBody.includes('echo "$1: skipped (unchanged inputs)" > "$rtmp/$1.log"'));
+  assert.ok(skipBody.includes('echo "$1: skipped" > "$rtmp/t_$1.txt"'));
   assert.doesNotMatch(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E/);
   // Host build reuses plan.outputs.py_java fail-closed to skip Android Java cache restore and compile gate when inputs are unchanged.
   const hostBuild = jobBlock(pionUi, "pion-app-host-build");
