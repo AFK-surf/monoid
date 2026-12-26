@@ -286,15 +286,13 @@ pub fn ClientCore::answer_chat_topic(
   attend_session : Option[String] = None,
   page_read : Bool = false,
   read_parent : Option[ChatOpenReadParent] = None,
-  // (the page goes to the app typed, `core_runtime`'s bus on: its agents' trees as their kept JSON, never read)
-  raw_md_bus : Bool = false,
 ) -> Option[protocol::CoreEvent] {
   let deps = self.chat_page_reads.deps
   let outer = deps.reading
   if !page_read { deps.reading = None }
   // (the workspace's record read once while the page is made and shaped, `workspace_doc`)
   let answer_from = self.spent_begin()
-  let made = fn() -> Option[protocol::CoreEvent] { self.answer_chat_topic_made(id, topic, host, for_sub, attend_session, read_parent, raw_md_bus, page_read) }
+  let made = fn() -> Option[protocol::CoreEvent] { self.answer_chat_topic_made(id, topic, host, for_sub, attend_session, read_parent, page_read) }
   let out = self.workspace_docs_while(made)
   if for_sub && out is Some(protocol::CoreEvent::Err(_, _)) { self.letter_count_failed(id) }
   deps.reading = outer
@@ -310,7 +308,6 @@ fn ClientCore::answer_chat_topic_made(
   for_sub : Bool,
   attend_session : Option[String],
   read_parent : Option[ChatOpenReadParent],
-  raw_md_bus : Bool,
   page_read : Bool,
 ) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`; then as it goes
@@ -318,7 +315,7 @@ fn ClientCore::answer_chat_topic_made(
   self.attention_asked = Map::new()
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
-  let projection = ChatProjection::{ for_sub, raw_md_bus, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
+  let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
   let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
   self.spent_end("chat.make", make_from)
   let asked = self.attention_asked
@@ -372,7 +369,7 @@ fn ClientCore::answer_chat_view(
   id : Int64,
   topic : protocol::Topic,
   host : TopicHost,
-  projection : ChatProjection = ChatProjection::{ for_sub: true, raw_md_bus: false, page: None, raw_jobs: Map::new(), thread_times: (None, None) },
+  projection : ChatProjection = ChatProjection::{ for_sub: true, page: None, raw_jobs: Map::new(), thread_times: (None, None) },
   attend_session : Option[String] = None,
   read_parent : Option[ChatOpenReadParent] = None,
   page_read : Bool = false,
@@ -549,7 +546,6 @@ fn ClientCore::answer_chat_view(
     out_thread_chat=Some(held.chat),
     active_chat=Some(held.active),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
-    raw_md_bus=projection.raw_md_bus,
     out_handoff=Some(handoff_cell),
   )
   self.spent_end("chat.project", project_from)

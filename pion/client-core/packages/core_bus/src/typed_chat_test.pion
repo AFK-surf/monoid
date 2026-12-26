@@ -229,3 +229,20 @@ test "a typed chat view goes on the bus and is let go of on the core's thread" {
   drain_trash()
   disable()
 }
+
+test "typed_chat_head_only strips messages and typed_chat_head_same compares every head field" {
+  let base = tch_sample_chat([tch_sample_msg(1L, "one")])
+  let head = typed_chat_head_only(base)
+  tch_must(head.messages.items.length() == 0, "messages cleared")
+  tch_must(physical_equal(typed_chat_head_only(head), head), "empty messages reused without copying")
+  tch_must(typed_chat_head_same(base, head), "head_only equals original head")
+  let msg_only = TypedChatView::{ ..base, messages: Rows::of([tch_sample_msg(2L, "two")]) }
+  tch_must(typed_chat_head_same(base, msg_only), "message-only change keeps head same")
+  tch_must(head == typed_chat_head_only(msg_only), "head fields preserved")
+  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, archived: true }), "archived differs")
+  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, title: "Other" }), "title differs")
+  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, at_offset: Some(13.0) }), "at_offset differs")
+  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, inline_previews: Some(Fields::of([TypedStrEntry::{ key: "x", value: "other" }])) }), "inline_previews differs")
+  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, tags: Some(Rows::of(["t1"])) }), "tags differs")
+  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, refills_at: Some(99L) }), "refills_at differs")
+}

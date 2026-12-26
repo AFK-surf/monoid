@@ -3,7 +3,7 @@
 //     (0 SQL, 0 full `messages` scan, O(B + T_tail)) and independent control sessions
 //     with Wave 196 switches disabled (`w196_fast_send_enabled=false`, `w196_narrow_outbox_fanout=false`)
 //   - Cold-open confirmed `clientKey` collision guard (P1-1), 0 extra SQL on open/refresh
-//     and growth check M=50 vs M=200 (P1-3), typed bus `raw_md_bus=true`, and fallback matrix
+//     and growth check M=50 vs M=200 (P1-3), typed bus, and fallback matrix
 //   - Frame 0 deferral & narrowed `OutboxQueued` fan-out plus mixed-frame synchronous fallback (P2-1)
 //   - R16 stress/invariant tests: 10k overlapping flood bound with no manual test rescue + >64 sub churn +
 //     >32 concurrent subs cap (P2-2, P2-3), SQLite savepoint rollback, cross-frame/missing-field paths
@@ -498,12 +498,11 @@ test "w196 parity: same-minute +10s/+50s (with/without thread.time) and typed bu
   w196_assert_eq_str(wn_10, cn_10, "no thread.time +10s vs control")
   w196_assert_eq_str(wn_50, cn_50, "no thread.time +50s vs control")
 
-  // (c) Typed bus (`raw_md_bus=true`)
+  // (c) Typed bus
   let bus = core_bus::enable(typed=true)
   let (sess_t, sqlite_t, _) = w196_scene(entry_mine=false)
   w196_open_standard_subs(sess_t)
-  let stamp = match sess_t.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("typed stamp") }
-  must_hold(stamp.raw_md_bus, "stamp records raw_md_bus=true")
+  must_hold(sess_t.refreshes.chat_stamps.get(62L).is_some(), "typed stamp")
   pion_rt_test_emitted_clear()
   sqlite_t.ran.clear()
   pf_send(w196_send_call(227, "ck-typed-1", "typed msg"))
@@ -582,7 +581,7 @@ test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200"
   let pw50 = s50.db.write_generation()
   must_hold(s50.core.local_outbox.send_message(s50.core.rt, 43, "ck-g50-u", "lin@example.com", "u", h50.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit 50")
   sq50.ran.clear()
-  must_hold(s50.core.try_patch_chat_send(sub50.topic, v50, st50, W196_ST, 43, "ck-g50-u", pw50, h50, false, check_moving=false).is_some(), "unit patch 50")
+  must_hold(s50.core.try_patch_chat_send(sub50.topic, v50, st50, W196_ST, 43, "ck-g50-u", pw50, h50, check_moving=false).is_some(), "unit patch 50")
   must_hold(sq50.ran.length() == 0, "try_patch_chat_send M=50 runs 0 SQL, got " + sq50.ran.length().to_string() + ": " + sq50.ran.join(" | "))
   w196_cleanup(s50)
 
@@ -606,7 +605,7 @@ test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200"
   let pw200 = s200.db.write_generation()
   must_hold(s200.core.local_outbox.send_message(s200.core.rt, 43, "ck-g200-u", "lin@example.com", "u", h200.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit 200")
   sq200.ran.clear()
-  must_hold(s200.core.try_patch_chat_send(sub200.topic, v200, st200, W196_ST, 43, "ck-g200-u", pw200, h200, false, check_moving=false).is_some(), "unit patch 200")
+  must_hold(s200.core.try_patch_chat_send(sub200.topic, v200, st200, W196_ST, 43, "ck-g200-u", pw200, h200, check_moving=false).is_some(), "unit patch 200")
   must_hold(sq200.ran.length() == 0, "try_patch_chat_send M=200 runs 0 SQL, got " + sq200.ran.length().to_string() + ": " + sq200.ran.join(" | "))
   w196_cleanup(s200)
 
@@ -737,12 +736,12 @@ test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fai
   let pre_w = s_unit.db.write_generation()
   must_hold(s_unit.core.local_outbox.send_message(s_unit.core.rt, 43, "ck-unit", "lin@example.com", "hi", host.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit send")
   let ask0 = core_bus::TypedChatAsk::{ seq: 1L, card: false, mine: false, text: "" }
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, state_lead: Some("need") }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=need guard")
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, state_lead: Some("dismissed") }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=dismissed guard")
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, newer: true }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "newer guard")
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, asks: core_bus::Rows::of([ask0]) }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "asks guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, state_lead: Some("need") }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "stateLead=need guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, state_lead: Some("dismissed") }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "stateLead=dismissed guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, newer: true }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "newer guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, asks: core_bus::Rows::of([ask0]) }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "asks guard")
   let jobs_stamp = sync::ChatRenderStamp::{ ..base_stamp, has_agent_jobs: true }
-  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, base_val, jobs_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "has_agent_jobs guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, base_val, jobs_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "has_agent_jobs guard")
   w196_cleanup(s_unit)
 
   let (s_fs, _, _) = w196_scene()
@@ -756,7 +755,7 @@ test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fai
   let fs_host = runtime_topic_host(s_fs)
   let fs_pre_w = s_fs.db.write_generation()
   must_hold(s_fs.core.local_outbox.send_message(s_fs.core.rt, 43, "ck-fs", "lin@example.com", "hi", fs_host.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "fs send")
-  must_hold(s_fs.core.try_patch_chat_send(fs_sub.topic, fs_val, fs_stamp, W196_ST, 43, "ck-fs", fs_pre_w, fs_host, false).is_none(), "first_sends guard")
+  must_hold(s_fs.core.try_patch_chat_send(fs_sub.topic, fs_val, fs_stamp, W196_ST, 43, "ck-fs", fs_pre_w, fs_host).is_none(), "first_sends guard")
   w196_cleanup(s_fs)
 }
 

@@ -26,7 +26,6 @@ pub struct ChatRenderStamp {
   pub online : Bool
   pub station : String
   pub thread : Int
-  pub raw_md_bus : Bool
   pub members_key : String
   pub has_card : Bool
   pub has_agent_jobs : Bool
@@ -210,7 +209,6 @@ pub fn ClientCore::make_chat_render_stamp(
   topic : protocol::Topic,
   rendered : core_bus::TypedChatView,
   host : TopicHost,
-  raw_md_bus : Bool,
   write_gen : Int64,
   resolved : Option[(String, Option[Int])],
 ) -> Option[ChatRenderStamp] {
@@ -295,7 +293,6 @@ pub fn ClientCore::make_chat_render_stamp(
     online: self.chat_online(host, station),
     station,
     thread,
-    raw_md_bus,
     members_key,
     has_card,
     has_agent_jobs,
@@ -355,7 +352,6 @@ pub fn ClientCore::try_patch_chat_send(
   ck : String,
   pre_write_gen : Int64,
   host : TopicHost,
-  raw_md_bus : Bool,
   check_moving : Bool = true,
   allow_decision_answer : Bool = false,
 ) -> Option[(core_bus::TypedChatView, Int64)] {
@@ -375,7 +371,6 @@ pub fn ClientCore::try_patch_chat_send(
   stamp.viewer_email != host.viewer_email ||
   stamp.station != st ||
   stamp.thread != th ||
-  stamp.raw_md_bus != raw_md_bus ||
   !stamp.online ||
   (!allow_decision_answer && stamp.has_card) ||
   stamp.has_agent_jobs {
