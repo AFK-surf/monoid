@@ -153,6 +153,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     sim_set("m:" + item.receipt.archive_id, Some(item.tags_joined))
   }
 
+  if skipped.length() > 0 { self.prewrite_aborted = true }
   let dirty_prefixes = sim_dirty.keys()
   dirty_prefixes.sort()
   for p in dirty_prefixes {
@@ -167,7 +168,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let paths : Array[String] = []
     let split_res = catalog_prewrite_split_page(
       self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
-      fn(path) { carry.track_path(path) },
+      fn(path) { carry.track_path(path); self.prewrite_paths.push(path) },
       fn() { arch.is_stopping() },
       "Archive cancelled",
       arch.cfg.yield_asks,
@@ -186,7 +187,10 @@ fn SealStagedPass::prewrite_dirty_leaves(
         }
       }
       Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
-      Err(_) => return Ok(())
+      Err(_) => {
+        self.prewrite_aborted = true
+        return Ok(())
+      }
     }
   }
   Ok(())

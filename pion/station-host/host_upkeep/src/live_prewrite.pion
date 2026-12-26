@@ -12,10 +12,11 @@ struct LivePrewrite {
   adopted_paths : Array[String]
   unpublished_paths : Array[String]
   mut commit_uncertain : Bool
+  mut aborted : Bool
 }
 
 fn live_empty_prewrite() -> LivePrewrite {
-  LivePrewrite::{ snap: None, leaves: Map::new(), all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false }
+  LivePrewrite::{ snap: None, leaves: Map::new(), all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false }
 }
 
 fn live_note_publish_err(cat : Catalog, prewrite : Option[LivePrewrite]) -> Unit {
@@ -48,7 +49,7 @@ fn live_prewrite_pass(
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
   if stop() { return Err(S3_STOPPED) }
   let snap = plan.cat.clone_readonly_snapshot()
-  let pw = LivePrewrite::{ snap: Some(snap), leaves: Map::new(), all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false }
+  let pw = LivePrewrite::{ snap: Some(snap), leaves: Map::new(), all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false }
   let step_res = fn() -> Result[Map[String, PrewrittenLeaf], String] {
     let snap_view = LiveView::new(level.client, head.workspace, head.origin, snap)?
     let inv_copy = LiveInventory::{ present: plan.inv.present.copy(), broken: plan.inv.broken.copy() }
@@ -59,11 +60,11 @@ fn live_prewrite_pass(
     let now_ms = snap.client.catalog_time()
     for c in stager.cas_order {
       if stop() { return Err(S3_STOPPED) }
-      if !live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set)? { return Ok(Map::new()) }
+      if !live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set)? { pw.aborted = true; return Ok(Map::new()) }
     }
     for b in stager.bundles {
       if stop() { return Err(S3_STOPPED) }
-      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set)? { return Ok(Map::new()) }
+      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set)? { pw.aborted = true; return Ok(Map::new()) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
@@ -103,7 +104,7 @@ fn live_prewrite_pass(
     for hash in after.stored.keys() { if !before.stored.contains(hash) { added_hashes.push(hash) } }
     for hash in live_by_page(snap, "f:", added_hashes) { snap.set("f:" + hash, Some("1"))? }
     snap.flush_bundles(now_ms, archive_releases=chk_arg)?
-    snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED)
+    snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })
   }()
   match step_res {
     Ok(leaves) => {
@@ -114,7 +115,10 @@ fn live_prewrite_pass(
       live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       Err(S3_STOPPED)
     }
-    Err(_) => Ok(pw)
+    Err(_) => {
+      pw.aborted = true
+      Ok(pw)
+    }
   }
 }
 
@@ -153,11 +157,15 @@ fn live_delete_prewritten_best_effort(
     Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
       let mut cleaned = false
       if let Some(s) = cat.state {
-        if cat.fence.delete_retired(s, unique).is_ok() { cleaned = true }
+        if let Ok(res) = cat.fence.delete_retired(s, unique) {
+          if catalog_broker_delete_ok(unique, res).is_ok() { cleaned = true }
+        }
       }
       if !cleaned {
         if let Ok(Some(fresh)) = cat.fence.read(None, fn(_) { Ok(()) }) {
-          let _ = cat.fence.delete_retired(fresh, unique)
+          if let Ok(res) = cat.fence.delete_retired(fresh, unique) {
+            let _ = catalog_broker_delete_ok(unique, res)
+          }
         }
       }
     }
