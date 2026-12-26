@@ -367,12 +367,14 @@ int host_runner_send(int fd, const char *line, int64_t length, int64_t *sent) {
     return rc == 0 ? 0 : late ? 1 : -1;
 }
 
-int host_runner_write(int fd, const char *line, long length) {
+int host_runner_write(int fd, const char *line, int64_t length) {
     int64_t sent;
     return host_runner_send(fd, line, length, &sent) == 0 ? 0 : -1;
 }
 
-long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
+/* What came, up to 65536 bytes: how many. 0: the runner closed it. -1: nothing in `timeout_ms`. -2: it is broken.
+ * Pion reads an int64_t: `long` has 32 bits on Windows, and its -1 came out there as 4294967295 bytes. */
+int64_t host_runner_read_timeout(int fd, char *buf, int64_t cap, int64_t timeout_ms) {
     if (fd < 0 || !buf || cap <= 0) return -2;
     SOCKET s = (SOCKET)(uintptr_t)fd;
     fd_set rfds;
@@ -386,7 +388,7 @@ long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
     if (ready == 0) return -1;
     if (ready < 0) return -2;
     int n = recv(s, buf, (int)(cap > 65536 ? 65536 : cap), 0);
-    if (n > 0) return (long)n;
+    if (n > 0) return n;
     if (n == 0) return 0;
     int err = WSAGetLastError();
     if (err == WSAEWOULDBLOCK) return -1;
@@ -869,12 +871,12 @@ int host_runner_send(int fd, const char *line, int64_t length, int64_t *sent) {
     return 0;
 }
 
-int host_runner_write(int fd, const char *line, long length) {
+int host_runner_write(int fd, const char *line, int64_t length) {
     int64_t sent;
     return host_runner_send(fd, line, length, &sent) == 0 ? 0 : -1;
 }
 
-long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
+int64_t host_runner_read_timeout(int fd, char *buf, int64_t cap, int64_t timeout_ms) {
     if (fd < 0 || !buf || cap <= 0) return -2;
     if (timeout_ms < 0) timeout_ms = 0;
     struct pollfd pfd;
@@ -891,7 +893,7 @@ long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
     do {
         n = recv(fd, buf, (size_t)(cap > 65536 ? 65536 : cap), 0);
     } while (n < 0 && errno == EINTR);
-    if (n > 0) return (long)n;
+    if (n > 0) return n;
     if (n == 0) return 0;
     if (errno == EAGAIN || errno == EWOULDBLOCK) return -1;
     return -2;
