@@ -9,6 +9,7 @@
 // the app is in view, so a way is read while what shows it is subscribed.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "mesh"
 import "protocol"
@@ -55,20 +56,23 @@ pub struct StationHostState {
   shaped : Map[String, HostShaped]
 }
 
-/// A reading as the pages show it (`host_shaped`), and what a row of the stations' list shows of it (`host_row_said`),
+/// A reading as the pages show it (`host_shaped_typed`), and what a row of the stations' list shows of it (`host_row_said`),
 /// made of `reading` in `lang` under `brand`.
 struct HostShaped {
   reading : base_codec::Json
   lang : String
   brand : String
-  shaped : base_codec::Json
+  shaped : Option[core_bus::TypedHost]
   row : base_codec::Json
 }
 
 /// What a row of the stations' list shows of a machine (`station_row_view`): its `HostRow` and its line's chip
 /// (`station_line`'s `cpuModel`). A reading that says these the same tells a row nothing, its clock and load apart.
-fn host_row_said(shaped : base_codec::Json) -> base_codec::Json {
-  base_codec::json_arr([present::host_row(shaped), present::cj_at(shaped, "cpuModel")])
+fn host_row_said(shaped : Option[core_bus::TypedHost]) -> base_codec::Json {
+  base_codec::json_arr([
+    present::host_row_of_typed(shaped),
+    match shaped { Some(h) => base_codec::json_str(h.cpu_model); None => base_codec::Json::Null },
+  ])
 }
 
 pub fn StationHostState::new() -> StationHostState {
@@ -163,7 +167,7 @@ fn ClientCore::host_brand(self : ClientCore) -> String {
   i18n::product_of(self.cloud_origin).name
 }
 
-/// Station `st`'s reading `reading` shaped (`host_shaped`, `host_row_said`): made again only for another reading, language
+/// Station `st`'s reading `reading` shaped (`host_shaped_typed`, `host_row_said`): made again only for another reading, language
 /// or product.
 fn ClientCore::host_shaped_of(self : ClientCore, st : String, reading : base_codec::Json) -> HostShaped {
   let brand = self.host_brand()
@@ -171,7 +175,7 @@ fn ClientCore::host_shaped_of(self : ClientCore, st : String, reading : base_cod
     Some(m) => if physical_equal(m.reading, reading) && m.lang == self.lang && m.brand == brand { return m }
     None => ()
   }
-  let shaped = present::host_shaped(reading, self.lang, brand)
+  let shaped = present::host_shaped_typed(reading, self.lang, brand)
   let made = HostShaped::{ reading, lang: self.lang, brand, shaped, row: host_row_said(shaped) }
   self.station_host.shaped.set(st, made)
   made
@@ -189,9 +193,9 @@ fn ClientCore::host_told(self : ClientCore, st : String, data : base_codec::Json
   self.keep_observation(st, "host", data)
   // (the system it runs on, kept: what shows it where it has no mark, `station-os.ts`)
   self.keep_os(st, present::cj_string(data, "os"))
-  // (`host_fits`: a reading this core can shape)
+  // (whether this core can shape the reading)
   let now = self.host_shaped_of(st, data)
-  let unreadable = present::cj_none(now.shaped)
+  let unreadable = now.shaped.is_none()
   if unreadable {
     self.station_host.unreadable.set(st, true)
   } else {
@@ -202,7 +206,7 @@ fn ClientCore::host_told(self : ClientCore, st : String, data : base_codec::Json
   // seldom)
   match was {
     Some(w) => {
-      if unreadable != was_unreadable || !present::cj_eq(w.shaped, now.shaped) {
+      if unreadable != was_unreadable || w.shaped != now.shaped {
         self.station_host.touch_host_station(st)
       }
       if unreadable != was_unreadable || !present::cj_eq(w.row, now.row) {
@@ -567,19 +571,19 @@ fn ClientCore::way_sample_later(self : ClientCore, st : String, turn : Int64) ->
 /// What a station's page says of its machine and how it is reached (`#stationsOf`'s `page`): its reading as the
 /// `Host` shape takes it (none where none came or this core cannot read it), whether one was said that this core
 /// cannot read, and its way in words (`present.way`, none before it was read).
-pub fn ClientCore::host_page_parts(self : ClientCore, st : String) -> (base_codec::Json, Bool, base_codec::Json) {
+pub fn ClientCore::host_page_parts(self : ClientCore, st : String) -> (Option[core_bus::TypedHost], Bool, base_codec::Json) {
   let (host, unreadable, way, _) = self.host_row_parts(st)
   (host, unreadable, way)
 }
 
 /// Keep the comparison value with the shape that produced it, including its language and brand.
-fn ClientCore::host_row_parts(self : ClientCore, st : String) -> (base_codec::Json, Bool, base_codec::Json, base_codec::Json) {
+fn ClientCore::host_row_parts(self : ClientCore, st : String) -> (Option[core_bus::TypedHost], Bool, base_codec::Json, base_codec::Json) {
   let (host, unreadable, row) = match self.host_value(st) {
     Some(r) => {
       let h = self.host_shaped_of(st, r)
-      (h.shaped, present::cj_is_obj(r) && present::cj_none(h.shaped), h.row)
+      (h.shaped, present::cj_is_obj(r) && h.shaped.is_none(), h.row)
     }
-    None => (base_codec::Json::Null, false, host_row_said(base_codec::Json::Null))
+    None => (None, false, host_row_said(None))
   }
   (host, unreadable, self.station_way_shown(st).unwrap_or(base_codec::Json::Null), row)
 }
@@ -671,7 +675,10 @@ fn ClientCore::evaluate_host_topic(self : ClientCore, id : Int64, topic : protoc
     None => ()
   }
   match self.host_value(st) {
-    Some(r) => Some(protocol::CoreEvent::Value(id, self.host_shaped_of(st, r).shaped, None))
+    Some(r) => match self.host_shaped_of(st, r).shaped {
+      Some(h) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Host(h)))
+      None => Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+    }
     None => Some(protocol::CoreEvent::Waiting(id))
   }
 }

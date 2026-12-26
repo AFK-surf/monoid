@@ -360,7 +360,7 @@ const R22_UNTYPED_TOPICS = new Set([
   "boardDrafts", "chatFeedback", "chatJobs", "chatPeek", "chatRow",
   "chatSubchats", "chatWatch", "composer",
   "connection", "devices", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
+  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts",
   "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
   "memory", "messagePeek", "net", "newChat", "notify",
@@ -373,12 +373,12 @@ const R22_UNTYPED_TOPICS = new Set([
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 86;
+const R22_UNTYPED_MOST = 85;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
-const R22_CB_JSON_FN_MOST = 83;
-const R22_CB_PUB_BRIDGE_MOST = 2;
+const R22_CB_JSON_FN_MOST = 76;
+const R22_CB_PUB_BRIDGE_MOST = 1;
 const R22_TV_DECODE_MOST = 12;
 const R22_APP_ROUNDTRIP_MOST = 2;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;

@@ -91,8 +91,6 @@ fn tkp_paths(j : base_codec::Json, at : Array[String], deep : Int, out : Array[A
 test "each field of a station overview changed alone is read as it reads afresh" {
   let was = bfield(Some(tkp_station(3)), "overview")
   let prev = tst_overview_of(was, None, None)
-  let was_host = bfield(Some(tkp_station(3)), "host")
-  let prev_host = tst_host_of(was_host, None, None)
   let paths : Array[Array[String]] = []
   match was { Some(w) => tkp_paths(w, [], 5, paths); None => () }
   if paths.length() < 200 { panic("paths: " + paths.length().to_string()) }
@@ -102,15 +100,6 @@ test "each field of a station overview changed alone is read as it reads afresh"
       let kept = tst_overview_of(next, prev, was)
       if kept != tst_overview_of(next, None, None) { panic(path.join(".") + " as " + base_codec::json_stringify(to)) }
       if tst_overview_same(prev, kept) != (prev == kept) { panic("same: " + path.join(".")) }
-    }
-  }
-  let hpaths : Array[Array[String]] = []
-  match was_host { Some(w) => tkp_paths(w, [], 4, hpaths); None => () }
-  for path in hpaths {
-    for to in [base_codec::Json::Null, base_codec::json_str("h"), base_codec::json_int(3), base_codec::json_arr([])] {
-      let next = match was_host { Some(w) => Some(tkp_at(w, path, fn(_) { to })); None => None }
-      let kept = tst_host_of(next, prev_host, was_host)
-      if kept != tst_host_of(next, None, None) { panic("host." + path.join(".") + " as " + base_codec::json_stringify(to)) }
     }
   }
 }
@@ -214,22 +203,16 @@ test "one account renamed or moved: the others, the host and the rest are the la
   for i in 0..<5 { if !physical_equal(oc.profiles.items[i], ob.profiles.items[(i + 4) % 5]) { panic("moved " + i.to_string()) } }
 }
 
-test "a station's sharing or its host's uptime changed alone: every list and object beside it is the last view's own" {
+test "a station's sharing changed alone: every list and object beside it is the last view's own" {
   let whole = tkp_at(tkp_at(tkp_station(2), ["overview", "disabledRuntimes"], fn(_) { base_codec::json_arr([base_codec::json_str("codex")]) }), ["overview", "features"], fn(_) { base_codec::json_arr([base_codec::json_str("drive")]) })
   let was_ov = bfield(Some(whole), "overview")
-  let was_h = bfield(Some(whole), "host")
   let a_ov = tst_overview_of(was_ov, None, None)
-  let a_h = tst_host_of(was_h, None, None)
   let next_ov = match was_ov { Some(w) => Some(tkp_at(tkp_at(w, ["sharing"], fn(j) { base_codec::json_bool(!(j is base_codec::Json::Bool(true))) }), ["copies", "line"], fn(_) { base_codec::json_str("two") })); None => None }
-  let next_h = match was_h { Some(w) => Some(tkp_at(w, ["uptimeText"], fn(_) { base_codec::json_str("up 9") })); None => None }
   let b_ov = tst_overview_of(next_ov, a_ov, was_ov)
-  let b_h = tst_host_of(next_h, a_h, was_h)
-  guard a_ov is Some(oa) && b_ov is Some(ob) && a_h is Some(ha) && b_h is Some(hb) else { panic("read") }
-  if oa.sharing == ob.sharing || hb.uptime_text != "up 9" { panic("not changed") }
+  guard a_ov is Some(oa) && b_ov is Some(ob) else { panic("read") }
+  if oa.sharing == ob.sharing { panic("not changed") }
   match (oa.disabled_runtimes, ob.disabled_runtimes) { (Some(x), Some(y)) if x.items.length() > 0 && physical_equal(x, y) => (); _ => panic("disabledRuntimes read again") }
   if oa.features.items.length() == 0 || !physical_equal(oa.features, ob.features) { panic("features read again") }
-  if !physical_equal(ha.meters, hb.meters) || !physical_equal(ha.facts, hb.facts) || !physical_equal(ha.gpus, hb.gpus) { panic("the host's lists read again") }
-  match (ha.memory, hb.memory) { (Some(x), Some(y)) if physical_equal(x, y) => (); _ => panic("memory read again") }
   guard oa.copies is Some(ca) && ob.copies is Some(cb) && cb.line == "two" else { panic("copies") }
   if !physical_equal(ca.keepers, cb.keepers) || !physical_equal(ca.offers, cb.offers) || !physical_equal(ca.taking, cb.taking) || !physical_equal(ca.formerly, cb.formerly) { panic("the copies' lists read again") }
 }
