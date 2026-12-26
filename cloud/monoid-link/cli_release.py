@@ -550,41 +550,72 @@ def cmd_pack(a: argparse.Namespace) -> None:
 
 
 def decrypt_on_windows(archive: Path, tar_out: Path, passphrase: bytes) -> None:
-    """Windows cannot use `subprocess.Popen(pass_fds=...)`, so pass the passphrase on stdin and read status from a temp file."""
+    """Windows cannot use `subprocess.Popen(pass_fds=...)`, and Git for Windows' MSYS2 `gpg`
+    treats a `C:\\...` `--homedir` as a relative path. Run `gpg` inside the isolated temp
+    directory with relative filenames so both MSYS2 and native Windows `gpg` work identically."""
+    try:
+        st = os.lstat(archive)
+    except OSError as err:
+        fail(f"encrypted artifact unavailable: {archive} ({err})")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+        fail(f"encrypted artifact must be a non-empty regular file: {archive}")
     gpg_bin = shutil.which("gpg")
     if not gpg_bin:
         fail("gpg binary not found in PATH")
     with tempfile.TemporaryDirectory(prefix="monoid-link-gnupg-") as gnupg_tmp:
         gnupg_home = Path(gnupg_tmp)
+        os.chmod(gnupg_home, 0o700)
+        in_file = gnupg_home / "in.gpg"
+        out_file = gnupg_home / "out.tar"
         status_file = gnupg_home / "status.txt"
-        child_env = {k: v for k, v in os.environ.items() if k != bundle_crypto.DEFAULT_PASSPHRASE_ENV}
-        child_env["GNUPGHOME"] = str(gnupg_home)
-        proc = subprocess.run(
-            [
-                gpg_bin,
-                "--no-options",
-                "--homedir",
-                str(gnupg_home),
-                "--batch",
-                "--yes",
-                "--no-tty",
-                "--pinentry-mode",
-                "loopback",
-                "--passphrase-fd",
-                "0",
-                "--status-file",
-                str(status_file),
-                "--output",
-                str(tar_out),
-                "--decrypt",
-                str(archive),
-            ],
-            input=passphrase + b"\n",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=child_env,
-        )
-        status_raw = status_file.read_text("utf-8", errors="replace") if status_file.is_file() else ""
+        shutil.copyfile(archive, in_file)
+        child_env = {
+            k: v for k, v in os.environ.items()
+            if k not in (bundle_crypto.DEFAULT_PASSPHRASE_ENV, "GNUPGHOME")
+        }
+        try:
+            proc = subprocess.run(
+                [
+                    gpg_bin,
+                    "--no-options",
+                    "--homedir",
+                    ".",
+                    "--batch",
+                    "--yes",
+                    "--no-tty",
+                    "--pinentry-mode",
+                    "loopback",
+                    "--passphrase-fd",
+                    "0",
+                    "--status-file",
+                    "status.txt",
+                    "--output",
+                    "out.tar",
+                    "--decrypt",
+                    "in.gpg",
+                ],
+                input=passphrase + b"\n",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=str(gnupg_home),
+                env=child_env,
+            )
+            status_raw = status_file.read_text("utf-8", errors="replace") if status_file.is_file() else ""
+        finally:
+            sibling = Path(gpg_bin).with_name("gpgconf" + Path(gpg_bin).suffix)
+            found = str(sibling) if sibling.is_file() else shutil.which("gpgconf")
+            if found:
+                try:
+                    subprocess.run(
+                        [found, "--homedir", ".", "--kill", "gpg-agent"],
+                        cwd=str(gnupg_home),
+                        env=child_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
         status_lines: list[tuple[str, list[str]]] = []
         for line in status_raw.splitlines():
             if line.startswith("[GNUPG:] "):
@@ -593,6 +624,9 @@ def decrypt_on_windows(archive: Path, tar_out: Path, passphrase: bytes) -> None:
                     status_lines.append((parts[0], parts[1:]))
         stderr_text = bundle_crypto._scrub_secret(proc.stderr.decode("utf-8", errors="replace"), passphrase)
         bundle_crypto._verify_decrypt_status(proc.returncode, status_lines, stderr_text)
+        if not out_file.is_file() or out_file.stat().st_size == 0:
+            fail("gpg decryption produced empty tar output")
+        shutil.copyfile(out_file, tar_out)
 
 
 def cmd_unpack(a: argparse.Namespace) -> None:
