@@ -24,26 +24,48 @@ export function isRetryableBootError(error: unknown): boolean {
 
 /** Keep attempt 0 exact to hit preload and Service Worker caches; bust browser negative cache on retries. */
 export function retryUrl(url: string, attempt: number): string {
-  if (attempt <= 0) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}r=${attempt}`;
+  if (!(attempt > 0)) return url;
+  const hashAt = url.indexOf("#");
+  const base = hashAt >= 0 ? url.slice(0, hashAt) : url;
+  const hash = hashAt >= 0 ? url.slice(hashAt) : "";
+  return `${base}${base.includes("?") ? "&" : "?"}r=${attempt}${hash}`;
 }
 
 export function waitOnline(maxMs = ONLINE_WAIT_MS): Promise<void> {
-  if (typeof navigator === "undefined" || navigator.onLine !== false || typeof addEventListener !== "function") {
+  if (
+    !(maxMs > 0) ||
+    typeof navigator === "undefined" ||
+    navigator.onLine !== false ||
+    typeof globalThis.addEventListener !== "function"
+  ) {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
     let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
-      removeEventListener("online", finish);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      try {
+        globalThis.removeEventListener?.("online", finish);
+      } catch {
+        // (already removed or unsupported)
+      }
       resolve();
     };
-    // (timer: a deadline waiting for the browser to report online again)
-    const timer = setTimeout(finish, maxMs);
-    addEventListener("online", finish, { once: true });
+    if (Number.isFinite(maxMs)) {
+      // (timer: a deadline waiting for the browser to report online again)
+      timer = setTimeout(finish, maxMs);
+    }
+    try {
+      globalThis.addEventListener("online", finish, { once: true });
+    } catch {
+      finish();
+    }
   });
 }
 
@@ -66,7 +88,8 @@ export async function retryBoot<T>(
   fn: (attempt: number) => Promise<T>,
   opts: RetryBootOptions = {},
 ): Promise<T> {
-  const delays = opts.delays ?? BOOT_RETRY_DELAYS;
+  const rawDelays = opts.delays ?? BOOT_RETRY_DELAYS;
+  const delays = rawDelays.length > 0 ? rawDelays : [0];
   const onlineWaitMs = opts.onlineWaitMs ?? ONLINE_WAIT_MS;
   const shouldRetry = opts.shouldRetry ?? isRetryableBootError;
   const sleep = opts.sleep ?? defaultSleep;
@@ -157,7 +180,7 @@ export async function fetchWithProgress(
   };
   const arm = () => {
     disarm();
-    if (stallMs > 0 && !streamDone && !controller.signal.aborted) {
+    if (Number.isFinite(stallMs) && stallMs > 0 && !streamDone && !controller.signal.aborted) {
       // (timer: abort stalled boot download so retryBoot can recover)
       stallTimer = setTimeout(() => {
         abortWith(new Error(`${urlStr}: stalled after ${stallMs}ms`));
@@ -224,7 +247,12 @@ export async function fetchWithProgress(
     return response;
   }
 
-  reader = response.body.getReader();
+  try {
+    reader = response.body.getReader();
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
   const bodyReader = reader;
   let loaded = 0;
   const stream = new ReadableStream<Uint8Array>({
@@ -260,6 +288,7 @@ export async function fetchWithProgress(
     cancel(reason) {
       streamDone = true;
       cleanup();
+      if (!controller.signal.aborted) controller.abort(reason);
       return bodyReader.cancel(reason);
     },
   });
@@ -273,6 +302,10 @@ export async function fetchWithProgress(
 
 /** Wait up to `ms` for `promise` to settle; returns true if settled in time, false on timeout. */
 export function waitBounded(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  if (ms === Number.POSITIVE_INFINITY) {
+    return promise.then(() => true, () => true);
+  }
+  const budget = Number.isFinite(ms) && ms > 0 ? ms : 0;
   return new Promise((resolve) => {
     let done = false;
     // (timer: deadline so optional assets like fonts never block first frame)
@@ -280,7 +313,7 @@ export function waitBounded(promise: Promise<unknown>, ms: number): Promise<bool
       if (done) return;
       done = true;
       resolve(false);
-    }, ms);
+    }, budget);
     const settled = () => {
       if (done) return;
       done = true;
