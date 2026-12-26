@@ -916,6 +916,12 @@ impl Station {
         })["pid"].as_u64().unwrap()
     }
 
+    /// Done once the task's program has let a restarted launcher out of its job.
+    fn await_settled(&self, pid: u64) {
+        let line = format!("keeps the launcher it started again (pid {pid})");
+        self.until("restarted launcher settled", |s| s.file("stillfail.log").contains(&line));
+    }
+
     /// The task's program that `launcher` is a child of.
     fn program(&self, launcher: u64) -> u64 {
         processes().iter().find(|(pid, ..)| u64::from(*pid) == launcher).unwrap().1.into()
@@ -948,6 +954,7 @@ fn windows_task_starts_a_launcher_that_ended_again_until_it_is_turned_off() {
     assert_eq!(s.program(second), program, "by the same program");
 
     // The task ended alone: its launcher runs on, and the task run again goes on with it.
+    s.await_settled(second);
     schtasks(&["/End", "/TN", &task.0]);
     s.await_pid_gone("the task's program ended", program);
     assert!(alive(second));
@@ -1017,6 +1024,7 @@ fn windows_task_waits_longer_each_time_the_launcher_ends_at_once() {
     assert_eq!(again(&s)[..3], [2000, 4000, 8000]);
     std::fs::write(s.data.join("config.json"), r#"{"http":{"port":0}}"#).unwrap();
     let pid = s.launched(0);
+    s.await_settled(pid);
     end(s.program(pid));
     s.ask(pid, "stop");
     s.await_pid_gone("launcher stopped", pid);
