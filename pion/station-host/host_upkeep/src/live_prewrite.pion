@@ -250,6 +250,7 @@ fn live_prewrite_pass(
         if stop() { return Err(S3_STOPPED) }
         // Track before PUT so a lost response still gets cleaned up if unadopted.
         pw.all_paths.push(cand_key)
+        let head_put_ms = snap.client.catalog_time()
         match snap_view.put(cand_key, "head/" + gen, head_bytes, tagged=true, control=true) {
           Ok(()) => {
             head_ok = true
@@ -258,7 +259,7 @@ fn live_prewrite_pass(
               key: head_key,
               gen: gen,
               bytes_sha256: crypto::sha256_hex(head_bytes),
-              uploaded_at_ms: snap.client.catalog_time(),
+              uploaded_at_ms: head_put_ms,
             })
             for path in prior_objects.keys() {
               if !kept_objects.contains(path) { snap.retire(path)? }
