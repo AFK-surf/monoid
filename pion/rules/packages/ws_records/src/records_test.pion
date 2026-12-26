@@ -118,3 +118,180 @@ test "station folder and membership canonical wire bodies match Node" {
     Ok(_) => panic("over limit")
   }
 }
+
+fn repeat_str(s : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count { sb.write_string(s) }
+  sb.to_string()
+}
+
+test "organizing clips long names before dedup, trims trailing space after clip, and keeps surrogate pairs whole" {
+  // 1. Long stationName (75 chars) + " Terminals" clips to 80 units before dedup and reuse.
+  let long75 = repeat_str("m", 75)
+  let two_long_raw = base_codec::json_obj([
+    ("lang", base_codec::json_str("en")),
+    ("folders", base_codec::json_arr([])),
+    (
+      "items",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("key", base_codec::json_str("k1")),
+          ("title", base_codec::json_str("sh1")),
+          ("station", base_codec::json_str("aaaaaaaa")),
+          ("stationName", base_codec::json_str(long75)),
+          ("targetKind", base_codec::json_str("terminal")),
+          ("cwd", base_codec::json_str("/a")),
+        ]),
+        base_codec::json_obj([
+          ("key", base_codec::json_str("k2")),
+          ("title", base_codec::json_str("sh2")),
+          ("station", base_codec::json_str("bbbbbbbb")),
+          ("stationName", base_codec::json_str(long75)),
+          ("targetKind", base_codec::json_str("terminal")),
+          ("cwd", base_codec::json_str("/b")),
+        ]),
+      ]),
+    ),
+  ])
+  let two_long = base_codec::json_stringify(organize_by_rules(organize_input(two_long_raw)))
+  let expected_clipped = long75 + " Term"
+  records_must(
+    two_long == "{\"newFolders\":[{\"tempId\":\"new-1\",\"scope\":\"personal\",\"name\":\"" + expected_clipped + "\"}],\"moves\":[{\"key\":\"k1\",\"newFolderTempId\":\"new-1\"},{\"key\":\"k2\",\"newFolderTempId\":\"new-1\"}]}",
+    "two long stations must share one new folder: " + two_long,
+  )
+
+  let rerun_raw = base_codec::json_obj([
+    ("lang", base_codec::json_str("en")),
+    (
+      "folders",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("f-long")),
+          ("scope", base_codec::json_str("personal")),
+          ("name", base_codec::json_str(expected_clipped)),
+        ]),
+      ]),
+    ),
+    (
+      "items",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("key", base_codec::json_str("k1")),
+          ("title", base_codec::json_str("sh1")),
+          ("station", base_codec::json_str("aaaaaaaa")),
+          ("stationName", base_codec::json_str(long75)),
+          ("targetKind", base_codec::json_str("terminal")),
+          ("cwd", base_codec::json_str("/a")),
+        ]),
+      ]),
+    ),
+  ])
+  let rerun = base_codec::json_stringify(organize_by_rules(organize_input(rerun_raw)))
+  records_must(
+    rerun == "{\"newFolders\":[],\"moves\":[{\"key\":\"k1\",\"folderId\":\"f-long\"}]}",
+    "rerun must reuse existing clipped folder: " + rerun,
+  )
+
+  // 2. 79-char stationName + " Desktops" clips at index 79 and trims trailing space to match record_body.
+  let long79 = repeat_str("d", 79)
+  let space_clip_raw = base_codec::json_obj([
+    ("lang", base_codec::json_str("en")),
+    ("folders", base_codec::json_arr([])),
+    (
+      "items",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("key", base_codec::json_str("k3")),
+          ("title", base_codec::json_str("desk")),
+          ("station", base_codec::json_str("aaaaaaaa")),
+          ("stationName", base_codec::json_str(long79)),
+          ("targetKind", base_codec::json_str("screen")),
+          ("screen", base_codec::json_str("main")),
+        ]),
+      ]),
+    ),
+  ])
+  let space_clip = base_codec::json_stringify(organize_by_rules(organize_input(space_clip_raw)))
+  records_must(
+    space_clip == "{\"newFolders\":[{\"tempId\":\"new-1\",\"scope\":\"personal\",\"name\":\"" + long79 + "\"}],\"moves\":[{\"key\":\"k3\",\"newFolderTempId\":\"new-1\"}]}",
+    "trailing space after clip must be trimmed: " + space_clip,
+  )
+  match record_body("remote_folder", base_codec::json_obj([("name", base_codec::json_str(long79))])) {
+    Ok(b) => records_must(base_codec::json_stringify(b) == "{\"name\":\"" + long79 + "\"}", "record_body parity")
+    Err(e) => panic("record_body rejected clipped name: " + e.message)
+  }
+
+  // 3. Surrogate-pair boundaries and trailing-space-after-clip in organize_input, organize_by_rules, organize_cleaned.
+  let emoji80 = repeat_str("a", 79) + "\u{1F680}"
+  let emoji160 = repeat_str("b", 159) + "\u{1F680}"
+  let emoji1000 = repeat_str("c", 999) + "\u{1F680}"
+  let space_after_clip = long79 + " extra"
+  let parsed_in = organize_input(base_codec::json_obj([
+    ("lang", base_codec::json_str("en")),
+    (
+      "folders",
+      base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("f1")), ("scope", base_codec::json_str("personal")), ("name", base_codec::json_str(emoji80))]),
+        base_codec::json_obj([("id", base_codec::json_str("f2")), ("scope", base_codec::json_str("personal")), ("name", base_codec::json_str(space_after_clip))]),
+      ]),
+    ),
+    (
+      "items",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("key", base_codec::json_str("e1")),
+          ("title", base_codec::json_str(emoji160)),
+          ("station", base_codec::json_str("aaaaaaaa")),
+          ("stationName", base_codec::json_str(emoji80)),
+          ("targetKind", base_codec::json_str("screen")),
+          ("screen", base_codec::json_str("main")),
+        ]),
+      ]),
+    ),
+  ]))
+  records_must(parsed_in.folders[0].name == repeat_str("a", 79), "folder emoji80")
+  records_must(parsed_in.folders[1].name == long79, "folder space_after_clip")
+  records_must(parsed_in.items[0].title == repeat_str("b", 159), "title emoji160")
+  records_must(parsed_in.items[0].station_name == repeat_str("a", 79), "station_name emoji80")
+
+  let emoji_fit = repeat_str("a", 78) + "\u{1F680}"
+  let emoji_plan = base_codec::json_stringify(organize_by_rules(OrganizeInput::{
+    lang: "en",
+    folders: [],
+    items: [OrganizeItem::{ key: "e2", title: "desk", station: "aaaaaaaa", station_name: emoji_fit, target_kind: "screen", screen: Some("main"), cwd: None }],
+  }))
+  records_must(
+    emoji_plan == "{\"newFolders\":[{\"tempId\":\"new-1\",\"scope\":\"personal\",\"name\":\"" + emoji_fit + "\"}],\"moves\":[{\"key\":\"e2\",\"newFolderTempId\":\"new-1\"}]}",
+    "emoji fit 80: " + emoji_plan,
+  )
+
+  let cleaned_raw = base_codec::json_obj([
+    (
+      "newFolders",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("tempId", base_codec::json_str("t1")),
+          ("scope", base_codec::json_str("personal")),
+          ("name", base_codec::json_str(emoji80)),
+          ("note", base_codec::json_str(emoji1000)),
+        ]),
+        base_codec::json_obj([
+          ("tempId", base_codec::json_str("t2")),
+          ("scope", base_codec::json_str("personal")),
+          ("name", base_codec::json_str(space_after_clip)),
+        ]),
+      ]),
+    ),
+    ("moves", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("e1")), ("newFolderTempId", base_codec::json_str("t1"))])])),
+  ])
+  match organize_cleaned(cleaned_raw, parsed_in) {
+    Some(c) => {
+      let s = base_codec::json_stringify(c)
+      records_must(
+        s == "{\"newFolders\":[{\"tempId\":\"t1\",\"scope\":\"personal\",\"name\":\"" + repeat_str("a", 79) + "\",\"note\":\"" + repeat_str("c", 999) + "\"},{\"tempId\":\"t2\",\"scope\":\"personal\",\"name\":\"" + long79 + "\"}],\"moves\":[{\"key\":\"e1\",\"newFolderTempId\":\"t1\"}]}",
+        "cleaned parity: " + s,
+      )
+    }
+    None => panic("cleaned returned None")
+  }
+}

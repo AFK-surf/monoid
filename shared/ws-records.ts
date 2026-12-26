@@ -301,13 +301,27 @@ export type OrganizePlan = {
   moves: { key: string; folderId?: string; newFolderTempId?: string; teamFolderId?: string }[];
 };
 
+/// The longest prefix of `s` of at most `most` UTF-16 units without splitting a surrogate pair (matching Pion `cut_units`).
+function clipUnits(s: string, most: number): string {
+  if (most <= 0) return "";
+  if (s.length <= most) return s;
+  const last = s.charCodeAt(most - 1);
+  const next = s.charCodeAt(most);
+  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) return s.slice(0, most - 1);
+  return s.slice(0, most);
+}
+
+const clipTrimmed = (s: string, most: number) => clipUnits(s.trim(), most).trim();
+
 /// What an organizing asks, checked: at most WS_RECORDS_ORGANIZE_MOST folders and items each, malformed ones left out.
 export function organizeInput(raw: unknown): { folders: OrganizeFolder[]; items: OrganizeItem[]; lang: "zh" | "en" } {
   const src = isObj(raw) ? raw : {};
   const folders: OrganizeFolder[] = [];
   for (const f of Array.isArray(src.folders) ? src.folders.slice(0, WS_RECORDS_ORGANIZE_MOST) : []) {
-    if (!isObj(f) || typeof f.id !== "string" || !ID.test(f.id) || (f.scope !== "team" && f.scope !== "personal") || typeof f.name !== "string" || f.name.trim() === "") continue;
-    folders.push({ id: f.id, scope: f.scope, name: f.name.trim().slice(0, 80) });
+    if (!isObj(f) || typeof f.id !== "string" || !ID.test(f.id) || (f.scope !== "team" && f.scope !== "personal") || typeof f.name !== "string") continue;
+    const name = clipTrimmed(f.name, 80);
+    if (name === "") continue;
+    folders.push({ id: f.id, scope: f.scope, name });
   }
   const items: OrganizeItem[] = [];
   const keys = new Set<string>();
@@ -315,10 +329,13 @@ export function organizeInput(raw: unknown): { folders: OrganizeFolder[]; items:
     if (!isObj(i) || typeof i.key !== "string" || i.key === "" || i.key.length > 256 || keys.has(i.key)) continue;
     if (typeof i.station !== "string" || !ID.test(i.station) || (i.targetKind !== "screen" && i.targetKind !== "terminal")) continue;
     keys.add(i.key);
-    const item: OrganizeItem = { key: i.key, title: typeof i.title === "string" ? i.title.slice(0, 160) : "", station: i.station, targetKind: i.targetKind };
-    if (typeof i.stationName === "string" && i.stationName.trim() !== "") item.stationName = i.stationName.trim().slice(0, 80);
-    if (typeof i.screen === "string") item.screen = i.screen.slice(0, 128);
-    if (typeof i.cwd === "string") item.cwd = i.cwd.slice(0, 1024);
+    const item: OrganizeItem = { key: i.key, title: typeof i.title === "string" ? clipUnits(i.title, 160) : "", station: i.station, targetKind: i.targetKind };
+    if (typeof i.stationName === "string") {
+      const stationName = clipTrimmed(i.stationName, 80);
+      if (stationName !== "") item.stationName = stationName;
+    }
+    if (typeof i.screen === "string") item.screen = clipUnits(i.screen, 128);
+    if (typeof i.cwd === "string") item.cwd = clipUnits(i.cwd, 1024);
     items.push(item);
   }
   return { folders, items, lang: src.lang === "en" ? "en" : "zh" };
@@ -376,7 +393,8 @@ export function organizeByRules(input: { folders: OrganizeFolder[]; items: Organ
     const screens = items.every((i) => i.targetKind === "screen");
     const terminals = items.every((i) => i.targetKind === "terminal");
     // non-ui: as above
-    const name = screens ? (en ? `${label} Desktops` : `${label} 桌面`) : terminals ? (en ? `${label} Terminals` : `${label} 终端`) : label;
+    const rawName = screens ? (en ? `${label} Desktops` : `${label} 桌面`) : terminals ? (en ? `${label} Terminals` : `${label} 终端`) : label;
+    const name = clipTrimmed(rawName, 80);
     const same = personal.find((f) => folded(f.name) === folded(name) || folded(f.name) === folded(label));
     let tempId: string | null = null;
     if (same === undefined) {
@@ -384,7 +402,7 @@ export function organizeByRules(input: { folders: OrganizeFolder[]; items: Organ
       if (had !== undefined) tempId = had.tempId;
       else {
         tempId = `new-${plan.newFolders.length + 1}`;
-        plan.newFolders.push({ tempId, scope: "personal", name: name.slice(0, 80) });
+        plan.newFolders.push({ tempId, scope: "personal", name });
       }
     }
     for (const item of items) {
@@ -406,10 +424,12 @@ export function organizeCleaned(raw: unknown, input: { folders: OrganizeFolder[]
   const temps = new Set<string>();
   for (const f of raw.newFolders.slice(0, WS_RECORDS_ORGANIZE_MOST)) {
     if (!isObj(f) || typeof f.tempId !== "string" || f.tempId === "" || f.tempId.length > 64 || temps.has(f.tempId)) continue;
-    if (typeof f.name !== "string" || f.name.trim() === "") continue;
+    if (typeof f.name !== "string") continue;
+    const name = clipTrimmed(f.name, 80);
+    if (name === "") continue;
     temps.add(f.tempId);
-    const folder: OrganizePlan["newFolders"][number] = { tempId: f.tempId, scope: "personal", name: f.name.trim().slice(0, 80) };
-    if (typeof f.note === "string" && f.note !== "") folder.note = f.note.slice(0, 1000);
+    const folder: OrganizePlan["newFolders"][number] = { tempId: f.tempId, scope: "personal", name };
+    if (typeof f.note === "string" && f.note !== "") folder.note = clipUnits(f.note, 1000);
     plan.newFolders.push(folder);
   }
   const moved = new Set<string>();

@@ -392,6 +392,86 @@ test("organizing by rules: into personal folders named as the items, else one ne
   assert.deepEqual(cleaned, { newFolders: [{ tempId: "x", scope: "personal", name: "T" }], moves: [{ key: "1", teamFolderId: "t1" }, { key: "2", newFolderTempId: "x" }] });
 });
 
+test("organizing: clips long names before deduplicating and never splits UTF-16 surrogate pairs", () => {
+  const noLoneSurrogate = (s: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+  // 1. Long stationName (75 chars) + " Terminals" clips to 80 chars: two stations share one new folder, and re-running reuses it.
+  const long75 = "m".repeat(75);
+  const twoLong = organizeByRules(organizeInput({
+    lang: "en",
+    folders: [],
+    items: [
+      { key: "k1", title: "sh1", station: A, stationName: long75, targetKind: "terminal", cwd: "/a" },
+      { key: "k2", title: "sh2", station: B, stationName: long75, targetKind: "terminal", cwd: "/b" },
+    ],
+  }));
+  assert.equal(twoLong.newFolders.length, 1, "two stations with the same 75-char name must share one new folder");
+  assert.equal(twoLong.newFolders[0]!.name, `${long75} Term`);
+  assert.deepEqual(twoLong.moves.map((m) => m.newFolderTempId), ["new-1", "new-1"]);
+
+  const rerun = organizeByRules(organizeInput({
+    lang: "en",
+    folders: [{ id: "f-long", scope: "personal", name: twoLong.newFolders[0]!.name }],
+    items: [{ key: "k1", title: "sh1", station: A, stationName: long75, targetKind: "terminal", cwd: "/a" }],
+  }));
+  assert.equal(rerun.newFolders.length, 0, "re-running organizeByRules must reuse the existing clipped 80-char folder");
+  assert.deepEqual(rerun.moves, [{ key: "k1", folderId: "f-long" }]);
+
+  // 2. 79-char stationName + " Desktops" clips at the space (index 79) and trims cleanly to match recordBody.
+  const long79 = "d".repeat(79);
+  const spaceClip = organizeByRules(organizeInput({
+    lang: "en",
+    folders: [],
+    items: [{ key: "k3", title: "desk", station: A, stationName: long79, targetKind: "screen", screen: "main" }],
+  }));
+  assert.equal(spaceClip.newFolders.length, 1);
+  assert.equal(spaceClip.newFolders[0]!.name, long79);
+  assert.equal(recordBody("remote_folder", "personal", { name: spaceClip.newFolders[0]!.name }).name, spaceClip.newFolders[0]!.name);
+
+  // 3. Surrogate pairs (emoji) straddling truncation boundaries stay intact across organizeInput, organizeByRules, and organizeCleaned,
+  // and trailing spaces exposed by clipping are trimmed cleanly.
+  const emojiAt80 = "a".repeat(79) + "🚀";
+  const emojiAt160 = "b".repeat(159) + "🚀";
+  const emojiAt1000 = "c".repeat(999) + "🚀";
+  const spaceAfterClip = `${long79} extra`;
+  const parsed = organizeInput({
+    lang: "en",
+    folders: [
+      { id: "f1", scope: "personal", name: emojiAt80 },
+      { id: "f2", scope: "personal", name: spaceAfterClip },
+    ],
+    items: [{ key: "e1", title: emojiAt160, station: A, stationName: emojiAt80, targetKind: "screen", screen: "main" }],
+  });
+  assert.equal(parsed.folders[0]!.name, "a".repeat(79));
+  assert.equal(parsed.folders[1]!.name, long79);
+  assert.equal(parsed.items[0]!.title, "b".repeat(159));
+  assert.equal(parsed.items[0]!.stationName, "a".repeat(79));
+  assert.ok(noLoneSurrogate(parsed.folders[0]!.name) && noLoneSurrogate(parsed.items[0]!.title) && noLoneSurrogate(parsed.items[0]!.stationName!));
+
+  const emojiPlan = organizeByRules({
+    lang: "en",
+    folders: [],
+    items: [{ key: "e2", title: "desk", station: A, stationName: "a".repeat(78) + "🚀", targetKind: "screen", screen: "main" }],
+  });
+  assert.equal(emojiPlan.newFolders[0]!.name, "a".repeat(78) + "🚀");
+  assert.ok(noLoneSurrogate(emojiPlan.newFolders[0]!.name));
+
+  const cleaned = organizeCleaned(
+    {
+      newFolders: [
+        { tempId: "t1", scope: "personal", name: emojiAt80, note: emojiAt1000 },
+        { tempId: "t2", scope: "personal", name: spaceAfterClip },
+      ],
+      moves: [{ key: "e1", newFolderTempId: "t1" }],
+    },
+    parsed,
+  )!;
+  assert.equal(cleaned.newFolders[0]!.name, "a".repeat(79));
+  assert.equal(cleaned.newFolders[0]!.note, "c".repeat(999));
+  assert.equal(cleaned.newFolders[1]!.name, long79);
+  assert.ok(noLoneSurrogate(cleaned.newFolders[0]!.name) && noLoneSurrogate(cleaned.newFolders[0]!.note!));
+});
+
 test("one file, two engines: a row written through another connection is read and merged as kept", () => {
   const s = kept(A);
   assert.equal(s.records.rev(WS), 0, "the file made as it is first read");
