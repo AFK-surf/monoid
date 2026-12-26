@@ -80,12 +80,8 @@ fn rtst_part_event(id : Int64, part : String, v : base_codec::Json) -> protocol:
     base_codec::Json::Null => protocol::CoreEvent::Value(id, base_codec::Json::Null, None)
     _ => {
       let sp = match part {
-        "archiving" => match core_bus::archiving_of(v) { Some(a) => Some(core_bus::TypedStationPart::Archiving(a)); None => None }
-        "profiles" => match core_bus::view_read("stationPart profiles", base_codec::json_stringify(v)) { Some(core_bus::TypedView::StationPart(p)) => Some(p); _ => None }
-        "machineLogins" => match core_bus::view_read("stationPart machineLogins", base_codec::json_stringify(v)) { Some(core_bus::TypedView::StationPart(p)) => Some(p); _ => None }
-        "logins" => match core_bus::view_read("stationPart logins", base_codec::json_stringify(v)) { Some(core_bus::TypedView::StationPart(p)) => Some(p); _ => None }
-        "updates" => Some(core_bus::TypedStationPart::Updates(core_bus::software_versions_of(v)))
-        "copies" => match core_bus::copies_of(v) { Some(c) => Some(core_bus::TypedStationPart::Copies(c)); None => None }
+        "archiving" | "profiles" | "machineLogins" | "logins" | "updates" | "copies" =>
+        match core_bus::view_read("stationPart " + part, base_codec::json_stringify(v)) { Some(core_bus::TypedView::StationPart(p)) => Some(p); _ => None }
         _ => None
       }
       match sp {
@@ -157,8 +153,8 @@ test "runtime: stationPart types the six known parts and keeps null and unknown 
   let prof_val = [base_codec::json_arr([rtst_prof("p1", "Work")])]
   let ml_val = [base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("offered", base_codec::json_bool(true))])])]
   let lg_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("l1"))])])]
-  let up_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("state", base_codec::json_str("idle"))])])]
-  let cp_val = [base_codec::json_obj([("line", base_codec::json_str("ok")), ("level", base_codec::json_str("ok")), ("canRestore", base_codec::json_bool(false)), ("canRetire", base_codec::json_bool(true))])]
+  let up_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("name", base_codec::json_str("Station")), ("installed", base_codec::json_bool(true)), ("newer", base_codec::json_bool(false)), ("updatable", base_codec::json_bool(false)), ("state", base_codec::json_str("idle"))])])]
+  let cp_val = [base_codec::json_obj([("line", base_codec::json_str("ok")), ("level", base_codec::json_str("ok")), ("offers", base_codec::json_arr([])), ("canRestore", base_codec::json_bool(false)), ("formerly", base_codec::json_arr([])), ("canRetire", base_codec::json_bool(true))])]
   let unk_val = [base_codec::json_obj([("alert", base_codec::json_str("x"))])]
   sess.core.router.set_topic_evaluator(fn(id, topic) {
     if topic.name != "stationPart" { return None }
@@ -211,7 +207,7 @@ test "runtime: stationPart types the six known parts and keeps null and unknown 
   if rtst_part_frames(rtc_frames(), 61L, base_codec::Json::Null, "arch null") != "null" { panic("null part must stay json null") }
   // Typed off falls back to JSON wire text (`protocol::encode_view`), not a Typed bus frame
   let _ = core_bus::enable(typed=false)
-  cp_val[0] = base_codec::json_obj([("line", base_codec::json_str("behind")), ("level", base_codec::json_str("amber"))])
+  cp_val[0] = base_codec::json_obj([("line", base_codec::json_str("behind")), ("level", base_codec::json_str("amber")), ("offers", base_codec::json_arr([])), ("canRestore", base_codec::json_bool(false)), ("formerly", base_codec::json_arr([]))])
   pion_rt_test_emitted_clear()
   emit_topic_refresh(sess, "stationPart")
   let _ = h.rt.run_ready()
@@ -235,7 +231,7 @@ test "runtime: a station and each part that go null and come back the same are s
   let sess = rtc_session(h, 1)
   let obj = fn(k : String, v : String) { base_codec::json_obj([(k, base_codec::json_str(v))]) }
   let parts : Array[(String, base_codec::Json)] = [
-    ("archiving", obj("mode", "idle")),
+    ("archiving", base_codec::json_obj([("days", base_codec::json_int(1)), ("slackDays", base_codec::json_int(3)), ("canEdit", base_codec::json_bool(true)), ("mode", base_codec::json_str("idle"))])),
     ("profiles", base_codec::json_arr([base_codec::json_obj([
       ("id", base_codec::json_str("p1")), ("name", base_codec::json_str("Work")), ("runtimes", base_codec::json_arr([])),
       ("home", base_codec::json_str("")), ("homeExists", base_codec::json_bool(false)), ("models", base_codec::json_arr([])),
@@ -244,7 +240,8 @@ test "runtime: a station and each part that go null and come back the same are s
       ("names", base_codec::json_obj([])), ("series", base_codec::json_arr([])), ("modelsText", base_codec::json_str("")),
     ])])),
     ("machineLogins", base_codec::json_arr([obj("runtime", "claude")])), ("logins", base_codec::json_arr([obj("id", "l1")])),
-    ("updates", base_codec::json_arr([obj("id", "station")])), ("copies", obj("line", "ok")),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("name", base_codec::json_str("Station")), ("installed", base_codec::json_bool(true)), ("newer", base_codec::json_bool(false)), ("updatable", base_codec::json_bool(false)), ("state", base_codec::json_str("idle"))])])),
+    ("copies", base_codec::json_obj([("line", base_codec::json_str("ok")), ("level", base_codec::json_str("ok")), ("offers", base_codec::json_arr([])), ("canRestore", base_codec::json_bool(false)), ("formerly", base_codec::json_arr([]))])),
   ]
   let gone = [false]
   let station = rtst_station_value("Willow", "h1", 0)

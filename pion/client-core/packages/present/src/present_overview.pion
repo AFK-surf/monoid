@@ -334,34 +334,66 @@ pub fn updates_shown(us : Array[base_codec::Json], lang : String) -> core_bus::R
 /// `software`: a piece of software as it is said: its version as shown, what is said of it on hover, and while it
 /// updates or once that failed, in words.
 pub fn software_shown(u : base_codec::Json, lang : String) -> core_bus::TypedSoftwareVersion {
-  let said = core_bus::software_version_of(u)
-  let shown = if said.overridden == Some(true) {
+  let id = cj_string(u, "id").unwrap_or("")
+  let installed = cj_true(u, "installed")
+  let latest = cj_string(u, "latest")
+  let overridden = cj_bool(u, "overridden")
+  let repairable = cj_true(u, "repairable")
+  let newer = cj_true(u, "newer")
+  let downgrade = cj_true(u, "downgrade")
+  let checked_at = match po_finite_num(u, "checkedAt") { Some(n) => Some(n.to_int64()); None => None }
+  let shown = if overridden == Some(true) {
     match cj_text(u, "overrideBase") {
       Some(b) => i18n::tr(lang, "core-views.software.override_based", args=[("base", b)])
       None => i18n::tr(lang, "core-views.software.override")
     }
-  } else if said.installed {
+  } else if installed {
     match cj_string(u, "version") {
       Some(v) => v
-      None => if said.id == "station" { i18n::tr(lang, "core-views.software.dev") } else { i18n::tr(lang, "core-views.software.unknown") }
+      None => if id == "station" { i18n::tr(lang, "core-views.software.dev") } else { i18n::tr(lang, "core-views.software.unknown") }
     }
   } else {
     i18n::tr(lang, "core-views.software.not_installed")
   }
   let tips : Array[String] = []
-  if said.installed && said.overridden != Some(true) && !said.repairable && !said.newer && !said.downgrade && said.latest is Some(_) {
+  if installed && overridden != Some(true) && !repairable && !newer && !downgrade && latest is Some(_) {
     tips.push(i18n::tr(lang, "core-views.software.latest"))
   }
-  if said.installed && said.latest is None && said.checked_at is Some(_) {
+  if installed && latest is None && checked_at is Some(_) {
     tips.push(i18n::tr(lang, "core-views.software.check_failed_retry"))
   }
-  let (doing, failed) = if said.installed {
+  let (doing, failed) = if installed {
     (i18n::tr(lang, "core-views.software.updating"), i18n::tr(lang, "core-views.software.update_failed"))
   } else {
     (i18n::tr(lang, "core-views.software.installing"), i18n::tr(lang, "core-views.software.install_failed"))
   }
   core_bus::TypedSoftwareVersion::{
-    ..said,
+    id,
+    name: cj_string(u, "name").unwrap_or(""),
+    installed,
+    latest,
+    newer,
+    downgrade,
+    earlier: core_bus::Rows::of(pp_strs(cj_at(u, "earlier"))),
+    channel: cj_string(u, "channel"),
+    auto: cj_bool(u, "auto"),
+    auto_after: cj_string(u, "autoAfter"),
+    overridden,
+    override_base: cj_string(u, "overrideBase"),
+    override_kind: cj_string(u, "overrideKind"),
+    override_note: cj_string(u, "overrideNote"),
+    auto_when: core_bus::Rows::of(pp_strs(cj_at(u, "autoWhen"))),
+    auto_held: cj_bool(u, "autoHeld"),
+    idle_only: cj_bool(u, "idleOnly"),
+    updatable: cj_true(u, "updatable"),
+    uninstallable: cj_true(u, "uninstallable"),
+    repairable,
+    note: cj_string(u, "note"),
+    state: cj_string(u, "state").unwrap_or(""),
+    percent: match po_finite_num(u, "percent") { Some(n) => Some(n.to_int64()); None => None },
+    done: cj_string(u, "done"),
+    message: cj_string(u, "message"),
+    checked_at,
     shown_text: shown,
     tip_text: pt_join(tips, i18n::tr(lang, "core-views.software.separator")),
     updating_text: cj_string(u, "progress").unwrap_or(doing),

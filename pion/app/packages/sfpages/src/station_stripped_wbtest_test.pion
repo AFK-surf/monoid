@@ -33,20 +33,11 @@ fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : c
     Some(h) => return h
     Option::None => ()
   }
-  let base = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("not JSON: " + text)
-  }
   let view = if topic == "station" {
     if v is codec::Json::Object(_) { core_bus::view_read("station", text) } else { Option::None }
   } else {
     match part {
-      "archiving" => collections::opt_map(core_bus::archiving_of(base), fn(a) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Archiving(a)) })
-      "profiles" => core_bus::view_read("stationPart profiles", text)
-      "machineLogins" => core_bus::view_read("stationPart machineLogins", text)
-      "logins" => core_bus::view_read("stationPart logins", text)
-      "updates" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(core_bus::software_versions_of(base))))
-      "copies" => collections::opt_map(core_bus::copies_of(base), fn(c) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Copies(c)) })
+      "archiving" | "profiles" | "machineLogins" | "logins" | "updates" | "copies" => core_bus::view_read("stationPart " + part, text)
       _ => Option::None
     }
   }

@@ -618,50 +618,12 @@ fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
   match bfield(v, key) { Some(base_codec::Json::Bool(true)) => true; _ => false }
 }
 
-fn bnumber(v : Option[base_codec::Json], key : String) -> Double {
-  bnum_of(bfield(v, key)).unwrap_or(0.0)
-}
-
 fn bitems(v : Option[base_codec::Json], key : String) -> Array[base_codec::Json] {
   match bfield(v, key) { Some(base_codec::Json::Arr(a)) => a; _ => [] }
 }
 
-fn bfields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
-  match j { base_codec::Json::Obj(fs) => fs; _ => [] }
-}
-
 fn bis_obj(v : Option[base_codec::Json]) -> Bool {
   match v { Some(base_codec::Json::Obj(_)) => true; _ => false }
-}
-
-fn jtext(j : Option[base_codec::Json]) -> String {
-  match j { Some(base_codec::Json::Str(s)) => s; _ => "" }
-}
-
-fn jopt_text(j : Option[base_codec::Json]) -> Option[String] {
-  match j { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
-}
-
-fn jflag(j : Option[base_codec::Json]) -> Bool {
-  match j { Some(base_codec::Json::Bool(true)) => true; _ => false }
-}
-
-fn jopt_bool(j : Option[base_codec::Json]) -> Option[Bool] {
-  match j { Some(base_codec::Json::Bool(b)) => Some(b); _ => None }
-}
-
-fn jopt_i64(j : Option[base_codec::Json]) -> Option[Int64] {
-  match j {
-    Some(base_codec::Json::Num(n, repr)) => match base_codec::parse_int64_str(repr) {
-      Some(v) => Some(v)
-      None => Some(n.to_int64())
-    }
-    _ => None
-  }
-}
-
-fn jitems(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
-  match j { Some(base_codec::Json::Arr(a)) => a; _ => [] }
 }
 
 fn head_of_value(j : base_codec::Json, rows : Array[String]) -> BusJson {

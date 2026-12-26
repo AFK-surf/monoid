@@ -116,14 +116,4 @@ pub fn station_part_copies_of(v : Option[codec::Json]) -> Option[core_bus::Typed
   }
 }
 
-fn spt_text_of(v : Option[codec::Json]) -> String {
-  match v { Some(j) => j.stringify(); Option::None => "null" }
-}
-
-fn spt_archiving_of(v : Option[codec::Json]) -> Option[core_bus::TypedArchivingView] { core_bus::archiving_read(spt_text_of(v)) }
-fn spt_updates_of(j : codec::Json) -> ImmArray[core_bus::TypedSoftwareVersion] { core_bus::software_versions_read(j.stringify()) }
-fn spt_copies_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationCopies] { core_bus::copies_read(spt_text_of(v)) }
 pub fn software_version_from_json(row : codec::Json) -> core_bus::TypedSoftwareVersion { core_bus::software_version_read(row.stringify()) }
-pub fn copy_s3_target_from_json(row : codec::Json) -> core_bus::TypedCopyS3Target { core_bus::copy_s3_target_read(row.stringify()) }
-pub fn copy_offer_from_json(row : codec::Json) -> core_bus::TypedCopyOffer { core_bus::copy_offer_read(row.stringify()) }
-pub fn copy_backup_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedCopyBackup] { core_bus::copy_backup_read(spt_text_of(v)) }

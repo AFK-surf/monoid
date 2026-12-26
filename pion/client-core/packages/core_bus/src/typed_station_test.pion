@@ -215,7 +215,7 @@ test "typed_station_part round-trips all 6 known parts, rejects unknown/null/wro
   rt_check("updates", uv)
 
   let cp_raw = "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"Omitted\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b1\",\"prefix\":\"\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false}],\"settingsSummary\":\"auto\"}}"
-  guard copies_of(tst_parse(cp_raw)) is Some(cp_parsed) else { panic("copies parse") }
+  guard tsp_copies_of(Some(tst_parse(cp_raw)), None, None) is Some(cp_parsed) else { panic("copies parse") }
   let cv = TypedStationPart::Copies(cp_parsed)
   guard cv is TypedStationPart::Copies(c) && c.can_retire else { panic("copies") }
   rt_check("copies", cv)

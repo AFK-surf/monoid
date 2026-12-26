@@ -339,45 +339,12 @@ pub fn readable_station_part_view(raw : base_codec::Json, part : String, c : Pre
   }
 }
 
-/// Typed `stationPart` extracted from an already-decorated and shaped overview (`archiving`, `updates`, `copies`).
-/// `profiles`, `machineLogins` and `logins` are built directly from raw overviews via `readable_station_part_view`.
-pub fn station_part_from_shown_view(shown : base_codec::Json, part : String, c : PresentClock, conform : Bool = false) -> Option[core_bus::TypedStationPart] {
-  if !cj_is_obj(shown) { return None }
-  let read = fn() -> base_codec::Json { if conform { station_part_from_shown(shown, part, c) } else {
-    match cj_get(shown, part) {
-      Some(v) => v
-      None => if part == "updates" { base_codec::json_arr([]) } else { base_codec::Json::Null }
-    }
-  } }
-  let v = read()
-  match part {
-    "archiving" => match core_bus::archiving_of(v) {
-      Some(a) => Some(core_bus::TypedStationPart::Archiving(a))
-      None => None
-    }
-    "updates" => match v {
-      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::Updates(core_bus::software_versions_of(v)))
-      _ => None
-    }
-    "copies" => match core_bus::copies_of(v) {
-      Some(cp) => Some(core_bus::TypedStationPart::Copies(cp))
-      None => None
-    }
-    _ => None
-  }
-}
-
 /// Typed `stationPart` from an optional overview (settings-only for `archiving` or full overview).
 pub fn station_part_view(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock, settings_only : Bool = false) -> Option[core_bus::TypedStationPart] {
   match overview {
-    Some(o) if settings_only && part == "archiving" => readable_station_part_view(o, "archiving", c)
-    Some(o) if part == "profiles" || part == "machineLogins" || part == "logins" => {
+    Some(o) => {
       if !settings_only && !overview_fits(o, c, station) { return None }
       readable_station_part_view(o, part, c)
-    }
-    Some(o) => {
-      let shown = if settings_only { decorate_overview(o, c, Some(station)) } else { overview_shown(o, c, station) }
-      station_part_from_shown_view(shown, part, c, conform=settings_only)
     }
     None => None
   }

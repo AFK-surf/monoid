@@ -442,7 +442,7 @@ test "station and stationPart keep, rekey, sanitize kept values, and evict sensi
   // non-sensitive archiving/updates/copies survive keep & reopen
   let up_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1")), ("part", codec::Json::String("updates"))])
   let us = c.subscribe("stationPart", params=up_params)
-  let u_snap = core_bus::TypedStationPart::Updates(core_bus::software_versions_of(base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("shownText", base_codec::json_str("0.9.0"))])])))
+  guard core_bus::view_read("stationPart updates", "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\",\"shownText\":\"0.9.0\"}]") is Some(core_bus::TypedView::StationPart(u_snap)) else { panic("updates snap") }
   if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(us.id.to_int64(), core_bus::TypedView::StationPart(u_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("updates recv") }
   c.unsubscribe(us)
   if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(us.id.to_int64(), Some("k:14")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("updates receipt") }

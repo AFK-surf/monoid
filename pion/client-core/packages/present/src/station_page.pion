@@ -240,7 +240,7 @@ pub fn station_page_view(
     profile_states: Some(states),
     beta_offered: match overview { Some(o) => beta_offered(o, input.in_beta); None => false },
     host: core_bus::station_host_of(input.host),
-    way: core_bus::station_way_of(input.way),
+    way: if cj_is_obj(input.way) { Some(core_bus::TypedStationWay::{ path: cj_string(input.way, "path").unwrap_or(""), via: cj_string(input.way, "via") }) } else { None },
     joined: s.joined,
     home: if s.joined { input.home } else { None },
     mine: input.mine,
