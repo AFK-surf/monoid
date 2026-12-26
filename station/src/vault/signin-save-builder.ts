@@ -13,12 +13,15 @@ export class SigninSaveBuilder {
   readonly #answer: (pending: PendingSigninSave, body: string | null) => void;
   readonly #binary: string | undefined;
   readonly #timers = new Fibers("signin save index");
+  readonly #terminating = new Set<Promise<void>>();
   #worker: MbBackfill | null = null;
   #current: string | null = null;
   #last: string | null = null;
   #closed = false;
+  #closing: Promise<void> | null = null;
   #previousReady = false;
   #previousWaiting = false;
+  #previousFailed = false;
   #timer: (() => void) | null = null;
   #retryMs = 250;
 
@@ -45,27 +48,40 @@ export class SigninSaveBuilder {
     this.#timer = this.#timers.after(ms, () => { this.#timer = null; this.#pump(); });
   }
 
+  #retireWorker(worker: MbBackfill): Promise<void> {
+    let done!: Promise<void>;
+    done = worker.terminate().then(() => undefined, () => undefined).finally(() => {
+      this.#terminating.delete(done);
+      if (!this.#closed && this.#terminating.size === 0) this.#pump();
+    });
+    this.#terminating.add(done);
+    return done;
+  }
+
   #pump(): void {
-    if (this.#closed || this.#current !== null || this.#timer !== null) return;
+    if (this.#closed || this.#current !== null || this.#timer !== null || this.#previousFailed) return;
     const pending = nextPendingSigninSave(this.#db, this.#last);
     if (pending === null) {
-      if (this.#worker !== null) { const worker = this.#worker; this.#worker = null; void worker.terminate(); }
+      if (this.#worker !== null) { const worker = this.#worker; this.#worker = null; void this.#retireWorker(worker); }
       return;
     }
     if (!this.#previousReady) {
       if (this.#previousWaiting) return;
       this.#previousWaiting = true;
       void (this.#options.previousGone ?? Promise.resolve()).then(() => {
-        this.#previousReady = true; this.#previousWaiting = false; this.#pump();
+        this.#previousReady = true; this.#previousWaiting = false;
+        if (!this.#closed) this.#pump();
       }, (error) => {
         this.#previousWaiting = false;
-        log.warn("signin", "the previous station did not finish", { error: (error as Error).message });
-        this.#schedule(this.#retryMs);
+        this.#previousFailed = true;
+        if (!this.#closed) {
+          log.warn("signin", "the previous station did not finish", { error: error instanceof Error ? error.message : String(error) });
+        }
       });
       return;
     }
-    this.#last = pending.session;
     if (signinSaveComplete(this.#db, pending.session)) {
+      this.#last = pending.session;
       try {
         this.#answer(pending, this.lookup(pending.session, pending.save));
         // Do not drop a newer decision if one arrived while the answer was being told.
@@ -85,6 +101,7 @@ export class SigninSaveBuilder {
       return;
     }
     if (this.#worker === null) {
+      if (this.#terminating.size > 0) return;
       // (by the reader's builder, stillfail-pion: `MbBackfill`)
       let worker: MbBackfill;
       try {
@@ -101,11 +118,16 @@ export class SigninSaveBuilder {
         if (this.#closed || this.#worker !== worker) return;
         this.#current = null;
         if (result.error) {
+          this.#worker = null;
           log.warn("signin", "an older sign-in index batch stopped", { error: result.error });
-          void worker.terminate();
+          void this.#retireWorker(worker);
+          if (nextPendingSigninSave(this.#db, null) !== null) {
+            this.#schedule(this.#retryMs);
+            this.#retryMs = Math.min(this.#retryMs * 2, 30_000);
+          }
         } else { this.#retryMs = 250; this.#pump(); }
       });
-      worker.once("error", (error) => log.warn("signin", "the sign-in index worker failed", { error: error.message }));
+      worker.on("error", (error) => log.warn("signin", "the sign-in index worker failed", { error: error.message }));
       worker.once("exit", () => {
         releaseStoppedBackfill(this.#options.priority, owner);
         if (this.#worker !== worker) return;
@@ -116,16 +138,21 @@ export class SigninSaveBuilder {
         }
       });
     }
+    this.#last = pending.session;
     this.#current = pending.session;
     this.#worker.postMessage(pending.session);
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
+  close(): Promise<void> {
+    if (this.#closing !== null) return this.#closing;
     this.#closed = true;
     this.#timer?.(); this.#timer = null;
-    const worker = this.#worker; this.#worker = null;
-    if (worker !== null) await worker.terminate();
-    await this.#timers.close();
+    const worker = this.#worker; this.#worker = null; this.#current = null;
+    if (worker !== null) void this.#retireWorker(worker);
+    this.#closing = (async () => {
+      await Promise.all([...this.#terminating]);
+      await this.#timers.close();
+    })();
+    return this.#closing;
   }
 }
