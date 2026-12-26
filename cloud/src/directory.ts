@@ -13,7 +13,7 @@
 // Sockets held here are those of before (`sub:<account>`, `station:<id>`), and, with DIRECTORY_SOCKETS "primary",
 // those opened while the cloud is rolled back to them (`sockets`): told as they were, beside the objects.
 import { DurableObject } from "cloudflare:workers";
-import { nowSeconds, type EmailProof, type Identity } from "./auth";
+import { clock, nowSeconds, type EmailProof, type Identity } from "./auth";
 import type { Part } from "./changelog";
 import { normalizeClassicPrefs, serializeClassicPrefs, type ClassicAdoptionStats } from "./classic";
 import type { Env } from "./env";
@@ -22,7 +22,7 @@ import { setCloud, type Lang } from "./i18n.ts";
 import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
-import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
+import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration, type SaveActivityResult } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
 import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
@@ -643,10 +643,11 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.revokeSessions(sub, sids);
   }
 
-  async registerActivity(sub: string, sid: string, registration: LiveRegistration): Promise<boolean> {
-    if (!saveActivity(this.#db, sub, sid, registration)) return false;
+  async registerActivity(sub: string, sid: string, registration: LiveRegistration, now = clock.now()): Promise<SaveActivityResult> {
+    const saved = saveActivity(this.#db, sub, sid, registration, now);
+    if (!saved.ok) return { ok: false };
     await this.#sockets.activityExpiry(registration.expires);
-    return true;
+    return saved;
   }
 
   advanceActivities(station: string, workspace: string, changes: LiveChange[], now: number): LivePush[] {

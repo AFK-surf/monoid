@@ -25,6 +25,8 @@ interface Selection extends LiveRow {
   at: number;
   /** The last snapshot this phone itself registered for this row, kept apart from Station merges. */
   phone?: PhoneSnapshot;
+  /** Row `since` timestamps this cloud pushed via APNs, distinguished from fresh watch timestamps. */
+  pushed?: number[];
 }
 export interface LiveRegistration {
   group: string;
@@ -150,6 +152,24 @@ function combinedPhase(agents: Record<string, AgentState>): Phase {
   return "done";
 }
 
+function emitActivityPush(db: DirectoryDb, sub: string, sid: string, state: Snapshot, now: number, urgent: boolean): LivePush {
+  const ended = state.rows.every((r) => r.phase === "failed" || r.phase === "done");
+  if (!ended) state.rows = state.rows.filter((r) => r.phase !== "done");
+  const rows = state.rows.map(({ id, number, phase, since }) => ({ id, number, phase, since }));
+  const timestamp = Math.max(Math.floor(now / 1000), state.timestamp + 1);
+  const aps: LivePush["aps"] = {
+    timestamp,
+    event: ended ? "end" : "update",
+    "content-state": { rows, version: state.revision },
+    ...(ended ? { "dismissal-date": Math.floor(now / 1000) + 60 } : { "stale-date": Math.floor(now / 1000) + 900 }),
+  };
+  const push: LivePush = { app: state.app, token: state.token, sandbox: state.sandbox, urgent, aps };
+  state.timestamp = timestamp;
+  if (ended) state.rows = [];
+  write(db, sub, sid, state);
+  return push;
+}
+
 function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveRegistration): void {
   const incoming = phoneSnapshot(row);
   const lastPhone = previous.phone;
@@ -173,11 +193,14 @@ function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveR
       }
     }
     row.phone = incoming;
+    if (previous.pushed?.length) row.pushed = [...previous.pushed];
     return;
   }
   if (row.agents && previous.agents) {
-    const runningEntries = Object.entries(row.agents).filter(([, agent]) => agent.phase === "running");
-    const soleRunningTag = row.phase === "running" && runningEntries.length === 1 ? runningEntries[0]![0] : undefined;
+    // When `phase === "running"`, chatWatch sets `since` to the earliest running agent's start time,
+    // unless iOS backfilled `row.since` from one of our own APNs updates without a fresh watch reading.
+    const apnsBackfilled = previous.pushed?.includes(incoming.since) === true;
+    const watchSince = incoming.phase === "running" && incoming.since > 0 && !apnsBackfilled ? incoming.since : 0;
     const nextPhoneAgents: Record<string, Phase> = {};
     let accepted = false;
     for (const [tag, agent] of Object.entries(row.agents)) {
@@ -195,9 +218,8 @@ function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveR
       }
       nextPhoneAgents[tag] = agent.phase;
       accepted = true;
-      const soleRestart = tag === soleRunningTag && oldAgent.phase === "done" && row.since > oldAgent.at;
-      if (soleRestart) {
-        agent.at = Math.min(row.since, reg.revision);
+      if (agent.phase === "running" && watchSince > oldAgent.at) {
+        agent.at = Math.min(watchSince, reg.revision);
       } else if (agent.phase === prevReported || oldAgent.phase === agent.phase) {
         Object.assign(agent, oldAgent);
       }
@@ -209,9 +231,10 @@ function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveR
       if (incoming.phase !== mergedPhase || !accepted) row.since = previous.since;
     } else {
       row.at = Math.max(previous.at, reg.revision);
-      if (incoming.phase !== mergedPhase) row.since = reg.revision;
+      if (incoming.phase !== mergedPhase) row.since = row.at;
     }
     row.phone = accepted ? { phase: incoming.phase, since: incoming.since, agents: nextPhoneAgents } : lastPhone;
+    if (previous.pushed?.length) row.pushed = [...previous.pushed];
     return;
   }
   const unsyncedStation = previous.phase !== lastPhone.phase || previous.since !== lastPhone.since;
@@ -221,18 +244,25 @@ function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveR
   }
   if (previous.phase === row.phase) row.at = previous.at;
   row.phone = incoming;
+  if (previous.pushed?.length) row.pushed = [...previous.pushed];
 }
 
-export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: LiveRegistration): boolean {
+export interface SaveActivityResult {
+  ok: boolean;
+  push?: LivePush;
+}
+
+export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: LiveRegistration, now = reg.revision): SaveActivityResult {
   const [saved] = db.rows("SELECT snapshot FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
   const old: Snapshot | undefined = saved && JSON.parse(saved.snapshot as string);
-  if (old && (old.revision >= reg.revision || (old.group === reg.group && !old.rows.length))) return true;
-  if (!reg.rows.length && old && old.group !== reg.group) return true;
-  if (reg.rows.length && !db.rows("SELECT 1 FROM members WHERE workspace = ? AND sub = ?", reg.workspace, sub).length) return false;
-  if (db.rows("SELECT 1 FROM activity_push WHERE token = ? AND (sub <> ? OR sid <> ?)", reg.token, sub, sid).length) return false;
+  if (old && (old.revision >= reg.revision || (old.group === reg.group && !old.rows.length))) return { ok: true };
+  if (!reg.rows.length && old && old.group !== reg.group) return { ok: true };
+  if (reg.rows.length && !db.rows("SELECT 1 FROM members WHERE workspace = ? AND sub = ?", reg.workspace, sub).length) return { ok: false };
+  if (db.rows("SELECT 1 FROM activity_push WHERE token = ? AND (sub <> ? OR sid <> ?)", reg.token, sub, sid).length) return { ok: false };
   const same = old?.group === reg.group;
+  let needsPush = false;
   if (same) {
-    if (old.workspace !== reg.workspace || old.app !== reg.app) return false;
+    if (old.workspace !== reg.workspace || old.app !== reg.app) return { ok: false };
     // A token rotation or sibling row change must not overwrite a newer transition from the Station.
     reg.expires = Math.min(old.expires, reg.expires);
     reg.rows = reg.rows.filter((row) => {
@@ -246,15 +276,25 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
         row.phone = phoneSnapshot(row); // a local key moved to a new Station
         return true;
       }
+      const incomingPhase = row.phase;
+      const wasActive = previous.phase !== "done" && previous.phase !== "failed";
       mergeRow(row, previous, old, reg);
+      if (wasActive && (row.phase === "done" || (row.phase === "failed" && incomingPhase !== "failed"))) {
+        if (row.phase === "failed") row.pushed = [...new Set([...(row.pushed ?? []), row.since])].slice(-16);
+        needsPush = true;
+      }
       return true;
     });
   } else {
     for (const row of reg.rows) row.phone = phoneSnapshot(row);
   }
   const highWater = Math.max(same ? old.highWater : 0, ...reg.rows.map((r) => r.number));
-  write(db, sub, sid, { ...reg, highWater, timestamp: same ? old.timestamp : 0 });
-  return true;
+  const state: Snapshot = { ...reg, highWater, timestamp: same ? old.timestamp : 0 };
+  if (needsPush) {
+    return { ok: true, push: emitActivityPush(db, sub, sid, state, now, true) };
+  }
+  write(db, sub, sid, state);
+  return { ok: true };
 }
 
 // A Station sends turn events for individual agents. A chat finishes only when its last
@@ -292,6 +332,7 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
   for (const t of targets) {
     const state: Snapshot = JSON.parse(t.snapshot as string);
     let changed = false, urgent = false, touched = false;
+    const pushedRows = new Set<Selection>();
     const ordered = byViewer.get(t.email_lower as string) ?? [];
     for (const change of ordered.sort((a, b) => a.at - b.at)) {
       const row = state.rows.find((r) => r.tag === change.tag || r.agents?.[change.tag] !== undefined);
@@ -307,22 +348,17 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
       if (phase !== "running" || row.phase !== "unavailable") urgent = true;
       row.phase = phase;
       row.since = change.at;
+      pushedRows.add(row);
       changed = true;
     }
     if (!changed) {
       if (touched) write(db, t.sub as string, t.sid as string, state);
       continue;
     }
-    const ended = state.rows.every((r) => r.phase === "failed" || r.phase === "done");
-    if (!ended) state.rows = state.rows.filter((r) => r.phase !== "done");
-    const rows = state.rows.map(({ id, number, phase, since }) => ({ id, number, phase, since }));
-    const timestamp = Math.max(Math.floor(now / 1000), state.timestamp + 1);
-    const aps: LivePush["aps"] = { timestamp, event: ended ? "end" : "update", "content-state": { rows, version: state.revision },
-      ...(ended ? { "dismissal-date": Math.floor(now / 1000) + 60 } : { "stale-date": Math.floor(now / 1000) + 900 }) };
-    pushes.push({ app: state.app, token: state.token, sandbox: state.sandbox, urgent, aps });
-    state.timestamp = timestamp;
-    if (ended) state.rows = [];
-    write(db, t.sub as string, t.sid as string, state);
+    for (const row of pushedRows) {
+      row.pushed = [...new Set([...(row.pushed ?? []), row.since])].slice(-16);
+    }
+    pushes.push(emitActivityPush(db, t.sub as string, t.sid as string, state, now, urgent));
   }
   return pushes;
 }

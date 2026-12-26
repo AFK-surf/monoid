@@ -649,3 +649,180 @@ test("Live Activity: sole running agent with since newer than its Station done t
     await h.close();
   }
 });
+
+test("Live Activity: interleaved phone and Station finishes emit end and clear the row instead of leaving a dead done row", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LAROT00009", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const tag = (agent: string) => sha256(`${id}/${station.id}/${agent}`);
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const token = "33".repeat(32);
+    const put = async (groupId: string, pushToken: string, revision: number, rows: unknown[]) => {
+      const response = await register(h, aliceTokens, "POST", {
+        kind: "liveactivity",
+        workspace: id,
+        revision,
+        registration: { app: "fail.still.iphone", token: pushToken, group: groupId, expires: now + 600_000, rows },
+      });
+      assert.equal(response.status, 204);
+    };
+    const to = ["alice@example.test"];
+
+    // Start with A/B running.
+    await put(group, token, now, [{
+      id: rowId,
+      number: 1,
+      phase: "running",
+      since: now - 100,
+      tag: tag("agentA"),
+      agents: { [tag("agentA")]: "running", [tag("agentB")]: "running" },
+    }]);
+
+    // Cloud receives Station B done at +20 before phone's +15 registration arrives.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "done", at: now + 20 })] });
+    assert.equal(services.got.length, 0);
+
+    // Phone registration at +15 reports A done while still believing B is running (`since = -80`).
+    await put(group, token, now + 15, [{
+      id: rowId,
+      number: 1,
+      phase: "running",
+      since: now - 80,
+      tag: tag("agentA"),
+      agents: { [tag("agentA")]: "done", [tag("agentB")]: "running" },
+    }]);
+    assert.equal(services.got.length, 1, "merging active row to all-done on registration must send end");
+    assert.ok(services.got[0]!.url.endsWith(token));
+    const endBody = new TextDecoder().decode(services.got[0]!.body);
+    assert.doesNotMatch(endBody, /"phone"|"pushed"/);
+    const aps = JSON.parse(endBody).aps;
+    assert.equal(aps.event, "end");
+    assert.equal(aps["content-state"].version, now + 15);
+    assert.equal(aps["content-state"].rows[0].phase, "done");
+    assert.deepEqual((await savedSnapshot(h)).rows, [], "ended group must be tombstoned cleanly");
+
+    // Delayed Station A done at +10 arrives after end: must not send a second push or resurrect rows.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentA", kind: "done", at: now + 10 })] });
+    assert.equal(services.got.length, 1);
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
+
+    // Multi-row group: interleaved finish on row 1 while row 2 is running sends update removing row 1.
+    const group2 = crypto.randomUUID();
+    const token2 = "34".repeat(32);
+    const r1Id = crypto.randomUUID();
+    const r2Id = crypto.randomUUID();
+    const row2 = { id: r2Id, number: 2, phase: "running", since: now - 50, tag: tag("chatD") };
+    await put(group2, token2, now + 25, [
+      { id: r1Id, number: 1, phase: "running", since: now - 100, tag: tag("mA"), agents: { [tag("mA")]: "running", [tag("mB")]: "running" } },
+      row2,
+    ]);
+    await sendNotify(h, station, { notices: [notice(to, { session: "mB", kind: "done", at: now + 40 })] });
+    assert.equal(services.got.length, 1);
+    await put(group2, token2, now + 35, [
+      { id: r1Id, number: 1, phase: "running", since: now - 80, tag: tag("mA"), agents: { [tag("mA")]: "done", [tag("mB")]: "running" } },
+      row2,
+    ]);
+    assert.equal(services.got.length, 2, "finishing row 1 beside active row 2 must send an update removing row 1");
+    const updateAps = JSON.parse(new TextDecoder().decode(services.got[1]!.body)).aps;
+    assert.equal(updateAps.event, "update");
+    assert.deepEqual(updateAps["content-state"].rows.map((r: { id: string }) => r.id), [r2Id]);
+    assert.deepEqual((await savedSnapshot(h)).rows.map((r) => r.id), [r2Id]);
+
+    await sendNotify(h, station, { notices: [notice(to, { session: "chatD", kind: "done", at: now + 50 })] });
+    assert.equal(services.got.length, 3);
+    assert.equal(JSON.parse(new TextDecoder().decode(services.got[2]!.body)).aps.event, "end");
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: restart after skipped finish with two running agents keeps both active while APNs-backfilled since does not resurrect done agents", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LAROT00010", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const tag = (agent: string) => sha256(`${id}/${station.id}/${agent}`);
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const token = "44".repeat(32);
+    const put = async (groupId: string, pushToken: string, revision: number, rId: string, primary: string, since: number, agents: Record<string, string>) => {
+      const response = await register(h, aliceTokens, "POST", {
+        kind: "liveactivity",
+        workspace: id,
+        revision,
+        registration: {
+          app: "fail.still.iphone",
+          token: pushToken,
+          group: groupId,
+          expires: now + 600_000,
+          rows: [{ id: rId, number: 1, phase: "running", since, tag: tag(primary), agents }],
+        },
+      });
+      assert.equal(response.status, 204);
+    };
+    const to = ["alice@example.test"];
+
+    // Start with A/B running, C done. B finishes at +6 and restarts at +15; C starts at +16; A finishes at +19.
+    await put(group, token, now, rowId, "agentA", now - 100, { [tag("agentA")]: "running", [tag("agentB")]: "running", [tag("agentC")]: "done" });
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "done", at: now + 6 })] });
+    assert.equal(services.got.length, 0);
+
+    // Phone registration at +20 reports A done, B/C running, since = +15 (earliest active agent).
+    await put(group, token, now + 20, rowId, "agentA", now + 15, { [tag("agentA")]: "done", [tag("agentB")]: "running", [tag("agentC")]: "running" });
+    const afterRestart = await savedSnapshot(h);
+    assert.equal(afterRestart.rows[0]?.phase, "running");
+    assert.equal(afterRestart.rows[0]?.agents?.[tag("agentA")]?.phase, "done");
+    assert.equal(afterRestart.rows[0]?.agents?.[tag("agentB")]?.phase, "running");
+    assert.equal(afterRestart.rows[0]?.agents?.[tag("agentC")]?.phase, "running");
+
+    // C finishes at +30 while B is still running: must NOT emit early end.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentC", kind: "done", at: now + 30 })] });
+    assert.equal(services.got.length, 0, "C finishing at +30 while restarted B is still running must not end early");
+    assert.equal((await savedSnapshot(h)).rows[0]?.agents?.[tag("agentB")]?.phase, "running");
+
+    // B finishes at +40: now Cloud ends the Live Activity cleanly.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "done", at: now + 40 })] });
+    assert.equal(services.got.length, 1);
+    const aps = JSON.parse(new TextDecoder().decode(services.got[0]!.body)).aps;
+    assert.equal(aps.event, "end");
+    assert.equal(aps["content-state"].rows[0].phase, "done");
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
+
+    // Contrast: APNs-backfilled `since` newer than B's done timestamp must NOT resurrect B when agents are stale.
+    const group2 = crypto.randomUUID();
+    const rowId2 = crypto.randomUUID();
+    const t0 = "55".repeat(32), t1 = "56".repeat(32);
+    await put(group2, t0, now + 50, rowId2, "pA", now - 100, { [tag("pA")]: "running", [tag("pB")]: "running" });
+    await sendNotify(h, station, { notices: [notice(to, { session: "pB", kind: "done", at: now + 56 })] });
+    await sendNotify(h, station, { notices: [notice(to, { session: "pA", kind: "approve", at: now + 58 })] });
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "pA", at: now + 60, resumed: true }] });
+    assert.equal(services.got.length, 3);
+
+    // Phone received APNs backfill (`since = now + 60`) without a fresh watch update, then rotates token with stale agents.
+    await put(group2, t1, now + 62, rowId2, "pA", now + 60, { [tag("pA")]: "running", [tag("pB")]: "running" });
+    const afterBackfill = await savedSnapshot(h);
+    assert.equal(afterBackfill.rows[0]?.agents?.[tag("pB")]?.phase, "done", "APNs-backfilled since must not resurrect completed agent pB");
+
+    // Completing pA at +70 must end the Live Activity on t1.
+    await sendNotify(h, station, { notices: [notice(to, { session: "pA", kind: "done", at: now + 70 })] });
+    assert.equal(services.got.length, 4);
+    assert.ok(services.got[3]!.url.endsWith(t1));
+    assert.equal(JSON.parse(new TextDecoder().decode(services.got[3]!.body)).aps.event, "end");
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
+  } finally {
+    await h.close();
+  }
+});

@@ -10,7 +10,7 @@ import { clock, readJson, readText, reply } from "./auth";
 import type { PushDevice, PushRegistration } from "./directory";
 import type { Env } from "./env";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
-import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
+import { activityTag, liveRegistration, type LiveChange, type LivePush } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
@@ -78,12 +78,16 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     return new Response(null, { status: 204 });
   }
   if (input.kind === "liveactivity") {
-    const reg = liveRegistration(input, clock.now());
+    const now = clock.now();
+    const reg = liveRegistration(input, now);
     if (!reg) return reply({ error: "invalid_request" }, 400);
-    if (!apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE).some((k) => k.topic === reg.app)) {
+    const keys = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
+    if (!keys.some((k) => k.topic === reg.app)) {
       return reply({ error: "push_not_configured" }, 503);
     }
-    if (!await dir.registerActivity(sub, sid, reg)) return reply({ error: "forbidden" }, 403);
+    const saved = await dir.registerActivity(sub, sid, reg, now);
+    if (!saved.ok) return reply({ error: "forbidden" }, 403);
+    if (saved.push) await sendActivityPushes(dir, keys, [saved.push]);
     return new Response(null, { status: 204 });
   }
   let device: PushDevice;
@@ -417,6 +421,20 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   return noted(reply({ sent: stats.sent }), { ...noteAttrs, ...trace?.notes });
 }
 
+async function sendActivityPushes(
+  dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
+  keys: ReturnType<typeof apnsKeys>,
+  updates: LivePush[],
+): Promise<void> {
+  await Promise.all(updates.map(async (push) => {
+    const key = keys.find((k) => k.topic === push.app);
+    if (!key) return;
+    const result = await apnsActivity(key, push).catch(() => "failed");
+    if (result === "gone") await dir.dropActivity(push.token);
+    if (result === "failed") console.warn("ActivityKit push failed");
+  }));
+}
+
 async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {
   const keys = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
   if (!keys.length) return;
@@ -435,13 +453,7 @@ async function updateActivities(env: Env, station: string, workspace: string, no
   if (!changes.length) return;
   const dir = env.DIRECTORY.getByName("primary");
   const updates = await dir.advanceActivities(station, workspace, changes, now);
-  await Promise.all(updates.map(async (push) => {
-    const key = keys.find((k) => k.topic === push.app);
-    if (!key) return;
-    const result = await apnsActivity(key, push).catch(() => "failed");
-    if (result === "gone") await dir.dropActivity(push.token);
-    if (result === "failed") console.warn("ActivityKit push failed");
-  }));
+  await sendActivityPushes(dir, keys, updates);
 }
 
 /** A device to push to and what it is told, made as it is pushed (in its language); `silent` a dismissal no one sees. */
