@@ -214,6 +214,11 @@ pub fn Session::line(self : Session, v : j::JValue, separate_receipts~ : Bool = 
     }
     "turn_ended" => {
       if host == "" { return self.fault() }
+      if !self.busy {
+        self.ended = host
+        self.host = ""
+        return ([], false)
+      }
       self.host = host
       (self.end(outcome(v)), false)
     }

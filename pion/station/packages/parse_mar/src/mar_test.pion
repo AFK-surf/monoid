@@ -137,3 +137,32 @@ test "MAR status and RPC replies allow explicit JSON null optional fields" {
   let _ = both_set.line(frame("{\"id\":\"f\",\"result\":{},\"error\":{\"message\":\"bad\"}}"))
   if !both_set.closed { panic("both result and error set did not fault") }
 }
+
+test "MAR idle turn_ended records ended watermark without poisoning the next turn" {
+  let s = Session::new(None, None)
+  let (idle_end, node1) = s.line(
+    frame("{\"event\":\"turn_ended\",\"outcome\":\"completed\",\"session_id\":\"s\",\"host_turn_id\":\"t1\",\"seq\":1}"),
+  )
+  if node1 || idle_end.length() != 0 || s.busy || s.closed || s.host != "" || word(s.state(), "ended") != "t1" {
+    panic("idle turn_ended left stale host or missed ended watermark")
+  }
+  let (late, _) = s.line(
+    frame("{\"event\":\"live\",\"session_id\":\"s\",\"host_turn_id\":\"t1\",\"seq\":2,\"live\":{\"kind\":\"phase\",\"phase\":\"responding\"}}"),
+  )
+  if late.length() != 0 || s.closed {
+    panic("late event for idle-ended turn was not ignored")
+  }
+  let _ = s.prompted()
+  let (started, _) = s.line(
+    frame("{\"event\":\"turn_started\",\"unprompted\":false,\"session_id\":\"s\",\"host_turn_id\":\"t2\",\"seq\":3}"),
+  )
+  if started.length() != 0 || !s.busy || s.closed || s.host != "t2" {
+    panic("next turn_started faulted after idle turn_ended")
+  }
+  let (done, _) = s.line(
+    frame("{\"event\":\"turn_ended\",\"outcome\":\"completed\",\"session_id\":\"s\",\"host_turn_id\":\"t2\",\"seq\":4}"),
+  )
+  if done.length() != 1 || s.busy || s.closed || s.host != "" || word(s.state(), "ended") != "t2" {
+    panic("next turn did not finish cleanly")
+  }
+}
