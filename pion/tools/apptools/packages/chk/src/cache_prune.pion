@@ -306,7 +306,7 @@ fn is_pion_linux_linker_cache(key : String) -> Bool {
   is_version_tag(parts[4])
 }
 
-/// What `over_cap_caches` never takes: the pinned toolchains above and the station host's
+/// Toolchains protected from the cap (on PRs, only while active): the pinned toolchains above and the station host's
 /// (`pion-station-host-toolchain-<os>-<pin>`, 3 MB, keyed on the host's pion.lock; run 49288313470 deleted PR 12580's
 /// 3 m after it was saved, so its `station-host-*` jobs bootstrapped pionc from source). Only the over-cap pass: the
 /// host's has no `-v<N>`, so on the default branch an older pin's is superseded by `kind_of` as before, never kept as
@@ -384,13 +384,28 @@ fn sorted_by(xs : Array[Cache], cmp : (Cache, Cache) -> Int) -> Array[Cache] {
   out
 }
 
+fn recently_created_or_read(c : Cache, now : Double, window : Double) -> Bool {
+  c.created > 0.0 && c.accessed > 0.0 && (now - c.created < window || now - c.accessed < window)
+}
+
+/// A PR can resume a partial Pion build from the cache saved when the job ran out of time.
+pub fn is_cut_pr_cas_cache(c : Cache, now : Double) -> Bool {
+  c.ref_.starts_with("refs/pull/") && c.key.starts_with("pion-ui-cas-") && is_run_attempt_key(c.key) &&
+  recently_created_or_read(c, now, idle_cut_mac_cargo_s)
+}
+
+/// Without a clock, keep the original toolchain exemption and give no extra time to partial builds.
+pub fn over_cap_caches(kept : Array[Cache], default_head : String, cap : Int64) -> Array[Cache] {
+  over_cap_caches_at(kept, default_head, cap, 0.0)
+}
+
 /// What goes of `kept` to hold it under `cap`: caches of refs other than `default_head` and live `refs/heads/release/*`
-/// branches (and pinned Pion toolchains, ~2-3 MB), a megabyte or more, least recently read first (then the oldest,
+/// branches, a megabyte or more, least recently read first (then the oldest,
 /// then by id), till what is left is at or under `cap`. None of the default branch's or live release branches',
 /// however far over it alone is: a nightly release branch diverges ~24 h from main and builds `release_light` (-O0)
 /// units absent from main's 3 h store, so deleting its store forces every push on it to recompile cold; deleted or
 /// idle (>2 h) release branches are still pruned above.
-pub fn over_cap_caches(kept : Array[Cache], default_head : String, cap : Int64) -> Array[Cache] {
+pub fn over_cap_caches_at(kept : Array[Cache], default_head : String, cap : Int64, now : Double) -> Array[Cache] {
   let mut bytes = 0L
   for c in kept {
     bytes = bytes + c.size
@@ -401,10 +416,18 @@ pub fn over_cap_caches(kept : Array[Cache], default_head : String, cap : Int64) 
   }
   let others : Array[Cache] = []
   for c in kept {
-    if c.ref_ != default_head && !c.ref_.starts_with("refs/heads/release/") && !is_over_cap_exempt_toolchain(c.key) &&
-    c.size >= 1000000L {
-      others.push(c)
+    if c.ref_ == default_head || c.ref_.starts_with("refs/heads/release/") || c.size < 1000000L {
+      continue
     }
+    if now > 0.0 && is_cut_pr_cas_cache(c, now) {
+      continue
+    }
+    // idle_branch_cache only covers branch refs. Let the cap reclaim idle PR toolchains too.
+    if is_over_cap_exempt_toolchain(c.key) &&
+    (!c.ref_.starts_with("refs/pull/") || now <= 0.0 || recently_created_or_read(c, now, idle_branch_s)) {
+      continue
+    }
+    others.push(c)
   }
   let order = sorted_by(others, fn(a : Cache, b : Cache) -> Int {
     let by_read = cmp_double(a.accessed, b.accessed)
@@ -1013,7 +1036,7 @@ pub fn select_prune_targets(
       kept.push(c)
     }
   }
-  for c in over_cap_caches(kept, default_head, repo_cache_cap_bytes) {
+  for c in over_cap_caches_at(kept, default_head, repo_cache_cap_bytes, now) {
     gone.push(c)
   }
   Some(gone)

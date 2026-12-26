@@ -1307,3 +1307,63 @@ test "pion-ui-pack-seed 2h UTC bucket keys keep two generations and retire older
     "retire superseded schema version",
   )
 }
+
+test "over the cap a PR keeps only its newest partial CAS for four hours after creation or use" {
+  let now = 100000.0
+  let cut = now - 4.0 * 3600.0
+  let main = "refs/heads/main"
+  let cap = repo_cache_cap_bytes
+  let base = Cache::{ id: "base", key: "base", ref_: main, size: cap + 1L, created: cut, accessed: cut }
+  let slot = "pion-ui-cas-client-core-linux-x64-v2-b50e85852ecb57100de0e6ab2409bd8c8ebbb797"
+  let pr = Cache::{
+    id: "pr",
+    key: slot + "-51918312135-1",
+    ref_: "refs/pull/16330/merge",
+    size: 150600000L,
+    created: cut,
+    accessed: cut,
+  }
+  let fresh = Cache::{ ..pr, created: now - 240.0, accessed: now - 240.0 }
+  let old = Cache::{ ..pr, id: "old", key: slot + "-51917015113-1", accessed: now }
+  cache_prune_must(ids_of(over_cap_caches_at([base, fresh, old], main, cap, now)) == "[]", "recent save or read")
+  cache_prune_must(
+    ids_opt(select_prune_targets([base, fresh, old], main, heads_of([main]), now, never_missing)) == "Some([old])",
+    "only the newer attempt survives",
+  )
+  cache_prune_must(ids_of(over_cap_caches([base, fresh], main, cap)) == "[pr]", "no clock")
+  for c in [
+    pr,
+    Cache::{ ..fresh, key: slot },
+    Cache::{ ..fresh, created: 0.0 },
+    Cache::{ ..fresh, accessed: 0.0 },
+    Cache::{ ..fresh, ref_: "refs/heads/feat" },
+  ] {
+    cache_prune_must(ids_of(over_cap_caches_at([base, c], main, cap, now)) == "[pr]", "expired or ineligible CAS")
+  }
+}
+
+test "the cap can reclaim a PR toolchain after two hours idle" {
+  let now = 100000.0
+  let cut = now - 2.0 * 3600.0
+  let main = "refs/heads/main"
+  let pr = Cache::{
+    id: "pr",
+    key: "pion-station-toolchain-linux-x64-v1-b50e85852ecb57100de0e6ab2409bd8c8ebbb797",
+    ref_: "refs/pull/16330/merge",
+    size: 15500000L,
+    created: cut,
+    accessed: cut,
+  }
+  for c in [
+    Cache::{ ..pr, created: cut + 1.0 },
+    Cache::{ ..pr, accessed: cut + 1.0 },
+    Cache::{ ..pr, ref_: main },
+    Cache::{ ..pr, ref_: "refs/heads/feat" },
+  ] {
+    cache_prune_must(ids_of(over_cap_caches_at([c], main, 0L, now)) == "[]", "active PR or branch toolchain")
+  }
+  for c in [pr, Cache::{ ..pr, created: 0.0, accessed: now }, Cache::{ ..pr, created: now, accessed: 0.0 }] {
+    cache_prune_must(ids_of(over_cap_caches_at([c], main, 0L, now)) == "[pr]", "idle or missing time")
+  }
+  cache_prune_must(ids_of(over_cap_caches_at([pr], main, pr.size, now)) == "[]", "within budget")
+}
