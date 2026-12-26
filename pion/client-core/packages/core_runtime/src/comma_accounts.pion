@@ -167,7 +167,7 @@ fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result
 }
 
 fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : AccountInfo, me : sync::CloudMe, done : (Bool) -> Unit) -> Unit {
-  if comma.identify_again { done(false); return }
+  if comma.refresh_again || comma.identify_again { done(false); return }
   let account = account_view_json(acct)
   let sid = if acct.session == "" { None } else { Some(comma_session_doc(acct.sub, acct.session)) }
   storage_put_json_k(sess.sh, COMMA_SESSION_KEY, sid, fn(session_write : Result[Unit, String]) -> Unit {
@@ -182,7 +182,7 @@ fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : A
         Err(e) => { comma_log(Err(e)); done(true); return }
         Ok(_) => ()
       }
-      if comma.identify_again { done(false); return }
+      if comma.refresh_again || comma.identify_again { done(false); return }
       comma_mount_k(sess, acct, fn(mounted : Result[Unit, String]) -> Unit {
         if sess.stopped { return }
         match mounted {

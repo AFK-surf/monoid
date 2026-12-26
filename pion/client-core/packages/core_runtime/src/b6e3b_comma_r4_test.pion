@@ -1,0 +1,71 @@
+// R4 sign-out / host-refresh separation and adopt-401 recovery regressions for CommaRuntime.
+
+import "sync"
+
+test "B6e3b Comma R4: host refresh survives sign-out unmount while stale 401 does not" {
+  let r = CommaRig::new(transport=true)
+  let comma = comma_test_some(r.sess.comma, "provider")
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  r.start()
+  set_current_session(Some(r.sess))
+  send(r.h, r.sess, "{\"id\":80,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  comma_test_must(comma.identifying && !comma.reading_me && r.sess.core.db_account_sub == Some("usr_1"), "sign-out pending-signout write is in flight")
+  refresh_comma_runtime()
+  r.storage()
+  comma_test_must(emitted("\"id\":80,\"ok\":null") == 1, "account A sign-out completed")
+  comma_test_must(r.h.fetches_of(me_url) == 1, "host refresh survived sign-out unmount and started /me for B")
+  let empty_b = "{\"user\":{\"id\":\"usr_2\",\"email\":\"b@example.com\",\"name\":\"Bea\"},\"workspaces\":[],\"relay_urls\":[]}"
+  comma_test_must(sync::comma_cloud_me(comma_test_json(empty_b)).is_some(), "empty workspaces /me parses as Some")
+  comma_test_must(sync::comma_cloud_me(comma_test_json("{\"user\":{\"id\":\"usr_2\",\"email\":\"b@example.com\"}}")).is_some(), "omitted workspaces /me parses as Some")
+  let _ = r.answer("/v1/comma/stations/me", empty_b)
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_2") && comma.reread.is_some(), "account B mounted with empty workspaces")
+  r.tick(299999)
+  comma_test_must(r.h.fetches_of(me_url) == 0, "empty workspaces waits full five minutes instead of 1s retry")
+  r.tick(1)
+  comma_test_must(r.h.fetches_of(me_url) == 1, "empty workspaces reopens at five minutes")
+  set_current_session(None)
+  stop_runtime_session(r.sess)
+  let r2 = CommaRig::new(transport=true)
+  let comma2 = comma_test_some(r2.sess.comma, "provider")
+  r2.start()
+  r2.event("event: stations\ndata: {}\n\n")
+  send(r2.h, r2.sess, "{\"id\":81,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  comma_test_must(comma2.identifying && !comma2.reading_me && r2.sess.core.db_account_sub == Some("usr_1"), "second sign-out pending-signout write is in flight")
+  let ws_req = comma_test_some(r2.h.take_fetch(TEST_COMMA_ORIGIN + "/v1/comma/workspaces/ws1/stations"), "ws read")
+  r2.h.reply(ws_req, 401, "{}")
+  comma_test_must(comma2.identify_again, "stale ws 401 queued mounted-account identify_again")
+  r2.storage()
+  comma_test_must(emitted("\"id\":81,\"ok\":null") == 1 && r2.sess.core.db_account_sub.is_none(), "second sign-out completed")
+  comma_test_must(!comma2.identify_again && r2.h.fetches_of(me_url) == 0, "unmount cleared stale 401 so account A is not re-mounted")
+  stop_runtime_session(r2.sess)
+}
+
+test "B6e3b Comma R4: adopt-phase 401 plus failed queued sign-out marker write restores retry" {
+  let ws_url = TEST_COMMA_ORIGIN + "/v1/comma/workspaces/ws1/stations"
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let updated_me = comma_me_named("Ada 2")
+  let r = CommaRig::new(transport=true, setup=fn(rig : CommaRig) -> Unit { rig.open_statuses.push(401) })
+  let comma = comma_test_some(r.sess.comma, "provider")
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  comma_test_must(r.closes[0] == 1 && r.read_next.length() == 0 && comma.reread.is_none(), "SSE 401 closed stream and started /me without reread timer")
+  let ws_req = comma_test_some(r.h.take_fetch(ws_url), "in-flight ws read")
+  let pending_me = r.fetch("/v1/comma/stations/me")
+  r.h.reply(pending_me, 200, updated_me)
+  comma_test_must(comma.identifying && !comma.reading_me && comma.reread.is_none(), "adopt comma_load_k is in flight without reread timer")
+  send(r.h, r.sess, "{\"id\":82,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.h.reply(ws_req, 401, "{\"error\":\"expired\"}")
+  comma_test_must(comma.identify_again && comma.reread.is_none(), "in-flight ws 401 queued identify_again during adopt")
+  r.faults.push(("storage.set", COMMA_PENDING_SIGNOUT_KEY))
+  r.storage()
+  comma_test_must(emitted("\"id\":82,\"error\":{\"code\":\"storage_error\"") == 1, "failed marker write reports storage_error")
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_1") && r.read_next.length() == 0 && comma.reread.is_some(), "failed sign-out after adopt 401 restores backoff retry")
+  r.faults.clear()
+  r.tick(sync::cloud_ws_backoff_ms(0) - 1)
+  comma_test_must(r.h.fetches_of(me_url) == 0, "restored retry waits full backoff")
+  r.tick(1)
+  comma_test_must(r.h.fetches_of(me_url) == 1, "restored retry re-identifies after adopt 401 failed sign-out")
+  r.answer_ok(updated_me)
+  let mounted_name = match comma_account_now(r.sess) { Some(a) => a.name; None => "" }
+  comma_test_must(r.read_next.length() == 1 && comma.reread.is_none() && mounted_name == "Ada 2", "live SSE stream and profile recovered")
+  stop_runtime_session(r.sess)
+}
