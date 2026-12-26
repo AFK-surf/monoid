@@ -163,62 +163,12 @@ pub struct Card {
   pub vault : String
   pub ask : Option[VaultAsk]
   pub phone : Option[core_bus::TypedPhoneAsk]
-  pub signin : Option[SignInAsk]
+  pub signin : Option[core_bus::TypedSignInAsk]
   pub rig : Option[core_bus::TypedRigAsk]
-  pub password : Option[PasswordAsk]
+  pub password : Option[core_bus::TypedPasswordAsk]
   pub plugin : Option[core_bus::TypedPluginAsk]
   pub enroll : Option[core_bus::TypedEnrollAsk]
   pub folder_organize : Option[core_bus::TypedFolderOrganizeAsk]
-}
-
-///|
-
-#derive(Eq)
-pub struct PasswordAsk {
-  pub request : String
-  pub query : String
-  pub uri : String
-  pub kind : String
-  pub reason : String
-  pub mode : String
-  pub hosts : Array[String]
-  pub how_text : String
-  pub command : String
-  pub timeout_kind : String
-  pub timeout_seconds : Int
-  pub status : String
-  pub scope_ : String
-  pub approved_timeout_kind : String
-  pub approved_timeout_seconds : Int
-  pub provider : String
-  pub matched_name : String
-  pub answer : String
-  pub matched_item_id : String
-  pub matched_item_name : String
-  pub matched_notice_fields : Array[String]
-  pub matched_env_fields : Array[String]
-}
-
-///|
-/// An agent's ask to sign in to a site as its card says it (SignInAsk 登录态): its id, the site,
-/// why, the chat's tab it is on (a screen of the chat's station), and how it goes (`status`: "" waiting, filling, code,
-/// person, left, done, denied, expired, ended; `why` a person is needed; what the agent `said` is left; whether it is
-/// to be kept, `keep`; the vault request keeping it, `save`, and how that went, `kept`).
-
-#derive(Eq)
-pub struct SignInAsk {
-  pub id : String
-  pub site : String
-  pub origin : String
-  pub farview : Bool
-  pub reason : String
-  pub screen : String
-  pub status : String
-  pub why : String
-  pub said : String
-  pub keep : Bool
-  pub save : String
-  pub kept : String
 }
 
 ///|
@@ -408,22 +358,6 @@ pub struct LinkedChat {
 }
 
 ///|
-/// A chat's run changed to another runtime or model, as the core says it (RunSides): what changed as it was and as it
-/// is now, each drawn after the mark of who made its model ("": its runtime's maker's, @sf.maker_mark's), and what
-/// leads what it is now said alone (换成).
-
-#derive(Eq)
-pub struct RunSides {
-  pub was : String
-  pub now : String
-  pub to : String
-  pub was_maker : String
-  pub was_runtime : String
-  pub now_maker : String
-  pub now_runtime : String
-}
-
-///|
 /// How the agent a notice is of stands where it left it (NoticeStanding): waiting to try again (`retry`), for the station
 /// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's
 /// calls of the hour to drop (`calls`), each gone on from by itself, `at` when, where that is known, or `goes` in words;
@@ -441,19 +375,6 @@ pub struct NoticeStanding {
 /// Whether the agent goes on by itself from where it stands.
 pub fn NoticeStanding::goes_on(self : NoticeStanding) -> Bool {
   self.state != "stopped"
-}
-
-///|
-/// What a failure about a runtime's software offers (NoticeSoftware): `kind`'s `action`, or, while one runs, what it does
-/// (`title`) and how much of it is done.
-
-#derive(Eq)
-pub struct NoticeSoftware {
-  pub runtime : String
-  pub kind : String
-  pub action : String
-  pub title : String
-  pub percent : Option[Double]
 }
 
 ///|
@@ -497,7 +418,7 @@ pub struct Message {
   pub notice_words : String
   pub notice_link : Int
   pub notice_profile_action : String
-  pub notice_software : Option[NoticeSoftware]
+  pub notice_software : Option[core_bus::TypedNoticeSoftware]
   pub notice_md : Option[codec::Json]
   pub notice_retry_session : String
   pub notice_again_session : String
@@ -509,29 +430,13 @@ pub struct Message {
   pub notice_last_seq : Double
   pub notice_opened_chat : Bool
   pub notice_lines : Array[String]
-  pub notice_sides : Option[RunSides]
+  pub notice_sides : Option[core_bus::TypedRunSides]
   pub notice_note : String
   pub notice_said : String
   pub notice_said_md : Option[codec::Json]
   pub notice_standing : Option[NoticeStanding]
   pub chats : Array[LinkedChat]
-  pub proposal : Option[MessageProposal]
-}
-
-///|
-/// A silent project proposal embedded in a message (`MessageProposal`).
-
-#derive(Eq)
-pub struct MessageProposal {
-  pub id : String
-  pub name : String
-  pub note : String
-  pub refs : Array[String]
-  pub proposer : String
-  pub status : String
-  pub resolved_project : Option[String]
-  pub resolved_by : String
-  pub resolved_at : Option[Double]
+  pub proposal : Option[core_bus::TypedMessageProposal]
 }
 
 ///|
@@ -759,21 +664,13 @@ fn move_clamp01(x : Double) -> Double {
 }
 
 ///|
-#derive(Eq)
-pub struct OpenedSummary {
-  pub count : Int
-  pub led_count : Int
-  pub tone : String
-}
-
-///|
 pub fn ChatView::opened_count(self : ChatView) -> Int {
-  match self.opened_summary { Some(s) => s.count; None => self.opened.length() }
+  match self.opened_summary { Some(s) => s.count.to_int(); None => self.opened.length() }
 }
 
 ///|
 pub fn ChatView::led_subchats_count(self : ChatView) -> Int {
-  if self.opened_summary is Some(s) { return s.led_count }
+  if self.opened_summary is Some(s) { return s.led_count.to_int() }
   let mut n = 0
   for o in self.opened { if o.led { n += 1 } }
   n
@@ -781,7 +678,7 @@ pub fn ChatView::led_subchats_count(self : ChatView) -> Int {
 
 ///|
 pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
-  if self.opened_summary is Some(s) { return s.tone }
+  if self.opened_summary is Some(s) { return s.tone.unwrap_or("") }
   let mut tone = ""
   for o in self.opened {
     if !o.led || o.archived { continue }
@@ -816,15 +713,6 @@ pub struct ChatSwitchStation {
   pub reason : String
   pub at : Double
   pub targets : Array[ChatSwitchTarget]
-}
-
-///|
-#derive(Eq)
-pub struct ChatHandoffStage {
-  pub stage : String
-  pub done : Int
-  pub total : Int
-  pub to_name : String
 }
 
 ///|
@@ -909,7 +797,7 @@ pub struct ChatView {
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub switch_station : Option[ChatSwitchStation]
-  pub handoff_stage : Option[ChatHandoffStage]
+  pub handoff_stage : Option[core_bus::TypedChatHandoffStage]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
@@ -927,12 +815,12 @@ pub struct ChatView {
   pub station_update : Option[core_bus::TypedStationUpdateNotice]
   pub me : String
   pub tabs : ChatTabs
-  pub cc : Array[ChatCcTo]
+  pub cc : core_bus::Rows[core_bus::TypedChatCcTo]
   pub screens : Array[ChatScreen]
   pub opener : Option[Opener]
   pub openers : Array[Opener]
   pub opened : Array[OpenedChat]
-  pub opened_summary : Option[OpenedSummary]
+  pub opened_summary : Option[core_bus::TypedOpenedSummary]
   pub opened_text : String
   pub projects : Bool
   pub projects_writable : Bool
@@ -953,19 +841,6 @@ pub struct ChatScreen {
   pub title : String
   pub line : String
   pub agent : Bool
-}
-
-///|
-/// A thread a chat's messages can be copied to (the chat view's `cc`): its id (`chat.cc`'s `to`),
-/// where it is (#channel, 私信, the Feishu group), its platform for its mark ("slack" or "feishu"), and whether it is
-/// ticked.
-
-#derive(Eq)
-pub struct ChatCcTo {
-  pub thread : Double
-  pub place : String
-  pub via : String
-  pub on : Bool
 }
 
 ///|

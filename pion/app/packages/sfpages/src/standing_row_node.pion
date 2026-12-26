@@ -1,3 +1,4 @@
+import "core_bus"
 import "hostapi"
 import "sf"
 import "sfbase"
@@ -32,7 +33,7 @@ enum StandingFace {
 enum StandingAct {
   Call(String, String, String)
   Install(sfbase::Install)
-  Software(sfbase::NoticeSoftware)
+  Software(core_bus::TypedNoticeSoftware)
   Profile(String)
   Elsewhere(String)
   Move(String, Bool)

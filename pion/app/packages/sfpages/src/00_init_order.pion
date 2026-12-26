@@ -5660,7 +5660,7 @@ fn coming_pill_row() -> ui::Style {
   css_kept("row gap=S1 align=ACenter")
 }
 
-let no_sides : sfbase::RunSides = sfbase::RunSides::{ was: "", now: "", to: "", was_maker: "", was_runtime: "", now_maker: "", now_runtime: "" }
+let no_sides : core_bus::TypedRunSides = core_bus::TypedRunSides::{ was: "", now: "", to: "", was_maker: "", was_runtime: "", now_maker: "", now_runtime: "" }
 
 // origin: message_others_node.mbt:207:1:34:34
 fn msg_share_room() -> ui::Style {
@@ -5701,19 +5701,19 @@ fn quote_card_row_start() -> ui::Style {
 let msg_part_leave_ms : Double = sf::leave_ms
 
 // origin: message_signin_node.mbt:23:1:35:43
-let signin_ask_none : sfbase::SignInAsk = sfbase::SignInAsk::{
+let signin_ask_none : core_bus::TypedSignInAsk = core_bus::TypedSignInAsk::{
   id: "",
   site: "",
-  origin: "",
-  farview: true,
+  origin: Option::None,
+  farview: Some(true),
   reason: "",
   screen: "",
-  status: "",
-  why: "",
-  said: "",
-  keep: false,
-  save: "",
-  kept: "",
+  status: Option::None,
+  why: Option::None,
+  said: Option::None,
+  keep: Some(false),
+  save: Option::None,
+  kept: Option::None,
 }
 
 // origin: message_signin_node.mbt:612:1:31:31

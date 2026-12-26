@@ -344,13 +344,10 @@ fn ct_card(c : core_bus::TypedMessageCard) -> Card {
         lasts: a.lasts.unwrap_or(""), hosts: a.hosts.to_array(), save_plain: a.save_plain.unwrap_or(false), mine: a.mine.unwrap_or(false), mine_ask: a.mine_ask.unwrap_or(false),
       }
     }),
-    signin: collections::opt_map(c.signin_ask, fn(a) { SignInAsk::{ id: a.id, site: a.site, origin: a.origin.unwrap_or(""), farview: a.farview.unwrap_or(true), reason: a.reason, screen: a.screen, status: a.status.unwrap_or(""), why: a.why.unwrap_or(""), said: a.said.unwrap_or(""), keep: a.keep.unwrap_or(true), save: a.save.unwrap_or(""), kept: a.kept.unwrap_or("") } }),
+    signin: c.signin_ask,
     phone: c.phone_ask,
     rig: c.rig_ask,
-    password: collections::opt_map(c.password_ask, fn(a) {
-      let (mid, mname, mnf, mef) = match a.matched_item { Some(mi) => (mi.id, mi.name, match mi.notice_fields { Some(x) => x.to_array(); _ => [] }, match mi.env_fields { Some(x) => x.to_array(); _ => [] }); _ => ("", "", [], []) }
-      PasswordAsk::{ request: a.request, query: a.query.unwrap_or(""), uri: a.uri.unwrap_or(""), kind: a.kind.unwrap_or(""), reason: a.reason, mode: a.mode, hosts: a.hosts.to_array(), how_text: a.how_text.unwrap_or(""), command: a.command.unwrap_or(""), timeout_kind: a.timeout_kind.unwrap_or(""), timeout_seconds: a.timeout_seconds.unwrap_or(0L).to_int(), status: a.status.unwrap_or(""), scope_: a.grant_scope.unwrap_or(""), approved_timeout_kind: a.approved_timeout_kind.unwrap_or(""), approved_timeout_seconds: a.approved_timeout_seconds.unwrap_or(0L).to_int(), provider: a.provider.unwrap_or(""), matched_name: a.matched_name.unwrap_or(""), answer: a.answer.unwrap_or(""), matched_item_id: mid, matched_item_name: mname, matched_notice_fields: mnf, matched_env_fields: mef }
-    }),
+    password: c.password_ask,
     plugin: c.plugin_ask,
     enroll: c.enroll_ask,
     folder_organize: c.folder_organize_ask,
@@ -401,7 +398,7 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
     Some((p, v)) if physical_equal(p.tabs, snap.tabs) || p.tabs == snap.tabs => v.tabs
     _ => match snap.tabs { Some(t) => ChatTabs::{ open: t.open.to_array(), shown: t.shown, auto: t.auto.unwrap_or(false), can_reopen: t.can_reopen.unwrap_or(false) }; Option::None => ChatTabs::{ open: [], shown: Option::None, auto: false, can_reopen: false } }
   }
-  let cc = match was { Some((p, v)) if physical_equal(p.cc.items, snap.cc.items) || p.cc == snap.cc => v.cc; _ => collections::arr_map(snap.cc.to_array(), fn(c) { ChatCcTo::{ thread: c.thread.to_double(), place: c.place, via: c.via, on: c.on } }) }
+  let cc = snap.cc
   let screens = match was { Some((p, v)) if physical_equal(p.screens.items, snap.screens.items) || p.screens == snap.screens => v.screens; _ => collections::arr_map(snap.screens.to_array(), fn(s) { ChatScreen::{ id: s.id, kind: s.kind, title: s.title, line: s.line, agent: s.agent } }) }
   let opener = match was { Some((p, v)) if physical_equal(p.opener, snap.opener) || p.opener == snap.opener => v.opener; _ => collections::opt_map(snap.opener, ct_opener) }
   let openers = match was {
@@ -428,13 +425,13 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
       }
       _ => Option::None
     },
-    handoff_stage: match snap.handoff_stage { Some(h) if h.stage != "" => Some(ChatHandoffStage::{ stage: h.stage, done: h.done.to_int(), total: h.total.to_int(), to_name: h.to_name }); _ => Option::None },
+    handoff_stage: match snap.handoff_stage { Some(h) if h.stage != "" => Some(h); _ => Option::None },
     cache_cold: match snap.cache_cold { Some(c) => Some((c.session, c.status, c.detail, c.afresh)); Option::None => Option::None },
     state: match snap.state_text { Some(words) => Some((words, snap.state_lead.unwrap_or(""), snap.state_rest.unwrap_or(""))); Option::None => Option::None },
     state_ask: ct_opt_d(snap.state_ask), ask_clear: snap.ask_clear.unwrap_or(false),
     archived: snap.archived, archivable: snap.archivable.unwrap_or(false), muted: snap.muted.unwrap_or(false),
     station_update: snap.station_update, me: snap.me.email.unwrap_or(""), pending: snap.pending, key: snap.key.unwrap_or(""),
-    opened_summary: match snap.opened_summary { Some(s) => Some(OpenedSummary::{ count: s.count.to_int(), led_count: s.led_count.to_int(), tone: s.tone.unwrap_or("") }); Option::None => Option::None },
+    opened_summary: snap.opened_summary,
     opened_text: snap.opened_text.unwrap_or(""),
     projects: snap.projects.unwrap_or(false), projects_writable: snap.projects_writable.unwrap_or(false), folders: snap.folders.unwrap_or(false),
     pinned: snap.pinned.unwrap_or(false), pin_folder: snap.pin_folder,
@@ -671,7 +668,7 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_words: match n { Some(x) => x.words; _ => "" },
     notice_link: match n { Some(x) => match x.link_at { Some(la) => la.to_int(); _ => -1 }; _ => -1 },
     notice_profile_action: match n { Some(x) => x.profile_action.unwrap_or(""); _ => "" },
-    notice_software: match n { Some(x) => collections::opt_map(x.software, fn(sw) { NoticeSoftware::{ runtime: sw.runtime, kind: sw.kind, action: sw.action, title: sw.title.unwrap_or(""), percent: ct_opt_d(sw.percent) } }); _ => Option::None },
+    notice_software: match n { Some(x) => x.software; _ => Option::None },
     notice_md: match n { Some(x) => md_json_incremental(x.md, pm_nmd, p_nmd); _ => Option::None },
     notice_retry_session: match n { Some(x) => x.retry_session.unwrap_or(""); _ => "" },
     notice_again_session: match n { Some(x) => x.again_session.unwrap_or(""); _ => "" },
@@ -683,13 +680,13 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_last_seq: match n { Some(x) => match x.last_seq { Some(ls) => ls.to_double(); _ => seq }; _ => seq },
     notice_opened_chat: match n { Some(x) => x.opened_chat.unwrap_or(false); _ => false },
     notice_lines: match n { Some(x) => match x.lines { Some(ls) => ls.to_array(); _ => [] }; _ => [] },
-    notice_sides: match n { Some(x) => collections::opt_map(x.sides, fn(d) { RunSides::{ was: d.was, now: d.now, to: d.to, was_maker: d.was_maker, was_runtime: d.was_runtime, now_maker: d.now_maker, now_runtime: d.now_runtime } }); _ => Option::None },
+    notice_sides: match n { Some(x) => x.sides; _ => Option::None },
     notice_note: match n { Some(x) => x.note.unwrap_or(""); _ => "" },
     notice_said: match n { Some(x) => x.said.unwrap_or(""); _ => "" },
     notice_said_md: match n { Some(x) => md_json_incremental(x.said_md, pm_nsmd, p_nsmd); _ => Option::None },
     notice_standing: match n { Some(x) => collections::opt_map(x.standing, fn(st) { NoticeStanding::{ session: st.session, state: st.state, at: ct_opt_d(st.at), goes: st.then.unwrap_or("") } }); _ => Option::None },
     chats: match m.chats { Some(cs) => collections::arr_map(cs.to_array(), ct_linked_chat); _ => [] },
-    proposal: collections::opt_map(m.proposal, fn(p) { MessageProposal::{ id: p.id, name: p.name, note: p.note.unwrap_or(""), refs: match p.refs { Some(rs) => rs.to_array(); _ => [] }, proposer: p.proposer.unwrap_or(""), status: p.status, resolved_project: p.resolved_project, resolved_by: p.resolved_by.unwrap_or(""), resolved_at: ct_opt_d(p.resolved_at) } }),
+    proposal: m.proposal,
   }
 }
 

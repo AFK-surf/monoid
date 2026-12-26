@@ -95,7 +95,7 @@ fn standing_elsewhere(sw : sfbase::ChatSwitchStation) -> (String, String) {
 fn standing_under_way(n : sfbase::Message) -> Option[(String, Option[Double], String)] {
   match (n.install, n.notice_software) {
     (Some(i), _) => Some((i.title, i.percent, i.note))
-    (_, Some(s)) if s.title != "" => Some((s.title, s.percent, if s.kind == "updating" { "" } else { n.notice_note }))
+    (_, Some(s)) if s.title.unwrap_or("") != "" => Some((s.title.unwrap_or(""), match s.percent { Some(p) => Some(p.to_double()); None => None }, if s.kind == "updating" { "" } else { n.notice_note }))
     _ => Option::None
   }
 }

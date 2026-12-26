@@ -728,17 +728,17 @@ test "message_of_typed maps #17052 notice fields and reuses notice_said_md prefi
   let m1 = ct_msg("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":true,\"words\":\"w\",\"note\":\"note1\",\"said\":\"s12\",\"saidMd\":[[\"p\",[\"a\"]],[\"p\",[\"b1\"]],[\"p\",[\"c\"]]],\"compactSession\":\"cs1\",\"software\":{\"runtime\":\"claude\",\"kind\":\"update\",\"action\":\"install\",\"title\":\"Updating\",\"percent\":80},\"standing\":{\"session\":\"s1\",\"state\":\"stopped\",\"then\":\"manual\"}}}")
   let g0 = message_of_typed(m0, Option::None)
   ct_must(g0.notice_note == "note1" && g0.notice_said == "s1" && g0.notice_compact_session == "cs1", "notice text fields")
-  ct_must(g0.notice_software is Some(sw0) && sw0.title == "Updating" && sw0.percent == Some(42.0), "notice_software title/percent")
+  ct_must(g0.notice_software is Some(sw0) && sw0.title == Some("Updating") && sw0.percent == Some(42L), "notice_software title/percent")
   ct_must(g0.notice_standing is Some(st0) && st0.session == "s1" && st0.state == "retry" && st0.at == Some(123.0) && st0.goes == "later" && st0.goes_on(), "notice_standing retry")
   guard g0.notice_said_md is Some(codec::Json::Array(md0)) && md0.length() == 2 else { panic("said_md0") }
   let g1 = message_of_typed(m1, Some((m0, g0)))
-  ct_must(g1.notice_software is Some(sw1) && sw1.percent == Some(80.0), "notice_software percent updated")
+  ct_must(g1.notice_software is Some(sw1) && sw1.percent == Some(80L), "notice_software percent updated")
   ct_must(g1.notice_standing is Some(st1) && st1.state == "stopped" && st1.at is Option::None && st1.goes == "manual" && !st1.goes_on(), "notice_standing stopped")
   guard g1.notice_said_md is Some(codec::Json::Array(md1)) && md1.length() == 3 else { panic("said_md1") }
   ct_must(physical_equal(md1[0], md0[0]) && !physical_equal(md1[1], md0[1]), "notice_said_md prefix pointer reused")
   let j0 = message_of(ctw_parse_codec("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"standing\":{\"session\":\"s2\",\"state\":\"retry\",\"then\":\"soon\"},\"software\":{\"runtime\":\"claude\",\"kind\":\"k\",\"action\":\"a\",\"title\":\"T\",\"percent\":5},\"compactSession\":\"cs2\",\"note\":\"n2\",\"said\":\"sd2\",\"saidMd\":[[\"p\",[\"x\"]]]}}"))
   ct_must(j0.notice_standing is Some(st) && st.session == "s2" && st.goes == "soon" && j0.notice_compact_session == "cs2" && j0.notice_note == "n2" && j0.notice_said == "sd2", "message_of #17052 fields")
-  ct_must(j0.notice_software is Some(sw) && sw.title == "T" && sw.percent == Some(5.0) && j0.notice_said_md is Some(codec::Json::Array(_)), "message_of software and said_md")
+  ct_must(j0.notice_software is Some(sw) && sw.title == Some("T") && sw.percent == Some(5L) && j0.notice_said_md is Some(codec::Json::Array(_)), "message_of software and said_md")
 }
 
 ///|
@@ -794,4 +794,47 @@ test "message_of keeps prose and tree pointers and chat_read clears JSON message
   chats_typed_lookup.v = old_lookup
   kept_reset()
   ct_must(second is Some(s) && s.view.messages.length() == 0, "empty typed chat clears prior JSON messages")
+}
+
+///|
+test "direct-read typed ask/list structs preserve defaults, optionals, and matched_item fields" {
+  let si_default = message_of_typed(ct_msg("{\"seq\":1,\"ts\":\"s1\",\"authorKind\":\"agent\",\"text\":\"\",\"card\":{\"type\":\"signin\",\"signinAsk\":{\"id\":\"si1\",\"site\":\"example.com\",\"reason\":\"r\",\"screen\":\"sc\"}}}"), Option::None)
+  guard si_default.card is Some(c1) && c1.signin is Some(a1) else { panic("missing signin default") }
+  ct_must(a1.farview is Option::None && a1.farview.unwrap_or(true), "signin farview missing defaults true")
+  ct_must(a1.keep is Option::None && a1.keep.unwrap_or(true), "signin keep missing defaults true")
+  ct_must(a1.origin is Option::None && a1.status is Option::None && a1.save is Option::None && a1.kept is Option::None, "signin optional strings stay None")
+
+  let si_false = message_of_typed(ct_msg("{\"seq\":2,\"ts\":\"s2\",\"authorKind\":\"agent\",\"text\":\"\",\"card\":{\"type\":\"signin\",\"signinAsk\":{\"id\":\"si2\",\"site\":\"example.com\",\"origin\":\"https://example.com\",\"farview\":false,\"keep\":false,\"reason\":\"r\",\"screen\":\"sc\",\"status\":\"done\",\"save\":\"sv1\",\"kept\":\"granted\"}}}"), Option::None)
+  guard si_false.card is Some(c2) && c2.signin is Some(a2) else { panic("missing signin false") }
+  ct_must(!a2.farview.unwrap_or(true) && !a2.keep.unwrap_or(true), "signin explicit false stays false")
+  ct_must(a2.origin == Some("https://example.com") && a2.status == Some("done") && a2.save == Some("sv1") && a2.kept == Some("granted"), "signin explicit strings preserved")
+
+  let pw_min = message_of_typed(ct_msg("{\"seq\":3,\"ts\":\"p1\",\"authorKind\":\"agent\",\"text\":\"\",\"card\":{\"type\":\"password\",\"passwordAsk\":{\"request\":\"req1\",\"reason\":\"why\",\"mode\":\"secret\",\"timeoutSeconds\":0}}}"), Option::None)
+  guard pw_min.card is Some(c3) && c3.password is Some(p1) else { panic("missing password min") }
+  ct_must(p1.hosts.length() == 0 && p1.matched_item is Option::None, "password empty hosts and absent matched_item")
+  ct_must(p1.query.unwrap_or("") == "" && p1.grant_scope.unwrap_or("") == "" && p1.timeout_seconds == Some(0L), "password defaults and zero timeout")
+
+  let pw_full = message_of_typed(ct_msg("{\"seq\":4,\"ts\":\"p2\",\"authorKind\":\"agent\",\"text\":\"\",\"card\":{\"type\":\"password\",\"passwordAsk\":{\"request\":\"req2\",\"reason\":\"why\",\"mode\":\"secret\",\"hosts\":[\"a.example\"],\"scope\":\"once\",\"matchedItem\":{\"id\":\"m1\",\"name\":\"Demo\",\"kind\":\"login\",\"noticeFields\":[\"user\"],\"envFields\":[\"TOKEN\"]}}}}"), Option::None)
+  guard pw_full.card is Some(c4) && c4.password is Some(p2) && p2.matched_item is Some(mi) else { panic("missing password matched_item") }
+  ct_must(p2.hosts.length() == 1 && p2.grant_scope == Some("once"), "password hosts and scope renamed to grant_scope")
+  ct_must(mi.id == "m1" && mi.name == "Demo" && mi.kind == "login" && mi.notice_fields is Some(nf) && nf.length() == 1 && mi.env_fields is Some(ef) && ef.length() == 1, "password matched_item fields")
+
+  let old_lookup = chats_typed_lookup.v
+  kept_reset()
+  let empty_typed = ctw_typed_head(ct_norm_chat(ctw_parse_codec("{\"title\":\"T\",\"messages\":[]}")), mark="view 7002")
+  let empty_sig : signals::Signal[Topic] = signals::signal(Topic::{ value: Some(empty_typed), error: Option::None, version: 1 })
+  let empty_src = Source::{
+    ..made_source(),
+    topic_read: fn(name, _) {
+      if name == "chat" { empty_sig.get() } else { Topic::{ value: Option::None, error: Option::None, version: 0 } }
+    },
+  }
+  let (empty_read, _) = chat_read.read(empty_src, chat_params(chat_ref("ws1/st1", "opened-summary-test")))
+  chats_typed_lookup.v = old_lookup
+  kept_reset()
+  guard empty_read is Some(er) else { panic("missing base chat view") }
+  let cv_empty = ChatView::{ ..er.view, opened_summary: Option::None }
+  ct_must(cv_empty.opened_count() == 0 && cv_empty.led_subchats_count() == 0 && cv_empty.opened_summary_tone() == "", "opened_summary none defaults")
+  let cv_sum = ChatView::{ ..er.view, opened_summary: Some(core_bus::TypedOpenedSummary::{ count: 3L, led_count: 1L, tone: Some("warn") }) }
+  ct_must(cv_sum.opened_count() == 3 && cv_sum.led_subchats_count() == 1 && cv_sum.opened_summary_tone() == "warn", "opened_summary values")
 }
