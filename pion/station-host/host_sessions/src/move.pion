@@ -1385,10 +1385,13 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         // (asked without its history by a person: only a whole move leaves it)
         // (one that went before this station's process was replaced is asked again: told what stays all the same)
         else if field(request,"history").trim() != "without" && came_light(data,key,req.peer) {
-          let (here,_) = here_of(plane)
-          let stays = light_left(data,lang,here,match station_of(plane,req.workspace,here) { Some(p) => p.1; None => here.slice(0,12) },key)
           let went = if self.hand_end(data,key,req.peer) == host_upkeep::HandEnd::Went { Ok(()) } else { self.light_back(w,data,lang,plane,box,req.peer,name,req.workspace,key) }
-          if went.is_ok() && stays != "" { left.push(stays) }
+          // (read once it went: a turn the hand-over waited for may have run and left files here)
+          if went.is_ok() {
+            let (here,_) = here_of(plane)
+            let stays = light_left(data,lang,here,match station_of(plane,req.workspace,here) { Some(p) => p.1; None => here.slice(0,12) },key)
+            if stays != "" { left.push(stays) }
+          }
           went
         }
         // (asked again after this station's process was replaced as it went: one that went already went)
