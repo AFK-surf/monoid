@@ -26,6 +26,17 @@ static wchar_t *sf_to_wide(const char *s) {
     return w;
 }
 
+// A file renamed over another. One that is open elsewhere (a reader, a virus scanner) cannot be replaced for that
+// moment: it is waited out as station_sys::write_file_atomic does, 300 ms at most.
+static int sf_replace(const wchar_t *from, const wchar_t *to) {
+    for (DWORD ms = 20;; ms *= 2) {
+        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
+        DWORD err = GetLastError();
+        if (ms > 160 || (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION)) return 0;
+        Sleep(ms);
+    }
+}
+
 int upkeep_write_private(const char *path, const char *bytes, int length) {
     if (!path || !bytes || length < 0) return 0;
     wchar_t *wpath = sf_to_wide(path);
@@ -56,7 +67,7 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
         }
         if (ok && !FlushFileBuffers(h)) ok = 0;
         if (!CloseHandle(h)) ok = 0;
-        if (ok && MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (ok && sf_replace(wtmp, wpath)) {
             free(wtmp);
             free(tmp);
             free(wpath);
