@@ -28,6 +28,38 @@ export type HeapAnswer = { path: string; bytes: number; ms: number } | { error: 
 
 const runDir = (data: string) => join(data, "run");
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message || String(error) : String(error);
+}
+
+function parseAnswer(raw: string): HeapAnswer | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.error === "string") return { error: obj.error };
+    if (
+      typeof obj.path === "string" &&
+      obj.path !== "" &&
+      typeof obj.bytes === "number" && Number.isFinite(obj.bytes) && obj.bytes >= 0 &&
+      typeof obj.ms === "number" && Number.isFinite(obj.ms) && obj.ms >= 0
+    ) {
+      return { path: obj.path, bytes: obj.bytes, ms: obj.ms };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function removeOlderSnapshots(dir: string, keepName: string): Promise<void> {
+  const entries = await readdir(dir).catch(() => null);
+  if (entries === null) return;
+  for (const name of entries) {
+    if (SNAPSHOT.test(name) && name !== keepName) await rm(join(dir, name), { force: true }).catch(() => {});
+  }
+}
+
 /// Takes a snapshot each time one is asked for, as long as the station runs; how to stop. Every look at the directory
 /// is off the main thread and one at a time: what the watcher says while one runs makes one more look after it.
 /// `openWatch` is the watcher (tests give one that fails); not persistent, it does not keep the process alive.
@@ -40,40 +72,60 @@ export function answerHeapRequests(
   let watcher: FSWatcher | null = null;
   let looking: Promise<void> = Promise.resolve();
   let asked = false;
+  let seq = 0;
   const look = () => {
     if (stopped || asked) return;
     asked = true;
-    looking = looking.then(async () => {
-      asked = false;
-      if (stopped) return;
-      // One asked for while this one was being taken.
-      if (await take()) look();
-    });
+    looking = looking
+      .then(async () => {
+        asked = false;
+        if (stopped) return;
+        // One asked for while this one was being taken.
+        if (await take()) look();
+      })
+      .catch((error) => {
+        asked = false;
+        log.warn("heap", "heap snapshot scan failed", { error: errorMessage(error) });
+      });
   };
   const take = async (): Promise<boolean> => {
     // Claimed by renaming it: two station processes (a handover) see it, one takes it.
-    const claimed = join(dir, `${REQUEST}.${process.pid}`);
+    const claim = ++seq;
+    const claimed = join(dir, `${REQUEST}.${process.pid}.${claim}`);
     try {
       await rename(join(dir, REQUEST), claimed);
     } catch {
       return false;
     }
     await rm(claimed, { force: true }).catch(() => {});
-    const path = join(dir, `heap-${new Date(wall.now()).toISOString().replace(/[:.]/g, "-")}.heapsnapshot`);
-    const started = wall.now();
+    const filename = `heap-${new Date(wall.now()).toISOString().replace(/[:.]/g, "-")}.heapsnapshot`;
+    const path = join(dir, filename);
+    const tmpPath = join(dir, `${filename}.${process.pid}.${claim}.tmp`);
+    const started = wall.mono();
     let answer: HeapAnswer;
     try {
-      for (const name of await readdir(dir)) if (SNAPSHOT.test(name)) await rm(join(dir, name), { force: true });
-      await pipeline(getHeapSnapshot(), createWriteStream(path, { mode: 0o600 }));
-      answer = { path, bytes: (await stat(path)).size, ms: wall.now() - started };
+      await pipeline(getHeapSnapshot(), createWriteStream(tmpPath, { mode: 0o600 }));
+      const bytes = (await stat(tmpPath)).size;
+      await rename(tmpPath, path);
+      await removeOlderSnapshots(dir, filename);
+      answer = { path, bytes, ms: Math.max(0, Math.round(wall.mono() - started)) };
       log.info("heap", "heap snapshot written", answer);
     } catch (error) {
-      await rm(path, { force: true }).catch(() => {});
-      answer = { error: (error as Error).message };
+      // Never unlink `path`: write streams to a temp file first, and an earlier valid snapshot at the same millisecond may still live there.
+      await rm(tmpPath, { force: true }).catch(() => {});
+      answer = { error: errorMessage(error) };
       log.warn("heap", "heap snapshot not written", answer);
     }
-    await writePrivateSoon(join(dir, ANSWER), JSON.stringify(answer)).catch((error) => log.warn("heap", "heap snapshot's answer not written", { error: (error as Error).message }));
+    await writePrivateSoon(join(dir, ANSWER), JSON.stringify(answer)).catch((error) =>
+      log.warn("heap", "heap snapshot's answer not written", { error: errorMessage(error) }),
+    );
     return true;
+  };
+  const closeWatcher = (w: FSWatcher | null) => {
+    if (w === null) return;
+    try {
+      w.close();
+    } catch {}
   };
   const notWatching = (error: unknown) => log.warn("heap", "not watching for heap snapshot requests", { error: String(error) });
   // Whatever goes wrong here is told, never thrown: an unhandled rejection would end the station (`fs.watch` throws
@@ -87,7 +139,7 @@ export function answerHeapRequests(
         w.on("error", (error) => {
           notWatching(error);
           if (watcher === w) watcher = null;
-          w.close();
+          closeWatcher(w);
         });
       } catch (error) {
         // Not watched: a request is still taken when the station starts, and the command's touches are not seen.
@@ -99,34 +151,50 @@ export function answerHeapRequests(
     .catch(notWatching);
   return () => {
     stopped = true;
-    watcher?.close();
+    const w = watcher;
     watcher = null;
+    closeWatcher(w);
   };
 }
 
 /// `stillfail-station heap`: asks the running station for a snapshot and waits for its answer; the exit code.
 export async function heapCommand(data: string, waitMs = WAIT_MS): Promise<number> {
+  const limitMs = Math.max(0, waitMs);
   const dir = runDir(data);
   const request = join(dir, REQUEST);
   const answerPath = join(dir, ANSWER);
+  const owner = String(process.pid);
   await rm(answerPath, { force: true });
-  await writePrivateSoon(request, String(process.pid));
-  let answer: HeapAnswer | null = null;
-  for (const until = wall.now() + waitMs; wall.now() < until; ) {
+  await writePrivateSoon(request, owner);
+  let answeredRaw: string | null = null;
+  let waited = 0;
+  const until = wall.mono() + limitMs;
+  for (;;) {
     const said = await readFile(answerPath, "utf8").catch(() => null);
     if (said !== null) {
-      answer = JSON.parse(said) as HeapAnswer;
+      answeredRaw = said;
       break;
     }
+    if (waited >= limitMs || wall.mono() >= until) break;
     // Not taken yet: told again (a station whose watcher missed it, or started after it); taken, it is gone.
     const now = new Date(wall.now());
     await utimes(request, now, now).catch(() => {});
-    await wall.sleep(LOOK_MS);
+    const step = Math.min(LOOK_MS, Math.max(0, limitMs - waited));
+    await wall.sleep(step);
+    waited += step;
   }
   await rm(answerPath, { force: true });
-  if (answer === null) {
-    await rm(request, { force: true });
+  if (answeredRaw === null) {
+    const current = await readFile(request, "utf8").catch(() => null);
+    if (current !== null && (current.trim() === "" || current.trim() === owner)) {
+      await rm(request, { force: true }).catch(() => {});
+    }
     console.error("the station did not answer: is it running on this data directory?");
+    return 1;
+  }
+  const answer = parseAnswer(answeredRaw);
+  if (answer === null) {
+    console.error("the station returned an invalid heap snapshot answer");
     return 1;
   }
   if ("error" in answer) {
