@@ -200,10 +200,15 @@ export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: 
   };
   if (!SCOPES.every((s) => granted.includes(s))) return unkept(reply({ error: "l4es_scope" }, 409));
   if (!positiveId(workspace_id) || typeof workspace_name !== "string" || !workspace_name.trim() || workspace_name.length > 256) return unkept(unavailable());
-  const saved = await dir.l4esConnect(sub, workspace, { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token });
-  if (!saved.saved) {
+  const saved = await dir.l4esConnect(
+    sub,
+    workspace,
+    { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token },
+    { structured: true },
+  );
+  if ("saved" in saved && saved.saved === false) {
     await revoke(issuer.origin, token.access_token, env);
-    throw new Error(saved.error);
+    return reply({ error: saved.error }, saved.status);
   }
   // (connecting again replaced a token: given back now; best effort because the minute cron retries l4es_retired)
   await revokeRetiredBestEffort(env, "l4esConnect");

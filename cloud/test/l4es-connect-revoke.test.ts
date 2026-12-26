@@ -1,14 +1,80 @@
 import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import esbuild from "esbuild";
 import type { Directory } from "../src/directory.ts";
 import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
 import { DirectoryCompute, SEALED, type L4esSealer } from "../src/directory/l4es.ts";
 import { initSchema } from "../src/directory/schema.ts";
-import { fail } from "../src/directory/types.ts";
+import { DirectoryError, fail } from "../src/directory/types.ts";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../src/enterprise.ts";
 import type { Env } from "../src/env.ts";
 import { disconnectL4es, finishL4esConnect } from "../src/l4es.ts";
+
+interface ApiMapperBundle {
+  directory: <T>(run: () => Promise<T> | T, status?: number) => Promise<Response>;
+}
+
+let cachedApiBundle: Promise<ApiMapperBundle> | null = null;
+let apiBundleDir: string | null = null;
+
+after(() => {
+  if (apiBundleDir) rmSync(apiBundleDir, { recursive: true, force: true });
+});
+
+function loadDirectoryMapper(): Promise<ApiMapperBundle> {
+  if (!cachedApiBundle) {
+    cachedApiBundle = (async () => {
+      const cloudSrc = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
+      const cfStubPlugin: esbuild.Plugin = {
+        name: "cf-stubs",
+        setup(build) {
+          build.onResolve({ filter: /^cloudflare:/ }, (args) => ({ path: args.path, namespace: "cf-stub" }));
+          build.onLoad({ filter: /.*/, namespace: "cf-stub" }, (args) => ({
+            loader: "js",
+            contents:
+              args.path === "cloudflare:workers"
+                ? `export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }`
+                : `export const connect = () => { throw new Error("cloudflare:sockets stub"); };`,
+          }));
+          build.onResolve({ filter: /\.wasm$/ }, (args) => ({ path: resolve(args.resolveDir, args.path), namespace: "wasm-inline" }));
+          build.onLoad({ filter: /.*/, namespace: "wasm-inline" }, (args) => ({
+            loader: "js",
+            contents: `export default new WebAssembly.Module(Buffer.from(${JSON.stringify(readFileSync(args.path).toString("base64"))}, "base64"));`,
+          }));
+        },
+      };
+      const built = await esbuild.build({
+        stdin: {
+          contents: `export { directory } from "./api.ts";`,
+          resolveDir: cloudSrc,
+          loader: "ts",
+        },
+        bundle: true,
+        write: false,
+        platform: "node",
+        format: "esm",
+        banner: {
+          js: 'import { createRequire } from "node:module"; const require = createRequire("file:///worker.js");',
+        },
+        plugins: [cfStubPlugin],
+      });
+      apiBundleDir = mkdtempSync(join(tmpdir(), "stillfail-l4es-revoke-"));
+      copyFileSync(resolve(cloudSrc, "../../pion/rules/js/rules.wasm"), join(apiBundleDir, "rules.wasm"));
+      const file = join(apiBundleDir, "bundle.mjs");
+      writeFileSync(file, built.outputFiles[0]!.text, "utf8");
+      return (await import(pathToFileURL(file).href)) as ApiMapperBundle;
+    })();
+  }
+  return cachedApiBundle;
+}
+
+const directory = async <T>(run: () => Promise<T> | T, status = 200): Promise<Response> =>
+  (await loadDirectoryMapper()).directory(run, status);
 
 const NOW = 1_900_000_000;
 const WS = "01J00000000000000000000001";
@@ -49,6 +115,9 @@ function setup(t: TestContext) {
     throwOnChanged: false,
     dropConnectReply: false,
     failL4esRetired: false,
+    l4esRetiredCalls: 0,
+    legacyDirectoryReply: false,
+    failSqlOnConnectInsert: false,
     revokedTokens: [] as string[],
   };
   const enterprise: DirectoryEnterprise = {
@@ -56,6 +125,13 @@ function setup(t: TestContext) {
     checkByod(workspace) {
       if (workspace === WS && !state.byod) fail(403, "byod_forbidden");
     },
+  };
+  const origExec = storage.sql.exec;
+  storage.sql.exec = (query: string, ...args: SQLInputValue[]) => {
+    if (state.failSqlOnConnectInsert && query.includes("INSERT INTO workspace_l4es")) {
+      throw new Error("SQLITE_IOERR: disk I/O error");
+    }
+    return origExec(query, ...args);
   };
   const db = new DirectoryDb({ storage } as unknown as DurableObjectState, {} as Env);
   db.enterprise = enterprise;
@@ -110,13 +186,24 @@ function setup(t: TestContext) {
 
   const dir = {
     l4esTakeGrant: (sub: string, workspace: string, st: string) => compute.takeGrant(sub, workspace, st),
-    l4esConnect: async (sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2]) => {
-      const res = await compute.connect(sub, workspace, granted);
+    l4esConnect: async (
+      sub: string,
+      workspace: string,
+      granted: Parameters<DirectoryCompute["connect"]>[2],
+      opts?: { structured?: boolean },
+    ) => {
+      // Simulate an older Directory DO revision that ignores the 4th arg and returns legacy `{ l4es }`.
+      const res = state.legacyDirectoryReply
+        ? await (compute.connect as (s: string, w: string, g: typeof granted) => Promise<unknown>)(sub, workspace, granted)
+        : await (compute.connect as (s: string, w: string, g: typeof granted, o?: { structured?: boolean }) => Promise<unknown>)(sub, workspace, granted, opts);
       if (state.dropConnectReply) throw new Error("Network connection lost after DO commit");
-      return res;
+      return state.legacyDirectoryReply && res && typeof res === "object" && "l4es" in res
+        ? { l4es: (res as { l4es: unknown }).l4es }
+        : res;
     },
     l4esDisconnect: (sub: string, workspace: string) => compute.disconnect(sub, workspace),
     l4esRetired: async (limit: number) => {
+      state.l4esRetiredCalls += 1;
       if (state.failL4esRetired) throw new Error("Directory DO temporarily unavailable");
       return compute.retired(limit);
     },
@@ -138,8 +225,9 @@ test("finishL4esConnect keeps the newly committed token live and returns 200 whe
   compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-1", "verifier-1");
   state.failL4esRetired = true;
 
-  const res = await finishL4esConnect(dir, OWNER, WS, { code: "code-1", state: "st-1" }, env);
-  assert.deepEqual(res, {
+  const res = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-1", state: "st-1" }, env));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {
     l4es: {
       url: L4ES_ORIGIN,
       org_id: 21,
@@ -148,6 +236,7 @@ test("finishL4esConnect keeps the newly committed token live and returns 200 whe
       updated_at: NOW,
     },
   });
+  assert.equal(state.l4esRetiredCalls, 1, "revokeRetired must actually be attempted after commit");
   assert.deepEqual(state.revokedTokens, [], "newly committed token must not be revoked when revokeRetired fails");
   assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS)?.token, `${SEALED}${NEW_TOKEN}`);
 });
@@ -158,7 +247,7 @@ test("finishL4esConnect does not revoke the newly committed token on post-commit
   state.throwOnChanged = true;
 
   await assert.rejects(
-    () => finishL4esConnect(dir, OWNER, WS, { code: "code-2", state: "st-2" }, env),
+    () => directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-2", state: "st-2" }, env)),
     /post-commit outbox notification failed/,
   );
   assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS)?.token, `${SEALED}${NEW_TOKEN}`);
@@ -171,14 +260,14 @@ test("finishL4esConnect does not revoke the newly committed token on post-commit
   state.dropConnectReply = true;
 
   await assert.rejects(
-    () => finishL4esConnect(dir, OWNER, WS, { code: "code-3", state: "st-3" }, env),
+    () => directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-3", state: "st-3" }, env)),
     /Network connection lost after DO commit/,
   );
   assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS)?.token, `${SEALED}${NEW_TOKEN}`);
   assert.deepEqual(state.revokedTokens, [], "post-commit RPC reply loss must not revoke committed token");
 });
 
-test("finishL4esConnect revokes the minted token on confirmed pre-commit refusal", async (t) => {
+test("finishL4esConnect revokes minted token and maps 409 l4es_in_use and 403 byod_forbidden through directory()", async (t) => {
   const { db, compute, dir, env, state } = setup(t);
   // Existing managed station bound to a different L4ES org causes l4es_in_use before commit.
   db.run(
@@ -187,12 +276,91 @@ test("finishL4esConnect revokes the minted token on confirmed pre-commit refusal
   );
   compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-4", "verifier-4");
 
+  const inUse = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-4", state: "st-4" }, env));
+  assert.equal(inUse.status, 409);
+  assert.deepEqual(await inUse.json(), { error: "l4es_in_use" });
+  assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS), undefined);
+  assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "confirmed pre-commit l4es_in_use must revoke unstored token");
+
+  // Also verify 403 byod_forbidden when enterprise disables BYOD between beginGrant and finish.
+  db.run("DELETE FROM managed_stations WHERE workspace = ?", WS);
+  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-4b", "verifier-4b");
+  state.byod = false;
+  state.revokedTokens.length = 0;
+
+  const forbidden = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-4b", state: "st-4b" }, env));
+  assert.equal(forbidden.status, 403);
+  assert.deepEqual(await forbidden.json(), { error: "byod_forbidden" });
+  assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS), undefined);
+  assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "confirmed pre-commit byod_forbidden must revoke unstored token");
+});
+
+test("finishL4esConnect does not return HTTP 200 or leak raw SQLite error text on internal SQL failure", async (t) => {
+  const { db, compute, dir, env, state } = setup(t);
+  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-sql", "verifier-sql");
+  state.failSqlOnConnectInsert = true;
+
   await assert.rejects(
-    () => finishL4esConnect(dir, OWNER, WS, { code: "code-4", state: "st-4" }, env),
-    /^Error: l4es_in_use$/,
+    () => directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-sql", state: "st-sql" }, env)),
+    /SQLITE_IOERR/,
   );
   assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS), undefined);
-  assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "confirmed pre-commit refusal must revoke the unstored token");
+});
+
+test("mixed-version: new Worker + old Directory returning { l4es } without saved keeps token live and returns 200", async (t) => {
+  const { db, compute, dir, env, state } = setup(t);
+  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-mv-old-do", "verifier-mv1");
+  state.legacyDirectoryReply = true;
+
+  const res = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-mv1", state: "st-mv-old-do" }, env));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {
+    l4es: {
+      url: L4ES_ORIGIN,
+      org_id: 21,
+      org_name: "Example Compute",
+      token_prefix: NEW_TOKEN.slice(0, 12),
+      updated_at: NOW,
+    },
+  });
+  assert.deepEqual(state.revokedTokens, [], "legacy { l4es } reply without saved must not revoke live token");
+  assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS)?.token, `${SEALED}${NEW_TOKEN}`);
+});
+
+test("mixed-version: old Worker calling 3-arg connect against new Directory still gets thrown DirectoryError/SQL error and legacy { l4es }", async (t) => {
+  const { db, compute, state } = setup(t);
+  // Pre-commit refusal without opt-in must throw DirectoryError so old Worker revokes & directory() maps HTTP 409/403 (never 200).
+  db.run(
+    "INSERT INTO managed_stations (id, workspace, provider, name, size, created_by, created_at) VALUES ('m2', ?, 'l4es', 'S2', 'standard', ?, ?)",
+    WS, OWNER, NOW,
+  );
+  const inUseRes = await directory(() =>
+    compute.connect(OWNER, WS, { url: L4ES_ORIGIN, org_id: 21, org_name: "Example Compute", token: NEW_TOKEN }),
+  );
+  assert.equal(inUseRes.status, 409);
+  assert.deepEqual(await inUseRes.json(), { error: "l4es_in_use" });
+
+  // BYOD refusal without opt-in throws DirectoryError(403, "byod_forbidden").
+  db.run("DELETE FROM managed_stations WHERE workspace = ?", WS);
+  state.byod = false;
+  await assert.rejects(
+    () => compute.connect(OWNER, WS, { url: L4ES_ORIGIN, org_id: 21, org_name: "Example Compute", token: NEW_TOKEN }),
+    (err: unknown) => err instanceof DirectoryError && err.status === 403 && err.code === "byod_forbidden",
+  );
+
+  // Raw SQL error without opt-in must throw (500), never resolve HTTP 200.
+  state.byod = true;
+  state.failSqlOnConnectInsert = true;
+  await assert.rejects(
+    () => directory(() => compute.connect(OWNER, WS, { url: L4ES_ORIGIN, org_id: 21, org_name: "Example Compute", token: NEW_TOKEN })),
+    /SQLITE_IOERR/,
+  );
+
+  // Legacy success shape omits `saved` so old Worker returns `{ l4es }` verbatim.
+  state.failSqlOnConnectInsert = false;
+  const ok = await compute.connect(OWNER, WS, { url: L4ES_ORIGIN, org_id: 21, org_name: "Example Compute", token: NEW_TOKEN });
+  assert.equal("saved" in ok, false, "3-arg legacy connect must preserve { l4es } shape without saved");
+  assert.equal(ok.l4es.org_id, 21);
 });
 
 test("disconnectL4es returns { l4es: null } even when best-effort revokeRetired throws", async (t) => {
@@ -200,8 +368,10 @@ test("disconnectL4es returns { l4es: null } even when best-effort revokeRetired 
   await compute.connect(OWNER, WS, { url: L4ES_ORIGIN, org_id: 21, org_name: "Example Compute", token: "sbx_old_token_12345" });
   state.failL4esRetired = true;
 
-  const res = await disconnectL4es(dir, OWNER, WS, env);
-  assert.deepEqual(res, { l4es: null });
+  const res = await directory(() => disconnectL4es(dir, OWNER, WS, env));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { l4es: null });
+  assert.equal(state.l4esRetiredCalls, 1, "revokeRetired must actually be attempted after disconnect");
   assert.equal(db.one("SELECT 1 AS x FROM workspace_l4es WHERE workspace = ?", WS), undefined);
   assert.equal(db.one("SELECT COUNT(*) AS n FROM l4es_retired")?.n, 1, "retired token stays queued for minute cron");
 });

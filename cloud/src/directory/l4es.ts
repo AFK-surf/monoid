@@ -11,7 +11,7 @@
 import { digest, nowSeconds } from "../auth";
 import type { ManagedStationView, WorkspaceL4es } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { ENROLLMENT_TTL_SEC, MANAGERS, fail, type Row } from "./types";
+import { DirectoryError, ENROLLMENT_TTL_SEC, MANAGERS, fail, type Row } from "./types";
 
 /** What starts a sealed token as kept here (its version: a token written before sealing has none, `sealLegacy`). */
 export const SEALED = "sealed1:";
@@ -122,11 +122,37 @@ export class DirectoryCompute {
 
   /**
    * The token L4ES granted, kept as the workspace's binding (one who began the authorization manages it still). The
-   * stations made in one L4ES workspace live there: connecting another while any is kept is refused. Returns
-   * `{ saved: false, error }` only on confirmed pre-commit rejection so the caller knows it may safely revoke the
-   * unstored token without revoking a committed binding on post-commit notification or RPC reply failures.
+   * stations made in one L4ES workspace live there: connecting another while any is kept is refused.
+   *
+   * When `options?.structured` is true (new Worker opt-in), known pre-commit `DirectoryError` refusals return
+   * `{ saved: false, error, status }` instead of throwing so the caller knows it may safely revoke the unstored token
+   * without revoking a committed binding on post-commit notification or RPC reply failures; unexpected errors (such as
+   * raw SQLite failures) still throw. Legacy 3-argument callers keep the original throwing behavior and `{ l4es }` shape.
    */
-  async connect(sub: string, workspace: string, granted: { url: string; org_id: number; org_name: string; token: string }): Promise<{ saved: true; l4es: WorkspaceL4es } | { saved: false; error: string }> {
+  async connect(
+    sub: string,
+    workspace: string,
+    granted: { url: string; org_id: number; org_name: string; token: string },
+  ): Promise<{ l4es: WorkspaceL4es }>;
+  async connect(
+    sub: string,
+    workspace: string,
+    granted: { url: string; org_id: number; org_name: string; token: string },
+    options: { structured: true },
+  ): Promise<{ saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number }>;
+  async connect(
+    sub: string,
+    workspace: string,
+    granted: { url: string; org_id: number; org_name: string; token: string },
+    options?: { structured?: boolean },
+  ): Promise<{ l4es: WorkspaceL4es } | { saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number }>;
+  async connect(
+    sub: string,
+    workspace: string,
+    granted: { url: string; org_id: number; org_name: string; token: string },
+    options?: { structured?: boolean },
+  ): Promise<{ l4es: WorkspaceL4es } | { saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number }> {
+    const structured = options?.structured === true;
     let summary: WorkspaceL4es;
     try {
       this.#db.role(sub, workspace, MANAGERS);
@@ -147,10 +173,13 @@ export class DirectoryCompute {
         updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
         workspace, summary.url, summary.org_id, summary.org_name, summary.token_prefix, sealed, summary.updated_at, sub);
     } catch (error) {
-      return { saved: false, error: error instanceof Error ? error.message : String(error) };
+      if (structured && error instanceof DirectoryError) {
+        return { saved: false, error: error.code, status: error.status };
+      }
+      throw error;
     }
     this.#host.changed(workspace, false, [], null, "none");
-    return { saved: true, l4es: summary };
+    return structured ? { saved: true, l4es: summary } : { l4es: summary };
   }
 
   /** The binding dropped, its token retired (l4es_retired's trigger) for the worker to give back to L4ES. */
