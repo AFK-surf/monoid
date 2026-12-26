@@ -382,35 +382,47 @@ export class WasmSql implements Sql {
     if (db.pointer !== undefined) this.#capi?.enableQpsg?.(db.pointer);
   }
 
+  #ensureOpen(): void {
+    if (this.#closed) throw new SqlError("database is closed", "other");
+  }
+
   /// What is kept of `sql`, made the most recent; `prepare`: with its statement prepared (reading the schema, so a damaged
-  /// file fails here first), failing as SqlError.
+  /// file fails here first), failing as SqlError without evicting kept statements.
   #keep(sql: string, prepare: boolean): Kept {
     const kept = this.#kept;
     let k = kept.get(sql);
     if (k !== undefined) {
-      kept.delete(sql);
-      kept.set(sql, k);
-    } else {
-      k = { stmt: null, print: printOf(sql), entry: /\bentry\b/i.test(sql) };
-      while (kept.size >= MAX_STATEMENTS) {
-        const oldestKey = kept.keys().next().value as string;
-        const oldest = kept.get(oldestKey)!;
-        kept.delete(oldestKey);
+      if (prepare && k.stmt === null) {
         try {
-          oldest.stmt?.finalize();
-        } catch {
-          // An errored statement can report its prior error on finalize; eviction must still finish.
+          k.stmt = this.#db.prepare(sql);
+        } catch (e) {
+          throw webSqlError(e);
         }
       }
+      kept.delete(sql);
       kept.set(sql, k);
+      return k;
     }
-    if (prepare && k.stmt === null) {
+    let stmt: WasmStmt | null = null;
+    if (prepare) {
       try {
-        k.stmt = this.#db.prepare(sql);
+        stmt = this.#db.prepare(sql);
       } catch (e) {
         throw webSqlError(e);
       }
     }
+    k = { stmt, print: printOf(sql), entry: /\bentry\b/i.test(sql) };
+    while (kept.size >= MAX_STATEMENTS) {
+      const oldestKey = kept.keys().next().value as string;
+      const oldest = kept.get(oldestKey)!;
+      kept.delete(oldestKey);
+      try {
+        oldest.stmt?.finalize();
+      } catch {
+        // An errored statement can report its prior error on finalize; eviction must still finish.
+      }
+    }
+    kept.set(sql, k);
     return k;
   }
 
@@ -530,6 +542,8 @@ export class WasmSql implements Sql {
   }
 
   #exec(armed: Armed | null, sql: string): void {
+    this.#ensureOpen();
+    if (this.#stepOut !== null) throw new SqlOutOfBudget(this.#stepOut);
     const { print, entry } = this.#keep(sql, false);
     if (entry) this.entryGeneration++;
     this.#writes = true;
@@ -552,6 +566,8 @@ export class WasmSql implements Sql {
 
   /// `run` under `armed` (the step's, a call's own, or none), measured.
   #run(armed: Armed | null, sql: string, params: readonly SqlValue[]): number {
+    this.#ensureOpen();
+    if (this.#stepOut !== null) throw new SqlOutOfBudget(this.#stepOut);
     const k = this.#keep(sql, true);
     if (k.entry) this.entryGeneration++;
     this.#writes = true;
@@ -580,6 +596,8 @@ export class WasmSql implements Sql {
 
   /// `all` under `armed` (the step's, a call's own, or none), measured.
   #all(armed: Armed | null, sql: string, params: readonly SqlValue[]): SqlRow[] {
+    this.#ensureOpen();
+    if (this.#stepOut !== null) throw new SqlOutOfBudget(this.#stepOut);
     this.#writes = false;
     const { stmt, print } = this.#keep(sql, true);
     const s = stmt!;
@@ -625,8 +643,10 @@ export class WasmSql implements Sql {
   }
 
   #allBin(armed: Armed | null, sql: string, params: readonly SqlValue[]): Uint8Array {
+    this.#ensureOpen();
     const cells = this.#capi?.cells;
     if (cells === undefined) throw new SqlError("no operation sql.all.bin", "other");
+    if (this.#stepOut !== null) throw new SqlOutOfBudget(this.#stepOut);
     this.#writes = false;
     const { stmt, print } = this.#keep(sql, true);
     const s = stmt!;
@@ -662,8 +682,9 @@ export class WasmSql implements Sql {
   /// dirty page a commit or a spill wrote). Undefined where the C API is not exported.
   pageStats(): { misses: number; writes: number } | undefined {
     const capi = this.#capi;
-    if (!capi?.cacheWrites) return undefined;
-    return { misses: capi.cacheMisses(this.#db.pointer!), writes: capi.cacheWrites(this.#db.pointer!) };
+    const ptr = this.#db.pointer;
+    if (this.#closed || !capi?.cacheWrites || ptr === undefined) return undefined;
+    return { misses: capi.cacheMisses(ptr), writes: capi.cacheWrites(ptr) };
   }
 
   /// Why a budget cannot run `sql` now: a host with no C API to arm it, a step open, more than one statement, or a
@@ -682,6 +703,7 @@ export class WasmSql implements Sql {
   }
 
   #within<T>(budget: SqlBudget, sql: string, write: boolean, run: (armed: Armed) => T): SqlWithin<T> {
+    this.#ensureOpen();
     const refused = this.#refusal(sql, write);
     if (refused !== null) return { refused };
     try {
@@ -705,6 +727,7 @@ export class WasmSql implements Sql {
   }
 
   inTransaction(): boolean {
+    this.#ensureOpen();
     if (!this.#capi) throw new SqlError("SQLite autocommit state unavailable", "other");
     return !this.#capi.autocommit(this.#db.pointer!);
   }
@@ -716,6 +739,7 @@ export class WasmSql implements Sql {
   }
 
   beginStep(budget: SqlBudget): SqlWithin<null> {
+    this.#ensureOpen();
     if (this.#capi === undefined) return { refused: "no_budgets" };
     if (this.#step !== null || this.#stepOut !== null) return { refused: "step_open" };
     if (this.inTransaction()) return { refused: "in_transaction" };
@@ -743,6 +767,7 @@ export class WasmSql implements Sql {
     const ranOut = this.#stepOut;
     this.#stepOut = null;
     if (ranOut !== null) return { preempted: ranOut };
+    this.#ensureOpen();
     const armed = this.#step;
     if (!armed) throw new SqlError("no step open", "other");
     this.#step = null;
@@ -777,7 +802,6 @@ export class WasmSql implements Sql {
 
   close(): void {
     if (this.#closed) return;
-    this.#closed = true;
     if (this.#step || this.#stepOut) {
       try {
         this.endStep(false);
@@ -785,6 +809,7 @@ export class WasmSql implements Sql {
         // Still finalize and close the connection if rollback failed.
       }
     }
+    this.#closed = true;
     for (const k of this.#kept.values()) {
       try {
         k.stmt?.finalize();
