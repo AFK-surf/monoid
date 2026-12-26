@@ -496,8 +496,8 @@ test "replica-manifest parity: stage_restore_copy fails closed on tampered manif
   ok_db.close()
   match stage_restore_copy(ok_dir, RW3_HOME, RW3_ORIGIN, head.gen, "peer", head, true, held_files, fn(g : String, name : String) -> Result[Option[Bytes], (String, String)] {
     if g != "" { Ok(Some(rw3_read_bytes(gen_dir + "/log/" + name))) } else { Ok(blobs.get(name)) }
-  }) {
-    Ok(_) => ()
+  }, here="this-station") {
+    Ok(_) => debug_assert(station_sys::read_file_strict(ok_dir + "/restore/ready.json").unwrap_or(Bytes::new()).to_string().contains("\"here\":\"this-station\""), "the staged copy says which station takes it back")
     Err((r, why)) => panic("missing single transcript chunk failed stage_restore_copy: " + r + ": " + why)
   }
   match builders_replica::take_back(shell, "/", ok_dir, ok_dir + "/stillfail.db", 2000.0) {

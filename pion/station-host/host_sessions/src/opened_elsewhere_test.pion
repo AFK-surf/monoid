@@ -1,0 +1,194 @@
+import "base_codec"
+import "host_runtime"
+import "locate"
+import "parse_mar"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn oe_ok[T](r : Result[T, sql_db::SqlError], what : String) -> Unit { match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) } }
+
+// Session 's' of `runtime` with run 'run-1' kept as it is once it came from another station, or as opened here.
+fn oe_seed(db : sql_db::Db, runtime : String, opened_on : Option[String], cwd~ : Option[String] = None) -> Unit {
+  oe_ok(db.exec("DELETE FROM runtime_sessions; DELETE FROM sessions"), "clear")
+  let or_null = fn(v : Option[String]) -> base_codec::Json { match v { Some(s) => base_codec::json_str(s); None => base_codec::json_null() } }
+  oe_ok(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,runtime_session_id,cwd) VALUES('s','chat','thread',?1,'p','/w','t',1,1,'w','run-1',?2)", [base_codec::json_str(runtime), or_null(cwd)]), "session")
+  oe_ok(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s','run-1',?1,1,?2)", [or_null(opened_on), base_codec::json_str(runtime)]), "run")
+}
+
+test "a chat from another station begins anew only where its agent's own store has no conversation of it" (w : World) {
+  station_sys::set_world(w)
+  let data = rl_temp_dir("opened-elsewhere")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"p\",\"home\":\"homes/p\"}]}".to_bytes()), "config")
+  let db = rs_test_db()
+  let anew = fn(runtime : String) -> Option[String] { starts_afresh_for(db, "s", "run-1", runtime, "p", None, data~) }
+  for runtime in ["kiro", "devin", "cursor", "copilot", "vibe", "fx"] {
+    oe_seed(db, runtime, None)
+    match anew(runtime) {
+      Some(note) => debug_assert(note.contains("session_history with chat s"), runtime + " is told what to read back: " + note)
+      None => panic(runtime + " goes on with a conversation opened on another station")
+    }
+    oe_seed(db, runtime, Some("p"))
+    debug_assert(anew(runtime).is_none(), runtime + " opened here goes on")
+    // (brought in from this machine, its account not known yet)
+    oe_seed(db, runtime, None, cwd=Some("/w/own"))
+    debug_assert(anew(runtime).is_none(), runtime + " brought in from this machine goes on")
+    // (moved away, talked to there and brought back, this process still knowing the account of the run it left in)
+    oe_seed(db, runtime, None)
+    debug_assert(starts_afresh_for(db, "s", "run-1", runtime, "p", Some("p"), data~) is Some(_), runtime + " back in a run opened there begins anew")
+    oe_ok(db.exec("DELETE FROM runtime_sessions"), "no run")
+    debug_assert(anew(runtime).is_none(), runtime + " whose run was never kept goes on")
+  }
+  for runtime in ["claude", "codex", "agy", "grok", "hermes", "pi", "dsh", "mar", "acp"] {
+    oe_seed(db, runtime, None)
+    debug_assert(anew(runtime).is_none(), runtime + " goes on with what came with the chat")
+  }
+  for pair in [("fx", "/homes/p/fx/home/sessions/v2/run-1"), ("vibe", "/homes/p/vibe/home/logs/session/unified/run-1")] {
+    let (runtime, dir) = pair
+    debug_assert(station_sys::mkdir_p(data + dir), "store")
+    oe_seed(db, runtime, None)
+    debug_assert(anew(runtime).is_none(), runtime + " with its conversation in the store here goes on")
+  }
+  // (as a turn asks it: what its account's home holds, read of the station's own config)
+  let plan = fn(runtime : String) -> (Option[String], String) {
+    oe_seed(db, runtime, None)
+    let row = match db.first("SELECT * FROM sessions WHERE key='s'", []) { Ok(Some(r)) => r; _ => panic("row") }
+    let (note, resume, _) = turn_afresh_plan(db, wt_test_owner(data), row, "s", false)
+    (note, resume)
+  }
+  debug_assert(plan("fx") is (None, "run-1"), "a turn goes on where the store has it")
+  debug_assert(plan("kiro") is (Some(_), ""), "a turn begins anew where it does not")
+  db.close()
+  rl_rm_tree(data)
+}
+
+test "a chat this station opened, its run never recorded, goes on after a turn that failed before it was open" (w : World) {
+  station_sys::set_world(w)
+  let data = rl_temp_dir("opened-here")
+  let db = rs_test_db()
+  // (a turn opens it and fails, the station started again since: what the process knew is gone)
+  let after_failed = fn(runtime : String, run : Bool, cwd : Option[String]) -> (Bool, String) {
+    oe_seed(db, runtime, None, cwd~)
+    if !run { oe_ok(db.exec("DELETE FROM runtime_sessions"), "no run") }
+    let row = match db.first("SELECT * FROM sessions WHERE key='s'", []) { Ok(Some(r)) => r; _ => panic("row") }
+    runtime_session_opening(db, "s", row, 2L)
+    let kept = match db.first("SELECT COALESCE(profile,'none') AS p FROM runtime_sessions WHERE session_key='s' AND id='run-1'", []) { Ok(Some(r)) => text_column(r, "p"); _ => "not kept" }
+    (starts_afresh_for(db, "s", "run-1", runtime, "p", None, data~).is_none(), kept)
+  }
+  for runtime in ["kiro", "devin", "cursor", "copilot", "vibe", "fx"] {
+    debug_assert(after_failed(runtime, false, None) == (true, "p"), runtime + " goes on")
+    // (an opening says nothing of one that came from another station, nor of one brought in from this machine)
+    debug_assert(after_failed(runtime, true, None) == (false, "none"), runtime + " from another station still begins anew")
+    debug_assert(after_failed(runtime, false, Some("/w/own")) == (true, "none"), runtime + " brought in from this machine goes on")
+  }
+  debug_assert(after_failed("claude", false, None) == (true, "none"), "one whose transcript is all it needs is kept as before")
+  db.close()
+  rl_rm_tree(data)
+}
+
+test "DeepSeek Harness and Pi begin anew where the directory they talked in is gone, and only there" (w : World) {
+  station_sys::set_world(w)
+  let home = rl_temp_dir("cwd-gone")
+  let dsh = station_drivers::dsh_sessions_root(home, "/") + "/ws1/run-1"
+  let pi = station_drivers::pi_session_file(home, "run-1", "/")
+  debug_assert(station_sys::mkdir_p(dsh) && station_sys::mkdir_p(home + "/pi/sessions"), "dirs")
+  let says = fn(line : String) -> (Bool, Bool) {
+    debug_assert(station_sys::write_file_atomic(dsh + "/session.v10.jsonl", (line + "\n{}\n").to_bytes()) && station_sys::write_file_atomic(pi, (line + "\n{}\n").to_bytes()), "write")
+    (dsh_session_dir_exists(home, "run-1"), pi_session_exists(w, home, "run-1"))
+  }
+  let at = fn(cwd : String) -> String { base_codec::json_stringify(base_codec::json_obj([("type", base_codec::json_str("session")), ("cwd", base_codec::json_str(cwd))])) }
+  // (an older version's file says another directory: dsh reads the newest, by number)
+  debug_assert(station_sys::write_file_atomic(dsh + "/session.v9.jsonl", (at(home) + "\n").to_bytes()), "older")
+  debug_assert(says(at(home)) == (true, true), "its directory here")
+  debug_assert(says(at(home + "/gone")) == (false, false), "its directory gone")
+  debug_assert(says("{\"type\":\"session\"}") == (true, true), "none said")
+  debug_assert(says("not json") == (true, true), "not read")
+  rl_rm_tree(home)
+}
+
+test "a generic ACP conversation of another station's account begins anew as a chat opens it, and is still refused to a reader" (w : World) {
+  station_sys::set_world(w)
+  let home = rl_temp_dir("acp-elsewhere")
+  let id = match locate::encode_acp_session_id("00112233-4455-4677-8899-aabbccddeeff", "acp-there", "raw-1") { Some(s) => s; None => panic("encode") }
+  debug_assert(generic_raw_id(id, "acp-here", home, spec="spec") is Ok(""), "begins anew")
+  debug_assert(generic_raw_id(id, "acp-here", home).is_err(), "no account's reader is given another's")
+  rl_rm_tree(home)
+}
+
+// A MAR chat's turn, its session made in `made_in` of account `made_on`: what was opened, what was prompted, how it ended.
+fn oe_mar(made_in : String, made_on : String, prompt : String, compact~ : Bool = false) -> (Array[String], String, Result[Unit, String]) {
+  let old = "01M9MM82A0MM7RNDKB8F4FM54C"
+  let opened : Array[String] = []
+  let prompted : Array[String] = []
+  let input = RunnerInput::{ ..warm_input(old), compact, turn: "t-1" }
+  let first = WarmTurn::{ mar: Some("{\"execution\":{\"profile_id\":\"p\",\"model\":\"x\",\"protocol\":\"test\"}}"), prompt, input, warm_only: false }
+  let (res, _, _) = run_agy_spawn_retries(
+    warm_spec(station_drivers::RuntimeKind::Mar), "", "chat:k", first,
+    fn() -> Bool { false }, fn() -> Bool { false }, fn() -> String { "next" }, fn(_ : Int) -> Bool { true },
+    fn(_ : Int, _ : String, _ : Int, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> Unit { () },
+    fn(_ : Int, turn : WarmTurn, spec : station_drivers::DriverLaunchSpec, _ : Bool) -> (WarmSessionResult, Bool) {
+      let answer = fn(line : String) -> Array[String] {
+        let msg = mar_json(line)
+        let params = prop(msg, "params")
+        let host = field(params, "host_turn_id")
+        let says = fn(result : String) -> String { "{\"id\":\"" + field(msg, "id") + "\",\"result\":" + result + "}" }
+        let sid = field(params, "session_id")
+        let of = if sid == "" { "01M9MM82A0MM7RNDKB8F4FM54D" } else { sid }
+        match field(msg, "method") {
+          "open" => {
+            opened.push(sid)
+            let (dir, on) = if sid == "" { ("/test", "p") } else { (made_in, made_on) }
+            [says("{\"session_id\":\"" + of + "\",\"protocol_version\":1,\"config_revision\":1,\"last_event_seq\":0,\"binding\":{\"workspace\":\"" + dir + "\",\"profile_id\":\"" + on + "\",\"model\":\"x\",\"protocol\":\"test\"}}")]
+          }
+          "retune" => [says("{\"config_revision\":2}")]
+          "prompt" | "compact" => {
+            prompted.push(field(params, "text"))
+            let of = if opened[opened.length() - 1] == "" { "01M9MM82A0MM7RNDKB8F4FM54D" } else { old }
+            let event = fn(kind : String, seq : Int, extra : String) -> String { "{\"session_id\":\"" + of + "\",\"host_turn_id\":\"" + host + "\",\"event\":\"" + kind + "\",\"seq\":" + seq.to_string() + extra + "}" }
+            [says("{\"accepted\":true}"), event("turn_started", 1, ""), event("turn_ended", 2, ",\"outcome\":\"completed\"")]
+          }
+          _ => []
+        }
+      }
+      let p = BridgeProcess::new(bs_io([], answer), false)
+      p.session = turn.input.resume
+      let link = MarLink::{ p, parser: parse_mar::Session::new(None, None), profile: "p", cwd: "/test", revision: 0L, last: 0L, read: 0L,
+        lease: station_drivers::external_credential_lease("p"), settings: "", background: fn() -> Bool { false } }
+      let agent = WarmAgent::{
+        idle: None, bg: None,
+        turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit, String] { link.exchange(t, t.input.stop, fk) },
+        leavable: fn() -> Bool { p.prompted() },
+        close: fn(_ : Bool) -> String { "" },
+        outlived: None, sign_in_expired: None, credential_lease: None,
+      }
+      let told : Channel[String] = Channel::new(1)
+      let (said, _, exited) = warm_session_run(turn.input.stop, host_runtime::CancelToken::new(), turn, agent, told, fn() -> Bool { false }, fn() -> Option[WarmTurn] { None }, fn() -> Unit { () }, fn(_ : host_runtime::Mailbox[String]) -> Unit { () }, fn() -> Unit { () }, fn() -> Bool { true })
+      (said, exited)
+    },
+    fn() -> Option[String] { None },
+  )
+  let mut ended = res
+  for r in rdl_drain_requests(input.sessions) { match r { Ended(_, _, Some(e), _) => ended = Err(e); _ => () } }
+  (opened, prompted.join("|"), ended)
+}
+
+fn oe_said(r : Result[Unit, String]) -> String { match r { Ok(_) => "ok"; Err(e) => e } }
+
+test "MAR: a session made in another directory or on another account begins anew, told so; one made here goes on" (w : World) {
+  station_sys::set_world(w)
+  for made in [("/there", "p"), ("/test", "p-there"), ("/there", "p-there")] {
+    let (dir, on) = made
+    let (opened, prompt, ended) = oe_mar(dir, on, user_line("carry on"))
+    debug_assert(ended.is_ok(), dir + " " + on + " failed: " + oe_said(ended))
+    debug_assert(opened.length() == 2 && opened[1] == "", dir + " " + on + " opened: " + opened.join(" | "))
+    debug_assert(prompt.contains(bs_lost_words()) && prompt.split("carry on").length() == 2, dir + " " + on + " prompted: " + prompt)
+  }
+  let (opened, prompt, ended) = oe_mar("/test", "p", user_line("carry on"))
+  debug_assert(ended.is_ok() && opened.length() == 1 && prompt == "carry on", "made here: " + oe_said(ended) + ", " + opened.join(" | ") + ", " + prompt)
+  // (nothing to compact in a new one, nothing to follow in another)
+  let (opened, _, ended) = oe_mar("/there", "p", "", compact=true)
+  debug_assert(opened.length() == 1 && oe_said(ended) == BRIDGE_COMPACT_LOST, "compacted: " + oe_said(ended))
+  let (opened, prompt, ended) = oe_mar("/there", "p", "")
+  debug_assert(opened.length() == 1 && prompt == "" && oe_said(ended).contains("MAR session binding mismatch"), "followed: " + oe_said(ended))
+}

@@ -1,0 +1,29 @@
+// Which runs of the chats taken back from another station's copy were opened here (station_conv `run_came_in`).
+
+import "base_codec"
+import "sql_db"
+import "station_conv"
+
+// Run `id` of session `key` came in the copy, said to be on `said` ("" in a row from before runtimes were kept with it).
+fn run_taken_back(db : sql_db::Db, key : base_codec::Json, id : base_codec::Json, said : String) -> Result[Unit, sql_db::SqlError] {
+  let runtime = station_conv::run_runtime(db, key, said)?
+  if said == "" && runtime != "" {
+    let _ = db.run("UPDATE runtime_sessions SET runtime = ?3 WHERE session_key = ?1 AND id = ?2", [key, id, base_codec::json_str(runtime)])?
+  }
+  station_conv::run_came_in(db, key, id, runtime)
+}
+
+// The runs the chats put in are in, where the copy has no record of them.
+fn runs_unrecorded(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let mut after = ""
+  while true {
+    let rows = db.all("SELECT key FROM temp.imported_sessions WHERE key > ?1 ORDER BY key LIMIT 500", [base_codec::json_str(after)])?
+    for r in rows {
+      let key = sql_db::row_val(r, "key")
+      let _ = station_conv::run_unrecorded(db, key, base_codec::json_null())?
+      after = match key { Str(k) => k; _ => after }
+    }
+    if rows.length() < 500 { break }
+  }
+  Ok(())
+}

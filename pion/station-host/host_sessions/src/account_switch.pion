@@ -120,8 +120,15 @@ fn runtime_session_opened(db : sql_db::Db, e : SessionEngine, owner : TurnOwner,
 }
 
 // The runtime session session `key` (its row `row`) is in, recorded before a process opens on it (actor.ts
-// `ranIn(key, row.runtimeSessionId, null)`), so the transcript it leaves is never off its history's chain.
+// `ranIn(key, row.runtimeSessionId, null)`), so the transcript it leaves is never off its history's chain. One never
+// recorded, whose agent has a store of its own, is said on the account it opens on: with none it would be read as one
+// that came from another station (`opened_elsewhere`) once this turn fails before its agent says it is open.
 fn runtime_session_opening(db : sql_db::Db, key : String, row : Map[String, base_codec::Json], at : Int64) -> Unit {
   let rsid = text_column(row, "runtime_session_id")
-  if rsid != "" { let _ = station_store::ran_in(db, key, rsid, None, at) }
+  if rsid == "" { return }
+  let never = station_store::keeps_own_store(text_column(row, "runtime")) && text_column(row, "cwd") == "" && match db.first(
+    "SELECT 1 FROM runtime_sessions WHERE session_key=?1 AND id=?2",
+    [base_codec::json_str(key), base_codec::json_str(rsid)],
+  ) { Ok(None) => true; _ => false }
+  let _ = station_store::ran_in(db, key, rsid, if never { optional(text_column(row, "profile")) } else { None }, at)
 }

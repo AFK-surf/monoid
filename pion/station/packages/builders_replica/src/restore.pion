@@ -339,6 +339,9 @@ fn restore_build_in_db(
           return Err(RestoreError::NotEmpty)
         }
         let merging = !empty
+        // (a copy staged by a station that did not say `here` is left as it came)
+        let here = text_or(jval_get(ready, "here"), "")
+        let from_other = here != "" && here != origin
         let ids : Map[String, Double] = Map::new()
         let id_vals : Array[Double] = []
         let followed : Map[String, Bool] = Map::new()
@@ -604,6 +607,18 @@ fn restore_build_in_db(
                       Ok(_) => ()
                       Err(e) => return Err(e.message)
                     }
+                    // (its own station's, or one of a chat that is here and in this run: opened here)
+                    if from_other {
+                      let key = base_codec::json_str(sk)
+                      match tx_db.first(
+                        "SELECT 1 FROM sessions WHERE key = ?1 AND runtime_session_id = ?2 AND key NOT IN (SELECT key FROM temp.imported_sessions)",
+                        [key, base_codec::json_str(rid)],
+                      ) {
+                        Ok(Some(_)) => ()
+                        Ok(None) => match run_taken_back(tx_db, key, base_codec::json_str(rid), rt) { Ok(_) => (); Err(e) => return Err(e.message) }
+                        Err(e) => return Err(e.message)
+                      }
+                    }
                   }
                 }
                 if merging {
@@ -691,6 +706,9 @@ fn restore_build_in_db(
         }) {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e))
+        }
+        if from_other {
+          match runs_unrecorded(tx_db) { Ok(_) => (); Err(e) => return Err(RestoreError::Other(e.message)) }
         }
         // Only settle conversations when merging into a non-empty DB (empty DB preserves original `conv`).
         if merging {

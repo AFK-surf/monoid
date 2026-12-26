@@ -11,6 +11,49 @@ pub let owned_ws_sql : String = "(ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws N
 
 let CONV_MEMBER_JOIN_SQL : String = "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL"
 
+/// The runtimes that keep a conversation in a store of their own, apart from the transcript a station carries: only the
+/// station it was opened on can go on with it.
+let OWN_STORE_RUNTIMES : ImmArray[String] = ["kiro", "devin", "cursor", "copilot", "vibe", "fx"]
+
+pub fn keeps_own_store(runtime : String) -> Bool {
+  for r in OWN_STORE_RUNTIMES { if r == runtime { return true } }
+  false
+}
+
+/// Run `id` of session `key` came from another station (handed over, or taken back from another's copy): kept with no
+/// account where its runtime has a store of its own (`keeps_own_store`), since none here opened it. What was opened here
+/// has its account (store.ts `ranIn`).
+pub fn run_came_in(db : sql_db::Db, key : base_codec::Json, id : base_codec::Json, runtime : String) -> Result[Unit, sql_db::SqlError] {
+  if !keeps_own_store(runtime) { return Ok(()) }
+  let _ = db.run("UPDATE runtime_sessions SET profile = NULL WHERE session_key = ?1 AND id = ?2", [key, id])?
+  Ok(())
+}
+
+/// The run session `key` is in as it came here, where none is recorded of it (a store from before runs were kept): kept
+/// on `profile`, none for one that came from another station. True once it was put in.
+pub fn run_unrecorded(db : sql_db::Db, key : base_codec::Json, profile : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  let (runtime, id) = match db.first("SELECT runtime, runtime_session_id AS id FROM sessions WHERE key = ?1", [key])? {
+    Some(r) => match (sql_db::row_val(r, "runtime"), sql_db::row_val(r, "id")) { (Str(rt), Str(i)) => (rt, i); _ => return Ok(false) }
+    None => return Ok(false)
+  }
+  if id == "" || !keeps_own_store(runtime) { return Ok(false) }
+  let put = db.run(
+    "INSERT OR IGNORE INTO runtime_sessions (session_key, id, profile, at, runtime) SELECT key, runtime_session_id, ?2, last_active_at, runtime FROM sessions WHERE key = ?1",
+    [key, profile],
+  )?
+  Ok(put > 0)
+}
+
+/// The runtime a run of session `key` was on: what its row says, else its session's first (a row from before runtimes were
+/// kept with it).
+pub fn run_runtime(db : sql_db::Db, key : base_codec::Json, said : String) -> Result[String, sql_db::SqlError] {
+  if said != "" { return Ok(said) }
+  match db.first("SELECT COALESCE(original_runtime, runtime) AS runtime FROM sessions WHERE key = ?1", [key])? {
+    Some(r) => match sql_db::row_val(r, "runtime") { Str(rt) => Ok(rt); _ => Ok("") }
+    None => Ok("")
+  }
+}
+
 pub fn is_owned_ws(ws : base_codec::Json) -> Bool {
   match ws {
     base_codec::Json::Str(w) => !w.starts_with("handed:") && !w.starts_with("coming:")

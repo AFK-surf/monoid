@@ -191,6 +191,7 @@ fn starts_afresh_for(
   target_runtime : String,
   target_profile : String,
   was_profile : Option[String],
+  data~ : String = "",
 ) -> Option[String] {
   let k = base_codec::json_str(key)
   let src = match readops_core::runtime_session_source(db, k, runtime_session_id) {
@@ -210,7 +211,9 @@ fn starts_afresh_for(
     Some(p) => p != target_profile
     None => false
   }
-  if !runtime_changed && !profile_changed { return None }
+  // (what this process last opened the chat on says nothing of a run that came in since: only its own row does)
+  let elsewhere = ran_on.is_none() && opened_elsewhere(db, key, runtime_session_id, target_runtime, target_profile, data)
+  if !runtime_changed && !profile_changed && !elsewhere { return None }
   let none : Array[(Int64, String)] = []
   let told = match threads_told_of(db, key) { Ok(t) => t; Err(_) => (none, false) }
   let threads = told_addresses(told)

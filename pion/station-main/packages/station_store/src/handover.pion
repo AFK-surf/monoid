@@ -6,6 +6,7 @@ import "station_common"
 
 import "base_codec"
 import "sql_db"
+import "station_conv"
 
 pub let HANDOVER_PAGE : Int = 500
 
@@ -1332,23 +1333,23 @@ fn import_session_row(
   let _ = db.run("INSERT OR IGNORE INTO moved_in_sessions (session) VALUES (?1)", [base_codec::json_str(key)])?
   let before = db.first("SELECT * FROM sessions WHERE key = ?1", [base_codec::json_str(key)])?
   record_session_before(next, key, before)
+  // (the run it is in, where no record of it comes: one it was in here before it left was opened here, on the account it
+  // had here; any other came from there)
+  let mut account = base_codec::json_null()
   match before {
     None => {
-      match insert_row_tolerant(db, "sessions", copy) {
-        Ok(_) => {
-          push_unique_str(next.added_sessions, key)
-          Ok(1)
-        }
-        Err(e) => Err(e)
-      }
+      let _ = insert_row_tolerant(db, "sessions", copy)?
+      push_unique_str(next.added_sessions, key)
     }
-    Some(_) => {
-      match update_row_tolerant(db, "sessions", "key", base_codec::json_str(key), copy) {
-        Ok(_) => Ok(1)
-        Err(e) => Err(e)
-      }
+    Some(was) => {
+      if row_str(was, "runtime_session_id", "") == row_str(r, "runtime_session_id", "") { account = sql_db::row_val(was, "profile") }
+      let _ = update_row_tolerant(db, "sessions", "key", base_codec::json_str(key), copy)?
     }
   }
+  if station_conv::run_unrecorded(db, base_codec::json_str(key), account)? {
+    next.added_rows.push(("runtime_sessions", [("session_key", base_codec::json_str(key)), ("id", sql_db::row_val(r, "runtime_session_id"))]))
+  }
+  Ok(1)
 }
 
 fn import_entry_or_letter_row(
@@ -1904,10 +1905,18 @@ fn import_other_row(
         None => ()
       }
     }
+    let runtime = if table == "runtime_sessions" { station_conv::run_runtime(db, sql_db::row_val(copy, "session_key"), row_str(r, "runtime", ""))? } else { "" }
+    if runtime != "" { copy.set("runtime", base_codec::json_str(runtime)) }
     let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }
     // (one already here takes the account it is handed with, one handed with none keeping its own;
-    // an explicit console_rebound clear overwrites stale profile with NULL)
+    // an explicit console_rebound clear overwrites stale profile with NULL; and one that came in before with none, as
+    // `run_came_in` left it, was opened here no more than it was then)
     if chg == 0 && table == "runtime_sessions" {
+      // (one `import_session_row` put in is as old as its record says)
+      let _ = db.run(
+        "UPDATE runtime_sessions SET at = MIN(at, ?1) WHERE session_key = ?2 AND id = ?3",
+        [base_codec::json_int64(row_i64(r, "at", 9007199254740991L)), sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
+      )?
       if rebound_cleared {
         let _ = db.run(
           "UPDATE runtime_sessions SET profile = NULL WHERE session_key = ?1 AND id = ?2",
@@ -1915,13 +1924,15 @@ fn import_other_row(
         )?
       } else {
         let _ = db.run(
-          "UPDATE runtime_sessions SET profile = COALESCE(?1, profile) WHERE session_key = ?2 AND id = ?3",
+          "UPDATE runtime_sessions SET profile = COALESCE(?1, profile) WHERE session_key = ?2 AND id = ?3" +
+          (if station_conv::keeps_own_store(runtime) { " AND profile IS NOT NULL" } else { "" }),
           [sql_db::row_val(copy, "profile"), sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
         )?
       }
     }
     if chg > 0 {
       if table == "runtime_sessions" {
+        station_conv::run_came_in(db, sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id"), runtime)?
         next.added_rows.push((table, [("session_key", sql_db::row_val(copy, "session_key")), ("id", sql_db::row_val(copy, "id"))]))
       } else if table == "pins" {
         next.added_rows.push((table, [("viewer", sql_db::row_val(copy, "viewer")), ("session", sql_db::row_val(copy, "session"))]))

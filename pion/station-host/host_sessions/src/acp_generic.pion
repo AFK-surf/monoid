@@ -39,7 +39,8 @@ fn generic_transcript_header(home : String, file : String) -> Result[Option[base
 
 fn generic_raw_id(id : String, profile : String, home : String, spec~ : String = "") -> Result[String,String] {
   let part = match locate::parse_acp_session_id(id) { Some(id) => id; None => return Err("invalid ACP session identity") }
-  if part.profile != profile { return Err("ACP session identity does not belong to this profile") }
+  // (opened on another account, or on another station whose accounts have ids of their own: none of this profile's)
+  if part.profile != profile { return if spec != "" { Ok("") } else { Err("ACP session identity does not belong to this profile") } }
   if spec == "" && part.raw.is_some() { return Ok(part.raw.unwrap_or("")) }
   let header = match generic_transcript_header(home,part.local + ".jsonl")? {
     Some(h) => h

@@ -20,6 +20,7 @@ fn bridge_resumed(spec : station_drivers::DriverLaunchSpec, input : RunnerInput)
       Ok(j) => field(j, "resume")
       Err(_) => ""
     }
+    Mar => input.resume
     _ => ""
   }
 }
@@ -84,6 +85,14 @@ fn bridge_spec_afresh(spec : station_drivers::DriverLaunchSpec, had : String, fr
     _ => spec.setup_json
   }
   station_drivers::DriverLaunchSpec::{ ..spec, setup_json: setup }
+}
+
+// The turn a conversation that would not open is begun anew with. MAR is told what to open by its input, and says nothing
+// of its own of what is gone (`bridge_first_words`): both are said here.
+fn bridge_turn_afresh(spec : station_drivers::DriverLaunchSpec, turn : WarmTurn) -> WarmTurn {
+  if !(spec.runtime is Mar) { return turn }
+  let note = acp_resume_lost_from_disk(turn.input.data, turn.input.key, already_has_long=turn.prompt.contains("This chat is long"))
+  WarmTurn::{ ..turn, input: RunnerInput::{ ..turn.input, resume: "" }, prompt: noted_prompt(turn.prompt, note) }
 }
 
 // The first words given to session `opened`: with the note that the chat's conversation is gone where it is another one.

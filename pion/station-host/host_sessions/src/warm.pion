@@ -248,7 +248,7 @@ fn run_agy_spawn_retries(
           break
         }
         if bridge_goes_afresh(e, leaving) && bridge_resumed(base,retry_turn.input) != "" {
-          active_turn = retry_turn
+          active_turn = bridge_turn_afresh(base,retry_turn)
           on_retry(attempt,bridge_open_said(e),0,attempt_spec,ex)
           base = bridge_spec_afresh(base,retry_turn.input.resume,next_id())
           continue
