@@ -55,6 +55,16 @@ post() {
     -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"chat_post","arguments":{"to":"'"$to"'","title":"Handover chat","text":"'"$1"'","kind":"all_done","done":"replied '"$1"'"}}}' >> "$FAKE_OUT/posts.log"
   printf '\\n' >> "$FAKE_OUT/posts.log"
 }
+# what a chat it leads told it meanwhile, past what is no such message (a control request): $came, by the name $uuid
+came_told() {
+  while IFS= read -r came; do
+    case "$came" in *'"type":"user"'*'The chat you lead'*) ;; *) continue ;; esac
+    uuid=$(printf '%s' "$came" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')
+    [ -n "$uuid" ] || continue
+    return
+  done
+  exit 1
+}
 sid=""; cfg=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -76,11 +86,16 @@ while IFS= read -r line; do
   case "$line" in *hold-this-turn*) while [ -e "$FAKE_OUT/hold" ]; do /bin/sleep 0.05; done ;; esac
   # (what came meanwhile, read before it answers, and said so as Claude Code does)
   case "$line" in *then-read-on*)
-    IFS= read -r came
+    came_told
     printf '%s %s %s\\n' "$FAKE_STATION" "$tok" "$came" >> "$FAKE_OUT/prompts.log"
-    uuid=$(printf '%s' "$came" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')
     say '{"type":"command_lifecycle","command_uuid":"'"$uuid"'","state":"started"}'
     say '{"type":"system","subtype":"status","status":"requesting","session_id":"'"$sid"'","user_message_uuids":["'"$uuid"'"]}' ;;
+  esac
+  # (the turn fails, what came meanwhile never read)
+  case "$line" in *then-fail*)
+    came_told
+    say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"refused for the test"}'
+    continue ;;
   esac
   say '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
   to=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*thread=\\\\"\\([^\\\\]*\\)\\\\".*/\\1/p')

@@ -7,6 +7,8 @@ struct WrittenInput {
   // Its own notices are those after this one: those before were given with a write before it, or had been.
   notices_after : Int64
   text : String
+  // The name of what the station before wrote to it of what a leader is owed (owed_written.pion), "" none.
+  owed : String
 }
 
 struct SteerQueue {
@@ -74,6 +76,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
+    if let Err(e) = if read { owed_read_named(db, key, r.turn, b.owed, at) } else { Ok(()) } { failure = Some(e); rest.push(b); continue }
     let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=read && q.exact, after~, read~) {
       Ok(v) => v
       Err(e) => {
@@ -198,7 +201,7 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       if let Some(p) = r.pending {
         let kept = if q.exact { written_steers_keep(db, key, turn, p) } else { Ok(()) }
         let noted = owner.notices.written_into(db, key, p.notices_upto, q.notices_after, turn, at)
-        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text })
+        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text, owed: "" })
         r.pending = None
         q.text = ""
         q.message_given()
