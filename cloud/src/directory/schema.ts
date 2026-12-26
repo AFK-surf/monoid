@@ -3,7 +3,7 @@ import { nowSeconds } from "../auth";
 import { MESH_RELAY_TABLES } from "../mesh-relay-registry";
 import { RELAY_TABLES } from "../relay-registry";
 import type { DirectoryDb } from "./db";
-import { chatWorkspaceNamed } from "./types";
+import { feedbackChatWorkspace } from "./types";
 
 /** Sets up Durable Object SQLite tables and forward-only column migrations. */
 export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): void {
@@ -253,6 +253,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   migrateReferralHistory(db);
   migrateProvisionKeysWorkspaceLevel(db);
   migrateFeedbackChatWorkspace(db);
+  migrateFeedbackChatWorkspaceNormalized(db);
   // The cloud's list of relays (relay-registry.ts), and the tokens made for relays to put themselves on it. (What a
   // deploy's config said before was taken as the list once, 2026-11-17: the `relays-listed` migration.)
   db.ctx.storage.sql.exec(RELAY_TABLES);
@@ -417,13 +418,14 @@ export function migrateProvisionKeysWorkspaceLevel(db: DirectoryDb): void {
 }
 
 /**
- * Derives `feedback.chat_workspace` from stored `context` where it is still NULL (pre-column rows or imports from
- * older clouds). Safe on truncated non-JSON context strings (`chatWorkspaceNamed` returns null).
+ * Recomputes `feedback.chat_workspace` from `(station, context)` using the same rule as `addFeedback`
+ * (`feedbackChatWorkspace`). Safe on truncated non-JSON context strings (`chatWorkspaceNamed` returns null).
  */
 export function backfillFeedbackChatWorkspace(db: DirectoryDb): void {
-  for (const r of db.rows("SELECT id, context FROM feedback WHERE chat_workspace IS NULL AND context IS NOT NULL")) {
-    const ws = chatWorkspaceNamed(r.context as string | null);
-    if (ws !== null) db.run("UPDATE feedback SET chat_workspace = ? WHERE id = ?", ws, r.id);
+  for (const r of db.rows("SELECT id, station, context, chat_workspace FROM feedback WHERE chat_workspace IS NOT NULL OR (station IS NOT NULL AND context IS NOT NULL)")) {
+    const next = feedbackChatWorkspace((r.station as string | null) ?? null, (r.context as string | null) ?? null);
+    const current = (r.chat_workspace as string | null) ?? null;
+    if (next !== current) db.run("UPDATE feedback SET chat_workspace = ? WHERE id = ?", next, r.id);
   }
 }
 
@@ -436,5 +438,18 @@ export function migrateFeedbackChatWorkspace(db: DirectoryDb): void {
   db.ctx.storage.transactionSync(() => {
     backfillFeedbackChatWorkspace(db);
     db.run("INSERT INTO migrations (name, at) VALUES ('feedback-chat-workspace', ?)", nowSeconds());
+  });
+}
+
+/**
+ * Recomputes `feedback.chat_workspace` once under the normalized rule (trimming `context.workspace`, falling back to
+ * `context.link` when blank, and clearing stationless account reports) on databases that already ran
+ * `feedback-chat-workspace`.
+ */
+export function migrateFeedbackChatWorkspaceNormalized(db: DirectoryDb): void {
+  if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'feedback-chat-workspace-normalized'")) return;
+  db.ctx.storage.transactionSync(() => {
+    backfillFeedbackChatWorkspace(db);
+    db.run("INSERT INTO migrations (name, at) VALUES ('feedback-chat-workspace-normalized', ?)", nowSeconds());
   });
 }

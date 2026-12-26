@@ -577,3 +577,7 @@ export function chatWorkspaceNamed(context: string | null): string | null {
   const named = ws || (typeof said.link === "string" ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null) : null);
   return named || null;
 }
+
+/** Indexed `feedback.chat_workspace` value for a report row: only station reports index a chat workspace. */
+export const feedbackChatWorkspace = (station: string | null, context: string | null): string | null =>
+  station ? chatWorkspaceNamed(context) : null;

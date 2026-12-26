@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { clock } from "../src/auth.ts";
+import { DirectoryAdmin } from "../src/directory/admin.ts";
 import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
 import { DirectoryFeedback } from "../src/directory/feedback.ts";
-import { initSchema } from "../src/directory/schema.ts";
+import { backfillFeedbackChatWorkspace, initSchema } from "../src/directory/schema.ts";
 import { chatWorkspaceNamed } from "../src/directory/types.ts";
 import type { Env } from "../src/env.ts";
 import type { AccountEvent, AdminList } from "../src/types.ts";
@@ -60,9 +61,17 @@ function makeFixture() {
     tell(subs: Iterable<string>, ...events: AccountEvent[]) {
       toldEvents.push({ subs: [...subs], events });
     },
+    flushDevices() {},
+    resetFixesMarked() {},
+    resetDevicesSeen() {},
+    resetRelays() {},
+    resetLocks() {},
+    async scheduleAlarm() {},
+    async scheduleExpiry() {},
   } as unknown as DirectoryHost;
 
   const feedback = new DirectoryFeedback(db, host);
+  const admin = new DirectoryAdmin(db, host, () => undefined);
 
   db.run("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'Alice', 100)");
   db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'Alpha', 'u1', 100)", WS_1);
@@ -70,7 +79,7 @@ function makeFixture() {
   db.run("INSERT INTO stations (id, last_seen, version) VALUES ('st_1', 100, '1.0.0')");
   db.run("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, 'st_1', 'willow', 100, 'u1')", WS_1);
 
-  return { sqlite, db, feedback, adminChanges, toldEvents };
+  return { sqlite, db, feedback, admin, adminChanges, toldEvents };
 }
 
 function setClockSec(t: test.TestContext, sec: number): void {
@@ -81,61 +90,65 @@ function setClockSec(t: test.TestContext, sec: number): void {
   });
 }
 
-test("fixedUntold handles valid non-object JSON context and non-array fixed_parts without throwing", (t) => {
+test("fixedUntold skips rows with malformed fixed_parts instead of coercing to [] while still delivering valid rows", (t) => {
   setClockSec(t, 1000);
   const f = makeFixture();
   t.after(() => f.sqlite.close());
 
-  f.db.run(
-    `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, status, fixed_in, fixed_parts, created_at, updated_at)
-     VALUES ('fb_bad', 1, 'k1', 'stable', 'station:st_1', 'st_1', ?, NULL, 'bad json shape', 'body', 'station', 'ada', 'null', 'fixed', 500, 'null', 1000, 1000)`,
-    WS_1,
-  );
-  f.db.run(
-    `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, status, fixed_in, fixed_parts, created_at, updated_at)
-     VALUES ('fb_arr', 2, 'k2', 'stable', 'station:st_1', 'st_1', ?, NULL, 'array context', 'body', 'station', 'ada', '[1,2]', 'fixed', 501, '{"bad":true}', 1000, 1000)`,
-    WS_1,
-  );
-  f.db.run(
-    `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, status, fixed_in, fixed_parts, created_at, updated_at)
-     VALUES ('fb_ok', 3, 'k3', 'beta', 'station:st_1', 'st_1', ?, NULL, 'good row', 'body', 'station', 'ada', '{"session":"s3","thread":"t3","desktopPlatform":"mac"}', 'fixed', 502, '["station", 42]', 1000, 1000)`,
-    WS_1,
-  );
+  const insertFixed = (id: string, num: number, channel: string, title: string, ctx: string | null, parts: string | null) => {
+    f.db.run(
+      `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, status, fixed_in, fixed_parts, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'station:st_1', 'st_1', ?, NULL, ?, 'body', 'station', 'ada', ?, 'fixed', ?, ?, 1000, 1000)`,
+      id, num, `k_${id}`, channel, WS_1, title, ctx, 500 + num, parts,
+    );
+  };
+
+  // Malformed fixed_parts rows must be skipped individually (never coerced to [] which marks a fix live).
+  insertFixed("fb_null_parts", 1, "stable", "null parts", "null", "null");
+  insertFixed("fb_obj_parts", 2, "stable", "object parts", "[1,2]", '{"bad":true}');
+  insertFixed("fb_num_only", 3, "stable", "numeric array parts", '{"session":"s3"}', "[42]");
+  insertFixed("fb_mixed_parts", 4, "stable", "mixed invalid element", '{"session":"s4"}', '["station", 42]');
+  insertFixed("fb_corrupt_json", 5, "stable", "corrupt json parts", '{"session":"s5"}', "{broken");
+
+  // Valid rows in the same batch (including empty [], SQL NULL, and non-object JSON context) must still deliver.
+  insertFixed("fb_empty_ok", 6, "stable", "valid empty parts", '{"session":"s6"}', "[]");
+  insertFixed("fb_null_ctx_ok", 7, "stable", "non-object context", "null", '["station"]');
+  insertFixed("fb_full_ok", 8, "beta", "good row", '{"session":"s8","thread":"t8","desktopPlatform":"mac"}', '["station","desktop"]');
 
   const untold = f.feedback.fixedUntold("st_1");
   assert.deepEqual(untold, [
     {
       desktopPlatform: null,
-      id: "fb_bad",
-      number: 1,
-      title: "bad json shape",
+      id: "fb_empty_ok",
+      number: 6,
+      title: "valid empty parts",
       channel: "stable",
-      version: 500,
+      version: 506,
       parts: [],
-      session: null,
+      session: "s6",
       thread: null,
     },
     {
       desktopPlatform: null,
-      id: "fb_arr",
-      number: 2,
-      title: "array context",
+      id: "fb_null_ctx_ok",
+      number: 7,
+      title: "non-object context",
       channel: "stable",
-      version: 501,
-      parts: [],
+      version: 507,
+      parts: ["station"],
       session: null,
       thread: null,
     },
     {
       desktopPlatform: "mac",
-      id: "fb_ok",
-      number: 3,
+      id: "fb_full_ok",
+      number: 8,
       title: "good row",
       channel: "beta",
-      version: 502,
-      parts: ["station"],
-      session: "s3",
-      thread: "t3",
+      version: 508,
+      parts: ["station", "desktop"],
+      session: "s8",
+      thread: "t8",
     },
   ]);
 });
@@ -244,7 +257,55 @@ test("chatWorkspaceNamed falls back to context.link when context.workspace is em
   assert.ok(f.feedback.feedbackLatestFor([WS_1])[WS_1]);
 });
 
-test("addFeedback keeps chat_workspace NULL for account reports and toldFixed ignores wontfix reports", (t) => {
+test("initSchema recomputes legacy blank, padded, and stationless chat_workspace rows even when old migration marker is set", (t) => {
+  setClockSec(t, 1000);
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+
+  // Simulate an existing database where 'feedback-chat-workspace' already ran before this change.
+  assert.ok(f.db.one("SELECT 1 AS x FROM migrations WHERE name = 'feedback-chat-workspace'"));
+  f.db.run("DELETE FROM migrations WHERE name = 'feedback-chat-workspace-normalized'");
+
+  const insertLegacy = (id: string, num: number, station: string | null, ws: string | null, chatWs: string | null, ctx: string) => {
+    f.db.run(
+      `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, chat_workspace, account, title, body, area, reporter, context, status, created_at, updated_at)
+       VALUES (?, ?, ?, 'stable', ?, ?, ?, ?, ?, ?, 'body', 'station', 'ada', ?, 'new', 1000, 1000)`,
+      id, num, `k_${id}`, station ? `station:${station}` : "account:u1", station, ws, chatWs, station ? null : "u1", `legacy ${id}`, ctx,
+    );
+  };
+
+  insertLegacy("fb_empty", 1, "st_1", WS_1, null, JSON.stringify({ workspace: "", link: `https://app.still.fail/o/${WS_1}/st_1/c1`, session: "c1" }));
+  insertLegacy("fb_spaces", 2, "st_1", WS_1, "   ", JSON.stringify({ workspace: "   ", link: `https://app.still.fail/o/${WS_1}/st_1/c2`, session: "c2" }));
+  insertLegacy("fb_padded", 3, "st_1", WS_1, `  ${WS_1}  `, JSON.stringify({ workspace: `  ${WS_1}  `, session: "c3" }));
+  insertLegacy("fb_blank_nolink", 4, "st_1", WS_1, "   ", JSON.stringify({ workspace: "   ", session: "c4" }));
+  insertLegacy("fb_acct_stale", 5, null, null, WS_1, JSON.stringify({ workspace: WS_1, session: "c5" }));
+
+  // Reopen with the old 'feedback-chat-workspace' marker still set.
+  initSchema(f.db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+  assert.ok(f.db.one("SELECT 1 AS x FROM migrations WHERE name = 'feedback-chat-workspace'"));
+  assert.ok(f.db.one("SELECT 1 AS x FROM migrations WHERE name = 'feedback-chat-workspace-normalized'"));
+
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = 'fb_empty'")?.chat_workspace, WS_1);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = 'fb_spaces'")?.chat_workspace, WS_1);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = 'fb_padded'")?.chat_workspace, WS_1);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = 'fb_blank_nolink'")?.chat_workspace, null);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = 'fb_acct_stale'")?.chat_workspace, null);
+
+  const r1 = f.feedback.replyToFeedback("fb_empty", "team@example.test", "Reply 1");
+  const r2 = f.feedback.replyToFeedback("fb_spaces", "team@example.test", "Reply 2");
+  const r3 = f.feedback.replyToFeedback("fb_padded", "team@example.test", "Reply 3");
+  assert.ok("delivery" in r1 && r1.delivery === "pending");
+  assert.ok("delivery" in r2 && r2.delivery === "pending");
+  assert.ok("delivery" in r3 && r3.delivery === "pending");
+
+  const shown = f.feedback.feedbackOf("u1", WS_1).feedback;
+  assert.deepEqual(shown.map((item) => item.id), ["fb_padded", "fb_spaces", "fb_empty"]);
+  const latest = f.feedback.feedbackLatestFor([WS_1])[WS_1];
+  const maxReply = [r1.id, r2.id, r3.id].sort().at(-1)!;
+  assert.equal(latest, `3:3:3:${maxReply}`);
+});
+
+test("addFeedback, backfill, and moveExport/moveImport keep chat_workspace consistent and toldFixed ignores wontfix", async (t) => {
   setClockSec(t, 1000);
   const f = makeFixture();
   t.after(() => f.sqlite.close());
@@ -266,6 +327,10 @@ test("addFeedback keeps chat_workspace NULL for account reports and toldFixed ig
   assert.ok(acct);
   assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = ?", acct.id)?.chat_workspace, null);
 
+  // Direct backfill and full export/import round-trip must preserve NULL for stationless account reports.
+  backfillFeedbackChatWorkspace(f.db);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = ?", acct.id)?.chat_workspace, null);
+
   const st = f.feedback.addFeedback({
     key: "k_wontfix",
     channel: "stable",
@@ -277,10 +342,17 @@ test("addFeedback keeps chat_workspace NULL for account reports and toldFixed ig
     body: "details",
     area: "station",
     reporter: "ada",
-    context: JSON.stringify({ workspace: WS_1, session: "chat_2" }),
+    context: JSON.stringify({ workspace: "", link: `https://app.still.fail/o/${WS_1}/st_1/chat_2`, session: "chat_2" }),
     logs: null,
   });
   assert.ok(st);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = ?", st.id)?.chat_workspace, WS_1);
+
+  const exported = f.admin.moveExport();
+  await f.admin.moveImport(exported);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = ?", acct.id)?.chat_workspace, null);
+  assert.equal(f.db.one("SELECT chat_workspace FROM feedback WHERE id = ?", st.id)?.chat_workspace, WS_1);
+
   f.feedback.setFeedbackStatus(st.id, "wontfix");
   f.feedback.markFixed([{ number: st.number, version: 900, parts: ["station"] }]);
   assert.equal(f.feedback.fixedUntold("st_1").length, 0);
