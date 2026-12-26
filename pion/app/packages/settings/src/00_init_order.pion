@@ -1889,3 +1889,10 @@ pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmAr
 
 /// Every account's workspaces (`workspaces`), read so too.
 pub let workspaces_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedWorkspacesView]] = signals::ref_new(fn(_) { Option::None })
+
+/// Stations that could be added to a workspace (`joinable`), read so too (sensitive).
+pub let joinable_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedJoinableView]] = signals::ref_new(fn(_) { Option::None })
+
+fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {
+  (joinable_view_read.v)((core.topic)("joinable", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value)
+}

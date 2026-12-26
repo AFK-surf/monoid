@@ -181,7 +181,7 @@ test "runtime store: joinable follows the owner it reads across discovery, reass
   pion_rt_test_emitted_clear()
   refresh_test_cloud_me(h, sess, me)
   send(h, sess, "{\"id\":231,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1 && emitted("rig-a") >= 1, "the first verified owner appears once")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 1 && emitted("rig-a") >= 1, "the first verified owner appears once")
 
   pion_rt_test_emitted_clear()
   let b_slot = match sess.pool.slot("u-b") {
@@ -191,7 +191,7 @@ test "runtime store: joinable follows the owner it reads across discovery, reass
   runtime_integration_must(store::put_account_doc(b_slot.db, "me", me_json("u-b", [IT_WS1])) is sql::SqlResult::Ok(_), "write u-b me with IT_WS1")
   refresh_test_cloud_me(h, sess, me)
   send(h, sess, "{\"id\":232,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 0, "ownership of the current workspace does not change available rigs")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 0, "ownership of the current workspace does not change available rigs")
 
   pion_rt_test_emitted_clear()
   runtime_integration_must(store::put_account_doc(b_slot.db, "me", me_json("u-b", [IT_WS1, IT_WS2])) is sql::SqlResult::Ok(_), "write u-b me with IT_WS1 and IT_WS2")
@@ -200,13 +200,13 @@ test "runtime store: joinable follows the owner it reads across discovery, reass
   ]))
   sess.core.keep_workspace_owners([(IT_WS1, "u-b"), (IT_WS2, "u-b")])
   send(h, sess, "{\"id\":233,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1 && emitted("rig-b") >= 1, "joinable refreshes when chooser state and the owner both change in one drain")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 1 && emitted("rig-b") >= 1, "joinable refreshes when chooser state and the owner both change in one drain")
 
   pion_rt_test_emitted_clear()
   runtime_integration_must(store::put_account_doc(b_slot.db, "me", me_json("u-b", [IT_WS1])) is sql::SqlResult::Ok(_), "write u-b me removing IT_WS2")
   refresh_test_cloud_me(h, sess, me_json("u-a", [IT_WS1]))
   send(h, sess, "{\"id\":234,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1, "removing the owned workspace clears its rig once")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 1, "removing the owned workspace clears its rig once")
 }
 
 test "runtime store: profilesOverview keeps its memo a minute, skips idle projections and replaces it on reopen" {

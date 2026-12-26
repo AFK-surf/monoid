@@ -313,3 +313,33 @@ test "previewLoad as sent are TypedPreviewLoadView: empty, in-flight, ended ok, 
   sent(core_bus::TypedPreviewLoadView::{ percent: 100, total: 1, finished: 1, failed: 0, resources: core_bus::Rows::of([ok]) }, "ended ok", false)
   sent(core_bus::TypedPreviewLoadView::{ percent: 100, total: 3, finished: 3, failed: 1, resources: core_bus::Rows::of([ok, inflight, failed]) }, "ended error", true)
 }
+
+test "a workspace's joinable stations and pairing as sent are JoinableView: empty, loading, full, rig, locked, pairing" {
+  let sent = fn(v : core_bus::TypedJoinableView, what : String, full : Bool) {
+    ans_is("JoinableView", "joinable", core_bus::TypedView::Joinable(v), what, full=full)
+  }
+  sent(core_bus::TypedJoinableView::{ offered: false, loading: false, items: core_bus::Rows::of([]), pairing: None }, "empty", false)
+  sent(core_bus::TypedJoinableView::{ offered: false, loading: true, items: core_bus::Rows::of([]), pairing: None }, "loading", false)
+  let lock = core_bus::TypedJoinableLockSource::{ id: "ws3", name: "Lab", owner: true }
+  let item = core_bus::TypedJoinableStation::{
+    station: "ws2/st9", id: "st9", name: "mini", emoji: Some("🌿"), icon: Some("glyph:mini"),
+    workspace: "ws2", workspace_name: "Home", workspace_emoji: Some("🏠"), workspace_icon: Some("glyph:ws"),
+    online: true, line: "Home · Online", needs_lock: true, locked_workspaces: Some(core_bus::Rows::of([lock])),
+    rig: false, can_full: true,
+  }
+  let rig = core_bus::TypedJoinableStation::{
+    station: "ws2/r1", id: "r1", name: "box", emoji: None, icon: None,
+    workspace: "ws2", workspace_name: "Home", workspace_emoji: None, workspace_icon: None,
+    online: false, line: "Home · Tasks · Offline", needs_lock: false, locked_workspaces: None,
+    rig: true, can_full: false,
+  }
+  let pairing = core_bus::TypedStationPairing::{
+    stage: "asking", tasks: false, code: Some("K7M-4X2"),
+    install: Some("curl i"), install_windows: Some("irm i"), install_docker: Some("docker i"),
+    host: Some("studio"), os: Some("macOS"), about: Some("M4"), user: Some("lin"),
+    name: Some("studio"), station: Some("st3"), wrong: Some(true), error: Some("e"),
+    install_step: Some("failed"), install_why: Some("network"), unsigned: Some(true),
+  }
+  sent(core_bus::TypedJoinableView::{ offered: true, loading: false, items: core_bus::Rows::of([item]), pairing: Some(pairing) }, "full", true)
+  sent(core_bus::TypedJoinableView::{ offered: true, loading: false, items: core_bus::Rows::of([rig]), pairing: None }, "rig", false)
+}
