@@ -590,7 +590,7 @@ test("removing a pending email drops its old detail but keeps a later addition",
   }
   stopOther();
 
-  // Two user updates arrive before the removal reply. The second shows the email added back.
+  // Another operator removes the email and adds it back. Our removal may run last.
   answer = () => item(false);
   await store.read("op", key);
   assert.equal(detail(), false);
@@ -607,6 +607,17 @@ test("removing a pending email drops its old detail but keeps a later addition",
   confirm(json({ ok: true }));
   await delayed;
   stop();
+
+  // A failed refresh cannot leave the earlier permissions active on reopen.
+  answer = held.answer;
+  const close = store.show("op", key);
+  const fresh = await held.take(to("/v1/admin/" + key));
+  const reopened = detail();
+  // Only a read started after confirmation can show a genuine addition.
+  fresh(item(true));
+  await store.settledForTests();
+  close();
+  assert.equal(reopened, undefined);
   assert.equal(detail(), true);
 });
 

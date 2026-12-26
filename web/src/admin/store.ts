@@ -77,7 +77,6 @@ type Entry = {
   value: unknown;
   /** A removal invalidates a read even if the read started while the write was in flight. */
   ignoredRead?: number;
-  missingRead?: number;
   error: ApiError | null;
   reading: Promise<void> | null;
   again: boolean;
@@ -306,7 +305,6 @@ export function read(sub: string, list: string): Promise<void> {
       // One gone (a user, a workspace): said so, what was read of it before no longer shown.
       if (itemOf(list) !== null && (err.code === "user_not_found" || err.code === "workspace_not_found")) {
         e.value = undefined;
-        e.missingRead = e.begun;
         e.error = err;
         return;
       }
@@ -380,16 +378,15 @@ export function toldMany(sub: string, lists: string[]): Promise<void> {
   return Promise.all(reads).then(() => undefined);
 }
 
-/** A read started before confirmation can still return the old permissions. Only a read that
- * saw the email gone lets us keep a later addition that arrived ahead of the confirmation. */
+/** Another operator can remove the same email and add it back before our removal runs.
+ * Only a read started after confirmation can show which permissions remain. */
 export function onPendingRemoval(sub: string, email: string): (() => void) | undefined {
   const instance = instanceOf(sub);
   if (instance === null) return;
   const key = keyOf(instance, itemKey("users", `email:${email.trim().toLowerCase()}`));
-  const before = begun;
   return () => {
     const e = entries.get(key);
-    if (!e || (e.missingRead ?? 0) > before) return;
+    if (!e) return;
     e.value = undefined;
     e.ignoredRead = e.begun;
     changed();
