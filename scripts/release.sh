@@ -328,7 +328,7 @@ for platform in $platforms; do
       variant=${variant:-stable}
       # (monoid's: build.monoid.desktop, .beta, its own name and links; no Electron app of its own to move over)
       [ "$product" = stillfail ] || variant=$product${beta:+-beta}
-      app_cache=${STILLFAIL_MAC_CACHE:-${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-mac-$variant}}
+      app_cache=${STILLFAIL_MAC_CACHE:-${STILLFAIL_CACHE:-$HOME/stillfail-ci/app-mac-$variant}}
       # Verify the signed DMG below, once, after notarization.
       skip_pre_verify=0
       dmg_staple_state=
@@ -519,7 +519,7 @@ for platform in $platforms; do
       variant=${variant:-stable}
       # (monoid's: build.monoid.android, .beta, the same key)
       [ "$product" = stillfail ] || variant=$product${beta:+-beta}
-      app_cache=${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-beta}
+      app_cache=${STILLFAIL_CACHE:-$HOME/stillfail-ci/app-beta}
       # Serialize builds sharing work/out. A host without either lock needs a private workspace.
       mkdir -p "$app_cache"
       android_build() {

@@ -49,7 +49,7 @@
 set -eo pipefail
 A=$(cd "$(dirname "$0")/.." && pwd)
 REPO=$(cd "$A/../.." && pwd)
-C=${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui}
+C=${STILLFAIL_CACHE:-$HOME/stillfail-ci/app}
 WORK=$A
 RELEASE_DIR=${RELEASE_DIR:-$C/release}
 # Which core the apps run (STILLFAIL_CORE): pion alone, the Pion core's, nothing of Hermes in any app it makes or puts

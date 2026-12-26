@@ -6343,7 +6343,7 @@ jobs:
           UPDATER_KEY: ${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
         run: |
           set -eu
-          cache_dir="$HOME/stillfail-ci/mbui-mac-beta"
+          cache_dir="$HOME/stillfail-ci/app-mac-beta"
           mkdir -p "$cache_dir" pion/app/out/mac
           cached="$cache_dir/stillfail-updater-$UPDATER_KEY"
           if [ ! -x "$cached" ]; then

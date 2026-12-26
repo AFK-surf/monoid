@@ -27,8 +27,8 @@ import { yieldLoop } from "./walk.ts";
 
 const MiB = 1024 ** 2;
 // The app's build cache roots under `~/stillfail-ci` whose `mbc/` is reclaimed: the old name (`mbui`) and the new
-// (`app`). Nothing writes the new one until stations sweeping both are on every channel, as an older station sweeps
-// only the old one; the old one goes once nothing has written it for a week (`upkeep.pion` `MBC_APP_DIR_OLD`/`_NEW` alike).
+// (`app`), which CI and the app's scripts write now. The old one is still swept for the stations and checkouts that
+// write it, and goes once nothing has written it for a week (`upkeep.pion` `MBC_APP_DIR_OLD`/`_NEW` alike).
 export const MBC_APP_DIRS = ["mbui", "app"] as const;
 const HOUR = 3_600_000;
 
