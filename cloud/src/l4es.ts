@@ -609,8 +609,9 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
       if (got?.status !== 200 || got.data.name !== sandboxName(found.managed) || !positiveId(got.data.id)) return upstreamError();
       const metadata = got.data.metadata;
       if (!metadata || typeof metadata !== "object" || !("monoid_workspace" in metadata) || metadata.monoid_workspace !== workspace) return upstreamError();
-      sandbox_id = got.data.id;
-      if (!await dir.recoverSandbox(workspace, found.managed, station, sandbox_id)) return upstreamError();
+      const saved = await dir.recoverSandbox(workspace, found.managed, station, got.data.id);
+      if (saved === null) return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
+      sandbox_id = saved;
     }
     const { status, data } = await l4esCall(found, "POST", "/v1/wake", { sandbox_id, wait_ms: 5000 });
     const state = data.status;
