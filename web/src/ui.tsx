@@ -21,13 +21,19 @@ function useAbsoluteTime(): [boolean, () => void] {
   return [absolute, () => setPrefs({ absoluteTime: !absolute })];
 }
 
+function isoOf(at: number): string | undefined {
+  if (!Number.isFinite(at)) return undefined;
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
 /** A time as the core says it (fresh each minute): relative by default; clicking flips every time on the page to absolute and back. `fixed`: always relative, not a switch (the sidebar's), the date on hover. */
 export function Time({ stamp, className, fixed = false }: { stamp: Stamp | undefined; className?: string; fixed?: boolean }) {
   const [switched, flip] = useAbsoluteTime();
   if (!stamp) return null;
   const absolute = switched && !fixed;
   return (
-    <Tip label={absolute ? stamp.ago : stamp.full}><time className={`${fixed ? "" : css.timeToggle}${className ? ` ${className}` : ""}`.trim()} dateTime={new Date(stamp.at).toISOString()}
+    <Tip label={absolute ? stamp.ago : stamp.full}><time className={`${fixed ? "" : css.timeToggle}${className ? ` ${className}` : ""}`.trim()} dateTime={isoOf(stamp.at)}
       data-full={stamp.full} onClick={fixed ? undefined : (e) => { e.preventDefault(); e.stopPropagation(); flip(); }}>
       {absolute ? stamp.full : stamp.ago}
     </time></Tip>
