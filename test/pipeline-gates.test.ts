@@ -3829,6 +3829,32 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
 });
 
 test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avoids zstd/cache save, and wires both host jobs", () => {
+  assert.ok(
+    Buffer.byteLength(pionUi, "utf8") < 512000,
+    `pion-ui.yml is ${Buffer.byteLength(pionUi, "utf8")} bytes (GitHub Actions hard limit: 512000 bytes)`,
+  );
+  const prewarmScript = readFileSync(
+    new URL("../pion/app/scripts/ci_win_cold_cas_prewarm.sh", import.meta.url),
+    "utf8",
+  );
+  assert.match(prewarmScript, /DEADLINE=150\b/);
+  assert.match(prewarmScript, /PION_TARGET="amd64_win"/);
+  assert.match(prewarmScript, /PION_TARGET="arm64_win"/);
+  const stageFlag = '--target "$PION_TARGET" --emit-staticlib "$RUNNER_TEMP/prewarm-stillfail-${ARCH}.a" pion/app/packages/stillfail';
+  const fullCmd = 'build-stillfail.sh windows "$RUNNER_TEMP/libstillfail_win_${ARCH}.a"';
+  const stageIdx = prewarmScript.indexOf(stageFlag);
+  const fullIdx = prewarmScript.indexOf(fullCmd);
+  assert.ok(stageIdx >= 0, `ci_win_cold_cas_prewarm.sh: missing stillfail checkpoint (${stageFlag})`);
+  assert.ok(fullIdx >= 0, `ci_win_cold_cas_prewarm.sh: missing full prewarm (${fullCmd})`);
+  assert.ok(stageIdx < fullIdx, "ci_win_cold_cas_prewarm.sh: stillfail checkpoint must run before build-stillfail.sh windows");
+  assert.match(prewarmScript, /if \[ "\$stage_rc" -ne 0 \] && \[ "\$stage_rc" -ne 124 \]; then[\s\S]*?exit 1/);
+  assert.match(prewarmScript, /if \[ "\$rc" -ne 0 \] && \[ "\$rc" -ne 124 \]; then[\s\S]*?exit 1/);
+  assert.match(prewarmScript, /taskkill \/\/F/);
+  assert.match(prewarmScript, /-newer "\$RUNNER_TEMP\/cas-build-start"/);
+  assert.match(prewarmScript, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"/);
+  assert.match(prewarmScript, /if \[ "\$committed" -gt 0 \]; then\s+used_since=\(--used-since "\$JOB_START_EPOCH"\)/);
+  assert.doesNotMatch(prewarmScript, /check-native-host\.sh|fetch-webview2|win_native_tests|zstd/);
+
   const planJob = jobBlock(pionUi, "plan");
   assert.match(planJob, /cold_win_x64_pin:\s*\$\{\{\s*steps\.cold-win-pin\.outputs\.cold_win_x64_pin\s*\}\}/);
   assert.match(planJob, /cold_win_arm64_pin:\s*\$\{\{\s*steps\.cold-win-pin\.outputs\.cold_win_arm64_pin\s*\}\}/);
@@ -3849,13 +3875,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
       new RegExp(`github\\.event_name == 'merge_group' && needs\\.plan\\.result == 'success' && needs\\.plan\\.outputs\\.host_win == 'true' && needs\\.plan\\.outputs\\.cold_win_${arch}_pin == 'true'`),
       coldJob,
     );
-    assert.match(cold, /DEADLINE=150\b/, coldJob);
-    assert.match(cold, new RegExp(`build-stillfail\\.sh windows "\\$RUNNER_TEMP/libstillfail_win_${arch}\\.a"`), coldJob);
-    assert.match(cold, /if \[ "\$rc" -ne 0 \] && \[ "\$rc" -ne 124 \]; then[\s\S]*?exit 1/, coldJob);
-    assert.match(cold, /taskkill \/\/F/, coldJob);
-    assert.match(cold, /-newer "\$RUNNER_TEMP\/cas-build-start"/, coldJob);
-    assert.match(cold, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"/, coldJob);
-    assert.match(cold, /if \[ "\$rc" -eq 0 \]; then\s+used_since=\(--used-since "\$JOB_START_EPOCH"\)/, coldJob);
+    assert.match(cold, new RegExp(`run:\\s*bash pion/app/scripts/ci_win_cold_cas_prewarm\\.sh ${arch}\\b`), coldJob);
     assert.doesNotMatch(cold, /check-native-host\.sh|fetch-webview2|win_native_tests|zstd/, coldJob);
     assert.doesNotMatch(cold, /uses:\s*actions\/cache\/save@/, coldJob);
     assert.match(cold, /uses:\s*actions\/upload-artifact@v7/, coldJob);

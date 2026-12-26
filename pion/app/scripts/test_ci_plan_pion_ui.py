@@ -6341,15 +6341,37 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertEqual(bad_calls, [])
         self.assertEqual(len(bad_warnings), 1)
 
-        # Workflow structure parity and sparse-checkout identity.
+        # Workflow structure parity, prewarm script contract, and sparse-checkout identity.
+        self.assertLess(len(self.workflow.encode("utf-8")), 512000)
+        prewarm_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci_win_cold_cas_prewarm.sh")
+        with open(prewarm_path, encoding="utf-8") as fh:
+            prewarm_script = fh.read()
+        self.assertIn("DEADLINE=150", prewarm_script)
+        self.assertIn('PION_TARGET="amd64_win"', prewarm_script)
+        self.assertIn('PION_TARGET="arm64_win"', prewarm_script)
+        stage_cmd = (
+            '--target "$PION_TARGET" --emit-staticlib '
+            '"$RUNNER_TEMP/prewarm-stillfail-${ARCH}.a" pion/app/packages/stillfail'
+        )
+        full_cmd = 'build-stillfail.sh windows "$RUNNER_TEMP/libstillfail_win_${ARCH}.a"'
+        self.assertIn(stage_cmd, prewarm_script)
+        self.assertIn(full_cmd, prewarm_script)
+        self.assertLess(prewarm_script.index(stage_cmd), prewarm_script.index(full_cmd))
+        self.assertIn('if [ "$stage_rc" -ne 0 ] && [ "$stage_rc" -ne 124 ]; then', prewarm_script)
+        self.assertIn('if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then', prewarm_script)
+        self.assertIn('if [ "$committed" -gt 0 ]; then', prewarm_script)
+        self.assertNotIn('if [ "$rc" -eq 0 ]; then\n  used_since=', prewarm_script)
+        self.assertNotIn("check-native-host.sh", prewarm_script)
+        self.assertNotIn("fetch-webview2", prewarm_script)
+        self.assertNotIn("win_native_tests", prewarm_script)
+        self.assertNotIn("zstd", prewarm_script)
         for job, cold_job, arch, cap in (
             ("pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400"),
             ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400"),
         ):
             cold = blocks[cold_job]
             self.assertIn(f'PION_CACHE_MAX_MB: "{cap}"', cold)
-            self.assertIn("DEADLINE=150", cold)
-            self.assertIn(f'build-stillfail.sh windows "$RUNNER_TEMP/libstillfail_win_{arch}.a"', cold)
+            self.assertIn(f"run: bash pion/app/scripts/ci_win_cold_cas_prewarm.sh {arch}", cold)
             self.assertNotIn("check-native-host.sh", cold)
             self.assertNotIn("fetch-webview2", cold)
             self.assertNotIn("win_native_tests", cold)
