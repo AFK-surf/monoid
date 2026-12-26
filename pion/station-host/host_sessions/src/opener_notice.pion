@@ -308,7 +308,7 @@ fn opener_not_told_payload(words : host_upkeep::Words, error : String) -> (Strin
 fn opener_not_told_at(db : sql_db::Db, words : host_upkeep::Words, child : String, turn : String, error : String, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let (text, notice) = opener_not_told_payload(words, error)
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(child)])? {
-    Some(_) => turn_notice_at(db,child,turn,text,at,bind_retry=false,notice=Some(notice))
+    Some(_) => { let _ = turn_notice_at(db,child,turn,text,at,bind_retry=false,notice=Some(notice))?; Ok(()) }
     None => session_notice_at(db,child,text,at,notice)
   }
 }
