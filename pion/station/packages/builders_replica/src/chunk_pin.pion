@@ -3,8 +3,8 @@
 /// Hard safety ceiling for `chunks/` when pinned chunks prevent trimming to `chunk_cache_bytes`.
 pub let CHUNK_CACHE_HARD_MAX_BYTES : Double = 268435456.0
 
-/// Maximum entries retained in the non-PII `chunk_miss_reasons` lookup table.
-let CHUNK_MISS_KEPT_MOST : Int = 256
+/// Maximum per-request miss diagnostics included in `sources` `diag.misses`.
+let SOURCES_MISSES_MOST : Int = 256
 
 fn chunk_cache_hard_limit(soft : Double, explicit_hard : Double) -> Double {
   if explicit_hard > 0.0 {
@@ -95,6 +95,10 @@ fn Exporter::release_pin_scope(self : Exporter, pin_scope : String) -> Bool {
         let cur = self.pinned_counts.get(h).unwrap_or(0)
         if cur <= 1 {
           let _ = self.pinned_counts.remove(h)
+          match self.chunk_cache {
+            Some(cache) => cache.note_unpinned(h)
+            None => ()
+          }
         } else {
           self.pinned_counts.set(h, cur - 1)
         }
@@ -114,34 +118,10 @@ pub fn Exporter::chunk_cache_hard_evicts(self : Exporter) -> Int {
   self.chunk_cache_hard_evicts
 }
 
-pub fn Exporter::chunk_miss_of(self : Exporter, h : String) -> Option[(String, String)] {
-  self.chunk_miss_reasons.get(h)
-}
-
-fn Exporter::record_chunk_miss(self : Exporter, h : String, reason : String, ext : String) -> Unit {
-  if !self.chunk_miss_reasons.contains(h) {
-    self.chunk_miss_order.push(h)
-    while self.chunk_miss_order.length() > CHUNK_MISS_KEPT_MOST {
-      let oldest = self.chunk_miss_order[0]
-      let rest : Array[String] = []
-      for i in 1..<self.chunk_miss_order.length() {
-        rest.push(self.chunk_miss_order[i])
-      }
-      self.chunk_miss_order.clear()
-      for i in 0..<rest.length() {
-        self.chunk_miss_order.push(rest[i])
-      }
-      let _ = self.chunk_miss_reasons.remove(oldest)
-    }
-  }
-  self.chunk_miss_reasons.set(h, (reason, ext))
-  if self.sources_misses.length() < 32 {
+fn Exporter::record_sources_miss(self : Exporter, h : String, reason : String, ext : String) -> Unit {
+  if self.sources_misses.length() < SOURCES_MISSES_MOST {
     self.sources_misses.push((h, reason, ext))
   }
-}
-
-fn Exporter::clear_chunk_miss(self : Exporter, h : String) -> Unit {
-  let _ = self.chunk_miss_reasons.remove(h)
 }
 
 pub fn Exporter::sources_misses_json(self : Exporter) -> Option[String] {
@@ -151,8 +131,7 @@ pub fn Exporter::sources_misses_json(self : Exporter) -> Option[String] {
   let entries : Array[(String, js_json::JValue)] = []
   for i in 0..<self.sources_misses.length() {
     let (h, reason, ext) = self.sources_misses[i]
-    let prefix = if h.length() > 8 { str_slice(h, 0, 8) } else { h }
-    entries.push((prefix, jval_str(reason + ":" + ext)))
+    entries.push((h, jval_obj([("reason", jval_str(reason)), ("ext", jval_str(ext))])))
   }
   Some(js_json::stringify(jval_obj(entries)))
 }

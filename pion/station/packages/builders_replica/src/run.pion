@@ -342,17 +342,6 @@ pub fn dispatch_export_ask(exporter : Exporter, ask : js_json::JValue) -> Result
     }
     let (released, count) = exporter.unpin_chunks(pin_scope)
     Ok(jval_obj([("unpinned", js_json::JValue::Bool(released)), ("pinned", jval_num(count.to_double()))]))
-  } else if kind == "chunkMiss" {
-    let hashes = strings_of(jval_get(ask, "hashes"))
-    let entries : Array[(String, js_json::JValue)] = []
-    for i in 0..<hashes.length() {
-      let h = hashes[i]
-      match exporter.chunk_miss_of(h) {
-        Some((reason, ext)) => entries.push((h, jval_obj([("reason", jval_str(reason)), ("ext", jval_str(ext))])))
-        None => ()
-      }
-    }
-    Ok(jval_obj(entries))
   } else {
     Err("no such ask: " + kind)
   }

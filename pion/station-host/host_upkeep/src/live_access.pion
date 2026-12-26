@@ -429,18 +429,20 @@ fn live_sync(
   let backup = fn() -> station_replica::NormalizedBackupConfig {
     s3_step("config",fn() { backup_config(w, real) })
   }
+  let last_misses : Map[String, (String, String)] = Map::new()
   let on_chunk_miss = fn(branch : String, hash : String, local_reason : String, local_ext : String) -> Unit {
-    let (remade_reason, remade_ext) = if local_reason == "" || local_ext == "other" || local_ext == "none" {
-      s3_query_chunk_miss(exports, level.stop, hash)
-    } else {
-      ("", "")
-    }
+    let (remade_reason, remade_ext) = last_misses.get(hash).unwrap_or(("", ""))
     let reason = if local_reason != "" { local_reason } else if remade_reason != "" { remade_reason } else { "unknown" }
     let ext = if local_ext != "" && local_ext != "other" && local_ext != "none" { local_ext } else if remade_ext != "" { remade_ext } else if local_ext != "" { local_ext } else { "none" }
     emit(s3_chunk_miss_line(level.client.target.id, branch, hash, reason, ext))
   }
   let result = live_sync_with(db,real,level,head,stamp,backup,fn(hashes) {
-    s3_step("export",fn() { export_sources(exports,fn() -> Bool { host_runtime::cancelled(level.stop) },hashes) })
+    s3_step("export",fn() {
+      let (paths, misses) = export_sources_with_misses(exports,fn() -> Bool { host_runtime::cancelled(level.stop) },hashes)?
+      for h in hashes { let _ = last_misses.remove(h) }
+      for h in misses.keys() { last_misses.set(h, misses[h]) }
+      Ok(paths)
+    })
   },published,refresh,prior,remember,log_warn=emit,settled=fn(f) {
     match store.held(f) { Some(r) => r; None => Err(S3_STOPPED) }
   },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss)

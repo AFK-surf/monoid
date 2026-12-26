@@ -559,13 +559,15 @@ fn rcc_ask_unpin(exp : builders_replica::Exporter, pin_scope : String) -> (Bool,
 }
 
 fn rcc_ask_miss(exp : builders_replica::Exporter, hash : String) -> (String, String) {
-  let ask = rw3_jobj([("type", brd_jstr_val("chunkMiss")), ("hashes", js_json::JValue::Arr([brd_jstr_val(hash)]))])
-  match builders_replica::dispatch_export_ask(exp, ask) {
-    Ok(v) => match rw3_jget(v, hash) {
-      Some(item) => (rw3_jstr(item, "reason"), rw3_jstr(item, "ext"))
-      None => ("", "")
+  match exp.sources_misses_json() {
+    Some(raw) => match js_json::parse(raw) {
+      Ok(v) => match rw3_jget(v, hash) {
+        Some(item) => (rw3_jstr(item, "reason"), rw3_jstr(item, "ext"))
+        None => ("", "")
+      }
+      Err(_) => ("", "")
     }
-    Err(e) => panic("chunkMiss failed: " + e)
+    None => ("", "")
   }
 }
 
@@ -670,7 +672,7 @@ test "chunk cache: chunk_remade reports non-PII reason codes and extension class
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let told = rcc_told()
-  let (sub, db_path, _dir, files) = rcc_make(root, "reason")
+  let (sub, db_path, dir, files) = rcc_make(root, "reason")
   let rep = sub + "/rep"
   let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
   let _ = rw7_drain_bounded(exp, told)
@@ -709,6 +711,24 @@ test "chunk cache: chunk_remade reports non-PII reason codes and extension class
   debug_assert(rcc_source(rw7_ask_sources(exp2, [fake]), fake).is_none(), "drifted gives none")
   let (r3, e3) = rcc_ask_miss(exp2, fake)
   debug_assert(r3 == "zstd_drifted" && e3 == ".md", "got " + r3 + "/" + e3)
+  // zstd_drifted is terminal and must not be overwritten by a prior hash_changed origin.
+  let bad_first = dir + "/bad_first.md"
+  let ok_second = dir + "/ok_second.md"
+  debug_assert(station_sys::write_file_mode(bad_first, rcc_noise(99, 3000).to_bytes()), "write bad_first")
+  debug_assert(station_sys::write_file_mode(ok_second, rcc_noise(3, 3000).to_bytes()), "write ok_second")
+  let fake2 = rw3_str_repeat("e", 64)
+  let c2_pair = rw7_chunks_of_row(rep, files[2])
+  let cj2 = "[\"" + c2_pair[0] + "\",\"" + fake2 + "\",\"" + c2_pair[2] + "\"]"
+  let st2 = rcc_attach(rep + "/export.db")
+  debug_assert(st2.run("INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?1, ?2, 100)", [base_codec::json_str(plain), base_codec::json_str(fake2)]).is_ok(), "fake2 chunk")
+  debug_assert(st2.run("INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES ('00-bad', ?1, NULL, 3000, 1, 420, ?2)", [base_codec::json_str(bad_first), base_codec::json_str(cj2)]).is_ok(), "bad row")
+  debug_assert(st2.run("INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES ('zz-ok', ?1, NULL, 3000, 1, 420, ?2)", [base_codec::json_str(ok_second), base_codec::json_str(cj2)]).is_ok(), "ok row")
+  st2.close()
+  let exp3 = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000002000.0 })
+  debug_assert(rcc_source(rw7_ask_sources(exp3, [fake2]), fake2).is_none(), "drifted after hash_changed gives none")
+  let (r4, e4) = rcc_ask_miss(exp3, fake2)
+  debug_assert(r4 == "zstd_drifted" && e4 == ".md", "zstd_drifted after hash_changed got " + r4 + "/" + e4)
+  exp3.close()
   // Extension classifier never echoes paths.
   debug_assert(builders_replica::chunk_ext_class("/tmp/secret/a.db") == ".db", ".db")
   debug_assert(builders_replica::chunk_ext_class("/tmp/secret/a.db-wal") == ".db-wal", ".db-wal")

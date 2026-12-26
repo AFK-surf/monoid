@@ -1,9 +1,12 @@
 // Deterministic tests for Wave 9A:
 // 1. `S3Backup::sync` pins all transcript chunks (inline `transcript_files` and `transcript_manifest` expanded)
-//    before `live_sync` and guarantees unpin on normal completion, error, and cancellation (`stop` cancelled while `closed == 0`).
-// 2. `Missing local transcript chunk` emits exact non-PII branch diagnostics (`source_none`, `reload_none`,
+//    before `live_sync` and guarantees unpin on normal completion, error, cancellation, `stepped`, and `refresh`.
+// 2. Full queue (capacity 1) + cancel `stop` before `pin` reply returns immediately (not 30s), preserves `unpin` in
+//    `pending_unpins`, and delivers it in FIFO order once the consumer drains the queue.
+// 3. `Missing local transcript chunk` emits exact non-PII branch diagnostics (`source_none`, `reload_none`,
 //    `reload_err`, `size_mismatch`), 8-char hash prefix, `chunk_remade` reason code, and extension class.
-// 3. `S3Backup::sync` emits observable non-PII `stepped` and `refresh` logs.
+// 4. Custom `target.id` never appears verbatim in `missing transcript chunk`, `stepped`, or `refresh` logs.
+// 5. `refresh` logs throttle repeats per `(target_tag, reason)` for 60s and emit `suppressed=N` afterwards.
 import "base_codec"
 import "crypto"
 import "host_runtime"
@@ -52,20 +55,31 @@ fn w9a_spawn_pin_mock(
             })
             events.with_lock(fn(ev) { ev.push("unpin:" + released.to_string()) })
             let _ = ask.reply.send(Ok("{\"unpinned\":" + released.to_string() + "}"))
-          } else if kind == "chunkMiss" {
-            let out : Array[(String, base_codec::Json)] = []
-            for h in json_strings(jget(req, "hashes")) {
-              let entry = jget(misses, h)
-              if !(entry is Null) { out.push((h, entry)) }
-            }
-            let _ = ask.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out))))
           } else if kind == "sources" {
             let out : Array[(String, base_codec::Json)] = []
+            let miss_out : Array[(String, base_codec::Json)] = []
             for h in json_strings(jget(req, "hashes")) {
               let p = jstr(srcs, h)
-              if p != "" { out.push((h, base_codec::json_str(p))) }
+              if p != "" {
+                out.push((h, base_codec::json_str(p)))
+              } else {
+                let entry = jget(misses, h)
+                if !(entry is Null) { miss_out.push((h, entry)) }
+              }
             }
-            let _ = ask.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out))))
+            if jtrue(req, "withMisses") {
+              let diag = base_codec::json_obj([
+                ("steps", base_codec::json_int(0)),
+                ("misses", base_codec::json_obj(miss_out)),
+              ])
+              let env = base_codec::json_obj([
+                ("answer", base_codec::json_obj(out)),
+                ("diag", diag),
+              ])
+              let _ = ask.reply.send(Ok(base_codec::json_stringify(env)))
+            } else {
+              let _ = ask.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out))))
+            }
           } else {
             let _ = ask.reply.send(Ok("{}"))
           }
@@ -74,6 +88,10 @@ fn w9a_spawn_pin_mock(
       }
     }
   })
+}
+
+fn w9a_barrier(exports : host_runtime::BoundedChan[ExportAsk]) -> Unit {
+  let _ = ask_export(exports, fn() { false }, base_codec::json_obj([("type", base_codec::json_str("ping"))]), until_us=clock_monotonic_us() + 5000000L)
 }
 
 fn w9a_write_manifest(root : String, tf : Map[String, Int64]) -> String {
@@ -127,6 +145,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
     w9a_spawn_pin_mock(s, exports1, src_map, Map::new(), events1, active1)
     let h1 = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf_inline) }
     s3.sync(Some(w), rig.root, exports1, host_runtime::CancelToken::new(), h1, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    w9a_barrier(exports1)
     debug_assert(state.done == head_said(h1), "inline head synced")
     debug_assert(events1.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "inline pin/unpin balanced")
     debug_assert(active1.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after ok")
@@ -141,6 +160,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
     w9a_spawn_pin_mock(s, exports2, src_map, Map::new(), events2, active2)
     let h2 = station_replica::Head::{ ..test_head(2L, [b0], Map::new()), transcript_files: None, transcript_manifest: Some(root_hash) }
     s3.sync(Some(w), rig.root, exports2, host_runtime::CancelToken::new(), h2, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    w9a_barrier(exports2)
     debug_assert(state.done == head_said(h2), "manifest head synced")
     debug_assert(events2.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "manifest pin/unpin balanced")
     debug_assert(active2.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after manifest ok")
@@ -158,6 +178,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
     w9a_spawn_pin_mock(s, exports3, src_map, Map::new(), events3, active3)
     let h3 = station_replica::Head::{ ..test_head(3L, [b0], Map::new()), transcript_files: Some(tf_inline) }
     s3.sync(Some(w), rig.root, exports3, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(err_send), on_log=Some(fn(l) { logs.push(l) }))
+    w9a_barrier(exports3)
     debug_assert(events3.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "error path pin/unpin balanced")
     debug_assert(active3.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after error")
     exports3.close()
@@ -172,6 +193,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
     w9a_spawn_pin_mock(s, exports4, src_map, Map::new(), events4, active4, cancel_on_pin=Some(stop4))
     let h4 = station_replica::Head::{ ..test_head(4L, [b0], Map::new()), transcript_files: Some(tf_inline) }
     s3.sync(Some(w), rig.root, exports4, stop4, h4, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    w9a_barrier(exports4)
     debug_assert(events4.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "cancel path pin/unpin balanced")
     debug_assert(active4.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after cancel")
     exports4.close()
@@ -179,14 +201,80 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
   rig.close()
 }
 
-test "Missing local transcript chunk emits non-PII branch diagnostics and stepped/refresh logs" (w : World) {
+test "S3Backup::sync full queue cancel returns promptly and flushes pending unpin FIFO" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w9a-full-queue-cancel")
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w9a-fullq", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let b0 = rig.write_batch(1L, 1L, "fq-b0", 128)
+  let c_bytes = w8h_bytes("full-queue-chunk", 256)
+  let c_hash = crypto::sha256_hex(c_bytes)
+  let tf : Map[String, Int64] = Map::new()
+  tf.set(c_hash, c_bytes.length().to_int64())
+  let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
+
+  // Capacity-1 queue with no consumer yet: pin fills slot 1, concurrent cancel exits promptly, unpin defers into pending_unpins.
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let started_us = clock_monotonic_us()
+  scope(w, fn(s) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Deterministic barrier: cancel stop once the pin ask occupies the single slot (zero sleep).
+      while exports.slots.try_recv() is Ok(Some(_)) {
+        let _ = exports.slots.send(0)
+      }
+      host_runtime::cancel(stop)
+    })
+    s3.sync(Some(w), rig.root, exports, stop, h, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=rig.stamp(), send=Some(rig.bucket.send(rig.target.bucket)))
+  })
+  let elapsed_ms = (clock_monotonic_us() - started_us) / 1000L
+  debug_assert(elapsed_ms < 2000L, "cancel returned promptly instead of waiting 30s: " + elapsed_ms.to_string() + "ms")
+  let queued = s3.pending_unpins.with_lock(fn(q) { q.length() })
+  debug_assert(queued == 1, "unpin deferred into pending_unpins, got " + queued.to_string())
+  let deferred_scope = s3.pending_unpins.with_lock(fn(q) { q[0] })
+
+  // Drain the queued pin, then flush pending_unpins and verify FIFO pin -> unpin delivery with matching scope.
+  let first = match exports.recv() {
+    Some(a) => a
+    None => panic("expected queued pinChunks")
+  }
+  let req1 = match base_codec::json_parse(first.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  debug_assert(jstr(req1, "type") == "pinChunks" && jstr(req1, "scope") == deferred_scope, "first queued ask is pinChunks with matching scope")
+  s3_flush_pending_unpins(exports, s3.closed, s3.pending_unpins)
+  debug_assert(s3.pending_unpins.with_lock(fn(q) { q.length() == 0 }), "pending_unpins cleared once queue drained")
+  let second = match exports.recv() {
+    Some(a) => a
+    None => panic("expected flushed unpinChunks")
+  }
+  let req2 = match base_codec::json_parse(second.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  debug_assert(jstr(req2, "type") == "unpinChunks" && jstr(req2, "scope") == deferred_scope, "flushed ask is unpinChunks with matching scope")
+  exports.close()
+  rig.close()
+}
+
+test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/refresh logs, and pin release" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("w9a-diag-logs")
-  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  let raw_target_id = "lin_001"
+  let target = station_replica::NormalizedS3Target::{ ..rig.target, id: raw_target_id }
+  let target_tag = s3_target_tag(raw_target_id)
+  debug_assert(target_tag != raw_target_id && target_tag.length() == 8, "target tag is 8-hex digest")
+  let target_json = base_codec::json_obj([
+    ("id", base_codec::json_str(target.id)),
+    ("name", base_codec::json_str("Custom")),
+    ("endpoint", base_codec::json_str(target.endpoint)),
+    ("bucket", base_codec::json_str(target.bucket)),
+    ("accessKeyId", base_codec::json_str(target.access_key_id)),
+    ("secretAccessKey", base_codec::json_str(target.secret_access_key)),
+    ("encryptionKey", base_codec::json_str(target.encryption_key)),
+  ])
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([target_json]))]))])
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
-  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w9a-diag", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let state = s3_keeping_new(s3.retry_gate, "w1", target, "id-w9a-diag", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let slot = "w1\n" + raw_target_id
   let b0 = rig.write_batch(1L, 1L, "diag-b0", 128)
   let b1 = rig.write_batch(2L, 2L, "diag-b1", 128)
   let chunk_bytes = w8h_bytes("missing-diag-chunk", 512)
@@ -194,11 +282,15 @@ test "Missing local transcript chunk emits non-PII branch diagnostics and steppe
   let hash8 = chunk_hash.slice(0, 8)
   let tf : Map[String, Int64] = Map::new()
   tf.set(chunk_hash, chunk_bytes.length().to_int64())
-  let stamp = rig.stamp()
-  let raw_send = rig.bucket.send(rig.target.bucket)
+  let custom_client = station_replica::S3Client::new(target, fn() { 1700000000000L }, rig.bucket.send(target.bucket))
+  let access = live_ok(catalog_access(rig.db, target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(target)))
+  let _ = live_ok(Catalog::open(custom_client, "w1", ORIGIN, Some(access)))
+  let stamp = live_ok(live_stamp(rig.db, "w1", target, ORIGIN, w8h_backup_fn(target)))
+  let raw_send = rig.bucket.send(target.bucket)
   let logs : Array[String] = []
+  let mut fake_mono_ms = 1000L
 
-  // (a) source_none with chunkMiss returning hash_changed + .jsonl, plus refresh log.
+  // (a) source_none with `sources` diag.misses returning hash_changed + .jsonl, refresh log, and pin released.
   let miss_map : Map[String, (String, String)] = Map::new()
   miss_map.set(chunk_hash, ("hash_changed", ".jsonl"))
   let ev_a : Mutex[Array[String]] = Mutex::new([])
@@ -207,7 +299,8 @@ test "Missing local transcript chunk emits non-PII branch diagnostics and steppe
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exp_a, Map::new(), miss_map, ev_a, act_a)
     let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
-    s3.sync(Some(w), rig.root, exp_a, host_runtime::CancelToken::new(), h, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_a, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
+    w9a_barrier(exp_a)
     exp_a.close()
   })
   let mut saw_miss = false
@@ -215,30 +308,61 @@ test "Missing local transcript chunk emits non-PII branch diagnostics and steppe
   for l in logs {
     debug_assert(!l.contains(rig.root), "no path in log: " + l)
     debug_assert(!l.contains(chunk_hash), "no full hash in log: " + l)
-    if l.contains("missing transcript chunk branch=source_none hash=" + hash8 + " reason=hash_changed ext=.jsonl") { saw_miss = true }
-    if l.contains("copies: S3 test refresh reason=missing_chunk tries=1 streak=1 elapsed_ms=") { saw_refresh = true }
+    debug_assert(!l.contains(raw_target_id), "no raw target.id in log: " + l)
+    if l.contains("copies: S3 target=" + target_tag + " missing transcript chunk branch=source_none hash=" + hash8 + " reason=hash_changed ext=.jsonl") { saw_miss = true }
+    if l.contains("copies: S3 target=" + target_tag + " refresh reason=missing_chunk tries=1 streak=1 elapsed_ms=") { saw_refresh = true }
   }
   debug_assert(saw_miss && saw_refresh, "expected source_none diag and refresh log")
+  debug_assert(ev_a.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "refresh path released pin")
+  debug_assert(act_a.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after refresh")
 
-  // (b) reload_err when reloaded chunk path exists with corrupted bytes (no path leaked).
+  // (a2) Repeat within 60s is suppressed; next occurrence at +60s emits suppressed=1.
+  logs.clear()
+  fake_mono_ms = 2000L
+  let exp_a2 : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    w9a_spawn_pin_mock(s, exp_a2, Map::new(), miss_map, Mutex::new([]), Mutex::new(Map::new()))
+    let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
+    s3.sync(Some(w), rig.root, exp_a2, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
+    exp_a2.close()
+  })
+  for l in logs {
+    debug_assert(!l.contains("refresh reason=missing_chunk"), "repeat refresh within 60s must be suppressed: " + l)
+  }
+  logs.clear()
+  fake_mono_ms = 61000L
+  let state_a3 = s3_keeping_new(s3.retry_gate, "w1", target, "id-w9a-diag-a3", clock_now_ms(w), fake_mono_ms)
+  let exp_a3 : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    w9a_spawn_pin_mock(s, exp_a3, Map::new(), miss_map, Mutex::new([]), Mutex::new(Map::new()))
+    let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
+    s3.sync(Some(w), rig.root, exp_a3, host_runtime::CancelToken::new(), h, target, state_a3, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
+    exp_a3.close()
+  })
+  let mut saw_suppressed = false
+  for l in logs {
+    debug_assert(!l.contains(raw_target_id), "no raw target.id in throttled refresh log: " + l)
+    if l.contains("copies: S3 target=" + target_tag + " refresh reason=missing_chunk") && l.contains("suppressed=1") { saw_suppressed = true }
+  }
+  debug_assert(saw_suppressed, "expected suppressed=1 after 60s window")
+
+  // (b) reload_err when reloaded chunk path exists with corrupted bytes (no path or target.id leaked).
   logs.clear()
   let bad_path = rig.root + "/secret-user-file.jsonl"
   debug_assert(station_sys::write_file_atomic(bad_path, w8h_bytes("wrong-bytes", 512)), "write bad chunk")
   let src_bad : Map[String, String] = Map::new()
   src_bad.set(chunk_hash, bad_path)
-  let ev_b : Mutex[Array[String]] = Mutex::new([])
-  let act_b : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
   let exp_b : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
   scope(w, fn(s) -> Unit {
-    w9a_spawn_pin_mock(s, exp_b, src_bad, Map::new(), ev_b, act_b)
+    w9a_spawn_pin_mock(s, exp_b, src_bad, Map::new(), Mutex::new([]), Mutex::new(Map::new()))
     let h = station_replica::Head::{ ..test_head(2L, [b0], Map::new()), transcript_files: Some(tf) }
-    s3.sync(Some(w), rig.root, exp_b, host_runtime::CancelToken::new(), h, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_b, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
     exp_b.close()
   })
   let mut saw_reload_err = false
   for l in logs {
-    debug_assert(!l.contains("secret-user-file") && !l.contains(rig.root), "no path in reload_err log: " + l)
-    if l.contains("missing transcript chunk branch=reload_err hash=" + hash8 + " reason=hash_changed ext=.jsonl") { saw_reload_err = true }
+    debug_assert(!l.contains("secret-user-file") && !l.contains(rig.root) && !l.contains(raw_target_id), "no path/target.id in reload_err log: " + l)
+    if l.contains("copies: S3 target=" + target_tag + " missing transcript chunk branch=reload_err hash=" + hash8 + " reason=hash_changed ext=.jsonl") { saw_reload_err = true }
   }
   debug_assert(saw_reload_err, "expected reload_err diag log")
 
@@ -250,29 +374,27 @@ test "Missing local transcript chunk emits non-PII branch diagnostics and steppe
   tf_wrong.set(chunk_hash, 999L)
   let src_good : Map[String, String] = Map::new()
   src_good.set(chunk_hash, good_path)
-  let ev_c : Mutex[Array[String]] = Mutex::new([])
-  let act_c : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
   let exp_c : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
   scope(w, fn(s) -> Unit {
-    w9a_spawn_pin_mock(s, exp_c, src_good, Map::new(), ev_c, act_c)
+    w9a_spawn_pin_mock(s, exp_c, src_good, Map::new(), Mutex::new([]), Mutex::new(Map::new()))
     let h = station_replica::Head::{ ..test_head(3L, [b0], Map::new()), transcript_files: Some(tf_wrong) }
-    s3.sync(Some(w), rig.root, exp_c, host_runtime::CancelToken::new(), h, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_c, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
     exp_c.close()
   })
   let mut saw_size = false
   for l in logs {
-    debug_assert(!l.contains("size-check") && !l.contains(rig.root), "no path in size_mismatch log: " + l)
-    if l.contains("missing transcript chunk branch=size_mismatch hash=" + hash8 + " reason=size_changed ext=.zst") { saw_size = true }
+    debug_assert(!l.contains("size-check") && !l.contains(rig.root) && !l.contains(raw_target_id), "no path/target.id in size_mismatch log: " + l)
+    if l.contains("copies: S3 target=" + target_tag + " missing transcript chunk branch=size_mismatch hash=" + hash8 + " reason=size_changed ext=.zst") { saw_size = true }
   }
   debug_assert(saw_size, "expected size_mismatch diag log")
 
-  // (d) stepped log emitted on first yield (b0 was committed in chat-first partial head above; b1+b2 are both new).
+  // (d) stepped log emitted on first yield with a real transcript chunk; pin released on yield and raw target.id omitted.
   logs.clear()
   let b2 = rig.write_batch(3L, 3L, "diag-b2", 128)
-  let state_s = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w9a-step", clock_now_ms(w), clock_monotonic_us() / 1000L)
-  let h_s1 = test_head(3L, [b0, b1, b2], Map::new())
-  let h_s2 = test_head(4L, [b0, b1, b2], Map::new())
-  let h_s2_stamps = base_codec::json_obj([("w1\ntest", base_codec::json_str(stamp))])
+  let state_s = s3_keeping_new(s3.retry_gate, "w1", target, "id-w9a-step", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let h_s1 = station_replica::Head::{ ..test_head(3L, [b0, b1, b2], Map::new()), transcript_files: Some(tf) }
+  let h_s2 = station_replica::Head::{ ..test_head(4L, [b0, b1, b2], Map::new()), transcript_files: Some(tf) }
+  let h_s2_stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])
   let mut log_puts = 0
   let send_yield = fn(m : String, u : String, hdrs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let clean = ca_unquote(u.split("?")[0])
@@ -283,12 +405,22 @@ test "Missing local transcript chunk emits non-PII branch diagnostics and steppe
     raw_send(m, u, hdrs, body)
   }
   let mut yielded_s = false
-  let exp_s : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
-  s3.sync(Some(w), rig.root, exp_s, host_runtime::CancelToken::new(), h_s1, rig.target, state_s, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send_yield), on_yield=fn() { yielded_s = true }, step_ms=0L, step_staged=16777216L, on_log=Some(fn(l) { logs.push(l) }))
+  let ev_s : Mutex[Array[String]] = Mutex::new([])
+  let act_s : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
+  let exp_s : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    w9a_spawn_pin_mock(s, exp_s, src_good, Map::new(), ev_s, act_s)
+    s3.sync(Some(w), rig.root, exp_s, host_runtime::CancelToken::new(), h_s1, target, state_s, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send_yield), on_yield=fn() { yielded_s = true }, step_ms=0L, step_staged=16777216L, on_log=Some(fn(l) { logs.push(l) }))
+    w9a_barrier(exp_s)
+    exp_s.close()
+  })
   let mut saw_stepped = false
   for l in logs {
-    if l.contains("copies: S3 test stepped yields=1 elapsed_ms=") { saw_stepped = true }
+    debug_assert(!l.contains(raw_target_id), "no raw target.id in stepped log: " + l)
+    if l.contains("copies: S3 target=" + target_tag + " stepped yields=1 elapsed_ms=") { saw_stepped = true }
   }
   debug_assert(saw_stepped, "expected stepped log on first yield (yielded=" + yielded_s.to_string() + " puts=" + log_puts.to_string() + " step_yields=" + state_s.step_yields.to_string() + " reason=" + state_s.reason + " done=" + state_s.done + " logs=" + logs.length().to_string() + ")")
+  debug_assert(ev_s.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "stepped path released pin")
+  debug_assert(act_s.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after stepped yield")
   rig.close()
 }

@@ -12,19 +12,22 @@ import "sql_db"
 /// The files in `chunks/` by name: each one's size and when it was last written or asked for, oldest first.
 struct ChunkCache {
   sizes : Map[String, (Double, Int)]
-  // Each name with the turn it was written or asked for at, oldest first; one whose turn is no longer its own in
-  // `sizes` (asked for again since, or gone) is passed over.
+  // True global access order `(name, turn)` oldest first; never rewritten when soft trim skips pinned chunks.
   order : Array[(String, Int)]
   mut head : Int
+  // Unpinned entries `(name, turn)` oldest first for O(1) amortized soft-budget eviction.
+  unpinned_order : Array[(String, Int)]
+  mut unpinned_head : Int
   mut turn : Int
   mut bytes : Double
+  mut soft_trim_steps : Int
 }
 
 fn ChunkCache::new() -> ChunkCache {
-  ChunkCache::{ sizes: Map::new(), order: [], head: 0, turn: 0, bytes: 0.0 }
+  ChunkCache::{ sizes: Map::new(), order: [], head: 0, unpinned_order: [], unpinned_head: 0, turn: 0, bytes: 0.0, soft_trim_steps: 0 }
 }
 
-fn ChunkCache::put(self : ChunkCache, name : String, size : Double) -> Unit {
+fn ChunkCache::put(self : ChunkCache, name : String, size : Double, pinned : Bool = false) -> Unit {
   match self.sizes.get(name) {
     Some((was, _)) => self.bytes = self.bytes - was
     None => ()
@@ -32,10 +35,26 @@ fn ChunkCache::put(self : ChunkCache, name : String, size : Double) -> Unit {
   self.turn = self.turn + 1
   self.sizes.set(name, (size, self.turn))
   self.order.push((name, self.turn))
+  if !pinned {
+    self.unpinned_order.push((name, self.turn))
+  }
   self.bytes = self.bytes + size
   // (names asked for again and again under the budget pile up passed-over turns: let go of once they are most)
   if self.order.length() > 1024 && self.order.length() > self.sizes.length() * 4 {
     self.compact()
+  } else if self.unpinned_order.length() > 1024 && self.unpinned_order.length() > self.sizes.length() * 4 {
+    self.compact_unpinned()
+  }
+}
+
+/// Records that `name` transitioned from pinned to unpinned without altering its global `turn` in `order`.
+fn ChunkCache::note_unpinned(self : ChunkCache, name : String) -> Unit {
+  match self.sizes.get(name) {
+    Some((_, cur_turn)) => self.unpinned_order.push((name, cur_turn))
+    None => ()
+  }
+  if self.unpinned_order.length() > 1024 && self.unpinned_order.length() > self.sizes.length() * 4 {
+    self.compact_unpinned()
   }
 }
 
@@ -54,6 +73,53 @@ fn ChunkCache::compact(self : ChunkCache) -> Unit {
     self.order.push(rest[i])
   }
   self.head = 0
+  self.compact_unpinned()
+}
+
+/// Drops stale turns from `unpinned_order` while keeping remaining entries' relative order and turns intact.
+fn ChunkCache::compact_unpinned(self : ChunkCache) -> Unit {
+  let rest : Array[(String, Int)] = []
+  for i in self.unpinned_head..<self.unpinned_order.length() {
+    let (name, turn) = self.unpinned_order[i]
+    match self.sizes.get(name) {
+      Some((_, t)) => if t == turn { rest.push((name, turn)) }
+      None => ()
+    }
+  }
+  self.unpinned_order.clear()
+  for i in 0..<rest.length() {
+    self.unpinned_order.push(rest[i])
+  }
+  self.unpinned_head = 0
+}
+
+/// Restores skipped `(name, turn)` entries at the front of `order` without advancing their `turn`s.
+fn prepend_order_entries(order : Array[(String, Int)], head : Int, items : Array[(String, Int)]) -> Int {
+  if items.length() == 0 {
+    return head
+  }
+  if head >= items.length() {
+    let mut h = head
+    let mut k = items.length()
+    while k > 0 {
+      k = k - 1
+      h = h - 1
+      order[h] = items[k]
+    }
+    return h
+  }
+  let merged : Array[(String, Int)] = []
+  for i in 0..<items.length() {
+    merged.push(items[i])
+  }
+  for i in head..<order.length() {
+    merged.push(order[i])
+  }
+  order.clear()
+  for i in 0..<merged.length() {
+    order.push(merged[i])
+  }
+  0
 }
 
 fn ChunkCache::forget(self : ChunkCache, name : String) -> Unit {
@@ -115,7 +181,7 @@ fn Exporter::chunk_cache_list(self : Exporter, names : Array[String]) -> (ChunkC
   sort_strings_utf16(keys)
   for i in 0..<keys.length() {
     match named.get(keys[i]) {
-      Some((name, size)) => cache.put(name, size)
+      Some((name, size)) => cache.put(name, size, pinned=self.pinned_counts.contains(name))
       None => ()
     }
   }
@@ -142,7 +208,7 @@ fn Exporter::chunk_cache_now(self : Exporter) -> Option[ChunkCache] {
 fn Exporter::chunk_cached(self : Exporter, h : String, size : Double, keep : Array[String]) -> Unit {
   match self.chunk_cache_now() {
     Some(cache) => {
-      cache.put(h, size)
+      cache.put(h, size, pinned=self.pinned_counts.contains(h))
       self.chunk_cache_trim(keep)
     }
     None => ()
@@ -154,7 +220,7 @@ fn Exporter::chunk_used(self : Exporter, h : String) -> Unit {
   match self.chunk_cache {
     Some(cache) =>
     match cache.sizes.get(h) {
-      Some((size, _)) => cache.put(h, size)
+      Some((size, _)) => cache.put(h, size, pinned=self.pinned_counts.contains(h))
       None => ()
     }
     None => ()
@@ -169,63 +235,91 @@ fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
   }
 }
 
-/// The oldest files of `chunks/` removed while those there are more than the budget, skipping those in `keep` and
-/// currently pinned chunks; if total bytes still exceed `chunk_cache_hard_bytes`, the oldest pinned chunks (outside
-/// `keep`) are evicted so disk remains bounded. One that cannot be removed stays counted, as the newest.
-fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
-  let cache = match self.chunk_cache {
-    Some(c) => c
-    None => return
-  }
-  if cache.bytes <= self.chunk_cache_bytes {
-    return
+/// Two-phase trim shared by `Exporter::chunk_cache_trim` and pure unit tests:
+/// 1. Soft pass (`bytes > soft_limit`): pops only from `unpinned_order` (discarding pinned or stale entries),
+///    never scanning pinned items in `order` and never rewriting `turn`s in `order`.
+/// 2. Hard pass (`bytes > hard_limit`): pops from `order` in true global oldest-first order (preserving
+///    `keep`/unremovable items at their original relative positions and turns).
+/// Returns how many hard evictions occurred.
+fn chunk_cache_trim_with(
+  cache : ChunkCache,
+  soft_limit : Double,
+  hard_limit : Double,
+  keep : Array[String],
+  is_pinned : (String) -> Bool,
+  remove_fn : (String) -> Bool,
+) -> Int {
+  if cache.bytes <= soft_limit {
+    return 0
   }
   let kept : Map[String, Bool] = Map::new()
   for i in 0..<keep.length() {
     kept.set(keep[i], true)
   }
-  let dir = self.files.join([self.replica, "chunks"])
-  let again : Array[String] = []
-  let end = cache.order.length()
-  while cache.bytes > self.chunk_cache_bytes && cache.head < end {
-    let (name, turn) = cache.order[cache.head]
-    cache.head = cache.head + 1
+  let again_unpinned : Array[(String, Int)] = []
+  let unpinned_end = cache.unpinned_order.length()
+  while cache.bytes > soft_limit && cache.unpinned_head < unpinned_end {
+    cache.soft_trim_steps = cache.soft_trim_steps + 1
+    let (name, turn) = cache.unpinned_order[cache.unpinned_head]
+    cache.unpinned_head = cache.unpinned_head + 1
     match cache.sizes.get(name) {
-      Some((_, t)) =>
-      if t == turn {
-        if kept.contains(name) || self.pinned_counts.contains(name) || !self.removed(self.files.join([dir, name])) {
-          again.push(name)
+      Some((_, t)) if t == turn => {
+        if is_pinned(name) {
+          ()
+        } else if kept.contains(name) || !remove_fn(name) {
+          again_unpinned.push((name, turn))
         } else {
           cache.forget(name)
         }
       }
-      None => ()
+      _ => ()
     }
   }
-  let mut put_back = again
-  if cache.bytes > self.chunk_cache_hard_bytes {
-    let still_again : Array[String] = []
-    for i in 0..<again.length() {
-      let name = again[i]
-      if cache.bytes > self.chunk_cache_hard_bytes && !kept.contains(name) && self.removed(self.files.join([dir, name])) {
-        cache.forget(name)
-        self.chunk_cache_hard_evicts = self.chunk_cache_hard_evicts + 1
-      } else {
-        still_again.push(name)
+  cache.unpinned_head = prepend_order_entries(cache.unpinned_order, cache.unpinned_head, again_unpinned)
+  let mut hard_evicts = 0
+  if cache.bytes > hard_limit {
+    let again_global : Array[(String, Int)] = []
+    let global_end = cache.order.length()
+    while cache.bytes > hard_limit && cache.head < global_end {
+      let (name, turn) = cache.order[cache.head]
+      cache.head = cache.head + 1
+      match cache.sizes.get(name) {
+        Some((_, t)) if t == turn => {
+          if kept.contains(name) || !remove_fn(name) {
+            again_global.push((name, turn))
+          } else {
+            cache.forget(name)
+            hard_evicts = hard_evicts + 1
+          }
+        }
+        _ => ()
       }
     }
-    put_back = still_again
+    cache.head = prepend_order_entries(cache.order, cache.head, again_global)
   }
-  for i in 0..<put_back.length() {
-    match cache.sizes.get(put_back[i]) {
-      Some((size, _)) => cache.put(put_back[i], size)
-      None => ()
-    }
-  }
-  // (what was passed over let go of once it is most of the list)
   if cache.head > 1024 && cache.head * 2 > cache.order.length() {
     cache.compact()
+  } else if cache.unpinned_head > 1024 && cache.unpinned_head * 2 > cache.unpinned_order.length() {
+    cache.compact_unpinned()
   }
+  hard_evicts
+}
+
+fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
+  let cache = match self.chunk_cache {
+    Some(c) => c
+    None => return
+  }
+  let dir = self.files.join([self.replica, "chunks"])
+  let hard = chunk_cache_trim_with(
+    cache,
+    self.chunk_cache_bytes,
+    self.chunk_cache_hard_bytes,
+    keep,
+    fn(name : String) -> Bool { self.pinned_counts.contains(name) },
+    fn(name : String) -> Bool { self.removed(self.files.join([dir, name])) },
+  )
+  self.chunk_cache_hard_evicts = self.chunk_cache_hard_evicts + hard
 }
 
 /// A chunk `ch` of the transcript at `path`: its plain bytes from `offset`, `length` of them. Each chunk a row put in
@@ -314,7 +408,7 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   if self.chunk_origins.is_none() && retired.length() == 0 {
     match self.refs {
       Some(refs) => if !refs.total.contains(h) {
-        self.record_chunk_miss(h, "no_ref", "none")
+        self.record_sources_miss(h, "no_ref", "none")
         return Ok(false)
       }
       None => ()
@@ -322,7 +416,10 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   }
   let origins = match self.chunk_origins_now() {
     Ok(m) => m
-    Err(e) => return Err(e)
+    Err(e) => {
+      self.record_sources_miss(h, "db_err", "none")
+      return Err(e)
+    }
   }
   let kept : Array[(String, Int64, Int)] = []
   match origins.get(h) {
@@ -337,15 +434,18 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   // name it, and only a chunk of a transcript is one)
   if kept.length() == 0 && retired.length() == 0 {
     if !self.chunk_origins_capped.contains(h) {
-      self.record_chunk_miss(h, "origin_missing", "none")
+      self.record_sources_miss(h, "origin_missing", "none")
       return Ok(false)
     }
     match self.state.all("SELECT 1 AS n FROM transcript_chunks WHERE chunk_hash = ? LIMIT 1", [base_codec::json_str(h)]) {
       Ok(rows) => if rows.length() == 0 {
-        self.record_chunk_miss(h, "no_ref", "none")
+        self.record_sources_miss(h, "no_ref", "none")
         return Ok(false)
       }
-      Err(e) => return Err(e.message)
+      Err(e) => {
+        self.record_sources_miss(h, "db_err", "none")
+        return Err(e.message)
+      }
     }
   }
   let real_data = self.files.real(self.data_dir)
@@ -368,22 +468,25 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     }
     tried.set(key, true)
     match self.chunk_from(h, path, offset, length, real_data, keep) {
-      Ok((1, _)) => {
-        self.clear_chunk_miss(h)
-        Ok(1)
+      Ok((1, _)) => Ok(1)
+      Ok((2, reason)) => {
+        best_reason = reason
+        best_ext = chunk_ext_class(path)
+        Ok(2)
       }
       Ok((0, reason)) => {
         dead.set(key, true)
         note_miss(reason, path)
         Ok(0)
       }
-      Ok((code, reason)) => {
+      Ok((_, reason)) => {
         note_miss(reason, path)
-        Ok(code)
+        Ok(0)
       }
-      Err(e) => {
-        note_miss("read_err", path)
-        Err(e)
+      Err((reason, msg)) => {
+        best_reason = reason
+        best_ext = chunk_ext_class(path)
+        Err(msg)
       }
     }
   }
@@ -391,12 +494,12 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     match attempt(kept[i]) {
       Ok(1) => return Ok(true)
       Ok(2) => {
-        self.record_chunk_miss(h, best_reason, best_ext)
+        self.record_sources_miss(h, best_reason, best_ext)
         return Ok(false)
       }
       Ok(_) => ()
       Err(e) => {
-        self.record_chunk_miss(h, "read_err", best_ext)
+        self.record_sources_miss(h, best_reason, best_ext)
         return Err(e)
       }
     }
@@ -425,18 +528,18 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     match attempt(retired[i]) {
       Ok(1) => return Ok(true)
       Ok(2) => {
-        self.record_chunk_miss(h, best_reason, best_ext)
+        self.record_sources_miss(h, best_reason, best_ext)
         return Ok(false)
       }
       Ok(_) => ()
       Err(e) => {
-        self.record_chunk_miss(h, "read_err", best_ext)
+        self.record_sources_miss(h, best_reason, best_ext)
         return Err(e)
       }
     }
   }
   if !capped {
-    self.record_chunk_miss(h, best_reason, best_ext)
+    self.record_sources_miss(h, best_reason, best_ext)
     return Ok(false)
   }
   match self.chunk_rows_naming(h) {
@@ -448,20 +551,23 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
             return Ok(true)
           }
           Ok(2) => {
-            self.record_chunk_miss(h, best_reason, best_ext)
+            self.record_sources_miss(h, best_reason, best_ext)
             return Ok(false)
           }
           Ok(_) => ()
           Err(e) => {
-            self.record_chunk_miss(h, "read_err", best_ext)
+            self.record_sources_miss(h, best_reason, best_ext)
             return Err(e)
           }
         }
       }
     }
-    Err(e) => return Err(e)
+    Err(e) => {
+      self.record_sources_miss(h, "db_err", "none")
+      return Err(e)
+    }
   }
-  self.record_chunk_miss(h, best_reason, best_ext)
+  self.record_sources_miss(h, best_reason, best_ext)
   Ok(false)
 }
 
@@ -496,7 +602,7 @@ fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(Str
 /// `(0, reason)` when they are not `h`'s, `(2, "zstd_drifted")` when they are what `h` was made of yet store to other
 /// bytes now (let go of, `chunk_drifted`).
 fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int64, length : Int, real_data : Option[String],
-  keep : Array[String]) -> Result[(Int, String), String] {
+  keep : Array[String]) -> Result[(Int, String), (String, String)] {
   if length <= 0 {
     return Ok((0, "invalid_len"))
   }
@@ -517,7 +623,7 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
   let raw = path.ends_with(".zst")
   let stored = match self.stored_chunk(plain, raw) {
     Ok(b) => b
-    Err(e) => return Err(e)
+    Err(e) => return Err(("compress_err", e))
   }
   if host_shim::sha256_hex(stored) != h {
     if raw {
@@ -526,13 +632,13 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
     match self.chunk_drifted(h, host_shim::sha256_hex(plain)) {
       Ok(true) => return Ok((2, "zstd_drifted"))
       Ok(false) => return Ok((0, "hash_changed"))
-      Err(e) => return Err(e)
+      Err(e) => return Err(("db_err", e))
     }
   }
   let chunk_path = self.files.join([self.replica, "chunks", h])
   match self.files.client.write_atomic(chunk_path, stored, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
     Ok(()) => ()
-    Err(e) => return Err(e.message)
+    Err(e) => return Err(("write_err", e.message))
   }
   self.chunk_cached(h, stored.length().to_double(), keep)
   Ok((1, ""))

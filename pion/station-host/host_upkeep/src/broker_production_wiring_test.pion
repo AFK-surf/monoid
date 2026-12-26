@@ -1330,6 +1330,8 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       closed: AtomicInt::new(0),
       history: CopyHistory::load(rig.root),
       retry_gate: RetryGate::load(rig.root, 1000L),
+      pending_unpins: Mutex::new([]),
+      refresh_log_state: Mutex::new(Map::new()),
     }
     let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
     s3_bk.sync(None, rig.root, exports, host_runtime::CancelToken::new(), head, target, s3_state, "slot", 0.0, station_replica::Pace::new(), send=Some(poison_send))
@@ -1460,6 +1462,8 @@ test "production(broker): live backup sync, incremental append, restore, retire_
       closed: AtomicInt::new(0),
       history: CopyHistory::load(rig.root),
       retry_gate: RetryGate::load(rig.root, wall_now),
+      pending_unpins: Mutex::new([]),
+      refresh_log_state: Mutex::new(Map::new()),
     }
     let files_map : Map[String, Int64] = Map::new()
     files_map.set(att_hash, att_bytes.length().to_int64())
@@ -2180,6 +2184,8 @@ test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-bounda
       closed: AtomicInt::new(0),
       history: CopyHistory::load(rig.root),
       retry_gate: RetryGate::load(rig.root, start_wall),
+      pending_unpins: Mutex::new([]),
+      refresh_log_state: Mutex::new(Map::new()),
     }
     let slot = ws + "\n" + target.id
     let state = s3_keeping_new(s3_bk.retry_gate, ws, target, "large-1", start_wall, clock_monotonic_us() / 1000L)

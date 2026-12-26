@@ -214,9 +214,9 @@ fn LiveStagedPass::send_file(self : LiveStagedPass, carry : LiveCarry, path : St
             Err(_) => match again()? {
               Some(p) => match cas_attachment_load(p, meta, None, fn() { Ok(()) })() {
                 Ok(b) => Ok(b)
-                Err(_) => s3_missing_chunk_bytes(on_chunk_miss, "reload_err", stored, "read_err", p)
+                Err(_) => s3_missing_chunk_bytes(on_chunk_miss, "reload_err", hash, "read_err", p)
               }
-              None => s3_missing_chunk_bytes(on_chunk_miss, "reload_none", stored, "", path)
+              None => s3_missing_chunk_bytes(on_chunk_miss, "reload_none", hash, "", path)
             }
           }
         }

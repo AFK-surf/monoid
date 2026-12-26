@@ -352,8 +352,6 @@ pub struct Exporter {
   pinned_chunks : Map[String, Map[String, Bool]]
   pinned_counts : Map[String, Int]
   mut chunk_cache_hard_evicts : Int
-  chunk_miss_reasons : Map[String, (String, String)]
-  chunk_miss_order : Array[String]
   sources_misses : Array[(String, String, String)]
   // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
   // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
@@ -568,8 +566,6 @@ pub fn Exporter::new(
     pinned_chunks: Map::new(),
     pinned_counts: Map::new(),
     chunk_cache_hard_evicts: 0,
-    chunk_miss_reasons: Map::new(),
-    chunk_miss_order: [],
     sources_misses: [],
     chunk_origins: None,
     chunk_origins_capped: Map::new(),

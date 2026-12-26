@@ -20,6 +20,8 @@ pub struct S3Backup {
   history : CopyHistory
   // Each failing place's backoff kept across restarts, the copies' thread's stations' too (`copies_retry_gate.pion`).
   retry_gate : RetryGate
+  pending_unpins : Mutex[Array[String]]
+  refresh_log_state : Mutex[Map[String, (Int64, Int)]]
 }
 
 let S3_LOCAL_CHANGE_REFRESH_LIMIT : Int = 3
@@ -54,6 +56,8 @@ fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runti
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
     retry_gate: RetryGate::load(data, clock_now_ms(w)),
+    pending_unpins: Mutex::new([]),
+    refresh_log_state: Mutex::new(Map::new()),
   }
   let real = real_data(data)
   // (the station's one backup worker: the cloud archive's uploads give way by the round trips it samples)
@@ -266,6 +270,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       r
     }
     match got { Ok(None) => break; Ok(Some(_)) => self.woken.store(0); Err(_) => () }
+    s3_flush_pending_unpins(exports, self.closed, self.pending_unpins)
     let stop = self.running.with_lock(fn(running) {
       if host_runtime::cancelled(running[0]) && self.closed.load() == 0 {
         running[0] = host_runtime::CancelToken::new()
@@ -370,6 +375,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
         let _ = statuses.remove(slot)
       })
     }
+    if self.pending_unpins.with_lock(fn(q) { q.length() > 0 }) { again = earliest(again, clock_monotonic_us() / 1000L + 1000L) }
     if closing { break }
   }
   self.drained.close()
@@ -576,6 +582,7 @@ fn S3Backup::sync(
   on_log : Option[(String) -> Unit] = None,
 ) -> Unit {
   let said = head_said(head)
+  s3_flush_pending_unpins(exports, self.closed, self.pending_unpins)
   let now_ms = fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } }
   let start_ms = now_ms()
   let log_err = match on_log { Some(f) => f; None => fn(msg : String) -> Unit { match w { Some(ww) => io_eprintln(ww, msg); None => () } } }
@@ -591,7 +598,7 @@ fn S3Backup::sync(
     let sink = match (reach.sink)() { Ok(s) => s; Err(e) => return Err(s3_failed(e)) }
     let level = S3Level::{client:client,key:key,base:base,stop:stop,sink:Some(sink)}
     match (w, stopper) {
-      (Some(world), Some(store)) => return s3_run_live_sync_pinned(world,real,level,head,stamp,exports,self.closed,fn(to : Int64) -> Unit {
+      (Some(world), Some(store)) => return s3_run_live_sync_pinned(world,real,level,head,stamp,exports,self.closed,self.pending_unpins,fn(to : Int64) -> Unit {
         state.to = to
         state.at = Some(now_ms())
         self.record(slot,state,None,overview=overview)
@@ -746,7 +753,7 @@ fn S3Backup::sync(
     }
     Err(e) if e.reason == "refresh" => {
       state.step_yields = 0
-      s3_log_refresh(log_err, target.id, e.why, state.local_change_tries, state.local_change_streak, now_ms() - start_ms)
+      s3_log_refresh(log_err, self.refresh_log_state, target.id, e.why, state.local_change_tries, state.local_change_streak, now_ms() - start_ms, now_mono_ms())
       replica_level_s3_stale(on_trace, start_ms, now_ms())
       if !is_local_copy_change(e.why) {
         state.verified_packs.clear()
