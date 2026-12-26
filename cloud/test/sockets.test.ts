@@ -266,6 +266,7 @@ test("a failed opening relay token clears pending opening state and stops counti
 
     await object.letRelayToken(true);
     assert.equal((await connecting).status, 500);
+    assert.equal((await load(h)).live.stations, 0, "failed opening immediately clears Directory live entry without waiting for a delivery");
 
     await alice("PATCH", `/v1/workspaces/${w}`, { name: "Hut" });
     await h.settled();
@@ -278,6 +279,46 @@ test("a failed opening relay token clears pending opening state and stops counti
   } finally {
     await h.close();
   }
+});
+
+test("a failed reconnect that bumped Directory gen keeps the existing socket able to clear live on close", async (t) => {
+  const h = await harness();
+  t.after(async () => {
+    await h.close();
+  });
+  const { station } = await setUp(h);
+  const dir = await directory(h);
+  const object = await h.object("STATIONS", station.id);
+
+  const first = await connect(h, station, "0.2.0");
+  await first.take();
+  assert.equal((await load(h)).live.stations, 1);
+  const openingsBefore = await dir.openings();
+
+  // Reconnect with a new version bumps Directory live.gen via stationConnected, then fails in relayToken.
+  await object.holdRelayToken();
+  const ts = h.now() + 1;
+  const failing = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+      "x-stillfail-version": "0.3.0",
+    },
+  });
+  await object.relayTokenHeld();
+  assert.equal(await dir.openings(), openingsBefore + 1, "reconnect bumped Directory gen");
+
+  await object.letRelayToken(true);
+  assert.equal((await failing).status, 500);
+  assert.equal((await load(h)).live.stations, 1, "original socket is still open so station stays live");
+
+  // When the original socket closes cleanly, it must release the bumped Directory gen rather than stranding live=1.
+  first.close();
+  assert.equal(await first.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0, "closing the original socket clears the bumped Directory live entry");
 });
 
 test("what an object keeps is told whether or not it holds a socket: a station let go stops being one, a test channel let in", async () => {

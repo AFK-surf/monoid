@@ -73,6 +73,7 @@ export class Station extends DurableObject<Env> {
    * it read as it opened may be older), with the frames that were for its socket.
    */
   #opening = 0;
+  #abortedGen = 0;
   #toldMeanwhile = false;
   #framesMeanwhile: string[] = [];
   /** How many times it was let go while this object lives: an answer read before one is not kept after it. */
@@ -252,8 +253,10 @@ export class Station extends DurableObject<Env> {
     let initialState: string;
     let frames: string[];
     let told: boolean;
-    let saidGen: number;
-    let initialFailed = false;
+    let saidGen = 0;
+    let abortResponse: Response | null = null;
+    let thrown: unknown;
+    let didThrow = false;
     try {
       if (this.#opening === 1) {
         this.#toldMeanwhile = false;
@@ -264,33 +267,44 @@ export class Station extends DurableObject<Env> {
         this.#gone();
         return Response.json({ error: "station_removed" }, { status: 404 });
       }
+      saidGen = said.gen;
       if ((!hasCap(caps, CAP_ORG_ONEWAY) && requiresOneway(said.frame)) || (!hasCap(caps, CAP_ORG_ONEWAY_CTRL) && requiresOnewayCtrl(said.frame))) {
         this.#lastConnectedAt = null;
-        return Response.json({ error: "capabilities_changed" }, { status: 409 });
-      }
-      const relayToken = await this.relayToken(station);
-      if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
-      for (const old of this.#open()) this.#drop(old, CLOSE.replaced, "replaced");
-      const pair = new WebSocketPair();
-      client = pair[0];
-      server = pair[1];
-      this.ctx.acceptWebSocket(server);
-      const origin = header(request, "origin") ?? undefined;
-      const at = Date.now();
-      saidGen = said.gen;
-      server.serializeAttachment({ station, caps, at, gen: said.gen, ...(origin ? { origin } : {}) } satisfies Attachment);
-      initialState = framed(said.frame, origin);
-      if (!sendIfOpen(server, initialState) || !sendIfOpen(server, relayToken)) {
-        if (isSocketOpen(server)) this.#drop(server, 1011, "initial_send_failed");
-        initialFailed = true;
+        abortResponse = Response.json({ error: "capabilities_changed" }, { status: 409 });
       } else {
-        server.serializeAttachment({ ...(server.deserializeAttachment() as Attachment), relayAt: at } satisfies Attachment);
-        opening = false;
-        this.#opening--;
-        frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
-        told = this.#toldMeanwhile;
-        if (this.#opening === 0) this.#toldMeanwhile = false;
+        const relayToken = await this.relayToken(station);
+        if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
+        let gen = Math.max(said.gen, this.#abortedGen);
+        for (const old of this.#open()) {
+          gen = Math.max(gen, (old.deserializeAttachment() as Attachment).gen);
+          this.#drop(old, CLOSE.replaced, "replaced");
+        }
+        this.#abortedGen = 0;
+        const pair = new WebSocketPair();
+        client = pair[0];
+        server = pair[1];
+        this.ctx.acceptWebSocket(server);
+        const origin = header(request, "origin") ?? undefined;
+        const at = Date.now();
+        saidGen = gen;
+        server.serializeAttachment({ station, caps, at, gen, ...(origin ? { origin } : {}) } satisfies Attachment);
+        initialState = framed(said.frame, origin);
+        if (!sendIfOpen(server, initialState) || !sendIfOpen(server, relayToken)) {
+          if (isSocketOpen(server)) this.#drop(server, 1011, "initial_send_failed");
+          abortResponse = Response.json({ error: "initial_send_failed" }, { status: 503 });
+        } else {
+          server.serializeAttachment({ ...(server.deserializeAttachment() as Attachment), relayAt: at } satisfies Attachment);
+          opening = false;
+          this.#opening--;
+          frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
+          told = this.#toldMeanwhile;
+          if (this.#opening === 0) this.#toldMeanwhile = false;
+        }
       }
+    } catch (error) {
+      if (before === this.#letGo) this.#lastConnectedAt = null;
+      thrown = error;
+      didThrow = true;
     } finally {
       if (opening) {
         this.#opening--;
@@ -300,18 +314,33 @@ export class Station extends DurableObject<Env> {
         }
       }
     }
-    if (initialFailed) {
-      if (this.#open().length === 0 && this.#opening === 0) {
-        this.#lastConnectedAt = null;
-        await this.#directory().stationLeft(station, saidGen!);
+    if (didThrow) {
+      if (before === this.#letGo) {
+        try {
+          await this.#reconcileAbortedOpening(station, saidGen);
+        } catch {
+          // Keep the original opening error visible.
+        }
       }
-      return Response.json({ error: "initial_send_failed" }, { status: 503 });
+      throw thrown;
+    }
+    if (abortResponse) {
+      if (before === this.#letGo) await this.#reconcileAbortedOpening(station, saidGen);
+      return abortResponse;
     }
     await this.#member(server!, initialState!);
-    if (!isSocketOpen(server!)) return Response.json({ error: "station_disconnected" }, { status: 503 });
+    if (!isSocketOpen(server!)) {
+      const current = server!.deserializeAttachment() as Attachment;
+      if (current.dropped && before === this.#letGo) await this.#reconcileAbortedOpening(station, Math.max(saidGen, current.gen));
+      return Response.json({ error: "station_disconnected" }, { status: 503 });
+    }
     for (const frame of frames!) this.#send(frame);
     if (told!) await this.#sendState(station);
-    if (!isSocketOpen(server!)) return Response.json({ error: "station_disconnected" }, { status: 503 });
+    if (!isSocketOpen(server!)) {
+      const current = server!.deserializeAttachment() as Attachment;
+      if (current.dropped && before === this.#letGo) await this.#reconcileAbortedOpening(station, Math.max(saidGen, current.gen));
+      return Response.json({ error: "station_disconnected" }, { status: 503 });
+    }
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the station's pings
     return new Response(null, { status: 101, webSocket: client! });
   }
@@ -484,9 +513,31 @@ export class Station extends DurableObject<Env> {
     entry.resolve({ ok: false, status, error, ...(detail ? { detail } : {}) });
   }
 
+  /** Reconciles Directory `live` after an opening with `gen` aborts before keeping a socket. */
+  async #reconcileAbortedOpening(station: string, gen: number): Promise<void> {
+    const releaseGen = Math.max(gen, this.#abortedGen);
+    if (releaseGen === 0) return;
+    if (this.#opening > 0) {
+      this.#abortedGen = releaseGen;
+      return;
+    }
+    this.#abortedGen = 0;
+    const open = this.#open();
+    if (open.length > 0) {
+      for (const ws of open) {
+        const att = ws.deserializeAttachment() as Attachment;
+        if (att.gen < releaseGen) ws.serializeAttachment({ ...att, gen: releaseGen } satisfies Attachment);
+      }
+      return;
+    }
+    this.#lastConnectedAt = null;
+    await this.#directory().stationLeft(station, releaseGen);
+  }
+
   /** In no workspace: no longer a station, its socket closed for good (4004: it stops reconnecting). */
   #gone(): void {
     this.#letGo++;
+    this.#abortedGen = 0;
     this.#lastConnectedAt = null;
     this.#failPendingRpcs(null, "station_removed");
     this.ctx.storage.kv.delete("enrolled");
