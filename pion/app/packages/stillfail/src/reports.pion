@@ -1382,12 +1382,48 @@ fn reports_start() -> Unit {
       if t.untold != "" {
         attrs.set("untold", codec::Json::String(t.untold))
       }
+      match t.warm {
+        Some(w) => attrs.set("warm", flag(w))
+        Option::None => ()
+      }
+      match t.first_frame_ms {
+        Some(ff) => attrs.set("first_frame_ms", codec::Json::Number(dmath::round_half_up(ff), Option::None))
+        Option::None => ()
+      }
       let kind = active_core_kind()
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))
       }
       core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("interaction")), ("duration_ms", codec::Json::Number(dmath::round_half_up(t.ready_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
     }
+  })
+  // (ProfilesOverview modelCache readiness to first drawn frame, kept separate from ui.interaction)
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: core::monotonic_ms,
+    tell: fn(r) {
+      if reporting_allowed() {
+        let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+        let ms = fn(d : Double) { codec::Json::Number(dmath::round_half_up(d), Option::None) }
+        let attrs = collections::ordered_map_from_array([
+          ("page", codec::Json::String(r.page)),
+          ("via", codec::Json::String(r.via)),
+          ("warm", flag(r.warm)),
+          ("cut", flag(r.cut)),
+          ("cancelled", flag(r.cancelled)),
+        ])
+        if r.cache_ready_ms >= 0.0 {
+          attrs.set("cache_ready_ms", ms(r.cache_ready_ms))
+        }
+        if r.first_frame_ms >= 0.0 {
+          attrs.set("first_frame_ms", ms(r.first_frame_ms))
+        }
+        let kind = active_core_kind()
+        if kind != "" {
+          attrs.set("core_kind", codec::Json::String(kind))
+        }
+        core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("profiles_cache")), ("duration_ms", ms(r.duration_ms)), ("attrs", codec::Json::Object(attrs))])))
+      }
+    },
   })
   core::on_failed.v = Some(fn(reason) {
     hostapi::log("core failed: " + reason)
