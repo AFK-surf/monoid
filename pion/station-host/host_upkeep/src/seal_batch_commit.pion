@@ -3,6 +3,8 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 
+let SEAL_LOADED_LIMIT : Int = 256
+
 fn seal_exists_sink(sink : station_replica::ReplicaSink, client : station_replica::S3Client, path : String) -> Result[Bool, String] {
   match sink.kind {
     station_replica::ReplicaSinkKind::CloudBroker => match catalog_s3((sink.head_object)(path))? {
@@ -67,7 +69,7 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
   let waited = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
   let res = with_catalog_write_lock(stager.t, stager.ws, stager.origin, fn() { arch.is_stopping() || waited() }, fn() {
     let fresh = arch.catalog(stager.db, stager.t, stager.ws, stager.origin)?
-    fresh.loaded_limit = 64
+    fresh.loaded_limit = SEAL_LOADED_LIMIT
     Ok((fresh, catalog_mod_seq(stager.t, stager.ws, stager.origin)))
   }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_refresh")
   match res {
@@ -283,15 +285,17 @@ fn seal_commit_pass(
   plan : SealPlan,
   stager : SealStagedPass,
   carry : SealCarry,
+  stats_cat : Option[Array[Option[Catalog]]] = None,
 ) -> Result[SealCommitOutcome, String] {
   if arch.is_stopping() { return Err("Archive cancelled") }
   let contended = catalog_mod_seq(t, ws, arch.cfg.origin) != plan.mod_seq
   let swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
   let cat = if contended {
     let fresh = arch.catalog(db, t, ws, arch.cfg.origin)?
-    fresh.loaded_limit = 64
+    fresh.loaded_limit = SEAL_LOADED_LIMIT
     fresh
   } else { plan.cat }
+  if let Some(slot) = stats_cat { slot[0] = Some(cat) }
   cat.seed_unchanged_leaves(stager.cat_snapshot)
   if contended {
     stager.cat_snapshot.release_caches()
@@ -316,10 +320,6 @@ fn seal_commit_pass(
     if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths)? {
       return Ok(SealCommitOutcome::SealRetry)
     }
-  }
-  let unused : Array[String] = []
-  for p in carry.all_paths {
-    if !adopted_paths.contains(p) { unused.push(p) }
   }
   for item in stager.staged_archives {
     cat.set(item.receipt.manifest_key, Some(item.manifest_json))?
@@ -358,20 +358,51 @@ fn seal_commit_pass(
     }
     Ok(())
   }
+  let valid_prewritten : Map[String, PrewrittenLeaf] = Map::new()
+  if !swept {
+    for p in stager.prewritten_leaves.keys() {
+      let pw = stager.prewritten_leaves[p]
+      if now_ms < pw.uploaded_at_ms || now_ms - pw.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS {
+        continue
+      }
+      let mut blocked = false
+      for path in pw.paths {
+        if cat.previous.contains(path) || cat.retired.contains(path) {
+          blocked = true
+          break
+        }
+      }
+      if !blocked { valid_prewritten.set(p, pw) }
+    }
+  }
   let mut kept = false
-  let done = cat.commit([], (arch.cfg.now)(), before_publish=Some(check), publish=fn(step) {
-    arch.settled(fn() {
-      arch.during("publish", step)?
-      arch.during("receipts", receipted)?
-      kept = true
-      Ok(())
-    })
-  })
+  let done = cat.commit(
+    [],
+    (arch.cfg.now)(),
+    before_publish=Some(check),
+    publish=fn(step) {
+      arch.settled(fn() {
+        arch.during("publish", step)?
+        arch.during("receipts", receipted)?
+        kept = true
+        Ok(())
+      })
+    },
+    prewritten=Some(valid_prewritten),
+    on_adopt_prewritten=fn(path : String) -> Unit { adopted_paths.set(path, true) },
+  )
+  let collect_unused = fn() -> Array[String] {
+    let out : Array[String] = []
+    for p in carry.all_paths {
+      if !adopted_paths.contains(p) { out.push(p) }
+    }
+    out
+  }
   match done {
     // (what this commit retired stays named in the catalog: its next writer deletes it)
     Err(e) if kept => {
       if !arch.is_stopping() { (arch.cfg.log_warn)("Archive kept, old pages not deleted: " + e) }
-      Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, unused))
+      Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, collect_unused()))
     }
     Err(e) => {
       if let Some(pages) = cat.unpublished {
@@ -382,7 +413,7 @@ fn seal_commit_pass(
         Err(SEAL_COMMIT_UNCERTAIN + e)
       }
     }
-    Ok(_) => Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, unused))
+    Ok(_) => Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, collect_unused()))
   }
 }
 
@@ -460,7 +491,7 @@ fn CloudArchive::seal_batch_taking(
     let waited_1a = fn() { match until_1a { Some(at) => clock_monotonic_us() >= at; None => false } }
     let plan_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_1a() }, fn() {
       let cat = self.catalog(db, t, ws, self.cfg.origin)?
-      cat.loaded_limit = 64
+      cat.loaded_limit = SEAL_LOADED_LIMIT
       Ok(SealPlan::{
         cat: cat,
         mod_seq: catalog_mod_seq(t, ws, self.cfg.origin),
@@ -492,9 +523,12 @@ fn CloudArchive::seal_batch_taking(
     // Phase 2: short lock with an independent wait_ms budget to verify/merge and commit.
     let until_2 = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
     let waited_2 = fn() { match until_2 { Some(at) => clock_monotonic_us() >= at; None => false } }
+    let seal_stats_cat : Array[Option[Catalog]] = [None]
     let commit_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_2() }, fn() {
-      seal_commit_pass(self, db, t, ws, plan, stager, carry)
-    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_commit")
+      seal_commit_pass(self, db, t, ws, plan, stager, carry, stats_cat=Some(seal_stats_cat))
+    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_commit", slow_detail=fn() -> String {
+      match seal_stats_cat[0] { Some(c) => c.commit_detail(); None => "" }
+    })
     match commit_res {
       Ok(SealCommitOutcome::SealCommitted(receipts, took, unused)) => {
         out = Ok((receipts, took, unused))

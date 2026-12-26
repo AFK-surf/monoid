@@ -33,7 +33,6 @@ test "features: the registry's experimental features, on as the prefs keep them,
   let items = ft_text(experimental_items_of(prefs, false))
   ft_must(items == "[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":true},{\"id\":\"commaLook\",\"enabled\":true},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false},{\"id\":\"remoteWorkspace\",\"enabled\":false},{\"id\":\"agentClickModel\",\"enabled\":false}]", "experimentalItemsOf: " + items)
   ft_must(is_workspace_feature("plugins") && is_workspace_feature("telegram") && !is_workspace_feature("board") && !is_workspace_feature("nope"), "those a workspace's managers turn on")
-  ft_must(is_workspace_switch("telegram") && is_workspace_switch("dht") && !is_workspace_feature("dht") && !is_workspace_switch("board"), "what they may say for everyone: the DHT too, which is no feature")
   ft_must(feature_enabled("plugins", ft_parse("{\"experimental\":{\"plugins\":true}}"), false), "what a device chose of one before is still read")
   ft_must(station_feature_ids() == ["stationBackupSlowTiming"], "station beta feature registered")
 }
@@ -138,4 +137,10 @@ test "features: only a station that says authActions accepts auth retry and reas
   ft_must(station_acts_on_auth(ft_parse("{\"features\":[\"scheduling\",\"authActions\"]}")), "one that says so")
   ft_must(!station_acts_on_auth(ft_parse("{\"features\":[\"scheduling\",\"chatModelHandoff\"]}")), "one before it")
   ft_must(!station_acts_on_auth(base_codec::Json::Null), "an overview not read")
+}
+
+test "features: only a station that says retryWaiting tries a waiting turn at once" {
+  ft_must(station_retries_waiting(ft_parse("{\"features\":[\"authActions\",\"retryWaiting\"]}")), "one that says so")
+  ft_must(!station_retries_waiting(ft_parse("{\"features\":[\"authActions\"]}")), "one before it")
+  ft_must(!station_retries_waiting(base_codec::Json::Null), "an overview not read")
 }

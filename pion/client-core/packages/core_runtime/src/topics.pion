@@ -352,10 +352,11 @@ fn emit_topic_refresh_sliced(
     made += 1
     if deferred_only && topic_name == "chat" && sub.unseen_focus_val is Some(pending) &&
     !sess.core.has_dirty_pages() && runtime_gens(sess, sub.topic) == (sub.auth_gen, sub.vault_gen) &&
-    sub.last_val is Some(prev_val) {
+    sub.last_view is Some(core_bus::TypedView::Chat(_)) {
       sub.unseen_change = false
       sub.unseen_focus_val = None
-      emit_runtime_chat_patched(sess, sub, prev_val, pending)
+      drop_chat_stamp(sess, sub.id)
+      let _ = emit_runtime_chat_view(sess, sub, pending, changed=true)
       continue
     }
     let unseen = sub.unseen_change
@@ -387,8 +388,12 @@ fn emit_topic_refresh_sliced(
       None => ()
     }
     if !runtime_current(sess, sub) { continue }
+    let got = match got {
+      Some(ev) => Some(runtime_wire_view(sub, ev))
+      None => None
+    }
     let opening = match got {
-      Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
+      Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::View(_, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
       take_runtime_chat_opening(sess, sub)
       _ => {
         match sub.opening {
@@ -415,7 +420,6 @@ fn emit_topic_refresh_sliced(
         }
       }
       Some(protocol::CoreEvent::Value(_, new_val, _)) => {
-        let fresh_stamp = if topic_name == "chat" { sess.refreshes.chat_stamps.get(sub.id) } else { None }
         sub.last_err = None
         // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
         let (ag, vg) = runtime_gens(sess, sub.topic)
@@ -429,15 +433,13 @@ fn emit_topic_refresh_sliced(
         let last = if same_gen { sub.last_val } else { None }
         match last {
           Some(prev_val) => {
-            let tracked_ok = emit_runtime_chat_patched_tracked(sess, sub, prev_val, new_val)
-            if tracked_ok && fresh_stamp is Some(e) && sub.last_val is Some(lv) &&
-            (!e.stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
-              put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..e, bound_sub: Some(sub), rendered: lv })
-            }
+            let _ = emit_runtime_chat_patched_tracked(sess, sub, prev_val, new_val)
           }
           None => {
             drop_chat_stamp(sess, sub.id)
+            let wf = sub.wire_from
             note_runtime_sent(sess, sub, Some(new_val))
+            sub.wire_from = wf
             // its first value after `Waiting`: what it was asked with taken now (`store.ts` `#flush`'s `#first`)
             let asked = sub.asked
             sub.asked = None
@@ -449,25 +451,72 @@ fn emit_topic_refresh_sliced(
               Some(f) => f
               None => protocol::CoreEvent::Value(sub.id, new_val, None)
             }
-            let timed_emit = sub.topic.name == "chat"
-            let emit_from = if timed_emit { sess.core.spent_from() } else { 0L }
-            emit_runtime(sess, sub, fev, whole=Some(new_val))
-            if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
-            if fresh_stamp is Some(e) && sub.last_val is Some(lv) &&
-            (!e.stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
-              put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..e, bound_sub: Some(sub), rendered: lv })
-            }
+            emit_runtime(sess, sub, fev)
             pool_chats_sent(sess, sub.topic)
           }
         }
       }
-      // (made as a struct: whole, nothing where it shows what went last under these generations)
+      // (made as a struct: `chat` handles native vs wire incremental emission; other views go whole)
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(now))) => {
+        let fresh_stamp = sess.refreshes.chat_stamps.get(sub.id)
+        sub.last_err = None
+        let (ag, vg) = runtime_gens(sess, sub.topic)
+        let same_gen = sub.auth_gen == ag && sub.vault_gen == vg
+        if !same_gen {
+          sess.core.router.kept.forget(sub.topic)
+          sess.core.router.clear_active_kept_tokens(sub.topic)
+          clear_runtime_kept_tokens(sess, sub.topic)
+          sub.asked = None
+          note_runtime_sent(sess, sub, None)
+        }
+        let had_prev = same_gen && (sub.last_view is Some(core_bus::TypedView::Chat(_)) || sub.last_val.is_some())
+        let asked = if had_prev { None } else { let a = sub.asked; sub.asked = None; a }
+        drop_chat_stamp(sess, sub.id)
+        let emit_from = sess.core.spent_from()
+        let tracked_ok = emit_runtime_chat_view(sess, sub, now, changed=had_prev, asked=asked)
+        sess.core.spent_to("chat.emit", emit_from)
+        if tracked_ok && fresh_stamp is Some(e) && sub.last_view is Some(core_bus::TypedView::Chat(lv)) {
+          put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..e, bound_sub: Some(sub), rendered: lv })
+        }
+        if !had_prev { pool_chats_sent(sess, sub.topic) }
+      }
       Some(protocol::CoreEvent::View(_, now)) => {
         let (ag, vg) = runtime_gens(sess, sub.topic)
-        if sub.auth_gen != ag || sub.vault_gen != vg || !core_bus::same_view(sub.last_view, Some(now)) {
+        let same_gen = sub.auth_gen == ag && sub.vault_gen == vg
+        let asked = sub.asked
+        sub.asked = None
+        if !same_gen {
+          sess.core.router.kept.forget(sub.topic)
+          sess.core.router.clear_active_kept_tokens(sub.topic)
+          clear_runtime_kept_tokens(sess, sub.topic)
           note_runtime_sent(sess, sub, None)
           sub.last_err = None
           emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+          pool_chats_sent(sess, sub.topic)
+        } else {
+          match asked {
+            Some((have, _)) => {
+              note_runtime_sent(sess, sub, None)
+              sub.last_err = None
+              sub.last_view = Some(now)
+              if core_bus::same_view(sess.core.router.kept.take_view(sub.topic, have, ag, vg), Some(now)) {
+                emit_runtime(sess, sub, protocol::CoreEvent::Same(sub.id))
+              } else {
+                sess.core.router.clear_active_kept_tokens(sub.topic)
+                clear_runtime_kept_tokens(sess, sub.topic)
+                emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+              }
+              pool_chats_sent(sess, sub.topic)
+            }
+            None => if !core_bus::same_view(sub.last_view, Some(now)) {
+              sess.core.router.clear_active_kept_tokens(sub.topic)
+              clear_runtime_kept_tokens(sess, sub.topic)
+              note_runtime_sent(sess, sub, None)
+              sub.last_err = None
+              emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+              pool_chats_sent(sess, sub.topic)
+            }
+          }
         }
       }
       _ => drop_chat_stamp(sess, sub.id)
@@ -515,16 +564,14 @@ fn evaluate_runtime_topic(
   drop_chat_stamp(sess, id)
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work, for_sub=true)
-    // (to go typed on the bus on now, `typed_sub`: its agents' trees as their kept JSON, never read on the way)
     "chat" => {
-      let raw_md_bus = bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
       let host = runtime_topic_host(sess)
-      let res = sess.core.answer_chat_topic(id, topic, host, read_parent=match opening { Some(t) => t.read_parent; None => None }, raw_md_bus~)
+      let res = sess.core.answer_chat_topic(id, topic, host, read_parent=match opening { Some(t) => t.read_parent; None => None })
       if sess.refreshes.w196_fast_send_enabled {
         match res {
-          Some(protocol::CoreEvent::Value(_, rendered, _)) => {
+          Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(rendered))) => {
             let resolved = sess.core.chat_sub_resolved_target(id)
-            match sess.core.make_chat_render_stamp(topic, rendered, host, raw_md_bus, sess.db.write_generation(), resolved) {
+            match sess.core.make_chat_render_stamp(topic, rendered, host, sess.db.write_generation(), resolved) {
               Some(stamp) => {
                 let (ag, vg) = runtime_gens(sess, topic)
                 put_chat_stamp(sess, id, ChatStampEntry::{
@@ -552,14 +599,7 @@ fn evaluate_runtime_topic(
   }
 }
 
-// Both a visit-only update and a full evaluation share and send against the last delivered value.
-fn emit_runtime_chat_patched(
-  sess : RuntimeSession, sub : RuntimeSub, prev_val : base_codec::Json, new_val : base_codec::Json,
-) -> Unit {
-  let _ = emit_runtime_chat_patched_tracked(sess, sub, prev_val, new_val)
-}
-
-// Same as `emit_runtime_chat_patched`, returning `false` when `raw_md_bus` had to be materialized back to JSON.
+// Emit a changed JSON value (with structural sharing and delta fallback for `chat` wire mode).
 fn emit_runtime_chat_patched_tracked(
   sess : RuntimeSession, sub : RuntimeSub, prev_val : base_codec::Json, new_val : base_codec::Json,
 ) -> Bool {
@@ -573,21 +613,7 @@ fn emit_runtime_chat_patched_tracked(
     sub.last_val = Some(shared.value)
     sess.core.router.clear_active_kept_tokens(sub.topic)
     clear_runtime_kept_tokens(sess, sub.topic)
-    // (typed: the list whole, its rows read again only where they changed, never a keyed change)
-    let tried = typed_sub(sub)
-    if tried && emit_typed(sess, sub, shared.value, changed=true) {
-      ()
-    } else if tried {
-      // (the bus turned off in between: the list whole as JSON, never a change of what went typed, its trees
-      // read back of their kept JSON)
-      let whole = materialize_raw_md(shared.value, sess.core.md_store.trees())
-      sub.last_val = Some(whole)
-      emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, whole, None))
-      return false
-    } else if chat_json_whole(sess, sub, shared.value) {
-      // (typed views off since it was made, or since what went last went typed: whole, `chat_json_whole`)
-      return false
-    } else if sub.keyed {
+    if sub.keyed {
       let ops = sub.walks.changes(prev_val, shared.value, spec)
       if ops.length() > 0 {
         let ev = if protocol::profile_models_delta_too_large(topic_name, ops) || protocol::change_is_heavier(ops, shared.value, spec) {

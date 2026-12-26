@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "monoid.github-pr",
+  "version": "0.1.0",
+  "name": "GitHub PR",
+  "summary": "Your own recent pull requests on GitHub, with their changes and checks. Reads only.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "views.main_page": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "f949699e48db3e05440796117b2a8c19c8a1ec6db635bfc7741166922faf930b", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "views": [{ "slot": "main_page", "id": "pulls", "title": "GitHub PR", "icon": "list" }]
+  },
+  "capabilities": {
+    "http": { "outbound": ["https://api.github.com/*"] },
+    "secrets": [
+      {
+        "key": "github",
+        "label": "GitHub",
+        "mode": "signin",
+        "signin": { "flow": "device", "site": "github.com", "clientId": "Iv23liCezFUFK6GeqroJ", "codeUrl": "https://github.com/login/device/code", "tokenUrl": "https://github.com/login/oauth/access_token" },
+        "inject": { "hosts": ["api.github.com"], "header": "Authorization", "prefix": "Bearer " }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 8, "maxConcurrentOps": 2 }
+}

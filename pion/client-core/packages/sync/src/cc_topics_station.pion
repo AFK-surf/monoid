@@ -272,7 +272,7 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         }
         None => (None, None, None, None)
       }
-      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, c, overview_clock~, decorated~, station_overview~, profile_summary~), None))
+      Some(protocol::CoreEvent::View(id, core_bus::TypedView::Station(present::station_page_view(input, c, overview_clock~, decorated~, station_overview~, profile_summary~))))
     }
   }
 }
@@ -300,7 +300,9 @@ fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : pr
   }
 }
 
-/// The `stationPart` topic: one part of a station's overview, as its page's overview has it.
+/// The `stationPart` topic: one part of a station's overview as a typed view (`null` JSON when absent or unreadable).
+/// `archiving`, `updates`, `copies` and `logins` construct structs directly; `profiles` and `machineLogins`
+/// temporarily reuse `present_profile_core` / `logins_offered_inner` decorated JSON.
 fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   match self.station_gate(id, topic) {
     StationGate::Said(ev) => Some(ev)
@@ -310,6 +312,12 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
         let part = topic_text(topic, "part")
         let is_settings = part == "archiving"
         let is_profiled = part == "profiles" || part == "machineLogins"
+        let answer = fn(v : Option[core_bus::TypedStationPart]) -> Option[protocol::CoreEvent] {
+          match v {
+            Some(sp) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationPart(sp)))
+            None => Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+          }
+        }
         if is_profiled {
           match self.overview_readable(s.address) {
             Some(true) => {
@@ -318,13 +326,13 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
               let value = match self.overview_profiled(s.address) {
                 Some(p) => {
                   let c = self.made_clock_json("overview.profiled", s.address, p)
-                  self.profiled_overview_part(s.address, p, part, c)
+                  self.profiled_overview_part_view(s.address, p, part, c)
                 }
-                None => base_codec::Json::Null
+                None => None
               }
-              return Some(protocol::CoreEvent::Value(id, value, None))
+              return answer(value)
             }
-            Some(false) => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+            Some(false) => return answer(None)
             None => ()
           }
         }
@@ -349,15 +357,15 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
         }
         let value = match overview {
           // (the whole, of the page's moment, decorated once for the page and its parts: `overview_full_shown.pion`)
-          Some(o) if !is_settings && !is_profiled => self.full_overview_part(s.address, o, part, c)
+          Some(o) if !is_settings && !is_profiled => self.full_overview_part_view(s.address, o, part, c)
           _ => {
             if fit.is_none() && overview.is_some() {
               self.overview_cache.overviews_decorated += 1
             }
-            present::station_part(overview, s.address, part, c, settings_only=fit == Some(true))
+            present::station_part_view(overview, s.address, part, c, settings_only=fit == Some(true))
           }
         }
-        Some(protocol::CoreEvent::Value(id, value, None))
+        answer(value)
       })
     }
   }

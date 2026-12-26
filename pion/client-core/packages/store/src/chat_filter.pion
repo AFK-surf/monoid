@@ -519,7 +519,7 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   let index = if q.mine { "chat_mine" } else { "chat_recent" }
   let small_merge = match prefix {
     Some(rows) => complete && canonical_apart && rows.length() > 0 && rows.length() < n && rows.length() < total &&
-    stations.length() <= SPARSE_MERGE_MOST && n - rows.length() <= 4
+    stations.length() < 4 && n - rows.length() <= 4
     None => false
   }
   // Many stations' rows after the prefix are read on by key in one statement, where the list is not known to be sparse;
@@ -979,15 +979,27 @@ pub fn query_chat_overlaid(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlResult
     }
     (ft, fs)
   }
-  let params = [
-    json_array_param(apart_t),
-    json_array_param(apart_s),
-    json_array_param(q.stations),
-    b01(q.mine),
-    sql::SqlParam::Int(q.hidden),
-    b01(q.watching),
-  ]
-  match read_window(db, sql_chat_overlaid(), params, out) {
+  let scoped = !has_nul_apart_keys(q.apart_threads, q.apart_sessions) &&
+  stations_canonical_apart(q.stations) &&
+  is_canonical_apart_keys(apart_t, apart_s)
+  let (stmt, params) = if scoped {
+    let has_t = apart_t.length() > 0
+    let has_s = apart_s.length() > 0
+    let ps : Array[sql::SqlParam] = [b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching)]
+    if has_t { ps.push(json_array_param(apart_t)) }
+    if has_s { ps.push(json_array_param(apart_s)) }
+    (sql_chat_overlaid_scoped(has_t, has_s), ps)
+  } else {
+    (sql_chat_overlaid(), [
+      json_array_param(apart_t),
+      json_array_param(apart_s),
+      json_array_param(q.stations),
+      b01(q.mine),
+      sql::SqlParam::Int(q.hidden),
+      b01(q.watching),
+    ])
+  }
+  match read_window(db, stmt, params, out) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => { sort_overlaid(out, q.stations); sql::SqlResult::Ok(out) }
   }
@@ -1060,9 +1072,8 @@ struct ChatBucketCount {
 }
 
 /// The filter's parameters of `CHAT_COUNTS_LIST` / `CHAT_COUNTS_GROUPS` (`?1` to `?7`).
-fn bucket_params(q : ChatWindowQuery, f : ChatListFilter, workspace : Option[String] = None) -> Array[sql::SqlParam] {
-  let selected = match workspace { Some(ws) => sql::SqlParam::Text(ws); None => json_array_param(q.stations) }
-  [selected, b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching), sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project), b01(f.unread)]
+fn bucket_params(q : ChatWindowQuery, f : ChatListFilter) -> Array[sql::SqlParam] {
+  [json_array_param(q.stations), b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching), sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project), b01(f.unread)]
 }
 
 /// The same with the rows read apart (`?8`, and `?9` when `include_sessions` is true): what `CHAT_COUNTS_APART` reads.

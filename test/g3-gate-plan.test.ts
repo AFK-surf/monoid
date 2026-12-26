@@ -2447,6 +2447,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
     "pion/cli/packages/cli/src/main.pion",
     "pion/station/packages/reader_serve/src/foo.pion",
     "pion/rules/packages/usage_summary/src/usage.pion",
+    "pion/rules/packages/person_match/src/person_match.pion",
     "pion/base/packages/base_codec/src/codec.pion",
   ]) {
     checkPlan(p, {}, (flags) => assert.equal(flags.station_win_arm64_tests, "true", `merge_group station_win_arm64_tests true for ${p}`));
@@ -2516,7 +2517,7 @@ test("station/src and station/native Rust keep check-linux (timers/listeners nee
 
   assert.match(
     check,
-    /if part station && \[ "\$\{plan_covers_ran:-0\}" = 0 \] && touches '\^station\/src\/' && ! \{ \[ "\$\{STILLFAIL_CHECK_LINUX_RUNS:-0\}" = 1 \] && touches "\$ts_plan_covers_paths"; \}; then\n\s+prep station deps station\n\s+step "what is deployed for each file" after station node scripts\/plan-covers\.ts\n\s+plan_covers_ran=1/,
+    /if part station && \[ "\$\{plan_covers_ran:-0\}" = 0 \] && touches '\^station\/src\/' && ! \{ \[ "\$\{STILLFAIL_CHECK_LINUX_RUNS:-0\}" = 1 \] && touches "\$ts_plan_covers_paths"; \}; then\n\s+prep station deps station\n\s+step "what is deployed for each file" after station index node scripts\/plan-covers\.ts\n\s+plan_covers_ran=1/,
   );
   await batch.run();
   verify();

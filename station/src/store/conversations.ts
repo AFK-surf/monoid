@@ -2,9 +2,10 @@
 // into a single conversation identified by an anchor session key (`sessions.conv`).
 // Design spec: slack-thread-merge-design-v3.md §3.1, §3.2.
 import type { DatabaseSync } from "node:sqlite";
+import { OWNED_WS_SQL } from "./archived.ts";
 import { AUTO, MANUAL, STILLFAIL_CONNECT, comingWs, handedWs } from "./rows.ts";
 
-export const OWNED_WS_SQL = "(ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%'))";
+export { OWNED_WS_SQL };
 
 export function isOwnedWs(ws: string | null | undefined): boolean {
   if (ws === null || ws === undefined) return true;

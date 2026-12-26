@@ -342,7 +342,6 @@ pub struct ClientCore {
   mut on_station_admission_needed : Option[(String) -> Unit]
   mut on_workspace_lock_changed : Option[(String) -> Unit]
   mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
-  mut on_workspace_features : Option[() -> Unit]
   mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_session_invalidated : Option[(String) -> Unit]
   mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
@@ -452,6 +451,9 @@ pub struct ClientCore {
   /// (`station_activity.pion`).
   mut runtime_topics : Option[(String) -> Bool]
   mut on_station_shown : Option[(Option[String]) -> Unit]
+  mut on_dht_moved : Option[() -> Unit]
+  /// Whether an account signed in on this device has no core here yet (`set_dht_waits`).
+  mut dht_waits : Bool
   /// Whether a host drains `outbox` frames via `station_tally_refresh` (`core_runtime` / `core_gate`):
   /// when true, station row/overview hooks skip standalone direct pushes and let the frame drain run once.
   mut frame_driven : Option[() -> Bool]
@@ -893,7 +895,6 @@ pub fn ClientCore::new(
     on_station_admission_needed: None,
     on_workspace_lock_changed: None,
     on_workspace_dropped: None,
-    on_workspace_features: None,
     on_accounts_persisted: None,
     on_session_invalidated: None,
     cloud_op_exec: None,
@@ -958,6 +959,8 @@ pub fn ClientCore::new(
     uploaded_here_order: [],
     runtime_topics: None,
     on_station_shown: None,
+    on_dht_moved: None,
+    dht_waits: false,
     frame_driven: None,
     lock_pairing_prompts: [],
     pair: PairState::new(),

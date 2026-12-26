@@ -1,0 +1,393 @@
+// Deterministic regression tests for platform identity normalization:
+// 1. Bounded keyset pagination & actionable skip in historical backfill (no starvation).
+// 2. Feishu/Lark cross-app `union_id` unification, strict domain/tenant isolation, opt-out, #16360 guard,
+//    and Hub-to-station forwarding (`build_forward_connect_event` -> `handle_connect_event_db`).
+// 3. `from_bot = 1` does not set `InputBatch.person` (`turns.person`).
+// 4. `member_folders` `FOLDER_CANDIDATES` matches `slack:<connect>:<user>`, avoids SQL LIKE `_` wildcards,
+//    and obeys `#16360` `accounts.viewer`.
+// 5. `overview_admin`, `chat_marks`, and `thread_of` obey `#16360` `accounts.viewer`.
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "readops_core"
+import "sql_db"
+import "station_connects"
+import "station_store"
+import "station_sys"
+
+fn pin_make_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-pin-" + tag + "-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(d + "/mesh"), "mkdir mesh")
+  d
+}
+
+fn pin_open_db(dir : String) -> sql_db::Db {
+  match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s.db
+    Err(e) => panic(e.message)
+  }
+}
+
+fn pin_write_cloud_and_seen(dir : String, ws : String, seen_json : String) -> Unit {
+  let cloud = "{\"station\":\"st-pin\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"PinWS\",\"peers\":[],\"revocations\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes(), mode=384), "cloud.json")
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/seen-devices.json", seen_json.to_bytes(), mode=384), "seen-devices.json")
+}
+
+fn pin_identities_for(db : sql_db::Db, viewer : String) -> Array[String] {
+  let out : Array[String] = []
+  match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?1) ORDER BY slack_user", [base_codec::json_str(viewer)]) {
+    Ok(rows) => { for r in rows { out.push(text_column(r, "slack_user")) } }
+    Err(e) => panic(e.message)
+  }
+  out
+}
+
+fn pin_read_json(db : sql_db::Db, dir : String, op : String, fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let rep = answer_read_at_with_cancel_for_test(db, dir, Map::new(), "en", op, fields, 2000L, host_runtime::CancelToken::new())
+  debug_assert(rep.status == 200, op + " status=" + rep.status.to_string() + " body=" + rep.body)
+  match base_codec::json_parse(rep.body) {
+    Ok(v) => v
+    Err(e) => panic(op + " parse failed: " + e)
+  }
+}
+
+fn pin_feishu_ev(connect_id : String, surface : String, thread_ts : String, msg_ts : String, author : String, from_bot : Bool) -> host_connects::ConnectInboundEvent {
+  let raw = base_codec::json_obj([
+    ("sender", base_codec::json_obj([
+      ("sender_type", base_codec::json_str(if from_bot { "app" } else { "user" })),
+      ("sender_id", base_codec::json_obj([("open_id", base_codec::json_str(author))])),
+    ])),
+    ("message", base_codec::json_obj([
+      ("message_id", base_codec::json_str(msg_ts)),
+      ("chat_id", base_codec::json_str("oc_pin")),
+      ("chat_type", base_codec::json_str("group")),
+      ("message_type", base_codec::json_str("text")),
+      ("content", base_codec::json_str("{\"text\":\"@bot hello\"}")),
+    ])),
+  ])
+  let _ = match station_connects::feishu_parse_message(raw, "ou_bot") {
+    Some(p) => p
+    None => panic("feishu_parse_message failed")
+  }
+  host_connects::ConnectInboundEvent::{
+    kind: "feishu",
+    connect_id: connect_id,
+    workspace: "ws-pin-union",
+    surface: surface,
+    channel: "oc_pin",
+    thread_ts: thread_ts,
+    message_ts: msg_ts,
+    author: author,
+    text: "hello",
+    attachments: None,
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "p1",
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: "",
+    quoted: "",
+    from_bot: from_bot,
+    open_thread_id: "",
+    message_position: "",
+  }
+}
+
+test "platform identity backfill paginates past already-bound and miss-cached users without starving unbound peers" (w : World) {
+  station_sys::set_world(w)
+  let dir = pin_make_dir("starve")
+  let db = pin_open_db(dir)
+  let ws = "ws-pin-starve"
+  pin_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-pin-starve\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":1000}," +
+    "{\"workspace\":\"ws-pin-starve\",\"sub\":\"sub-bob\",\"email\":\"bob@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let cfg_text = "{\"connects\":[{\"id\":\"fs_st1\",\"kind\":\"feishu\",\"workspace\":\"ws-pin-starve\"},{\"id\":\"fs_st2\",\"kind\":\"feishu\",\"workspace\":\"ws-pin-starve\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), mode=384), "config.json")
+  host_connects::feishu_tenant_heard("fs_st1", "tn_pin_starve")
+  host_connects::feishu_tenant_heard("fs_st2", "tn_pin_starve")
+
+  // Bind `ou_alice_app2` on fs_st2 and link `ou_alice_app1` on fs_st1 via same `(feishu, tn_pin_starve, on_alice)`.
+  debug_assert(host_connects::feishu_unions_note(dir, "feishu", "tn_pin_starve", "ou_alice_app2", "on_alice", now_ms=100L), "note app2")
+  debug_assert(host_connects::feishu_unions_note(dir, "feishu", "tn_pin_starve", "ou_alice_app1", "on_alice", now_ms=101L), "note app1")
+  debug_assert(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES ('alice@example.com', 'ou_alice_app2', 100)", []).is_ok(), "bind app2")
+
+  // Seed 1 unbound older thread (id=1, page 2 beyond AUTO_IDENTITY_SCAN_LIMIT=64) and 1 unbound miss-cached peer thread (id=2).
+  let sb = StringBuilder::new()
+  sb.write_string("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES ")
+  sb.write_string("('fs_st1:oc:1', 'fs_st1', 'thread', 'claude', 'p1', '/w', 'ws-pin-starve', 't1', 'slack:fs_st1:ou_page2_alice', 10, 10),")
+  sb.write_string("('fs_st1:oc:2', 'fs_st1', 'thread', 'claude', 'p1', '/w', 'ws-pin-starve', 't2', 'slack:fs_st1:ou_alice_app1', 20, 20);")
+  sb.write_string("INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES ")
+  sb.write_string("(1, 'feishu:tn_pin_starve', 'oc', '1', 'slack:fs_st1:ou_page2_alice', 10),")
+  sb.write_string("(2, 'feishu:tn_pin_starve', 'oc', '2', 'slack:fs_st1:ou_alice_app1', 20);")
+  sb.write_string("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES ")
+  sb.write_string("(1, 'fs_st1:oc:1', 'fs_st1', 10), (2, 'fs_st1:oc:2', 'fs_st1', 20);")
+  debug_assert(db.exec(sb.to_string()).is_ok(), "seed older threads")
+
+  // Put `ou_alice_app1` on active miss TTL to prove actionable skip still selects it because its union peer is bound!
+  let now_ms = 50000L
+  remote_email_note_miss("fs_st1", "ou_alice_app1", remote_meta_generation_of("fs_st1"), now_ms)
+
+  // Seed 80 newer threads: 40 already-bound users + 40 miss-cached unbound users.
+  let b2 = StringBuilder::new()
+  for i in 0..<80 {
+    let tid = 3 + i
+    let uid = "ou_noise_" + i.to_string()
+    let sk = "fs_st1:oc:" + tid.to_string()
+    b2.write_string("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES ('" + sk + "', 'fs_st1', 'thread', 'claude', 'p1', '/w', 'ws-pin-starve', 'tn_" + tid.to_string() + "', 'slack:fs_st1:" + uid + "', " + (100 + i).to_string() + ", " + (100 + i).to_string() + ");")
+    b2.write_string("INSERT INTO threads(id, surface, channel, thread_ts, created_by, created_at) VALUES (" + tid.to_string() + ", 'feishu:tn_pin_starve', 'oc', '" + tid.to_string() + "', 'slack:fs_st1:" + uid + "', " + (100 + i).to_string() + ");")
+    b2.write_string("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (" + tid.to_string() + ", '" + sk + "', 'fs_st1', " + (100 + i).to_string() + ");")
+    if i < 40 {
+      b2.write_string("INSERT INTO identities(viewer, slack_user, at) VALUES ('bob@example.com', '" + uid + "', 100);")
+    } else {
+      remote_email_note_miss("fs_st1", uid, remote_meta_generation_of("fs_st1"), now_ms)
+    }
+  }
+  debug_assert(db.exec(b2.to_string()).is_ok(), "seed 80 noise threads")
+
+  let skip = Some(fn(connect : String, user : String) -> Bool {
+    historical_user_actionable_skip(w, db, dir, now_ms, connect, user)
+  })
+  let cands = collect_historical_platform_users(w, db, dir, ws, skip_user=skip)
+  let mut saw_peer = false
+  let mut saw_page2 = false
+  for c in cands {
+    if c.user == "ou_alice_app1" { saw_peer = true }
+    if c.user == "ou_page2_alice" { saw_page2 = true }
+  }
+  debug_assert(saw_peer, "miss-cached user with bound union peer must not be skipped")
+  debug_assert(saw_page2, "page-2 unbound user beyond scan limit 64 must be discovered")
+
+  // `bind_platform_users` must bind `ou_alice_app1` via union peer without any API call.
+  let owner = wt_test_owner(dir)
+  let events = open_member_events(dir, db, None)
+  let _ = bind_platform_users(w, db, dir, owner, events, now_ms, fn() -> Unit { () }, cands.to_imm())
+  let alice_ids = pin_identities_for(db, "alice@example.com")
+  debug_assert(alice_ids.contains("ou_alice_app1"), "union peer auto-bound during backfill: " + alice_ids.join(","))
+
+  db.close()
+}
+
+test "feishu/lark union_id propagation enforces tenant/domain isolation, opt-out, #16360 guard, and hub forwarding" (w : World) {
+  station_sys::set_world(w)
+  let dir = pin_make_dir("union")
+  let db = pin_open_db(dir)
+  let ws = "ws-pin-union"
+  pin_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-pin-union\",\"sub\":\"sub-alice\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":1000}," +
+    "{\"workspace\":\"ws-pin-union\",\"sub\":\"sub-bob\",\"email\":\"bob@example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  let cfg_text = "{\"connects\":[{\"id\":\"fs_u1\",\"kind\":\"feishu\",\"workspace\":\"ws-pin-union\",\"feishu\":{\"domain\":\"feishu\"}},{\"id\":\"fs_u2\",\"kind\":\"feishu\",\"workspace\":\"ws-pin-union\",\"feishu\":{\"domain\":\"feishu\"}},{\"id\":\"fs_other\",\"kind\":\"feishu\",\"workspace\":\"ws-pin-union\",\"feishu\":{\"domain\":\"feishu\"}},{\"id\":\"lk_u1\",\"kind\":\"feishu\",\"workspace\":\"ws-pin-union\",\"feishu\":{\"domain\":\"lark\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), mode=384), "config.json")
+  host_connects::feishu_tenant_heard("fs_u1", "tn_u_main")
+  host_connects::feishu_tenant_heard("fs_u2", "tn_u_main")
+  host_connects::feishu_tenant_heard("fs_other", "tn_u_other")
+  host_connects::feishu_tenant_heard("lk_u1", "tn_u_main")
+
+  // Same `(feishu, tn_u_main, on_u_alice)`: ou_u_src, ou_u_peer, ou_u_optout, ou_u_bob_owned.
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_src", "on_u_alice", now_ms=10L)
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_peer", "on_u_alice", now_ms=11L)
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_optout", "on_u_alice", now_ms=12L)
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_bob_owned", "on_u_alice", now_ms=13L)
+  // Cross-tenant and cross-domain must never link.
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_other", "ou_u_other_tenant", "on_u_alice", now_ms=14L)
+  let _ = host_connects::feishu_unions_note(dir, "lark", "tn_u_main", "ou_u_lark", "on_u_alice", now_ms=15L)
+
+  debug_assert(identity_optout_add(dir, "alice@example.com", "ou_u_optout").is_ok(), "optout")
+  debug_assert(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES ('bob@example.com', 'ou_u_bob_owned', 50)", []).is_ok(), "bob owns")
+
+  let events = open_member_events(dir, db, None)
+  debug_assert(auto_bind_platform_identity(w, db, dir, events, ws, "ou_u_src", "alice@example.com", 200L, fn() -> Unit { () }), "bind src")
+
+  let alice_ids = pin_identities_for(db, "alice@example.com")
+  let bob_ids = pin_identities_for(db, "bob@example.com")
+  debug_assert(alice_ids.contains("ou_u_src") && alice_ids.contains("ou_u_peer"), "same-scope peer propagated")
+  debug_assert(!alice_ids.contains("ou_u_optout"), "opt-out blocks union propagation")
+  debug_assert(!alice_ids.contains("ou_u_bob_owned") && bob_ids == ["ou_u_bob_owned"], "already-bound peer is not overwritten")
+  debug_assert(!alice_ids.contains("ou_u_other_tenant"), "different tenant never propagated")
+  debug_assert(!alice_ids.contains("ou_u_lark"), "lark domain never propagated from feishu")
+
+  // Conflicting owner in the same `union_id` scope fails closed on reverse lookup.
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_late", "on_u_alice", now_ms=16L)
+  debug_assert(resolve_union_peer_email(Some(w), db, dir, "fs_u2", "feishu:tn_u_main@hub1", "ou_u_late").is_none(), "mixed-owner union scope fails closed")
+
+  // Clean reverse direction + remote Hub surface tenant extraction.
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_rev_src", "on_u_rev", now_ms=16L)
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_rev_late", "on_u_rev", now_ms=17L)
+  debug_assert(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES ('alice@example.com', 'ou_u_rev_src', 55)", []).is_ok(), "seed rev src")
+  debug_assert(resolve_union_peer_email(Some(w), db, dir, "fs_u2", "feishu:tn_u_main@hub1", "ou_u_rev_late") == Some("alice@example.com"), "reverse lookup works")
+  debug_assert(resolve_union_peer_email(Some(w), db, dir, "fs_other", "", "ou_u_rev_late").is_none(), "other tenant connect fails closed")
+  debug_assert(resolve_union_peer_email(Some(w), db, dir, "lk_u1", "", "ou_u_rev_late").is_none(), "lark connect fails closed")
+
+  // Unknown tenant on connect with no surface must fail closed (never wildcard).
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_u_notk", "on_u_alice", now_ms=17L)
+  let cfg_notk = "{\"connects\":[{\"id\":\"fs_notk\",\"kind\":\"feishu\",\"workspace\":\"ws-pin-union\",\"feishu\":{\"domain\":\"feishu\"}}]}"
+  let dir_notk = pin_make_dir("notk")
+  debug_assert(station_sys::write_file_atomic(dir_notk + "/config.json", cfg_notk.to_bytes(), mode=384), "cfg_notk")
+  let _ = host_connects::feishu_unions_note(dir_notk, "feishu", "tn_u_main", "ou_u_src", "on_u_alice", now_ms=10L)
+  let _ = host_connects::feishu_unions_note(dir_notk, "feishu", "tn_u_main", "ou_u_notk", "on_u_alice", now_ms=11L)
+  debug_assert(resolve_union_peer_email(Some(w), db, dir_notk, "fs_notk", "", "ou_u_notk").is_none(), "missing tenant_key fails closed")
+
+  // Ambiguous 2-viewer peers must fail closed.
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_amb_a", "on_amb", now_ms=20L)
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_amb_b", "on_amb", now_ms=21L)
+  let _ = host_connects::feishu_unions_note(dir, "feishu", "tn_u_main", "ou_amb_q", "on_amb", now_ms=22L)
+  debug_assert(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES ('alice@example.com', 'ou_amb_a', 60), ('bob@example.com', 'ou_amb_b', 60)", []).is_ok(), "seed ambig")
+  debug_assert(resolve_union_peer_email(Some(w), db, dir, "fs_u1", "", "ou_amb_q").is_none(), "ambiguous multi-viewer peers fail closed")
+
+  // Forwarding: `build_forward_connect_event` emits unionId/unionDomain/unionTenant for non-bot Feishu message,
+  // omits them for bots, and `handle_connect_event_db` records them on the executing station.
+  let remote_dir = pin_make_dir("remote")
+  debug_assert(station_sys::write_file_atomic(remote_dir + "/mesh/cloud.json", "{\"workspace\":\"ws-pin-union\",\"name\":\"r\"}".to_bytes(), mode=384), "remote cloud")
+  debug_assert(station_sys::write_file_atomic(remote_dir + "/config.json", ("{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"enabled\":true,\"home\":\"" + remote_dir + "/h1\"}],\"connects\":[]}").to_bytes(), mode=384), "remote cfg")
+  let rdb = pin_open_db(remote_dir)
+  let entry = match local_connect_entry(dir, "fs_u1") {
+    Some(c) => c
+    None => panic("missing local_connect_entry fs_u1")
+  }
+  let human_ev = pin_feishu_ev("fs_u1", "feishu:tn_u_main", "om_fwd_t", "om_fwd_m", "ou_u_src", false)
+  let fwd_human = build_forward_connect_event("station-a", ws, entry, "ou_bot", human_ev, data=dir)
+  let fwd_msg = prop(prop(fwd_human, "event"), "message")
+  debug_assert(field(fwd_msg, "unionId") == "on_u_alice" && field(fwd_msg, "unionDomain") == "feishu" && field(fwd_msg, "unionTenant") == "tn_u_main", "forwarded message carries union metadata")
+  let bot_ev = pin_feishu_ev("fs_u1", "feishu:tn_u_main", "om_fwd_bt", "om_fwd_bm", "ou_u_src", true)
+  let fwd_bot = build_forward_connect_event("station-a", ws, entry, "ou_bot", bot_ev, data=dir)
+  debug_assert(field(prop(prop(fwd_bot, "event"), "message"), "unionId") == "", "bot event omits unionId")
+  debug_assert(handle_connect_event_db(rdb, remote_dir, "station-b", Some(ws), 2000L, "station-a", ws, fwd_human) is Ok(true), "remote accepts forwarded feishu event")
+  debug_assert(host_connects::feishu_union_of(remote_dir, "feishu", "tn_u_main", "ou_u_src") == "on_u_alice", "remote station persists forwarded union_id")
+
+  rdb.close()
+  db.close()
+}
+
+test "InputBatch::add_delivery ignores incoming_from_bot=1 when setting person" {
+  let db = inb_db()
+  let bot_row = inb_row("feishu:tn_1", "fs1", 1, "om_1", "om_1")
+  bot_row.set("incoming_author", base_codec::json_str("ou_external_bot"))
+  bot_row.set("incoming_from_bot", base_codec::json_int(1))
+  let b_bot = inb_batch()
+  b_bot.add_delivery(db, bot_row)
+  debug_assert(b_bot.person is None, "bot message must not set turns.person")
+
+  let human_row = inb_row("feishu:tn_1", "fs1", 2, "om_2", "om_2")
+  human_row.set("incoming_author", base_codec::json_str("ou_alice"))
+  human_row.set("incoming_from_bot", base_codec::json_int(0))
+  let b_human = inb_batch()
+  b_human.add_delivery(db, human_row)
+  debug_assert(b_human.person == Some("slack:fs1:ou_alice"), "human message keeps slack:<connect>:<user> prefix")
+  db.close()
+}
+
+test "member_folders, overview_admin, chatMarks, and thread_of respect platform ids without LIKE wildcards and honor #16360 accounts.viewer" (w : World) {
+  station_sys::set_world(w)
+  let dir = pin_make_dir("readers")
+  let db = pin_open_db(dir)
+  let ws = "ws-pin-read"
+  pin_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"ws-pin-read\",\"sub\":\"sub-old\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":200}," +
+    "{\"workspace\":\"ws-pin-read\",\"sub\":\"sub-new\",\"email\":\"alice@example.com\",\"role\":\"member\",\"last_seen\":400}]",
+  )
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes(), mode=384), "config.json")
+  debug_assert(db.exec(
+    "INSERT INTO account_emails(ws, sub, email, first_at, last_at, cred_iat, settled, shown) VALUES " +
+    "('ws-pin-read', 'sub-old', 'alice@example.com', 100, 200, 100, 1, 'alice@example.com')," +
+    "('ws-pin-read', 'sub-new', 'alice@example.com', 300, 400, 300, 1, 'alice@example.com');" +
+    "INSERT INTO identities(viewer, slack_user, at) VALUES ('alice@example.com', 'ou_1', 350);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES " +
+    "('s_exact', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-pin-read', 't1', 'slack:fs1:ou_1', 360, 360)," +
+    "('s_wild', 'fs1', 'thread', 'claude', 'p1', '/w', 'ws-pin-read', 't2', 'slack:fs1:ouX1', 360, 360);" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, project, created_by, created_at) VALUES " +
+    "(1, 'feishu:tn1', 'oc', '1', 'ExactProj', 'slack:fs1:ou_1', 360)," +
+    "(2, 'feishu:tn1', 'oc', '2', 'WildProj', 'slack:fs1:ouX1', 360);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+    "(1, 's_exact', 'fs1', 360), (2, 's_wild', 'fs1', 360);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES " +
+    "(1, 1, 'message', 'person', 'ou_1', 'mine', 360)," +
+    "(2, 1, 'message', 'person', 'ouX1', 'other', 360);",
+  ).is_ok(), "seed accounts/folders")
+
+  // `migrate_folders`: new owner sees ExactProj (NOT WildProj); stale sub-old sees neither.
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask_new = host_mesh::MemberAsk::{
+    ..move_ask(inbox, 1L, "/folders/migrate-from-projects", body="{\"singleMember\":false}"),
+    viewer: host_mesh::Viewer::{
+      managed_by_org: false, org_mode: "", sub: "sub-new", email: "alice@example.com",
+      name: "Alice", role: "member", workspace: ws, device: "d1", home: true, lock_base: None, lock_proof: None,
+    },
+  }
+  let ask_old = host_mesh::MemberAsk::{
+    ..ask_new,
+    viewer: host_mesh::Viewer::{ ..ask_new.viewer, sub: "sub-old" },
+  }
+  let mig_new = match migrate_folders(db, ask_new, [base_codec::json_str(ws), base_codec::json_str("sub-new")], []) {
+    Ok(v) => base_codec::json_stringify(v)
+    Err(e) => panic(e.message)
+  }
+  debug_assert(mig_new.contains("ExactProj") && !mig_new.contains("WildProj"), "exact match only without LIKE wildcard: " + mig_new)
+  let mig_old = match migrate_folders(db, ask_old, [base_codec::json_str(ws), base_codec::json_str("sub-old")], []) {
+    Ok(v) => base_codec::json_stringify(v)
+    Err(e) => panic(e.message)
+  }
+  debug_assert(!mig_old.contains("ExactProj") && !mig_old.contains("WildProj"), "stale sub-old sees no folder migrated from new owner's email: " + mig_old)
+
+  // `overview_admin`: stale sub-old gets empty slackUsers; current sub-new gets ["ou_1"].
+  let owner = wt_test_owner(dir)
+  let _ = session_counts_worker_step(db)
+  let ov_old = match build_overview_fields(w, db, dir, Some(ws), None, owner, viewer=Some(ask_old.viewer)) {
+    Ready(j) => j
+    NotReady => panic("overview old not ready")
+    Err(e) => panic(e)
+  }
+  let ov_new = match build_overview_fields(w, db, dir, Some(ws), None, owner, viewer=Some(ask_new.viewer)) {
+    Ready(j) => j
+    NotReady => panic("overview new not ready")
+    Err(e) => panic(e)
+  }
+  debug_assert(base_codec::json_stringify(prop(ov_old, "slackUsers")) == "[]", "stale sub-old gets empty slackUsers")
+  debug_assert(base_codec::json_stringify(prop(ov_new, "slackUsers")) == "[\"ou_1\"]", "current sub-new gets ou_1")
+
+  // `thread_of` (`unread` excludes own `ou_1` messages only for `sub-new`, never stale `sub-old`).
+  let v_new_json = base_codec::json_obj([("sub", base_codec::json_str("sub-new")), ("email", base_codec::json_str("alice@example.com")), ("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(true))])
+  let v_old_json = base_codec::json_obj([("sub", base_codec::json_str("sub-old")), ("email", base_codec::json_str("alice@example.com")), ("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(true))])
+  let th_new = pin_read_json(db, dir, "thread", [("viewer", v_new_json), ("id", base_codec::json_str("1"))])
+  let th_old = pin_read_json(db, dir, "thread", [("viewer", v_old_json), ("id", base_codec::json_str("1"))])
+  let th_new_unread = match prop(th_new, "unread") { Num(n, _) => n.to_int(); _ => -1 }
+  let th_old_unread = match prop(th_old, "unread") { Num(n, _) => n.to_int(); _ => -1 }
+  debug_assert(th_new_unread == 0, "sub-new own message is not unread: " + base_codec::json_stringify(th_new))
+  debug_assert(th_old_unread == 1, "stale sub-old sees thread 1 message as unread: " + base_codec::json_stringify(th_old))
+
+  // `chats` (`mine`): `sub-new` owns `s_exact` (not `s_wild`); stale `sub-old` owns neither.
+  let words = base_codec::json_obj([("untitled", base_codec::json_str("Untitled")), ("directMessage", base_codec::json_str("DM"))])
+  let chats_new = pin_read_json(db, dir, "chats", [("viewer", v_new_json), ("words", words), ("archived", base_codec::json_bool(false))])
+  let chats_old = pin_read_json(db, dir, "chats", [("viewer", v_old_json), ("words", words), ("archived", base_codec::json_bool(false))])
+  let chat_mine = fn(body : base_codec::Json, sk : String) -> Bool {
+    let rows = match body {
+      Arr(rs) => rs
+      _ => match base_codec::json_get(body, "chats") { Some(Arr(rs)) => rs; _ => [] }
+    }
+    for r in rows {
+      if field(r, "id") == sk || field(r, "key") == sk {
+        return prop(r, "mine") is Bool(true)
+      }
+    }
+    false
+  }
+  debug_assert(chat_mine(chats_new, "s_exact") && !chat_mine(chats_new, "s_wild"), "sub-new owns s_exact only")
+  debug_assert(!chat_mine(chats_old, "s_exact"), "stale sub-old does not own s_exact")
+
+  // `chatMarks`: runs cleanly with `mine_email` resolved via `accounts_of(db)`.
+  let cm_old = pin_read_json(db, dir, "chatMarks", [("viewer", v_old_json), ("threads", base_codec::json_arr([base_codec::json_str("1")]))])
+  debug_assert(base_codec::json_stringify(cm_old).contains("{"), "chatMarks ok for stale sub-old")
+
+  db.close()
+}

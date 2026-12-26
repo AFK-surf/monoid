@@ -1,0 +1,13 @@
+// The plugins with a view this app carries built in (`sync`'s cc_plugin_builtin.pion, `station: "builtin"`): the example
+// `pion/plugin_sdk/examples/view_github_pr`, a standard `monoid-plugin-v1` module (`builtin_view_github.wasm`, embedded
+// as built) with its committed manifest (builtin_view_github.pion), both held byte for byte to the example by
+// `pion/plugin_sdk/scripts/check-app-fixture.py`. Nothing of it is known here but its id. Not in a browser
+// (builtin_view_web.pion), where nobody signs in to a service.
+
+/// Built-in plugin `id`'s manifest and module; None where it is none.
+fn builtin_view_of(id : String) -> Option[(String, Bytes)] {
+  match id {
+    "monoid.github-pr" => Some((view_github_manifest, view_github_wasm()))
+    _ => None
+  }
+}

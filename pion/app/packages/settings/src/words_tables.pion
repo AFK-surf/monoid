@@ -444,7 +444,6 @@ let words_keys : String =
 "android-settings.station.add\u{1e}" +
 "android-settings.station.addNote\u{1e}" +
 "android-settings.station.addOther\u{1e}" +
-"android-settings.station.addOwn\u{1e}" +
 "android-settings.station.byCommand\u{1e}" +
 "android-settings.station.copySite\u{1e}" +
 "android-settings.station.download\u{1e}" +
@@ -508,6 +507,7 @@ let words_keys : String =
 "android-settings.station.runUnix\u{1e}" +
 "android-settings.station.runWindows\u{1e}" +
 "android-settings.station.runWindowsNote\u{1e}" +
+"android-settings.station.thisMachineLead\u{1e}" +
 "android-settings.station.wait\u{1e}" +
 "android-settings.station.waiting\u{1e}" +
 "android-settings.station.wayExisting\u{1e}" +
@@ -2704,7 +2704,6 @@ let zh_packed : String =
 "添加 station\u{1e}" +
 "station 是一台运行 {app} 的机器。为它命名，再到它的终端里执行生成的命令。\u{1e}" +
 "添加其他电脑或服务器\u{1e}" +
-"接入自己的电脑或服务器\u{1e}" +
 "用终端命令添加\u{1e}" +
 "复制地址\u{1e}" +
 "下载 {app}\u{1e}" +
@@ -2768,6 +2767,7 @@ let zh_packed : String =
 "macOS、Linux\u{1e}" +
 "Windows（PowerShell）\u{1e}" +
 "Windows 需安装 Git for Windows（git-scm.com），否则远程任务和命令无法运行。\u{1e}" +
+"直接在这台电脑上运行 agent，访问本地文件与工具。\u{1e}" +
 "此 workspace 暂无 station，需由管理员添加\u{1e}" +
 "等待机器加入… 命令 1 小时内有效\u{1e}" +
 "其他 workspace 的 station\u{1e}" +
@@ -3204,7 +3204,7 @@ let zh_packed : String =
 "下载测试版\u{1e}" +
 "测试版是单独的应用，可与正式版并存，用同一账号登录\u{1e}" +
 "在 TestFlight 中安装测试版，会替换当前安装的版本，数据保留\u{1e}" +
-"在 Mainline DHT 中查找 Station 所在的中继。公司网络把 DHT 标为高危时可以关闭，局域网查找不受影响\u{1e}" +
+"在 Mainline DHT 中查找 Station 所在的中继，默认关闭，同账号的设备一起生效。只在平时的中继都连不上时才需要打开；公司网络可能把 DHT 标为高危\u{1e}" +
 "通过 DHT 查找 Station\u{1e}" +
 "诊断\u{1e}" +
 "条款与政策\u{1e}" +
@@ -4964,7 +4964,6 @@ let zh_tw_packed : String =
 "新增 station\u{1e}" +
 "station 是一台執行 {app} 的機器。為它命名，再到它的終端機裡執行產生的命令。\u{1e}" +
 "新增其他電腦或伺服器\u{1e}" +
-"接入自己的電腦或伺服器\u{1e}" +
 "用終端機命令新增\u{1e}" +
 "複製網址\u{1e}" +
 "下載 {app}\u{1e}" +
@@ -5028,6 +5027,7 @@ let zh_tw_packed : String =
 "macOS、Linux\u{1e}" +
 "Windows（PowerShell）\u{1e}" +
 "Windows 需安裝 Git for Windows（git-scm.com），否則遠端任務和命令無法執行。\u{1e}" +
+"直接在這台電腦上執行 agent，存取本機檔案與工具。\u{1e}" +
 "此 workspace 暫無 station，需由管理員新增\u{1e}" +
 "等待機器加入… 命令 1 小時內有效\u{1e}" +
 "其他 workspace 的 station\u{1e}" +
@@ -5464,7 +5464,7 @@ let zh_tw_packed : String =
 "下載測試版\u{1e}" +
 "測試版是獨立的應用，可與正式版並存，用同一帳號登入\u{1e}" +
 "在 TestFlight 中安裝測試版，會取代目前安裝的版本，資料會保留\u{1e}" +
-"在 Mainline DHT 中尋找 Station 所在的中繼。公司網路把 DHT 標為高風險時可以關閉，區域網路尋找不受影響\u{1e}" +
+"在 Mainline DHT 中尋找 Station 所在的中繼，預設關閉，同帳號的裝置一起生效。只有平時的中繼都連不上時才需要開啟；公司網路可能把 DHT 標為高風險\u{1e}" +
 "透過 DHT 尋找 Station\u{1e}" +
 "診斷\u{1e}" +
 "條款與政策\u{1e}" +
@@ -7224,7 +7224,6 @@ let en_packed : String =
 "Add station\u{1e}" +
 "A station is a machine running {app}. Name it, then run the generated command in its terminal.\u{1e}" +
 "Add another computer or server\u{1e}" +
-"Connect your own computer or server\u{1e}" +
 "Add with a command\u{1e}" +
 "Copy URL\u{1e}" +
 "Download {app}\u{1e}" +
@@ -7288,6 +7287,7 @@ let en_packed : String =
 "macOS, Linux\u{1e}" +
 "Windows (PowerShell)\u{1e}" +
 "Windows requires Git for Windows (git-scm.com) to run jobs and commands.\u{1e}" +
+"Run agents on this computer with direct access to local files and tools.\u{1e}" +
 "No stations yet. An admin needs to add one.\u{1e}" +
 "Waiting for the machine to join… Command valid for 1 hour\u{1e}" +
 "A station from another workspace\u{1e}" +
@@ -7724,7 +7724,7 @@ let en_packed : String =
 "Download beta\u{1e}" +
 "The beta is a separate app you can use alongside this one. Sign in with the same account\u{1e}" +
 "Install the beta from TestFlight. It replaces the installed version and keeps your data\u{1e}" +
-"Looks up which relay a station is on in the Mainline DHT. Turn it off where a company network flags the DHT as risky; finding stations on the local network keeps working\u{1e}" +
+"Looks up which relay a station is on in the Mainline DHT. Off by default, and the same on all devices of your account. Only needed when the usual relays cannot be reached; a company network may flag the DHT as risky\u{1e}" +
 "Find stations through the DHT\u{1e}" +
 "Diagnostics\u{1e}" +
 "Terms and policies\u{1e}" +
@@ -9484,7 +9484,6 @@ let ja_packed : String =
 "station を追加\u{1e}" +
 "station は {app} を実行するマシンです。名前を付けて、生成されたコマンドをそのターミナルで実行してください。\u{1e}" +
 "別のコンピューターやサーバーを追加\u{1e}" +
-"自分のパソコンやサーバーを接続\u{1e}" +
 "コマンドで追加\u{1e}" +
 "URL をコピー\u{1e}" +
 "{app} をダウンロード\u{1e}" +
@@ -9548,6 +9547,7 @@ let ja_packed : String =
 "macOS、Linux\u{1e}" +
 "Windows（PowerShell）\u{1e}" +
 "Windows でジョブやコマンドを実行するには Git for Windows（git-scm.com）が必要です。\u{1e}" +
+"このコンピューター上で直接エージェントを実行し、ローカルファイルやツールを利用します。\u{1e}" +
 "このワークスペースにはまだ station がありません。管理者が追加する必要があります\u{1e}" +
 "マシンの参加を待機中… コマンドは 1 時間有効です\u{1e}" +
 "別の workspace の station\u{1e}" +
@@ -9984,7 +9984,7 @@ let ja_packed : String =
 "ベータ版をダウンロード\u{1e}" +
 "ベータ版は別のアプリで、正式版と同時に使えます。同じアカウントでサインインしてください\u{1e}" +
 "TestFlight からベータ版をインストールします。現在のバージョンを置き換え、データは保持されます\u{1e}" +
-"Mainline DHT で Station の接続先リレーを検索します。社内ネットワークで DHT がリスクとして検知される場合はオフにしてください。ローカルネットワーク上の検索には影響しません\u{1e}" +
+"Mainline DHT で Station の接続先リレーを検索します。既定はオフで、同じアカウントのすべてのデバイスに反映されます。通常のリレーに接続できない場合にのみオンにしてください。社内ネットワークで DHT がリスクとして検知されることがあります\u{1e}" +
 "DHT で Station を検索\u{1e}" +
 "診断\u{1e}" +
 "規約とポリシー\u{1e}" +
@@ -11744,7 +11744,6 @@ let ko_packed : String =
 "station 추가\u{1e}" +
 "station은 {app}을 실행하는 기기입니다. 이름을 정한 뒤 해당 기기의 터미널에서 생성된 명령어를 실행하세요.\u{1e}" +
 "다른 컴퓨터나 서버 추가\u{1e}" +
-"내 컴퓨터 또는 서버 연결\u{1e}" +
 "명령어로 추가\u{1e}" +
 "주소 복사\u{1e}" +
 "{app} 다운로드\u{1e}" +
@@ -11808,6 +11807,7 @@ let ko_packed : String =
 "macOS, Linux\u{1e}" +
 "Windows (PowerShell)\u{1e}" +
 "Windows에서 작업과 명령어를 실행하려면 Git for Windows(git-scm.com)를 설치해야 합니다.\u{1e}" +
+"이 컴퓨터에서 에이전트를 직접 실행하고 로컬 파일과 도구에 접근합니다.\u{1e}" +
 "이 워크스페이스에 아직 station이 없습니다. 관리자가 추가해야 합니다.\u{1e}" +
 "기기 참여 대기 중… 명령어는 1시간 동안 유효합니다\u{1e}" +
 "다른 workspace의 station\u{1e}" +
@@ -12244,7 +12244,7 @@ let ko_packed : String =
 "베타 다운로드\u{1e}" +
 "베타는 별도의 앱으로 정식 버전과 함께 사용할 수 있습니다. 같은 계정으로 로그인하세요\u{1e}" +
 "TestFlight에서 베타를 설치합니다. 현재 설치된 버전을 대체하며 데이터는 유지됩니다\u{1e}" +
-"Mainline DHT에서 Station이 연결된 릴레이를 찾습니다. 사내 네트워크에서 DHT를 위험 트래픽으로 분류할 경우 끌 수 있으며, 로컬 네트워크 탐색에는 영향이 없습니다\u{1e}" +
+"Mainline DHT에서 Station이 연결된 릴레이를 찾습니다. 기본값은 꺼짐이며 같은 계정의 모든 기기에 함께 적용됩니다. 평소 릴레이에 연결할 수 없을 때만 켜세요. 사내 네트워크에서 DHT를 위험 트래픽으로 분류할 수 있습니다\u{1e}" +
 "DHT로 Station 찾기\u{1e}" +
 "진단\u{1e}" +
 "약관 및 정책\u{1e}" +

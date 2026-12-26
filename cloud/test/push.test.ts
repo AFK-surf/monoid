@@ -1877,3 +1877,62 @@ test("the notices still.fail's app is not told are counted on the cloud.push.not
     await h.close();
   }
 });
+
+test("a shared device still gets a notice when one signed-in account suppresses it and another wants it", async () => {
+  const vapid = await vapidKeys();
+  const services = pushServices();
+  const h = await harness({ vapid, push: services.answer });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const ua = await browser();
+    const shared = "https://push.example/shared-suppressed";
+    const sub = (tokens: { access_token: string }, extra: Record<string, unknown> = {}) =>
+      register(h, tokens, "POST", { kind: "web", endpoint: shared, keys: { p256dh: ua.p256dh, auth: ua.auth }, preview: true, kinds: {}, ...extra });
+
+    // Alice hears notices in English; Bob mutes the workspace on the same device.
+    assert.equal((await sub(aliceTokens, { lang: "en" })).status, 204);
+    assert.equal((await sub(bobTokens, { lang: "zh", muted: [id] })).status, 204);
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      const before = services.to(shared).length;
+      assert.deepEqual(await (await notify(h, station, [notice(to, { kind: "block", text: "confirm" })])).json(), { sent: 1 }, `muted: ${to.join(",")}`);
+      const payload = JSON.parse(await decrypt(services.to(shared)[before]!.body, ua));
+      assert.equal(payload.body, "Needs you · confirm", "delivered using the eligible account's registration");
+    }
+
+    // Bob disables the notice kind instead of muting the workspace.
+    assert.equal((await sub(bobTokens, { kinds: { done: "off" } })).status, 204);
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      assert.deepEqual(await (await notify(h, station, [notice(to)])).json(), { sent: 1 }, `kind off: ${to.join(",")}`);
+    }
+
+    // Bob turns on temporary DND (`resting`).
+    assert.equal((await sub(bobTokens, { dndUntil: h.now() * 1000 + 3_600_000 })).status, 204);
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      assert.deepEqual(await (await notify(h, station, [notice(to)])).json(), { sent: 1 }, `resting: ${to.join(",")}`);
+    }
+
+    // Bob is active at a desktop (`quieted`), while Alice is away.
+    assert.equal((await sub(bobTokens)).status, 204);
+    const bobDesktop = await h.login("bob");
+    assert.equal((await presence(h, bobDesktop, { focused: true, app: "desktop", workspace: id, chat: null })).status, 204);
+    assert.deepEqual(await (await notify(h, station, [notice(BOB)])).json(), { sent: 0 }, "bob alone is quieted");
+    for (const to of [[...ALICE, ...BOB], [...BOB, ...ALICE]]) {
+      assert.deepEqual(await (await notify(h, station, [notice(to)])).json(), { sent: 1 }, `quieted: ${to.join(",")}`);
+    }
+
+    // Managers audience: both Alice and Bob are managers; Bob registers later (higher id) with muted workspace.
+    assert.equal((await h.as(aliceTokens)("PATCH", `/v1/workspaces/${id}/members/${bobTokens.subject}`, { role: "admin" })).status, 200);
+    assert.equal((await sub(bobTokens, { muted: [id] })).status, 204);
+    assert.deepEqual(
+      await (await notify(h, station, [{ ...notice([]), audience: "managers", kind: "failed", session: "profile:claude" }])).json(),
+      { sent: 1 },
+      "managers notice still reaches the shared device for Alice",
+    );
+
+    // When both accounts on the shared device suppress the notice, nothing is sent.
+    assert.equal((await sub(aliceTokens, { muted: [id] })).status, 204);
+    assert.deepEqual(await (await notify(h, station, [notice([...ALICE, ...BOB])])).json(), { sent: 0 });
+  } finally {
+    await h.close();
+  }
+});

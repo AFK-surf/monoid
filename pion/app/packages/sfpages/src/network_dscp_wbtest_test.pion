@@ -1,10 +1,10 @@
-import "codec"
 import "settings"
 import "sf"
+import "sfbase"
 import "ui"
-import "view"
 
-// 网络与同步's DSCP row: shown on macOS (0), Android (2), Linux (5); hidden on iOS (1), Windows (3), Web (4);
+// 网络与同步's DHT switch: on every platform (the account's choice), off till a person turns it on.
+// Its DSCP row: shown on macOS (0), Android (2), Linux (5); hidden on iOS (1), Windows (3), Web (4);
 // derives the 43 preset label from sf::product(); stays steady when picking and clearing at 320x700 @ 1.3x.
 
 ///|
@@ -57,16 +57,55 @@ test "网络与同步: picking and clearing DSCP at 320x700 @ 1.3x stays steady 
 }
 
 ///|
-test "网络与同步: the DHT's switch is the device's own; off and not to be turned while a workspace turned it off for everyone, which its note names" {
-  let label = "通过 DHT 查找 Station"
-  for off in [false, true] {
-    let t = setting_tester(.Network, 390.0, platform=2, h=1200.0, over=fn(s) {
-      if off { rig_everyone(s, "dht", false) }
-      s
+test "网络与同步: the DHT switch is on every platform, off till turned on, and says on or nothing" {
+  for platform in [0, 1, 2, 3, 4, 5] {
+    let asked : Array[String] = []
+    let t = setting_tester(.Network, 390.0, platform=platform, h=900.0, over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        // (left on its way: the choice shows till the core answers)
+        if name == "prefs.set" { asked.push(settings::text(Some(params), "dht")) } else { (base.call)(name, params, done) }
+      } }
     })
-    let sw = t.get(.Switch, label=label)
-    if !(sw.disabled == off && (sw.check == Some(view::Check::Off)) == off) { panic("switch: \{off}") }
-    if !((t.find("星火工作室 的管理员已为所有人关闭") is Some(_)) == off) { panic("note: \{off}: " + t.drawn_text()) }
-    if !(t.audit() == []) { panic("audit: \{off}: " + t.audit().join("\n")) }
+    t.wheel(195.0, 450.0, 3000.0)
+    t.click(.Switch, label="通过 DHT 查找 Station")
+    t.run_for(ui::move_most_ms)
+    t.click(.Switch, label="通过 DHT 查找 Station")
+    t.run_for(ui::move_most_ms)
+    if asked.length() != 2 || asked[0] != "on" || asked[1] != "" {
+      panic("the DHT switch on platform " + platform.to_string() + " wrote: " + asked.join(","))
+    }
+  }
+}
+
+///|
+test "网络与同步: the DHT switch goes back to off where the core answers that another account here has it off, and stays on where it does not" {
+  let asked : Array[String] = []
+  let otherwise = [true]
+  let t = setting_tester(.Network, 390.0, platform=0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "prefs.set" {
+        asked.push(settings::text(Some(params), "dht"))
+        done(Ok(if otherwise[0] { settings::obj([("dht", settings::str(""))]) } else { codec::Json::Null }))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  t.wheel(195.0, 450.0, 3000.0)
+  t.click(.Switch, label="通过 DHT 查找 Station")
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="通过 DHT 查找 Station")
+  t.run_for(ui::move_most_ms)
+  if asked.join(",") != "on,on" {
+    panic("the DHT switch stayed on: " + asked.join(","))
+  }
+  // Taken, the topic to say so later: never off in between.
+  otherwise[0] = false
+  t.click(.Switch, label="通过 DHT 查找 Station")
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch, label="通过 DHT 查找 Station")
+  t.run_for(ui::move_most_ms)
+  if asked.join(",") != "on,on,on," {
+    panic("the DHT switch went off before the topic came: " + asked.join(","))
   }
 }

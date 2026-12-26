@@ -123,10 +123,9 @@ fn w207_scene(
 
 fn w207_assert_fg_matches_full(sess : RuntimeSession, label : String) -> String {
   let fg_chat = w196_chat_val_str(sess, 62L)
-  let raw_md_bus = bus_id(62L) && core_bus::typed_enabled() && core_bus::active_gen() > 0
-  let full = match sess.core.answer_chat_topic(999L, w207_topic(), runtime_topic_host(sess), raw_md_bus~) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
-    _ => panic(label + ": expected full chat value")
+  let full = match sess.core.answer_chat_topic(999L, w207_topic(), runtime_topic_host(sess)) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => core_bus::view_text(core_bus::TypedView::Chat(v)).1
+    _ => panic(label + ": expected full chat view")
   }
   w196_assert_eq_str(fg_chat, full, label)
   fg_chat

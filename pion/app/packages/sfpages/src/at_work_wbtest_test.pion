@@ -1,0 +1,484 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// What is pressed on the pages, once asked: it turns where its words were, and what is beside it stays where it was; one
+// whose words say how it goes keeps them.
+
+///|
+/// What `make` makes in a window of `platform`'s, a phone's unless said, at rest.
+fn aw_case(make : (view::View) -> Unit, platform? : Int) -> ui::Tester {
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=300.0, platform=platform.unwrap_or(2), loc="src/sfpages/at_work_wbtest_test.pion:20@stillfail")
+  t.check_looks(false)
+  ui::set_view_app(make, theme=sf::ui_theme_now)
+  t.draw()
+  t
+}
+
+///|
+/// `press` puts what says `label` in `t` to work: on every frame after it `places` as they were; then a spinner in the
+/// middle of where its words were, and none of them shown.
+fn aw_turns(t : ui::Tester, label : String, places : () -> Array[(Double, Double, Double, Double)], press : () -> Unit) -> Unit {
+  let at = places()
+  let (x, y, w, h) = collections::opt_unwrap(t.rect_of(label))
+  press()
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    t.frame()
+    if places() != at { panic("\{label}: something moved as it was asked") }
+  }
+  let in_words = fn(px : Double, py : Double) { px > x && px < x + w && py > y && py < y + h }
+  if collections::arr_any(t.glyphs_shown(), fn(g) { in_words((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0) }) { panic("\{label}: at work, its words still show") }
+  if !collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && (a.0 - x - w / 2.0).abs() <= 0.5 && (a.1 - y - h / 2.0).abs() <= 0.5 }) { panic("\{label}: no spinner where its words were") }
+}
+
+///|
+/// What shows in the key `label` of `t` (aw_shows).
+fn aw_key_shows(t : ui::Tester, label : String) -> (Option[(Double, Double)], Option[(Double, Double)]) {
+  aw_shows(t, t.get(.Button, label=label).rect)
+}
+
+///|
+/// What shows in `r` of `t`: the middle of its icon (of all its strokes cover), and of its spinner.
+fn aw_shows(t : ui::Tester, r : (Double, Double, Double, Double)) -> (Option[(Double, Double)], Option[(Double, Double)]) {
+  let (x, y, w, h) = r
+  let holds = fn(px : Double, py : Double) { px > x && px < x + w && py > y && py < y + h }
+  let icon = collections::arr_filter(t.drawn_shapes(), fn(s) { (s.5 & 0xFFL) > 0L && holds(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0) })
+  let arcs = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && holds(a.0, a.1) })
+  let over = fn(at : ((Double, Double, Double, Double, Double, Int64)) -> (Double, Double)) {
+    (collections::arr_fold(icon, 1.0e9, fn(k, s) { sf::dmin(k, at(s).0) }) + collections::arr_fold(icon, 0.0, fn(k, s) { sf::dmax(k, at(s).0 + at(s).1) })) / 2.0
+  }
+  (if icon.is_empty() { Option::None } else { Some((over(fn(s) { (s.0, s.2) }), over(fn(s) { (s.1, s.3) }))) }, if arcs.is_empty() { Option::None } else { Some((arcs[0].0, arcs[0].1)) })
+}
+
+///|
+/// How clear the icon in `r` of `t` is: the most any of its strokes covers, out of 255.
+fn aw_clear(t : ui::Tester, r : (Double, Double, Double, Double)) -> Int64 {
+  let (x, y, w, h) = r
+  let strokes = collections::arr_filter(t.drawn_shapes(), fn(s) { s.0 > x && s.0 + s.2 < x + w && s.1 > y && s.1 + s.3 < y + h })
+  collections::arr_fold(strokes, 0L, fn(k, s) { if (s.5 & 0xFFL) > k { s.5 & 0xFFL } else { k } })
+}
+
+///|
+/// Said where `now` is not where `was` was: within a point, some icons being drawn off the middle of their box.
+fn aw_there(was : (Double, Double), now : (Double, Double), tag : String) -> Unit {
+  if (now.0 - was.0).abs() > 1.0 || (now.1 - was.1).abs() > 1.0 { panic("\{tag}: its middle at \{now.0},\{now.1}, its icon's was at \{was.0},\{was.1}") }
+}
+
+///|
+/// Every frame while what was just asked of `t` comes to rest: `places` as they were (`at`).
+fn aw_still(t : ui::Tester, at : Array[(Double, Double, Double, Double)], places : () -> Array[(Double, Double, Double, Double)], tag : String) -> Unit {
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    t.frame()
+    if places() != at { panic("\{tag}: something moved") }
+  }
+}
+
+///|
+/// Every button of `t` and `words`, where they are.
+fn aw_places(t : ui::Tester, words : Array[String]) -> Array[(Double, Double, Double, Double)] {
+  let buttons = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button })
+  collections::arr_concat(collections::arr_map(buttons, fn(s) { s.rect }), collections::arr_map(words, fn(w) { collections::opt_unwrap(t.rect_of(w)) }))
+}
+
+///|
+/// `call` with `params` as the core's `doing` says it: on its way, or failed a moment ago.
+fn aw_doing(call : String, params : codec::Json, failed? : Bool) -> Option[codec::Json] {
+  let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("call", codec::Json::String(call)), ("params", params)])
+  if failed == Some(true) {
+    one.set("stage", codec::Json::String("failed"))
+    one.set("error", codec::Json::String("没有回应"))
+  }
+  Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(one)]))])))
+}
+
+///|
+/// A core nobody answers: what is asked of it is kept in `asked`, and on its way as `doing` says from then on.
+fn aw_core(asked : Array[String], doing : signals::Signal[Option[codec::Json]]) -> sfbase::Source {
+  sfbase::made_source(topic=fn(name, _) { if name == "doing" { doing.get() } else { Option::None } }, call=fn(name, params, _) {
+    asked.push(name)
+    doing.set(aw_doing(name, params))
+  })
+}
+
+///|
+/// A schedule of a station's.
+fn aw_schedule() -> Option[codec::Json] {
+  Some(codec::Json::Object(collections::ordered_map_from_array(collections::arr_map([("id", "j1"), ("name", "每晚备份"), ("station", "ws1/st1"), ("kind", "schedule"), ("state", "running")], fn(f) { (f.0, codec::Json::String(f.1)) }))))
+}
+
+///|
+test "a key of an icon, asked (a schedule's two, an agent's stop on its card and by the line of its work, a remote row's × by a pointer and by a finger): a spinner where its icon was, it and what is beside it where they were on every frame, pressed by nothing till it is answered" {
+  sf::set_words(sfbase::fill)
+  let look = fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter") }
+  let schedule = fn(row : view::View, src : sfbase::Source, tips : sf::TipLayer) { job_schedule_keys_node(row, src, aw_schedule, fn() { Option::None }, tips, look) }
+  let remote = fn(row : view::View, src : sfbase::Source, tips : sf::TipLayer) {
+    remote_close_key_node(row, fn() { "断开" }, fn() { (src.call)("screen.endView", codec::Json::Object(collections::ordered_map_new()), fn(_) { }) }, tips, busy=fn() { sfbase::core_doing(src, ["screen.endView"], []) })
+  }
+  let line = fn(row : view::View, src : sfbase::Source, tips : sf::TipLayer) {
+    let view = work_view([work_agent_json()])
+    let here = MessageNodeHere::{ station: "ws1/st1", session: "s1", view: fn() { view }, width: fn() { 390.0 }, tips: tips, stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+    working_stop_node(row, src, here, fn() { view.agents[0] })
+  }
+  let card = fn(row : view::View, src : sfbase::Source, tips : sf::TipLayer) {
+    agent_card_stop_node(row, src, sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }, "s-c1", fn() { Option::None }, tips)
+  }
+  for key in [
+    (sf::t("web-main.jobs.runNow"), 2, "job.trigger", schedule),
+    (sf::t("web-main.jobs.pause"), 2, "job.pause", schedule),
+    (sf::t("web-pages.chat.stopTurn"), 2, "session.stop", card),
+    (sf::t("web-main.activity.stop", args=[("who", "Claude")]), 2, "session.stop", line),
+    ("断开", 0, "screen.endView", remote),
+    ("断开", 2, "screen.endView", remote),
+  ] {
+    let (label, platform, call, make) = key
+    let tag = "\{label} (\{platform})"
+    sfbase::reset()
+    let asked : Array[String] = []
+    let src = aw_core(asked, signals::signal(Option::None))
+    let t = aw_case(platform=platform, fn(root) {
+      root.box(fn(row) {
+        row.row(.Is(true), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").padding(.Is((40.0, 40.0, 0.0, 0.0)), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+        make(row, src, sf::TipLayer::new(fn() { Option::None }))
+        sf::words_node(row, fn() { "旁边" }, fn() { sw_newer }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    guard aw_key_shows(t, label) is (Some(icon), Option::None) else { panic(tag + ": at rest, not its icon alone") }
+    let places = fn() { aw_places(t, ["旁边"]) }
+    let at = places()
+    t.click(.Button, label=label)
+    aw_still(t, at, places, tag + " asked")
+    guard aw_key_shows(t, label) is (Option::None, Some(turning)) else { panic(tag + ": at work, not a spinner alone") }
+    aw_there(icon, turning, tag + " at work")
+    if !t.get(.Button, label=label).disabled { panic(tag + ": at work, not said so") }
+    t.click(.Button, label=label)
+    if asked != [call] { panic(tag + ": asked " + asked.join("|")) }
+  }
+  sfbase::reset()
+}
+
+///|
+test "a terminal's row in 远程's list, its × pressed under the pointer: a spinner where that was, it and the row's words where they were on every frame; pressed again nothing more is asked, nor is the row opened; done, its × again" {
+  sf::set_words(sfbase::fill)
+  sfbase::reset()
+  let asked : Array[String] = []
+  let doing = signals::signal(Option::None)
+  let core = aw_core(asked, doing)
+  let terminals = codec::Json::Object(collections::ordered_map_from_array([
+    ("known", codec::Json::True),
+    ("confirmed", codec::Json::True),
+    ("open", codec::Json::True),
+    ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work"))]))])),
+  ]))
+  let src : sfbase::Source = sfbase::Source::{ ..core, topic_read: fn(name, params) {
+    if name == "terminals" { sfbase::Topic::{ value: Some(terminals), error: Option::None, version: 1 } } else { (core.topic_read)(name, params) }
+  } }
+  let row : RemoteRow = RemoteRow::{ key: "t/ws1/st1/term-1", station: "ws1/st1", kind: "terminal", id: "term-1", icon: "terminal", title: "work", under: "周知远", machine: "", status: "", agent: false, lit: false, mine: false, closable: true, cwd: "/work", watch: false, last: true }
+  let opened = signals::ref_new(0)
+  let t = aw_case(platform=0, fn(root) {
+    root.box(fn(list) {
+      list.width(.Is(Some(280.0)), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+      remote_row_node(list, src, fn() { "ws1" }, .Side, sf::TipLayer::new(fn() { Option::None }), fn() { row }, fn() { false }, fn() { opened.v += 1 })
+    }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  let (x, y, w, h) = collections::opt_unwrap(t.rect_of("work"))
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-pages.terminal.end") + " work"
+  guard aw_key_shows(t, label) is (Some(icon), Option::None) else { panic("at rest, not its × alone") }
+  let places = fn() { aw_places(t, ["work", "周知远"]) }
+  let at = places()
+  // (whether the ×'s own ground shows, or its ink is that of one the pointer is on)
+  let lit = fn() {
+    let r = t.get(.Button, label=label).rect
+    let ink = sf::theme().p.text
+    collections::arr_any(t.drawn_rects(), fn(g) { g.2 == r.2 && g.3 == r.3 && (g.4 & 0xFFL) > 0L }) || collections::arr_any(t.drawn_arcs(), fn(a) { a.6 == ink })
+  }
+  t.move_to(icon.0, icon.1)
+  t.run_for(ui::move_most_ms)
+  if !lit() { panic("at rest, the pointer on its ×: not lit") }
+  t.click(.Button, label=label)
+  aw_still(t, at, places, "asked")
+  guard aw_key_shows(t, label) is (Option::None, Some(turning)) else { panic("at work, not a spinner alone") }
+  aw_there(icon, turning, "at work")
+  if !t.get(.Button, label=label).disabled || lit() { panic("at work, not said so, or lit under the pointer") }
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  if asked != ["terminal.end"] || opened.v != 0 { panic("at work, pressed again: asked \{asked.join("|")}, its row opened \{opened.v} times") }
+  doing.set(Option::None)
+  aw_still(t, at, places, "answered")
+  if !(aw_key_shows(t, label) is (Some(_), Option::None)) { panic("answered, not its × alone") }
+  sfbase::reset()
+}
+
+///|
+test "a schedule's key whose asking failed: its red mark where its icon was, for a moment, then that again; pressed again meanwhile, asked again; it and the other where they were on every frame" {
+  sf::set_words(sfbase::fill)
+  let asked : Array[String] = []
+  let doing = signals::signal(Option::None)
+  let src = aw_core(asked, doing)
+  let t = aw_case(fn(root) { root.box(fn(row) { row.row(.Is(true), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore; job_schedule_keys_node(row, src, aw_schedule, fn() { Option::None }, sf::TipLayer::new(fn() { Option::None }), fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter") }) }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore })
+  let label = sf::t("web-main.jobs.runNow")
+  guard aw_key_shows(t, label) is (Some(icon), Option::None) else { panic("at rest, not its icon alone") }
+  let places = fn() { aw_places(t, []) }
+  let at = places()
+  let red = fn() { collections::arr_any(t.drawn_shapes(), fn(s) { s.5 == sf::theme().p.red }) }
+  let of = settings::field(aw_schedule(), "id")
+  let on = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", collections::opt_unwrap(of))]))
+  doing.set(aw_doing("job.trigger", on, failed=true))
+  aw_still(t, at, places, "failed")
+  guard aw_key_shows(t, label) is (Some(mark), Option::None) && red() else { panic("failed: not its red mark alone") }
+  aw_there(icon, mark, "failed")
+  doing.set(Option::None)
+  aw_still(t, at, places, "a moment after")
+  if aw_key_shows(t, label) != (Some(icon), Option::None) || red() { panic("a moment after, not its icon alone") }
+  doing.set(aw_doing("job.trigger", on, failed=true))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=label)
+  if asked != ["job.trigger"] { panic("failed, pressed again: asked " + asked.join("|")) }
+}
+
+///|
+test "the station's own switches in one line, what one was turned to on its way: its word read still, a ring in its switch, that drawn as it was; both words and both switches where they were on every frame; neither turned by it again till it is answered" {
+  let doing = signals::signal(false)
+  // (as the core shows it: what it was turned to at once)
+  let on = signals::signal(true)
+  let turned : Array[String] = []
+  let words = ["自动更新", "测试版"]
+  let t = aw_case(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").gap(.Is(16.0), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+      for word in words {
+        let mine = word == "自动更新"
+        software_switch_node(row, sf::TipLayer::new(fn() { Option::None }), fn() { word }, fn() { word }, fn() { mine && on.get() }, fn(now) { turned.push("\{word} \{now}"); on.set(now); doing.set(true) }, fn() { mine && doing.get() }, fn() { false }, fn() { "" })
+      }
+    }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  let places = fn() { collections::arr_concat(collections::arr_map(words, fn(w) { t.get(.Switch, label=w).rect }), collections::arr_map(words, fn(w) { collections::opt_unwrap(t.rect_of(w)) })) }
+  // (all that is drawn but what turns, the pointer away)
+  let drawn = fn() {
+    t.move_to(300.0, 380.0)
+    t.run_for(ui::move_most_ms)
+    collections::arr_filter(t.drawn_instances(), fn(i) { i[5] != 10.0 })
+  }
+  let (at, rest) = (places(), drawn())
+  t.click(.Switch, label="自动更新")
+  aw_still(t, at, places, "asked")
+  let sw = at[0]
+  if !collections::arr_any(t.drawn_arcs(), fn(a) { a.0 > sw.0 && a.0 < sw.0 + sw.2 && (a.1 - sw.1 - sw.3 / 2.0).abs() <= 0.5 }) { panic("at work, no ring in its switch") }
+  let at_work = drawn()
+  if !t.get(.Switch, label="自动更新").disabled || t.get(.Switch, label="测试版").disabled { panic("at work, not said so, or the other said so too") }
+  t.click(.Switch, label="自动更新")
+  if turned != ["自动更新 false"] { panic("turned: " + turned.join("|")) }
+  doing.set(false)
+  aw_still(t, at, places, "answered")
+  if !t.drawn_arcs().is_empty() { panic("answered, still turning") }
+  if drawn() != at_work { panic("at work, its word not read, or its switch not drawn as it is once answered") }
+  // (turned back, all of it as it was from the first)
+  t.click(.Switch, label="自动更新")
+  aw_still(t, at, places, "turned back")
+  doing.set(false)
+  aw_still(t, at, places, "that answered")
+  if turned != ["自动更新 false", "自动更新 true"] || drawn() != rest { panic("turned back, not as it was at first") }
+}
+
+///|
+/// `route`'s page on a phone, made as `mode` has it, `over` what a topic says there: `call` is answered by nobody, what it
+/// was asked with kept in `asked`, and on its way as `doing` says from then on.
+fn aw_page(route : settings::Route, mode : String, call : String, asked : Array[codec::Json], doing : signals::Signal[Option[codec::Json]], over : (String, Option[codec::Json]) -> Option[codec::Json]) -> ui::Tester {
+  setting_tester(route, 390.0, platform=2, mode=mode, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name != call {
+        (s.call)(name, params, done)
+        return
+      }
+      asked.push(params)
+      // (what the core says of it: which thing it is about)
+      doing.set(aw_doing(name, settings::obj(collections::arr_map(["workspace", "id"], fn(k) { (k, settings::str(settings::text(Some(params), k))) }))))
+    }, topic_read: fn(name, params) {
+      let v = s.topic(name, params).get().snapshot()
+      sfbase::Topic::{ ..v, value: if name == "doing" { doing.get() } else { over(name, v.value) } }
+    } }
+  })
+}
+
+///|
+test "a switch of a page's own (a Hub connect's direct chats, Bitwarden's), turned: a ring in it till that is answered, turned by nothing more meanwhile, all of the page's switches where they were on every frame; another setting of the same page's on its way, no ring in it" {
+  let as_is = fn(_ : String, v : Option[codec::Json]) { v }
+  // (the Hub's connect one of Feishu's)
+  let feishu = fn(name : String, v : Option[codec::Json]) {
+    guard name == "connect" && v is Some(codec::Json::Object(o)) && settings::field(v, "connect") is Some(codec::Json::Object(c)) else { return v }
+    let (item, bot) = (o.copy(), c.copy())
+    bot.set("kind", settings::str("feishu"))
+    bot.set("feishu", settings::obj([("appId", settings::str("cli_1")), ("appSecret", settings::str("…9c2b")), ("domain", settings::str("feishu")), ("directThreads", codec::Json::False)]))
+    item.set("connect", codec::Json::Object(bot))
+    Some(codec::Json::Object(item))
+  }
+  for c in [
+    (settings::Route::Connect("hub", "k1"), "settings-connect-hub-hosted", "connect.hubUpsert", "web-pages.connect.feishu.directThreads", feishu),
+    (settings::Route::Plugin("bitwarden"), "settings", "password.setEnabled", "web-pages.plugins.bitwarden.enableLabel", as_is),
+    (settings::Route::Plugin("bitwarden"), "settings-plugin-bitwarden-connected", "password.setEnabled", "web-pages.plugins.bitwarden.enableLabel", as_is),
+    (settings::Route::Plugin("bitwarden"), "settings-plugin-bitwarden-connected", "password.setSettings", "web-pages.plugins.bitwarden.indexWhileLocked", as_is),
+  ] {
+    let (route, mode, call, key, over) = c
+    let asked : Array[codec::Json] = []
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let t = aw_page(route, mode, call, asked, doing, over)
+    let label = sf::t(key)
+    let tag = "\{label} (\{mode})"
+    // (whether a ring is in it, and whether it is read out as one that cannot be turned)
+    let works = fn() { let sw = t.get(.Switch, label=label); (aw_shows(t, sw.rect).1 is Some(_), sw.disabled) }
+    let places = fn() { collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Switch }), fn(s) { s.rect }) }
+    let at = places()
+    if works() != (false, false) { panic("\{tag}: at rest, at work") }
+    t.click(.Switch, label=label)
+    aw_still(t, at, places, "\{tag}, asked")
+    if works() != (true, true) { panic("\{tag}: at work, no ring in it, or not said so") }
+    t.click(.Switch, label=label)
+    if asked.length() != 1 { panic("\{tag}: asked \{asked.length()} times") }
+    doing.set(Option::None)
+    aw_still(t, at, places, "\{tag}, answered")
+    if works() != (false, false) { panic("\{tag}: answered, still at work") }
+    if call == "password.setSettings" {
+      t.tap_text(sf::t("web-pages.plugins.bitwarden.folder"))
+      t.run_for(ui::move_most_ms)
+      t.tap_text("still.fail")
+      t.run_for(ui::move_most_ms)
+      if asked.length() != 2 || doing.get() is Option::None || works() != (false, false) { panic("\{tag}: another's asked, it at work") }
+    }
+  }
+  sfbase::reset()
+}
+
+///|
+test "a choice of a device's, the one chosen on its way: a ring after its group's label, clear of it and on its line; the label and what may be chosen where they were on every frame, another then taken by nothing" {
+  let doing = signals::signal(false)
+  let chosen : Array[Int] = []
+  let t = aw_case(fn(root) {
+    sf::panel_group_node(root, fn() { "状态栏" }, busy=fn() { doing.get() }, fn(g) {
+      debug_choice_node(g, fn() { ["系统的", "整洁"] }, fn() { 0 }, fn(i) { chosen.push(i); doing.set(true) }, fn() { doing.get() })
+    }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
+  })
+  let of = fn(w : String) { collections::opt_unwrap(t.rect_of(w)) }
+  let places = fn() { collections::arr_map(["状态栏", "系统的", "整洁"], of) }
+  let at = places()
+  let (x, y, w, h) = of("整洁")
+  t.tap(x + w / 2.0, y + h / 2.0)
+  aw_still(t, at, places, "chosen")
+  let (lx, ly, lw, lh) = of("状态栏")
+  let arcs = t.drawn_arcs()
+  if arcs.is_empty() || !collections::arr_all(arcs, fn(a) { a.0 - a.2 - a.5 / 2.0 > lx + lw && (a.1 - ly - lh / 2.0).abs() <= 1.0 }) { panic("on its way, no ring after its label, or one not clear of it or off its line") }
+  t.tap(x + w / 2.0, y + h / 2.0)
+  if chosen != [1] { panic("chosen \{chosen.length()} times") }
+  doing.set(false)
+  aw_still(t, at, places, "answered")
+  if !t.drawn_arcs().is_empty() { panic("answered, still turning") }
+}
+
+///|
+test "what a piece of software's line does, asked: a spinner where its words were, all of both lines where they were; the other line's quiet, pressed by nothing" {
+  let asked = signals::signal("")
+  let calls : Array[String] = []
+  let lines = [("更新", "0.2.0"), ("安装", "0.3.0")]
+  let t = aw_case(fn(root) {
+    for line in lines {
+      let (label, version) = line
+      root.box(fn(row) {
+        row.row(.Is(true), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+        software_action_node(row, fn() { label }, fn() { calls.push(label); asked.set(label) }, fn() { asked.get() != "" }, fn() { asked.get() == label })
+        sf::words_node(row, fn() { version }, fn() { sw_newer }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
+      |> ignore
+    }
+  })
+  let places = fn() { collections::arr_concat(collections::arr_map(lines, fn(l) { t.get(.Button, label=l.0).rect }), collections::arr_map(lines, fn(l) { collections::opt_unwrap(t.rect_of(l.1)) })) }
+  aw_turns(t, "更新", places, fn() { t.click(.Button, label="更新") })
+  let (_, y, _, _) = t.get(.Button, label="安装").rect
+  if !(collections::arr_iter(t.drawn_glyphs()).find_first(fn(g) { g.1 >= y }) is Some((_, _, ink)) && ink == sf::off_ink()) { panic("the other line's words not quiet") }
+  t.click(.Button, label="安装")
+  t.click(.Button, label="更新")
+  if calls != ["更新"] { panic("asked: " + calls.join("|")) }
+}
+
+///|
+test "停止 of a move says 正在停止… from its press on, its spinner before the words; asked once" {
+  let asked = signals::signal("")
+  let calls : Array[String] = []
+  let no = fn() { false }
+  let t = aw_case(fn(root) { move_controls(root, fn() { true }, no, no, no, fn(op) { calls.push(op); asked.set(op) }, fn(op) { asked.get() == op }) })
+  t.click(.Button, label="停止")
+  t.run_for(ui::move_most_ms)
+  let (bx, _, _, _) = t.get(.Button, label="正在停止…").rect
+  let (x, y, _, h) = collections::opt_unwrap(t.rect_of("正在停止…"))
+  if !collections::arr_any(t.drawn_arcs(), fn(a) { a.0 > bx && a.0 < x && (a.1 - y - h / 2.0).abs() <= 0.5 }) { panic("no spinner before its words") }
+  t.click(.Button, label="正在停止…")
+  if calls != ["move.stop"] { panic("asked: " + calls.join("|")) }
+}
+
+///|
+test "取消 of a sign-in being filled in, in Comma's look, asked: a spinner where its words were, 正在登录 beside it with its words where it was" {
+  let filling = signin_post_with(more=collections::ordered_map_from_array([("status", codec::Json::String("filling"))]))
+  let t = card_new(760.0, signin_src(), fn() { filling }, begun=fn() {
+    (signin_host(.NoManager))()
+    sf::set_comma_look(true)
+  })
+  t.run_for(ui::move_most_ms)
+  aw_turns(t, "取消", fn() { [t.get(.Button, label="取消").rect, t.get(.Button, label="正在登录").rect, collections::opt_unwrap(t.rect_of("正在登录"))] }, fn() { t.click(.Button, label="取消") })
+  sf::set_comma_look(false)
+}
+
+///|
+test "words pressed at a row's end, as what they set going goes: a spinner where they were, the red mark there where it failed, then they again; they and what is beside them where they were on every frame" {
+  let doing = signals::signal(false)
+  let failed : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let parts : Array[view::View] = []
+  let t = aw_case(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+      parts.push(row.box(fn(k) { words_doing_node(k, fn() { "停止" }, fn() { sw_newer }, fn() { doing.get() }, fn() { failed.get() }) }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail"))
+      parts.push(sf::words_node(row, fn() { "3 小时" }, fn() { sw_newer }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail"))
+    }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  let places = fn() { collections::arr_map(parts, fn(p) { p.rect() }) }
+  let at = places()
+  let (x, y, w, h) = at[0]
+  let said = fn() { collections::arr_any(t.glyphs_shown(), fn(g) { g.0 >= x - 0.5 && g.2 <= x + w + 0.5 }) }
+  let turned = fn(how : String) {
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      if places() != at { panic(how + ": they or what is beside them moved") }
+    }
+  }
+  if !said() { panic("at rest, not said") }
+  aw_turns(t, "停止", places, fn() { doing.set(true) })
+  failed.set(Some("boom"))
+  doing.set(false)
+  turned("failed")
+  let marks = collections::arr_filter(t.drawn_shapes(), fn(s) { (s.5 & 0xFFL) > 0L })
+  if said() || !t.drawn_arcs().is_empty() || marks.is_empty() { panic("failed: its words or its spinner still there, or no mark") }
+  // (a ring with a stroke and a dot in it: what all of it covers)
+  let over = fn(at : ((Double, Double, Double, Double, Double, Int64)) -> (Double, Double)) {
+    let from = collections::arr_fold(marks, 1.0e9, fn(k, m) { sf::dmin(k, at(m).0) })
+    let to = collections::arr_fold(marks, 0.0, fn(k, m) { sf::dmax(k, at(m).0 + at(m).1) })
+    (from + to) / 2.0
+  }
+  let (mx, my) = (over(fn(m) { (m.0, m.2) }), over(fn(m) { (m.1, m.3) }))
+  if !collections::arr_all(marks, fn(m) { m.5 == sf::theme().p.red }) || (mx - x - w / 2.0).abs() > 0.5 || (my - y - h / 2.0).abs() > 0.5 { panic("failed: its mark at \{mx},\{my}, or not red; its words were \{w}x\{h} at \{x},\{y}") }
+  failed.set(Option::None)
+  turned("a moment after")
+  if !said() || !t.drawn_shapes().is_empty() || !t.drawn_arcs().is_empty() { panic("a moment after, its words not back alone") }
+}

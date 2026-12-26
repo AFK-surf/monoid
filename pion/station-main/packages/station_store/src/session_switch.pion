@@ -8,6 +8,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_conv"
 
 // The accounts a session keeps to, as store.ts writes them: none given, its one where pinned (else any); an empty one
 // none.
@@ -98,3 +99,6 @@ pub fn ran_in(db : sql_db::Db, key : String, id : String, profile : Option[Strin
     [base_codec::json_str(key), base_codec::json_str(id), match profile { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }, sql_db::int64_to_json(at)],
   )
 }
+
+/// Whether `runtime` keeps a conversation in a store of its own (station_conv).
+pub fn keeps_own_store(runtime : String) -> Bool { station_conv::keeps_own_store(runtime) }

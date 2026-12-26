@@ -606,7 +606,7 @@ fn Borrowing::read_unread(self : Borrowing, pool : Option[WaitPool], data : Stri
 fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String) -> Unit {
   replay_parked_with(owner, profile, fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) }, fn(p : Parked) -> Unit {
     match p {
-      ParkedRetry(key, body) => match retry_failed(w, s, e, db, owner, key, body) { Err((_, why)) => io_eprintln(w, "retry " + key + ": " + why); _ => () }
+      ParkedRetry(key, body) => match retry_failed(w, s, e, db, owner, key, body, replayed=true) { Err((_, why)) => io_eprintln(w, "retry " + key + ": " + why); _ => () }
       ParkedHubRetry(key, body, hk, seq_idx, target_turn_id) => {
         let now = clock_now_ms(w)
         let mut stale_or_skip = false
@@ -643,7 +643,7 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
           }
         }
         if !stale_or_skip && !db_err {
-          match retry_failed_checked(w, s, e, db, owner, key, body, hub_action_key=Some((hk, seq_idx, target_turn_id))) {
+          match retry_failed_checked(w, s, e, db, owner, key, body, hub_action_key=Some((hk, seq_idx, target_turn_id)), replayed=true) {
             Ok(RetryFailedOutcome::Started) => {
               if station_store::hub_inbox_mark_action_done(db, hk, now, seq_idx~).is_err() {
                 hub_actions_mark_dirty(owner.data, now + 500L)
@@ -700,6 +700,8 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
         _ => ()
       }
     }
+    // (the station's own try came due and was let go of while this waited)
+    keep_own_try(db, owner, parked_key(p))
   })
 }
 

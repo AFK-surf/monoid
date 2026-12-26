@@ -410,25 +410,48 @@ pub fn fix_station(id : String) -> codec::Json {
   }
   match id {
     "st2" => {
-      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop")), ("summary", codec::Json::String("空闲 · Apple M4 · 16 GB · macOS 26")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", codec::Json::Array([fix_meter("CPU", 91, "ok", "91", "%"), fix_meter("内存", 9, "red", "1.4", "GB"), fix_meter("磁盘", 12, "amber", "28", "GB")]))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))])))]
+      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop")), ("summary", codec::Json::String("空闲 · Apple M4 · 16 GB · macOS 26")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("host", fix_host("maple", "darwin", "arm64", "Apple M4", [fix_meter("CPU", 91, "ok", "91", "%"), fix_meter("内存", 9, "red", "1.4", "GB"), fix_meter("磁盘", 12, "amber", "28", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(0.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]
       if new_fix.station_console_only {
         pairs.push(("consoleManaged", codec::Json::True))
       }
       codec::Json::Object(collections::ordered_map_from_array(pairs))
     }
     "st3" => {
-      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st3")), ("id", codec::Json::String("st3")), ("name", codec::Json::String("Cedar")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("1 个 agent 正在运行 · Linux")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("consoleManaged", codec::Json::True), ("profileMode", codec::Json::String("console_only")), ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", codec::Json::Array([fix_meter("CPU", 80, "ok", "80", "%"), fix_meter("内存", 55, "ok", "18.0", "GB"), fix_meter("磁盘", 60, "ok", "240", "GB")]))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(1.0, Option::None))])))])))]
+      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st3")), ("id", codec::Json::String("st3")), ("name", codec::Json::String("Cedar")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("1 个 agent 正在运行 · Linux")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("consoleManaged", codec::Json::True), ("profileMode", codec::Json::String("console_only")), ("host", fix_host("cedar", "linux", "x64", "AMD EPYC", [fix_meter("CPU", 80, "ok", "80", "%"), fix_meter("内存", 55, "ok", "18.0", "GB"), fix_meter("磁盘", 60, "ok", "240", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(1.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]
       codec::Json::Object(collections::ordered_map_from_array(pairs))
     }
     _ =>
-    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", if new_fix.unmarked { codec::Json::String("") } else { codec::Json::String("glyph:desktop") }), ("summary", codec::Json::String("2 个 agent 正在运行 · Apple M1 Pro · 32 GB · macOS 26")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", codec::Json::Array([fix_meter("CPU", 72, "ok", "72", "%"), fix_meter("内存", 18, "amber", "5.8", "GB"), fix_meter("磁盘", 41, "ok", "380", "GB")]))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])))]))
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", if new_fix.unmarked { codec::Json::String("") } else { codec::Json::String("glyph:desktop") }), ("summary", codec::Json::String("2 个 agent 正在运行 · Apple M1 Pro · 32 GB · macOS 26")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("host", fix_host("willow", "darwin", "arm64", "Apple M1 Pro", [fix_meter("CPU", 72, "ok", "72", "%"), fix_meter("内存", 18, "amber", "5.8", "GB"), fix_meter("磁盘", 41, "ok", "380", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(2.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]))
   }
+}
+
+fn fix_host(hostname : String, os : String, arch : String, cpu_model : String, meters : Array[codec::Json]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("hostname", codec::Json::String(hostname)),
+    ("os", codec::Json::String(os)),
+    ("arch", codec::Json::String(arch)),
+    ("cpus", codec::Json::Number(8.0, Option::None)),
+    ("cpuModel", codec::Json::String(cpu_model)),
+    ("load", codec::Json::Number(0.0, Option::None)),
+    ("uptimeSec", codec::Json::Number(0.0, Option::None)),
+    ("stationRssBytes", codec::Json::Number(0.0, Option::None)),
+    ("checkedAt", codec::Json::Number(0.0, Option::None)),
+    ("summary", codec::Json::String("")),
+    ("line", codec::Json::String("")),
+    ("facts", codec::Json::Array([])),
+    ("meters", codec::Json::Array(meters)),
+    ("identity", codec::Json::String("")),
+    ("uptimeText", codec::Json::String("")),
+    ("madeOf", codec::Json::String("")),
+    ("usage", codec::Json::String("")),
+    ("stationText", codec::Json::String("")),
+  ]))
 }
 
 ///|
 /// A meter of a station's machine (Meter), what is left of it `left` percent, `big` its figure in `unit`.
 pub fn fix_meter(short : String, left : Int, level : String, big : String, unit : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String(short)), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String(level)), ("remaining", codec::Json::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", codec::Json::String(big)), ("unit", codec::Json::String(unit))]))
+  codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(short)), ("short", codec::Json::String(short)), ("percent", codec::Json::Number((100 - left).to_double(), Option::None)), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String(level)), ("value", codec::Json::String("")), ("remaining", codec::Json::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", codec::Json::String(big)), ("unit", codec::Json::String(unit)), ("title", codec::Json::String("")), ("total", codec::Json::String(""))]))
 }
 
 ///|

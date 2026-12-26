@@ -39,7 +39,7 @@ test "shared slim fetches opened and notifies runtime-held chat subscriptions" {
   ch_must(notified, "runtime-held chat notified via chat_window overlay")
   // Re-evaluate after children arrive: openedSummary must now be present.
   let after = match c.answer_chat_topic(41L, topic, c.own_topic_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(ev) => base_codec::json_stringify(st_ev_json(ev))
     _ => ""
   }
   ch_must(after.contains("\"openedSummary\""), "openedSummary populated after fetch: " + after)

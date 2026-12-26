@@ -474,6 +474,9 @@ fn runtime_make_refresh_host(
         emit_topic_refresh(sess, "workspaces")
         // (its sign-ins' page told it is signed out, `routing.ts`)
         emit_topic_refresh(sess, "loginSessions")
+        // (the DHT lookup is of the accounts left alone now)
+        follow_mesh_lookup(sess)
+        emit_topic_refresh(slot_dev(sess), "prefs")
       }
       if invalidated && gone_from_disk {
         match sess.core.forget_account_credentials(inv_sub, former_ws, enqueue=Some(fn(doc : base_codec::Json) -> Unit { queue_device_choice_for_slots(sess, doc) })) {

@@ -1,0 +1,25 @@
+import "base_codec"
+
+fn fo_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+test "restore_order_of preserves 64-bit safe-integer indices beyond 32-bit Int bounds" {
+  let parse = fn(s : String) -> Option[RestoreOrder] { restore_order_of(parse_json_or_null(s)) }
+  let r_def = match parse("{\"key\":\"s/def\"}") { Some(r) => r; None => panic("default index") }
+  let r_one = match parse("{\"key\":\"s/a\",\"index\":1}") { Some(r) => r; None => panic("index 1") }
+  let r_top32 = match parse("{\"key\":\"s/top\",\"index\":2147483647}") { Some(r) => r; None => panic("index 2147483647") }
+  let r_big1 = match parse("{\"key\":\"s/b\",\"index\":2147483648}") { Some(r) => r; None => panic("index 2147483648") }
+  let r_big2 = match parse("{\"key\":\"s/c\",\"index\":2147483649}") { Some(r) => r; None => panic("index 2147483649") }
+  let r_max = match parse("{\"key\":\"s/d\",\"index\":9007199254740991}") { Some(r) => r; None => panic("index MAX_SAFE_INTEGER") }
+  fo_must(r_def.index == 0L, "default index 0: " + r_def.index.to_string())
+  fo_must(r_one.index == 1L, "index 1: " + r_one.index.to_string())
+  fo_must(r_top32.index == 2147483647L, "index 2147483647: " + r_top32.index.to_string())
+  fo_must(r_big1.index == 2147483648L, "index 2147483648: " + r_big1.index.to_string())
+  fo_must(r_big2.index == 2147483649L, "index 2147483649: " + r_big2.index.to_string())
+  fo_must(r_max.index == 9007199254740991L, "index MAX_SAFE_INTEGER: " + r_max.index.to_string())
+  fo_must(r_one.index < r_top32.index && r_top32.index < r_big1.index && r_big1.index < r_big2.index && r_big2.index < r_max.index, "strict ascending order across Int32::MAX")
+  fo_must(parse("{\"key\":\"s/over\",\"index\":9007199254740992}").is_none(), "above MAX_SAFE_INTEGER refused")
+  fo_must(parse("{\"key\":\"s/neg\",\"index\":-1}").is_none(), "negative index refused")
+  fo_must(parse("{\"key\":\"s/frac\",\"index\":1.5}").is_none(), "fractional index refused")
+}

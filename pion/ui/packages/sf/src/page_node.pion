@@ -1,4 +1,5 @@
 import "collections"
+import "comma_tokens"
 import "comma_ui"
 import "dmath"
 import "glass"
@@ -183,14 +184,16 @@ fn said_with(name : String, value : String) -> String {
 ///|
 /// `v` pressed as an old view's box with an id is (Ctx::on_press: a tap, a mouse's click, Enter or Space with the focus,
 /// a screen reader's press): `press` done then; its ripple and sink as `corner` rounds it (press_look); read out as
-/// `role` named `label`, and whether it is the one chosen where `selected` says (None: says nothing of it).
+/// `role` named `label`, and whether it is the one chosen where `selected` says (None: says nothing of it). While
+/// `off` says so it takes no press nor the focus.
 
-fn pressed_node(v : view::View, press : () -> Unit, corner : view::Live[Double], role : view::Role, label : () -> String, selected? : () -> Option[Bool], loc~ : String = "") -> Unit {
+fn pressed_node(v : view::View, press : () -> Unit, corner : view::Live[Double], role : view::Role, label : () -> String, selected? : () -> Option[Bool], off? : () -> Bool, loc~ : String = "") -> Unit {
   let selected = match selected { Some(x) => x, None => fn() { Option::None } }
+  let takes = match off { Some(f) => view::Live::By(fn() { !f() }), None => view::Live::Is(true) }
 
   v
-  .presses(.Is(true))
-  .focusable(.Is(true))
+  .presses(takes)
+  .focusable(takes)
   .focus_ring_theme(loc="src/controls/page_node.pion@ui")
   .says(.By(fn() { Some(view::said(role, label=label(), selected?=selected())) }), loc="src/controls/page_node.pion@ui")
   .on_press(press)
@@ -254,15 +257,20 @@ pub fn ripple_option_node(v : view::View, combo : SearchCombo, key : () -> Strin
 /// A button in `parent` of Invar's headless button (`@headless.button`: read out a button named `label()`, `press` done
 /// as it is pressed, however it came), rippling as a finger or the pointer presses it (press_look's, heard through its
 /// `Hold`, as media_key_node's): `look` lays it out and draws it as it is made, saying how round it is (the ripple's
-/// corner, one following where it stands, as its ground's does). The node.
+/// corner, one following where it stands, as its ground's does). `disabled`: taking no press while it says so. `busy`:
+/// action_box_node's. The node.
 
-pub fn ripple_button_node(parent : view::View, label : () -> String, press : () -> Unit, look : (view::View, headless::Button) -> view::Live[Double], loc~ : String = "") -> view::View {
+pub fn ripple_button_node(parent : view::View, label : () -> String, press : () -> Unit, look : (view::View, headless::Button) -> view::Live[Double], disabled? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> view::View {
   let rippled : signals::Ref[Option[PressLook]] = signals::ref_new(Option::None)
-  headless::button(made_for=loc, parent, label, fn(_) { press() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down=fn(d) { if rippled.v is Some(r) { (r.down)(d) } }, tapped=fn(d) { if rippled.v is Some(r) { (r.tapped)(d) } }), fn(v, b) {
+  let refuses = disabled.unwrap_or(fn() { false })
+  let working = busy.unwrap_or(fn() { false })
+  let off = if busy is Some(_) { Some(fn() { working() || refuses() }) } else { disabled }
+  let made = headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled?=off, hold=ripple_hold(rippled, fn() { !working() }), fn(v, b) {
     let corner = look(v, b)
     // (a pointer's press lights its ground: press_ripple's)
     rippled.v = Some(press_look(loc=loc, v, corner, fn() { false }, pointer=false))
   }, loc="src/controls/page_node.pion@ui")
+  if busy is Some(_) { press_kept_node(made, refuses, working) } else { made }
 }
 
 ///|
@@ -2012,11 +2020,15 @@ pub fn row_lead_mark_node(parent : view::View, name : String, color? : () -> Int
 /// drawn longer as fast as it goes (@motion.velocity_capsule), a capsule at rest;
 /// held by a finger or a mouse, the knob grows into a lens. The press takes the room around it, up and down.
 /// Its size is its look's (switch_size's), the same for every switch. While `disabled()`, at half (@kit.switch's look's), taking no press nor the focus.
+/// `busy`: what it was turned to is on its way: it stands as it was turned, a ring turning in its knob, turned by nothing
+/// till that is answered (switch_at_work_node). It takes no room for that: at rest it is as one never at work.
 /// What the keys' focus and a screen reader find is one node, its room: a switch by its name, on or off.
 
-pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, controlled? : Bool, loc~ : String = "") -> Unit {
+pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, busy? : () -> Bool, controlled? : Bool, loc~ : String = "") -> Unit {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let controlled = match controlled { Some(v) => v, None => false }
+  // (never dimmed for its work: answered at once, it would blink)
+  let faded = match busy { Some(b) => fn() { disabled() && !b() }, None => disabled }
 
   let look = look_node(parent)
   let comma = comma_look_set.untracked()
@@ -2038,16 +2050,97 @@ pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, 
       }
       turn(to)
     }
+    // (its knob as far in from its ends as from its top and its foot, in both looks)
+    let knob_h = sw_h - 2.0 * glass::toggle_pad
+    let ring = fn(sw : view::View, busy : () -> Bool, knob_w : Double, way : (view::View) -> Double) {
+      switch_at_work_node(at, sw, on, disabled, busy, SwitchKnob::{ off: fn() { out() + glass::toggle_pad + knob_w / 2.0 }, goes: sw_w - 2.0 * glass::toggle_pad - knob_w, high: knob_h, way: way })
+    }
     if comma {
       let size = if look is Look::Wide { comma_ui::ControlSize::ControlSm } else { comma_ui::ControlSize::ControlMd }
-      comma_ui::toggle_node(at, on, felt, label, size=size, disabled=disabled, under=fn() { theme().p.raised }) |> ignore
+      let sw = comma_ui::toggle_node(at, on, felt, label, size=size, disabled=faded, under=fn() { theme().p.raised })
+      if busy is Some(b) { ring(sw, b, knob_h, comma_knob_way(at, on)) }
       return
     }
-    glass::liquid_toggle_node(at, on, felt, label, disabled=disabled, width=sw_w, height=sw_h, track_color=track_glass_ink, on_color=fn() { theme().p.accent }, controlled=controlled, loc=loc)
-    |> ignore
+    // (its knob's own way, had by the ring that rides it too: it may stand where a hand left it, whatever `on` says yet)
+    let drag = if busy is Some(_) {
+      Some(glass::DampedDrag::new(if signals::untracked(on) { 1.0 } else { 0.0 }, lo=0.0, hi=1.0, held_scale=glass::thumb_held_scale))
+    } else { Option::None }
+    let sw = glass::liquid_toggle_node(at, on, felt, label, disabled=faded, width=sw_w, height=sw_h, track_color=track_glass_ink, on_color=fn() { theme().p.accent }, controlled=controlled, drag?=drag, loc=loc)
+    if busy is Some(b) && drag is Some(d) { ring(sw, b, sw_w * glass::thumb_w / glass::toggle_w, fn(n) { d.value(n) }) }
   }, loc="src/controls/page_node.pion@ui")
   |> ignore
 }
+
+///|
+/// A switch's knob in the room the switch stands in: its middle is `off()` in from that room's start while the switch is
+/// off and `goes` further on while it is on, `way` how far along that it is as a node is drawn (0 to 1); `high` its height.
+struct SwitchKnob {
+  off : () -> Double
+  goes : Double
+  high : Double
+  way : (view::View) -> Double
+}
+
+///|
+/// How far along its way the knob of Comma's switch in `at` is as a node is drawn (0 off to 1 on): the middle of its two
+/// edges, each going as comma_ui::toggle_node has it: the one ahead there first, the one behind later. Turned back on its
+/// way, the two change places.
+fn comma_knob_way(at : view::View, on : () -> Bool) -> (view::View) -> Double {
+  let was = if signals::untracked(on) { 1.0 } else { 0.0 }
+  let (left, right) = (comma_ui::Eased::new(was), comma_ui::Eased::new(was))
+  at.reacts(at_start=false, on, fn(now) {
+    let (ahead, behind, to) = if now { (right, left, 1.0) } else { (left, right, 0.0) }
+    ahead.go(at, to, comma_tokens::ms_feedback_in, comma_tokens::ease_surface_smooth_out)
+    behind.go(at, to, comma_tokens::ms_feedback_in * 1.25, comma_tokens::ease_soft_in_out)
+  })
+  fn(n) { (left.shown(n) + right.shown(n)) / 2.0 }
+}
+
+///|
+/// Switch `sw` in `at` while what it was turned to is on its way (`busy`): a ring turning in the middle of its `knob`
+/// and going where that goes, in the track's own accent while `on`, in grey while not (the knob is white whatever the
+/// theme), in and out on one way. From its work's beginning to its end it takes no press (a hand on it by then let go
+/// of), so no key or focus either, and is read out as one that cannot be turned; a press on it presses no row it stands
+/// in.
+fn switch_at_work_node(at : view::View, sw : view::View, on : () -> Bool, disabled : () -> Bool, busy : () -> Bool, knob : SwitchKnob) -> Unit {
+  sw.presses(.By(fn() { !busy() && !disabled() })) |> ignore
+  let way = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
+  at.show(fn() { busy() || way.shown(at) > 0.0 }, at_once=true, fn(o) {
+    o.reacts(busy, fn(now) { way.go_ms(o, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/page_node.pion@ui") })
+    o.owns(fn() { way.put(0.0, loc="src/controls/page_node.pion@ui") }) |> ignore
+    // (over the switch, taking its presses till it is answered)
+    o
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/page_node.pion@ui")
+    .presses(.By(busy))
+    .on_press(fn() { })
+    .cursor(.Is(Some(view::Cursor::Arrow)), loc="src/controls/page_node.pion@ui")
+    .as_ground()
+    |> ignore
+    o.box(fn(r) {
+      let across = knob.high * switch_ring_share
+      let ink = fn() { if on() { theme().p.accent } else { switch_ring_off } }
+      r
+      .over_edges(.By(fn() { (.Pt((knob.off)() - across / 2.0), .Pt(0.0), .Auto, .Pt(0.0)) }), loc="src/controls/page_node.pion@ui")
+      .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
+      .points(.Is(false))
+      .offset(.By(fn() { (knob.goes * (knob.way)(r), 0.0) }), loc="src/controls/page_node.pion@ui")
+      .scale(.By(fn() { way.shown(r) }), about=view::Pivot::At(0.5, 0.5), loc="src/controls/page_node.pion@ui")
+      .alpha(.By(fn() { seen_at(way.shown(r)) }), loc="src/controls/page_node.pion@ui")
+      |> ignore
+      spinner_node(r, size=across, stroke=across * switch_ring_line, ring=fn() { alpha(ink(), words_spin_ring) }, arc=ink, loc="src/controls/page_node.pion@ui") |> ignore
+    }, loc="src/controls/page_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/page_node.pion@ui")
+}
+
+///|
+/// The ring in a switch's knob (switch_at_work_node): how far across it is of the knob's height, how wide its line is of
+/// that, and its ink while the switch is off.
+let switch_ring_share : Double = 0.6875
+
+let switch_ring_line : Double = 0.14
+
+let switch_ring_off : Int64 = 0x00000080L
 
 ///|
 /// A group's row with an arbitrary trailing `control` on the title's first line when `note` is non-empty, else
@@ -2141,18 +2234,14 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
 /// at its end on the title's line where there is a note, else in the row's middle; wide: wide_control_row_node's, the
 /// same); the switch alone answers. `on`, `turn`: switch_node's. `in_words`: on a page's card of words
 /// (page_card_node), where narrow it is a row of its words (16 between them and the switch), not a group's row.
-/// `busy`: what it set is on its way (switch_row's: a spinner before its switch, not turned again meanwhile).
+/// `busy`: what it set is on its way (switch_node's).
 
 pub fn switch_row_node(parent : view::View, title : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, disabled? : () -> Bool, lead? : (view::View) -> Unit, in_words? : Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
   let note = match note { Some(v) => v, None => fn() { "" } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let in_words = match in_words { Some(v) => v, None => false }
-  let busy = match busy { Some(v) => v, None => fn() { false } }
 
-  let control = fn(r : view::View) {
-    r.show(busy, fn(s) { spinner_node(s, size=spinner_size, loc="src/controls/page_node.pion@ui") |> ignore }, loc="src/controls/page_node.pion@ui")
-    switch_node(r, on, turn, title, disabled=fn() { disabled() || busy() }, loc="src/controls/page_node.pion@ui")
-  }
+  let control = fn(r : view::View) { switch_node(r, on, turn, title, disabled=disabled, busy?=busy, loc="src/controls/page_node.pion@ui") }
   control_row_node(parent, title, control, note=note, lead?=lead, in_words=in_words, loc=loc)
 }
 
@@ -2325,8 +2414,9 @@ pub fn page_choice_node(parent : view::View, labels : () -> Array[String], chose
 ///|
 /// Words that do something when tapped (tap_text's, as a node): a link's ink, `size` (15) on 1.4 its size, one line,
 /// rippled round its words (6 past them on each side, 3 over and under, 8 round) as it is pressed; `press` done then.
+/// `busy`: while what it does is under way, a spinner where its words were (words_at_work_node), no press taken.
 
-pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Unit, size? : Double, loc~ : String = "") -> Unit {
+pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Unit, size? : Double, busy? : () -> Bool, loc~ : String = "") -> Unit {
   let size = match size { Some(v) => v, None => 15.0 }
 
   parent.box(made_for=loc, fn(b) {
@@ -2336,15 +2426,17 @@ pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Un
     .padding(.Is((tap_out, tap_out / 2.0, tap_out, tap_out / 2.0)), loc="src/controls/page_node.pion@ui")
     .margin(.Is((-tap_out, -tap_out / 2.0, -tap_out, -tap_out / 2.0)), loc="src/controls/page_node.pion@ui")
     |> ignore
-    pressed_node(b, press, .Is(tap_corner), view::Role::Link, label, loc="src/controls/page_node.pion@ui")
-    b.box(fn(w) {
+    pressed_node(b, press, .Is(tap_corner), view::Role::Link, label, off?=busy, loc="src/controls/page_node.pion@ui")
+    let words = b.box(fn(w) {
       w
       .words(.By(label), loc="src/controls/page_node.pion@ui")
       .words_look(.Is(view::WordsLook::{ size: size, weight: 400, line: size * 1.4, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/page_node.pion@ui")
       .ink(.By(fn() { link_ink() }), loc="src/controls/page_node.pion@ui")
       |> ignore
     }, loc="src/controls/page_node.pion@ui")
-    |> ignore
+    if busy is Some(on) {
+      words_give_way_node(b, words, on, fn() { size }, fn() { link_ink() }, loc="src/controls/page_node.pion@ui")
+    }
   }, loc="src/controls/page_node.pion@ui")
   |> ignore
 }
@@ -2498,7 +2590,7 @@ pub fn read_words_node(parent : view::View, words : () -> String, style : () -> 
 }
 
 ///|
-fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String, comma_corner? : Double) -> view::View {
+fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String, comma_corner? : Double, busy? : () -> Bool) -> view::View {
   // (in Comma's look a key of an icon, any size: radius-sm, Button's iconOnly)
   let corner = if comma_look_set.untracked() { comma_corner.unwrap_or(comma_icon_key_corner) } else { side / 2.0 }
   let look = fn(k : view::View, go : () -> Unit) {
@@ -2517,15 +2609,18 @@ fn round_key_node_by(parent : view::View, icon : String, label : () -> String, p
     }
     rippled_look(loc=loc, k, .Is(corner), go, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
     bind_pill_press(k)
-    icon_node(k, icon, icon_size, .By(ink), name_now?=icon_now, weighed=true, loc="src/controls/page_node.pion@ui") |> ignore
+    let mark = icon_node(k, icon, icon_size, .By(ink), name_now?=icon_now, weighed=true, loc="src/controls/page_node.pion@ui")
+    if busy is Some(b) {
+      icon_at_work_node(k, mark, icon_size, ink, b, loc="src/controls/page_node.pion@ui")
+    }
   }
   match opener {
     Some(o) =>
-    headless::disclosure(made_for=loc, parent, label, fn() { o.open() }, fn(k) { view::transition(fn() { press(k) }) }, fn(k, d) {
+    headless::disclosure(made_for=loc, parent, label, fn() { o.open() }, fn(k) { view::transition(fn() { press(k) }) }, disabled?=busy, fn(k, d) {
       look(k, fn() { d.press() })
     }, loc="src/controls/page_node.pion@ui")
     Option::None =>
-    headless::button(made_for=loc, parent, label, press, fn(k, b) {
+    headless::button(made_for=loc, parent, label, press, disabled?=busy, fn(k, b) {
       look(k, fn() { b.press() })
     }, loc="src/controls/page_node.pion@ui")
   }
@@ -2534,15 +2629,16 @@ fn round_key_node_by(parent : view::View, icon : String, label : () -> String, p
 ///|
 /// A round key in a bar (nav_button's) as a node: `side` across, round, its icon `icon_size` in the
 /// ink (or `ink`) in its middle, no disc behind it (a ground while pressed: its ripple), read out a button named
-/// `label`; `press` done as it is pressed.
+/// `label`; `press` done as it is pressed. `busy`: while what it does is under way it takes none, a spinner in its icon's
+/// place.
 
-pub fn round_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, comma_corner? : Double, loc~ : String = "") -> Unit {
+pub fn round_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, busy? : () -> Bool, comma_corner? : Double, loc~ : String = "") -> Unit {
   let lent_key = parent.lent(bar_keys_lent)
   let side = match side { Some(v) => v, None => lent_key.unwrap_or(34.0) }
   let icon_size = match icon_size { Some(v) => v, None => if lent_key is Some(_) && !touch_input() { 16.0 } else { 22.0 } }
   let ink = match ink { Some(v) => v, None => fn() { theme().p.text } }
 
-  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc, comma_corner?=comma_corner) |> ignore
+  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc, comma_corner?=comma_corner, busy?=busy) |> ignore
 }
 
 ///|

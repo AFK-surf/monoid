@@ -608,6 +608,95 @@ test "hang summary reports only positive full redraw counts under their own name
 }
 
 ///|
+test "hang_summary_present_digest_params reports each nonzero class and both late counts, and nothing else" {
+  let names = ["pd_measured", "pd_estimated", "pd_replaced", "pd_busy", "pd_res_failed", "pd_dev_lost", "pd_late_legacy", "pd_late_classes", "pd_legacy_drop"]
+  let digest = ui::PresentDigest::{
+    version: 1,
+    measured: 1,
+    estimated: 2,
+    replaced: 3,
+    busy: 4,
+    resource_failed: 5,
+    device_lost: 6,
+    late_frames: 90,
+    missed_vsync: 91,
+    legacy_dropped: 9,
+    late_by_legacy_rule: 7,
+    late_by_classes: 8,
+    periods: [(0, 8.33)],
+  }
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_present_digest_params(all, digest)
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  if all.length() != names.length() {
+    panic("only the nine digest attrs are said")
+  }
+  // a host that tells no classes: -1 is not known, 0 is none; neither is said
+  let none : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_present_digest_params(none, ui::PresentDigest::{
+    version: 0,
+    measured: 0,
+    estimated: 0,
+    replaced: -1,
+    busy: -1,
+    resource_failed: -1,
+    device_lost: -1,
+    late_frames: -1,
+    missed_vsync: -1,
+    legacy_dropped: 0,
+    late_by_legacy_rule: 0,
+    late_by_classes: 0,
+    periods: [],
+  })
+  if none.length() != 0 {
+    panic("an empty digest must add nothing")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in names {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang_summary_metric_params says a replaced frame late by the old rule alone in a real invar window" {
+  let tick : signals::Signal[Int] = signals::signal(0)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) { b.words(view::Live::By(fn() { "tick \{tick.get()}" })) |> ignore }) |> ignore
+    },
+    begun=fn() { ui::hang_summary_told(Some(fn(s) { got.v = Some(s) })) },
+  )
+  // Windows' host: replaced, busy and the device lost measured
+  let measured = hostapi::present_cap_replaced | hostapi::present_cap_busy | hostapi::present_cap_device_lost
+  for i in 0..=3 {
+    t.set_frames_dropped(i)
+    t.set_present_classes(1, measured, replaced=i, busy=0, device_lost=0)
+    tick.set(tick.untracked() + 1)
+    t.frame(ms=16.0)
+  }
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  t.set_present_classes(0, 0)
+  t.dispose()
+  guard got.v is Some(s) else { panic("expected a summary flushed on app hide") }
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(attrs, "pd_measured", measured.to_double())
+  attr_is(attrs, "pd_replaced", 3.0)
+  attr_is(attrs, "pd_late_legacy", 3.0)
+  attr_is(attrs, "pd_legacy_drop", 3.0)
+  for k in ["pd_late_classes", "pd_busy", "pd_res_failed", "pd_dev_lost", "pd_estimated"] {
+    if collections::ordered_map_get_mapkey(attrs, k) is Some(_) {
+      panic(k + " must be omitted: a replacement alone")
+    }
+  }
+}
+
+///|
 test "hang_summary_metric_params carries the screen's present stats, late vsyncs and moved totals of a real invar window" {
   let s = sealed_summary(3, 41.256, [
     present_sample_of(2, 3, 12.345, 25.004),

@@ -22,8 +22,8 @@ import "view"
 fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, entry : Option[Int], frame : () -> sf::PageFrame, _serial : Int) -> Unit {
   let src = src.owned_by(v)
   let th_st = history_station_of(src, r, key)
-  let chat = fn() { src.topic("chat", sfbase::chat_params(r)).get() }
-  let agent = fn() { sfbase::agent_json(chat().value, key) }
+  let chat = fn() { sfbase::chat_head_json(src, r) }
+  let agent = fn() { sfbase::agent_json(chat(), key) }
   v
   .grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
@@ -31,7 +31,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   .padding(.By(fn() { (0.0, 0.0, 0.0, frame().foot) }), loc="src/sfapp/history_node.pion@stillfail")
   |> ignore
   // its bar: back, its title, its link copied at its end (where the chat has one)
-  let title = fn() { settings::text(chat().value, "title") }
+  let title = fn() { settings::text(chat(), "title") }
   let link = fn() {
     match sfbase::chat_link(th_st, key) {
       "" => ""
@@ -72,7 +72,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   v.show(at_once=true, fn() { agent() is Option::None }, fn(w) {
     w.grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
     sf::waiting_node(w, fn(s) { sfpages::steps_sample_node(s, th_st, key, tips) }, error=fn() {
-      match chat().error {
+      match src.topic("chat", sfbase::chat_params(r)).get().error {
         Some(e) => sfbase::error_words(e)
         None => ""
       }

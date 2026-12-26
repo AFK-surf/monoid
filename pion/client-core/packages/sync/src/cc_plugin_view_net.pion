@@ -13,7 +13,7 @@ import "plugin_registry" as reg
 // plugin, and only whether there is one is ever said. It goes with what it was for: an account signed out, a workspace
 // left (`plugin_modules_signed_out`, `plugin_modules_drop_workspace`) and a plugin a newer registry no longer lists
 // (`plugins_held_now`). A core whose host gave none (a browser: no site answers its requests, nowhere to keep a token)
-// refuses all of them (`unsupported`).
+// refuses all of them (`unsupported`). A plugin the app carries built in is asked for the same way (cc_plugin_builtin.pion).
 
 /// Which plugin asks, for whom, held to what (`manifest` cut to `granted`), with experiments (`plugins`) on or not, and
 /// the epoch of the registry that lists it.
@@ -72,6 +72,8 @@ pub struct PluginNetHost {
   pub out_k : (PluginNetAsk, String, (Result[Unit, (String, String)]) -> Unit) -> Unit
   pub forget : (String, String, String) -> Unit
   pub forget_unlisted : (String, String, Int64, Array[String]) -> Unit
+  /// The manifest and module of the plugin with a view this app carries built in under an id (cc_plugin_builtin.pion).
+  pub builtin : (String) -> Option[(String, Bytes)]
 }
 
 /// The most headers a view's request says (`check_effect` holds the rest of it to its bounds).
@@ -161,8 +163,24 @@ fn plugin_signin_json(s : PluginSigninState) -> base_codec::Json {
   base_codec::json_obj([("signedIn", base_codec::json_bool(s.signed_in)), ("kept", base_codec::json_str(s.kept))])
 }
 
-/// The registry's entry `a` names, as `plugin.module` finds it, handed on as what the host holds the plugin to.
+/// The registry's entry `a` names, as `plugin.module` finds it (or the built-in one), handed on as what the host holds
+/// the plugin to.
 fn ClientCore::plugin_net_ask_k(self : ClientCore, a : PluginAsk, s : PluginNetStand, k : (Result[PluginNetAsk, protocol::CoreError]) -> Unit) -> Unit {
+  if a.station == stt_builtin_station {
+    return k(match self.plugin_builtin_asked(a) {
+      Ok(b) =>
+      Ok(PluginNetAsk::{
+        account: s.sub,
+        ws: builtin_signin_ws,
+        plugin: a.id,
+        manifest: b.entry.manifest_json,
+        granted: b.entry.granted_caps,
+        alpha: self.stt_device_alpha(a.ws),
+        epoch: 0L,
+      })
+      Err(e) => Err(e)
+    })
+  }
   let st = a.ws + "/" + a.station
   let (viewer, _) = self.plugins_viewer(a.ws)
   let go = fn(read : PluginsRead) -> Unit {

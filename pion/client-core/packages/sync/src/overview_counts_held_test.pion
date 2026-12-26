@@ -174,7 +174,7 @@ fn OchCore::running_shown(self : OchCore) -> Array[String] {
   }
   out.push(och_running_of(base_codec::json_get(base_codec::json_get(nc_row, "overview").unwrap_or(base_codec::Json::Null), "counts").unwrap_or(base_codec::Json::Null)))
   let st = och_st()
-  out.push(och_running_of(self.value(och_topic("stationPart", [("station", st), ("part", "counts")]))))
+  out.push(och_running_of(base_codec::json_get(self.core.overview_raw_cached(st).unwrap_or(base_codec::Json::Null), "counts").unwrap_or(base_codec::Json::Null)))
   // (the row and list parts kept of it, as the stations' rows and the chats' head read them: `overview_part`)
   out.push(och_running_of(base_codec::json_get(self.core.overview_part(st, "row").unwrap_or(base_codec::Json::Null), "counts").unwrap_or(base_codec::Json::Null)))
   out.push(och_running_of(self.core.overview_part(st, "part").unwrap_or(base_codec::Json::Null)))

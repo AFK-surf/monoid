@@ -241,7 +241,10 @@ fn feishu_heard(
     _ => ()
   }
   let asked_at = clock_monotonic_us()
-  feishu_learn_person(w, stop, link.people, link.base, link.tenant_token, cfg.id, ev_item.author, data=link.data_dir)
+  if !parsed.from_bot && parsed.union_id != "" {
+    let _ = feishu_unions_note(link.data_dir, cfg.feishu_domain, tenant, ev_item.author, parsed.union_id, now_ms=clock_now_ms(w))
+  }
+  feishu_learn_person(w, stop, link.people, link.base, link.tenant_token, cfg.id, ev_item.author, data=link.data_dir, domain=cfg.feishu_domain, tenant_key=tenant)
   // (answered only once the sessions actor or the station it went to took it: else Feishu gives it again, kept once
   // by its id)
   let taken = inbound_taken(link.inbound, ev_item, stop, wait_ms=inbound_taken_left(asked_at))

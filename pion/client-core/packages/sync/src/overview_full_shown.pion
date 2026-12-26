@@ -7,6 +7,7 @@
 // the stations made again in turn keep theirs), and let go of with the station's overview (`OverviewCache::drop_station`, `drop_stations`, `clear_entries`).
 
 import "base_codec"
+import "core_bus"
 import "present"
 
 /// What one station's overview was decorated of and for, and what that made.
@@ -14,10 +15,10 @@ struct OverviewFullShown {
   raw : base_codec::Json
   clock : present::PresentClock
   shown : base_codec::Json
-  /// Each part of it a `stationPart` took, put through its field's shape (`present::station_part_from_shown`).
-  parts : Map[String, base_codec::Json]
-  /// It put through the station page's shape (`present::station_overview_from_overview`), once a page first took it.
-  mut station_overview : Option[Option[base_codec::Json]]
+  /// Each part of it a `stationPart` took, as a typed view (`present::station_part_from_shown_view`).
+  parts : Map[String, core_bus::TypedStationPart]
+  /// It put through the station page's typed overview (`core_bus::station_overview_of`), once a page first took it.
+  mut station_overview : Option[Option[core_bus::TypedStationOverview]]
   /// Its profiles' summary on the station's page (`present::station_profile_summary`), by what else that reads
   /// (`present::station_profile_summary_key`), as a page last took it.
   mut summary : Option[(String, (base_codec::Json, base_codec::Json))]
@@ -110,12 +111,12 @@ fn full_shown_summary(e : OverviewFullShown, s : present::StationInfo, stations 
   }
 }
 
-/// `present::station_overview_from_overview` of what `e` decorated, put through the page's shape once for it.
-fn full_shown_station_overview(e : OverviewFullShown) -> Option[base_codec::Json] {
+/// `core_bus::station_overview_of` of what `e` decorated, read typed once for it.
+fn full_shown_station_overview(e : OverviewFullShown) -> Option[core_bus::TypedStationOverview] {
   match e.station_overview {
     Some(o) => o
     None => {
-      let o = present::station_overview_from_overview(e.shown)
+      let o = core_bus::station_overview_of(e.shown)
       e.station_overview = Some(o)
       o
     }
@@ -155,8 +156,8 @@ fn full_shown_let_go_least(kept : Map[String, OverviewFullShown]) -> Unit {
   }
 }
 
-/// `present::station_part_from_shown` of `full_overview_shown`, each part put through its shape once for what that made.
-fn ClientCore::full_overview_part(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> base_codec::Json {
+/// `present::station_part_from_shown_view` of `full_overview_shown`, each part made once for what that made.
+fn ClientCore::full_overview_part_view(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> Option[core_bus::TypedStationPart] {
   let entry = match self.full_shown_hit(station, raw, c) {
     Some(e) => e
     None => {
@@ -165,17 +166,17 @@ fn ClientCore::full_overview_part(self : ClientCore, station : String, raw : bas
       self.profile_models.edits.length() == 0 && self.profile_models.login_steps.length() == 0 &&
       self.puts.shown.length() == 0 && self.overview_readings.of(self.db.id, station).length() == 0 &&
       self.overview_readable_cached(station) == Some(true) {
-        return present::readable_station_part(raw, part, c)
+        return present::readable_station_part_view(raw, part, c)
       }
       self.make_full_shown(station, raw, c)
     }
   }
   match entry.parts.get(part) {
-    Some(v) => v
+    Some(v) => Some(v)
     None => {
-      let v = present::station_part_from_shown(entry.shown, part, c)
-      if present::cj_is_obj(entry.shown) && !present::cj_none(v) && entry.parts.length() < FULL_SHOWN_PARTS_MOST {
-        entry.parts.set(part, v)
+      let v = present::station_part_from_shown_view(entry.shown, part, c)
+      if present::cj_is_obj(entry.shown) && v is Some(sp) && entry.parts.length() < FULL_SHOWN_PARTS_MOST {
+        entry.parts.set(part, sp)
       }
       v
     }

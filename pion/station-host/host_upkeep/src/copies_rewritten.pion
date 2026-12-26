@@ -1,0 +1,210 @@
+// A copy handed on once chats were taken out of it (`copies_deleted.pion`). Two stations that write the same copy anew
+// apart hold the same chats in batches of other names, where a head says the same names at the same point otherwise
+// (`copies_handover.pion`). So their names are let be only where both took out the same chats and are done with it; and a
+// station whose copy will never take this one's place is left out of those it may go to, said in the log, for another to
+// keep it, or this one.
+
+import "base_codec"
+import "host_mesh"
+import "station_replica"
+
+// How long a station is left out for, unless it says hello before (`heard_on`): as one updated does.
+let HAND_SHUT_MS : Int64 = 86400000L
+// How long a station may say it has yet to write its copy anew before another is taken instead: three times as long as
+// one writing may take (`PRUNE_MS`).
+let HAND_SLOW_MS : Int64 = 3L * PRUNE_MS
+let HELD_APART : String = "a copy as new is held there that this one cannot take the place of"
+
+// What the lists of two copies of a station say, once each was told the other's.
+enum Lists {
+  // The copy here is to be written anew first: till then nothing of it goes anywhere.
+  Wait
+  // Nothing was ever taken out of either.
+  Clean
+  // Both written anew without the same chats.
+  Done
+  // Not so yet: `true` where the station there is still to do it.
+  Owing(Bool)
+  // One from before such lists.
+  Before
+}
+
+// The lists of this station's copy of `origin` and `peer`'s made one, before anything of the copy is handed there and
+// after. A copy that cannot be written anew (damage, no room, a later station's) stays until it can: only its list is
+// told, never a chat that was deleted.
+fn CopiesHandle::deleted_shared(self : CopiesHandle, root : String, ws : String, origin : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]) -> Result[Lists, Failed] {
+  let failed = fn(why : String) -> Failed { Failed::{ refused: false, why: why, unreached: false } }
+  let mine = match deleted_kept(root, ws, origin) { Ok(l) => l; Err(e) => return Err(failed(e)) }
+  let theirs = deleted_there(ask, ws, origin, mine.sessions)?
+  let more = match theirs { Some(l) => l.sessions; None => [] }
+  let added = match deleted_add(self.writes, root, ws, origin, more) { Ok(n) => n.unwrap_or(0); Err(e) => return Err(failed(e)) }
+  if added > 0 || mine.due {
+    self.prunes.ask(ws, origin)
+    return Ok(Lists::Wait)
+  }
+  Ok(match theirs {
+    _ if mine.sessions.length() == 0 => Lists::Clean
+    None => Lists::Before
+    Some(l) => if l.due || l.sessions.length() != mine.sessions.length() { Lists::Owing(l.due) } else { Lists::Done }
+  })
+}
+
+// Whether head `t`, as far or further on, is known to go on from head `g` (places.ts `goesOnFrom`): `t` names `g`'s last run, begun
+// where `g` says, and that run goes on in `t` at least as far as `g`. A run history cut short, or a head naming no run,
+// is no evidence.
+fn goes_on_from(t : station_replica::Head, g : station_replica::Head) -> Bool {
+  if g.runs.length() == 0 { return false }
+  let last = g.runs[g.runs.length() - 1]
+  let mut i = -1
+  for j in 0..<t.runs.length() { if t.runs[j].run == last.run { i = j; break } }
+  if i < 0 || t.runs[i].from != last.from { return false }
+  let end = if i + 1 < t.runs.length() { t.runs[i + 1].from - 1L } else { t.to }
+  last.from <= g.to && g.to <= end
+}
+
+// Whether head `th` says as much as `mh` whatever its batches are named.
+fn written_apart(mh : station_replica::Head, th : station_replica::Head, lists : Lists) -> Bool {
+  lists is Done && !mh.partial && !th.partial && th.to >= mh.to && goes_on_from(th, mh)
+}
+
+// Whether the head there goes on from this one, with all it names there: whatever this one names that it does not, its
+// station let go since, so nothing is sent there for it nor looked for there. Batches it lacks only where both were
+// written anew. One that says nothing of a kind of files this one names may be a lesser copy.
+fn gone_on(
+  mh : station_replica::Head,
+  th : station_replica::Head,
+  theirs_tf : (station_replica::Head) -> Option[Map[String, Int64]],
+  theirs : HeldNames,
+  by : Comparing,
+  lists : Lists,
+) -> Bool {
+  let runs = fn(h : station_replica::Head) -> Bool { h.transcript_manifest is Some(_) || h.transcript_files is Some(_) }
+  if th.to <= mh.to || th.partial || !goes_on_from(th, mh) { return false }
+  if (mh.light_files is Some(_) && th.light_files is None) || (runs(mh) && !runs(th)) { return false }
+  let there = match theirs.gens.get(th.gen) { Some((_, names)) => names; None => return false }
+  if !written_apart(mh, th, lists) && !by.all_in(mh.batches, there) { return false }
+  by.all_in(th.batches, there) && named_there(th, theirs_tf, theirs, by)
+}
+
+// Whether every file a head there names is there.
+fn named_there(th : station_replica::Head, theirs_tf : (station_replica::Head) -> Option[Map[String, Int64]], theirs : HeldNames, by : Comparing) -> Bool {
+  if !by.all_in(th.files.keys(), theirs.files) || !by.all_in(th.light().keys(), theirs.files) { return false }
+  match theirs_tf(th) { Some(chunks) => by.all_in(chunks.keys(), theirs.files); None => false }
+}
+
+// Whether a generation is held there that is as new as this one's in other batches and not known to be as good: no head
+// is put over it (`should_put_head`), so nothing sent there would make it so.
+fn held_apart(
+  mine : station_replica::Held,
+  theirs : HeldNames,
+  mine_tf : (station_replica::Head) -> Option[Map[String, Int64]],
+  theirs_tf : (station_replica::Head) -> Option[Map[String, Int64]],
+  lists : Lists,
+) -> Bool {
+  if lists is Clean { return false }
+  for g in mine.gens {
+    let mh = match g.head { Some(h) => h; None => continue }
+    let th = match theirs.gens.get(g.gen) { Some((tg, _)) => match tg.head { Some(h) => h; None => continue }; None => continue }
+    if th.to < mh.to { continue }
+    if th.to > mh.to {
+      // (sent now, it would lie there unnamed for a day, and that one's writing anew not be done till then)
+      if lists is Owing(true) || (th.partial && !mh.partial) || !goes_on_from(th, mh) { return true }
+      continue
+    }
+    if station_replica::same_batches(mh.batches, th.batches) { continue }
+    if !written_apart(mh, th, lists) || !is_subset_file_map(mh.files, th.files) || !is_subset_file_map(mh.light(), th.light()) { return true }
+    match (mine_tf(mh), theirs_tf(th)) { (Some(a), Some(b)) => if !station_replica::is_subset_file_map(a, b) { return true }; _ => () }
+  }
+  false
+}
+
+fn held_apart_failed() -> Failed { Failed::{ refused: true, why: HELD_APART, unreached: false } }
+
+// The stations that should keep `origin`'s copy now (`keepers_for_origin`), none it is not to be handed to for now.
+fn Copies::hand_keepers(self : Copies, ws : String, origin : String, roster : Array[String], now : Int64) -> Array[String] {
+  let open : Array[String] = []
+  for s in self.hand_eligible(roster) { if !self.handle.prunes.is_shut(ws + "\n" + origin + "\n" + s, now) { open.push(s) } }
+  keepers_for_origin(ws, origin, open)
+}
+
+// A station asked again while a copy (`key`) is to be written anew there: how long until the next time, twice as
+// long each up to RETRY_MOST_MS, and since when that is so. Not asked for a while, it begins again.
+fn CopyPrunes::slower(self : CopyPrunes, key : String, now : Int64) -> (Int64, Int64) {
+  self.waiting.with_lock(fn(q) {
+    let (since, tries) = match q.slow.get(key) { Some((since, last, tries)) if now - last <= 2L * RETRY_MOST_MS => (since, tries); _ => (now, 0) }
+    q.slow.set(key, (since, now, tries + 1))
+    let wait = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
+    (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait }, since)
+  })
+}
+
+// `peer` has yet to write its copy anew: how long until it is asked again; None where it was left out, having had long
+// enough.
+fn Copies::hand_slow(self : Copies, ws : String, origin : String, peer : String, now : Int64) -> Option[Int64] {
+  let (wait, since) = self.handle.prunes.slower(ws + "\n" + origin + "\n" + peer, now)
+  if now - since < HAND_SLOW_MS { return Some(wait) }
+  self.hand_shut(ws, origin, peer, Lists::Owing(true), now)
+  None
+}
+
+// A handover to `peer` that failed for a copy held there apart: `peer` is left out for a while.
+fn Copies::hand_shut(self : Copies, ws : String, origin : String, peer : String, lists : Lists, now : Int64) -> Unit {
+  let why = match lists {
+    Owing(true) => "has not written its own anew without the chats deleted for " + (HAND_SLOW_MS / 60000L).to_string() + " minutes"
+    Before => "is from before chats deleted are told: update it"
+    _ => "keeps one as new that does not have all this one has"
+  }
+  self.handle.prunes.shut_out(ws + "\n" + origin + "\n" + peer, now + HAND_SHUT_MS,
+    "WARN: copies: the copy of " + origin + " is not handed to station " + peer + ", which " + why + "; it stays here unless others take it")
+}
+
+fn CopyPrunes::is_shut(self : CopyPrunes, key : String, now : Int64) -> Bool {
+  self.waiting.with_lock(fn(q) { match q.shut.get(key) { Some(until) => until > now; None => false } })
+}
+
+fn CopyPrunes::shut_out(self : CopyPrunes, key : String, until : Int64, note : String) -> Unit {
+  self.waiting.with_lock(fn(q) { let _ = q.slow.remove(key); q.shut.set(key, until); q.notes.push(note) })
+  if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
+}
+
+// `peer` was heard from: any copy may be handed to it again.
+fn CopyPrunes::let_in(self : CopyPrunes, peer : String) -> Unit {
+  self.waiting.with_lock(fn(q) {
+    let gone : Array[String] = []
+    for k in q.shut.keys() { if k.ends_with("\n" + peer) { gone.push(k) } }
+    for k in gone { let _ = q.shut.remove(k) }
+  })
+}
+
+fn CopyPrunes::said(self : CopyPrunes) -> Array[String] {
+  let out : Array[String] = []
+  self.waiting.with_lock(fn(q) { for note in q.notes { out.push(note) }; q.notes.clear() })
+  out
+}
+
+// ── the transcripts of both sides' heads ──
+
+// The transcripts of a head of the copy kept here, its manifest's read (None where they cannot be, or the station stops).
+fn mine_transcripts(root : String, ws : String, origin : String, stopped : () -> Bool) -> (station_replica::Head) -> Option[Map[String, Int64]] {
+  fn(h : station_replica::Head) -> Option[Map[String, Int64]] {
+    match copies_step("kept", fn() { kept_transcript_files_of(root, ws, origin, h, stopped=stopped) }) { Ok(m) => Some(m); Err(_) => None }
+  }
+}
+
+// The theirs-side transcripts of a head there: its inline ones and its manifest's, read from that place (None where
+// its manifest cannot be read), as places.ts `holdsAllLogical` resolves them.
+fn place_transcripts(ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], ws : String, origin : String) -> (station_replica::Head) -> Option[Map[String, Int64]] {
+  fn(h : station_replica::Head) -> Option[Map[String, Int64]] {
+    let out = h.transcript_files.unwrap_or(Map::new())
+    match h.transcript_manifest {
+      Some(m) => match place_manifest_with(ask, ws, origin, m) {
+        Ok((resolved, _)) => {
+          for k in resolved.keys() { match resolved.get(k) { Some(v) => out.set(k, v); None => () } }
+          Some(out)
+        }
+        Err(_) => None
+      }
+      None => Some(out)
+    }
+  }
+}

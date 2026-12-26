@@ -231,3 +231,139 @@ test "hot: a wake and a way turned off put every relay back at once, never a tic
     ht_close(net, client, server)
   }
 }
+
+fn ht_direct_path(id : String, rtt : Int, tx : Int, lost : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("selected", base_codec::json_bool(true)),
+    ("rttMs", base_codec::json_int(rtt)),
+    ("txPackets", base_codec::json_int(tx)),
+    ("lostPackets", base_codec::json_int(lost)),
+  ])
+}
+
+test "hot: shrinking budget on a direct path relaxes and restores disabled relays when re-narrowing returns early" {
+  let net = SimNet::new()
+  net.paths = Some(ht_paths(100, 0))
+  let idle = [false]
+  let opts = Options::new(
+    sim_alpn,
+    [sim_r1, sim_r2, ht_r3],
+    hot_relays=hot_relays_default,
+    idle_hot_relays=idle_hot_relays_default,
+    idle=Some(fn(_a : String) -> Bool { idle[0] }),
+  )
+  let (client, server, link) = ht_pair(net, opts)
+  let peer = link.peer
+  ht_advance(net, 35000)
+  ht_must(ht_has(net, "iroh.disabledRelays " + peer + " [\"" + ht_r3 + "\"]"), "active narrowed to r1 and r2")
+  ht_must(ht_has(net, "iroh.removeRelay " + ht_r3), "r3 removed on active narrowing")
+  ht_must(client.hot.applied.contains(peer) && client.hot.removed.contains(relay_key(ht_r3)), "applied and removed tracked")
+  // Switch to a direct path (no relay rttMs) and go idle so budget shrinks 2 -> 1 and pick_hot returns early.
+  net.paths = Some([ht_direct_path("d1", 5, 150, 0)])
+  idle[0] = true
+  ht_advance(net, 5000)
+  ht_must(!client.hot.hot.contains(peer), "no longer narrowed")
+  ht_must(!client.hot.applied.contains(peer), "applied disabled relays cleared")
+  ht_must(!client.hot.removed.contains(relay_key(ht_r3)), "r3 no longer marked removed")
+  ht_must(ht_has(net, "iroh.disabledRelays " + peer + " []"), "iroh told to clear disabled relays")
+  ht_must(ht_has(net, "iroh.insertRelay " + ht_r3), "r3 re-inserted onto main endpoint")
+  // Once relay paths return and the settle window passes, the idle station narrows cleanly to 1 relay.
+  net.paths = Some(ht_paths(200, 0))
+  ht_advance(net, 35000)
+  ht_must(ht_has(net, "iroh.disabledRelays " + peer + " [\"" + sim_r2 + "\",\"" + ht_r3 + "\"]"), "idle station re-narrowed to r1 once relay paths returned")
+  ht_close(net, client, server)
+}
+
+test "hot: shrinking budget with kept relays disconnected relaxes and restores the removed relay" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 20)
+  let _ = net.relay(ht_r3, 5)
+  net.paths = Some(ht_paths(100, 0))
+  let idle = [false]
+  let relays = [ht_r3, sim_r1, sim_r2]
+  let (c_store, _) = make_mem_store()
+  let (s_store, _) = make_mem_store()
+  let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, relays), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic()
+  }
+  let opts = Options::new(
+    sim_alpn,
+    relays,
+    hot_relays=hot_relays_default,
+    idle_hot_relays=idle_hot_relays_default,
+    idle=Some(fn(_a : String) -> Bool { idle[0] }),
+  )
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[0], c_store, opts, k)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic()
+  }
+  let door = SimDoor::new(server)
+  let _ = door.start(net.rt)
+  let _ = net.rt.run_ready()
+  let link_box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.device_id(), sim_creds("hot"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => link_box[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(100)
+  let link = match link_box[0] {
+    Some(l) => l
+    None => panic()
+  }
+  let peer = link.peer
+  ht_advance(net, 35000)
+  ht_must(ht_has(net, "iroh.disabledRelays " + peer + " [\"" + ht_r3 + "\"]"), "active narrowed to r1 and r2")
+  ht_must(ht_has(net, "iroh.removeRelay " + ht_r3), "r3 removed")
+  // Both kept relays drop in relayStatus (r3 is absent from link paths because it was disabled) as the station goes idle.
+  r1.down = true
+  r2.down = true
+  net.paths = Some([ht_path("p1", sim_r1, 20, true, 150, 0), ht_path("p2", sim_r2, 40, false, 150, 0)])
+  idle[0] = true
+  ht_advance(net, 5000)
+  ht_must(link.missed == 0, "pings still answered on simulated transport")
+  ht_must(!client.hot.hot.contains(peer), "no longer narrowed")
+  ht_must(!client.hot.applied.contains(peer), "applied disabled relays cleared")
+  ht_must(!client.hot.removed.contains(relay_key(ht_r3)), "r3 no longer marked removed")
+  ht_must(ht_has(net, "iroh.disabledRelays " + peer + " []"), "iroh told to clear disabled relays")
+  ht_must(ht_has(net, "iroh.insertRelay " + ht_r3), "r3 re-inserted onto main endpoint")
+  ht_close(net, client, server)
+}
+
+test "hot: shrinking budget with healthy relays re-narrows directly without re-inserting the removed relay" {
+  let net = SimNet::new()
+  net.paths = Some(ht_paths(100, 0))
+  let idle = [false]
+  let opts = Options::new(
+    sim_alpn,
+    [sim_r1, sim_r2, ht_r3],
+    hot_relays=hot_relays_default,
+    idle_hot_relays=idle_hot_relays_default,
+    idle=Some(fn(_a : String) -> Bool { idle[0] }),
+  )
+  let (client, server, link) = ht_pair(net, opts)
+  let peer = link.peer
+  ht_advance(net, 35000)
+  ht_must(ht_has(net, "iroh.disabledRelays " + peer + " [\"" + ht_r3 + "\"]"), "active narrowed to r1 and r2")
+  ht_must(ht_has(net, "iroh.removeRelay " + ht_r3), "r3 removed")
+  // Go idle while kept relays are healthy: narrow directly [r1, r2] -> [r1] without transiently re-inserting r3.
+  net.paths = Some([ht_path("p1", sim_r1, 20, true, 150, 0), ht_path("p2", sim_r2, 40, false, 150, 0)])
+  idle[0] = true
+  ht_advance(net, 5000)
+  ht_must(ht_has(net, "iroh.disabledRelays " + peer + " [\"" + sim_r2 + "\",\"" + ht_r3 + "\"]"), "narrowed directly to r1")
+  ht_must(ht_has(net, "iroh.removeRelay " + sim_r2), "r2 removed")
+  ht_must(!ht_has(net, "iroh.disabledRelays " + peer + " []"), "did not transiently clear disabled relays")
+  ht_must(!ht_has(net, "iroh.insertRelay " + ht_r3), "did not transiently re-insert r3")
+  ht_close(net, client, server)
+}

@@ -94,9 +94,10 @@ test "密钥, at each width and with either hand, this device to be verified onc
     if !(t.find("去安全设置") is Option::None) { panic("assertion failed at vault_wbtest.mbt:85: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at vault_wbtest.mbt:87: " + at + ": " + faults.join(" | ")) }
-    (match tap_words(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    let (x, y) = (match words_middle(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.tap(x, y)
     t.frame()
-    (match tap_words(t, "验证") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.tap(x, y)
     t.run_for(ui::move_most_ms)
     if !(asked.length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:92: " + at) }
     if !(asked[0].1 == codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))) { panic("assert_eq failed at vault_wbtest.mbt:93: " + at) }
@@ -862,6 +863,37 @@ fn vault_isolation_tester(pending : Array[(Result[codec::Json, codec::Json]) -> 
 }
 
 ///|
+test "an item of two secrets, one's eye pressed: that turns where its icon was, the other's icon quiet, both where they were on every frame; neither pressed till it is open" {
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = vault_isolation_tester(pending, w=600.0, fn(root, core) {
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+    root.box(fn(p) {
+      p.grow(.Is(1.0), loc="src/sfpages/vault_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/vault_wbtest_test.pion@stillfail") |> ignore
+      vault_item_node(p, core, here, "v1", "it3", on_back=fn() { }, frame=frame, width=fn() { 600.0 })
+    }, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  let eyes = fn() { t.all(.Button, label="显示") }
+  let places = fn() { collections::arr_map(eyes(), fn(e) { e.rect }) }
+  let at = places()
+  if at.length() != 2 { panic("\{at.length()} eyes, not one for each of its two") }
+  guard (aw_shows(t, at[0]), aw_shows(t, at[1])) is (quiet, (Some(icon), Option::None)) else { panic("at rest, not its icon alone") }
+  let clear = aw_clear(t, at[0])
+  let (x, y, w, h) = at[1]
+  t.tap(x + w / 2.0, y + h / 2.0)
+  aw_still(t, at, places, "opening")
+  guard aw_shows(t, at[1]) is (Option::None, Some(turning)) else { panic("opening: the eye pressed not a spinner alone") }
+  aw_there(icon, turning, "opening")
+  if aw_shows(t, at[0]) != quiet || aw_clear(t, at[0]) >= clear { panic("opening: the other's not its icon where it was, or not quiet") }
+  if !collections::arr_all(eyes(), fn(e) { e.disabled }) { panic("opening: not both said so") }
+  for r in at {
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  }
+  if pending.length() != 1 { panic("opened \{pending.length()} times") }
+}
+
+///|
 test "PR-B0: two concurrent VaultItem instances isolate plaintext, opening spinner, and closing" {
   let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let show_a : signals::Signal[Bool] = signals::signal(true)
@@ -897,10 +929,16 @@ test "PR-B0: two concurrent VaultItem instances isolate plaintext, opening spinn
   t.tap(eye_a.rect.0 + eye_a.rect.2 / 2.0, eye_a.rect.1 + eye_a.rect.3 / 2.0)
   t.draw()
   if !(pending.length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:1227") }
-  // Instance A is spinning (no "显示" on left); Instance B still shows its "显示" button on right
+  // Instance A's eye turns where it stands and takes no press; Instance B's is as it was
+  t.run_for(ui::move_most_ms)
   let eyes_during_a = t.all(.Button, label="显示")
-  if !(eyes_during_a.length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:1230") }
-  if !(eyes_during_a[0].rect.0 >= 600.0) { panic("assertion failed at vault_wbtest.mbt:1231: Instance B must not spin while Instance A opens") }
+  if collections::arr_map(eyes_during_a, fn(e) { e.rect }) != collections::arr_map(eyes, fn(e) { e.rect }) { panic("an eye moved or went as Instance A opens") }
+  if !collections::arr_all(eyes_during_a, fn(e) { e.disabled == (e.rect.0 < 600.0) }) { panic("Instance A's eye must take no press while it opens, and Instance B's must") }
+  let (ex, ey, ew, eh) = eye_a.rect
+  let turning = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L })
+  if turning.is_empty() || !collections::arr_all(turning, fn(a) { (a.0 - ex - ew / 2.0).abs() < 0.5 && (a.1 - ey - eh / 2.0).abs() < 0.5 }) { panic("Instance A's eye must turn in its place, and nothing else") }
+  t.tap(ex + ew / 2.0, ey + eh / 2.0)
+  if pending.length() != 1 { panic("Instance A's eye pressed again while it opens asked again") }
   // Complete Instance A open: plaintext appears ONLY in Instance A, never in Instance B
   pending[0](vault_open_ok("ghp_inst_a"))
   t.draw()
@@ -1021,12 +1059,12 @@ test "PR-B0: leave and immediately reopen same item under same account rejects l
   t.click(.Button, label="显示")
   t.draw()
   if !(pending.length() == 3) { panic("assert_eq failed at vault_wbtest.mbt:1360") }
-  if !(t.query(.Button, label="显示") is Option::None) { panic("assertion failed at vault_wbtest.mbt:1361: Instance 3 should be in opening state") }
+  if !t.get(.Button, label="显示").disabled { panic("assertion failed at vault_wbtest.mbt:1361: Instance 3 should be in opening state") }
   // Instance 2's late callback arrives while Instance 3 is still opening
   pending[1](vault_open_ok("ghp_from_second_stale"))
   t.draw()
   if !(t.find("ghp_from_second_stale") is Option::None) { panic("assertion failed at vault_wbtest.mbt:1365: Instance 2 callback must not write to Instance 3") }
-  if !(t.query(.Button, label="显示") is Option::None) { panic("assertion failed at vault_wbtest.mbt:1366: Instance 2 callback must not clear Instance 3 opening state") }
+  if !t.get(.Button, label="显示").disabled { panic("assertion failed at vault_wbtest.mbt:1366: Instance 2 callback must not clear Instance 3 opening state") }
   // Now Instance 3's own callback succeeds cleanly
   pending[2](vault_open_ok("ghp_from_third_fresh"))
   t.draw()

@@ -16,6 +16,7 @@ import { checkConfig } from "../src/accounts/check.ts";
 import { SILENT_SUBAGENTS, SUBAGENT_HOOK } from "../src/agents/claude.ts";
 import { routes as mcpServersRoutes } from "../src/api/routes/mcp-servers.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { wall } from "../src/ops/fibers.ts";
 import { PrivateFile } from "../src/ops/files.ts";
 import { hearLines, type Line as LogLine } from "../src/ops/log.ts";
 import { maskValue } from "../src/ops/agent-env.ts";
@@ -2186,6 +2187,303 @@ test("RemoteMcpClient: an opening whose notifications/initialized is not taken i
   held.resolve();
   await late;
   assert.equal((client as any).sessionId, null, "no id kept after close");
+});
+
+function spyWallAfter() {
+  const orig = wall.after;
+  const active = new Map<number, () => void>();
+  let nextId = 1;
+  let armed = 0;
+  let lastId = 0;
+  wall.after = (ms: number, f: () => void) => {
+    const tid = nextId++;
+    armed += 1;
+    lastId = tid;
+    const stopOrig = orig(ms, () => {
+      active.delete(tid);
+      f();
+    });
+    active.set(tid, () => {
+      stopOrig();
+      active.delete(tid);
+      f();
+    });
+    return () => {
+      active.delete(tid);
+      stopOrig();
+    };
+  };
+  return {
+    activeCount: () => active.size,
+    armedCount: () => armed,
+    resetArmed: () => { armed = 0; },
+    fireLast: () => {
+      const fn = active.get(lastId);
+      assert.ok(fn, "expected an active wall.after timer");
+      fn();
+    },
+    restore: () => {
+      wall.after = orig;
+    },
+  };
+}
+
+async function flushSseUnhandled(): Promise<void> {
+  for (let i = 0; i < 4; i++) {
+    await Promise.resolve();
+    await new Promise<void>((r) => setImmediate(r));
+  }
+}
+
+async function makeConnectedSseClient(opts: {
+  headers?: Record<string, string>;
+  onToolPost: (info: {
+    id: number;
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+    signal?: AbortSignal;
+    pushSse: (line: string) => void;
+    closeSse: () => void;
+  }) => Promise<Response> | Response;
+}) {
+  const enc = new TextEncoder();
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let streamClosed = false;
+  const pushSse = (chunk: string) => {
+    if (!streamClosed && streamCtrl) streamCtrl.enqueue(enc.encode(chunk));
+  };
+  const closeSse = () => {
+    if (streamClosed || !streamCtrl) return;
+    streamClosed = true;
+    streamCtrl.close();
+  };
+  const fetchImpl = (async (url: string | URL, init?: RequestInit): Promise<Response> => {
+    const href = String(url);
+    const method = init?.method ?? "GET";
+    if (method === "GET" && href === "https://sse.example/events") {
+      const body = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          streamCtrl = ctrl;
+          ctrl.enqueue(enc.encode("event: endpoint\ndata: /messages\n\n"));
+        },
+        cancel() {
+          streamClosed = true;
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    if (method === "POST" && href === "https://sse.example/messages") {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { id?: number; method?: string };
+      if (parsed.method === "initialize") {
+        pushSse(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "sse-fake", version: "1" } } })}\n\n`);
+        return new Response(null, { status: 202 });
+      }
+      if (parsed.method === "notifications/initialized") {
+        return new Response(null, { status: 202 });
+      }
+      if (parsed.method === "tools/list") {
+        pushSse(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: { tools: [{ name: "ping", description: "ping", inputSchema: { type: "object" } }] } })}\n\n`);
+        return new Response(null, { status: 202 });
+      }
+      const rawHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return await opts.onToolPost({
+        id: Number(parsed.id),
+        headers: { ...rawHeaders },
+        body: parsed as Record<string, unknown>,
+        ...(init?.signal ? { signal: init.signal } : {}),
+        pushSse,
+        closeSse,
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as any;
+
+  const client = new RemoteMcpClient("sse-fake", { type: "sse", url: "https://sse.example/events", ...(opts.headers ? { headers: opts.headers } : {}) }, {}, fetchImpl);
+  await client.connect();
+  return {
+    client,
+    pendingSize: () => ((client as unknown as { ssePending: Map<number, unknown> }).ssePending).size,
+    pushSse,
+    closeSse,
+  };
+}
+
+test("RemoteMcpClient SSE: abort, timeout, or stream drop during pending POST emits zero unhandled rejections and cleans up ssePending and timer", async () => {
+  const timers = spyWallAfter();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    // (a) Caller aborts while POST is pending.
+    {
+      const started = Promise.withResolvers<void>();
+      const h = await makeConnectedSseClient({
+        onToolPost: ({ signal }) => {
+          started.resolve();
+          return new Promise<Response>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted")));
+            }, { once: true });
+          });
+        },
+      });
+      try {
+        const ac = new AbortController();
+        const call = h.client.callTool("ping", {}, ac.signal);
+        await started.promise;
+        ac.abort(new Error("caller aborted during POST"));
+        await assert.rejects(call, /caller aborted during POST/);
+        await flushSseUnhandled();
+        assert.equal(unhandled.length, 0, `expected 0 unhandled rejections on abort, got: ${String(unhandled[0])}`);
+        assert.equal(h.pendingSize(), 0, "ssePending must be empty after abort during POST");
+        assert.equal(timers.activeCount(), 0, "15m timer must be cleared after abort during POST");
+      } finally {
+        await h.client.close();
+      }
+    }
+
+    // (b) 15m request timeout fires while POST is pending.
+    {
+      const started = Promise.withResolvers<void>();
+      const h = await makeConnectedSseClient({
+        onToolPost: ({ signal }) => {
+          started.resolve();
+          return new Promise<Response>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "timed out")));
+            }, { once: true });
+          });
+        },
+      });
+      try {
+        const call = h.client.callTool("ping", {});
+        await started.promise;
+        timers.fireLast();
+        await assert.rejects(call, /timed out/);
+        await flushSseUnhandled();
+        assert.equal(unhandled.length, 0, `expected 0 unhandled rejections on timeout, got: ${String(unhandled[0])}`);
+        assert.equal(h.pendingSize(), 0, "ssePending must be empty after timeout during POST");
+        assert.equal(timers.activeCount(), 0, "15m timer must be cleared after timeout during POST");
+      } finally {
+        await h.client.close();
+      }
+    }
+
+    // (c) SSE stream drops while POST is in flight and POST then returns HTTP 500.
+    {
+      const started = Promise.withResolvers<void>();
+      const finishPost = Promise.withResolvers<Response>();
+      const h = await makeConnectedSseClient({
+        onToolPost: () => {
+          started.resolve();
+          return finishPost.promise;
+        },
+      });
+      try {
+        const call = h.client.callTool("ping", {});
+        await started.promise;
+        h.closeSse();
+        await flushSseUnhandled();
+        finishPost.resolve(new Response("boom", { status: 500 }));
+        await assert.rejects(call, /HTTP 500/);
+        await flushSseUnhandled();
+        assert.equal(unhandled.length, 0, `expected 0 unhandled rejections on drop+500, got: ${String(unhandled[0])}`);
+        assert.equal(h.pendingSize(), 0, "ssePending must be empty after drop+500");
+        assert.equal(timers.activeCount(), 0, "15m timer must be cleared after drop+500");
+      } finally {
+        await h.client.close();
+      }
+    }
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    timers.restore();
+  }
+});
+
+test("RemoteMcpClient SSE: fetch throw and pre-aborted signal clean up ssePending and 15m timer", async () => {
+  const timers = spyWallAfter();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  let postCount = 0;
+  let mode: "reject" | "syncThrow" = "reject";
+  const h = await makeConnectedSseClient({
+    onToolPost: () => {
+      postCount += 1;
+      if (mode === "syncThrow") throw new Error("sync fetch error");
+      return Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
+    },
+  });
+  try {
+    // (a) Async fetchImpl rejection (ECONNREFUSED)
+    mode = "reject";
+    await assert.rejects(() => h.client.callTool("ping", {}), /ECONNREFUSED/);
+    await flushSseUnhandled();
+    assert.equal(h.pendingSize(), 0, "ssePending must be empty after fetchImpl rejection");
+    assert.equal(timers.activeCount(), 0, "15m timer must be cleared after fetchImpl rejection");
+    assert.equal(unhandled.length, 0);
+
+    // (b) Synchronous fetchImpl throw
+    mode = "syncThrow";
+    await assert.rejects(() => h.client.callTool("ping", {}), /sync fetch error/);
+    await flushSseUnhandled();
+    assert.equal(h.pendingSize(), 0, "ssePending must be empty after sync fetch throw");
+    assert.equal(timers.activeCount(), 0, "15m timer must be cleared after sync fetch throw");
+    assert.equal(unhandled.length, 0);
+
+    // (c) Pre-aborted signal short-circuits before registering pending entry, arming timer, or calling fetch
+    postCount = 0;
+    timers.resetArmed();
+    await assert.rejects(
+      () => h.client.callTool("ping", {}, AbortSignal.abort(new Error("already cancelled"))),
+      /already cancelled/,
+    );
+    await flushSseUnhandled();
+    assert.equal(postCount, 0, "pre-aborted signal must not invoke fetchImpl");
+    assert.equal(timers.armedCount(), 0, "pre-aborted signal must not arm a timer");
+    assert.equal(h.pendingSize(), 0, "ssePending must stay empty for pre-aborted signal");
+    assert.equal(timers.activeCount(), 0);
+    assert.equal(unhandled.length, 0);
+  } finally {
+    await h.client.close();
+    process.off("unhandledRejection", onUnhandled);
+    timers.restore();
+  }
+});
+
+test("RemoteMcpClient SSE: callTool forwards headersOverride in POST headers without mutating base headers", async () => {
+  const timers = spyWallAfter();
+  const seenHeaders: Record<string, string>[] = [];
+  const h = await makeConnectedSseClient({
+    headers: { Authorization: "Bearer base-tok", "X-Base": "keep" },
+    onToolPost: ({ id, headers, pushSse }) => {
+      seenHeaders.push(headers);
+      pushSse(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "ok" }] } })}\n\n`);
+      return new Response(null, { status: 202 });
+    },
+  });
+  try {
+    const override: Record<string, string> = { Authorization: "Bearer turn-tok", "X-Trace": "trace-1" };
+    const call1 = h.client.callTool("ping", {}, undefined, undefined, override);
+    override.Authorization = "Bearer mutated-after-call";
+    const r1 = await call1;
+    assert.deepEqual(r1.content, [{ type: "text", text: "ok" }]);
+    assert.equal(seenHeaders[0]?.Authorization, "Bearer turn-tok", "SSE POST must forward headersOverride");
+    assert.equal(seenHeaders[0]?.["X-Trace"], "trace-1", "SSE POST must forward custom override headers");
+    assert.equal(seenHeaders[0]?.["X-Base"], undefined, "override replaces base custom headers like Streamable HTTP");
+    assert.equal(seenHeaders[0]?.["content-type"], "application/json");
+    assert.equal(seenHeaders[0]?.accept, "application/json, text/event-stream");
+
+    const r2 = await h.client.callTool("ping", {});
+    assert.deepEqual(r2.content, [{ type: "text", text: "ok" }]);
+    assert.equal(seenHeaders[1]?.Authorization, "Bearer base-tok", "subsequent call without override keeps base headers");
+    assert.equal(seenHeaders[1]?.["X-Base"], "keep");
+    assert.equal(h.pendingSize(), 0);
+    assert.equal(timers.activeCount(), 0);
+  } finally {
+    await h.client.close();
+    timers.restore();
+  }
 });
 
 test("mcp_servers confirmation cards persist across restarts and handovers with 0600 mode, scrubbed secrets, and zero main-thread sync I/O", async () => {

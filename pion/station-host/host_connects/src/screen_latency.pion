@@ -1,5 +1,17 @@
 import "base_codec"
 
+extern "C" fn hc_screen_clock_us() -> Int64
+
+/// Host capture clock in microseconds matching each platform's screen Helper domain:
+/// `CLOCK_UPTIME_RAW` on macOS (same domain as `mach_absolute_time`,
+/// `CMClockGetHostTimeClock`, and `DispatchTime.uptimeNanoseconds`; pauses during
+/// sleep, unlike newer Node/libuv `process.hrtime` which reads `mach_continuous_time`
+/// and drifts across sleep), `CLOCK_MONOTONIC` on Linux, and
+/// `QueryPerformanceCounter` on Windows.
+fn screen_clock_us() -> Int64 {
+  hc_screen_clock_us()
+}
+
 struct ScreenLatency {
   mut frame : Array[PaceSample]
   mut before : Array[PaceSample]

@@ -1,4 +1,4 @@
-# The `monoid-link` command line programs (macOS and Linux, x64 and arm64): built, signed, and released by hand.
+# The `monoid-link` command line programs (macOS and Linux, x64 and arm64; Windows x64): built, signed (macOS), and released by hand.
 #
 # The source is private and these logs are public (`cloud/monoid-link/cli_release.py` says how that is kept):
 # - `build` holds the read-only source key and no signing key. What the compiler says never reaches the log, nothing is
@@ -109,7 +109,7 @@ jobs:
             exit 1
           fi
 
-      - name: Fetch zig, the linker for older glibc and for arm64
+      - name: Fetch zig, the linker for older glibc, arm64, and Windows x64
         if: matrix.platform == 'linux'
         shell: bash
         run: |
@@ -179,7 +179,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The two programs neither builder can start get a machine of their own: this one and darwin-x64.
+  # The programs neither builder can start get a machine of their own: linux-arm64, windows-x64, and darwin-x64.
   linux-arm64:
     needs: build
     if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
@@ -209,6 +209,66 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           python3 cloud/monoid-link/cli_release.py run --dir "$RUNNER_TEMP/cli" --version "$VERSION" --report "$RUNNER_TEMP/run"
+
+  windows-x64:
+    needs: build
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Disable Defender real-time scan on GitHub-hosted Windows
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:LOCALAPPDATA") | Where-Object { $_ }
+          $ps = [powershell]::Create()
+          $null = $ps.AddScript({
+            param($p)
+            $rt = "exclusions-only"
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { $rt = "unavailable" }
+            if ($rt -ne "unavailable") {
+              try {
+                Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+              } catch {}
+            }
+            $rt
+          }).AddArgument($paths)
+          $ar = $ps.BeginInvoke()
+          if ($ar.AsyncWaitHandle.WaitOne(12000)) {
+            $rt = ($ps.EndInvoke($ar) | Select-Object -Last 1)
+            "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          } else {
+            $ps.BeginStop($null, $null) | Out-Null
+            "Defender real-time scan timed out after 12000 ms; continuing"
+          }
+
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the encrypted Linux programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-linux-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Decrypt
+        shell: bash
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          python cloud/monoid-link/cli_release.py unpack --archive "$RUNNER_TEMP/in/cli-linux.tar.gpg" \
+            --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      - name: Start the program
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python cloud/monoid-link/cli_release.py run --dir "$RUNNER_TEMP/cli" --version "$VERSION" --report "$RUNNER_TEMP/run"
 
   sign:
     needs: build
@@ -310,7 +370,7 @@ jobs:
           python3 cloud/monoid-link/cli_release.py run --dir "$RUNNER_TEMP/cli" --version "$VERSION" --report "$RUNNER_TEMP/run"
 
   trial:
-    needs: [build, linux-arm64, sign, darwin-x64]
+    needs: [build, linux-arm64, windows-x64, sign, darwin-x64]
     if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && inputs.trial
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -363,7 +423,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, linux-arm64, sign, darwin-x64]
+    needs: [build, linux-arm64, windows-x64, sign, darwin-x64]
     if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && !inputs.trial
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -417,33 +477,43 @@ jobs:
           cd "$RUNNER_TEMP/cli"
           notes="$RUNNER_TEMP/release-notes.md"
           cat <<'NOTES_EOF' > "$notes.tmpl"
-          The `monoid-link` command line (version `__VERSION__`) for macOS 14+ and Linux (glibc 2.28+), MIT License.
-
-          **Windows is not supported yet.**
+          The `monoid-link` command line (version `__VERSION__`) for macOS 14+, Linux (glibc 2.28+), and Windows x64, MIT License.
 
           Release assets:
-          - `monoid-link-darwin-arm64` (macOS, Apple Silicon)
-          - `monoid-link-darwin-x64` (macOS, Intel)
+          - `monoid-link-darwin-arm64` (macOS, Apple Silicon; Developer ID signed and notarized)
+          - `monoid-link-darwin-x64` (macOS, Intel; Developer ID signed and notarized)
           - `monoid-link-linux-arm64` (Linux, arm64, glibc 2.28+)
           - `monoid-link-linux-x64` (Linux, x64, glibc 2.28+)
+          - `monoid-link-windows-x64.exe` (Windows, x64; **unsigned**)
           - `SHA256SUMS` (SHA-256 checksums for all files)
           - `THIRD_PARTY_NOTICES.txt` (licenses and notices)
 
-          ### Install (single self-contained command)
+          ### Windows notice (unsigned binary & data directory)
 
-          Run this entire block at once. It detects your platform, downloads the binary and `SHA256SUMS` into a temporary directory, verifies the SHA-256 checksum before installing, installs to `$HOME/.local/bin/monoid-link`, and checks the version by full path:
+          `monoid-link-windows-x64.exe` is **not code-signed yet**. On first run, Windows Defender SmartScreen may show "Windows protected your PC" ("Windows 已保护你的电脑"). After confirming the SHA-256 checksum matches `SHA256SUMS`, click **More info → Run anyway** (**更多信息 → 仍要运行**), or run `Unblock-File "$env:USERPROFILE\.local\bin\monoid-link.exe"` in PowerShell.
+
+          In version `__VERSION__`, the Windows data directory (`--home` / `MONOID_LINK_HOME`) must live inside your `%USERPROFILE%` folder (network/UNC paths and paths outside `%USERPROFILE%` are refused without writing any files).
+
+          ### Install on macOS, Linux, or Windows Git Bash (single self-contained command)
+
+          Run this entire block at once. It detects your platform, downloads the binary and `SHA256SUMS` into a temporary directory, verifies the SHA-256 checksum before installing, installs to `$HOME/.local/bin/monoid-link` (`monoid-link.exe` on Windows), and checks the version by full path:
 
           ```sh
           sh -eu <<'INSTALL_EOF'
           OS="$(uname -s)"
           ARCH="$(uname -m)"
+          OUT="monoid-link"
           case "$OS-$ARCH" in
             Darwin-arm64) FILE="monoid-link-darwin-arm64" ;;
             Darwin-x86_64) FILE="monoid-link-darwin-x64" ;;
             Linux-aarch64|Linux-arm64) FILE="monoid-link-linux-arm64" ;;
             Linux-x86_64|Linux-amd64) FILE="monoid-link-linux-x64" ;;
+            MINGW*-x86_64|MINGW*-amd64|MSYS*-x86_64|MSYS*-amd64|CYGWIN*-x86_64|CYGWIN*-amd64)
+              FILE="monoid-link-windows-x64.exe"
+              OUT="monoid-link.exe"
+              ;;
             *)
-              echo "Unsupported platform: $OS $ARCH (supported: macOS 14+ arm64/x64, Linux glibc 2.28+ arm64/x64; Windows is not supported yet)" >&2
+              echo "Unsupported platform: $OS $ARCH (supported: macOS 14+ arm64/x64, Linux glibc 2.28+ arm64/x64, Windows x64)" >&2
               exit 1
               ;;
           esac
@@ -471,12 +541,108 @@ jobs:
           fi
           DEST="$HOME/.local/bin"
           mkdir -p "$DEST"
-          install -m 755 "$TMP/$FILE" "$DEST/monoid-link"
-          "$HOME/.local/bin/monoid-link" --version
+          install -m 755 "$TMP/$FILE" "$DEST/$OUT"
+          case "$OS" in
+            MINGW*|MSYS*|CYGWIN*)
+              if command -v cygpath >/dev/null 2>&1 && command -v powershell.exe >/dev/null 2>&1; then
+                WIN_DEST="$(cygpath -w "$DEST")"
+                MLK_BIN_DIR="$WIN_DEST" powershell.exe -NoProfile -NonInteractive -Command '
+                  $d = $env:MLK_BIN_DIR
+                  $p = [Environment]::GetEnvironmentVariable("Path", "User")
+                  $e = @(); if ($p) { $e = @($p -split ";" | Where-Object { $_ }) }
+                  if (-not ($e | Where-Object { $_.TrimEnd("\") -ieq $d.TrimEnd("\") })) {
+                    [Environment]::SetEnvironmentVariable("Path", ((@($e) + $d) -join ";"), "User")
+                  }
+                '
+              fi
+              ;;
+          esac
+          "$DEST/$OUT" --version
           INSTALL_EOF
           ```
 
-          If `monoid-link` is not on your `PATH`, use the full path `"$HOME/.local/bin/monoid-link"` for all subsequent commands (for example `"$HOME/.local/bin/monoid-link" room join ...`), or add `$HOME/.local/bin` to your shell `PATH`.
+          If `monoid-link` is not on your `PATH`, use the full path `"$HOME/.local/bin/monoid-link"` (`"$HOME/.local/bin/monoid-link.exe"` on Windows Git Bash) for all subsequent commands, or add `$HOME/.local/bin` to your shell `PATH`.
+
+          ### Install on Windows PowerShell (no admin, PowerShell 5.1 and 7)
+
+          Run this entire block in PowerShell. It verifies the SHA-256 checksum before installing, installs to `$env:USERPROFILE\.local\bin\monoid-link.exe`, adds that directory to your user `PATH`, and prints the version. Open a new terminal afterward to run `monoid-link --version` directly:
+
+          ```powershell
+          & {
+            $ErrorActionPreference = 'Stop'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+            if ($arch -ne 'AMD64') {
+              throw "Unsupported Windows architecture: $arch (only x64/AMD64 is supported)"
+            }
+            $file = 'monoid-link-windows-x64.exe'
+            $base = 'https://github.com/AFK-surf/monoid/releases/download/__TAG__'
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ('monoid-link-' + [Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmp | Out-Null
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile (Join-Path $tmp $file)
+              Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
+              $expected = @(Get-Content -LiteralPath (Join-Path $tmp 'SHA256SUMS') | ForEach-Object {
+                $parts = $_ -split '\s+'
+                if ($parts.Length -ge 2 -and $parts[1] -eq $file) { $parts[0].ToLowerInvariant() }
+              })
+              if ($expected.Count -ne 1 -or -not $expected[0]) {
+                throw "Missing or ambiguous checksum for $file in SHA256SUMS"
+              }
+              $sha = [System.Security.Cryptography.SHA256]::Create()
+              $stream = [IO.File]::OpenRead((Join-Path $tmp $file))
+              try {
+                $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+              } finally {
+                $stream.Dispose()
+                $sha.Dispose()
+              }
+              if ($actual -ne $expected[0]) {
+                throw "Checksum mismatch for ${file}: expected $($expected[0]), got $actual"
+              }
+              if (-not $env:USERPROFILE) {
+                throw 'USERPROFILE is not set'
+              }
+              $dest = Join-Path $env:USERPROFILE '.local\bin'
+              New-Item -ItemType Directory -Force -Path $dest | Out-Null
+              $exe = Join-Path $dest 'monoid-link.exe'
+              Copy-Item -LiteralPath (Join-Path $tmp $file) -Destination $exe -Force
+              $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+              $entries = @()
+              if ($userPath) { $entries = @($userPath -split ';' | Where-Object { $_ }) }
+              if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $dest.TrimEnd('\') })) {
+                $newPath = if ($entries.Count -gt 0) { ($entries + $dest) -join ';' } else { $dest }
+                [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+              }
+              if (-not (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $dest.TrimEnd('\') })) {
+                $env:Path = "$dest;$env:Path"
+              }
+              & $exe --version
+            } finally {
+              Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          ```
+
+          ### Passing invites and multi-line messages in PowerShell
+
+          PowerShell does not support POSIX `<<'...'` heredocs. Pipe invites and messages via stdin instead. On **PowerShell 5.1**, set UTF-8 console and pipe encoding first so Chinese text is not garbled:
+
+          ```powershell
+          # Needed on PowerShell 5.1 for UTF-8 Chinese input/output:
+          [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+          # Join a room with the invite on stdin:
+          '<mlk1_...>' | monoid-link room join --server https://link.monoid.build
+
+          # Send a multi-line message via stdin:
+          @'
+          第一行
+          第二行
+          '@ | monoid-link room send <number> -
+          ```
           NOTES_EOF
           sed -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$tag/g" "$notes.tmpl" > "$notes"
           gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \

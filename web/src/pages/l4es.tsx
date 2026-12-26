@@ -4,7 +4,7 @@
 // so a link that began in someone else's workspace binds nothing (RFC 9700 §4.7; as pages/slack.tsx finishes Slack's
 // way back). The app shows the binding as the workspace's view changes.
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { addWords, I18nRoot, t, type Words } from "@stillfail/ui/i18n.ts";
 import zhPages from "../../../client/i18n/catalog/zh/web-pages.json" with { type: "json" };
 import zhTwPages from "../../../client/i18n/catalog/zh-TW/web-pages.json" with { type: "json" };
@@ -16,6 +16,7 @@ import { StandPage } from "@stillfail/ui/standPage.tsx";
 import { core } from "../core/react.ts";
 import { NAME } from "../channel.ts";
 import { accounts, signInHere, takeSignedIn } from "./core.ts";
+import { errorCode, finishL4es, planL4esCallback, type L4esResult } from "./oauth-callbacks.ts";
 
 addWords({ zh: zhPages as Words, "zh-TW": zhTwPages as Words, en: enPages as Words, ja: jaPages as Words, ko: koPages as Words });
 
@@ -31,34 +32,21 @@ const SAID: Record<string, string> = {
   workspace_not_found: "web-pages.cloud.l4esConnected.workspace_not_found",
 };
 
-type Result = "connected" | "signedOut" | { error: string };
-
-/** The code finished with each account signed in here until one is the one that began (the others are refused). */
-async function finish(workspace: string, code: string, state: string, iss: string | null): Promise<Result> {
-  await takeSignedIn();
-  const signedIn = await accounts();
-  if (signedIn.length === 0) return "signedOut";
-  let last = "forbidden";
-  for (const { sub } of signedIn) {
-    try {
-      await core().call("workspace.finishL4es", { account: sub, workspace, code, state, ...(iss ? { iss } : {}) });
-      return "connected";
-    } catch (error) {
-      last = (error as { code?: string }).code ?? (error as Error).message;
-      if (last !== "forbidden" && last !== "workspace_not_found") return { error: last };
-    }
-  }
-  return { error: last };
-}
-
 function L4esConnected() {
-  const query = new URLSearchParams(location.search);
-  const said = query.get("error");
-  const code = query.get("code") ?? "";
-  const [result, setResult] = useState<Result | null>(said ? { error: said } : null);
+  const plan = useMemo(() => planL4esCallback(location.search), []);
+  const [result, setResult] = useState<L4esResult | null>(plan.kind === "error" ? { error: plan.error } : null);
   useEffect(() => {
-    if (said || !code) return;
-    void finish(query.get("workspace") ?? "", code, query.get("state") ?? "", query.get("iss")).then(setResult);
+    if (plan.kind !== "finish") return;
+    let active = true;
+    void finishL4es(plan, {
+      takeSignedIn,
+      accounts,
+      call: (method, params) => core().call(method, params),
+    }).then(
+      (next) => { if (active) setResult(next); },
+      (error) => { if (active) setResult({ error: errorCode(error) }); },
+    );
+    return () => { active = false; };
   }, []);
   const back = <ButtonLink href="/">{t("web-pages.cloud.backTo", { name: NAME })}</ButtonLink>;
   if (result === null) return <StandPage title={t("web-pages.cloud.l4esConnected.finishing")} lead="" />;

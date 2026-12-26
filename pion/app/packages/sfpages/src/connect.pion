@@ -502,7 +502,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
     let ch = changes()
     let runtimes = match sfbase::station_view_of(settings::station_of(core, here(), station)) {
       Some(sv) => sv.runtimes
-      Option::None => [].take_imm()
+      Option::None => core_bus::Rows::of([])
     }
     !collections::arr_iter(runtimes.to_array())
     .any(fn(r) { (ch || r.runtime == runtime) && r.models.length() > 0 })
@@ -566,23 +566,13 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
               sf::t("web-pages.connect.workerBindRouter")
             }
           })
-          // (its ×, a ring in its place while putting them back is on its way)
+          // (its ×, at work while putting them back is on its way)
           let clearing = fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }
           e.show(own, fn(x) {
-            x.pick(clearing, fn(y, on) {
-              if on {
-                y.box(fn(ring) {
-                  ring.width(.Is(Some(28.0)), loc="src/sfpages/connect.pion@stillfail").height(.Is(Some(28.0)), loc="src/sfpages/connect.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/connect.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/connect.pion@stillfail") |> ignore
-                  sf::spinner_node(ring, size=sf::spinner_inline, loc="src/sfpages/connect.pion@stillfail") |> ignore
-                }, loc="src/sfpages/connect.pion@stillfail")
-                |> ignore
-              } else {
-                sf::icon_button_node(y, "close", fn() { sf::t("web-pages.connect.workerBindClear") }, fn() {
-                  cd_put(core, station, id, settings::obj([("workerBind", codec::Json::Null)]), done=sf::t("web-pages.connect.workerBindCleared"))
-                }, size=28.0, icon_size=14.0, loc="src/sfpages/connect.pion@stillfail")
-                |> ignore
-              }
-            }, loc="src/sfpages/connect.pion@stillfail")
+            sf::icon_button_node(x, "close", fn() { sf::t("web-pages.connect.workerBindClear") }, fn() {
+              cd_put(core, station, id, settings::obj([("workerBind", codec::Json::Null)]), done=sf::t("web-pages.connect.workerBindCleared"))
+            }, size=28.0, icon_size=14.0, busy=clearing, loc="src/sfpages/connect.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/connect.pion@stillfail")
         }, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")

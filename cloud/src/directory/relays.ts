@@ -33,6 +33,13 @@ export class DirectoryRelays {
     return this.#quarantined;
   }
 
+  /** Clears in-memory relay quarantine and last-heard caches after `relays` is replaced by `moveImport`. */
+  resetRelays(): void {
+    this.#quarantined = null;
+    this.#lastHeard.clear();
+    this.#heardSeq.clear();
+  }
+
   meshRelays(): MeshRelay[] {
     return this.#db.meshRelays();
   }

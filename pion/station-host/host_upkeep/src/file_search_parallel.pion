@@ -7,13 +7,13 @@ import "host_shim"
 import "station_sys"
 
 /// Still-Send Spotlight request passed to a test mock channel when verifying concurrent `mdfind` calls.
-/// `reply` carries `(paths, timed_out)`.
+/// `reply` carries `(paths, incomplete, timed_out)`.
 struct SpotAsk {
   pub query : String
   pub dirs : ImmArray[String]
   pub limit : Int
   pub stop : host_runtime::CancelToken
-  pub reply : Channel[(ImmArray[String], Bool)]
+  pub reply : Channel[(ImmArray[String], Bool, Bool)]
 }
 
 /// Send-safe clock cell used by deterministic cross-thread preflight tests.
@@ -81,8 +81,11 @@ struct FileSearchPreflight {
   pub read_bytes : Int64
   pub hit_visit_cap : Bool
   pub spot_ms : Int64
+  pub spot_only_ms : Int64
   pub spot_end_us : Int64
   pub spot_deadline_hit : Bool
+  pub spot_timed_out : Bool
+  pub used_spot : Bool
 }
 
 fn file_search_run_spot_one(
@@ -91,22 +94,22 @@ fn file_search_run_spot_one(
   dirs : ImmArray[String],
   lim : Int,
   tok : host_runtime::CancelToken,
-) -> (ImmArray[String], Bool) {
-  if host_runtime::cancelled(tok) { return (ImmArray::from_array([]), false) }
+) -> (ImmArray[String], Bool, Bool) {
+  if host_runtime::cancelled(tok) { return (ImmArray::from_array([]), false, false) }
   match runner {
     Native(spot_w, spot_deadline) => {
       let rest = spot_deadline - host_shim::now_ms()
-      if rest <= 0L { return (ImmArray::from_array([]), true) }
+      if rest <= 0L { return (ImmArray::from_array([]), true, true) }
       let ms = if rest < FILE_SEARCH_MS { rest } else { FILE_SEARCH_MS }
-      let (paths, hit_deadline) = run_mdfind(spot_w, query, dirs.to_array(), lim, tok, ms=ms)
-      (ImmArray::from_array(paths), hit_deadline)
+      let res = run_mdfind(spot_w, query, dirs.to_array(), lim, tok, ms=ms)
+      (ImmArray::from_array(res.paths), res.incomplete, res.timed_out)
     }
     Mock(ask_ch) => {
-      let reply : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+      let reply : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
       let _ = ask_ch.send(SpotAsk::{ query, dirs, limit: lim, stop: tok, reply })
       match reply.recv() {
-        Some((xs, hit_deadline)) => (xs, hit_deadline)
-        None => (ImmArray::from_array([]), false)
+        Some((xs, incomplete, timed_out)) => (xs, incomplete, timed_out)
+        None => (ImmArray::from_array([]), false, false)
       }
     }
   }
@@ -142,14 +145,15 @@ fn file_search_spawn_spot_only(
   name_q : String,
   said_q : Option[String],
   eff_tok : host_runtime::CancelToken,
-) -> (Array[String], Bool) {
+) -> (Array[String], Bool, Bool) {
   let raw_paths : Array[String] = []
   let mut left = false
+  let mut timed_out = false
   if writer {
-    let ch_said : Channel[(ImmArray[String], Bool)] = Channel::new(1)
-    let ch_apps : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+    let ch_said : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
+    let ch_apps : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
     let has_said = said_q.is_some()
-    let mut name_res : (ImmArray[String], Bool) = (ImmArray::from_array([]), false)
+    let mut name_res : (ImmArray[String], Bool, Bool) = (ImmArray::from_array([]), false, false)
     scope(w, fn(s : Scope) -> Unit {
       match said_q {
         Some(sq) => {
@@ -166,23 +170,33 @@ fn file_search_spawn_spot_only(
       name_res = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
     })
     if name_res.1 { left = true }
+    if name_res.2 { timed_out = true }
     for p in name_res.0 { raw_paths.push(p) }
     if has_said {
       match ch_said.recv() {
-        Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+        Some((paths, hit, to)) => {
+          if hit { left = true }
+          if to { timed_out = true }
+          for p in paths { raw_paths.push(p) }
+        }
         None => ()
       }
     }
     match ch_apps.recv() {
-      Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+      Some((paths, hit, to)) => {
+        if hit { left = true }
+        if to { timed_out = true }
+        for p in paths { raw_paths.push(p) }
+      }
       None => ()
     }
   } else if open_pinned.length() > 0 {
-    let (paths, hit) = file_search_run_spot_one(runner, said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok)
+    let (paths, hit, to) = file_search_run_spot_one(runner, said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok)
     if hit { left = true }
+    if to { timed_out = true }
     for p in paths { raw_paths.push(p) }
   }
-  (raw_paths, left)
+  (raw_paths, left, timed_out)
 }
 
 fn file_search_run_spot_runner(
@@ -199,9 +213,10 @@ fn file_search_run_spot_runner(
   time_ok : () -> Bool,
   in_time : () -> Bool,
   ask_ms : () -> Int,
-) -> (Array[String], Bool) {
+) -> (Array[String], Bool, Bool) {
   let raw_paths : Array[String] = []
   let mut left = false
+  let mut timed_out = false
   let guarded : Array[String] = []
   let open_pinned : Array[String] = []
   if writer {
@@ -217,13 +232,13 @@ fn file_search_run_spot_runner(
   match world {
     Some(w) if in_time() => {
       // Run mdfind branches in parallel on Send-safe workers and helper serially on this thread in the same scope.
-      let ch_name : Channel[(ImmArray[String], Bool)] = Channel::new(1)
-      let ch_said : Channel[(ImmArray[String], Bool)] = Channel::new(1)
-      let ch_apps : Channel[(ImmArray[String], Bool)] = Channel::new(1)
-      let ch_open : Channel[(ImmArray[String], Bool)] = Channel::new(1)
+      let ch_name : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
+      let ch_said : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
+      let ch_apps : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
+      let ch_open : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
       let mut helper_paths : Array[String] = []
       let mut helper_left = false
-      let mut direct_name : Option[(ImmArray[String], Bool)] = None
+      let mut direct_name : Option[(ImmArray[String], Bool, Bool)] = None
       let has_said = said_q.is_some()
       let has_helper = helper.is_some()
       let has_open = !writer && open_pinned.length() > 0
@@ -285,55 +300,72 @@ fn file_search_run_spot_runner(
       if writer {
         let name_res = match direct_name {
           Some(r) => r
-          None => ch_name.recv().unwrap_or((ImmArray::from_array([]), false))
+          None => ch_name.recv().unwrap_or((ImmArray::from_array([]), false, false))
         }
         if name_res.1 { left = true }
+        if name_res.2 { timed_out = true }
         for p in name_res.0 { raw_paths.push(p) }
         if has_said {
           match ch_said.recv() {
-            Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+            Some((paths, hit, to)) => {
+              if hit { left = true }
+              if to { timed_out = true }
+              for p in paths { raw_paths.push(p) }
+            }
             None => ()
           }
         }
         match ch_apps.recv() {
-          Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+          Some((paths, hit, to)) => {
+            if hit { left = true }
+            if to { timed_out = true }
+            for p in paths { raw_paths.push(p) }
+          }
           None => ()
         }
       } else if has_open {
         match ch_open.recv() {
-          Some((paths, hit)) => { if hit { left = true }; for p in paths { raw_paths.push(p) } }
+          Some((paths, hit, to)) => {
+            if hit { left = true }
+            if to { timed_out = true }
+            for p in paths { raw_paths.push(p) }
+          }
           None => ()
         }
       }
       if helper_left { left = true }
       for p in helper_paths { raw_paths.push(p) }
     }
-    Some(_) => { left = true }
+    Some(_) => { left = true; timed_out = true }
     None => {
       let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
       if writer {
         if in_time() {
-          let (sp, sl) = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
+          let (sp, sl, sto) = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
           if sl { left = true }
+          if sto { timed_out = true }
           for p in sp { raw_paths.push(p) }
         }
         match said_q {
           Some(sq) => if in_time() {
-            let (sp, sl) = file_search_run_spot_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
+            let (sp, sl, sto) = file_search_run_spot_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
             if sl { left = true }
+            if sto { timed_out = true }
             for p in sp { raw_paths.push(p) }
           }
           None => ()
         }
         if in_time() {
-          let (sp, sl) = file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)
+          let (sp, sl, sto) = file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)
           if sl { left = true }
+          if sto { timed_out = true }
           for p in sp { raw_paths.push(p) }
         }
       } else if open_pinned.length() > 0 {
         if in_time() {
-          let (sp, sl) = file_search_run_spot_one(runner, hq, ImmArray::from_array(open_pinned), 1000, eff_tok)
+          let (sp, sl, sto) = file_search_run_spot_one(runner, hq, ImmArray::from_array(open_pinned), 1000, eff_tok)
           if sl { left = true }
+          if sto { timed_out = true }
           for p in sp { raw_paths.push(p) }
         }
       }
@@ -349,7 +381,7 @@ fn file_search_run_spot_runner(
       }
     }
   }
-  (raw_paths, left)
+  (raw_paths, left, timed_out)
 }
 
 fn file_search_preflight_with(
@@ -390,7 +422,7 @@ fn file_search_preflight_with(
       norm_protect: ImmArray::from_array([]), personal_on: false, words: words_imm, limit,
       raw_paths: ImmArray::from_array([]), left: false, cut: false,
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline,
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline, spot_timed_out: false, used_spot: false,
     }
   }
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
@@ -420,7 +452,7 @@ fn file_search_preflight_with(
       norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
       raw_paths: ImmArray::from_array([]), left: false, cut: false,
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: hit_deadline,
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false,
     }
   }
   let done_cached = fn(cached : Option[String], cached_incomplete : Bool) -> FileSearchPreflight {
@@ -433,7 +465,7 @@ fn file_search_preflight_with(
       norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
       raw_paths: ImmArray::from_array([]), left: cached_incomplete, cut: cached_incomplete,
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: cached_incomplete,
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: cached_incomplete, spot_timed_out: false, used_spot: false,
     }
   }
   if home == "" && pinned.length() == 0 {
@@ -480,6 +512,8 @@ fn file_search_preflight_with(
   let mut max_depth = 0
   let mut read_bytes = 0L
   let mut hit_visit_cap = false
+  let mut spot_only_ms = 0L
+  let mut spot_timed_out = false
   let use_spot = match use_spot_override {
     Some(v) => v
     None => spot_runner.is_some() || station_sys::os_name() == "darwin"
@@ -511,7 +545,11 @@ fn file_search_preflight_with(
       Some(r) => r
       None => SpotRunner::Native(w, deadline)
     }
-    let (sp, sl) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, eff_tok)
+    let st0 = clock_monotonic_us()
+    let (sp, sl, sto) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, eff_tok)
+    let sms = (clock_monotonic_us() - st0) / 1000L
+    spot_only_ms = if sms < 0L { 0L } else { sms }
+    spot_timed_out = sto
     if sl { left = true; cut = true }
     for p in sp { raw_paths.push(p) }
   } else {
@@ -543,7 +581,7 @@ fn file_search_preflight_with(
     norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
     raw_paths: ImmArray::from_array(raw_paths), left, cut,
     visited, max_depth, read_bytes, hit_visit_cap,
-    spot_ms: if ms < 0L { 0L } else { ms }, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline,
+    spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline, spot_timed_out, used_spot: use_spot,
   }
 }
 
@@ -590,6 +628,8 @@ fn file_search_finish_preflight(
         complete: !pre.cached_incomplete,
         from_cache: true,
         cached_incomplete: pre.cached_incomplete,
+        spot_ms: 0L,
+        spot_deadline_hit: false,
       }
     } else {
       FileSearchStats::{
@@ -599,6 +639,8 @@ fn file_search_finish_preflight(
         complete: !pre.spot_deadline_hit && !pre.cut,
         from_cache: false,
         cached_incomplete: false,
+        spot_ms: if pre.used_spot { pre.spot_only_ms } else { 0L },
+        spot_deadline_hit: pre.used_spot && pre.spot_timed_out,
       }
     }
     return (cached_opt, false, stats)
@@ -632,6 +674,8 @@ fn file_search_finish_preflight(
     complete: !incomplete,
     from_cache: false,
     cached_incomplete: false,
+    spot_ms: if pre.used_spot { pre.spot_only_ms } else { 0L },
+    spot_deadline_hit: pre.used_spot && pre.spot_timed_out,
   }
   (res, rank_deadline_hit, stats)
 }

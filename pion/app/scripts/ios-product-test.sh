@@ -1,6 +1,6 @@
 #!/bin/bash
-# The real bundle hook and its environment reader: the Pion core's app carries no core.hbc and no framework. Foundation
-# alone; no iOS SDK or network.
+# The real bundle hook and its environment reader: the Pion core's app carries no core.hbc and no framework.
+# No iOS SDK or network.
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 . "$D/ios-notify-gate.sh"
@@ -51,7 +51,7 @@ for lang in en zh-Hans zh-Hant ja ko; do
   done
   plutil -extract extPartial raw -o - "$share" | grep -q '{names}'
 done
-clang -fobjc-arc -framework Foundation "$D/ios-product-test.m" "$D/../ios/share_said.m" -o "$T/product-test"
+clang -fobjc-arc -framework Foundation -framework UniformTypeIdentifiers "$D/ios-product-test.m" "$D/../ios/share_said.m" -o "$T/product-test"
 "$T/product-test" "$T/MBUI.app/Info.plist"
 
 # (the notification service extension: its words are the catalog's in five files, its rule is the web's. The words are

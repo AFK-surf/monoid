@@ -438,7 +438,9 @@ export class AndroidTvRemoteClient {
         }
 
         case "launch": {
-          const app = typeof args.app === "string" ? args.app.trim() : typeof args.url === "string" ? args.url.trim() : "";
+          const rawApp = typeof args.app === "string" ? args.app.trim() : "";
+          const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+          const app = rawApp || rawUrl;
           if (!app) throw new AndroidTvError("invalid_params", "launch requires args.app (URL or deep link)");
           channel.send(encodeRemoteAppLinkLaunch(app));
           result = { ok: true, launched: app };

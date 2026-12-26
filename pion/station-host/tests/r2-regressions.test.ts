@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { freePort } from "../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../station/test/mb-harness.ts";
-import { Store } from "../../../station/src/store/store.ts";
+import { TestStore } from "./e2e/test-store.ts";
 
 const binary = mbStationBinary();
 const skip = binary === null ? "station-host binary is not built" : process.platform === "win32" ? "Unix descriptors only" : false;
@@ -616,9 +616,9 @@ test("P1-3: a task in a synced directory outside Git brings back a file changed 
   const s = await launch(data, app);
   await s.next("ready", (m) => m.ready === true);
   const door = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
     const src = join(work, "src");
     mkdirSync(src);
     writeFileSync(join(src, "a.txt"), "before\n");

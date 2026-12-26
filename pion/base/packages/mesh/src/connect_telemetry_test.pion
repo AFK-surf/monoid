@@ -1,0 +1,127 @@
+// Tests for `mesh.connect` telemetry attributes (`trace.pion`, `mesh.pion`):
+// 1. `relay` is snapshotted at dial start and NOT overwritten at dial end when a dial fails.
+// 2. `stage` is emitted on failure (`onto`, `dial`, `credential`, `hello`, `prepare`).
+// 3. `via` is emitted on relayed success.
+
+import "effect"
+
+fn ct_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("connect_telemetry: " + msg)
+  }
+}
+
+struct CtSpan {
+  name : String
+  attrs : Map[String, String]
+  relay_writes : Array[String]
+  mut failed : Bool
+  mut ended : Bool
+}
+
+fn ct_make_trace() -> (Trace, Array[CtSpan]) {
+  let spans : Array[CtSpan] = []
+  let trace = Trace::{
+    peer_key: "station",
+    start_fn: fn(name : String, _parent : Option[String]) -> Span {
+      let rec = CtSpan::{ name, attrs: Map::new(), relay_writes: [], failed: false, ended: false }
+      spans.push(rec)
+      let say = fn(k : String, v : SpanValue) -> Unit {
+        let s = match v {
+          SpanValue::Str(t) => t
+          SpanValue::Int(n) => n.to_string()
+          SpanValue::Num(d) => d.to_string()
+          SpanValue::Flag(b) => if b { "true" } else { "false" }
+        }
+        if k == "relay" { rec.relay_writes.push(s) }
+        rec.attrs.set(k, s)
+      }
+      Span::{
+        traceparent_at_send: fn() -> Option[String] { None },
+        set_fn: say,
+        own_fn: say,
+        fail_fn: fn() -> Unit { rec.failed = true },
+        end_fn: fn() -> Unit { rec.ended = true },
+      }
+    },
+  }
+  (trace, spans)
+}
+
+fn ct_find_connect(spans : Array[CtSpan]) -> CtSpan {
+  for i in 0..<spans.length() {
+    if spans[i].name == "mesh.connect" {
+      return spans[i]
+    }
+  }
+  panic("connect_telemetry: no mesh.connect span recorded")
+}
+
+test "connect_telemetry: failed mesh.connect keeps start-of-dial relay snapshot and does not overwrite at dial end" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 20)
+  // At dial start: r1 is up, r2 is down. Server is absent on r1 so dial waits in `dial` stage.
+  r2.down = true
+  let (trace, spans) = ct_make_trace()
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r2], trace=trace)
+  let peer = server.device_id()
+  let done = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("ct-snap"), fn(_ex : effect::Exit[Link]) -> Unit {
+      done[0] = true
+      k(effect::Exit::Succeeded(()))
+    }, off=Some([sim_r2]))
+  })
+  // Mid-dial: r2 comes up while the dial is still running and will eventually fail on r1.
+  net.rt.advance(1000)
+  r2.down = false
+  net.rt.advance(connect_timeout_ms + 2000)
+  ct_must(done[0], "dial finished")
+  let sp = ct_find_connect(spans)
+  ct_must(sp.failed && sp.ended, "span failed and ended")
+  ct_must(sp.relay_writes.length() == 1, "relay must be written once at dial start, got " + sp.relay_writes.length().to_string())
+  let rel = sp.attrs.get("relay").unwrap_or("")
+  ct_must(rel.contains("r1.sim/ up") && rel.contains("r2.sim/ down"), "start-of-dial snapshot must keep r2 down: " + rel)
+  ct_must(sp.attrs.get("stage") == Some("dial"), "expected stage=dial, got " + sp.attrs.get("stage").unwrap_or("none"))
+  ct_must(sp.attrs.get("cause") == Some("timeout_dial"), "expected cause=timeout_dial")
+  let _ = r1
+  woke_close(net, client, server)
+}
+
+test "connect_telemetry: timeout_onto reports stage=onto and relayed success reports via" {
+  // Part 1: all relays down -> timeout_onto with stage=onto.
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  r1.down = true
+  let (trace, spans) = ct_make_trace()
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=trace)
+  let peer = server.device_id()
+  let done = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("ct-onto"), fn(_ex : effect::Exit[Link]) -> Unit {
+      done[0] = true
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(onto_max_ms + 2000)
+  ct_must(done[0], "onto dial finished")
+  let sp = ct_find_connect(spans)
+  ct_must(sp.failed, "onto dial failed")
+  ct_must(sp.attrs.get("stage") == Some("onto"), "expected stage=onto, got " + sp.attrs.get("stage").unwrap_or("none"))
+  ct_must(sp.attrs.get("cause") == Some("timeout_onto"), "expected cause=timeout_onto")
+  woke_close(net, client, server)
+
+  // Part 2: relayed success reports via and start-of-dial relay snapshot.
+  let net2 = SimNet::new()
+  let _ = net2.relay(sim_r1, 20)
+  let (trace2, spans2) = ct_make_trace()
+  let (client2, server2, _, _) = sim_make_pair(net2, [sim_r1], [sim_r1], trace=trace2)
+  let _ = woke_link(net2, client2, server2.device_id())
+  let sp2 = ct_find_connect(spans2)
+  ct_must(!sp2.failed && sp2.ended, "success span ended ok")
+  ct_must(sp2.attrs.get("via") == Some("r1.sim"), "expected via=r1.sim, got " + sp2.attrs.get("via").unwrap_or("none"))
+  ct_must(sp2.attrs.get("relay").unwrap_or("").contains("r1.sim/ up"), "success span has start-of-dial relay")
+  ct_must(sp2.attrs.get("stage").is_none(), "success span has no failure stage")
+  woke_close(net2, client2, server2)
+}

@@ -100,29 +100,19 @@ fn search_personal_enabled_from(cfg_text : Option[String]) -> Bool {
 }
 
 /// `mdfind` asked for at most `ms` (FILE_SEARCH_MS, less what is left of the search's deadline).
-/// Returns `(paths, timed_out)`: `timed_out` is `true` when `ms <= 0L` or `command` fails while not cancelled.
-fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken, ms : Int64 = FILE_SEARCH_MS) -> (Array[String], Bool) {
-  if query == "" || dirs.length() == 0 || lim <= 0 { return ([], false) }
-  if ms <= 0L { return ([], true) }
-  if host_runtime::cancelled(tok) { return ([], false) }
+/// Streams NUL-separated output so hitting `lim` stops early and timeouts keep complete paths
+/// seen before the deadline while distinguishing `incomplete` from true deadline `timed_out`.
+fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken, ms : Int64 = FILE_SEARCH_MS) -> NulStreamResult {
+  if query == "" || dirs.length() == 0 || lim <= 0 { return nul_stream_result([], false, false) }
+  if ms <= 0L { return nul_stream_result([], true, true) }
+  if host_runtime::cancelled(tok) { return nul_stream_result([], false, false) }
   let argv : Array[String] = ["mdfind", "-0"]
   for d in dirs {
     argv.push("-onlyin")
     argv.push(d)
   }
   argv.push(query)
-  match command(w, tok, argv, ms.to_int()) {
-    Ok(out) => {
-      let paths : Array[String] = []
-      for p in out.split("\x00") {
-        if p == "" { continue }
-        paths.push(p)
-        if paths.length() >= lim { break }
-      }
-      (paths, false)
-    }
-    Err(_) => ([], !host_runtime::cancelled(tok))
-  }
+  run_nul_lines_streaming(w, argv, lim, tok, ms)
 }
 
 fn search_files_group_with(
@@ -281,7 +271,7 @@ fn is_protected_path(p : String, protect : Array[String]) -> Bool {
   }
 }
 
-let SEARCH_SKIPPED_DIRS : Array[String] = ["node_modules","target","dist","build","__pycache__","venv","Pods","DerivedData","Library","AppData"]
+let SEARCH_SKIPPED_DIRS : Array[String] = ["node_modules","target","dist","build","__pycache__","venv","site-packages","dist-packages","Pods","DerivedData","Library","AppData"]
 
 /// Where a store's search indexes are asked of its builder (host_sessions `ReadIndexBuilder`): the store by its path
 /// as given and as it really is, the asks it takes in turn (scope, session list, sidecar, jobs sidecar, history prefilter), and its

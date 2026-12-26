@@ -47,6 +47,31 @@ test "a start refused with work pending is failed, never queued" {
   ss_must(!failed_start(ss_raw("{\"key\":\"s\",\"startFailed\":true,\"pending\":0}")), "nothing pending: not a refused start")
 }
 
+// A start whose model service was not reached holds its message (`startFailed`, `pending`) while its station tries it
+// again by itself: read as failed, its chat had a red mark and offered a 重试 that its station refused.
+test "a start its station tries again by itself waits, never failed; one given up on is failed" {
+  let held = fn(turn : String) -> RawSession {
+    ss_raw("{\"key\":\"h\",\"process\":\"cold\",\"startFailed\":true,\"pending\":1,\"lastTurn\":{" + turn + ",\"startedAt\":1,\"endedAt\":2}}")
+  }
+  let details = ["network: the model service could not be reached", "overloaded: 529", "borrow_not_lent: its station did not answer"]
+  for d in details {
+    for said in ["declared", "ending"] {
+      let s = held("\"outcome\":\"failed\",\"detail\":\"" + d + "\",\"" + said + "\":\"waiting\"")
+      ss_must(!failed_start(s), d + ": not left for a person")
+      ss_must(session_status(s) == "running" && is_session_waiting(s), d + ": waits for its station's own try, not " + session_status(s))
+      ss_must(!s.at_work() && row_state([s]) == Some("run") && row_waiting([s]), d + ": its row waits, no red mark")
+    }
+  }
+  let given_up = held("\"outcome\":\"failed\",\"detail\":\"network: the model service could not be reached\"")
+  ss_must(failed_start(given_up) && session_status(given_up) == "failed", "its tries spent: failed")
+  let failed_since = held("\"outcome\":\"failed\",\"detail\":\"model: it went silent\",\"declared\":\"waiting\"")
+  ss_must(failed_start(failed_since) && session_status(failed_since) == "failed", "it said it waits, then failed of what is not tried again: failed")
+  let cancelled = held("\"outcome\":\"failed\",\"detail\":\"other: stopped while waiting\"")
+  ss_must(failed_start(cancelled) && session_status(cancelled) == "failed", "its station's own try cancelled: failed")
+  let after_wait = held("\"outcome\":\"completed\",\"declared\":\"waiting\"")
+  ss_must(failed_start(after_wait) && session_status(after_wait) == "failed", "a start refused after a turn that waited on its own work: failed")
+}
+
 test "waiting and watching need a whole turn's endedAt and its waitWatch" {
   let waiting = ss_raw(SS_WAITING)
   ss_must(is_session_waiting(waiting), "ended declaring waiting: waiting")

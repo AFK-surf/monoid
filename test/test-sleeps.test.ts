@@ -17,8 +17,8 @@ test("each way of waiting on the wall is counted, a comment's and a test clock's
 });
 
 test("the tests in scope, and what scripts/side.sh runs left out", () => {
-  for (const f of ["station/test/a.test.ts", "test/b.test.ts", "e2e/peer.ts", "pion/station-host/tests/e2e/c.test.ts", "pion/station-host/host_connects/tests/src/d.pion", "client/shell/src/tests.rs"]) assert.ok(SCOPE.test(f), f);
-  for (const f of ["station/src/a.ts", "station/side/a.test.ts", "client/shell/src/lib.rs", "pion/station-host/host_main/src/a.pion"]) assert.ok(!SCOPE.test(f), f);
+  for (const f of ["station/test/a.test.ts", "cloud/test/a.test.ts", "test/b.test.ts", "e2e/peer.ts", "pion/station-host/tests/e2e/c.test.ts", "pion/station-host/host_connects/tests/src/d.pion", "client/shell/src/tests.rs"]) assert.ok(SCOPE.test(f), f);
+  for (const f of ["station/src/a.ts", "cloud/src/a.ts", "station/side/a.test.ts", "client/shell/src/lib.rs", "pion/station-host/host_main/src/a.pion"]) assert.ok(!SCOPE.test(f), f);
   const side = sideFiles("run e2e/rigs.ts and pion/station-host/tests/steady/*.test.ts", ["e2e/rigs.ts", "e2e/peer.ts", "pion/station-host/tests/steady/load.test.ts", "pion/station-host/tests/e2e/x.test.ts"]);
   assert.deepEqual([...side].sort(), ["e2e/rigs.ts", "pion/station-host/tests/steady/load.test.ts"]);
 });
@@ -153,7 +153,7 @@ test("pion unit *_test.pion files are in scope and checked inline via check.sh w
   }
   assert.equal(mainTrigger.test("pion/station-host/tests/e2e/c.test.ts"), true);
   assert.equal(mainTrigger.test("client/shell/src/tests.rs"), true);
-  assert.match(checkSh, /step --inline "the tests' real waits only fall \(pion unit tests\)" node scripts\/test-sleeps\.ts --only-pion-unit \$sleeps_base/);
+  assert.match(checkSh, /step --inline "the tests' real waits only fall \(pion unit tests\)" index node scripts\/test-sleeps\.ts --only-pion-unit \$sleeps_base/);
 });
 
 test("CLI filter flags (--without-pion-unit, --only-pion-unit) partition scope and reject --write", () => {
@@ -220,4 +220,33 @@ test("aliases imported or required from timer modules are counted without matchi
   assert.deepEqual(judge(after, { "a.ts": 2 }, before).raised, [{ file: "a.ts", now: 2, was: 1 }]);
   // Real repository regression: replica-pace.test.ts's local delay() must never be counted.
   assert.equal(waits(readFileSync(new URL("../station/test/replica-pace.test.ts", import.meta.url), "utf8"), "station/test/replica-pace.test.ts"), 0);
+});
+
+test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test/", () => {
+  const checkSh = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
+  const m = checkSh.match(/^sleeps_main='([^']+)'$/m);
+  assert.ok(m, "sleeps_main found in scripts/check.sh");
+  const sleepsMain = new RegExp(m[1]!);
+  for (const f of [
+    "station/test/a.test.ts",
+    "cloud/test/lifecycle.test.ts",
+    "test/b.test.ts",
+    "e2e/peer.ts",
+    "pion/station-host/tests/e2e/c.test.ts",
+    "client/shell/src/tests.rs",
+  ]) {
+    assert.ok(SCOPE.test(f), `SCOPE matches ${f}`);
+    assert.ok(sleepsMain.test(f), `sleeps_main matches ${f}`);
+  }
+  for (const f of ["station/src/a.ts", "cloud/src/a.ts", "client/shell/src/lib.rs"]) {
+    assert.ok(!SCOPE.test(f), `SCOPE excludes ${f}`);
+    assert.ok(!sleepsMain.test(f), `sleeps_main excludes ${f}`);
+  }
+  // An unregistered setTimeout/sleep in cloud/test/ is rejected by both allowlist and --base checks.
+  const file = "cloud/test/new-wait.test.ts";
+  assert.ok(SCOPE.test(file) && sleepsMain.test(file));
+  const after = new Map([[file, waits("await new Promise((r) => setTimeout(r, 10));\nawait sleep(5);", file)]]);
+  const res = judge(after, {}, baseCounts([file], () => ""));
+  assert.deepEqual(res.off, [{ file, now: 2, allowed: undefined }]);
+  assert.deepEqual(res.raised, [{ file, now: 2, was: 0 }]);
 });

@@ -169,15 +169,25 @@ function dotBefore(a: KeptDot, b: KeptDot): number {
   return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1];
 }
 
+function dotNewer(a: KeptDot, b: KeptDot): number {
+  if (a[2] !== b[2]) return b[2] - a[2];
+  const sa = a.length === 4 ? a[3] : -1;
+  const sb = b.length === 4 ? b[3] : -1;
+  if (sa !== sb) return sb - sa;
+  if (a[1] !== b[1]) return b[1] - a[1];
+  return a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0;
+}
+
 function dotRefKey(actor: string, counter: number): string {
   return `${actor}\u0000${counter}`;
 }
 
 /// A kept entry of `dots` (at least one): the dots by actor then counter, one of each (the later time, the further
-/// read), its `at` and `seq` made of them, and `assignedDots` normalized to the sorted subset present in `dots`.
+/// read), bounded to `DOTS_MOST` newest dots so merges always pass `inboxStateOf`, its `at` and `seq` made of them,
+/// and `assignedDots` normalized to the sorted subset present in `dots`.
 export function keptOfDots(dots: KeptDot[], assignedDots?: KeptDotRef[]): InboxKept {
   const sorted = [...dots].sort(dotBefore);
-  const out: KeptDot[] = [];
+  let out: KeptDot[] = [];
   for (const d of sorted) {
     const last = out[out.length - 1];
     if (last !== undefined && last[0] === d[0] && last[1] === d[1]) {
@@ -185,6 +195,9 @@ export function keptOfDots(dots: KeptDot[], assignedDots?: KeptDotRef[]): InboxK
       const seq = last.length === 4 ? (d.length === 4 ? Math.max(last[3], d[3]) : last[3]) : d.length === 4 ? d[3] : undefined;
       out[out.length - 1] = seq !== undefined ? [d[0], d[1], at, seq] : [d[0], d[1], at];
     } else out.push(d);
+  }
+  if (out.length > DOTS_MOST) {
+    out = [...out].sort(dotNewer).slice(0, DOTS_MOST).sort(dotBefore);
   }
   let at = 0;
   let seq: number | undefined;

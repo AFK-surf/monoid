@@ -5,6 +5,7 @@
 // is made by what the caller gives (`HistoryContext.md_of`: a text's tree and its first line).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "regex"
 import "session_state"
@@ -27,7 +28,7 @@ pub struct HistoryContext {
   chat_title : Option[(String) -> Option[String]]
   agy_text : Option[(String) -> Option[String]]
   turn_open : Bool
-  md_of : (String) -> (base_codec::Json, String)
+  md_of : (String) -> (core_bus::TypedMd, String)
   lang : String
   brand : String
 }
@@ -262,9 +263,14 @@ fn hi_opt(v : Option[String]) -> base_codec::Json {
   }
 }
 
+fn hi_i64(x : Double) -> Option[Int64] {
+  if !(x == x && x >= -9007199254740991.0 && x <= 9007199254740991.0 && x == x.floor()) { return None }
+  Some(x.to_int64())
+}
+
 /// What a page shows: its items, and the transcript entry its timeline starts at.
 pub struct HistoryPage {
-  shown : Array[base_codec::Json]
+  shown : Array[core_bus::TypedHistoryItem]
   base : Int
 }
 
@@ -273,7 +279,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
   project_history(held, from, cx, memo, None, None)
 }
 
-fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> HistoryPage {
+fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> core_bus::TypedMd] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> HistoryPage {
   let lang = cx.lang
   match memo {
     Some(m) => {
@@ -544,13 +550,13 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
   let mentions_of = fn(text : String) -> String { mentions(text, named, cx.members) }
   let prep = hf_prepare_render(items, base, read, steps, unsent_of, cx, known, memo, station_name, mentions_of, md_preload, prefetch_chat_titles)
   let place = history_places(cx, workspaces, items.length() + (match prefix { Some(p) => p.keys.length(); None => 0 }))
-  let render = fn(it : ItemAt, idx : Int, inputs : HistoryInputs, after : Option[String]) -> base_codec::Json {
-    let md_of = fn(text : String) -> (base_codec::Json, String) {
+  let render = fn(it : ItemAt, idx : Int, inputs : HistoryInputs, after : Option[String]) -> core_bus::TypedHistoryItem {
+    let md_of = fn(text : String) -> (core_bus::TypedMd, String) {
       let value = (cx.md_of)(text)
       match memo { Some(m) if !m.fixed_markdown => inputs.markdown.push((text, value.0, value.1)); _ => () }
       value
     }
-    let md_only_of = fn(text : String) -> base_codec::Json {
+    let md_only_of = fn(text : String) -> core_bus::TypedMd {
       match (md_only, memo) {
         (Some(f), Some(m)) if m.fixed_markdown => f(text)
         _ => md_of(text).0
@@ -558,11 +564,9 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
     }
     let first = it.first
     let last = it.last
-    let mut kind = ""
-    let mut fields : Array[(String, base_codec::Json)] = []
-    match it.item {
+    let mut is_work = false
+    let body : core_bus::TypedHistoryBody = match it.item {
       HistItem::Received(ri) => {
-        kind = "received"
         let pre = prep.received.get(idx)
         let (messages, tasks, note, notices) = match pre {
           Some(p) => (p.messages, p.tasks, p.note, p.notices)
@@ -574,25 +578,23 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
             (ms, ts, nt, ns)
           }
         }
-        let task_rows : Array[base_codec::Json] = []
+        let task_rows : Array[core_bus::TypedHistoryTask] = []
         for task in tasks {
-          let (md, line) = match task.result {
+          let (md, line) : (Option[core_bus::TypedMd], Option[String]) = match task.result {
             Some(r) => {
               let (tree, l) = md_of(r)
-              (tree, base_codec::json_str(l))
+              (Some(tree), Some(l))
             }
-            None => (base_codec::Json::Null, base_codec::Json::Null)
+            None => (None, None)
           }
-          task_rows.push(
-            base_codec::json_obj([
-              ("text", base_codec::json_str(task_text(task, lang))),
-              ("agent", base_codec::json_bool(task.agent)),
-              ("failed", base_codec::json_bool(task.status == "failed" || task.status == "killed")),
-              ("result", hi_opt(task.result)),
-              ("md", md),
-              ("line", line),
-            ]),
-          )
+          task_rows.push(core_bus::TypedHistoryTask::{
+            text: task_text(task, lang),
+            agent: task.agent,
+            failed: task.status == "failed" || task.status == "killed",
+            result: task.result,
+            md,
+            line,
+          })
         }
         for n in notices {
           match n {
@@ -603,47 +605,31 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
                 (Some(k), Some(a), Some(_)) if k == a => i18n::tr(lang, "core-logic.history.notice.remoteOutput")
                 _ => said
               }
-              let (md, l) = match more {
-                None => (base_codec::Json::Null, base_codec::Json::Null)
+              let (md, l) : (Option[core_bus::TypedMd], Option[String]) = match more {
+                None => (None, None)
                 Some(m) =>
                 if output {
                   if m.length() == 0 {
-                    (base_codec::json_arr([]), base_codec::json_str(""))
+                    (Some(core_bus::TypedMd::{ raw: "[]" }), Some(""))
                   } else {
-                    let pre = base_codec::json_arr([
-                      base_codec::json_str("pre"),
-                      base_codec::json_obj([("code", base_codec::json_arr([base_codec::json_int(0), base_codec::json_int(js_len(m))]))]),
-                    ])
-                    (base_codec::json_arr([pre]), base_codec::json_str(hi_first_words(m)))
+                    (Some(core_bus::TypedMd::{ raw: "[[\"pre\",{\"code\":[0," + js_len(m).to_string() + "]}]]" }), Some(hi_first_words(m)))
                   }
                 } else {
                   let (tree, l2) = md_of(m)
-                  (tree, base_codec::json_str(l2))
+                  (Some(tree), Some(l2))
                 }
               }
-              task_rows.push(
-                base_codec::json_obj([
-                  ("text", base_codec::json_str(line)),
-                  ("agent", base_codec::json_bool(chat)),
-                  ("failed", base_codec::json_bool(failed)),
-                  ("result", hi_opt(more)),
-                  ("md", md),
-                  ("line", l),
-                ]),
-              )
+              task_rows.push(core_bus::TypedHistoryTask::{ text: line, agent: chat, failed, result: more, md, line: l })
             }
             _ => ()
           }
         }
-        let shown_messages : Array[base_codec::Json] = []
+        let shown_messages : Array[core_bus::TypedHistoryMessage] = []
         for k in 0..<messages.length() {
           let m = messages[k]
-          let from_of = fn(name : String, slack_user : Option[String], bound : Bool) -> base_codec::Json {
-            base_codec::json_obj([("name", base_codec::json_str(name)), ("slackUser", hi_opt(slack_user)), ("bound", base_codec::json_bool(bound))])
-          }
           match pre {
             Some(p) => {
-              match hf_render_prepped_msg(p.prepped[k], m, k, messages.length(), cx, inputs, from_of, place, md_only_of) {
+              match hf_render_prepped_msg(p.prepped[k], m, messages.length(), cx, inputs, place, md_only_of) {
                 Some(row) => shown_messages.push(row)
                 None => ()
               }
@@ -654,70 +640,41 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
           match notices[k] {
             Some(HistNotice::Event(_, _, _, _, _, _)) => continue
             Some(HistNotice::Said(name, said)) => {
-              shown_messages.push(
-                base_codec::json_obj([
-                  ("key", base_codec::json_str(m.ts + "." + k.to_string())),
-                  ("from", from_of(name, None, false)),
-                  ("text", base_codec::json_str(said)),
-                  ("place", base_codec::Json::Null),
-                  ("notice", base_codec::json_str("job")),
-                ]),
-              )
+              shown_messages.push(core_bus::TypedHistoryMessage::{ from: core_bus::TypedHistoryFrom::{ name, slack_user: None, bound: false }, text: said, md: None, place: None, notice: Some("job") })
               continue
             }
             None => ()
           }
           if m.station {
-            shown_messages.push(
-              base_codec::json_obj([
-                ("key", base_codec::json_str(m.ts + "." + k.to_string())),
-                ("from", from_of(cx.brand, None, false)),
-                ("text", base_codec::json_str(m.text)),
-                ("place", base_codec::Json::Null),
-                ("notice", base_codec::json_str("stillfail")),
-              ]),
-            )
+            shown_messages.push(core_bus::TypedHistoryMessage::{ from: core_bus::TypedHistoryFrom::{ name: cx.brand, slack_user: None, bound: false }, text: m.text, md: None, place: None, notice: Some("stillfail") })
             continue
           }
           let sent = if m.agent { sent_from(m.text) } else { None }
           match sent {
-            Some((title0, _, body)) => {
-              let said = mentions_of(body)
+            Some((title0, _, body_text)) => {
+              let said = mentions_of(body_text)
               let t1 = js_trim(g_hi_spaces.replace_all(without_mentions(title0), " "))
               let title = if t1.length() > 0 { t1 } else { g_hi_at_lead.replace(mentions_of(title0), "") }
-              let md = md_only_of(said)
-              shown_messages.push(
-                base_codec::json_obj([
-                  ("key", base_codec::json_str(m.ts)),
-                  ("from", from_of(title, None, false)),
-                  ("text", base_codec::json_str(said)),
-                  ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length())),
-                  ("md", md),
-                ]),
-              )
+              shown_messages.push(core_bus::TypedHistoryMessage::{ from: core_bus::TypedHistoryFrom::{ name: title, slack_user: None, bound: false }, text: said, md: Some(md_only_of(said)), place: place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length()), notice: None })
               continue
             }
             None => ()
           }
           let from = if m.slack {
             let mut bound = false
-            for u in cx.slack_users {
-              if u == m.user {
-                bound = true
-              }
-            }
+            for u in cx.slack_users { if u == m.user { bound = true } }
             let name = if bound {
               i18n::tr(lang, "core-logic.history.you")
             } else {
-              match m.name { Some(n) => if n.length() > 0 { n } else { m.user }; None => m.user }
+              match m.name { Some(n) if n.length() > 0 => n; _ => m.user }
             }
-            from_of(name, Some(m.user), bound)
+            core_bus::TypedHistoryFrom::{ name, slack_user: Some(m.user), bound }
           } else {
             let name = match member_name(cx.members, m.user) {
               Some(n) => n
-              None => match m.name { Some(n) => if n.length() > 0 { n } else { m.user }; None => m.user }
+              None => match m.name { Some(n) if n.length() > 0 => n; _ => m.user }
             }
-            from_of(name, None, false)
+            core_bus::TypedHistoryFrom::{ name, slack_user: None, bound: false }
           }
           let agy = fn(path : String) -> Option[String] {
             let result = hi_input_name(cx.agy_text, path)
@@ -725,37 +682,18 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
             result
           }
           let said = mentions_of(views::clean_received_message_text(m.text, agy, lang=lang))
-          let mfields : Array[(String, base_codec::Json)] = [
-            ("key", base_codec::json_str(m.ts)),
-            ("from", from),
-            ("text", base_codec::json_str(said)),
-            ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length())),
-          ]
-          if m.agent {
-            let md = md_only_of(said)
-            mfields.push(("md", md))
-          }
-          shown_messages.push(base_codec::json_obj(mfields))
+          let md = if m.agent { Some(md_only_of(said)) } else { None }
+          shown_messages.push(core_bus::TypedHistoryMessage::{ from, text: said, md, place: place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length()), notice: None })
         }
-        fields = [
-          ("note", if note.length() > 0 { base_codec::json_str(note) } else { base_codec::Json::Null }),
-          ("tasks", base_codec::json_arr(task_rows)),
-          ("messages", base_codec::json_arr(shown_messages)),
-        ]
+        core_bus::TypedHistoryBody::Received(core_bus::TypedHistoryReceived::{ note: if note.length() > 0 { Some(note) } else { None }, tasks: core_bus::Rows::of(task_rows), messages: core_bus::Rows::of(shown_messages) })
       }
       HistItem::Text(ti) => {
-        kind = "text"
+        is_work = true
         let said = hw_s(timeline[ti], "text")
         let (md, line) = md_of(said)
-        fields = [
-          ("text", base_codec::json_str(said)),
-          ("md", md),
-          ("line", base_codec::json_str(line)),
-          ("subagent", base_codec::json_bool(hw_flag(timeline[ti], "subagent"))),
-        ]
+        core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text: said, md, line, subagent: hw_flag(timeline[ti], "subagent") })
       }
       HistItem::Post(s) => {
-        kind = "post"
         let a = read.call(steps[s].call).pair.1
         let pk = hs_arg_str(a, "kind")
         let said = match prep.post_texts.get(idx) {
@@ -764,24 +702,19 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
         }
         let is_failed = failed_of(steps[s])
         let unsent = unsent_of(steps[s])
-        let md = md_only_of(said)
-        fields = [
-          ("text", base_codec::json_str(said)),
-          ("md", md),
-          ("place", place(hs_arg_str(a, "to"), None, 1)),
-          ("block", base_codec::json_bool(pk == Some("block") || pk == Some("need_help") || pk == Some("need_decision"))),
-          ("failed", base_codec::json_bool(is_failed)),
-          ("unsent", base_codec::json_bool(unsent)),
-        ]
-        if !is_failed && !unsent {
+        let ends = if !is_failed && !unsent {
           match hi_ends_of(pk) {
-            Some(en) => if en != "waiting" { fields.push(("ends", base_codec::json_str(en))) }
-            None => ()
+            Some(en) if en != "waiting" => Some(en)
+            _ => None
           }
-        }
+        } else { None }
+        core_bus::TypedHistoryBody::Post(core_bus::TypedHistoryPost::{
+          text: said, md: md_only_of(said), place: place(hs_arg_str(a, "to"), None, 1),
+          block: pk == Some("block") || pk == Some("need_help") || pk == Some("need_decision"),
+          failed: is_failed, unsent, ends,
+        })
       }
       HistItem::Mark(mark, seconds, what, why) => {
-        kind = "mark"
         if mark == "waiting" {
           let at = fn(i : Int) -> Option[Double] {
             match hw_str(timeline[i], "at") {
@@ -815,20 +748,19 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
             (None, None) => i18n::tr(lang, "core-logic.history.waiting")
           }
           let text = match what { Some(w) => w + " · " + how; None => how }
-          let num = fn(v : Option[Double]) -> base_codec::Json {
-            match v { Some(x) => base_codec::json_num(x); None => base_codec::Json::Null }
+          let wait = match since {
+            Some(sv) => match hi_i64(sv) {
+              Some(si) => Some(core_bus::TypedHistoryWait::{
+                since: si,
+                until: match until { Some(u) => hi_i64(u); None => None },
+                seconds: match seconds { Some(s) => hi_i64(s); None => None },
+                what,
+              })
+              None => None
+            }
+            None => None
           }
-          fields = [
-            ("text", base_codec::json_str(text)),
-            (
-              "wait",
-              match since {
-                Some(_) => base_codec::json_obj([("since", num(since)), ("until", num(until)), ("seconds", num(seconds)), ("what", hi_opt(what))])
-                None => base_codec::Json::Null
-              },
-            ),
-            ("ends", base_codec::json_str("waiting")),
-          ]
+          core_bus::TypedHistoryBody::Mark(core_bus::TypedHistoryMark::{ text, wait, ends: Some("waiting") })
         } else {
           let base_text = if mark == "final" || mark == "all_done" {
             i18n::tr(lang, "core-logic.history.mark.final")
@@ -841,45 +773,34 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
           } else {
             i18n::tr(lang, "core-logic.history.mark.other", args=[("mark", mark)])
           }
-          fields = [("text", base_codec::json_str(match why { Some(w) => base_text + "：" + w; None => base_text }))] // non-ui: the TypeScript core's own joining mark
-          match hi_ends_of(Some(mark)) {
-            Some(en) => fields.push(("ends", base_codec::json_str(en)))
-            None => ()
-          }
+          core_bus::TypedHistoryBody::Mark(core_bus::TypedHistoryMark::{
+            text: match why { Some(w) => base_text + "：" + w; None => base_text }, // non-ui: the TypeScript core's own joining mark
+            wait: None,
+            ends: hi_ends_of(Some(mark)),
+          })
         }
       }
       HistItem::Group(rows) => {
-        kind = "group"
+        is_work = true
         let tracked = ActKnown::{ ..known, name_reads: Some(inputs.local_names), chat_title: Some(fn(key : String) -> Option[String] {
           let result = hi_input_name(cx.chat_title, key)
           inputs.names.push((true, key, result))
           result
         }) }
-        match group_read(timeline, steps, rows, base, tracked, md_of, lang, read) {
-          base_codec::Json::Obj(fs) => {
-            for f in fs {
-              if f.0 != "kind" {
-                fields.push(f)
-              }
-            }
-          }
-          _ => ()
-        }
+        core_bus::TypedHistoryBody::Group(group_read(timeline, steps, rows, base, tracked, md_of, lang, read))
       }
     }
-    let out : Array[(String, base_codec::Json)] = [
-      ("key", base_codec::json_str("e" + (base + first).to_string())),
-      ("entries", base_codec::json_arr([base_codec::json_int(base + first), base_codec::json_int(base + last)])),
-      ("body", base_codec::json_obj([("kind", base_codec::json_str(kind)), ("content", base_codec::json_obj(fields))])),
-    ]
-    if kind == "group" || kind == "text" {
-      out.push(("work", base_codec::json_bool(true)))
+    core_bus::TypedHistoryItem::{
+      key: "e" + (base + first).to_string(),
+      entries: core_bus::Rows::of([(base + first).to_int64(), (base + last).to_int64()]),
+      body,
+      turn: None,
+      work: if is_work { Some(true) } else { None },
     }
-    base_codec::json_obj(out)
   }
   let gap = 300000.0
   let mut last_turn_at : Option[Double] = None
-  let shown : Array[base_codec::Json] = []
+  let shown : Array[core_bus::TypedHistoryItem] = []
   let next : Map[Int, HistoryShown] = Map::new()
   match (memo, prefix) {
     (Some(m), Some(p)) => {
@@ -956,25 +877,20 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
     if show_time {
       last_turn_at = at
     }
-    let turn : Array[(String, base_codec::Json)] = []
-    match at {
-      Some(av) => turn.push(("at", base_codec::json_num(av)))
-      None => ()
-    }
-    if show_time {
+    let time : Option[String] = if show_time {
       let av = at.unwrap_or(0.0)
-      turn.push(("time", base_codec::json_str(match cx.now { Some(n) => fmt_day_clock(av, n, cx.offset_min); None => fmt_clock(av, cx.offset_min) })))
-    }
-    let when = base_codec::json_obj(turn)
+      Some(match cx.now { Some(n) => fmt_day_clock(av, n, cx.offset_min); None => fmt_clock(av, cx.offset_min) })
+    } else { None }
+    let when = core_bus::TypedHistoryTurn::{ time }
     match next.get(base + it.first) {
       Some(item) => {
         match item.turn {
-          Some(was) if base_codec::json_eq(was, when) => ()
-          _ => { item.turn = Some(when); item.final = cj_with(out, "turn", when) }
+          Some(was) if was == when => ()
+          _ => { item.turn = Some(when); item.final = core_bus::TypedHistoryItem::{ ..out, turn: Some(when) } }
         }
         shown.push(item.final)
       }
-      None => shown.push(cj_with(out, "turn", when))
+      None => shown.push(core_bus::TypedHistoryItem::{ ..out, turn: Some(when) })
     }
   }
   let page = HistoryPage::{ shown, base }
@@ -985,7 +901,7 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
 // ── the history whole ──
 
 /// `usageOf`: what a session's calls used, as its history shows it (rows and a line) and its card does (context, cost).
-pub fn usage_of(u : base_codec::Json, lang : String) -> (base_codec::Json, base_codec::Json, Option[String], Option[Double], Option[String]) {
+pub fn usage_of(u : base_codec::Json, lang : String) -> (Option[core_bus::Rows[core_bus::TypedUsageLine]], Option[String], Option[String], Option[Double], Option[String]) {
   let is_usage = match u { base_codec::Json::Obj(_) => true; _ => false }
   let n = fn(k : String) -> Double { if is_usage { match hw_num(u, k) { Some(x) => x; None => 0.0 } } else { 0.0 } }
   let has = fn(k : String) -> Bool { is_usage && hw_num(u, k).is_some() }
@@ -1019,15 +935,15 @@ pub fn usage_of(u : base_codec::Json, lang : String) -> (base_codec::Json, base_
     None
   }
   if !is_usage {
-    return (base_codec::Json::Null, base_codec::Json::Null, context, context_percent, cost)
+    return (None, None, context, context_percent, cost)
   }
   let input = n("inputTokens")
   let cached = n("cachedTokens")
-  let row = fn(label : String, value : String) -> base_codec::Json {
-    base_codec::json_obj([("label", base_codec::json_str(label)), ("value", base_codec::json_str(value))])
+  let row = fn(label : String, value : String) -> core_bus::TypedUsageLine {
+    core_bus::TypedUsageLine::{ label, value }
   }
   let rate = if input > 0.0 { hw_int(fmt_round(cached / input * 100.0)) + "%" } else { say("core-logic.history.usage.unreported", []) }
-  let rows : Array[base_codec::Json] = [
+  let rows : Array[core_bus::TypedUsageLine] = [
     row(say("core-logic.history.usage.calls", []), say("core-logic.history.usage.calls.value", [("n", hw_int(n("modelCalls")))])),
     row(say("core-logic.history.usage.input", []), compact_number(input)),
     row(say("core-logic.history.usage.cached", []), compact_number(cached)),
@@ -1056,7 +972,7 @@ pub fn usage_of(u : base_codec::Json, lang : String) -> (base_codec::Json, base_
     Some(c) => parts.push(say("core-logic.history.usage.line.cost", [("cost", c)]))
     None => ()
   }
-  (base_codec::json_arr(rows), base_codec::json_str(hw_join(parts, " · ")), context, context_percent, cost)
+  (Some(core_bus::Rows::of(rows)), Some(hw_join(parts, " · ")), context, context_percent, cost)
 }
 
 /// `pushed`: the steps in flight (thinking, writing) and where the turn stands with the model.
@@ -1106,24 +1022,19 @@ pub fn history_pushed(live : base_codec::Json, runtime : String, lang : String) 
   (steps, phase)
 }
 
-fn hi_is_open_wait(item : base_codec::Json) -> Bool {
-  let body = hw_at(item, "body")
-  if hw_s(body, "kind") != "mark" {
-    return false
-  }
-  let wait = hw_at(hw_at(body, "content"), "wait")
-  match wait {
-    base_codec::Json::Obj(_) => hw_num(wait, "until").is_none()
+fn hi_is_open_wait(item : core_bus::TypedHistoryItem) -> Bool {
+  match item.body {
+    core_bus::TypedHistoryBody::Mark(m) => match m.wait { Some(w) => w.until.is_none(); None => false }
     _ => false
   }
 }
 
 /// `presentHistoryUncached`: an agent's history as the clients show it, of its `live` topic's value.
-pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None, log : Option[TimelineLog] = None) -> base_codec::Json {
+pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None, log : Option[TimelineLog] = None) -> core_bus::TypedHistoryView {
   hi_present(live, cx, memo, log, None)
 }
 
-fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> base_codec::Json {
+fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> core_bus::TypedMd] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> core_bus::TypedHistoryView {
   let lang = cx.lang
   let held = match log { Some(source) => source.entries; None => hw_arr(live, "timeline") }
   let from = match log {
@@ -1132,18 +1043,42 @@ fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[Histor
   }
   let page = project_history(held, from, cx, memo, log, workspaces, md_only=md_only, md_preload=md_preload, prefetch_chat_titles=prefetch_chat_titles)
   let base = page.base
-  let mut shown = page.shown
-  if cx.turn_open && shown.length() > 0 && hi_is_open_wait(shown[shown.length() - 1]) {
-    let cut : Array[base_codec::Json] = []
-    for i in 0..<(shown.length() - 1) {
-      cut.push(shown[i])
+  let cut_open = cx.turn_open && page.shown.length() > 0 && hi_is_open_wait(page.shown[page.shown.length() - 1])
+  let items = if cut_open {
+    let cut : Array[core_bus::TypedHistoryItem] = []
+    for i in 0..<(page.shown.length() - 1) {
+      cut.push(page.shown[i])
     }
-    shown = cut
+    core_bus::Rows::of(cut)
+  } else {
+    match memo {
+      Some(m) => match (m.last_shown, m.last_rows) {
+        (Some(ls), Some(rows)) if physical_equal(ls, page.shown) => rows
+        _ => {
+          let rows = core_bus::Rows::of(page.shown.copy())
+          m.last_shown = Some(page.shown)
+          m.last_rows = Some(rows)
+          rows
+        }
+      }
+      None => core_bus::Rows::of(page.shown)
+    }
   }
-  let (steps, phase) = history_pushed(live, cx.runtime, lang)
-  let live_steps : Array[base_codec::Json] = []
+  let shown_len = items.items.length()
+  let (steps, phase_j) = history_pushed(live, cx.runtime, lang)
+  let live_steps : Array[core_bus::TypedHistoryLive] = []
   for s in steps {
-    live_steps.push(base_codec::json_obj([("id", base_codec::json_str(s.0)), ("text", base_codec::json_str(s.2))]))
+    live_steps.push(core_bus::TypedHistoryLive::{ text: s.2 })
+  }
+  let phase : Option[core_bus::TypedHistoryPhase] = match phase_j {
+    base_codec::Json::Obj(_) => match (hw_str(phase_j, "phase"), hw_num(phase_j, "since")) {
+      (Some(pn), Some(ps)) => match hi_i64(ps) {
+        Some(si) => Some(core_bus::TypedHistoryPhase::{ phase: pn, text: hw_s(phase_j, "text"), since: si })
+        None => None
+      }
+      _ => None
+    }
+    _ => None
   }
   let (usage, usage_line, _, _, _) = usage_of(hw_at(live, "usage"), lang)
   let loaded = hw_is(live, "loaded", true)
@@ -1153,10 +1088,9 @@ fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[Histor
     Some("failed") => Some("failed")
     _ => None
   }
-  let phase_none = match phase { base_codec::Json::Null => true; _ => false }
-  let (edge, empty) = if !loaded && shown.length() == 0 {
+  let (edge, empty) = if !loaded && shown_len == 0 {
     (i18n::tr(lang, "core-logic.history.edge.loading"), true)
-  } else if shown.length() == 0 && live_steps.length() == 0 && phase_none && base == 0 {
+  } else if shown_len == 0 && live_steps.length() == 0 && phase.is_none() && base == 0 {
     let why = if hw_is(live, "offline", true) {
       "core-logic.history.edge.offline"
     } else if cx.started {
@@ -1177,26 +1111,19 @@ fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[Histor
   } else {
     (i18n::tr(lang, "core-logic.history.edge.start"), false)
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("items", base_codec::json_arr(shown)),
-    ("live", base_codec::json_arr(live_steps)),
-    ("phase", phase),
-    ("usage", usage),
-    ("usageLine", usage_line),
-    ("edge", base_codec::json_str(edge)),
-    ("empty", base_codec::json_bool(empty)),
-    ("loaded", base_codec::json_bool(loaded)),
-    ("more", base_codec::json_bool(base > 0)),
-  ]
-  match failed {
-    Some(f) => if !loaded && shown.length() == 0 { fields.push(("failed", base_codec::json_str(f))) }
-    None => ()
+  core_bus::TypedHistoryView::{
+    items,
+    live: core_bus::Rows::of(live_steps),
+    phase,
+    usage,
+    usage_line,
+    edge,
+    empty,
+    loaded,
+    more: Some(base > 0),
+    failed: if !loaded && shown_len == 0 { failed } else { None },
+    older: if base > 0 { older } else { None },
   }
-  match older {
-    Some(o) => if base > 0 { fields.push(("older", base_codec::json_str(o))) }
-    None => ()
-  }
-  base_codec::json_obj(fields)
 }
 
 // ── what the chat shows of a session at work ──
@@ -1415,14 +1342,14 @@ pub fn history_topic_value(
   brand : String,
   chat_title : (String) -> Option[String],
   agy_text : (String) -> Option[String],
-  md_of : (String) -> (base_codec::Json, String),
-  md_only : Option[(String) -> base_codec::Json] = None,
+  md_of : (String) -> (core_bus::TypedMd, String),
+  md_only : Option[(String) -> core_bus::TypedMd] = None,
   slack_names : Array[(String, String)] = [],
   memo : Option[HistoryMemo] = None,
   log : Option[TimelineLog] = None,
   md_preload : Option[(Array[String]) -> Unit] = None,
   prefetch_chat_titles : Option[(Array[String]) -> Unit] = None,
-) -> base_codec::Json {
+) -> core_bus::TypedHistoryView {
   let session = hw_at(detail, "session")
   let threads = hw_arr(detail, "threads")
   let connect_id = hw_at(session, "connect")

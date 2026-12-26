@@ -399,7 +399,11 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           match ident {
             Str(id) if method == "" => {
               if pending_interjects.contains(id) {
+                let seq = pending_interjects[id]
                 let _ = pending_interjects.remove(id)
+                if asked_stop < 0L {
+                  let _ = input.receipt(seq, BatchReceipt::Rejected)
+                }
               } else if pending_vibe_steers.contains(id) {
                 vibe_handle_steer_skipped(p, input, id, asked_stop, pending_vibe_steers)
               } else if o.expects(id) {
@@ -492,6 +496,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             work.took_message(clock_monotonic_us()/1000L)
             if !input.receipt(seq, BatchReceipt::Wrote) { finish_chunk(idx,acked); return Err("station stopped") }
             let _ = input.receipt(seq, BatchReceipt::Through)
+          } else if asked_stop < 0L {
+            let _ = input.receipt(seq, BatchReceipt::Rejected)
           }
           continue
         }
@@ -513,7 +519,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
       }
       let res = prop(frame,"result")
-      if !matches_null(prop(frame,"error")) {
+      let missed = o.stage == 2 && o.loading && hermes_load_missed(spec,res) && matches_null(prop(frame,"error"))
+      if missed || !matches_null(prop(frame,"error")) {
         if o.stage == 4 && asked_stop >= 0L {
           if spec.runtime is Grok && work.keeps_running() { finish_chunk(idx,acked); return Err("agent stopped") }
           p.owner = ""
@@ -546,6 +553,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
         // (one that failed for a cause of its own, a sign-in or the network, is kept: the turn fails and the next loads it)
         if !(spec.runtime is Acp) && o.stage == 2 && o.loading && !o.retried && !station_drivers::is_non_session_open_error(acp_refusal(run,o.waiting.method,prop(frame,"error"))) {
+          // (Hermes in the home that conversation began in: a new one is its account's own home's, in a process of its own)
+          if spec.runtime is Hermes && bridge_resumed(spec,input) != "" { finish_chunk(idx,acked); return Err(BRIDGE_SESSION_LOST + run.label + " has no such conversation") }
           o.retried = true
           o.session = ""
           o.loading = false

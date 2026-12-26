@@ -359,12 +359,26 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     ":(exclude,glob)pion/rules/packages/usage_summary/**/CLAUDE.md",
     ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",
   ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
-  let readerScript = baseScript;
+  const PERSON_MATCH = [
+    "pion/rules/packages/person_match",
+    ":(exclude,glob)pion/rules/packages/person_match/**/*_test.pion",
+    ":(exclude,glob)pion/rules/packages/person_match/**/AGENTS.md",
+    ":(exclude,glob)pion/rules/packages/person_match/**/CLAUDE.md",
+    ":(exclude,glob)pion/rules/packages/person_match/**/README.md",
+  ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
+  let readerSource = source;
   if (!show.stdout.includes('"pion/rules/packages/usage_summary"')) {
-    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(show.stdout)?.[0];
+    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(readerSource)?.[0];
     assert.ok(list?.includes('  "pion/station/packages",\n'), "the merge base's PION_READER_INPUTS lists pion/station/packages");
-    readerScript = keying(tmp, "native-base-reader.ts", source.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
+    readerSource = readerSource.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY));
   }
+  if (!show.stdout.includes('"pion/rules/packages/person_match"')) {
+    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(readerSource)?.[0];
+    const anchor = '  ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",\n';
+    assert.ok(list?.includes(anchor), "the merge base's PION_READER_INPUTS lists pion/rules/packages/usage_summary");
+    readerSource = readerSource.replace(list!, list!.replace(anchor, anchor + PERSON_MATCH));
+  }
+  const readerScript = readerSource === source ? baseScript : keying(tmp, "native-base-reader.ts", readerSource);
   // Only the Rust-to-Pion cutover changes the runner recipe. Keep the base's Ghostty wrapper and other keys.
   let runnerScript = baseScript;
   const rustRunner = /runner: withGhosttyVt\(\{ \.\.\.stationCrate\("station\/native\/runner".*$/m;

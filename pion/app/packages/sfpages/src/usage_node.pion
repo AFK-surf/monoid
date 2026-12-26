@@ -1763,7 +1763,13 @@ fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[
         }, loc="src/sfpages/usage_node.pion@stillfail")
         body.show(fn() { !details_pending() }, fn(at) { usage_overview_node(at, core, v, chart, chart_shown, press, tips?=tips, inline_export?=inline_export, inline_share?=inline_share) }, loc="src/sfpages/usage_node.pion@stillfail")
         body.show(fn() { v() is Option::None && error() is Some(_) }, fn(p) {
-          sf::words_node(p, fn() { sf::t("web-pages.settings.usage.failed", args=[("error", settings::error_text(collections::opt_unwrap(error())))]) }, fn() { ug_failed }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          sf::words_node(p, fn() {
+            match error() {
+              Some(e) => sf::t("web-pages.settings.usage.failed", args=[("error", settings::error_text(e))])
+              Option::None => ""
+            }
+          }, fn() { ug_failed }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/usage_node.pion@stillfail")
         body.show(fn() { v() is Some(_) && !details_pending() }, fn(q) {
           q.pick(fn() { match v() { Some(uv) => uv.empty; Option::None => false } }, fn(p, empty) {

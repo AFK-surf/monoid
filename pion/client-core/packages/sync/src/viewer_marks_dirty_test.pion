@@ -1,5 +1,6 @@
 // Count just the post-commit work, independently of the transaction writing shared marks.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -182,11 +183,17 @@ test "viewer marks: changing only selves rebuilds the cached chat author's mine 
   let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(CH_WS))] }
   let last_mine = fn() -> Bool {
     match core.answer_chats_topic(1L, topic, core.own_topic_host(), changed_keys=Some([]), header_only=true) {
-      Some(protocol::CoreEvent::Value(_, value, _)) => {
-        for day in present::cj_arr(value, "days") {
-          for row in present::cj_arr(day, "items") {
-            if ch_s(row, "id") == "k7" && ch_at(row, ["last", "by", "mine"]) is base_codec::Json::Bool(mine) {
-              return mine
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => {
+        for day in v.days.items {
+          for row in day.items.items {
+            if row.id == "k7" {
+              match row.last {
+                Some(last) => match last.by {
+                  Some(by) => return by.mine
+                  None => ()
+                }
+                None => ()
+              }
             }
           }
         }

@@ -78,6 +78,7 @@
       "pion/station-host/tests/e2e/hub-streams.test.ts",
       "pion/station-host/tests/e2e/fault-replica-retire.test.ts",
       "pion/station-host/tests/e2e/comma-relay.test.ts",
+      "pion/station-host/tests/e2e/copies-deleted-chats.test.ts",
       "pion/station-host/tests/e2e/copies-named-data.test.ts",
       "pion/station-host/tests/e2e/multi-account-live.test.ts",
       "pion/station-host/tests/e2e/steady-mesh-budget.test.ts",
@@ -85,7 +86,7 @@
       "pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts",
       "pion/station-host/tests/e2e/drive-transfers-stations.test.ts"
     ],
-    "pass": 57,
+    "pass": 58,
     "skipped": 0
   },
   "token:rows-compare": {
@@ -134,10 +135,9 @@
   },
   "token:fb241-e2e": {
     "files": [
-      "pion/client-core/test/fb241-core-node-e2e.test.mjs",
       "pion/client-core/test/fb241-core-pion-e2e.test.mjs"
     ],
-    "pass": 15,
+    "pass": 9,
     "skipped": 0
   },
   "engines:front": {
@@ -234,9 +234,10 @@
   },
   "engines:all-runtimes": {
     "files": [
+      "pion/station-host/tests/e2e/hermes-conversation-gone.test.ts",
       "pion/station-host/tests/e2e/all-runtimes-handover.test.ts"
     ],
-    "pass": 1,
+    "pass": 2,
     "skipped": 0
   },
   "engines:turns": {

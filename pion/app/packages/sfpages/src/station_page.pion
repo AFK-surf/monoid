@@ -210,11 +210,56 @@ fn role_of(core : settings::Core, here : settings::Here) -> String {
 ///|
 /// A station made up, for what its page shows while the stations are read (station_view_node in its bones): its head, the
 /// machine's figures, a few profiles.
-fn station_sample() -> codec::Json {
-  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
-  let meter = fn(left : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("big", w(2)), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String("ok")), ("title", w(4)), ("total", w(5))])) }
-  let profile = fn(i : Int, n : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("name", w(n)), ("modelsText", w(12))])) }
-  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", w(5)), ("online", codec::Json::True), ("version", w(4)), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", w(10)), ("meters", codec::Json::Array([meter(70), meter(40), meter(60)]))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("profiles", codec::Json::Array([profile(0, 7), profile(1, 9), profile(2, 6)]))]))), ("profileGroups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("claude")), ("title", w(6)), ("profiles", codec::Json::Array([codec::Json::String("sample0"), codec::Json::String("sample1"), codec::Json::String("sample2")])), ("attention", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
+fn station_sample() -> core_bus::TypedStationView {
+  let w = fn(n : Int) { sf::sample_words(n) }
+  let meter = fn(left : Int) -> core_bus::TypedMeter {
+    core_bus::TypedMeter::{ label: "", short: "", percent: (100 - left).to_int64(), left: left.to_int64(), level: "ok", value: "", remaining: "", big: w(2), unit: "%", title: w(4), title_short: Option::None, total: w(5), total_short: Option::None, note: Option::None }
+  }
+  let profile = fn(i : Int, n : Int) -> core_bus::TypedStationProfile {
+    core_bus::TypedStationProfile::{
+      labels: Option::None, id: "sample" + i.to_string(), name: w(n), email: Option::None, runtime: Option::None, service: Option::None,
+      runtimes: core_bus::Rows::of([]), access: Option::None, model: Option::None, named: core_bus::Rows::of([]),
+      disabled_models: core_bus::Rows::of([]), models_saving: Option::None, env: core_bus::Rows::of([]), used_by: core_bus::Rows::of([]),
+      login_command: "", machine: false, background_on_message: Option::None, claude_artifacts: Option::None,
+      max_concurrent_sessions: Option::None, context_default: Option::None, new_account_protection: Option::None,
+      priority: Option::None, direct_quota: Option::None, enabled: Option::None, fast: Option::None, check: Option::None,
+      login: Option::None, quota: Option::None, team_limit: Option::None, check_text: "", check_tone: "", trouble: Option::None,
+      makers: core_bus::Fields::of([]), names: core_bus::Fields::of([]), series: core_bus::Rows::of([]), models_text: w(12),
+      available: core_bus::Rows::of([]), added: core_bus::Rows::of([]), models_reading: false, uses: core_bus::Rows::of([]),
+      provider_name: Option::None, provider_mark: Option::None, can_add_model: false, decision_only: false,
+      decision_models: core_bus::Rows::of([]), decision_text: Option::None, share: Option::None, shareable: Option::None,
+      workspaces: core_bus::Rows::of([]), withheld: core_bus::Rows::of([]), serves: Option::None, group: "", kind_text: "",
+      plan_text: "", sign_in_provider: "", sign_in_kind: "", check_line: "", reauth_at: Option::None, reauth_text: Option::None, reauth_short: Option::None,
+    }
+  }
+  let ov = core_bus::TypedStationOverview::{
+    scheduling: Option::None, archiving: Option::None, auto_chats: Option::None, disabled_runtimes: Option::None,
+    connects: core_bus::Rows::of([]), profiles: core_bus::Rows::of([profile(0, 7), profile(1, 9), profile(2, 6)]),
+    processes: core_bus::Rows::of([]), counts: Option::None, machine_logins: core_bus::Rows::of([]),
+    sharing: false, share_allow_auto: false, share_selector: Option::None, claude_token_sign_in: Option::None,
+    qoder_profiles: Option::None, can_manage_acp: Option::None, profile_disabled_models: Option::None,
+    profile_withheld: Option::None, profile_mode: Option::None, console_managed: Option::None,
+    updates: core_bus::Rows::of([]), processes_text: "", agent_env: Option::None, mcp_servers: core_bus::Rows::of([]),
+    drive: Option::None, search: Option::None, network: Option::None, context: Option::None, diagnostics: Option::None,
+    permissions: Option::None, elevation: Option::None, screen_service: Option::None, copies: Option::None,
+    move_offer: Option::None, features: core_bus::Rows::of([]),
+  }
+  let host = core_bus::TypedHost::{
+    hostname: "", os: "", arch: "", cpus: 0L, cpu_model: "", load: 0.0, cpu_busy: Option::None, uptime_sec: 0.0,
+    memory: Option::None, disk: Option::None, station_rss_bytes: 0L, checked_at: 0L, summary: "", line: "",
+    facts: core_bus::Rows::of([]), meters: core_bus::Rows::of([meter(70), meter(40), meter(60)]),
+    gpus: core_bus::Rows::of([]), identity: w(10), uptime_text: "", made_of: "", usage: "", station_text: "",
+    egress: Option::None, egress_text: "",
+  }
+  core_bus::TypedStationView::{
+    station: "sample", id: "", name: w(5), emoji: Option::None, icon: Option::None, os_icon: Option::None,
+    summary: "", online: true, reconnecting: false, blocked: Option::None, state_text: "", state_busy: false,
+    problems: core_bus::Rows::of([]), unprotected: Option::None, protect: Option::None, safe_mode_block: Option::None,
+    version: Some(w(4)), link: Option::None, runtimes: core_bus::Rows::of([]), overview: Some(ov),
+    profile_groups: Some(core_bus::Rows::of([core_bus::TypedStationProfileGroup::{ group: "claude", title: w(6), profiles: core_bus::Rows::of(["sample0", "sample1", "sample2"]), attention: 0L }])),
+    profile_states: Option::None, beta_offered: false, host: Some(host), way: Option::None, joined: false,
+    home: Option::None, mine: false, legacy_origin: Option::None, profile_mode: Option::None, console_managed: Option::None,
+  }
 }
 
 ///|

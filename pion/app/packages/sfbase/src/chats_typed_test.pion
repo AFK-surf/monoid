@@ -11,15 +11,15 @@ import "signals"
 
 ///|
 /// A row saying every field a row may say.
-let ct_row_full : String = "{\"id\":\"c1\",\"session\":\"s1\",\"thread\":12,\"title\":\"Full\",\"unread\":true,\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"stationEmoji\":\"M\",\"stationIcon\":\"i\",\"state\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"stateLead\":\"need\",\"stateLeadText\":\"Needs\",\"stateRest\":\"rest\",\"stateAbout\":1700,\"unsent\":true,\"decision\":{\"text\":\"Pick\",\"seq\":4},\"askSeq\":8,\"last\":{\"preview\":\"hi\",\"seq\":30,\"by\":{\"mine\":true}},\"offline\":\"off\",\"updating\":true,\"reconnecting\":\"again\",\"connect\":\"c\",\"originText\":\"Slack\",\"originKind\":\"slack\",\"originThread\":3,\"peopleText\":\"Lin\",\"pending\":true,\"settled\":true,\"swipeArchive\":true,\"watch\":{\"ask\":\"w\"},\"swipeAsk\":\"sa\",\"time\":{\"lastActiveAt\":{\"ago\":\"2m\",\"full\":\"12:00\"}},\"agents\":[{\"key\":\"a1\",\"maker\":{\"id\":\"anthropic\"},\"runtime\":\"claude\",\"agentText\":\"Opus\"},{\"key\":\"a2\"}],\"people\":[{\"id\":\"p1\",\"email\":\"lin@example.com\",\"shown\":{\"name\":\"Lin\",\"display\":\"L\",\"picture\":\"pic\",\"mine\":true}},{\"id\":\"p2\"}],\"creator\":{\"id\":\"p1\"},\"pinned\":true,\"kept\":true,\"hidden\":false,\"muted\":true,\"clientKey\":\"ck\",\"opener\":{\"station\":\"ws/st2\",\"session\":\"s0\",\"title\":\"Parent\",\"text\":\"from\",\"archived\":true,\"note\":\"n\",\"led\":true},\"mayShare\":true,\"mayPublish\":true,\"mayMove\":true,\"deletable\":true,\"hasOpened\":true,\"moving\":{\"to\":\"ws/st3\",\"text\":\"Moving\",\"held\":true,\"detail\":\"d\",\"progress\":{\"done\":1,\"total\":4,\"unit\":\"files\",\"text\":\"1/4\"}},\"moveFailed\":{\"to\":\"ws/st4\",\"toName\":\"Box\",\"error\":\"no\",\"at\":99},\"slackUrl\":\"su\",\"slackApp\":\"sa\",\"feishuUrl\":\"fu\",\"commaUrl\":\"cu\",\"commaApp\":\"ca\",\"stage\":\"st\",\"subchats\":\"3\",\"archiveRead\":true,\"pinFolder\":\"p\",\"projectLocked\":true,\"tags\":[\"t1\",5,\"t2\"],\"title\":\"Full again\"}"
+let ct_row_full : String = "{\"id\":\"c1\",\"session\":\"s1\",\"thread\":12,\"title\":\"Full again\",\"unread\":true,\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"stationEmoji\":\"M\",\"stationIcon\":\"i\",\"state\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"stateLead\":\"need\",\"stateLeadText\":\"Needs\",\"stateRest\":\"rest\",\"stateAbout\":1700,\"unsent\":true,\"decision\":{\"text\":\"Pick\",\"seq\":4,\"options\":[]},\"askSeq\":8,\"last\":{\"preview\":\"hi\",\"seq\":30,\"by\":{\"mine\":true}},\"offline\":\"off\",\"updating\":true,\"reconnecting\":\"again\",\"connect\":\"c\",\"originText\":\"Slack\",\"originKind\":\"slack\",\"originThread\":3,\"peopleText\":\"Lin\",\"pending\":true,\"settled\":true,\"swipeArchive\":true,\"watch\":{\"text\":\"\",\"ask\":\"w\"},\"swipeAsk\":\"sa\",\"time\":{\"lastActiveAt\":{\"ago\":\"2m\",\"full\":\"12:00\"}},\"agents\":[{\"maker\":{\"id\":\"anthropic\"},\"runtime\":\"claude\",\"agentText\":\"Opus\"}],\"people\":[{\"id\":\"p1\",\"email\":\"lin@example.com\",\"shown\":{\"name\":\"Lin\",\"picture\":\"pic\",\"mine\":true}},{\"id\":\"p2\",\"shown\":{\"name\":\"\",\"mine\":false}}],\"creator\":{\"id\":\"p1\"},\"pinned\":true,\"kept\":true,\"hidden\":false,\"muted\":true,\"clientKey\":\"ck\",\"opener\":{\"station\":\"ws/st2\",\"session\":\"s0\",\"title\":\"Parent\",\"text\":\"from\",\"archived\":true,\"note\":\"n\",\"led\":true},\"mayShare\":true,\"mayPublish\":true,\"mayMove\":true,\"deletable\":true,\"hasOpened\":true,\"moving\":{\"to\":\"ws/st3\",\"text\":\"Moving\",\"held\":true,\"detail\":\"d\",\"progress\":{\"done\":1,\"total\":4,\"unit\":\"files\",\"text\":\"1/4\"}},\"moveFailed\":{\"to\":\"ws/st4\",\"toName\":\"Box\",\"error\":\"no\",\"at\":99},\"slackUrl\":\"su\",\"slackApp\":\"sa\",\"feishuUrl\":\"fu\",\"commaUrl\":\"cu\",\"commaApp\":\"ca\",\"stage\":\"st\",\"subchats\":\"3\",\"archiveRead\":true,\"pinFolder\":\"p\",\"projectLocked\":true,\"tags\":[\"t1\",\"t2\"]}"
 
 ///|
 /// Rows saying little, or saying it otherwise (a card's seq dismissed, written by someone else, no progress to measure).
 let ct_rows_lean : Array[String] = [
-  "{\"id\":\"c2\",\"station\":\"ws/st2\"}",
-  "{\"id\":\"c3\",\"station\":\"ws/st1\",\"decision\":{\"seq\":6,\"dismissed\":true},\"last\":{\"seq\":2,\"by\":{\"mine\":false}},\"moving\":{\"to\":\"x\",\"progress\":{\"done\":5,\"total\":4,\"unit\":\"files\"}},\"swipeArchive\":true,\"pinned\":false,\"stateLead\":\"need\"}",
-  "{\"id\":\"c4\",\"station\":\"ws/st3\",\"decision\":{\"seq\":7},\"opener\":\"no\",\"moveFailed\":true,\"stateLead\":\"run\",\"stateText\":\"s\",\"swipeArchive\":true,\"swipeAsk\":\"q\"}",
-  "{\"id\":\"c5\",\"station\":\"ws/st5\",\"thread\":null,\"pinFolder\":1}",
+  "{\"id\":\"c2\",\"session\":\"\",\"station\":\"ws/st2\",\"stationName\":\"\",\"title\":\"\",\"unread\":false,\"agents\":[]}",
+  "{\"id\":\"c3\",\"session\":\"\",\"station\":\"ws/st1\",\"stationName\":\"\",\"title\":\"\",\"unread\":false,\"agents\":[],\"decision\":{\"seq\":6,\"options\":[],\"dismissed\":true},\"last\":{\"seq\":2,\"by\":{\"mine\":false},\"preview\":\"\"},\"moving\":{\"to\":\"x\",\"text\":\"\",\"held\":false,\"progress\":{\"done\":5,\"total\":4,\"unit\":\"files\",\"text\":\"\"}},\"swipeArchive\":true,\"pinned\":false,\"stateLead\":\"need\"}",
+  "{\"id\":\"c4\",\"session\":\"\",\"station\":\"ws/st3\",\"stationName\":\"\",\"title\":\"\",\"unread\":false,\"agents\":[],\"decision\":{\"seq\":7,\"options\":[]},\"stateLead\":\"run\",\"stateText\":\"s\",\"swipeArchive\":true,\"swipeAsk\":\"q\"}",
+  "{\"id\":\"c5\",\"session\":\"\",\"station\":\"ws/st5\",\"stationName\":\"\",\"title\":\"\",\"unread\":false,\"agents\":[],\"thread\":null}",
 ]
 
 ///|
@@ -39,17 +39,129 @@ fn ct_rows() -> String {
 ///|
 fn ct_tail() -> String {
   ",\"stations\":" + ct_stations() +
-  ",\"leading\":\"people\",\"note\":{\"reading\":true,\"text\":\"Reading\",\"failing\":[{\"text\":\"st1 failed\"},{}],\"empty\":true},\"syncing\":\"Syncing\",\"interrupted\":[{\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"count\":2,\"chats\":[{\"key\":\"k1\",\"thread\":4,\"title\":\"T\",\"at\":5,\"last\":\"l\",\"led\":true},{\"title\":\"no key\"}]},{\"station\":\"\",\"count\":1},{\"station\":\"ws/st2\",\"count\":0}],\"folders\":true,\"more\":7,\"glyph\":{\"online\":1},\"trouble\":{\"text\":\"t\"}}"
+  ",\"leading\":\"people\",\"note\":{\"reading\":true,\"text\":\"Reading\",\"failing\":[{\"station\":\"ws/st1\",\"text\":\"st1 failed\"}],\"empty\":true},\"syncing\":\"Syncing\",\"interrupted\":[{\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"count\":2,\"chats\":[{\"key\":\"k1\",\"thread\":4,\"title\":\"T\",\"at\":5,\"last\":\"l\",\"led\":true}]}],\"folders\":true,\"more\":7,\"glyph\":{\"online\":1,\"dim\":0,\"failing\":0,\"working\":0,\"summary\":\"\",\"label\":\"\"},\"trouble\":{\"text\":\"t\",\"state\":\"\"}}"
 }
 
 ///|
 fn ct_payloads() -> Array[String] {
   [
-    "{\"days\":[{\"label\":\"Today\",\"items\":" + ct_rows() + "},{\"label\":\"Yesterday\",\"items\":[]},{\"items\":[" + ct_rows_lean[0] + "]}]" + ct_tail(),
-    "{\"groups\":[{\"key\":\"g1\",\"label\":\"Project\",\"kind\":\"folder\",\"folder\":\"p\",\"chatCount\":9,\"runningCount\":1,\"alertCount\":2,\"askingCount\":3,\"unreadCount\":4,\"dayBreaks\":[{\"at\":1,\"label\":\"Today\"},{\"at\":2,\"label\":\"\"}],\"items\":" + ct_rows() + "},{\"label\":\"No key\",\"items\":[" + ct_rows_lean[1] + "]}],\"days\":[{\"label\":\"ignored\",\"items\":[]}]" + ct_tail(),
-    "{\"days\":[],\"leading\":\"\",\"note\":\"none\"}",
-    "{}",
+    "{\"days\":[{\"daysAgo\":0,\"label\":\"Today\",\"items\":" + ct_rows() + "},{\"daysAgo\":1,\"label\":\"Yesterday\",\"items\":[]},{\"daysAgo\":2,\"label\":\"\",\"items\":[" + ct_rows_lean[0] + "]}]" + ct_tail(),
+    "{\"groups\":[{\"key\":\"g1\",\"label\":\"Project\",\"kind\":\"folder\",\"project\":\"p\",\"chatCount\":9,\"runningCount\":1,\"alertCount\":2,\"askingCount\":3,\"unreadCount\":4,\"latestActiveAt\":0,\"dayBreaks\":[{\"at\":1,\"label\":\"Today\"},{\"at\":2,\"label\":\"\"}],\"items\":" + ct_rows() + "},{\"key\":\"\",\"label\":\"No key\",\"kind\":\"\",\"chatCount\":0,\"runningCount\":0,\"askingCount\":0,\"unreadCount\":0,\"latestActiveAt\":0,\"items\":[" + ct_rows_lean[1] + "]}],\"days\":[{\"daysAgo\":0,\"label\":\"ignored\",\"items\":[]}]" + ct_tail(),
+    "{\"stations\":[],\"days\":[],\"leading\":\"\"}",
+    "{\"stations\":[],\"days\":[]}",
   ]
+}
+
+fn ct_rows_count(snap : core_bus::TypedChatsView) -> Int {
+  let mut n = 0
+  match snap.groups {
+    Some(gs) => { for g in gs.items { n += g.items.length() } }
+    None => { for d in snap.days.items { n += d.items.length() } }
+  }
+  n
+}
+
+fn ct_fill_row(j : base_codec::Json) -> base_codec::Json {
+  let has = fn(k : String) { base_codec::json_get(j, k).is_some() }
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      if !has("session") { out.push(("session", base_codec::json_str(""))) }
+      if !has("stationName") { out.push(("stationName", base_codec::json_str(""))) }
+      if !has("title") { out.push(("title", base_codec::json_str(""))) }
+      if !has("unread") { out.push(("unread", base_codec::json_bool(false))) }
+      if !has("agents") { out.push(("agents", base_codec::json_arr([]))) }
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn ct_set(j : base_codec::Json, key : String, v : base_codec::Json) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      base_codec::json_obj_set(out, key, v)
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn ct_typed_from_base(j : base_codec::Json, memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)]) -> core_bus::TypedChatsView {
+  let read_item = fn(raw : base_codec::Json) -> core_bus::TypedChatItem {
+    let key = match base_codec::json_get(raw, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" } + "\u{1}" +
+    match base_codec::json_get(raw, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    match memo.get(key) {
+      Some((was, item)) if physical_equal(was, raw) => item
+      _ => {
+        guard core_bus::chat_item_from_json(base_codec::json_stringify(ct_fill_row(raw))) is Some(item) else { panic("bad row: " + base_codec::json_stringify(raw)) }
+        memo.set(key, (raw, item))
+        item
+      }
+    }
+  }
+  let mut norm = j
+  match base_codec::json_get(norm, "stations") {
+    None => norm = ct_set(norm, "stations", base_codec::json_arr([]))
+    Some(_) => ()
+  }
+  let d_items : Array[Array[core_bus::TypedChatItem]] = []
+  match base_codec::json_get(norm, "days") {
+    Some(base_codec::Json::Arr(ds)) => {
+      let next_ds : Array[base_codec::Json] = []
+      for d in ds {
+        let xs : Array[core_bus::TypedChatItem] = []
+        match base_codec::json_get(d, "items") {
+          Some(base_codec::Json::Arr(rs)) => { for r in rs { xs.push(read_item(r)) } }
+          _ => ()
+        }
+        d_items.push(xs)
+        let mut nd = ct_set(d, "items", base_codec::json_arr([]))
+        if base_codec::json_get(nd, "daysAgo").is_none() { nd = ct_set(nd, "daysAgo", base_codec::json_int(0)) }
+        if base_codec::json_get(nd, "label").is_none() { nd = ct_set(nd, "label", base_codec::json_str("")) }
+        next_ds.push(nd)
+      }
+      norm = ct_set(norm, "days", base_codec::json_arr(next_ds))
+    }
+    None => norm = ct_set(norm, "days", base_codec::json_arr([]))
+    _ => ()
+  }
+  let g_items : Array[Array[core_bus::TypedChatItem]] = []
+  match base_codec::json_get(norm, "groups") {
+    Some(base_codec::Json::Arr(gs)) => {
+      let next_gs : Array[base_codec::Json] = []
+      for g in gs {
+        let xs : Array[core_bus::TypedChatItem] = []
+        match base_codec::json_get(g, "items") {
+          Some(base_codec::Json::Arr(rs)) => { for r in rs { xs.push(read_item(r)) } }
+          _ => ()
+        }
+        g_items.push(xs)
+        next_gs.push(ct_set(g, "items", base_codec::json_arr([])))
+      }
+      norm = ct_set(norm, "groups", base_codec::json_arr(next_gs))
+    }
+    _ => ()
+  }
+  guard core_bus::view_read("chats", base_codec::json_stringify(norm)) is Some(core_bus::TypedView::Chats(v)) else {
+    panic("bad chats json: " + base_codec::json_stringify(norm))
+  }
+  let days : Array[core_bus::TypedChatDay] = []
+  for i, d in v.days.items {
+    days.push(core_bus::TypedChatDay::{ ..d, items: core_bus::Rows::of(if i < d_items.length() { d_items[i] } else { [] }) })
+  }
+  let groups = match v.groups {
+    Some(gs) => {
+      let out : Array[core_bus::TypedChatProjectGroup] = []
+      for i, g in gs.items {
+        out.push(core_bus::TypedChatProjectGroup::{ ..g, items: core_bus::Rows::of(if i < g_items.length() { g_items[i] } else { [] }) })
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    None => None
+  }
+  core_bus::TypedChatsView::{ ..v, days: core_bus::Rows::of(days), groups }
 }
 
 ///|
@@ -102,12 +214,12 @@ fn ct_codec(text : String) -> codec::Json {
 test "a chats list handed typed is the list its JSON makes, field for field" {
   for i, text in ct_payloads() {
     let made = chats_view_made(ct_codec(text))
-    let snap = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+    let snap = ct_typed_from_base(ct_base(text), Map::new())
     let (typed, read) = chats_view_from_typed(snap, [])
     ct_check_same(made, typed, "payload " + i.to_string())
-    if read.length() != snap.rows { panic("rows read") }
+    if read.length() != ct_rows_count(snap) { panic("rows read") }
     // (made again from what was made: every row the same one, the list the same)
-    let snap2 = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+    let snap2 = ct_typed_from_base(ct_base(text), Map::new())
     let (again, read2) = chats_view_from_typed(snap2, read)
     ct_check_same(made, again, "payload " + i.to_string() + " again")
     if read2.length() != read.length() { panic("rows read again") }
@@ -122,14 +234,14 @@ test "rows handed typed made again only where they changed" {
   let list = fn(xs : Array[base_codec::Json]) {
     base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Today")), ("items", base_codec::json_arr(xs))])]))])
   }
-  let (v1, r1) = chats_view_from_typed(core_bus::typed_chats_from_base(list(items), memo), [])
+  let (v1, r1) = chats_view_from_typed(ct_typed_from_base(list(items), memo), [])
   // (the last row changed and come to the top)
   let changed = ct_base("{\"id\":\"c5\",\"station\":\"ws/st5\",\"title\":\"new\"}")
   let next : Array[base_codec::Json] = [changed]
   for k in 0..<(items.length() - 1) {
     next.push(items[k])
   }
-  let (v2, r2) = chats_view_from_typed(core_bus::typed_chats_from_base(list(next), memo), r1)
+  let (v2, r2) = chats_view_from_typed(ct_typed_from_base(list(next), memo), r1)
   if v2.days[0].items[0].title != "new" { panic("changed row") }
   for k in 1..<r2.length() {
     if !physical_equal(r2[k].1, r1[k - 1].1) { panic("an unchanged row made again: " + k.to_string()) }
@@ -141,7 +253,7 @@ test "rows handed typed made again only where they changed" {
 ///|
 test "the list read, live and its more read of a value handed typed, which holds no row" {
   let text = ct_payloads()[0]
-  let snap = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+  let snap = ct_typed_from_base(ct_base(text), Map::new())
   // (the value as the app's core hands it beside a typed view: the list without its days and groups)
   let head = match ct_codec(text) {
     codec::Json::Object(m) => {
@@ -161,7 +273,7 @@ test "the list read, live and its more read of a value handed typed, which holds
   }
   if !chats_live_query(src, "ws1", q) { panic("not live") }
   if chats_more_query(src, "ws1", q) != 7 { panic("more") }
-  if chats_scale_seen.v != (5, snap.rows + 7) { panic("scale") }
+  if chats_scale_seen.v != (5, ct_rows_count(snap) + 7) { panic("scale") }
   chat_windows_reset()
   last_said_set([])
   chats_typed_lookup.v = was
@@ -170,7 +282,7 @@ test "the list read, live and its more read of a value handed typed, which holds
 ///|
 /// (test-only) a typed list of `text` and the value it comes as (no rows of its own).
 fn ct_typed(text : String) -> (codec::Json, core_bus::TypedChatsView) {
-  let snap = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+  let snap = ct_typed_from_base(ct_base(text), Map::new())
   let head = match ct_codec(text) {
     codec::Json::Object(m) => {
       let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -241,7 +353,7 @@ test "typed chats keep identity across a rotation past the forward window" {
     rows.push(base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str(i.to_string()))]))
   }
   let read = fn(xs : Array[base_codec::Json]) {
-    core_bus::typed_chats_from_base(base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("items", base_codec::json_arr(xs))])]))]), memo)
+    ct_typed_from_base(base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("items", base_codec::json_arr(xs))])]))]), memo)
   }
   let (_, old) = chats_view_from_typed(read(rows), [])
   let next : Array[base_codec::Json] = []
@@ -260,7 +372,7 @@ test "typed chats distinguish duplicate keys and rebuild changed objects beyond 
     base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str(id)), ("title", base_codec::json_str(title))])
   }
   let read = fn(xs : Array[base_codec::Json]) {
-    core_bus::typed_chats_from_base(base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("items", base_codec::json_arr(xs))])]))]), memo)
+    ct_typed_from_base(base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("items", base_codec::json_arr(xs))])]))]), memo)
   }
   let rows : Array[base_codec::Json] = []
   for i in 0..<8 { rows.push(row(i.to_string(), "padding")) }
@@ -295,13 +407,13 @@ test "typed chats skip fallback map on in-place edit, full replace, and paginati
     for i in 0..<50 {
       rows.push(make_row(i, "t" + i.to_string()))
     }
-    let (_, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(rows, []), memo_a), [])
+    let (_, r1) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(rows, []), memo_a), [])
     let edited : Array[base_codec::Json] = []
     for i in 0..<50 {
       edited.push(if i == idx { make_row(i, "edited-" + idx.to_string()) } else { rows[i] })
     }
     typed_fallback_map_builds.v = 0
-    let (v2, r2) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(edited, []), memo_a), r1)
+    let (v2, r2) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(edited, []), memo_a), r1)
     if typed_fallback_map_builds.v != 0 {
       panic("A fallback map built at idx=" + idx.to_string() + ": " + typed_fallback_map_builds.v.to_string())
     }
@@ -320,13 +432,13 @@ test "typed chats skip fallback map on in-place edit, full replace, and paginati
   for i in 0..<50 {
     rows.push(make_row(i, "t" + i.to_string()))
   }
-  let (_, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(rows, []), memo), [])
+  let (_, r1) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(rows, []), memo), [])
   let replaced : Array[base_codec::Json] = []
   for i in 0..<50 {
     replaced.push(make_row(i, "new-" + i.to_string()))
   }
   typed_fallback_map_builds.v = 0
-  let (vr, rr) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(replaced, []), memo), r1)
+  let (vr, rr) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(replaced, []), memo), r1)
   if typed_fallback_map_builds.v != 0 {
     panic("D_replace fallback map built: " + typed_fallback_map_builds.v.to_string())
   }
@@ -341,7 +453,7 @@ test "typed chats skip fallback map on in-place edit, full replace, and paginati
   for i in 0..<20 {
     p20.push(make_row(i, "p" + i.to_string()))
   }
-  let (_, rp1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(p20, []), memo_p), [])
+  let (_, rp1) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(p20, []), memo_p), [])
   let p40 : Array[base_codec::Json] = []
   for i in 0..<20 {
     p40.push(p20[i])
@@ -350,7 +462,7 @@ test "typed chats skip fallback map on in-place edit, full replace, and paginati
     p40.push(make_row(i, "p" + i.to_string()))
   }
   typed_fallback_map_builds.v = 0
-  let (_, rp2) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(p40, []), memo_p), rp1)
+  let (_, rp2) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(p40, []), memo_p), rp1)
   if typed_fallback_map_builds.v != 0 {
     panic("D_page fallback map built: " + typed_fallback_map_builds.v.to_string())
   }
@@ -365,9 +477,9 @@ test "typed chats still hit physical_equal across adjacent duplicate keys in for
   let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
   let dup0 = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("dup")), ("title", base_codec::json_str("first"))])
   let dup1 = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("dup")), ("title", base_codec::json_str("second"))])
-  let (_, old) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([dup0, dup1], []), memo), [])
+  let (_, old) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json([dup0, dup1], []), memo), [])
   typed_fallback_map_builds.v = 0
-  let (_, next) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([dup1], []), memo), old)
+  let (_, next) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json([dup1], []), memo), old)
   if typed_fallback_map_builds.v != 0 { panic("adjacent dup built fallback map") }
   if !physical_equal(next[0].shown, old[1].shown) { panic("broke on same_key before hitting physical_equal") }
 }
@@ -389,8 +501,8 @@ test "typed chats preserve physical_equal for offline, reconnecting, and updatin
       ct_base("{\"station\":\"ws/upd\",\"offline\":\"Updating\",\"updating\":true}"),
     ]
   }
-  let snap1 = core_bus::typed_chats_from_base(ct_list_json(rows, make_stations()), memo)
-  let snap2 = core_bus::typed_chats_from_base(ct_list_json(rows, make_stations()), memo)
+  let snap1 = ct_typed_from_base(ct_list_json(rows, make_stations()), memo)
+  let snap2 = ct_typed_from_base(ct_list_json(rows, make_stations()), memo)
   let (v1, r1) = chats_view_from_typed_memo(snap1, [])
   let (v2, r2) = chats_view_from_typed_memo(snap2, r1)
   for i in 0..<rows.length() {
@@ -457,7 +569,7 @@ test "typed chats station transitions match JSON reference and reuse base" {
       base_codec::Json::Arr(xs) => xs
       _ => panic("stations")
     }
-    let snap = core_bus::typed_chats_from_base(ct_list_json(row_items, st_items), memo)
+    let snap = ct_typed_from_base(ct_list_json(row_items, st_items), memo)
     let (got, next) = chats_view_from_typed_memo(snap, prev)
     ct_check_same(made, got, "transition step " + i.to_string())
     match base0 {
@@ -493,9 +605,9 @@ test "typed chats duplicate station entries follow last write wins for linear an
   let l_row_items = match ct_base(linear_rows) { base_codec::Json::Arr(xs) => xs, _ => panic("linear_rows") }
   let make_l_st = fn() { match ct_base(linear_stations) { base_codec::Json::Arr(xs) => xs, _ => panic("linear_stations") } }
   let memo_l : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
-  let (v_l1, r_l1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(l_row_items, make_l_st()), memo_l), [])
+  let (v_l1, r_l1) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(l_row_items, make_l_st()), memo_l), [])
   ct_check_same(chats_view_made(ct_codec(linear_text)), v_l1, "dup stations linear")
-  let (v_l2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(l_row_items, make_l_st()), memo_l), r_l1)
+  let (v_l2, _) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(l_row_items, make_l_st()), memo_l), r_l1)
   if !physical_equal(v_l2.days[0].items[0], v_l1.days[0].items[0]) || !physical_equal(v_l2.days[0].items[1], v_l1.days[0].items[1]) {
     panic("dup stations linear lost physical_equal")
   }
@@ -506,9 +618,9 @@ test "typed chats duplicate station entries follow last write wins for linear an
   let m_row_items = match ct_base(map_rows) { base_codec::Json::Arr(xs) => xs, _ => panic("map_rows") }
   let make_m_st = fn() { match ct_base(map_stations) { base_codec::Json::Arr(xs) => xs, _ => panic("map_stations") } }
   let memo_m : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
-  let (v_m1, r_m1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(m_row_items, make_m_st()), memo_m), [])
+  let (v_m1, r_m1) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(m_row_items, make_m_st()), memo_m), [])
   ct_check_same(chats_view_made(ct_codec(map_text)), v_m1, "dup stations map")
-  let (v_m2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json(m_row_items, make_m_st()), memo_m), r_m1)
+  let (v_m2, _) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json(m_row_items, make_m_st()), memo_m), r_m1)
   for i in 0..<3 {
     if !physical_equal(v_m2.days[0].items[i], v_m1.days[0].items[i]) {
       panic("dup stations map lost physical_equal at " + i.to_string())
@@ -539,8 +651,8 @@ test "typed chats preserve unchanged identity across multi-day edits and cross-g
   let row_c = row("c", "C")
   let row_d = row("d", "D")
   let row_e = row("e", "E")
-  let (v1, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(make_days([row_a, row_b1, row_c], [row_d, row_e]), memo), [])
-  let (v2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(make_days([row_a, row_b2, row_c, row_e], [row_d]), memo), r1)
+  let (v1, r1) = chats_view_from_typed_memo(ct_typed_from_base(make_days([row_a, row_b1, row_c], [row_d, row_e]), memo), [])
+  let (v2, _) = chats_view_from_typed_memo(ct_typed_from_base(make_days([row_a, row_b2, row_c, row_e], [row_d]), memo), r1)
   let ref2 = "{\"days\":[{\"key\":\"d0\",\"label\":\"Today\",\"items\":[{\"station\":\"s\",\"id\":\"a\",\"title\":\"A\"},{\"station\":\"s\",\"id\":\"b\",\"title\":\"B2\"},{\"station\":\"s\",\"id\":\"c\",\"title\":\"C\"},{\"station\":\"s\",\"id\":\"e\",\"title\":\"E\"}]},{\"key\":\"d1\",\"label\":\"Yesterday\",\"items\":[{\"station\":\"s\",\"id\":\"d\",\"title\":\"D\"}]}]}"
   ct_check_same(chats_view_made(ct_codec(ref2)), v2, "multi-day edit and move")
   if !physical_equal(v2.days[0].items[0], v1.days[0].items[0]) { panic("a rebuilt") }
@@ -555,11 +667,44 @@ test "typed chats keep accurate content when the same TypedChatItem pointer repe
   let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
   let row_a = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("a")), ("title", base_codec::json_str("A"))])
   let row_b = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("b")), ("title", base_codec::json_str("B"))])
-  let (v1, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([row_b, row_a], []), memo), [])
-  let (v2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([row_a, row_a, row_b], []), memo), r1)
+  let (v1, r1) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json([row_b, row_a], []), memo), [])
+  let (v2, _) = chats_view_from_typed_memo(ct_typed_from_base(ct_list_json([row_a, row_a, row_b], []), memo), r1)
   let ref2 = "{\"days\":[{\"label\":\"Today\",\"items\":[{\"station\":\"s\",\"id\":\"a\",\"title\":\"A\"},{\"station\":\"s\",\"id\":\"a\",\"title\":\"A\"},{\"station\":\"s\",\"id\":\"b\",\"title\":\"B\"}]}]}"
   ct_check_same(chats_view_made(ct_codec(ref2)), v2, "repeated pointer")
   if !physical_equal(v2.days[0].items[0], v1.days[0].items[1]) { panic("first A not reused") }
   if v2.days[0].items[1].id != "a" || v2.days[0].items[1].title != "A" { panic("second A stale") }
   if v2.days[0].items[2].id != "b" || v2.days[0].items[2].title != "B" { panic("B stale") }
+}
+
+///|
+test "typed chats helpers read real view_mark string heads and preserve Unknown on orphaned marks" {
+  let text = "{\"stations\":[{\"station\":\"ws/st1\",\"folders\":true},{\"station\":\"ws/st2\"}],\"days\":[{\"daysAgo\":0,\"label\":\"Today\",\"items\":[]}],\"folders\":true,\"members\":4,\"more\":12,\"projects\":true,\"projectsWritable\":true,\"glyph\":{\"online\":1,\"dim\":0,\"failing\":0,\"working\":0,\"summary\":\"1 台在线\",\"label\":\"ok\"},\"trouble\":{\"text\":\"Offline\",\"state\":\"bad\"}}"
+  let snap = match core_bus::view_read("chats", text) {
+    Some(core_bus::TypedView::Chats(v)) => v
+    _ => panic("bad chats fixture")
+  }
+  let head = codec::Json::String("view 1")
+  let orphan = codec::Json::String("view 9")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Chats(snap)) } else { Option::None }
+  }
+  if chats_trouble_of(Some(head)) != Some(("Offline", "bad")) { panic("trouble") }
+  if chats_glyph_summary(Some(head)) != "1 台在线" { panic("glyph") }
+  if !chats_folders_of(Some(head)) { panic("folders") }
+  if !chats_station_folders_of(Some(head), "ws/st1") || chats_station_folders_of(Some(head), "ws/st2") { panic("station folders") }
+  if chats_members_of(Some(head)) != 4.0 { panic("members") }
+  if chats_more_of(Some(head)) != 12 { panic("more") }
+  if chats_projects_cap_of(Some(head)) != Some(true) { panic("projects cap") }
+  if !chats_projects_writable_of(Some(head)) { panic("projects writable") }
+  // Orphaned string head must never fake false or hit JSON fields.
+  if chats_projects_cap_of(Some(orphan)) != Option::None { panic("orphan projects cap must stay None") }
+  if chats_trouble_of(Some(orphan)) != Option::None { panic("orphan trouble") }
+  if chats_glyph_summary(Some(orphan)) != "" { panic("orphan glyph") }
+  if chats_folders_of(Some(orphan)) { panic("orphan folders") }
+  if chats_station_folders_of(Some(orphan), "ws/st1") { panic("orphan station folders") }
+  if chats_members_of(Some(orphan)) != 0.0 { panic("orphan members") }
+  if chats_more_of(Some(orphan)) != 0 { panic("orphan more") }
+  if chats_projects_writable_of(Some(orphan)) { panic("orphan writable") }
+  chats_typed_lookup.v = was
 }

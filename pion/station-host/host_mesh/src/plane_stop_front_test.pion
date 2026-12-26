@@ -222,3 +222,39 @@ test "plane-stop-front: virtual clock passing STOP_MS without close receipt retu
   debug_assert(idx2 == 2, "expected 2 virtual clock reads")
   debug_assert(elapsed2 < 200L, "immediate expiry must not sleep: " + elapsed2.to_string() + " ms")
 }
+
+test "plane-stop-front: direct path (front=None) with DIRECT_STOP_MS returns false boundedly at 200ms without sleeping" {
+  let p = wr_plane(wr_cloud(""), front=None)
+  let inbox = PlaneInbox::new()
+  let closing = -710L
+
+  debug_assert(DIRECT_STOP_MS == 200L, "DIRECT_STOP_MS must be 200L")
+  debug_assert(plane_stop_wait_ms(true) == STOP_MS, "front path must select STOP_MS")
+  debug_assert(plane_stop_wait_ms(false) == DIRECT_STOP_MS, "direct path must select DIRECT_STOP_MS")
+  debug_assert(inbox.input.send(PlaneMessage::ProbeWake), "enqueue ProbeWake before direct deadline")
+  let times = [30000L, 30000L + DIRECT_STOP_MS - 1L, 30000L + DIRECT_STOP_MS]
+  let mut idx = 0
+  let t0 = clock_monotonic_us() / 1000L
+  let closed = p.wait_for_close(inbox, closing, fn() -> Int64 {
+    let v = if idx < times.length() { times[idx] } else { times[times.length() - 1] }
+    idx += 1
+    v
+  }, stop_ms=DIRECT_STOP_MS)
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  debug_assert(!closed, "direct path must return false once virtual clock reaches DIRECT_STOP_MS")
+  debug_assert(idx == 3, "must not return before DIRECT_STOP_MS (expected 3 reads), got " + idx.to_string())
+  debug_assert(elapsed < 200L, "direct virtual-clock test must not sleep: " + elapsed.to_string() + " ms")
+
+  let times2 = [40000L, 40000L + DIRECT_STOP_MS + 1L]
+  let mut idx2 = 0
+  let t1 = clock_monotonic_us() / 1000L
+  let closed2 = p.wait_for_close(inbox, closing, fn() -> Int64 {
+    let v = if idx2 < times2.length() { times2[idx2] } else { times2[times2.length() - 1] }
+    idx2 += 1
+    v
+  }, stop_ms=DIRECT_STOP_MS)
+  let elapsed2 = clock_monotonic_us() / 1000L - t1
+  debug_assert(!closed2, "immediate direct expiry returns false")
+  debug_assert(idx2 == 2, "expected 2 virtual clock reads")
+  debug_assert(elapsed2 < 200L, "immediate direct expiry must not sleep: " + elapsed2.to_string() + " ms")
+}

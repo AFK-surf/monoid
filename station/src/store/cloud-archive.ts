@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS cloud_archives (
 CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);
 CREATE INDEX IF NOT EXISTS cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS cloud_evict_drain (
+  kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  keep_n INTEGER NOT NULL,
+  evicted_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, target_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cloud_archive_objects (
   target_id TEXT NOT NULL,
   key TEXT NOT NULL,

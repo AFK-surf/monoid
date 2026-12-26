@@ -36,6 +36,12 @@ export type Quota = {
  * started once more: the day's budget ran out hours early. A day counted that way may hold traffic twice and starts over. */
 const COUNTING = 5;
 
+/** Outcome of reading the relay process's metrics: counters from a running process, a stopped container, or a transient failure. */
+type ReadResult =
+  | { status: "ok"; counters: Counters }
+  | { status: "stopped" }
+  | { status: "error" };
+
 /** How often traffic is read from the relay process while connections are open; the daily budget may overshoot by what flows in this time. */
 const POLL_MS = 60_000;
 /** An admitted connection may take this long to reach the relay process (the Worker's dial timeout plus the handshake). */
@@ -86,31 +92,32 @@ export class RelayBudget extends DurableObject<Env> {
   }
 
   /** The read of the relay's counters under way, which those asked meanwhile take the answer of. */
-  private reading: Promise<Counters | null> | null = null;
+  private reading: Promise<ReadResult> | null = null;
 
-  /** Reads the relay process's counters and adds what grew since the last read to today's traffic; null while it is not
-   * running. One at a time: answered in any order, a read older than one counted looked like a process started again
-   * (its counters below those last seen), and all it had counted was added once more (2026-10-30: 14.8 GB and 78.5M
-   * frames counted by 12:20 in Beijing, some 650 MB carried; every connect refused after). */
-  private read(): Promise<Counters | null> {
+  /** Reads the relay process's counters and adds what grew since the last read to today's traffic; distinguishes a
+   * stopped container from a transient read error. One at a time: answered in any order, a read older than one counted
+   * looked like a process started again (its counters below those last seen), and all it had counted was added once more
+   * (2026-10-30: 14.8 GB and 78.5M frames counted by 12:20 in Beijing, some 650 MB carried; every connect refused after). */
+  private read(): Promise<ReadResult> {
     this.reading ??= this.readOnce().finally(() => {
       this.reading = null;
     });
     return this.reading;
   }
 
-  private async readOnce(): Promise<Counters | null> {
-    let counters: Counters | null = null;
+  private async readOnce(): Promise<ReadResult> {
+    let result: ReadResult;
     try {
       const text = await this.env.RELAY.getByName("primary").metrics();
-      counters = text === null ? null : relayCounters(text);
+      result = text === null ? { status: "stopped" } : { status: "ok", counters: relayCounters(text) };
     } catch {
-      /* not running, or starting: nothing to add */
+      result = { status: "error" };
     }
     const q = this.load();
     // A read that fails keeps `seen`: the process may well go on (busy, not answering in time), and what it counted
     // until then is in today's traffic already.
-    if (counters) {
+    if (result.status === "ok") {
+      const { counters } = result;
       // A restarted process counts from zero again. Nothing seen yet (the first read, a day counted anew): what the
       // process counted until now is not known to be today's, and is not counted. 2026-10-30, up for days, it had
       // counted 14.8 GB and 78.5M frames in all, every connect refused for the day once a count begun anew added them.
@@ -118,15 +125,19 @@ export class RelayBudget extends DurableObject<Env> {
       q.bytes += counters.bytes - seen.bytes;
       q.frames = (q.frames ?? 0) + counters.frames - seen.frames;
       q.seen = counters;
+    } else if (result.status === "stopped") {
+      // A stopped container has no live process; when it starts again, its counters start at zero.
+      q.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
     }
-    return counters;
+    return result;
   }
 
   /** Whether one more relay connection may be opened now: null if so, else what it was held to (the Worker logs it: a
    * Durable Object's own log is not in `wrangler tail`, and 2026-10-30 it refused every connect from 12:20 in Beijing,
    * the relay's own counters far from every limit, with nothing saying which it was held to). */
   async admit(): Promise<Refusal | null> {
-    const counters = await this.read();
+    const read = await this.read();
+    const counters = read.status === "ok" ? read.counters : null;
     const q = this.load();
     const now = clock.now();
     this.pending = this.pending.filter((p) => now - p.at < DIAL_MS);
@@ -144,15 +155,31 @@ export class RelayBudget extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    const counters = await this.read();
+    const read = await this.read();
     const q = this.load();
     this.ctx.storage.kv.put("quota", q);
     if (this.exhausted(q)) {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
+      this.pending = [];
       await this.env.RELAY.getByName("primary").destroy();
+      const after = this.load();
+      after.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
+      this.ctx.storage.kv.put("quota", after);
       return;
     }
-    if (counters && counters.accepts > counters.disconnects) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+    if (read.status === "ok") {
+      const now = clock.now();
+      this.pending = this.pending.filter((p) => now - p.at < DIAL_MS);
+      const dialing = this.pending.length ? Math.min(this.pending.length, Math.max(0, this.pending.length - (read.counters.accepts - this.pending[0].accepts))) : 0;
+      if (dialing === 0) this.pending = [];
+      if (read.counters.accepts > read.counters.disconnects || dialing > 0) {
+        await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while connections are open
+      }
+    } else if (read.status === "error") {
+      if ((q.seen && q.seen.accepts > q.seen.disconnects) || this.pending.length > 0) {
+        await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: retry relay counter sample after transient scrape failure
+      }
+    }
   }
 
   /** For operators: where this object runs, and the round trip from here to the relay process. */

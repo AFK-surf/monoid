@@ -130,6 +130,7 @@ pub struct FeishuInbound {
   pub files_missed : Int
   pub create_time_ms : Int64
   pub from_bot : Bool
+  pub union_id : String
 }
 
 /// Extracts an optional Feishu `message_position` JSON value as a non-empty string (never fabricates missing/negative values).
@@ -341,6 +342,7 @@ pub fn feishu_parse_message_for_app(
   let sender_id = base_codec::json_get(sender, "sender_id")?
   let open_id = json_str_or(sender_id, "open_id")
   let sender_app_id = json_str_or(sender_id, "app_id")
+  let union_id = if from_bot { "" } else { station_common::trim_ascii(json_str_or(sender_id, "union_id")) }
   if from_bot {
     if (bot_open_id != "" && open_id == bot_open_id) ||
     (app_id != "" && (sender_app_id == app_id || open_id == app_id)) {
@@ -627,6 +629,7 @@ pub fn feishu_parse_message_for_app(
       files_missed: files_missed,
       create_time_ms: create_ms,
       from_bot: from_bot,
+      union_id: union_id,
     },
   )
 }

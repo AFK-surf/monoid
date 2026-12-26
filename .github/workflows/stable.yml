@@ -315,7 +315,7 @@ jobs:
         run: |
           set -eu
           build=$(git rev-list --count HEAD)
-          app_cache=${STILLFAIL_MAC_CACHE:-$HOME/stillfail-ci/mbui-mac-stable}
+          app_cache=${STILLFAIL_MAC_CACHE:-$HOME/stillfail-ci/app-mac-stable}
           rm -rf "$RUNNER_TEMP/unsigned"
           beta=pion/app/scripts/beta.sh
           STILLFAIL_CACHE="$app_cache" bash "$beta" tools mac

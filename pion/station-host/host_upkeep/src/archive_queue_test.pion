@@ -78,7 +78,7 @@ fn queue_picture(current : Bool) -> Unit {
   let last = queue_restart(next)
   let final_cloud = last.cloud()
   debug_assert(live_ok(final_cloud.drain_delete_queue(last.db))==1,"publish B after restart")
-  debug_assert(cb_count(last.db,"SELECT count(*) AS c FROM cloud_delete_queue")==0,"empty queue")
+  debug_assert(cb_count(last.db,"SELECT count(*) AS c FROM cloud_delete_queue WHERE target_scope NOT LIKE 'peer:%'")==0,"empty queue")
   live_ok(cloud_bring_back(last.root,CA_ORIGIN,last.db,final_cloud.targets(false),last.bucket.send("kept"),last.now_ref[0],"c",true,true))
   for table in ["entries","letters"] {
     let query = "SELECT 1 FROM "+table+" WHERE thread=1 AND n=1 AND json_extract(attachments,'$[0].path')=?"

@@ -10,8 +10,8 @@ import { test } from "node:test";
 import { createServer as httpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { createAppUrl, slackManifest } from "../../../../station/src/slack/apps.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
+import { createAppUrl, slackManifest } from "./slack-manifest.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, closers } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
@@ -68,7 +68,7 @@ test("blackbox HTTP: /slack/{create-app-url,people,config-tokens,apps,verify} & 
     assert.equal(urlRes.status, 200, urlRes.text);
     assert.equal(typeof urlRes.json?.url, "string", urlRes.text);
     assert.ok(urlRes.json.url.includes("slack.com"), urlRes.text);
-    // The manifest a new app is made of, as the Node station makes it: every group on, Socket Mode, cards over it, in
+    // The manifest a new app is made of (slack-manifest.ts): every group on, Socket Mode, cards over it, in
     // the Rust station's field order.
     assert.equal(urlRes.json.url, createAppUrl("DemoBot"));
     const named = await ask(homeOwner, "GET", `/slack/create-app-url?name=${encodeURIComponent("ember 机器人")}`);

@@ -807,13 +807,21 @@ test "review P2: Codex textOnly/turn/start, Vertex api_env, key_part UTF-16, Her
     Ok(p) => expect(p == "/home/u/custom-hermes", "tilde expanded: " + p)
     Err(e) => panic(e)
   }
-  match session_hermes_home(Some("bad/id"), "/cfg", "/priv", None, "/home/u", "/") {
+  let here = fn(p : String) -> Bool { p == "/orig/hermes" }
+  match session_hermes_home(Some("bad/id"), "/cfg", "/priv", None, "/home/u", "/", here) {
     Ok(_) => panic("invalid hermes session id must be rejected")
     Err(_) => ()
   }
-  match session_hermes_home(Some("sess_1"), "/cfg", "/priv", Some("{\"type\":\"session\",\"hermesHome\":\"/orig/hermes\"}"), "/home/u", "/") {
+  match session_hermes_home(Some("sess_1"), "/cfg", "/priv", Some("{\"type\":\"session\",\"hermesHome\":\"/orig/hermes\"}"), "/home/u", "/", here) {
     Ok(p) => expect(p == "/orig/hermes", "resumed session keeps original hermesHome: " + p)
     Err(e) => panic(e)
+  }
+  // (another machine's, and one of another system's paths: its account's own)
+  for gone in ["/elsewhere/hermes", "C:\\\\Users\\\\lin\\\\hermes"] {
+    match session_hermes_home(Some("sess_1"), "/cfg", "/priv", Some("{\"type\":\"session\",\"hermesHome\":\"" + gone + "\"}"), "/home/u", "/", here) {
+      Ok(p) => expect(p == "/cfg", gone + " is not this station's: " + p)
+      Err(e) => panic(e)
+    }
   }
 
   // Strict is_local_mcp_url adversarial cases
@@ -966,6 +974,7 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   let hm_resume = OpenOptions::{
     ..test_opts("chat:hm-r", p_hm, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"),
     resume: Some("sess_42"),
+    has_path: fn(p : String) -> Bool { p == "/home/tester/orig-hermes" },
     hermes_header_line: Some("{\"type\":\"session\",\"hermesHome\":\"~/orig-hermes\"}"),
   }
   let s_hm = match build_hermes_launch(hm_resume) {
@@ -975,6 +984,10 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(opt_str_eq(s_hm.env_var("HERMES_HOME"), Some("/home/tester/orig-hermes")), "resumed hermes uses transcript hermesHome expanded via home_dir")
   expect(opt_str_eq(s_hm.env_var("CLAUDE_CONFIG_DIR"), Some("/home/tester/orig-hermes/claude")), "resumed hermes derives CLAUDE_CONFIG_DIR from resumed HERMES_HOME")
   expect(opt_str_eq(s_hm.env_var("CODEX_HOME"), Some("/home/tester/orig-hermes/codex")), "resumed hermes derives CODEX_HOME from resumed HERMES_HOME")
+
+  expect(opt_str_eq(s_hm.setup_json, Some("{\"afresh\":{\"HERMES_HOME\":\"/new/configured/hermes\",\"CLAUDE_CONFIG_DIR\":\"/new/configured/hermes/claude\",\"CODEX_HOME\":\"/new/configured/hermes/codex\"}}")), "and keeps its account's own home for a new conversation: " + s_hm.setup_json.unwrap_or("none"))
+  let s_hm_gone = match build_hermes_launch(OpenOptions::{ ..hm_resume, has_path: fn(_ : String) -> Bool { false } }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(opt_str_eq(s_hm_gone.env_var("HERMES_HOME"), Some("/new/configured/hermes")) && s_hm_gone.setup_json is None, "a home that is not here is not made: its account's own")
 
   // Legacy transcript without hermesHome falls back to profile's private home, not new profile HERMES_HOME
   let hm_legacy = OpenOptions::{

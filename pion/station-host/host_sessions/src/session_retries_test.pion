@@ -15,6 +15,7 @@ fn srt_populate_all(owner : TurnOwner, key : String, runtime : String, mono : In
   owner.retries.set_count(RetryCountKind::SilentRetries, key, 1)
   owner.retries.set_silent_waiting(key, true)
   owner.retries.set_count(RetryCountKind::NetStarts, key, 3)
+  owner.retries.entry_or_new(key).asked_now = true
   net_redeliver_at(owner, key, runtime, mono + 30_000L)
   owner.retries.net_probes.set(runtime, key)
   owner.retries.set_count(RetryCountKind::BorrowRetries, key, 1)
@@ -47,6 +48,7 @@ test "session retries: two TurnOwner instances sharing the same data dir and key
   debug_assert(silent_retries_of(owner2, key) == 0, "owner2 silent_retries == 0")
   debug_assert(!is_silent_wait(owner2, key), "owner2 silent_waiting == false")
   debug_assert(owner2.retries.count_of(RetryCountKind::NetStarts, key) == 0, "owner2 net_starts == 0")
+  debug_assert(!owner2.retries.take_asked_now(key), "owner2 asked_now == false")
   debug_assert(!net_redeliver_held(owner2, key), "owner2 net_redeliver empty")
   debug_assert(!net_model_waited_on(owner2, "agy"), "owner2 net_probes does not contain agy")
   debug_assert(owner2.retries.count_of(RetryCountKind::BorrowRetries, key) == 0, "owner2 borrow_retries == 0")
@@ -88,6 +90,7 @@ test "session retries: forget_session_retries clears every field and prunes empt
   debug_assert(silent_retries_of(owner, key) == 0, "silent_retries cleared")
   debug_assert(!is_silent_wait(owner, key), "silent_waiting cleared")
   debug_assert(owner.retries.count_of(RetryCountKind::NetStarts, key) == 0, "net_starts cleared")
+  debug_assert(!owner.retries.take_asked_now(key), "asked_now cleared")
   debug_assert(!net_redeliver_held(owner, key), "net_redeliver cleared")
   debug_assert(owner.retries.net_probes.get("agy") == Some(""), "held runtime probe released to empty string")
   debug_assert(owner.retries.count_of(RetryCountKind::BorrowRetries, key) == 0, "borrow_retries cleared")
@@ -490,4 +493,184 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
 
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn srt_read_retries_source() -> String {
+  let candidates = [
+    "pion/station-host/host_sessions/src/session_retries.pion",
+    "src/session_retries.pion",
+  ]
+  for path in candidates {
+    match station_sys::read_file_strict(path) {
+      Ok(b) => return b.to_string()
+      Err(_) => ()
+    }
+  }
+  panic("could not locate session_retries.pion")
+}
+
+fn srt_strip_line_comment(line : String) -> String {
+  let idx = line.index_of("//")
+  if idx >= 0 { line.slice(0, idx) } else { line }
+}
+
+fn srt_is_ident_start(ch : Int) -> Bool {
+  (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+}
+
+fn srt_is_ident_char(ch : Int) -> Bool {
+  srt_is_ident_start(ch) || (ch >= 48 && ch <= 57)
+}
+
+fn srt_is_ident(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  if !srt_is_ident_start(s.code_unit_at(0)) { return false }
+  for i in 1..<s.length() {
+    if !srt_is_ident_char(s.code_unit_at(i)) { return false }
+  }
+  true
+}
+
+fn srt_parse_struct_fields_checked(src : String, struct_name : String) -> Result[Array[String], String] {
+  let header = "struct " + struct_name + " {"
+  let fields : Array[String] = []
+  let mut in_struct = false
+  let mut closed = false
+  for raw_line in src.split("\n") {
+    let trimmed = srt_strip_line_comment(raw_line).trim()
+    if !in_struct {
+      if trimmed == header {
+        in_struct = true
+      }
+      continue
+    }
+    if trimmed == "}" {
+      closed = true
+      break
+    }
+    if trimmed == "" {
+      continue
+    }
+    for raw_decl in trimmed.split(";") {
+      let decl = raw_decl.trim()
+      if decl == "" {
+        continue
+      }
+      let without_pub = if decl.starts_with("pub ") {
+        decl.slice(4, decl.length()).trim()
+      } else {
+        decl
+      }
+      let without_mut = if without_pub.starts_with("mut ") {
+        without_pub.slice(4, without_pub.length()).trim()
+      } else {
+        without_pub
+      }
+      let idx = without_mut.index_of(":")
+      if idx < 0 {
+        return Err("malformed field declaration in struct " + struct_name + ": " + decl)
+      }
+      let name = without_mut.slice(0, idx).trim()
+      let ty = without_mut.slice(idx + 1, without_mut.length()).trim()
+      if !srt_is_ident(name) || ty == "" {
+        return Err("malformed field declaration in struct " + struct_name + ": " + decl)
+      }
+      fields.push(name)
+    }
+  }
+  if !in_struct {
+    return Err("struct " + struct_name + " not found")
+  }
+  if !closed {
+    return Err("unclosed struct " + struct_name)
+  }
+  Ok(fields)
+}
+
+fn srt_parse_struct_fields(src : String, struct_name : String) -> Array[String] {
+  match srt_parse_struct_fields_checked(src, struct_name) {
+    Ok(fields) => fields
+    Err(msg) => panic(msg)
+  }
+}
+
+test "session retries: struct field parser handles semicolon fields, comments, and rejects malformed declarations" {
+  let sample = "struct SampleState { // header comment\n  mut asked_now : Bool; mut extra : Int // inline comment\n  pub plain : String; // trailing semicolon\n} // closing comment\n"
+  match srt_parse_struct_fields_checked(sample, "SampleState") {
+    Ok(fields) => {
+      debug_assert(fields.length() == 3, "expected 3 fields, got " + fields.length().to_string())
+      debug_assert(fields[0] == "asked_now", "first field is asked_now")
+      debug_assert(fields[1] == "extra", "second field is extra")
+      debug_assert(fields[2] == "plain", "third field is plain")
+    }
+    Err(e) => panic("unexpected parse error: " + e)
+  }
+
+  let bad_missing_colon = "struct BadState {\n  mut asked_now Bool\n}\n"
+  debug_assert(srt_parse_struct_fields_checked(bad_missing_colon, "BadState").is_err(), "missing colon must fail closed")
+
+  let bad_missing_type = "struct BadState {\n  mut asked_now :\n}\n"
+  debug_assert(srt_parse_struct_fields_checked(bad_missing_type, "BadState").is_err(), "missing type must fail closed")
+
+  let bad_unclosed = "struct BadState {\n  mut asked_now : Bool\n"
+  debug_assert(srt_parse_struct_fields_checked(bad_unclosed, "BadState").is_err(), "unclosed struct must fail closed")
+}
+
+fn srt_contains(items : Array[String], target : String) -> Bool {
+  for item in items {
+    if item == target { return true }
+  }
+  false
+}
+
+test "session retries: mechanical guard covers every SessionRetryState field and matches RetryHandoverSnapshot" (w : World) {
+  station_sys::set_world(w)
+  let handover_fields = [
+    "silent_retries",
+    "silent_waiting",
+    "net_retries",
+  ]
+  let ephemeral_fields = [
+    "net_starts",
+    "asked_now",
+    "net_redeliver",
+    "borrow_retries",
+    "borrow_starts",
+    "borrow_auto_resumes",
+    "borrow_tried",
+    "borrow_redeliver",
+    "borrow_auto_resume_queue",
+  ]
+  let src = srt_read_retries_source()
+  let state_fields = srt_parse_struct_fields(src, "SessionRetryState")
+  let snapshot_fields = srt_parse_struct_fields(src, "RetryHandoverSnapshot")
+
+  // Disjointness: no field appears in both sets.
+  for f in handover_fields {
+    debug_assert(!srt_contains(ephemeral_fields, f), "field in both HANDOVER_FIELDS and EPHEMERAL_FIELDS: " + f)
+  }
+  // Completeness: every struct field is classified in exactly one set.
+  for f in state_fields {
+    let in_ho = srt_contains(handover_fields, f)
+    let in_eph = srt_contains(ephemeral_fields, f)
+    debug_assert(in_ho || in_eph, "unclassified SessionRetryState field: " + f)
+  }
+  // No stale/extra entries in either classification list.
+  for f in handover_fields {
+    debug_assert(srt_contains(state_fields, f), "extra field in HANDOVER_FIELDS: " + f)
+  }
+  for f in ephemeral_fields {
+    debug_assert(srt_contains(state_fields, f), "extra field in EPHEMERAL_FIELDS: " + f)
+  }
+  debug_assert(state_fields.length() == handover_fields.length() + ephemeral_fields.length(), "exact field count match")
+
+  // Handover consistency: RetryHandoverSnapshot holds HANDOVER_FIELDS plus mid_waiting (from SessionRetries.mid_waits).
+  for f in handover_fields {
+    debug_assert(srt_contains(snapshot_fields, f), "RetryHandoverSnapshot missing handover field: " + f)
+  }
+  debug_assert(srt_contains(snapshot_fields, "mid_waiting"), "RetryHandoverSnapshot carries mid_waiting")
+  for f in snapshot_fields {
+    debug_assert(srt_contains(handover_fields, f) || f == "mid_waiting", "RetryHandoverSnapshot has field outside HANDOVER_FIELDS: " + f)
+  }
+  debug_assert(snapshot_fields.length() == handover_fields.length() + 1, "RetryHandoverSnapshot field count matches")
 }

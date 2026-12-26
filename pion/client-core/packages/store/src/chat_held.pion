@@ -7,7 +7,7 @@ import "sql"
 
 /// The letters' log (`ensureLetters`): made where missing at every open.
 pub fn sql_ensure_letters() -> String {
-  "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
+  "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n))"
 }
 
 /// Each row of `q` as its number and JSON text, in order.
@@ -34,7 +34,6 @@ pub fn ensure_letters(db : sql::Sql) -> sql::SqlResult[Unit] {
 pub fn log_numbers() -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   out.push(("entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"))
-  out.push(("letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"))
   out.push(("transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"))
   out
 }
@@ -76,7 +75,7 @@ pub fn ensure_log_numbers_on_open(db : sql::Sql, names : Map[String, Bool]) -> s
 }
 
 /// Creates or upgrades at most one deferred large-table index starting at `from` (background step after open):
-/// `LOG_NUMBERS` (`entry_n`, `letter_n`, `transcript_n`), then `entry_edit`, `entry_person`, `said_station_at`, `said_at`, and
+/// `LOG_NUMBERS` (`entry_n`, `transcript_n`), then `entry_edit`, `entry_person`, `said_station_at`, `said_at`, and
 /// `slack_said_at`. Returns the next slot to check, or `None` once all slots are checked/done.
 pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   let made = log_numbers()
@@ -488,9 +487,11 @@ pub fn sql_log_put(table : String) -> String {
   }
 }
 
-fn log_chunks(prefix : String) -> Array[(Int, String)] {
+let LETTER_CHUNK_SIZES : Array[Int] = [64, 32, 16, 8, 4, 2, 1]
+
+fn log_chunks(prefix : String, sizes : Array[Int]) -> Array[(Int, String)] {
   let out : Array[(Int, String)] = []
-  for size in [64, 16, 8, 4, 2, 1] {
+  for size in sizes {
     let values = [prefix]
     for _ in 1..<size { values.push("(?, ?, ?, ?)") }
     out.push((size, values.join(", ")))
@@ -498,8 +499,19 @@ fn log_chunks(prefix : String) -> Array[(Int, String)] {
   out
 }
 
-let ENTRY_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)")
-let LETTER_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)")
+fn letter_held_chunks(sizes : Array[Int]) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
+  for size in sizes {
+    let values = ["(?, ?, ?)"]
+    for _ in 1..<size { values.push("(?, ?, ?)") }
+    out.push((size, "SELECT station, thread, n, json FROM letter WHERE (station, thread, n) IN (VALUES " + values.join(", ") + ")"))
+  }
+  out
+}
+
+let ENTRY_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", [64, 16, 8, 4, 2, 1])
+let LETTER_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)", LETTER_CHUNK_SIZES)
+let LETTER_HELD_CHUNKS : Array[(Int, String)] = letter_held_chunks(LETTER_CHUNK_SIZES)
 
 pub fn sql_log_put_chunk(table : String, size : Int) -> String {
   let chunks = if table == "letter" { LETTER_CHUNKS } else { ENTRY_CHUNKS }
@@ -530,6 +542,10 @@ fn log_put_rows_raw(b : sql::Burst, table : String, rows : Array[(String, Int, I
       stmts += 1
     }
     if at == rows.length() { break }
+  }
+  if table == "entry" && b.db.write_stats {
+    let batch_len = rows.length()
+    for r in rows { note_entry_write(b.db, r.3.to_bytes().length(), batch_len) }
   }
   if clear_pending && table == "letter" {
     if let Some(m) = pending_map(b.db, LETTER_PENDING) {
@@ -604,6 +620,39 @@ fn log_unique(items : Array[(Int, String)]) -> Array[(Int, String)] {
   let out : Array[(Int, String)] = []
   for i in 0..<items.length() { if last.get(items[i].0) == Some(i) { out.push(items[i]) } }
   out
+}
+
+fn log_held_letters_disk(b : sql::Burst, rows : Array[(String, Int, Int, String)]) -> sql::SqlResult[Map[String, String]] {
+  let held : Map[String, String] = Map::new()
+  if rows.length() == 0 { return sql::SqlResult::Ok(held) }
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let mut at = 0
+  while at < rows.length() {
+    let rem = rows.length() - at
+    let mut chosen = LETTER_HELD_CHUNKS[0]
+    if rem < chosen.0 {
+      for c in LETTER_HELD_CHUNKS {
+        if c.0 >= rem && c.0 < chosen.0 { chosen = c }
+      }
+    }
+    let take = if rem < chosen.0 { rem } else { chosen.0 }
+    let params : Array[sql::SqlParam] = Array::with_capacity(chosen.0 * 3)
+    for i in 0..<chosen.0 {
+      let idx = if i < take { at + i } else { rows.length() - 1 }
+      let (st, th, n, _) = rows[idx]
+      params.push(sql::SqlParam::Text(st))
+      params.push(sql::SqlParam::Int(th))
+      params.push(sql::SqlParam::Int(n))
+    }
+    if b.db.query_each(chosen.1, params, fn(r : sql::SqlRow) -> Bool {
+      held.set(letter_pending_key(r.col_text(0), r.col_int(1), r.col_int(2)), r.col_text(3))
+      true
+    }) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    at += take
+  }
+  sql::SqlResult::Ok(held)
 }
 
 fn log_put_many_disk(b : sql::Burst, table : String, station : String, thread : Int, unique : Array[(Int, String)]) -> sql::SqlResult[Int] {
@@ -704,16 +753,37 @@ pub fn flush_letter_pending_in_burst(b : sql::Burst) -> sql::SqlResult[Unit] {
     if let Some(g) = groups.get(gk) { ordered.push(g) }
   }
   letter_sort_groups(ordered)
+  let all_rows : Array[(String, Int, Int, String)] = []
   for g in ordered {
     let (st, th, items) = g
     letter_sort_pairs(items)
-    if items.length() == 1 {
-      let (n, raw) = items[0]
-      if b.run_typed(sql_log_put("letter"), params=log_params(st, th, n, raw)) is sql::SqlResult::Err(e) {
+    for it in items { all_rows.push((st, th, it.0, it.1)) }
+  }
+  if all_rows.length() == 1 {
+    let (st, th, n, raw) = all_rows[0]
+    if b.run_typed(sql_log_put("letter"), params=log_params(st, th, n, raw)) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+  } else if ordered.length() == 1 {
+    let (st, th, items) = ordered[0]
+    if log_put_many_disk(b, "letter", st, th, items) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+  } else if all_rows.length() > 1 {
+    let held = match log_held_letters_disk(b, all_rows) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(h) => h
+    }
+    let to_write : Array[(String, Int, Int, String)] = []
+    for r in all_rows {
+      if held.get(letter_pending_key(r.0, r.1, r.2)) != Some(r.3) {
+        to_write.push(r)
+      }
+    }
+    if to_write.length() > 0 {
+      if log_put_rows_raw(b, "letter", to_write, false) is sql::SqlResult::Err(e) {
         return sql::SqlResult::Err(e)
       }
-    } else if log_put_many_disk(b, "letter", st, th, items) is sql::SqlResult::Err(e) {
-      return sql::SqlResult::Err(e)
     }
   }
   if b.db.in_savepoint() {
@@ -738,7 +808,10 @@ pub fn log_put_in_burst(b : sql::Burst, table : String, station : String, thread
     let (n, raw) = unique[0]
     match b.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => 1
+      sql::SqlResult::Ok(changed) => {
+        if changed > 0 && table == "entry" && b.db.write_stats { note_entry_write(b.db, raw.to_bytes().length(), 1) }
+        1
+      }
     }
   } else {
     match log_put_many(b, table, station, thread, unique) {
@@ -760,6 +833,7 @@ pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, it
     match db.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => {
+        if v > 0 && table == "entry" && db.write_stats { note_entry_write(db, raw.to_bytes().length(), 1) }
         if table == "letter" { letter_pending_clear_keys(db, station, thread, unique) }
         sql::SqlResult::Ok(v)
       }

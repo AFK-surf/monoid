@@ -8,7 +8,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer, request } from "node:http";
-import { type AddressInfo, createServer as netServer, type Server, type Socket } from "node:net";
+import { type AddressInfo, connect, createServer as netServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
@@ -16,9 +16,8 @@ import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
-import type { RunnerInfo } from "../../../../station/src/agents/runner.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
-import type { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 
 export const binary = mbStationBinary();
 export const runner = process.env.STILLFAIL_RUNNER ?? "";
@@ -83,7 +82,7 @@ async function endAgent(data: string, file: string) {
   const dir = join(data, "run", "runners");
   const id = file.slice(0, -5);
   if (!id || realpathSync(dir) !== join(data, "run", "runners")) return;
-  const info: RunnerInfo = JSON.parse(readFileSync(join(dir, file), "utf8"));
+  const info: { id: string; runner: number; pid: number; pgid: number; socket: string } = JSON.parse(readFileSync(join(dir, file), "utf8"));
   if (info.id !== id || !validPid(info.runner) || !validPid(info.pid) || info.pgid !== info.pid) return;
   const direct = join(dir, id + ".sock");
   let socket = direct;
@@ -95,12 +94,12 @@ async function endAgent(data: string, file: string) {
     socket = join(short, hash + ".sock");
   }
   if (!lstatSync(socket).isSocket() || realpathSync(info.socket) !== realpathSync(socket)) return;
-  const { RunnerConnection } = await import("../../../../station/src/agents/runner.ts");
-  const conn = new RunnerConnection({ ...info, socket }, () => {});
-  if (!(await conn.opened)) return;
-  conn.signal("KILL", false);
-  conn.done();
-  await conn.closed;
+  // The runner's own lines (pion/runner): taken up, its child killed, and let go. What it says meanwhile is not read.
+  const conn = connect(socket);
+  conn.on("error", () => {});
+  conn.on("connect", () => conn.end([{ op: "attach" }, { op: "signal", signal: "KILL", group: false }, { op: "done" }].map((m) => `${JSON.stringify(m)}\n`).join("")));
+  conn.resume();
+  await new Promise<void>((resolve) => conn.once("close", () => resolve()));
 }
 
 /// Close the stations and their agents before removing the directories this test made.
@@ -527,14 +526,29 @@ export function rows<T>(data: string, sql: string, ...params: (string | number)[
 
 export const handedTo = (data: string, key: string) => rows<{ station: string }>(data, "SELECT station FROM handed_over WHERE session = ?", key)[0] ?? null;
 
+let blank: Promise<string> | null = null;
+/// Puts an empty database of a station's in `data`, for a test that writes in it before its station first starts: what
+/// one with no accounts and in no workspace made as it started (one of those for the whole file), copied.
+export async function emptyStore(data: string): Promise<void> {
+  blank ??= (async () => {
+    const made = stationDir({ language: "en" });
+    await (await launch(made.data, made.app, { PATH: binOf("blank") })).stop();
+    return join(made.data, "stillfail.db");
+  })();
+  const db = new DatabaseSync(await blank, { timeout: 5000 });
+  try {
+    db.prepare("VACUUM INTO ?").run(join(data, "stillfail.db"));
+  } finally {
+    db.close();
+  }
+}
+
 /// Two stations of workspace `w1` on loopback iroh (both on the test channel, where moving is offered), each with the
 /// config given; the fakes of both writing their notes in one place.
 /// `named`: whether each station is started with its data directory named through a link (`<alias>/data`, the real one
 /// beside it), as a person's data directory on another disk is.
 /// `grantKeys`: the keys members' credentials are signed with (member-door.ts), where the test asks over the member door.
 export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}], named: [boolean, boolean] = [false, false], grantKeys: unknown = null) {
-  // Only tests that start a pair need to load Store and its dependencies.
-  const { Store } = await import("../../../../station/src/store/store.ts");
   const [a, b] = [stationDir(configs[0]), stationDir(configs[1])];
   const linked = (data: string, i: 0 | 1) => {
     if (!named[i]) return data;
@@ -619,7 +633,7 @@ export async function pair(names: [string, string], configs: [object, object], e
   if (!first.alive()) throw new Error(`${names[0]} exited before seeing ${names[1]}:\n${first.err()}`);
   if (!second.alive()) throw new Error(`${names[1]} exited before seeing ${names[0]}:\n${second.err()}`);
   const store = (data: string) => {
-    const s = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+    const s = new TestStore(data);
     closers.push(() => s.close());
     return s;
   };
@@ -636,7 +650,7 @@ export async function texts(port: number, thread: number): Promise<string[]> {
 }
 
 /// A chat made on the station at `port` on account `profile`, its first message answered: its key and thread.
-export async function chat(port: number, store: Store, profile: string, text: string, detail: () => string): Promise<{ key: string; thread: number }> {
+export async function chat(port: number, store: TestStore, profile: string, text: string, detail: () => string): Promise<{ key: string; thread: number }> {
   const made = await http(port, "/admin-api/sessions", { body: { runtime: "claude", profile } });
   assert.equal(made.status, 200, made.text);
   const key: string = made.json.key;
@@ -654,6 +668,62 @@ export async function attach(port: number, thread: number, name: string, bytes: 
   const sent = await http(port, `/admin-api/threads/${thread}/messages`, { body: { text, attachments: [{ path: up.json.path, name }] } });
   assert.ok(sent.status < 300, sent.text);
   return sha(bytes);
+}
+
+/// The newest generation of `origin`'s copy kept at `data` (`replicas/w1/<origin>/<gen>/head.json`), or of the
+/// station's own (`replica/own/w1/<gen>`).
+export function newestHead(dir: string): { gen: string; dir: string; head: any } | null {
+  if (!existsSync(dir)) return null;
+  let best: { gen: string; dir: string; head: any } | null = null;
+  for (const gen of readdirSync(dir)) {
+    const head = readJson(join(dir, gen, "head.json"));
+    if (head === null || typeof head.gen !== "string") continue;
+    if (best === null || (head.made ?? 0) > (best.head.made ?? 0) || ((head.made ?? 0) === (best.head.made ?? 0) && head.to > best.head.to)) best = { gen, dir: join(dir, gen), head };
+  }
+  return best;
+}
+
+/// What a fresh station takes back of `origin`'s copy kept at `keeper` (`--builder replica-restore`, as a new station
+/// restores a lost one before its store opens): its database's sessions and their messages, and the attached files
+/// where its messages say. The keeper goes on writing while it is read (a newer head put, batches folded, files
+/// dropped): the head is read once and only what it names is taken, and null is answered when that is gone already
+/// (a newer head took its place; asked again, it is taken).
+export async function restoreFrom(keeper: string, origin: string, name: string, from: string, bin: string) {
+  const kept = join(keeper, "replicas", "w1", origin);
+  const newest = newestHead(kept);
+  assert.ok(newest !== null, `no copy of ${origin} kept at ${keeper}`);
+  let headRaw: string;
+  const taken = new Map<string, Buffer>();
+  try {
+    headRaw = readFileSync(join(newest.dir, "head.json"), "utf8");
+    const head = JSON.parse(headRaw);
+    for (const b of head.batches as string[]) taken.set(join(newest.gen, "log", b), readFileSync(join(newest.dir, "log", b)));
+    for (const h of [...Object.keys(head.files ?? {}), ...Object.keys(head.transcriptFiles ?? {})]) taken.set(join("files", h), readFileSync(join(kept, "files", h)));
+    newest.head = head;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT" || e instanceof SyntaxError) return null;
+    throw e;
+  }
+  const { Store } = await import("../../../../station/src/store/store.ts");
+  const to = fresh("restore");
+  const copy = join(to, "restore", "copy");
+  mkdirSync(join(copy, newest.gen, "log"), { recursive: true });
+  mkdirSync(join(copy, "files"), { recursive: true });
+  writeFileSync(join(copy, newest.gen, "head.json"), headRaw);
+  for (const [p, bytes] of taken) writeFileSync(join(copy, p), bytes);
+  writeFileSync(join(to, "restore", "ready.json"), JSON.stringify({ origin, workspace: "w1", gen: newest.gen, name, from }));
+  Store.open(join(to, "stillfail.db"), join(to, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never).close();
+  const r = spawnSync(binary!, ["--builder", "replica-restore", "--db", join(to, "stillfail.db"), "--data", to, "--now", "1000", "--sep", "/"], { encoding: "utf8", env: { PATH: bin, HOME: to, TMPDIR: tmpdir() } });
+  assert.equal(r.status, 0, r.stderr);
+  const said = JSON.parse(r.stdout.trim().split("\n").at(-1)!);
+  assert.equal(said.error, undefined, JSON.stringify(said));
+  assert.equal(said.ready?.origin, origin, JSON.stringify(said));
+  const sessions = rows<{ key: string }>(to, "SELECT key FROM sessions ORDER BY key").map((x) => x.key);
+  const said_ = (key: string) => rows<{ text: string }>(to, "SELECT e.text AS text FROM entries e JOIN thread_sessions t ON t.thread = e.thread WHERE t.session = ? AND e.kind = 'message' ORDER BY e.n", key).map((x) => x.text);
+  const files = rows<{ attachments: string }>(to, "SELECT attachments FROM entries WHERE attachments IS NOT NULL AND attachments != '[]'")
+    .flatMap((x) => JSON.parse(x.attachments) as { path: string; name: string }[])
+    .map((f) => ({ name: f.name, path: f.path, sha: existsSync(f.path) ? sha(readFileSync(f.path)) : null }));
+  return { to, gen: newest.gen, head: newest.head, sessions, said: said_, files };
 }
 
 /// The move page of `port` toward `to`.

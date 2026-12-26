@@ -1,0 +1,377 @@
+// Bounded local Feishu/Lark cross-app `union_id` association index (`<data>/feishu-unions.json`).
+// FROZEN: do not expand this sidecar. Review after 30 days using `union_only_bind` logs together
+// with direct platform email lookup coverage (do not retire on a zero count alone).
+// Scoped strictly by `(domain, tenant_key, union_id)` where `domain` is `"feishu"` or `"lark"` and
+// `tenant_key` is non-empty; missing/unknown domain or tenant fails closed so identities never
+// collide across tenants or between Feishu and Lark.
+
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+let FEISHU_UNIONS_FILE : String = "feishu-unions.json"
+let FEISHU_UNIONS_CAP : Int = 4096
+let FEISHU_UNIONS_MAX_BYTES : Int64 = 2097152L
+
+struct FeishuUnionRow {
+  domain : String
+  tenant_key : String
+  open_id : String
+  union_id : String
+  at_ms : Int64
+}
+
+struct FeishuUnionsState {
+  mut loaded : Bool
+  mut rows : Array[FeishuUnionRow]
+  // `domain + "\u{0}" + tenant_key + "\u{0}" + open_id` -> index in `rows`
+  by_scope_open : Map[String, Int]
+  // `domain + "\u{0}" + tenant_key + "\u{0}" + union_id` -> open_ids sharing that union_id
+  by_scope_union : Map[String, Array[String]]
+  // `open_id` -> list of `(domain, tenant_key, union_id)` scopes known for this `open_id`
+  open_scopes : Map[String, Array[(String, String, String)]]
+}
+
+fn FeishuUnionsState::empty() -> FeishuUnionsState {
+  FeishuUnionsState::{
+    loaded: false,
+    rows: [],
+    by_scope_open: Map::new(),
+    by_scope_union: Map::new(),
+    open_scopes: Map::new(),
+  }
+}
+
+let FU_PATH_LOCKS : Mutex[Map[String, Mutex[Bool]]] = Mutex::new(Map::new())
+let FU_STATES : Mutex[Map[String, FeishuUnionsState]] = Mutex::new(Map::new())
+
+fn fu_path_lock(path : String) -> Mutex[Bool] {
+  FU_PATH_LOCKS.with_lock(fn(m) {
+    match m.get(path) {
+      Some(lk) => lk
+      None => {
+        let lk = Mutex::new(false)
+        m.set(path, lk)
+        lk
+      }
+    }
+  })
+}
+
+fn feishu_unions_path(data : String) -> String {
+  if data == "" { "" } else { data + "/" + FEISHU_UNIONS_FILE }
+}
+
+/// Strictly normalize Feishu/Lark domain to `"feishu"` or `"lark"`; return `""` otherwise (fail closed).
+pub fn feishu_union_domain(domain : String) -> String {
+  let d = http::ascii_lower(domain.trim())
+  if d == "lark" {
+    "lark"
+  } else if d == "feishu" {
+    "feishu"
+  } else {
+    ""
+  }
+}
+
+/// Validate a non-empty `tenant_key`, `open_id`, or `union_id` token without delimiters or whitespace.
+pub fn feishu_union_valid_id(raw : String) -> String {
+  let s = raw.trim()
+  if s == "" || s.length() > 256 { return "" }
+  if s.contains(" ") || s.contains("\t") || s.contains("\n") || s.contains("\r") { return "" }
+  if s.contains("\u{0}") || s.contains("@") || s.contains(":") { return "" }
+  s
+}
+
+fn fu_scope_key(domain : String, tenant_key : String, id : String) -> String {
+  domain + "\u{0}" + tenant_key + "\u{0}" + id
+}
+
+fn fu_rebuild_indexes(st : FeishuUnionsState) -> Unit {
+  st.by_scope_open.clear()
+  st.by_scope_union.clear()
+  st.open_scopes.clear()
+  for i in 0..<st.rows.length() {
+    let r = st.rows[i]
+    let ok = fu_scope_key(r.domain, r.tenant_key, r.open_id)
+    st.by_scope_open.set(ok, i)
+    let uk = fu_scope_key(r.domain, r.tenant_key, r.union_id)
+    match st.by_scope_union.get(uk) {
+      Some(list) => if !list.contains(r.open_id) { list.push(r.open_id) }
+      None => st.by_scope_union.set(uk, [r.open_id])
+    }
+    let sc = (r.domain, r.tenant_key, r.union_id)
+    match st.open_scopes.get(r.open_id) {
+      Some(list) => {
+        let mut seen = false
+        for s in list {
+          if s.0 == sc.0 && s.1 == sc.1 && s.2 == sc.2 { seen = true; break }
+        }
+        if !seen { list.push(sc) }
+      }
+      None => st.open_scopes.set(r.open_id, [sc])
+    }
+  }
+}
+
+// Caller must hold `fu_path_lock(path)`. Reads from disk only when `path` is not cached in `FU_STATES`,
+// without holding the global `FU_STATES` lock across disk I/O and without returning non-`Send` state.
+// Returns `false` (and avoids caching an empty state) on non-NotFound read errors, oversized files,
+// or corrupt JSON so callers fail closed instead of overwriting existing on-disk mappings.
+fn fu_ensure_loaded(path : String) -> Bool {
+  if FU_STATES.with_lock(fn(m) { m.contains(path) }) { return true }
+  let st = FeishuUnionsState::empty()
+  match station_sys::read_file_strict_capped(path, FEISHU_UNIONS_MAX_BYTES) {
+    Ok(bytes) => {
+      let text = bytes.to_string()
+      if text.trim() != "" {
+        match base_codec::json_parse(text) {
+          Ok(parsed) => {
+            match base_codec::json_get(parsed, "entries") {
+              Some(Arr(items)) => {
+                for it in items {
+                  if st.rows.length() >= FEISHU_UNIONS_CAP { break }
+                  let dom = feishu_union_domain(j_str(it, "d"))
+                  let tk = feishu_union_valid_id(j_str(it, "t"))
+                  let oid = feishu_union_valid_id(j_str(it, "o"))
+                  let uid = feishu_union_valid_id(j_str(it, "u"))
+                  let at_ms = match base_codec::json_get(it, "at") {
+                    Some(Num(n, _)) => n.to_int64()
+                    _ => 0L
+                  }
+                  if dom == "" || tk == "" || oid == "" || uid == "" || oid.starts_with("cli_") {
+                    continue
+                  }
+                  let sk = fu_scope_key(dom, tk, oid)
+                  match st.by_scope_open.get(sk) {
+                    Some(idx) => {
+                      st.rows[idx] = FeishuUnionRow::{ domain: dom, tenant_key: tk, open_id: oid, union_id: uid, at_ms }
+                    }
+                    None => {
+                      st.by_scope_open.set(sk, st.rows.length())
+                      st.rows.push(FeishuUnionRow::{ domain: dom, tenant_key: tk, open_id: oid, union_id: uid, at_ms })
+                    }
+                  }
+                }
+              }
+              _ => return false
+            }
+          }
+          Err(_) => return false
+        }
+      }
+    }
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    Err(_) => return false
+  }
+  fu_rebuild_indexes(st)
+  st.loaded = true
+  FU_STATES.with_lock(fn(m) { m.set(path, st) })
+  true
+}
+
+fn fu_encode(rows : Array[FeishuUnionRow]) -> String {
+  let items : Array[base_codec::Json] = []
+  for r in rows {
+    items.push(base_codec::json_obj([
+      ("d", base_codec::json_str(r.domain)),
+      ("t", base_codec::json_str(r.tenant_key)),
+      ("o", base_codec::json_str(r.open_id)),
+      ("u", base_codec::json_str(r.union_id)),
+      ("at", base_codec::json_int64(r.at_ms)),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("entries", base_codec::json_arr(items)),
+  ])) + "\n"
+}
+
+fn fu_evict_oldest(st : FeishuUnionsState) -> Unit {
+  if st.rows.length() <= FEISHU_UNIONS_CAP { return }
+  let drop_n = st.rows.length() - FEISHU_UNIONS_CAP
+  let kept : Array[FeishuUnionRow] = []
+  // Evict the oldest `drop_n` rows by `at_ms` (breaking ties by insertion order).
+  let drop_flags : Array[Bool] = []
+  for _ in 0..<st.rows.length() { drop_flags.push(false) }
+  for _ in 0..<drop_n {
+    let mut min_idx = -1
+    let mut min_at = 0L
+    for i in 0..<st.rows.length() {
+      if drop_flags[i] { continue }
+      if min_idx < 0 || st.rows[i].at_ms < min_at {
+        min_idx = i
+        min_at = st.rows[i].at_ms
+      }
+    }
+    if min_idx >= 0 { drop_flags[min_idx] = true }
+  }
+  for i in 0..<st.rows.length() {
+    if !drop_flags[i] { kept.push(st.rows[i]) }
+  }
+  st.rows = kept
+}
+
+/// Record `(domain, tenant_key, open_id) -> union_id` if valid and changed; returns true when persisted.
+pub fn feishu_unions_note(
+  data : String,
+  domain : String,
+  tenant_key : String,
+  open_id : String,
+  union_id : String,
+  now_ms~ : Int64 = 0L,
+) -> Bool {
+  let path = feishu_unions_path(data)
+  let dom = feishu_union_domain(domain)
+  let tk = feishu_union_valid_id(tenant_key)
+  let oid = feishu_union_valid_id(open_id)
+  let uid = feishu_union_valid_id(union_id)
+  if path == "" || dom == "" || tk == "" || oid == "" || uid == "" || oid.starts_with("cli_") {
+    return false
+  }
+  let at = if now_ms > 0L { now_ms } else { host_shim::wall_ms() }
+  let lk = fu_path_lock(path)
+  lk.with_lock(fn(_) {
+    if !fu_ensure_loaded(path) { return false }
+    // Apply update under `FU_STATES` lock; snapshot previous row (or None) for rollback if write fails.
+    let encoded_opt : Option[String] = FU_STATES.with_lock(fn(m) {
+      let st = match m.get(path) { Some(s) => s; None => return None }
+      let prev_rows = st.rows.copy()
+      let sk = fu_scope_key(dom, tk, oid)
+      match st.by_scope_open.get(sk) {
+        Some(idx) if st.rows[idx].union_id == uid => return None
+        Some(idx) => {
+          st.rows[idx] = FeishuUnionRow::{ domain: dom, tenant_key: tk, open_id: oid, union_id: uid, at_ms: at }
+        }
+        None => {
+          st.rows.push(FeishuUnionRow::{ domain: dom, tenant_key: tk, open_id: oid, union_id: uid, at_ms: at })
+          fu_evict_oldest(st)
+        }
+      }
+      fu_rebuild_indexes(st)
+      match st.by_scope_open.get(sk) {
+        Some(idx) if st.rows[idx].union_id == uid => ()
+        _ => {
+          st.rows = prev_rows
+          fu_rebuild_indexes(st)
+          return None
+        }
+      }
+      let encoded = fu_encode(st.rows)
+      if encoded.to_bytes().length().to_int64() > FEISHU_UNIONS_MAX_BYTES {
+        st.rows = prev_rows
+        fu_rebuild_indexes(st)
+        return None
+      }
+      Some(encoded)
+    })
+    match encoded_opt {
+      None => false
+      Some(encoded) => {
+        if station_sys::write_file_atomic(path, encoded.to_bytes(), mode=384) {
+          true
+        } else {
+          // Drop stale cache entry so next access reloads disk state instead of diverging.
+          FU_STATES.with_lock(fn(m) { let _ = m.remove(path) })
+          false
+        }
+      }
+    }
+  })
+}
+
+/// Look up the exact `union_id` recorded for `(domain, tenant_key, open_id)`, or `""` when missing/invalid.
+pub fn feishu_union_of(data : String, domain : String, tenant_key : String, open_id : String) -> String {
+  let path = feishu_unions_path(data)
+  let dom = feishu_union_domain(domain)
+  let tk = feishu_union_valid_id(tenant_key)
+  let oid = feishu_union_valid_id(open_id)
+  if path == "" || dom == "" || tk == "" || oid == "" || oid.starts_with("cli_") {
+    return ""
+  }
+  let lk = fu_path_lock(path)
+  lk.with_lock(fn(_) {
+    if !fu_ensure_loaded(path) { return "" }
+    FU_STATES.with_lock(fn(m) {
+      let st = match m.get(path) { Some(s) => s; None => return "" }
+      let sk = fu_scope_key(dom, tk, oid)
+      match st.by_scope_open.get(sk) {
+        Some(idx) => st.rows[idx].union_id
+        None => ""
+      }
+    })
+  })
+}
+
+/// Return other `open_id`s sharing the same `(domain, tenant_key, union_id)` as `open_id`.
+/// - When both `domain` and `tenant_key` are given: strict exact match (fail closed if invalid).
+/// - When one or both are omitted: filters by whichever is given and returns peers ONLY if a single
+///   unique `(domain, tenant_key, union_id)` scope matches `open_id` (fail closed on ambiguity).
+pub fn feishu_union_peers(
+  data : String,
+  open_id : String,
+  domain~ : String = "",
+  tenant_key~ : String = "",
+) -> Array[String] {
+  let path = feishu_unions_path(data)
+  let oid = feishu_union_valid_id(open_id)
+  if path == "" || oid == "" || oid.starts_with("cli_") { return [] }
+  let want_dom = if domain.trim() != "" {
+    let d = feishu_union_domain(domain)
+    if d == "" { return [] }
+    d
+  } else {
+    ""
+  }
+  let want_tk = if tenant_key.trim() != "" {
+    let t = feishu_union_valid_id(tenant_key)
+    if t == "" { return [] }
+    t
+  } else {
+    ""
+  }
+  let lk = fu_path_lock(path)
+  lk.with_lock(fn(_) {
+    if !fu_ensure_loaded(path) { return [] }
+    let joined = FU_STATES.with_lock(fn(m) {
+      let st = match m.get(path) { Some(s) => s; None => return "" }
+      let chosen : Option[(String, String, String)] = if want_dom != "" && want_tk != "" {
+        match st.by_scope_open.get(fu_scope_key(want_dom, want_tk, oid)) {
+          Some(idx) => Some((want_dom, want_tk, st.rows[idx].union_id))
+          None => None
+        }
+      } else {
+        match st.open_scopes.get(oid) {
+          None => None
+          Some(scopes) => {
+            let mut found : Option[(String, String, String)] = None
+            let mut count = 0
+            for sc in scopes {
+              if want_dom != "" && sc.0 != want_dom { continue }
+              if want_tk != "" && sc.1 != want_tk { continue }
+              found = Some(sc)
+              count = count + 1
+            }
+            if count == 1 { found } else { None }
+          }
+        }
+      }
+      match chosen {
+        None => ""
+        Some((dom, tk, uid)) => {
+          let out : Array[String] = []
+          match st.by_scope_union.get(fu_scope_key(dom, tk, uid)) {
+            Some(list) => {
+              for peer in list {
+                if peer != oid && !out.contains(peer) { out.push(peer) }
+              }
+            }
+            None => ()
+          }
+          out.join("\u{0}")
+        }
+      }
+    })
+    if joined == "" { [] } else { joined.split("\u{0}") }
+  })
+}

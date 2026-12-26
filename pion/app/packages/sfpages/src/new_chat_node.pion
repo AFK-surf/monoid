@@ -461,9 +461,9 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
   let composes = fn() { !(on.going)() && (own || !((on.held)() && on.address() == "")) }
   ui::paths_into(v, w_draft.field, fn(paths) {
     if signals::untracked(composes) {
-      sfbase::files_into_many(draft, sfbase::finder_dragged(on.src, paths))
+      sfbase::files_into_many(draft, sfbase::finder_dragged(on.src, on.w.id, paths))
     }
-  }, takes=fn() { signals::untracked(composes) && sfbase::finder_by_station_in(on.w.id) })
+  }, takes=fn() { signals::untracked(composes) && sfbase::finder_by_station_in(on.src, on.w.id) })
   |> ui::files_into(w_draft.field, fn(files) {
     if signals::untracked(composes) {
       sfbase::picked_files_into(draft, files)
@@ -1277,7 +1277,7 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
           let sub = sf::t("android-chat.new.sub", args=[("station", new_station_words((on.station)()))])
           // (read as these words are made, not followed: a workspace's members change seldom, and a line that ran
           // again with every change of the list would cost each of them a binding)
-          if signals::untracked(fn() { settings::number(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value, "members") }) > 1.0 {
+          if signals::untracked(fn() { sfbase::chats_members_of(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value) }) > 1.0 {
             sub + "\n" + sf::t("web-main.newChat.visibleToAll")
           } else {
             sub

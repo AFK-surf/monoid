@@ -137,6 +137,28 @@ test "a status told while something is unread counts up to what was read, and on
   })
 }
 
+test "a status does not count what was read only after it, though its own message comes later in the room" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  let first = status_with("one")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      // Number 1 is not read as the status is told with number 2.
+      served.says(room, room.lin, "Quicker")
+      debug_assert(st.sends(2L, "Mine", status=first).contains(answer_words("en", Answer::SentNew)), st.heard.join(" | "))
+      debug_assert(told_of(data) == (first, 0L), "up to what it read: " + told_of(data).1.to_string())
+      debug_assert(st.reads(3L).contains("Quicker"), "read now")
+      // (its own number 2 is read back only here, as the server refuses a message that does not name the last one)
+      debug_assert(st.sends(4L, "And this").starts_with("tool 4 "), "sent")
+      debug_assert(served.count() == 3, "all three are there")
+      debug_assert(told_of(data) == (first, 0L), "still what it read then: " + told_of(data).1.to_string())
+    })
+    debug_assert(told_of(data) == (first, 0L), "kept")
+  })
+}
+
 test "the status of a message that waited counts that message once it is out" (w : World) {
   let data = a_dir(w)
   let room = lone_room()

@@ -85,7 +85,7 @@ fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : Copies
     removal_bases: Map::new(),
     peer_deletions: Map::new(),
     clock_ms: None,
-    sent: SentMinutes::new(),
+    sent: SentMinutes::new(),owed: OwedDeletions::new(),
     not_lan: Map::new(),
     not_lan_tries: Map::new(),
     not_lan_probing: Map::new(),

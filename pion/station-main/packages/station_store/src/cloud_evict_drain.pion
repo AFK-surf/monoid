@@ -1,0 +1,344 @@
+// Persistent bounded reclamation queue for evicted cloud-archive rows (`cloud_evict_drain`).
+// `cloud_evict_mark` enqueues rows inside its short atomic mark transaction; `cloud_evict_drain_step`
+// reclaims at most `CLOUD_EVICT_DRAIN_BATCH` rows per mini-transaction outside directory and config locks,
+// keeping attachment paths atomic with row deletion and aborting if concurrent restore cleared or changed
+// `cloud_evicted_at` (or if `cloud_restore_rows` / `cloud_chat_back` / `cloud_transcripts_back` cleared the entry).
+
+import "base_codec"
+import "sql_db"
+
+pub let CLOUD_EVICT_DRAIN_BATCH : Int = 200
+
+let CLOUD_EVICT_DRAIN_DDL : String = "CREATE TABLE IF NOT EXISTS cloud_evict_drain (" +
+"  kind TEXT NOT NULL," +
+"  target_id TEXT NOT NULL," +
+"  keep_n INTEGER NOT NULL," +
+"  evicted_at INTEGER NOT NULL," +
+"  PRIMARY KEY (kind, target_id)" +
+") WITHOUT ROWID;"
+
+fn cloud_evict_drain_enqueue_in_tx(
+  db : sql_db::Db,
+  kind : String,
+  target_id : String,
+  keep_n : Int64,
+  evicted_at : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "INSERT INTO cloud_evict_drain (kind, target_id, keep_n, evicted_at) VALUES (?1, ?2, ?3, ?4) " +
+    "ON CONFLICT(kind, target_id) DO UPDATE SET keep_n = excluded.keep_n, evicted_at = excluded.evicted_at",
+    [base_codec::json_str(kind), base_codec::json_str(target_id), sql_db::int64_to_json(keep_n), sql_db::int64_to_json(evicted_at)],
+  )?
+  Ok(())
+}
+
+fn cloud_evict_drain_clear_threads_in_tx(db : sql_db::Db, threads : Array[Int64]) -> Result[Unit, sql_db::SqlError] {
+  if threads.length() == 0 || !db.has_schema("table", "cloud_evict_drain")? { return Ok(()) }
+  let ids = caw_json_i64_list(threads)
+  let _ = db.run(
+    "DELETE FROM cloud_evict_drain WHERE kind IN ('entries', 'letters') AND target_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1))",
+    [ids],
+  )?
+  let _ = db.run(
+    "DELETE FROM cloud_evict_drain WHERE kind = 'turns' AND target_id IN (" +
+    "SELECT ts.session FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER))",
+    [ids],
+  )?
+  Ok(())
+}
+
+fn cloud_evict_drain_clear_sessions_in_tx(db : sql_db::Db, keys : Array[String]) -> Result[Unit, sql_db::SqlError] {
+  if keys.length() == 0 || !db.has_schema("table", "cloud_evict_drain")? { return Ok(()) }
+  let _ = db.run(
+    "DELETE FROM cloud_evict_drain WHERE kind = 'turns' AND target_id IN (SELECT value FROM json_each(?1))",
+    [caw_json_str_list(keys)],
+  )?
+  Ok(())
+}
+
+pub fn cloud_evict_drain_pending(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !db.has_schema("table", "cloud_evict_drain")? { return Ok(false) }
+  Ok(db.first("SELECT 1 AS x FROM cloud_evict_drain LIMIT 1", [])?.is_some())
+}
+
+fn cloud_evict_drain_drop_in_tx(t : sql_db::Db, kind : String, target_id : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(
+    "DELETE FROM cloud_evict_drain WHERE kind = ?1 AND target_id = ?2",
+    [base_codec::json_str(kind), base_codec::json_str(target_id)],
+  )?
+  Ok(())
+}
+
+fn cloud_evict_drain_row_in_tx(
+  t : sql_db::Db,
+  kind : String,
+  target_id : String,
+  keep_n : Int64,
+  evicted_at : Int64,
+) -> Result[(Int, Bool), sql_db::SqlError] {
+  if kind == "entries" || kind == "letters" {
+    let tid = match sql_db::parse_int64_strict(target_id) {
+      Some(v) => v
+      None => {
+        cloud_evict_drain_drop_in_tx(t, kind, target_id)?
+        return Ok((0, false))
+      }
+    }
+    let tid_j = sql_db::int64_to_json(tid)
+    let cur_ev = match t.first("SELECT cloud_evicted_at FROM threads WHERE id = ?1", [tid_j])? {
+      Some(r) => caw_opt_i64(r, "cloud_evicted_at")
+      None => None
+    }
+    if cur_ev != Some(evicted_at) {
+      cloud_evict_drain_drop_in_tx(t, kind, target_id)?
+      return Ok((0, false))
+    }
+    let keep_j = sql_db::int64_to_json(keep_n)
+    let page = t.all(
+      "SELECT n, attachments FROM " + kind + " WHERE thread = ?1 AND n < ?2 ORDER BY n ASC LIMIT " +
+      CLOUD_EVICT_DRAIN_BATCH.to_string(),
+      [tid_j, keep_j],
+    )?
+    let mut max_batch_n = 0L
+    let mut has_row = false
+    for row in page {
+      let n = row_i64(row, "n")
+      if !has_row || n > max_batch_n {
+        max_batch_n = n
+        has_row = true
+      }
+      add_json_attachment_paths(row_str(row, "attachments"), fn(path : String) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT OR IGNORE INTO evicted_attachments(thread, path) VALUES (?1, ?2)", [tid_j, base_codec::json_str(path)])?
+        Ok(())
+      })?
+    }
+    let mut deleted = 0
+    if has_row {
+      let del_sql = "DELETE FROM " + kind + " WHERE thread = ?1 AND n <= ?2 AND n < ?3"
+      let args = [tid_j, sql_db::int64_to_json(max_batch_n), keep_j]
+      deleted = if kind == "entries" {
+        t.run_thread_entry(del_sql, args, tid)?
+      } else {
+        t.run(del_sql, args)?
+      }
+    }
+    let more = page.length() >= CLOUD_EVICT_DRAIN_BATCH
+    if !more { cloud_evict_drain_drop_in_tx(t, kind, target_id)? }
+    return Ok((deleted, more))
+  }
+  if kind == "turns" {
+    let key_j = base_codec::json_str(target_id)
+    let ev_j = sql_db::int64_to_json(evicted_at)
+    let cur_ev = match t.first("SELECT cloud_evicted_at FROM sessions WHERE key = ?1", [key_j])? {
+      Some(r) => caw_opt_i64(r, "cloud_evicted_at")
+      None => None
+    }
+    if cur_ev != Some(evicted_at) {
+      cloud_evict_drain_drop_in_tx(t, kind, target_id)?
+      return Ok((0, false))
+    }
+    // Guard mixed-version chat-only restore (e.g. Node/older Pion clears threads.cloud_evicted_at alone).
+    if t.first(
+      "SELECT 1 AS x FROM thread_sessions ts INDEXED BY thread_sessions_session " +
+      "JOIN threads th ON th.id = ts.thread " +
+      "WHERE ts.session = ?1 AND (th.cloud_evicted_at IS NULL OR th.cloud_evicted_at <> ?2) LIMIT 1",
+      [key_j, ev_j],
+    )?.is_some() {
+      cloud_evict_drain_drop_in_tx(t, kind, target_id)?
+      return Ok((0, false))
+    }
+    let keep_rowid_j = sql_db::int64_to_json(keep_n)
+    let keep_started_at = match t.first(
+      "SELECT started_at FROM turns WHERE rowid = ?1 AND session_key = ?2",
+      [keep_rowid_j, key_j],
+    )? {
+      Some(r) => row_i64(r, "started_at")
+      None => {
+        cloud_evict_drain_drop_in_tx(t, kind, target_id)?
+        return Ok((0, false))
+      }
+    }
+    let page = t.all(
+      "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session " +
+      "WHERE session_key = ?1 AND (started_at < ?2 OR (started_at = ?2 AND rowid < ?3)) " +
+      "ORDER BY started_at ASC, rowid ASC LIMIT " + CLOUD_EVICT_DRAIN_BATCH.to_string(),
+      [key_j, sql_db::int64_to_json(keep_started_at), keep_rowid_j],
+    )?
+    let mut deleted = 0
+    if page.length() > 0 {
+      let rowids : Array[Int64] = []
+      for row in page { rowids.push(row_i64(row, "_rowid")) }
+      // Unary `+` prevents SQLite from scanning turns_by_session when sqlite_stat1 is absent.
+      deleted = t.run_outflow_session(
+        "DELETE FROM turns WHERE +session_key = ?1 AND rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))",
+        [key_j, caw_json_i64_list(rowids)],
+        target_id,
+      )?
+    }
+    let more = page.length() >= CLOUD_EVICT_DRAIN_BATCH
+    if !more { cloud_evict_drain_drop_in_tx(t, kind, target_id)? }
+    return Ok((deleted, more))
+  }
+  cloud_evict_drain_drop_in_tx(t, kind, target_id)?
+  Ok((0, false))
+}
+
+/// Reclaims at most `CLOUD_EVICT_DRAIN_BATCH` rows from the head `cloud_evict_drain` entry in one mini-transaction.
+/// Drops stale entries whose `cloud_evicted_at` no longer matches without deleting any row, returning `0`.
+pub fn cloud_evict_drain_step(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+  if !db.has_schema("table", "cloud_evict_drain")? { return Ok(0) }
+  db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    match t.first("SELECT kind, target_id, keep_n, evicted_at FROM cloud_evict_drain ORDER BY kind, target_id LIMIT 1", [])? {
+      Some(r) => {
+        let (deleted, _) = cloud_evict_drain_row_in_tx(
+          t,
+          row_str(r, "kind"),
+          row_str(r, "target_id"),
+          row_i64(r, "keep_n"),
+          row_i64(r, "evicted_at"),
+        )?
+        Ok(deleted)
+      }
+      None => Ok(0)
+    }
+  })
+}
+
+/// Reclaims one batch for a specific `(kind, target_id)` drain entry. Returns `(deleted, has_more)`.
+pub fn cloud_evict_drain_target_step(db : sql_db::Db, kind : String, target_id : String) -> Result[(Int, Bool), sql_db::SqlError] {
+  if !db.has_schema("table", "cloud_evict_drain")? { return Ok((0, false)) }
+  db.tx(fn(t : sql_db::Db) -> Result[(Int, Bool), sql_db::SqlError] {
+    match t.first(
+      "SELECT keep_n, evicted_at FROM cloud_evict_drain WHERE kind = ?1 AND target_id = ?2",
+      [base_codec::json_str(kind), base_codec::json_str(target_id)],
+    )? {
+      Some(r) => cloud_evict_drain_row_in_tx(t, kind, target_id, row_i64(r, "keep_n"), row_i64(r, "evicted_at"))
+      None => Ok((0, false))
+    }
+  })
+}
+
+/// Marks conversation `plan` evicted inside a short `BEGIN IMMEDIATE` transaction after re-checking its state
+/// and enqueues bounded reclamation rows in `cloud_evict_drain`; performs zero large row deletes.
+pub fn cloud_evict_mark(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64] = None) -> Result[Bool, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    cloud_evict_mark_in_tx(t, plan, now, cooldown_at)
+  })
+}
+
+/// Evicts conversation `plan`: commits the short mark transaction, then drains its queued rows in bounded mini-txs.
+pub fn cloud_evict(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64] = None) -> Result[Bool, sql_db::SqlError] {
+  if !cloud_evict_mark(db, plan, now, cooldown_at=cooldown_at)? { return Ok(false) }
+  cloud_evict_drain_targets(db, plan.threads, plan.members)?
+  Ok(true)
+}
+
+/// Inner short transactional eviction mark: re-verifies all invariants, sets `cloud_evicted_at`, and enqueues
+/// `cloud_evict_drain` targets without deleting `entries`/`letters`/`turns` or scanning attachments.
+fn cloud_evict_mark_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64]) -> Result[Bool, sql_db::SqlError] {
+  // The session can qualify while the station reads the remote archive.
+  if cmft_needs_local_evidence(db, plan.anchor)? { return Ok(false) }
+  let conv = cloud_conversation(db, plan.anchor)?
+  if conv.blocked.is_some() { return Ok(false) }
+  let mkeys : Array[String] = []
+  let cur_evicted_sessions : Array[String] = []
+  for m in conv.members {
+    mkeys.push(m.key)
+    if m.evicted_at.is_some() { cur_evicted_sessions.push(m.key) }
+  }
+  if !same_sorted_str(mkeys, plan.members) || !same_sorted_i64(conv.threads, plan.threads) { return Ok(false) }
+  if conv.max_archived_at != plan.max_archived_at { return Ok(false) }
+  let cur_evicted_threads = cloud_evicted_threads(db, conv.threads)?
+  if !same_sorted_i64(cur_evicted_threads, plan.evicted_threads) || !same_sorted_str(cur_evicted_sessions, plan.evicted_sessions) {
+    return Ok(false)
+  }
+  if cloud_max_touched_at(db, plan.anchor)? != plan.max_touched_at { return Ok(false) }
+  for t in plan.transcripts {
+    if transcript_referenced_outside(db, t.0, t.1, plan.members)? { return Ok(false) }
+  }
+  match plan.receipt {
+    // (the receipt it verified, still the same archive and still whole: marked stale since, it holds no longer)
+    Some((target_id, archive_id, manifest_sha256)) => {
+      let mut held = false
+      for r in cloud_receipts(db, plan.anchor)? {
+        if r.target_id == target_id && r.archive_id == archive_id && r.manifest_sha256 == manifest_sha256 && receipt_fresh(r, conv) {
+          held = true
+        }
+      }
+      if !held { return Ok(false) }
+    }
+    None => ()
+  }
+  for tid in conv.threads {
+    let tk = tid.to_string()
+    let a = conv.max_n.get(tk).unwrap_or((0L, 0L))
+    let b = plan.max_n.get(tk).unwrap_or((0L, 0L))
+    if a.0 != b.0 || a.1 != b.1 { return Ok(false) }
+  }
+  let now_j = sql_db::int64_to_json(now)
+  let _ = db.run("UPDATE threads SET cloud_evicted_at = ?2 WHERE id IN (SELECT value FROM json_each(?1))", [caw_json_i64_list(conv.threads), now_j])?
+  let _ = db.run("UPDATE sessions SET cloud_evicted_at = ?2 WHERE key IN (SELECT value FROM json_each(?1))", [caw_json_str_list(mkeys), now_j])?
+  let _ = db.run(
+    "UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1 AND target_id IN (SELECT value FROM json_each(?3))",
+    [base_codec::json_str(plan.anchor), now_j, caw_json_str_list(plan.targets)],
+  )?
+  for tid in conv.threads {
+    let tk = tid.to_string()
+    let (last_e, last_l) = conv.max_n.get(tk).unwrap_or((0L, 0L))
+    if last_e > 0L { cloud_evict_drain_enqueue_in_tx(db, "entries", tk, last_e, now)? }
+    if last_l > 0L { cloud_evict_drain_enqueue_in_tx(db, "letters", tk, last_l, now)? }
+  }
+  for m in conv.members {
+    if let Some(r) = db.first(
+      "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      [base_codec::json_str(m.key)],
+    )? {
+      cloud_evict_drain_enqueue_in_tx(db, "turns", m.key, row_i64(r, "_rowid"), now)?
+    }
+  }
+  match cooldown_at {
+    Some(at) => set_cloud_last_evict_at(db, at)?
+    None => ()
+  }
+  Ok(true)
+}
+
+/// The chat of `threads` is on the disk again; clears queued drain rows atomically.
+pub fn cloud_chat_back(db : sql_db::Db, threads : Array[Int64]) -> Result[Unit, sql_db::SqlError] {
+  let list = caw_json_i64_list(threads)
+  db.tx(fn(t) {
+    cloud_evict_drain_clear_threads_in_tx(t, threads)?
+    let _ = t.run("UPDATE threads SET cloud_evicted_at = NULL WHERE id IN (SELECT value FROM json_each(?1))", [list])?
+    Ok(())
+  })
+}
+
+/// The transcripts of `keys` are on the disk again; clears queued drain rows atomically.
+pub fn cloud_transcripts_back(db : sql_db::Db, keys : Array[String]) -> Result[Unit, sql_db::SqlError] {
+  let list_j = caw_json_str_list(keys)
+  db.tx(fn(t) {
+    cloud_evict_drain_clear_sessions_in_tx(t, keys)?
+    let _ = t.run("UPDATE sessions SET cloud_evicted_at = NULL WHERE key IN (SELECT value FROM json_each(?1))", [list_j])?
+    Ok(())
+  })
+}
+
+/// Drains every pending `cloud_evict_drain` entry belonging to `threads` / `members` in bounded mini-transactions.
+pub fn cloud_evict_drain_targets(db : sql_db::Db, threads : Array[Int64], members : Array[String]) -> Result[Unit, sql_db::SqlError] {
+  for tid in threads {
+    let tid_s = tid.to_string()
+    for kind in ["entries", "letters"] {
+      while true {
+        let (_, more) = cloud_evict_drain_target_step(db, kind, tid_s)?
+        if !more { break }
+      }
+    }
+  }
+  for mk in members {
+    while true {
+      let (_, more) = cloud_evict_drain_target_step(db, "turns", mk)?
+      if !more { break }
+    }
+  }
+  Ok(())
+}

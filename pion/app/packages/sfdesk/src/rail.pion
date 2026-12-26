@@ -864,9 +864,9 @@ pub fn rail_stations_label(src : sfbase::Source, ws : String) -> String {
 fn rail_stations_label_now(src : sfbase::Source, ws : String) -> String {
   let chats = sfbase::chats_topic(src, ws).value
   let status = src.topic("status", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value
-  let trouble = settings::text(settings::field(chats, "trouble"), "text")
+  let trouble = match sfbase::chats_trouble_of(chats) { Some((t, _)) => t; None => "" }
   let waiting = if settings::text(status, "state") != "" { settings::text(status, "text") } else { "" }
-  let summary = settings::text(settings::field(chats, "glyph"), "summary")
+  let summary = sfbase::chats_glyph_summary(chats)
   if trouble != "" {
     trouble
   } else if waiting != "" {

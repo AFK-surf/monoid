@@ -187,6 +187,21 @@ fn W193LetterDb::handle(self : W193LetterDb, op : String, args : base_codec::Jso
     if stmt.contains("sqlite_master") || stmt.contains("PRAGMA") {
       return shell::AskResult::Ok(base_codec::json_arr([]))
     }
+    if stmt.starts_with("SELECT station, thread, n, json FROM letter WHERE (station, thread, n) IN (VALUES ") {
+      let out : Array[base_codec::Json] = []
+      let mut i = 0
+      while i + 2 < params.length() {
+        let st = w193_pstr(params, i)
+        let th = w193_pint(params, i + 1)
+        let n = w193_pint(params, i + 2)
+        let rk = w193_row_key(st, th, n)
+        if let Some(raw) = self.rows.get(rk) {
+          out.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(raw)]))
+        }
+        i += 3
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
     if stmt.starts_with("SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n BETWEEN") {
       let st = w193_pstr(params, 0)
       let th = w193_pint(params, 1)

@@ -206,7 +206,9 @@ pub fn copy_video(src : Source, station : String, key : String, name : String, f
       }
       c.download = Some(download_stamp(current))
       c.seen = true
-      return
+      // Sharing alone leaves no saved path for the clipboard. Ask the core
+      // to save the same transfer while keeping the share request.
+      if current.purpose != Some("share") { return }
     }
     c.starting = true
     c.previous = current

@@ -29,6 +29,15 @@ fn dht() -> n0_mainline::DhtBuilder {
     dht
 }
 
+/// Whether `STILLFAIL_NO_DHT` as it is set forbids the Mainline DHT to this program: "1" alone, as a station reads it.
+fn dht_forbidden(said: Option<&str>) -> bool {
+    said == Some("1")
+}
+
+fn no_dht_said() -> bool {
+    dht_forbidden(std::env::var("STILLFAIL_NO_DHT").ok().as_deref())
+}
+
 /// The connections coming to an endpoint whose handshakes are done, as each finishes (`iroh.accept`), once one was
 /// first asked for.
 pub(crate) type Accepted = Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Connection>>>>;
@@ -891,7 +900,8 @@ impl Inner {
             }
             // The DHT unless `dht: false` (a company's filter marking the Mainline DHT as risky), mDNS either way: the
             // station's addon's `dht`.
-            let with_dht = a.get("dht").and_then(Value::as_bool).unwrap_or(true);
+            // `STILLFAIL_NO_DHT=1` in this program's environment has the last word, as in a station's.
+            let with_dht = a.get("dht").and_then(Value::as_bool).unwrap_or(true) && !no_dht_said();
             // Stations on the LAN (mDNS, never announced itself) and which relay they are on (the DHT), as client/core-ts's.
             if lookup_active {
                 let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(MDNS_SERVICE).advertise(false);
@@ -1272,7 +1282,7 @@ impl Inner {
                     "iroh.setDht" => {
                         let on = a.get("on").and_then(Value::as_bool).ok_or("missing on")?;
                         if let Some(dht) = &kept.dht {
-                            dht.turn(on, endpoint.secret_key().clone()).await?;
+                            dht.turn(on && !no_dht_said(), endpoint.secret_key().clone()).await?;
                         }
                     }
                     // Off every relay transport: its connection there ended, no longer home there nor in its address.
@@ -1468,6 +1478,13 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `STILLFAIL_NO_DHT` forbids the DHT as "1" alone, as a station reads it.
+    #[test]
+    fn no_dht_said_by_the_environment() {
+        assert!(super::dht_forbidden(Some("1")));
+        assert!(!super::dht_forbidden(None) && !super::dht_forbidden(Some("")) && !super::dht_forbidden(Some("0")));
+    }
 
     /// The way a connection goes by where iroh marked none: the busiest direct one, a relay's only where no direct one
     /// carried anything, the only way or the first of direct ways before anything was sent, and none where a relay's may

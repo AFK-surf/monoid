@@ -11,12 +11,8 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { readBackupConfig } from "../../../../station/src/replica/backup-config.ts";
-import { deleteTargetScope } from "../../../../station/src/replica/catalog-access.ts";
-import { Catalog } from "../../../../station/src/replica/catalog.ts";
-import { asHead, BATCH } from "../../../../station/src/replica/format.ts";
-import { S3Client } from "../../../../station/src/replica/s3.ts";
 import { memoryS3 } from "./copies-s3.ts";
+import { BATCH, headOf, publishedHeads, targetScope } from "./s3-catalog.ts";
 import { sfb1Open } from "../../../../station/test/support/replica/crypto.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { setupRetireHarness, skip, given, readJson, pair, chat, texts, closers } from "./fault-replica-retire-harness.ts";
@@ -143,7 +139,7 @@ test("a lost station's copy brought to a station with no chat of its own and tak
     assert.equal(begun.status, 202, begun.body.toString());
     assert.deepEqual(json(begun.body), { restoring: true });
     const ready = await given("the copy brought, ready to take back", () => readJson(join(b.data, "restore", "ready.json")), both, 60_000);
-    assert.deepEqual(ready, { origin: a.id, workspace: "w1", gen: head.gen, name: "alpha", from: b.id });
+    assert.deepEqual(ready, { origin: a.id, workspace: "w1", gen: head.gen, name: "alpha", from: b.id, here: b.id });
     for (const batch of head.batches) assert.ok(existsSync(join(b.data, "restore", "copy", head.gen, "log", batch)), batch);
     await beta.stop();
     again = await start(1);
@@ -173,20 +169,18 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
   const one = await chat(alpha.door, store(a.data), "cc", "the chat kept in S3", both);
   const key = Buffer.from(encryptionKey, "hex");
   const originTag = createHmac("sha256", key).update(`origin:${a.id}`).digest("hex").slice(0, 32);
-  const target = readBackupConfig(config).s3[0]!;
-  const client = new S3Client(target);
+  const target = backup.s3[0]!;
   // Only the fence publishes a generation. An upload can leave a whole but uncommitted head behind.
-  const published = await given("alpha's copy whole in S3", async () => {
-    const catalog = await Catalog.open(client, "w1", a.id, null);
-    for await (const [name, path] of catalog.scan("h:")) {
-      if (path === "-") continue;
-      const g = name.slice(2);
+  const published = await given("alpha's copy whole in S3", () => {
+    const catalog = publishedHeads(s3.objects, target, "w1", a.id);
+    if (catalog === null) return null;
+    for (const [g, path] of catalog.heads) {
       const enc = s3.objects.get(path);
       assert.ok(enc, "the published head exists");
       const headPlain = sfb1Open(key, { ws: "w1", origin: originTag, logicalPath: `head/${g}` }, enc);
       const rawHead = json(headPlain);
-      const head = asHead(rawHead);
-      assert.ok(head && head.v === 1 && head.origin === a.id && head.workspace === "w1" && head.gen === g);
+      const head = headOf(rawHead);
+      assert.ok(head.origin === a.id && head.workspace === "w1" && head.gen === g);
       if (head.partial || !(head.chats >= 1 && head.messages >= 2 && head.batches.length >= 1)) continue;
       assert.ok(Array.isArray(rawHead.s3Logs) && rawHead.s3Logs.length === head.batches.length, "the published head lists s3Logs");
       for (const [i, batch] of head.batches.entries()) {
@@ -213,9 +207,9 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
     const ready = await given("the copy brought from S3", () => readJson(join(b.data, "restore", "ready.json")), both, 60_000);
     assert.equal(Object.hasOwn(ready, "liveFilter"), false, "no local filter for an empty deletion log");
     assert.deepEqual(ready, {
-      origin: a.id, workspace: "w1", gen: published.gen, name: "alpha", from: "s3:r2",
+      origin: a.id, workspace: "w1", gen: published.gen, name: "alpha", from: "s3:r2", here: b.id,
       liveSource: {
-        origin: a.id, owner: b.id, workspace: "w1", target: "r2", scope: deleteTargetScope(target),
+        origin: a.id, owner: b.id, workspace: "w1", target: "r2", scope: targetScope(target),
         gen: published.gen, key: published.key, digest: published.digest,
       },
     });

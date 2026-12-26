@@ -152,10 +152,17 @@ planTest("the station host's Windows tests alone run them on Windows, releasing 
     "station/test/support/mesh/endpoint.ts",
     "scripts/windows-checks.ts",
     "pion/station-host/tests/windows_lifecycle.mjs",
+    "pion/station-host/tests/windows_station.mjs",
+    "pion/station-host/tests/windows_terminal.mjs",
+    "pion/station-host/tests/windows_turns.mjs",
+    "pion/station-host/tests/windows_model_server.mjs",
+    "pion/station-host/tests/e2e/member-door.ts",
     "pion/station-host/host_upkeep/native/command_win_test.c",
     "pion/station-host/host_upkeep/native/memory_watch_win_test.c",
     "pion/station-host/host_runtime/native/tree_win_test.c",
     "pion/station-host/host_main/native/identity_win_test.c",
+    "pion/station-host/host_native/native/net_wake_win_test.c",
+    "pion/station-host/host_sessions/native/runner_socket_win_test.c",
   ]) {
     checkPlan(f, {}, (p) => {
       assert.equal(p.station_windows_test, "true", f);

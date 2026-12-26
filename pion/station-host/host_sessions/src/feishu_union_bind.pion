@@ -1,0 +1,186 @@
+// Cross-app Feishu/Lark `union_id` identity propagation helpers for `host_sessions`.
+// Strict tenant + domain scoping lives in `host_connects/src/feishu_unions.pion`; every bind here
+// re-checks workspace membership/lock, `identity_refused` (opt-out + #16360 email reuse), and
+// refuses to overwrite any `open_id` already bound in `identities`.
+
+import "base_codec"
+import "host_connects"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+
+/// Resolve a connect's normalized Feishu/Lark domain (`"feishu"` | `"lark"` | `""`).
+/// Fails closed (`""`) when the connect is not Feishu/Lark or has no explicit/valid domain.
+fn feishu_connect_domain(w : Option[World], data : String, connect_id : String) -> String {
+  if data == "" || connect_id == "" { return "" }
+  let cfg_opt : Option[base_codec::Json] = match w {
+    Some(world) => Some(base_codec::json_obj(read_config_obj(world, data)))
+    None => read_inbound_json_opt(None, data + "/config.json")
+  }
+  match cfg_opt {
+    Some(cfg) => {
+      for c in connects_of(cfg) {
+        if field(c, "id") == connect_id {
+          if field(c, "kind") != "feishu" { return "" }
+          let dom = field(prop(c, "feishu"), "domain")
+          return if dom.trim() == "" { "feishu" } else { host_connects::feishu_union_domain(dom) }
+        }
+      }
+    }
+    None => ()
+  }
+  match remote_connect_of(data, connect_id) {
+    Some((_, desc)) => {
+      let plat = field(desc, "platform")
+      if plat == "lark" {
+        "lark"
+      } else if field(desc, "kind") == "feishu" || plat == "feishu" {
+        "feishu"
+      } else {
+        ""
+      }
+    }
+    None => ""
+  }
+}
+
+fn feishu_connect_tenant(data : String, connect_id : String, surface : String) -> String {
+  match feishu_real_tenant_of(surface, connect_id) {
+    Some(t) => host_connects::feishu_union_valid_id(t)
+    None => {
+      let local_tk = if connect_id != "" { host_connects::feishu_union_valid_id(host_connects::feishu_tenant_of(connect_id)) } else { "" }
+      if local_tk != "" {
+        local_tk
+      } else if data != "" && connect_id != "" {
+        match remote_connect_of(data, connect_id) {
+          Some((_, desc)) => {
+            let team = host_connects::feishu_union_valid_id(relay_described_team(desc))
+            if team == "" || team == connect_id || team == connect_id_head(connect_id) { "" } else { team }
+          }
+          None => ""
+        }
+      } else {
+        ""
+      }
+    }
+  }
+}
+
+fn platform_user_bound_any(db : sql_db::Db, user : String) -> Bool {
+  db.first("SELECT 1 FROM identities WHERE slack_user = ?1 LIMIT 1", [base_codec::json_str(user)]) is Ok(Some(_))
+}
+
+/// If `peers` uniquely map to a single lower-cased viewer email in `identities`, return it.
+/// Ambiguous multi-viewer matches fail closed (`None`) and emit a non-PII warning when `w` is provided.
+fn unique_bound_viewer_for_peers(db : sql_db::Db, peers : Array[String], w~ : Option[World] = None) -> Option[String] {
+  if peers.length() == 0 { return None }
+  let arr : Array[base_codec::Json] = []
+  for p in peers {
+    let vp = valid_platform_user_id(p)
+    if vp != "" { arr.push(base_codec::json_str(vp)) }
+  }
+  if arr.length() == 0 { return None }
+  let rows = match db.all(
+    "SELECT DISTINCT lower(viewer) AS v FROM identities WHERE slack_user IN (SELECT value FROM json_each(?1))",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return None
+  }
+  if rows.length() != 1 {
+    if rows.length() > 1 {
+      match w {
+        Some(world) => host_upkeep::station_log_warn(world, "identities", "feishu union peer match ambiguous", [
+          ("reason", base_codec::json_str("ambiguous")),
+          ("peerCount", sql_db::int64_to_json(arr.length().to_int64())),
+          ("viewerCount", sql_db::int64_to_json(rows.length().to_int64())),
+        ])
+        None => ()
+      }
+    }
+    return None
+  }
+  let email = valid_member_email(text_column(rows[0], "v"))
+  if email == "" { None } else { Some(email) }
+}
+
+/// Resolve an unbound Feishu/Lark `user` via a uniquely bound same-(domain, tenant_key, union_id) peer.
+fn resolve_union_peer_email(
+  w : Option[World],
+  db : sql_db::Db,
+  data : String,
+  connect_id : String,
+  surface : String,
+  user : String,
+) -> Option[String] {
+  let u = valid_platform_user_id(user)
+  if u == "" || u.starts_with("cli_") { return None }
+  let dom = feishu_connect_domain(w, data, connect_id)
+  let tk = feishu_connect_tenant(data, connect_id, surface)
+  if dom == "" || tk == "" { return None }
+  let peers = host_connects::feishu_union_peers(data, u, domain=dom, tenant_key=tk)
+  unique_bound_viewer_for_peers(db, peers, w=w)
+}
+
+/// Whether `user` has a uniquely bound union peer that can resolve it locally without a remote API call.
+fn has_bound_union_peer(w : World, db : sql_db::Db, data : String, connect_id : String, user : String) -> Bool {
+  resolve_union_peer_email(Some(w), db, data, connect_id, "", user).is_some()
+}
+
+/// Propagate a newly/already bound `(bound_email, source_user)` to unbound same-tenant union peers.
+/// Returns the canonical emails of newly inserted peer bindings.
+fn propagate_union_peers_silent(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  events : MemberEvents,
+  ws : String,
+  source_user : String,
+  bound_email : String,
+  now_ms : Int64,
+  connect_id~ : String = "",
+  surface~ : String = "",
+  extra_live_emails~ : Array[String] = [],
+) -> Array[String] {
+  let out : Array[String] = []
+  let src = valid_platform_user_id(source_user)
+  if src == "" || src.starts_with("cli_") { return out }
+  let dom = if connect_id != "" { feishu_connect_domain(Some(w), data, connect_id) } else { "" }
+  let tk = if connect_id != "" || surface != "" { feishu_connect_tenant(data, connect_id, surface) } else { "" }
+  if connect_id != "" && (dom == "" || tk == "") { return out }
+  let peers = host_connects::feishu_union_peers(data, src, domain=dom, tenant_key=tk)
+  for peer in peers {
+    let vp = valid_platform_user_id(peer)
+    if vp == "" || vp == src || vp.starts_with("cli_") { continue }
+    if platform_user_bound_any(db, vp) { continue }
+    match auto_bind_platform_identity_silent(w, db, data, events, ws, vp, bound_email, now_ms, extra_live_emails=extra_live_emails) {
+      Some(em) => {
+        note_union_only_bind(w, ws, connect_id)
+        out.push(em)
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+/// Skip predicate for bounded historical backfill: skips users already bound, or currently on miss TTL
+/// or in-flight UNLESS they have a uniquely bound union peer resolvable locally right now.
+fn historical_user_actionable_skip(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  now_ms : Int64,
+  connect : String,
+  user : String,
+) -> Bool {
+  match remote_meta_cache_get(connect, "userEmail", user) {
+    Some(cached) if cached.trim() != "" => return platform_user_bound(db, user, cached)
+    _ => ()
+  }
+  if platform_user_bound(db, user, "") { return true }
+  if has_bound_union_peer(w, db, data, connect, user) { return false }
+  if remote_email_miss_active(connect, user, now_ms) { return true }
+  if remote_meta_inflight_has(connect, "userEmail", user) { return true }
+  false
+}

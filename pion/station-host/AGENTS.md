@@ -152,8 +152,8 @@ A file's Node source is its head comment's to say.
 - Start background threads only after main sets its signals (`host_signal_fd`), so they inherit its mask and a stop
   ends 0.
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares
-  itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). The platform is `os_name() ==
-  "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
+  itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). They say `int64_t`, never `long`
+  (32 bits there). The platform is `os_name() == "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
   the C runtime's `getenv` turns Chinese directory names into `?` (`host_upkeep/native/command_win_test.c`).
 - A serverless station sleeps as hub-sleep.ts says: a managed one asks only with `--launcher-sleep`; after `sleep.ok`
   it shuts down through its launcher, or exits 42 after a standalone shutdown.
@@ -179,8 +179,8 @@ bash pion/station-host/scripts/build.sh linux-x64   # release build (all 5 targe
 ```
 
 Releases ship this build as `stillfail-station-pion` everywhere (`scripts/native.ts` `station-pion`); its pion.lock
-pins `pion/station/TOOLCHAIN`'s compiler. `tests/windows_lifecycle.mjs` runs it on Windows (`pipeline.yml`'s
-`ui-windows` on x64, `station-win-arm64` on ARM64).
+pins `pion/station/TOOLCHAIN`'s compiler. `tests/windows_*.mjs` run it on Windows (`pipeline.yml`'s `ui-windows`
+on x64, `station-win-arm64` on ARM64).
 
 The native stream contract (small socket buffers, real OS threads, a child process group) runs with assertions enabled.
 Station tests take the built host's absolute path in `STILLFAIL_MB_STATION_BIN`. `tests/e2e/` holds the multi-station

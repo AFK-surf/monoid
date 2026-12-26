@@ -64,7 +64,7 @@ test "w197 end-to-end sent_elsewhere_of matches full-detail projection byte-for-
   // refused outbound hits member thread C103/1700.3 (kept) and non-member C999/999.9 (dropped).
   let _ = ems_ok(db.run("INSERT INTO slack_said(station,session,i,k,out,user,who,at,dest,text,refused) VALUES ('ws-ems/st','agent-w197',1,0,0,'U101',NULL,101,'C101/1700.1','from alice',0),('ws-ems/st','agent-w197',2,0,0,'U102',NULL,102,'C102/1700.2','from bob',0),('ws-ems/st','agent-w197',3,0,1,NULL,NULL,103,'C103/1700.3','kept refused',1),('ws-ems/st','agent-w197',4,0,1,NULL,NULL,104,'C999/999.9','dropped refused',1)"))
   let shown : Array[views::ShownChatAgent] = [
-    views::shown_chat_agent(nr_json("{\"session\":{\"key\":\"agent-w197\",\"agentText\":\"Helper\"}}")),
+    views::shown_chat_agent_typed(st_agent_of(nr_json("{\"session\":{\"key\":\"agent-w197\",\"agentText\":\"Helper\"}}"))),
   ]
   let own = Some("C200/200.0")
   let got = core.sent_elsewhere_of(EMS_ST, "w197-chat", shown, [], own, [], false, false, "en", base_codec::Json::Null)

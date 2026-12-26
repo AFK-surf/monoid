@@ -52,8 +52,13 @@ pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 
 // origin: app_frame.mbt:98:5:52:69
 /// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
-/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
-pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
+/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds). Told the
+/// one running too, the second: a hold may be of an update from that one alone.
+pub let update_held : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
+
+/// Whether the host's updater could not put the build of the first version code in the place of this one, the second
+/// (macOS would not open it, or would have asked about it first): the person gets it by hand (`UpdateNow::LeftOut`).
+pub let update_left_out : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater keeps one record for the whole app
 pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:101:1:38:57
@@ -1614,9 +1619,6 @@ fn lc_done_lit() -> ui::Style {
   style_kept("lc_done_lit", fn() { login_done.then(ui::css("bg=Over(Primary, A(Bg, O15))")) })
 }
 
-// origin: login_step_card_node.mbt:659:5:39:39
-pub let login_done_spin : ui::Style = ui::css("w=Full h=Full align=ACenter justify=JCenter")
-
 // origin: login_step_card_node.mbt:663:5:44:44
 pub let login_done_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.OnPrimary, wrap=false)
 
@@ -2192,13 +2194,14 @@ pub let app : App = App::{
 // (made from nothing, a source's first: from the head read of this chat as a page of it was left, chat_head_seeds:
 // Derived::seeded)
 let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
-  let view = chat_view_of(v, [], match was {
+  let head = chat_head_value(Some(v)).unwrap_or(v)
+  let view = chat_view_of(head, [], match was {
     Some(w) => Some((w.raw, w.view))
     Option::None => Option::None
   })
   match was {
-    Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: v, view: w.view }
-    _ => ChatHead::{ raw: v, view: view }
+    Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: head, view: w.view }
+    _ => ChatHead::{ raw: head, view: view }
   }
 }, same=fn(a, b) { physical_equal(a.view, b.view) }).seeded(fn(params, v) { chat_head_seed(chat_params_key(params), v) })
 
@@ -2207,6 +2210,7 @@ let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
 let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
   chat_read_made.v += 1
   let message_json = chat_message_jsons(v)
+  let head = chat_head_value(Some(v)).unwrap_or(v)
   // (made from nothing, a source's first: from what was read of this chat as a page of it was left, where it is the
   // same chat's, as from the read before: chat_read_seeds, Derived::seeded)
   let (read, messages) = match was {
@@ -2229,7 +2233,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
       }
     }
   }
-  let view = chat_view_of(v, messages, match was {
+  let view = chat_view_of(head, messages, match was {
     Some(w) => Some((w.raw, w.view))
     Option::None => Option::None
   })
@@ -2242,8 +2246,8 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
     }
     Option::None => chat_entries(view)
   }
-  ChatRead::{ raw: v, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
-}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, chat_message_jsons(v)) })
+  ChatRead::{ raw: head, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
+}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), chat_head_value(Some(v)).unwrap_or(v), chat_message_jsons(v)) })
 
 // origin: pick.mbt:59:1:30:42
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
@@ -2568,20 +2572,10 @@ pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::Type
 // monoid-process-global: installed once by the app host, for the one core every window reads
 pub let json_read_once : signals::Ref[(codec::Json, String, () -> Option[core_bus::TypedView]) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_, _, read) { read() })
 
-/// What a message of a chat handed typed is read into JSON by (the app's host: `core::bus_json_to_codec`); none read
-/// where no host hands any.
-// monoid-process-global: installed once by the app host, for the one core every window reads
-pub let chat_typed_decode : signals::Ref[(core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_) { codec::Json::Null })
-
-/// Incremental variant of `chat_typed_decode` that reuses unchanged nodes from `(prev_raw, prev_codec)` when decoding
-/// `next_raw` (the app's host: `core::bus_json_to_codec_prev`); defaults to `chat_typed_decode`.
-// monoid-process-global: installed once by the app host, for the one core every window reads
-pub let chat_typed_decode_prev : signals::Ref[(core_bus::BusJson, codec::Json, core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_, _, next) { (chat_typed_decode.v)(next) })
-
 /// The messages of a chat handed typed beside a subscription's keyed list of its `messages` (the app's host:
 /// `core::typed_messages_beside`); none where no host hands any.
 // monoid-process-global: installed once by the app host, for the one core every window reads
-pub let chat_typed_beside : signals::Ref[(signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]]] = signals::ref_new(fn(_) { Option::None })
+pub let chat_typed_beside : signals::Ref[(signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMessage]]] = signals::ref_new(fn(_) { Option::None })
 
 /// How many messages of chats handed typed were read into JSON (chat_typed_json) in this run: what a test of the work
 /// a change costs counts, never its value.
@@ -2591,7 +2585,10 @@ pub let chat_typed_decoded : signals::Ref[Int] = signals::ref_new(0)
 /// The view chat_message_jsons read last, its messages' JSON, and each message with its JSON: what the next view's
 /// messages that did not change are read as.
 // monoid-process-global: made of the core's messages, the same whichever window reads them; emptied as a run begins
-let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMsg, codec::Json)])]] = signals::ref_new(Option::None)
+let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMessage, codec::Json)])]] = signals::ref_new(Option::None)
+
+// monoid-process-global: bounded MRU cache of decoded typed chat heads (without messages), cleared with chat_typed_jsons_last
+let chat_head_decoded : signals::Ref[Array[(core_bus::TypedChatView, codec::Json)]] = signals::ref_new([])
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")
@@ -3197,10 +3194,25 @@ let update_how : signals::Computed[UpdateHow] = signals::computed(fn(_) {
       error: settings::text(v, "error"),
       file: settings::text(v, "file"),
       away: settings::flag(v, "away"),
+      code: settings::number(v, "code").to_int(),
     }
-    None => UpdateHow::{ phase: "idle", percent: -1, error: "", file: "", away: false }
+    None => UpdateHow::{ phase: "idle", percent: -1, error: "", file: "", away: false, code: 0 }
   }
 }, same=fn(a, b) { a == b }, loc="src/sfbase/updates.mbt:530:49-547:2@stillfail")
+
+/// Whether the newer build known was left out by the host's updater (`update_left_out`), read once each time a build is
+/// known: what the updater writes while the app runs, the host says too (`update_how`'s failure).
+// monoid-process-global: worked out of the one update of the whole app
+let update_left_out_known : signals::Computed[Bool] = signals::computed(fn(_) {
+  match update.available.get() {
+    Some(v) =>
+    match update_left_out.v {
+      Some(left_out) => left_out(settings::number(Some(v), "versionCode").to_int(), this_version())
+      None => false
+    }
+    None => false
+  }
+}, same=fn(a, b) { a == b }, loc="src/sfbase/updates.pion@stillfail")
 
 // origin: updates.mbt:562:5:36:36
 pub let update_again_ms : Double = 60.0 * 60.0 * 1000.0
@@ -3944,6 +3956,9 @@ let viz_zero_len : ui::Len = viz_fixed_len(0.0)
 
 // origin: viz_widget_node.mbt:195:1:29:29
 let viz_dot_len : ui::Len = viz_fixed_len(8.0)
+
+/// How wide each column beside the first is (a tabs said `beside`).
+let viz_beside_len : ui::Len = viz_fixed_len(260.0)
 
 // origin: viz_widget_node.mbt:199:1:32:32
 fn viz_root_col() -> ui::Style {
@@ -4819,14 +4834,15 @@ pub let viz_components : String =
 #|}
 #|donut(d, unit) {
 #|const items = d.items ?? (d.labels ?? []).map((l, i) => ({ label: l, value: (d.values ?? [])[i] }));
-#|const total = items.reduce((a, it) => a + (num(it.value) || 0), 0) || 1;
+#|const total = items.reduce((a, it) => a + (num(it.value) || 0), 0);
 #|const R = 60, r = this.getAttribute("type") === "pie" ? 0 : 42, c = 70;
 #|const svg = s("svg", { viewBox: "0 0 140 140", role: "img" });
 #|let a = -Math.PI / 2;
 #|items.forEach((it, i) => {
 #|const v = num(it.value) || 0;
+#|it.color = it.tone ? ink(it.tone) : ink(null, i);
+#|if (v === 0 || total === 0) return;
 #|const span = (v / total) * Math.PI * 2;
-#|const color = it.tone ? ink(it.tone) : ink(null, i);
 #|const b = a + span;
 #|const big = span > Math.PI ? 1 : 0;
 #|const p = (rad, ang) => `${c + rad * Math.cos(ang)},${c + rad * Math.sin(ang)}`;
@@ -4834,8 +4850,7 @@ pub let viz_components : String =
 #|const d_ = span >= Math.PI * 2 - 1e-6
 #|? `M${c - R},${c}a${R},${R} 0 1,0 ${R * 2},0a${R},${R} 0 1,0 ${-R * 2},0${r ? `M${c - r},${c}a${r},${r} 0 1,1 ${r * 2},0a${r},${r} 0 1,1 ${-r * 2},0` : ""}Z`
 #|: `M${p(R, a + gap)}A${R},${R} 0 ${big},1 ${p(R, b - gap)}${r ? `L${p(r, b - gap)}A${r},${r} 0 ${big},0 ${p(r, a + gap)}` : `L${c},${c}`}Z`;
-#|svg.append(s("path", { d: d_, fill: color, "fill-rule": "evenodd", class: "viz-hit", "data-tooltip": `${it.label}: ${fmt(v)}${unit} (${fmt((v / total) * 100, 1)}%)` }));
-#|it.color = color;
+#|svg.append(s("path", { d: d_, fill: it.color, "fill-rule": "evenodd", class: "viz-hit", "data-tooltip": `${it.label}: ${fmt(v)}${unit} (${fmt((v / total) * 100, 1)}%)` }));
 #|a = b;
 #|});
 #|const center = this.getAttribute("center");

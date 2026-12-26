@@ -70,6 +70,38 @@ fn InboxNotices::runs_through(self : InboxNotices, key : String, through : Int64
   runs
 }
 
+fn InboxNotices::snapshot_through(self : InboxNotices, key : String, through : Int64) -> Array[InboxNotice] {
+  let out : Array[InboxNotice] = []
+  if through == 0L { return out }
+  for note in self.pending.get(key).unwrap_or([]) {
+    if note.id <= through { out.push(note) }
+  }
+  out
+}
+
+fn InboxNotices::restore_front(self : InboxNotices, key : String, notes : Array[InboxNotice]) -> Int {
+  if notes.length() == 0 { return 0 }
+  let merged : Array[InboxNotice] = []
+  let seen : Map[Int64, Bool] = Map::new()
+  let mut added = 0
+  let insert_sorted = fn(note : InboxNotice, count_added : Bool) -> Unit {
+    if seen.contains(note.id) { return }
+    seen.set(note.id, true)
+    if count_added { added += 1 }
+    let mut i = merged.length()
+    merged.push(note)
+    while i > 0 && merged[i - 1].id > note.id {
+      merged[i] = merged[i - 1]
+      i = i - 1
+    }
+    merged[i] = note
+  }
+  for note in self.pending.get(key).unwrap_or([]) { insert_sorted(note, false) }
+  for note in notes { insert_sorted(note, true) }
+  if merged.length() > 0 { self.pending.set(key, merged) }
+  added
+}
+
 fn InboxNotices::ack(self : InboxNotices, key : String, through : Int64) -> Unit {
   if through == 0L { return }
   let left : Array[InboxNotice] = []

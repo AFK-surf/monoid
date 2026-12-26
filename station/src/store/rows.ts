@@ -6,11 +6,11 @@ import type { ModelSpeed } from "../../../shared/model-speed.ts";
 import type { SandboxPlace } from "../agents/sandbox.ts";
 import { LEGACY_SAID_LATEST } from "./legacy-said-build.ts";
 import { CodedRefusal, code, type NoticeCode } from "../ops/notice-code.ts";
+import { STILLFAIL_SURFACE } from "../../test/support/store/surface.ts";
 
 export type Json = any;
 
-/// The page's own threads live on this surface, as the clients have read it since #4101.
-export const STILLFAIL_SURFACE = "chat";
+export { STILLFAIL_SURFACE };
 /// The connect the page's own threads' sessions are in (sessions/internal.ts INTERNAL_CONNECT).
 export const STILLFAIL_CONNECT = "chat";
 /// What stations wrote for both before the rename: a database is written over once as it opens (schema.ts
@@ -26,10 +26,7 @@ export const comingWs = (ws: string) => `coming:${ws}`;
 /// A chat handed from here to another station (store `handOff`): where it went, the workspace it was of here (null:
 /// the home one), its thread here and there, when.
 export type HandedChat = { session: string; station: string; ws: string | null; thread: number | null; there: number | null; at: number };
-/// Archived by a person.
-export const MANUAL = "manual";
-/// Archived by the station, for idling (or brought back by something said).
-export const AUTO = "auto";
+export { AUTO, MANUAL } from "./archived.ts";
 /// SQLite's and Rust's i64::MAX, for "no bound".
 export const I64_MAX = 9223372036854775807n;
 

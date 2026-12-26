@@ -169,6 +169,26 @@ async function consumeTelemetryLimit(env: Env, key: string): Promise<boolean> {
 }
 
 type Resources = { resource?: { attributes?: unknown[] }; scopeSpans?: { spans?: unknown[] }[] }[];
+const isPlainObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** Validates an OTLP resource list (`resourceSpans` or `resourceLogs`) and counts its leaf items, throwing on bad shape. */
+function countOtlpItems(list: unknown, scopesKey: "scopeSpans" | "scopeLogs", itemsKey: "spans" | "logRecords"): number {
+  if (!Array.isArray(list)) throw new Error("shape");
+  let count = 0;
+  for (const resource of list) {
+    if (!isPlainObject(resource)) throw new Error("shape");
+    if (resource.resource != null && !isPlainObject(resource.resource)) throw new Error("shape");
+    const scopes = resource[scopesKey];
+    if (scopes != null && !Array.isArray(scopes)) throw new Error("shape");
+    for (const scope of scopes ?? []) {
+      if (!isPlainObject(scope)) throw new Error("shape");
+      const items = scope[itemsKey];
+      if (items != null && !Array.isArray(items)) throw new Error("shape");
+      count += items?.length ?? 0;
+    }
+  }
+  return count;
+}
 
 /** Cloud Trace v1 exposes span labels but omits the OTLP status. Keep the sender's error type when it has one. */
 function addErrorType(value: unknown): void {
@@ -195,7 +215,7 @@ function addErrorType(value: unknown): void {
 async function toGoogle(env: Env, kind: "traces" | "logs", value: { resourceSpans?: Resources; resourceLogs?: Resources }): Promise<boolean> {
   const account = serviceAccount(env.GCP_TELEMETRY);
   if (!account) return false;
-  for (const resource of value.resourceSpans ?? value.resourceLogs ?? []) {
+  for (const resource of (kind === "traces" ? value.resourceSpans : value.resourceLogs) ?? []) {
     resource.resource ??= {};
     const kept = (Array.isArray(resource.resource.attributes) ? resource.resource.attributes : []).filter((a) => (a as { key?: string })?.key !== "gcp.project_id");
     resource.resource.attributes = [...kept, { key: "gcp.project_id", value: { stringValue: account.project_id } }];
@@ -264,23 +284,17 @@ export async function receiveTraces(request: Request, env: Env, account: string 
   let spans = 0;
   let value: { resourceSpans?: Resources };
   try {
-    value = JSON.parse(body);
-    if (!Array.isArray(value.resourceSpans)) throw new Error("shape");
-    for (const resource of value.resourceSpans) {
-      if (!resource || typeof resource !== "object" || Array.isArray(resource)) throw new Error("shape");
-      if (resource.resource != null && (typeof resource.resource !== "object" || Array.isArray(resource.resource))) throw new Error("shape");
-      if (resource.scopeSpans != null && !Array.isArray(resource.scopeSpans)) throw new Error("shape");
-      for (const scope of resource.scopeSpans ?? []) {
-        if (!scope || typeof scope !== "object" || Array.isArray(scope)) throw new Error("shape");
-        if (scope.spans != null && !Array.isArray(scope.spans)) throw new Error("shape");
-        spans += scope.spans?.length ?? 0;
-      }
-    }
+    const parsed: unknown = JSON.parse(body);
+    if (!isPlainObject(parsed)) throw new Error("shape");
+    spans = countOtlpItems(parsed.resourceSpans, "scopeSpans", "spans");
+    value = parsed as { resourceSpans?: Resources };
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
   if (spans > MAX_SPANS) return reply({ error: "too_large" }, 413);
   withNetwork(request, value.resourceSpans!);
+  stripStationCloud(value.resourceSpans!);
+  if (account !== null) await withStationCloud(env, value.resourceSpans!);
   if (env.GCP_TELEMETRY) {
     if (!(await toGoogle(env, "traces", value))) return reply({ error: "telemetry_unavailable" }, 502);
   } else if (account === null) {
@@ -310,6 +324,107 @@ function withNetwork(request: Request, resources: Resources): void {
 }
 
 const NETWORK_KEYS = new Set(["stillfail.net.asn", "stillfail.net.org", "stillfail.net.country", "stillfail.net.region", "stillfail.net.city"]);
+const STATION_CLOUD_KEY = "stillfail.station_cloud";
+const STATION_CLOUD_MAX_LOOKUPS = 8;
+const STATION_CLOUD_MAX_AGE_MS = 60_000;
+const STATION_CLOUD_MAX_FUTURE_MS = 60_000;
+const STATION_CLOUD_TIMEOUT_MS = 1_000;
+
+type OtlpAttr = { key?: string; value?: { stringValue?: string } };
+type OtlpSpan = { name?: string; endTimeUnixNano?: unknown; attributes?: OtlpAttr[] };
+
+function parseUnixNanoMs(raw: unknown): number | null {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) return null;
+  try {
+    const ms = Number(BigInt(text) / 1_000_000n);
+    return Number.isSafeInteger(ms) && ms > 0 ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Strips any sender-supplied `stillfail.station_cloud` attribute on resource, scope, and span levels (for all senders). */
+function stripStationCloud(resources: Resources): void {
+  for (const r of resources) {
+    if (Array.isArray(r?.resource?.attributes)) {
+      r.resource!.attributes = r.resource!.attributes.filter((a) => (a as OtlpAttr)?.key !== STATION_CLOUD_KEY);
+    }
+    const scopeSpans = (r as { scopeSpans?: { scope?: { attributes?: OtlpAttr[] }; spans?: OtlpSpan[] }[] }).scopeSpans;
+    if (!Array.isArray(scopeSpans)) continue;
+    for (const ss of scopeSpans) {
+      if (Array.isArray(ss?.scope?.attributes)) {
+        ss.scope!.attributes = ss.scope!.attributes.filter((a) => a?.key !== STATION_CLOUD_KEY);
+      }
+      if (!Array.isArray(ss?.spans)) continue;
+      for (const sp of ss.spans) {
+        if (!Array.isArray(sp?.attributes)) continue;
+        sp.attributes = sp.attributes.filter((a) => a?.key !== STATION_CLOUD_KEY);
+      }
+    }
+  }
+}
+
+/**
+ * Enriches fresh client `mesh.connect` spans (ended within 60 s of cloud receive time, neither stale nor
+ * future-skewed) with whether the target station currently holds an open cloud presence socket
+ * (`stillfail.station_cloud`: `"online"` | `"offline"`). Queries only the sharded per-station DO (or Directory
+ * when `DIRECTORY_SOCKETS=primary`), capped at 8 stations and a 1 s batch deadline, failing open on errors or
+ * timeout so trace ingest never stalls or fails.
+ */
+async function withStationCloud(env: Env, resources: Resources): Promise<void> {
+  const now = clock.now();
+  const targets: { span: OtlpSpan; station: string }[] = [];
+  const unique = new Set<string>();
+  for (const r of resources) {
+    const scopeSpans = (r as { scopeSpans?: { spans?: OtlpSpan[] }[] }).scopeSpans;
+    if (!Array.isArray(scopeSpans)) continue;
+    for (const ss of scopeSpans) {
+      if (!Array.isArray(ss?.spans)) continue;
+      for (const sp of ss.spans) {
+        if (sp?.name !== "mesh.connect" || !Array.isArray(sp.attributes)) continue;
+        const endMs = parseUnixNanoMs(sp.endTimeUnixNano);
+        if (endMs === null || now - endMs > STATION_CLOUD_MAX_AGE_MS || endMs - now > STATION_CLOUD_MAX_FUTURE_MS) continue;
+        const sid = sp.attributes.find((a) => a?.key === "stillfail.station")?.value?.stringValue ?? "";
+        if (!validKeyHex(sid)) continue;
+        if (!unique.has(sid) && unique.size >= STATION_CLOUD_MAX_LOOKUPS) continue;
+        unique.add(sid);
+        targets.push({ span: sp, station: sid });
+      }
+    }
+  }
+  if (unique.size === 0) return;
+  const primary = sockets.where(env) === "primary";
+  const states = new Map<string, "online" | "offline">();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const lookup = Promise.all(
+    [...unique].map(async (sid) => {
+      try {
+        const up = primary
+          ? await env.DIRECTORY.getByName("primary").isStationOnline(sid)
+          : await env.STATIONS.getByName(sid).isOnline();
+        states.set(sid, up ? "online" : "offline");
+      } catch {
+        // fail-open: omit `stillfail.station_cloud` rather than failing trace ingest
+      }
+    }),
+  );
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, STATION_CLOUD_TIMEOUT_MS); // timer: cap server-side station_cloud DO lookups for one trace batch at 1 s
+  });
+  try {
+    await Promise.race([lookup, deadline]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  for (const { span, station } of targets) {
+    const state = states.get(station);
+    if (state !== undefined) {
+      span.attributes!.push({ key: STATION_CLOUD_KEY, value: { stringValue: state } });
+    }
+  }
+}
 
 /**
  * The network a batch was sent from, as Cloudflare saw it (its `cf`): the carrier (its AS number and name) and where,
@@ -354,9 +469,10 @@ export async function receiveLogs(request: Request, env: Env): Promise<Response>
   let records = 0;
   let value: { resourceLogs?: { resource?: { attributes?: unknown[] }; scopeLogs?: { logRecords?: unknown[] }[] }[] };
   try {
-    value = JSON.parse(body);
-    if (!Array.isArray(value.resourceLogs)) throw new Error("shape");
-    for (const resource of value.resourceLogs) for (const scope of resource.scopeLogs ?? []) records += scope.logRecords?.length ?? 0;
+    const parsed: unknown = JSON.parse(body);
+    if (!isPlainObject(parsed)) throw new Error("shape");
+    records = countOtlpItems(parsed.resourceLogs, "scopeLogs", "logRecords");
+    value = parsed as { resourceLogs?: { resource?: { attributes?: unknown[] }; scopeLogs?: { logRecords?: unknown[] }[] }[] };
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }

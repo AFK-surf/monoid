@@ -147,6 +147,20 @@ test("web/src/login/signin.ts keeps PENDING across transient fetch failure so re
   }
 });
 
+test("a sign-in refused for the account's devices says so; any other refusal is an expired sign-in", async () => {
+  const session = new MemoryStorage();
+  const env = mockBrowser({ session, local: new MemoryStorage() });
+  try {
+    for (const [status, error, key] of [[429, "too_many_sessions", "tooManySessions"], [429, "rate_limited", "expired"], [401, "invalid_grant", "expired"]] as const) {
+      session.setItem("stillfail.login", JSON.stringify({ verifier: "v", state: "st", returnTo: "/", redirectUri: "https://app.example.test/auth/callback" }));
+      globalThis.fetch = (async () => Response.json({ error }, { status })) as unknown as typeof fetch;
+      await assert.rejects(() => complete("?code=c&state=st"), (err: unknown) => err instanceof SignInError && err.key === key, error);
+    }
+  } finally {
+    env.restore();
+  }
+});
+
 test("recovers PKCE state from localStorage after iOS PWA sessionStorage reset and clears it on single-use consume", async () => {
   const session = new MemoryStorage();
   const local = new MemoryStorage();

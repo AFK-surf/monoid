@@ -96,3 +96,98 @@ test("an icon moved or listed while the bucket fails once is tried again; failin
     await h.close();
   }
 });
+
+test("moveImport resets cached relay, lock and presence state and arms Directory and Account alarms", async () => {
+  const fromRelay = "https://203.0.113.10";
+  const destRelay = "https://203.0.113.20";
+  const from = await harness({ relayUrls: fromRelay });
+  const into = await harness({ signingKey: from.signingKey, relayUrls: destRelay });
+  try {
+    const aliceTokens = await from.login("alice");
+    const bobTokens = await from.login("bob");
+    const alice = from.as(aliceTokens);
+    const wsId = ((await (await alice("POST", "/v1/workspaces", { name: "Migrated" })).json()) as { id: string }).id;
+
+    // Seed source state: quarantined relay, ActivityKit registration, and an unverified lock row.
+    const fromDir = await from.object("DIRECTORY", "primary");
+    await fromDir.relaySetQuarantined([{ url: fromRelay, quarantined_at: from.now() }]);
+    const activityExpires = from.now() * 1000 + 300_000;
+    await fromDir.sqlRun(
+      "INSERT INTO activity_push (sub, sid, workspace, expires, token, snapshot) VALUES (?, ?, ?, ?, ?, ?)",
+      aliceTokens.subject, aliceTokens.session_id, wsId, activityExpires, "ab".repeat(32), "{}",
+    );
+    await fromDir.sqlRun(
+      "INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, 0, 'badhash', '{not-json')",
+      wsId,
+    );
+
+    // Warm destination caches before enabling MOVING: relay quarantine set, lockSeen set, and Account presence.
+    assert.equal(
+      (await into.fetch("/v1/relays/load", {
+        method: "POST",
+        headers: { "x-stillfail-relay": destRelay, "cf-connecting-ip": "203.0.113.20" },
+        body: "iroh_relay_accepts_total 1\n",
+      })).status,
+      200,
+    );
+    const intoDir = await into.object("DIRECTORY", "primary");
+    const destAliceTokens = await into.login("alice");
+    await intoDir.sqlRun("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'Pre', ?, ?)", wsId, destAliceTokens.subject, into.now());
+    await intoDir.sqlRun("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", wsId, destAliceTokens.subject, into.now());
+    assert.equal((await intoDir.lock(destAliceTokens.subject, wsId, -1)).head, null);
+    const destPresence = await into.as(destAliceTokens)("POST", "/v1/presence", { focused: true, app: "desktop", workspace: null, chat: null });
+    assert.equal(destPresence.status, 204);
+    const intoAlice = await into.object("ACCOUNTS", aliceTokens.subject);
+    assert.equal((await intoAlice.activePresence()).length, 1);
+
+    // Export from source and import into destination while both are MOVING.
+    await from.setMoving(true);
+    await into.setMoving(true);
+    const exported = await (await from.fetch("/v1/admin/move/export", {
+      method: "POST",
+      headers: { authorization: `Bearer ${from.adminToken}` },
+    })).json() as { directory: Record<string, Record<string, unknown>[]>; accounts: Record<string, Record<string, unknown>> };
+    const imported = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(exported),
+    });
+    assert.equal(imported.status, 200);
+    await into.setMoving(false);
+
+    // 1. Imported quarantined relay clears quarantined_at on its first load report despite pre-warmed cache.
+    const beforeLoad = (await intoDir.relayList()) as { relays: { url: string; quarantined_at: number | null }[] };
+    assert.notEqual(beforeLoad.relays.find((r) => r.url === fromRelay)?.quarantined_at, null);
+    assert.equal(
+      (await into.fetch("/v1/relays/load", {
+        method: "POST",
+        headers: { "x-stillfail-relay": fromRelay, "cf-connecting-ip": "203.0.113.10" },
+        body: "iroh_relay_accepts_total 2\n",
+      })).status,
+      200,
+    );
+    const afterLoad = (await intoDir.relayList()) as { relays: { url: string; quarantined_at: number | null }[] };
+    assert.equal(afterLoad.relays.find((r) => r.url === fromRelay)?.quarantined_at, null, "recovered relay must clear quarantined_at after moveImport");
+
+    // 2. Imported lock_entries are re-validated instead of skipped by pre-import lockSeen cache.
+    assert.equal((await intoDir.lock(aliceTokens.subject, wsId, -1)).head, null, "lockSeen must reset on moveImport so corrupt imported entries are cut");
+
+    // 3. Directory arms its alarm for imported activity_push rows.
+    const dirAlarm = await intoDir.alarmAt();
+    assert.notEqual(dirAlarm, null, "Directory must arm alarm for imported activity_push expiry");
+    assert.ok(dirAlarm! <= activityExpires, `expected Directory alarm <= ${activityExpires}, got ${dirAlarm}`);
+
+    // 4. Account clears stale presence and arms session-expiry alarm on both warmed and fresh destination DOs,
+    //    and clears the alarm when imported without sessions.
+    assert.deepEqual(await intoAlice.activePresence(), [], "Account must clear stale in-memory presence on moveImport");
+    const intoBob = await into.object("ACCOUNTS", bobTokens.subject);
+    assert.notEqual(await intoBob.alarmAt(), null, "fresh destination Account DO must arm session-expiry alarm after moveImport");
+    const acctAlarm = await intoAlice.alarmAt();
+    assert.notEqual(acctAlarm, null, "Account must arm session-expiry alarm after moveImport");
+    await intoAlice.moveImport({});
+    assert.equal(await intoAlice.alarmAt(), null, "Account must clear stale alarm when moveImport leaves no sessions");
+  } finally {
+    await from.close();
+    await into.close();
+  }
+});

@@ -405,6 +405,7 @@ fn oga_shared_gens() -> Array[Int] {
     sql_db::pending_cards_write_gen(),
     sql_db::search_threads_write_gen(),
     sql_db::search_jobs_write_gen(),
+    sql_db::search_entries_write_gen(),
     sql_db::jobs_added_gen(),
     sql_db::opened_view_write_gen(),
     sql_db::usage_15m_hist_gen(),
@@ -474,7 +475,7 @@ test "outflow-chats-gen-audit: hot-path ensure helpers cause zero shared-gen chu
   occ_rm(dir)
 }
 
-test "outflow-chats-gen-audit: real SQLite writes to the 9 excluded tables leave outflow_chats_write_gen unchanged" {
+test "outflow-chats-gen-audit: real SQLite writes to the 12 excluded tables leave outflow_chats_write_gen unchanged" {
   let tables = [
     "hub_inbox_receipts",
     "hub_inbox_pending",
@@ -485,6 +486,9 @@ test "outflow-chats-gen-audit: real SQLite writes to the 9 excluded tables leave
     "enroll_requests",
     "folder_organize_proposals",
     "vault_card_repair",
+    "card_outbox_wider",
+    "label_share_proposals",
+    "rig_cloud_revokes",
   ]
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   for t in tables {

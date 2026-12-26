@@ -44,7 +44,7 @@ cp "$work/fake" "$work/other-pion"
 printf '#!/bin/sh\n' > "$work/not-executable"
 # What a launcher's `update` says to run: the installer (the stand-in, run by sh), what it must hash to and the like,
 # and a variable the installer is never told.
-printf 'script=%s\nSTILLFAIL_ORIGIN=https://cloud.example.test\nSTILLFAIL_CHANNEL=beta\nSTILLFAIL_RELEASE_SHA256=aa11\nSTILLFAIL_NODE_SHA256=bb22\nSTILLFAIL_INSTALL_LANG=zh\nSTILLFAIL_ARCHIVE=%s\nSTILLFAIL_EVIL=1\nPATH=/nowhere\n' "$work/fake" "$work/a b.tar" > "$work/plan"
+printf 'script=%s\nSTILLFAIL_ORIGIN=https://cloud.example.test\nSTILLFAIL_CHANNEL=beta\nSTILLFAIL_RELEASE_SHA256=aa11\nSTILLFAIL_RELEASE_BUILD=8164\nSTILLFAIL_NODE_SHA256=bb22\nSTILLFAIL_INSTALL_LANG=zh\nSTILLFAIL_ARCHIVE=%s\nSTILLFAIL_EVIL=1\nPATH=/nowhere\n' "$work/fake" "$work/a b.tar" > "$work/plan"
 printf 'STILLFAIL_CHANNEL=beta\n' > "$work/plan-none"
 
 # release <app>: one whole, as station-bundle.sh lays it out.

@@ -1,4 +1,5 @@
 import "collections"
+import "motion"
 import "paint"
 import "signals"
 import "ui"
@@ -9,7 +10,9 @@ import "view"
 // - a page or a list read for the first time: `waiting`, what will come drawn as it will be, of made-up words, in its
 //   bones (`bones`: its words bars, its pictures and icons shapes, its outline its own), breathing, no words; what
 //   failed is shown in red above any remaining reads, or alone when nothing is still loading;
-// - a row or a button at work: `spinner` in its place, in one of two sizes (14, 12 in a line of small text);
+// - a row at work: `spinner` in its place, in one of two sizes (14, 12 in a line of small text);
+// - words pressed, at work (a button's, an action's in a line): a spinner of their size and in their ink where they were,
+//   their room kept (`words_at_work_node`);
 // - what has a size on its way: `progress`; in a spinner's place (a line saying how far, a picture going up),
 //   `progress_spinner`.
 // Words (a pill, a line) come only after a moment (later_ms), so what is there at once shows none; what failed says so
@@ -141,6 +144,92 @@ pub fn spinner_node(parent : view::View, size? : Double, stroke? : Double, ring?
     // (about the middle of what its pieces cover, as the old one's cycle look turns it)
     |> ignore
     ui::cycle_look(v, period, fn(p) { ui::look(rot=p * 2.0 * spin_pi) }, held=false, same_box=true, loc="src/controls/waiting.pion@ui")
+  }, loc="src/controls/waiting.pion@ui")
+}
+
+///|
+/// A spinner that weighs what words do, where they were, before them or in the place of their icon: as big as words of
+/// `size` (the theme's points, grown as the system grows them; `most` at most, an icon's square, which does not grow with
+/// them), its line a stem of theirs wide, its arc in their `ink` and its ring that ink thinned. A box of its own size in
+/// `parent`. The node.
+pub fn words_spinner_node(parent : view::View, size : () -> Double, ink : () -> Int64, most? : Double, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(v) {
+    let side = fn() {
+      let grown = ui::sp_at(v.words_scale(), size())
+      match most { Some(m) => dmin(grown, m), None => grown }
+    }
+    v
+    .width(.By(fn() { Some(side()) }), loc="src/controls/waiting.pion@ui")
+    .height(.By(fn() { Some(side()) }), loc="src/controls/waiting.pion@ui")
+    .shrink(.Is(0.0), loc="src/controls/waiting.pion@ui")
+    .lines(.By(fn() {
+      let (across, color) = (side(), ink())
+      let at = SpinRing::new(across, across * words_spin_stroke)
+      [at.round(alpha(color, words_spin_ring)), at.turning(0.25, color)]
+    }), loc="src/controls/waiting.pion@ui")
+    |> ignore
+    ui::cycle_look(v, spinner_turn_ms, fn(p) { ui::look(rot=p * 2.0 * spin_pi) }, held=false, same_box=true, loc="src/controls/waiting.pion@ui")
+  }, loc="src/controls/waiting.pion@ui")
+}
+
+///|
+/// Words pressed, at work: while `busy`, `words` (the node they are drawn by, words_node's, set in `style`, or a row of
+/// them and the icon after them) are gone and a spinner of their size and ink (words_spinner_node) turns in the middle of
+/// `holds`, what they stand in. On one way, as an icon and its spinner (seen_at): the words out by its half, the spinner
+/// growing in from there, never the two over each other. Their room is kept and the spinner takes none, so what is
+/// pressed stays as wide and as high as it was and nothing beside it moves. For words that say how the work goes, or with
+/// an icon the spinner can take the place of, put it before them instead (button_node's `busy_words`, `icon`).
+pub fn words_at_work_node(holds : view::View, words : view::View, busy : () -> Bool, style : () -> ui::TextStyle, loc~ : String = "") -> Unit {
+  words_give_way_node(holds, words, busy, fn() { ui::style_words(style()).size }, fn() { ui::style_ink(style()) }, loc=loc)
+}
+
+///|
+/// words_at_work_node of an icon: while `busy`, `icon` (the node it is drawn by, `side` across) gone and a spinner in
+/// `ink` in its place, in the middle of `holds`, as far across as an icon's strokes reach.
+pub fn icon_at_work_node(holds : view::View, icon : view::View, side : Double, ink : () -> Int64, busy : () -> Bool, loc~ : String = "") -> Unit {
+  let across = side * icon_spin_share
+  words_give_way_node(holds, icon, busy, fn() { across }, ink, most=across, loc=loc)
+}
+
+///|
+/// Button `b`, at work while `busy` and taking nothing then, a press on it its own still: a row it stands in that is
+/// pressed too is not pressed for it. Read out as it says it is, at work as one that does nothing now. `disabled`: what
+/// else keeps it from being pressed. The node.
+fn press_kept_node(b : view::View, disabled : () -> Bool, busy : () -> Bool) -> view::View {
+  // (told as its first work begins: one never at work, as nearly every one is, has no more to follow for it)
+  let told = signals::ref_new(false)
+  b.reacts(busy, at_start=signals::untracked(busy), fn(on) {
+    if on && !told.v {
+      told.v = true
+      b.says_over(fn(s) { if busy() { view::Said::{ ..s, disabled: Some(true) } } else { s } }, loc="src/controls/waiting.pion@ui") |> ignore
+    }
+  })
+  b.presses(.By(fn() { busy() || !disabled() }))
+}
+
+///|
+/// words_at_work_node, its words drawn by what holds them, in no style: their `size` and `ink` said. `words` may be an
+/// icon, `most` then its spinner's side at most (words_spinner_node's). All of it is made as the work begins and let go
+/// once the spinner is gone: at rest, as nearly every control is, whether it is at work is all that is watched.
+fn words_give_way_node(holds : view::View, words : view::View, busy : () -> Bool, size : () -> Double, ink : () -> Int64, most? : Double, loc~ : String = "") -> Unit {
+  let gone = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
+  holds.show(fn() { busy() || gone.shown(holds) > 0.0 }, at_once=true, fn(o) {
+    o.reacts(busy, fn(on) { gone.go_ms(o, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/waiting.pion@ui") })
+    words.alpha(.By(fn() { seen_at(1.0 - gone.shown(words)) }), loc="src/controls/waiting.pion@ui") |> ignore
+    // (the words whole again as it goes, whatever it was at: work done in the moment it began ends it before its way is
+    // told to turn back)
+    o.owns(fn() {
+      gone.put(0.0, loc="src/controls/waiting.pion@ui")
+      words.alpha(.Is(1.0), loc="src/controls/waiting.pion@ui") |> ignore
+    })
+    |> ignore
+    o
+    .over(.Is(true), loc="src/controls/waiting.pion@ui")
+    .center(loc="src/controls/waiting.pion@ui")
+    .points(.Is(false))
+    .scale(.By(fn() { dmax(gone.shown(o), 0.0) }), about=view::Pivot::At(0.5, 0.5), loc="src/controls/waiting.pion@ui")
+    |> ignore
+    words_spinner_node(o, size, ink, most?=most, loc=loc).alpha(.By(fn() { seen_at(gone.shown(o)) }), loc="src/controls/waiting.pion@ui") |> ignore
   }, loc="src/controls/waiting.pion@ui")
 }
 

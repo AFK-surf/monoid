@@ -532,9 +532,9 @@ pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql:
 }
 
 /// `station_part_source(db, st, column)` of each of `stations` (a column of either table, no profile), in one
-/// statement: what it answers, by station, a station it answers none of left out; each kept part held as it holds it,
-/// so a later `station_part_source` of it reads nothing. Where the tables are not known made or the statement fails,
-/// each is read alone (`Err` the first of those that fails).
+/// statement, and one more for those whose part is not kept: what it answers, by station, a station it answers none of
+/// left out; each kept part held as it holds it, so a later `station_part_source` of it reads nothing. Where the tables
+/// are not known made or a statement fails, each is read alone (`Err` the first of those that fails).
 pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : String) -> sql::SqlResult[Map[String, (String, Bool)]] {
   let out : Map[String, (String, Bool)] = Map::new()
   let cold = part_fields(true).contains(column)
@@ -554,41 +554,56 @@ pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : Stri
   if !db.verified_tables.contains("station_part") { return one_by_one() }
   // An absent origin is a complete projection when this writer has set its revision.
   let ready = "p." + (if column == "origin" { "origin_rev" } else { column }) + " IS NOT NULL"
-  let addrs : Array[base_codec::Json] = []
-  for st in missing { addrs.push(base_codec::json_str(st)) }
-  // (the overview read, and parsed, only of a station whose part is not kept: `CASE` keeps `json_valid` after it)
+  // (the overview read, and parsed, only of a station whose part is not kept: `CASE` keeps `json_valid` after it. The
+  // words that make a part of it are `made`, in a statement of its own: SQLite takes 3 ms to compile them, whether a row
+  // ran them or not. The first statement finds such a station by its key, and parses it only where a row of it is an answer)
   // (a part kept slim (`profiled` naming its profiles' count, `profiles` none) read of `station_profile` beside it)
   let slim = cold && db.verified_tables.contains("station_profile")
-  let stmt = "SELECT j.value, " + ready + ", CASE WHEN " + ready + " THEN p." + column + " ELSE (" + part_of(column, overview_source(db)) + ") END" +
-  (if slim { ", " + (if column == "profiles" { "CASE WHEN p.profiles IS NULL AND p.profiles_rev IS NOT NULL THEN " + cold_slim_profiles("p", false) + " END" } else { "CASE WHEN " + ready + " THEN " + cold_slim_profiles("p", true) + " END" }) } else { "" }) +
-  " FROM json_each(?1) AS j LEFT JOIN " + parts_table(cold) + " p ON p.address = j.value" +
-  " LEFT JOIN station s ON s.address = j.value AND s.kind = 'overview' AND CASE WHEN " + ready + " THEN 0 ELSE json_valid(s.json) END" +
-  " WHERE " + ready + " OR s.address IS NOT NULL"
+  let asked = fn(made : String) -> String { "SELECT j.value, " + ready + ", CASE WHEN " + ready + " THEN p." + column + made + " END" +
+    (if slim { ", " + (if column == "profiles" { "CASE WHEN p.profiles IS NULL AND p.profiles_rev IS NOT NULL THEN " + cold_slim_profiles("p", false) + " END" } else { "CASE WHEN " + ready + " THEN " + cold_slim_profiles("p", true) + " END" }) } else { "" }) +
+    " FROM json_each(?1) AS j LEFT JOIN " + parts_table(cold) + " p ON p.address = j.value" +
+    " LEFT JOIN station s ON s.address = j.value AND s.kind = 'overview' AND CASE WHEN " + ready + " THEN 0 ELSE " + (if made == "" && !(slim && column == "profiles") { "1" } else { "json_valid(s.json)" }) + " END" +
+    " WHERE " + ready + " OR s.address IS NOT NULL" }
   let read : Array[(String, Bool, Option[String])] = []
   // (a part kept slim whose profiles could not be read beside it: read alone, as `station_part_source` reads it)
   let alone : Array[String] = []
-  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))], fn(r : sql::SqlRow) -> Bool {
-    let kept = r.col_int(1) == 1
-    if slim {
-      match (column, r.col_opt_text(3)) {
-        ("profiles", Some(map)) => { read.push((r.col_text(0), true, Some(map))); return true }
-        ("profiled", ps) if kept => {
-          match slim_profiled_whole(r.col_text(2), ps) {
-            Some(t) => read.push((r.col_text(0), true, Some(t)))
-            None => alone.push(r.col_text(0))
-          }
-          return true
-        }
-        _ => ()
-      }
-    }
-    // (as `station_part_source` reads each: an origin kept may be none, every other text as it reads)
-    read.push((r.col_text(0), kept, if kept && column == "origin" { r.col_opt_text(2) } else { Some(r.col_text(2)) }))
-    true
-  }) {
-    sql::SqlResult::Err(_) => return one_by_one()
-    sql::SqlResult::Ok(_) => ()
+  // (those not kept, and where in `read` each belongs)
+  let unkept : Array[String] = []
+  let places : Map[String, Int] = Map::new()
+  let put = fn(row : (String, Bool, Option[String])) -> Unit {
+    match places.get(row.0) { Some(i) => read[i] = row; None => read.push(row) }
   }
+  let read_of = fn(of : Array[String], made : String) -> Bool {
+    let addrs : Array[base_codec::Json] = []
+    for st in of { addrs.push(base_codec::json_str(st)) }
+    db.query_each(asked(made), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))], fn(r : sql::SqlRow) -> Bool {
+      let kept = r.col_int(1) == 1
+      if slim {
+        match (column, r.col_opt_text(3)) {
+          ("profiles", Some(map)) => { put((r.col_text(0), true, Some(map))); return true }
+          ("profiled", ps) if kept => {
+            match slim_profiled_whole(r.col_text(2), ps) {
+              Some(t) => put((r.col_text(0), true, Some(t)))
+              None => alone.push(r.col_text(0))
+            }
+            return true
+          }
+          _ => ()
+        }
+      }
+      if !kept && made == "" {
+        let st = r.col_text(0)
+        places.set(st, read.length())
+        read.push((st, false, None))
+        unkept.push(st)
+        return true
+      }
+      // (as `station_part_source` reads each: an origin kept may be none, every other text as it reads)
+      put((r.col_text(0), kept, if kept && column == "origin" { r.col_opt_text(2) } else { Some(r.col_text(2)) }))
+      true
+    }) is sql::SqlResult::Ok(_)
+  }
+  if !read_of(missing, "") || (unkept.length() > 0 && !read_of(unkept, " ELSE (" + part_of(column, overview_source(db)) + ")")) { return one_by_one() }
   for st in alone {
     match station_part_source(db, st, column) {
       sql::SqlResult::Ok((Some(text), kept)) => out.set(st, (text, kept))

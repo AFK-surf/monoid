@@ -283,7 +283,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if path == "/presets" || path.starts_with("/presets/") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
-      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),station_sys::env_homedir(),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),told=Some(remoting.box),lang=ask_lang(ask)) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),station_sys::env_homedir(),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),told=Some(remoting.box),lang=ask_lang(ask),stop=Some(remoting.stop_tok)) {
         Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
         None => ()
       }
@@ -446,7 +446,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       Err((code,e)) => said_refusal(code,e)
     }
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
-    ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.text()) }
+    ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said_refusal(409,e.text()) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed_checked(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err(err) => { let (code, e) = err.to_pair(); said_refusal(code, e) } }
     ("POST", 4) if key != "" && parts[3] == "settings" => {
       let by = if viewer.email != "" { viewer.email } else { viewer.sub }

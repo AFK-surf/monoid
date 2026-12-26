@@ -99,6 +99,7 @@ git -C "$work" config core.sparseCheckoutCone false
 /station/src/projects/organize.ts
 /station/src/read/runtime-view.ts
 /station/test/fixtures/vault-vectors.json
+/station/test/support/ops/**
 /web/*
 !/web/*/*
 /web/public/avatars/**

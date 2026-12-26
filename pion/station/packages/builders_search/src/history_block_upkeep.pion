@@ -554,7 +554,10 @@ fn make_filter_of_its_kind(
         return HistoryFilterOutcome::NoRoom
       }
       match write_block_filter(index_dir, path, st, bits, (io.wall_ms)()) {
-        Some(bytes) => HistoryFilterOutcome::Built(bytes)
+        Some(bytes) => {
+          let _ = hist_prefilter_remove(path)
+          HistoryFilterOutcome::Built(bytes)
+        }
         None => HistoryFilterOutcome::WriteFailed
       }
     }

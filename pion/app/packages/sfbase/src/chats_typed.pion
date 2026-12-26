@@ -2,6 +2,7 @@ import "signals"
 import "codec"
 import "collections"
 import "core_bus"
+import "settings"
 
 // The chats' list as the core hands it typed (`core_bus::TypedChatsView`, a native app's own core: `core::typed_views`):
 // its rows read on the core's thread already, made here into what Home draws (`ChatsView`, `ChatItem`) field for field
@@ -44,108 +45,98 @@ fn chats_holds_rows(v : codec::Json) -> Bool {
 /// A row as the list draws it, of the row the core read (`chat_item`'s fields).
 pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
   let agents : Array[RowAgent] = Array::with_capacity(t.agents.length())
-  for a in t.agents {
-    agents.push(RowAgent::{ key: a.key, maker: a.maker, runtime: a.runtime, text: a.text })
+  for a in t.agents.items {
+    agents.push(RowAgent::{ key: "", maker: match a.maker { Some(m) => m.id; None => "" }, runtime: a.runtime, text: a.agent_text })
   }
-  let people : Array[Person] = Array::with_capacity(t.people.length())
-  for p in t.people {
-    people.push(Person::{ id: p.id, email: p.email, name: p.name, display: p.display, picture: p.picture, mine: p.mine })
+  let people : Array[Person] = match t.people {
+    Some(ps) => collections::arr_map(ps.items.to_array(), fn(p) {
+      Person::{ id: p.id, email: p.email.unwrap_or(""), name: p.shown.name, display: "", picture: p.shown.picture.unwrap_or(""), mine: p.shown.mine }
+    })
+    None => []
   }
-  let tags : Array[String] = Array::with_capacity(t.tags.length())
-  for g in t.tags {
-    tags.push(g)
-  }
+  let tags : Array[String] = match t.tags { Some(gs) => gs.items.to_array(); None => [] }
+  let (ago, full) = match t.time { Some(tm) => match tm.last_active_at { Some(st) => (st.ago, st.full); None => ("", "") }; None => ("", "") }
+  let opt_d = fn(x : Option[Int64]) -> Option[Double] { match x { Some(n) => Some(n.to_double()); None => Option::None } }
   ChatItem::{
     id: t.id,
     session: t.session,
-    thread: t.thread,
+    thread: opt_d(t.thread),
     title: t.title,
     unread: t.unread,
     station: t.station,
     station_name: t.station_name,
-    station_emoji: t.station_emoji,
-    station_icon: t.station_icon,
-    state: t.state,
-    tone: t.tone,
+    station_emoji: t.station_emoji.unwrap_or(""),
+    station_icon: t.station_icon.unwrap_or(""),
+    state: t.state.unwrap_or(""),
+    tone: t.tone.unwrap_or(""),
     state_text: t.state_text,
-    state_lead: t.state_lead,
-    state_lead_text: t.state_lead_text,
-    state_rest: t.state_rest,
-    state_about: t.state_about,
-    unsent: t.unsent,
-    decision_text: t.decision_text,
-    last: t.last,
-    last_seq: t.last_seq,
-    decision_seq: t.decision_seq,
-    wrote: t.wrote,
+    state_lead: t.state_lead.unwrap_or(""),
+    state_lead_text: t.state_lead_text.unwrap_or(""),
+    state_rest: t.state_rest.unwrap_or(""),
+    state_about: opt_d(t.state_about),
+    unsent: t.unsent.unwrap_or(false),
+    decision_text: match t.decision { Some(d) => d.text; None => Option::None },
+    last: match t.last { Some(l) => Some(l.preview); None => Option::None },
+    last_seq: match t.last { Some(l) => Some(l.seq.to_double()); None => Option::None },
+    decision_seq: match t.ask_seq {
+      Some(s) => Some(s.to_double())
+      None => match t.decision { Some(d) if !d.dismissed.unwrap_or(false) => Some(d.seq.to_double()); _ => Option::None }
+    },
+    wrote: match t.last { Some(l) if l.by is Some(b) && b.mine => Some(l.seq.to_double()); _ => Option::None },
     offline: t.offline,
-    updating: t.updating,
+    updating: t.updating.unwrap_or(false),
     reconnecting: t.reconnecting,
-    connect: t.connect,
-    origin_text: t.origin_text,
-    origin_kind: t.origin_kind,
-    origin_thread: t.origin_thread,
-    people_text: t.people_text,
-    pending: t.pending,
-    untitled: t.untitled,
-    settled: t.settled,
-    swipe_archive: t.swipe_archive,
-    watch_ask: t.watch_ask,
+    connect: t.connect.is_some(),
+    origin_text: t.origin_text.unwrap_or(""),
+    origin_kind: t.origin_kind.unwrap_or(""),
+    origin_thread: opt_d(t.origin_thread),
+    people_text: t.people_text.unwrap_or(""),
+    pending: t.pending.unwrap_or(false),
+    untitled: t.untitled.unwrap_or(false),
+    settled: t.settled.unwrap_or(false),
+    swipe_archive: t.swipe_archive.unwrap_or(false) && t.moving.is_none(),
+    watch_ask: match t.watch { Some(w) => Some(w.ask); None => Option::None },
     swipe_ask: t.swipe_ask,
-    ago: t.ago,
-    full: t.full,
+    ago,
+    full,
     agents,
     people,
-    creator: t.creator,
+    creator: match t.creator { Some(c) => c.id; None => "" },
     pinned: t.pinned,
     tags,
     pin_folder: t.pin_folder,
-    kept: t.kept,
+    kept: t.kept.unwrap_or(false),
     hidden: t.hidden,
     muted: t.muted,
-    mentioned_seq: t.mentioned_seq,
-    client_key: t.client_key,
+    mentioned_seq: match t.mentioned_seq { Some(n) if n > 0L => Some(n); _ => Option::None },
+    client_key: t.client_key.unwrap_or(""),
     opener: match t.opener {
-      Some(o) => Some(Opener::{
-        chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" },
-        text: o.text,
-        archived: o.archived,
-        note: o.note,
-        led: o.led,
-      })
+      Some(o) => Some(Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) })
       Option::None => Option::None
     },
-    may_share: t.may_share,
-    may_publish: t.may_publish,
-    may_move: t.may_move,
-    deletable: t.deletable,
-    has_opened: t.has_opened,
+    may_share: t.may_share.unwrap_or(false),
+    may_publish: t.may_publish.unwrap_or(false),
+    may_move: t.may_move.unwrap_or(false),
+    deletable: t.deletable.unwrap_or(false),
+    has_opened: t.has_opened.unwrap_or(false),
     moving: match t.moving {
-      Some(m) => Some(ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false,
-        to: m.to,
-        text: m.text,
-        held: m.held,
-        detail: m.detail,
-        progress: match m.progress {
-          Some(p) => Some(MoveProgress::{ done: p.done, total: p.total, unit: p.unit, text: p.text })
-          Option::None => Option::None
-        },
+      Some(m) => Some(ChatMoving::{
+        can_move: m.can_move.unwrap_or(false), can_pause: m.can_pause.unwrap_or(false), paused: m.paused.unwrap_or(false), stopping: m.stopping.unwrap_or(false),
+        to: m.to, text: m.text, held: m.held, detail: m.detail.unwrap_or(""),
+        progress: match m.progress { Some(p) if p.total > 0L && p.done <= p.total => Some(MoveProgress::{ done: p.done.to_double(), total: p.total.to_double(), unit: p.unit, text: p.text }); _ => Option::None },
       })
       Option::None => Option::None
     },
-    move_failed: match t.move_failed {
-      Some(f) => Some((f.to, f.to_name, f.error, f.at))
-      Option::None => Option::None
-    },
-    slack_url: t.slack_url,
-    slack_app: t.slack_app,
-    feishu_url: t.feishu_url,
-    comma_url: t.comma_url,
-    comma_app: t.comma_app,
-    stage: t.stage,
-    subchats: t.subchats,
-    opener_led: t.opener_led,
-    archive_read: t.archive_read,
+    move_failed: match t.move_failed { Some(f) => Some((f.to, f.to_name, f.error, f.at.to_double())); Option::None => Option::None },
+    slack_url: t.slack_url.unwrap_or(""),
+    slack_app: t.slack_app.unwrap_or(""),
+    feishu_url: t.feishu_url.unwrap_or(""),
+    comma_url: t.comma_url.unwrap_or(""),
+    comma_app: t.comma_app.unwrap_or(""),
+    stage: t.stage.unwrap_or(""),
+    subchats: t.subchats.unwrap_or(""),
+    opener_led: match t.opener { Some(o) => o.led.unwrap_or(false); None => false },
+    archive_read: t.archive_read.unwrap_or(false),
   }
 }
 
@@ -170,9 +161,9 @@ let typed_fallback_map_builds : signals::Ref[Int] = signals::ref_new(0)
 /// Station overlay entry for `station` from `said` (last write wins).
 fn typed_station_said(
   station : String,
-  said : ImmArray[core_bus::TypedStationSaid],
-  said_map : Option[Map[String, core_bus::TypedStationSaid]],
-) -> Option[core_bus::TypedStationSaid] {
+  said : ImmArray[core_bus::TypedStationState],
+  said_map : Option[Map[String, core_bus::TypedStationState]],
+) -> Option[core_bus::TypedStationState] {
   let n = said.length()
   if n == 0 {
     return Option::None
@@ -195,17 +186,32 @@ fn typed_station_said(
   }
 }
 
-///|
-/// Each row of `items` as the list draws it, taken from `was` where it is the row read last (the core's same row,
-/// `physical_equal`): looked for from where the last was found (a row come at the top shifts the rest by one), a few on.
+fn typed_row_overlay(
+  t : core_bus::TypedChatItem, raw : core_bus::TypedChatItem, base : ChatItem,
+  has_said : Bool, said : ImmArray[core_bus::TypedStationState], said_map : Option[Map[String, core_bus::TypedStationState]],
+  kept : Option[TypedRowMemo],
+) -> TypedRowMemo {
+  let (off, rec, eff_upd, eff_late) = match if has_said { typed_station_said(t.station, said, said_map) } else { Option::None } {
+    Some(s) => (s.offline, s.reconnecting, (s.offline.is_some() || s.reconnecting.is_some()) && s.updating.unwrap_or(false), s.offline.is_some() && s.late.unwrap_or(false))
+    None => (Option::None, Option::None, false, false)
+  }
+  match kept {
+    Some(m) if m.offline == off && m.reconnecting == rec && m.updating == eff_upd && m.late == eff_late => m
+    _ => {
+      let shown = if off.is_none() && rec.is_none() { base } else { station_on_said(base, off, rec, eff_upd, eff_late) }
+      TypedRowMemo::{ raw, base, offline: off, reconnecting: rec, updating: eff_upd, late: eff_late, shown }
+    }
+  }
+}
+
 fn typed_rows_again(
   items : ImmArray[core_bus::TypedChatItem],
   was : Array[TypedRowMemo],
   at : Array[Int],
   matched : Array[Int],
   index : signals::Ref[Option[Map[String, Int]]],
-  said : ImmArray[core_bus::TypedStationSaid],
-  said_map : Option[Map[String, core_bus::TypedStationSaid]],
+  said : ImmArray[core_bus::TypedStationState],
+  said_map : Option[Map[String, core_bus::TypedStationState]],
   out : Array[TypedRowMemo],
 ) -> Unit {
   let n = was.length()
@@ -218,163 +224,154 @@ fn typed_rows_again(
     let mut q = q_at
     while q < n && q < q_at + 8 {
       let w = was[q].raw
-      if physical_equal(w, t) {
-        found = q
-        break
-      }
-      // Do not break on same_key so adjacent duplicate keys in the 8-slot window can still hit physical_equal.
-      if same_key < 0 && w.id == t.id && w.station == t.station {
-        same_key = q
-      }
+      if physical_equal(w, t) { found = q; break }
+      if same_key < 0 && w.id == t.id && w.station == t.station { same_key = q }
       q += 1
     }
-    // Share the fallback across days. A matching name alone cannot prove the row is unchanged.
     if found < 0 && same_key < 0 && matched_n < n && n > 0 {
       let positions = match index.v {
         Some(m) => m
         None => {
           typed_fallback_map_builds.v += 1
           let m : Map[String, Int] = Map::new()
-          for i, memo in was {
-            m.set(memo.raw.station + "\u{1}" + memo.raw.id, i)
-          }
-          index.v = Some(m)
-          m
+          for i, memo in was { m.set(memo.raw.station + "\u{1}" + memo.raw.id, i) }
+          index.v = Some(m); m
         }
       }
-      if positions.get(t.station + "\u{1}" + t.id) is Some(i) && physical_equal(was[i].raw, t) {
-        found = i
-      }
+      if positions.get(t.station + "\u{1}" + t.id) is Some(i) && physical_equal(was[i].raw, t) { found = i }
     }
     if found >= 0 {
-      q_at = found + 1
-      matched_n += 1
+      q_at = found + 1; matched_n += 1
       let m = was[found]
-      if !has_said {
-        if m.offline is Option::None && m.reconnecting is Option::None && !m.updating && !m.late {
-          out.push(m)
-        } else {
-          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: Option::None, reconnecting: Option::None, updating: false, late: false, shown: m.base })
-        }
-      } else {
-        let mut off : Option[String] = Option::None
-        let mut rec : Option[String] = Option::None
-        let mut eff_upd = false
-        let mut eff_late = false
-        if typed_station_said(t.station, said, said_map) is Some(s) {
-          off = s.offline
-          rec = s.reconnecting
-          eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
-          eff_late = off is Some(_) && s.late
-        }
-        if m.offline == off && m.reconnecting == rec && m.updating == eff_upd && m.late == eff_late {
-          out.push(m)
-        } else {
-          let shown = if off is Option::None && rec is Option::None { m.base } else { station_on_said(m.base, off, rec, eff_upd, eff_late) }
-          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: off, reconnecting: rec, updating: eff_upd, late: eff_late, shown })
-        }
-      }
+      out.push(typed_row_overlay(t, m.raw, m.base, has_said, said, said_map, Some(m)))
     } else {
-      if same_key >= 0 {
-        q_at = same_key + 1
-      }
-      let base = chat_item_from_typed(t)
-      if !has_said {
-        out.push(TypedRowMemo::{ raw: t, base, offline: Option::None, reconnecting: Option::None, updating: false, late: false, shown: base })
-      } else {
-        let mut off : Option[String] = Option::None
-        let mut rec : Option[String] = Option::None
-        let mut eff_upd = false
-        let mut eff_late = false
-        if typed_station_said(t.station, said, said_map) is Some(s) {
-          off = s.offline
-          rec = s.reconnecting
-          eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
-          eff_late = off is Some(_) && s.late
-        }
-        let shown = if off is Option::None && rec is Option::None { base } else { station_on_said(base, off, rec, eff_upd, eff_late) }
-        out.push(TypedRowMemo::{ raw: t, base, offline: off, reconnecting: rec, updating: eff_upd, late: eff_late, shown })
-      }
+      if same_key >= 0 { q_at = same_key + 1 }
+      out.push(typed_row_overlay(t, t, chat_item_from_typed(t), has_said, said, said_map, Option::None))
     }
   }
-  at[0] = q_at
-  matched[0] = matched_n
+  at[0] = q_at; matched[0] = matched_n
+}
+
+fn chats_view_from_typed_memo(snap : core_bus::TypedChatsView, prev : Array[TypedRowMemo]) -> (ChatsView, Array[TypedRowMemo]) {
+  let said = snap.stations.items
+  let mut has_said = false
+  for s in said { if s.offline.is_some() || s.reconnecting.is_some() { has_said = true; break } }
+  let eff_said : ImmArray[core_bus::TypedStationState] = if has_said { said } else { [].take_imm() }
+  let said_map : Option[Map[String, core_bus::TypedStationState]] = if eff_said.length() > 4 {
+    let m : Map[String, core_bus::TypedStationState] = Map::new()
+    for s in eff_said { m.set(s.station, s) }
+    Some(m)
+  } else { Option::None }
+  let read : Array[TypedRowMemo] = Array::new()
+  let at = [0]
+  let matched = [0]
+  let index : signals::Ref[Option[Map[String, Int]]] = signals::ref_new(Option::None)
+  let take_rows = fn(xs : ImmArray[core_bus::TypedChatItem]) -> Array[ChatItem] {
+    let from = read.length()
+    typed_rows_again(xs, prev, at, matched, index, eff_said, said_map, read)
+    let items : Array[ChatItem] = Array::with_capacity(xs.length())
+    for k in from..<read.length() { items.push(read[k].shown) }
+    items
+  }
+  let days : Array[ChatDay] = match snap.groups {
+    Some(gs) => collections::arr_map(gs.items.to_array(), fn(g) {
+      let key = if g.key == "" { g.label } else { g.key }
+      let breaks = match g.day_breaks { Some(bs) => collections::arr_filter_map(bs.items.to_array(), fn(b) { if b.label == "" { Option::None } else { Some((b.at.to_int(), b.label)) } }); None => [] }
+      ChatDay::{
+        key, label: g.label, group_kind: g.kind, group_folder: folder_id_from_group(key), group_icon: g.icon.unwrap_or(""),
+        chat_count: g.chat_count.to_int(), running_count: g.running_count.to_int(), alert_count: g.alert_count.unwrap_or(0L).to_int(),
+        asking_count: g.asking_count.to_int(), unread_count: g.unread_count.to_int(), collapsed: g.collapsed.unwrap_or(false),
+        day_breaks: breaks, items: take_rows(g.items.items),
+      }
+    })
+    None => collections::arr_map(snap.days.items.to_array(), fn(d) {
+      let items = take_rows(d.items.items)
+      ChatDay::{ key: d.label, label: d.label, group_kind: "", group_folder: Option::None, group_icon: "", chat_count: items.length(), running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, collapsed: false, day_breaks: [], items }
+    })
+  }
+  let interrupted : Array[InterruptedStation] = match snap.interrupted {
+    Some(xs) => collections::arr_filter_map(xs.items.to_array(), fn(x) {
+      if x.station == "" || x.count <= 0L { return Option::None }
+      let chats = collections::arr_filter_map(x.chats.items.to_array(), fn(c) {
+        if c.key == "" { Option::None } else {
+          Some(InterruptedChat::{ key: c.key, thread: match c.thread { Some(n) => Some(n.to_int()); None => Option::None }, title: c.title, at: match c.at { Some(n) => Some(n.to_double()); None => Option::None }, last: c.last.unwrap_or(""), led: c.led.unwrap_or(false) })
+        }
+      })
+      Some(InterruptedStation::{ station: x.station, station_name: x.station_name, count: x.count.to_int(), chats })
+    })
+    None => []
+  }
+  let view = ChatsView::{
+    stations: snap.stations.length(), days, leading: match snap.leading { Some(l) if l != "" => l; _ => "agents" },
+    note: match snap.note { Some(n) => Some(ListNote::{ reading: n.reading, text: n.text, failing: collections::arr_map(n.failing.items.to_array(), fn(f) { f.text }), empty: n.empty }); Option::None => Option::None },
+    syncing: snap.syncing, interrupted, projects: snap.projects.unwrap_or(false), projects_writable: snap.projects_writable.unwrap_or(false), folders: snap.folders.unwrap_or(false), grouped: snap.groups.is_some(),
+  }
+  (view, read)
 }
 
 ///|
-/// The chats' list as the core handed it typed (`snap`), reusing row memos and station-overlaid `shown` items.
-fn chats_view_from_typed_memo(snap : core_bus::TypedChatsView, prev : Array[TypedRowMemo]) -> (ChatsView, Array[TypedRowMemo]) {
-  let read : Array[TypedRowMemo] = Array::with_capacity(snap.rows)
-  let at = [0]
-  let matched = [0]
-  let index : signals::Ref[Option[Map[String, Int]]] = signals::ref_new(None)
-  let said_map : Option[Map[String, core_bus::TypedStationSaid]] = if snap.stations_said.length() > 4 {
-    let m : Map[String, core_bus::TypedStationSaid] = Map::new()
-    for s in snap.stations_said {
-      m.set(s.station, s)
+/// Typed-first `chats` field readers (handle `view_mark()` string heads and plain JSON alike).
+fn chats_typed_opt(j : Option[codec::Json]) -> Option[core_bus::TypedChatsView] {
+  match j { Some(v) => chats_typed_of(v), None => None }
+}
+
+pub fn chats_trouble_of(j : Option[codec::Json]) -> Option[(String, String)] {
+  match chats_typed_opt(j) {
+    Some(s) => match s.trouble { Some(t) => Some((t.text, t.state)), None => None }
+    None => match settings::field(j, "trouble") {
+      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(t, "text"), settings::text(t, "state")))
+      _ => None
     }
-    Some(m)
-  } else {
-    Option::None
   }
-  let days : Array[ChatDay] = Array::with_capacity(snap.days.length())
-  for d in snap.days {
-    let from = read.length()
-    typed_rows_again(d.items, prev, at, matched, index, snap.stations_said, said_map, read)
-    let items : Array[ChatItem] = Array::with_capacity(d.items.length())
-    for k in from..<read.length() {
-      items.push(read[k].shown)
-    }
-    let breaks : Array[(Int, String)] = []
-    for b in d.day_breaks {
-      breaks.push((b.at, b.label))
-    }
-    days.push(ChatDay::{
-      key: d.key,
-      label: d.label,
-      group_kind: d.group_kind,
-      group_folder: folder_id_from_group(d.key),
-      group_icon: d.group_icon,
-      chat_count: d.chat_count,
-      running_count: d.running_count,
-      alert_count: d.alert_count,
-      asking_count: d.asking_count,
-      unread_count: d.unread_count,
-      collapsed: d.collapsed,
-      day_breaks: breaks,
-      items,
-    })
+}
+
+pub fn chats_glyph_summary(j : Option[codec::Json]) -> String {
+  match chats_typed_opt(j) {
+    Some(s) => match s.glyph { Some(g) => g.summary, None => "" }
+    None => settings::text(settings::field(j, "glyph"), "summary")
   }
-  let interrupted : Array[InterruptedStation] = []
-  for x in snap.interrupted {
-    let chats : Array[InterruptedChat] = []
-    for c in x.chats {
-      chats.push(InterruptedChat::{ key: c.key, thread: c.thread, title: c.title, at: c.at, last: c.last, led: c.led })
-    }
-    interrupted.push(InterruptedStation::{ station: x.station, station_name: x.station_name, count: x.count, chats })
+}
+
+pub fn chats_folders_of(j : Option[codec::Json]) -> Bool {
+  match chats_typed_opt(j) {
+    Some(s) => s.folders.unwrap_or(false)
+    None => settings::flag(j, "folders")
   }
-  let view = ChatsView::{
-    stations: snap.stations,
-    days,
-    leading: snap.leading,
-    note: match snap.note {
-      Some(n) => {
-        let failing : Array[String] = []
-        for f in n.failing {
-          failing.push(f)
-        }
-        Some(ListNote::{ reading: n.reading, text: n.text, failing, empty: n.empty })
-      }
-      Option::None => Option::None
-    },
-    syncing: snap.syncing,
-    interrupted,
-    projects: snap.projects,
-    projects_writable: snap.projects_writable,
-    folders: snap.folders,
-    grouped: snap.grouped,
+}
+
+pub fn chats_station_folders_of(j : Option[codec::Json], station : String) -> Bool {
+  match chats_typed_opt(j) {
+    Some(s) => collections::arr_iter(s.stations.items.to_array()).find_first(fn(st) { st.station == station && st.folders.unwrap_or(false) }).is_some()
+    None => collections::arr_iter(settings::items(j, "stations")).find_first(fn(s) { settings::text(Some(s), "station") == station && settings::flag(Some(s), "folders") }).is_some()
   }
-  (view, read)
+}
+
+pub fn chats_members_of(j : Option[codec::Json]) -> Double {
+  match chats_typed_opt(j) {
+    Some(s) => match s.members { Some(n) => n.to_double(), None => 0.0 }
+    None => settings::number(j, "members")
+  }
+}
+
+pub fn chats_more_of(j : Option[codec::Json]) -> Int {
+  match chats_typed_opt(j) {
+    Some(s) => match s.more { Some(n) => n.to_int(), None => 0 }
+    None => match settings::field(j, "more") { Some(codec::Json::Number(n, _)) => n.to_int(), _ => 0 }
+  }
+}
+
+pub fn chats_projects_cap_of(j : Option[codec::Json]) -> Option[Bool] {
+  match chats_typed_opt(j) {
+    Some(s) => Some(s.projects.unwrap_or(false))
+    None => match j { Some(codec::Json::Object(_)) => Some(settings::flag(j, "projects")), _ => None }
+  }
+}
+
+pub fn chats_projects_writable_of(j : Option[codec::Json]) -> Bool {
+  match chats_typed_opt(j) {
+    Some(s) => s.projects_writable.unwrap_or(false)
+    None => settings::flag(j, "projectsWritable")
+  }
 }
 
 ///|

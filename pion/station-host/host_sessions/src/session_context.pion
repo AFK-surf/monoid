@@ -191,6 +191,7 @@ fn starts_afresh_for(
   target_runtime : String,
   target_profile : String,
   was_profile : Option[String],
+  data~ : String = "",
 ) -> Option[String] {
   let k = base_codec::json_str(key)
   let src = match readops_core::runtime_session_source(db, k, runtime_session_id) {
@@ -210,7 +211,9 @@ fn starts_afresh_for(
     Some(p) => p != target_profile
     None => false
   }
-  if !runtime_changed && !profile_changed { return None }
+  // (what this process last opened the chat on says nothing of a run that came in since: only its own row does)
+  let elsewhere = ran_on.is_none() && opened_elsewhere(db, key, runtime_session_id, target_runtime, target_profile, data)
+  if !runtime_changed && !profile_changed && !elsewhere { return None }
   let none : Array[(Int64, String)] = []
   let told = match threads_told_of(db, key) { Ok(t) => t; Err(_) => (none, false) }
   let threads = told_addresses(told)
@@ -601,10 +604,15 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
 fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool, keep_waiting~ : Bool = false) -> Unit {
   cancel_model_switch(owner,key)
   if !keep_waiting {
-    abandon_waiting(owner,key)
-    net_forget(owner,key)
-    let _ = owner.failover.overloaded_retries.remove(key)
-    let _ = stop_wait_in_db(db,key)
+    // (what was held for the station's own try goes into the new conversation now: that try let go of, nothing else
+    // would give it. What a turn given up on left is given by a person's word alone: its turn stays failed, its notice
+    // offering 重试)
+    hold_now(db,owner,key)
+    let left = held_unanswered(owner,key) || owner.failover.held_said.contains(key)
+    let gives = !left && own_try_since(db,key) is Ok(Some(_))
+    own_try_over(owner,key)
+    let _ = stop_wait_in_db(db,key,refill=true,held=left)
+    if gives { clear_failed_input(owner,key); owner.inbox_changed = true }
   }
   let _ = owner.nudging.remove(key)
   // Keep the cancelled runner's join handle so warm_start waits for its process to exit.

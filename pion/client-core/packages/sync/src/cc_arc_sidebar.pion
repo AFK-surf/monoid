@@ -2,6 +2,7 @@
 // project, including its counts. Always read the grouped window to account for its remaining rows.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -48,13 +49,13 @@ fn ClientCore::chats_project(
   changed_keys : Option[Array[(String, String)]],
   header_only : Bool,
   working : Array[String],
-  arc_pins : Option[Array[base_codec::Json]],
+  arc_pins : Option[Array[core_bus::TypedChatItem]],
   arc_apart~ : (Array[String], Array[String]) = ([], []),
   arc_pre~ : Array[store::ArcApartRow] = [],
   personal_collapsed~ : Bool = false,
   out_personal_loose~ : Option[Array[views::PersonalLooseSummary]] = None,
   filed~ : Option[views::FiledAsk] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedChatsView] {
   match a.work { Some(w) => w.makes += 1; None => () }
   // (a list made again says its stations at work anew, never beside those of the making it takes the place of)
   working.clear()
@@ -80,7 +81,7 @@ fn ClientCore::chats_project(
     lang=a.host.lang,
     syncing=self.history_syncing(brief_addresses(a.briefs)),
     filter=filter,
-    row_openers=Some(fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    row_openers=Some(fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] {
       let named = self.chat_list_models(rows, a.host.lang)
       if self.rows_memo.stops() { named } else { self.chat_list_openers(named, a.host.lang) }
     }),
@@ -89,7 +90,7 @@ fn ClientCore::chats_project(
     made_here=self.local_outbox.made_here,
     out_working=working,
     moves=a.move_parts,
-    prepare_body=Some(fn(body : base_codec::Json) -> base_codec::Json {
+    prepare_body=Some(fn(body : core_bus::TypedChatsView) -> core_bus::TypedChatsView {
       let decorated = self.with_chats_moves(body, a.ws, a.moves)
       match a.work { Some(w) => w.rows_to_here(); None => () }
       decorated
@@ -122,7 +123,7 @@ fn ClientCore::chats_project_arc(
   working : Array[String],
   paging : Option[views::GroupPaging],
   window~ : Option[Int] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedChatsView] {
   let arc = paging.is_some() && (match topic.param("groupBy") { Some(base_codec::Json::Str(g)) => g == "arc"; _ => false })
   let window = match window { Some(n) => n; None => self.chats_window_for(topic) }
   match a.work { Some(w) => w.asked(window); None => () }
@@ -150,7 +151,7 @@ fn ClientCore::chats_project_arc(
   let pins = match self.arc_pins_named(a, filter, window, top, first_pins) { sql::SqlResult::Ok(p) => p; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
   // (its window read again as its pinned or its top change)
   let sig : Array[base_codec::Json] = []
-  for row in pins { sig.push(base_codec::json_str(present::cj_string(row, "station").unwrap_or("") + "/" + present::cj_string(row, "id").unwrap_or("") + "/" + present::cj_string(row, "project").unwrap_or(""))) }
+  for row in pins { sig.push(base_codec::json_str(row.station + "/" + row.id + "/" + row.project.unwrap_or(""))) }
   for k in top { sig.push(base_codec::json_str(k)) }
   match paging {
     Some(pg) => {
@@ -162,13 +163,17 @@ fn ClientCore::chats_project_arc(
   }
   match self.chats_project(a, filter, window, paging, changed_keys, header_only, working, Some(pins)) {
     sql::SqlResult::Ok(body) => {
-      let groups = match base_codec::json_get(body, "groups") { Some(base_codec::Json::Arr(gs)) => gs; _ => return sql::SqlResult::Ok(body) }
-      let more = match base_codec::json_get(body, "more") { Some(base_codec::Json::Num(m, _)) => m.to_int(); _ => 0 }
+      let groups = match body.groups { Some(gs) => gs.items.to_array(); None => return sql::SqlResult::Ok(body) }
+      let more = body.more.unwrap_or(0L).to_int()
       // (its groups to its window in the order its top puts them: a narrower window shows what a wider one begins with)
       // Keep the rows added by opening a folder when folding pins back into the list.
       let limit = match paging { Some(pg) if pg.first_made > window => pg.first_made; _ => window }
       let (shown, past) = views::arc_paged(views::arc_groups(pins, groups, top), limit, more)
-      sql::SqlResult::Ok(arc_body_with(body, shown, past))
+      sql::SqlResult::Ok(core_bus::TypedChatsView::{
+        ..body,
+        groups: Some(core_bus::Rows::of(shown)),
+        more: if past > 0 { Some(past.to_int64()) } else { None },
+      })
     }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
@@ -176,9 +181,9 @@ fn ClientCore::chats_project_arc(
 
 /// The personal Arc list (`chats_project_arc`'s, its folders live or none): its flat list with its filed chats and its
 /// top's pins read apart, put in their groups (`views::personal_arc_kept`). Its filed chats that cannot be shown are
-/// listed by their columns alone (`views::FiledAsk`), or every one of them read whole: as asked (`whole`), while the
-/// folders' index is not made or its columns are not known to say what the records do (`store::folder_columns_ready`),
-/// and under a filter, which reads the record.
+/// listed by their columns alone (`views::FiledAsk`), including under column filters (`mine`, `hidden`, `watching`),
+/// or every one of them read whole: as asked (`whole`), while the folders' index is not made or its columns are not
+/// known to say what the records do (`store::folder_columns_ready`), and under a record filter, which reads the record.
 fn ClientCore::personal_arc_list(
   self : ClientCore,
   a : ChatsAsk,
@@ -189,7 +194,7 @@ fn ClientCore::personal_arc_list(
   pg : views::GroupPaging,
   window : Int,
   whole : Bool,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedChatsView] {
   let paging = Some(pg)
   let flat = views::ChatFilter::{..filter,group_by_project:false}
   // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
@@ -209,8 +214,8 @@ fn ClientCore::personal_arc_list(
     sql::SqlResult::Ok(_) => ()
   }
   // (why every row is read whole, or `narrow`: known before they are read, which then ask nothing more of a row)
-  let unfiltered = !a.mine_only && !a.watching_only && a.hidden_mode == 0 && !a.unread_only && !filter.unread && filter.project.is_none() && !filter.unclassified && filter.tag.is_none()
-  let why = if whole { "stub" } else if self.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.db) { "index" } else if !unfiltered { "filter" } else { "narrow" }
+  let record_filter = a.unread_only || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
+  let why = if whole { "stub" } else if self.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.db) { "index" } else if record_filter { "filter" } else { "narrow" }
   let mut filed = 0
   // (none read where no folder is live, `has_live_folder`)
   if has_live_folder(doc) {
@@ -310,35 +315,14 @@ fn ClientCore::personal_arc_list(
   }
 }
 
-/// `body` with its groups `groups` and its more `more` (`#chatsValue`'s: none where it is none, after its `syncing`).
-fn arc_body_with(body : base_codec::Json, groups : Array[base_codec::Json], more : Int) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  let mut said = more <= 0
-  match body {
-    base_codec::Json::Obj(fs) => {
-      for f in fs {
-        if f.0 == "more" { continue }
-        if !said && (f.0 == "interrupted" || f.0 == "projects" || f.0 == "projectsWritable") {
-          fields.push(("more", base_codec::json_int(more)))
-          said = true
-        }
-        if f.0 == "groups" { fields.push(("groups", base_codec::json_arr(groups))) } else { fields.push(f) }
-      }
-    }
-    _ => ()
-  }
-  if !said { fields.push(("more", base_codec::json_int(more))) }
-  base_codec::json_obj(fields)
-}
-
 /// The pinned an Arc list shows (`#chatsMade`'s): those read to its window (`pins`); where its top is put by hand and
 /// they fill its window, the first `window` its top names that are still pinned (each looked up by itself through the
 /// whole top, `arc_key_live`), those not read yet read apart by their keys with its window's (`arc_apart`), so a
 /// window shows what a wider one begins with, reading as much at any depth.
-fn ClientCore::arc_pins_named(self : ClientCore, a : ChatsAsk, filter : views::ChatFilter, window : Int, top : Array[String], pins : Array[base_codec::Json]) -> sql::SqlResult[Array[base_codec::Json]] {
+fn ClientCore::arc_pins_named(self : ClientCore, a : ChatsAsk, filter : views::ChatFilter, window : Int, top : Array[String], pins : Array[core_bus::TypedChatItem]) -> sql::SqlResult[Array[core_bus::TypedChatItem]] {
   if top.length() == 0 || window <= 0 || pins.length() < window { return sql::SqlResult::Ok(pins) }
   let have : Array[String] = []
-  for r in pins { for k in views::pin_keys_of(present::cj_string(r, "station").unwrap_or(""), r) { have.push(k) } }
+  for r in pins { for k in views::pin_keys_of(r.station, r) { have.push(k) } }
   let live = self.arc_key_live(a.ws)
   let threads : Array[String] = []
   let sessions : Array[String] = []
@@ -399,27 +383,37 @@ fn ClientCore::arc_shown(self : ClientCore, a : ChatsAsk, filter : views::ChatFi
   arc_classed(a, filter, rec, row, self.arc_overlay(station, rec.id, row), personal)
 }
 
+/// Minimal `TypedChatItem` carrying only fields `views::chat_row_matches` reads, with overlay classification applied.
+fn arc_classed_match(unread : Bool, base_project : Option[String], base_tags : base_codec::Json, filter : views::ChatFilter, overlay : views::ChatChangeOverlay, personal : Bool, unread_only : Bool) -> Bool {
+  let over = overlay.classify
+  let project = match base_codec::json_obj_get(over, "project") {
+    Some(base_codec::Json::Str(p)) => Some(p)
+    Some(_) => None
+    None => base_project
+  }
+  let tags_json = match base_codec::json_obj_get(over, "tags") { Some(t) => t; None => base_tags }
+  let tags = match tags_json {
+    base_codec::Json::Arr(xs) => {
+      let out : Array[String] = []
+      for x in xs { if x is base_codec::Json::Str(s) { out.push(s) } }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+  let item = core_bus::TypedChatItem::{ ..core_bus::TypedChatItem::empty("", "", "", "", "", unread), project, tags }
+  views::chat_row_matches(item, views::ChatFilter::{ ..filter, unclassified: !personal, unread: filter.unread || unread_only })
+}
+
 /// The rest of `arc_shown`: its classification as asked here over its row's, its filters as the list's.
 fn arc_classed(a : ChatsAsk, filter : views::ChatFilter, rec : store::ChatRecord, row : base_codec::Json, overlay : views::ChatChangeOverlay, personal : Bool) -> Bool {
-  let over = overlay.classify
   let unread = match rec.unread { Some(u) => u != 0; None => base_codec::json_get(row, "unread") is Some(base_codec::Json::Bool(true)) }
-  let fields : Array[(String, base_codec::Json)] = [("unread", base_codec::json_bool(unread))]
-  for c in over { fields.push(c) }
-  match row {
-    base_codec::Json::Obj(fs) => {
-      for f in fs {
-        let mut said = f.0 == "unread"
-        for c in over { if c.0 == f.0 { said = true } }
-        if !said { fields.push(f) }
-      }
-    }
-    _ => ()
-  }
-  views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unclassified: !personal, unread: filter.unread || a.unread_only })
+  let base_project = match base_codec::json_get(row, "project") { Some(base_codec::Json::Str(p)) => Some(p); _ => None }
+  let base_tags = base_codec::json_get(row, "tags").unwrap_or(base_codec::Json::Null)
+  arc_classed_match(unread, base_project, base_tags, filter, overlay, personal, a.unread_only)
 }
 
 /// Read unclassified pins by time, doubling the window up to limit.
-fn ClientCore::arc_pins(self : ClientCore, a : ChatsAsk, filter : views::ChatFilter, limit : Int, apart~ : (Array[String], Array[String]) = ([], [])) -> sql::SqlResult[Array[base_codec::Json]] {
+fn ClientCore::arc_pins(self : ClientCore, a : ChatsAsk, filter : views::ChatFilter, limit : Int, apart~ : (Array[String], Array[String]) = ([], [])) -> sql::SqlResult[Array[core_bus::TypedChatItem]] {
   if limit <= 0 { return sql::SqlResult::Ok([]) }
   let by_time = views::ChatFilter::{ ..filter, group_by_project: false, unclassified: true }
   let mut n = if ARC_PINS_FIRST < limit { ARC_PINS_FIRST } else { limit }
@@ -428,16 +422,16 @@ fn ClientCore::arc_pins(self : ClientCore, a : ChatsAsk, filter : views::ChatFil
       sql::SqlResult::Ok(b) => b
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    let rows : Array[base_codec::Json] = []
-    for d in present::cj_arr(body, "days") { for r in present::cj_arr(d, "items") { rows.push(r) } }
-    let pins : Array[base_codec::Json] = []
+    let rows : Array[core_bus::TypedChatItem] = []
+    for d in body.days.items { for r in d.items.items { rows.push(r) } }
+    let pins : Array[core_bus::TypedChatItem] = []
     for r in rows {
-      if !(base_codec::json_get(r, "pinned") is Some(base_codec::Json::Bool(true))) { break }
+      if r.pinned != Some(true) { break }
       pins.push(r)
     }
-    let more = match base_codec::json_get(body, "more") { Some(base_codec::Json::Num(m, _)) => m.to_int(); _ => 0 }
+    let more = body.more.unwrap_or(0L).to_int()
     if pins.length() < rows.length() || more <= 0 || n >= limit {
-      let out : Array[base_codec::Json] = []
+      let out : Array[core_bus::TypedChatItem] = []
       for i in 0..<pins.length() { if i < limit || apart.0.length() + apart.1.length() > 0 { out.push(pins[i]) } }
       return sql::SqlResult::Ok(out)
     }
@@ -491,7 +485,7 @@ fn ClientCore::arc_pinned(self : ClientCore, st : String, params : base_codec::J
   let keys = match rec {
     sql::SqlResult::Ok(Some(r)) => match base_codec::json_parse(r.json) { base_codec::JsonParseResult::Ok(j) => {
       if pinned && !arc_unclassified(j, self.arc_overlay(st, r.id, j)) { return None }
-      views::pin_keys_of(st, j)
+      pin_keys_of_doc(st, j)
     }; _ => [] }
     _ => if session.length() > 0 { ["pin:" + st + "/" + session] } else { [] }
   }
@@ -559,29 +553,48 @@ fn ClientCore::arc_pin_undone(self : ClientCore, w : ArcPinWas) -> Unit {
   match arc_put_back(now, w) { Some(back) => { let _ = self.keep_arc_top(w.ws, Some(back)) }; None => () }
 }
 
+fn pin_keys_of_doc(station : String, doc : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for f in ["id", "clientKey", "session"] {
+    match present::cj_string(doc, f) {
+      Some(k) if k.length() > 0 => {
+        let key = "pin:" + station + "/" + k
+        if !out.contains(key) { out.push(key) }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
 /// The pinned of workspace `ws` and its folders as its Arc sidebar's top shows them (`Views.arcTop`): their keys, in
 /// that order; and every key still naming one.
 fn ClientCore::arc_top_shown(self : ClientCore, ws : String) -> (Array[String], Array[String]) {
   let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(ws)), ("groupBy", base_codec::json_str("arc"))] }
-  let pins : Array[base_codec::Json] = []
+  let pins : Array[core_bus::TypedChatItem] = []
   match self.answer_chats_topic(0L, topic, self.own_topic_host(), window=Some(views::ARC_TOP_MOST)) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
-      for g in present::cj_arr(v, "groups") {
-        if present::cj_string(g, "kind") == Some("pin") { for r in present::cj_arr(g, "items") { pins.push(r) } }
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => {
+      match v.groups {
+        Some(gs) => {
+          for g in gs.items {
+            if g.kind == "pin" { for r in g.items.items { pins.push(r) } }
+          }
+        }
+        None => ()
       }
     }
     _ => ()
   }
   let names = self.arc_folder_names(ws)
-  let groups : Array[base_codec::Json] = []
+  let groups : Array[core_bus::TypedChatProjectGroup] = []
   for k in views::arc_group_order(views::project_keys_by_name(names), []) {
-    groups.push(base_codec::json_obj([("key", base_codec::json_str(k)), ("kind", base_codec::json_str("project"))]))
+    groups.push(core_bus::TypedChatProjectGroup::{ key: k, kind: "project", label: "", project: None, chat_count: 0L, running_count: 0L, alert_count: None, asking_count: 0L, unread_count: 0L, latest_active_at: 0L, collapsed: None, day_breaks: None, has_info: None, icon: None, items: core_bus::Rows::of([]) })
   }
   let keys : Array[String] = []
-  for g in views::arc_groups(pins, groups, self.arc_top_of(ws)) { keys.push(present::cj_string(g, "key").unwrap_or("")) }
+  for g in views::arc_groups(pins, groups, self.arc_top_of(ws)) { keys.push(g.key) }
   let live : Array[String] = []
   for k in keys { live.push(k) }
-  for r in pins { for k in views::pin_keys_of(present::cj_string(r, "station").unwrap_or(""), r) { live.push(k) } }
+  for r in pins { for k in views::pin_keys_of(r.station, r) { live.push(k) } }
   (keys, live)
 }
 
@@ -758,46 +771,74 @@ let LIST_KNOWN_KEPT : Int = 8
 
 /// A list's days and groups as `list_known` last read them, what it made of each, and the runtimes it left out.
 struct ListKnown {
-  days : base_codec::Json
-  groups : base_codec::Json
-  days_known : base_codec::Json
-  groups_known : base_codec::Json
+  days : core_bus::Rows[core_bus::TypedChatDay]
+  groups : Option[core_bus::Rows[core_bus::TypedChatProjectGroup]]
+  days_known : core_bus::Rows[core_bus::TypedChatDay]
+  groups_known : Option[core_bus::Rows[core_bus::TypedChatProjectGroup]]
   unknown : Array[String]
 }
 
-/// `body` as it goes to a page: the agents of runtimes this app does not know left out of the rows it shows, and those
-/// runtimes, each once. The one place both are done, last: after the list is cut to its pages, the chat open is put in
-/// and a list made again took the place of the first, so a runtime is named only where a row shown has it, however the
-/// list was made. Told again of the very days and groups of before, no row is walked and the same values go out.
-fn ClientCore::list_known(self : ClientCore, body : base_codec::Json) -> (base_codec::Json, Array[String]) {
-  let held = self.chats_windows.known
-  let days = base_codec::json_get(body, "days").unwrap_or(base_codec::Json::Null)
-  let groups = base_codec::json_get(body, "groups").unwrap_or(base_codec::Json::Null)
-  for k in held {
-    if !list_part_same(k.days, days) || !list_part_same(k.groups, groups) { continue }
-    let mut out = body
-    if !physical_equal(k.days_known, k.days) { out = present::cj_with(out, "days", k.days_known) }
-    if !physical_equal(k.groups_known, k.groups) { out = present::cj_with(out, "groups", k.groups_known) }
-    return (out, k.unknown)
+fn list_buckets_known[T](
+  buckets : core_bus::Rows[T], known : Array[String], unknown : Array[String],
+  items_of : (T) -> core_bus::Rows[core_bus::TypedChatItem],
+  with_items : (T, core_bus::Rows[core_bus::TypedChatItem]) -> T,
+) -> core_bus::Rows[T] {
+  let xs = buckets.items
+  let mut next : Option[Array[T]] = None
+  for i in 0..<xs.length() {
+    let cur = items_of(xs[i])
+    let mut next_rows : Option[Array[core_bus::TypedChatItem]] = None
+    for ri in 0..<cur.items.length() {
+      let row = cur.items[ri]
+      let agents = row.agents.items
+      let mut kept : Option[Array[core_bus::TypedRowAgent]] = None
+      for ai in 0..<agents.length() {
+        let agent = agents[ai]
+        if !known.contains(agent.runtime) {
+          if !unknown.contains(agent.runtime) { unknown.push(agent.runtime) }
+          if kept.is_none() { let prev : Array[core_bus::TypedRowAgent] = []; for j in 0..<ai { prev.push(agents[j]) }; kept = Some(prev) }
+        } else if kept is Some(ks) { ks.push(agent) }
+      }
+      if kept is Some(ks) {
+        let copy = match next_rows { Some(ys) => ys; None => cur.items.to_array() }
+        copy[ri] = core_bus::TypedChatItem::{ ..row, agents: core_bus::Rows::of(ks) }
+        next_rows = Some(copy)
+      }
+    }
+    if next_rows is Some(ys) {
+      let copy = match next { Some(bs) => bs; None => xs.to_array() }
+      copy[i] = with_items(xs[i], core_bus::Rows::of(ys))
+      next = Some(copy)
+    }
   }
-  let (list, unknown) = present::chats_known_runtime_agents(body)
-  if held.length() >= LIST_KNOWN_KEPT { let _ = held.remove(0) }
-  held.push(ListKnown::{
-    days, groups, unknown,
-    days_known: base_codec::json_get(list, "days").unwrap_or(days),
-    groups_known: base_codec::json_get(list, "groups").unwrap_or(groups),
-  })
-  (list, unknown)
+  match next { Some(bs) => core_bus::Rows::of(bs); None => buckets }
 }
 
-/// Whether a list's days or groups are the very ones held, or none on either side (an empty array is made anew).
-fn list_part_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
-  if physical_equal(a, b) { return true }
-  match (a, b) {
-    (base_codec::Json::Null, base_codec::Json::Null) => true
-    (base_codec::Json::Arr(x), base_codec::Json::Arr(y)) => physical_equal(x, y) || (x.length() == 0 && y.length() == 0)
-    _ => false
+fn list_rows_same[T](a : core_bus::Rows[T], b : core_bus::Rows[T]) -> Bool {
+  physical_equal(a.items, b.items) || (a.items.length() == 0 && b.items.length() == 0)
+}
+
+fn list_opt_same[T](a : Option[core_bus::Rows[T]], b : Option[core_bus::Rows[T]]) -> Bool {
+  match (a, b) { (None, None) => true; (Some(x), Some(y)) => list_rows_same(x, y); _ => false }
+}
+
+/// `body` as it goes to a page: the agents of runtimes this app does not know left out of the rows it shows, and those
+/// runtimes, each once.
+fn ClientCore::list_known(self : ClientCore, body : core_bus::TypedChatsView) -> (core_bus::TypedChatsView, Array[String]) {
+  let held = self.chats_windows.known
+  for k in held {
+    if !list_rows_same(k.days, body.days) || !list_opt_same(k.groups, body.groups) { continue }
+    let mut out = body
+    if !physical_equal(k.days_known.items, k.days.items) { out = core_bus::TypedChatsView::{ ..out, days: k.days_known } }
+    if !list_opt_same(k.groups_known, k.groups) { out = core_bus::TypedChatsView::{ ..out, groups: k.groups_known } }
+    return (out, k.unknown)
   }
+  let known = present::runtime_words(); let unknown : Array[String] = []
+  let days_known = list_buckets_known(body.days, known, unknown, fn(d) { d.items }, fn(d, items) { core_bus::TypedChatDay::{ ..d, items } })
+  let groups_known = match body.groups { Some(gs) => Some(list_buckets_known(gs, known, unknown, fn(g) { g.items }, fn(g, items) { core_bus::TypedChatProjectGroup::{ ..g, items } })); None => None }
+  if held.length() >= LIST_KNOWN_KEPT { let _ = held.remove(0) }
+  held.push(ListKnown::{ days: body.days, groups: body.groups, unknown, days_known, groups_known })
+  (core_bus::TypedChatsView::{ ..body, days: days_known, groups: groups_known }, unknown)
 }
 
 /// `arc_overlay_of` of its station's overlays made already: by `id`, else its record's `thread`.
@@ -811,12 +852,7 @@ fn arc_overlay_in(by_id : Map[String, views::ChatChangeOverlay], by_thread : Map
 /// `arc_classed` of what `slim` holds of a record: all `views::chat_row_matches` reads of it, its unread first (over a
 /// classification's), then what is asked here over its project and tags.
 fn arc_classed_slim(unread_only : Bool, filter : views::ChatFilter, slim : store::ArcTopSlim, overlay : views::ChatChangeOverlay, personal : Bool) -> Bool {
-  let over = overlay.classify
-  let fields : Array[(String, base_codec::Json)] = [("unread", base_codec::json_bool(slim.unread))]
-  for c in over { fields.push(c) }
-  if base_codec::json_obj_get(over, "project") is None { match slim.project { Some(p) => fields.push(("project", base_codec::json_str(p))); None => () } }
-  if base_codec::json_obj_get(over, "tags") is None { fields.push(("tags", slim.tags)) }
-  views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unclassified: !personal, unread: filter.unread || unread_only })
+  arc_classed_match(slim.unread, slim.project, slim.tags, filter, overlay, personal, unread_only)
 }
 
 fn ChatsWindows::reset_arc_refs(self : ChatsWindows, db : Int) -> Unit {

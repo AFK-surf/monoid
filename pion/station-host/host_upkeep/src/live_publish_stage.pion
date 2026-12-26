@@ -75,6 +75,7 @@ struct LiveStagedPass {
   mut missing : Int
   mut stepped : Bool
   mut files_left : Bool
+  mut logs_left : Bool
 }
 
 fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
@@ -105,6 +106,7 @@ fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
     missing: 0,
     stepped: false,
     files_left: false,
+    logs_left: false,
   })
 }
 
@@ -268,45 +270,47 @@ fn LiveStagedPass::pack_bundles(self : LiveStagedPass, carry : LiveCarry) -> Res
   }, ca_nonce, ca_zstd_all)
 }
 
-fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : String,
-  head : station_replica::Head, plan : LivePlan, carry : LiveCarry) -> Result[Unit, String] {
+fn LiveStagedPass::verify_log_keys(self : LiveStagedPass, check : Map[String, Bool],
+  required : Map[String, Bool]) -> Result[Map[String, Bool], String] {
   let available : Map[String, Bool] = Map::new()
-  let retire_actual = plan.retire_planned && !plan.partial && !self.stepped && self.missing == 0
-  if plan.base.is_none() {
-    let check : Map[String, Bool] = plan.log_check.copy()
-    let required : Map[String, Bool] = plan.log_required.copy()
-    if plan.retire_planned && !retire_actual {
-      for g in plan.heads.keys() {
-        if live_replaces(g, head.gen, false) { continue }
-        let h = plan.heads[g]
-        for batch in h.logs.keys() {
-          let key = h.logs[batch]
-          check.set(key, true)
-          required.set(key, true)
-        }
+  if check.length() > 1 {
+    for key in live_list(self.sink, self.base + "/objects/log/")? {
+      if check.contains(key) {
+        available.set(key, true)
+        self.verified_logs.set(key, true)
       }
     }
-    if check.length() > 1 {
-      for key in live_list(self.sink, self.base + "/objects/log/")? {
-        if check.contains(key) {
-          available.set(key, true)
-          self.verified_logs.set(key, true)
-        }
+  } else {
+    for key in check.keys() {
+      if live_exists_sink(self.sink, key)? {
+        available.set(key, true)
+        self.verified_logs.set(key, true)
       }
-    } else {
-      for key in check.keys() {
-        if live_exists_sink(self.sink, key)? {
-          available.set(key, true)
-          self.verified_logs.set(key, true)
-        }
-      }
-    }
-    for key in required.keys() {
-      if !available.contains(key) { return Err("Missing S3 copy batch") }
     }
   }
+  for key in required.keys() {
+    if !available.contains(key) { return Err("Missing S3 copy batch") }
+  }
+  Ok(available)
+}
+
+fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : String,
+  head : station_replica::Head, plan : LivePlan, carry : LiveCarry,
+  step_at : Int64, step_staged : Int64) -> Result[Unit, String] {
+  let available = if plan.base.is_none() {
+    self.verify_log_keys(plan.log_check, plan.log_required)?
+  } else {
+    Map::new()
+  }
+  let mut logs_sent = 0
+  let mut log_bytes = 0L
   for i in 0..<head.batches.length() {
     if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+    if plan.steps && logs_sent > 0 && (self.staged_bytes + log_bytes >= step_staged || clock_monotonic_us() >= step_at) {
+      self.stepped = true
+      self.logs_left = true
+      break
+    }
     let batch = head.batches[i]
     if !station_replica::is_batch(batch) || self.resolved_logs.contains(batch) || self.logs_by_batch.contains(batch) {
       return Err("Invalid or duplicate S3 batch")
@@ -324,6 +328,7 @@ fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : St
         self.logs_by_batch.set(batch, prev)
         continue
       }
+      let _ = carry.logs.remove(batch)
     }
     let key = self.allocate("log")
     if plan.prior_objects.contains(key) { return Err("Duplicate S3 log key") }
@@ -337,6 +342,8 @@ fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : St
     let staged = LiveStagedLog::{ batch: batch, path: key, uploaded_at_ms: self.client.catalog_time() }
     self.logs_by_batch.set(batch, staged)
     carry.logs.set(batch, staged)
+    logs_sent += 1
+    log_bytes += bytes.length().to_int64()
   }
   Ok(())
 }
@@ -375,52 +382,6 @@ struct LivePlan {
   sweep_seq : Int
 }
 
-fn live_plan_logs(head : station_replica::Head, heads : Map[String, LiveHead],
-  base : Option[LiveHead], retire : Bool) -> Result[(Map[String, String], Int, Map[String, Bool], Map[String, Bool], Map[String, Bool]), String] {
-  let prior = live_head_objects(heads)?
-  let old_logs = match heads.get(head.gen) { Some(h) => h.logs.copy(); None => Map::new() }
-  let check : Map[String, Bool] = Map::new()
-  let required : Map[String, Bool] = Map::new()
-  let mut prefix = 0
-  match base {
-    Some(h) => prefix = live_log_prefix(h.head.batches, head.batches)
-    None => {
-      for g in heads.keys() {
-        if live_replaces(g, head.gen, retire) { continue }
-        let h = heads[g]
-        for batch in h.logs.keys() {
-          let key = h.logs[batch]
-          check.set(key, true)
-          required.set(key, true)
-        }
-      }
-      for batch in head.batches {
-        match old_logs.get(batch) { Some(key) => check.set(key, true); None => () }
-      }
-    }
-  }
-  Ok((old_logs, prefix, check, required, prior))
-}
-
-fn live_sweep_check_object(cat : Catalog, path : String, uploaded_at_ms : Int64,
-  swept : Bool, now_ms : Int64) -> Result[Bool, String] {
-  let age = now_ms - uploaded_at_ms
-  let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
-  let marked = cat.get("z:" + path)?.is_some()
-  if !aged && !marked { return Ok(true) }
-  if marked { cat.set("z:" + path, None)? }
-  live_exists_sink(cat.sink, path)
-}
-
-fn live_drop_carry_bundle(carry : LiveCarry, b : LiveStagedBundle) -> Unit {
-  let _ = carry.bundles.remove(b.path)
-  for h in b.entries {
-    if let Some(cur) = carry.bundle_entries.get(h) {
-      if cur.path == b.path { let _ = carry.bundle_entries.remove(h) }
-    }
-  }
-}
-
 fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   tf : Map[String, Int64], plan : LivePlan, sources : (Array[String]) -> Result[Map[String, String], String],
   carry : LiveCarry, step_ms : Int64, step_staged : Int64) -> Result[LiveStagedPass, String] {
@@ -437,6 +398,8 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   let mut shared_at = 0
   let mut small = 0
   let step_at = clock_monotonic_us() + step_ms * 1000L
+  stager.upload_logs(level, data, head, plan, carry, step_at, step_staged)?
+  if stager.logs_left { return Ok(stager) }
   for i in 0..<plan.need.length() {
     if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
     if i == plan.attachments {
@@ -505,9 +468,14 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   }
   if plan.hot && stager.missing > 0 { return Ok(stager) }
   s3_step("pack", fn() { stager.pack_bundles(carry) })?
-  let stepped_on_whole = match plan.current { Some(old) => stager.stepped && !old.head.partial; None => false }
-  if !stepped_on_whole {
-    stager.upload_logs(level, data, head, plan, carry)?
+  if plan.base.is_none() && plan.retire_planned && !plan.partial && (stager.stepped || stager.missing > 0) {
+    let other : Map[String, Bool] = Map::new()
+    for g in plan.heads.keys() {
+      if live_replaces(g, head.gen, false) { continue }
+      let h = plan.heads[g]
+      for batch in h.logs.keys() { other.set(h.logs[batch], true) }
+    }
+    let _ = stager.verify_log_keys(other, other)?
   }
   Ok(stager)
 }
@@ -603,6 +571,8 @@ fn live_commit_pass(
   plan : LivePlan, stager : LiveStagedPass, carry : LiveCarry, proven : Map[String, Bool],
   settled : (() -> Result[Unit, String]) -> Result[Unit, String],
   archive_releases : Option[ArchiveReleaseCheck] = None,
+  commit_stats : Option[LiveCommitStats] = None,
+  retained_logs : Option[Map[String, LiveStagedLog]] = None,
 ) -> Result[LiveCommitOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
@@ -616,12 +586,14 @@ fn live_commit_pass(
   let mut single = plan.single
   let mut inv = plan.inv
   let mut meta = plan.meta
+  if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
   if swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0) {
     return Ok(Retry(true))
   }
   let mut prev_set : Map[String, Bool] = Map::new()
   if contended {
     cat = s3_step("catalog", open_catalog)?
+    if let Some(cs) = commit_stats { cs.cat = Some(cat) }
     view = LiveView::new(level.client, ws, head.origin, cat)?
     heads = s3_step("heads", fn() { view.all_heads() })?
     let gens : Array[station_replica::Holding] = []
@@ -659,6 +631,10 @@ fn live_commit_pass(
   }
   if plan.hot && stager.missing > 0 {
     if stager.uploaded_paths.length() > 0 {
+      // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
+      // so a partial delete or lost response can never leave deleted objects cached for reuse.
+      carry.drop_paths(stager.uploaded_paths)
+      if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
       match cat.state {
         Some(s) => cat.delete_retired(s, stager.uploaded_paths)?
         None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 {
@@ -667,7 +643,6 @@ fn live_commit_pass(
           return Err("Missing fence state for broker delete")
         }
       }
-      carry.drop_paths(stager.uploaded_paths)
     }
     return Ok(Stepped)
   }
@@ -701,10 +676,16 @@ fn live_commit_pass(
   }
   match current {
     Some(old) if stager.stepped && !old.head.partial => {
-      let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
-      s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled) })?
+      if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
+        let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
+        let t_head0 = clock_monotonic_us() / 1000L
+        s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled) })?
+        if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
+      }
       for hash in inv.present.keys() { proven.set(hash, true) }
-      carry.clear()
+      carry.cas.clear()
+      carry.bundle_entries.clear()
+      carry.bundles.clear()
       return Ok(Stepped)
     }
     _ => ()
@@ -779,7 +760,9 @@ fn live_commit_pass(
       }
     }
   }
+  let t_head0 = clock_monotonic_us() / 1000L
   s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases) })?
+  if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
   for hash in inv.present.keys() { proven.set(hash, true) }
   if stager.files_left {
     carry.clear()

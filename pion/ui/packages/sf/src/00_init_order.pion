@@ -8948,6 +8948,15 @@ let wait_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5)
 // origin: waiting.mbt:58:1:28:28
 let spin_stroke : Double = 2.0
 
+// A spinner standing where words were (words_spinner_node): its line's width, a stem's of theirs, by their size, and how
+// much of their ink its ring keeps.
+let words_spin_stroke : Double = 0.11
+
+let words_spin_ring : Double = 0.3
+
+// How much of an icon's square the spinner in its place is across: as far as its strokes reach.
+let icon_spin_share : Double = 0.875
+
 // origin: waiting.mbt:62:5:36:36
 pub let spinner_turn_ms : Double = 800.0
 

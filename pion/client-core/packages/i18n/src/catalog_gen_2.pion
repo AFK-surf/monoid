@@ -415,9 +415,10 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.connect.from_thread来自 thread來自 threadFrom a threadスレッドから스레드에서 시작됨
   #|core-views.connect.single单会话單一工作階段Single session単一セッション단일 세션
   #|core-views.connect.turns{n} 轮{n} 輪1 turn{n} turns{n} ターン{n}턴
-  #|core-views.copies.alone再加一台 station 就会自动备份再加一台 station 就會自動備份Add another station and backups start by themselvesもう1台 station を追加すると自動でバックアップされますstation을 한 대 더 추가하면 자동으로 백업됩니다
+  #|core-views.copies.alone还没有其他 Station 能存备份還沒有其他 Station 能存備份No other station can store backups yetバックアップを保存できる他の Station がまだありません백업을 저장할 수 있는 다른 Station이 아직 없습니다
   #|core-views.copies.and、、, 、, 
   #|core-views.copies.andLast 和  和  and  と  및 
+  #|core-views.copies.declined其他 Station 现在都不接收备份其他 Station 現在都不接收備份No other station is accepting backups現在、バックアップを受け入れる他の Station がありません지금 백업을 받는 다른 Station이 없습니다
   #|core-views.copies.direct跨网直连轻量聊天备份跨網直連輕量聊天備份Lightweight chat backup over a direct connection別のネットワークに直接接続してチャットを軽量バックアップ다른 네트워크에 직접 연결해 채팅 간편 백업
   #|core-views.copies.done已备份到 {places} · {ago}已備份到 {places} · {ago}Backed up to {places} · {ago}{places} にバックアップ済み · {ago}{places}에 백업됨 · {ago}
   #|core-views.copies.full局域网完整备份區域網路完整備份Full LAN backupLAN での完全バックアップLAN 전체 백업
@@ -433,7 +434,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.copies.lanOriginals局域网备份（含原图，不含执行历史）區域網路備份（含原圖，不含執行記錄）LAN backup (originals, no agent activity)LAN バックアップ（元画像あり、実行履歴なし）LAN 백업(원본 이미지 포함, 실행 기록 제외)
   #|core-views.copies.light轻量聊天备份輕量聊天備份Lightweight chat backupチャットの軽量バックアップ채팅 간편 백업
   #|core-views.copies.lightDone聊天已轻量备份到 {places}（{ago}）聊天已輕量備份到 {places}（{ago}）Lightweight chat backup saved to {places} ({ago}){places} にチャットを軽量バックアップしました（{ago}）{places}에 채팅 간편 백업 완료 ({ago})
-  #|core-views.copies.none未配置备份目标未設定備份目標No backup target configuredバックアップ先が設定されていません설정된 백업 대상 없음
+  #|core-views.copies.none没有备份到其他 Station沒有備份到其他 StationNot backed up to other stations他の Station にはバックアップしていません다른 Station에 백업하지 않음
   #|core-views.copies.notYet还没备份好還沒備份好Not backed up yetまだバックアップされていません아직 백업되지 않음
   #|core-views.copies.offer{name} 的 {n} 个聊天{name} 的 {n} 個聊天{name}'s chat{name}'s {n} chats{name} の {n} 件のチャット{name}의 대화 {n}개
   #|core-views.copies.offerFrom{name} 的 {n} 个聊天 · 来自 {from}{name} 的 {n} 個聊天 · 來自 {from}{name}'s chat · from {from}{name}'s {n} chats · from {from}{name} の {n} 件のチャット · {from} より{name}의 대화 {n}개 · {from}에서
@@ -473,6 +474,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.copies.summary.acceptOff不接收他人备份不接收他人備份Declines copies他のバックアップを受け入れない백업본 수신 안 함
   #|core-views.copies.summary.acceptOn接收互备接收互備Accepts copiesバックアップを受け入れ백업본 수신 허용
   #|core-views.copies.summary.auto自动互备（2 台）自動互備（2 台）Auto (2 stations)自動相互バックアップ（2台）자동 백업(station 2대)
+  #|core-views.copies.summary.autoNone自动互备（没有 Station 接收）自動互備（沒有 Station 接收）Auto (no station accepts)自動相互バックアップ（受け入れる Station なし）자동 백업(받는 station 없음)
   #|core-views.copies.summary.manual手动互备：{places}手動互備：{places}Manual: {places}手動相互バックアップ：{places}수동: {places}
   #|core-views.copies.summary.off未开启互备未開啟互備Station backup off相互バックアップはオフStation 백업 꺼짐
   #|core-views.copies.taking.coming正在接收聊天正在接收聊天Receiving the chatsチャットを受信中대화 수신 중

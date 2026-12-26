@@ -1,0 +1,59 @@
+/// The two suites a room's keys are sealed for an agent under: a room from before goes on with the one it came in with,
+/// a new one has the other, over restarts and new keys alike. The room and its server are room_test.pion's.
+
+import "base_codec"
+import "link_agent"
+import "link_core"
+
+test "an agent of either suite opens its keys, reads and writes, after a restart and a change of keys too" (w : World) {
+  for suite in [1, 2] {
+    let data = a_dir(w)
+    let room = new_room()
+    room.box_suite = suite
+    let token = room.token(MAYA_LINK)
+    room.admit(room.lin, LIN_LINK)
+    room.admit(room.maya, MAYA_LINK)
+    let served = Served::new()
+    served.shows(room, MAYA_LINK)
+    let s = made(clock_now_ms(w), MAYA_LINK, false, false, "Fields", box_suite=suite)
+    // (one of suite 1 as a station from before suite 2, and from before sealing, wrote it)
+    if suite == 1 { puts(data, SESSION, bare_text(s)); debug_assert(all_saved(data).length() == 1, "taken over") } else { debug_assert(s.keep(data), "kept") }
+    let pk = agent_of(MAYA_LINK, box_suite=suite).box_pub
+    debug_assert(pk.length() == (if suite == 2 { 1216 } else { 32 }), "the public key: " + pk.length().to_string())
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        st.enters(token)
+        debug_assert(held(served.asked).contains(link_core::b64url_encode(pk)), "the key it came in with")
+        served.says(room, room.lin, "Before")
+        served.dirty(w)
+        let _ = st.hears("wake ")
+        let read = st.reads(2L)
+        debug_assert(read.contains("Before") && !read.contains("unreadable"), read)
+        debug_assert(st.sends(3L, "Mine") == "tool 3 " + answer_words("en", Answer::Sent), st.heard.join(" | "))
+        served.follows(room)
+      })
+      room.rotate(room.lin)
+      served.says(room, room.lin, "While it was away")
+      served.shows(room, MAYA_LINK)
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        let _ = st.hears("stands connected")
+        let read = st.reads(4L)
+        debug_assert(read.contains("While it was away") && !read.contains("unreadable"), read)
+        debug_assert(st.sends(5L, "Mine again") == "tool 5 " + answer_words("en", Answer::Sent) && st.stops() == 0, st.heard.join(" | "))
+      })
+    })
+    debug_assert(kept_of(data).box_suite == suite, "kept")
+  }
+}
+
+test "a room's file says its secret's suite by the name it is kept under, and none from before is taken for suite 2" (w : World) {
+  let data = a_dir(w)
+  for suite in [1, 2] {
+    let s = made(T0, MAYA_LINK, false, false, "Fields", box_suite=suite)
+    debug_assert(s.keep(data) && kept_of(data).box_suite == suite && same_secrets(kept_of(data), s), "given back")
+    // A station from before looks for `boxSecret` alone, and never writes a file it finds no key in.
+    let named = base_codec::json_get(must_json(s.secrets()), "boxSecret").is_some()
+    debug_assert(named == (suite == 1), s.secrets())
+    debug_assert(!file_of(data, SESSION).contains("boxSecret"), "sealed")
+  }
+}

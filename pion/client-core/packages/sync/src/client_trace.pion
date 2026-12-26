@@ -113,6 +113,7 @@ fn trace_nanos(ms : Int64) -> base_codec::Json {
 fn ClientReports::end_span(r : ClientReports, s : ClientSpan) -> Unit {
   r.span_paths.remove(s.span_id)
   r.span_asks.remove(s.span_id)
+  r.span_ways.remove(s.span_id)
   if s.ended {
     return
   }
@@ -148,6 +149,8 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.file_spans.clear()
   self.client_reports.span_paths.clear()
   self.client_reports.span_asks.clear()
+  self.client_reports.span_ways.clear()
+  self.client_reports.relay_numbers.clear()
   self.client_reports.station_traces.clear()
   self.client_reports.refresh_unanswered = None
 }
@@ -358,6 +361,14 @@ fn client_allowed_open_outcome(word : String) -> Bool {
   }
 }
 
+/// Why a link was kept past an open's 5 s, as a `mesh.open` span may say it (`mesh`'s `Openings`).
+fn client_allowed_open_kept(word : String) -> Bool {
+  match word {
+    "full" | "slept" | "recent" => true
+    _ => false
+  }
+}
+
 /// Which link a race kept (`mesh.race`), and what became of the one a wake's race replaced (`mesh.replaced`).
 fn client_allowed_race_word(key : String, word : String) -> Bool {
   match word {
@@ -401,6 +412,102 @@ fn client_sanitize_mesh_asker(asker : String) -> Option[String] {
   Some(verb + " " + client_trace_route(rest))
 }
 
+/// The bounded dial failure stage a `mesh.connect` span may say (`stillfail.stage`).
+fn client_allowed_mesh_stage(stage : String) -> Bool {
+  match stage {
+    "prepare" | "onto" | "credential" | "dial" | "open_bi" | "send" | "hello" => true
+    _ => false
+  }
+}
+
+/// Normalize a relay URL or `host[:port]` to lower-case `host[:port]` with default `:443` stripped.
+fn client_normalize_relay_host(raw : String) -> String {
+  let trimmed = ascii_lower(raw.trim())
+  if trimmed.length() == 0 { return "" }
+  let sep = trimmed.index_of("://")
+  let mut host = if sep >= 0 { trimmed.slice(sep + 3, trimmed.length()) } else { trimmed }
+  let mut end = host.length()
+  for i in 0..<host.length() {
+    let c = host.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 {
+      end = i
+      break
+    }
+  }
+  host = host.slice(0, end)
+  if host.ends_with(":443") {
+    host = host.slice(0, host.length() - 4)
+  }
+  host
+}
+
+/// Official still.fail relay hosts from the account's `/v1/me` (`relay_urls`/`relays`/`relay_url` and `relay_entries`).
+/// Anything outside this set is a user-configured custom relay and is reported only as `"custom"`.
+fn ClientCore::official_relay_hosts(self : ClientCore) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let me = match account_doc_json(self.db, "me") {
+    Some(j) => j
+    None => return out
+  }
+  let add = fn(u : String) -> Unit {
+    let h = client_normalize_relay_host(u)
+    if h.length() > 0 { out.set(h, true) }
+  }
+  for r in me_relays(me) { add(r) }
+  for e in json_strs(me, "relay_entries") { add(e) }
+  match base_codec::json_get(me, "relay_entry_targets") {
+    Some(base_codec::Json::Obj(pairs)) => {
+      for p in pairs {
+        add(p.0)
+        if p.1 is base_codec::Json::Str(t) { add(t) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Sanitize a `mesh.connect` `via` relay: keep the normalized host for official relays; report `"custom"` for
+/// any user-configured relay (never exposing custom domains or IPs).
+fn client_sanitize_mesh_via(raw : String, official : Map[String, Bool]) -> Option[String] {
+  let host = client_normalize_relay_host(raw)
+  if host.length() == 0 { return None }
+  if official.contains(host) { Some(host) } else { Some("custom") }
+}
+
+/// Sanitize a `mesh.connect` start-of-dial `relay` status line (`"<url> up|down, ..."` or `"none"`):
+/// official relays keep their normalized host; user-configured relays become `"custom"`; malformed entries drop.
+fn client_sanitize_mesh_relay_status(raw : String, official : Map[String, Bool]) -> Option[String] {
+  let trimmed = raw.trim()
+  if trimmed == "none" { return Some("none") }
+  if trimmed.length() == 0 { return None }
+  let parts = trimmed.split(", ")
+  let out : Array[String] = []
+  let mut count = 0
+  for item in parts {
+    if count >= 20 { break }
+    let entry = item.trim()
+    let (url_part, state) = if entry.ends_with(" up") {
+      (entry.slice(0, entry.length() - 3), "up")
+    } else if entry.ends_with(" down") {
+      (entry.slice(0, entry.length() - 5), "down")
+    } else {
+      continue
+    }
+    let host = client_normalize_relay_host(url_part)
+    let label = if host.length() > 0 && official.contains(host) { host } else { "custom" }
+    out.push(label + " " + state)
+    count += 1
+  }
+  if out.length() == 0 { return None }
+  let sb = StringBuilder::new()
+  for i in 0..<out.length() {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string(out[i])
+  }
+  Some(sb.to_string())
+}
+
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
   if !reports.enabled { return mesh::Trace::none() }
@@ -408,6 +515,8 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
     peer_key: "station",
     start_fn: fn(name : String, parent : Option[String]) -> mesh::Span {
       let s = reports.start_span(name, 1, parent=parent)
+      let is_connect = name == "mesh.connect"
+      let official = if is_connect { self.official_relay_hosts() } else { Map::new() }
       mesh::Span::{
         traceparent_at_send: fn() -> Option[String] { Some(s.header(live=reports.may_send_sampled(s.generation)).1) },
         set_fn: fn(key, value) {
@@ -426,6 +535,21 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             "station" => if value is mesh::SpanValue::Str(peer) {
               s.put("stillfail.station", base_codec::json_str(send_station_id(peer)))
             }
+            "relay" if is_connect => if value is mesh::SpanValue::Str(raw) {
+              match client_sanitize_mesh_relay_status(raw, official) {
+                Some(safe) => s.put("stillfail.relay", base_codec::json_str(safe))
+                None => ()
+              }
+            }
+            "via" if is_connect => if value is mesh::SpanValue::Str(raw) {
+              match client_sanitize_mesh_via(raw, official) {
+                Some(safe) => s.put("stillfail.via", base_codec::json_str(safe))
+                None => ()
+              }
+            }
+            "stage" if is_connect => if value is mesh::SpanValue::Str(stage) && client_allowed_mesh_stage(stage) {
+              s.put("stillfail.stage", base_codec::json_str(stage))
+            }
             "from" | "to" | "way" | "path" => if value is mesh::SpanValue::Str(path) {
               s.put("stillfail." + key, base_codec::json_str(client_path_category(path)))
             }
@@ -434,6 +558,9 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             }
             "outcome" => if value is mesh::SpanValue::Str(word) && client_allowed_open_outcome(word) {
               s.put("stillfail.outcome", base_codec::json_str(word))
+            }
+            "kept" => if value is mesh::SpanValue::Str(word) && client_allowed_open_kept(word) {
+              s.put("stillfail.kept", base_codec::json_str(word))
             }
             "race" | "replaced" => if value is mesh::SpanValue::Str(word) && client_allowed_race_word(key, word) {
               s.put("stillfail." + key, base_codec::json_str(word))

@@ -12,6 +12,8 @@ let FILE_SEARCH_AT_ONCE : Int = 2
 let FILE_SEARCH_KEPT_MS : Int64 = 5000L
 let FILE_SEARCH_ASKED_AGAIN_MS : Int64 = 60000L
 let FILE_SEARCH_ASKED_AGAIN_GUESS_MS : Int64 = 20000L
+let FILE_SEARCH_FOUND_CAP : Int = 128
+let FILE_SEARCH_ASKED_CAP : Int = 256
 
 let FILE_SEARCH_PROTECTED_TOP : Array[String] = ["Documents", "Desktop", "Downloads"]
 let FILE_SEARCH_APPS : ImmArray[String] = ["/Applications", "/System/Applications"]
@@ -268,6 +270,7 @@ fn walk_files(
         None => match station_sys::read_dir_kinds(dir) { Some(xs) => xs; None => [] }
       }
     }
+    let mut dir_handle : Option[station_sys::NofollowDir] = None
     for pair in entries {
       let entry = pair.0
       let dkind = pair.1
@@ -319,18 +322,27 @@ fn walk_files(
         }
         if stop_depth >= 0 && !lower_name.contains(first_word) { continue }
         if !is_text_ext(entry) { continue }
-        match station_sys::read_under_nofollow(dir, entry, 0L, 262144L) {
-          Some((bytes, n)) => {
+        let dh = match dir_handle {
+          Some(d) => d
+          None => match station_sys::open_dir_nofollow(dir) {
+            Some(d) => { dir_handle = Some(d); d }
+            None => continue
+          }
+        }
+        match dh.read_file_if_le(entry, 262144L) {
+          Some(bytes) => {
             read_bytes += bytes.length().to_int64()
-            if n <= 262144L {
-              if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
-                paths.push(path)
-              }
+            if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
+              paths.push(path)
             }
           }
-          _ => ()
+          None => ()
         }
       }
+    }
+    match dir_handle {
+      Some(d) => d.close()
+      None => ()
     }
   }
   WalkFilesResult::{
@@ -368,6 +380,8 @@ pub struct FileSearchStats {
   pub complete : Bool
   pub from_cache : Bool
   pub cached_incomplete : Bool
+  pub spot_ms : Int64
+  pub spot_deadline_hit : Bool
 }
 
 pub fn FileSearchStats::empty() -> FileSearchStats {
@@ -378,6 +392,8 @@ pub fn FileSearchStats::empty() -> FileSearchStats {
     complete: true,
     from_cache: false,
     cached_incomplete: false,
+    spot_ms: 0L,
+    spot_deadline_hit: false,
   }
 }
 
@@ -399,6 +415,54 @@ fn FileSearchCached::answer(self : FileSearchCached) -> Option[base_codec::Json]
   }
 }
 
+fn file_search_age_ok(t_now : Int64, at : Int64, ttl_ms : Int64) -> Bool {
+  let age = t_now - at
+  age >= 0L && age <= ttl_ms
+}
+
+fn file_search_evict_found(f_map : Map[String, FileSearchCached], key : String, t_now : Int64) -> Unit {
+  let stale : Array[String] = []
+  for k in f_map.keys() {
+    if !file_search_age_ok(t_now, f_map[k].at, FILE_SEARCH_ASKED_AGAIN_MS) { stale.push(k) }
+  }
+  for k in stale { let _ = f_map.remove(k) }
+  if f_map.contains(key) { return }
+  while f_map.length() >= FILE_SEARCH_FOUND_CAP {
+    let mut oldest_k = ""
+    let mut oldest_at = 0L
+    let mut first = true
+    for k in f_map.keys() {
+      let at = f_map[k].at
+      if first || at < oldest_at {
+        first = false
+        oldest_k = k
+        oldest_at = at
+      }
+    }
+    if first { break }
+    let _ = f_map.remove(oldest_k)
+  }
+}
+
+fn file_search_evict_asked(a_map : Map[String, Int64], key : String) -> Unit {
+  if a_map.contains(key) { return }
+  while a_map.length() >= FILE_SEARCH_ASKED_CAP {
+    let mut oldest_k = ""
+    let mut oldest_at = 0L
+    let mut first = true
+    for k in a_map.keys() {
+      let at = a_map[k]
+      if first || at < oldest_at {
+        first = false
+        oldest_k = k
+        oldest_at = at
+      }
+    }
+    if first { break }
+    let _ = a_map.remove(oldest_k)
+  }
+}
+
 fn file_search_store_cache(
   state : FileSearchState,
   key : String,
@@ -410,10 +474,11 @@ fn file_search_store_cache(
   state.found.with_lock(fn(f_map) {
     if incomplete {
       match f_map.get(key) {
-        Some(prev) if !prev.incomplete && t_now - prev.at <= FILE_SEARCH_ASKED_AGAIN_MS => return
+        Some(prev) if !prev.incomplete && file_search_age_ok(t_now, prev.at, FILE_SEARCH_ASKED_AGAIN_MS) => return
         _ => ()
       }
     }
+    file_search_evict_found(f_map, key, t_now)
     f_map.set(key, next)
   })
 }
@@ -876,7 +941,7 @@ fn file_search_lookup_cache(
   state.found.with_lock(fn(f_map) {
     let stale_f : Array[String] = []
     for k in f_map.keys() {
-      if t_now - f_map[k].at > FILE_SEARCH_ASKED_AGAIN_MS { stale_f.push(k) }
+      if !file_search_age_ok(t_now, f_map[k].at, FILE_SEARCH_ASKED_AGAIN_MS) { stale_f.push(k) }
     }
     for k in stale_f { let _ = f_map.remove(k) }
     kept_opt = match f_map.get(key) { Some(kept) => Some(kept); None => None }
@@ -890,7 +955,7 @@ fn file_search_lookup_cache(
   let guessed = state.asked.with_lock(fn(a_map) {
     let stale_a : Array[String] = []
     for k in a_map.keys() {
-      if t_now - a_map[k] > FILE_SEARCH_ASKED_AGAIN_MS { stale_a.push(k) }
+      if !file_search_age_ok(t_now, a_map[k], FILE_SEARCH_ASKED_AGAIN_MS) { stale_a.push(k) }
     }
     for k in stale_a { let _ = a_map.remove(k) }
     let mine_opt = match asker.typist {
@@ -902,18 +967,21 @@ fn file_search_lookup_cache(
       None => false
     }
     match mine_opt {
-      Some(mk) => a_map.set(mk, t_now)
+      Some(mk) => {
+        file_search_evict_asked(a_map, mk)
+        a_map.set(mk, t_now)
+      }
       None => ()
     }
     g
   })
   let hit = match visible_kept {
     Some(kept) => {
-      let age = t_now - kept.at
       (if asker.again {
-        age <= FILE_SEARCH_ASKED_AGAIN_MS
+        file_search_age_ok(t_now, kept.at, FILE_SEARCH_ASKED_AGAIN_MS)
       } else {
-        age <= FILE_SEARCH_KEPT_MS || (guessed && age <= FILE_SEARCH_ASKED_AGAIN_GUESS_MS)
+        file_search_age_ok(t_now, kept.at, FILE_SEARCH_KEPT_MS) ||
+        (guessed && file_search_age_ok(t_now, kept.at, FILE_SEARCH_ASKED_AGAIN_GUESS_MS))
       }) && !file_search_cached_has_protected(kept.answer(), protect, norm_protect)
     }
     None => false
@@ -959,6 +1027,8 @@ fn file_search_query(
         complete: !cached_inc,
         from_cache: true,
         cached_incomplete: cached_inc,
+        spot_ms: 0L,
+        spot_deadline_hit: false,
       },
     )
   }
@@ -982,10 +1052,10 @@ fn file_search_query(
   let (res, should_cache, incomplete, stats) = if (!writer && pinned.length() == 0) || (writer && home == "") {
     (None, false, false, FileSearchStats::empty())
   } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false })
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false })
   } else if until_ms.is_some() && walk_left() <= 0L {
     state.release_slot()
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false })
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false })
   } else {
     let inner = fn() -> (Option[base_codec::Json], Bool, Bool, FileSearchStats) {
       let listable = file_search_make_listable(home, protect, norm_protect, pinned, personal_on, writer)
@@ -997,6 +1067,10 @@ fn file_search_query(
       let mut read_bytes = 0L
       let mut searched = false
       let mut hit_visit_cap = false
+      let mut used_spot = false
+      let mut spot_ms = 0L
+      let mut spot_timed_out = false
+      let mut spot_end_timed_out = false
       let eff_tok = host_runtime::CancelToken::any(stop, turn_tok)
       let time_ok = fn() -> Bool { until_ms.is_none() || walk_left() > 0L }
       let in_time = fn() -> Bool {
@@ -1005,13 +1079,20 @@ fn file_search_query(
       let ask_ms = fn() -> Int { if until_ms.is_some() { walk_left().to_int() } else { 5000 } }
       match spot_runner {
         Some(runner) => {
+          used_spot = true
           searched = true
-          let (sp, sl) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
+          let st0 = clock_monotonic_us()
+          let (sp, sl, sto) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
+          let sms = (clock_monotonic_us() - st0) / 1000L
+          spot_ms = if sms < 0L { 0L } else { sms }
+          spot_timed_out = sto
+          spot_end_timed_out = !sl && until_ms.is_some() && walk_left() <= 0L
           if sl { left = true; cut = true }
           for p in sp { raw_paths.push(p) }
         }
         None => match spotlight {
           Some(run_spot) => {
+            used_spot = true
             searched = true
             let guarded : Array[String] = []
             let open_pinned : Array[String] = []
@@ -1023,6 +1104,7 @@ fn file_search_query(
               }
             }
             // With a deadline, each ask is taken only while time is left, given what is left; what is not asked is more.
+            let st0 = clock_monotonic_us()
             let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
             let name_q = spotlight_query(words, content=false).unwrap_or("")
             let said_q = spotlight_query(words, content=true)
@@ -1047,6 +1129,9 @@ fn file_search_query(
               }
               None => ()
             }
+            let sms = (clock_monotonic_us() - st0) / 1000L
+            spot_ms = if sms < 0L { 0L } else { sms }
+            spot_end_timed_out = until_ms.is_some() && walk_left() <= 0L
           }
           None => {
             let tops = if writer { [home] } else { pinned }
@@ -1078,7 +1163,16 @@ fn file_search_query(
           None,
           false,
           true,
-          FileSearchStats::{ visited, max_depth, read_bytes, complete: false, from_cache: false, cached_incomplete: false },
+          FileSearchStats::{
+            visited,
+            max_depth,
+            read_bytes,
+            complete: false,
+            from_cache: false,
+            cached_incomplete: false,
+            spot_ms: if used_spot { spot_ms } else { 0L },
+            spot_deadline_hit: false,
+          },
         )
       } else {
         let (ranked_group, rank_deadline_hit) = file_search_rank_group(home, pinned, words, limit, writer, raw_paths, left, listable, until_ms.is_some(), walk_left)
@@ -1088,7 +1182,16 @@ fn file_search_query(
           ranked_group,
           searched && !combined_cancelled(),
           inc,
-          FileSearchStats::{ visited, max_depth, read_bytes, complete: !inc, from_cache: false, cached_incomplete: false },
+          FileSearchStats::{
+            visited,
+            max_depth,
+            read_bytes,
+            complete: !inc,
+            from_cache: false,
+            cached_incomplete: false,
+            spot_ms: if used_spot { spot_ms } else { 0L },
+            spot_deadline_hit: used_spot && (spot_timed_out || spot_end_timed_out),
+          },
         )
       }
     }()

@@ -391,6 +391,7 @@ test "its agent's cache over: the current choice opens the choices and changing 
     t.draw()
     if !(named(calls, "session.settings").length() == 0) { panic("assert_eq failed at composer_parts_wbtest.mbt:378: the one taken: nothing to ask") }
     t.run_for(motion::pop_out_ms)
+    let at = t.get(.Button, label="接着聊").rect
     t.click(.Button, label="接着聊")
     t.click(.MenuItemRadio, label="换新上下文")
     t.draw()
@@ -401,6 +402,12 @@ test "its agent's cache over: the current choice opens the choices and changing 
     t.draw()
     if !(t.get(.Button, label="接着聊").disabled) { panic("assertion failed at composer_parts_wbtest.mbt:388: the choice is held while the change is on its way") }
     if !(named(calls, "session.settings").length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:389: on its way: not asked again") }
+    // (on its way: a spinner where its chevron was, its words read still, the choice as wide and where it was)
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label="接着聊").rect != at { panic("on its way, the choice moved") }
+    let words = collections::opt_unwrap(t.rect_of("接着聊"))
+    let turning = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && a.0 > at.0 && a.0 < at.0 + at.2 && a.1 > at.1 && a.1 < at.1 + at.3 })
+    if turning.is_empty() || !collections::arr_all(turning, fn(a) { a.0 > words.0 + words.2 && (a.1 - at.1 - at.3 / 2.0).abs() <= 0.5 }) { panic("on its way, no spinner after its words") }
   })
 }
 
@@ -1605,11 +1612,11 @@ struct SpeechRig {
 }
 
 ///|
-fn speech_rig(platform : Int) -> SpeechRig {
+fn speech_rig(platform : Int, over? : (String, sfbase::Topic) -> sfbase::Topic) -> SpeechRig {
   let calls : Array[Made] = []
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let told : Array[String] = []
-  let t = fake_core(calls, made=made, over=speech_prefs("system"), platform=platform, begun=fn() {
+  let t = fake_core(calls, made=made, over=wide_bar_both(speech_prefs("system"), over.unwrap_or(fn(_, tp) { tp })), platform=platform, begun=fn() {
     let h = hostapi::host()
     let said = h.app_said
     h.app_said = fn(name) { if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { said(name) } }

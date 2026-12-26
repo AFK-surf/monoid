@@ -51,15 +51,15 @@ fn HeldStation::fail(self : HeldStation, why : String) -> Unit {
   k(effect::Exit::Failed(effect::EffectError::Custom(why)))
 }
 
-fn ops_core(rt : effect::Runtime, sim_db : SimAccountDb, st : HeldStation) -> ClientCore {
+fn ops_core(rt : effect::Runtime, sim_db : SimAccountDb, st : HeldStation, sub : String = "u-alice") -> ClientCore {
   let db = match sql::Sql::open(sim_db.sh, "acct-ops") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("sql open failed")
   }
   let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
-  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.set_db_account_sub(sub)
   core.auth_store.register_account(views::StoredAccount::{
-    sub: "u-alice",
+    sub: sub,
     email: "lin@example.com",
     name: "Lin",
     picture: "",

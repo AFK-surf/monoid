@@ -768,8 +768,13 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
   let f = owner.failover
   let queue = f.cap_queue
   let live : Map[String, InputBatch] = Map::new()
-  // (one with nothing to give takes no automatic wake's place: `past_held_said` would start nothing for it)
-  for b in batches { let key = text_column(b.session, "key"); if !only_held(owner, key, b) { live.set(key, b) } }
+  // (one with nothing to give takes no automatic wake's place: `past_held_said` or a retry-held requeue would start nothing for it)
+  for b in batches {
+    let key = text_column(b.session, "key")
+    let newest = b.newest()
+    hydrate_restored_retry_wait(db, owner, key, newest)
+    if !only_held(owner, key, b) && !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
+  }
   if f.in_flight_claims.length() > 0 {
     for k in f.in_flight_claims.keys() {
       if !live.contains(k) && !owner.waiting.contains(k) && !queue.is_queued(k) && !has_suspended_turn(owner, k) && !f.login_starts.contains(k) {

@@ -5,6 +5,7 @@
 // `rowPeople`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "session_state"
 
@@ -389,7 +390,7 @@ fn lr_is_viewer(me : base_codec::Json, person : String, slack_users : Array[Stri
 
 /// `present.ts` `person` and `rowPeople`'s `shown`: a person as a row draws them (`RowPerson`): their name as the
 /// workspace knows them, their picture (their Slack one, else their account's), whether they are the viewer.
-fn lr_person(p : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : Members, lang : String) -> (base_codec::Json, String) {
+fn lr_person(p : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : Members, lang : String) -> (core_bus::TypedPerson, String) {
   let text_of = fn(k : String) -> Option[String] {
     match lr_str(p, k) { Some(s) if s.length() > 0 => Some(s); _ => None }
   }
@@ -411,23 +412,12 @@ fn lr_person(p : base_codec::Json, me : base_codec::Json, slack_users : Array[St
     Some(x) => Some(x)
     None => match member { Some(m) => match lr_str(m, "picture") { Some(x) if x.length() > 0 => Some(x); _ => None }; None => None }
   }
-  let shown : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
-  match picture {
-    Some(x) => shown.push(("picture", base_codec::json_str(x)))
-    None => ()
+  let person = core_bus::TypedPerson::{
+    id: lr_str(p, "id").unwrap_or(""),
+    email: lr_str(p, "email"),
+    shown: core_bus::TypedRowFace::{ name, picture, mine },
   }
-  shown.push(("mine", base_codec::json_bool(mine)))
-  let out : Array[(String, base_codec::Json)] = []
-  match base_codec::json_get(p, "id") {
-    Some(v) => out.push(("id", v))
-    None => ()
-  }
-  match base_codec::json_get(p, "email") {
-    Some(v) => out.push(("email", v))
-    None => ()
-  }
-  out.push(("shown", base_codec::json_obj(shown)))
-  (base_codec::json_obj(out), if mine { i18n::tr(lang, "core-views.present.you") } else { name })
+  (person, if mine { i18n::tr(lang, "core-views.present.you") } else { name })
 }
 
 /// `present.ts` `rowPeople` as `#listRow` sends it: its people (its starter first, each once), their line (X 发起 ·
@@ -438,14 +428,14 @@ pub fn row_people(
   slack_users : Array[String],
   members : Members,
   lang : String,
-) -> Option[(base_codec::Json, String, Option[base_codec::Json])] {
+) -> Option[(core_bus::Rows[core_bus::TypedPerson], String, Option[core_bus::TypedRowCreator])] {
   let creator_raw = base_codec::json_get(raw, "creator")
   let people_raw = base_codec::json_get(raw, "people")
   if creator_raw.is_none() && people_raw.is_none() { return None }
   let key_of = fn(p : base_codec::Json) -> String {
     ascii_lower(match lr_str(p, "email") { Some(e) => e; None => lr_str(p, "id").unwrap_or("") })
   }
-  let people : Array[base_codec::Json] = []
+  let people : Array[core_bus::TypedPerson] = []
   let shown : Array[String] = []
   let keys : Array[String] = []
   let creator_obj : Option[base_codec::Json] = match creator_raw {
@@ -473,7 +463,7 @@ pub fn row_people(
             keys.push(key_of(p))
           }
           _ => {
-            people.push(p)
+            people.push(core_bus::TypedPerson::{ id: "", email: None, shown: core_bus::TypedRowFace::{ name: "", picture: None, mine: false } })
             shown.push("")
             keys.push("")
           }
@@ -483,16 +473,13 @@ pub fn row_people(
     _ => ()
   }
   let starter = match creator_obj {
-    Some(c) => match base_codec::json_get(c, "id") {
+    Some(c) => match lr_str(c, "id") {
       Some(cid) => {
         let mut at = -1
         for i in 0..<people.length() {
-          match base_codec::json_get(people[i], "id") {
-            Some(pid) => if base_codec::json_stringify(pid) == base_codec::json_stringify(cid) {
-              at = i
-              break
-            }
-            None => ()
+          if people[i].id == cid {
+            at = i
+            break
           }
         }
         at
@@ -508,15 +495,11 @@ pub fn row_people(
   let text : Array[String] = []
   if starter >= 0 { text.push(i18n::tr(lang, "core-views.present.started_by", args=[("name", shown[starter])])) }
   if rest.length() > 0 { text.push(rest.join(i18n::tr(lang, "core-views.list_separator"))) }
-  let creator_out : Option[base_codec::Json] = match creator_raw {
-    Some(base_codec::Json::Obj(_)) => Some(match base_codec::json_get(people[0], "id") {
-      Some(cid) => base_codec::json_obj([("id", cid)])
-      None => base_codec::json_obj([])
-    })
-    Some(other) => Some(other)
+  let creator_out : Option[core_bus::TypedRowCreator] = match creator_obj {
+    Some(_) => Some(core_bus::TypedRowCreator::{ id: people[0].id })
     None => None
   }
-  Some((base_codec::json_arr(people), text.join(" · "), creator_out))
+  Some((core_bus::Rows::of(people), text.join(" · "), creator_out))
 }
 
 /// Where a list's row stands, as `#listRow` works it out of its record (`cards`: the record with what the viewer let
@@ -526,7 +509,14 @@ pub struct ListedStood {
   state : Option[String]
   tone : Option[String]
   settled : Bool
-  fields : Array[(String, base_codec::Json)]
+  state_text : Option[String]
+  state_about : Option[Int64]
+  state_lead : Option[String]
+  state_lead_text : Option[String]
+  state_rest : Option[String]
+  stage : Option[String]
+  subchats : Option[String]
+  archive_read : Option[Bool]
 }
 
 pub fn listed_row_stood(
@@ -594,8 +584,14 @@ pub fn listed_row_stood(
   let stood_row = base_codec::json_obj(stood)
   // (`archivingOf`: offered to archive as the viewer's `archiveHint` says; `reviewed`, a device's from before, as `done`)
   let settled = archive_hint != "off" && archivable_row(stood_row)
-  let fields : Array[(String, base_codec::Json)] = []
-  state_line_fields(line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang), fields)
+  let line = line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang)
+  let (state_text, state_about, state_lead, state_lead_text, state_rest) = match line {
+    Some(l) => match l.lead {
+      Some(lead) => (Some(l.text), match l.about { Some(n) => Some(n.to_int64()); None => None }, Some(lead.kind), lead.text, Some(lead.rest))
+      None => (Some(l.text), match l.about { Some(n) => Some(n.to_int64()); None => None }, None, None, None)
+    }
+    None => (None, None, None, None, None)
+  }
   // (its stage as the failures the viewer let go of `station`'s chats leave it, `goneIn`: read only where some are)
   // (of the record as its station's row says it read, `unread` its column's: what `#listRow`'s `raw` holds, so a chat
   // still unread is never one to archive read)
@@ -614,13 +610,12 @@ pub fn listed_row_stood(
   } else {
     stage_fields(staged_row, me, lang=lang)
   }
-  match staged {
-    base_codec::Json::Obj(fs) => {
-      for f in fs { fields.push(f) }
-    }
-    _ => ()
+  ListedStood::{
+    state: stood_state, tone, settled, state_text, state_about, state_lead, state_lead_text, state_rest,
+    stage: j_opt_str(staged, "stage"),
+    subchats: j_opt_str(staged, "subchats"),
+    archive_read: j_opt_bool(staged, "archiveRead"),
   }
-  ListedStood::{ state: stood_state, tone, settled, fields }
 }
 
 /// A chat list's row of a record found elsewhere than its list (a search's, the `@` menu's): made as the list makes
@@ -637,57 +632,56 @@ pub fn listed_chat_row(
   archive_hint : String,
   lang : String,
   fails_gone : Array[String] = [],
-) -> base_codec::Json {
+) -> core_bus::TypedChatItem {
   let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks, db_unread=unread, archive_hint=archive_hint, lang=lang, fails_gone~)
   row
 }
 
 /// `views.ts` `stationOn`: a row as its station's state makes it (`rowWords`): offline, not swiped away; gone for its
 /// update, or not reached since, its second line saying so in place of where its agents were (what one needs of the viewer kept).
-pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_codec::Json {
+pub fn row_station_on(row : core_bus::TypedChatItem, brief : StationBrief) -> core_bus::TypedChatItem {
   let offline = if brief.online { None } else { brief.offline_text }
   let reconnecting = if brief.online { brief.reconnecting_text } else { None }
   if offline.is_none() && reconnecting.is_none() { return row }
-  let fields = match row { base_codec::Json::Obj(fs) => fs.copy(); _ => return row }
   let updating = !brief.online && brief.updating
-  let out : Array[(String, base_codec::Json)] = []
-  for f in fields {
-    if offline.is_some() && (f.0 == "swipeArchive" || f.0 == "swipeAsk" || f.0 == "offline") { continue }
-    if reconnecting.is_some() && f.0 == "reconnecting" { continue }
-    out.push(f)
+  let drop_line = (updating || (!brief.online && brief.late)) && row.state_lead != Some("need")
+  core_bus::TypedChatItem::{
+    ..row,
+    swipe_archive: if offline.is_some() { None } else { row.swipe_archive },
+    swipe_ask: if offline.is_some() { None } else { row.swipe_ask },
+    offline: if offline.is_some() { offline } else { row.offline },
+    reconnecting: if reconnecting.is_some() { reconnecting } else { row.reconnecting },
+    updating: if updating { Some(true) } else { row.updating },
+    state_text: if drop_line { offline } else { row.state_text },
+    state_lead: if drop_line { None } else { row.state_lead },
+    state_lead_text: if drop_line { None } else { row.state_lead_text },
+    state_rest: if drop_line { None } else { row.state_rest },
+    state_about: if drop_line { None } else { row.state_about },
   }
-  match offline { Some(o) => out.push(("offline", base_codec::json_str(o))); None => () }
-  match reconnecting { Some(r) => out.push(("reconnecting", base_codec::json_str(r))); None => () }
-  if updating { out.push(("updating", base_codec::json_bool(true))) }
-  if updating || (!brief.online && brief.late) {
-    if lr_str(row, "stateLead") != Some("need") {
-      let kept : Array[(String, base_codec::Json)] = []
-      for f in out {
-        if f.0 == "stateText" || f.0 == "stateLead" || f.0 == "stateLeadText" || f.0 == "stateRest" || f.0 == "stateAbout" { continue }
-        kept.push(f)
-      }
-      kept.push(("stateText", match offline { Some(o) => base_codec::json_str(o); None => base_codec::Json::Null }))
-      return base_codec::json_obj(kept)
-    }
-  }
-  base_codec::json_obj(out)
 }
-
-/// `views.ts` `WHOLE_ONLY`: what a chat's own row says that its list's row does not (`wholeFor`).
-let WHOLE_ONLY : Array[String] = ["watch", "swipeAsk", "decision", "askSeq", "muted", "mentionedSeq", "mayShare", "mayPublish", "mayMove", "deletable", "hasOpened", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"]
 
 /// `views.ts` `wholeFor`: a list's row with what its chat's whole row says besides (its `swipeAsk` only where the row
 /// is swiped away).
-pub fn row_with_whole(row : base_codec::Json, whole : base_codec::Json) -> base_codec::Json {
-  match whole { base_codec::Json::Obj(_) => (); _ => return row }
-  if lr_str(whole, "id") != lr_str(row, "id") { return row }
-  let mut out = row
-  let swiped = j_bool(row, "swipeArchive")
-  for k in WHOLE_ONLY {
-    match base_codec::json_get(whole, k) {
-      Some(v) => if k != "swipeAsk" || swiped { out = nv_set(out, k, v) }
-      None => ()
-    }
+pub fn row_with_whole(row : core_bus::TypedChatItem, whole : core_bus::TypedChatItem) -> core_bus::TypedChatItem {
+  if whole.id != row.id { return row }
+  let swiped = row.swipe_archive == Some(true)
+  core_bus::TypedChatItem::{
+    ..row,
+    watch: match whole.watch { Some(v) => Some(v); None => row.watch },
+    swipe_ask: if swiped { match whole.swipe_ask { Some(v) => Some(v); None => row.swipe_ask } } else { row.swipe_ask },
+    decision: match whole.decision { Some(v) => Some(v); None => row.decision },
+    ask_seq: match whole.ask_seq { Some(v) => Some(v); None => row.ask_seq },
+    muted: match whole.muted { Some(v) => Some(v); None => row.muted },
+    mentioned_seq: match whole.mentioned_seq { Some(v) => Some(v); None => row.mentioned_seq },
+    may_share: match whole.may_share { Some(v) => Some(v); None => row.may_share },
+    may_publish: match whole.may_publish { Some(v) => Some(v); None => row.may_publish },
+    may_move: match whole.may_move { Some(v) => Some(v); None => row.may_move },
+    deletable: match whole.deletable { Some(v) => Some(v); None => row.deletable },
+    has_opened: match whole.has_opened { Some(v) => Some(v); None => row.has_opened },
+    slack_url: match whole.slack_url { Some(v) => Some(v); None => row.slack_url },
+    slack_app: match whole.slack_app { Some(v) => Some(v); None => row.slack_app },
+    feishu_url: match whole.feishu_url { Some(v) => Some(v); None => row.feishu_url },
+    comma_url: match whole.comma_url { Some(v) => Some(v); None => row.comma_url },
+    comma_app: match whole.comma_app { Some(v) => Some(v); None => row.comma_app },
   }
-  out
 }

@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "present"
 import "shell"
@@ -141,6 +142,7 @@ test "session volatile usage follows running SSE on card and history until snaps
   let value = fn(name : String) -> base_codec::Json {
     match c.evaluate_view_topic(21L, topic(name)) {
       Some(protocol::CoreEvent::Value(_, v, _)) => v
+      Some(protocol::CoreEvent::View(_, v)) => cue_json(core_bus::view_text(v).1)
       _ => panic("missing " + name)
     }
   }
@@ -216,6 +218,7 @@ fn vs_view(c : ClientCore, name : String) -> String {
   let topic = protocol::Topic::{ name, params: [("station", base_codec::json_str(TS_ST)), ("key", base_codec::json_str("k"))] }
   match c.evaluate_view_topic(21L, topic) {
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     _ => panic("missing " + name)
   }
 }

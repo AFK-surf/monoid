@@ -23,7 +23,6 @@ on:
       - "pion/client-core/pion.lock"
       - "pion/client-core/packages/**"
       - "pion/client-core/packages/core_abi/native/core_api.h"
-      - "pion/client-core/test/fb241-core-node-e2e.test.mjs"
       - "pion/client-core/test/fb241-core-pion-e2e.test.mjs"
       - "station/src/vault/**"
       - "station/test/support/**"
@@ -171,7 +170,7 @@ env:
             $dir/member-workspaces.test.ts $dir/member-archive-infer.test.ts $dir/hub-actions.test.ts
             $dir/projects-members.test.ts $dir/ops-members.test.ts $dir/machine-sessions.test.ts) ;;
         token:core-station) files=($dir/core-station.test.ts $dir/core-local.test.ts) ;;
-        token:fb241-e2e) files=(pion/client-core/test/fb241-core-node-e2e.test.mjs pion/client-core/test/fb241-core-pion-e2e.test.mjs) ;;
+        token:fb241-e2e) files=(pion/client-core/test/fb241-core-pion-e2e.test.mjs) ;;
         engines:hops)
           suite_args=(--test-name-pattern='Node → Pion|a mesh bind')
           files=($dir/cross-engine-handover.test.ts) ;;
@@ -2601,6 +2600,7 @@ jobs:
         !/station/test/*.test.ts
         /pion/station-host/host_*/src/*_test.pion
         /pion/station-main/packages/*/src/*_test.pion
+        /pion/station-main/packages/station_drivers/src/types.pion
         /pion/station/packages/builders_search/src/*_test.pion
     steps:
       - name: Record job start time

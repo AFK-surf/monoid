@@ -263,7 +263,7 @@ fn Live::read_on(self : Live) -> Result[Unit, link_agent::AgentError] {
   self.read_log()?
   let kept = match self.kept { Some(k) => k; None => return Ok(()) }
   self.pages(kept.tail, fn(page : link_agent::Page) -> Bool {
-    self.status_out(kept, page)
+    self.status_out(page)
     for m in page.messages { self.heard(m) }
     if self.saved.waits_for_peer { for m in page.messages { if !m.own_side { self.saved.waits_for_peer = false } } }
     if kept.holding() { kept.take_in(page) }
@@ -469,15 +469,14 @@ fn Live::try_send(self : Live, draft : link_agent::Draft) -> Result[link_agent::
   }
 }
 
-/// A message of its own, written before `status` or with it, is in the room: the status takes it into account too, unless
-/// something else was unread.
-fn Live::status_out(self : Live, kept : Kept, page : link_agent::Page) -> Unit {
+/// Messages of its own, written before `status` or with it, are in the room: the status takes them into account too, where
+/// they come right after what the status counts. What is between them was not read as the status was written, though it may
+/// be by now.
+fn Live::status_out(self : Live, page : link_agent::Page) -> Unit {
   let s = match self.saved.status { Some(s) => s; None => return }
-  if kept.unread() || page.unreadable > 0 { return }
-  for m in page.messages {
-    if !m.mine { return }
-    if m.sent_at_ms <= s.at && m.seq > s.up_to { self.saved.status = Some(RoomStatus::{ ..s, up_to: m.seq }); self.tell_status(); return }
-  }
+  let mut up = s.up_to
+  for m in page.messages { if m.mine && m.sent_at_ms <= s.at && m.seq == up + 1L { up = m.seq } }
+  if up > s.up_to { self.saved.status = Some(RoomStatus::{ ..s, up_to: up }); self.tell_status() }
 }
 
 fn Live::tell_status(self : Live) -> Unit {
@@ -735,7 +734,7 @@ pub fn serve_room(w : World, data : String, line : RoomLine, server : String, sa
   match saved_of(data, line.session) {
     // (said as out, its file would be written anew with no keys: they are kept, for they may open again)
     Some(saved) if saved.shut.is_some() => { let _ = say(RoomWord::Stands(Standing::Stopped(StopWhy::NoStationKey))) }
-    Some(saved) => match link_agent::AgentKeys::from_secrets(saved.sign_seed, saved.box_secret) {
+    Some(saved) => match link_agent::AgentKeys::from_secrets(saved.sign_seed, saved.box_secret, saved.box_suite) {
       Ok(keys) => {
         let invite = match link_agent::read_invite(saved.token) { Ok(i) if saved.token != "" => Some(i); _ => None }
         let live = Live::{

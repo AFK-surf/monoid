@@ -7,7 +7,7 @@ import { grantKeys, relayTokenFrame, verifyKeySignature } from "../grants";
 import { giveMembership, membershipDue } from "../membership";
 import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-events";
 import { personalHead, type PersonalEntry } from "../personal-lock";
-import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
+import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, Role, StationEvent } from "../types";
 import { DirectoryOutbox, type Target } from "./outbox";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -649,19 +649,28 @@ export class DirectorySockets {
       for (const ws of open) this.drop(ws, CLOSE.removed, "station_removed");
       return;
     }
+    const kept: WebSocket[] = [];
     for (const ws of open) {
       const caps = (ws.deserializeAttachment() as { caps?: string }).caps;
-      if ((requiresOneway(frame) && !hasCap(caps, CAP_ORG_ONEWAY)) || (requiresOnewayCtrl(frame) && !hasCap(caps, CAP_ORG_ONEWAY_CTRL))) this.drop(ws, CLOSE.replaced, "station capabilities changed");
-      else ws.send(frame);
+      if ((requiresOneway(frame) && !hasCap(caps, CAP_ORG_ONEWAY)) || (requiresOnewayCtrl(frame) && !hasCap(caps, CAP_ORG_ONEWAY_CTRL))) {
+        this.drop(ws, CLOSE.replaced, "station capabilities changed");
+        continue;
+      }
+      try {
+        ws.send(frame);
+        kept.push(ws);
+      } catch {
+        // Closing already; station syncs on reconnect.
+      }
     }
-    for (const ws of open) void this.#member(ws, station, frame);
+    for (const ws of kept) void this.#member(ws, station, frame);
   }
 
   /** A station's membership token (membership.ts `giveMembership`) for state frame `frame`, its state as it is now, as
    * station.ts `#member` does on its object. */
   async #member(ws: WebSocket, station: string, frame: string | null): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
-    if (!("station" in attachment) || attachment.station !== station) return;
+    if (!("station" in attachment) || attachment.station !== station || attachment.dropped || ws.readyState !== WebSocket.OPEN) return;
     await giveMembership(this.#db.env, ws, frame, Date.now());
   }
 
@@ -873,24 +882,25 @@ export class DirectorySockets {
     const was = { at: row.ways_at as number | null, station: (row.ways_station as string | null) ?? "" };
     if (was.at !== null && !((at as number) > was.at || (at === was.at && by > was.station))) return;
     const currentRelays = this.#db.relays(this.#host.meshRelays());
-    const ours = relayUrls(currentRelays);
+    // Include temporarily quarantined official relays so station syncs never adopt them as custom relays or drop their `off` state.
+    const allOurs = allRelayUrls(currentRelays);
     const insecure = this.#db.env.PUBLIC_ORIGIN.startsWith("http:");
     const list: string[] = [];
     for (const raw of body.relays) {
       const url = typeof raw === "string" && URL.canParse(raw.trim()) ? new URL(raw.trim()) : null;
       if (!url || !(url.protocol === "https:" || (insecure && url.protocol === "http:")) || url.username || url.password || url.search || url.hash) continue;
       const clean = url.href.replace(/\/+$/, "");
-      if (list.length < MAX_RELAYS && !ours.some((u) => sameUrl(u) === sameUrl(clean)) && !list.some((u) => sameUrl(u) === sameUrl(clean))) list.push(clean);
+      if (list.length < MAX_RELAYS && !allOurs.some((u) => sameUrl(u) === sameUrl(clean)) && !list.some((u) => sameUrl(u) === sameUrl(clean))) list.push(clean);
     }
     // What is off: `ours`, a kind of way, or a relay of still.fail's or of its own (as listed); else nothing.
     let off: string[] = [];
     for (const w of body.off) {
       if (typeof w !== "string") continue;
-      const id = w === "ours" || (WAY_KINDS as readonly string[]).includes(w) ? w : [...ours, ...list].find((u) => sameUrl(u) === sameUrl(w));
+      const id = w === "ours" || (WAY_KINDS as readonly string[]).includes(w) ? w : [...allOurs, ...list].find((u) => sameUrl(u) === sameUrl(w));
       if (id !== undefined && !off.includes(id)) off.push(id);
     }
     // (as the stations' keepRelayOn: still.fail's back on rather than none)
-    if (!waysOf(this.#db.relays(this.#host.meshRelays()), list, off).some((w) => w.kind === "relay" && w.on)) off = off.filter((o) => o !== "ours" && !ours.some((u) => sameUrl(u) === sameUrl(o)));
+    if (!waysOf(currentRelays, list, off).some((w) => w.kind === "relay" && w.on)) off = off.filter((o) => o !== "ours" && !allOurs.some((u) => sameUrl(u) === sameUrl(o)));
     const nextRelays = list.length ? JSON.stringify(list) : null;
     const waysOff = off.length ? JSON.stringify(off) : null;
     this.#db.run("UPDATE workspaces SET relays = ?, ways_off = ?, ways_at = ?, ways_station = ? WHERE id = ?", nextRelays, waysOff, at as number, by, workspace);

@@ -61,6 +61,18 @@ fn known_view(w : World, u : Updates) -> Array[base_codec::Json] {
   match u.door.view(w, u.data, "en") { Arr(lines) => lines; _ => panic("lines") }
 }
 
+/// The lines without when each was last checked: a clock's millisecond, the same for two checks of a fast machine.
+fn known_untimed(lines : Array[base_codec::Json]) -> String {
+  let out : Array[base_codec::Json] = []
+  for line in lines {
+    let fields = match line { Obj(fs) => fs; _ => panic("a line") }
+    let kept : Array[(String, base_codec::Json)] = []
+    for f in fields { if f.0 != "checkedAt" { kept.push(f) } }
+    out.push(base_codec::json_obj(kept))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
 fn known_line(w : World, u : Updates, id : String) -> String {
   for l in known_view(w, u) { if station_common::json_str_field(l, "id") == Some(id) { return base_codec::json_stringify(l) } }
   "none"
@@ -224,7 +236,7 @@ fn known_cycle(w : World, keep : Bool) -> Array[String] {
   let root = known_root(w, "100")
   let told : Array[String] = []
   let note = fn(u : Updates) -> Unit {
-    let v = base_codec::json_stringify(base_codec::json_arr(known_view(w, u)))
+    let v = known_untimed(known_view(w, u))
     if told.length() == 0 || told[told.length() - 1] != v { told.push(v) }
   }
   scope(w, fn(s : Scope) {
@@ -265,7 +277,7 @@ test "a release shows no runtime gone and back" (w : World) {
   let mut blank = 0
   for v in was { if !v.contains("\"version\":\"2.0.1\"") { blank += 1 } }
   debug_assert(blank == 3, "with nothing kept each restart shows them gone: " + blank.to_string())
-  debug_assert(was.length() == 8 && now.length() == 7, was.length().to_string() + " then " + now.length().to_string())
+  debug_assert(was.length() == 8 && now.length() == 6, was.length().to_string() + " then " + now.length().to_string())
   match env_get(w, "UPDATES_CYCLE_OUT") {
     Some(dir) if dir != "" => {
       for part in [("was", was), ("now", now)] { for i in 0..<part.1.length() { let _ = station_sys::write_file_atomic(dir + "/" + part.0 + "-" + i.to_string() + ".json", part.1[i].to_bytes()) } }

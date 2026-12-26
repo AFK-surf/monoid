@@ -33,20 +33,22 @@ test "overlay scope: the call finishes just its own queued or partial lists in p
     let (c, l) = overlay_plan(sess)
     let readers = l.readers
     rtc_must(readers.length() == 3, "three lists")
-    for reader in readers { reader.last_val = None }
+    let seen = fn(s : RuntimeSub) -> Bool { s.last_val.is_some() || s.last_view.is_some() }
+    for reader in readers { reader.last_val = None; reader.last_view = None }
     refresh_later(sess, "chats", lists=Some(l))
     if partial {
       q.waiting[0] = match run_frame_refresh(sess, q.waiting[0], None, may_yield=Some(fn() { true })) {
         Some(r) => r
         None => panic("no remainder")
       }
-      rtc_must(readers[0].last_val.is_some() && readers[1].last_val.is_none(), "one reader")
+      rtc_must(seen(readers[0]) && !seen(readers[1]), "one reader")
       readers[0].last_val = None
+      readers[0].last_view = None
     }
     refresh_later(sess, "chats", header_only=true)
     refresh_later(sess, "chats")
     rtc_must(c.finish_overlay_lists(sess) && l.complete, "completed before followers")
-    rtc_must(readers[0].last_val.is_none() == partial && readers[1].last_val.is_some() && readers[2].last_val.is_some(), "no repeated first reader")
+    rtc_must(!seen(readers[0]) == partial && seen(readers[1]) && seen(readers[2]), "no repeated first reader")
     rtc_must(q.left() == 2 && q.waiting[0].header_only && !q.waiting[1].header_only, "other tasks keep their order")
     rtc_must(c.finish_overlay_lists(sess) && q.left() == 2, "already complete")
   }
@@ -73,7 +75,7 @@ test "overlay scope: empty lists, changed readers, account and permission bounda
   rtc_must(!c.finish_overlay_lists(sess), "new reader")
   let (next, plan) = overlay_plan(sess)
   refresh_later(sess, "chats", lists=Some(plan))
-  let replacement = RuntimeSub::{ ..plan.readers[0], last_val: None }
+  let replacement = RuntimeSub::{ ..plan.readers[0], last_val: None, last_view: None }
   sess.runtime_subs.set(20L, replacement.topic, protocol::topic_key(replacement.topic), replacement)
   rtc_must(!plan.current(sess) && !next.finish_overlay_lists(sess) && sess.refreshes.left() == 1, "replaced reader")
   let (last, pass) = overlay_plan(sess)

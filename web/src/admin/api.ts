@@ -48,6 +48,7 @@ const WORDS = errorWords([
   "core-misc.cloud.too_many_members",
   "core-misc.cloud.too_many_stations",
   "core-misc.cloud.too_many_rigs",
+  "core-misc.cloud.too_many_sessions",
   "core-misc.cloud.invalid_session",
   "core-misc.cloud.rate_limited",
   "core-misc.cloud.owner_invitation_needs_email",

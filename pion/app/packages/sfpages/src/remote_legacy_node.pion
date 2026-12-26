@@ -329,9 +329,10 @@ fn remote_row_node(parent : view::View, src : sfbase::Source, ws : () -> String,
       .lines_up(.Is(Some(.End)), loc="src/sfpages/remote_node.pion@stillfail")
       .padding(.By(fn() { (0.0, rkeys_end(), rkeys_end(), 0.0) }), loc="src/sfpages/remote_node.pion@stillfail")
       |> ignore
+      let ending = fn() { remote_row_doing(src, item()) }
       sf::action_box_node(o, fn() { close_label() + " " + item().title }, fn(_) {
         remote_row_close(src, signals::untracked(ws), signals::untracked(item))
-      }, fn(k) {
+      }, busy=ending, fn(k) {
         k
         .width(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
         .height(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
@@ -340,16 +341,13 @@ fn remote_row_node(parent : view::View, src : sfbase::Source, ws : () -> String,
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/remote_node.pion@stillfail")
         |> ignore
-        sf::hover_ground_node(k)
+        let hot = fn() { sf::lit_node(k) && !ending() }
+        sf::hover_ground_node(k, on=fn() { !ending() })
         k.on_menu(fn(m) { open_menu(m.wx, m.wy, false) }) |> ignore
-        // (its end on its way: a ring in the ×'s place)
-        k.pick(fn() { remote_row_doing(src, item()) }, fn(i, ring) {
-          if ring {
-            sf::spinner_node(i, size=row_icon, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
-          } else {
-            sf::icon_node(i, "close", row_icon, .By(fn() { if sf::lit_node(k) { t().p.text } else { t().p.muted } }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
-          }
-        }, loc="src/sfpages/remote_node.pion@stillfail")
+        // (its end on its way: a spinner in the ×'s place)
+        let ink = fn() { if hot() { t().p.text } else { t().p.muted } }
+        let mark = sf::icon_node(k, "close", row_icon, .By(ink), loc="src/sfpages/remote_node.pion@stillfail")
+        sf::icon_at_work_node(k, mark, row_icon, ink, ending, loc="src/sfpages/remote_node.pion@stillfail")
         sf::tip_node(tips, k, close_label) |> ignore
       }, loc="src/sfpages/remote_node.pion@stillfail")
       |> ignore

@@ -643,10 +643,103 @@ function quietWhileRunning(a: Json): Json {
 /// unread for a viewer read short of either not theirs), its card or need as no one let it go, and the cards answered in
 /// it lately with who answered (`answeredBy`). A viewer's row is it with what is theirs (client/core-ts/src/chat-row.ts):
 /// made so by a device that makes its sidebar itself, and by `chats` for one from before.
+function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+function authorPlatformTail(raw: string): string {
+  if (raw === "") return "";
+  if (raw.startsWith("slack:")) {
+    const rest = raw.slice(6);
+    const colon = rest.indexOf(":");
+    if (colon <= 0) return "";
+    const lastColon = raw.lastIndexOf(":");
+    if (lastColon + 1 >= raw.length) return "";
+    const tail = raw.slice(lastColon + 1);
+    if (tail === "" || tail.includes("@") || tail.startsWith("unclaimed:") || tail.startsWith("account:")) return "";
+    return tail;
+  }
+  if (raw.includes("@") || raw.includes(":") || raw === "local" || raw === "system:auto") return "";
+  if (raw.startsWith("unclaimed:") || raw.startsWith("account:") || raw.startsWith("plugin:") || raw.startsWith("channel:")) return "";
+  return raw;
+}
+
+function platformUserTail(p: Json): string {
+  if (p === null || typeof p !== "object" || typeof p.id !== "string") return "";
+  if (p.via === "slack" || p.via === "feishu") return authorPlatformTail(p.id);
+  if (p.via === "cloud" && !p.id.startsWith("slack:")) return authorPlatformTail(p.id);
+  return "";
+}
+
+function uniqueIdentityEmails(s: Store, tails: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  if (tails.length === 0) return out;
+  const rows = s.db.prepare(
+    "SELECT DISTINCT slack_user, lower(viewer) AS viewer FROM identities WHERE slack_user IN (SELECT value FROM json_each(?1)) AND instr(viewer, '@') > 0 AND lower(viewer) NOT LIKE 'unclaimed:%' AND lower(viewer) NOT LIKE 'account:%'",
+  ).all(JSON.stringify(tails)) as { slack_user: string; viewer: string }[];
+  const bySlack = new Map<string, string[]>();
+  for (const r of rows) {
+    const em = asciiLower(r.viewer.trim());
+    if (em === "" || !em.includes("@") || em.startsWith("unclaimed:") || em.startsWith("account:")) continue;
+    let list = bySlack.get(r.slack_user);
+    if (list === undefined) bySlack.set(r.slack_user, (list = []));
+    if (!list.includes(em)) list.push(em);
+  }
+  for (const t of tails) {
+    const ems = bySlack.get(t);
+    if (ems !== undefined && ems.length === 1) out.set(t, ems[0]!);
+  }
+  return out;
+}
+
+function enrichMineOf(s: Store, mineOf: Json[], cache: Map<string, string>): void {
+  const seenEmails = new Set<string>();
+  const tails: string[] = [];
+  const tailSeen = new Set<string>();
+  for (const p of mineOf) {
+    if (p === null || typeof p !== "object") continue;
+    for (const v of [p.id, p.email]) {
+      if (typeof v === "string" && v !== "" && !v.startsWith("slack:") && v.includes("@") && !v.startsWith("unclaimed:") && !v.startsWith("account:")) {
+        seenEmails.add(asciiLower(v.trim()));
+      }
+    }
+    const tail = platformUserTail(p);
+    if (tail !== "" && !tailSeen.has(tail)) {
+      tailSeen.add(tail);
+      tails.push(tail);
+    }
+  }
+  const missing = tails.filter((t) => !cache.has(t));
+  if (missing.length > 0) {
+    const fetched = uniqueIdentityEmails(s, missing);
+    for (const t of missing) cache.set(t, fetched.get(t) ?? "");
+  }
+  for (const t of tails) {
+    const em = cache.get(t) ?? "";
+    if (em === "" || seenEmails.has(em)) continue;
+    seenEmails.add(em);
+    mineOf.push({ id: em, email: em, via: "cloud" });
+  }
+}
+
+function saidNamed(s: Store, said: Json | null, cache: Map<string, string>): Json | null {
+  if (said === null || typeof said !== "object" || said.authorKind !== "person" || typeof said.author !== "string") return said;
+  const tail = authorPlatformTail(said.author);
+  if (tail === "") return said;
+  if (!cache.has(tail)) {
+    const fetched = uniqueIdentityEmails(s, [tail]);
+    cache.set(tail, fetched.get(tail) ?? "");
+  }
+  const em = cache.get(tail) ?? "";
+  if (em === "" || em === said.author) return said;
+  return { ...said, author: em };
+}
+
 export function sharedChats(station: Store, archived: boolean, scope: Scope | null = null, titlesOnly = false, skipSaid = false): Json[] {
   useNames(station);
   const api = apiOf(station);
   const s = api.store;
+  const identityCache = new Map<string, string>();
   type ListedThread = { thread: ThreadRow; sessions: ThreadSummary["sessions"]; lastAt: number; summary: ThreadSummary | null };
   // For some items alone, the sessions they are made of alone: each change read every session the station ever had.
   const sessions = (
@@ -694,10 +787,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     };
     // (how many wait is said only once its process no longer runs)
     if (v.process === "running") v.pending = 0;
-    if (v.process === "coldFailed" || v.process === "warmFailed") {
-      v.startFailed = true;
-      v.process = v.process === "warmFailed" ? "warm" : "cold";
-    }
+    if (store.startLeftFailed(v.process, stat?.lastTurn)) v.startFailed = true;
+    if (v.process === "coldFailed" || v.process === "warmFailed") v.process = v.process === "warmFailed" ? "warm" : "cold";
     const watch = watches.get(key);
     if (watch !== undefined) v.watch = watch;
     // (it waits on work it started that is not a watch: client/core-ts chat-stage.ts keeps such a chat at work)
@@ -859,8 +950,10 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     collectThreadConnects(t, commaConnects);
     if (from !== null) collectThreadConnects(from, commaConnects);
     const baseMineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? [])].filter((p) => p !== null);
-    row.mineOf = [...baseMineOf, ...personalCommaOwners(commaConnects, baseMineOf)];
-    row.said = said;
+    const mineOf = [...baseMineOf, ...personalCommaOwners(commaConnects, baseMineOf)];
+    enrichMineOf(s, mineOf, identityCache);
+    row.mineOf = mineOf;
+    row.said = saidNamed(s, said, identityCache);
     row.archiveReminderDismissed = false;
     // The client key it was made with, while the hub remembers it.
     const clientKey = s.clientKeys.get(String(key));
@@ -978,7 +1071,9 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (from?.thread.project !== undefined) row.project = from.thread.project;
     if (from?.thread.tags !== undefined && from.thread.tags.length > 0) row.tags = from.thread.tags;
     row.named = named;
-    row.mineOf = mineOf.filter((p) => p !== null);
+    const filteredMineOf = mineOf.filter((p) => p !== null);
+    enrichMineOf(s, filteredMineOf, identityCache);
+    row.mineOf = filteredMineOf;
     if (archived) row.archived = archivedOf(x);
     else if (ms.length === 1 && ms[0] === anchor && soleSession(anchor)) row.ownsSession = true;
     external.push(row);

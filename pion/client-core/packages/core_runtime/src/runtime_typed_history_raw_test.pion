@@ -2,31 +2,9 @@ import "base_codec"
 import "core_bus"
 import "protocol"
 import "store"
-import "sync"
 import "views"
 
-// Mirror sfbase's ctw_codec for the wire values here, expanding RawJson only at the consumer.
-fn hr_decode(j : core_bus::BusJson, count : Array[Int]) -> base_codec::Json {
-  match j {
-    core_bus::BusJson::RawJson(s, _) => { count[0] += 1; rh_json(s) }
-    core_bus::BusJson::Null => base_codec::Json::Null
-    core_bus::BusJson::Bool(b) => base_codec::json_bool(b)
-    core_bus::BusJson::Num(d, r) => base_codec::Json::Num(d, r)
-    core_bus::BusJson::Str(s) => base_codec::json_str(s)
-    core_bus::BusJson::Arr(xs) => {
-      let out : Array[base_codec::Json] = []
-      for x in xs { out.push(hr_decode(x, count)) }
-      base_codec::json_arr(out)
-    }
-    core_bus::BusJson::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for f in fs { out.push((f.0, hr_decode(f.1, count))) }
-      base_codec::json_obj(out)
-    }
-  }
-}
-
-test "runtime history raw SQLite subscription, mixed readers, eviction and bus fallback" {
+test "runtime history raw SQLite subscription emits TypedMd verbatim on Native and Wire, keeps keyed delta, and respects custom cloud_origin" {
   let sess = refresh_scene(true)
   let core = sess.core
   core.cloud_origin = ""
@@ -46,75 +24,61 @@ test "runtime history raw SQLite subscription, mixed readers, eviction and bus f
     let _ = drain_and_emit(sess)
   }
   ask(49)
-  guard sess.router_typed.views.get(49L) is Some((core_bus::TypedView::History(view), v)) else { panic("missing history " + emitted_text()) }
-  guard core.router.active_sub_topic(49L) is Some(topic) else { panic("inactive history") }
-  rtch_must(trees.has(text) && !trees.has_tree(text), "kept without a tree")
-  let count = [0]
-  let decoded = base_codec::json_stringify(hr_decode(view.items[0].raw, count))
-  let mut typed = false
+  let mut typed_view : Option[core_bus::TypedHistoryView] = None
   for frame in rtc_frames() {
     if frame.kind is core_bus::CoreFrameKind::Typed(49L, core_bus::TypedView::History(sent)) {
-      typed = core_bus::typed_history_same(view, sent)
+      typed_view = Some(sent)
     }
   }
-  rtch_must(typed && count[0] == 1, "one raw tree over the bus")
-  trees.clear()
-  let after = core_bus::typed_history_from_base(v, None, md_raw=Some(fn(src, md) { trees.raw_of(src, md) }))
-  rtch_must(core_bus::typed_history_same(view, after), "still typed after eviction")
-  let expanded = sync::materialize_raw_md_history(v, trees)
-  rtch_must(physical_equal(expanded, sync::materialize_raw_md_history(expanded, trees)), "no copy of parsed trees")
-  let event = protocol::CoreEvent::Value(49L, v, None)
-  let _ = core_bus::enable(typed=false)
-  core.emit_sub_out(topic, event)
-  let mut plain = false
-  for frame in rtc_frames() {
-    if frame.kind is core_bus::CoreFrameKind::Value(49L, j) { plain = core_bus::bus_json_equal(j, core_bus::from_base(expanded)) }
+  guard typed_view is Some(view) else { panic("missing history " + emitted_text()) }
+  guard core.router.active_sub_topic(49L) is Some(topic) else { panic("inactive history") }
+  rtch_must(trees.has(text) && !trees.has_tree(text), "kept without a tree")
+  match view.items.items[0].body {
+    core_bus::TypedHistoryBody::Text(t) => rtch_must(t.md.raw.starts_with("[["), "native TypedMd holds raw array")
+    _ => panic("expected text body")
   }
-  rtch_must(plain, "plain bus receives arrays")
+  let (_, wire_text) = core_bus::view_text(core_bus::TypedView::History(view))
+  rtch_must(wire_text.contains("\"md\":[[") && !wire_text.contains("\"md\":\"[["), "view_text emits raw JSON array")
+  // Plain bus (typed=false): direct emit_sub_out emits view_text JSON with raw array md.
+  let event = protocol::CoreEvent::View(49L, core_bus::TypedView::History(view))
+  let _ = core_bus::enable(typed=false)
+  pion_rt_test_emitted_clear()
+  core.emit_sub_out(topic, event)
+  let plain_json = emitted_view(49L)
+  rtch_must(emitted("\"md\":[[") == 1 && emitted("\"md\":\"[[") == 0 && base_codec::json_stringify(plain_json) == wire_text, "plain bus receives view_text JSON")
+  // JSON wire (no bus) and mixed Java reader emit raw JSON array via Slice1Router::wire_view.
   core_bus::disable()
   pion_rt_test_emitted_clear()
   emit_sub(core, topic, event)
   core.emit_sub_out(topic, event)
-  rtch_must(emitted("\"md\":[[") == 2 && emitted("\"md\":\"[[") == 0, "both JSON paths")
+  rtch_must(emitted("\"md\":[[") == 2 && emitted("\"md\":\"[[") == 0, "both JSON paths emit arrays")
   let _ = core_bus::enable(typed=true)
   ask((HOST_JAVA_IDS + 1L).to_int())
   rtch_must(!core.router.all_typed_whole(49L, topic), "mixed readers")
   rtch_must(emitted("\"md\":[[") == 1 && emitted("\"md\":\"[[") == 0, "Java reads arrays")
   let baseline = emitted_view(HOST_JAVA_IDS + 1L)
-  rtch_must(base_codec::json_stringify(baseline) == base_codec::json_stringify(expanded), "whole history agrees")
-  guard base_codec::json_get(baseline, "items") is Some(base_codec::Json::Arr(items)) else { panic("missing items") }
-  rtch_must(decoded == base_codec::json_stringify(items[0]), "decoded item agrees")
+  rtch_must(base_codec::json_stringify(baseline) == wire_text, "wire view agrees with view_text")
+  // Keyed delta on JSON wire updates only the changed item.
+  let _ = store::transcript_put(core.db, st, "hist", [(1, base_codec::json_obj([("kind", s("text")), ("text", s("second line"))]))], None)
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "history")
+  let _ = sess.core.rt.run_ready()
+  sess.core.rt.advance(50)
+  let _ = sess.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rtch_must(emitted("\"delta\"") >= 1 && emitted("\"append\"") >= 1 && emitted("\"md\":[[") >= 1 && emitted("second line") >= 1, "JSON wire gets keyed delta: " + emitted_text())
   pf_send("{\"id\":1000000001,\"unsubscribe\":true}")
   core.set_cloud_origin("https://example.com")
   ask(50)
-  guard sess.router_typed.views.get(50L) is Some((_, local)) else { panic("missing local history") }
-  rtch_must(core.router.all_typed_whole(50L, topic) && base_codec::json_stringify(local).contains("\"md\":[["), "custom origin projects trees")
+  let mut local_view : Option[core_bus::TypedHistoryView] = None
+  for frame in rtc_frames() {
+    if frame.kind is core_bus::CoreFrameKind::Typed(50L, core_bus::TypedView::History(sent)) {
+      local_view = Some(sent)
+    }
+  }
+  guard local_view is Some(local) else { panic("missing local history") }
+  let (_, local_text) = core_bus::view_text(core_bus::TypedView::History(local))
+  rtch_must(core.router.all_typed_whole(50L, topic) && local_text.contains("\"md\":[["), "custom origin projects trees")
   core_bus::disable()
   set_current_session(None)
-}
-
-test "runtime history raw fallback restores five positions and shares untouched rows" {
-  let trees = store::MdTrees::new()
-  let marker = trees.put_raw_with_units("source", RTR_RAW, 6, RTR_RAW.length())
-  let s = base_codec::json_str
-  let obj = base_codec::json_obj
-  let arr = base_codec::json_arr
-  let text = obj([("text", s("source")), ("md", marker)])
-  let task = obj([("text", s("task")), ("result", s("source")), ("md", marker)])
-  let plain = obj([("text", s("plain")), ("md", s("[invalid]"))])
-  let body = fn(kind : String, c : base_codec::Json) { obj([("kind", s(kind)), ("content", c)]) }
-  let item = fn(kind : String, c : base_codec::Json) { obj([("body", body(kind, c))]) }
-  let v = obj([("items", arr([
-    item("text", text), item("post", text),
-    item("received", obj([("messages", arr([text])), ("tasks", arr([task]))])),
-    item("group", obj([("rows", arr([body("thought", text), body("tool", text)]))])),
-    item("text", plain),
-  ]))])
-  let mat = sync::materialize_raw_md_history(v, trees)
-  let json = base_codec::json_stringify(mat)
-  rtch_must(json.split("\"md\":" + RTR_RAW).length() == 6, "only five markers expanded")
-  rtch_must(json.contains("\"md\":\"[invalid]\"") && json.contains("\"md\":\"[["), "plain and tool fields untouched")
-  rtch_must(trees.has_tree("source") && physical_equal(mat, sync::materialize_raw_md_history(mat, trees)), "reuse materialized tree")
-  trees.clear()
-  rtch_must(base_codec::json_stringify(sync::materialize_raw_md_history(v, trees)) == json, "same after eviction")
 }

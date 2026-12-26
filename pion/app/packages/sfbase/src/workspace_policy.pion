@@ -156,10 +156,10 @@ pub fn plugins_on(ws : String) -> Bool {
 }
 
 ///|
-/// The workspaces whose managers turned `id` off for everyone in them.
-pub fn workspaces_off(id : String) -> Array[String] {
+/// The workspaces whose managers turned their plugins off for everyone in them.
+pub fn workspaces_off_plugins() -> Array[String] {
   let _ = workspace_ui_config_version.get()
-  collections::ordered_map_keys_iter(workspace_features_known).filter(fn(ws) { workspace_feature_said(ws, id) == Some(false) }).collect()
+  collections::ordered_map_keys_iter(workspace_features_known).filter(fn(id) { workspace_feature_said(id, "plugins") == Some(false) }).collect()
 }
 
 ///|
@@ -271,7 +271,7 @@ pub fn route_feature(r : settings::Route) -> String {
     .McpServers => "mcp"
     .Jobs => "jobs"
     .Plugin("monoid-link") => ""
-    .Plugins | .WsPlugins | .Plugin(_) | .WorkspacePluginView(_, _) => "plugins"
+    .Plugins | .WsPlugins | .Plugin(_) | .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) => "plugins"
     .Presets => "presets"
     .Memories | .Memory(_) | .MemoryDoc(_, _, _) => "memory"
     .Tags => "tags"

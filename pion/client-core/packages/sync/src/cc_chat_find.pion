@@ -461,7 +461,7 @@ fn ClientCore::chat_find_answering(self : ClientCore, id : Int64, topic : protoc
     },
   })
   s.find_partial = false
-  s.find_defer = self.router.active_sub_value(id).is_some()
+  s.find_defer = self.router.active_sub_value(id).is_some() || self.router.active_sub_view(id).is_some()
   let out = answer()
   s.find_asker = before
   s.find_partial = partial
@@ -471,7 +471,7 @@ fn ClientCore::chat_find_answering(self : ClientCore, id : Int64, topic : protoc
 
 /// `answer` of core `c` (another account's, or this one: its workspaces' chats) asked as this core's page is: its walks
 /// said again with this page, and an answer it took in part said so here.
-fn ClientCore::chat_find_asked_of(self : ClientCore, c : ClientCore, answer : () -> Array[base_codec::Json]) -> Array[base_codec::Json] {
+fn ClientCore::chat_find_asked_of[T](self : ClientCore, c : ClientCore, answer : () -> T) -> T {
   let cs = c.station_searches
   let before = cs.find_asker
   let partial = cs.find_partial

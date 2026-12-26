@@ -310,7 +310,9 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// Driver clock timestamp (ms) when the current armed silent stretch began (null when disarmed or idle).
   #silentSince: number | null = null;
   /// Takeover prompts queued while a previous `promptTakeover` awaits the superseded prompt's answer (`agy`).
-  #queuedTakeovers: string[] = [];
+  #queuedTakeovers: Array<{ text: string; resolve: (delivered: boolean) => void }> = [];
+  /// Bumped whenever queued steers are cancelled so an async `steer()` awaiting pre-write setup never queues afterwards.
+  #steerCancelEpoch = 0;
 
   /// Open: session/new's or session/load's answer (`result`) says what it runs on besides. What it says of its past
   /// before is no turn's (the program is told).
@@ -423,7 +425,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#stalledMs = null;
       this.#saidLast = "";
       this.#silentSince = null;
-      this.#queuedTakeovers.length = 0;
+      this.#dropQueuedTakeovers();
       this.#calls.clear();
       this.#background = 0;
       return;
@@ -432,7 +434,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       if (this.kind === "agy") this.turn.steering = [];
       this.#saidLast = "";
       this.#silentSince = null;
-      this.#queuedTakeovers.length = 0;
+      this.#dropQueuedTakeovers();
       this.#calls.clear();
       this.#background = 0;
       this.#stopStall();
@@ -543,25 +545,25 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   protected override exited(said: string, stderr: string): void | Promise<void> {
-    this.#queuedTakeovers.length = 0;
+    this.#dropQueuedTakeovers();
     this.#stopStall();
     return super.exited(said, stderr);
   }
 
   async dispose() {
-    this.#queuedTakeovers.length = 0;
+    this.#dropQueuedTakeovers();
     this.#stopStall();
     await super.dispose();
   }
 
   detach() {
-    this.#queuedTakeovers.length = 0;
+    this.#dropQueuedTakeovers();
     this.#stopStall();
     super.detach();
   }
 
   protected override onTakenOver() {
-    this.#queuedTakeovers.length = 0;
+    this.#dropQueuedTakeovers();
     this.#stopStall();
     super.onTakenOver();
   }
@@ -597,13 +599,14 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// Its process went away during a turn: what was being said is written by the program (its steps end there), its end
   /// here.
   protected cutShort(_said: string, outcome: TurnOutcome) {
-    this.#queuedTakeovers.length = 0;
+    this.#dropQueuedTakeovers();
     this.#pendingPrompt = null;
     this.transcript?.ended(this.sessionId, outcome);
   }
 
   async prompt(text: string, options?: { resend?: boolean }) {
     this.startable();
+    this.#dropQueuedTakeovers();
     const owner = `${PROMPT}${uuid()}`;
     this.#pendingPrompt = text;
     this.turn.busy = true;
@@ -652,27 +655,56 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     return this.injectPrompt(text, false);
   }
 
+  protected steerCancelEpoch(): number {
+    return this.#steerCancelEpoch;
+  }
+
+  #dropQueuedTakeovers() {
+    this.#steerCancelEpoch++;
+    if (this.#queuedTakeovers.length === 0) return;
+    const dropped = this.#queuedTakeovers.splice(0);
+    for (const item of dropped) item.resolve(false);
+  }
+
+  cancelPendingSteers() {
+    this.#dropQueuedTakeovers();
+  }
+
   #flushQueuedTakeovers() {
-    if (this.#queuedTakeovers.length === 0 || this.turn.closed || !this.turn.busy || this.turn.aborting || this.turn.steering.length > 0) return;
-    const merged = this.#queuedTakeovers.splice(0).join("\n\n");
-    this.injectPrompt(merged, true);
+    if (this.#queuedTakeovers.length === 0) return;
+    if (this.turn.closed || !this.turn.busy || this.turn.aborting) {
+      this.#dropQueuedTakeovers();
+      return;
+    }
+    if (this.turn.steering.length > 0) return;
+    const queued = this.#queuedTakeovers.splice(0);
+    const merged = queued.map((q) => q.text).join("\n\n");
+    let delivered = false;
+    try {
+      delivered = this.injectPrompt(merged, true);
+    } catch {
+      delivered = false;
+    }
+    for (const item of queued) item.resolve(delivered);
   }
 
   /// Into the running turn as a prompt that takes ownership of it from the current prompt (the runtime answers the
   /// superseded prompt immediately and answers this one when the turn finishes). Serialized while a prior takeover
-  /// awaits its superseded prompt's answer so rapid steers cannot race concurrently in `agy`. Not when nothing runs.
-  protected promptTakeover(text: string): boolean {
-    if (this.turn.closed || !this.turn.busy || this.turn.aborting) return false;
+  /// awaits its superseded prompt's answer so rapid steers cannot race concurrently in `agy`; resolves `true` only
+  /// once written to the runtime, or `false` if the turn ends, cancels, or hands over before flushing.
+  protected promptTakeover(text: string): Promise<boolean> {
+    if (this.turn.closed || !this.turn.busy || this.turn.aborting) return Promise.resolve(false);
     if (this.turn.steering.length > 0) {
-      this.#queuedTakeovers.push(text);
-      return true;
+      return new Promise<boolean>((resolve) => {
+        this.#queuedTakeovers.push({ text, resolve });
+      });
     }
-    return this.injectPrompt(text, true);
+    return Promise.resolve(this.injectPrompt(text, true));
   }
 
   /// Asked to stop its running turn (own-process.ts `abort`): its deadline for hearing something is the stop's now.
   protected cancel() {
-    this.#queuedTakeovers.length = 0;
+    this.#dropQueuedTakeovers();
     this.#stopStall();
     this.proc.write(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.sessionId } }));
   }
@@ -715,6 +747,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   snapshot(): AcpSnapshot {
+    this.#dropQueuedTakeovers();
     const silentSince = this.#silentSince;
     this.#stopStall();
     const frozen = this.handOver();

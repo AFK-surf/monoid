@@ -875,30 +875,48 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       for item in said { cloud_notify_said_entries(w, db, data, owner, item.0, [item.1], now) }
       for key in made { chat_made(owner, key, now) }
       match w { Some(world) => say_new_session_link(world, db, owner, field(local_desc, "mode"), ev, made, now); None => () }
-      // (who said it, by the email their platform says of them, asked as it comes: starter_email.pion)
+      // (who said it, by the email their platform says of them, asked as it comes: starter_email.pion; skip bots)
       let kind = { let k = ev.kind; let dash = k.index_of("-"); if dash > 0 { k.slice(0, dash) } else { k } }
-      let _ = ask_starter_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, kind, ev.author, owner.box, now)
-      // If `userEmail` was already cached (e.g. resolved before the member joined or via another path),
-      // `ask_starter_email` skips the lookup; emit `PlatformIdentityResolved` once if still unbound.
-      if ev.author != "" {
-        match remote_meta_cache_get(ev.connect_id, "userEmail", ev.author) {
-          Some(cached_email) if cached_email.trim() != "" => {
-            let already_bound = match db.first("SELECT 1 FROM identities WHERE slack_user = ?1 LIMIT 1", [base_codec::json_str(ev.author)]) {
-              Ok(Some(_)) => true
-              _ => false
-            }
-            if !already_bound {
-              if owner.box.try_send(Request::PlatformIdentityResolved(PlatformIdentityResolved::{
-                ws: ws.unwrap_or(""),
-                connect: ev.connect_id,
-                user: ev.author,
-                email: cached_email,
-              })) {
-                wake()
+      if !ev.from_bot {
+        let _ = ask_starter_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, kind, ev.author, owner.box, now)
+        // If `userEmail` was already cached (or a same-tenant Feishu/Lark `union_id` peer is already bound),
+        // `ask_starter_email` skips the lookup; emit `PlatformIdentityResolved` once if still unbound.
+        if ev.author != "" {
+          let already_bound = match db.first("SELECT 1 FROM identities WHERE slack_user = ?1 LIMIT 1", [base_codec::json_str(ev.author)]) {
+            Ok(Some(_)) => true
+            _ => false
+          }
+          if !already_bound {
+            let mut from_union = false
+            let resolved_email = match remote_meta_cache_get(ev.connect_id, "userEmail", ev.author) {
+              Some(cached_email) if cached_email.trim() != "" => Some(cached_email)
+              _ => if kind == "feishu" {
+                match resolve_union_peer_email(w, db, data, ev.connect_id, ev.surface, ev.author) {
+                  Some(em) => {
+                    from_union = true
+                    Some(em)
+                  }
+                  None => None
+                }
+              } else {
+                None
               }
             }
+            match resolved_email {
+              Some(em) => {
+                if owner.box.try_send(Request::PlatformIdentityResolved(PlatformIdentityResolved::{
+                  ws: ws.unwrap_or(""),
+                  connect: ev.connect_id,
+                  user: ev.author,
+                  email: em,
+                  union_only: from_union,
+                })) {
+                  wake()
+                }
+              }
+              None => ()
+            }
           }
-          _ => ()
         }
       }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)

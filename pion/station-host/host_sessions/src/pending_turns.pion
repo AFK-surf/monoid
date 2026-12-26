@@ -324,7 +324,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
     self.live_thread = mark.thread
     self.trigger_ts = seen
   }
-  if self.person.is_none() && !mark.letter && text_column(row,"incoming_kind") == "person" {
+  if self.person.is_none() && !mark.letter && text_column(row,"incoming_kind") == "person" && int_column(row,"incoming_from_bot") == 0L {
     let author = text_column(row,"incoming_author")
     if author != "" {
       let surface = text_column(row,"incoming_surface")
@@ -435,13 +435,20 @@ fn InputBatch::newest_said(self : InputBatch) -> String {
 fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let first = run.opening
   run.opening = false
+  let had_read_back = owner.read_back.contains(key)
   match run.pending {
     Some(pending) => {
+      let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
+      let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
-      owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries, db=Some(db))
+      let cmft_frames : Array[CmftFrameToken] = []
+      owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries, db=Some(db), confirmed=Some(cmft_frames))
+      if !run.compact {
+        ledger_record_commit(owner, key, run.turn, CommittedInputBatch::{ pending, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back, initial: first })
+      }
       match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     }
     None => ()
@@ -990,6 +997,7 @@ fn deliver_pending_with(
       }
       _ => ()
     }
+    hydrate_restored_retry_wait(db, owner, key, newest)
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => { held("files"); continue }; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
@@ -1295,11 +1303,18 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
               OpenFailoverOutcome::NotHandled => ()
             }
           }
-          if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) { return Ok(false) }
+          if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) {
+            emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(row, "profile"), "borrow_not_lent", err, false, 0, 0, 0, 0)
+            return Ok(false)
+          }
           borrow_forget(owner, key)
           owner.release_slot(key)
           owner.borrow.sync_local_active(owner)
           fail_input(owner, key, newest)
+          match zero_output_failure_tag(failure[0], err) {
+            Some(reason) => emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(row, "profile"), reason, err, false, 0, 0, 0, 0)
+            None => ()
+          }
           let user_err = if is_missing_or_disabled_profile_error(err) {
             format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
           } else { err }

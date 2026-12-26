@@ -63,7 +63,108 @@ let CATALOG_HOLDERS : Mutex[Map[String, (String, Int64)]] = Mutex::new(Map::new(
 // A wait or hold this long is said in the log; a wait again each `catalog_lock_again_ms` while it lasts.
 let catalog_lock_slow_ms : Int64 = 30000L
 let catalog_lock_again_ms : Int64 = 60000L
+let catalog_lock_stats_window_ms : Int64 = 600000L
+let catalog_lock_stats_max_samples : Int = 512
+
+struct CatalogLockOpStats {
+  mut has_start : Bool
+  mut window_start_ms : Int64
+  mut count : Int
+  mut max_ms : Int64
+  mut write_idx : Int
+  samples : Array[Int64]
+}
+
+let CATALOG_LOCK_STATS : Mutex[Map[String, CatalogLockOpStats]] = Mutex::new(Map::new())
+
+fn catalog_lock_percentile(sorted : Array[Int64], pct : Int) -> Int64 {
+  let n = sorted.length()
+  if n == 0 { return 0L }
+  let raw = (n * pct + 99) / 100 - 1
+  let idx = if raw < 0 { 0 } else if raw >= n { n - 1 } else { raw }
+  sorted[idx]
+}
+
+fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_ms : Int64) -> Option[String] {
+  let op_word = catalog_op_word(op)
+  let line = CATALOG_LOCK_STATS.with_lock(fn(m) -> Option[String] {
+    let s = match m.get(op_word) {
+      Some(existing) => existing
+      None => {
+        let created = CatalogLockOpStats::{
+          has_start: false, window_start_ms: 0L, count: 0, max_ms: 0L, write_idx: 0, samples: [],
+        }
+        m.set(op_word, created)
+        created
+      }
+    }
+    if !s.has_start {
+      s.has_start = true
+      s.window_start_ms = now
+    }
+    let h = if held_ms < 0L { 0L } else { held_ms }
+    s.count += 1
+    if h > s.max_ms { s.max_ms = h }
+    if s.samples.length() < catalog_lock_stats_max_samples {
+      s.samples.push(h)
+    } else {
+      s.samples[s.write_idx] = h
+      s.write_idx = (s.write_idx + 1) % catalog_lock_stats_max_samples
+    }
+    let elapsed = now - s.window_start_ms
+    if window_ms > 0L && elapsed >= window_ms {
+      s.samples.sort()
+      let p50 = catalog_lock_percentile(s.samples, 50)
+      let p95 = catalog_lock_percentile(s.samples, 95)
+      let p99 = catalog_lock_percentile(s.samples, 99)
+      let msg = "INFO: catalog lock stats window_ms=" + elapsed.to_string() +
+      " op=" + op_word +
+      " count=" + s.count.to_string() +
+      " p50_ms=" + p50.to_string() +
+      " p95_ms=" + p95.to_string() +
+      " p99_ms=" + p99.to_string() +
+      " max_ms=" + s.max_ms.to_string()
+      s.has_start = false
+      s.window_start_ms = 0L
+      s.count = 0
+      s.max_ms = 0L
+      s.write_idx = 0
+      s.samples.clear()
+      Some(msg)
+    } else {
+      None
+    }
+  })
+  line
+}
+
 let catalog_busy : String = "Backup catalog busy"
+
+struct CatalogCommitStats {
+  mut precheck : String
+  mut scan_a_ms : Int64
+  mut prelist : String
+  mut commit_ms : Int64
+  mut write_pages_ms : Int64
+  mut dirty_pages : Int
+  mut fence_ms : Int64
+  mut delete_ms : Int64
+}
+
+fn CatalogCommitStats::new() -> CatalogCommitStats {
+  CatalogCommitStats::{
+    precheck: "none", scan_a_ms: 0L, prelist: "none",
+    commit_ms: 0L, write_pages_ms: 0L, dirty_pages: 0, fence_ms: 0L, delete_ms: 0L,
+  }
+}
+
+fn Catalog::commit_detail(self : Catalog) -> String {
+  let s = self.last_stats
+  "commit_ms=" + s.commit_ms.to_string() + " precheck=" + s.precheck +
+  " scan_a_ms=" + s.scan_a_ms.to_string() + " write_pages_ms=" + s.write_pages_ms.to_string() +
+  " dirty_pages=" + s.dirty_pages.to_string() + " fence_ms=" + s.fence_ms.to_string() +
+  " delete_ms=" + s.delete_ms.to_string()
+}
 let catalog_wait_cancelled : String = "Backup catalog wait cancelled"
 
 fn catalog_fence_key(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
@@ -202,7 +303,9 @@ fn catalog_wait_word(key : String, waiter_op : String, wait_ms : Int64, now : In
 pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : String, origin : String,
   is_stopping : () -> Bool, f : () -> Result[T, String],
   try_only : Bool = false, on_wait : () -> Unit = fn() {}, op : String = "",
-  now_ms : () -> Int64 = catalog_lock_now, log : (String) -> Unit = catalog_lock_log) -> Result[T, String] {
+  now_ms : () -> Int64 = catalog_lock_now, log : (String) -> Unit = catalog_lock_log,
+  slow_detail : () -> String = fn() { "" },
+  stats_window_ms : Int64 = catalog_lock_stats_window_ms) -> Result[T, String] {
   let key = catalog_fence_key(t, ws, origin)
   let id = CATALOG_WRITER_SEQ.fetch_add(1)
   let turn : Channel[Bool] = Channel::new(1)
@@ -244,11 +347,20 @@ pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : 
   let acquired = now_ms()
   CATALOG_HOLDERS.with_lock(fn(m) { m.set(key, (op, acquired)) })
   let result = f()
-  let held = now_ms() - acquired
+  let ended = now_ms()
+  let held = ended - acquired
   // (taken out before the turn is handed on, so the next holder's entry is never the one removed)
   CATALOG_HOLDERS.with_lock(fn(m) { let _ = m.remove(key) })
   catalog_write_release(key)
-  if held >= catalog_lock_slow_ms { log("WARN: catalog lock held long op=" + catalog_op_word(op) + " held_ms=" + held.to_string()) }
+  if held >= catalog_lock_slow_ms {
+    let detail = slow_detail()
+    let suffix = if detail == "" { "" } else { " " + detail }
+    log("WARN: catalog lock held long op=" + catalog_op_word(op) + " held_ms=" + held.to_string() + suffix)
+  }
+  match catalog_lock_stats_record(op, held, ended, stats_window_ms) {
+    Some(msg) => log(msg)
+    None => ()
+  }
   result
 }
 

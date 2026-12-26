@@ -1,0 +1,96 @@
+// The DHT switch (`prefs.dht`, 设置 › 网络与同步): one choice of an account for all its devices, carried as the switch
+// `dht` of `/v1/me/experimental` (`cc_experimental_sync.pion`), which keeps any key and says each change on `/v1/events`.
+// What the account's database keeps of it is all that is read, so it stands offline and at the next start. The device's
+// own prefs keep none: a choice there would outlive its account, and turn the next one's lookup on.
+
+import "base_codec"
+
+let DHT_SWITCH : String = "dht"
+
+/// The account that is this device's own space (`core_runtime`'s `local_space.pion`): no cloud and no mesh, so it has
+/// no say in the lookup and no switch of its own.
+pub let LOCAL_SUB : String = "local"
+
+/// A `prefs.set` `dht` as the choice it is: `on`, or off for `off`, "" or null. None for anything else.
+fn dht_choice_of(raw : base_codec::Json) -> Option[Bool] {
+  match raw {
+    base_codec::Json::Str("on") => Some(true)
+    base_codec::Json::Str("off") | base_codec::Json::Str("") | base_codec::Json::Null => Some(false)
+    _ => None
+  }
+}
+
+/// Whether this core's own account turned the lookup on. Off signed out, and where what is kept cannot be read.
+fn ClientCore::account_dht_on(self : ClientCore) -> Bool {
+  match self.own_experimental_cached().0 {
+    Some(switches) => base_codec::json_get(switches, DHT_SWITCH) is Some(base_codec::Json::Bool(true))
+    None => false
+  }
+}
+
+/// Whether this device looks stations up in the Mainline DHT: only where every account signed in here turned it on. They
+/// share one endpoint, so an account that did not would be looked up too. Off while one of them has no core here
+/// (`set_dht_waits`): it may have it off.
+pub fn ClientCore::prefs_dht_on(self : ClientCore) -> Bool {
+  if self.dht_waits { return false }
+  let cores = match self.slot_peers {
+    Some(p) => (p.cores)()
+    None => [self]
+  }
+  let mut on = false
+  for c in cores {
+    let sub = c.membership.effective_sub()
+    if sub.length() > 0 && sub != LOCAL_SUB {
+      if !c.account_dht_on() { return false }
+      on = true
+    }
+  }
+  on
+}
+
+/// The device's prefs `doc` as they are said, `dht` in them as it is here: "on", or none.
+fn ClientCore::prefs_with_dht(self : ClientCore, doc : base_codec::Json) -> base_codec::Json {
+  let on = self.prefs_dht_on()
+  if !on && base_codec::json_get(doc, "dht").is_none() { return doc }
+  match doc {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 != "dht" { out.push(f) }
+      }
+      if on { out.push(("dht", base_codec::json_str("on"))) }
+      base_codec::json_obj(out)
+    }
+    _ => doc
+  }
+}
+
+/// This account's switches moved (chosen here or on another of its devices): the mesh told (`set_on_dht_moved`), and
+/// the switch said again by every account's core here, as it is of all of them.
+fn ClientCore::dht_moved(self : ClientCore) -> Unit {
+  match self.slot_peers {
+    Some(p) => {
+      for c in (p.cores)() {
+        if c.db.id != self.db.id { c.refresh_prefs_topic() }
+      }
+    }
+    None => ()
+  }
+  match self.on_dht_moved {
+    Some(f) => f()
+    None => ()
+  }
+}
+
+/// Told as the account's switches moved: its mesh is bound anew where the lookup is another now.
+pub fn ClientCore::set_on_dht_moved(self : ClientCore, f : Option[() -> Unit]) -> Unit {
+  self.on_dht_moved = f
+}
+
+/// Told whether an account signed in here has no core yet, or could not be given one.
+pub fn ClientCore::set_dht_waits(self : ClientCore, waits : Bool) -> Unit {
+  if self.dht_waits != waits {
+    self.dht_waits = waits
+    self.refresh_prefs_topic()
+  }
+}

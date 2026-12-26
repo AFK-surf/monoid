@@ -159,17 +159,30 @@ pub fn Accounts::name(self : Accounts, r : String, at : Double, sub~ : String = 
 
 fn names_account(sub : String) -> Bool { sub != "" && !sub.contains("@") }
 
+fn viewer_email_and_sub(viewer : base_codec::Json) -> (String, String) {
+  let email = match json_val(viewer, "email") { Some(base_codec::Json::Str(e)) => e; _ => "" }
+  let sub = match json_val(viewer, "sub") { Some(base_codec::Json::Str(s)) => jscase::trim(s); _ => "" }
+  (email, sub)
+}
+
 /// The email the rows of `viewer` (`{ sub, email }`) are said by (`name`): their account's of now, though the device that
 /// asks came with a credential from before it changed. "": their email is another account's now, and theirs is not known.
 pub fn Accounts::viewer(self : Accounts, viewer : base_codec::Json) -> String {
-  let email = match json_val(viewer, "email") { Some(base_codec::Json::Str(e)) => e; _ => "" }
-  let sub = match json_val(viewer, "sub") { Some(base_codec::Json::Str(s)) => jscase::trim(s); _ => "" }
+  let (email, sub) = viewer_email_and_sub(viewer)
   if !names_account(sub) || self.holder.length() == 0 { return email }
   let asked = jscase::lower(jscase::trim(email))
   match self.current.get(sub) {
     Some(e) => if e == asked { email } else { e }
     None => if self.holder.contains(asked) { "" } else { email }
   }
+}
+
+/// The email the rows of `viewer` (`{ sub, email }`) are said by (`Accounts::viewer`), reading `account_emails` only
+/// when `viewer.sub` names an account (non-empty and not an email).
+pub fn viewer_account_email(db : sql_db::Db, viewer : base_codec::Json) -> Result[String, sql_db::SqlError] {
+  let (email, sub) = viewer_email_and_sub(viewer)
+  if !names_account(sub) { return Ok(email) }
+  Ok(accounts_of(db)?.viewer(viewer))
 }
 
 /// The Slack users who are `viewer`, their rows said by `mine` (`Accounts::viewer`): never those of who has their email now.

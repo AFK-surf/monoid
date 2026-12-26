@@ -322,7 +322,7 @@ fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_c
   if compact { return (None, rsid, row) }
   let afresh_note = match cleared_note(db, owner, key) {
     Some(note) => Some(note)
-    None => if rsid == "" { None } else { starts_afresh_for(db, key, rsid, text_column(row, "runtime"), profile_id, owner.failover.opened_on.get(key)) }
+    None => if rsid == "" { None } else { starts_afresh_for(db, key, rsid, text_column(row, "runtime"), profile_id, owner.failover.opened_on.get(key), data=owner.data) }
   }
   match afresh_note {
     Some(note) => {
@@ -819,28 +819,48 @@ fn retry_prompt_words(outcome : Option[String], declared : Option[String], detai
 
 // Why a retry could not start, told in its thread as a failed turn's is (`finish_turn_core`): one text and one code for
 // the same failure, and the account to sign in again.
-fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64, err : String, now : Int64, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None) -> Result[Unit, sql_db::SqlError] {
+fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64, err : String, now : Int64, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None, failed_turn~ : String = "") -> Result[Unit, sql_db::SqlError] {
   let profile = match t.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)])? { Some(r) => optional(text_column(r, "profile")); None => None }
   let (text, notice) = failed_turn_notice_payload(err, words=language, kind=fail_kind, profile~)
   let tid = sql_db::int64_to_json(thread)
-  let latest = t.first("SELECT author_kind,text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1",[tid])?
+  let bind_failed_turn = fn(n : Int64, ts : String) -> Result[Unit, sql_db::SqlError] {
+    if failed_turn == "" { return Ok(()) }
+    let detail = failure_detail(fail_kind, if err != "" && err != "other: session_cap" { err } else { "handoff_failed" }, ran=false)
+    let _ = t.run_outflow_session(
+      "UPDATE turns SET outcome='failed', detail=?2, about_thread=?3, about_n=?4, about_ts=?5 WHERE id=?1 AND session_key=?6 AND outcome='aborted'",
+      [base_codec::json_str(failed_turn), base_codec::json_str(detail), tid, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(key)],
+      key,
+    )?
+    Ok(())
+  }
+  let latest = t.first("SELECT n,ts,author_kind,text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1",[tid])?
   match latest {
-    Some(r) if text_column(r,"author_kind") == "station" && text_column(r,"text") == text => return Ok(())
+    Some(r) if text_column(r,"author_kind") == "station" && text_column(r,"text") == text => {
+      bind_failed_turn(int_column(r, "n"), text_column(r, "ts"))?
+      return Ok(())
+    }
     _ => ()
   }
-  let duplicate = t.first("SELECT 1 FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text)])?
-  if duplicate.is_some() { return Ok(()) }
-  let _ = station_says_in_tx(t, key, thread, text, now, notice=Some(notice))?
+  let duplicate = t.first("SELECT e.n,e.ts FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND (?4='' OR id!=?4) AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text),base_codec::json_str(failed_turn)])?
+  match duplicate {
+    Some(r) => {
+      bind_failed_turn(int_column(r, "n"), text_column(r, "ts"))?
+      return Ok(())
+    }
+    None => ()
+  }
+  let (n, ts) = station_says_in_tx(t, key, thread, text, now, notice=Some(notice))?
+  bind_failed_turn(n, ts)?
   Ok(())
 }
 
-fn post_retry_failure_notice_checked(w : World, db : sql_db::Db, key : String, thread : Int64, err : String, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None) -> Result[Unit, String] {
-  post_retry_failure_notice_at_checked(db, key, thread, err, clock_now_ms(w), settle_action~, fail_kind~, language~)
+fn post_retry_failure_notice_checked(w : World, db : sql_db::Db, key : String, thread : Int64, err : String, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None, failed_turn~ : String = "") -> Result[Unit, String] {
+  post_retry_failure_notice_at_checked(db, key, thread, err, clock_now_ms(w), settle_action~, fail_kind~, language~, failed_turn~)
 }
 
-fn post_retry_failure_notice_at_checked(db : sql_db::Db, key : String, thread : Int64, err : String, now : Int64, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None) -> Result[Unit, String] {
+fn post_retry_failure_notice_at_checked(db : sql_db::Db, key : String, thread : Int64, err : String, now : Int64, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None, failed_turn~ : String = "") -> Result[Unit, String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    post_retry_failure_notice_in_tx(t, key, thread, err, now, fail_kind~, language~)?
+    post_retry_failure_notice_in_tx(t, key, thread, err, now, fail_kind~, language~, failed_turn~)?
     if let Some((ak, seq_idx)) = settle_action {
       station_store::hub_inbox_mark_action_status_tx(t, ak, "done", now, seq_idx~)?
     }
@@ -960,7 +980,9 @@ fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
   true
 }
 
-fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None) -> Result[RetryFailedOutcome, RetryFailedErr] {
+// A person's 重试 (retry_now.pion: what it gives, and the station's own try). `replayed`: one kept for its login, asked
+// again as that came (`replay_parked`).
+fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[RetryFailedOutcome, RetryFailedErr] {
   if owner.leaving() { return Err(RetryFailedErr::RetryTransient(503, STATION_STOPPING)) }
   let (thread, srow, last, cmft_prep) = retry_failed_preflight_checked(db, owner, key, raw_body)?
   let outcome = optional(text_column(last, "outcome"))
@@ -968,6 +990,18 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   let declared = optional(text_column(last, "declared"))
   let cap_paused = station_sessions::is_cap_paused(outcome, detail)
   let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
+  hold_now(db, owner, key)
+  // (tried again by itself: a person's press makes that try now. A Hub card's press is settled by the turn it starts or
+  // a login it waits for, neither of which this is: given what is held below, else refused as before)
+  if is_retrying_wait(last) && hub_action_key.is_none() {
+    retry_wait_now(owner, key, srow, owner.mono_ms())
+    return Ok(RetryFailedOutcome::Waiting)
+  }
+  // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
+  if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
+  if !cap_paused && owner.failed_input.contains(key) && !held_unanswered(owner, key) {
+    match give_held_now(w, s, e, db, owner, key) { Some(given) => return given; None => () }
+  }
   if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
     return Err(RetryFailedErr::RetryStale(409, "turn is not retryable"))
   }
@@ -980,6 +1014,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
+  // (at its account's cap: what waits is given, notices alone too where a turn that read nothing put them back)
+  let gives = cap_paused && (has_pending || (owner.notices.pending.get(key).unwrap_or([]).length() > 0 && held_for_retry_wait(db, owner, key)))
   // (a local Claude login being read: retried as it is read; a borrowed login being lent: retried as it comes,
   // claude_handed.pion)
   // (its place not held, it is not kept: refused below as a login not at hand)
@@ -995,9 +1031,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   let _ = owner.nudging.remove(key)
   // (a person asks for it: what that turn may have read is handed again)
   let _ = owner.failover.held_said.remove(key)
-  abandon_waiting(owner, key)
-  let _ = owner.failover.overloaded_retries.remove(key)
-  if cap_paused && has_pending {
+  own_try_over(owner, key)
+  if gives {
     owner.release_slot(key)
     owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
     clear_failed_input(owner, key)
@@ -1025,7 +1060,9 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))
     None => None
   }
-  match resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep, park_item=Some(park_item), settle_action~) {
+  let asked = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep, park_item=Some(park_item), settle_action~)
+  keep_own_try(db, owner, key)
+  match asked {
     Ok(ResumeTurnOutcome::Started) => Ok(RetryFailedOutcome::Started)
     Ok(ResumeTurnOutcome::TerminalNotice) => Ok(RetryFailedOutcome::TerminalNotice)
     Ok(ResumeTurnOutcome::Waiting) => Ok(RetryFailedOutcome::Waiting)
@@ -1033,8 +1070,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   }
 }
 
-fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None) -> Result[Unit, (Int, String)] {
-  match retry_failed_checked(w, s, e, db, owner, key, raw_body, hub_action_key~) {
+fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[Unit, (Int, String)] {
+  match retry_failed_checked(w, s, e, db, owner, key, raw_body, hub_action_key~, replayed~) {
     Ok(_) => Ok(())
     Err(err) => Err(err.to_pair())
   }
@@ -1042,8 +1079,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
-  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~)
+fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~, failed_turn~)
   match result {
     Err(_) | Ok(ResumeTurnOutcome::TerminalNotice) => owner.release_slot(key)
     Ok(ResumeTurnOutcome::Started) => owner.unclaim(key)
@@ -1052,7 +1089,7 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   result
 }
 
-fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
   // (its process may still act on messages it holds, which begin the next turn once it is over: written_held.pion)
   if owner.failover.held_runners.contains(key) { return Err((409, "session is busy")) }
   if owner.leaving() { return Err((503, STATION_STOPPING)) }
@@ -1094,7 +1131,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     Err(err) => if fail_on_plan_err {
       return Err((500, err))
     } else {
-      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
+      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
         Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
         Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
       }
@@ -1114,7 +1151,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let said_in = host_upkeep::config_lang(w, owner.data)
     let signin = said_in.tr("station.profile.kimiSignInAgain", [])
     if fail_on_plan_err { return Err((500, signin)) }
-    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~, language=Some(said_in)) {
+    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~, language=Some(said_in), failed_turn~) {
       Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
@@ -1124,7 +1161,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   if launch_dir_waiting(owner, plan_row) && !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
   if let Err(why) = launch_dir_refusal(owner, plan_row) {
     if fail_on_plan_err { return Err((500, why)) }
-    return match post_retry_failure_notice_checked(w, db, key, thread, why, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
+    return match post_retry_failure_notice_checked(w, db, key, thread, why, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
       Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
@@ -1137,49 +1174,55 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     Err(err) if is_missing_or_disabled_profile_error(err) => {
       // Unpinned sessions whose bound profile was removed/disabled auto-failover to a healthy local profile before failing.
       let now_ms = owner.wall_ms(w)
-      match try_switch_missing_profile_locally(Some(w), db, owner, active_srow, key, now_ms) {
-        Some(switched) => {
-          active_srow = switched
-          let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
-          let pinned_now = row_flag(active_srow, "profile_pinned").unwrap_or(false)
-          if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now, now_ms, intent) { return Ok(ResumeTurnOutcome::Waiting) }
-          match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-            Ok(Some(refreshed)) => active_srow = refreshed
-            _ => ()
-          }
-          let profile = text_column(active_srow, "profile")
-          if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(active_srow, "ws"), model=text_column(active_srow, "model")) {
-            keep_auto(owner, key, profile, intent)
-            return Ok(ResumeTurnOutcome::Waiting)
-          }
-          let (_, _, plan_row2) = turn_afresh_plan(db, owner, active_srow, key, false)
-          planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row2)
-          failure[0] = TurnFailKind::Other
-          plan_res = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row2, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row2), console_only=is_console_only_mode(owner.borrow.share))
-        }
-        None => {
-          // If no local profile is usable and this is a Hub inbox retry (`settle_action.is_some()`,
-          // `!fail_on_plan_err`), hand off to a peer with a free subscription rather than immediately
-          // posting `noProfile`. Manual non-Hub retries stay synchronous so failed handoffs never
-          // swallow their error notice.
-          if !fail_on_plan_err && settle_action.is_some() {
-            if owner.failover.handoff_in_flight.contains(key) {
-              return Ok(ResumeTurnOutcome::Waiting)
-            }
-            let pinned_now = !(sql_db::row_val(active_srow, "profile_pinned") is Num(n, _) && n == 0.0)
-            let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
-            if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
-            if !pinned_now && skip_mark != "skip" && handoff_auto_eligible(db, owner, active_srow, key, false, now_ms) {
-              match try_submit_cross_station_handoff(Some(w), db, owner, key, "pre_turn_exhausted", "", now_ms, "", err, failure[0], None, subscription_only=true) {
-                Ok(_) => {
-                  owner.release_slot(key)
-                  return Ok(ResumeTurnOutcome::Waiting)
-                }
-                Err(e) => log_handoff_refusal(Some(w), key, "resume_profile_unavailable", e)
+      let can_cross_station = !fail_on_plan_err && settle_action.is_some()
+      if can_cross_station && owner.failover.handoff_in_flight.contains(key) {
+        return Ok(ResumeTurnOutcome::Waiting)
+      }
+      let skip_mark = if can_cross_station { owner.failover.handoff_skip_preturn.get(key).unwrap_or("") } else { "" }
+      let mut local_switched = try_switch_missing_profile_locally(Some(w), db, owner, active_srow, key, now_ms, allow_cross_station=can_cross_station, skip_preturn=skip_mark == "skip")
+      if local_switched.is_none() && can_cross_station {
+        // If no local profile is usable and this is a Hub inbox retry (`settle_action.is_some()`,
+        // `!fail_on_plan_err`), hand off to a peer with a free subscription rather than immediately
+        // posting `noProfile`. Manual non-Hub retries stay synchronous so failed handoffs never
+        // swallow their error notice.
+        let pinned_now = !(sql_db::row_val(active_srow, "profile_pinned") is Num(n, _) && n == 0.0)
+        if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
+        if !pinned_now && skip_mark != "skip" {
+          if handoff_auto_eligible(db, owner, active_srow, key, false, now_ms) {
+            match try_submit_cross_station_handoff(Some(w), db, owner, key, "pre_turn_exhausted", "", now_ms, "", err, failure[0], None, subscription_only=true) {
+              Ok(_) => {
+                owner.release_slot(key)
+                return Ok(ResumeTurnOutcome::Waiting)
+              }
+              Err(e) => {
+                log_handoff_refusal(Some(w), key, "resume_profile_unavailable", e)
+                local_switched = try_switch_missing_profile_locally(Some(w), db, owner, active_srow, key, now_ms, allow_cross_station=false)
               }
             }
+          } else if handoff_session_has_active_jobs(db, key) {
+            log_handoff_refusal(Some(w), key, "resume_profile_unavailable", "active_jobs")
           }
         }
+      }
+      if let Some(switched) = local_switched {
+        if can_cross_station && skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
+        active_srow = switched
+        let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
+        let pinned_now = row_flag(active_srow, "profile_pinned").unwrap_or(false)
+        if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now, now_ms, intent) { return Ok(ResumeTurnOutcome::Waiting) }
+        match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+          Ok(Some(refreshed)) => active_srow = refreshed
+          _ => ()
+        }
+        let profile = text_column(active_srow, "profile")
+        if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(active_srow, "ws"), model=text_column(active_srow, "model")) {
+          keep_auto(owner, key, profile, intent)
+          return Ok(ResumeTurnOutcome::Waiting)
+        }
+        let (_, _, plan_row2) = turn_afresh_plan(db, owner, active_srow, key, false)
+        planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row2)
+        failure[0] = TurnFailKind::Other
+        plan_res = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row2, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row2), console_only=is_console_only_mode(owner.borrow.share))
       }
     }
     _ => ()
@@ -1193,7 +1236,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       if fail_on_plan_err {
         return Err((500, user_err))
       } else {
-        return match post_retry_failure_notice_checked(w, db, key, thread, user_err, settle_action~, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data))) {
+        return match post_retry_failure_notice_checked(w, db, key, thread, user_err, settle_action~, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
           Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
           Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
         }
@@ -1236,7 +1279,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           let user_err = if is_missing_or_disabled_profile_error(err) {
             format_missing_profile_user_error(Some(w), owner.data, key, text_column(active_srow, "runtime"), text_column(active_srow, "profile"), err)
           } else { err }
-          post_retry_failure_notice_in_tx(t, key, thread, user_err, now, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)))?
+          post_retry_failure_notice_in_tx(t, key, thread, user_err, now, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~)?
           if let Some((ak, seq_idx)) = settle_action {
             station_store::hub_inbox_mark_action_status_tx(t, ak, "done", now, seq_idx~)?
           }

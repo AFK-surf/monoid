@@ -17,12 +17,36 @@
   handles back to the Wasm guest.
 - What a view reaches outside itself (`plugin_view_net.pion`: its HTTP requests and its person's sign-in, `v1alpha2`
   alone) goes through the core's `plugin.view.*` and nothing else: never a request made here, nor a token asked for or
-  held. The panel of a sign-in (`plugin_view_signin_node.pion`) is the app's, in the tree's place, its words and buttons
+  held. (In a browser neither is had, and its build carries none of it: `plugin_view_reach_web.pion`.) The panel of a sign-in (`plugin_view_signin_node.pion`) is the app's, in the tree's place, its words and buttons
   the app's and the approved manifest's alone, nothing the plugin wrote beside it (not its errors either); a manifest
   changed loads the view anew. The plugin is told only how it ended, never the code. A sign-in begins only from
   a press. An answer that comes after the view stopped, was loaded again or lost its account reaches nothing.
-- A view is its account's as well as its workspace's (`plugin_view_of`'s key): what it shows may be one person's own, so
-  it goes as they sign out or the workspace becomes another account's.
+  One its module runs out of fuel on is told it once more as `http_too_large`, never failing the view.
+- A view's tree may leave a list to its state (`plugin_proto`'s `tree_over_state`): it is drawn anew as the state changes
+  with no tree said, which brings no page of its own.
+- A view has two pages at most (its root a `pages`; `plugin_view_pages.pion`), and which is shown is the app's: a page
+  comes over the first only out of the last press's own chain (its event and the answers it asked for: `PvChain.press`),
+  a press voided by every way back and by the view loaded anew, and the way back (the top's button, the system's, a
+  swipe, the row the app draws in place) closes it at once and only then tells the plugin (`back`), never waiting on it
+  or asking it, so one that hangs or fails is always left. Narrow, the second is a page of the stack
+  (`WorkspacePluginLayer`, opened by a press alone, never by a link), with an embed too; elsewhere it takes the first's
+  place, and the system's back there only while its panel is the one in use. Closed any way but by back it leaves the
+  history as well (`close_page_alone`, `history_page_gone`), so no back is spent on it and no forward opens it; an entry
+  taken from among those behind is counted in `history_dropped`, or a browser's tab and the app no longer agree where
+  they are.
+- What a `rows` or a `patch` is given is shown as it is, never read for `{…}` (an `openUrl` too): it is mostly somebody
+  else's words. A row with an `id` is a press told to the plugin and nothing else; its `openUrl` is opened only where it
+  has no `id`, and one that is no https address makes no button.
+- What is drawn of a view is bounded (`viz_cap_tree`; `viz_rows.pion`'s own of a patch's lines, a text, a row's parts),
+  and what is left out is said in its place, never dropped in silence: a node that holds others is added to
+  `viz_cap_tree` in the same change, its `fallback` with it, and only what is drawn counts.
+- A view is its window's, its account's as well as its workspace's (`plugin_view_of`'s key; a window closed drops its
+  own, `plugin_views_window_gone`): a row pressed or a way back in one window moves no other, and
+  what it shows may be one person's own, so it goes as they sign out or the workspace becomes another account's. A
+  sign-out in the plugin clears every view of that sign-in, not its own alone (`plugin_views_signed_out`: the other
+  windows, and for a built-in plugin every workspace); one on a page opens anew in place, never let go of under it.
+  The second page's route names no workspace, so whose it is is kept as it is put on the stack (`PluginPages.stacked`),
+  never read off the workspace in view. Views go through `plugin_views_let_go` alone: off the list first, then stopped.
 - Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, a
   speech-to-text provider the app carries built in, or a workspace's speech-to-text plugin's own page, under Workspace › 插件): no microphone is
   offered before, and its settings live there alone, never

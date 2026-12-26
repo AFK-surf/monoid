@@ -2095,7 +2095,9 @@ pub fn configured_hermes_home(value : Option[String], fallback : String, home_di
   Ok(nodepath::join(sep, [expanded]))
 }
 
-/// 1:1 aligned with `station/src/agents/hermes.ts` `sessionHome`.
+/// The home a conversation goes on in (`station/src/agents/hermes.ts` `sessionHome`): the one its transcript names, the
+/// profile's own where it names none. One this station does not have (a chat moved or restored here from another
+/// machine) is no home of its account's: `configured` is.
 pub fn session_hermes_home(
   resume : Option[String],
   configured : String,
@@ -2103,6 +2105,7 @@ pub fn session_hermes_home(
   header_line : Option[String],
   home_dir : String,
   sep : String,
+  has_path : (String) -> Bool,
 ) -> Result[String, String] {
   let rid = match resume {
     Some(r) => r
@@ -2122,7 +2125,26 @@ pub fn session_hermes_home(
   if !opt_str_eq(station_common::json_str_field(header, "type"), Some("session")) {
     return Err("Hermes transcript has no session header")
   }
-  configured_hermes_home(station_common::json_str_field(header, "hermesHome"), private_home, home_dir, sep)
+  match configured_hermes_home(station_common::json_str_field(header, "hermesHome"), private_home, home_dir, sep) {
+    Ok(h) if h == private_home || has_path(h) => Ok(h)
+    _ => Ok(configured)
+  }
+}
+
+/// `env` for a Hermes in `home`: a borrowed Claude or Codex login is read from there, unless the profile names another.
+fn hermes_home_env(env : Array[(String, String)], home : String, sep : String) -> Array[(String, String)] {
+  let set = env_set(env, "HERMES_HOME", home)
+  env_set_default(env_set_default(set, "CLAUDE_CONFIG_DIR", nodepath::join(sep, [home, "claude"])), "CODEX_HOME", nodepath::join(sep, [home, "codex"]))
+}
+
+/// What a launch in the home a conversation began in keeps besides: its account's own, `configured`, for a new
+/// conversation where that home does not have it (host_sessions `bridge_spec_afresh`). None where they are one.
+fn hermes_afresh(env : Array[(String, String)], home : String, configured : String, sep : String) -> Option[String] {
+  if home == configured { return None }
+  let own = hermes_home_env(env, configured, sep)
+  let vars : Array[(String, base_codec::Json)] = []
+  for k in ["HERMES_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] { match env_get(own, k) { Some(v) => vars.push((k, base_codec::json_str(v))); None => () } }
+  Some(base_codec::json_stringify(base_codec::json_obj([("afresh", base_codec::json_obj(vars))])))
 }
 
 pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
@@ -2145,13 +2167,12 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     Ok(h) => h
     Err(e) => return Err(e)
   }
-  let hhome = match session_hermes_home(opts.resume, configured, fallback_home, opts.hermes_header_line, opts.home_dir, opts.sep) {
+  let hhome = match session_hermes_home(opts.resume, configured, fallback_home, opts.hermes_header_line, opts.home_dir, opts.sep, opts.has_path) {
     Ok(h) => h
     Err(e) => return Err(e)
   }
-  env = env_set(env, "HERMES_HOME", hhome)
-  env = env_set_default(env, "CLAUDE_CONFIG_DIR", nodepath::join(opts.sep, [hhome, "claude"]))
-  env = env_set_default(env, "CODEX_HOME", nodepath::join(opts.sep, [hhome, "codex"]))
+  let afresh = hermes_afresh(env, hhome, configured, opts.sep)
+  env = hermes_home_env(env, hhome, opts.sep)
   if opts.has_keychain {
     env = apply_file_credentials(env, true, opts.stub_dir)
   }
@@ -2166,7 +2187,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
-    setup_json: None,
+    setup_json: afresh,
     patch_yaml: None,
     opening_meta_json: None,
     rules_dir: None,

@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Entry, entryHash, signedBytes as lockBytes } from "../../../../shared/lock.ts";
 import { type Item, type Sig, type Vault, TAG, encryptWith, grantContext, itemContext, keyContext, newBoxPair, seal, signedBytes } from "../../../../station/test/support/vault/crypto.ts";
-import { requestRefusalCode } from "../../../../station/src/vault/refusal-codes.ts";
+import { requestRefusalKey } from "../../../../station/test/support/vault/request-refusals.ts";
 import { VaultStore } from "../../../../station/test/support/vault/store.ts";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -283,7 +283,7 @@ test("blackbox: cross-workspace browse, list, use, grant and cross-uses, refused
       return r;
     };
     const notYours = await refused("bob", grant(s.bob), /only the owner decides cross-workspace/);
-    assert.equal(requestRefusalCode(notYours.json?.error ?? "")?.key, "station.refused.request.notYours", notYours.text);
+    assert.equal(requestRefusalKey(notYours.json?.error ?? ""), "station.refused.request.notYours", notYours.text);
     await refused("alice", grant(s.alice, { sourceWs: "w1" }), /does not match/);
     await refused("alice", grant(s.alice, { scope: "chat", timeout: { kind: "idle", seconds: 3600 }, exp: now + 4602 }), /granted for hour at most/);
     await refused("alice", grant(s.alice, { mine: true }), /not offered for all your chats/);

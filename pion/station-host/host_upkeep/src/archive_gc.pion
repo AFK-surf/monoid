@@ -128,8 +128,11 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs)?
     }
     let stopping = fn() { self.is_stopping() }
+    let mut del_mark_ms = 0L
+    let mut del_cat : Option[Catalog] = None
     let lock_res = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
       let cat = self.catalog(db,t,first.ws,origin)?
+      del_cat = Some(cat)
       cat.loaded_limit = DCU_LOADED_LIMIT
       if let Some(wc) = warm.cat {
         cat.seed_unchanged_leaves(wc)
@@ -149,11 +152,17 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
           }
         }
         if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
-        self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared,cached_heads=warm.cached_heads)
+        let t_mark0 = clock_monotonic_us() / 1000L
+        let res = self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared,cached_heads=warm.cached_heads)
+        del_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+        res
       }()
       cat.release_caches()
       run
-    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")
+    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch",slow_detail=fn() -> String {
+      let tail = match del_cat { Some(c) => " " + c.commit_detail(); None => "" }
+      "mark_ms=" + del_mark_ms.to_string() + " prelist=none compact_ms=0" + tail
+    })
     if let Some(wc) = warm.cat { wc.release_caches() }
     lock_res?
     // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
@@ -201,6 +210,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       let unpublished_pages : Array[String] = []
       let mut commit_uncertain = false
       let mut locked_cat : Option[Catalog] = None
+      let mut cmp_mark_ms = 0L
+      let mut cmp_compact_ms = 0L
       let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,pair.0,pair.1)?
         locked_cat = Some(cat)
@@ -217,13 +228,17 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           }
           let sweep = !force && sweep_due(db,cat,now)?
           if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
+          let t_mark0 = clock_monotonic_us() / 1000L
           self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
             cached_heads=warm.cached_heads,prelisted=warm.prelisted)?
+          cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
           if self.is_stopping() { return Err("Backup cleanup stopped") }
           dcu_apply_staged_compacts(cat,warm.staged,adopted_uploads)?
           cat.unpublished = Some([])
           let finish = fn() -> Result[Unit,String] {
+            let t_cmp0 = clock_monotonic_us() / 1000L
             cat.compact_bundles(now,force)?
+            cmp_compact_ms = clock_monotonic_us() / 1000L - t_cmp0
             if cat.changed() { cat.commit([],now)? }
             if sweep { record_sweep(db,cat,now)? }
             Ok(())
@@ -242,7 +257,11 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         }()
         cat.release_caches()
         run
-      },try_only=!force,on_wait=self.cfg.yield_asks,op="compact")
+      },try_only=!force,on_wait=self.cfg.yield_asks,op="compact",slow_detail=fn() -> String {
+        let prelist = match locked_cat { Some(c) => c.last_stats.prelist; None => "none" }
+        let tail = match locked_cat { Some(c) => " " + c.commit_detail(); None => "" }
+        "mark_ms=" + cmp_mark_ms.to_string() + " prelist=" + prelist + " compact_ms=" + cmp_compact_ms.to_string() + tail
+      })
       if let Some(wc) = warm.cat { wc.release_caches() }
       let cleanup_paths = match result {
         Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)

@@ -6,9 +6,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { diskLowResume } from "../../../../station/src/ops/disk.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { diskLowResume } from "../../../../station/test/support/ops/disk-marks.ts";
 import { binary, binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 
@@ -39,7 +39,7 @@ async function jobEnds(data: string) {
 test("extreme: one cold corpus, bounded overflow reads and mixed job search after a low disk restart", {
   skip: process.platform !== "linux" ? "Linux process accounting" : skip, timeout: 10_000,
 }, async t => {
-  const { sample, io } = await import("../steady/linux.ts");
+  const { sample, io, threadReads } = await import("../steady/linux.ts");
   const hz = Number(execFileSync("getconf", ["CLK_TCK"]));
   const { grantKeys } = makeGrantKeysAndSigner();
   for (const overflow of [false, true]) {
@@ -71,19 +71,18 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
       if (disk.bavail * disk.bsize > diskLowResume(disk.blocks * disk.bsize) + MB * 256) {
         await given("disk admission resumed", () => !existsSync(marker), station.err);
       }
-      const store = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+      const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       try {
         const now = Date.now();
-        store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: tree, token: "t1", createdAt: now, lastActiveAt: now });
-        const db = store.db;
-        const thread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES ('ember','CHAT',?,?,?)");
+        db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES ('s1','chat','thread','claude','cc',?,'t1',?,?)").run(tree, now, now);
+        const thread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES ('chat','CHAT',?,?,?)");
         const entry = db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES (?,1,'message','person','p',?,?)");
         const text = "x".repeat(32768);
         db.exec("BEGIN IMMEDIATE");
         for (let i = 0; i < (overflow ? 576 : 160); i++) {
           const id = thread.run("seed-" + i, i === 0 ? "unique-target" : "ordinary", now - i).lastInsertRowid;
           entry.run(id, i === 0 ? "findthis" : text, now - i);
-          if (i === 0) db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES (?,'s1','ember',?)").run(id, now);
+          if (i === 0) db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES (?,'s1','chat',?)").run(id, now);
         }
         db.exec(`
           INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,ended_at,log)
@@ -94,7 +93,7 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
         // SQLite's checkpointed direct-overflow-read path deterministically instead
         // of racing against the station's background checkpoint.
         await given("wal checkpointed", () => (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number }).busy === 0, station.err);
-      } finally { store.close(); }
+      } finally { db.close(); }
 
       let seq = 0;
       const ask = async (name: string, args: object) => {
@@ -112,13 +111,17 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
         assert.match(out, /CHAT\/seed-0\b/);
         assert.doesNotMatch(out, /ordinary/);
       };
-      const budget = async (name: string, asks: number, readMB: number, cpuMs: number, run: () => Promise<void>) => {
-        const start = sample(pid), before = io(pid);
+      // `by`: the pool that answers, its reads alone counted. The station builds its indexes from the rows given
+      // above whenever it comes to them, so the whole process may read the same text again beside the asks.
+      const budget = async (name: string, asks: number, readMB: number, cpuMs: number, run: () => Promise<void>, by?: string) => {
+        const start = sample(pid), before = io(pid), had = by ? threadReads(pid, by) : null;
         await run();
-        const end = sample(pid), after = io(pid);
+        const end = sample(pid), after = io(pid), has = by ? threadReads(pid, by) : null;
         const ms = (end.ticks - start.ticks) * 1000 / hz / asks;
-        const bytes = (after.rchar - before.rchar) / asks;
-        t.diagnostic(JSON.stringify({ name, asks, ms, bytes, rssKB: end.rss, elapsed: end.ms - start.ms }));
+        const whole = (after.rchar - before.rchar) / asks;
+        const bytes = has ? [...has].reduce((sum, [tid, n]) => sum + n - (had!.get(tid) ?? 0), 0) / asks : whole;
+        t.diagnostic(JSON.stringify({ name, asks, ms, bytes, whole, rssKB: end.rss, elapsed: end.ms - start.ms }));
+        assert.ok(bytes > 0, name + ": nothing read by " + (by ?? "the station"));
         assert.ok(bytes < readMB * MB, name + " read bytes/ask " + bytes);
         assert.ok(ms < cpuMs, name + " CPU ms/ask " + ms);
         assert.ok(end.rss < 768 * 1024, name + " RSS KB " + end.rss);
@@ -130,10 +133,10 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
           await list();
           await list();
           await Promise.all(Array.from({ length: 4 }, list));
-        });
+        }, "waits");
         assert.ok(existsSync(join(tree, "2047")), "active workspace retained");
       } else {
-        await budget("cold", 8, 4, 180, async () => { await Promise.all(Array.from({ length: 8 }, list)); });
+        await budget("cold", 8, 4, 180, async () => { await Promise.all(Array.from({ length: 8 }, list)); }, "waits");
         await budget("mixed", 1, 64, 500, async () => {
           const [result] = await Promise.all([ask("search", { query: "findthis", kinds: ["message", "job"] }), jobEnds(a.data)]);
           assert.match(result, /job sample/);

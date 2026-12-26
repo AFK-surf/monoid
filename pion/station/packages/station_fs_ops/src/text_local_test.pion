@@ -338,3 +338,201 @@ test "text_clean_eof_kind rejects truncated invalid-utf8 plain, too_long, and zs
 
   let _ = fs::remove_all(w, dir)
 }
+
+fn tl_fill_ascii_lines(size : Int) -> Bytes {
+  let line = "alpha beta gamma delta epsilon zeta eta theta iota kappa\n".to_bytes()
+  let out = Bytes::new(size)
+  let mut pos = 0
+  while pos < size {
+    let rem = size - pos
+    let take = if rem < line.length() { rem } else { line.length() }
+    line.blit_to(out, 0, pos, take)
+    pos = pos + take
+  }
+  out[size - 1] = 10 as Byte
+  out
+}
+
+fn tl_concat_parts(parts : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<parts.length() {
+    sb.write_string(parts[i])
+  }
+  sb.to_string()
+}
+
+test "text_reader exact-size plain fast path covers small, 200K, 4.5M, multi-chunk, utf8 split, and lossy" (w : World) {
+  let dir = tmp(w)
+  let c = z()
+
+  // Small (< 64 KiB), 200 KiB, 4.5 MiB single-chunk plain files
+  let sizes = [2048, 204800, 4718592]
+  for i in 0..<sizes.length() {
+    let sz = sizes[i]
+    let path = p(dir, "exact_" + sz.to_string() + ".jsonl")
+    let data = tl_fill_ascii_lines(sz)
+    // Inject an invalid UTF-8 byte near the start in the 200 KiB file to verify lossy path too
+    if sz == 204800 {
+      data[17] = 0xFF as Byte
+    }
+    put_file(w, path, data)
+    let (_, raw_typed) = tl_read_all_typed(w, c, path, false)
+    let (_, raw_json) = tl_read_all_json(w, c, path, false)
+    tl_assert_same_parts(raw_typed, raw_json, "plain raw " + sz.to_string())
+    check(raw_typed.length() == 1, "single chunk for " + sz.to_string())
+    let expected_len = if sz == 204800 { sz + 2 } else { sz }
+    check(raw_typed[0].length() == expected_len, "plain raw len " + sz.to_string())
+  }
+
+  // Multi-chunk plain file (> TEXT_PART) with a 3-byte UTF-8 character straddling TEXT_PART
+  let big_len = TEXT_PART + 4096
+  let big = tl_fill_ascii_lines(big_len)
+  big[TEXT_PART - 1] = 0xE4 as Byte
+  big[TEXT_PART] = 0xB8 as Byte
+  big[TEXT_PART + 1] = 0xAD as Byte
+  big[TEXT_PART + 2] = 10 as Byte
+  let big_path = p(dir, "plain_split.jsonl")
+  put_file(w, big_path, big)
+  let (_, big_raw_typed) = tl_read_all_typed(w, c, big_path, false)
+  let (_, big_raw_json) = tl_read_all_json(w, c, big_path, false)
+  tl_assert_same_parts(big_raw_typed, big_raw_json, "plain split raw")
+  check(big_raw_typed.length() >= 2, "plain split produces >=2 chunks")
+  let joined = tl_concat_parts(big_raw_typed)
+  check(joined.length() == big_len, "plain split total length preserved")
+  check(joined == big.to_string(), "plain split exact content preserved")
+  check(contains(joined, "中"), "plain split preserves multibyte utf8")
+
+  let _ = fs::remove_all(w, dir)
+}
+
+test "text_reader zst handles append past initial hint, too_long, raw 512K split utf8, and push error" (w : World) {
+  let dir = tmp(w)
+  let c = z()
+
+  // 1. `.zst` appended after open (grows beyond initial `zst_hint`, including past 4 KiB probe)
+  let grow_base = p(dir, "grow")
+  let initial = tl_fill_ascii_lines(512)
+  let appended = tl_fill_ascii_lines(12288)
+  put_file(w, grow_base + ".zst", initial)
+  let id_grow = match text_open(w, c, grow_base, false) {
+    Ok(Some(v)) => v
+    _ => panic("open grow failed")
+  }
+  match fs::open_append(w, grow_base + ".zst") {
+    Ok(f) => {
+      match fs::write_all(w, f, appended) {
+        Ok(()) => ()
+        Err(e) => panic("append failed: " + ioe(e))
+      }
+      let _ = fs::close(w, f)
+    }
+    Err(e) => panic("open_append failed: " + ioe(e))
+  }
+  let got_grow : Array[String] = []
+  while true {
+    match text_next(w, c, id_grow) {
+      Ok(Some(s)) => got_grow.push(s)
+      Ok(None) => break
+      Err(e) => panic("grow next failed: " + e)
+    }
+  }
+  check(tl_concat_parts(got_grow).length() == initial.length() + appended.length(), "grow read all appended bytes")
+  check(text_clean_eof_kind(id_grow) == Some(true), "grow clean zst EOF -> Some(true)")
+  text_close(w, c, id_grow)
+
+  // 2. `.zst` single output chunk exceeding `most` triggers Err and clean_eof_kind is None
+  let zbig_base = p(dir, "zbig")
+  put_file(w, zbig_base + ".zst", Bytes::new(32))
+  let f_zbig = match fs::open_read(w, zbig_base + ".zst") {
+    Ok(f) => f
+    Err(e) => panic("open_read zbig failed: " + ioe(e))
+  }
+  let r_zbig = TextReader::{ ..new_reader(f_zbig, -1L, 1L, false), most: 16, zst_hint: 32L }
+  let id_zbig = NEXT_TEXT.fetch_add(1).to_int64()
+  TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Unit {
+    m.set(id_zbig, TextSlot::{ io: Mutex::new(r_zbig), users: 0, removed: false, clean_eof_kind: AtomicInt::new(0) })
+  })
+  match text_next(w, c, id_zbig) {
+    Err(e) => check(contains(e, "a line of more than 16 bytes"), "zst too_long message: " + e)
+    Ok(_) => panic("expected too_long Err on zst chunk > most")
+  }
+  check(text_clean_eof_kind(id_zbig).is_none(), "zst too_long clean_eof_kind must be None")
+  text_close(w, c, id_zbig)
+
+  // 3. Multi-chunk `.zst` with UTF-8 split at 512 KiB boundary for both lines=false and lines=true
+  let total_out = ZSTD_RAW_YIELD + 65536
+  let payload = tl_fill_ascii_lines(total_out)
+  payload[ZSTD_RAW_YIELD - 1] = 0xE4 as Byte
+  payload[ZSTD_RAW_YIELD] = 0xB8 as Byte
+  payload[ZSTD_RAW_YIELD + 1] = 0xAD as Byte
+  payload[ZSTD_RAW_YIELD + 2] = 10 as Byte
+  let pos_ref = [0]
+  let chunk_codec = Codec::{
+    compress: fake_compress,
+    unpack: fake_unpack,
+    open: fn() -> Result[Int64, String] {
+      pos_ref[0] = 0
+      Ok(1L)
+    },
+    push: fn(_id : Int64, _input : Bytes) -> Result[(Bytes, Bool), String] {
+      let cur = pos_ref[0]
+      if cur >= payload.length() {
+        return Ok((Bytes::new(0), false))
+      }
+      let rem = payload.length() - cur
+      let take = if rem > ZSTD_PIECE { ZSTD_PIECE } else { rem }
+      let piece = payload.slice(cur, cur + take)
+      pos_ref[0] = cur + take
+      Ok((piece, pos_ref[0] < payload.length()))
+    },
+    close: fake_close,
+    alive: fake_alive,
+  }
+  let split_base = p(dir, "zsplit")
+  put_file(w, split_base + ".zst", Bytes::new(4096))
+  let (_, zr_typed) = tl_read_all_typed(w, chunk_codec, split_base, false)
+  let (_, zr_json) = tl_read_all_json(w, chunk_codec, split_base, false)
+  tl_assert_same_parts(zr_typed, zr_json, "zst 512k raw split")
+  check(zr_typed.length() >= 2, "zst raw early-stop yields >=2 chunks")
+  let zr_joined = tl_concat_parts(zr_typed)
+  check(zr_joined.length() == total_out, "zst raw total len")
+  check(zr_joined == payload.to_string(), "zst raw split exact content")
+  check(contains(zr_joined, "中"), "zst raw split preserves multibyte utf8")
+
+  let (_, zl_typed) = tl_read_all_typed(w, chunk_codec, split_base, true)
+  let (_, zl_json) = tl_read_all_json(w, chunk_codec, split_base, true)
+  tl_assert_same_parts(zl_typed, zl_json, "zst lines split")
+  let zl_joined = tl_concat_parts(zl_typed)
+  check(contains(zl_joined, "中"), "zst lines split preserves multibyte utf8")
+  check(zl_joined == payload.to_string(), "zst lines split exact content")
+
+  // 4. `.zst` mid-stream push error returns None clean_eof_kind
+  let err_calls = [0]
+  let err_codec = Codec::{
+    compress: fake_compress,
+    unpack: fake_unpack,
+    open: fake_open,
+    push: fn(_id : Int64, input : Bytes) -> Result[(Bytes, Bool), String] {
+      err_calls[0] = err_calls[0] + 1
+      if err_calls[0] == 1 {
+        Ok((input, false))
+      } else {
+        Err("corrupt frame")
+      }
+    },
+    close: fake_close,
+    alive: fake_alive,
+  }
+  let err_base = p(dir, "zerr2")
+  put_file(w, err_base + ".zst", Bytes::new(ZSTD_PIECE + 64))
+  let id_err = match text_open(w, err_codec, err_base, false) {
+    Ok(Some(v)) => v
+    _ => panic("open err_base failed")
+  }
+  check(text_next(w, err_codec, id_err) is Ok(Some(_)), "partial chunk before zst err")
+  check(text_next(w, err_codec, id_err) is Ok(None), "zst err ends Ok(None)")
+  check(text_clean_eof_kind(id_err).is_none(), "zst err clean_eof_kind must be None")
+  text_close(w, err_codec, id_err)
+
+  let _ = fs::remove_all(w, dir)
+}

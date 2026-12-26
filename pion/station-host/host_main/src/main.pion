@@ -637,7 +637,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
     host_upkeep::refresh_delete_routes(w, data, origin=station_id, startup=true)
-    let copies = host_upkeep::CopiesHandle::start(w,loose.parts,data,plane,exports)
+    let copies = host_upkeep::CopiesHandle::start(w,loose.parts,data,plane,exports,seed_hex=host_mesh::seed_hex(key.seed))
     // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
     let restarts = copies.restarts
     // (the copies' `replica.level` spans, recorded on the sessions actor's one `Traces`: offered, never waited for)
@@ -1081,16 +1081,23 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
             Ok(_) => ()
           }
+          // (each step from the copies' end to the agents' drain said too, so no part of the stop goes unseen)
+          let mut step_at = host_upkeep::stop_step(w, "service loop", stop_at[1])
           handed.end()
+          step_at = host_upkeep::stop_step(w, "take in", step_at)
           // Start the watchdog's total shutdown budget BEFORE draining AgentsDoor and stopping plane/sessions.
           if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
           host_runtime::cancel(shutdown_started)
+          // (here, not after the agents' drain: the admin door is shut already, replica.pion service_loop, and the app
+          // reads app.json again where refused; later only lengthens the window in which the next station's file is
+          // there between this read and unlink)
           leave_local_door(dir, local_token)
+          step_at = host_upkeep::stop_step(w, "local door", step_at)
           host_runtime::cancel(wal_ckpt_stop)
           wal_ckpt_start.close()
           // Drain AgentsDoor within shared absolute monotonic deadlines anchored at `stop_at[0]` so total shutdown
           // (copies/exporter + agents drain/503 flush + plane.stop(3 s) + sessions stop(10 s) + margin) <= STOP_MOST_MS (20 s).
-          let served_until = clock_monotonic_us()
+          let served_until = host_upkeep::stop_step(w, "before agents", step_at)
           let (grace_deadline, hard_deadline) = agents_drain_deadline_us(stop_at[0], served_until)
           let _ = agents_drain_deadlines.lock()
           agents_drain_deadlines.set((grace_deadline, hard_deadline))

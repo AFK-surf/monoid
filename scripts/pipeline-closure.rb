@@ -1,12 +1,12 @@
-# Whether .github/workflows/pipeline.yml runs check-station and check-station-pr alike at two commits (scripts/plan.sh):
-# those jobs, every job they need, at any depth, and all the file says for every job. Prints `same` and exits 0
-# only then. Anything it cannot read or tell exits 1, and the plan runs the tests.
-#   ruby scripts/pipeline-closure.rb BASE HEAD
+# Which groups of jobs .github/workflows/pipeline.yml runs alike at two commits (scripts/plan.sh's pipeline_same): the
+# group's jobs, every job they need, at any depth, and all the file says for every job. Prints those groups' names, one
+# a line. A group with a job it cannot find or follow is not among them; where it cannot read a file, it prints none and
+# exits 1. The plan runs the jobs of each group not named.
+#   ruby scripts/pipeline-closure.rb BASE HEAD NAME=JOB,JOB...
 require "open3"
 require "psych"
 
 FILE = ".github/workflows/pipeline.yml"
-ROOTS = %w[check-station check-station-pr].freeze
 # Not these: the workflow's name, and the jobs, compared one by one.
 APART = %w[name jobs].freeze
 
@@ -41,28 +41,46 @@ def names(needs)
   end
 end
 
-def closure(commit)
+# What the file at the commit says for every job, and its jobs by name.
+def read(commit)
   text, status = Open3.capture2("git", "show", "#{commit}:#{FILE}")
   raise "no #{FILE} at #{commit}" unless status.success?
   documents = Psych.parse_stream(text).children
   raise "not one document" unless documents.size == 1
   top = fields(tree(documents[0].root, {}))
-  jobs = fields(top.fetch("jobs"))
+  [top.reject { |key, _| APART.include?(key) }, fields(top.fetch("jobs"))]
+end
+
+def closure(jobs, roots)
   reached = {}
-  queue = ROOTS.dup
+  queue = roots.dup
   while (name = queue.shift)
     next if reached.key?(name)
     reached[name] = jobs.fetch(name)
     needs = fields(reached[name])["needs"]
     queue.concat(names(needs)) if needs
   end
-  [top.reject { |key, _| APART.include?(key) }, reached]
+  reached
 end
 
 begin
-  raise "usage: pipeline-closure.rb BASE HEAD" unless ARGV.size == 2
-  exit 1 unless closure(ARGV[0]) == closure(ARGV[1])
-  puts "same"
+  base, head, *groups = ARGV
+  groups = groups.map do |group|
+    name, jobs = group.split("=", 2)
+    roots = jobs.to_s.split(",")
+    raise "usage: pipeline-closure.rb BASE HEAD NAME=JOB,JOB..." if name.empty? || roots.empty?
+    [name, roots]
+  end
+  raise "usage: pipeline-closure.rb BASE HEAD NAME=JOB,JOB..." if groups.empty?
+  (base_top, base_jobs), (head_top, head_jobs) = read(base), read(head)
+  exit 0 unless base_top == head_top
+  same = groups.select do |name, roots|
+    closure(base_jobs, roots) == closure(head_jobs, roots)
+  rescue StandardError => e
+    warn "pipeline-closure.rb: #{name}: #{e.message}"
+    false
+  end
+  same.each { |name, _| puts name }
 rescue StandardError => e
   warn "pipeline-closure.rb: #{e.message}"
   exit 1

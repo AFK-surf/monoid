@@ -328,7 +328,7 @@ fn pm_station_rows(only : String, st : Option[core_bus::TypedStationView], one :
       for g in gs.to_array() {
         for id in g.profiles.to_array() {
           match collections::ordered_map_get_mapkey(by_id, id) {
-            Some(p) => out.push(profile_row_of_overview(only, p, ov, sv.profile_states, one, stations, group=g.group, group_title=g.title))
+            Some(p) => out.push(profile_row_of_overview(only, p, ov, collections::opt_map(sv.profile_states, fn(xs) { xs.items }), one, stations, group=g.group, group_title=g.title))
             Option::None => ()
           }
         }
@@ -340,7 +340,7 @@ fn pm_station_rows(only : String, st : Option[core_bus::TypedStationView], one :
     collections::arr_filter_map(profs, fn(p) {
       match p.share {
         Some(sh) if sh.role == "user" => Option::None
-        _ => Some(profile_row_of_overview(only, p, ov, sv.profile_states, one, stations))
+        _ => Some(profile_row_of_overview(only, p, ov, collections::opt_map(sv.profile_states, fn(xs) { xs.items }), one, stations))
       }
     })
   }
@@ -524,7 +524,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       let access_kind = match pv.access { Some(a) => a.kind; Option::None => "" }
       let sub = access_kind == "subscription" || (match pv.access { Some(a) => a.login; Option::None => false })
       let claude = access_kind == "subscription" && pv.runtime == Some("claude")
-      let sel_ok = o.share_selector
+      let sel_ok = o.share_selector == Some(true)
       let selector = match pv.share { Some(sh) => collections::opt_map(sh.selector, share_typed_selector_json); Option::None => Option::None }
       let follow = selector is None && (match pv.share { Some(sh) => sh.allow_auto == Some(true); Option::None => false })
       let allowed : Option[Array[String]] = if is_shared && !follow && selector is None {

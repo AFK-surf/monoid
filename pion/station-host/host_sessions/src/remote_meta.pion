@@ -3,8 +3,10 @@
 // `station/src/sessions/actor.ts` `formatDelivery`/`handedWithChoices` author fallback).
 
 import "base_codec"
+import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_store"
@@ -111,10 +113,19 @@ fn RemoteMetaSurface::call_meta(self : RemoteMetaSurface, op : String, arg : Str
     ("args", base_codec::json_arr([base_codec::json_str(arg)])),
   ])
   match (self.ask)(self.station, req) {
-    Ok(got) =>
-    match prop(got, "result") {
-      Str(s) if s != "" => Some(s)
-      _ => None
+    Ok(got) => {
+      if self.kind == "feishu" && (op == "userEmail" || op == "person") {
+        let uid = field(got, "unionId")
+        let tk = field(got, "tenantKey")
+        let plat = field(got, "platform")
+        if uid != "" && tk != "" && plat != "" {
+          let _ = host_connects::feishu_unions_note(self.data, plat, tk, arg, uid)
+        }
+      }
+      match prop(got, "result") {
+        Str(s) if s != "" => Some(s)
+        _ => None
+      }
     }
     // PeerGone or any transient RPC error degrades to None and is never negatively cached.
     Err(_) => None
@@ -301,6 +312,11 @@ let REMOTE_META_KNOWN_ROUTES : Mutex[Map[String, Map[String, Bool]]] = Mutex::ne
 // never populated on `PeerGone` / transport errors.
 let REMOTE_EMAIL_MISS_UNTIL : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
+fn remote_meta_inflight_has(connect : String, op : String, arg : String) -> Bool {
+  let fk = remote_meta_flight_key(connect, op, arg)
+  REMOTE_META_INFLIGHT.with_lock(fn(m) { m.contains(fk) })
+}
+
 fn remote_email_miss_active(connect : String, user : String, now_ms : Int64) -> Bool {
   let fk = remote_meta_flight_key(connect, "userEmail", user)
   let active = REMOTE_EMAIL_MISS_UNTIL.with_lock(fn(m) {
@@ -466,11 +482,25 @@ fn remote_meta_settle(job : RemoteMetaLookupJob, got : Option[String], rpc_ok : 
           connect: job.connect,
           user: job.arg,
           email: email,
+          union_only: false,
         })) {
           wake()
         }
       }
-      _ => if rpc_ok { remote_email_note_miss(job.connect, job.arg, job.gen, now_ms) }
+      _ => {
+        if rpc_ok { remote_email_note_miss(job.connect, job.arg, job.gen, now_ms) }
+        host_upkeep::station_log_emit_ms(
+          now_ms,
+          host_upkeep::LogLevel::Info,
+          "identities",
+          "platform email lookup missed",
+          [
+            ("ws", base_codec::json_str(job.ws)),
+            ("connect", base_codec::json_str(job.connect)),
+            ("reason", base_codec::json_str(if rpc_ok { "no_email" } else { "lookup_error" })),
+          ],
+        )
+      }
     }
   }
   let is_user_name = job.op == "userName"

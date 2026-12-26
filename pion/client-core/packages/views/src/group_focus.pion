@@ -1,9 +1,9 @@
 // A change to openChat alone can keep a grouped list. A row that the window
 // added for the old place must go through normal projection, even in an open group.
-import "base_codec"
+import "core_bus"
 import "sql"
 
-fn ListReads::natural(self : ListReads, hits : Array[(String, String, String, Int)], value : base_codec::Json, station : String, key : String) -> Bool {
+fn ListReads::natural(self : ListReads, hits : Array[(String, String, String, Int)], value : core_bus::TypedChatsView, station : String, key : String) -> Bool {
   if station == "" { return true }
   if key == "" || key.starts_with("thread:") || key.starts_with("new:") { return false }
   let window = match self.window { Some(w) => w; None => return false }
@@ -17,19 +17,17 @@ fn ListReads::natural(self : ListReads, hits : Array[(String, String, String, In
     if w.station == station && w.id == id { in_window = true; break }
   }
   let mut seen = false
-  for group in j_arr(value, "groups") {
-    for row in j_arr(group, "items") {
-      if j_str(row, "station") != station { continue }
-      let session = j_str(row, "session")
-      let row_id = j_str(row, "id")
-      if session != key && row_id != key { continue }
-      let kind = j_str(group, "kind")
-      if seen || session != key || row_id != id || (kind != "project" && kind != "folder") { return false }
+  let groups = match value.groups { Some(gs) => gs.items; None => return false }
+  for group in groups {
+    for row in group.items.items {
+      if row.station != station { continue }
+      if row.session != key && row.id != key { continue }
+      if seen || row.session != key || row.id != id || (group.kind != "project" && group.kind != "folder") { return false }
       // The flat reader fetches filed chats apart from its recent window.
       // Only a row in that exact read and in the final (non-injected) page qualifies.
       if !in_window {
         let q = match self.query { Some(q) => q; None => return false }
-        if kind != "folder" || !arc_extra_of((q.apart_threads, q.apart_sessions), station, key, j_opt_int(row, "thread")) { return false }
+        if group.kind != "folder" || !arc_extra_of((q.apart_threads, q.apart_sessions), station, key, match row.thread { Some(th) => Some(th.to_int()); None => None }) { return false }
       }
       seen = true
     }
@@ -37,13 +35,13 @@ fn ListReads::natural(self : ListReads, hits : Array[(String, String, String, In
   seen
 }
 
-pub fn GroupPaging::shown_body(self : GroupPaging) -> Option[base_codec::Json] {
+pub fn GroupPaging::shown_body(self : GroupPaging) -> Option[core_bus::TypedChatsView] {
   match self.reads { Some(l) => l.body; None => None }
 }
 
 /// Use only an exact row in this window resolved in this drain. An id can
 /// alias a session, and a session can name more than one row.
-pub fn GroupPaging::take_visible(self : GroupPaging, db : sql::Sql, value : base_codec::Json, body : base_codec::Json, now : Int64, hits : Array[(String, String, String, Int)], open : Option[(String, String)]) -> Bool {
+pub fn GroupPaging::take_visible(self : GroupPaging, db : sql::Sql, value : core_bus::TypedChatsView, body : core_bus::TypedChatsView, now : Int64, hits : Array[(String, String, String, Int)], open : Option[(String, String)]) -> Bool {
   let list = match self.reads { Some(l) => l; None => return false }
   let held = match list.body { Some(v) => v; None => return false }
   if !physical_equal(body, held) || !reuse_trusted(db) || list.query.is_none() || list.shape_paging != Some(self.key) ||

@@ -379,7 +379,7 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
 fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json], stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None, max_bytes : Int = station_tools::MAX_RESULT_BYTES) -> base_codec::Json {
   if self.is_dead() { return text_result("MCP server " + self.name + " is closed", true) }
   match self.sse {
-    Some(s) => return match s.call(w, tool, args, meta=meta, max_bytes=max_bytes) { Ok(v) => v; Err(e) => text_result(e, true) }
+    Some(s) => return match s.call(w, tool, args, meta=meta, max_bytes=max_bytes, stop=stop, headers_override=headers_override) { Ok(v) => v; Err(e) => text_result(e, true) }
     None => ()
   }
   let params = [("name", base_codec::json_str(tool)), ("arguments", args)]

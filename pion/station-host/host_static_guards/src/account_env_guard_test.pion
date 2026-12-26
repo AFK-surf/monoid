@@ -60,14 +60,14 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_upkeep/airplay_env.pion", "airplay_environment", "command", 1, "", "no account's"),
   ("host_upkeep/archive.pion", "pack_workspace", "command", 1, "", "no account's"),
   ("host_upkeep/archive.pion", "verify_archive_tree", "command", 1, "", "no account's"),
-  ("host_upkeep/copies_chat.pion", "read_chat_copy", "with_child", 1, "", "no account's"),
+  ("host_upkeep/copies_chat.pion", "builder_said", "with_child", 1, "", "no account's"),
   ("host_upkeep/elevation.pion", "ElevationDoor::probe_start", "run_output", 1, "", "no account's"),
   ("host_upkeep/elevation.pion", "ElevationDoor::finish_change", "with_child", 1, "", "no account's"),
   ("host_upkeep/gpu_linux.pion", "linux_gpus", "command", 1, "", "no account's"),
   ("host_upkeep/gpu_sample.pion", "probe_host_gpus", "command", 4, "", "no account's"),
   ("host_upkeep/handover_gits.pion", "default_run_git", "command", 1, "", "no account's"),
   ("host_upkeep/host_gpus.pion", "host_os_label", "command", 1, "", "no account's"),
-  ("host_upkeep/local_search.pion", "run_mdfind", "command", 1, "", "no account's"),
+  ("host_upkeep/local_search.pion", "run_mdfind", "run_nul_lines_streaming", 1, "", "no account's"),
   ("host_upkeep/machine_logins.pion", "read_claude_keychain", "command", 1, "", "the Keychain"),
   ("host_upkeep/machine_logins.pion", "MachineLogins::probe_detail", "account_command", 2, "MachineLogins::probe_detail", "who is signed in here"),
   ("host_upkeep/machine_logins.pion", "MachineLogins::shell_path", "command", 1, "", "a shell's PATH"),
@@ -81,6 +81,7 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_upkeep/process.pion", "command", "command_with_stdin", 1, "", "no account's"),
   ("host_upkeep/process.pion", "run_output", "command", 1, "", "no account's"),
   ("host_upkeep/process.pion", "run_lines", "spawn_held", 1, "", "no account's"),
+  ("host_upkeep/process.pion", "run_nul_lines_streaming", "spawn_held", 1, "", "no account's"),
   ("host_upkeep/process_watch_run.pion", "ps_table", "command", 1, "", "no account's"),
   ("host_upkeep/process_watch_run.pion", "seen_now", "command", 1, "", "no account's"),
   ("host_upkeep/process_watch_run.pion", "look_once", "command", 1, "", "no account's"),
@@ -117,7 +118,6 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_main/updates_side_install.pion", "Side::put", "run_lines", 1, "", "no account's"),
   ("host_main/updates_station.pion", "start_installer_legacy", "child_spawn", 1, "", "no account's"),
   ("host_main/updates_station.pion", "start_installer_legacy", "run_output", 1, "", "no account's"),
-  ("host_main/updates_station_native.pion", "try_start_native_updater", "run_output", 1, "", "no account's"),
 ]
 
 // Every place that makes such an environment: host_sessions `account_child_env` and `sign_in_env`, host_upkeep
@@ -150,7 +150,7 @@ let ACCOUNT_ENVS : Array[(String, String, String, Int)] = [
   ("host_main/admin_parts.pion", "check_vertex_agy_profile", "account_child_env", 1),
 ]
 
-let START_CALLS : Array[String] = ["child_spawn", "spawn_held", "proc_spawn", "with_child", "with_child_status", "run_status_cmd", "command", "command_with_stdin", "run_lines", "run_output", "spawn_login_child", "account_command"]
+let START_CALLS : Array[String] = ["child_spawn", "spawn_held", "proc_spawn", "with_child", "with_child_status", "run_status_cmd", "command", "command_with_stdin", "run_lines", "run_nul_lines_streaming", "run_output", "spawn_login_child", "account_command"]
 
 let ENV_CALLS : Array[String] = ["account_child_env", "account_command", "sign_in_env", "codex_reset_launch"]
 

@@ -11,6 +11,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_native"
+import "host_upkeep"
 import "sql_db"
 import "station_cloud"
 import "station_common"
@@ -18,6 +19,12 @@ import "station_sys"
 
 let AUTO_IDENTITY_BACKFILL_MAX : Int = 32
 let AUTO_IDENTITY_SCAN_LIMIT : Int = 64
+let AUTO_IDENTITY_MAX_PAGES : Int = 8
+let AUTO_IDENTITY_MEMBER_LIMIT : Int = 64
+let IDENTITY_LOG_DEDUPE_CAP : Int = 512
+let IDENTITY_LOG_DEDUPE_MS : Int64 = 1800000L
+let IDENTITY_LOG_SEEN : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+let UNION_ONLY_BINDS : AtomicInt = AtomicInt::new(0)
 let AUTO_IDENTITY_PROBE_FEISHU_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' LIMIT 1"
 let AUTO_IDENTITY_PROBE_SLACK_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'slack' AND surface < 'slacl' LIMIT 1"
 let AUTO_IDENTITY_MANY_FEISHU_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' LIMIT 1 OFFSET 512"
@@ -28,12 +35,19 @@ let AUTO_IDENTITY_SPARSE_BOTH_SQL : String = "SELECT id, surface, created_by FRO
 let AUTO_IDENTITY_DENSE_FEISHU_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND (+surface >= 'feishu' AND +surface < 'feishv') ORDER BY id DESC LIMIT ?1"
 let AUTO_IDENTITY_DENSE_SLACK_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND (+surface >= 'slack' AND +surface < 'slacl') ORDER BY id DESC LIMIT ?1"
 let AUTO_IDENTITY_DENSE_BOTH_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND ((+surface >= 'feishu' AND +surface < 'feishv') OR (+surface >= 'slack' AND +surface < 'slacl')) ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_SPARSE_FEISHU_BEFORE_SQL : String = "SELECT id, surface, created_by FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' AND hidden_at IS NULL AND archived_at IS NULL AND id < ?2 ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_SPARSE_SLACK_BEFORE_SQL : String = "SELECT id, surface, created_by FROM threads WHERE surface >= 'slack' AND surface < 'slacl' AND hidden_at IS NULL AND archived_at IS NULL AND id < ?2 ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_SPARSE_BOTH_BEFORE_SQL : String = "SELECT id, surface, created_by FROM (SELECT id, surface, created_by FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' AND hidden_at IS NULL AND archived_at IS NULL AND id < ?2 UNION ALL SELECT id, surface, created_by FROM threads WHERE surface >= 'slack' AND surface < 'slacl' AND hidden_at IS NULL AND archived_at IS NULL AND id < ?2) ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_DENSE_FEISHU_BEFORE_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND id < ?2 AND (+surface >= 'feishu' AND +surface < 'feishv') ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_DENSE_SLACK_BEFORE_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND id < ?2 AND (+surface >= 'slack' AND +surface < 'slacl') ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_DENSE_BOTH_BEFORE_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND id < ?2 AND ((+surface >= 'feishu' AND +surface < 'feishv') OR (+surface >= 'slack' AND +surface < 'slacl')) ORDER BY id DESC LIMIT ?1"
 
 pub struct PlatformIdentityResolved {
   pub ws : String
   pub connect : String
   pub user : String
   pub email : String
+  pub union_only : Bool
 }
 
 pub struct HistoricalPlatformUser {
@@ -163,14 +177,20 @@ fn account_other_emails(db : sql_db::Db, email : String) -> Result[(Array[String
   Ok((out, pairs.of(email).length() > 1))
 }
 
-/// Whether platform user `user` is not to be bound to `email` by itself: the person refused it, with this email or one
-/// their account had before; or the email was another account's, and the platform user is bound to someone already, so
-/// the platform may still name the one who had it.
+/// Whether platform user `user` is not to be bound to `email` by itself: returns `""` when allowed,
+/// or a non-PII reason code (`"opted_out"` | `"shared_email_refused"` | `"sql_error"`).
+fn identity_refuse_reason(db : sql_db::Db, data : String, email : String, user : String) -> String {
+  if identity_optout_has(data, email, user) { return "opted_out" }
+  let (others, shared) = match account_other_emails(db, email) { Ok(o) => o; Err(_) => return "sql_error" }
+  for e in others { if identity_optout_has(data, e, user) { return "opted_out" } }
+  if shared && !(db.first("SELECT 1 FROM identities WHERE slack_user=?1 LIMIT 1", [base_codec::json_str(user)]) is Ok(None)) {
+    return "shared_email_refused"
+  }
+  ""
+}
+
 fn identity_refused(db : sql_db::Db, data : String, email : String, user : String) -> Bool {
-  if identity_optout_has(data, email, user) { return true }
-  let (others, shared) = match account_other_emails(db, email) { Ok(o) => o; Err(_) => return true }
-  for e in others { if identity_optout_has(data, e, user) { return true } }
-  shared && !(db.first("SELECT 1 FROM identities WHERE slack_user=?1 LIMIT 1", [base_codec::json_str(user)]) is Ok(None))
+  identity_refuse_reason(db, data, email, user) != ""
 }
 
 fn identity_optout_add(data : String, viewer_email : String, slack_user : String) -> Result[Unit, String] {
@@ -337,8 +357,10 @@ fn live_viewer_emails_for_ws(events : MemberEvents, ws : String) -> Array[String
 
 // Core auto-binding logic: verifies workspace membership + opt-out, writes `identities` on first match
 // using the member's canonical email casing from the workspace roster.
-// Returns `Some(canonical_email)` only when a new `(viewer, slack_user)` row was inserted.
-fn auto_bind_platform_identity_with(
+// Returns `Ok(canonical_email)` only when a new `(viewer, slack_user)` row was inserted; otherwise
+// returns a structured non-PII reason code (`no_workspace` | `no_email` | `invalid_user` | `not_member` |
+// `opted_out` | `shared_email_refused` | `already_bound_same` | `sql_error`).
+fn auto_bind_platform_identity_detail_with(
   db : sql_db::Db,
   data : String,
   ws : String,
@@ -347,27 +369,129 @@ fn auto_bind_platform_identity_with(
   files : station_cloud::CloudFs,
   now_ms : Int64,
   live_emails : Array[String],
-) -> Option[String] {
+) -> Result[String, String] {
+  if ws == "" { return Err("no_workspace") }
   let norm_email = valid_member_email(email)
+  if norm_email == "" { return Err("no_email") }
   let norm_user = valid_platform_user_id(user)
-  if ws == "" || norm_email == "" || norm_user == "" { return None }
+  if norm_user == "" { return Err("invalid_user") }
   let members = workspace_member_emails_with(data, ws, files, now_ms, live_emails)
   let canonical_email = match members.get(norm_email) {
     Some(e) => e
-    None => return None
+    None => return Err("not_member")
   }
-  if identity_refused(db, data, norm_email, norm_user) { return None }
+  let refuse = identity_refuse_reason(db, data, norm_email, norm_user)
+  if refuse != "" { return Err(refuse) }
   match db.first("SELECT 1 FROM identities WHERE lower(viewer) = ?1 AND slack_user = ?2 LIMIT 1", [base_codec::json_str(norm_email), base_codec::json_str(norm_user)]) {
-    Ok(Some(_)) => return None
+    Ok(Some(_)) => return Err("already_bound_same")
     Ok(None) => ()
-    Err(_) => return None
+    Err(_) => return Err("sql_error")
   }
   match db.run(
     "INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",
     [base_codec::json_str(canonical_email), base_codec::json_str(norm_user), sql_db::int64_to_json(now_ms)],
   ) {
-    Ok(_) => Some(canonical_email)
-    Err(_) => None
+    Ok(_) => Ok(canonical_email)
+    Err(_) => Err("sql_error")
+  }
+}
+
+// Removes `user` from `viewer_email` and any unambiguous historical/current alias owned solely by
+// the same account (`account_emails`), so opting out after an email rename does not leave an old row
+// behind that reverse resolution would map back to the current email. Uses verified `viewer_sub` when
+// available (never deleting a reassigned email now owned by another account); never touches reused emails.
+fn unclaim_platform_user(
+  db : sql_db::Db,
+  viewer_email : String,
+  user : String,
+  viewer_sub~ : String = "",
+) -> Result[Int, sql_db::SqlError] {
+  let me_low = station_common::ascii_lower(viewer_email.trim())
+  let clean_sub = viewer_sub.trim()
+  let has_sub = clean_sub != "" && !clean_sub.contains("@")
+  let pairs = account_pairs(db)?
+  let viewers : Array[String] = []
+  let sub = if has_sub { clean_sub } else { pairs.holder(me_low) }
+  if has_sub {
+    let holder = pairs.holder(me_low)
+    if me_low != "" && (holder == "" || holder == clean_sub) {
+      viewers.push(me_low)
+    }
+  } else {
+    if me_low == "" { return Ok(0) }
+    viewers.push(me_low)
+  }
+  if sub != "" {
+    for p in pairs.all {
+      if p.sub == sub && pairs.holder(p.email) == sub && pairs.of(p.email).length() == 1 {
+        let low = station_common::ascii_lower(p.email.trim())
+        if low != "" && !viewers.contains(low) { viewers.push(low) }
+      }
+    }
+  }
+  if viewers.length() == 0 { return Ok(0) }
+  let arr : Array[base_codec::Json] = []
+  for v in viewers { arr.push(base_codec::json_str(v)) }
+  db.run(
+    "DELETE FROM identities WHERE lower(viewer) IN (SELECT value FROM json_each(?1)) AND slack_user = ?2",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(user)],
+  )
+}
+
+fn should_log_identity_event(ws : String, user : String, reason : String, now_ms : Int64) -> Bool {
+  let key = ws + "\u{0}" + user + "\u{0}" + reason
+  IDENTITY_LOG_SEEN.with_lock(fn(m) {
+    match m.get(key) {
+      Some(last) if now_ms >= last && now_ms - last < IDENTITY_LOG_DEDUPE_MS => return false
+      _ => ()
+    }
+    if !m.contains(key) && m.length() >= IDENTITY_LOG_DEDUPE_CAP {
+      let mut oldest_key = ""
+      let mut oldest_at = 0L
+      let mut first = true
+      for k in m.keys() {
+        let t = m[k]
+        if first || t < oldest_at {
+          first = false
+          oldest_key = k
+          oldest_at = t
+        }
+      }
+      if oldest_key != "" {
+        let _ = m.remove(oldest_key)
+      }
+    }
+    m.set(key, now_ms)
+    true
+  })
+}
+
+fn note_union_only_bind(w : World, ws : String, connect_id : String) -> Unit {
+  let count = UNION_ONLY_BINDS.fetch_add(1) + 1
+  host_upkeep::station_log_info(w, "identities", "platform identity bound via union peer only", [
+    ("ws", base_codec::json_str(ws)),
+    ("connect", base_codec::json_str(connect_id)),
+    ("reason", base_codec::json_str("union_only_bind")),
+    ("unionOnlyBinds", sql_db::int64_to_json(count.to_int64())),
+  ])
+}
+
+fn log_identity_bind_event(w : World, ws : String, user : String, reason : String, other_bound : Bool, now_ms : Int64, bound~ : Bool = false) -> Unit {
+  if !bound && reason == "already_bound_same" { return }
+  if !should_log_identity_event(ws, user, reason, now_ms) { return }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_str(ws)),
+    ("reason", base_codec::json_str(reason)),
+  ]
+  if other_bound {
+    fields.push(("alreadyBoundOther", base_codec::json_bool(true)))
+  }
+  if bound {
+    host_upkeep::station_log_warn(w, "identities", "platform identity bound alongside another viewer", fields)
+  } else if reason == "opted_out" || reason == "shared_email_refused" || reason == "sql_error" || other_bound {
+    host_upkeep::station_log_warn(w, "identities", "platform identity bind skipped", fields)
+  } else {
+    host_upkeep::station_log_info(w, "identities", "platform identity bind skipped", fields)
   }
 }
 
@@ -383,7 +507,11 @@ fn auto_bind_platform_identity_silent(
   extra_live_emails~ : Array[String] = [],
 ) -> Option[String] {
   let eff_ws = if ws != "" { ws } else { home_workspace(w, data).unwrap_or("") }
-  if eff_ws == "" { return None }
+  let norm_user = valid_platform_user_id(user)
+  if eff_ws == "" {
+    log_identity_bind_event(w, "", norm_user, "no_workspace", false, now_ms)
+    return None
+  }
   let live = live_viewer_emails_for_ws(events, eff_ws)
   let seen : Map[String, Bool] = Map::new()
   for e in live { seen.set(station_common::ascii_lower(e), true) }
@@ -397,7 +525,23 @@ fn auto_bind_platform_identity_silent(
       }
     }
   }
-  auto_bind_platform_identity_with(db, data, eff_ws, user, email, host_native::cloud_files(w), now_ms, live)
+  let norm_email = valid_member_email(email)
+  let other_bound = norm_user != "" && norm_email != "" && (db.first(
+    "SELECT 1 FROM identities WHERE slack_user = ?1 AND lower(viewer) != ?2 LIMIT 1",
+    [base_codec::json_str(norm_user), base_codec::json_str(norm_email)],
+  ) is Ok(Some(_)))
+  match auto_bind_platform_identity_detail_with(db, data, eff_ws, user, email, host_native::cloud_files(w), now_ms, live) {
+    Ok(canonical_email) => {
+      if other_bound {
+        log_identity_bind_event(w, eff_ws, norm_user, "already_bound_other", true, now_ms, bound=true)
+      }
+      Some(canonical_email)
+    }
+    Err(reason) => {
+      log_identity_bind_event(w, eff_ws, norm_user, reason, other_bound, now_ms)
+      None
+    }
+  }
 }
 
 // Which chats are `email`'s changed: its devices read the list again.
@@ -429,10 +573,17 @@ fn auto_bind_platform_identity(
   now_ms : Int64,
   publish : () -> Unit,
   extra_live_emails~ : Array[String] = [],
+  connect_id~ : String = "",
+  union_only~ : Bool = false,
 ) -> Bool {
   match auto_bind_platform_identity_silent(w, db, data, events, ws, user, email, now_ms, extra_live_emails=extra_live_emails) {
     Some(bound_email) => {
+      if union_only {
+        note_union_only_bind(w, ws, connect_id)
+      }
+      let _ = propagate_union_peers_silent(w, db, data, events, ws, user, bound_email, now_ms, connect_id=connect_id, extra_live_emails=extra_live_emails)
       publish()
+      events.queue_shared_dirty([], [], true)
       tell_chats_changed(events, bound_email)
       true
     }
@@ -522,7 +673,7 @@ fn has_platform_connect_or_route(kind_map : Map[String, String], data : String) 
 // Select the indexed or tail-scanning threads query without touching DDL.
 // Uses covering-index probes on `sqlite_autoindex_threads_1` to skip empty tables completely,
 // range-seek sparse (<= 512 per prefix) platform stations, and tail-scan dense (> 512) ones.
-fn select_auto_identity_threads_sql(db : sql_db::Db) -> Option[String] {
+fn select_auto_identity_threads_sql_pair(db : sql_db::Db) -> Option[(String, String)] {
   let has_feishu = match db.first(AUTO_IDENTITY_PROBE_FEISHU_SQL, []) {
     Ok(Some(_)) => true
     Ok(None) => false
@@ -545,17 +696,26 @@ fn select_auto_identity_threads_sql(db : sql_db::Db) -> Option[String] {
     _ => false
   }
   if many_feishu || many_slack {
-    if has_feishu && has_slack { return Some(AUTO_IDENTITY_DENSE_BOTH_SQL) }
-    if has_feishu { return Some(AUTO_IDENTITY_DENSE_FEISHU_SQL) }
-    return Some(AUTO_IDENTITY_DENSE_SLACK_SQL)
+    if has_feishu && has_slack { return Some((AUTO_IDENTITY_DENSE_BOTH_SQL, AUTO_IDENTITY_DENSE_BOTH_BEFORE_SQL)) }
+    if has_feishu { return Some((AUTO_IDENTITY_DENSE_FEISHU_SQL, AUTO_IDENTITY_DENSE_FEISHU_BEFORE_SQL)) }
+    return Some((AUTO_IDENTITY_DENSE_SLACK_SQL, AUTO_IDENTITY_DENSE_SLACK_BEFORE_SQL))
   }
-  if has_feishu && has_slack { return Some(AUTO_IDENTITY_SPARSE_BOTH_SQL) }
-  if has_feishu { return Some(AUTO_IDENTITY_SPARSE_FEISHU_SQL) }
-  Some(AUTO_IDENTITY_SPARSE_SLACK_SQL)
+  if has_feishu && has_slack { return Some((AUTO_IDENTITY_SPARSE_BOTH_SQL, AUTO_IDENTITY_SPARSE_BOTH_BEFORE_SQL)) }
+  if has_feishu { return Some((AUTO_IDENTITY_SPARSE_FEISHU_SQL, AUTO_IDENTITY_SPARSE_FEISHU_BEFORE_SQL)) }
+  Some((AUTO_IDENTITY_SPARSE_SLACK_SQL, AUTO_IDENTITY_SPARSE_SLACK_BEFORE_SQL))
+}
+
+fn select_auto_identity_threads_sql(db : sql_db::Db) -> Option[String] {
+  match select_auto_identity_threads_sql_pair(db) {
+    Some((first, _)) => Some(first)
+    None => None
+  }
 }
 
 // Bounded, indexed collection of historical Feishu/Slack `(ws, connect, kind, user)` pairs from SQLite.
 // Handles both `slack:<connect>:<user>` (local and `@hub`) and legacy bare `ou_...` / `U...` IDs.
+// Paginates up to `AUTO_IDENTITY_MAX_PAGES` pages and applies `skip_user` before capping at `limit`
+// so already-bound/cooling users never starve remaining members in active workspaces.
 fn collect_historical_platform_users(
   w : World,
   db : sql_db::Db,
@@ -563,6 +723,7 @@ fn collect_historical_platform_users(
   home_ws : String,
   filter_ws~ : Option[String] = None,
   limit~ : Int = AUTO_IDENTITY_BACKFILL_MAX,
+  skip_user~ : Option[(String, String) -> Bool] = None,
 ) -> Array[HistoricalPlatformUser] {
   let out : Array[HistoricalPlatformUser] = []
   let seen : Map[String, Bool] = Map::new()
@@ -580,76 +741,93 @@ fn collect_historical_platform_users(
         let dk = eff_ws + "\u{0}" + connect + "\u{0}" + user
         if !seen.contains(dk) {
           seen.set(dk, true)
+          match skip_user {
+            Some(skip) if skip(connect, user) => return
+            _ => ()
+          }
           out.push(HistoricalPlatformUser::{ ws: eff_ws, connect, kind, user })
         }
       }
       None => ()
     }
   }
-  // 1. Recent unarchived Feishu/Slack threads (indexed PK/FK lookups only; never scans `entries`).
-  let threads = match select_auto_identity_threads_sql(db) {
-    Some(sql) => match db.all(sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) {
-      Ok(rs) => rs
-      Err(_) => []
-    }
-    None => []
-  }
-  for tr in threads {
-    if out.length() >= limit { break }
-    let tid = sql_db::row_val(tr, "id")
-    let surf = text_column(tr, "surface")
-    let t_cb = text_column(tr, "created_by")
-    let members = match db.all(
-      "SELECT m.connect, s.ws, s.created_by FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND s.archived_at IS NULL ORDER BY m.rowid LIMIT 8",
-      [tid],
-    ) {
-      Ok(rs) => rs
-      Err(_) => []
-    }
-    let mut primary_ws = ""
-    let mut primary_connect = ""
-    for mr in members {
-      let c = text_column(mr, "connect")
-      let s_ws = text_column(mr, "ws")
-      if primary_ws == "" { primary_ws = s_ws }
-      if primary_connect == "" && c != "" && c != "chat" { primary_connect = c }
-      add(s_ws, text_column(mr, "created_by"), c, surf)
-    }
-    if t_cb != "" {
-      add(primary_ws, t_cb, primary_connect, surf)
-    }
-    if out.length() < limit && primary_connect != "" {
-      match db.all("SELECT author FROM thread_people WHERE thread = ?1 ORDER BY first_n LIMIT 8", [tid]) {
-        Ok(ps) => {
-          for pr in ps { add(primary_ws, text_column(pr, "author"), primary_connect, surf) }
+  // 1. Recent unarchived Feishu/Slack threads (keyset-paginated PK/FK lookups; never scans `entries`).
+  match select_auto_identity_threads_sql_pair(db) {
+    Some((first_sql, before_sql)) => {
+      let mut cursor_id = 0L
+      let mut page = 0
+      while page < AUTO_IDENTITY_MAX_PAGES && out.length() < limit {
+        let threads = if page == 0 {
+          match db.all(first_sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) { Ok(rs) => rs; Err(_) => [] }
+        } else {
+          match db.all(before_sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT), base_codec::json_int64(cursor_id)]) { Ok(rs) => rs; Err(_) => [] }
         }
-        Err(_) => ()
+        if threads.length() == 0 { break }
+        for tr in threads {
+          let tid_val = int_column(tr, "id")
+          if cursor_id == 0L || tid_val < cursor_id { cursor_id = tid_val }
+          if out.length() >= limit { break }
+          let tid = sql_db::row_val(tr, "id")
+          let surf = text_column(tr, "surface")
+          let t_cb = text_column(tr, "created_by")
+          let members = match db.all(
+            "SELECT m.connect, s.ws, s.created_by FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND s.archived_at IS NULL ORDER BY m.rowid LIMIT ?2",
+            [tid, base_codec::json_int(AUTO_IDENTITY_MEMBER_LIMIT)],
+          ) { Ok(rs) => rs; Err(_) => [] }
+          let mut primary_ws = ""
+          let mut primary_connect = ""
+          for mr in members {
+            let c = text_column(mr, "connect")
+            let s_ws = text_column(mr, "ws")
+            if primary_ws == "" { primary_ws = s_ws }
+            if primary_connect == "" && c != "" && c != "chat" { primary_connect = c }
+            add(s_ws, text_column(mr, "created_by"), c, surf)
+          }
+          if t_cb != "" { add(primary_ws, t_cb, primary_connect, surf) }
+          if out.length() < limit && primary_connect != "" {
+            match db.all("SELECT author FROM thread_people WHERE thread = ?1 ORDER BY first_n LIMIT ?2", [tid, base_codec::json_int(AUTO_IDENTITY_MEMBER_LIMIT)]) {
+              Ok(ps) => { for pr in ps { add(primary_ws, text_column(pr, "author"), primary_connect, surf) } }
+              Err(_) => ()
+            }
+          }
+        }
+        if threads.length() < AUTO_IDENTITY_SCAN_LIMIT || cursor_id <= 0L { break }
+        page = page + 1
       }
     }
+    None => ()
   }
-  // 2. Recent unarchived non-chat sessions (covers sessions whose thread surface is legacy or absent).
-  // When `surface == ""`, `extract_platform_candidate` can return `Some` only if `kind_map` has a
-  // `feishu`/`slack` connect or `remote_meta` holds a known route.
+  // 2. Recent unarchived non-chat sessions (keyset-paginated covers sessions whose thread surface is legacy or absent).
   if out.length() < limit && has_platform_connect_or_route(kind_map, data) {
-    let sess = match db.all(
-      "SELECT connect, ws, created_by FROM sessions WHERE archived_at IS NULL AND connect != '' AND connect != 'chat' AND created_by IS NOT NULL AND created_by != '' ORDER BY last_active_at DESC LIMIT ?1",
-      [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)],
-    ) {
-      Ok(rs) => rs
-      Err(_) => []
-    }
-    for sr in sess {
-      if out.length() >= limit { break }
-      add(text_column(sr, "ws"), text_column(sr, "created_by"), text_column(sr, "connect"), "")
+    let mut cur_at = 0L
+    let mut cur_key = ""
+    let mut page = 0
+    while page < AUTO_IDENTITY_MAX_PAGES && out.length() < limit {
+      let sess = if page == 0 {
+        match db.all(
+          "SELECT key, connect, ws, created_by, last_active_at FROM sessions WHERE archived_at IS NULL AND connect != '' AND connect != 'chat' AND created_by IS NOT NULL AND created_by != '' ORDER BY last_active_at DESC, key DESC LIMIT ?1",
+          [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)],
+        ) { Ok(rs) => rs; Err(_) => [] }
+      } else {
+        match db.all(
+          "SELECT key, connect, ws, created_by, last_active_at FROM sessions WHERE archived_at IS NULL AND connect != '' AND connect != 'chat' AND created_by IS NOT NULL AND created_by != '' AND (last_active_at < ?2 OR (last_active_at = ?2 AND key < ?3)) ORDER BY last_active_at DESC, key DESC LIMIT ?1",
+          [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT), base_codec::json_int64(cur_at), base_codec::json_str(cur_key)],
+        ) { Ok(rs) => rs; Err(_) => [] }
+      }
+      if sess.length() == 0 { break }
+      for sr in sess {
+        cur_at = int_column(sr, "last_active_at")
+        cur_key = text_column(sr, "key")
+        if out.length() >= limit { break }
+        add(text_column(sr, "ws"), text_column(sr, "created_by"), text_column(sr, "connect"), "")
+      }
+      if sess.length() < AUTO_IDENTITY_SCAN_LIMIT { break }
+      page = page + 1
     }
   }
   out
 }
 
-// Startup / first-viewer bounded historical backfill:
-// - Uses already-cached `userEmail` immediately (zero API calls).
-// - For uncached, not-yet-bound users, enqueues `ask_starter_email` onto `WaitPool` (deduplicated via
-//   `REMOTE_META_INFLIGHT` and rate-limited by `remote_email_miss_active`).
 fn backfill_platform_identities(
   w : World,
   db : sql_db::Db,
@@ -662,12 +840,13 @@ fn backfill_platform_identities(
   extra_live_emails~ : Array[String] = [],
 ) -> Int {
   let home_ws = home_workspace(w, data).unwrap_or("")
-  let candidates = collect_historical_platform_users(w, db, data, home_ws, filter_ws=filter_ws)
+  let skip = Some(fn(connect : String, user : String) -> Bool {
+    historical_user_actionable_skip(w, db, data, now_ms, connect, user)
+  })
+  let candidates = collect_historical_platform_users(w, db, data, home_ws, filter_ws=filter_ws, skip_user=skip)
   bind_platform_users(w, db, data, owner, events, now_ms, publish, candidates.to_imm(), extra_live_emails~)
 }
 
-// Binds each of `candidates` whose email is known, and asks the email of the others. Each is judged by what the store,
-// the roster and the opt-outs say now, whenever they were found.
 fn bind_platform_users(
   w : World,
   db : sql_db::Db,
@@ -682,29 +861,49 @@ fn bind_platform_users(
   let mut queued_or_bound = 0
   let bound_emails : Array[String] = []
   let bound_seen : Map[String, Bool] = Map::new()
+  let note_bound = fn(em : String) -> Unit {
+    queued_or_bound = queued_or_bound + 1
+    let low = station_common::ascii_lower(em)
+    if !bound_seen.contains(low) {
+      bound_seen.set(low, true)
+      bound_emails.push(em)
+    }
+  }
   for c in candidates {
     match remote_meta_cache_get(c.connect, "userEmail", c.user) {
       Some(cached_email) if cached_email.trim() != "" => {
         match auto_bind_platform_identity_silent(w, db, data, events, c.ws, c.user, cached_email, now_ms, extra_live_emails=extra_live_emails) {
           Some(bound_email) => {
-            queued_or_bound = queued_or_bound + 1
-            let low = station_common::ascii_lower(bound_email)
-            if !bound_seen.contains(low) {
-              bound_seen.set(low, true)
-              bound_emails.push(bound_email)
+            note_bound(bound_email)
+            for pm in propagate_union_peers_silent(w, db, data, events, c.ws, c.user, bound_email, now_ms, connect_id=c.connect, extra_live_emails=extra_live_emails) {
+              note_bound(pm)
             }
           }
           None => ()
         }
       }
       _ => {
-        // Skip API lookup if this platform user ID is already bound in `identities`.
-        let already_bound = match db.first("SELECT 1 FROM identities WHERE slack_user = ?1 LIMIT 1", [base_codec::json_str(c.user)]) {
-          Ok(Some(_)) => true
-          _ => false
-        }
-        if !already_bound {
-          if ask_starter_email(owner.stop, data, c.ws, c.connect, c.kind, c.user, owner.box, now_ms) {
+        if !platform_user_bound_any(db, c.user) {
+          let mut bound_via_union = false
+          if c.kind == "feishu" {
+            match resolve_union_peer_email(Some(w), db, data, c.connect, "", c.user) {
+              Some(peer_email) => {
+                match auto_bind_platform_identity_silent(w, db, data, events, c.ws, c.user, peer_email, now_ms, extra_live_emails=extra_live_emails) {
+                  Some(bound_email) => {
+                    bound_via_union = true
+                    note_union_only_bind(w, c.ws, c.connect)
+                    note_bound(bound_email)
+                    for pm in propagate_union_peers_silent(w, db, data, events, c.ws, c.user, bound_email, now_ms, connect_id=c.connect, extra_live_emails=extra_live_emails) {
+                      note_bound(pm)
+                    }
+                  }
+                  None => ()
+                }
+              }
+              None => ()
+            }
+          }
+          if !bound_via_union && ask_starter_email(owner.stop, data, c.ws, c.connect, c.kind, c.user, owner.box, now_ms) {
             queued_or_bound = queued_or_bound + 1
           }
         }
@@ -713,6 +912,7 @@ fn bind_platform_users(
   }
   if bound_emails.length() > 0 {
     publish()
+    events.queue_shared_dirty([], [], true)
     for em in bound_emails {
       tell_chats_changed(events, em)
     }

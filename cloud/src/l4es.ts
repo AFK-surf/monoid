@@ -254,12 +254,17 @@ async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: strin
   const headers = new Headers({ authorization: `Bearer ${access.token}` });
   if (body) headers.set("content-type", "application/json");
   const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.headers.get("content-type")?.split(";")[0]?.trim().match(/^application\/json$/i)) {
+  if (response.status >= 300 && response.status < 400) {
     void response.body?.cancel();
-    if (response.status >= 300 && response.status < 400) throw new Error("l4es_response");
+    throw new Error("l4es_response");
+  }
+  if (response.status === 204 || response.status === 205 || !response.headers.get("content-type")?.split(";")[0]?.trim().match(/^application\/json$/i)) {
+    void response.body?.cancel();
     return { status: response.status, data: {} };
   }
-  const data: unknown = JSON.parse(await readText(response, maximum));
+  const raw = (await readText(response, maximum)).trim();
+  if (raw === "") return { status: response.status, data: {} };
+  const data: unknown = JSON.parse(raw);
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("l4es_response");
   return { status: response.status, data: data as Record<string, unknown> };
 }
@@ -280,10 +285,19 @@ async function stationImage(env: Env): Promise<StationImage | null> {
     await answer.body?.cancel().catch(() => {});
     return null;
   }
-  const said = JSON.parse(await readText(answer, MAX_RESPONSE_BYTES)) as { file?: unknown; sha256?: unknown; verity?: { root_hash?: unknown; salt?: unknown; data_blocks?: unknown } };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readText(answer, MAX_RESPONSE_BYTES));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const said = parsed as { file?: unknown; sha256?: unknown; verity?: unknown };
   const hex = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
-  const { verity } = said;
-  if (typeof said.file !== "string" || !/^l4es\/monoid-station-[0-9a-f]{64}\.erofs\.zst$/.test(said.file) || !hex(said.sha256) || !hex(verity?.root_hash) || !hex(verity?.salt) || !positiveId(verity?.data_blocks)) return null;
+  const verity = said.verity && typeof said.verity === "object" && !Array.isArray(said.verity)
+    ? (said.verity as { root_hash?: unknown; salt?: unknown; data_blocks?: unknown })
+    : null;
+  if (typeof said.file !== "string" || !/^l4es\/monoid-station-[0-9a-f]{64}\.erofs\.zst$/.test(said.file) || !hex(said.sha256) || !verity || !hex(verity.root_hash) || !hex(verity.salt) || !positiveId(verity.data_blocks)) return null;
   return { url: `${env.PUBLIC_ORIGIN}/releases/${said.file}`, sha256: said.sha256, verity: { root_hash: verity.root_hash, salt: verity.salt, data_blocks: verity.data_blocks } };
 }
 
@@ -296,8 +310,9 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
   const listed = await l4esCall(access, "GET", at);
   if (listed.status === 401 || listed.status === 403) return unreachable();
   if (listed.status !== 200 || !Array.isArray(listed.data.images)) return reply({ error: "l4es_refused" }, 502);
-  const images = listed.data.images as { name?: unknown; sha256?: unknown }[];
-  const held = images.find((i) => i.name === STATION_IMAGE);
+  const images = listed.data.images as unknown[];
+  const isImage = (i: unknown): i is { name?: unknown; sha256?: unknown } => Boolean(i) && typeof i === "object" && !Array.isArray(i);
+  const held = images.find((i): i is { name?: unknown; sha256?: unknown } => isImage(i) && i.name === STATION_IMAGE);
   if (held?.sha256 === image.sha256) return null;
   if (held) {
     const { status } = await l4esCall(access, "DELETE", `${at}/${STATION_IMAGE}`);
@@ -311,7 +326,7 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
   // (another create added it meanwhile: as good, when it is this one)
   if (added.status === 409) {
     const again = await l4esCall(access, "GET", at);
-    if (again.status === 200 && Array.isArray(again.data.images) && (again.data.images as { name?: unknown; sha256?: unknown }[]).some((i) => i.name === STATION_IMAGE && i.sha256 === image.sha256)) return null;
+    if (again.status === 200 && Array.isArray(again.data.images) && again.data.images.some((i) => isImage(i) && i.name === STATION_IMAGE && i.sha256 === image.sha256)) return null;
   }
   if (added.status !== 200 && added.status !== 201) return reply({ error: "l4es_refused", ...(typeof added.data.error === "string" ? { message: added.data.error.slice(0, 512) } : {}) }, 502);
   return null;

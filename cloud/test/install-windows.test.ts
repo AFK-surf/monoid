@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
@@ -91,6 +92,10 @@ const execFileAsync = promisify(execFile);
 const q = (s: string) => s.replaceAll("'", "''");
 const psValue = (v: string | undefined) => (v === undefined || v === "" ? "$null" : `'${q(v)}'`);
 
+// First in a script a new PowerShell runs. Windows PowerShell finds the module of a cmdlet it has not loaded by reading
+// every module of the machine, unless a cache of them is there: 17-33 s on GitHub's Windows. By name it reads none.
+const loadCmdlets = "Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility";
+
 type PsResult = { status: number; stdout: string; stderr: string };
 
 async function runPs(
@@ -115,8 +120,7 @@ async function runPs(
   }
 }
 
-// One persistent PowerShell per executable avoids paying cold CLR and
-// Microsoft.PowerShell.Management module-load cost (~22-30 s on Windows ARM64) per test.
+// One persistent PowerShell per executable, so that its start is paid once and not per test.
 type SharedPsWorker = {
   dir: string;
   proc: ReturnType<typeof spawn>;
@@ -141,6 +145,7 @@ function getSharedWorker(exe: string): SharedPsWorker {
     "\ufeff" +
       [
         "$ErrorActionPreference = 'Stop'",
+        loadCmdlets,
         "while ($null -ne ($__job = [Console]::In.ReadLine())) {",
         "  if ($__job -eq 'EXIT') { break }",
         "  try { & $__job } catch { [Console]::Error.WriteLine($_.ToString()) }",
@@ -415,6 +420,53 @@ test("what the installer and the uninstaller stop is every program a Windows rel
   ]);
 });
 
+test("the Windows installer searches no modules for its cmdlets or for a program not on PATH", { skip: !powershell && "no PowerShell" }, async () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const load = script.match(/^'Microsoft\.PowerShell\.Management'.* \| ForEach-Object .*$/m)![0];
+  const find = script.match(/^function FindProgram\(.*$/m)![0];
+  // Loaded before the first cmdlet, and every program looked for by FindProgram.
+  assert.ok(script.indexOf(load) < script.indexOf("Remove-Item"));
+  assert.equal(script.match(/^(?!\s*#).*Get-Command/gm), null);
+  const dir = mkdtempSync(join(tmpdir(), "install-modules-"));
+  try {
+    // A module of the machine with a command of that name: found by who looks through the modules. And one that throws.
+    for (const [name, body] of [["Probe.Found", "function stillfail-probe { }"], ["Probe.Broken", "throw 'broken'"]]) {
+      mkdirSync(join(dir, name!));
+      writeFileSync(join(dir, name!, `${name}.psm1`), `${body}\n`);
+    }
+    // Programs on PATH, as npm's shims are.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "probe-cmd.cmd"), "@exit /b 0\r\n");
+    writeFileSync(join(bin, "probe-ps1.ps1"), "exit 0\n");
+    const file = join(dir, "run.ps1");
+    writeFileSync(file, "\ufeff" + [
+      "$ErrorActionPreference = 'Stop'",
+      // (no cmdlet before the load, nor between it and what it loaded: one would load its own module)
+      "$env:PATH = [IO.Path]::Combine($env:TEST_DIR, 'bin') + [IO.Path]::PathSeparator + $env:PATH",
+      "$env:PSModulePath = $env:TEST_DIR + [IO.Path]::PathSeparator + $env:PSModulePath",
+      load.replace("'Microsoft.PowerShell.Management'", "'Probe.NotThere', 'Probe.Broken', 'Microsoft.PowerShell.Management'"),
+      "'loaded ' + [bool](Get-Module Microsoft.PowerShell.Management) + ' ' + [bool](Get-Module Microsoft.PowerShell.Utility)",
+      find,
+      // (from here on the machine's modules are these two alone: Get-Command below takes no scan of the rest)
+      "$env:PSModulePath = $env:TEST_DIR",
+      "'cmd ' + (Split-Path -Leaf (FindProgram probe-cmd.cmd).Source)",
+      "'ps1 ' + (Split-Path -Leaf (FindProgram probe-ps1).Source)",
+      "Set-Alias probe-alias probe-ps1",
+      "'alias ' + (FindProgram probe-alias).Name",
+      "if ($IsWindows -ne $false) { 'bare ' + (Split-Path -Leaf (FindProgram probe-cmd).Source) }",
+      "'program ' + [bool](& { Set-StrictMode -Version Latest; FindProgram stillfail-probe })",
+      "'module ' + [bool](Get-Command stillfail-probe -ErrorAction SilentlyContinue)",
+    ].join("\n"));
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], { env: { ...process.env, TEST_DIR: dir } });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.equal(ran.stderr, "");
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["loaded True True", "cmd probe-cmd.cmd", "ps1 probe-ps1.ps1", "alias probe-alias", ...(process.platform === "win32" ? ["bare probe-cmd.cmd"] : []), "program False", "module True"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the Windows installer checks for Git Bash and warns before and after install when missing (FB-54, FB-143)", () => {
   for (const lang of ["zh", "en"] as const) {
     const script = windowsInstallScript("https://ember.test", "stable", lang);
@@ -422,7 +474,7 @@ test("the Windows installer checks for Git Bash and warns before and after insta
     assert.match(script, /CLAUDE_CODE_GIT_BASH_PATH/);
     assert.match(script, /Git\\bin\\sh\.exe/);
     assert.match(script, /git-scm\.com\/download\/win/);
-    assert.match(script, /Get-Command winget/);
+    assert.match(script, /FindProgram winget/);
     assert.match(script, /winget install --id Git\.Git -e --source winget/);
     // Pre-install reminder runs before download, skipped on handoff and silent self-updates (STILLFAIL_RELEASE_SHA256).
     const preIdx = script.indexOf("if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash))");
@@ -489,12 +541,174 @@ test("the monoid Windows installer goes on with the still.fail station already h
   }
 });
 
-test("the monoid Windows installer preserves still.fail task and command identity for ~/.stillfail", () => {
+test("the monoid Windows installer keeps still.fail's command for ~/.stillfail", () => {
   const script = windowsInstallScript("https://app.monoid.build", "beta", "zh");
   assert.match(script, /\$leafData -eq '\.stillfail'.*\$product = 'stillfail'; \$productName = 'still\.fail'/);
   assert.match(script, /\$leafData -eq '\.monoid'.*\$product = 'monoid'; \$productName = 'monoid'/);
   // Both pre-lock and in-lock task derivation use $productName after home-based ownership resolution.
-  assert.ok(script.indexOf("$leafData -eq '.stillfail'") < script.indexOf('else { $task = "$productName station" }'));
+  assert.ok(script.indexOf("$leafData -eq '.stillfail'") < script.indexOf("else { $task = DefaultTask }"));
+  // The tasks take the new name only once the station serves, and before rescue's is looked after by that name.
+  assert.equal(script.match(/^\s*CleanupOld\n\$task = RenameTasks\n\$rescueTask = "\$task rescue"\nEnsureRescue\nWriteServiceTemplateRev$/m)?.length, 1);
+  assert.equal(script.match(/\$task = RenameTasks\n/g)?.length, 2);
+});
+
+test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are, the old ones let go of last, or left as they were", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
+  const fn = (name: string) => script.match(new RegExp(`^function ${name}(?:\\(.*?)? \\{.*?^\\}$`, "ms"))![0];
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-rename-"));
+  try {
+    const xml = (name: string, more = "") => `<Task><RegistrationInfo><URI>\\${name}</URI></RegistrationInfo><RunLevel>HighestAvailable</RunLevel>${more}</Task>`;
+    type Case = { name: string; before?: string; after: Record<string, string>; task: string; left: boolean; json?: string | null };
+    const both = { "monoid station": xml("monoid station", "<Enabled>false</Enabled>"), "monoid station rescue": xml("monoid station rescue") };
+    const kept = { "still.fail station": xml("still.fail station", "<Enabled>false</Enabled>"), "still.fail station rescue": xml("still.fail station rescue") };
+    const cases: Case[] = [
+      { name: "renamed", after: both, task: "monoid station", left: false, json: "monoid station" },
+      { name: "no rescue", before: "$tasks.Remove('still.fail station rescue')", after: { "monoid station": both["monoid station"] }, task: "monoid station", left: false, json: "monoid station" },
+      { name: "its own cloud", before: "$cloudName = 'still.fail'", after: kept, task: "still.fail station", left: false },
+      { name: "a home of its own", before: "$product = 'monoid'", after: kept, task: "still.fail station", left: false },
+      { name: "named by a person", before: "$task = 'mine'", after: kept, task: "mine", left: false },
+      { name: "named by this run", before: "$env:STILLFAIL_TASK = 'still.fail station'", after: kept, task: "still.fail station", left: false },
+      { name: "another station's", before: "$tasks['still.fail station'].Arguments = 'run --data elsewhere'", after: kept, task: "still.fail station", left: false },
+      { name: "the name taken", before: "Put 'monoid station' 'theirs' ''", after: { ...kept, "monoid station": xml("monoid station") }, task: "still.fail station", left: false },
+      { name: "refused", before: "$refuse = 'register:monoid station'", after: kept, task: "still.fail station", left: false },
+      // (made as administrator, by an update without those rights: not two of each, nor every update after by this script)
+      { name: "the old an administrator's", before: "$refuse = 'register:still.fail station'", after: kept, task: "still.fail station", left: false },
+      { name: "rescue's old an administrator's", before: "$refuse = 'register:still.fail station rescue'", after: kept, task: "still.fail station", left: false },
+      { name: "rescue's refused", before: "$refuse = 'register:monoid station rescue'", after: kept, task: "still.fail station", left: false },
+      { name: "directories written another way", before: "$tasks['still.fail station'].Arguments = 'run --app a/b --data \"C:\\d\\\\\"'; $arguments = 'run --app a\\b --data \"C:/d\"'; $tasks['still.fail station rescue'].Arguments = 'run --data \"' + $data.Replace('/', '\\') + '\\\"'", after: both, task: "monoid station", left: false, json: "monoid station" },
+      { name: "another station's directory, a longer one", before: "$tasks['still.fail station'].Arguments = 'run --app a --data d-b'", after: kept, task: "still.fail station", left: false },
+      { name: "elevation under way", before: `Put 'still.fail station elevation' 'x' ''`, after: { ...kept, "still.fail station elevation": xml("still.fail station elevation") }, task: "still.fail station", left: true },
+      { name: "elevation asked", before: `Set-Content (Join-Path $run 'elevation.json') '{"step":"asking"}'`, after: kept, task: "still.fail station", left: true },
+      { name: "elevation done", before: `Set-Content (Join-Path $run 'elevation.json') '{"step":""}'`, after: both, task: "monoid station", left: false, json: "monoid station" },
+      { name: "the old not let go", before: "$refuse = 'unregister:still.fail station'", after: { ...both, "still.fail station": kept["still.fail station"] }, task: "monoid station", left: true, json: "monoid station" },
+      // (cut off after windows.json said the name: the next update lets go of what is left, and of nothing else)
+      { name: "gone on with", before: "$task = 'monoid station'; Put 'monoid station' $launch $arguments", after: { ...both, "monoid station": xml("monoid station") }, task: "monoid station", left: false },
+      // (cut off before it said it)
+      { name: "gone on with, not said", before: "Put 'monoid station' $launch $arguments", after: { ...both, "monoid station": xml("monoid station") }, task: "monoid station", left: false, json: "monoid station" },
+    ];
+    const file = join(dir, "rename.ps1");
+    writeFileSync(
+      file,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          "function Put([string]$name, [string]$execute, [string]$with, [string]$more = '') { $tasks[$name] = @{ Execute = $execute; Arguments = $with; Xml = '<Task><RegistrationInfo><URI>\\' + $name + '</URI></RegistrationInfo><RunLevel>HighestAvailable</RunLevel>' + $more + '</Task>' } }",
+          "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { return [pscustomobject]@{ TaskName = $TaskName; Actions = @([pscustomobject]$tasks[$TaskName]) } }; if ($ErrorAction -eq 'Stop') { throw 'no such task' } }",
+          "function Export-ScheduledTask { param($TaskName, $ErrorAction) return $tasks[$TaskName].Xml }",
+          // (what it runs is the XML's, which here says none: that of the task it was exported from)
+          "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if ($refuse -eq ('register:' + $TaskName)) { throw 'Access is denied.' }; $from = $TaskName.Replace('monoid', 'still.fail'); $tasks[$TaskName] = @{ Execute = $tasks[$from].Execute; Arguments = $tasks[$from].Arguments; Xml = $Xml }; [void]$log.Add('+' + $TaskName); return 'registered' }",
+          "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) if ($refuse -eq ('unregister:' + $TaskName)) { return }; $tasks.Remove($TaskName); [void]$log.Add('-' + $TaskName) }",
+          fn("KeepApart"), fn("TaskRuns"), fn("RenameTasks"), fn("WriteServiceTemplateRev"),
+          ...cases.flatMap(({ before }, i) => [
+            "& {",
+            `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null`,
+            "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $task = 'still.fail station'; $env:STILLFAIL_TASK = $null; $binApart = 'C:\\its bin'; $adminRun = $true; $refuse = ''",
+            "$launch = 'station-w.exe'; $arguments = 'run --app a --data d'; $rescueBin = 'rescue.exe'; $rename = @{ left = $false }; $tasks = @{}; $log = New-Object Collections.ArrayList",
+            "Put 'still.fail station' $launch $arguments '<Enabled>false</Enabled>'; Put 'still.fail station rescue' $rescueBin ('run --data \"' + $data + '\"')",
+            before ?? "",
+            "$task = RenameTasks",
+            "WriteServiceTemplateRev",
+            "$after = @{}; foreach ($n in $tasks.Keys) { $after[$n] = $tasks[$n].Xml }",
+            "@{ task = $task; left = $rename.left; after = $after; log = @($log) } | ConvertTo-Json -Compress -Depth 4",
+            "}",
+          ]),
+        ].join("\n"),
+    );
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const said = ran.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line) as { task: string; left: boolean; after: Record<string, string>; log: string[] });
+    assert.equal(said.length, cases.length);
+    for (const [i, { name, after, task, left, json }] of cases.entries()) {
+      assert.deepEqual(said[i]!.after, after, name);
+      assert.equal(said[i]!.task, task, name);
+      assert.equal(said[i]!.left, left, name);
+      const windows = join(dir, String(i), "windows.json");
+      assert.deepEqual(existsSync(windows) ? JSON.parse(readFileSync(windows, "utf8")) : null, json ? { task: json, bin: "C:\\its bin", admin: true } : null, name);
+      // What is left to do is what makes a station's own update run this script again.
+      assert.equal(existsSync(join(dir, String(i), "run", "service-template-rev")), !left, name);
+    }
+    assert.deepEqual(said[0]!.log, ["+still.fail station", "+monoid station", "+still.fail station rescue", "+monoid station rescue", "-still.fail station", "-still.fail station rescue"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("what an update keeps in windows.json is ASCII with no byte order mark: the station reads nothing past one, Windows PowerShell no other letters without one", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const keep = windowsInstallScript("https://app.monoid.build").match(/^function KeepApart.*?^\}$/ms)![0];
+  // (Windows PowerShell's Set-Content and Out-File write a mark with -Encoding UTF8, the PowerShell of other systems none)
+  assert.doesNotMatch(keep, /Set-Content|Out-File/);
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-keep-"));
+  try {
+    const file = join(dir, "keep.ps1");
+    writeFileSync(file, "\ufeff" + ["$ErrorActionPreference = 'Stop'", keep, `$data = '${q(dir)}'; $productName = 'still.fail'; $binApart = 'D:\\数据 é\\😀'; $adminRun = $true`, "KeepApart 'monoid station'"].join("\n"));
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const kept = readFileSync(join(dir, "windows.json"));
+    assert.ok(kept.every((byte) => byte < 0x80), kept.toString());
+    assert.deepEqual(JSON.parse(kept.toString()), { task: "monoid station", bin: "D:\\数据 é\\😀", admin: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("uninstall takes away the tasks a rename cut off left by the old name, none of another station", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const own = readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8").match(/^ {2}\$product = 'stillfail'.*?^ {2}foreach \(\$name in .*?^ {2}\}/ms)?.[0];
+  assert.ok(own);
+  const home = mkdtempSync(join(tmpdir(), "install-ps-olds-"));
+  try {
+    const all = ["still.fail station", "still.fail station rescue", "monoid station", "monoid station rescue", "monoid station update", "monoid station 2"];
+    // (what is left, by: the home, the task windows.json names, whose the still.fail ones are)
+    const cases: [string, string | null, string, string[]][] = [
+      [".stillfail", "monoid station", ".stillfail", ["monoid station 2"]],
+      [".stillfail", "monoid station", ".elsewhere", ["monoid station 2", "still.fail station", "still.fail station rescue"]],
+      [".stillfail", null, ".stillfail", ["monoid station", "monoid station 2", "monoid station rescue", "monoid station update"]],
+    ];
+    const file = join(home, "olds.ps1");
+    writeFileSync(
+      file,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { [pscustomobject]@{ Actions = @([pscustomobject]@{ Execute = 'w.exe'; Arguments = 'run --data \"' + $tasks[$TaskName] + '\"' }) } } }",
+          "function Stop-ScheduledTask { param($TaskName, $ErrorAction) }",
+          "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) $tasks.Remove($TaskName) }",
+          ...cases.flatMap(([leaf, task, whose], i) => {
+            mkdirSync(join(home, String(i), leaf), { recursive: true });
+            if (task) writeFileSync(join(home, String(i), leaf, "windows.json"), JSON.stringify({ task }));
+            return [
+              "& {",
+              `$env:USERPROFILE = '${q(join(home, String(i)))}'; $full = Join-Path $env:USERPROFILE '${leaf}'; $tasks = @{}`,
+              ...all.map((name) => `$tasks['${name}'] = ${name.startsWith("still") ? `Join-Path $env:USERPROFILE '${whose}'` : name.endsWith("2") ? "'elsewhere'" : "$full"}`),
+              own,
+              "ConvertTo-Json -Compress @($tasks.Keys | Sort-Object)",
+              "}",
+            ];
+          }),
+        ].join("\n"),
+    );
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/).map((line) => (JSON.parse(line) as string[]).sort()), cases.map(([, , , left]) => left));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a station of ~/.monoid does not take the task the one of ~/.stillfail took its product's name for", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const fn = windowsInstallScript("https://app.monoid.build").match(/^function DefaultTask \{.*?^\}$/ms)![0];
+  const home = mkdtempSync(join(tmpdir(), "install-ps-default-"));
+  try {
+    mkdirSync(join(home, ".stillfail"));
+    const file = join(home, "default.ps1");
+    const ask = (product: string, name: string) => `$product = '${product}'; $productName = '${name}'; DefaultTask`;
+    const json = q(join(home, ".stillfail", "windows.json"));
+    writeFileSync(file, "\ufeff" + [`$env:USERPROFILE = '${q(home)}'`, fn, ask("monoid", "monoid"), `Set-Content '${json}' '{"task":"mine"}'`, ask("monoid", "monoid"), `Set-Content '${json}' '{"task":"monoid station"}'`, ask("monoid", "monoid"), ask("stillfail", "still.fail")].join("\n"));
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["monoid station", "monoid station", "monoid station 2", "still.fail station"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("the stillfail command the installer writes runs the release under a home with other than ASCII in its path", { skip: (!hasWinPowershell || !hasCmd) && "no PowerShell and cmd" }, async () => {
@@ -508,7 +722,7 @@ test("the stillfail command the installer writes runs the release under a home w
     const script = windowsInstallScript("https://ember.test");
     const fn = (name: string) => script.match(new RegExp(`^function ${name}\\(.*?^}$`, "ms"))![0];
     const file = join(dir, "write.ps1");
-    writeFileSync(file, "﻿" + ["function Fail([string]$t) { throw $t }", fn("CmdPath"), fn("WriteCmd"),
+    writeFileSync(file, "﻿" + [loadCmdlets, "function Fail([string]$t) { throw $t }", "$product = 'stillfail'", fn("CmdPath"), fn("WriteCmd"),
       `WriteCmd (Join-Path $env:TEST_DIR 'stillfail.cmd') (Join-Path $env:USERPROFILE '.stillfail\\app\\bin\\stillfail.cmd')`].join("\n"));
     const env = { ...process.env, USERPROFILE: home, TEST_DIR: dir };
     const wrote = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env });
@@ -673,6 +887,164 @@ test("the Windows installer reports the new process's handover reason, falling b
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("uninstall finds this station's runners by the directory they were given, however it is written, and an agent its runner left by who started it and when", { skip: !powershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runners-gone-"));
+  try {
+    const own = readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8").match(/^ {2}\$runDir = .*?^ {2}\$runners = .*?^ {2}\}/ms)?.[0];
+    assert.ok(own);
+    const full = join(dir, ".monoid");
+    mkdirSync(join(full, "run", "runners"), { recursive: true });
+    const at = Date.UTC(2026, 0, 1);
+    for (const [id, runner, pid] of [["left", 90, 40], ["other-parent", 91, 41], ["later", 92, 42], ["pid-taken", 93, 43], ["runner-pid-taken", 94, 44], ["undated", 95, 45], ["runner-pid-undated", 96, 46]] as const)
+      writeFileSync(join(full, "run", "runners", `${id}.json`), JSON.stringify({ id, runner, pid, pgid: pid, startedAt: at }));
+    writeFileSync(join(full, "run", "runners", "cut-short.json"), '{"id":"x","runner":9');
+    const file = join(dir, "gone.ps1");
+    writeFileSync(file, `\ufeff
+$ErrorActionPreference = 'Stop'
+$full = '${full}'; $app = Join-Path $full 'app'
+function P($id, $parent, $after, $name, $exe, $line) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; CreationDate = $(if ($null -ne $after) { [DateTimeOffset]::FromUnixTimeMilliseconds(${at} + 1000 * $after).LocalDateTime }); Name = $name; ExecutablePath = $exe; CommandLine = $line } }
+function Runner($id, $dir) { P $id 1 0 'stillfail-runner-1a.exe' "$full-copies/r.exe" "r.exe --dir $dir --id x -- claude --dir $full/run/runners" }
+function Agent($id, $parent, $after) { P $id $parent $after 'claude.exe' 'claude.exe' 'claude' }
+function Get-CimInstance {
+  (Runner 1 ('"' + $full + '/run/runners"')), (Runner 2 "$full//run/x/../terminals/"), (Runner 3 "$full/run/jobs"), (Runner 4 "$full-b/run/runners"), (Runner 5 "$full/run-old/runners"),
+  (P 6 1 0 'stillfail-runner-1a.exe' (Join-Path "$app.old-1" 'r.exe') 'r.exe'), (P 7 1 0 'stillfail-runner-1a.exe' (Join-Path "$full-b" 'r.exe') 'r.exe'),
+  (P 8 1 0 'stillfail-runner-1a.exe' "$full-copies/r.exe" ('"C:/a -- b/r.exe" --id x -- claude --dir ' + $full + '/run/runners')),
+  (P 9 1 0 'stillfail-runner-1a.exe' "$full-copies/r.exe" ('"C:/a -- b/r.exe" --id x --dir "' + $full + '/run/a -- b" -- claude --dir C:/other')),
+  (P 45 95 $null 'claude.exe' 'claude.exe' 'claude'), (P 46 96 1 'claude.exe' 'claude.exe' 'claude'), (P 96 1 $null 'svchost.exe' $null $null),
+  (Agent 40 90 1), (Agent 41 5 1), (Agent 42 92 3600), (Agent 43 93 -3600), (Agent 44 94 5), (P 94 1 2 'svchost.exe' $null $null)
+}
+${own}
+(& $runners | ForEach-Object { $_.ProcessId }) -join ' '
+`);
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(ran.stdout.trim(), "1 2 3 6 9 40");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an update waits for turns only on runners that end with their station, ten minutes at most, and says agents went on only when they did", { skip: !powershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runners-kept-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const fn = script.match(/^function OneWay\(.*?^function AgentRunners \{.*?^\}/ms)?.[0];
+    const held = script.match(/^function TurnsHeld \{.*$/m)?.[0];
+    const wait = script.match(/^if \(\$station -and -not \$joining[^\n]*\(TurnsHeld\)\) \{.*?^\}\n.*?^\$runnersBefore = [^\n]*\n[^\n]*/ms)?.[0];
+    const said = script.match(/^\$runnersNow = .*?^if \(\$handed -eq 'yes'\)[^\n]*/ms)?.[0];
+    assert.ok(fn && held && wait && said);
+    const file = join(dir, "kept.ps1");
+    writeFileSync(file, `\ufeff
+$cloudName = 'monoid'; $run = '/home/lin/.monoid/run'; $station = [pscustomobject]@{ ProcessId = 7 }; $joining = $false
+function P($id, $parent, $at, $name, $line) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; CreationDate = [datetime]"2026-01-01" + [timespan]::FromSeconds($at); Name = $name; CommandLine = $line } }
+function Runner($id, $parent, $at, $dir = "$run/runners") { P $id $parent $at 'stillfail-runner-1a.exe' "runner.exe --dir $($dir.Replace('/home', '\\home')) --id claude-$id -- claude --dir $run/runners" }
+function Agent($id, $parent, $at) { P $id $parent $at 'claude.exe' 'claude' }
+$script:all = @()
+function Get-CimInstance { $script:all }
+function Get-Process { 1 }
+function Say($s) { "say $s" }
+function Step($s) { "step $s" }
+function StandDown { if ($script:now -ge $script:newer) { throw 'stood down' } }
+# (the clock goes on by each sleep alone)
+$script:now = [datetime]"2026-01-01"; $script:newer = [datetime]::MaxValue
+function Get-Date { $script:now }
+function Start-Sleep($s) { $script:now = $script:now.AddSeconds($s); if ($script:then) { $script:all = $script:then } }
+# (each answer its own; the last one again)
+function TurnsRun { $n = $script:turns[0]; if ($script:turns.Count -gt 1) { $script:turns = @($script:turns[1..($script:turns.Count - 1)]) }; $n }
+${fn}
+${held}
+function Update($turns, $before, $after = $before, $handed = 'yes', $then = $null) {
+  $script:turns = @($turns); $script:all = $before; $script:then = $then; $from = $script:now
+  ${wait}
+  "waited $((($script:now) - $from).TotalSeconds)"
+  $script:all = $after
+  ${said}
+}
+$pion = P 20 7 5 'stillfail-station-pion.exe' 'station'
+$old = @($pion, (Runner 30 20 9), (Agent 40 30 9))
+$new = @($pion, (Runner 30 99 9), (Agent 40 30 9), (P 41 30 9 'conhost.exe' 'conhost'))
+'- old, busy'; Update 1, 2, 1, 0 $old
+'- old, never idle'; Update 1 $old @($pion)
+'- old, cannot be told'; Update -1 $old @($pion)
+'- old, idle'; Update 0 $old
+'- old, its runner over as it waits'; Update 1 $old @($pion) 'yes' @($pion)
+'- old, a model server s'; Update 1, 0 @($pion, (Runner 30 20 9 "$run/x/../model-runners/"))
+'- another station s'; Update 1 @($pion, (Runner 30 20 9 '/other/run/runners'), (Runner 31 20 9 "$run/runners-extra"), (Runner 32 20 9 "$run-b/runners"))
+'- new, a turn runs'; Update 1 $new
+'- new, idle'; Update 0 $new
+'- new, cannot be told'; Update -1 $new
+'- new, nothing on its runner'; Update 1 @($pion, (Runner 30 99 9), (P 41 30 9 'conhost.exe' 'conhost'))
+'- new, started again'; Update 1 $new $new 'no'
+'- its parent gone, its pid taken since'; Update 1 @($pion, (Runner 31 20 2), (Agent 41 31 2))
+'- one lost'; Update 1 @($new + (Runner 31 99 9) + (Agent 42 31 9)) $new
+'- its agent lost'; Update 1 $new @($pion, (Runner 30 99 9))
+'- its agent another'; Update 1 $new @($pion, (Runner 30 99 9), (Agent 40 30 12))
+'- its pid another s'; Update 1 $new @($pion, (Runner 30 99 12), (Agent 40 30 12))
+'- old, a newer update comes'; $script:newer = $script:now.AddSeconds(6)
+try { Update 1 $old } catch { "$_" }
+`);
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stderr);
+    const kept = "say monoid station updated; running agents weren't interrupted";
+    const only = "say monoid station updated";
+    const busy = "say Agents are working; updating once they finish (10 min at most)…";
+    const drain = (n: number): string[] => [busy, ...Array<string>(n).fill("step drain")];
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+      "- old, busy", ...drain(3), "waited 9", only,
+      "- old, never idle", ...drain(200), "waited 600", only,
+      "- old, cannot be told", ...drain(200), "waited 600", only,
+      "- old, idle", "waited 0", only,
+      "- old, its runner over as it waits", ...drain(1), "waited 3", only,
+      "- old, a model server s", ...drain(1), "waited 3", only,
+      "- another station s", "waited 0", only,
+      "- new, a turn runs", "waited 0", kept,
+      "- new, idle", "waited 0", only,
+      "- new, cannot be told", "waited 0", only,
+      "- new, nothing on its runner", "waited 0", only,
+      "- new, started again", "waited 0", "say monoid station is installed and running in the background; it'll appear in the workspace in a few seconds",
+      "- its parent gone, its pid taken since", "waited 0", kept,
+      "- one lost", "waited 0", only,
+      "- its agent lost", "waited 0", only,
+      "- its agent another", "waited 0", only,
+      "- its pid another s", "waited 0", only,
+      "- old, a newer update comes", busy, "step drain", "step drain", "stood down",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("how many turns run is read of the station's store: none archived, and one that cannot be read is told so", { skip: !powershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "turns-run-"));
+  try {
+    const fn = windowsInstallScript("https://ember.test", "stable", "en").match(/^function TurnsRun \{.*?^\}/ms)?.[0];
+    assert.ok(fn);
+    // (this test's own Node, by the name a release has it)
+    mkdirSync(join(dir, "app", "node"), { recursive: true });
+    if (process.platform === "win32") cpSync(process.execPath, join(dir, "app", "node", "node.exe"));
+    else symlinkSync(process.execPath, join(dir, "app", "node", "node.exe"));
+    const store = (name: string, rows: [running: number, archived: number | null][]): void => {
+      mkdirSync(join(dir, name));
+      const db = new DatabaseSync(join(dir, name, "stillfail.db"));
+      db.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER)");
+      for (const r of rows) db.prepare("INSERT INTO sessions VALUES (?, ?)").run(...r);
+      db.close();
+    };
+    store("busy", [[1, null], [1, null], [0, null], [1, 5]]);
+    store("archived", [[1, 5], [0, null]]);
+    mkdirSync(join(dir, "broken"));
+    writeFileSync(join(dir, "broken", "stillfail.db"), "no store".repeat(1000));
+    const file = join(dir, "turns.ps1");
+    writeFileSync(file, `\ufeff$ErrorActionPreference = 'Stop'
+$new = '${join(dir, "none")}'; $app = '${join(dir, "app")}'
+${fn}
+foreach ($name in 'busy', 'archived', 'broken', 'none') { $data = Join-Path '${dir}' $name; TurnsRun }
+$app = $new; $data = Join-Path '${dir}' 'busy'; TurnsRun
+`);
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["2", "0", "-1", "0", "-1"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a Windows station updating itself installs only the release its signed words name, by that release's own installer", { skip: !powershell && "no PowerShell" }, async () => {
@@ -961,6 +1333,27 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
   assert.ok(reqs <= 6, `expected bounded attempts, got ${reqs}`);
 });
 
+test("the Windows installer renames what it just filled again when a program there is still open", { skip: !powershell && "no PowerShell" }, async () => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const fn = /^function MoveNew[\s\S]*?^\}$/m.exec(script)![0];
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+${fn}
+$script:now = [DateTime]'2026-01-01'; $script:tries = 0; $script:open = 3; $script:there = @('a.part')
+function Get-Date { $script:now }
+function Start-Sleep { param([int]$Milliseconds) $script:now = $script:now.AddMilliseconds($Milliseconds) }
+function Test-Path { param($LiteralPath) $LiteralPath -in $script:there }
+function Move-Item { [CmdletBinding()] param($LiteralPath, $Destination) $script:tries++; if ($script:tries -le $script:open) { throw (New-Object IO.IOException 'in use') } }
+MoveNew 'a.part' 'a'
+"moved at $($script:tries)"
+$script:tries = 0; $script:open = 1000000
+try { MoveNew 'a.part' 'a'; 'moved' } catch { "refused: $($_.Exception.Message), $($script:tries -gt 10), $(($script:now - [DateTime]'2026-01-01').TotalSeconds -lt 20)" }
+foreach ($there in @(), @('a.part', 'a')) { $script:tries = 0; $script:there = $there; try { MoveNew 'a.part' 'a'; 'moved' } catch { "left at $($script:tries)" } }
+` });
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), ["moved at 4", "refused: in use, True, True", "left at 1", "left at 1"], result.stderr);
+  }
+});
+
 test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node: no download, no node.exe, the old ones' cache taken away", () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const from = script.indexOf("$nodeDir = $null\nif (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {\n");
@@ -968,7 +1361,7 @@ test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node:
   const to = script.indexOf("\n}\n", from);
   const block = script.slice(from, to + 3);
   // Every Node the installer asks for, and every node.exe it puts in the release, only inside that block.
-  for (const what of ["releases/node/", "node\\node.exe", "Get-Command node.exe"]) {
+  for (const what of ["releases/node/", "node\\node.exe", "FindProgram node.exe"]) {
     const outside = script.replace(block, "");
     assert.ok(block.includes(what), what);
     assert.ok(!outside.includes(what), `${what} outside the block for a release that names its Node`);
@@ -1118,7 +1511,7 @@ test("the Windows installer keeps no program of the other machine: Node, the up-
   assert.match(script, /\$wantMachine = if \(\$arch -eq 'ARM64'\) \{ 0xAA64 \} else \{ 0x8664 \}/);
   // A kept node.exe of the other machine (an x64 station's on ARM64, same version) is fetched again, not copied beside ARM64's mesh.node
   assert.match(script, /if \(-not \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -or \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -ne \$wantMachine\) \{/);
-  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*Move-Item \$part \$nodeDir/);
+  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*MoveNew \$part \$nodeDir/);
   // The machine's own node.exe on PATH only when it is this machine's build
   assert.match(script, /process\.arch === '\$nodeArch'/);
   assert.match(script, /if \(\$ownExe -and \(Test-Path -LiteralPath \$ownExe\) -and \(PeMachine \$ownExe\) -eq \$wantMachine -and/);
@@ -1469,7 +1862,7 @@ test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves n
         return `& {\n$data = '${q(data)}'\n$nodeDir = ${nodeDirExpr}\n$old = {}\n${fn}\nCleanupOld\n}`;
       });
       const psFile = join(root, "cleanup.ps1");
-      writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + each.join("\n") + "\n");
+      writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + loadCmdlets + "\n" + each.join("\n") + "\n");
       const env: Record<string, string> = { STILLFAIL_DATA: decoy };
       for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
         if (process.env[k]) env[k] = process.env[k]!;
@@ -1540,6 +1933,7 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
       "\ufeff" +
         [
           "$ErrorActionPreference = 'Stop'",
+          loadCmdlets,
           extractFn,
           expandFn,
           `if (-not (Extract-ZipMember '${q(goodZip)}' 'stillfail/bin/install.en.ps1' '${q(single)}')) { throw 'missing member' }`,

@@ -590,6 +590,8 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
     Ok(d) => d
     Err(e) => panic("attach drifted db: " + e.message)
   }
+  debug_assert(drifted_db.has_schema("table", "rig_adds") is Ok(true), "reconcile_core_schema restored dropped core table rig_adds")
+  debug_assert(drifted_db.exec("DROP TABLE rig_adds").is_ok(), "drop rig_adds after open to test missing-table drift detector")
   let neg_drift = v13_find_schema_drift(drifted_db, fresh_db, tables)
   let neg_joined = neg_drift.join("; ")
   debug_assert(
@@ -668,7 +670,7 @@ test "v13 reopen repairs each missing index even when its table exists" (w : Wor
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-v13-reopen-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".sqlite"
   debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create store")
-  let tables = ["thread_mentions", "session_compactions", "signin_asks", "moved_in_sessions", "cut_off_let_be", "cap_admitted", "profile_spent", "inbox_state", "account_emails", "sidebar_orders", "kept_sends", "kept_writes", "session_read_back", "session_stations", "station_home_ws", "turn_sync_seq", "turn_sync_seq_meta"]
+  let tables = ["thread_mentions", "session_compactions", "signin_asks", "moved_in_sessions", "cut_off_let_be", "cap_admitted", "profile_spent", "inbox_state", "account_emails", "sidebar_orders", "kept_sends", "kept_writes", "session_read_back", "session_stations", "station_home_ws", "copy_deletions", "turn_sync_seq", "turn_sync_seq_meta"]
   let indexes = ["kept_sends_at", "kept_sends_thread", "kept_writes_at", "profile_spent_until", "signin_asks_by_session", "turn_sync_seq_thread", "turn_sync_seq_session", "turn_sync_seq_hist"]
   for missing in ["kept_sends_at", "kept_sends_thread", "kept_writes_at", "profile_spent_until", "signin_asks_by_session", ""] {
     if missing != "" {
@@ -836,4 +838,108 @@ test "immediate schema busy leaves time for a seventh attempt and stops at the d
   debug_assert(schema_busy_delay(1, 5000, 2500000L, 100000L) == Some(0L), "no second wait")
   debug_assert(schema_busy_delay(4, 10, 0L, 90000L) == Some(10L), "small slice caps backoff")
   debug_assert(schema_busy_delay(512, 5000, 0L, 30000000L).is_none(), "stalled clock")
+}
+
+fn v13_data_version(db : sql_db::Db) -> Int64 {
+  match db.first("PRAGMA data_version", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "data_version")).unwrap_or(-1L)
+    _ => -1L
+  }
+}
+
+test "open_schema_db installs missing sessions_live_workspace on v13 store and skips writes once present" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-live-ws-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13_cleanup_db(path)
+
+  // Fresh schema creates user_version = 13 including sessions_live_workspace.
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(seed.has_schema("index", "sessions_live_workspace") is Ok(true), "fresh v13 has sessions_live_workspace")
+  debug_assert(seed.exec("DROP INDEX sessions_live_workspace").is_ok(), "drop sessions_live_workspace to simulate legacy v13")
+  debug_assert(seed.has_schema("index", "sessions_live_workspace") is Ok(false), "index dropped")
+  debug_assert(
+    seed.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<34 {
+        let key = "s-" + i.to_string()
+        let ws = "/work/ws-" + i.to_string()
+        let tok = "tok-" + i.to_string()
+        let _ = t.run(
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'c','thread','claude','cc',?2,?3,100,?4)",
+          [
+            base_codec::json_str(key),
+            base_codec::json_str(ws),
+            base_codec::json_str(tok),
+            base_codec::json_int(200 + i),
+          ],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed > 32 live sessions",
+  )
+  seed.close()
+
+  // Reopen existing v13 store (!fresh_schema path): must restore sessions_live_workspace.
+  match open_schema_db_detail(path, 2000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) => panic("unexpected reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("reopen failed: " + e)
+  }
+
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  debug_assert(check.has_schema("index", "sessions_live_workspace") is Ok(true), "legacy v13 reopen restored sessions_live_workspace")
+
+  let plan = match check.all(
+    "EXPLAIN QUERY PLAN " + station_store::SESSION_DIR_LIVE_ARGUMENTS_SQL,
+    [base_codec::json_str("[\"/work/ws-1\"]"), base_codec::json_str("/home/user")],
+  ) {
+    Ok(rows) => rows
+    Err(e) => panic("explain query plan: " + e.message)
+  }
+  let mut uses_idx = false
+  let mut bad_scan = false
+  for i in 0..<plan.length() {
+    let d = match sql_db::row_val(plan[i], "detail") { Str(s) => s; _ => "" }
+    if d.contains("SEARCH s USING INDEX sessions_live_workspace (workspace=?)") { uses_idx = true }
+    if d.contains("SCAN s") || d.contains("session_dir_rows") { bad_scan = true }
+  }
+  debug_assert(uses_idx && !bad_scan, "live arguments query must seek sessions_live_workspace without SCAN s or session_dir_rows")
+
+  match station_store::session_directory_arguments_with_need(check, ["/work/ws-1/file"], "/home/user") {
+    Ok((Some(found), need_rebuild)) => {
+      debug_assert(!need_rebuild, "must not request session_dir_rows rebuild")
+      debug_assert(found.get("/work/ws-1/file") == Some("s-1"), "resolved live workspace argument")
+    }
+    Ok((None, need_rebuild)) => panic("expected live argument hit, got None need_rebuild=" + need_rebuild.to_string())
+    Err(e) => panic("session_directory_arguments_with_need: " + e.message)
+  }
+
+  // Subsequent open with index already present must skip sessions_live_workspace DDL and keep data_version unchanged.
+  let dv_before = v13_data_version(check)
+  debug_assert(dv_before >= 0L, "read data_version before")
+  let _ = sql_db::take_meter_top(most=128)
+  match open_schema_db_detail(path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) => panic("unexpected idempotent reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("idempotent reopen failed: " + e)
+  }
+  let ran_sql = sql_db::take_meter_top(most=128)
+  let dv_after = v13_data_version(check)
+  check.close()
+  v13_cleanup_db(path)
+  let mut ran_live_ws_ddl = false
+  for line in ran_sql {
+    if line.contains("sessions_live_workspace") {
+      ran_live_ws_ddl = true
+    }
+  }
+  debug_assert(!ran_live_ws_ddl, "idempotent reopen re-ran sessions_live_workspace DDL")
+  debug_assert(dv_after == dv_before, "idempotent reopen changed data_version: " + dv_before.to_string() + " -> " + dv_after.to_string())
 }

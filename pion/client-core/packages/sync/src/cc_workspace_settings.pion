@@ -62,19 +62,6 @@ pub fn ClientCore::workspace_feature(self : ClientCore, ws : String, id : String
   }
 }
 
-/// Whether the managers of any workspace of the account said `id` off for everyone in it.
-pub fn ClientCore::workspaces_say_off(self : ClientCore, id : String) -> Bool {
-  for ws in self.membership.known_workspaces() {
-    if self.workspace_feature(ws, id) == Some(false) { return true }
-  }
-  false
-}
-
-/// Told as what a workspace's managers say for everyone in it moved here.
-pub fn ClientCore::set_on_workspace_features(self : ClientCore, cb : () -> Unit) -> Unit {
-  self.on_workspace_features = Some(cb)
-}
-
 /// The `workspaces` topic's value with what each workspace's managers turned on or off for everyone in it (`features`,
 /// `{id: on}`, only where they said any).
 fn ClientCore::ws_features_list(self : ClientCore, value : base_codec::Json) -> base_codec::Json {
@@ -164,7 +151,6 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
   // (what is on for everyone is said on the workspace's own row, which every window reads)
   if features_moved { self.refresh_topic_out("workspaces") }
   for address in reached { self.carry_workspace_settings(address) }
-  if features_moved && self.on_workspace_features is Some(told) { told() }
 }
 
 /// `owedTo`: whether station `address` is owed a carry, or was never read here.
@@ -281,7 +267,7 @@ fn ClientCore::call_workspace_settings_set(self : ClientCore, id : Int64, params
 /// `set`: the account must hold `ws` (`signedOut`), its permissions confirmed (not while they are confirmed again),
 /// and be one of its managers (403); the record checked as any other (`params.invalid`), and taken only where it
 /// changes something: the switch (`agyFileInput`), or what is on for everyone (`features: {id: on}`, each a feature its
-/// workspace decides, or its members' DHT).
+/// workspace decides).
 fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_codec::Json) -> Result[Int, protocol::CoreError] {
   let held = match self.ws_settings_held(ws) {
     Some(h) => h
@@ -315,7 +301,7 @@ fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_cod
     Some(base_codec::Json::Obj(fs)) => {
       for f in fs {
         match f.1 {
-          base_codec::Json::Bool(on) if store::is_workspace_switch(f.0) => {
+          base_codec::Json::Bool(on) if store::is_workspace_feature(f.0) => {
             if views::workspace_feature_said(next, f.0) != Some(on) { next = Some(views::workspace_feature_set(next, f.0, on, at)) }
           }
           _ => return Err(wrong("workspaceSettings: features"))

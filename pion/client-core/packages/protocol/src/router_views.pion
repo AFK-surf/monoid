@@ -33,7 +33,10 @@ fn Slice1Router::first_view(self : Slice1Router, sub : ActiveSub, now : core_bus
 /// What `sub`, let go of, was told last, kept to be asked with again: its token, none where it was told nothing.
 fn Slice1Router::keep_sent(self : Slice1Router, sub : ActiveSub, ag : Int64, vg : Int64) -> Option[String] {
   match (sub.last_view, sub.last_value) {
-    (Some(v), _) => Some(self.kept.remember_view(sub.topic, v, ag, vg))
+    (Some(v), _) => {
+      let tok = self.kept.remember_view(sub.topic, v, ag, vg)
+      if tok == "" { None } else { Some(tok) }
+    }
     (None, Some(v)) => Some(self.kept.remember(sub.topic, v, ag, vg, sub.kept_token))
     (None, None) => None
   }
@@ -42,6 +45,143 @@ fn Slice1Router::keep_sent(self : Slice1Router, sub : ActiveSub, ag : Int64, vg 
 /// Whether `sub` was told a value it holds still.
 fn ActiveSub::holds(self : ActiveSub) -> Bool {
   self.last_value.is_some() || self.last_view.is_some()
+}
+
+/// A typed view rendered as JSON tree for wire clients reusing `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
+pub fn view_as_json(view : core_bus::TypedView) -> base_codec::Json {
+  parse_json_or_str(core_bus::view_text(view).1)
+}
+
+fn rv_share_items(
+  old_items : core_bus::Rows[core_bus::TypedChatItem],
+  pj_items : Array[base_codec::Json],
+  new_items : core_bus::Rows[core_bus::TypedChatItem],
+) -> base_codec::Json {
+  if physical_equal(old_items.items, new_items.items) { return base_codec::Json::Arr(pj_items) }
+  let out : Array[base_codec::Json] = []
+  let mut by_id : Option[Map[String, (core_bus::TypedChatItem, base_codec::Json)]] = None
+  for j in 0..<new_items.length() {
+    let ni = new_items.items[j]
+    if j < old_items.length() && physical_equal(old_items.items[j], ni) {
+      out.push(pj_items[j])
+      continue
+    }
+    let m = match by_id {
+      Some(have) => have
+      None => {
+        let built : Map[String, (core_bus::TypedChatItem, base_codec::Json)] = Map::new()
+        for k in 0..<old_items.length() {
+          let oi = old_items.items[k]
+          built.set(oi.station + "\u{0}" + oi.id, (oi, pj_items[k]))
+        }
+        by_id = Some(built)
+        built
+      }
+    }
+    match m.get(ni.station + "\u{0}" + ni.id) {
+      Some((oi, oj)) if physical_equal(oi, ni) => out.push(oj)
+      _ => out.push(parse_json_or_str(core_bus::chat_item_to_json(ni)))
+    }
+  }
+  base_codec::Json::Arr(out)
+}
+
+fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, nv : core_bus::TypedChatsView) -> base_codec::Json {
+  if physical_equal(pv, nv) { return pj }
+  guard pj is base_codec::Json::Obj(pfields) else { return view_as_json(core_bus::TypedView::Chats(nv)) }
+  let meta_same = (physical_equal(pv.stations, nv.stations) || pv.stations == nv.stations) &&
+  pv.more == nv.more && pv.trouble == nv.trouble && pv.members == nv.members && pv.leading == nv.leading &&
+  pv.glyph == nv.glyph && pv.note == nv.note && pv.syncing == nv.syncing && pv.interrupted == nv.interrupted &&
+  pv.folders == nv.folders && pv.projects == nv.projects && pv.projects_writable == nv.projects_writable
+  if !meta_same { return view_as_json(core_bus::TypedView::Chats(nv)) }
+  let out = pfields.copy()
+  if !physical_equal(pv.days.items, nv.days.items) {
+    let di = obj_find_key(out, "days")
+    guard di >= 0 && out[di].1 is base_codec::Json::Arr(pj_days) && pj_days.length() == pv.days.length() && pv.days.length() == nv.days.length() else {
+      return view_as_json(core_bus::TypedView::Chats(nv))
+    }
+    let next_days : Array[base_codec::Json] = []
+    for i in 0..<nv.days.length() {
+      let pd = pv.days.items[i]
+      let nd = nv.days.items[i]
+      if physical_equal(pd, nd) {
+        next_days.push(pj_days[i])
+        continue
+      }
+      guard pd.days_ago == nd.days_ago && pd.label == nd.label && pj_days[i] is base_codec::Json::Obj(df) else {
+        return view_as_json(core_bus::TypedView::Chats(nv))
+      }
+      let ii = obj_find_key(df, "items")
+      guard ii >= 0 && df[ii].1 is base_codec::Json::Arr(pj_items) && pj_items.length() == pd.items.length() else {
+        return view_as_json(core_bus::TypedView::Chats(nv))
+      }
+      let df2 = df.copy()
+      df2[ii] = ("items", rv_share_items(pd.items, pj_items, nd.items))
+      next_days.push(base_codec::Json::Obj(df2))
+    }
+    out[di] = ("days", base_codec::Json::Arr(next_days))
+  }
+  if !(pv.groups == nv.groups) {
+    guard (pv.groups, nv.groups) is (Some(pg), Some(ng)) && pg.length() == ng.length() else {
+      return view_as_json(core_bus::TypedView::Chats(nv))
+    }
+    let gi = obj_find_key(out, "groups")
+    guard gi >= 0 && out[gi].1 is base_codec::Json::Arr(pj_groups) && pj_groups.length() == pg.length() else {
+      return view_as_json(core_bus::TypedView::Chats(nv))
+    }
+    let next_groups : Array[base_codec::Json] = []
+    for i in 0..<ng.length() {
+      let a = pg.items[i]
+      let b = ng.items[i]
+      if physical_equal(a, b) {
+        next_groups.push(pj_groups[i])
+        continue
+      }
+      let gm = a.key == b.key && a.kind == b.kind && a.label == b.label && a.project == b.project &&
+      a.chat_count == b.chat_count && a.running_count == b.running_count && a.alert_count == b.alert_count &&
+      a.asking_count == b.asking_count && a.unread_count == b.unread_count && a.latest_active_at == b.latest_active_at &&
+      a.collapsed == b.collapsed && a.day_breaks == b.day_breaks && a.has_info == b.has_info && a.icon == b.icon
+      guard gm && pj_groups[i] is base_codec::Json::Obj(gf) else { return view_as_json(core_bus::TypedView::Chats(nv)) }
+      let ii = obj_find_key(gf, "items")
+      guard ii >= 0 && gf[ii].1 is base_codec::Json::Arr(pj_items) && pj_items.length() == a.items.length() else {
+        return view_as_json(core_bus::TypedView::Chats(nv))
+      }
+      let gf2 = gf.copy()
+      gf2[ii] = ("items", rv_share_items(a.items, pj_items, b.items))
+      next_groups.push(base_codec::Json::Obj(gf2))
+    }
+    out[gi] = ("groups", base_codec::Json::Arr(next_groups))
+  }
+  base_codec::Json::Obj(out)
+}
+
+/// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (for `Chats`),
+/// keeping off-bus `SharedValue::next` and `diff_keyed` proportional to changed rows.
+pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)], now : core_bus::TypedView) -> base_codec::Json {
+  match (prev, now) {
+    (Some((core_bus::TypedView::Chats(pv), pj)), core_bus::TypedView::Chats(nv)) => rv_chats_as_json_from(pv, pj, nv)
+    _ => view_as_json(now)
+  }
+}
+
+/// Whether off-bus `CoreEvent::View` for `topic_name` should normalize to `CoreEvent::Value`
+/// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
+/// `chats`, `search`, `chatSearch`, `station` and `history` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
+pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
+  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "history" {
+    true
+  } else {
+    keyed && spec_for_topic(topic_name).is_some()
+  }
+}
+
+/// Normalize off-bus `CoreEvent::View` into `CoreEvent::Value` for `wire_delta_view` topics.
+fn Slice1Router::wire_view(self : Slice1Router, sub : ActiveSub, ev : CoreEvent) -> CoreEvent {
+  match ev {
+    CoreEvent::View(vid, now) if !self.is_typed_whole(sub) && wire_delta_view(sub.topic.name, sub.keyed) =>
+    CoreEvent::Value(vid, view_as_json(now), None)
+    other => other
+  }
 }
 
 /// `view` as the text of subscription `id`'s frame: `{id, value, view, …}`, its topic (`view`) after it, so the app finds

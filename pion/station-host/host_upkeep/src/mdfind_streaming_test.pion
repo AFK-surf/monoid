@@ -1,0 +1,538 @@
+// Streaming NUL-separated subprocess reader and Spotlight zero-PII telemetry tests.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "proc"
+import "station_sys"
+
+fn ms_mkfifo(w : World, path : String) -> Unit {
+  let mk = match proc::child_spawn(w, ["mkfifo", path], proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("mkfifo spawn failed: " + e.to_string())
+  }
+  let st = proc::child_wait(w, mk)
+  proc::child_close(w, mk)
+  debug_assert(match st { Ok(s) => s.success(); Err(_) => false }, "mkfifo failed")
+}
+
+fn ms_spawn_fifo_waiter(w : World, fifo : String) -> proc::Child {
+  let cmd = "if command -v timeout >/dev/null 2>&1; then exec timeout 15 cat \"$1\" > /dev/null; elif command -v perl >/dev/null 2>&1; then exec perl -e 'alarm 15; open(my $f, \"<\", $ARGV[0]) or die $!; 1 while <$f>' \"$1\"; else exec cat \"$1\" > /dev/null; fi"
+  match proc::child_spawn(w, ["/bin/sh", "-c", cmd, "_", fifo], proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("fifo waiter spawn failed: " + e.to_string())
+  }
+}
+
+fn ms_read_pidfile(w : World, pid_path : String) -> Int {
+  match host_native::station_text(w, pid_path) {
+    Ok(text) => match base_codec::parse_int64_str(text.trim()) {
+      Some(v) if v > 0L => v.to_int()
+      _ => -1
+    }
+    Err(_) => -1
+  }
+}
+
+fn ms_ps_stat(w : World, pid : Int) -> String {
+  match proc::child_spawn(w, ["ps", "-o", "stat=", "-p", pid.to_string()], proc::spawn_options()) {
+    Ok(c) => {
+      let mut out = ""
+      match proc::child_read_stdout_timeout(w, c, 256, 5000) {
+        Ok(Data(b)) => out = b.to_string().trim()
+        _ => ()
+      }
+      let _ = proc::child_wait(w, c)
+      proc::child_close(w, c)
+      out
+    }
+    Err(_) => ""
+  }
+}
+
+fn ms_pid_alive(w : World, pid : Int) -> Bool {
+  if pid <= 0 { return false }
+  if station_sys::proc_kill(pid, station_sys::SIG_PROBE, false) != 0 { return false }
+  let st = ms_ps_stat(w, pid)
+  st != "" && !st.starts_with("Z")
+}
+
+fn ms_pid_gone_or_zombie(w : World, pid : Int) -> Bool {
+  if pid <= 0 { return true }
+  if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) {
+    return true
+  }
+  let st = ms_ps_stat(w, pid)
+  st == "" || st.starts_with("Z")
+}
+
+fn ms_num_of(j : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(j, k) {
+    Some(Num(d, repr)) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+    _ => -1L
+  }
+}
+
+test "search streaming: large output early-stops at lim and kills child tree" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = fs_tmp("mdfind-stream-early")
+  let pid_file = dir + "/child.pid"
+  let gc_pid_file = dir + "/grandchild.pid"
+  let life_fifo = dir + "/life.fifo"
+  let ready_fifo = dir + "/ready.fifo"
+  let go_fifo = dir + "/go.fifo"
+  ms_mkfifo(w, life_fifo)
+  ms_mkfifo(w, ready_fifo)
+  ms_mkfifo(w, go_fifo)
+  // Both child and grandchild inherit fd 3 on life_fifo; EOF arrives only after the entire tree exits.
+  let waiter = ms_spawn_fifo_waiter(w, life_fifo)
+  let tok = host_runtime::CancelToken::new()
+  let script =
+  "exec 3>\"$3\"\n" +
+  "echo $$ > \"$1\"\n" +
+  "(sleep 60) &\n" +
+  "echo $! > \"$2\"\n" +
+  "printf 'ready\\n' > \"$4\"\n" +
+  "cat \"$5\" > /dev/null\n" +
+  "awk 'BEGIN { for (i = 0; i < 50000; i++) printf \"/d/item_%05d.txt%c\", i, 0 }'\n" +
+  "wait\n"
+  let seen_pid = AtomicInt::new(-1)
+  let seen_gc_pid = AtomicInt::new(-1)
+  let pid_alive_before = AtomicInt::new(0)
+  let gc_alive_before = AtomicInt::new(0)
+  let mut res_opt : Option[NulStreamResult] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let rw = ms_spawn_fifo_waiter(w, ready_fifo)
+      let rst = proc::child_wait(w, rw)
+      proc::child_close(w, rw)
+      if rst is Ok(Exited(0)) {
+        let p = ms_read_pidfile(w, pid_file)
+        let gp = ms_read_pidfile(w, gc_pid_file)
+        seen_pid.store(p)
+        seen_gc_pid.store(gp)
+        pid_alive_before.store(if ms_pid_alive(w, p) { 1 } else { 0 })
+        gc_alive_before.store(if ms_pid_alive(w, gp) { 1 } else { 0 })
+        match proc::child_spawn(w, ["/bin/sh", "-c", "printf 'go\\n' > \"$1\"", "_", go_fifo], proc::spawn_options()) {
+          Ok(gc) => {
+            let _ = proc::child_wait(w, gc)
+            proc::child_close(w, gc)
+          }
+          Err(_) => ()
+        }
+      }
+    })
+    res_opt = Some(run_nul_lines_streaming(
+      w,
+      ["/bin/sh", "-c", script, "_", pid_file, gc_pid_file, life_fifo, ready_fifo, go_fifo],
+      10,
+      tok,
+      15000L,
+    ))
+  })
+  let res = match res_opt { Some(r) => r; None => panic("missing stream result") }
+  let waiter_st = proc::child_wait(w, waiter)
+  proc::child_close(w, waiter)
+  debug_assert(match waiter_st { Ok(s) => s.success(); Err(_) => false }, "life fifo must reach EOF after child tree is killed")
+  let pid = seen_pid.load()
+  let gc_pid = seen_gc_pid.load()
+  debug_assert(pid > 0 && pid_alive_before.load() == 1, "child process must be alive before early stop")
+  debug_assert(gc_pid > 0 && gc_alive_before.load() == 1, "grandchild process must be alive before early stop")
+  debug_assert(res.incomplete && !res.timed_out, "early stop at lim must report incomplete=true and timed_out=false")
+  debug_assert(res.paths.length() == 10, "expected exactly 10 paths, got " + res.paths.length().to_string())
+  debug_assert(res.paths[0] == "/d/item_00000.txt", "unexpected first path: " + res.paths[0])
+  debug_assert(res.paths[9] == "/d/item_00009.txt", "unexpected tenth path: " + res.paths[9])
+  debug_assert(ms_pid_gone_or_zombie(w, pid), "child process must be killed after early stop")
+  debug_assert(ms_pid_gone_or_zombie(w, gc_pid), "grandchild process must be killed after early stop")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "search streaming: timeout keeps complete NUL paths and drops unterminated tail" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = fs_tmp("mdfind-stream-timeout")
+  let ready_fifo = dir + "/ready.fifo"
+  ms_mkfifo(w, ready_fifo)
+  let waiter = ms_spawn_fifo_waiter(w, ready_fifo)
+  let tok = host_runtime::CancelToken::new()
+  let script = "printf '/p/one\\000/p/two\\000/p/three\\000/p/half_cut'; printf 'ready\\n' > \"$1\"; exec sleep 60"
+  let res = run_nul_lines_streaming(
+    w,
+    ["/bin/sh", "-c", script, "_", ready_fifo],
+    100,
+    tok,
+    500L,
+  )
+  let _ = proc::child_wait(w, waiter)
+  proc::child_close(w, waiter)
+  debug_assert(res.incomplete && res.timed_out, "stalled child must report incomplete=true and timed_out=true")
+  debug_assert(res.paths.length() == 3, "expected 3 complete paths, got " + res.paths.length().to_string())
+  debug_assert(res.paths[0] == "/p/one" && res.paths[1] == "/p/two" && res.paths[2] == "/p/three", "unexpected paths on timeout")
+  for p in res.paths {
+    debug_assert(!p.contains("half_cut"), "unterminated tail must be dropped on timeout: " + p)
+  }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "search streaming: cancel wakes immediately and returns empty with timeout=false" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = fs_tmp("mdfind-stream-cancel")
+  let pid_file = dir + "/child.pid"
+  let ready_fifo = dir + "/ready.fifo"
+  let life_fifo = dir + "/life.fifo"
+  ms_mkfifo(w, ready_fifo)
+  ms_mkfifo(w, life_fifo)
+  let life_waiter = ms_spawn_fifo_waiter(w, life_fifo)
+  let tok = host_runtime::CancelToken::new()
+  let mut res_opt : Option[NulStreamResult] = None
+  let seen_pid = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let waiter = ms_spawn_fifo_waiter(w, ready_fifo)
+      let st = proc::child_wait(w, waiter)
+      proc::child_close(w, waiter)
+      if st is Ok(Exited(0)) {
+        let p = ms_read_pidfile(w, pid_file)
+        seen_pid.store(p)
+        if p > 0 {
+          host_runtime::cancel(tok)
+        }
+      }
+    })
+    res_opt = Some(run_nul_lines_streaming(
+      w,
+      ["/bin/sh", "-c", "exec 3>\"$2\"; printf '/p/before\\000'; echo $$ > \"$1\"; printf 'ready\\n' > \"$3\"; exec sleep 60", "_", pid_file, life_fifo, ready_fifo],
+      100,
+      tok,
+      15000L,
+    ))
+  })
+  let res = match res_opt { Some(r) => r; None => panic("missing cancel result") }
+  let life_st = proc::child_wait(w, life_waiter)
+  proc::child_close(w, life_waiter)
+  let pid_val = seen_pid.load()
+  debug_assert(pid_val > 0, "cancel precondition: child must have started and written pidfile")
+  debug_assert(match life_st { Ok(s) => s.success(); Err(_) => false }, "life fifo must reach EOF after cancelled child is killed")
+  debug_assert(res.paths.length() == 0, "cancelled run must return empty paths")
+  debug_assert(!res.incomplete && !res.timed_out, "cancelled run must report incomplete=false and timed_out=false")
+  debug_assert(ms_pid_gone_or_zombie(w, pid_val), "cancelled child must be gone")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "search streaming: EOF, trailing entry, empty segments, non-zero exit, oversized entry, ENOENT, ms<=0, pre-cancelled" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let tok = host_runtime::CancelToken::new()
+  let pre_cancelled = host_runtime::CancelToken::new()
+  host_runtime::cancel(pre_cancelled)
+
+  let r1 = run_nul_lines_streaming(w, [], 10, tok, 1000L)
+  debug_assert(r1.paths.length() == 0 && !r1.incomplete && !r1.timed_out, "empty argv")
+  let r2 = run_nul_lines_streaming(w, ["/bin/sh", "-c", "true"], 0, tok, 1000L)
+  debug_assert(r2.paths.length() == 0 && !r2.incomplete && !r2.timed_out, "lim<=0")
+  let r3 = run_nul_lines_streaming(w, ["/bin/sh", "-c", "true"], 10, tok, 0L)
+  debug_assert(r3.paths.length() == 0 && r3.incomplete && r3.timed_out, "ms==0")
+  let r4 = run_nul_lines_streaming(w, ["/bin/sh", "-c", "true"], 10, tok, -5L)
+  debug_assert(r4.paths.length() == 0 && r4.incomplete && r4.timed_out, "ms<0")
+  let r5 = run_nul_lines_streaming(w, ["/bin/sh", "-c", "printf '/x\\000'"], 10, pre_cancelled, 1000L)
+  debug_assert(r5.paths.length() == 0 && !r5.incomplete && !r5.timed_out, "pre-cancelled")
+
+  let rn = run_nul_lines_streaming(w, ["/nonexistent-p4s-pr4-binary"], 10, tok, 1000L)
+  debug_assert(rn.paths.length() == 0 && rn.incomplete && !rn.timed_out, "ENOENT must report incomplete=true and timed_out=false")
+
+  let r_ok = run_nul_lines_streaming(w, ["/bin/sh", "-c", "printf '\\000/a\\000\\000/b\\000'"], 10, tok, 10000L)
+  debug_assert(!r_ok.incomplete && !r_ok.timed_out && r_ok.paths.length() == 2 && r_ok.paths[0] == "/a" && r_ok.paths[1] == "/b", "normal EOF with empty segments")
+
+  let r_tail = run_nul_lines_streaming(w, ["/bin/sh", "-c", "printf '/a\\000/b'"], 10, tok, 10000L)
+  debug_assert(!r_tail.incomplete && !r_tail.timed_out && r_tail.paths.length() == 2 && r_tail.paths[0] == "/a" && r_tail.paths[1] == "/b", "normal EOF trailing entry")
+
+  let r_nz = run_nul_lines_streaming(w, ["/bin/sh", "-c", "printf '/a\\000'; exit 1"], 10, tok, 10000L)
+  debug_assert(r_nz.incomplete && !r_nz.timed_out && r_nz.paths.length() == 1 && r_nz.paths[0] == "/a", "non-zero exit keeps paths with incomplete=true and timed_out=false")
+
+  let over_script = "awk 'BEGIN { for (i = 0; i < 70000; i++) printf \"a\"; printf \"%c/ok%c\", 0, 0 }'"
+  let r_ov = run_nul_lines_streaming(w, ["/bin/sh", "-c", over_script], 10, tok, 10000L)
+  debug_assert(!r_ov.incomplete && !r_ov.timed_out && r_ov.paths.length() == 1 && r_ov.paths[0] == "/ok", "oversized entry dropped and next kept")
+}
+
+test "search streaming: UTF-8 multibyte path split across read chunk boundary stays intact" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let tok = host_runtime::CancelToken::new()
+  // 16382 ASCII bytes + 3-byte UTF-8 '中' (E4 B8 AD) splits the codepoint across the 16384-byte read boundary.
+  let script = "awk 'BEGIN { for (i = 0; i < 16382; i++) printf \"a\" }'; printf '\\344\\270\\255/ok\\000'"
+  let res = run_nul_lines_streaming(w, ["/bin/sh", "-c", script], 10, tok, 10000L)
+  let sb = StringBuilder()
+  for _ in 0..<16382 { sb.write_char('a') }
+  sb.write_string("中/ok")
+  let expected = sb.to_string()
+  debug_assert(!res.incomplete && !res.timed_out, "UTF-8 boundary split must exit cleanly")
+  debug_assert(res.paths.length() == 1, "expected 1 UTF-8 path, got " + res.paths.length().to_string())
+  debug_assert(!res.paths[0].contains("\u{FFFD}"), "UTF-8 path must not contain replacement char")
+  debug_assert(res.paths[0] == expected, "UTF-8 path split across 16 KiB boundary must round-trip identically")
+}
+
+test "search streaming: child writing >64 KiB to stderr does not deadlock" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let tok = host_runtime::CancelToken::new()
+  let script = "awk 'BEGIN { for (i = 0; i < 131072; i++) printf \"e\" }' >&2; printf '/p/after_stderr\\000'"
+  let res = run_nul_lines_streaming(w, ["/bin/sh", "-c", script], 10, tok, 10000L)
+  debug_assert(!res.incomplete && !res.timed_out, "large stderr must not deadlock or time out")
+  debug_assert(res.paths.length() == 1 && res.paths[0] == "/p/after_stderr", "expected [/p/after_stderr], got len=" + res.paths.length().to_string())
+}
+
+test "file search stats: spotMs and spotDeadlineHit for Linux walk, Spotlight ok, incomplete non-timeout, and timeout partial hits" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let home = fs_tmp("spot-stats-home")
+  let dir = w48_tmp("spot-stats-data")
+  let hit = fs_mkfile(home + "/spotneedle.txt", "content")
+  let stop = host_runtime::CancelToken::new()
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+
+  // 1) Linux walk preflight reports spotMs=0 and spotDeadlineHit=false
+  let walk_state = FileSearchState::new()
+  let walk_gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let walk_pre = file_search_preflight_with(
+    w, dir, viewer, ImmArray::from_array(["spotneedle"]), 10, stop, 5000L, None, false, walk_gate,
+    state=walk_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(home), use_spot_override=Some(false),
+  )
+  let _ = walk_gate.recv()
+  let (_, _, walk_stats) = file_search_finish_preflight(walk_pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=walk_state)
+  debug_assert(walk_stats.spot_ms == 0L && !walk_stats.spot_deadline_hit, "Linux walk must report spot_ms=0 and spot_deadline_hit=false")
+  let walk_fields = search_summary_fields("member", false, "file", ["spotneedle"], clock_monotonic_us(), 0L, "miss", false, false, 1, file_stats=Some(walk_stats))
+  let walk_fs = match shs_field(walk_fields, "fileStats") { Some(v) => v; None => panic("missing fileStats") }
+  match walk_fs { Obj(kvs) => debug_assert(kvs.length() == 8, "walk fileStats must have 8 keys"); _ => panic("walk fileStats not obj") }
+  debug_assert(ms_num_of(walk_fs, "spotMs") == 0L && base_codec::json_get(walk_fs, "spotDeadlineHit") is Some(Bool(false)), "walk fileStats JSON")
+
+  // 2) Preflight Spotlight mock ok: spotMs uses spot_only_ms, spotDeadlineHit=false, complete=true
+  let ok_state = FileSearchState::new()
+  let ok_ch : Channel[SpotAsk] = Channel::new(8)
+  let ok_gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let mut ok_pre_opt : Option[FileSearchPreflight] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match ok_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([hit]), false, false)) }
+          None => ()
+        }
+      }
+    })
+    let pre = file_search_preflight_with(
+      w, dir, viewer, ImmArray::from_array(["spotneedle"]), 10, stop, 5000L, None, false, ok_gate,
+      state=ok_state, spot_runner=Some(SpotRunner::Mock(ok_ch)),
+      clock=Some(FileSearchClock::new(1000L)), home_override=Some(home), use_spot_override=Some(true),
+    )
+    let _ = ok_gate.recv()
+    ok_pre_opt = Some(pre)
+  })
+  let ok_pre = match ok_pre_opt { Some(p) => p; None => panic("missing ok preflight") }
+  let ok_spot_only = ok_pre.spot_only_ms
+  let (ok_g, _, ok_stats) = file_search_finish_preflight(ok_pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=ok_state)
+  debug_assert(ok_g.is_some() && ok_stats.complete && ok_stats.spot_ms == ok_spot_only && !ok_stats.spot_deadline_hit, "spot ok preflight stats")
+
+  // 3) Preflight Spotlight mock incomplete without deadline timeout (e.g. non-zero exit / ENOENT / lim)
+  let inc_state = FileSearchState::new()
+  let inc_ch : Channel[SpotAsk] = Channel::new(8)
+  let inc_gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let mut inc_pre_opt : Option[FileSearchPreflight] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match inc_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([hit]), ask.limit == 1000, false)) }
+          None => ()
+        }
+      }
+    })
+    let pre = file_search_preflight_with(
+      w, dir, viewer, ImmArray::from_array(["spotneedle"]), 10, stop, 5000L, None, false, inc_gate,
+      state=inc_state, spot_runner=Some(SpotRunner::Mock(inc_ch)),
+      clock=Some(FileSearchClock::new(1000L)), home_override=Some(home), use_spot_override=Some(true),
+    )
+    let _ = inc_gate.recv()
+    inc_pre_opt = Some(pre)
+  })
+  let inc_pre = match inc_pre_opt { Some(p) => p; None => panic("missing inc preflight") }
+  let inc_key = inc_pre.key
+  let (inc_g, _, inc_stats) = file_search_finish_preflight(inc_pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=inc_state)
+  debug_assert(fs_hit_paths(inc_g).contains(hit), "non-timeout incomplete preflight must preserve partial hit")
+  debug_assert(!inc_stats.complete && !inc_stats.spot_deadline_hit, "non-timeout incomplete preflight must report complete=false and spot_deadline_hit=false")
+  let inc_only_inc = inc_state.found.with_lock(fn(m) {
+    match m.get(inc_key) {
+      Some(e) => e.incomplete && !e.is_full_hit()
+      None => false
+    }
+  })
+  debug_assert(inc_only_inc, "non-timeout incomplete preflight must cache only as incomplete")
+
+  // 4) Preflight Spotlight mock timeout carrying partial path
+  let to_state = FileSearchState::new()
+  let to_ch : Channel[SpotAsk] = Channel::new(8)
+  let to_gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let mut to_pre_opt : Option[FileSearchPreflight] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match to_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([hit]), ask.limit == 1000, ask.limit == 1000)) }
+          None => ()
+        }
+      }
+    })
+    let pre = file_search_preflight_with(
+      w, dir, viewer, ImmArray::from_array(["spotneedle"]), 10, stop, 5000L, None, false, to_gate,
+      state=to_state, spot_runner=Some(SpotRunner::Mock(to_ch)),
+      clock=Some(FileSearchClock::new(1000L)), home_override=Some(home), use_spot_override=Some(true),
+    )
+    let _ = to_gate.recv()
+    to_pre_opt = Some(pre)
+  })
+  let to_pre = match to_pre_opt { Some(p) => p; None => panic("missing timeout preflight") }
+  let to_key = to_pre.key
+  let (to_g, _, to_stats) = file_search_finish_preflight(to_pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=to_state)
+  debug_assert(fs_hit_paths(to_g).contains(hit), "timeout preflight must preserve partial hit")
+  debug_assert(!to_stats.complete && to_stats.spot_ms >= 0L && to_stats.spot_deadline_hit, "timeout preflight must set spot_deadline_hit=true")
+  let to_only_inc = to_state.found.with_lock(fn(m) {
+    match m.get(to_key) {
+      Some(e) => e.incomplete && !e.is_full_hit()
+      None => false
+    }
+  })
+  debug_assert(to_only_inc, "timeout preflight must cache only as incomplete")
+  let to_fields = search_summary_fields("member", false, "file", ["spotneedle"], clock_monotonic_us(), 0L, "miss", false, true, 1, file_stats=Some(to_stats))
+  let to_fs = match shs_field(to_fields, "fileStats") { Some(v) => v; None => panic("missing to fileStats") }
+  let to_fs_str = base_codec::json_stringify(to_fs)
+  debug_assert(!to_fs_str.contains("spotneedle") && !to_fs_str.contains(home), "timeout fileStats must be zero PII")
+  debug_assert(ms_num_of(to_fs, "spotMs") >= 0L && base_codec::json_get(to_fs, "spotDeadlineHit") is Some(Bool(true)), "timeout fileStats JSON")
+
+  // 5) Serial file_search_query with Spotlight mock non-timeout incomplete, timeout partial hit, and ok
+  let ser_state = FileSearchState::new()
+  let writer = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: None, again: false }
+  let ser_inc_ch : Channel[SpotAsk] = Channel::new(8)
+  let mut ser_inc_pair : (Option[base_codec::Json], FileSearchStats) = (None, FileSearchStats::empty())
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match ser_inc_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([hit]), ask.limit == 1000, false)) }
+          None => ()
+        }
+      }
+    })
+    ser_inc_pair = file_search_query(
+      ser_state, home, [], [], false, ["spotneedle"], writer, 10, stop, fn() -> Int64 { 1000L },
+      until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ser_inc_ch)),
+    )
+  })
+  debug_assert(fs_hit_paths(ser_inc_pair.0).contains(hit), "serial non-timeout incomplete must keep partial hit")
+  debug_assert(!ser_inc_pair.1.complete && !ser_inc_pair.1.spot_deadline_hit, "serial non-timeout incomplete must keep spot_deadline_hit=false")
+
+  let ser_to_ch : Channel[SpotAsk] = Channel::new(8)
+  let mut ser_to_pair : (Option[base_codec::Json], FileSearchStats) = (None, FileSearchStats::empty())
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match ser_to_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([hit]), ask.limit == 1000, ask.limit == 1000)) }
+          None => ()
+        }
+      }
+    })
+    ser_to_pair = file_search_query(
+      ser_state, home, [], [], false, ["spotneedle"], writer, 10, stop, fn() -> Int64 { 1000L },
+      until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ser_to_ch)),
+    )
+  })
+  debug_assert(fs_hit_paths(ser_to_pair.0).contains(hit), "serial timeout must keep partial hit")
+  debug_assert(!ser_to_pair.1.complete && ser_to_pair.1.spot_ms >= 0L && ser_to_pair.1.spot_deadline_hit, "serial timeout stats")
+  let ser_only_inc = ser_state.found.with_lock(fn(m) {
+    let mut ok = m.length() == 1
+    for k in m.keys() { if !m[k].incomplete || m[k].is_full_hit() { ok = false } }
+    ok
+  })
+  debug_assert(ser_only_inc, "serial timeout must cache only as incomplete")
+
+  let ser_ok_ch : Channel[SpotAsk] = Channel::new(8)
+  let mut ser_ok_pair : (Option[base_codec::Json], FileSearchStats) = (None, FileSearchStats::empty())
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match ser_ok_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([hit]), false, false)) }
+          None => ()
+        }
+      }
+    })
+    ser_ok_pair = file_search_query(
+      ser_state, home, [], [], false, ["spotneedle"], writer, 10, stop, fn() -> Int64 { 1000L },
+      until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ser_ok_ch)),
+    )
+  })
+  debug_assert(fs_hit_paths(ser_ok_pair.0).contains(hit), "serial ok hit")
+  debug_assert(ser_ok_pair.1.complete && ser_ok_pair.1.spot_ms >= 0L && !ser_ok_pair.1.spot_deadline_hit, "serial ok stats")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "search streaming: child exiting cleanly after closing stdout reports timed_out=false" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let tok = host_runtime::CancelToken::new()
+  let script = "printf '/p/ok\\000'; exec >&-; exec 2>&-; awk 'BEGIN { s = 0; for (i = 0; i < 200000; i++) s += i }'; exit 0"
+  let res = run_nul_lines_streaming(w, ["/bin/sh", "-c", script], 100, tok, 10000L)
+  debug_assert(!res.incomplete && !res.timed_out, "clean exit after closing stdout must report incomplete=false and timed_out=false")
+  debug_assert(res.paths.length() == 1 && res.paths[0] == "/p/ok", "expected [/p/ok], got len=" + res.paths.length().to_string())
+}
+
+test "search streaming: child hanging after closing stdout times out, keeps paths, and is killed" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = fs_tmp("mdfind-stream-eof-hang")
+  let pid_file = dir + "/child.pid"
+  let life_fifo = dir + "/life.fifo"
+  let ready_fifo = dir + "/ready.fifo"
+  ms_mkfifo(w, life_fifo)
+  ms_mkfifo(w, ready_fifo)
+  let waiter = ms_spawn_fifo_waiter(w, life_fifo)
+  let ready_waiter = ms_spawn_fifo_waiter(w, ready_fifo)
+  let tok = host_runtime::CancelToken::new()
+  let script = "exec 3>\"$2\"; echo $$ > \"$1\"; printf '/p/ok\\000'; printf 'ready\\n' > \"$3\"; exec >&-; exec 2>&-; exec sleep 60"
+  let res = run_nul_lines_streaming(
+    w,
+    ["/bin/sh", "-c", script, "_", pid_file, life_fifo, ready_fifo],
+    100,
+    tok,
+    800L,
+  )
+  let _ = proc::child_wait(w, ready_waiter)
+  proc::child_close(w, ready_waiter)
+  let waiter_st = proc::child_wait(w, waiter)
+  proc::child_close(w, waiter)
+  debug_assert(res.incomplete && res.timed_out, "child hanging after closing stdout must report incomplete=true and timed_out=true")
+  debug_assert(res.paths.length() == 1 && res.paths[0] == "/p/ok", "expected [/p/ok] preserved on post-EOF timeout, got len=" + res.paths.length().to_string())
+  debug_assert(match waiter_st { Ok(s) => s.success(); Err(_) => false }, "life fifo must reach EOF after post-EOF hang is killed")
+  let pid = ms_read_pidfile(w, pid_file)
+  debug_assert(pid > 0 && ms_pid_gone_or_zombie(w, pid), "child hanging after closing stdout must be killed")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

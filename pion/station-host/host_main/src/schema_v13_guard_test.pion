@@ -1,0 +1,379 @@
+// Structural guard ensuring a minimal pre-Pion v13 database (with every other core_schema_ddl
+// table, every core index including sessions_live_profile and sessions_live_workspace, and every
+// core trigger dropped) is 100% restored by open_schema_db_detail(!fresh_schema), stays strictly
+// write-free with zero CREATE DDL on subsequent reopens, and surfaces busy-lock warnings for
+// missing indexes without blocking startup/handover.
+
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn v13g_cleanup_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn v13g_data_version(db : sql_db::Db) -> Int64 {
+  match db.first("PRAGMA data_version", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "data_version")).unwrap_or(-1L)
+    _ => -1L
+  }
+}
+
+fn v13g_schema_version(db : sql_db::Db) -> Int64 {
+  match db.first("PRAGMA schema_version", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "schema_version")).unwrap_or(-1L)
+    _ => -1L
+  }
+}
+
+fn v13g_schema_objects(db : sql_db::Db) -> Array[(String, String)] {
+  let rows = match db.all(
+    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("query sqlite_master: " + e.message)
+  }
+  let out : Array[(String, String)] = []
+  for r in rows {
+    let typ = match sql_db::row_val(r, "type") { Str(s) => s; _ => "" }
+    let name = match sql_db::row_val(r, "name") { Str(s) => s; _ => "" }
+    if typ != "" && name != "" {
+      out.push((typ, name))
+    }
+  }
+  out
+}
+
+fn v13g_has_object(objs : Array[(String, String)], typ : String, name : String) -> Bool {
+  for o in objs {
+    if o.0 == typ && o.1 == name {
+      return true
+    }
+  }
+  false
+}
+
+fn v13g_is_minimal_core_table(name : String) -> Bool {
+  match name {
+    "sessions" | "threads" | "thread_sessions" | "entries" | "turns" | "jobs" |
+    "pins" | "deliveries" | "reads" | "bindings" | "processes" | "usage" |
+    "usage_files" | "handed_over" | "letters" => true
+    _ => false
+  }
+}
+
+test "v13 incremental reopen restores 100% of core_schema_ddl objects from minimal baseline and runs zero CREATE DDL on reopen" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/v13-core-guard-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let ref_path = base + "-ref.db"
+  let legacy_path = base + "-legacy.db"
+  v13g_cleanup_db(ref_path)
+  v13g_cleanup_db(legacy_path)
+
+  let ref_db = match sql_db::Db::create(ref_path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create ref db: " + e.message)
+  }
+  debug_assert(ref_db.exec(station_store::core_schema_ddl()).is_ok(), "exec core_schema_ddl on ref db")
+  let core_objects = v13g_schema_objects(ref_db)
+  ref_db.close()
+
+  // Seed legacy_path via open_schema_db_detail so non-core v13 tables (e.g. letters) exist for read_indexes,
+  // then drop EVERY core_schema_ddl trigger, EVERY core_schema_ddl index (including sessions_live_profile
+  // and sessions_live_workspace), and every core table outside the minimal legacy core data set.
+  debug_assert(open_schema_db_detail(legacy_path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(legacy_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach legacy db: " + e.message)
+  }
+  let dropped_objects : Array[(String, String)] = []
+  let mut dropped_triggers = 0
+  let mut dropped_indexes = 0
+  let mut dropped_tables = 0
+  for o in core_objects {
+    if o.0 == "trigger" {
+      debug_assert(seed.exec("DROP TRIGGER " + o.1).is_ok(), "drop trigger " + o.1)
+      dropped_objects.push(o)
+      dropped_triggers += 1
+    }
+  }
+  for o in core_objects {
+    if o.0 == "index" {
+      debug_assert(seed.exec("DROP INDEX " + o.1).is_ok(), "drop index " + o.1)
+      dropped_objects.push(o)
+      dropped_indexes += 1
+    }
+  }
+  for o in core_objects {
+    if o.0 == "table" && !v13g_is_minimal_core_table(o.1) {
+      debug_assert(seed.exec("DROP TABLE " + o.1).is_ok(), "drop table " + o.1)
+      dropped_objects.push(o)
+      dropped_tables += 1
+    }
+  }
+  debug_assert(dropped_triggers > 0 && dropped_indexes > 0 && dropped_tables > 0, "expected triggers, indexes, and tables dropped from minimal v13 db")
+  debug_assert(v13g_has_object(dropped_objects, "index", "sessions_live_profile"), "sessions_live_profile dropped")
+  debug_assert(v13g_has_object(dropped_objects, "index", "sessions_live_workspace"), "sessions_live_workspace dropped")
+  seed.close()
+
+  match open_schema_db_detail(legacy_path, 2000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected legacy v13 reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("legacy v13 reopen failed: " + e)
+  }
+
+  let check = match sql_db::Db::attach(legacy_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  let got_objects = v13g_schema_objects(check)
+  let missing : Array[String] = []
+  for o in core_objects {
+    if !v13g_has_object(got_objects, o.0, o.1) {
+      missing.push(o.0 + " " + o.1)
+    }
+  }
+  if missing.length() > 0 {
+    check.close()
+    v13g_cleanup_db(ref_path)
+    v13g_cleanup_db(legacy_path)
+    panic("minimal legacy v13 reopen is missing core_schema_ddl objects: " + missing.join(", "))
+  }
+
+  // Subsequent reopen on the repaired v13 store must perform zero writes and zero CREATE DDL.
+  let dv_before = v13g_data_version(check)
+  debug_assert(dv_before >= 0L, "read data_version before")
+  let _ = sql_db::take_meter_top(most=256)
+  match open_schema_db_detail(legacy_path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected idempotent v13 reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("idempotent v13 reopen failed: " + e)
+  }
+  let ran_sql = sql_db::take_meter_top(most=256)
+  let dv_after = v13g_data_version(check)
+  check.close()
+  v13g_cleanup_db(ref_path)
+  v13g_cleanup_db(legacy_path)
+  let creates : Array[String] = []
+  for line in ran_sql {
+    if line.contains("CREATE ") {
+      creates.push(line)
+    }
+  }
+  debug_assert(
+    creates.length() == 0,
+    "idempotent reopen ran CREATE DDL:\n" + creates.join("\n"),
+  )
+  debug_assert(
+    dv_after == dv_before,
+    "idempotent reopen changed data_version: " + dv_before.to_string() + " -> " + dv_after.to_string(),
+  )
+}
+
+test "open_schema_db reports warnings when sessions_live_workspace and sessions_live_profile hit busy lock and repairs after unlock" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-live-idx-busy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13g_cleanup_db(path)
+
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(seed.exec("DROP INDEX sessions_live_workspace").is_ok(), "drop sessions_live_workspace")
+  debug_assert(seed.exec("DROP INDEX sessions_live_profile").is_ok(), "drop sessions_live_profile")
+  seed.close()
+
+  let lock = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach lock db: " + e.message)
+  }
+  debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "lock BEGIN IMMEDIATE")
+  match open_schema_db_detail(path, 2000L, nonfatal_busy_ms=20) {
+    Ok((Some(warn), false)) => {
+      let has_ws = warn.contains("sessions_live_workspace")
+      let has_prof = warn.contains("sessions_live_profile")
+      debug_assert(has_ws != has_prof, "busy lock must stop on first blocked index without cascading, got: " + warn)
+      debug_assert(warn.contains("1 remaining"), "busy lock warning must report 1 remaining unit, got: " + warn)
+    }
+    Ok((warn, fresh)) =>
+    panic("expected Some(warn) and fresh=false under busy lock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("open_schema_db_detail must not fail startup under busy lock: " + e)
+  }
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+
+  match open_schema_db_detail(path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("expected Ok((None, false)) after unlock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("reopen after unlock failed: " + e)
+  }
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  debug_assert(check.has_schema("index", "sessions_live_workspace") is Ok(true), "sessions_live_workspace restored after unlock")
+  debug_assert(check.has_schema("index", "sessions_live_profile") is Ok(true), "sessions_live_profile restored after unlock")
+  check.close()
+  v13g_cleanup_db(path)
+}
+
+fn v13g_assert_exact_objects(actual : Array[(String, String)], declared : Array[(String, String)], label : String) -> Unit {
+  let missing : Array[String] = []
+  let extra : Array[String] = []
+  for d in declared {
+    if !v13g_has_object(actual, d.0, d.1) {
+      missing.push(d.0 + " " + d.1)
+    }
+  }
+  for a in actual {
+    if !v13g_has_object(declared, a.0, a.1) {
+      extra.push(a.0 + " " + a.1)
+    }
+  }
+  if missing.length() > 0 || extra.length() > 0 {
+    panic(label + " mismatch — missing: [" + missing.join(", ") + "], extra: [" + extra.join(", ") + "]")
+  }
+}
+
+test "schema single-source: core_schema_ddl objects match declared core_schema_units 1-to-1" {
+  let db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create :memory: db: " + e.message)
+  }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "exec core_schema_ddl")
+  v13g_assert_exact_objects(v13g_schema_objects(db), station_store::core_schema_declared_objects(), "core_schema_ddl")
+  db.close()
+}
+
+test "schema reconcile: reconcile_core_schema restores missing objects and is write-free when current" {
+  let db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create :memory: db: " + e.message)
+  }
+  match station_store::reconcile_core_schema(db) {
+    Ok(warns) => debug_assert(warns.length() == 0, "reconcile empty db warnings: " + warns.join("; "))
+    Err(e) => panic("reconcile empty db failed: " + e.message)
+  }
+  let declared = station_store::core_schema_declared_objects()
+  v13g_assert_exact_objects(v13g_schema_objects(db), declared, "reconcile from empty")
+
+  debug_assert(db.exec("DROP TRIGGER turn_sync_seq_ins").is_ok(), "drop trigger")
+  debug_assert(db.exec("DROP INDEX sessions_live_profile").is_ok(), "drop sessions_live_profile")
+  debug_assert(db.exec("DROP INDEX sessions_live_workspace").is_ok(), "drop sessions_live_workspace")
+  debug_assert(db.exec("DROP TABLE rig_adds").is_ok(), "drop rig_adds")
+  match station_store::reconcile_core_schema(db) {
+    Ok(warns) => debug_assert(warns.length() == 0, "reconcile partial warnings: " + warns.join("; "))
+    Err(e) => panic("reconcile partial failed: " + e.message)
+  }
+  v13g_assert_exact_objects(v13g_schema_objects(db), declared, "reconcile after drops")
+
+  let sv_before = v13g_schema_version(db)
+  let tc_before = db.total_changes()
+  debug_assert(sv_before >= 0L, "read schema_version before")
+  let _ = sql_db::take_meter_top(most=256)
+  match station_store::reconcile_core_schema(db) {
+    Ok(warns) => debug_assert(warns.length() == 0, "idempotent reconcile warnings: " + warns.join("; "))
+    Err(e) => panic("idempotent reconcile failed: " + e.message)
+  }
+  let ran = sql_db::take_meter_top(most=256)
+  let sv_after = v13g_schema_version(db)
+  let tc_after = db.total_changes()
+  for line in ran {
+    debug_assert(!line.contains("CREATE "), "idempotent reconcile ran CREATE DDL: " + line)
+  }
+  debug_assert(sv_after == sv_before, "idempotent reconcile changed schema_version: " + sv_before.to_string() + " -> " + sv_after.to_string())
+  debug_assert(tc_after == tc_before, "idempotent reconcile changed total_changes: " + tc_before.to_string() + " -> " + tc_after.to_string())
+  db.close()
+}
+
+test "schema cloud_archive: add_cloud_archive objects match declared list, repair missing items, and stay write-free when current" {
+  let db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create :memory: db: " + e.message)
+  }
+  debug_assert(
+    db.exec(
+      "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT);" +
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY);",
+    ).is_ok(),
+    "seed minimal threads and sessions without cloud_evicted_at",
+  )
+  let before = v13g_schema_objects(db)
+  debug_assert(station_store::add_cloud_archive(db).is_ok(), "first add_cloud_archive")
+  let after = v13g_schema_objects(db)
+  let added : Array[(String, String)] = []
+  for o in after {
+    if !v13g_has_object(before, o.0, o.1) {
+      added.push(o)
+    }
+  }
+  let expected = station_store::cloud_archive_ddl_objects()
+  expected.push(("index", "cloud_delete_domain"))
+  v13g_assert_exact_objects(added, expected, "add_cloud_archive")
+  debug_assert(station_store::has_column(db, "threads", "cloud_evicted_at") is Ok(true), "threads.cloud_evicted_at added")
+  debug_assert(station_store::has_column(db, "sessions", "cloud_evicted_at") is Ok(true), "sessions.cloud_evicted_at added")
+
+  debug_assert(db.exec("DROP TRIGGER evicted_attachments_restore").is_ok(), "drop evicted_attachments_restore")
+  debug_assert(db.exec("DROP INDEX cloud_delete_domain").is_ok(), "drop cloud_delete_domain")
+  debug_assert(db.exec("DROP TABLE cloud_compactions").is_ok(), "drop cloud_compactions")
+  debug_assert(station_store::add_cloud_archive(db).is_ok(), "repair add_cloud_archive")
+  let repaired_added : Array[(String, String)] = []
+  for o in v13g_schema_objects(db) {
+    if !v13g_has_object(before, o.0, o.1) {
+      repaired_added.push(o)
+    }
+  }
+  v13g_assert_exact_objects(repaired_added, expected, "add_cloud_archive repair")
+
+  let sv_before = v13g_schema_version(db)
+  let tc_before = db.total_changes()
+  debug_assert(sv_before >= 0L, "read schema_version before")
+  let _ = sql_db::take_meter_top(most=256)
+  debug_assert(station_store::add_cloud_archive(db).is_ok(), "idempotent add_cloud_archive")
+  let ran = sql_db::take_meter_top(most=256)
+  let sv_after = v13g_schema_version(db)
+  let tc_after = db.total_changes()
+  for line in ran {
+    debug_assert(!line.contains("CREATE ") && !line.contains("ALTER "), "idempotent add_cloud_archive ran DDL: " + line)
+  }
+  debug_assert(sv_after == sv_before, "idempotent add_cloud_archive changed schema_version: " + sv_before.to_string() + " -> " + sv_after.to_string())
+  debug_assert(tc_after == tc_before, "idempotent add_cloud_archive changed total_changes: " + tc_before.to_string() + " -> " + tc_after.to_string())
+  db.close()
+}
+
+test "open_schema_db skips reconcile_core_schema on future user_version above SCHEMA_VERSION" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v14-skip-reconcile-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13g_cleanup_db(path)
+
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(seed.exec("DROP TABLE rig_adds").is_ok(), "drop rig_adds")
+  debug_assert(seed.exec("PRAGMA user_version = " + (station_store::SCHEMA_VERSION + 1).to_string()).is_ok(), "bump user_version to 14")
+  seed.close()
+
+  match open_schema_db_detail(path, 2000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected v14 reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("v14 reopen failed: " + e)
+  }
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  debug_assert(check.has_schema("table", "rig_adds") is Ok(false), "v14 store must not recreate dropped rig_adds")
+  check.close()
+  v13g_cleanup_db(path)
+}

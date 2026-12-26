@@ -13,10 +13,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import tomllib
 import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ci_core_reach  # noqa: E402
 from ci_plan_pion_ui import (
     ALL_KEYS,
     ALL_TRIGGER_EXACT,
@@ -103,8 +106,9 @@ class PlanPionUiTest(unittest.TestCase):
 
     def test_unrelated_station_branch_skips_everything(self) -> None:
         res = plan_paths([
-            "pion/station-host/host_mesh/src/member.pion",
+            "pion/station-host/host_mesh/src/peer_rpc.pion",
             "station/src/hub.ts",
+            "station/src/api/oldest.ts",
             ".github/workflows/pion-station-main.yml",
         ])
         self.assertEqual(res, {k: False for k in ALL_KEYS})
@@ -180,11 +184,12 @@ class PlanPionUiTest(unittest.TestCase):
             res,
             {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
         )
-        res_shell = plan_paths(["pion/client-core/test/shell-contract-parity.test.mjs"])
-        self.assertEqual(
-            res_shell,
-            {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
-        )
+        for name in ("shell-contract-parity.test.mjs", "live-contract-cloud-station.test.mjs"):
+            self.assertEqual(
+                plan_paths([f"pion/client-core/test/{name}"]),
+                {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
+                name,
+            )
 
     def test_core_gate_runs_the_client_core_jobs_alone(self) -> None:
         # (the gates' driver: no app, host or UI suite links it, and its `sfreplay-rpc` is the contract job's, on a PR too)
@@ -303,11 +308,6 @@ class PlanPionUiTest(unittest.TestCase):
             "cloud/src/password.ts",
             "cloud/src/push.ts",
             "cloud/src/directory/types.ts",
-            "station/src/api/oldest.ts",
-            "station/src/api/runtime-compat.ts",
-            "station/src/api/routes/events.ts",
-            "station/src/read/runtime-view.ts",
-            "station/src/agents/runtime.ts",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
             "pion/station-host/host_sessions/src/move_member.pion",
@@ -316,6 +316,22 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/station-host/host_sessions/src/switch_station.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",
+            "pion/station-host/host_sessions/src/scheduling_door.pion",
+            "pion/station-host/host_mesh/src/hub_marks.pion",
+            "pion/station-host/host_mesh/src/member.pion",
+            "pion/station-host/host_mesh/src/member_builds.pion",
+            "pion/station-host/host_sessions/src/member_events.pion",
+            "pion/station-host/host_sessions/src/member_move.pion",
+            "pion/station-host/host_sessions/src/member_session_preview.pion",
+            "pion/station-host/host_sessions/src/members.pion",
+            "pion/station-host/host_sessions/src/move_tool_plan.pion",
+            "pion/station-host/host_sessions/src/presets_routes.pion",
+            "pion/station-host/host_sessions/src/profiles_pace_job.pion",
+            "pion/station-host/host_sessions/src/projects_batch.pion",
+            "pion/station-host/host_sessions/src/projects_organize.pion",
+            "pion/station-host/host_mesh/src/ws_records_plane.pion",
+            "pion/station-host/host_vault/src/member_routes.pion",
+            "pion/station-main/packages/station_vault/src/routes.pion",
         ):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])
@@ -2171,6 +2187,27 @@ class WorkflowTableTest(unittest.TestCase):
                     want[g][r] = gated
         self.assertEqual(GROUP_RUNS, want)
 
+    def test_what_the_live_contract_reads_triggers_and_is_checked_out(self) -> None:
+        entries = checkouts(self.text)["pion-client-core-contract"]
+        patterns = load_workflow_paths()
+        read: set[str] = set()
+        # (this test's own checkout must hold what it scans)
+        self.assertTrue(visible("pion/client-core/test/live-contract-cloud-station.test.mjs", checkouts(self.text)["pion-ui-check"]))
+        tests = os.path.join(REPO_ROOT, "pion/client-core/test")
+        for name in sorted(os.listdir(tests)):
+            if name.startswith("live-contract-") and name.endswith(".mjs"):
+                with open(os.path.join(tests, name), encoding="utf-8") as fh:
+                    text = fh.read()
+                self.assertNotIn("station/src/", text, name)
+                read.update(re.findall(r'\bread\("(pion/station[^"]+)"\)', text))
+        self.assertGreater(len(read), 20)
+        for p in sorted(read):
+            self.assertTrue(visible(p, entries), f"the contract's checkout leaves out {p}")
+            self.assertTrue(workflow_triggers_for(p, patterns), f"push.paths missed {p}")
+            for event in ("pull_request", "merge_group"):
+                self.assertTrue(plan_paths([p], event=event)["client_core_contract"], (p, event))
+            self.assertTrue(plan_paths([p], main=True)["client_core_contract"], (p, "main"))
+
     def test_contract_checkout_keeps_inputs_without_station_siblings(self) -> None:
         name = "pion-client-core-contract"
         entries = checkouts(self.text)[name]
@@ -2718,11 +2755,6 @@ class MainPlanTest(unittest.TestCase):
 
         # Every real pion-client-core-contract consumer maps to client_core_contract on main.
         for p in (
-            "station/src/api/x.ts",
-            "station/src/ops/foo.ts",
-            "station/src/agents/runtime.ts",
-            "station/src/read/runtime-view.ts",
-            "station/src/mesh/serve.ts",
             "station/test/fixtures/vault-vectors.json",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
@@ -2738,7 +2770,7 @@ class MainPlanTest(unittest.TestCase):
         ):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], msg=p)
         self.assertTrue(plan_paths(["bin/stillfail.ps1"], main=True)["ui_check"])
-        for p in ("station/src/ops/foo.ts", "web/public/avatars/x.png"):
+        for p in ("web/public/avatars/x.png",):
             self.assertEqual(plan_paths([p]), {k: (k == "client_core_contract") for k in ALL_KEYS}, msg=p)
 
         # Every exact ignored path, representative ignored prefix path, and scripts/pion-base-words.json maps to {}.
@@ -4907,8 +4939,11 @@ class MainPushTest(unittest.TestCase):
         fresh_ts = "2027-01-14T00:00:00Z"  # ~2 days before now_epoch (within 5d)
         stale_ts = "2027-01-01T00:00:00Z"  # > 10 days before now_epoch (> 5d)
 
-        def run_sched(runs, jobs_by_id=None, sha=None, fail=None):
-            jobs_by_id = {} if jobs_by_id is None else jobs_by_id
+        # (a round 23h ago that ran every test and passed)
+        whole = self.base(head, id=180, run_number=80, event="schedule", created_at="2027-01-14T09:00:00Z")
+
+        def run_sched(runs, jobs_by_id=None, sha=None, fail=None, full=(whole,)):
+            jobs_by_id = {180: _history_jobs(), **(jobs_by_id or {})}
 
             def gh(api, path, token, deadline):
                 if fail:
@@ -4917,7 +4952,13 @@ class MainPushTest(unittest.TestCase):
                     rid = int(path.split("/")[-2])
                     rows = jobs_by_id[rid]
                     return {"total_count": len(rows), "jobs": rows}
-                return {"workflow_runs": runs}
+                event = re.search(r"[?&]event=(\w+)", path)
+                if event is None:
+                    # (a page lists no run of the day before on main: the full rounds are asked for by event)
+                    return {"workflow_runs": [r for r in runs if r["id"] not in (180, 181)]}
+                if full is None:
+                    raise TimeoutError("api down")
+                return {"workflow_runs": [r for r in [*runs, *full] if r["event"] == event[1]]}
 
             env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_RUN_ID": "200", "GITHUB_SHA": sha or head}
             old_env, old_gh, old_cwd = dict(os.environ), m._gh, os.getcwd()
@@ -4989,6 +5030,33 @@ class MainPushTest(unittest.TestCase):
             {150: _history_jobs()},
         )
         self.assertEqual(got, set(m.SCHEDULE_WARM_GROUPS), logs)
+
+        # A day without a round that ran every test of the client core and passed -> its tests run, whatever its cache.
+        def full(**change):
+            return [{**whole, **change}]
+
+        fresh = [self.base(head, id=150, run_number=150, updated_at=fresh_ts)]
+        tests = _history_jobs()
+        for n, (rounds, jobs, want) in enumerate([
+            (full(), tests, False), (full(event="workflow_dispatch"), tests, False),
+            (full(created_at="2027-01-14T08:00:00Z"), tests, False), ([], tests, True),
+            # (over a day ago, however lately it ended)
+            (full(created_at="2027-01-14T07:59:59Z", updated_at="2027-01-15T07:00:00Z"), tests, True),
+            # (a push may run no test, and pass)
+            (full(event="push"), tests, True), (full(run_attempt=2), tests, True), (full(head_branch="fix/a"), tests, True),
+            (full(status="in_progress"), tests, True), (full(created_at=None), tests, True),
+            (full(), _history_jobs("client_core_test"), True),
+            (full(), [dict(j, conclusion="failure") if j["name"] == "pion-client-core-test" else j for j in tests], True),
+            # (another of its jobs failing takes nothing from it)
+            (full(conclusion="failure"), [dict(j, conclusion="failure") if j["name"] == "pion-ui-check" else j for j in tests], False),
+            # (a failed round hides no earlier one that passed)
+            ([{**whole, "id": 181, "run_number": 81}, *full()], tests, False),
+            (None, tests, True),
+        ]):
+            with self.subTest(n):
+                bad = [dict(j, conclusion="failure") for j in tests]
+                got, logs = run_sched(fresh, {150: _history_jobs(), 180: jobs, 181: bad}, full=rounds)
+                self.assertEqual(got, {"client_core_test"} if want else set(), logs)
 
         # 6. API error or HEAD mismatch -> fail-open warm all cache-writing groups.
         got, logs = run_sched([], fail=TimeoutError("api down"))
@@ -5530,7 +5598,8 @@ class PlanLaneGatesTest(unittest.TestCase):
             os.makedirs(reach_dir, exist_ok=True)
             reach_file = os.path.join(reach_dir, "reach.json")
             cases = [
-                ("pull_request", "refs/pull/1/merge", True, True, False, False),
+                ("pull_request", "refs/pull/1/merge", True, True, True, False),
+                ("pull_request", "refs/pull/1/merge", False, False, True, False),
                 ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, True, False),
                 ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False, False, True, False),
                 ("push", "refs/heads/main", True, True, True, True),
@@ -5634,6 +5703,128 @@ class PlanLaneGatesTest(unittest.TestCase):
                     else:
                         base = {"queue": os.path.join(rtmp, "queue-reach.json"), "main": os.path.join(cached, "reach.json")}
                         self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [])
+
+            # The queue's run takes the pull request's own snapshot before any other, waits for it while it is being taken,
+            # and does without it where it is not there whole. No other event reads one.
+            for n, (ev, ref, left, want) in enumerate([
+                (*mg, "whole", "pr"), (*mg, "coming", "pr"), (*mg, "empty", "queue"), (*mg, "none", "queue"),
+                (*pr, "whole", "queue"), (*main, "whole", "queue"),
+                ("schedule", "refs/heads/main", "whole", "all"), ("workflow_dispatch", "refs/heads/main", "whole", "all"),
+            ]):
+                with self.subTest(event=ev, left=left):
+                    rtmp = os.path.join(tmp, f"own-{n}")
+                    own = os.path.join(rtmp, "pr-reach")
+                    os.makedirs(rtmp)
+                    for name, text in (("queue-reach.json", "queue"), ("queue-reach.commits", f"{head}\n"), ("pr-reach.log", "SAID\n")):
+                        with open(os.path.join(rtmp, name), "w", encoding="utf-8") as rf:
+                            rf.write(text)
+                    taking = None
+                    if left == "coming":
+                        taking = subprocess.Popen(["bash", "-c", 'read -r _; mkdir "$0.part"; echo x > "$0.part/reach.json"; mv "$0.part" "$0"', own],
+                                                  stdin=subprocess.PIPE)
+                        with open(os.path.join(rtmp, "pr-reach.pid"), "w", encoding="utf-8") as rf:
+                            rf.write(str(taking.pid))
+                    elif left != "none":
+                        os.makedirs(own)
+                        with open(os.path.join(own, "reach.json"), "w", encoding="utf-8") as rf:
+                            rf.write("x" if left == "whole" else "")
+                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.path.join(tmp, "own-home"), "RUNNER_TEMP": rtmp,
+                           "GITHUB_EVENT_NAME": ev, "GITHUB_REF": ref, "QUEUE_SHA": "", "MAIN_PLANNED": "true"}
+                    # (the taking goes on only once the block begins to wait for it)
+                    waits = 'timeout() { echo go >&9; command timeout 30 "${@:2}"; }\n'
+                    if taking:
+                        # (reaped as it ends: `tail` takes a dead child nobody waited for as running)
+                        reaped = threading.Thread(target=taking.wait)
+                        reaped.start()
+                        p = subprocess.run(["bash", "-c", waits + harness], env=env, text=True, capture_output=True, check=True,
+                                           close_fds=False, preexec_fn=lambda: os.dup2(taking.stdin.fileno(), 9))
+                        taking.stdin.close()
+                        reaped.join()
+                    else:
+                        p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
+                    base = {"queue": os.path.join(rtmp, "queue-reach.json"), "pr": os.path.join(own, "reach.json")}
+                    self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [], p.stdout)
+                    self.assertEqual("SAID" in p.stdout, ev == "merge_group", p.stdout)
+                    self.assertIn("--write-reach", p.stdout)
+
+        # What is told of the sources is all that the job copies for the tests, and what sets them up and runs them.
+        copied = [f"pion/{name}" for name in re.search(r"cp -a pion/\{([^}]*)\} \"\$test_root/pion/\"", job).group(1).split(",")]
+        copied += re.findall(r"cp -a ([^\s{]+) \"\$test_root/", job)
+        self.assertEqual(job.count("cp -a "), 2)
+        read = {".github/workflows/pion-ui.yml", ".node-version", *copied, *(path for path in re.findall(r"uses: \./(\S+)", job)),
+                *re.findall(r"(?<![\w/$])scripts/[\w-]+\.sh", _code_of(job)), "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED",
+                *(["pion/app/scripts"] if "pion/app/scripts/" in _code_of(job) else [])}
+        self.assertIn("pion/client-core", read)
+        self.assertEqual(set(ci_core_reach.SOURCES), read)
+
+        # What core_runtime alone depends on is pinned for the tests as its own lock pins it, each entry of the two once.
+        merge = re.search(r"^          (awk 'BEGIN \{ RS = .*?/pion\.lock\")$", job, re.DOTALL | re.MULTILINE).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "pion", "client-core"))
+            subprocess.run(["bash", "-euc", merge], cwd=REPO_ROOT, env={**os.environ, "test_root": tmp}, check=True)
+            locks = []
+            for path in (os.path.join(tmp, "pion/client-core/pion.lock"), os.path.join(REPO_ROOT, "pion/client-core/pion.lock"),
+                         os.path.join(REPO_ROOT, "pion/client-core/packages/core_runtime/pion.lock")):
+                with open(path, "rb") as lf:
+                    locks.append(tomllib.load(lf)["package"])
+        merged, *each = [sorted(tuple(sorted(p.items())) for p in lock) for lock in locks]
+        self.assertEqual(merged, sorted({*each[0], *each[1]}))
+        self.assertGreater(len(merged), len(each[0]))
+
+        # A pull request leaves its snapshot with its inputs, only where its tests passed the first time and it is no
+        # fork's; the job of the queue alone asks for one.
+        def step(name):
+            return re.search(rf"^      - name: {re.escape(name)}.*?(?=^      - |\Z)", job, re.DOTALL | re.MULTILINE).group(0)
+
+        keep = step("Keep the client-core reach snapshot for the queue's run of this pull request")
+        self.assertEqual(re.search(r"^        if: (.*)$", keep, re.MULTILINE).group(1).split(" && "), [
+            "github.event_name == 'pull_request'", "github.event.pull_request.head.repo.full_name == github.repository",
+            "!startsWith(github.head_ref, 'fork-pr-')", "steps.test.outcome == 'success'",
+            "steps.test.outputs.keep_record == 'true'", "github.run_attempt == 1"])
+        for want in ("uses: actions/upload-artifact@v7", "continue-on-error: true", "name: client-core-pr-reach\n", "/pr-record/\n"):
+            self.assertIn(want, keep)
+        kept = re.search(r"^          (if \{ \[ \"\$GITHUB_EVENT_NAME\" = merge_group \].*?^          fi)$", job, re.DOTALL | re.MULTILINE).group(1)
+        self.assertEqual(re.search(r"^        if: (.*)$", step("Tell what the client core's tests depend on"), re.MULTILINE).group(1),
+                         "github.event_name == 'pull_request' || github.event_name == 'merge_group'")
+        tell = re.search(r"^        run: \|\n(.*)", step("Tell what the client core's tests depend on"), re.DOTALL | re.MULTILINE).group(1)
+        tell = re.sub(r"^      #.*\n", "", tell, flags=re.MULTILINE)
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, (ev, rc, left, files, want) in enumerate([
+                ("pull_request", 0, 60, "reach inputs", {"keep_record"}), ("pull_request", 0, 60, "reach", set()),
+                ("pull_request", 0, 60, "inputs", set()), ("pull_request", 1, 60, "reach inputs", set()),
+                ("pull_request", 0, 7, "reach inputs", set()), ("merge_group", 0, 60, "reach inputs", {"keep_reach"}),
+                ("push", 0, 60, "reach inputs", set()),
+            ]):
+                with self.subTest(event=ev, rc=rc, left=left, files=files):
+                    rtmp = os.path.join(tmp, str(n))
+                    os.makedirs(rtmp)
+                    for name in files.split():
+                        with open(os.path.join(rtmp, f"client-core-{name}.json"), "w", encoding="utf-8") as rf:
+                            rf.write(name)
+                    out = os.path.join(rtmp, "out")
+                    open(out, "w").close()
+                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": rtmp, "GITHUB_EVENT_NAME": ev, "GITHUB_OUTPUT": out,
+                           "RC": str(rc), "JOB_END": str(1000 + left), "T2": "1000"}
+                    subprocess.run(["bash", "-euo", "pipefail", "-c", kept], env=env, check=True)
+                    with open(out, encoding="utf-8") as rf:
+                        self.assertEqual({line.removesuffix("=true\n") for line in rf}, want)
+                    record = os.path.join(rtmp, "pr-record")
+                    self.assertEqual(sorted(os.listdir(record)) if os.path.isdir(record) else [],
+                                     ["inputs.json", "reach.json"] if "keep_record" in want else [])
+            for ev in ("pull_request", "merge_group"):
+                with self.subTest(tell=ev):
+                    rtmp = os.path.join(tmp, ev)
+                    os.makedirs(os.path.join(rtmp, "bin"))
+                    for name, text in (("python3", 'echo "$*" >> "$RUNNER_TEMP/asked"'), ("nohup", "shift 8; exec \"$@\"")):
+                        path = os.path.join(rtmp, "bin", name)
+                        with open(path, "w", encoding="utf-8") as rf:
+                            rf.write(f"#!/bin/sh\n{text}\n")
+                        os.chmod(path, 0o755)
+                    env = {"PATH": os.path.join(rtmp, "bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": rtmp, "GITHUB_EVENT_NAME": ev}
+                    subprocess.run(["bash", "-euo", "pipefail", "-c", tell + "\nwait\n"], env=env, check=True)
+                    with open(os.path.join(rtmp, "asked"), encoding="utf-8") as rf:
+                        asked = [re.search(r"ci_core_reach\.py (\S+)", line).group(1) for line in rf]
+                    self.assertEqual(asked, ["inputs", "take-pr"] if ev == "merge_group" else ["inputs"])
 
         # pack-ci skips --used-since when an incremental main push ran.
         m_used = re.search(

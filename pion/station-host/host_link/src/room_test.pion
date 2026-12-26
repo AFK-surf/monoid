@@ -60,7 +60,7 @@ fn epoch_secret(n : Int64) -> Bytes { seed("epoch " + n.to_string()) }
 fn commit(n : Int64) -> Option[Bytes] { Some(must(link_core::compute_epoch_key_commit(ROOM_ID, n, epoch_secret(n)))) }
 
 /// The keys an agent under `link` has: the ones its room's file is made with.
-fn agent_of(link : String) -> link_agent::AgentKeys { good(link_agent::AgentKeys::from_secrets(seed(link), seed(link + " box"))) }
+fn agent_of(link : String, box_suite~ : Int = 1) -> link_agent::AgentKeys { good(link_agent::AgentKeys::from_secrets(seed(link), seed(link + " box"), box_suite)) }
 
 /// The room as its people make it.
 struct World1 {
@@ -69,6 +69,8 @@ struct World1 {
   entries : Array[link_core::RosterEntry]
   mut state : link_core::RosterState
   mut tail : link_agent::Cursor
+  // The suite of its agents' keys.
+  mut box_suite : Int
 }
 
 fn World1::add(self : World1, by : Person, kind : link_core::RosterEntryKind, epoch : Int64, payload : link_core::RosterPayload) -> Unit {
@@ -102,7 +104,7 @@ fn lone_room() -> World1 {
   })
   let r = World1::{
     lin, maya, entries: [e0], state: must(link_core::init_roster(ROOM_ID, e0, [lin.chain, maya.chain])),
-    tail: link_agent::Cursor::{ seq: 0L, hash: link_core::zero_32() },
+    tail: link_agent::Cursor::{ seq: 0L, hash: link_core::zero_32() }, box_suite: 1,
   }
   r.add(lin, link_core::RosterEntryKind::JoinOpen, 1L, link_core::RosterPayload::{
     ..link_core::RosterPayload::empty(), epoch_key_commit: commit(1L), join_id: Some(JOIN_ID), pk_join: Some(join_keys().pk_join),
@@ -136,7 +138,7 @@ fn World1::token(self : World1, link : String) -> String {
 }
 
 fn World1::admit(self : World1, by : Person, link : String) -> Unit {
-  let k = agent_of(link)
+  let k = agent_of(link, box_suite=self.box_suite)
   let epoch = self.state.current_epoch + 1L
   self.add(by, link_core::RosterEntryKind::AgentAdmit, epoch, link_core::RosterPayload::{
     ..link_core::RosterPayload::empty(),
@@ -168,7 +170,7 @@ fn World1::rotate(self : World1, by : Person) -> Unit {
 /// epochs up to `keys_to` are made for it.
 fn World1::served(self : World1, link : String, keys_to : Int64) -> Array[(String, json::Json)] {
   let room = "/api/v1/channels/" + ROOM_ID
-  let k = agent_of(link)
+  let k = agent_of(link, box_suite=self.box_suite)
   let log : Array[json::Json] = []
   for e in self.entries { log.push(json::Json::obj([("entry_b64", jb(must(link_core::roster_entry_to_cbor_bytes(e, true))))])) }
   let out = [
@@ -183,7 +185,7 @@ fn World1::served(self : World1, link : String, keys_to : Int64) -> Array[(Strin
   }
   for n in 1..=keys_to.to_int() {
     let e = n.to_int64()
-    let b = must(link_core::seal_epoch_box(ROOM_ID, e, "agent:" + link, k.box_pub, epoch_secret(e), seed("eph " + e.to_string())))
+    let b = must(link_core::seal_epoch_box(ROOM_ID, e, "agent:" + link, k.box_pub, epoch_secret(e), link_core::concat2(seed("eph " + e.to_string()), seed("eph2 " + e.to_string()))))
     out.push((room + "/epochs/" + e.to_string() + "/box", json::Json::obj([
       ("suite_id", json::Json::int(b.suite_id.to_int64())), ("enc_b64", jb(b.enc)), ("ct_b64", jb(b.ct)),
     ])))
@@ -451,10 +453,10 @@ fn Station::reads(self : Station, id : Int64) -> String {
 
 let SESSION : String = "chat:aaaaaaaaaaaa"
 
-fn made(now_ms : Int64, link : String, inviter : Bool, again : Bool, task : String, lang~ : String = "en", inviter_name~ : String = "", session~ : String = SESSION) -> Saved {
+fn made(now_ms : Int64, link : String, inviter : Bool, again : Bool, task : String, lang~ : String = "en", inviter_name~ : String = "", session~ : String = SESSION, box_suite~ : Int = 1) -> Saved {
   Saved::new(
     session~, request="request-1", person="lin@example.com", workspace="ws", lang~, task~, inviter_name~, title=task, inviter~, again~, label="Helper",
-    now_ms~, agent_id="99999999-9999-4999-8999-999999999999", sign_seed=seed(link), box_secret=seed(link + " box"),
+    now_ms~, agent_id="99999999-9999-4999-8999-999999999999", sign_seed=seed(link), box_secret=seed(link + " box"), box_suite~,
   )
 }
 

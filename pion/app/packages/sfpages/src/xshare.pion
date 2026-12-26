@@ -145,7 +145,7 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
   let xsharing = xshares.v
   guard !sfbase::chat_moving_refused(src, r) else { return }
   xsharing_reset()
-  let share = fn() { settings::field(src.topic("chat", sfbase::chat_params(r)).get().value, "xshare") }
+  let share = fn() { settings::field(sfbase::chat_head_json(src, r), "xshare") }
   sf::panel_nodes(sf::t("web-pages.chat.xshare"), fn(v, _) { xshare_body(v, share) }, from=from, description=sf::t("web-pages.chat.xshare.lead"), foot=fn(v, close) {
     // (not before what it is shared with now is read: 完成 would share it with none)
     sf::button_node(v, fn() { sf::t("common.done") }, fn() {
@@ -162,7 +162,7 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
 fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double]) -> Unit {
   let xsharing = xshares.v
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  let share = settings::field(src.topic("chat", sfbase::chat_params(r)).get().value, "xshare")
+  let share = settings::field(sfbase::chat_head_json(src, r), "xshare")
   let ticked = xsharing.ticked.untracked()
   let to = collections::arr_filter(collections::arr_map(settings::items(share, "places"), fn(p) { settings::text(Some(p), "workspace") }), fn(ws) { ticked.contains(ws) })
   let session = settings::text(share, "session")

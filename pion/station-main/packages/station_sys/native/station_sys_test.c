@@ -735,6 +735,25 @@ static void test_fs_watch_single_file(void) {
     printf("  [PASS] fs.watch (single-file append + rename + close)\n");
 }
 
+#ifdef __linux__
+typedef struct {
+    const char *dir;
+    int tid;
+} fsw_churn_arg_t;
+
+static void *fsw_churn_worker(void *arg) {
+    const fsw_churn_arg_t *a = (const fsw_churn_arg_t *)arg;
+    for (int i = 0; i < 80; i++) {
+        uint64_t eid = 61000ULL + (uint64_t)(a->tid * 1000 + i);
+        int64_t h = sts_fs_watch_open(eid, a->dir);
+        assert(h > 0);
+        if ((i & 3) == 0) sched_yield();
+        assert(sts_fs_watch_close(h) == 1);
+    }
+    return NULL;
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // 2. Async child process tests + Adversarial R3 tests
 // ---------------------------------------------------------------------------
@@ -1549,6 +1568,81 @@ int main(void) {
         assert(rmdir(mroot) == 0);
         printf("  [PASS] Linux single-inotify-fd 160-dir watch multiplex (fds +%d, threads +%d)\n",
                fds_w1 - fds_w0, ths_w1 - ths_w0);
+    }
+    {
+        // Concurrent open/close across the count 1 -> 0 -> 1 hub shutdown boundary must
+        // never strand a watch with no hub thread or double-join the hub thread.
+        char croot[] = "/tmp/sts_fsw_churn_XXXXXX";
+        assert(mkdtemp(croot) != NULL);
+        pthread_t workers[4];
+        fsw_churn_arg_t args[4];
+        for (int t = 0; t < 4; t++) {
+            args[t].dir = croot;
+            args[t].tid = t;
+            assert(pthread_create(&workers[t], NULL, fsw_churn_worker, &args[t]) == 0);
+        }
+        for (int t = 0; t < 4; t++) {
+            assert(pthread_join(workers[t], NULL) == 0);
+        }
+        drain_queue();
+
+        // After churn, a fresh watch MUST still receive live inotify events.
+        int64_t h_after = sts_fs_watch_open(69999ULL, croot);
+        assert(h_after > 0);
+        char ping[256];
+        snprintf(ping, sizeof(ping), "%s/after_churn.txt", croot);
+        write_file_str(ping, "alive");
+        assert(wait_for_fs_name(69999ULL, "after_churn.txt") == 1);
+        assert(sts_fs_watch_close(h_after) == 1);
+        drain_queue();
+        assert(unlink(ping) == 0);
+        assert(rmdir(croot) == 0);
+        printf("  [PASS] Linux inotify concurrent open/close hub shutdown churn\n");
+    }
+    {
+        // Linux IN_IGNORED -> STS_FS_ERROR on single-file unlink, followed by clean close and re-watch.
+        char iroot[] = "/tmp/sts_ignored_XXXXXX";
+        assert(mkdtemp(iroot) != NULL);
+        char ifile[256];
+        snprintf(ifile, sizeof(ifile), "%s/live.jsonl", iroot);
+        write_file_str(ifile, "v1\n");
+
+        drain_queue();
+        int64_t h1 = sts_fs_watch_open(60001ULL, ifile);
+        assert(h1 > 0);
+        assert(unlink(ifile) == 0);
+
+        int got_err = 0;
+        int64_t dl_ign = sth_now_ms() + 3000;
+        while (!got_err && sth_now_ms() < dl_ign) {
+            int64_t elen = 0;
+            uint8_t *ev = (uint8_t *)sth_wait(200, &elen);
+            if (ev == NULL) continue;
+            if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 60001ULL &&
+                elen >= 11 && ev[9] == STS_EV_FS_CHANGE && ev[10] == STS_FS_ERROR) {
+                got_err = 1;
+            }
+            sth_free(ev);
+        }
+        assert(got_err == 1);
+        assert(sts_fs_watch_close(h1) == 1);
+        drain_queue();
+
+        // Recreate at the same path, re-open watch, and confirm subsequent changes arrive.
+        write_file_str(ifile, "v2\n");
+        int64_t h2 = sts_fs_watch_open(60002ULL, ifile);
+        assert(h2 > 0);
+        int fd = open(ifile, O_WRONLY | O_APPEND);
+        assert(fd >= 0);
+        assert(write(fd, "v3\n", 3) == 3);
+        close(fd);
+        assert(wait_for_fs_name(60002ULL, "live.jsonl") == 1);
+        assert(sts_fs_watch_close(h2) == 1);
+        drain_queue();
+
+        assert(unlink(ifile) == 0);
+        assert(rmdir(iroot) == 0);
+        printf("  [PASS] Linux inotify IN_IGNORED -> STS_FS_ERROR + clean re-watch\n");
     }
 #endif
 

@@ -12,17 +12,19 @@ test "a sliced chats refresh finishes the remaining readers with multiple slots"
   let other = rtc_session(Harness::new(), 1)
   sess.slots.others.push(other)
   let sliced = match call.sliced_chats(sess) { Some(s) => s; None => panic("no pass") }
-  for sub in sliced.readers { sub.last_val = None }
+  for sub in sliced.readers { sub.last_val = None; sub.last_view = None }
   refresh_later(sess, "chats", sliced=Some(sliced))
   let q = sess.refreshes
   q.waiting[0] = match run_frame_refresh(sess, q.waiting[0], None, may_yield=Some(fn() { true })) {
     Some(r) => r
     None => panic("no continuation")
   }
-  rtc_must(sliced.readers[0].last_val.is_some() && sliced.readers[1].last_val.is_none(), "one made")
+  let seen = fn(s : RuntimeSub) -> Bool { s.last_val.is_some() || s.last_view.is_some() }
+  rtc_must(seen(sliced.readers[0]) && !seen(sliced.readers[1]), "one made")
   sliced.readers[0].last_val = None
+  sliced.readers[0].last_view = None
   rtc_must(call.finish_sliced_chats(sess) && q.left() == 0, "resumed once")
-  rtc_must(sliced.readers[0].last_val.is_none() && sliced.readers[1].last_val.is_some(), "only second made")
+  rtc_must(!seen(sliced.readers[0]) && seen(sliced.readers[1]), "only second made")
   let _ = sess.core.auth.bump_aggregate()
   rtc_must(!call.finish_sliced_chats(sess), "permission changed")
   sess.slots.others.clear()

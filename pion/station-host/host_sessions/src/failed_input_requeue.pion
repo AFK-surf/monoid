@@ -1,0 +1,703 @@
+// Re-queues inputs that a turn acknowledged (`Written` / `Read` / `batch_receipt`) when the turn ends
+// `outcome=failed` (`rate_limit` / `borrow_not_lent`) with zero real model output and zero tool calls,
+// and emits an explicit structured station warning log so failed zero-output turns are never silently lost.
+import "base_codec"
+import "host_upkeep"
+import "job_runs"
+import "parse_acp"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+
+let LEDGER_TEXT_CAP : Int = 4096
+
+struct CommittedInputBatch {
+  pending : PendingInput
+  at : Int64
+  notices : Array[InboxNotice]
+  bound_runs : Array[String]
+  cmft_frames : Array[CmftFrameToken]
+  had_read_back : Bool
+  initial : Bool
+}
+
+struct TurnDeliveryLedger {
+  turn : String
+  batches : Array[CommittedInputBatch]
+  mut had_tool_call : Bool
+  mut had_real_text : Bool
+  mut had_posted : Bool
+  mut adopted : Bool
+  mut logged : Bool
+  mut requeued_report : Option[ZeroOutputRequeueReport]
+  text_steps : Map[String, String]
+}
+
+struct ZeroOutputRequeueReport {
+  reason : String
+  requeued : Bool
+  deliveries : Int
+  letters : Int
+  notices : Int
+  frames : Int
+  newest : Option[String]
+}
+
+fn ledger_for(owner : TurnOwner, key : String, turn : String) -> TurnDeliveryLedger {
+  match owner.failover.turn_deliveries.get(key) {
+    Some(l) if l.turn == turn => l
+    _ => {
+      let fresh = TurnDeliveryLedger::{
+        turn,
+        batches: [],
+        had_tool_call: false,
+        had_real_text: false,
+        had_posted: false,
+        adopted: false,
+        logged: false,
+        requeued_report: None,
+        text_steps: Map::new(),
+      }
+      owner.failover.turn_deliveries.set(key, fresh)
+      fresh
+    }
+  }
+}
+
+fn ledger_clear(owner : TurnOwner, key : String, turn~ : String = "") -> Unit {
+  if turn == "" {
+    let _ = owner.failover.turn_deliveries.remove(key)
+    return
+  }
+  match owner.failover.turn_deliveries.get(key) {
+    Some(l) if l.turn == turn => { let _ = owner.failover.turn_deliveries.remove(key) }
+    _ => ()
+  }
+}
+
+fn ledger_mark_adopted(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if key == "" || turn == "" { return }
+  ledger_for(owner, key, turn).adopted = true
+}
+
+fn ledger_record_commit(owner : TurnOwner, key : String, turn : String, batch : CommittedInputBatch) -> Unit {
+  if key == "" || turn == "" { return }
+  ledger_for(owner, key, turn).batches.push(batch)
+}
+
+fn ledger_note_text_start(owner : TurnOwner, key : String, turn : String, id : String) -> Unit {
+  if key == "" || turn == "" { return }
+  let step_id = if id != "" { id } else { "_" }
+  let l = ledger_for(owner, key, turn)
+  if !l.text_steps.contains(step_id) { l.text_steps.set(step_id, "") }
+}
+
+fn ledger_note_text_delta(owner : TurnOwner, key : String, turn : String, id : String, chunk : String) -> Unit {
+  if key == "" || turn == "" || chunk == "" { return }
+  let step_id = if id != "" { id } else { "_" }
+  let l = ledger_for(owner, key, turn)
+  let cur = l.text_steps.get(step_id).unwrap_or("")
+  if cur.length() >= LEDGER_TEXT_CAP { return }
+  let next = cur + chunk
+  l.text_steps.set(step_id, if next.length() > LEDGER_TEXT_CAP { next.slice(0, LEDGER_TEXT_CAP) } else { next })
+}
+
+fn ledger_note_tool_call(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if key == "" || turn == "" { return }
+  ledger_for(owner, key, turn).had_tool_call = true
+}
+
+fn ledger_note_mcp_tool_call(owner : TurnOwner, key : String) -> Unit {
+  match owner.active.get(key) {
+    Some(r) if !r.compact && r.turn != "" => ledger_note_tool_call(owner, key, r.turn)
+    _ => ()
+  }
+}
+
+fn ledger_note_posted(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if key == "" || turn == "" { return }
+  ledger_for(owner, key, turn).had_posted = true
+}
+
+fn ledger_note_answer(owner : TurnOwner, key : String, turn : String, text : String) -> Unit {
+  if key == "" || turn == "" || text.trim() == "" { return }
+  ledger_for(owner, key, turn).had_real_text = true
+}
+
+fn ledger_note_worked(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if key == "" || turn == "" { return }
+  ledger_for(owner, key, turn).had_real_text = true
+}
+
+// Pure runtime error notices (such as Agy's `⚠ Individual quota reached...` streamed as an assistant
+// text step, or a synthetic error identical to `error_msg`) do not count as real assistant output.
+// Any real assistant text preceding the notice returns `false` so partial work is never re-delivered.
+fn is_pure_runtime_error_text(text : String, error_msg : String) -> Bool {
+  let trimmed = text.trim()
+  if trimmed == "" { return true }
+  let err_trimmed = error_msg.trim()
+  if err_trimmed != "" && trimmed == err_trimmed { return true }
+  match parse_acp::notice_failure(trimmed) {
+    Some(_) => parse_acp::notice_message(trimmed).trim() == trimmed
+    None => false
+  }
+}
+
+fn zero_output_failure_tag(fail_kind : TurnFailKind, error_msg : String) -> Option[String] {
+  if is_share_not_lent_error(error_msg) {
+    return Some("borrow_not_lent")
+  }
+  match turn_fail_reason(fail_kind, error_msg) {
+    station_drivers::FailureReason::RateLimit => Some("rate_limit")
+    _ => None
+  }
+}
+
+fn add_candidate_thread(seen : Map[String, Bool], out : Array[base_codec::Json], thread : base_codec::Json) -> Unit {
+  match thread {
+    base_codec::Json::Null => ()
+    base_codec::Json::Num(d, repr) => {
+      let id = if repr != "" { repr } else { d.to_int64().to_string() }
+      if id != "" && !seen.contains(id) {
+        seen.set(id, true)
+        out.push(thread)
+      }
+    }
+    base_codec::Json::Str(s) => {
+      let t = s.trim()
+      if t != "" && !seen.contains(t) {
+        seen.set(t, true)
+        out.push(base_codec::json_str(t))
+      }
+    }
+    _ => ()
+  }
+}
+
+fn turn_has_agent_entry_since(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+  let k = base_codec::json_str(key)
+  match db.savepoint_swallow_err(
+    "failed_input_requeue_turn_output",
+    fn(sp : sql_db::Db) -> Result[Bool, String] {
+      let has_turns_thread = match sp.has_column("turns", "thread") {
+        Ok(b) => b
+        Err(e) => return Err(e.message)
+      }
+      let turn_sql = if has_turns_thread {
+        "SELECT kind, declared, started_at, thread FROM turns WHERE id=?1 AND session_key=?2"
+      } else {
+        "SELECT kind, declared, started_at FROM turns WHERE id=?1 AND session_key=?2"
+      }
+      let row = match sp.first(turn_sql, [base_codec::json_str(turn), k]) {
+        Ok(Some(r)) => r
+        Ok(None) => return Ok(false)
+        Err(e) => return Err(e.message)
+      }
+      let kind = text_column(row, "kind")
+      if kind == "title" || kind == "compact" { return Ok(true) }
+      if text_column(row, "declared") != "" { return Ok(true) }
+      let started_at = int_column(row, "started_at")
+      if started_at <= 0L { return Ok(false) }
+
+      let seen : Map[String, Bool] = Map::new()
+      let candidates : Array[base_codec::Json] = []
+      if has_turns_thread {
+        add_candidate_thread(seen, candidates, sql_db::row_val(row, "thread"))
+      }
+      match owner.failover.turn_deliveries.get(key) {
+        Some(l) if l.turn == turn => {
+          for b in l.batches {
+            for item in b.pending.deliveries {
+              add_candidate_thread(seen, candidates, item.thread)
+            }
+            for choice in b.pending.choices {
+              add_candidate_thread(seen, candidates, sql_db::row_val(choice, "thread"))
+            }
+            for f in b.cmft_frames {
+              add_candidate_thread(seen, candidates, sql_db::int64_to_json(f.thread))
+            }
+          }
+        }
+        _ => ()
+      }
+      let has_thread_sessions = match sp.has_schema("table", "thread_sessions") {
+        Ok(b) => b
+        Err(e) => return Err(e.message)
+      }
+      if has_thread_sessions {
+        let has_ts_idx = match sp.has_schema("index", "thread_sessions_session") {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+        let ts_sql = if has_ts_idx {
+          "SELECT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session=?1"
+        } else {
+          "SELECT thread FROM thread_sessions WHERE session=?1"
+        }
+        match sp.all(ts_sql, [k]) {
+          Ok(rows) => {
+            for r in rows {
+              add_candidate_thread(seen, candidates, sql_db::row_val(r, "thread"))
+            }
+          }
+          Err(e) => return Err(e.message)
+        }
+      }
+      if candidates.length() == 0 { return Ok(false) }
+
+      let started_j = sql_db::int64_to_json(started_at)
+      let has_entries_edits = match sp.has_schema("index", "entries_edits") {
+        Ok(b) => b
+        Err(e) => return Err(e.message)
+      }
+      let has_old_edit_idx = if has_entries_edits {
+        false
+      } else {
+        match sp.has_old_edit_index() {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+      }
+      let has_entries_target = if has_entries_edits || has_old_edit_idx {
+        true
+      } else {
+        match sp.has_column("entries", "target") {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+      }
+      let has_entries_n = if !has_entries_edits && !has_old_edit_idx && has_entries_target {
+        match sp.has_column("entries", "n") {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+      } else {
+        false
+      }
+      let edit_sql = if has_entries_edits {
+        "SELECT 1 FROM entries INDEXED BY entries_edits WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 LIMIT 1"
+      } else if has_old_edit_idx {
+        "SELECT 1 FROM entries INDEXED BY entries_target WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 LIMIT 1"
+      } else if has_entries_target {
+        if has_entries_n {
+          "SELECT 1 FROM entries WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 ORDER BY n DESC LIMIT 1"
+        } else {
+          "SELECT 1 FROM entries WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 LIMIT 1"
+        }
+      } else {
+        ""
+      }
+
+      for tid in candidates {
+        match replied_since_in_tx(sp, key, tid, started_j) {
+          Ok(true) => return Ok(true)
+          Ok(false) => ()
+          Err(e) => return Err(e.message)
+        }
+        if edit_sql != "" {
+          match sp.first(edit_sql, [tid, k, started_j]) {
+            Ok(Some(_)) => return Ok(true)
+            Ok(None) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+      }
+      Ok(false)
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  ) {
+    Ok(v) => v
+    Err(_) => false
+  }
+}
+
+// Conservative check: returns true if the turn produced any real assistant output, tool call, posted
+// message, declared state, or was adopted across a handover (unknown prior work).
+fn turn_produced_output_or_tools(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, error_msg : String) -> Bool {
+  if turn == "" { return true }
+  if owner.failover.worked.get(key) == Some(turn) { return true }
+  if turn_posted(owner, key, turn) { return true }
+  match owner.failover.turn_deliveries.get(key) {
+    Some(l) if l.turn == turn => {
+      if l.adopted || l.had_tool_call || l.had_posted || l.had_real_text { return true }
+      for sid in l.text_steps.keys() {
+        if !is_pure_runtime_error_text(l.text_steps[sid], error_msg) { return true }
+      }
+    }
+    _ => ()
+  }
+  match owner.said_turns.get(key) {
+    Some(st) if st.turn == turn => {
+      if st.posted || !is_pure_runtime_error_text(st.text, error_msg) { return true }
+    }
+    _ => ()
+  }
+  match owner.cmft.turns.get(key) {
+    Some(t) if t.turn_id == turn && t.tool_calls > 0 => return true
+    _ => ()
+  }
+  turn_has_agent_entry_since(db, owner, key, turn)
+}
+
+fn requeue_committed_batches(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  batches : Array[CommittedInputBatch],
+  kept_batches~ : Option[Array[CommittedInputBatch]] = None,
+) -> Result[(Int, Int, Int, Int), String] {
+  if batches.length() == 0 { return Ok((0, 0, 0, 0)) }
+  let k = base_codec::json_str(key)
+  let mut need_db = false
+  let mut restore_read_back = false
+  let all_notices : Array[InboxNotice] = []
+  let all_runs : Array[String] = []
+  let all_frames : Array[CmftFrameToken] = []
+  for b in batches {
+    if b.pending.deliveries.length() > 0 || b.pending.choices.length() > 0 || b.pending.widgets.length() > 0 || b.pending.moved {
+      need_db = true
+    }
+    if b.had_read_back { restore_read_back = true }
+    for n in b.notices { all_notices.push(n) }
+    for rid in b.bound_runs { if !all_runs.contains(rid) { all_runs.push(rid) } }
+    for f in b.cmft_frames { all_frames.push(f) }
+  }
+  let need_unbind = all_runs.length() > 0 && turn != ""
+  let (requeued_deliveries, requeued_letters, pending_count) = if need_db || need_unbind {
+    match db.tx(fn(t : sql_db::Db) -> Result[(Int, Int, Option[Int64]), sql_db::SqlError] {
+      let mut d_cnt = 0
+      let mut l_cnt = 0
+      if need_db {
+        let has_moved_notes = t.has_schema("table", "moved_notes")?
+        let has_left_files = t.has_schema("table", "left_files")?
+        let has_card_choices = t.has_schema("table", "card_choices")?
+        let has_widget_states = t.has_schema("table", "widget_states")?
+        for b in batches {
+          let at_j = sql_db::int64_to_json(b.at)
+          for item in b.pending.deliveries {
+            let table = if item.letter { "letter_deliveries" } else { "deliveries" }
+            let n = t.run("UPDATE " + table + " SET delivered_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND delivered_at=?4", [k, item.thread, item.n, at_j])?
+            if item.letter { l_cnt += n } else { d_cnt += n }
+          }
+          if has_card_choices {
+            for choice in b.pending.choices {
+              let _ = t.run("UPDATE card_choices SET told_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND told_at=?4", [k, sql_db::row_val(choice, "thread"), sql_db::row_val(choice, "n"), at_j])?
+            }
+          }
+          if has_widget_states {
+            for pair in b.pending.widgets {
+              let _ = t.run("UPDATE widget_states SET told_at=NULL WHERE session=?1 AND path=?2 AND model=?3 AND told_at=?4", [k, base_codec::json_str(pair.0), base_codec::json_str(pair.1), at_j])?
+            }
+          }
+          if b.pending.moved {
+            if has_moved_notes {
+              let _ = t.run("UPDATE moved_notes SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
+            }
+            if has_left_files {
+              let _ = t.run("UPDATE left_files SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
+            }
+          }
+        }
+      }
+      if need_unbind {
+        let _ = job_runs::job_runs_unbind(job_runs::RunsDb::of(t), all_runs, turn)?
+      }
+      let left = if d_cnt + l_cnt > 0 { Some(station_store::count_pending_in_tx(t, key)?) } else { None }
+      Ok((d_cnt, l_cnt, left))
+    }) {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    (0, 0, None)
+  }
+  let requeued_notices = owner.notices.restore_front(key, all_notices)
+  let (keep_frames, keep_unnamed) = match kept_batches {
+    Some(ks) if owner.cmft.turns.contains(key) => {
+      let kept_f : Array[CmftFrameToken] = []
+      let kept_keys : Map[String, Bool] = Map::new()
+      for b in ks {
+        for f in b.cmft_frames {
+          kept_f.push(f)
+          kept_keys.set(f.thread.to_string() + ":" + f.n.to_string(), true)
+        }
+      }
+      let mut has_unstaged = false
+      for b in ks {
+        for item in b.pending.deliveries {
+          match mark_confirmed_key(item) {
+            Some(mk) if !kept_keys.contains(mk) && cmft_delivery_is_inbound(db, key, item) => has_unstaged = true
+            _ => ()
+          }
+        }
+      }
+      (Some(kept_f), has_unstaged)
+    }
+    _ => (None, false)
+  }
+  let requeued_frames = owner.cmft.unconfirm_turn_frames(key, turn, all_frames, keep_frames~, keep_unnamed~)
+  if restore_read_back { owner.read_back.set(key, true) }
+  match pending_count {
+    Some(n) => told_session_pending(owner, key, n, running=false)
+    None => ()
+  }
+  Ok((requeued_deliveries, requeued_letters, requeued_notices, requeued_frames))
+}
+
+fn emit_zero_output_failed_log(
+  w_opt : Option[World],
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  profile : String,
+  reason : String,
+  error_msg : String,
+  requeued : Bool,
+  deliveries : Int,
+  letters : Int,
+  notices : Int,
+  frames : Int,
+) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(key)),
+    ("turn", base_codec::json_str(turn)),
+    ("reason", base_codec::json_str(reason)),
+    ("profile", base_codec::json_str(profile)),
+    ("requeued", base_codec::json_bool(requeued)),
+    ("requeuedDeliveries", base_codec::json_int(deliveries)),
+    ("requeuedLetters", base_codec::json_int(letters)),
+    ("requeuedNotices", base_codec::json_int(notices)),
+    ("requeuedFrames", base_codec::json_int(frames)),
+    ("detail", base_codec::json_str(head_chars(error_msg.trim(), 240))),
+  ]
+  match owner.failover.on_zero_output_failed {
+    Some(cb) => cb(fields)
+    None => ()
+  }
+  match w_opt {
+    Some(w) => host_upkeep::station_log_warn(w, "sessions", "turn failed without output", fields)
+    None => ()
+  }
+}
+
+fn session_profile_for_log(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "profile")
+    _ => ""
+  }
+}
+
+fn requeue_zero_output_failed_turn(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  profile : String,
+  error_msg : String,
+  fail_kind : TurnFailKind,
+  emit_log~ : Bool = true,
+) -> Option[ZeroOutputRequeueReport] {
+  let reason = match zero_output_failure_tag(fail_kind, error_msg) {
+    Some(r) => r
+    None => return None
+  }
+  if turn_produced_output_or_tools(db, owner, key, turn, error_msg) {
+    return None
+  }
+  let mut deliveries = 0
+  let mut letters = 0
+  let mut notices = 0
+  let mut frames = 0
+  let mut already_logged = false
+  let mut prior_report : Option[ZeroOutputRequeueReport] = None
+  match owner.failover.turn_deliveries.get(key) {
+    Some(l) if l.turn == turn => {
+      already_logged = l.logged
+      prior_report = l.requeued_report
+      if l.batches.length() > 0 {
+        let batches = l.batches.copy()
+        match requeue_committed_batches(db, owner, key, turn, batches) {
+          Ok((d, lt, n, f)) => {
+            l.batches.clear()
+            deliveries = d
+            letters = lt
+            notices = n
+            frames = f
+          }
+          Err(why) => match w_opt { Some(w) => io_eprintln(w, "requeue: failed to restore turn inputs (" + key + "): " + why); None => () }
+        }
+      }
+      if emit_log { l.logged = true }
+    }
+    _ => ()
+  }
+  let _ = owner.cmft.unconfirm_turn_frames(key, turn, [])
+  let report = match prior_report {
+    Some(prev) if deliveries + letters + notices + frames == 0 => ZeroOutputRequeueReport::{ ..prev, reason }
+    _ => {
+      let requeued = deliveries + letters + notices + frames > 0
+      let newest = if requeued {
+        match pending_newest_for(db, owner, key) {
+          Ok(v) => v
+          Err(_) => None
+        }
+      } else {
+        None
+      }
+      let rep = ZeroOutputRequeueReport::{ reason, requeued, deliveries, letters, notices, frames, newest }
+      if requeued {
+        match owner.failover.turn_deliveries.get(key) {
+          Some(l) if l.turn == turn => l.requeued_report = Some(rep)
+          _ => ()
+        }
+      }
+      rep
+    }
+  }
+  let eff_profile = if profile != "" { profile } else { session_profile_for_log(db, key) }
+  if emit_log && !already_logged {
+    emit_zero_output_failed_log(w_opt, owner, key, turn, eff_profile, report.reason, error_msg, report.requeued, report.deliveries, report.letters, report.notices, report.frames)
+  }
+  Some(report)
+}
+
+// Re-queues zero-output committed inputs before `borrow_open_failed` decides whether to schedule
+// `BorrowQueueKind::Redeliver` or fall back to terminal failure. Does not log yet so the caller logs
+// exactly once when `borrow_open_failed` accepts the retry (or on fallback in `actor_handle_ended_with`).
+fn requeue_zero_output_for_borrow(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  profile : String,
+  error_msg : String,
+  pending : Option[PendingInput],
+) -> (Option[PendingInput], Option[ZeroOutputRequeueReport]) {
+  let rep_opt = requeue_zero_output_failed_turn(w_opt, db, owner, key, turn, profile, error_msg, TurnFailKind::Other, emit_log=false)
+  match rep_opt {
+    Some(rep) if rep.requeued => match rep.newest {
+      Some(newest) => {
+        let next_pending = match pending {
+          Some(p) => PendingInput::{ ..p, newest }
+          None => PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest }
+        }
+        (Some(next_pending), Some(rep))
+      }
+      None => (pending, Some(rep))
+    }
+    other => (pending, other)
+  }
+}
+
+fn emit_borrow_zero_output_log(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  profile : String,
+  error_msg : String,
+  report : Option[ZeroOutputRequeueReport],
+) -> Unit {
+  let rep = match report { Some(r) => r; None => return }
+  let already_logged = match owner.failover.turn_deliveries.get(key) {
+    Some(l) if l.turn == turn => {
+      let was = l.logged
+      l.logged = true
+      was
+    }
+    _ => false
+  }
+  if already_logged { return }
+  let eff_profile = if profile != "" { profile } else { session_profile_for_log(db, key) }
+  emit_zero_output_failed_log(w_opt, owner, key, turn, eff_profile, rep.reason, error_msg, rep.requeued, rep.deliveries, rep.letters, rep.notices, rep.frames)
+}
+
+// When a zero-output turn immediately switches accounts with `run.prompt`, `run.prompt` already carries
+// the opening batch (`b.initial == true`), while any mid-turn steered batches (`b.initial == false`) —
+// or all batches when `run.prompt` is empty — must be returned to pending so the new account receives them too.
+fn requeue_steered_on_switch(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, error_msg : String, has_prompt : Bool) -> Unit {
+  if turn_produced_output_or_tools(db, owner, key, turn, error_msg) { return }
+  let l = match owner.failover.turn_deliveries.get(key) { Some(v) if v.turn == turn => v; _ => return }
+  let keep : Array[CommittedInputBatch] = []
+  let extra : Array[CommittedInputBatch] = []
+  for b in l.batches {
+    if has_prompt && b.initial {
+      keep.push(b)
+    } else {
+      extra.push(b)
+    }
+  }
+  if extra.length() == 0 { return }
+  let kept_batches : Option[Array[CommittedInputBatch]] = if keep.length() > 0 { Some(keep) } else { None }
+  if requeue_committed_batches(db, owner, key, turn, extra, kept_batches~).is_ok() {
+    l.batches.clear()
+    for b in keep { l.batches.push(b) }
+  }
+}
+
+fn is_borrow_retry_wait(row : Map[String, base_codec::Json]) -> Bool {
+  is_retrying_wait(row) && text_column(row, "detail").starts_with("borrow_not_lent:")
+}
+
+fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String, ended_at : Int64) -> Bool {
+  match owner.notices.pending.get(key) {
+    Some(xs) => { for n in xs { if n.at > ended_at { return true } } }
+    None => ()
+  }
+  match db.first(
+    "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.at>?2 UNION ALL SELECT 1 FROM letter_deliveries ld JOIN letters l ON l.thread=ld.thread AND l.n=ld.n WHERE ld.session=?1 AND ld.delivered_at IS NULL AND l.at>?2 LIMIT 1",
+    [base_codec::json_str(key), sql_db::int64_to_json(ended_at)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+// Lazily hydrates `failed_input` for a `rate_limit:` or `borrow_not_lent:` waiting timer restored
+// across a station restart/handover without querying `deliveries` during `restore_handed`.
+fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Unit {
+  let ended_at = match owner.failover.restored_retry_waits.get(key) {
+    Some(at) => at
+    None => return
+  }
+  let _ = owner.failover.restored_retry_waits.remove(key)
+  if !owner.waiting.contains(key) || owner.failed_input.contains(key) { return }
+  if !pending_input_arrived_after(db, owner, key, ended_at) {
+    fail_input(owner, key, newest)
+  }
+}
+
+// Whether `key`'s pending inbox is held by `failed_input` (or an unhydrated restored retry wait)
+// for a rate-limit or borrow retry wait (as opposed to a permanently failed or unanswered turn).
+// Checks `cap_queue`'s queued wake first and skips synthetic `other: session_cap` pause rows so
+// `pause_for_alternative` never hides it.
+fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
+    return false
+  }
+  if !owner.failed_input.contains(key) {
+    match owner.failover.restored_retry_waits.get(key) {
+      Some(ended_at) => return !pending_input_arrived_after(db, owner, key, ended_at)
+      None => return false
+    }
+  }
+  match owner.failover.cap_queue.get(key) {
+    Some(info) => match info.queued_auto {
+      Some(WaitingWake(turn, _)) => return is_rate_limit_refill(turn) || is_borrow_retry_wait(turn)
+      _ => ()
+    }
+    None => ()
+  }
+  match db.first("SELECT outcome, declared, detail FROM turns WHERE session_key=?1 AND kind!='title' AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(last)) => is_rate_limit_refill(last) || is_borrow_retry_wait(last)
+    _ => false
+  }
+}
+
+fn retry_wait_holds_input(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Bool {
+  owner.failed_input.get(key) == Some(newest) && held_for_retry_wait(db, owner, key)
+}

@@ -201,19 +201,19 @@ fn decision_model_ids(w : World, db : sql_db::Db, data : String, ws : Option[Str
 }
 
 // A member's request of the connects (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ConnectsDoor::route(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pending : PendingOverviews) -> Option[Option[host_http::Reply]] {
+fn ConnectsDoor::route(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pending : PendingOverviews, member_events~ : Option[MemberEvents] = None) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if !connects_route_of(ask.method,path) { return None }
   let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:"",decision_models:"",idempotency_key:header_value(ask.headers,"idempotency-key")}
-  Some(self.take(w,s,engine,db,owner,ask.viewer,call,ByMember(ask),pending))
+  Some(self.take(w,s,engine,db,owner,ask.viewer,call,ByMember(ask),pending,member_events~))
 }
 
 // The station's own door's (`/admin-api/...`), as the station's owner of its home workspace.
-fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending, pending : PendingOverviews) -> Unit {
+fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending, pending : PendingOverviews, member_events~ : Option[MemberEvents] = None) -> Unit {
   if !connects_route_of(method,path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
   let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:"",decision_models:"",idempotency_key:""}
-  match self.take(w,s,engine,db,owner,viewer,call,ByStation(done),pending) { Some(r) => { let _ = done.send(r) }; None => () }
+  match self.take(w,s,engine,db,owner,viewer,call,ByStation(done),pending,member_events~) { Some(r) => { let _ = done.send(r) }; None => () }
 }
 
 /// Exact predicate of pool-dispatched connects routes whose 200 response actually assembles an overview.
@@ -260,7 +260,7 @@ fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json,
 }
 
 // Answered here at once where it writes the store alone or nothing at all; else handed to the pool.
-fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, call : ConnectsCall, asker : ConnectsAsker, pending : PendingOverviews) -> Option[host_http::Reply] {
+fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, call : ConnectsCall, asker : ConnectsAsker, pending : PendingOverviews, member_events~ : Option[MemberEvents] = None) -> Option[host_http::Reply] {
   let parts : Array[String] = []
   for p in call.path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
@@ -323,12 +323,19 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     let res = if call.method == "PUT" {
       db.run("INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",[base_codec::json_str(viewer.email),base_codec::json_str(user),sql_db::int64_to_json(clock_now_ms(w))])
     } else {
-      db.run("DELETE FROM identities WHERE lower(viewer) = lower(?1) AND slack_user = ?2",[base_codec::json_str(viewer.email),base_codec::json_str(user)])
+      unclaim_platform_user(db, viewer.email, user, viewer_sub=viewer.sub)
     }
     return match res {
       Ok(_) => {
         if call.method == "PUT" {
           let _ = identity_optout_remove(self.data, viewer.email, user)
+          let mine_norm = valid_member_email(viewer.email)
+          if mine_norm != "" && unique_bound_viewer_for_peers(db, [user]) == Some(mine_norm) {
+            match member_events {
+              Some(me) => { let _ = propagate_union_peers_silent(w, db, self.data, me, viewer.workspace, user, viewer.email, clock_now_ms(w), extra_live_emails=[viewer.email]) }
+              None => ()
+            }
+          }
         } else {
           let _ = identity_optout_add(self.data, viewer.email, user)
         }

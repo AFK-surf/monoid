@@ -1,0 +1,127 @@
+// Tests verifying Wave 7A: control-plane `put_control` counts in the shared `S3Pace` without sleeping
+// for both `ByoS3` (`S3Client::to_sink`) and `CloudBroker` (`BrokerClient::to_sink`), while `put_immutable`
+// continues to wait when paced.
+
+test "put_control: ByoS3 and CloudBroker count in shared S3Pace with zero sleeps" {
+  let sleeps : Array[Double] = []
+  let taken : Array[Int] = []
+  let floor_pace = S3Pace::{
+    take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { taken.push(n); 5000.0 },
+    rate: fn() -> Double { 1000000.0 },
+    now_ms: fn() -> Double { 0.0 },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(ms : Double) -> Bool { sleeps.push(ms); true },
+  }
+  let body = "control-page-payload-0123456789".to_bytes()
+  let sha = crypto::sha256_hex(body)
+  let target = pm_target()
+  let s3_client = S3Client::new(
+    target,
+    fn() -> Int64 { 1700000000000L },
+    fn(m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      debug_assert(m == "PUT", "expected PUT for ByoS3 put_control")
+      let hs : Map[String, String] = Map::new()
+      hs.set("etag", "\"" + sha + "\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hs, body: Bytes::new(0) })
+    },
+    pace=Some(floor_pace),
+  )
+  let s3_sink = s3_client.to_sink()
+  match (s3_sink.put_control)("p/idx/" + sha + ".enc", body) {
+    Ok(w) => debug_assert(w.size == body.length().to_int64() && w.sha256 == sha, "ByoS3 put_control write mismatch")
+    Err(_) => panic("ByoS3 put_control failed")
+  }
+  debug_assert(taken.length() == 1 && taken[0] == body.length(), "ByoS3 put_control must call pace.take_wait")
+  debug_assert(sleeps.length() == 0, "ByoS3 put_control must never call pace.sleep")
+
+  // Verify ByoS3 multipart path with wait=false also never sleeps.
+  let mp_body = Bytes::new(4096)
+  let mp_sha = crypto::sha256_hex(mp_body)
+  let mp_client = S3Client::new(
+    target,
+    fn() -> Int64 { 1700000000000L },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.contains("uploads") {
+        return Ok(S3HttpResponse::{
+          status: 200,
+          headers: Map::new(),
+          body: "<InitiateMultipartUploadResult><UploadId>u-ctrl</UploadId></InitiateMultipartUploadResult>".to_bytes(),
+        })
+      }
+      if m == "POST" && u.contains("uploadId=") {
+        return Ok(S3HttpResponse::{
+          status: 200,
+          headers: Map::new(),
+          body: ("<CompleteMultipartUploadResult><Bucket>bkt</Bucket><Key>p/idx/" + mp_sha + ".enc</Key><ETag>\"mp-e1\"</ETag></CompleteMultipartUploadResult>").to_bytes(),
+        })
+      }
+      let hs : Map[String, String] = Map::new()
+      hs.set("etag", "\"part-e1\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hs, body: Bytes::new(0) })
+    },
+    multipart_threshold=1024,
+    multipart_part_size=2048,
+    pace=Some(floor_pace),
+  )
+  let taken_before_mp = taken.length()
+  match (mp_client.to_sink().put_control)("p/idx/" + mp_sha + ".enc", mp_body) {
+    Ok(w) => debug_assert(w.size == mp_body.length().to_int64() && w.sha256 == mp_sha, "ByoS3 multipart put_control mismatch")
+    Err(_) => panic("ByoS3 multipart put_control failed")
+  }
+  debug_assert(taken.length() > taken_before_mp, "ByoS3 multipart put_control must call pace.take_wait")
+  debug_assert(sleeps.length() == 0, "ByoS3 multipart put_control must never call pace.sleep")
+
+  // CloudBroker path: put_control calls pace.take_wait with 0 sleeps; put_immutable still sleeps.
+  let b_key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+  let b_cfg = match BrokerConfig::new("https://broker.example.test", "dom1", "p", "tok-synth", b_key) {
+    Ok(c) => c
+    Err(e) => panic("BrokerConfig::new failed: " + e)
+  }
+  let b_obj_key = "p/ws1/idx/" + sha + ".enc"
+  let b_sha_b64 = match crypto::hex_to_bytes(sha) {
+    Some(raw) => base64::encode(raw)
+    None => panic("hex_to_bytes failed")
+  }
+  let b_client = BrokerClient::new(
+    b_cfg,
+    fn() -> Int64 { 1700000000000L },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        let grant_json = base_codec::json_stringify(base_codec::json_obj([
+          ("url", base_codec::json_str("https://storage.example.test/" + b_obj_key + "?sig=1")),
+          ("method", base_codec::json_str("PUT")),
+          ("key", base_codec::json_str(b_obj_key)),
+          ("sha256", base_codec::json_str(sha)),
+          ("maxBytes", base_codec::json_int64(body.length().to_int64())),
+          ("issuedAtMs", base_codec::json_int64(1700000000000L)),
+          ("expiresAtMs", base_codec::json_int64(1700000180000L)),
+          ("headers", base_codec::json_obj([
+            ("if-none-match", base_codec::json_str("*")),
+            ("x-amz-checksum-sha256", base_codec::json_str(b_sha_b64)),
+            ("content-type", base_codec::json_str("application/octet-stream")),
+          ])),
+        ]))
+        return Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: grant_json.to_bytes() })
+      }
+      debug_assert(m == "PUT", "expected presigned PUT for CloudBroker")
+      let hs : Map[String, String] = Map::new()
+      hs.set("etag", "\"" + sha + "\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hs, body: Bytes::new(0) })
+    },
+    pace=Some(floor_pace),
+  )
+  let b_sink = b_client.to_sink()
+  let taken_before_broker = taken.length()
+  match (b_sink.put_control)(b_obj_key, body) {
+    Ok(w) => debug_assert(w.size == body.length().to_int64() && w.sha256 == sha, "CloudBroker put_control write mismatch")
+    Err(_) => panic("CloudBroker put_control failed")
+  }
+  debug_assert(taken.length() == taken_before_broker + 1, "CloudBroker put_control must call pace.take_wait")
+  debug_assert(sleeps.length() == 0, "CloudBroker put_control must never call pace.sleep")
+
+  // Regular put_immutable on both sinks must still wait on the pace limiter.
+  debug_assert((s3_sink.put_immutable)("p/objects/cas/" + sha + ".enc", body).is_ok(), "ByoS3 put_immutable ok")
+  debug_assert(sleeps.length() == 1 && sleeps[0] == 5000.0, "ByoS3 put_immutable must sleep when paced")
+  debug_assert((b_sink.put_immutable)(b_obj_key, body).is_ok(), "CloudBroker put_immutable ok")
+  debug_assert(sleeps.length() == 2 && sleeps[1] == 5000.0, "CloudBroker put_immutable must sleep when paced")
+}

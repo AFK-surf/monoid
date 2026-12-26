@@ -86,16 +86,16 @@ test "b6e3 station-words [4]: present_history fills empty inScript tool_result i
     chat_title: None,
     agy_text: None,
     turn_open: false,
-    md_of: fn(t : String) -> (base_codec::Json, String) { (base_codec::json_null(), t) },
+    md_of: fn(t : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: "null" }, t) },
     lang: "en",
     brand: "",
   }
   let k = "station.transcript." + "inScriptOutput"
-  let out_en = base_codec::json_stringify(present_history(live, cx_en))
+  let out_en = base_codec::json_stringify(hv_json(present_history(live, cx_en)))
   b6e3_sw_must(out_en.contains(i18n::tr("en", k)), "en inScriptOutput: " + out_en)
 
   let cx_zh = HistoryContext::{ ..cx_en, lang: "zh" }
-  let out_zh = base_codec::json_stringify(present_history(live, cx_zh))
+  let out_zh = base_codec::json_stringify(hv_json(present_history(live, cx_zh)))
   b6e3_sw_must(out_zh.contains(i18n::tr("zh", k)), "zh inScriptOutput: " + out_zh)
 }
 

@@ -329,6 +329,94 @@ test "P1-5 & P2: LiveFsWatchHub routes FsChange Rename -> re-arm + .zst fallback
   actors.close()
 }
 
+test "LiveFsWatchHub re-arms on FsChange Error (Linux IN_IGNORED) and Overflow, keeps Change in-place, and disarms on failed re-open" {
+  let mem_tr = InProcessMemTransport::new("/")
+  let calls : Array[Int] = [0]
+  let mem_wt = mem_tr.as_transport()
+  let tr = WorkerTransport::{
+    ..mem_wt,
+    post_actor: fn(m : base_codec::Json) -> Bool {
+      if !base_codec::json_get(m, "call").is_none() { calls[0] = calls[0] + 1 }
+      (mem_wt.post_actor)(m)
+    },
+  }
+  let actors = ActorsHost::new(tr, fn() -> Int64 { mem_tr.now_ms() })
+  actors.attach_transport()
+  mem_tr.start()
+
+  let existing_files : Map[String, Bool] = Map::new()
+  existing_files.set("/data/t-err.jsonl", true)
+  let opened_ev_ids : Array[Int64] = []
+  let opened_paths : Array[String] = []
+  let closed_handles : Array[Int64] = []
+  let mut next_handle : Int64 = 700L
+  let mut allow_open = true
+
+  let hub = LiveFsWatchHub::new_with(
+    2000L,
+    fn(p : String) -> Bool {
+      match existing_files.get(p) {
+        Some(b) => b
+        None => false
+      }
+    },
+    fn(ev_id : Int64, path : String) -> Option[Int64] {
+      if !allow_open { return None }
+      next_handle = next_handle + 1L
+      opened_ev_ids.push(ev_id)
+      opened_paths.push(path)
+      Some(next_handle)
+    },
+    fn(h : Int64) -> Bool {
+      closed_handles.push(h)
+      true
+    },
+  )
+
+  let live = LiveHost::new(actors, LiveHostPorts::noop(), hub.as_port())
+  let _ = live.register()
+
+  live.handle_tell("arm", [base_codec::json_str("s-err"), base_codec::json_str("/data/t-err.jsonl")])
+  expect(opened_paths.length() == 1 && opened_paths[0] == "/data/t-err.jsonl", "initially armed on .jsonl")
+  expect(hub.active_count() == 1, "1 active watch before Error")
+
+  // Simulate Linux IN_IGNORED (`FsChangeKind::Error`) after atomic replace: must close dead handle, re-arm, and fire soon(key).
+  let calls_before_err = calls[0]
+  expect(hub.dispatch_fs_event(opened_ev_ids[0], station_sys::FsChangeKind::Error), "dispatched Error event")
+  expect(closed_handles.length() == 1 && closed_handles[0] == 701L, "dead handle closed on FsChange Error")
+  expect(opened_paths.length() == 2 && opened_paths[1] == "/data/t-err.jsonl", "re-armed on FsChange Error")
+  expect(hub.active_count() == 1, "still 1 active watch after Error re-arm")
+  expect(calls[0] > calls_before_err, "soon(key) fired on FsChange Error")
+  expect(!hub.dispatch_fs_event(opened_ev_ids[0], station_sys::FsChangeKind::Error), "stale dead event_id no longer registered")
+
+  // Simulate queue overflow (`FsChangeKind::Overflow`) after file packed to .zst: must close old handle, re-arm on .zst, and fire soon(key).
+  existing_files.set("/data/t-err.jsonl", false)
+  existing_files.set("/data/t-err.jsonl.zst", true)
+  let calls_before_ovf = calls[0]
+  expect(hub.dispatch_fs_event(opened_ev_ids[1], station_sys::FsChangeKind::Overflow), "dispatched Overflow event")
+  expect(closed_handles.length() == 2 && closed_handles[1] == 702L, "old handle closed on FsChange Overflow")
+  expect(opened_paths.length() == 3 && opened_paths[2] == "/data/t-err.jsonl.zst", "re-armed onto .zst on FsChange Overflow")
+  expect(hub.active_count() == 1, "still 1 active watch after Overflow re-arm")
+  expect(calls[0] > calls_before_ovf, "soon(key) fired on FsChange Overflow")
+
+  // Plain in-place Change must NOT re-arm, only fire soon(key).
+  let calls_before_chg = calls[0]
+  expect(hub.dispatch_fs_event(opened_ev_ids[2], station_sys::FsChangeKind::Change), "dispatched Change event")
+  expect(closed_handles.length() == 2 && opened_paths.length() == 3, "Change does not close or re-open watch")
+  expect(calls[0] > calls_before_chg, "soon(key) fired on FsChange Change")
+
+  // Error when replacement file does not exist yet: dead handle is still closed and soon(key) still fires.
+  allow_open = false
+  let calls_before_gone = calls[0]
+  expect(hub.dispatch_fs_event(opened_ev_ids[2], station_sys::FsChangeKind::Error), "dispatched Error when file gone")
+  expect(closed_handles.length() == 3 && closed_handles[2] == 703L, "dead handle closed even when re-open fails")
+  expect(hub.active_count() == 0, "no leaked dead watch in hub after failed re-open")
+  expect(calls[0] > calls_before_gone, "soon(key) still fires when re-open fails")
+
+  live.close()
+  actors.close()
+}
+
 // ---------------------------------------------------------------------------
 // 7. Handover
 // ---------------------------------------------------------------------------

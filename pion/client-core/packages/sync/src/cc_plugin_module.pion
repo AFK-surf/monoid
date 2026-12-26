@@ -127,6 +127,13 @@ fn ClientCore::call_plugin_module(self : ClientCore, id : Int64, a : PluginAsk, 
     Some(s) => if s.length() > 0 { s } else { return Some(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))) }
     None => return Some(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))))
   }
+  // (one built in is here already: nothing asked of a station, nothing kept)
+  if a.station == stt_builtin_station {
+    return Some(match self.plugin_builtin_asked(a) {
+      Ok(b) => plugin_module_said(id, a, b.module.length().to_int64(), None, b.module, true, b.entry)
+      Err(e) => protocol::CoreEvent::Err(id, e)
+    })
+  }
   match self.plugins_held_read(st) {
     Some(read) => self.plugin_module_go(id, a, f, viewer, sub, read)
     None =>

@@ -441,6 +441,9 @@ fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
   if self.pending_search_jobs_write && commits {
     self.begin_search_jobs_commit()
   }
+  if self.pending_search_entries_write && commits {
+    self.begin_search_entries_commit()
+  }
   if self.pending_jobs_added_write && commits {
     self.begin_jobs_added_commit()
   }

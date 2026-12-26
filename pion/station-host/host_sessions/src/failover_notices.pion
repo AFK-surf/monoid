@@ -505,10 +505,13 @@ fn after_session_configured_with(
   let declared = text_column(last, "declared")
   let is_overloaded_retry = detail.starts_with("overloaded") && declared == "waiting"
   let is_borrow_retry = detail.starts_with("borrow_not_lent:") && declared == "waiting"
-  if is_borrow_retry { clear_failed_input(owner, key) }
   let is_network_retry = (detail.starts_with("network:") || is_borrow_retry) && declared == "waiting"
   let is_rate_limit = detail.starts_with("rate_limit")
-  if !is_rate_limit && !is_overloaded_retry && !is_network_retry { return }
+  let is_borrow_failed = detail.starts_with("borrow_not_lent:") || is_share_not_lent_error(detail)
+  if (is_rate_limit || is_overloaded_retry || is_network_retry || is_borrow_failed) && !held_unanswered(owner, key) {
+    clear_failed_input(owner, key)
+  }
+  if !is_rate_limit && !is_overloaded_retry && !is_network_retry && !(is_borrow_failed && can_give(db, owner, key)) { return }
   let words = if is_overloaded_retry {
     station_drivers::GO_ON_AFTER_OVERLOADED
   } else if is_network_retry {
@@ -571,4 +574,5 @@ fn after_session_configured(
       }
     }),
   )
+  keep_own_try(db, owner, key)
 }

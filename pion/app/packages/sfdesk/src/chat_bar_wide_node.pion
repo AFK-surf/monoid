@@ -554,9 +554,22 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
   // (a rename of this chat: by the session the page names it by, or by its thread, as its "…" names it by its row's:
   // a chat a new chat's page became is named by the key it was sent under all along, its row by its station's session)
   let ours = fn(d : core_bus::TypedDoing) {
-    d.call == "chat.rename" &&
-    d.params.get("station") == r.station &&
-    (d.params.get("session") == r.session || view() is Some(v) && v.thread is Some(th) && d.params.get("thread") == th.to_int64().to_string())
+    guard d.call == "chat.rename" else { return false }
+    let st = d.params.get("station")
+    let sess = d.params.get("session")
+    match view() {
+      Some(v) => {
+        let th_st = sfbase::chat_thread_station(r, v)
+        let th_match = match v.thread {
+          Some(th) => d.params.get("thread") == th.to_int64().to_string()
+          Option::None => false
+        }
+        let on_origin = st == r.station && (sess == r.session || (!v.thread_moved && (th_match || (v.key != "" && sess == v.key))))
+        let on_live = th_st != r.station && st == th_st && (sess == r.session || (v.key != "" && sess == v.key) || th_match)
+        on_origin || on_live
+      }
+      Option::None => st == r.station && sess == r.session
+    }
   }
   let renaming = fn() {
     match settings::doing_among(sfbase::doing_now(src), ours) { Some(d) => d.params.get("title"); Option::None => "" }
@@ -862,7 +875,8 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
   sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
   let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
-  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
+  let asked = fn() { sfbase::doing(skey) }
+  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, busy=asked, fn(b) {
     b
     .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -873,16 +887,15 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
     .padding(.Is((8.0, 0.0, if last { 10.0 } else { 8.0 }, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     segs.made(at, b)
-    sf::hover_ground_node(b)
+    sf::hover_ground_node(b, on=fn() { !asked() })
     sf::tip_node(tips, b, label, side=view::Side::Top) |> ignore
-    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
+    b.box(fn(i) {
       i.width(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").height(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      if busy {
-        sf::spinner_node(i, size=wide_agent_stop_icon, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      } else {
-        sf::icon_node(i, "stop", wide_agent_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      }
+      let red = fn() { sf::theme().p.red }
+      let mark = sf::icon_node(i, "stop", wide_agent_stop_icon, .By(red), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      sf::icon_at_work_node(i, mark, wide_agent_stop_icon, red, asked, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
 }

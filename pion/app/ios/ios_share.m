@@ -60,12 +60,13 @@ static NSString *safe_name(NSString *n, NSString *otherwise) {
 }
 
 // A HEIC picture as JPEG (as the other apps read the library's: the photo picker's Compatible), written to `to`; NO when
-// it is no HEIC or could not be.
-static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
+// it is no HEIC or could not be. Report the source format even when the file needs no conversion.
+static BOOL heic_as_jpeg(NSURL *from, NSURL *to, UTType **encoded) {
   CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)from, NULL);
   if (!src) return NO;
   NSString *type = (__bridge NSString *)CGImageSourceGetType(src);
   UTType *t = type ? [UTType typeWithIdentifier:type] : nil;
+  *encoded = t;
   BOOL ok = NO;
   if (t && ([t conformsToType:UTTypeHEIC] || [t conformsToType:UTTypeHEIF])) {
     CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)to, (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
@@ -195,12 +196,8 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
           dispatch_group_leave(g);
         }];
       } else {
-        // a file: the provider's own copy of it, by the type it says first (a picture as the library keeps it, a
-        // PDF, any document)
-        NSString *type = p.registeredTypeIdentifiers.firstObject ?: UTTypeData.identifier;
-        UTType *t = [UTType typeWithIdentifier:type];
-        NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
-        [p loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *e) {
+        mb_share_load_file(p, ^(NSURL *url, UTType *t, NSError *e) {
+          NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
           if (!url) {
             NSLog(@"share: a file not given: %@", e);
             missed(otherwise);
@@ -210,12 +207,14 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
             NSString *mime = t.preferredMIMEType ?: @"";
             NSURL *to = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%d-%@", n, name]];
             NSError *ce = nil;
-            BOOL ok;
+            UTType *encoded = nil;
             NSString *jpeg = [name.stringByDeletingPathExtension stringByAppendingPathExtension:@"jpg"];
             NSURL *as = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%d-%@", n, jpeg]];
-            if (heic_as_jpeg(url, as)) {
-              ok = YES, name = jpeg, mime = @"image/jpeg", to = as;
-            } else {
+            BOOL ok = heic_as_jpeg(url, as, &encoded);
+            if (ok || mb_share_needs_jpeg_name(name, encoded)) {
+              name = jpeg, mime = @"image/jpeg", to = as;
+            }
+            if (!ok) {
               ok = [NSFileManager.defaultManager copyItemAtURL:url toURL:to error:&ce];
             }
             // (its size said beside it: an empty file is one, which the app keeps, not one it could not read)
@@ -230,7 +229,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
             }
           }
           dispatch_group_leave(g);
-        }];
+        });
       }
     }
   }

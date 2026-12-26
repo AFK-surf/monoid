@@ -327,8 +327,8 @@ test "the Windows launcher's pipe and its handover line, as install-windows.ts w
   expect(HANDOVER_LINE, "{\"op\":\"handover\"}\n")
 }
 
-test "installer_of: the script and the six variables in the order written (the last set last), nothing else" {
-  let out = "noise\nscript=/d/app/install.sh\nSTILLFAIL_ORIGIN=https://x.test/?a=b\r\nSTILLFAIL_CHANNEL=beta\nSTILLFAIL_RELEASE_SHA256=aa\nSTILLFAIL_NODE_SHA256=bb\nSTILLFAIL_INSTALL_LANG=zh\nSTILLFAIL_ARCHIVE=/tmp/a.tar\nSTILLFAIL_CHANNEL=stable\nPATH=/evil\nSTILLFAIL_DATA=/evil\n"
+test "installer_of: the script and the seven variables in the order written (the last set last), nothing else" {
+  let out = "noise\nscript=/d/app/install.sh\nSTILLFAIL_ORIGIN=https://x.test/?a=b\r\nSTILLFAIL_CHANNEL=beta\nSTILLFAIL_RELEASE_SHA256=aa\nSTILLFAIL_RELEASE_BUILD=8164\nSTILLFAIL_NODE_SHA256=bb\nSTILLFAIL_INSTALL_LANG=zh\nSTILLFAIL_ARCHIVE=/tmp/a.tar\nSTILLFAIL_CHANNEL=stable\nPATH=/evil\nSTILLFAIL_DATA=/evil\n"
   let (script, sets) = installer_of(out)
   expect(script, "/d/app/install.sh")
   let said : Array[String] = []
@@ -337,9 +337,9 @@ test "installer_of: the script and the six variables in the order written (the l
   }
   expect(
     said.join(" "),
-    "STILLFAIL_ORIGIN=https://x.test/?a=b STILLFAIL_CHANNEL=beta STILLFAIL_RELEASE_SHA256=aa STILLFAIL_NODE_SHA256=bb STILLFAIL_INSTALL_LANG=zh STILLFAIL_ARCHIVE=/tmp/a.tar STILLFAIL_CHANNEL=stable",
+    "STILLFAIL_ORIGIN=https://x.test/?a=b STILLFAIL_CHANNEL=beta STILLFAIL_RELEASE_SHA256=aa STILLFAIL_RELEASE_BUILD=8164 STILLFAIL_NODE_SHA256=bb STILLFAIL_INSTALL_LANG=zh STILLFAIL_ARCHIVE=/tmp/a.tar STILLFAIL_CHANNEL=stable",
   )
-  expect(said(install_plan(0, out, "stillfail update", "/d", ["sh"])), "STILLFAIL_ORIGIN=https://x.test/?a=b STILLFAIL_CHANNEL=beta STILLFAIL_RELEASE_SHA256=aa STILLFAIL_NODE_SHA256=bb STILLFAIL_INSTALL_LANG=zh STILLFAIL_ARCHIVE=/tmp/a.tar STILLFAIL_CHANNEL=stable STILLFAIL_DATA=/d : sh|/d/app/install.sh")
+  expect(said(install_plan(0, out, "stillfail update", "/d", ["sh"])), "STILLFAIL_ORIGIN=https://x.test/?a=b STILLFAIL_CHANNEL=beta STILLFAIL_RELEASE_SHA256=aa STILLFAIL_RELEASE_BUILD=8164 STILLFAIL_NODE_SHA256=bb STILLFAIL_INSTALL_LANG=zh STILLFAIL_ARCHIVE=/tmp/a.tar STILLFAIL_CHANNEL=stable STILLFAIL_DATA=/d : sh|/d/app/install.sh")
   expect(said(install_plan(3, out, "stillfail update", "/d", ["sh"])), "3: ")
   expect(said(install_plan(0, "STILLFAIL_CHANNEL=beta\n", "stillfail replace --restore", "/d", ["sh"])), "1: stillfail replace --restore: no installer to run")
 }

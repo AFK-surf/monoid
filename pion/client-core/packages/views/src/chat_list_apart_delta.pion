@@ -144,13 +144,47 @@ fn change_group_delta(
 
 fn shrink_window_from_rows(
   win : Array[store::ChatWindowRow],
+  stations : Array[String],
   limit : Int,
   project_mode : Int,
   undo : Bool,
   effective_rows : Array[store::ChatApartDeltaRow],
 ) -> Option[(Array[store::ChatWindowRow], Bool)] {
   if undo {
-    return if effective_rows.length() == 0 { Some((win, true)) } else { None }
+    if effective_rows.length() == 0 {
+      return Some((win, true))
+    }
+    if effective_rows.length() > 64 {
+      return None
+    }
+    let seen : Map[String, Bool] = Map::new()
+    let merged : Array[store::ChatWindowRow] = []
+    for row in win {
+      let k = memo_key(row.station, row.id)
+      if !seen.contains(k) {
+        seen.set(k, true)
+        merged.push(row)
+      }
+    }
+    for row in effective_rows {
+      let k = memo_key(row.station, row.id)
+      if !seen.contains(k) {
+        seen.set(k, true)
+        merged.push(store::ChatWindowRow::{
+          station: row.station,
+          archived: 0,
+          id: row.id,
+          pinned_at: row.pinned_at,
+          last_active: row.last_active,
+          ord: row.ord,
+        })
+      }
+    }
+    sort_window_rows(merged, stations)
+    while merged.length() > limit {
+      let _ = merged.pop()
+    }
+    return Some((merged, true))
   }
   let removed : Map[String, Bool] = Map::new()
   for row in effective_rows {
@@ -173,7 +207,7 @@ fn shrink_window_from_rows(
 }
 
 /// Apply a pure add or remove of 1..8 canonical `apart` keys directly to cached counts,
-/// `group_sums`, and `workspace_sums`, reusing the single index point lookup for `shrink_window`.
+/// and `group_sums`, reusing the single index point lookup for `shrink_window`.
 /// Returns `Some(shrink_opt)` when delta succeeded (caller skips `drop_changed_counts`), or `None`
 /// to fall back cleanly to the existing `drop_changed_counts` + `shrink_window` path.
 fn ListReads::try_apart_delta_and_shrink(
@@ -266,20 +300,6 @@ fn ListReads::try_apart_delta_and_shrink(
       _ => ()
     }
   }
-  if self.group_sums.length() == 0 {
-    match self.workspace_sums {
-      Some((sums, idx)) => {
-        let mut ok = true
-        for row in effective_rows {
-          if !change_group_delta(sums, idx, row, sign) { ok = false; break }
-        }
-        if !ok || idx.pending.length() > 0 {
-          self.workspace_sums = None
-        }
-      }
-      None => ()
-    }
-  }
   let can_shrink = flat &&
   self.window_gen == gen &&
   self.told_seen.length() == 0 &&
@@ -293,7 +313,7 @@ fn ListReads::try_apart_delta_and_shrink(
   f.tag.is_none() &&
   (f.project_mode == 0 || f.project_mode == 1)
   let shrink = match (can_shrink, self.window) {
-    (true, Some(win)) => shrink_window_from_rows(win, q.limit, f.project_mode, undo, effective_rows)
+    (true, Some(win)) => shrink_window_from_rows(win, q.stations, q.limit, f.project_mode, undo, effective_rows)
     _ => None
   }
   Some(shrink)

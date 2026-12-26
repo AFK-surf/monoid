@@ -18,7 +18,7 @@ test "chat move counts in one cross-station list follow the committed stream" {
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let stmt = j_str(args, "sql")
-      if stmt.contains("FROM chat_counts AS b WHERE b.station IN") || stmt.contains("FROM chat_ws_counts AS b WHERE b.ws =") || stmt.contains("sum(t.state IS 'run')") {
+      if stmt.contains("FROM chat_counts AS b WHERE b.station IN") || stmt.contains("sum(t.state IS 'run')") {
         reads.push(sql::col_text(present::cj_arr(args, "params"), 0))
       }
       s.sh.ask(op, args)
@@ -45,7 +45,7 @@ test "chat move counts in one cross-station list follow the committed stream" {
       let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: mode == "groups", tag: if mode == "tag" { Some("deploy") } else { None } }
       let read = fn(memo : views::RowsMemo) -> base_codec::Json {
         match views::project_chats(db, "ws", stations, rt.now(), memo, core.viewer_marks, window_limit=1, filter~) {
-          sql::SqlResult::Ok(j) => j
+          sql::SqlResult::Ok(j) => stv_chats_json(j)
           sql::SqlResult::Err(e) => panic(e.message)
         }
       }
@@ -79,7 +79,7 @@ test "chat move counts in one cross-station list follow the committed stream" {
   ts_must(db.flush_soon() is sql::SqlResult::Err(_), "failed commit")
   core.events.handle_deferred_commit_loss()
   ts_must(mt_rows(db, "SELECT session FROM moved").length() == 0, "rollback kept the route home")
-  check("rollback",both,both,2,both + ";ws")
+  check("rollback",both,both,2,both + ";" + both)
   check("warm","","",2,"")
   s.dispose()
 }
@@ -95,7 +95,7 @@ test "chat move counts keep a renamed group and recover the next project maximum
   let read = fn(memo : views::RowsMemo) -> base_codec::Json {
     let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: true }
     match views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, filter~) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => stv_chats_json(j)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }

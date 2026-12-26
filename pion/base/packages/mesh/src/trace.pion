@@ -453,6 +453,38 @@ fn Mesh::say_speed(self : Mesh, peer : String, relay : String, bytes : Int, ms :
   end()
 }
 
+fn Mesh::connect_failure_stage(self : Mesh, opening : Opening, e : effect::EffectError) -> Option[String] {
+  match connect_cause_of(e) {
+    Some(c) if c.starts_with("leaf_") => return Some("prepare")
+    _ => ()
+  }
+  match opening.round {
+    Some(round) => {
+      let mut fallback : Option[String] = None
+      for i in 0..<round.attempts.length() {
+        let a = round.attempts[i]
+        if a.outcome != "ok" && a.stage != "" && a.stage != "done" {
+          if a.via == "main" || a.via == "main+addresses" {
+            return Some(a.stage)
+          }
+          fallback = Some(a.stage)
+        }
+      }
+      match fallback {
+        Some(st) => return Some(st)
+        None => ()
+      }
+    }
+    None => ()
+  }
+  match connect_cause_of(e) {
+    Some("timeout_onto") | Some("all_off") => Some("onto")
+    Some("timeout_dial") => Some("dial")
+    Some("timeout_hello") | Some("refused") => Some("hello")
+    _ => None
+  }
+}
+
 fn Mesh::connect_said(self : Mesh, place : Place, opening : Opening, made : effect::Exit[Link], beside : Bool) -> Unit {
   let sp = match opening.span {
     Some(s) => s
@@ -492,7 +524,12 @@ fn Mesh::connect_said(self : Mesh, place : Place, opening : Opening, made : effe
         Some(c) => own("cause", SpanValue::Str(c))
         None => ()
       }
-      own("relay", SpanValue::Str(self.relay_status(self.endpoint)))
+      match self.connect_failure_stage(opening, e) {
+        Some(st) => own("stage", SpanValue::Str(st))
+        None => ()
+      }
+      // (`relay` was snapshotted at dial start in `mesh.pion` so failures keep the start-of-dial relay state
+      // rather than an end-of-dial snapshot biased by 10–30 s of waiting.)
       let straight = self.ips(place)
       if straight.length() > 0 {
         own("ips", SpanValue::Str(str_join(straight, ", ")))

@@ -158,8 +158,14 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
   }
 
   #resolveAdbHostPort(target: string, credentials?: AndroidTvCredentials): { host: string; port: number } {
-    if (credentials?.adb) {
-      return { host: credentials.adb.host, port: credentials.adb.port };
+    const adbCred = credentials?.adb && typeof credentials.adb === "object" && !Array.isArray(credentials.adb)
+      ? credentials.adb
+      : undefined;
+    if (adbCred) {
+      const port = typeof adbCred.port === "number" && Number.isFinite(adbCred.port) && adbCred.port > 0
+        ? adbCred.port
+        : 5555;
+      return { host: adbCred.host, port };
     }
     const { host, explicitPort } = parseHostSpec(target);
     return { host, port: explicitPort ?? 5555 };
@@ -183,7 +189,10 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
     credentials?: AndroidTvCredentials;
     protocols?: readonly AndroidTvProtocol[];
   }): Promise<{ png: Buffer; width: number; height: number }> {
-    const hasAdb = Boolean(params.credentials?.adb) || Boolean(params.protocols?.includes("adb"));
+    const adbCred = params.credentials?.adb && typeof params.credentials.adb === "object" && !Array.isArray(params.credentials.adb)
+      ? params.credentials.adb
+      : undefined;
+    const hasAdb = Boolean(adbCred) || Boolean(params.protocols?.includes("adb"));
     if (!hasAdb) {
       throw new AndroidTvError("not_supported", "screenshot requires the adb protocol to be paired on this Android TV");
     }
@@ -198,8 +207,14 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
     action: AndroidTvControlAction;
     args?: Record<string, unknown>;
   }): Promise<unknown> {
-    const hasRemote = Boolean(params.credentials?.atv_remote);
-    const hasAdb = Boolean(params.credentials?.adb) || Boolean(params.protocols?.includes("adb"));
+    const remoteCred = params.credentials?.atv_remote && typeof params.credentials.atv_remote === "object" && !Array.isArray(params.credentials.atv_remote)
+      ? params.credentials.atv_remote
+      : undefined;
+    const adbCred = params.credentials?.adb && typeof params.credentials.adb === "object" && !Array.isArray(params.credentials.adb)
+      ? params.credentials.adb
+      : undefined;
+    const hasRemote = Boolean(remoteCred);
+    const hasAdb = Boolean(adbCred) || Boolean(params.protocols?.includes("adb"));
     const adbOnlyActions: readonly AndroidTvControlAction[] = ["apps", "playing", "screenshot"];
 
     // Prefer ADB for adb-only actions or when Remote v2 is not paired.
@@ -213,8 +228,10 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
 
     // For `launch` with a package name (not a URL), prefer ADB if available.
     if (params.action === "launch") {
-      const app = typeof params.args?.app === "string" ? params.args.app.trim() : "";
-      const isUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(app);
+      const rawApp = typeof params.args?.app === "string" ? params.args.app.trim() : "";
+      const rawUrl = typeof params.args?.url === "string" ? params.args.url.trim() : "";
+      const target = rawApp || rawUrl;
+      const isUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target);
       if (!isUrl && hasAdb) {
         const { serial } = await this.ensureAdbConnected({ target: params.target, credentials: params.credentials });
         return this.#adb.control(serial, params.action, params.args);
@@ -222,13 +239,13 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
     }
 
     // Prefer Remote v2 for low-latency D-pad/power/keyboard/volume/app_link when paired, falling back to ADB.
-    if (hasRemote && params.credentials?.atv_remote) {
+    if (hasRemote && remoteCred) {
       const { host } = parseHostSpec(params.target);
       try {
         return await this.#remote.control({
-          host: host || params.credentials.atv_remote.host,
-          remotePort: params.credentials.atv_remote.remotePort,
-          credentials: params.credentials.atv_remote,
+          host: host || remoteCred.host,
+          remotePort: remoteCred.remotePort,
+          credentials: remoteCred,
           action: params.action,
           args: params.args,
         });

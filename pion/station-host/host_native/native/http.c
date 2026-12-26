@@ -1,4 +1,6 @@
 // hn_http (net.h): a request through the shell's `stream.open`/`stream.read`, its body handed on as it comes.
+// Its deadline is hn_wait's alone, which cancels what the shell still does: the shell is told none (`timeoutMs`), or the
+// two would race and one timeout be said in two ways (http_deadline_test.c).
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
@@ -255,7 +257,6 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
     hn_put_int(&j, ep);
     hn_puts(&j, "},\"race\":true,\"hedgeMs\":1000");
   }
-  if (deadline) { hn_puts(&j, ",\"timeoutMs\":"); hn_put_int(&j, deadline - hn_now_ms() > 0 ? deadline - hn_now_ms() : 1); }
   hn_puts(&j, "}");
   if (j.oom) { hn_buf_free(&j); fail(rs, "out of memory"); return 0; }
   hn_call *c = hn_start("stream.open", j.p, j.len, rq->body, with_body ? rq->body_len : 0, with_body);
@@ -293,7 +294,6 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
     hn_buf r = { 0 };
     hn_puts(&r, "{\"id\":");
     hn_put_int(&r, id);
-    if (deadline) { hn_puts(&r, ",\"timeoutMs\":"); hn_put_int(&r, deadline - hn_now_ms() > 0 ? deadline - hn_now_ms() : 1); }
     hn_puts(&r, "}");
     c = r.oom ? NULL : hn_start("stream.read", r.p, r.len, NULL, 0, 0);
     hn_buf_free(&r);
@@ -699,11 +699,6 @@ int64_t hn_http_stream_open_via(const char *method, const char *url, const char 
   const char *proxy = proxy_mode == 2 ? NULL : (proxy_mode == 1 && via && *via ? via : env_proxy(url));
   if (proxy) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
   if (env_ca && *env_ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, env_ca, strlen(env_ca)); }
-  if (deadline) {
-    int64_t left = deadline - hn_now_ms();
-    hn_puts(&j, ",\"timeoutMs\":");
-    hn_put_int(&j, left > 0 ? left : 1);
-  }
   hn_puts(&j, "}");
   free(env_ca);
   if (j.oom) {
@@ -771,11 +766,6 @@ void *hn_http_stream_read(int64_t stream_id, int wake, int32_t timeout_ms,
   hn_buf r = { 0 };
   hn_puts(&r, "{\"id\":");
   hn_put_int(&r, stream_id);
-  if (deadline) {
-    int64_t left = deadline - hn_now_ms();
-    hn_puts(&r, ",\"timeoutMs\":");
-    hn_put_int(&r, left > 0 ? left : 1);
-  }
   hn_puts(&r, "}");
   if (r.oom) {
     hn_buf_free(&r);

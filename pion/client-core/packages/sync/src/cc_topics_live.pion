@@ -398,13 +398,16 @@ fn ClientCore::evaluate_history_topic(self : ClientCore, id : Int64, topic : pro
     Some(ev) => return Some(ev)
     None => ()
   }
-  let raw_md_bus = self.router.all_typed_whole(id, topic) && (self.cloud_origin == "" || views::is_cloud_origin_url(self.cloud_origin))
-  Some(protocol::CoreEvent::Value(id, self.read_history(st, key, true, raw_md_bus=raw_md_bus), None))
+  let raw_md_bus = self.cloud_origin == "" || views::is_cloud_origin_url(self.cloud_origin)
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::History(self.read_history_view(st, key, raw_md_bus=raw_md_bus))))
 }
 
 /// What the `history` topic says of `key` on `st`.
 pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -> base_codec::Json {
-  self.read_history(st, key, false)
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::History(self.read_history_view(st, key, raw_md_bus=false))).1) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => base_codec::Json::Null
+  }
 }
 
 /// The last evaluation tick of `key` on `st`'s `history` topic, or 0 if not cached.
@@ -412,7 +415,7 @@ pub fn ClientCore::history_used_at(self : ClientCore, st : String, key : String)
   self.transcripts.history_used.get(tk(st, key)).unwrap_or(0L)
 }
 
-fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped : Bool, raw_md_bus : Bool = false) -> base_codec::Json {
+fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, raw_md_bus : Bool = false) -> core_bus::TypedHistoryView {
   let kept = self.history_detail_value(st, key)
   let owner = tk(st, key)
   let detail = if self.transcripts.volatile_usage.contains(owner) && base_codec::json_get(kept, "session") is Some(s) {
@@ -466,11 +469,15 @@ fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped
       }
     }
   })
-  let tree_of = fn(text : String) -> base_codec::Json {
-    if raw_md_bus { views::md_of_kept(md, text, 0, now_ms, raw=true, exact=true, of_=of_).0 }
+  let md_of_raw = fn(text : String) -> core_bus::TypedMd {
+    let j = if raw_md_bus { views::md_of_kept(md, text, 0, now_ms, raw=true, exact=true, of_=of_).0 }
     else { views::md_for_origin(views::md_of_exact(md, text, of_, now_ms), self.cloud_origin) }
+    match j {
+      base_codec::Json::Str(raw) => core_bus::TypedMd::{ raw }
+      _ => core_bus::TypedMd::{ raw: base_codec::json_stringify(j) }
+    }
   }
-  let value = present::history_topic_value(
+  present::history_topic_value(
     self.live_fields(st, key, cached, include_activity=false),
     detail,
     self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null),
@@ -487,27 +494,27 @@ fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped
       }
     },
     fn(path : String) -> Option[String] { self.agy_text_of(st, path) },
-    fn(text : String) -> (base_codec::Json, String) {
-      let tree = tree_of(text)
-      if raw_md_bus && tree is base_codec::Json::Str(raw) {
-        match present::md_line_of_raw(raw, text) {
+    fn(text : String) -> (core_bus::TypedMd, String) {
+      let tree = md_of_raw(text)
+      if raw_md_bus {
+        match present::md_line_of_raw(tree.raw, text) {
           Some(line) => return (tree, line)
           None => {
             let full = views::md_of_exact(md, text, of_, now_ms)
-            return (full, present::md_line_of(full, text))
+            return (core_bus::TypedMd::{ raw: base_codec::json_stringify(full) }, present::md_line_of(full, text))
           }
         }
       }
-      (tree, present::md_line_of(tree, text))
+      let full = match base_codec::json_parse(tree.raw) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::Json::Null }
+      (tree, present::md_line_of(full, text))
     },
-    md_only=Some(tree_of),
+    md_only=Some(md_of_raw),
     slack_names=self.slack_names_of(st),
     memo=Some(memo),
     log=Some(cached.log),
     md_preload=md_preload,
     prefetch_chat_titles=prefetch_chat_titles,
   )
-  if shaped { memo.shaped_history(value) } else { value }
 }
 
 /// The most histories whose making is held (`histories`), the least recently shown let go of first.
@@ -623,65 +630,4 @@ pub fn ClientCore::live_forgotten(self : ClientCore, at : (String) -> Bool, sess
     }
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { shows_transcript(t) && of_it(topic_text(t, "station"), topic_text(t, "key")) })
-}
-
-/// Only these history fields may stand for kept Markdown. Copy only the
-/// ancestors of a marker, including when the tree cache has since evicted it.
-pub fn materialize_raw_md_history(v : base_codec::Json, trees : store::MdTrees) -> base_codec::Json {
-  history_restore(v, trees, "view")
-}
-
-fn history_restore(v : base_codec::Json, trees : store::MdTrees, path : String) -> base_codec::Json {
-  match v {
-    base_codec::Json::Arr(xs) => {
-      let mut out = xs
-      for i, x in xs {
-        let next = history_restore(x, trees, path)
-        if !physical_equal(next, x) {
-          if physical_equal(out, xs) { out = xs.copy() }
-          out[i] = next
-        }
-      }
-      if physical_equal(out, xs) { v } else { base_codec::json_arr(out) }
-    }
-    base_codec::Json::Obj(fs) => {
-      let mut out = fs
-      for i, f in fs {
-        let next = match (path, f.0) {
-          ("view", "items") => history_restore(f.1, trees, "item")
-          ("item", "body") => history_restore(f.1, trees, "body")
-          ("body", "content") => match base_codec::json_obj_get(fs, "kind") {
-            Some(base_codec::Json::Str("text")) | Some(base_codec::Json::Str("post")) => history_restore(f.1, trees, "text")
-            Some(base_codec::Json::Str("received")) => history_restore(f.1, trees, "received")
-            Some(base_codec::Json::Str("group")) => history_restore(f.1, trees, "group")
-            _ => continue
-          }
-          ("received", "messages") => history_restore(f.1, trees, "text")
-          ("received", "tasks") => history_restore(f.1, trees, "result")
-          ("group", "rows") => history_restore(f.1, trees, "row")
-          ("row", "content") if base_codec::json_obj_get(fs, "kind") is Some(base_codec::Json::Str("thought")) => history_restore(f.1, trees, "text")
-          ("text", "md") | ("result", "md") => {
-            let md = f.1
-            if !(md is base_codec::Json::Str(_)) { continue }
-            let src = match base_codec::json_obj_get(fs, path) { Some(base_codec::Json::Str(t)) => t; _ => "" }
-            let kept = if trees.raw_if_same(src, md).is_some() { trees.get(src) } else { None }
-            match kept {
-              Some(t) => t
-              None => {
-                guard trees.raw_of(src, md) is Some(raw) && base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(t) else { continue }
-                t
-              }
-            }
-          }
-          _ => continue
-        }
-        if !physical_equal(next, f.1) {
-          if physical_equal(out, fs) { out = fs.copy() }
-          out[i] = (f.0, next)
-        }
-      }
-      if physical_equal(out, fs) { v } else { base_codec::json_obj(out) }
-    }
-    _ => v
-  }
 }

@@ -173,27 +173,3 @@ test "a feature a manager turns on for everyone: said on the workspaces' rows, o
   let (member, _) = ch_refused(core, 10, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"features\":{\"plugins\":false}}")
   wss_must(member == "http_403" && core.workspace_feature(CH_WS, "plugins") == Some(true), "a member's refused: " + member)
 }
-
-test "the DHT turned off for everyone: kept as a feature is, told as it moves, on again as a manager says so; a member's refused" {
-  let rt = effect::Runtime::new()
-  let st1 = ChStation::new()
-  let core = ch_core(rt, st1)
-  let told = [0]
-  core.set_on_workspace_features(fn() -> Unit { told[0] = told[0] + 1 })
-  wss_must(!core.workspaces_say_off("dht"), "allowed where nobody said")
-  let set = fn(id : Int, on : String) -> Unit { let _ = ch_ok(core, id, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"features\":{\"dht\":" + on + "}}") }
-  set(1, "false")
-  wss_must(core.workspaces_say_off("dht") && !core.workspaces_say_off("telegram") && told[0] == 1, "off for everyone, told once: " + told[0].to_string())
-  set(2, "false")
-  wss_must(told[0] == 1, "the same again tells nothing")
-  let _ = ch_ok(core, 3, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"agyFileInput\":true}")
-  wss_must(told[0] == 1 && core.workspaces_say_off("dht"), "another setting tells nothing of it")
-  let _ = rt.run_ready()
-  // another manager turned it on later: taken of the station, told
-  st1.answer("GET", "/workspace-settings", 200, "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1,\"at\":0,\"features\":{\"dht\":{\"on\":true,\"rev\":3000000,\"at\":3000000}}}}")
-  let _ = rt.run_ready()
-  wss_must(!core.workspaces_say_off("dht") && told[0] == 2, "on again: " + wss_held(core))
-  core.set_viewer("lin@example.com", sub="u-alice", role="member")
-  let (code, _) = ch_refused(core, 9, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"features\":{\"dht\":false}}")
-  wss_must(code == "http_403" && !core.workspaces_say_off("dht"), "a member's refused: " + code)
-}

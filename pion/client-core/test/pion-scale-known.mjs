@@ -11,23 +11,7 @@ export const KNOWN_RUN = {
   "tags | stations | a8d3780a0d8bd51c | calls": 15,
   "call:chats.window | chats | d921be81c949ec39 | steps": 744,
   "call:chats.window | chats | d921be81c949ec39 | stepsMax": 744,
-  "call:chat.pin | stations | 9af838f928339402 | steps": 1533,
-  "call:chat.pin | stations | 9af838f928339402 | stepsMax": 1533,
-  "call:chat.pin | stations | bd062e8d4ef51061 | steps": 1387,
-  "call:chat.pin | stations | bd062e8d4ef51061 | stepsMax": 1387,
-  "call:chat.pin | stations | 0b7dbc53e2254631 | new": 831,
-  "call:chat.pin | stations | c8b32b2cb609ee07 | steps": 141,
-  "call:chat.pin | stations | c8b32b2cb609ee07 | stepsMax": 144,
-  "call:chat.pin | stations | 8062ef4000a097a5 | new": 91,
   "call:chat.pin | stations | 63eb7c2467372c7a | new": 52,
-  "call:chat.archive | stations | 9af838f928339402 | steps": 1533,
-  "call:chat.archive | stations | 9af838f928339402 | stepsMax": 1533,
-  "call:chat.archive | stations | bd062e8d4ef51061 | steps": 1387,
-  "call:chat.archive | stations | bd062e8d4ef51061 | stepsMax": 1387,
-  "call:chat.archive | stations | 0b7dbc53e2254631 | new": 831,
-  "call:chat.archive | stations | c8b32b2cb609ee07 | steps": 141,
-  "call:chat.archive | stations | c8b32b2cb609ee07 | stepsMax": 144,
-  "call:chat.archive | stations | 8062ef4000a097a5 | new": 91,
 };
 
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
@@ -42,14 +26,6 @@ export const KNOWN_TEN = {
   "call:chats.window | stations | c1257b5195109e23 | new": 2277,
   "call:chats.window | stations | d921be81c949ec39 | steps": 873,
   "call:chats.window | stations | d921be81c949ec39 | stepsMax": 873,
-  "call:chat.pin | stations | 4afa8e8771191070 | steps": 346,
-  "call:chat.pin | stations | 4afa8e8771191070 | stepsMax": 347,
-  "call:chat.pin | stations | c8b32b2cb609ee07 | steps": 421,
-  "call:chat.pin | stations | c8b32b2cb609ee07 | stepsMax": 424,
-  "call:chat.archive | stations | 4afa8e8771191070 | steps": 346,
-  "call:chat.archive | stations | 4afa8e8771191070 | stepsMax": 347,
-  "call:chat.archive | stations | c8b32b2cb609ee07 | steps": 421,
-  "call:chat.archive | stations | c8b32b2cb609ee07 | stepsMax": 424,
 };
 
 export const GROWS_RUN = {};
@@ -70,22 +46,10 @@ export const WHY = {
     "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",
   "d921be81c949ec39":
     "chats.window widens the list to 60 rows and fetches row cache entries joined with chat. At 3x chats more rows miss the warm chat_row cache and fall back to chat.json. Mender: the database performance line.",
-  "9af838f928339402":
-    "After chat.pin or chat.archive, refresh:chats runs a per-station json_each correlated subquery over chat_visible to merge window ordering across all workspace stations. Mender: the database performance line.",
-  "bd062e8d4ef51061":
-    "After chat.pin or chat.archive, refresh:chats runs a per-station json_each correlated subquery over chat_visible for unarchived non-led chats across all workspace stations. Mender: the database performance line.",
-  "0b7dbc53e2254631":
-    "Fallback chat_visible window scan variant triggered during chat.pin or chat.archive refresh only at 3x stations. Mender: the database performance line.",
-  "c8b32b2cb609ee07":
-    "Reads pending changing overlay rows for all workspace stations via json_each(?), so steps grow with the number of stations on chat.pin and chat.archive. Mender: the database performance line.",
-  "8062ef4000a097a5":
-    "Fallback chat_visible window scan variant triggered during chat.pin or chat.archive refresh only at 3x stations. Mender: the database performance line.",
   "63eb7c2467372c7a":
     "chat_row / chat fetch variant triggered during chat.pin refresh only at 3x stations. Mender: the database performance line.",
   "bb604fc30a806ae5":
     "chats.window widening to 60 rows takes a UNION ALL chat_visible branch only at 10x chats. Mender: the database performance line.",
   "c1257b5195109e23":
     "chats.window widening to 60 rows takes a chat_recent fallback branch only at 10x stations. Mender: the database performance line.",
-  "4afa8e8771191070":
-    "After chat.pin or chat.archive, refresh:chats resolves affected threads via json_each(?) joined back to chat by rowid, so steps grow at 10x stations. Mender: the database performance line.",
 };

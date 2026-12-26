@@ -84,7 +84,7 @@ test "rename and pin on the same exclusion update the rendered row and keep the 
   pic_exec(db, "INSERT INTO chat(station,id,thread,session,archived,ord,last_active,json) VALUES('w/s','c',1,'s',0,1,100,'{\"id\":\"c\",\"thread\":1,\"title\":\"Initial\",\"session\":\"s\"}')")
   pic_exec(db, "INSERT INTO changing(station,id,json) VALUES('w/s',1,'{\"kind\":\"chat.rename\",\"thread\":1,\"title\":\"Before\"}')")
   let before = read(memo)
-  wd_check(base_codec::json_stringify(before).contains("Before"), "initial rename")
+  wd_check(core_bus::chats_view_to_json(before).contains("Before"), "initial rename")
   for patch in ["{\"kind\":\"chat.rename\",\"thread\":1,\"title\":\"After\"}", "{\"kind\":\"chat.pin\",\"thread\":1,\"pinned\":true}"] {
     pic_run(db, "UPDATE changing SET json=? WHERE station='w/s' AND id=1", [base_codec::json_str(patch)])
     memo.invalidate_overlay("w/s")
@@ -94,7 +94,7 @@ test "rename and pin on the same exclusion update the rendered row and keep the 
     let value = read(memo)
     wd_check(list.window is Some(v) && physical_equal(window,v) && list.counts.contains("w/s"), "window and counts held")
     wd_check(pic_ran(sh,at,"chat_recent WHERE") == 0 && pic_ran(sh,at,"FROM chat_counts") == 0, "no window or count query")
-    wd_check(!base_codec::json_eq(before,value) && base_codec::json_eq(value,read(RowsMemo::new())), "updated body matches cold read")
+    wd_check(!base_codec::json_eq(tv_chats_json(before),tv_chats_json(value)) && base_codec::json_eq(tv_chats_json(value),tv_chats_json(read(RowsMemo::new()))), "updated body matches cold read")
   }
   sh.dispose()
 }

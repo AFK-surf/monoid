@@ -31,5 +31,5 @@ test "what keeps a view from being read is told by its field's names alone" {
   ] {
     if told(c.0) != c.1 { panic("told " + told(c.0) + ", not " + c.1) }
   }
-  if view_read_or("chat", "{}", fn(_) { panic("told of a topic that is not one") }) is Some(_) { panic("read") }
+  if view_read_or("notAView", "{}", fn(_) { panic("told of a topic that is not one") }) is Some(_) { panic("read") }
 }

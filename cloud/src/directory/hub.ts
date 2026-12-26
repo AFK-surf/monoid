@@ -567,9 +567,19 @@ export class DirectoryHub {
     );
   }
 
+  #deferPendingAud(aud: string, nextAt: number, ts: number): void {
+    this.#db.run(
+      "UPDATE hub_kick_outbox SET next_at = ?, updated_at = ? WHERE state = 'pending' AND aud = ? AND next_at < ?",
+      nextAt,
+      ts,
+      aud,
+      nextAt,
+    );
+  }
+
   async #drainKicks(): Promise<void> {
     let afterId = 0;
-    const failedAuds = new Set<string>();
+    const failedAuds = new Map<string, number>();
     for (;;) {
       this.#kickRerun = false;
       const now = nowSeconds();
@@ -598,7 +608,11 @@ export class DirectoryHub {
         const id = row.id as number;
         afterId = id;
         const aud = row.aud as string;
-        if (failedAuds.has(aud)) continue;
+        const deferredUntil = failedAuds.get(aud);
+        if (deferredUntil !== undefined) {
+          this.#deferPendingAud(aud, deferredUntil, nowSeconds());
+          continue;
+        }
         const sub = row.sub as string;
         const workspace = row.workspace as string;
         const device = row.device as string;
@@ -666,7 +680,7 @@ export class DirectoryHub {
             }
             const nextAt = ts + delay;
             this.#deferAud(aud, id, tries, nextAt, status, `http_${status}`, signed.jti, ts, Math.max(now, ts));
-            failedAuds.add(aud);
+            failedAuds.set(aud, Math.max(failedAuds.get(aud) ?? 0, nextAt));
             await this.#host.scheduleAlarm(nextAt * 1000).catch(() => {});
             continue;
           }
@@ -687,7 +701,7 @@ export class DirectoryHub {
           const nextAt = ts + delay;
           const msg = err instanceof Error ? err.message : String(err);
           this.#deferAud(aud, id, tries, nextAt, null, msg.slice(0, 200), signed.jti, ts, Math.max(now, ts));
-          failedAuds.add(aud);
+          failedAuds.set(aud, Math.max(failedAuds.get(aud) ?? 0, nextAt));
           await this.#host.scheduleAlarm(nextAt * 1000).catch(() => {});
         }
       }

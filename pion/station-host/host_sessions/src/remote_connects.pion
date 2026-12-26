@@ -1497,6 +1497,30 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         base_codec::json_null()
       }
       let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
+      if ev.kind == "feishu" && !ev.from_bot {
+        let union_id = field(m, "unionId")
+        if union_id != "" {
+          let raw_dom = field(m, "unionDomain")
+          let dom = if raw_dom != "" {
+            raw_dom
+          } else if field(desc, "platform") == "lark" {
+            "lark"
+          } else if field(desc, "kind") == "feishu" {
+            "feishu"
+          } else {
+            ""
+          }
+          let raw_tk = field(m, "unionTenant")
+          let tk = if raw_tk != "" {
+            raw_tk
+          } else {
+            feishu_real_tenant_of(ev.surface, local).unwrap_or("")
+          }
+          if dom != "" && tk != "" {
+            let _ = host_connects::feishu_unions_note(data, dom, tk, ev.author, union_id, now_ms=now)
+          }
+        }
+      }
       let auto = if ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != "" || imported.is_some() {
         None
       } else {

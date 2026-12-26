@@ -1,0 +1,53 @@
+import "base_codec"
+import "core_bus"
+
+fn stv_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("stv_parse: " + e + " in " + text)
+  }
+}
+
+fn stv_chats_json(v : core_bus::TypedChatsView) -> base_codec::Json {
+  stv_parse(core_bus::chats_view_to_json(v))
+}
+
+fn stv_item_json(v : core_bus::TypedChatItem) -> base_codec::Json {
+  stv_parse(core_bus::chat_item_to_json(v))
+}
+
+fn stv_item_from_json(j : base_codec::Json) -> core_bus::TypedChatItem {
+  let text = base_codec::json_stringify(j)
+  match core_bus::chat_item_from_json(text) {
+    Some(v) => v
+    None => panic("stv_item_from_json failed: " + text)
+  }
+}
+
+fn stv_search_json(v : core_bus::TypedSearchView) -> base_codec::Json {
+  stv_parse(core_bus::search_view_to_json(v))
+}
+
+fn stv_search_from_json(j : base_codec::Json) -> core_bus::TypedSearchView {
+  let text = base_codec::json_stringify(j)
+  match core_bus::view_read("search", text) {
+    Some(core_bus::TypedView::Search(v)) => v
+    _ => panic("stv_search_from_json failed: " + text)
+  }
+}
+
+fn stv_chat_search_json(v : core_bus::TypedChatSearchView) -> base_codec::Json {
+  stv_parse(core_bus::chat_search_view_to_json(v))
+}
+
+fn stv_items_json(xs : Array[core_bus::TypedChatItem]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(stv_item_json(x)) }
+  out
+}
+
+fn stv_items_from_json(xs : Array[base_codec::Json]) -> Array[core_bus::TypedChatItem] {
+  let out : Array[core_bus::TypedChatItem] = []
+  for x in xs { out.push(stv_item_from_json(x)) }
+  out
+}

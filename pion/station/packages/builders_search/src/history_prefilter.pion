@@ -19,9 +19,9 @@ import "base_codec"
 import "builders_core"
 import "host_shim"
 
-pub let PREFILTER_MAX_BYTES : Int = 16777216
+pub let PREFILTER_MAX_BYTES : Int = 33554432
 
-pub let PREFILTER_MAX_ENTRIES : Int = 4096
+pub let PREFILTER_MAX_ENTRIES : Int = 16384
 
 pub let PREFILTER_RACY_WINDOW_MS : Int64 = 2000L
 
@@ -100,7 +100,7 @@ pub enum HistPrefilterWarmOutcome {
 }
 
 fn is_valid_bloom_byte_len(len : Int) -> Bool {
-  len == 512 || len == 4096 || len == 8192
+  len == 512 || len == 4096 || len == 8192 || len == 16384
 }
 
 fn is_valid_hist_stamp(stamp : HistFileStamp) -> Bool {
@@ -169,19 +169,22 @@ fn bloom_has_trigram(bits : Bytes, bit_mask : Int, g : Int) -> Bool {
 }
 
 /// Adaptive bitmap byte length (all power-of-two bit counts):
-/// `< 32 KiB` -> `512 B`, `< 1 MiB` -> `4 KiB`, `>= 1 MiB` -> `8 KiB`.
+/// `< 16 KiB` -> `512 B`, `16..128 KiB` -> `4 KiB`, `128..384 KiB` -> `8 KiB`, `>= 384 KiB` -> `16 KiB`.
+/// `.zst` uses `16x` expansion factor (aligned with `BLOCK_FILTER_PACKED_TIMES`).
 fn bloom_byte_len_for_stamp(stamp : HistFileStamp) -> Int {
   let effective_size = if stamp.is_zst {
-    if stamp.size >= 262144L { 1048576L } else { stamp.size * 4L }
+    if stamp.size >= 65536L { 1048576L } else { stamp.size * 16L }
   } else {
     stamp.size
   }
-  if effective_size < 32768L {
+  if effective_size < 16384L {
     512
-  } else if effective_size < 1048576L {
+  } else if effective_size < 131072L {
     4096
-  } else {
+  } else if effective_size < 393216L {
     8192
+  } else {
+    16384
   }
 }
 
@@ -564,6 +567,23 @@ pub fn hist_prefilter_has_entries() -> Bool {
 
 pub fn clear_history_prefilter_cache() -> Unit {
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit { c.clear() })
+}
+
+/// Removes `path` from the in-memory global prefilter cache, returning true if an entry existed.
+pub fn hist_prefilter_remove(path : String) -> Bool {
+  if path == "" || !hist_prefilter_has_entries() {
+    return false
+  }
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Bool {
+    match c.index.get(path) {
+      Some(idx) => {
+        c.remove_idx(idx)
+        c.sync_entry_count()
+        true
+      }
+      None => false
+    }
+  })
 }
 
 pub fn history_prefilter_stats() -> HistPrefilterStats {

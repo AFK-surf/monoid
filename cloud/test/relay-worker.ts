@@ -1,7 +1,7 @@
 // Only the test bundler imports this entry: the relay Worker (src/relay-worker.ts) with a stand-in for the relay
 // process (an echo, or TEST_RELAY, counting like iroh-relay's metrics) and ways to look into its budget.
 import { DurableObject } from "cloudflare:workers";
-import worker, { RelayBudget as ProductionRelayBudget, relayTokenOf } from "../src/relay-worker";
+import worker, { Relay as ProductionRelay, RelayBudget as ProductionRelayBudget, relayTokenOf } from "../src/relay-worker";
 import type { BudgetStanding, Quota } from "../src/relay";
 import { clock, nowSeconds } from "../src/auth";
 import { LIMITS } from "../src/limits";
@@ -89,9 +89,13 @@ export class RelayBudget extends ProductionRelayBudget {
   protected override exhausted(q: Quota): boolean {
     return this.before === null ? super.exhausted(q) : q.bytes >= LIMITS.bytesPerDay || (q.frames ?? 0) >= this.before;
   }
-  /** What the alarm does every minute while connections are open. */
-  poll() {
+  /** What the alarm does every minute while connections are open (clearing the fired alarm as the runtime does). */
+  async poll() {
+    await this.ctx.storage.deleteAlarm();
     return this.alarm();
+  }
+  alarmAt() {
+    return this.ctx.storage.getAlarm();
   }
   statistics() {
     return this.quota ?? this.ctx.storage.kv.get("quota");
@@ -111,6 +115,7 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   private destroyed = 0;
   private bytes = 0;
   private recvBytes = 0;
+  private frames = 0;
   private failing = 0;
   private accepts = 0;
   private disconnects = 0;
@@ -125,6 +130,21 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
     this.disconnects += this.sockets.size;
     this.sockets.clear();
   }
+  /** Stops the container process as idle sleep or a real container restart does: drops sockets and zeroes counters. */
+  stopProcess() {
+    this.running = false;
+    for (const socket of this.sockets) socket.close(1012, "stopped");
+    this.sockets.clear();
+    this.bytes = 0;
+    this.recvBytes = 0;
+    this.frames = 0;
+    this.accepts = 0;
+    this.disconnects = 0;
+  }
+  /** Marks the container process running with zero relay connections, as an admin /ping wake does. */
+  startIdle() {
+    this.running = true;
+  }
   async metrics() {
     // Not started by being asked, as Container.metrics (relay-worker.ts).
     if (!this.running) return null;
@@ -132,7 +152,7 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
       this.failing--;
       throw new Error("the relay process did not answer");
     }
-    const text = `relayserver_bytes_sent_total ${this.bytes}\nrelayserver_bytes_recv_total ${this.recvBytes}\nrelayserver_accepts_total ${this.accepts}\nrelayserver_disconnects_total ${this.disconnects}\n`;
+    const text = `relayserver_bytes_sent_total ${this.bytes}\nrelayserver_bytes_recv_total ${this.recvBytes}\nrelayserver_send_packets_recv_total ${this.frames}\nrelayserver_accepts_total ${this.accepts}\nrelayserver_disconnects_total ${this.disconnects}\n`;
     // Read now, answered only once the test lets it go (slowRead): what it says is what was counted when it was asked.
     if (this.slow > 0) {
       this.slow--;
@@ -154,8 +174,9 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
     return this.slowed.length;
   }
   /** Traffic through it, as the process counts it. */
-  carried(bytes: number) {
+  carried(bytes: number, frames = 0) {
     this.bytes += bytes;
+    this.frames += frames;
   }
   /** Traffic it received from clients, as the process counts it. */
   received(bytes: number) {
@@ -167,6 +188,22 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   }
   destroyCount() {
     return this.destroyed;
+  }
+  /** Calls the production Relay.metrics() against a fake container state and HTTP response. */
+  async probeProductionMetrics(running: boolean, status: number, body = ""): Promise<{ ok: true; text: string | null; fetched: boolean } | { ok: false; error: string; fetched: boolean }> {
+    let fetched = false;
+    try {
+      const text = await ProductionRelay.prototype.metrics.call({
+        ctx: { container: { running } },
+        containerFetch: async () => {
+          fetched = true;
+          return new Response(body, { status });
+        },
+      } as unknown as ProductionRelay);
+      return { ok: true, text, fetched };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error), fetched };
+    }
   }
   /** From now on each upgrade waits here until release(): a test keeps some pending while it does something else. */
   hold() {

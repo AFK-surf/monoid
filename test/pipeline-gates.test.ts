@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -269,20 +269,40 @@ test("the queue runs affected Linux suites and platform checks on the combined t
   const outputs = { station: "true", api: "true", bundle: "true", check_base: "true", check_linux: "true",
     station_tests: "true", check_rust: "true", win_installer_test: "true", station_win_arm64_tests: "true",
     station_host_sessions: "true", pion_scale: "true", side_core: "true" };
-  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
+  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-installer", "mac-build"]) {
     assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
     assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
   }
   assert.equal(
-    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "true", station_win_arm64_tests: "false" } }),
-    false,
-    "station-win-arm64-tests skipped when only station=true and station_win_arm64_tests=false",
+    evalJob("station-win-arm64", {}, { ...queue, outputs: { station: "true", station_win_arm64_tests: "false" } }),
+    true,
+    "station-win-arm64 runs bundle/lifecycle when station=true and station_win_arm64_tests=false",
   );
   assert.equal(
-    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "false", station_win_arm64_tests: "true" } }),
+    evalJob("station-win-arm64", {}, { ...queue, outputs: { station: "false", station_windows_test: "false", station_win_arm64_tests: "true" } }),
     true,
-    "station-win-arm64-tests runs in merge_group when station_win_arm64_tests=true",
+    "station-win-arm64 runs in merge_group when only station_win_arm64_tests=true",
   );
+  {
+    const armSteps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-win-arm64"]!.steps!;
+    const bundleStep = armSteps.find((s) => s.name === "The release laid out for win32-arm64")!;
+    const programsStep = armSteps.find((s) => s.name === "Programs and Pion station lifecycle on Windows on ARM64")!;
+    const launcherStep = armSteps.find((s) => s.name === "The release's station run by its launcher, as installed")!;
+    const testsStep = armSteps.find((s) => s.name === "Agents' runners and terminals on Windows on ARM64")!;
+    assert.ok(bundleStep && programsStep && launcherStep && testsStep, "station-win-arm64 holds bundle, lifecycle, launcher, and arm64 tests");
+    const evalPlanStep = (cond: string, planOutputs: Record<string, string>) =>
+      truthy(evaluate(cond, {
+        needs: [],
+        cancelled: false,
+        lookup: (k) => k.startsWith("needs.plan.outputs.") ? (planOutputs[k.slice("needs.plan.outputs.".length)] ?? "") : "",
+      }).value);
+    for (const s of [bundleStep, programsStep, launcherStep]) {
+      assert.equal(evalPlanStep(String(s.if), { station: "false", station_windows_test: "false", station_win_arm64_tests: "true" }), false, `${s.name} skipped when only station_win_arm64_tests=true`);
+      assert.equal(evalPlanStep(String(s.if), { station: "true", station_windows_test: "false", station_win_arm64_tests: "false" }), true, `${s.name} runs when station=true`);
+    }
+    assert.equal(evalPlanStep(String(testsStep.if), { station: "true", station_win_arm64_tests: "false" }), false, "arm64 tests step skipped when station_win_arm64_tests=false");
+    assert.equal(evalPlanStep(String(testsStep.if), { station: "false", station_win_arm64_tests: "true" }), true, "arm64 tests step runs when station_win_arm64_tests=true");
+  }
   assert.equal(
     evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "true", win_installer_test: "false" } }),
     false,
@@ -1035,7 +1055,7 @@ test("the clients wait for no native build, and check-linux for its own", () => 
 
 test("jobs independent of Wasm restore only their platform's receipts", () => {
   for (const job of ["check-base", "check-station", "check-station-pr", "check-side-core", "station-host-sessions",
-    "ui-windows", "station-win-arm64", "station-win-arm64-tests"]) {
+    "ui-windows", "station-win-arm64"]) {
     const target = job === "ui-windows" ? "win32-x64" : job.startsWith("station-win") ? "win32-arm64" : "linux-x64";
     const expected = job === "station-host-sessions"
       ? `with: { targets: ${target}, exclude-parts: 'pion-reader,station-pion', manifests:`
@@ -2471,6 +2491,22 @@ test("check-base and check-linux range=all standalone workflow filters stay iden
   }
 });
 
+// A fork's cloud checks start by contributions-cloud.yml's paths: a path cloud_inputs has and it lacks would skip them
+// without a word. Here, not in check-parts.test.ts: a change to check.sh or to the workflow alone runs this file.
+test("contributions-cloud.yml starts for cloud_inputs and itself, no more and no less", () => {
+  const root = join(import.meta.dirname, "..");
+  const checkSh = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  const inputs = checkSh.match(/^cloud_inputs="([^"]+)"$/m)![1]!.trim().split(/\s+/);
+  const file = ".github/workflows/contributions-cloud.yml";
+  const expected = inputs.map((p) => {
+    assert.ok(existsSync(join(root, p)), `${p}, in cloud_inputs, is in the tree`);
+    return statSync(join(root, p)).isDirectory() ? `${p}/**` : p;
+  });
+  // (YAML 1.1 reads the key `on` as true)
+  const on = (docs[file] as unknown as Record<string, { pull_request?: { paths?: string[] } }>).true!;
+  assert.deepEqual([...on.pull_request!.paths!].sort(), [...expected, file].sort(), `${file}'s pull_request.paths are cloud_inputs`);
+});
+
 test("check-station-pr runs only on pull_request when station_tests_pr=true and is required by gate", () => {
   assert.ok(jobBlock(pipeline, "plan").includes("station_tests_pr: ${{ steps.plan.outputs.station_tests_pr }}"), "plan outputs station_tests_pr");
   assert.ok(needsOf(jobBlock(pipeline, "gate")).includes("check-station-pr"), "gate waits for check-station-pr");
@@ -3082,7 +3118,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             }
           }
           if (workflow === ".github/workflows/pipeline.yml" &&
-              ["check-station", "check-station-pr", "station-win-arm64", "station-win-arm64-tests", "mac-build"].includes(job)) {
+              ["check-station", "check-station-pr", "station-win-arm64", "mac-build"].includes(job)) {
             assert.equal(cone, false, job);
             assert.equal(typeof paths, "string", job);
             selectedFiles = selected(String(paths));
@@ -3111,8 +3147,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 "pion/station-main/packages/", "pion/rules/packages/", "client/i18n/catalog/", "scripts/station-slice.sh",
                 ".github/workflows/pion-station-main.yml", "pion/app/scripts/check-hygiene.sh",
                 "pion/app/native/station_uninstall.h", "pion/app/native/station_uninstall_test.c"]) visit(file);
-            } else if (job === "station-win-arm64-tests") {
-              for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
             } else {
               for (const file of ["station/src/main.ts", "station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
               if (job === "mac-build") {
@@ -3120,7 +3154,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 visit("scripts/mq-mac-station-pion.sh");
                 visit("scripts/ci_mq_native_artifact.py");
                 visit("station/test/station-bundle-builders.test.ts");
-              } else visit("pion/station-host/tests/windows_lifecycle.mjs");
+              } else {
+                for (const name of ["lifecycle", "turns", "terminal", "model_server"]) visit("pion/station-host/tests/windows_" + name + ".mjs");
+                for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
+              }
             }
           }
           if (workflow === ".github/workflows/pipeline.yml" && typeof paths === "string" &&
@@ -4139,11 +4176,20 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
   const repoRoot = join(import.meta.dirname, "..");
   const dir = mkdtempSync(join(tmpdir(), "inline-guards-"));
   try {
-    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone", "fetch", "sparse", "ts"]) {
-      if (linux === "true" && (fail === "fetch" || fail === "sparse" || fail === "ts")) continue;
+    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone", "fetch", "hang", "hang-once", "sparse", "ts"]) {
+      if (linux === "true" && (fail === "fetch" || fail.startsWith("hang") || fail === "sparse" || fail === "ts")) continue;
       const body = scriptWithStub("echo natives-ran >> \"$RUNNER_TEMP/trace\"\necho natives-ran\ntouch \"$RUNNER_TEMP/natives-ran\"");
       const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
         sleep() { :; }
+        timeout() {
+          [ "$1 $2 $3 $4" = "-k 5 45 git" ] || return 2
+          shift 3
+          case "$FAIL" in
+            hang) echo fetch >> "$RUNNER_TEMP/trace"; return 124 ;;
+            hang-once) if [ ! -e "$RUNNER_TEMP/hung" ]; then : > "$RUNNER_TEMP/hung"; echo fetch >> "$RUNNER_TEMP/trace"; return 124; fi ;;
+          esac
+          "$@"
+        }
         git() {
           case "$1" in
             merge-base) echo parent ;;
@@ -4178,11 +4224,19 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
       const trace = existsSync(join(dir, "trace")) ? readFileSync(join(dir, "trace"), "utf8").trim().split("\n").filter(Boolean) : [];
       rmSync(join(dir, "trace"), { force: true });
       rmSync(join(dir, "natives-ran"), { force: true });
-      assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
+      rmSync(join(dir, "hung"), { force: true });
+      assert.equal(r.status, fail && fail !== "hang-once" ? 1 : 0, r.stderr + r.stdout);
+      assert.deepEqual(r.stdout.match(/^tree-fetch: .*$/gm) ?? [], {
+        fetch: [1, 2, 3].map((i) => `tree-fetch: attempt ${i} of 3 failed (exit 1)`),
+        hang: [1, 2, 3].map((i) => `tree-fetch: attempt ${i} of 3 was still running after 45 s: stopped`),
+        "hang-once": ["tree-fetch: attempt 1 of 3 was still running after 45 s: stopped"],
+      }[fail] ?? []);
       const want = linux === "true"
         ? ["changelog", "natives-ran", "stable", "undone"]
-        : fail === "fetch"
+        : fail === "fetch" || fail === "hang"
           ? ["changelog", "fetch", "fetch", "fetch", "natives-ran", "stable", "undone"]
+          : fail === "hang-once"
+            ? ["changelog", "fetch", "fetch", "natives-ran", "sparse", "stable", "ts", "undone"]
           : fail === "sparse"
             ? ["changelog", "fetch", "natives-ran", "sparse", "stable", "undone"]
             : ["changelog", "fetch", "natives-ran", "sparse", "stable", "ts", "undone"];
@@ -4192,7 +4246,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
         assert.ok(trace.indexOf("natives-ran") < trace.indexOf("sparse"), "natives before sparse");
         assert.ok(trace.indexOf("sparse") < trace.indexOf("ts"), "sparse before ts");
       }
-      if (fail === "fetch") assert.ok(!trace.includes("sparse") && !trace.includes("ts"), "fetch failure skips sparse and ts");
+      if (fail === "fetch" || fail === "hang") assert.ok(!trace.includes("sparse") && !trace.includes("ts"), "fetch failure skips sparse and ts");
       if (fail === "sparse") assert.ok(!trace.includes("ts"), "sparse failure skips ts");
     }
 
@@ -4202,6 +4256,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
     execFileSync("mkfifo", [readyFifo]);
     const body = scriptWithStub('read -r _ < "$READY_FIFO"\nfalse\necho SHOULD_NOT_RUN');
     const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+      timeout() { shift 3; "$@"; }
       git() {
         case "$1" in
           merge-base) echo parent ;;
@@ -4417,15 +4472,21 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
       inputs: [
         "pion/app/scripts/ci_mq_artifact.py",
         "pion/app/scripts/test_ci_mq_artifact.py",
+        "pion/app/scripts/ci_core_tests.py",
+        "pion/app/scripts/test_ci_core_records.py",
         "pion/app/scripts/ci_mac_reuse.py",
         "pion/app/scripts/test_ci_mac_reuse.py",
         "pion/app/scripts/ci_plan_pion_ui.py",
+        "pion/app/TOOLCHAIN_SEED",
+        "pion/app/scripts/check-toolchain.sh",
+        "pion/app/scripts/ci_build_pion_toolchain.sh",
         "scripts/git-sparse-expand.sh",
         "scripts/with-timeout.sh",
         ".github/workflows/pipeline.yml",
         "pion/updater/packages/",
         "pion/base/packages/base_codec/",
         ".github/actions/natives/",
+        ".github/actions/linux-linker/",
       ],
     },
     {

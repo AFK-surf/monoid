@@ -1,7 +1,5 @@
-import "collections"
 import "settings"
 import "sf"
-import "sfbase"
 import "ui"
 import "view"
 
@@ -10,8 +8,8 @@ import "view"
 // off: off where one too big to follow from afar costs battery and data each time the app comes back). 后台下载:
 // whether files opened and let go go on coming, and up to how big (`fillOff`, `fillMax`; what comes now is 本机缓存's).
 // 网络: whether
-// stations are looked up in the Mainline DHT (`dht`, on unless turned off: off where a company's filter marks the DHT
-// as risky, the LAN's lookup kept; off and not to be turned while a workspace's managers turned it off for everyone), and (on macOS, Android, Linux) the DSCP value (`meshDscp`, 1–63 or off)
+// stations are looked up in the Mainline DHT (`dht`, off unless turned on: a company's filter may mark the DHT as
+// risky; the LAN's lookup is kept either way; the account's, so on the web too, though a page itself looks up nothing), and (on macOS, Android, Linux) the DSCP value (`meshDscp`, 1–63 or off)
 // stamped onto iroh packets for router policy routing; not on iOS (relay TCP marking not enabled upstream), Windows
 // (ignores IP_TOS by default), or Web (relays alone).
 
@@ -59,26 +57,12 @@ fn dscp_choices(cur : String) -> Array[sf::Choice] {
 }
 
 ///|
-/// The names of workspaces `ids`, in their list's order.
-fn network_workspace_names(core : settings::Core, ids : Array[String]) -> String {
-  let names : Array[String] = []
-  for w in sfbase::workspaces_of((core.topic)("workspaces", collections::ordered_map_new()).get().value).0 {
-    if ids.contains(w.id) && !names.contains(w.name) { names.push(w.name) }
-  }
-  names.join(sf::t("web-main.list.separator"))
-}
-
-///|
 /// 网络与同步 (Route::Network) made once as nodes (page_node, laid out by the `width` its frame gives it, narrow where
 /// none is given) in node `v`: 同步's switch, 后台下载's (@settings.fill_group_node), then 网络's where the device
-/// looks stations up itself.
-pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+/// looks stations up itself. `alone`: nobody is signed in, so there is no account to turn the DHT on for.
+pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, alone? : () -> Bool) -> Unit {
   let blocks = fn() {
-    let out = ["sync", "fill"]
-    if ui::platform() != 4 {
-      out.push("dht")
-    }
-    out
+    ["sync", "fill", "dht"]
   }
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.network") }, on_back=on_back, frame=frame, said?=said, width?=width, blocks, fn(b, key) {
     // (each a section of its own, its title shown on a wide page alone: heads=false)
@@ -102,10 +86,7 @@ pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
       _ =>
       section("web-pages.about.network", fn(s) {
         sf::group_node(s, fn(g) {
-          let off_for = fn() { sfbase::workspaces_off("dht") }
-          sf::switch_row_node(g, fn() { sf::t("web-pages.about.dht.title") }, fn() { off_for().is_empty() && settings::pref(core, "dht") != "off" }, fn(on) { settings::set_pref(core, "dht", if on { "" } else { "off" }) }, note=fn() {
-            if off_for().is_empty() { sf::t("web-pages.about.dht.note") } else { sf::t("web-pages.network.dhtOffFor", args=[("name", network_workspace_names(core, off_for()))]) }
-          }, disabled=fn() { !off_for().is_empty() }, loc="src/sfpages/network.pion@stillfail")
+          sf::switch_row_node(g, fn() { sf::t("web-pages.about.dht.title") }, fn() { settings::pref(core, "dht") == "on" }, fn(on) { settings::set_pref(core, "dht", if on { "on" } else { "" }) }, note=fn() { sf::t("web-pages.about.dht.note") }, disabled?=alone, loc="src/sfpages/network.pion@stillfail")
           // iOS (1) relay TCP marking is not enabled upstream; Windows (3) ignores IP_TOS by default; Web (4) has no raw sockets.
           if ui::platform() != 1 && ui::platform() != 3 && ui::platform() != 4 {
             sf::row_box_node(g, fn() { sf::t("web-pages.about.dscp.title") }, opener=fn(row) {

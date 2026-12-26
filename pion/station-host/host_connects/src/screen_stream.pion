@@ -341,7 +341,7 @@ fn screen_curtain_watching(writer : ScreenWriter, c : ScreenCurtain, view : Opti
   screen_write(writer,screen_curtain_state(None),stall)
 }
 
-fn screen_clock_ms() -> Double { clock_monotonic_us().to_double()/1000.0 }
+fn screen_clock_ms() -> Double { screen_clock_us().to_double()/1000.0 }
 
 fn ScreenPacer::note_video(self : ScreenPacer, video : ScreenVideo, stalled : Double = 0.0) -> Unit {
   let data = video.payload.to_bytes()

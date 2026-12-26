@@ -1,0 +1,559 @@
+// Regression tests for `station_store::install_usage_15m`:
+// - Upgrading pre-`gen_ms` and already-poisoned DBs (rebuilding `usage_15m_replace` and all 6 `usage_15m_*` triggers).
+// - Flooring `usage_15m_meta.since` at `max(now_ms, MAX(at) + 1)` on fresh install over existing `usage` rows.
+// - Upgrading existing v13 stores on `open_schema_db` when unlocked and yielding non-blockingly under a write lock.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+let U15M_PRE_GEN_USAGE_DDL : String = "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT);" +
+"CREATE TABLE usage (" +
+"  id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, turn TEXT, thread INTEGER," +
+"  person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, subagent INTEGER NOT NULL DEFAULT 0," +
+"  fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
+"  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
+"  calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER," +
+"  rollup_counted INTEGER NOT NULL DEFAULT 0" +
+");" +
+"CREATE INDEX usage_at ON usage (at);" +
+"CREATE INDEX usage_session ON usage (session, at);"
+
+fn u15m_pre_gen_triggers_ddl(include_replace_gen_cols : Bool) -> String {
+  let q_of = fn(r : String) -> String {
+    "(CASE WHEN " + r + ".at >= 0 THEN " + r + ".at / 900000 ELSE (" + r + ".at - 899999) / 900000 END)"
+  }
+  let scope_of = fn(sess : String) -> String {
+    "COALESCE((SELECT COALESCE(ws, '') FROM sessions WHERE key = " +
+    sess +
+    "), (SELECT scope FROM usage_15m INDEXED BY usage_15m_session WHERE session = " +
+    sess +
+    " LIMIT 1), (SELECT scope FROM usage_15m_replace WHERE session = " +
+    sess +
+    " LIMIT 1), '')"
+  }
+  let vals = fn(r : String) -> String {
+    scope_of(r + ".session") +
+    ", " +
+    q_of(r) +
+    ", " +
+    r +
+    ".session, COALESCE(" +
+    r +
+    ".thread, 0), COALESCE(" +
+    r +
+    ".person, ''), COALESCE(" +
+    r +
+    ".profile, ''), " +
+    r +
+    ".runtime, COALESCE(" +
+    r +
+    ".model, ''), (CASE WHEN " +
+    r +
+    ".fast != 0 THEN 1 ELSE 0 END)"
+  }
+  let key_of = fn(r : String) -> String {
+    "scope = " +
+    scope_of(r + ".session") +
+    " AND quarter = " +
+    q_of(r) +
+    " AND session = " +
+    r +
+    ".session AND thread = COALESCE(" +
+    r +
+    ".thread, 0) AND person = COALESCE(" +
+    r +
+    ".person, '') AND profile = COALESCE(" +
+    r +
+    ".profile, '') AND runtime = " +
+    r +
+    ".runtime AND model = COALESCE(" +
+    r +
+    ".model, '') AND fast = (CASE WHEN " +
+    r +
+    ".fast != 0 THEN 1 ELSE 0 END)"
+  }
+  let add_sql = fn(r : String, when : String) -> String {
+    "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) " +
+    "SELECT " +
+    vals(r) +
+    ", 1, " +
+    r +
+    ".calls, " +
+    r +
+    ".input, " +
+    r +
+    ".cache_read, " +
+    r +
+    ".cache_write, " +
+    r +
+    ".cache_write_long, " +
+    r +
+    ".output WHERE " +
+    when +
+    " ON CONFLICT (scope, quarter, session, thread, person, profile, runtime, model, fast) DO UPDATE SET " +
+    "records = records + 1, calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, " +
+    "cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output;"
+  }
+  let rem_sql = fn(r : String, when : String) -> String {
+    "UPDATE usage_15m SET records = records - 1, calls = calls - " +
+    r +
+    ".calls, input = input - " +
+    r +
+    ".input, cache_read = cache_read - " +
+    r +
+    ".cache_read, cache_write = cache_write - " +
+    r +
+    ".cache_write, cache_write_long = cache_write_long - " +
+    r +
+    ".cache_write_long, output = output - " +
+    r +
+    ".output WHERE (" +
+    when +
+    ") AND " +
+    key_of(r) +
+    "; DELETE FROM usage_15m WHERE (" +
+    when +
+    ") AND " +
+    key_of(r) +
+    " AND records = 0;"
+  }
+  let staged = "(SELECT * FROM usage_15m_replace WHERE id = NEW.id AND counted = 1)"
+  let remove_staged = "UPDATE usage_15m SET records = usage_15m.records - 1, " +
+  "calls = usage_15m.calls - x.calls, input = usage_15m.input - x.input, " +
+  "cache_read = usage_15m.cache_read - x.cache_read, cache_write = usage_15m.cache_write - x.cache_write, " +
+  "cache_write_long = usage_15m.cache_write_long - x.cache_write_long, output = usage_15m.output - x.output " +
+  "FROM " +
+  staged +
+  " x WHERE usage_15m.scope = " +
+  scope_of("x.session") +
+  " AND usage_15m.quarter = " +
+  q_of("x") +
+  " AND usage_15m.session = x.session AND usage_15m.thread = COALESCE(x.thread, 0) AND usage_15m.person = COALESCE(x.person, '') " +
+  "AND usage_15m.profile = COALESCE(x.profile, '') AND usage_15m.runtime = x.runtime AND usage_15m.model = COALESCE(x.model, '') " +
+  "AND usage_15m.fast = (CASE WHEN x.fast != 0 THEN 1 ELSE 0 END);" +
+  "DELETE FROM usage_15m WHERE records = 0 AND (scope, quarter, session, thread, person, profile, runtime, model, fast) IN (SELECT " +
+  vals("x") +
+  " FROM " +
+  staged +
+  " x);"
+  let place_changed = "OLD.at IS NOT NEW.at OR OLD.session IS NOT NEW.session OR OLD.thread IS NOT NEW.thread OR OLD.person IS NOT NEW.person OR OLD.profile IS NOT NEW.profile OR OLD.runtime IS NOT NEW.runtime OR OLD.model IS NOT NEW.model OR OLD.fast IS NOT NEW.fast"
+  let vals_changed = "OLD.calls IS NOT NEW.calls OR OLD.input IS NOT NEW.input OR OLD.cache_read IS NOT NEW.cache_read OR OLD.cache_write IS NOT NEW.cache_write OR OLD.cache_write_long IS NOT NEW.cache_write_long OR OLD.output IS NOT NEW.output"
+  let replace_cols = if include_replace_gen_cols {
+    "id TEXT PRIMARY KEY, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, counted INTEGER NOT NULL, scope TEXT NOT NULL"
+  } else {
+    "id TEXT PRIMARY KEY, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, counted INTEGER NOT NULL, scope TEXT NOT NULL"
+  }
+  let before_select = if include_replace_gen_cols {
+    "id, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, 0, 0, rollup_counted, "
+  } else {
+    "id, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, rollup_counted, "
+  }
+  "DROP TRIGGER IF EXISTS usage_15m_before_add;" +
+  "DROP TRIGGER IF EXISTS usage_15m_add;" +
+  "DROP TRIGGER IF EXISTS usage_15m_change;" +
+  "DROP TRIGGER IF EXISTS usage_15m_grow;" +
+  "DROP TRIGGER IF EXISTS usage_15m_updated;" +
+  "DROP TRIGGER IF EXISTS usage_15m_drop;" +
+  "DROP TABLE IF EXISTS usage_15m_replace;" +
+  "CREATE TABLE usage_15m_replace (" +
+  replace_cols +
+  ") WITHOUT ROWID;" +
+  "CREATE TRIGGER usage_15m_before_add BEFORE INSERT ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) OR EXISTS (SELECT 1 FROM usage WHERE id = NEW.id) BEGIN " +
+  "DELETE FROM usage_15m_replace;" +
+  "INSERT INTO usage_15m_replace SELECT " +
+  before_select +
+  scope_of("usage.session") +
+  " FROM usage WHERE id = NEW.id; END;" +
+  "CREATE TRIGGER usage_15m_add AFTER INSERT ON usage BEGIN " +
+  add_sql("NEW", "NEW.rollup_counted = 1") +
+  remove_staged +
+  "DELETE FROM usage_15m_replace;" +
+  "UPDATE usage SET rollup_counted = 1 WHERE id = NEW.id AND NEW.rollup_counted = 0; END;" +
+  "CREATE TRIGGER usage_15m_change AFTER UPDATE ON usage WHEN (OLD.rollup_counted = 1 OR NEW.rollup_counted = 1) AND (OLD.rollup_counted IS NOT NEW.rollup_counted OR " +
+  place_changed +
+  ") BEGIN " +
+  add_sql("NEW", "NEW.rollup_counted = 1") +
+  rem_sql("OLD", "OLD.rollup_counted = 1") +
+  " END;" +
+  "CREATE TRIGGER usage_15m_grow AFTER UPDATE ON usage WHEN OLD.rollup_counted = 1 AND NEW.rollup_counted = 1 AND NOT (" +
+  place_changed +
+  ") AND (" +
+  vals_changed +
+  ") BEGIN " +
+  "UPDATE usage_15m SET calls = calls + NEW.calls - OLD.calls, input = input + NEW.input - OLD.input, cache_read = cache_read + NEW.cache_read - OLD.cache_read, cache_write = cache_write + NEW.cache_write - OLD.cache_write, cache_write_long = cache_write_long + NEW.cache_write_long - OLD.cache_write_long, output = output + NEW.output - OLD.output WHERE " +
+  key_of("NEW") +
+  "; END;" +
+  "CREATE TRIGGER usage_15m_updated AFTER UPDATE ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) BEGIN DELETE FROM usage_15m_replace; END;" +
+  "CREATE TRIGGER usage_15m_drop AFTER DELETE ON usage BEGIN " +
+  rem_sql("OLD", "OLD.rollup_counted = 1") +
+  " UPDATE usage_15m_replace SET counted = 0 WHERE id = OLD.id; END;"
+}
+
+fn u15m_seed_pre_gen_db(poison_cols : Bool, include_replace_gen_cols : Bool) -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create memory db: " + e.message)
+  }
+  debug_assert(db.exec(U15M_PRE_GEN_USAGE_DDL).is_ok(), "seed core tables")
+  debug_assert(
+    db.exec(
+      "CREATE TABLE usage_15m (" +
+      "  scope TEXT NOT NULL, quarter INTEGER NOT NULL, session TEXT NOT NULL, thread INTEGER NOT NULL," +
+      "  person TEXT NOT NULL, profile TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL," +
+      "  records INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
+      "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
+      "  PRIMARY KEY (scope, quarter, session, thread, person, profile, runtime, model, fast)" +
+      ") WITHOUT ROWID;" +
+      "CREATE INDEX usage_15m_session ON usage_15m (session, scope, quarter);" +
+      "CREATE INDEX usage_15m_quarter ON usage_15m (quarter, scope);" +
+      "CREATE TABLE usage_quarter_totals (scope TEXT NOT NULL, quarter INTEGER NOT NULL, calls INTEGER NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY (scope, quarter)) WITHOUT ROWID;" +
+      "CREATE TABLE usage_scope_totals (scope TEXT PRIMARY KEY, calls INTEGER NOT NULL, tokens INTEGER NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE usage_15m_meta (id INTEGER PRIMARY KEY CHECK (id = 1), since INTEGER);" +
+      "INSERT INTO usage_15m_meta (id, since) VALUES (1, NULL);",
+    ).is_ok(),
+    "seed pre-gen usage_15m tables",
+  )
+  debug_assert(db.exec(u15m_pre_gen_triggers_ddl(include_replace_gen_cols)).is_ok(), "seed pre-gen triggers")
+  debug_assert(db.exec("INSERT INTO sessions (key, ws) VALUES ('s1', 'ws1')").is_ok(), "seed session")
+  debug_assert(
+    db.exec(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, rollup_counted) " +
+      "VALUES ('u0', 900000, 's1', 'p1', 'claude', 'm1', 100, 0, 0, 0, 50, 1, 0)",
+    ).is_ok(),
+    "seed pre-gen usage row",
+  )
+  if poison_cols {
+    // Reproduces the exact state left by the buggy Pion `install_usage_15m` before this fix:
+    // `usage` and `usage_15m` have `gen_ms`/`gen_output`, while `usage_15m_replace` and triggers do not.
+    debug_assert(
+      db.exec(
+        "ALTER TABLE usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0;" +
+        "ALTER TABLE usage ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;" +
+        "ALTER TABLE usage_15m ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0;" +
+        "ALTER TABLE usage_15m ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;",
+      ).is_ok(),
+      "seed poisoned gen_ms columns",
+    )
+  }
+  db
+}
+
+fn u15m_row_stats(db : sql_db::Db, model : String) -> (Int64, Int64, Int64, Int64) {
+  match db.first(
+    "SELECT records, output, gen_ms, gen_output FROM usage_15m WHERE session = 's1' AND model = ?1",
+    [base_codec::json_str(model)],
+  ) {
+    Ok(Some(r)) => (
+      sql_db::row_int(r, "records").to_int64(),
+      sql_db::row_int(r, "output").to_int64(),
+      sql_db::row_int(r, "gen_ms").to_int64(),
+      sql_db::row_int(r, "gen_output").to_int64(),
+    )
+    Ok(None) => (0L, 0L, 0L, 0L)
+    Err(e) => panic("query usage_15m(" + model + "): " + e.message)
+  }
+}
+
+fn u15m_assert_dml_tracks_gen(db : sql_db::Db, label : String) -> Unit {
+  // Pre-existing row u0 kept intact with gen_ms=0, gen_output=0.
+  let (r0, o0, gm0, go0) = u15m_row_stats(db, "m1")
+  debug_assert(r0 == 1L && o0 == 50L && gm0 == 0L && go0 == 0L, label + ": pre-existing u0 preserved")
+
+  // 1. INSERT with rollup_counted=0 (usage_15m_add -> UPDATE rollup_counted=1 -> usage_15m_change).
+  debug_assert(
+    db.exec(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_ms, gen_output, rollup_counted) " +
+      "VALUES ('u1', 900100, 's1', 'p1', 'claude', 'm1', 100, 0, 0, 0, 400, 1, 1200, 400, 0)",
+    ).is_ok(),
+    label + ": insert u1",
+  )
+  let (r1, o1, gm1, go1) = u15m_row_stats(db, "m1")
+  debug_assert(
+    r1 == 2L && o1 == 450L && gm1 == 1200L && go1 == 400L,
+    label + ": after INSERT u1 expected (2,450,1200,400) got (" + r1.to_string() + "," + o1.to_string() + "," + gm1.to_string() + "," + go1.to_string() + ")",
+  )
+
+  // 2. INSERT with rollup_counted=1 (direct usage_15m_add).
+  debug_assert(
+    db.exec(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_ms, gen_output, rollup_counted) " +
+      "VALUES ('u2', 900200, 's1', 'p1', 'claude', 'm1', 100, 0, 0, 0, 250, 1, 800, 250, 1)",
+    ).is_ok(),
+    label + ": insert u2",
+  )
+  let (r2, o2, gm2, go2) = u15m_row_stats(db, "m1")
+  debug_assert(
+    r2 == 3L && o2 == 700L && gm2 == 2000L && go2 == 650L,
+    label + ": after INSERT u2 expected (3,700,2000,650) got (" + r2.to_string() + "," + o2.to_string() + "," + gm2.to_string() + "," + go2.to_string() + ")",
+  )
+
+  // 3. INSERT OR REPLACE replacing u1 (usage_15m_before_add -> usage_15m_replace -> remove_staged in usage_15m_add).
+  debug_assert(
+    db.exec(
+      "INSERT OR REPLACE INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_ms, gen_output, rollup_counted) " +
+      "VALUES ('u1', 900100, 's1', 'p1', 'claude', 'm1', 100, 0, 0, 0, 500, 1, 1500, 500, 1)",
+    ).is_ok(),
+    label + ": replace u1",
+  )
+  let (r3, o3, gm3, go3) = u15m_row_stats(db, "m1")
+  debug_assert(
+    r3 == 3L && o3 == 800L && gm3 == 2300L && go3 == 750L,
+    label + ": after INSERT OR REPLACE u1 expected (3,800,2300,750) got (" + r3.to_string() + "," + o3.to_string() + "," + gm3.to_string() + "," + go3.to_string() + ")",
+  )
+
+  // 4. UPDATE in-place (usage_15m_grow).
+  debug_assert(
+    db.exec("UPDATE usage SET output = 350, gen_ms = 1100, gen_output = 350 WHERE id = 'u2'").is_ok(),
+    label + ": grow u2",
+  )
+  let (r4, o4, gm4, go4) = u15m_row_stats(db, "m1")
+  debug_assert(
+    r4 == 3L && o4 == 900L && gm4 == 2600L && go4 == 850L,
+    label + ": after UPDATE grow u2 expected (3,900,2600,850) got (" + r4.to_string() + "," + o4.to_string() + "," + gm4.to_string() + "," + go4.to_string() + ")",
+  )
+
+  // 5. UPDATE moving place (usage_15m_change).
+  debug_assert(db.exec("UPDATE usage SET model = 'm2' WHERE id = 'u2'").is_ok(), label + ": move u2 to m2")
+  let (r5a, o5a, gm5a, go5a) = u15m_row_stats(db, "m1")
+  let (r5b, o5b, gm5b, go5b) = u15m_row_stats(db, "m2")
+  debug_assert(
+    r5a == 2L && o5a == 550L && gm5a == 1500L && go5a == 500L,
+    label + ": m1 after move expected (2,550,1500,500) got (" + r5a.to_string() + "," + o5a.to_string() + "," + gm5a.to_string() + "," + go5a.to_string() + ")",
+  )
+  debug_assert(
+    r5b == 1L && o5b == 350L && gm5b == 1100L && go5b == 350L,
+    label + ": m2 after move expected (1,350,1100,350) got (" + r5b.to_string() + "," + o5b.to_string() + "," + gm5b.to_string() + "," + go5b.to_string() + ")",
+  )
+
+  // 6. DELETE (usage_15m_drop).
+  debug_assert(db.exec("DELETE FROM usage WHERE id = 'u2'").is_ok(), label + ": delete u2")
+  let (r6b, o6b, gm6b, go6b) = u15m_row_stats(db, "m2")
+  debug_assert(r6b == 0L && o6b == 0L && gm6b == 0L && go6b == 0L, label + ": m2 deleted cleanly")
+  debug_assert(db.exec("DELETE FROM usage WHERE id = 'u1'").is_ok(), label + ": delete u1")
+  let (r6a, o6a, gm6a, go6a) = u15m_row_stats(db, "m1")
+  debug_assert(
+    r6a == 1L && o6a == 50L && gm6a == 0L && go6a == 0L,
+    label + ": m1 after delete u1 expected (1,50,0,0) got (" + r6a.to_string() + "," + o6a.to_string() + "," + gm6a.to_string() + "," + go6a.to_string() + ")",
+  )
+}
+
+test "usage-15m-upgrade: pre-gen_ms DB and already-poisoned DB upgrade staging table and all 6 triggers" {
+  // Case 1: Pre-gen_ms DB (no gen_ms/gen_output anywhere).
+  let db1 = u15m_seed_pre_gen_db(false, false)
+  match station_store::install_usage_15m(db1, 1000000L) {
+    Ok(_) => ()
+    Err(e) => panic("install_usage_15m pre-gen: " + e.message)
+  }
+  debug_assert(db1.has_column("usage_15m_replace", "gen_ms").unwrap_or(false), "pre-gen: usage_15m_replace gained gen_ms")
+  debug_assert(db1.has_column("usage_15m_replace", "gen_output").unwrap_or(false), "pre-gen: usage_15m_replace gained gen_output")
+  u15m_assert_dml_tracks_gen(db1, "pre-gen")
+
+  // Re-running install_usage_15m on an upgraded DB performs 0 writes/DDL/BEGIN.
+  let mut writes1 = 0
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    let s = station_common::ascii_lower(sql.trim())
+    if s.starts_with("begin") || s.starts_with("insert") || s.starts_with("update") || s.starts_with("delete") || s.starts_with("create") || s.starts_with("drop") || s.starts_with("alter") {
+      writes1 += 1
+    }
+  }))
+  debug_assert(station_store::install_usage_15m(db1, 2000000L).is_ok(), "second install_usage_15m ok")
+  db1.set_query_observer(None)
+  debug_assert(writes1 == 0, "upgraded DB performs 0 writes on reinstall (got " + writes1.to_string() + ")")
+  db1.close()
+
+  // Case 2: Already-poisoned DB (usage + usage_15m already have gen_ms/gen_output, staging + triggers do not).
+  let db2 = u15m_seed_pre_gen_db(true, false)
+  match station_store::install_usage_15m(db2, 1000000L) {
+    Ok(_) => ()
+    Err(e) => panic("install_usage_15m poisoned: " + e.message)
+  }
+  u15m_assert_dml_tracks_gen(db2, "poisoned")
+  db2.close()
+
+  // Case 3: Partially-poisoned DB (usage_15m_replace also has gen_ms/gen_output, but triggers lack gen_ms).
+  let db3 = u15m_seed_pre_gen_db(true, true)
+  match station_store::install_usage_15m(db3, 1000000L) {
+    Ok(_) => ()
+    Err(e) => panic("install_usage_15m poisoned-triggers: " + e.message)
+  }
+  u15m_assert_dml_tracks_gen(db3, "poisoned-triggers")
+  db3.close()
+}
+
+test "usage-15m-since: fresh install over existing usage rows floors since at MAX(at) + 1" {
+  // Case 1: Future-timestamped pre-existing row (clock skew / NTP step-back).
+  let now_ms = 1700000000000L
+  let future_at = now_ms + 3600000L
+  let db1 = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create memory db1: " + e.message)
+  }
+  debug_assert(db1.exec(U15M_PRE_GEN_USAGE_DDL).is_ok(), "seed core tables")
+  debug_assert(db1.exec("ALTER TABLE usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE usage ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;").is_ok(), "add gen cols")
+  debug_assert(db1.exec("INSERT INTO sessions (key, ws) VALUES ('s1', 'ws1')").is_ok(), "seed session")
+  debug_assert(
+    db1.run(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_ms, gen_output, rollup_counted) VALUES ('old-past', ?1, 's1', 'p1', 'claude', 'm1', 10, 0, 0, 0, 20, 1, 100, 20, 0), ('old-future', ?2, 's1', 'p1', 'claude', 'm1', 30, 0, 0, 0, 300, 1, 750, 300, 0)",
+      [sql_db::int64_to_json(now_ms - 60000L), sql_db::int64_to_json(future_at)],
+    ).is_ok(),
+    "seed past + future usage rows",
+  )
+  match station_store::install_usage_15m(db1, now_ms) {
+    Ok(_) => ()
+    Err(e) => panic("install_usage_15m future: " + e.message)
+  }
+  let got_since1 = match db1.first("SELECT since FROM usage_15m_meta WHERE id = 1", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "since") {
+      base_codec::Json::Num(v, _) => v.to_int64()
+      _ => -1L
+    }
+    _ => -1L
+  }
+  debug_assert(
+    got_since1 == future_at + 1L,
+    "since must equal future_at + 1 (" + (future_at + 1L).to_string() + "), got " + got_since1.to_string(),
+  )
+  // Verify usage_retire_fill_step backfills BOTH rows including the future-timestamped one.
+  let mut steps = 0
+  while steps < 10 {
+    steps += 1
+    match builders_core::usage_retire_fill_step(db1, batch=256) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("usage_retire_fill_step failed")
+    }
+  }
+  let filled = match db1.first("SELECT SUM(records) AS r, SUM(gen_ms) AS gm, SUM(gen_output) AS go FROM usage_15m", []) {
+    Ok(Some(row)) => (
+      sql_db::row_int(row, "r").to_int64(),
+      sql_db::row_int(row, "gm").to_int64(),
+      sql_db::row_int(row, "go").to_int64(),
+    )
+    _ => (0L, 0L, 0L)
+  }
+  debug_assert(
+    filled == (2L, 850L, 320L),
+    "fill_step must cover future row: got (" + filled.0.to_string() + "," + filled.1.to_string() + "," + filled.2.to_string() + ")",
+  )
+  db1.close()
+
+  // Case 2: Exact boundary at == now_ms on a quarter boundary.
+  let q_now = 900000L * 100L
+  let db2 = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create memory db2: " + e.message)
+  }
+  debug_assert(db2.exec(U15M_PRE_GEN_USAGE_DDL).is_ok(), "seed db2")
+  debug_assert(
+    db2.run(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, rollup_counted) VALUES ('at-now', ?1, 's1', 'p1', 'claude', 'm1', 10, 0, 0, 0, 5, 1, 0)",
+      [sql_db::int64_to_json(q_now)],
+    ).is_ok(),
+    "seed boundary row",
+  )
+  debug_assert(station_store::install_usage_15m(db2, q_now).is_ok(), "install_usage_15m boundary")
+  let got_since2 = match db2.first("SELECT since FROM usage_15m_meta WHERE id = 1", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "since") {
+      base_codec::Json::Num(v, _) => v.to_int64()
+      _ => -1L
+    }
+    _ => -1L
+  }
+  debug_assert(got_since2 == q_now + 1L, "boundary since must equal q_now + 1, got " + got_since2.to_string())
+  db2.close()
+
+  // Case 3: Pre-existing row strictly before now_ms -> since == now_ms.
+  let db3 = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create memory db3: " + e.message)
+  }
+  debug_assert(db3.exec(U15M_PRE_GEN_USAGE_DDL).is_ok(), "seed db3")
+  debug_assert(
+    db3.run(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, rollup_counted) VALUES ('past', ?1, 's1', 'p1', 'claude', 'm1', 10, 0, 0, 0, 5, 1, 0)",
+      [sql_db::int64_to_json(q_now - 10000L)],
+    ).is_ok(),
+    "seed past row",
+  )
+  debug_assert(station_store::install_usage_15m(db3, q_now).is_ok(), "install_usage_15m past")
+  let got_since3 = match db3.first("SELECT since FROM usage_15m_meta WHERE id = 1", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "since") {
+      base_codec::Json::Num(v, _) => v.to_int64()
+      _ => -1L
+    }
+    _ => -1L
+  }
+  debug_assert(got_since3 == q_now, "past since must equal now_ms, got " + got_since3.to_string())
+  db3.close()
+
+  // Case 4: Empty usage table -> since IS NULL.
+  let db4 = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create memory db4: " + e.message)
+  }
+  debug_assert(db4.exec(U15M_PRE_GEN_USAGE_DDL).is_ok(), "seed db4")
+  debug_assert(station_store::install_usage_15m(db4, q_now).is_ok(), "install_usage_15m empty")
+  let is_null4 = match db4.first("SELECT since FROM usage_15m_meta WHERE id = 1", []) {
+    Ok(Some(r)) => sql_db::row_val(r, "since") is base_codec::Json::Null
+    _ => false
+  }
+  debug_assert(is_null4, "empty usage must set since IS NULL")
+  db4.close()
+}
+
+fn u15m_seed_v13_poisoned_file(path : String) -> Unit {
+  let db = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create file db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, now_ms=1000L).is_ok(), "init_schema")
+  debug_assert(db.exec(u15m_pre_gen_triggers_ddl(false)).is_ok(), "poison usage_15m triggers and staging")
+  debug_assert(db.exec("PRAGMA user_version = 13").is_ok(), "v13")
+  db.close()
+}
+
+test "usage-15m-v13-open: open_schema_db heals poisoned usage_15m when unlocked and yields under write lock" (w : World) {
+  station_sys::set_world(w)
+  let ts = host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
+  let t0 = 1795860000000L
+
+  // Case 1: Unlocked cold open heals poisoned usage_15m triggers in place.
+  let path1 = station_sys::tmpdir() + "/sf-v13-usage-15m-cold-" + ts + ".sqlite"
+  v13_cleanup_db(path1)
+  u15m_seed_v13_poisoned_file(path1)
+  debug_assert(open_schema_db(path1, t0).is_ok(), "open_schema_db on poisoned v13 store")
+  let db1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db1.has_column("usage_15m_replace", "gen_ms").unwrap_or(false), "open_schema_db upgraded usage_15m_replace")
+  debug_assert(
+    db1.exec(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_ms, gen_output, rollup_counted) " +
+      "VALUES ('c1', 900100, 's1', 'p1', 'claude', 'm1', 10, 0, 0, 0, 200, 1, 900, 200, 0)",
+    ).is_ok(),
+    "insert call after open_schema_db",
+  )
+  let (_, _, gm1, go1) = u15m_row_stats(db1, "m1")
+  debug_assert(gm1 == 900L && go1 == 200L, "upgraded open_schema_db tracks gen_ms=900, gen_output=200")
+  db1.close()
+  v13_cleanup_db(path1)
+
+  // Case 2: Hot handover holding BEGIN IMMEDIATE yields non-blockingly and heals after lock release.
+  let path2 = station_sys::tmpdir() + "/sf-v13-usage-15m-hot-" + ts + ".sqlite"
+  v13_cleanup_db(path2)
+  u15m_seed_v13_poisoned_file(path2)
+  let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
+  debug_assert(open_schema_db(path2, t0, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db yields under write lock")
+  debug_assert(!lock2.has_column("usage_15m_replace", "gen_ms").unwrap_or(true), "nothing upgraded under lock")
+  let _ = lock2.exec("ROLLBACK")
+  lock2.close()
+  debug_assert(open_schema_db(path2, t0).is_ok(), "open_schema_db heals after unlock")
+  let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db2.has_column("usage_15m_replace", "gen_ms").unwrap_or(false), "healed after unlock")
+  db2.close()
+  v13_cleanup_db(path2)
+}

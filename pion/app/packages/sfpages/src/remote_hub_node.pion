@@ -125,7 +125,8 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
 }
 
 ///|
-/// `s` made as wide and high as a row's × around a ring in its place (`row_icon`), while its end is on its way.
+/// `s` made as wide and high as a row's key around a ring in the place one would have (`row_icon`), while what it stands
+/// for is on its way to its end.
 fn remote_ring_box(s : view::View) -> view::View {
   let pad = (row_key_side - row_icon) / 2.0
   s.padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
@@ -179,11 +180,9 @@ fn remote_hub_row_node(row : view::View, src : sfbase::Source, ws : () -> String
     }, chevron=false, control=fn(c) {
       // (on one line: as high as its × whether it shows or not, so the line keeps its height under the pointer)
       c.min_height(.By(fn() { if one_line() { Some(row_key_side) } else { Option::None } }), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
-      // (its end on its way: a ring in the ×'s place, seen whether or not it is pointed at)
-      let doing = fn() { remote_row_doing(src, item()) }
-      c.show(doing, fn(s) { sf::spinner_node(remote_ring_box(s), size=row_icon, loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_hub_node.pion@stillfail")
-      c.show(fn() { key_shows() && !doing() }, fn(k) {
-        remote_close_key_node(k, fn() { remote_close_label(item()) + " " + item().title }, fn() { remote_row_close(src, signals::untracked(ws), signals::untracked(item)) }, tips, disabled=doing)
+      // (a tab or a window of its own, gone as it is pressed: its end never on its way)
+      c.show(key_shows, fn(k) {
+        remote_close_key_node(k, fn() { remote_close_label(item()) + " " + item().title }, fn() { remote_row_close(src, signals::untracked(ws), signals::untracked(item)) }, tips)
       }, loc="src/sfpages/remote_hub_node.pion@stillfail")
     }, loc="src/sfpages/remote_hub_node.pion@stillfail")
   }, loc="src/sfpages/remote_hub_node.pion@stillfail")
@@ -296,13 +295,6 @@ pub fn remote_live_open_one(src : sfbase::Source, rows : () -> Array[RemoteRow])
   if rs.length() == 1 {
     remote_row_open(src, rs[0])
   }
-}
-
-///|
-/// Whether the one the line says is being closed (its end on its way: its × a ring meanwhile), where only one is.
-pub fn remote_live_ending(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Bool {
-  let rs = rows()
-  rs.length() == 1 && remote_row_doing(src, rs[0])
 }
 
 ///|

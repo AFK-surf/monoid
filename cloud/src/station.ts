@@ -231,6 +231,11 @@ export class Station extends DurableObject<Env> {
     return enrolled;
   }
 
+  /** Whether the station currently holds an open presence socket (for `mesh.connect` trace enrichment). */
+  async isOnline(): Promise<boolean> {
+    return this.#open().length > 0;
+  }
+
   /**
    * The presence socket, which the Worker authenticated (`x-stillfail-station`, whose signature it checked; its
    * version in `x-stillfail-version`). One per station: a reconnect replaces the one it gave up on.
@@ -240,46 +245,58 @@ export class Station extends DurableObject<Env> {
     const caps = header(request, "caps") ?? "";
     const before = this.#letGo;
     this.#opening++;
-    let said: { frame: string | null; gen: number };
+    let opening = true;
+    let client: WebSocket;
+    let server: WebSocket;
+    let initialState: string;
+    let frames: string[];
+    let told: boolean;
     try {
       if (this.#opening === 1) {
         this.#toldMeanwhile = false;
         this.#framesMeanwhile = [];
       }
-      said = await this.#opened(station, header(request, "version"), caps);
-    } finally {
-      this.#opening--;
-    }
-    if (said.frame === null) {
-      if (this.#opening === 0) {
-        this.#toldMeanwhile = false;
-        this.#framesMeanwhile = [];
+      const said = await this.#opened(station, header(request, "version"), caps);
+      if (said.frame === null) {
+        this.#gone();
+        return Response.json({ error: "station_removed" }, { status: 404 });
       }
-      this.#gone();
-      return Response.json({ error: "station_removed" }, { status: 404 });
+      if ((!hasCap(caps, CAP_ORG_ONEWAY) && requiresOneway(said.frame)) || (!hasCap(caps, CAP_ORG_ONEWAY_CTRL) && requiresOnewayCtrl(said.frame))) {
+        this.#lastConnectedAt = null;
+        return Response.json({ error: "capabilities_changed" }, { status: 409 });
+      }
+      const relayToken = await this.relayToken(station);
+      if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
+      for (const old of this.#open()) this.#drop(old, CLOSE.replaced, "replaced");
+      const pair = new WebSocketPair();
+      client = pair[0];
+      server = pair[1];
+      this.ctx.acceptWebSocket(server);
+      const origin = header(request, "origin") ?? undefined;
+      const at = Date.now();
+      server.serializeAttachment({ station, caps, at, gen: said.gen, relayAt: at, ...(origin ? { origin } : {}) } satisfies Attachment);
+      initialState = framed(said.frame, origin);
+      server.send(initialState);
+      server.send(relayToken);
+      opening = false;
+      this.#opening--;
+      frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
+      told = this.#toldMeanwhile;
+      if (this.#opening === 0) this.#toldMeanwhile = false;
+    } finally {
+      if (opening) {
+        this.#opening--;
+        if (this.#opening === 0) {
+          this.#toldMeanwhile = false;
+          this.#framesMeanwhile = [];
+        }
+      }
     }
-    if ((!hasCap(caps, CAP_ORG_ONEWAY) && requiresOneway(said.frame)) || (!hasCap(caps, CAP_ORG_ONEWAY_CTRL) && requiresOnewayCtrl(said.frame))) {
-      this.#lastConnectedAt = null;
-      return Response.json({ error: "capabilities_changed" }, { status: 409 });
-    }
-    if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
-    const relayToken = await relayTokenFrame(this.env, station);
-    for (const old of this.#open()) this.#drop(old, CLOSE.replaced, "replaced");
-    const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
-    const origin = header(request, "origin") ?? undefined;
-    const at = Date.now();
-    pair[1].serializeAttachment({ station, caps, at, gen: said.gen, relayAt: at, ...(origin ? { origin } : {}) } satisfies Attachment);
-    pair[1].send(framed(said.frame, origin));
-    pair[1].send(relayToken);
-    await this.#member(pair[1], framed(said.frame, origin));
-    const frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
-    const told = this.#toldMeanwhile;
-    if (this.#opening === 0) this.#toldMeanwhile = false;
+    await this.#member(server, initialState);
     for (const frame of frames) this.#send(frame);
     if (told) await this.#sendState(station);
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the station's pings
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return new Response(null, { status: 101, webSocket: client });
   }
 
   /**
@@ -314,6 +331,11 @@ export class Station extends DurableObject<Env> {
   /** The Directory notes its socket opening, and says what to tell it first (a test makes its answer late). */
   protected async connected(station: string, version: string | null, caps = ""): Promise<{ frame: string | null; gen: number }> {
     return this.#directory().stationConnected(station, version, caps);
+  }
+
+  /** Signs the initial relay token frame for a socket opening (a test makes it late or fail). */
+  protected relayToken(station: string): Promise<string> {
+    return relayTokenFrame(this.env, station);
   }
 
   /** What the Directory tells it (directory.ts #deliver): sent on its socket; whether it holds one. */

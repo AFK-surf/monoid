@@ -18,6 +18,13 @@ import "station_replica"
 import "station_store"
 import "station_sys"
 
+fn ca_s3_put(client : station_replica::S3Client, key : String, body : Bytes) -> Result[Unit, String] {
+  match client.object_request("PUT", key, Map::new(), body) {
+    Ok(_) => Ok(())
+    Err(e) => Err(s3_error_text(e))
+  }
+}
+
 fn esu_commit_live_head(rig : CaRig, cloud : CloudArchive, t : station_replica::NormalizedS3Target, gen : String, now : Int64) -> Result[String, String] {
   with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[String, String] {
     let cat = cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?

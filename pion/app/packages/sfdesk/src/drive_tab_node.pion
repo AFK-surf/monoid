@@ -578,7 +578,10 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
   // message
   v.show(previewing, fn(slot) {
     let shown = fn() -> sfpages::Previewed {
-      let picked = collections::arr_filter(ntab_picks(chat), fn(d) { d.station == at.station && !d.dir && sfbase::dv_parent(d.path) == at.path })
+      // Match the row's absolute path as ntab_has does. Two roots can have the same relative path.
+      let picked = collections::arr_filter(ntab_picks(chat), fn(d) {
+        d.station == at.station && !d.dir && d.abs == sfbase::dv_absolute(root, sfbase::dv_join(at.path, d.name))
+      })
       match collections::arr_last(picked) {
         Some(d) =>
         {

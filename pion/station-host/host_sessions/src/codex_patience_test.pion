@@ -935,10 +935,7 @@ test "patience: 重试 takes a turn given up on up again, what was held handed i
   bpr_run(w, "held-retry", ["s1"], fn(s, engine, db, owner, told) {
     debug_assert(db.exec("UPDATE turns SET detail='other: Codex did not answer turn/start'; INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','lin@example.com','still there?',2); INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s1')").is_ok(), "said meanwhile")
     let newest = match pending_newest_for(db, owner, "s1") { Ok(Some(n)) => n; _ => panic("nothing waits") }
-    fail_input(owner, "s1", newest)
-    // (held for another reason: as before)
-    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Err((409, _)) => (); _ => panic("held for another reason") }
-    owner.failover.given_up.set("s1", newest)
+    hold_unanswered(owner, "s1", newest)
     // (and perhaps at work still)
     owner.failover.strays.set("s1", ["t0"])
     // (taken up, and failed before its prompt was written: it takes it up again)

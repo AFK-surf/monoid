@@ -73,18 +73,139 @@ test "a build the host holds is not fetched by itself, is at the person's word, 
   let fetched : Array[String] = []
   h.update_fetch = fn(_url, _sha256, _size, name, now, _delta) { fetched.push(name + (if now { " asked" } else { "" })) }
   update.source = Some(UpdateSource::{ check: fn(_version, _now, _done) { }, url: fn(file) { file } })
+  update_version.v = 211
   let build = fn(n : Int) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(n.to_double(), Option::None)), ("versionName", codec::Json::String("0.1.\{n}")), ("file", codec::Json::String("mac/\{n}.zip"))]))
   }
-  update_held.v = Some(fn(n) { n == 212 })
+  update_held.v = Some(fn(n, here) { n == 212 && here == 211 })
   update_fetch_found(build(212), false)
   let held = fetched.join(",")
   update_fetch_found(build(212), true)
   update_fetch_found(build(213), false)
-  update_held.v = Some(fn(_) { false })
+  update_held.v = Some(fn(_, _) { false })
   update_fetch_found(build(212), false)
   h.update_fetch = orig_fetch
   update_reset()
   if held != "" { panic("fetched while held: " + held) }
   if fetched.join(",") != "212.zip asked,213.zip,212.zip" { panic("fetched " + fetched.join(",")) }
+}
+
+///|
+/// Every failure the four hosts say of an update (invar's mac_app.m, win_update.h, linux_update.h, Updates.java with
+/// UpdateFetch.java and UpdatesQueue.java, as pinned): the system, its words, and the kind of a build not put in place
+/// ("" the download's, or unpacking it). Words both stages say ("both") cannot be told apart and stand as the download's.
+/// A delta's troubles are not here: the hosts only log them and download the whole package.
+let update_host_failures : Array[(Int, String, String)] = [
+  // macOS, the download and unpacking it
+  (0, "status 404", ""), (0, "failed", ""), (0, "The network connection was lost.", ""),
+  (0, "could not connect to updater.example.com", ""),
+  (0, "more than the feed's 5 bytes came", ""), (0, "connection closed at 1 of 5", ""),
+  (0, "mismatch", ""), (0, "incomplete", ""), (0, "quarantined", ""),
+  (0, "can't create staging dir /Users/lin/Library/Application Support/x/updater/staged: denied", ""),
+  (0, "can't write stage /Users/lin/Library/Application Support/x/updater/staged/stage-1-2: full", ""),
+  (0, "another app (com.example.updater)", ""), (0, "not newer", ""), (0, "requires macOS 14.0 or later", ""),
+  (0, "missing executable", ""), (0, "no code signing here", ""), (0, "not signed as this app (-67062)", ""),
+  (0, "build 9 was quarantined after a previous failed update", ""), // both
+  // macOS, putting it in place
+  (0, "system is shutting down", "other"), (0, "cannot write to /Users/lin/Applications", "place_not_writable"),
+  (0, "staged update bundle missing", "package_missing"), (0, "can't replace /Users/lin/x.app: denied", "place_not_writable"),
+  (0, "updater helper missing from app bundle", "updater_missing"),
+  (0, "cannot create updater bin dir: denied", "updater_not_copied"), (0, "cannot copy updater helper: /Users/lin/x", "updater_not_copied"),
+  (0, "cannot install updater helper (denied)", "updater_not_copied"), (0, "updater helper path is empty", "other"),
+  (0, "out of memory", "other"), (0, "failed to launch updater helper (denied)", "not_started"),
+  (0, "updater helper exited with status 9", "ended_early"), (0, "updater helper rejected handoff (status 1)", "refused_1"),
+  (0, "updater helper rejected handoff (status 2)", "refused_2"), (0, "updater helper rejected handoff (status 3)", "refused_3"),
+  (0, "updater helper rejected handoff (status 77)", "refused"), (0, "updater helper did not confirm preflight in time", "no_answer"),
+  (0, "updater rejected update", "refused"),
+  // Windows, the download
+  (3, "not a URL", ""), (3, "the server's file is 4 bytes, the feed's 5", ""), (3, "more than the feed's 5 bytes came", ""),
+  (3, "HTTP 404", ""), (3, "its SHA-256 is not the signed one", ""), (3, "mismatch", ""), (3, "not kept (5)", ""),
+  (3, "not downloaded", ""), (3, "no updates folder", ""), (3, "quarantined", ""),
+  (3, "update path too long", ""), (3, "no thread", ""), // both
+  // Windows, putting it in place
+  (3, "installer changed before apply (SHA-256)", "package_changed"),
+  (3, "update archive missing valid newer build number", "package_not_newer"),
+  (3, "build 9 was quarantined after a previous failed update", ""), // said as "quarantined" is
+  (3, "updater helper missing", "updater_missing"), (3, "updater state path too long", "other"),
+  (3, "updater helper copy path too long", "other"), (3, "cannot copy updater helper (5)", "updater_not_copied"),
+  (3, "cannot install updater helper (5)", "updater_not_copied"), (3, "update command too long", "other"),
+  (3, "failed to launch updater helper (5)", "not_started"), (3, "updater helper could not be let go of", "other"),
+  (3, "updater helper rejected handoff (status 1)", "refused_1"), (3, "updater helper rejected handoff (status 3)", "refused"),
+  (3, "updater helper did not confirm preflight in time", "no_answer"), (3, "the installer did not start (1223)", "not_started"),
+  // Linux, the download
+  (5, "libsoup-3.0 not available", ""), (5, "can't write /home/lin/.cache/updater/x.part", ""), (5, "soup_session_new failed", ""),
+  (5, "no such address: https://updater.example.com/x", ""), (5, "status 404", ""), (5, "failed", ""),
+  (5, "more than the feed's 5 bytes came", ""), (5, "connection closed at 1 of 5", ""), (5, "mismatch", ""),
+  (5, "another machine's (x-arm64-linux.tar.gz)", ""), (5, "quarantined", ""),
+  (5, "incomplete", ""), // both
+  // Linux, putting it in place
+  (5, "missing expected SHA-256", "package_changed"), (5, "archive changed before apply (SHA-256)", "package_changed"),
+  (5, "not this app (no app and install.sh in it)", "package_not_newer"), (5, "not newer", "package_not_newer"),
+  (5, "build 9 was quarantined after a previous failed update", ""), // said as "quarantined" is
+  (5, "its installer failed", "ended_early"), (5, "could not launch updater", "not_started"),
+  // Linux, as invar's next host says it (its install a process of its own); the last is the download's
+  (5, "not this app", "package_not_newer"), (5, "quarantined after a previous failed update", ""),
+  (5, "the install failed", "ended_early"), (5, "the install was ended", "ended_early"),
+  (5, "the install was not started", "not_started"), (5, "the updater's folder can't be locked", ""),
+  // Android, as before: the system's installer says its own words
+  (2, "mismatch", ""), (2, "status 503", ""), (2, "connection closed at 1 of 5", ""), (2, "incomplete", ""),
+  (2, "install failed", ""), (2, "not_declared", ""), (2, "INSTALL_FAILED_INSUFFICIENT_STORAGE", ""),
+]
+
+///|
+test "each failure the hosts say is the download's or the putting in place's, said in the person's words with no path of theirs" {
+  let left_out = sf::t("android-misc.updates.leftOut")
+  let mut on = -1
+  let mut t : Option[ui::Tester] = None
+  for row in update_host_failures {
+    let (system, e, kind) = row
+    if system != on {
+      t = Some(ui::Tester::new(fn(_) { }, platform=system))
+      on = system
+    }
+    let got = update_put_kind(e, 0)
+    if got != kind { panic("\{system} \{e}: \{got}, not \{kind}") }
+    let said = update_error(e)
+    if (said == left_out) != (kind != "") { panic("\{system} \{e}: said as \{said}") }
+    if said.contains("lin/") { panic("\{system} \{e}: a path shown: \{said}") }
+    if e.ends_with("quarantined after a previous failed update") && said != update_error("quarantined") { panic("\{e}: said as \{said}") }
+    let by_hand = update_left_out_error(e, 0)
+    if by_hand != (system == 0 && (kind == "refused_3" || kind == "updater_missing")) { panic("\{system} \{e}: got by hand: \{by_hand}") }
+  }
+  if t is None { panic("no table") }
+}
+
+///|
+test "a Mac's updater status 3 is a mark that stayed, whatever the host's words; no other system's is" {
+  let e = "updater helper left this build out: its quarantine mark stays"
+  let _mac = ui::Tester::new(fn(_) { }, platform=0)
+  if !(update_put_kind(e, 3) == "refused_3" && update_left_out_error(e, 3)) { panic("status 3") }
+  if update_put_kind(e, 1) == "refused_3" || update_left_out_error("updater helper rejected handoff (status 1)", 1) { panic("status 1 may pass") }
+  let _win = ui::Tester::new(fn(_) { }, platform=3)
+  if update_left_out_error(e, 3) { panic("Windows has no such mark") }
+}
+
+///|
+test "an update not put in place is reported by a word of the app's own, a mark that stayed by its record alone, once" {
+  // (the record told before, by the last run: nothing more; one not told: what it says)
+  if update_put_report("refused_3", fn() { "" }) != "" { panic("a mark told once is told again") }
+  if update_put_report("refused_3", fn() { "outcome=gave_up" }) != "outcome=gave_up" { panic("a mark is told by its record") }
+  let asked : signals::Ref[Bool] = signals::ref_new(false)
+  if update_put_report("no_answer", fn() { asked.v = true; "x" }) != "outcome=refused reason=no_answer" || asked.v { panic("another is told by its kind") }
+}
+
+///|
+test "the download by hand is this app's own channel's: the test channel is never sent to the released build" {
+  let cases = [
+    ("mac", false, "mac"), ("mac", true, "mac-beta"), ("mac/mbui", true, "mac-mbui"),
+    ("win-arm64", true, "win-arm64-beta"), ("win", false, "win"),
+  ]
+  for c in cases {
+    let (feed, beta, file) = c
+    let _t = ui::Tester::new(fn(_) { }, platform=0, env=[("STILLFAIL_UPDATE_FEED", feed), ("STILLFAIL_APP_CLOUD", "https://app.monoid.zone")])
+    set_test_channel(Some(beta))
+    let got = update_download_url()
+    set_test_channel(Option::None)
+    if got != "https://app.monoid.zone/releases/latest/" + file { panic(feed + (if beta { " beta" } else { "" }) + ": " + got) }
+  }
 }

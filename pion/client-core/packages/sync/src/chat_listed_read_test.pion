@@ -91,7 +91,7 @@ test "a listed chat read belongs to one station, thread, database and write gene
   r5_first_chat_row(core, CO_ST, "{\"id\":\"parent-1\",\"thread\":8,\"session\":\"changed\",\"agents\":[{\"key\":\"changed\"}],\"opener\":{\"session\":\"parent-0\"}}")
   let after = s.ran.length()
   co_must(core.lookup_session_for_thread(CO_ST, 8, listed~) == Some("changed"), "new session")
-  let page = core.with_opened(base_codec::json_obj([]), CO_ST, Some(8), None, "zh", listed~)
+  let page = st_view_json(core.with_opened(st_view_of(base_codec::json_obj([])), CO_ST, Some(8), None, "zh", listed~))
   co_must(present::cj_string(present::cj_at(page, "opener"), "session") == Some("parent-0") && present::cj_arr(page, "opened").is_empty(), "new opener and no old children")
   let agents = core.chat_row_agents(CO_ST, Some(8), None, listed~)
   co_must(agents.length() == 1 && present::cj_string(agents[0], "key") == Some("changed"), "new agent")

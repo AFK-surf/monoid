@@ -433,7 +433,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.General) =>
     made("general", fn(a, core, _here, _stint, frame, width) { sfpages::general_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(settings::Route::Network) =>
-    made("network", fn(a, core, _here, _stint, frame, width) { sfpages::network_node(a, core, on_back=core.pop, frame=frame, width=width) })
+    made("network", fn(a, core, _here, _stint, frame, width) { sfpages::network_node(a, core, on_back=core.pop, frame=frame, width=width, alone=fn() { sfbase::local_space_alone(src) }) })
     .Setting(.Notifications) =>
     // (a workspace's picture asked for again each time it is come back to: nav_flat_view's stint)
     made("notifications", fn(a, core, here, stint, frame, width) {
@@ -587,6 +587,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.WorkspacePluginView(plugin, view)) =>
     made("plugin-view/" + plugin + "/" + view, fn(a, core, here, _stint, frame, width) {
       sfpages::plugin_view_page_node(a, src, core, here, plugin, view, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
+    .Setting(.WorkspacePluginLayer(plugin, view)) =>
+    made("plugin-layer/" + plugin + "/" + view, fn(a, core, here, _stint, frame, width) {
+      sfpages::plugin_view_page_node(a, src, core, here, plugin, view, over=true, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     // (by its station and id: another's another page)
     // (by its station and id: another's another page)

@@ -392,3 +392,57 @@ test "reader_node forwards code renderer to markdown_node for fenced mermaid blo
     panic("expected custom mermaid renderer output in reader_node, got: " + all_words)
   }
 }
+
+///|
+test "chunk_text keeps UTF-16 surrogate pairs whole across block cuts and keeps starts aligned" {
+  // 19 BMP chars + 2-unit emoji (code units 19..20) + 10 BMP chars = 31 UTF-16 code units.
+  let emoji_line = "aaaaaaaaaaaaaaaaaaa😀bbbbbbbbbb"
+  let (chunks, starts) = chunk_text(emoji_line, budget=20)
+  let joined = collections::arr_iter(chunks).fold(init="", fn(a, s) { a + s })
+  if joined != emoji_line {
+    panic("chunk_text dropped or altered supplementary emoji across cut: got " + joined)
+  }
+  if chunks.length() != 2 || starts != [0, 19] {
+    panic("expected cut before surrogate pair at offset 19, got chunks=\{chunks.length()} starts=\{starts.length()}")
+  }
+  if utf16::len(chunks[0]) != 19 || utf16::len(chunks[1]) != 12 {
+    panic("chunk UTF-16 lengths misaligned with starts")
+  }
+
+  // Verify Book::at and reader_snippet align on a character after the split boundary.
+  let book = book_of("emoji.txt", ReadBook::{ id: 1, text: emoji_line, wrapped: 0, chapters: [], heads: [], md: [] }, "UTF-8", false, false)
+  let b_chunks = chunks
+  let b_starts = starts
+  let custom = Book::{ ..book, chunks: b_chunks, starts: b_starts }
+  let (ci, within) = custom.at(21)
+  if ci != 1 || within != 2 || tx_sub(custom.chunks[ci], within, within + 4) != "bbbb" {
+    panic("Book::at misaligned after surrogate-pair chunk boundary")
+  }
+
+  // CJK Extension B character (𠮷, U+20BB7) across repeated cuts with small budget.
+  let cjk_ext = "一二三四五六七八九𠮷甲乙丙丁戊己庚辛壬𠮷子丑寅卯"
+  let (c2, s2) = chunk_text(cjk_ext, budget=10)
+  let joined2 = collections::arr_iter(c2).fold(init="", fn(a, s) { a + s })
+  if joined2 != cjk_ext {
+    panic("chunk_text dropped CJK Extension B surrogate pair: got " + joined2)
+  }
+  for i in 0..<c2.length() {
+    let expected_end = if i + 1 < s2.length() { s2[i + 1] } else { utf16::len(cjk_ext) }
+    if s2[i] + utf16::len(c2[i]) != expected_end {
+      panic("chunk starts drifted at chunk \{i}")
+    }
+  }
+
+  // Budget of 1 or non-positive on consecutive 2-unit surrogate pairs still advances and keeps every character whole.
+  let tiny = "😀🚀"
+  let (c3, s3) = chunk_text(tiny, budget=1)
+  let joined3 = collections::arr_iter(c3).fold(init="", fn(a, s) { a + s })
+  if joined3 != tiny || s3 != [0, 2] {
+    panic("chunk_text failed on budget=1 with surrogate pairs")
+  }
+  let (c4, s4) = chunk_text(tiny, budget=0)
+  let joined4 = collections::arr_iter(c4).fold(init="", fn(a, s) { a + s })
+  if joined4 != tiny || s4 != [0, 2] {
+    panic("chunk_text failed on non-positive budget with surrogate pairs")
+  }
+}

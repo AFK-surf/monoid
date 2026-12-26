@@ -816,7 +816,7 @@ fn open_info(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 /// on, its screens, what it runs on, its account, its history, its context by hand (context.mbt), its jobs. A row that
 /// opens something closes the panel (`close`) first.
 fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, close : () -> Unit) -> Unit {
-  let chat = fn() { src.topic("chat", sfbase::chat_params(r)).get().value }
+  let chat = fn() { sfbase::chat_head_json(src, r) }
   // (the agent as the chat has it, told only as it changes: what reads it not run again as each message of the chat
   // does)
   let agent = signals::computed(fn(_) { sfbase::agent_json(chat(), key) }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1304,22 +1304,18 @@ fn swap_part_node(parent : view::View, second : () -> Bool, first : (view::View)
 /// it is asked.
 fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   let skey = "stop/" + r.station + "/" + key
-  v.box(fn(b) {
+  let busy = fn() { sfbase::doing(skey) }
+  sf::ripple_button_node(v, fn() { sfbase::tr("android-chat.agent.stop") }, fn() {
+    if !sfbase::chat_moving_refused(src, r) {
+      let station = sfbase::chat_live_station(src, r)
+      sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
+    }
+  }, busy=busy, fn(b, _) {
+    b.focus_ring_theme(loc="src/sfapp/sheets.pion@stillfail") |> ignore
     sf::style_node(b, fn() { agent_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, agent_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
-    sf::rippled_node(b, fn() {
-      if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
-        let station = sfbase::chat_live_station(src, r)
-        sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
-      }
-    }, sf::word_key_corner(agent_stop_h), fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
-    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
-      if busy {
-        sf::spinner_node(i, size=agent_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-      } else {
-        sf::icon_node(i, "stop", agent_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
-      }
-    }, loc="src/sfapp/sheets.pion@stillfail")
+    stop_mark_node(b, fn() { "stop" }, agent_stop_icon, busy, fn() { sf::theme().p.red })
     sf::words_node(b, fn() { sfbase::tr("android-chat.agent.stop") }, fn() { agent_stop_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    .Is(sf::word_key_corner(agent_stop_h))
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }
@@ -1338,9 +1334,6 @@ fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
 
 ///|
 // moved to 00_init_order.pion: agent_stop_ink
-
-///|
-// moved to 00_init_order.pion: agent_stop_spin
 
 ///|
 // moved to 00_init_order.pion: agent_stop_icon
@@ -2861,15 +2854,14 @@ fn job_said_node(v : view::View, src : sfbase::Source, station : String, id : St
   }, loc="src/sfapp/sheets.pion@stillfail")
   let last = sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) }))
   let said = fn() {
-    let l = last.get().value
-    match l {
-      Some(codec::Json::Object(_)) => settings::text(l, "said")
-      _ => settings::text(j(), "outputSaid")
+    match sfbase::job_log_said(last.get().value) {
+      Some(s) => s
+      Option::None => settings::text(j(), "outputSaid")
     }
   }
   // (what it wrote last: none for a schedule that wakes its agent, which runs no command)
   v.show(fn() { !(settings::text(j(), "kind") == "schedule" && settings::text(settings::field(j(), "scheduleView"), "mode") != "command") }, fn(b) {
-    sfpages::job_last_bar_node(b, said, fn() { settings::text(last.get().value, "last") }, output)
+    sfpages::job_last_bar_node(b, said, fn() { sfbase::job_log_last(last.get().value) }, output)
   }, loc="src/sfapp/sheets.pion@stillfail")
 }
 
@@ -2884,7 +2876,7 @@ fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : 
   // (its lines as they are now, each by its number, in the theme's ink: job_output_of's, a line's runs worked out as it
   // comes and kept while it is the same)
   let lines : signals::Computed[Option[sfbase::TermLines]] = signals::computed(fn(_) {
-    guard log.get().value is Some(codec::Json::Object(_)) else { return Option::None }
+    guard sfbase::job_log_of(log.get().value) is Some(_) else { return Option::None }
     let t = sf::theme()
     Some(sfbase::job_output_of(src, params, t.p.text, t.dark))
   }, loc="src/sfapp/sheets.pion@stillfail")
@@ -2956,16 +2948,15 @@ fn job_schedule_keys_node(v : view::View, src : sfbase::Source, r : sfbase::Chat
   let key = fn(call : () -> String, icon : () -> String, words : () -> String, what : () -> String) {
     let busy = fn() { sfbase::doing("job-" + call() + "/" + station() + "/" + id) }
     sf::action_box_node(v, words, fn(_) {
-      if !signals::untracked(busy) && !sfbase::chat_moving_refused(src, r) {
+      if !sfbase::chat_moving_refused(src, r) {
         ui::haptic(.Confirm)
         let station = signals::untracked(station)
         sfbase::act(src, signals::untracked(what), "job-" + signals::untracked(call) + "/" + station + "/" + id, signals::untracked(call), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])))
       }
-    }, disabled=fn() { sfbase::chat_moving(src, r) }, fn(b) {
+    }, disabled=fn() { sfbase::chat_moving(src, r) }, busy=busy, fn(b) {
       sf::style_node(b, fn() { job_schedule_key().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, job_schedule_key_ink)))) }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       b.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
-      b.show(busy, fn(s) { sf::spinner_node(s, size=job_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
-      b.show(fn() { !busy() }, fn(s) { sf::icon_node(s, "", job_stop_icon, .By(fn() { sf::theme().p.text }), name_now=icon, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
+      stop_mark_node(b, icon, job_stop_icon, busy, fn() { sf::theme().p.text })
       job_words_node(b, words, fn() { job_words(sf::theme().t.ui, weight=500, wrap=false) }, fn() { sf::theme().p.text })
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
@@ -2978,6 +2969,24 @@ fn job_schedule_keys_node(v : view::View, src : sfbase::Source, r : sfbase::Chat
 }
 
 ///|
+/// The mark before the words of a key that stops, runs or holds something, in `b`, in the words' `ink`: icon `name`, `side`
+/// across, a spinner in its place while it is asked (`busy`), in its square, so the words stay where they are.
+fn stop_mark_node(b : view::View, name : () -> String, side : Double, busy : () -> Bool, ink : () -> Int64) -> Unit {
+  b.box(fn(m) {
+    m
+    .width(.Is(Some(side)), loc="src/sfapp/sheets.pion@stillfail")
+    .height(.Is(Some(side)), loc="src/sfapp/sheets.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfapp/sheets.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfapp/sheets.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfapp/sheets.pion@stillfail")
+    |> ignore
+    let mark = sf::icon_node(m, "", side, .By(ink), name_now=name, loc="src/sfapp/sheets.pion@stillfail")
+    sf::icon_at_work_node(m, mark, side, ink, busy, loc="src/sfapp/sheets.pion@stillfail")
+  }, loc="src/sfapp/sheets.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// Stopping a running job (job_detail's 停止, as a node) in `v`: a pale red capsule across, its stop mark (a spinner
 /// while it is asked) and its words; pressed, the core asked to stop it, said so (act's).
 fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json]) -> Unit {
@@ -2986,14 +2995,13 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
   let skey = fn() { "job-stop/" + station() + "/" + id }
   let busy = fn() { sfbase::doing(skey()) }
   sf::action_box_node(v, fn() { sfbase::tr("android-misc.jobs.stop") }, fn(_) {
-    if !signals::untracked(busy) && !sfbase::chat_moving_refused(src, r) {
+    if !sfbase::chat_moving_refused(src, r) {
       ui::haptic(.Confirm)
       sfbase::act(src, sfbase::fill("android-misc.jobs.stopWhat", [("name", settings::text(signals::untracked(j), "name"))]), signals::untracked(skey), "job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(signals::untracked(station))), ("id", codec::Json::String(id))])))
     }
-  }, disabled=fn() { sfbase::chat_moving(src, r) }, fn(b) {
+  }, disabled=fn() { sfbase::chat_moving(src, r) }, busy=busy, fn(b) {
     sf::style_node(b, fn() { job_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, job_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
-    b.show(busy, fn(s) { sf::spinner_node(s, size=job_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
-    b.show(fn() { !busy() }, fn(s) { sf::icon_node(s, "stop", job_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
+    stop_mark_node(b, fn() { "stop" }, job_stop_icon, busy, fn() { sf::theme().p.red })
     job_words_node(b, fn() { sfbase::tr("android-misc.jobs.stop") }, fn() { job_words(sf::theme().t.ui, weight=500, wrap=false) }, fn() {
       sf::theme().p.red
     })
@@ -3079,9 +3087,6 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
 
 ///|
 // moved to 00_init_order.pion: job_stop_ink
-
-///|
-// moved to 00_init_order.pion: job_stop_spin
 
 ///|
 // moved to 00_init_order.pion: job_stop_icon

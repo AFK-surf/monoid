@@ -73,6 +73,140 @@ fn rv_kept(r : Slice1Router, id : Int64) -> String {
   }
 }
 
+fn rv_jl(from : Int, to : Int, at : Int64, last : String, said : String) -> core_bus::TypedView {
+  let ls : Array[core_bus::TypedJobLogLine] = []
+  for i in from..<to {
+    ls.push(core_bus::TypedJobLogLine::{ n: i, runs: core_bus::Rows::of([core_bus::TypedJobLogRun::{ text: "line " + i.to_string(), fg: "2", bg: "", bold: false, dim: false, italic: false, underline: false }]) })
+  }
+  core_bus::TypedView::JobLog(core_bus::TypedJobLogView::{ lines: Some(core_bus::Rows::of(ls)), output_at: Some(at), state: None, last: Some(last), said: Some(said) })
+}
+
+fn rv_jl_topic(job : String = "j1", lines : Int = 400) -> Topic {
+  Topic::{ name: "jobLog", params: [("station", base_codec::json_str("ws1/st1")), ("job", base_codec::json_str(job)), ("lines", base_codec::json_int(lines))] }
+}
+
+fn rv_parse_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad json: " + s) }
+}
+
+test "router views: jobLog goes Value+Delta off-bus (reusing diff_keyed), typed View in-process, and survives typed_whole flips" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [rv_jl(0, 400, 100L, "line 399", "now")]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "jobLog" }, fn(_) { () })
+  // Off-bus wire side: frame 1 is standard Value, append is compact Delta (< 4 KB) matching apply_keyed.
+  let before_json = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(1L, rv_jl_topic(), true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, before_json), "wire first value")
+    _ => rv_must(false, "expected wire Value first")
+  }
+  cur[0] = rv_jl(1, 401, 101L, "line 400", "1s")
+  let after_json = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      rv_must(wire.length() < 4096, "append delta under 4KB: " + wire.length().to_string())
+      rv_must(json_equal(apply_keyed(before_json, ops), after_json), "wire delta matches JSON apply_keyed")
+    }
+    _ => rv_must(false, "expected wire delta on append")
+  }
+  // `from` another active wire subscription yields Delta with Some(from_id).
+  match r.handle(CoreRequest::Subscribe(2L, rv_jl_topic(lines=400), true, Some(1L), None, SubGen::none())) {
+    Some(CoreEvent::Delta(2L, ops, Some(1L), false)) => rv_must(ops.is_empty(), "expected empty from delta")
+    _ => rv_must(false, "unexpected from identical")
+  }
+  cur[0] = rv_jl(2, 402, 102L, "line 401", "2s")
+  let third_json = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(3L, rv_jl_topic(lines=400), true, Some(1L), None, SubGen::none())) {
+    Some(CoreEvent::Delta(3L, ops, Some(1L), false)) => rv_must(json_equal(apply_keyed(after_json, ops), third_json), "from delta matches")
+    _ => rv_must(false, "expected from delta")
+  }
+  // `have` token: Same when unchanged, kept Delta when one line appended.
+  let tok = rv_kept(r, 3L)
+  rv_must(r.handle(CoreRequest::Subscribe(4L, rv_jl_topic(), true, None, Some(tok), SubGen::none())) is Some(CoreEvent::Same(4L)), "have same")
+  let tok2 = rv_kept(r, 4L)
+  cur[0] = rv_jl(3, 403, 103L, "line 402", "3s")
+  match r.handle(CoreRequest::Subscribe(5L, rv_jl_topic(), true, None, Some(tok2), SubGen::none())) {
+    Some(CoreEvent::Delta(5L, ops, None, true)) => {
+      let fourth_json = rv_parse_json(core_bus::view_text(cur[0]).1)
+      rv_must(json_equal(apply_keyed(third_json, ops), fourth_json), "kept delta matches")
+    }
+    _ => rv_must(false, "expected kept delta on have")
+  }
+  // In-process native side (`set_typed_whole == true`) stays 100% View (never Value/Delta).
+  whole_flag[0] = true
+  rv_must(r.handle(CoreRequest::Subscribe(6L, rv_jl_topic(), true, None, None, SubGen::none())) is Some(CoreEvent::View(6L, _)), "native first view")
+  cur[0] = rv_jl(4, 404, 104L, "line 403", "4s")
+  rv_must(r.refresh_sub(6L) is Some(CoreEvent::View(6L, _)), "native change stays whole View")
+  // Flip true -> false: next frame is whole Value, subsequent append resumes Delta.
+  whole_flag[0] = false
+  cur[0] = rv_jl(5, 405, 105L, "line 404", "5s")
+  rv_must(r.refresh_sub(6L) is Some(CoreEvent::Value(6L, _, None)), "true->false sends whole Value")
+  cur[0] = rv_jl(6, 406, 106L, "line 405", "6s")
+  rv_must(r.refresh_sub(6L) is Some(CoreEvent::Delta(6L, _, None, false)), "wire resumes Delta")
+  // Flip false -> true: next frame is whole View again.
+  whole_flag[0] = true
+  cur[0] = rv_jl(7, 407, 107L, "line 406", "7s")
+  rv_must(r.refresh_sub(6L) is Some(CoreEvent::View(6L, _)), "false->true sends whole View")
+  // Non-keyed subscriber stays View (`encode_view`).
+  rv_must(r.handle(CoreRequest::Subscribe(7L, rv_jl_topic(), false, None, None, SubGen::none())) is Some(CoreEvent::View(7L, _)), "unkeyed first")
+  cur[0] = rv_jl(8, 408, 108L, "line 407", "8s")
+  rv_must(r.refresh_sub(7L) is Some(CoreEvent::View(7L, _)), "unkeyed stays View")
+  // Heavy delta (> 4 KB) that is >= value falls back to whole Value (`delta.pion:264`).
+  whole_flag[0] = false
+  let pad = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let big_a : Array[core_bus::TypedJobLogLine] = []
+  let big_b : Array[core_bus::TypedJobLogLine] = []
+  for i in 0..<50 {
+    big_a.push(core_bus::TypedJobLogLine::{ n: i, runs: core_bus::Rows::of([core_bus::TypedJobLogRun::{ text: "a" + i.to_string() + pad, fg: "2", bg: "", bold: false, dim: false, italic: false, underline: false }]) })
+    big_b.push(core_bus::TypedJobLogLine::{ n: 50 + i, runs: core_bus::Rows::of([core_bus::TypedJobLogRun::{ text: "b" + i.to_string() + pad, fg: "3", bg: "", bold: false, dim: false, italic: false, underline: false }]) })
+  }
+  cur[0] = core_bus::TypedView::JobLog(core_bus::TypedJobLogView::{ lines: Some(core_bus::Rows::of(big_a)), output_at: Some(1L), state: None, last: Some("a"), said: Some("s") })
+  rv_must(r.handle(CoreRequest::Subscribe(8L, rv_jl_topic(job="heavy"), true, None, None, SubGen::none())) is Some(CoreEvent::Value(8L, _, None)), "heavy first")
+  cur[0] = core_bus::TypedView::JobLog(core_bus::TypedJobLogView::{ lines: Some(core_bus::Rows::of(big_b)), output_at: Some(2L), state: None, last: Some("b"), said: Some("t") })
+  rv_must(r.refresh_sub(8L) is Some(CoreEvent::Value(8L, _, None)), "heavy delta falls back to Value")
+  // Off-bus `refresh_sub_force` still normalizes through `wire_view` so `last_value` stays anchored for subsequent `None`/`Delta`/`have`.
+  let f0 = rv_jl(0, 400, 200L, "line 399", "now")
+  let f0_json = rv_parse_json(core_bus::view_text(f0).1)
+  cur[0] = f0
+  rv_must(r.handle(CoreRequest::Subscribe(9L, rv_jl_topic(job="force"), true, None, None, SubGen::none())) is Some(CoreEvent::Value(9L, _, None)), "force first")
+  match r.refresh_sub_force(9L) {
+    Some((_, CoreEvent::Value(9L, v, None))) => rv_must(json_equal(v, f0_json), "force value json")
+    _ => rv_must(false, "expected wire Value from refresh_sub_force")
+  }
+  rv_must(r.refresh_sub(9L) is None, "unchanged after force is None")
+  let f1 = rv_jl(1, 401, 201L, "line 400", "1s")
+  let f1_json = rv_parse_json(core_bus::view_text(f1).1)
+  cur[0] = f1
+  match r.refresh_sub(9L) {
+    Some(CoreEvent::Delta(9L, ops, None, false)) => rv_must(json_equal(apply_keyed(f0_json, ops), f1_json), "delta after force")
+    _ => rv_must(false, "expected Delta after force")
+  }
+  let ftok = rv_kept(r, 9L)
+  rv_must(r.handle(CoreRequest::Subscribe(10L, rv_jl_topic(job="force"), true, None, Some(ftok), SubGen::none())) is Some(CoreEvent::Same(10L)), "have same after force")
+  let ftok2 = rv_kept(r, 10L)
+  let f2 = rv_jl(2, 402, 202L, "line 401", "2s")
+  let f2_json = rv_parse_json(core_bus::view_text(f2).1)
+  cur[0] = f2
+  match r.handle(CoreRequest::Subscribe(11L, rv_jl_topic(job="force"), true, None, Some(ftok2), SubGen::none())) {
+    Some(CoreEvent::Delta(11L, ops, None, true)) => rv_must(json_equal(apply_keyed(f1_json, ops), f2_json), "kept delta after force")
+    _ => rv_must(false, "expected kept Delta after force")
+  }
+  // Flip `is_typed_whole` true -> false across `Unsubscribe(keep=true)` + `Subscribe(have)`: must send whole Value, never diff against `remember_view` placeholder.
+  whole_flag[0] = true
+  cur[0] = f2
+  rv_must(r.handle(CoreRequest::Subscribe(12L, rv_jl_topic(job="flip"), true, None, None, SubGen::none())) is Some(CoreEvent::View(12L, _)), "flip native view")
+  let flip_tok = rv_kept(r, 12L)
+  whole_flag[0] = false
+  match r.handle(CoreRequest::Subscribe(13L, rv_jl_topic(job="flip"), true, None, Some(flip_tok), SubGen::none())) {
+    Some(CoreEvent::Value(13L, v, None)) => rv_must(json_equal(v, f2_json), "flip whole Value matches json")
+    _ => rv_must(false, "expected whole Value when crossing true->false with kept view token")
+  }
+}
+
 test "router views: each value whole, nothing where it is the last again, whole past a refusal or a boundary" {
   let state = [0]
   let value = [rv_view(84, 1)]
@@ -199,4 +333,134 @@ test "router views: a quiet refresh of all tells nothing where it is alike, and 
   go()
   go()
   rv_must(told == ["whole"], "changed: told " + told.join(","))
+}
+
+fn rv_station_view(summary : String, with_login : Bool) -> core_bus::TypedView {
+  let ml = if with_login { "[{\"runtime\":\"claude\",\"offered\":true,\"usable\":true,\"email\":\"lin@example.com\"}]" } else { "[]" }
+  let lg = if with_login { ",\"login\":{\"profile\":\"p1\",\"state\":\"needs_code\",\"startedAt\":1,\"expiresAt\":2}" } else { "" }
+  let text = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"" + summary + "\",\"online\":true,\"stateText\":\"idle\",\"overview\":{\"machineLogins\":" + ml + ",\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\"" + lg + "}]}}"
+  match core_bus::view_read("station", text) {
+    Some(v) => v
+    None => panic("made-up station")
+  }
+}
+
+test "router views: wire station converts View to Value for diff_at, force_read updates last_value, and unsubscribe sanitizes kept logins" {
+  let value = [rv_station_view("one", true)]
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  r.set_topic_evaluator(fn(id : Int64, _topic : Topic) -> Option[CoreEvent] {
+    Some(CoreEvent::View(id, value[0]))
+  })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+  let topic = Topic::{ name: "station", params: [("scope", base_codec::json_str("ws1")), ("station", base_codec::json_str("ws1/st1"))] }
+  match r.handle(CoreRequest::Subscribe(1L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, _, None)) => ()
+    _ => panic("subscribe must emit Wire Value for station")
+  }
+  value[0] = rv_station_view("two", true)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, _, _, _)) => ()
+    _ => panic("refresh must emit Delta for station on Wire")
+  }
+  value[0] = rv_station_view("three", true)
+  match r.refresh_sub_force(1L) {
+    Some((_, CoreEvent::Value(1L, _, None))) => ()
+    _ => panic("force_read must emit Wire Value for station")
+  }
+  rv_must(r.refresh_sub(1L).is_none(), "refresh after force_read must not resend duplicate whole value")
+  let tok = rv_kept(r, 1L)
+  let (kept_opt, _) = r.kept.take(topic, Some(tok), 1L, 0L, base_codec::Json::Null)
+  let kept = match kept_opt {
+    Some(v) => v
+    None => panic("kept wire station missing")
+  }
+  let kept_text = base_codec::json_stringify(kept)
+  rv_must(!kept_text.contains("machineLogins") && !kept_text.contains("needs_code") && !kept_text.contains("\"login\":"), "kept wire station leaked logins: " + kept_text)
+  rv_must(kept_text.contains("\"summary\":\"three\""), "kept wire station lost summary: " + kept_text)
+  // Re-subscribing with live logins after unsubscribe must send Value, not Same.
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, Some(tok), SubGen::none())) {
+    Some(CoreEvent::Value(2L, _, None)) => ()
+    _ => panic("consumed/sanitized kept token must emit Value")
+  }
+}
+
+fn rv_chat_item(id : String, title : String) -> core_bus::TypedChatItem {
+  core_bus::TypedChatItem::empty(id, id, "ws/st", "Station", title, false)
+}
+
+fn rv_chats_view(days : Array[core_bus::TypedChatDay], groups : Option[Array[core_bus::TypedChatProjectGroup]] = None, more : Option[Int64] = None) -> core_bus::TypedView {
+  core_bus::TypedView::Chats(core_bus::TypedChatsView::{
+    stations: core_bus::Rows::of([]),
+    days: core_bus::Rows::of(days),
+    groups: match groups { Some(g) => Some(core_bus::Rows::of(g)); None => None },
+    more, trouble: None, members: None, leading: None, glyph: None, note: None,
+    syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None,
+  })
+}
+
+fn rv_day_items(j : base_codec::Json) -> Array[base_codec::Json] {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let di = obj_find_key(fs, "days")
+      match fs[di].1 {
+        base_codec::Json::Arr(ds) => match ds[0] {
+          base_codec::Json::Obj(df) => {
+            let ii = obj_find_key(df, "items")
+            match df[ii].1 { base_codec::Json::Arr(xs) => xs; _ => panic("items not arr") }
+          }
+          _ => panic("day not obj")
+        }
+        _ => panic("days not arr")
+      }
+    }
+    _ => panic("view not obj")
+  }
+}
+
+test "view_as_json_from reuses unchanged row Json pointers and matches view_as_json" {
+  let a = rv_chat_item("c1", "One")
+  let b = rv_chat_item("c2", "Two")
+  let c = rv_chat_item("c3", "Three")
+  let v0 = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a, b, c]) }])
+  let j0 = view_as_json(v0)
+  // Identical view returns exact same Json tree.
+  rv_must(physical_equal(view_as_json_from(Some((v0, j0)), v0), j0), "same view pointer")
+  // Single-row rename reuses unchanged rows' pointers and equals fresh view_as_json.
+  let b2 = rv_chat_item("c2", "Two renamed")
+  let v1 = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a, b2, c]) }])
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  rv_must(json_equal(j1, view_as_json(v1)), "rename equals fresh")
+  let i0 = rv_day_items(j0)
+  let i1 = rv_day_items(j1)
+  rv_must(physical_equal(i0[0], i1[0]) && physical_equal(i0[2], i1[2]) && !physical_equal(i0[1], i1[1]), "rename reuses unchanged rows")
+  // Reorder + insert reuses existing unchanged rows by (station, id).
+  let d = rv_chat_item("c4", "Four")
+  let v2 = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([c, d, a]) }])
+  let j2 = view_as_json_from(Some((v0, j0)), v2)
+  rv_must(json_equal(j2, view_as_json(v2)), "reorder/insert equals fresh")
+  let i2 = rv_day_items(j2)
+  rv_must(physical_equal(i0[2], i2[0]) && physical_equal(i0[0], i2[2]), "reorder/insert reuses unchanged rows")
+  // Metadata change and day count change fall back cleanly to fresh JSON.
+  let v_meta = rv_chats_view([core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a, b, c]) }], more=Some(5L))
+  rv_must(json_equal(view_as_json_from(Some((v0, j0)), v_meta), view_as_json(v_meta)), "meta change equals fresh")
+  let v_days = rv_chats_view([
+    core_bus::TypedChatDay::{ days_ago: 0L, label: "Today", items: core_bus::Rows::of([a]) },
+    core_bus::TypedChatDay::{ days_ago: 1L, label: "Yesterday", items: core_bus::Rows::of([b]) },
+  ])
+  rv_must(json_equal(view_as_json_from(Some((v0, j0)), v_days), view_as_json(v_days)), "day split equals fresh")
+  // Grouped view edit reuses unchanged group items and equals fresh view_as_json.
+  let mk_g = fn(xs : Array[core_bus::TypedChatItem]) {
+    core_bus::TypedChatProjectGroup::{
+      key: "k", kind: "folder", label: "L", project: None, chat_count: 3L, running_count: 0L,
+      alert_count: None, asking_count: 0L, unread_count: 0L, latest_active_at: 0L, collapsed: None,
+      day_breaks: None, has_info: None, icon: None, items: core_bus::Rows::of(xs),
+    }
+  }
+  let g0 = rv_chats_view([], groups=Some([mk_g([a, b, c])]))
+  let gj0 = view_as_json(g0)
+  let g1 = rv_chats_view([], groups=Some([mk_g([a, b2, c])]))
+  let gj1 = view_as_json_from(Some((g0, gj0)), g1)
+  rv_must(json_equal(gj1, view_as_json(g1)), "group rename equals fresh")
 }

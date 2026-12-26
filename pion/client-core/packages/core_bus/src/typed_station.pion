@@ -1,10 +1,12 @@
 // The `station` topic (`StationView`) as it crosses typed (`TypedView::Station`), keeping every schema field on an
-// immutable `Send` struct while sending an empty object `{}` as `head`. `automaticDecisions` (stripped by
-// `present_overview_inner`) is intentionally excluded to match `shared/shapes/station.ts`'s `StationOverview`.
+// immutable `Send` struct. `automaticDecisions` (stripped by `present_overview_inner`) is intentionally excluded to
+// match `shared/shapes/station.ts`'s `StationOverview`.
 
 import "base_codec"
+import "json"
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationTaint {
   pub key : String
   pub value : Option[String]
@@ -12,29 +14,33 @@ pub struct TypedStationTaint {
   pub expires_at_ms : Option[Int64]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationScheduling {
-  pub labels : Option[ImmArray[TypedStrEntry]]
-  pub taints : Option[ImmArray[TypedStationTaint]]
+  pub labels : Option[Fields[TypedStrEntry]]
+  pub taints : Option[Rows[TypedStationTaint]]
   pub egress_group : Option[String]
   pub task_cpu_slots : Option[Int64]
   pub max_sessions : Option[Int64]
   pub has_screen : Option[Bool]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationSchedulingOverview {
   pub station : Option[TypedStationScheduling]
   pub can_edit : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedAutoChatsView {
   pub enabled : Bool
   pub can_edit : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationConnect {
   pub id : String
   pub name : String
@@ -45,7 +51,8 @@ pub struct TypedStationConnect {
   pub model_name : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedAgentProcess {
   pub pgid : Int64
   pub started_at : Int64
@@ -54,41 +61,45 @@ pub struct TypedAgentProcess {
   pub rss_mb : Option[Double]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedCounts {
   pub sessions : Int64
   pub running : Int64
   pub warm : Int64
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedMcpServer {
   pub name : String
   pub transport : String
   pub enabled : Bool
+  #json(default = false)
   pub shared : Bool
   pub command : Option[String]
-  pub args : Option[ImmArray[String]]
-  pub env : Option[ImmArray[TypedStrEntry]]
+  pub args : Option[Rows[String]]
+  pub env : Option[Fields[TypedStrEntry]]
   pub url : Option[String]
-  pub headers : Option[ImmArray[TypedStrEntry]]
+  pub headers : Option[Fields[TypedStrEntry]]
   pub status : String
   pub tool_count : Int
-  pub tools : ImmArray[String]
+  #json(default = Rows::of([]))
+  pub tools : Rows[String]
+  #json(default = false)
   pub tools_truncated : Bool
   pub error : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedDriveRoot {
   pub path : String
   pub name : String
   pub state : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedDriveRoots {
-  pub roots : ImmArray[TypedDriveRoot]
+  pub roots : Rows[TypedDriveRoot]
   pub anywhere : Option[Bool]
   pub home : Option[String]
   pub trash : Option[Bool]
@@ -97,13 +108,14 @@ pub struct TypedDriveRoots {
   pub transfers : Option[Bool]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedStationSearch {
   pub files : String
   pub personal : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationNetwork {
   pub congestion : String
   pub can_edit : Option[Bool]
@@ -112,7 +124,8 @@ pub struct TypedStationNetwork {
   pub dht_env_off : Option[Bool]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationContext {
   pub afresh_when_cold : Bool
   pub afresh_above : Option[Double]
@@ -120,12 +133,12 @@ pub struct TypedStationContext {
   pub afresh_after_compactions : Option[Int]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedStationDiagnostics {
   pub logs : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedStationGrant {
   pub id : String
   pub name : String
@@ -134,15 +147,17 @@ pub struct TypedStationGrant {
   pub asking : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationPermissions {
-  pub grants : ImmArray[TypedStationGrant]
+  pub grants : Rows[TypedStationGrant]
   pub note : Option[String]
   pub screen : Option[String]
   pub can_request : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationElevation {
   pub on : Bool
   pub busy : Bool
@@ -151,7 +166,8 @@ pub struct TypedStationElevation {
   pub can_change : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationScreenService {
   pub on : Bool
   pub busy : Bool
@@ -160,25 +176,33 @@ pub struct TypedStationScreenService {
   pub can_change : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedStationMoveOffer {
+  #json(default = false)
   pub offered : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationOverview {
   pub scheduling : Option[TypedStationSchedulingOverview]
   pub archiving : Option[TypedArchivingView]
   pub auto_chats : Option[TypedAutoChatsView]
-  pub disabled_runtimes : Option[ImmArray[String]]
-  pub connects : ImmArray[TypedStationConnect]
-  pub profiles : ImmArray[TypedStationProfile]
-  pub processes : ImmArray[TypedAgentProcess]
+  pub disabled_runtimes : Option[Rows[String]]
+  #json(default = Rows::of([]))
+  pub connects : Rows[TypedStationConnect]
+  #json(default = Rows::of([]))
+  pub profiles : Rows[TypedStationProfile]
+  #json(default = Rows::of([]))
+  pub processes : Rows[TypedAgentProcess]
   pub counts : Option[TypedCounts]
-  pub machine_logins : ImmArray[TypedMachineLogin]
+  #json(default = Rows::of([]))
+  pub machine_logins : Rows[TypedMachineLogin]
+  #json(default = false)
   pub sharing : Bool
+  #json(default = false)
   pub share_allow_auto : Bool
-  pub share_selector : Bool
+  pub share_selector : Option[Bool]
   pub claude_token_sign_in : Option[Bool]
   pub qoder_profiles : Option[Bool]
   pub can_manage_acp : Option[Bool]
@@ -186,10 +210,13 @@ pub struct TypedStationOverview {
   pub profile_withheld : Option[Bool]
   pub profile_mode : Option[String]
   pub console_managed : Option[Bool]
-  pub updates : ImmArray[TypedSoftwareVersion]
+  #json(default = Rows::of([]))
+  pub updates : Rows[TypedSoftwareVersion]
+  #json(default = "")
   pub processes_text : String
-  pub agent_env : Option[ImmArray[TypedEnvVar]]
-  pub mcp_servers : ImmArray[TypedMcpServer]
+  pub agent_env : Option[Rows[TypedEnvVar]]
+  #json(default = Rows::of([]))
+  pub mcp_servers : Rows[TypedMcpServer]
   pub drive : Option[TypedDriveRoots]
   pub search : Option[TypedStationSearch]
   pub network : Option[TypedStationNetwork]
@@ -199,18 +226,20 @@ pub struct TypedStationOverview {
   pub elevation : Option[TypedStationElevation]
   pub screen_service : Option[TypedStationScreenService]
   pub copies : Option[TypedStationCopies]
+  #json(rename = "move")
   pub move_offer : Option[TypedStationMoveOffer]
-  pub features : ImmArray[String]
+  #json(default = Rows::of([]))
+  pub features : Rows[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedStationProblem {
   pub key : String
   pub level : String
   pub text : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedLink {
   pub state : String
   pub message : Option[String]
@@ -219,17 +248,17 @@ pub struct TypedLink {
   pub cause : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedRuntimeModels {
   pub runtime : String
-  pub models : ImmArray[String]
+  pub models : Rows[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedStationProfileGroup {
   pub group : String
   pub title : String
-  pub profiles : ImmArray[String]
+  pub profiles : Rows[String]
   pub attention : Int64
 }
 
@@ -239,7 +268,14 @@ pub struct TypedProfileStateEntry {
   pub state : TypedProfileState
 }
 
-#derive(Eq)
+pub impl Field for TypedProfileStateEntry {
+  fn name(self : TypedProfileStateEntry) -> String { self.id }
+  fn write_value(self : TypedProfileStateEntry, sb : StringBuilder) -> Unit { self.state.write_json(sb) }
+  fn read_value(name : String, r : json::Reader) -> Result[TypedProfileStateEntry, json::DecodeError] { Ok(TypedProfileStateEntry::{ id: name, state: TypedProfileState::read_json(r)? }) }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedSafeModeBlock {
   pub reason : String
   pub can_manage : Bool
@@ -247,7 +283,8 @@ pub struct TypedSafeModeBlock {
   pub can_update : Option[Bool]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedMeter {
   pub label : String
   pub short : String
@@ -265,7 +302,8 @@ pub struct TypedMeter {
   pub note : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedHostGpu {
   pub big : String
   pub unit : String
@@ -277,27 +315,30 @@ pub struct TypedHostGpu {
   pub model : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedMemory {
   pub total_bytes : Int64
   pub used_bytes : Int64
   pub swap_used_bytes : Option[Int64]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedDisk {
   pub path : String
   pub total_bytes : Int64
   pub free_bytes : Int64
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedHostEgress {
   pub country : String
   pub colo : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedHost {
   pub hostname : String
   pub os : String
@@ -313,25 +354,28 @@ pub struct TypedHost {
   pub checked_at : Int64
   pub summary : String
   pub line : String
-  pub facts : ImmArray[String]
-  pub meters : ImmArray[TypedMeter]
-  pub gpus : ImmArray[TypedHostGpu]
+  pub facts : Rows[String]
+  pub meters : Rows[TypedMeter]
+  #json(default = Rows::of([]))
+  pub gpus : Rows[TypedHostGpu]
   pub identity : String
   pub uptime_text : String
   pub made_of : String
   pub usage : String
   pub station_text : String
   pub egress : Option[TypedHostEgress]
+  #json(default = "")
   pub egress_text : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedStationWay {
   pub path : String
   pub via : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationView {
   pub station : String
   pub id : String
@@ -341,31 +385,37 @@ pub struct TypedStationView {
   pub os_icon : Option[Bool]
   pub summary : String
   pub online : Bool
+  #json(default = false)
   pub reconnecting : Bool
   pub blocked : Option[String]
   pub state_text : String
+  #json(default = false)
   pub state_busy : Bool
-  pub problems : ImmArray[TypedStationProblem]
+  #json(default = Rows::of([]))
+  pub problems : Rows[TypedStationProblem]
   pub unprotected : Option[Bool]
   pub protect : Option[Bool]
   pub safe_mode_block : Option[TypedSafeModeBlock]
   pub version : Option[String]
   pub link : Option[TypedLink]
-  pub runtimes : ImmArray[TypedRuntimeModels]
+  #json(default = Rows::of([]))
+  pub runtimes : Rows[TypedRuntimeModels]
   pub overview : Option[TypedStationOverview]
-  pub profile_groups : Option[ImmArray[TypedStationProfileGroup]]
+  pub profile_groups : Option[Rows[TypedStationProfileGroup]]
   /// None where no `profileStates` came: its profiles' own words are shown then.
-  pub profile_states : Option[ImmArray[TypedProfileStateEntry]]
+  pub profile_states : Option[Fields[TypedProfileStateEntry]]
+  #json(default = false)
   pub beta_offered : Bool
   pub host : Option[TypedHost]
   pub way : Option[TypedStationWay]
+  #json(default = false)
   pub joined : Bool
   pub home : Option[String]
+  #json(default = false)
   pub mine : Bool
   pub legacy_origin : Option[String]
   pub profile_mode : Option[String]
   pub console_managed : Option[Bool]
-  pub head : BusJson
 }
 
 fn tst_scheduling_of(v : Option[base_codec::Json]) -> Option[TypedStationSchedulingOverview] {
@@ -391,8 +441,8 @@ fn tst_scheduling_of(v : Option[base_codec::Json]) -> Option[TypedStationSchedul
         _ => None
       }
       Some(TypedStationScheduling::{
-        labels: tp_opt_str_entries(sv, "labels"),
-        taints,
+        labels: opt_fields(tp_opt_str_entries(sv, "labels")),
+        taints: match taints { Some(xs) => Some(Rows::{ items: xs }); None => None },
         egress_group: bopt_text(sv, "egressGroup"),
         task_cpu_slots: tc_opt_i64(sv, "taskCpuSlots"),
         max_sessions: tc_opt_i64(sv, "maxSessions"),
@@ -422,7 +472,7 @@ fn tst_connect_of(row : base_codec::Json) -> TypedStationConnect {
   }
 }
 
-fn tst_processes_of(v : Option[base_codec::Json]) -> ImmArray[TypedAgentProcess] {
+fn tst_processes_of(v : Option[base_codec::Json]) -> Rows[TypedAgentProcess] {
   let rows = arr_of(v)
   let out : Array[TypedAgentProcess] = Array::with_capacity(rows.length())
   for row in rows {
@@ -435,7 +485,7 @@ fn tst_processes_of(v : Option[base_codec::Json]) -> ImmArray[TypedAgentProcess]
       rss_mb: tp_opt_f64(rv, "rssMb"),
     })
   }
-  out.take_imm()
+  Rows::of(out)
 }
 
 fn tst_counts_of(v : Option[base_codec::Json]) -> Option[TypedCounts] {
@@ -447,7 +497,7 @@ fn tst_counts_of(v : Option[base_codec::Json]) -> Option[TypedCounts] {
   })
 }
 
-fn tst_mcp_servers_of(v : Option[base_codec::Json]) -> ImmArray[TypedMcpServer] {
+fn tst_mcp_servers_of(v : Option[base_codec::Json]) -> Rows[TypedMcpServer] {
   let rows = arr_of(v)
   let out : Array[TypedMcpServer] = Array::with_capacity(rows.length())
   for row in rows {
@@ -458,18 +508,18 @@ fn tst_mcp_servers_of(v : Option[base_codec::Json]) -> ImmArray[TypedMcpServer] 
       enabled: bflag(rv, "enabled"),
       shared: bflag(rv, "shared"),
       command: bopt_text(rv, "command"),
-      args: tc_opt_strings(rv, "args"),
-      env: tp_opt_str_entries(rv, "env"),
+      args: opt_rows(tc_opt_strings(rv, "args")),
+      env: opt_fields(tp_opt_str_entries(rv, "env")),
       url: bopt_text(rv, "url"),
-      headers: tp_opt_str_entries(rv, "headers"),
+      headers: opt_fields(tp_opt_str_entries(rv, "headers")),
       status: btext(rv, "status"),
       tool_count: tc_int(rv, "toolCount"),
-      tools: tc_strings(rv, "tools"),
+      tools: Rows::{ items: tc_strings(rv, "tools") },
       tools_truncated: bflag(rv, "toolsTruncated"),
       error: bopt_text(rv, "error"),
     })
   }
-  out.take_imm()
+  Rows::of(out)
 }
 
 fn tst_drive_root_of(row : base_codec::Json) -> TypedDriveRoot {
@@ -483,8 +533,9 @@ fn tst_drive_root_of(row : base_codec::Json) -> TypedDriveRoot {
 
 fn tst_drive_of(v : Option[base_codec::Json], prev : Option[TypedDriveRoots], was : Option[base_codec::Json]) -> Option[TypedDriveRoots] {
   if !bis_obj(v) { return None }
+  let roots = kept_list(v, was, "roots", prev, fn(p) { p.roots.items }, "path", tst_drive_root_of)
   Some(TypedDriveRoots::{
-    roots: kept_list(v, was, "roots", prev, fn(p) { p.roots }, "path", tst_drive_root_of),
+    roots: match prev { Some(p) => same_rows(p.roots, roots); None => Rows::{ items: roots } },
     anywhere: tc_opt_bool(v, "anywhere"),
     home: bopt_text(v, "home"),
     trash: tc_opt_bool(v, "trash"),
@@ -538,8 +589,9 @@ fn tst_grant_of(row : base_codec::Json) -> TypedStationGrant {
 
 fn tst_permissions_of(v : Option[base_codec::Json], prev : Option[TypedStationPermissions], was : Option[base_codec::Json]) -> Option[TypedStationPermissions] {
   if !bis_obj(v) { return None }
+  let grants = kept_list(v, was, "grants", prev, fn(p) { p.grants.items }, "id", tst_grant_of)
   Some(TypedStationPermissions::{
-    grants: kept_list(v, was, "grants", prev, fn(p) { p.grants }, "id", tst_grant_of),
+    grants: match prev { Some(p) => same_rows(p.grants, grants); None => Rows::{ items: grants } },
     note: bopt_text(v, "note"),
     screen: bopt_text(v, "screen"),
     can_request: bflag(v, "canRequest"),
@@ -573,11 +625,11 @@ fn tst_move_offer_of(v : Option[base_codec::Json]) -> Option[TypedStationMoveOff
   Some(TypedStationMoveOffer::{ offered: bflag(v, "offered") })
 }
 
-fn tst_profiles_of(v : Option[base_codec::Json], prev : Option[TypedStationOverview], was : Option[base_codec::Json]) -> ImmArray[TypedStationProfile] {
+fn tst_profiles_of(v : Option[base_codec::Json], prev : Option[TypedStationOverview], was : Option[base_codec::Json]) -> Rows[TypedStationProfile] {
   match (prev, v, bfield(was, "profiles")) {
     (Some(p), Some(n), Some(s)) if physical_equal(n, s) => p.profiles
-    (Some(p), _, s) => kept_items_beside(arr_of(v), arr_of(s), p.profiles, "id", tp_station_profile_of, tp_station_profile_beside)
-    _ => kept_items(arr_of(v), [], [].take_imm(), "id", tp_station_profile_of)
+    (Some(p), _, s) => Rows::{ items: kept_items_beside(arr_of(v), arr_of(s), p.profiles.items, "id", tp_station_profile_of, tp_station_profile_beside) }
+    _ => Rows::{ items: kept_items(arr_of(v), [], [].take_imm(), "id", tp_station_profile_of) }
   }
 }
 
@@ -603,19 +655,22 @@ fn tst_overview_of(v : Option[base_codec::Json], prev : Option[TypedStationOverv
     (Some(p), Some(keys)) => match tst_overview_beside(p, v, was, keys) { Some(o) => return Some(o); None => () }
     _ => ()
   }
+  let connects = kept_list(v, was, "connects", prev, fn(p) { p.connects.items }, "id", tst_connect_of)
+  let machine_logins = kept_list(v, was, "machineLogins", prev, fn(p) { p.machine_logins.items }, "runtime", machine_login_of)
+  let updates = kept_list(v, was, "updates", prev, fn(p) { p.updates.items }, "id", software_version_of)
   Some(TypedStationOverview::{
     scheduling: kept_field(v, was, "scheduling", prev, fn(p) { p.scheduling }, tst_scheduling_of),
     archiving: kept_object(v, was, "archiving", prev, fn(p) { p.archiving }, tsp_archiving_of),
     auto_chats: kept_field(v, was, "autoChats", prev, fn(p) { p.auto_chats }, tst_auto_chats_of),
-    disabled_runtimes: kept_field(v, was, "disabledRuntimes", prev, fn(p) { p.disabled_runtimes }, fn(_) { tc_opt_strings(v, "disabledRuntimes") }),
-    connects: kept_list(v, was, "connects", prev, fn(p) { p.connects }, "id", tst_connect_of),
+    disabled_runtimes: kept_field(v, was, "disabledRuntimes", prev, fn(p) { p.disabled_runtimes }, fn(_) { opt_rows(tc_opt_strings(v, "disabledRuntimes")) }),
+    connects: match prev { Some(p) => same_rows(p.connects, connects); None => Rows::{ items: connects } },
     profiles: tst_profiles_of(bfield(v, "profiles"), prev, was),
     processes: kept_field(v, was, "processes", prev, fn(p) { p.processes }, tst_processes_of),
     counts: kept_field(v, was, "counts", prev, fn(p) { p.counts }, tst_counts_of),
-    machine_logins: kept_list(v, was, "machineLogins", prev, fn(p) { p.machine_logins }, "runtime", tp_machine_login_of),
+    machine_logins: match prev { Some(p) => same_rows(p.machine_logins, machine_logins); None => Rows::{ items: machine_logins } },
     sharing: bflag(v, "sharing"),
     share_allow_auto: bflag(v, "shareAllowAuto"),
-    share_selector: bflag(v, "shareSelector"),
+    share_selector: tc_opt_bool(v, "shareSelector"),
     claude_token_sign_in: tc_opt_bool(v, "claudeTokenSignIn"),
     qoder_profiles: tc_opt_bool(v, "qoderProfiles"),
     can_manage_acp: tc_opt_bool(v, "canManageAcp"),
@@ -623,9 +678,9 @@ fn tst_overview_of(v : Option[base_codec::Json], prev : Option[TypedStationOverv
     profile_withheld: tc_opt_bool(v, "profileWithheld"),
     profile_mode: bopt_text(v, "profileMode"),
     console_managed: tc_opt_bool(v, "consoleManaged"),
-    updates: kept_list(v, was, "updates", prev, fn(p) { p.updates }, "id", tsp_software_of),
+    updates: match prev { Some(p) => same_rows(p.updates, updates); None => Rows::{ items: updates } },
     processes_text: btext(v, "processesText"),
-    agent_env: kept_field(v, was, "agentEnv", prev, fn(p) { p.agent_env }, fn(j) { match j { Some(a) if a is base_codec::Json::Arr(_) => Some(tp_env_vars_of(a)); _ => None } }),
+    agent_env: kept_field(v, was, "agentEnv", prev, fn(p) { p.agent_env }, fn(j) { match j { Some(a) if a is base_codec::Json::Arr(_) => Some(Rows::{ items: tp_env_vars_of(a) }); _ => None } }),
     mcp_servers: kept_field(v, was, "mcpServers", prev, fn(p) { p.mcp_servers }, tst_mcp_servers_of),
     drive: kept_object(v, was, "drive", prev, fn(p) { p.drive }, tst_drive_of),
     search: kept_field(v, was, "search", prev, fn(p) { p.search }, tst_search_of),
@@ -637,95 +692,13 @@ fn tst_overview_of(v : Option[base_codec::Json], prev : Option[TypedStationOverv
     screen_service: kept_field(v, was, "screenService", prev, fn(p) { p.screen_service }, tst_screen_service_of),
     copies: kept_object(v, was, "copies", prev, fn(p) { p.copies }, tsp_copies_of),
     move_offer: kept_field(v, was, "move", prev, fn(p) { p.move_offer }, tst_move_offer_of),
-    features: kept_field(v, was, "features", prev, fn(p) { p.features }, fn(_) { tc_strings(v, "features") }),
+    features: kept_field(v, was, "features", prev, fn(p) { p.features }, fn(_) { Rows::{ items: tc_strings(v, "features") } }),
   })
 }
 
-fn tst_problems_of(v : Option[base_codec::Json]) -> ImmArray[TypedStationProblem] {
-  let rows = arr_of(v)
-  let out : Array[TypedStationProblem] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    out.push(TypedStationProblem::{
-      key: btext(rv, "key"),
-      level: btext(rv, "level"),
-      text: btext(rv, "text"),
-    })
-  }
-  out.take_imm()
-}
-
-fn tst_safe_mode_block_of(v : Option[base_codec::Json]) -> Option[TypedSafeModeBlock] {
-  if !bis_obj(v) { return None }
-  Some(TypedSafeModeBlock::{
-    reason: btext(v, "reason"),
-    can_manage: bflag(v, "canManage"),
-    can_protect: tc_opt_bool(v, "canProtect"),
-    can_update: tc_opt_bool(v, "canUpdate"),
-  })
-}
-
-fn tst_link_of(v : Option[base_codec::Json]) -> Option[TypedLink] {
-  if !bis_obj(v) { return None }
-  Some(TypedLink::{
-    state: btext(v, "state"),
-    message: bopt_text(v, "message"),
-    retrying: tc_opt_bool(v, "retrying"),
-    old: bopt_text(v, "old"),
-    cause: bopt_text(v, "cause"),
-  })
-}
-
-fn tst_runtimes_of(v : Option[base_codec::Json]) -> ImmArray[TypedRuntimeModels] {
-  let rows = arr_of(v)
-  let out : Array[TypedRuntimeModels] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    out.push(TypedRuntimeModels::{
-      runtime: btext(rv, "runtime"),
-      models: tc_strings(rv, "models"),
-    })
-  }
-  out.take_imm()
-}
-
-fn tst_profile_groups_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedStationProfileGroup]] {
-  match v {
-    Some(base_codec::Json::Arr(rows)) => {
-      let out : Array[TypedStationProfileGroup] = Array::with_capacity(rows.length())
-      for row in rows {
-        let rv = Some(row)
-        out.push(TypedStationProfileGroup::{
-          group: btext(rv, "group"),
-          title: btext(rv, "title"),
-          profiles: tc_strings(rv, "profiles"),
-          attention: tc_i64(rv, "attention"),
-        })
-      }
-      Some(out.take_imm())
-    }
-    _ => None
-  }
-}
-
-/// The states said, by account: those that are objects.
-fn tst_state_rows(v : Option[base_codec::Json]) -> Array[(String, base_codec::Json)] {
-  match v {
-    Some(base_codec::Json::Obj(fields)) => {
-      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fields.length())
-      for f in fields { if f.1 is base_codec::Json::Obj(_) { out.push(f) } }
-      out
-    }
-    _ => []
-  }
-}
-
-fn tst_profile_states_of(v : Option[base_codec::Json], prev : Option[ImmArray[TypedProfileStateEntry]], was : Option[base_codec::Json]) -> Option[ImmArray[TypedProfileStateEntry]] {
-  guard v is Some(base_codec::Json::Obj(_)) else { return None }
-  let olds = match prev { Some(xs) => xs; None => [].take_imm() }
-  Some(kept_rows(tst_state_rows(v), tst_state_rows(was), olds, fn(a, b) { a.0 == b.0 && physical_equal(a.1, b.1) }, fn(f) { f.0 }, fn(f, _) {
-    TypedProfileStateEntry::{ id: f.0, state: tp_profile_state_of(Some(f.1)) }
-  }))
+/// A station's decorated overview (`StationOverview`) read typed, None where `j` is no object.
+pub fn station_overview_of(j : base_codec::Json) -> Option[TypedStationOverview] {
+  tst_overview_of(Some(j), None, None)
 }
 
 fn tst_memory_of(v : Option[base_codec::Json]) -> Option[TypedMemory] {
@@ -790,6 +763,8 @@ fn tst_gpu_of(row : base_codec::Json) -> TypedHostGpu {
 
 fn tst_host_of(v : Option[base_codec::Json], prev : Option[TypedHost], was : Option[base_codec::Json]) -> Option[TypedHost] {
   if !bis_obj(v) { return None }
+  let meters = kept_list(v, was, "meters", prev, fn(p) { p.meters.items }, "label", tst_meter_of)
+  let gpus = kept_list(v, was, "gpus", prev, fn(p) { p.gpus.items }, "title", tst_gpu_of)
   Some(TypedHost::{
     hostname: btext(v, "hostname"),
     os: btext(v, "os"),
@@ -805,9 +780,9 @@ fn tst_host_of(v : Option[base_codec::Json], prev : Option[TypedHost], was : Opt
     checked_at: tc_i64(v, "checkedAt"),
     summary: btext(v, "summary"),
     line: btext(v, "line"),
-    facts: kept_field(v, was, "facts", prev, fn(p) { p.facts }, fn(_) { tc_strings(v, "facts") }),
-    meters: kept_list(v, was, "meters", prev, fn(p) { p.meters }, "label", tst_meter_of),
-    gpus: kept_list(v, was, "gpus", prev, fn(p) { p.gpus }, "title", tst_gpu_of),
+    facts: kept_field(v, was, "facts", prev, fn(p) { p.facts }, fn(_) { Rows::{ items: tc_strings(v, "facts") } }),
+    meters: match prev { Some(p) => same_rows(p.meters, meters); None => Rows::{ items: meters } },
+    gpus: match prev { Some(p) => same_rows(p.gpus, gpus); None => Rows::{ items: gpus } },
     identity: btext(v, "identity"),
     uptime_text: btext(v, "uptimeText"),
     made_of: btext(v, "madeOf"),
@@ -818,69 +793,19 @@ fn tst_host_of(v : Option[base_codec::Json], prev : Option[TypedHost], was : Opt
   })
 }
 
+/// A station's machine readings (`Host`) read typed, None where `j` is no object.
+pub fn station_host_of(j : base_codec::Json) -> Option[TypedHost] {
+  tst_host_of(Some(j), None, None)
+}
+
 fn tst_way_of(v : Option[base_codec::Json]) -> Option[TypedStationWay] {
   if !bis_obj(v) { return None }
   Some(TypedStationWay::{ path: btext(v, "path"), via: bopt_text(v, "via") })
 }
 
-/// Station `p` with its fields `keys` read of `v`, as `tst_overview_beside`.
-fn tst_station_beside(p : TypedStationView, v : Option[base_codec::Json], was : Option[base_codec::Json], keys : Array[String]) -> Option[TypedStationView] {
-  let mut out = p
-  for key in keys {
-    out = match key {
-      "host" => TypedStationView::{ ..out, host: tst_host_of(bfield(v, "host"), p.host, bfield(was, "host")) }
-      "overview" => TypedStationView::{ ..out, overview: tst_overview_of(bfield(v, "overview"), p.overview, bfield(was, "overview")) }
-      "profileStates" => TypedStationView::{ ..out, profile_states: tst_profile_states_of(bfield(v, "profileStates"), p.profile_states, bfield(was, "profileStates")) }
-      "stateText" => TypedStationView::{ ..out, state_text: btext(v, "stateText") }
-      "stateBusy" => TypedStationView::{ ..out, state_busy: bflag(v, "stateBusy") }
-      _ => return None
-    }
-  }
-  Some(out)
-}
-
-/// The `station` value `j` read typed: what is the same in `was`, the value `prev` was read of, is `prev`'s own
-/// (`kept_field`, `kept_rows`).
-pub fn typed_station_from_base(j : base_codec::Json, prev? : TypedStationView, was? : base_codec::Json) -> TypedStationView {
-  let v = Some(j)
-  match (prev, kept_changed(v, was)) {
-    (Some(p), Some(keys)) => match tst_station_beside(p, v, was, keys) { Some(s) => return s; None => () }
-    _ => ()
-  }
-  TypedStationView::{
-    station: btext(v, "station"),
-    id: btext(v, "id"),
-    name: btext(v, "name"),
-    emoji: bopt_text(v, "emoji"),
-    icon: bopt_text(v, "icon"),
-    os_icon: tc_opt_bool(v, "osIcon"),
-    summary: btext(v, "summary"),
-    online: bflag(v, "online"),
-    reconnecting: bflag(v, "reconnecting"),
-    blocked: bopt_text(v, "blocked"),
-    state_text: btext(v, "stateText"),
-    state_busy: bflag(v, "stateBusy"),
-    problems: kept_field(v, was, "problems", prev, fn(p) { p.problems }, tst_problems_of),
-    unprotected: tc_opt_bool(v, "unprotected"),
-    protect: tc_opt_bool(v, "protect"),
-    safe_mode_block: kept_field(v, was, "safeModeBlock", prev, fn(p) { p.safe_mode_block }, tst_safe_mode_block_of),
-    version: bopt_text(v, "version"),
-    link: kept_field(v, was, "link", prev, fn(p) { p.link }, tst_link_of),
-    runtimes: kept_field(v, was, "runtimes", prev, fn(p) { p.runtimes }, tst_runtimes_of),
-    overview: kept_object(v, was, "overview", prev, fn(p) { p.overview }, tst_overview_of),
-    profile_groups: kept_field(v, was, "profileGroups", prev, fn(p) { p.profile_groups }, tst_profile_groups_of),
-    profile_states: kept_object(v, was, "profileStates", prev, fn(p) { p.profile_states }, tst_profile_states_of),
-    beta_offered: bflag(v, "betaOffered"),
-    host: kept_object(v, was, "host", prev, fn(p) { p.host }, tst_host_of),
-    way: kept_field(v, was, "way", prev, fn(p) { p.way }, tst_way_of),
-    joined: bflag(v, "joined"),
-    home: bopt_text(v, "home"),
-    mine: bflag(v, "mine"),
-    legacy_origin: bopt_text(v, "legacyOrigin"),
-    profile_mode: bopt_text(v, "profileMode"),
-    console_managed: tc_opt_bool(v, "consoleManaged"),
-    head: BusJson::Obj([].take_imm()),
-  }
+/// How this device reaches a station (`StationWay`) read typed, None where `j` is no object.
+pub fn station_way_of(j : base_codec::Json) -> Option[TypedStationWay] {
+  tst_way_of(Some(j))
 }
 
 /// `==` of two overviews, what both hold as the same object told at once.
@@ -891,12 +816,12 @@ fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOv
       opt_kept_same(x.scheduling, y.scheduling) &&
       opt_kept_same(x.archiving, y.archiving) &&
       opt_kept_same(x.auto_chats, y.auto_chats) &&
-      opt_rows_same(x.disabled_runtimes, y.disabled_runtimes) &&
-      rows_same(x.connects, y.connects) &&
-      rows_same(x.profiles, y.profiles) &&
-      rows_same(x.processes, y.processes) &&
+      x.disabled_runtimes == y.disabled_runtimes &&
+      rows_same(x.connects.items, y.connects.items) &&
+      rows_same(x.profiles.items, y.profiles.items) &&
+      rows_same(x.processes.items, y.processes.items) &&
       opt_kept_same(x.counts, y.counts) &&
-      rows_same(x.machine_logins, y.machine_logins) &&
+      rows_same(x.machine_logins.items, y.machine_logins.items) &&
       x.sharing == y.sharing &&
       x.share_allow_auto == y.share_allow_auto &&
       x.share_selector == y.share_selector &&
@@ -907,10 +832,10 @@ fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOv
       x.profile_withheld == y.profile_withheld &&
       x.profile_mode == y.profile_mode &&
       x.console_managed == y.console_managed &&
-      rows_same(x.updates, y.updates) &&
+      rows_same(x.updates.items, y.updates.items) &&
       x.processes_text == y.processes_text &&
-      opt_rows_same(x.agent_env, y.agent_env) &&
-      rows_same(x.mcp_servers, y.mcp_servers) &&
+      x.agent_env == y.agent_env &&
+      rows_same(x.mcp_servers.items, y.mcp_servers.items) &&
       opt_kept_same(x.drive, y.drive) &&
       opt_kept_same(x.search, y.search) &&
       opt_kept_same(x.network, y.network) &&
@@ -941,16 +866,16 @@ pub fn typed_station_same(a : TypedStationView, b : TypedStationView) -> Bool {
   a.blocked == b.blocked &&
   a.state_text == b.state_text &&
   a.state_busy == b.state_busy &&
-  rows_same(a.problems, b.problems) &&
+  rows_same(a.problems.items, b.problems.items) &&
   a.unprotected == b.unprotected &&
   a.protect == b.protect &&
   a.safe_mode_block == b.safe_mode_block &&
   a.version == b.version &&
   a.link == b.link &&
-  rows_same(a.runtimes, b.runtimes) &&
+  rows_same(a.runtimes.items, b.runtimes.items) &&
   tst_overview_same(a.overview, b.overview) &&
-  opt_rows_same(a.profile_groups, b.profile_groups) &&
-  opt_rows_same(a.profile_states, b.profile_states) &&
+  a.profile_groups == b.profile_groups &&
+  a.profile_states == b.profile_states &&
   a.beta_offered == b.beta_offered &&
   opt_kept_same(a.host, b.host) &&
   a.way == b.way &&
@@ -959,13 +884,12 @@ pub fn typed_station_same(a : TypedStationView, b : TypedStationView) -> Bool {
   a.mine == b.mine &&
   a.legacy_origin == b.legacy_origin &&
   a.profile_mode == b.profile_mode &&
-  a.console_managed == b.console_managed &&
-  bus_json_equal(a.head, b.head)
+  a.console_managed == b.console_managed
 }
 
 pub fn typed_station_needs_sanitize(v : TypedStationView) -> Bool {
   match v.overview {
-    Some(ov) => ov.machine_logins.length() > 0 || tp_station_profiles_need_sanitize(ov.profiles)
+    Some(ov) => ov.machine_logins.items.length() > 0 || tp_station_profiles_need_sanitize(ov.profiles)
     None => false
   }
 }
@@ -977,10 +901,9 @@ pub fn typed_station_sanitize_kept(v : TypedStationView) -> TypedStationView {
       ..v,
       overview: Some(TypedStationOverview::{
         ..ov,
-        machine_logins: [].take_imm(),
+        machine_logins: Rows::of([]),
         profiles: tp_sanitize_station_profiles(ov.profiles),
       }),
-      head: BusJson::Obj([].take_imm()),
     }
     _ => v
   }

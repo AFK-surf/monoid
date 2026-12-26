@@ -1,7 +1,8 @@
 import "json"
 
+// (past the mark Windows PowerShell begins UTF-8 with: windows.json as install.ps1 wrote it)
 fn parse(s : String) -> json::JsonValue {
-  match json::parse(s) {
+  match json::parse(if s.starts_with("\u{FEFF}") { s.slice(3, s.length()) } else { s }) {
     Ok(v) => v
     Err(_) => json::JsonValue::JNull
   }

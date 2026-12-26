@@ -559,16 +559,13 @@ pub fn agent_card_seconds(v : view::View, src : sfbase::Source, since : () -> Op
 fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
   let skey = agent_stop_key(r, key)
   let label = fn() { agent_stop_label(a()) }
-  sf::action_box_node(p, label, fn(_) { agent_stop(src, r, key) }, fn(b) {
+  let asked = fn() { sfbase::doing(skey) }
+  sf::action_box_node(p, label, fn(_) { agent_stop(src, r, key) }, busy=asked, fn(b) {
     sf::style_node(b, fn() { agent_card_stop_box() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
     sf::tip_node(tips, b, label) |> ignore
-    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
-      if busy {
-        sf::spinner_node(i, size=agent_card_stop_icon, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
-      } else {
-        sf::icon_node(i, "stop", agent_card_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
-      }
-    }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    let red = fn() { sf::theme().p.red }
+    let mark = sf::icon_node(b, "stop", agent_card_stop_icon, .By(red), loc="src/sfpages/agent_card_node.pion@stillfail")
+    sf::icon_at_work_node(b, mark, agent_card_stop_icon, red, asked, loc="src/sfpages/agent_card_node.pion@stillfail")
   }, loc="src/sfpages/agent_card_node.pion@stillfail")
   |> ignore
 }

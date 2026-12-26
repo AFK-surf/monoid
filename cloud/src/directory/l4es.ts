@@ -163,20 +163,33 @@ export class DirectoryCompute {
   async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem): Promise<{ managed: ManagedStationView; token: string; l4es: L4esAccess }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);
-    const l4es = await this.#usable(workspace);
+    let { access: l4es, sealed } = await this.#usableSealed(workspace);
     if (!this.#host.hubUrlFor(1)) fail(404, "hub_not_configured");
     const id = Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, "0")).join("");
     const name = `Serverless ${id.slice(0, 4)}`;
     const { token } = await this.#host.enrollment(sub, workspace, name);
     const hash = await digest(token);
-    // (asked again after the awaits: what was checked may have changed while they ran)
-    this.#db.role(sub, workspace, MANAGERS);
-    this.#db.enterprise.checkByod(workspace);
-    if (!this.#db.one("SELECT 1 AS x FROM workspace_l4es WHERE workspace = ?", workspace)) fail(409, "l4es_not_connected");
-    const created_at = nowSeconds();
     const macos = system === "macos";
-    this.#db.run("INSERT INTO managed_stations (id, workspace, provider, name, size, system, enrollment, created_by, created_at) VALUES (?, ?, 'l4es', ?, ?, ?, ?, ?, ?)",
-      id, workspace, name, size, macos ? "macos" : null, hash, sub, created_at);
+    let created_at!: number;
+    try {
+      // Refresh if the binding rotated during the awaits, then re-check every precondition synchronously before inserting.
+      for (;;) {
+        const cur = this.#db.one("SELECT l4es_url, l4es_org_id, token FROM workspace_l4es WHERE workspace = ?", workspace);
+        if (!cur) return fail(409, "l4es_not_connected");
+        if (cur.l4es_url === l4es.url && cur.l4es_org_id === l4es.org_id && cur.token === sealed) break;
+        ({ access: l4es, sealed } = await this.#usableSealed(workspace));
+      }
+      // (asked again after the awaits: what was checked may have changed while they ran)
+      this.#db.role(sub, workspace, MANAGERS);
+      this.#db.enterprise.checkByod(workspace);
+      if (!this.#host.hubUrlFor(1)) fail(404, "hub_not_configured");
+      created_at = nowSeconds();
+      this.#db.run("INSERT INTO managed_stations (id, workspace, provider, name, size, system, enrollment, created_by, created_at) VALUES (?, ?, 'l4es', ?, ?, ?, ?, ?, ?)",
+        id, workspace, name, size, macos ? "macos" : null, hash, sub, created_at);
+    } catch (error) {
+      this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
+      throw error;
+    }
     if (!this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled) this.#host.enableHub(workspace);
     this.#host.changed(workspace, false, [], null, "none");
     return { managed: { id, provider: "l4es", name, size, ...(macos ? { system: "macos" as const } : {}), created_at }, token, l4es };
@@ -190,13 +203,16 @@ export class DirectoryCompute {
   /**
    * The create went wrong: its enrollment goes. Nothing left at the provider (never asked, or what it may have made
    * deleted), the record goes too, as if never begun; else it stays `failed`, for its managers to delete again.
+   * Joined or already failed meanwhile, nothing changes.
    */
   managedFailed(workspace: string, id: string, leftAtProvider: boolean): void {
-    const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
     if (!row) return;
-    if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-    if (leftAtProvider) this.#db.run("UPDATE managed_stations SET failed = 1, enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
-    else this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    this.#db.ctx.storage.transactionSync(() => {
+      if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+      if (leftAtProvider) this.#db.run("UPDATE managed_stations SET failed = 1, enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
+      else this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    });
     this.#host.changed(workspace, false, [], null, "none");
   }
 
@@ -247,9 +263,13 @@ export class DirectoryCompute {
     this.#db.role(sub, workspace, MANAGERS);
     const row = this.#db.one("SELECT enrollment, station FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) return { ok: true };
-    if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-    this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
-    if (row.station) await this.#removeStation(sub, workspace, row.station as string);
+    const stillMember = row.station !== null
+      && Boolean(this.#db.one("SELECT 1 AS x FROM station_members WHERE workspace = ? AND station = ?", workspace, row.station));
+    this.#db.ctx.storage.transactionSync(() => {
+      if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+      this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    });
+    if (stillMember) await this.#removeStation(sub, workspace, row.station as string);
     else this.#host.changed(workspace, false, [], null, "none");
     return { ok: true };
   }
@@ -300,10 +320,16 @@ export class DirectoryCompute {
 
   /** The binding with its token, or a refusal: none (`l4es_not_connected`), or one that no longer unseals (`l4es_unreachable`). */
   async #usable(workspace: string): Promise<L4esAccess> {
-    const access = await this.#access(workspace);
-    if (!access) fail(409, "l4es_not_connected");
-    if (!access!.token) fail(409, "l4es_unreachable");
-    return { ...access!, token: access!.token! };
+    return (await this.#usableSealed(workspace)).access;
+  }
+
+  async #usableSealed(workspace: string): Promise<{ access: L4esAccess; sealed: string }> {
+    const row = this.#db.one("SELECT l4es_url, l4es_org_id, token FROM workspace_l4es WHERE workspace = ?", workspace);
+    if (!row) fail(409, "l4es_not_connected");
+    const sealed = row!.token as string;
+    const token = await this.#sealer.unseal(sealed);
+    if (!token) fail(409, "l4es_unreachable");
+    return { access: { url: row!.l4es_url as string, org_id: row!.l4es_org_id as number, token: token! }, sealed };
   }
 
   async #access(workspace: string): Promise<(Omit<L4esAccess, "token"> & { token: string | null }) | null> {

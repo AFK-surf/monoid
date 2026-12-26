@@ -589,20 +589,10 @@ fn open_job_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspac
           .allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
           |> ignore
           // (its stop at its end, a press of its own in the row's, on that line's middle as the dot is)
-          sf::action_box_node(line, fn() { open_job_stop_label(job()) }, fn(_) {
-            if !signals::untracked(stopping) {
-              open_job_stop_now(src, w, signals::untracked(job))
-            }
-          }, fn(k) {
+          sf::action_box_node(line, fn() { open_job_stop_label(job()) }, fn(_) { open_job_stop_now(src, w, signals::untracked(job)) }, busy=stopping, fn(k) {
             sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
             k.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-            k.pick(fn() { if stopping() || failed() is Some(_) { 1 } else { 0 } }, fn(p, which) {
-              if which == 1 {
-                sfpages::doing_mark_node(p, stopping, failed)
-              } else {
-                sf::words_node(p, word, fn() { if sf::lit_node(k) { open_job_stop_lit } else { open_job_stop_words } }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-              }
-            }, loc="src/sfdesk/open_jobs.pion@stillfail")
+            sfpages::words_doing_node(k, word, fn() { if sf::lit_node(k) && !stopping() { open_job_stop_lit } else { open_job_stop_words } }, stopping, failed)
           }, loc="src/sfdesk/open_jobs.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/open_jobs.pion@stillfail")
@@ -860,13 +850,12 @@ fn open_chat_head_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
 
 ///|
 /// What is at the end of a row's name's line in the list alone: how long it has been up; its stop in that place while
-/// the hand or the keyboard's focus is on the row; both on a touch screen (no hand to show it by); its stop's ring or
-/// failure while it stops. Never there unseen: what is not shown is not made.
+/// the hand or the keyboard's focus is on the row, and while it stops or has just failed to (words_doing_node); both on
+/// a touch screen (no hand to show it by). Never there unseen: what is not shown is not made.
 enum OpenJobEnd {
   Age
   Stop
   Both
-  Doing
 }
 
 ///|
@@ -908,13 +897,9 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
       let name_line = fn() { sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) }
       let end = fn() -> OpenJobEnd {
-        if stopping() || failed() is Some(_) {
-          .Doing
-        } else if sfpages::job_schedule_busy(src, job()) || (ui::pointing() is .Finger && sfpages::job_kind_of(job()) == "schedule") {
-          .Stop
-        } else if ui::pointing() is .Finger {
-          .Both
-        } else if sf::lit_in_node(o) || o.focus_within() {
+        if ui::pointing() is .Finger {
+          if sfpages::job_kind_of(job()) == "schedule" { .Stop } else { .Both }
+        } else if stopping() || failed() is Some(_) || sfpages::job_schedule_busy(src, job()) || sf::lit_in_node(o) || o.focus_within() {
           .Stop
         } else {
           .Age
@@ -951,13 +936,8 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
                 .Age => 0
                 .Stop => 1
                 .Both => 2
-                .Doing => 3
               }
             }, fn(p, which) {
-              if which == 3 {
-                sfpages::doing_mark_node(p, stopping, failed)
-                return
-              }
               if which == 0 || which == 2 {
                 sf::words_node(p, age, fn() { open_job_age }, loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
               }
@@ -965,16 +945,12 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
                 p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
                 sfpages::job_schedule_actions_node(p, src, job)
                 // (its stop, a press of its own in the row's: quiet, red under the hand)
-                sf::action_box_node(p, fn() { open_job_stop_label(job()) }, fn(_) {
-                  if !signals::untracked(stopping) {
-                    open_job_stop_now(src, w, signals::untracked(job), every=true)
-                  }
-                }, fn(k) {
+                sf::action_box_node(p, fn() { open_job_stop_label(job()) }, fn(_) { open_job_stop_now(src, w, signals::untracked(job), every=true) }, busy=stopping, fn(k) {
                   sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
                   // (its word's end where the time's was, its room out over the row's own: as tall as its chat's head)
                   let over = fn() { sf::dmax(0.0, open_chat_head_h() / 2.0 - name_line() / 2.0) }
                   k.height(.By(fn() { Some(name_line() + 2.0 * over()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail").margin(.By(fn() { (0.0, -over(), -ui::Space::S1_5.px(), -over()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-                  sf::words_node(k, word, fn() { if sf::lit_node(k) { open_job_stop_lit } else { open_job_stop_words } }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+                  sfpages::words_doing_node(k, word, fn() { if sf::lit_node(k) && !stopping() { open_job_stop_lit } else { open_job_stop_words } }, stopping, failed)
                 }, loc="src/sfdesk/open_jobs.pion@stillfail")
                 |> ignore
               }

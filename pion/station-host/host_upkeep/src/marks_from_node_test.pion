@@ -1,0 +1,92 @@
+// A transcript's marks as the last Node station kept them: a station upgraded from it reads on from that file, and keeps
+// its own in the same words. The sample is that reader's own output for the transcript `nm_transcript` writes.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_shim"
+import "station_sys"
+import "transcript_io"
+
+/// What Node kept, its path apart: four marks, scripts with no answer yet in each, a line cut within a character.
+let NM_KEPT : (String, String) = (
+  "{\"reading\":4,\"state\":{\"path\":\"",
+  "\",\"runtime\":\"codex\",\"offset\":85938,\"partial\":\"eyJ0eXBlIjoicmVzcG9uc2VfaXRlbSIsInRpbWVzdGFtcCI6IjIwMjYtMTAtMjRUMDA6MDA6MDBaIiwicGF5bG9hZCI6eyJ0eXBlIjoibWVzc2FnZSIsInJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjpbeyJ0eXBlIjoib3V0cHV0X3RleHQiLCJ0ZXh0IjoicHJpY2Ug4oI=\",\"count\":1041,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2]],\"packedStamp\":null},\"marks\":[{\"offset\":21109,\"index\":256,\"inner\":[[\"s2\",2]]},{\"offset\":42173,\"index\":512,\"inner\":[[\"s2\",2],[\"s52\",2]]},{\"offset\":63280,\"index\":768,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2]]},{\"offset\":84491,\"index\":1024,\"inner\":[[\"s2\",2],[\"s52\",2],[\"s102\",2],[\"s147\",2]]}]}",
+)
+
+fn nm_item(payload : String) -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":" + payload + "}\n"
+}
+
+fn nm_said(text : String) -> String {
+  nm_item("{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"" + text + "\"}]}")
+}
+
+/// A Codex rollout of 150 messages, each with a script of two commands, three of them with no output.
+fn nm_transcript() -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"type\":\"session_meta\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"id\":\"x-new\"}}\n")
+  for i in 0..<150 {
+    let n = i.to_string()
+    sb.write_string(nm_said("codex " + n + " 中文"))
+    sb.write_string(nm_item("{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"s" + n + "\",\"input\":\"const a = await tools.exec_command({\\\"cmd\\\":\\\"ls " + n + "\\\"}); const b = await tools.exec_command({\\\"cmd\\\":\\\"pwd\\\"}); console.log(a, b)\"}"))
+    if i % 50 != 2 { sb.write_string(nm_item("{\"type\":\"custom_tool_call_output\",\"call_id\":\"s" + n + "\",\"output\":\"done\"}")) }
+  }
+  sb.to_string()
+}
+
+/// `whole`'s first `end` bytes, those before `from` made lines that say nothing.
+fn nm_bytes(whole : Bytes, from : Int, end : Int) -> Bytes {
+  let out = Bytes::new(end)
+  for i in 0..<end { out[i] = if i < from && whole[i] != (10 as Byte) { 120 as Byte } else { whole[i] } }
+  out
+}
+
+fn nm_read(client : builders_core::ShellClient, path : String, marks : String, from : Int, to : Int) -> (Int, String) {
+  let cache = builders_search::TranscriptCache::new()
+  let chain = match builders_search::chain_of(cache, client, "/", [(path, "codex")], Some(marks)) { Ok(c) => c; Err(e) => panic("chain_of: " + e) }
+  let entries = builders_search::entries_of(cache, client, "codex", chain, from.to_double(), to.to_double(), true)
+  (builders_search::length_of(chain), base_codec::json_stringify(base_codec::json_arr(entries)))
+}
+
+fn nm_text(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => host_shim::decode_utf8_lossy_bytes(b); Err(_) => "none" }
+}
+
+test "a transcript's marks kept by the Node station are read on from, and kept in the same words" (w : World) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/nm-" + (match station_sys::random_hex(6) { Ok(x) => x; Err(_) => panic("random_hex") })
+  debug_assert(station_sys::mkdir_p(tmp), "mkdir")
+  debug_assert(host_native::acquire_shell(tmp), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let path = tmp + "/rollout.jsonl"
+  let node = NM_KEPT.0 + path + NM_KEPT.1
+  let file_in = fn(marks : String) -> String { marks + "/" + transcript_io::sha1_utf8_hex(path) + ".json" }
+  let read = nm_transcript().to_bytes()
+  let whole = (nm_transcript() + nm_said("price €100")).to_bytes()
+  let cut = 85938
+  debug_assert(cut > read.length() && (whole[cut - 2].to_int() & 0xFF) == 0xE2 && (whole[cut].to_int() & 0xFF) == 0xAC, "cut within the euro sign")
+
+  // Read from its start: the same file as Node's.
+  w4_up_write_bytes(path, nm_bytes(whole, 0, cut))
+  let (count, page) = nm_read(client, path, tmp + "/own", 250, 262)
+  debug_assert(count == 1041, "entries: " + count.to_string())
+  debug_assert(nm_text(file_in(tmp + "/own")) == node, "kept as Node kept it: " + nm_text(file_in(tmp + "/own")))
+
+  // Node's file, and a transcript whose start can no longer be read: only its marks say what was there.
+  let left = tmp + "/left"
+  debug_assert(station_sys::mkdir_p(left), "mkdir marks")
+  debug_assert(page.contains("\"callId\":\"s37#1\""), "a page after the first mark: " + page)
+  w4_up_write_bytes(path, whole)
+  let (all, tail) = nm_read(client, path, tmp + "/anew", 1024, 1042)
+  debug_assert(all == 1042 && tail.contains("price €100"), "the cut line is whole: " + tail)
+  w4_up_write_bytes(file_in(left), node.to_bytes())
+  w4_up_write_bytes(path, nm_bytes(whole, 84491, whole.length()))
+  let (on, last) = nm_read(client, path, left, 1024, 1042)
+  debug_assert(on == 1042, "read on from where Node stood: " + on.to_string())
+  debug_assert(last == tail, "the page after the last mark, its script's answer its commands' too: " + last)
+
+  host_native::release_shell()
+  w15_up_rm_rf(tmp)
+}

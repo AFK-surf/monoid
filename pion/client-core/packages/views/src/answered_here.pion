@@ -5,6 +5,7 @@
 // 待处理 read it through one rule: `answered_after`, of what this device knows the station took.
 
 import "base_codec"
+import "core_bus"
 import "session_state"
 import "sql"
 import "store"
@@ -155,12 +156,12 @@ pub fn row_answered_by(row : base_codec::Json, station : String, answered : Opti
 
 /// Whether a list's row as made says its chat asks someone (its state line led by a card, a need or a wait on a
 /// colleague, or its mark waiting): one kept so is made again of its record, which `answerable_seq` reads.
-fn listed_asks(row : base_codec::Json) -> Bool {
-  match j_opt_str(row, "stateLead") {
+fn listed_asks(row : core_bus::TypedChatItem) -> Bool {
+  match row.state_lead {
     Some("decision") | Some("need") | Some("wait") => return true
     _ => ()
   }
-  j_opt_str(row, "tone") == Some("wait")
+  row.tone == Some("wait")
 }
 
 /// Whether a message sent here (`item`, as its outbox keeps it, not failed) answers what was asked at `seq` (said at

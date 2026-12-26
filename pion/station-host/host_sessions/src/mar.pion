@@ -48,9 +48,14 @@ fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json, batche
   let binding = prop(result,"binding")
   let revision = json_int64_field(result,"config_revision")
   let sid = field(result,"session_id")
+  let elsewhere = field(binding,"profile_id") != self.profile || field(binding,"workspace") != self.cwd
+  // (a session keeps the account and directory it was made with: one opened again in others, as a chat moved to another
+  // station or back is, begins anew, bridge_session.pion)
+  if elsewhere && self.p.opening && !self.p.opened && input.resume != "" {
+    return Err(if input.compact { BRIDGE_COMPACT_LOST } else { BRIDGE_SESSION_LOST + "MAR session binding mismatch" })
+  }
   if json_int64_field(result,"protocol_version") != 1L || !is_valid_bridge_session_id(sid) ||
-  (self.p.session != "" && self.p.session != sid) || field(binding,"profile_id") != self.profile ||
-  field(binding,"workspace") != self.cwd || revision < 1L || revision < self.revision {
+  (self.p.session != "" && self.p.session != sid) || elsewhere || revision < 1L || revision < self.revision {
     return Err("MAR session binding mismatch")
   }
   if self.p.session == "" && !input.report(Request::RuntimeId(input.key,input.turn,sid)) { return Err("station stopped") }
@@ -194,7 +199,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             // includes a terminal event even if the runner dropped it.
             continue
           }
-          let (events,wake) = self.parser.line(frame)
+          let (events,wake) = self.parser.line(frame,separate_receipts=true)
           if self.parser.closed { return Err("MAR protocol error") }
           if wake && id == "" && check == "" { check = self.rpc("status",b::json_obj([]))? }
           if bridge_emit_events(input,events,[])? is Some(outcome) {

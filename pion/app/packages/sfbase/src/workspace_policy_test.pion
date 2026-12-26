@@ -87,8 +87,7 @@ test "a workspace's plugins: as its managers said for everyone in it, else each 
     wp_must(plugins_on("on") && !plugins_on("off") && plugins_on("unsaid") == own, "own switch \{own}")
     wp_must(workspace_feature_said("unsaid", "plugins") is Option::None && workspace_feature_said("off", "plugins") == Some(false), "what is said")
   }
-  wp_must(workspaces_off("plugins") == ["off"], "off: " + workspaces_off("plugins").join(","))
-  wp_must(workspaces_off("dht").is_empty(), "of another setting, none")
+  wp_must(workspaces_off_plugins() == ["off"], "off: " + workspaces_off_plugins().join(","))
   // (turned the other way, and let go of with the workspace)
   wp_read([ws("on", Some(false)), ws("off", Some(true))])
   wp_must(!plugins_on("on") && plugins_on("off") && !plugins_on("unsaid"), "turned")

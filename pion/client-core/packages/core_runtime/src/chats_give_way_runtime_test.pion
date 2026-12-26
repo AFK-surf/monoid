@@ -4,6 +4,7 @@
 // made whatever waits.
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sql"
 import "sqlite_shell"
@@ -117,9 +118,19 @@ fn CgrScene::whole(self : CgrScene, msg : String) -> Unit {
   for sub in self.sess.runtime_subs.named("chats") {
     let now = match core.answer_chats_topic(0L, sub.topic, runtime_topic_host(self.sess), for_sub=false) {
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       _ => "none"
     }
-    let held = match sub.source { Some(v) => base_codec::json_stringify(v); None => match sub.last_val { Some(v) => base_codec::json_stringify(v); None => "nothing" } }
+    let held = match sub.source {
+      Some(v) => base_codec::json_stringify(v)
+      None => match sub.last_val {
+        Some(v) => base_codec::json_stringify(v)
+        None => match sub.last_view {
+          Some(v) => core_bus::view_text(v).1
+          None => "nothing"
+        }
+      }
+    }
     cgr_must(held == now, msg + ": list " + sub.id.to_string() + " differs " + cgr_differ(held, now))
   }
 }

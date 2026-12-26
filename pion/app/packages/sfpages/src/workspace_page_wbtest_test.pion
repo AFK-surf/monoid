@@ -420,26 +420,6 @@ test "the ways' panel to one who is no manager: still.fail's relays seen, none t
 }
 
 ///|
-test "the ways' panel's DHT, on every screen: on unless a manager said off, turned for everyone by a manager alone" {
-  for screen in ws_screens {
-    for manager in [true, false] {
-      let at = "\{screen.0} manager \{manager}"
-      let calls : Array[(String, codec::Json)] = []
-      let t = ws_opened(screen, "中继", fn(s) { ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } }) })
-      let sw = t.get(.Switch, label="通过 DHT 查找 Station")
-      if !(sw.check == Some(view::Check::On) && sw.disabled == !manager) { panic("on, a manager's to turn: " + at) }
-      if !(t.find("公司网络把 DHT 标为高危时可以关闭。关闭后，所有成员的设备都不再用它查找 Station") is Some(_)) { panic("what it does: " + at) }
-      ws_press(t, .Switch, "通过 DHT 查找 Station")
-      t.frame()
-      let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
-      if !(asked.length() == (if manager { 1 } else { 0 })) { panic("asked \{asked.length()}: " + at) }
-      if manager && !(settings::text(Some(asked[0].1), "workspace") == "ws1" && settings::field(Some(asked[0].1), "features") == Some(settings::obj([("dht", codec::Json::False)]))) { panic("off for everyone: " + at) }
-      sf::presenters_reset()
-    }
-  }
-}
-
-///|
 test "a way being set: its switch not turned meanwhile, as the core says it stands" {
   let calls : Array[(String, codec::Json)] = []
   let own = fn(v : Option[codec::Json]) {

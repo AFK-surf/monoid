@@ -4,6 +4,7 @@
 // windows are put as they are drawn, its credits and resets in words.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -559,6 +560,57 @@ fn pt_is_arr(v : Option[base_codec::Json]) -> Bool {
     Some(base_codec::Json::Arr(_)) => true
     _ => false
   }
+}
+
+pub fn stamp_entry_typed(key : String, ms : Int64, c : PresentClock) -> core_bus::TypedStampEntry {
+  let at = ms.to_double()
+  core_bus::TypedStampEntry::{
+    key,
+    stamp: core_bus::TypedStamp::{
+      at,
+      ago: views::format_relative_time(ms, c.now, c.offset_min, c.lang),
+      full: views::format_absolute_time(ms, c.offset_min),
+      until: time_until(at, c.now, c.lang),
+      past: ms <= c.now,
+    },
+  }
+}
+
+/// Stamp `createdAt` / `lastActiveAt` on a `TypedSession` directly.
+pub fn stamp_session_typed(s : core_bus::TypedSession, c : PresentClock) -> core_bus::TypedSession {
+  let entries : Array[core_bus::TypedStampEntry] = []
+  if s.created_at is Some(ms) { entries.push(stamp_entry_typed("createdAt", ms, c)) }
+  if s.last_active_at is Some(ms) { entries.push(stamp_entry_typed("lastActiveAt", ms, c)) }
+  if entries.length() == 0 { return s }
+  core_bus::TypedSession::{ ..s, time: Some(core_bus::Fields::of(entries)) }
+}
+
+/// Stamp `time` and `lastMessage.time` on a `TypedThreadShown` directly.
+pub fn stamp_thread_typed(
+  th : core_bus::TypedThreadShown,
+  created_at : Option[Int64],
+  last_msg_at : Option[Int64],
+  c : PresentClock,
+) -> core_bus::TypedThreadShown {
+  let time = match created_at {
+    Some(ms) => Some(views::tv_said_at_one(
+      "createdAt",
+      views::format_relative_time(ms, c.now, c.offset_min, c.lang),
+      views::format_absolute_time(ms, c.offset_min),
+    ))
+    None => th.time
+  }
+  let last_message = match (th.last_message, last_msg_at) {
+    (Some(lm), Some(ms)) => Some(core_bus::TypedThreadLast::{
+      time: Some(views::tv_said_at_one(
+        "createdAt",
+        views::format_relative_time(ms, c.now, c.offset_min, c.lang),
+        views::format_absolute_time(ms, c.offset_min),
+      )),
+    })
+    (lm, _) => lm
+  }
+  core_bus::TypedThreadShown::{ ..th, time, last_message }
 }
 
 /// `times`: every time in a value in words beside it (copy-on-write: unchanged subtrees return by reference).

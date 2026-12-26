@@ -507,6 +507,9 @@ let words_keys : String =
 "android-misc.updates.httpStatus\u{1e}" +
 "android-misc.updates.incomplete\u{1e}" +
 "android-misc.updates.installingVersion\u{1e}" +
+"android-misc.updates.leftOut\u{1e}" +
+"android-misc.updates.leftOutGet\u{1e}" +
+"android-misc.updates.leftOutNote\u{1e}" +
 "android-misc.updates.mismatch\u{1e}" +
 "android-misc.updates.quarantined\u{1e}" +
 "android-misc.updates.ready\u{1e}" +
@@ -554,8 +557,6 @@ let words_keys : String =
 "android-settings.signIn.title\u{1e}" +
 "android-settings.signIn.waiting\u{1e}" +
 "android-settings.version.update\u{1e}" +
-"android-settings.ways.dhtNote\u{1e}" +
-"android-settings.ways.dhtWhat\u{1e}" +
 "android-settings.workspace.role\u{1e}" +
 "android-settings.workspace.title\u{1e}" +
 "common.back\u{1e}" +
@@ -3479,7 +3480,6 @@ let words_keys : String =
 "web-pages.localStation.startChat\u{1e}" +
 "web-pages.memory.noStations\u{1e}" +
 "web-pages.memory.titleWithSkills\u{1e}" +
-"web-pages.network.dhtOffFor\u{1e}" +
 "web-pages.notifications.browserDenied\u{1e}" +
 "web-pages.notifications.devices.active\u{1e}" +
 "web-pages.notifications.devices.activeNote\u{1e}" +
@@ -3568,6 +3568,8 @@ let words_keys : String =
 "web-pages.plugins.cloudStt.region\u{1e}" +
 "web-pages.plugins.cloudStt.regionCn\u{1e}" +
 "web-pages.plugins.cloudStt.regionIntl\u{1e}" +
+"web-pages.plugins.githubPr.name\u{1e}" +
+"web-pages.plugins.githubPr.summary\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
 "web-pages.plugins.monoidLink.enableLabel\u{1e}" +
 "web-pages.plugins.monoidLink.lead\u{1e}" +
@@ -5596,6 +5598,9 @@ let words_keys : String =
 "web-pages.viz.detailsTitle\u{1e}" +
 "web-pages.viz.diffAdded\u{1e}" +
 "web-pages.viz.diffRemoved\u{1e}" +
+"web-pages.viz.moreParts\u{1e}" +
+"web-pages.viz.notAll\u{1e}" +
+"web-pages.viz.patchMore\u{1e}" +
 "web-pages.viz.rangeOverlap\u{1e}" +
 "web-pages.viz.stepperDecrease\u{1e}" +
 "web-pages.viz.stepperIncrease\u{1e}" +
@@ -6185,6 +6190,9 @@ let zh_packed : String =
 "下载返回 {status}\u{1e}" +
 "下载的文件不完整，请重试\u{1e}" +
 "正在安装 {version}\u{1e}" +
+"更新没装上\u{1e}" +
+"去下载\u{1e}" +
+"现在的版本可以继续用。想用新版，请到官网下载后替换。\u{1e}" +
 "下载的更新包校验失败（与发布的版本不一致），请稍后重试\u{1e}" +
 "这个版本上次安装后没能正常启动，已退回当前版本。等下一个版本发布后再更新\u{1e}" +
 "重启以更新到 {version}\u{1e}" +
@@ -6232,8 +6240,6 @@ let zh_packed : String =
 "让 agent 持续工作\u{1e}" +
 "在浏览器中完成登录\u{1e}" +
 "更新到 {version}\u{1e}" +
-"公司网络把 DHT 标为高危时可以关闭。关闭后，所有成员的设备都不再用它查找 Station\u{1e}" +
-"更改 DHT 设置\u{1e}" +
 "你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
 "返回\u{1e}" +
@@ -8410,7 +8416,7 @@ let zh_packed : String =
 "批量设置\u{1e}" +
 "批量设置\u{1e}" +
 "仅聊天、缩略图和小附件\u{1e}" +
-"跨网自动备份聊天、缩略图和小附件。同一局域网内还可同步原图、大附件和执行历史，也可加密备份到 R2 / S3。\u{1e}" +
+"开启互备后，聊天、缩略图和小附件会备份到其他 Station，跨网也行。同一局域网内还可备份原图、大附件和执行历史。不开互备，也能加密备份到 R2 / S3。\u{1e}" +
 "备份执行历史\u{1e}" +
 "包含 Agent 的完整执行过程，占用空间较大，仅在同一局域网内同步。\u{1e}" +
 "原图与执行历史仅保存在本机\u{1e}" +
@@ -8418,7 +8424,7 @@ let zh_packed : String =
 "不含执行历史\u{1e}" +
 "不含原图和大附件\u{1e}" +
 "备份原始图片与大附件\u{1e}" +
-"聊天记录、缩略图与不超过 256 KB 的小附件始终跨网自动备份。原图和大附件仅在同一局域网内同步。\u{1e}" +
+"聊天记录、缩略图和不超过 256 KB 的小附件不受此开关影响，跨网也能备份。原图和大附件只在同一局域网内备份。\u{1e}" +
 "在此添加的对象存储会使用同一把端到端加密密钥，同步到全部 {n} 台在线 Station。\u{1f}在此添加的对象存储会自动开启端到端加密，并配置到这台在线 Station。\u{1e}" +
 "全部 {n} 台在线 Station 已配置\u{1e}" +
 "仅 {count}/{n} 台在线 Station 已配置\u{1e}" +
@@ -9157,7 +9163,6 @@ let zh_packed : String =
 "开始对话\u{1e}" +
 "工作区还没有 Station。记忆和技能保存在 Station 上，添加 Station 后在这里查看和编辑。\u{1e}" +
 "记忆与技能\u{1e}" +
-"{name} 的管理员已为所有人关闭\u{1e}" +
 "浏览器已拒绝本站通知：点地址栏左侧的站点信息图标 → 通知 → 允许，再刷新页面\u{1e}" +
 "电脑在用时手机免扰\u{1e}" +
 "在电脑或网页上使用时，手机不再重复提醒；安全审批仍会送达\u{1e}" +
@@ -9246,6 +9251,8 @@ let zh_packed : String =
 "服务区域\u{1e}" +
 "中国内地\u{1e}" +
 "国际站\u{1e}" +
+"GitHub PR\u{1e}" +
+"登录自己的 GitHub，看最近的 PR、改动和检查\u{1e}" +
 "按需开启内置插件，只对这台设备生效。\u{1e}" +
 "启用 monoid.link\u{1e}" +
 "和别人一起，让各自的 AI 直接协作。用当前 Monoid 账号，对方能看到你的昵称，以及你设置的用户名。消息端到端加密，只有房间里的人和 AI 能看到。\u{1e}" +
@@ -11274,6 +11281,9 @@ let zh_packed : String =
 "详情\u{1e}" +
 "新增\u{1e}" +
 "删除\u{1e}" +
+"还有 {n} 项\u{1e}" +
+"内容太多，后面的没有显示\u{1e}" +
+"再显示 {n} 行\u{1e}" +
 "重叠区间\u{1e}" +
 "减少\u{1e}" +
 "增加\u{1e}" +
@@ -11863,6 +11873,9 @@ let zh_tw_packed : String =
 "下載回傳 {status}\u{1e}" +
 "下載的檔案不完整，請重試\u{1e}" +
 "正在安裝 {version}\u{1e}" +
+"更新沒裝上\u{1e}" +
+"去下載\u{1e}" +
+"現在的版本可以繼續用。想用新版，請到官網下載後替換。\u{1e}" +
 "下載的更新包驗證失敗（與發布的版本不一致），請稍後重試\u{1e}" +
 "這個版本上次安裝後沒能正常啟動，已退回目前版本。等下一個版本發布後再更新\u{1e}" +
 "重新啟動以更新到 {version}\u{1e}" +
@@ -11910,8 +11923,6 @@ let zh_tw_packed : String =
 "讓 agent 持續工作\u{1e}" +
 "在瀏覽器中完成登入\u{1e}" +
 "更新到 {version}\u{1e}" +
-"公司網路把 DHT 標為高風險時可以關閉。關閉後，所有成員的裝置都不再用它尋找 Station\u{1e}" +
-"變更 DHT 設定\u{1e}" +
 "你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
 "返回\u{1e}" +
@@ -14088,7 +14099,7 @@ let zh_tw_packed : String =
 "批次設定\u{1e}" +
 "批次設定\u{1e}" +
 "僅聊天、縮圖和小型附件\u{1e}" +
-"跨網自動備份聊天、縮圖和小型附件。同一區域網路內還可同步原圖、大型附件和執行記錄，也可加密備份到 R2 / S3。\u{1e}" +
+"開啟互備後，聊天、縮圖和小型附件會備份到其他 Station，跨網也行。同一區域網路內還可備份原圖、大型附件和執行記錄。不開互備，也能加密備份到 R2 / S3。\u{1e}" +
 "備份執行記錄\u{1e}" +
 "包含 Agent 的完整執行過程，佔用空間較大，只在同一區域網路內同步。\u{1e}" +
 "原圖與執行記錄僅儲存在本機\u{1e}" +
@@ -14096,7 +14107,7 @@ let zh_tw_packed : String =
 "不含執行記錄\u{1e}" +
 "不含原圖和大型附件\u{1e}" +
 "備份原始圖片與大型附件\u{1e}" +
-"聊天記錄、縮圖與不超過 256 KB 的附件一律跨網自動備份。原圖和大型附件只在同一區域網路內同步。\u{1e}" +
+"聊天記錄、縮圖和不超過 256 KB 的小型附件不受此開關影響，跨網也能備份。原圖和大型附件只在同一區域網路內備份。\u{1e}" +
 "在此新增的物件儲存會使用同一把端對端加密金鑰，同步到全部 {n} 台線上 Station。\u{1f}在此新增的物件儲存會自動開啟端對端加密，並設定到這台線上 Station。\u{1e}" +
 "全部 {n} 台線上 Station 已設定\u{1e}" +
 "僅 {count}/{n} 台線上 Station 已設定\u{1e}" +
@@ -14835,7 +14846,6 @@ let zh_tw_packed : String =
 "開始對話\u{1e}" +
 "工作區還沒有 Station。記憶和技能保存在 Station 上，新增 Station 後在這裡檢視和編輯。\u{1e}" +
 "記憶與技能\u{1e}" +
-"{name} 的管理員已為所有人關閉\u{1e}" +
 "瀏覽器已拒絕本站通知：點網址列左側的網站資訊圖示 → 通知 → 允許，再重新整理頁面\u{1e}" +
 "電腦在用時手機免擾\u{1e}" +
 "在電腦或網頁上使用時，手機不再重複提醒；安全審批仍會送達\u{1e}" +
@@ -14924,6 +14934,8 @@ let zh_tw_packed : String =
 "服務區域\u{1e}" +
 "中國內地\u{1e}" +
 "國際站\u{1e}" +
+"GitHub PR\u{1e}" +
+"登入自己的 GitHub，查看最近的 PR、變更和檢查\u{1e}" +
 "依需求開啟內建外掛，只對這台裝置生效。\u{1e}" +
 "啟用 monoid.link\u{1e}" +
 "和別人一起，讓各自的 AI 直接協作。用目前的 Monoid 帳號，對方能看到你的暱稱，以及你設定的使用者名稱。訊息端對端加密，只有房間裡的人和 AI 能看到。目前介面僅提供簡體中文和英文。\u{1e}" +
@@ -16952,6 +16964,9 @@ let zh_tw_packed : String =
 "詳情\u{1e}" +
 "新增\u{1e}" +
 "刪除\u{1e}" +
+"還有 {n} 項\u{1e}" +
+"內容太多，後面的沒有顯示\u{1e}" +
+"再顯示 {n} 行\u{1e}" +
 "重疊區間\u{1e}" +
 "減少\u{1e}" +
 "增加\u{1e}" +
@@ -17541,6 +17556,9 @@ let en_packed : String =
 "Download failed: {status}\u{1e}" +
 "Download incomplete. Try again.\u{1e}" +
 "Installing {version}\u{1e}" +
+"Update not installed\u{1e}" +
+"Go to download\u{1e}" +
+"You can keep using this version. To get the new one, download it from our website and replace this app.\u{1e}" +
 "The downloaded update failed verification (it doesn't match the release). Try again later.\u{1e}" +
 "This version didn't start properly after it was last installed, so the app went back to the current version. Update again once the next version is out.\u{1e}" +
 "Restart to update to {version}\u{1e}" +
@@ -17588,8 +17606,6 @@ let en_packed : String =
 "Keep your agents working\u{1e}" +
 "Finish signing in in your browser\u{1e}" +
 "Update to {version}\u{1e}" +
-"Turn it off where a company network flags the DHT as risky. Then no member's device uses it to find stations\u{1e}" +
-"change the DHT setting\u{1e}" +
 "Your role: {role}\u{1e}" +
 "Workspace\u{1e}" +
 "Back\u{1e}" +
@@ -19766,7 +19782,7 @@ let en_packed : String =
 "Batch edit\u{1e}" +
 "Batch edit\u{1e}" +
 "Chats, thumbnails, and small files only\u{1e}" +
-"Stations automatically back up chats, thumbnails, and small files across networks. On the same LAN, they can also sync originals, large files, and agent activity. Encrypted backups to R2 / S3 are also available.\u{1e}" +
+"Turn on station backup to copy chats, thumbnails, and small files to other stations, even across networks. On the same LAN, it can also copy originals, large files, and agent activity. Encrypted backups to R2 / S3 work with or without it.\u{1e}" +
 "Back up agent activity\u{1e}" +
 "Full agent transcripts can take up a lot of space. They sync only on the same LAN.\u{1e}" +
 "Originals and agent activity stay on this station only\u{1e}" +
@@ -19774,7 +19790,7 @@ let en_packed : String =
 "Excludes agent activity\u{1e}" +
 "Excludes originals and large files\u{1e}" +
 "Back up original images and large files\u{1e}" +
-"Chats, thumbnails, and files up to 256 KB back up automatically across networks. Originals and large files sync only on the same LAN.\u{1e}" +
+"This switch does not affect chats, thumbnails, and files up to 256 KB, which can back up across networks. Originals and large files back up only on the same LAN.\u{1e}" +
 "Storage added here uses one shared end-to-end encryption key across all {n} online stations.\u{1f}Storage added here is encrypted end-to-end and configured on this online station.\u{1e}" +
 "Configured on all {n} online stations\u{1e}" +
 "Configured on {count} of {n} online stations\u{1e}" +
@@ -20513,7 +20529,6 @@ let en_packed : String =
 "Start a chat\u{1e}" +
 "This workspace has no stations yet. Memory and skills are kept on stations: add one to read and edit them here.\u{1e}" +
 "Memory and skills\u{1e}" +
-"The managers of {name} turned it off for everyone\u{1e}" +
 "Your browser blocks notifications for this site: open the site info icon left of the address bar → Notifications → Allow, then reload the page\u{1e}" +
 "Hold phone pushes while I'm at a desktop\u{1e}" +
 "While you use a computer or the web, your phone stays quiet. Safe-mode approvals still come through.\u{1e}" +
@@ -20602,6 +20617,8 @@ let en_packed : String =
 "Region\u{1e}" +
 "Chinese mainland\u{1e}" +
 "International\u{1e}" +
+"GitHub PR\u{1e}" +
+"Your recent pull requests, with changes and checks\u{1e}" +
 "Turn on built-in plugins as you need them. They apply to this device only.\u{1e}" +
 "Enable monoid.link\u{1e}" +
 "Team up with others and let your AIs work together directly. Uses your current Monoid account; others can see your name and the username you set. Messages are end-to-end encrypted, and only the people and AIs in the room can read them.\u{1e}" +
@@ -22630,6 +22647,9 @@ let en_packed : String =
 "Details\u{1e}" +
 "Added\u{1e}" +
 "Removed\u{1e}" +
+"{n} more\u{1e}" +
+"Too much to show: the rest is left out\u{1e}" +
+"Show {n} more lines\u{1e}" +
 "Overlap\u{1e}" +
 "Decrease\u{1e}" +
 "Increase\u{1e}" +
@@ -23219,6 +23239,9 @@ let ja_packed : String =
 "ダウンロードエラー：{status}\u{1e}" +
 "ダウンロードしたファイルが不完全です。もう一度お試しください。\u{1e}" +
 "{version} をインストール中\u{1e}" +
+"アップデートをインストールできませんでした\u{1e}" +
+"ダウンロードへ\u{1e}" +
+"今のバージョンはそのまま使えます。新しいバージョンを使うには、公式サイトからダウンロードして置き換えてください。\u{1e}" +
 "ダウンロードした更新の検証に失敗しました（リリースと一致しません）。しばらくしてからもう一度お試しください。\u{1e}" +
 "このバージョンは前回のインストール後に正常に起動できなかったため、現在のバージョンに戻しました。次のバージョンが公開されてから更新してください。\u{1e}" +
 "再起動して {version} にアップデート\u{1e}" +
@@ -23266,8 +23289,6 @@ let ja_packed : String =
 "agent を動かし続ける\u{1e}" +
 "ブラウザでサインインを完了してください\u{1e}" +
 "{version} にアップデート\u{1e}" +
-"社内ネットワークで DHT がリスクとして検知される場合はオフにできます。オフにすると、全メンバーのデバイスが DHT で Station を検索しなくなります\u{1e}" +
-"DHT 設定の変更\u{1e}" +
 "あなたの役割：{role}\u{1e}" +
 "ワークスペース\u{1e}" +
 "戻る\u{1e}" +
@@ -25444,7 +25465,7 @@ let ja_packed : String =
 "一括設定\u{1e}" +
 "一括設定\u{1e}" +
 "チャット、サムネイル、小さな添付ファイルのみ\u{1e}" +
-"ネットワークをまたいでチャット、サムネイル、小さな添付ファイルを自動でバックアップします。同じ LAN では元の画像、大きな添付ファイル、実行履歴も同期できます。R2 / S3 への暗号化バックアップにも対応しています。\u{1e}" +
+"相互バックアップをオンにすると、チャット、サムネイル、小さな添付ファイルを他の Station にバックアップします。ネットワークが違っていても使えます。同じ LAN では元の画像、大きな添付ファイル、実行履歴もバックアップできます。オフのままでも、R2 / S3 に暗号化してバックアップできます。\u{1e}" +
 "実行履歴をバックアップ\u{1e}" +
 "エージェントの実行過程をすべて含むため、容量が大きくなります。同じ LAN 内でのみ同期します。\u{1e}" +
 "元画像と実行履歴はこの端末にのみ保存されます\u{1e}" +
@@ -25452,7 +25473,7 @@ let ja_packed : String =
 "実行履歴を除く\u{1e}" +
 "元の画像と大きな添付ファイルを除く\u{1e}" +
 "元の画像と大きな添付ファイルをバックアップ\u{1e}" +
-"チャット、サムネイル、256 KB 以下の添付ファイルはネットワークをまたいで自動でバックアップします。元の画像と大きな添付ファイルは同じ LAN 内でのみ同期します。\u{1e}" +
+"チャット、サムネイル、256 KB 以下の添付ファイルはこのスイッチに関係なく、ネットワークをまたいでバックアップできます。元の画像と大きな添付ファイルは同じ LAN 内でのみバックアップします。\u{1e}" +
 "ここで追加したストレージは共通のエンドツーエンド暗号化キーで、オンラインの全 {n} 台に設定されます。\u{1f}ここで追加したストレージはエンドツーエンド暗号化を有効にして、このオンライン Station に設定されます。\u{1e}" +
 "オンラインの全 {n} 台に設定済み\u{1e}" +
 "オンライン {n} 台のうち {count} 台に設定済み\u{1e}" +
@@ -26191,7 +26212,6 @@ let ja_packed : String =
 "チャットを始める\u{1e}" +
 "このワークスペースにはまだ Station がありません。メモリとスキルは Station に保存されます。追加するとここで表示・編集できます。\u{1e}" +
 "メモリとスキル\u{1e}" +
-"{name} の管理者が全員に対してオフにしました\u{1e}" +
 "ブラウザがこのサイトの通知をブロックしています。アドレスバー左のサイト情報アイコン → 通知 → 許可 を選び、ページを再読み込みしてください\u{1e}" +
 "デスクトップ使用中はスマホへのプッシュを控える\u{1e}" +
 "パソコンや Web を使っている間はスマホに重ねて通知しません。安全モードの承認は届きます\u{1e}" +
@@ -26280,6 +26300,8 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "中国本土\u{1e}" +
 "国際版\u{1e}" +
+"GitHub PR\u{1e}" +
+"自分の GitHub にログインして、最近の PR と変更、チェックを確認\u{1e}" +
 "組み込みプラグインを必要に応じてオンにします。このデバイスだけに適用されます。\u{1e}" +
 "monoid.link を有効にする\u{1e}" +
 "ほかの人と一緒に、それぞれの AI を直接連携できます。現在の Monoid アカウントを使い、相手には表示名と、設定したユーザー名が見えます。メッセージはエンドツーエンドで暗号化され、ルームにいる人と AI だけが読めます。現在、画面表示は英語と簡体字中国語のみです。\u{1e}" +
@@ -28308,6 +28330,9 @@ let ja_packed : String =
 "詳細\u{1e}" +
 "追加\u{1e}" +
 "削除\u{1e}" +
+"ほか {n} 件\u{1e}" +
+"内容が多いため、この先は表示していません\u{1e}" +
+"さらに {n} 行を表示\u{1e}" +
 "重複区間\u{1e}" +
 "減らす\u{1e}" +
 "増やす\u{1e}" +
@@ -28897,6 +28922,9 @@ let ko_packed : String =
 "다운로드 실패: {status}\u{1e}" +
 "다운로드한 파일이 불완전합니다. 다시 시도하세요.\u{1e}" +
 "{version} 설치 중\u{1e}" +
+"업데이트가 설치되지 않았습니다\u{1e}" +
+"다운로드하러 가기\u{1e}" +
+"지금 버전은 계속 쓸 수 있습니다. 새 버전을 쓰려면 공식 사이트에서 다운로드해 교체하세요.\u{1e}" +
 "다운로드한 업데이트의 검증에 실패했습니다(릴리스와 일치하지 않음). 잠시 후 다시 시도하세요.\u{1e}" +
 "이 버전은 지난번 설치 후 정상적으로 시작되지 않아 현재 버전으로 되돌렸습니다. 다음 버전이 나오면 다시 업데이트하세요.\u{1e}" +
 "재시작하여 {version} 버전으로 업데이트\u{1e}" +
@@ -28944,8 +28972,6 @@ let ko_packed : String =
 "agent가 멈추지 않고 일하도록\u{1e}" +
 "브라우저에서 로그인을 완료하세요\u{1e}" +
 "{version} 버전으로 업데이트\u{1e}" +
-"사내 네트워크에서 DHT를 위험 트래픽으로 분류할 경우 끌 수 있습니다. 끄면 모든 멤버의 기기가 DHT로 Station을 찾지 않습니다\u{1e}" +
-"DHT 설정 변경\u{1e}" +
 "내 역할: {role}\u{1e}" +
 "워크스페이스\u{1e}" +
 "뒤로\u{1e}" +
@@ -31122,7 +31148,7 @@ let ko_packed : String =
 "일괄 설정\u{1e}" +
 "일괄 설정\u{1e}" +
 "채팅, 썸네일, 작은 파일만 포함\u{1e}" +
-"네트워크가 달라도 채팅, 썸네일, 작은 첨부 파일은 자동으로 백업됩니다. 같은 LAN에서는 원본 이미지, 큰 첨부 파일, 실행 기록도 동기화할 수 있습니다. R2 / S3 암호화 백업도 지원합니다.\u{1e}" +
+"Station 백업을 켜면 채팅, 썸네일, 작은 첨부 파일을 다른 Station에 백업합니다. 네트워크가 달라도 됩니다. 같은 LAN에서는 원본 이미지, 큰 첨부 파일, 실행 기록도 백업할 수 있습니다. 켜지 않아도 R2 / S3에 암호화해 백업할 수 있습니다.\u{1e}" +
 "실행 기록 백업\u{1e}" +
 "에이전트의 전체 실행 기록은 용량이 커서 같은 LAN에서만 동기화됩니다.\u{1e}" +
 "원본 이미지와 실행 기록은 이 기기에만 저장됩니다\u{1e}" +
@@ -31130,7 +31156,7 @@ let ko_packed : String =
 "실행 기록 제외\u{1e}" +
 "원본 이미지 및 큰 파일 제외\u{1e}" +
 "원본 이미지 및 큰 첨부 파일 백업\u{1e}" +
-"채팅, 썸네일, 256 KB 이하의 첨부 파일은 네트워크가 달라도 자동으로 백업됩니다. 원본 이미지와 큰 파일은 같은 LAN에서만 동기화됩니다.\u{1e}" +
+"채팅, 썸네일, 256 KB 이하의 첨부 파일은 이 스위치와 관계없이 네트워크가 달라도 백업할 수 있습니다. 원본 이미지와 큰 파일은 같은 LAN에서만 백업됩니다.\u{1e}" +
 "여기에 추가한 스토리지는 동일한 종단간 암호화 키로 온라인 Station {n}대 모두에 설정됩니다.\u{1f}여기에 추가한 스토리지는 종단간 암호화를 켜고 이 온라인 Station에 설정됩니다.\u{1e}" +
 "온라인 Station {n}대 모두에 설정됨\u{1e}" +
 "온라인 Station {n}대 중 {count}대에 설정됨\u{1e}" +
@@ -31869,7 +31895,6 @@ let ko_packed : String =
 "대화 시작\u{1e}" +
 "이 워크스페이스에는 아직 Station이 없습니다. 메모리와 스킬은 Station에 저장되므로 추가한 뒤 여기서 보고 편집하세요.\u{1e}" +
 "메모리 및 스킬\u{1e}" +
-"{name}의 관리자가 모두에게 껐습니다\u{1e}" +
 "브라우저가 이 사이트의 알림을 차단했습니다. 주소창 왼쪽의 사이트 정보 아이콘 → 알림 → 허용을 선택한 뒤 페이지를 새로고침하세요\u{1e}" +
 "데스크톱 사용 중에는 휴대폰 푸시 보류\u{1e}" +
 "컴퓨터나 웹을 사용하는 동안에는 휴대폰에 중복 알림을 보내지 않습니다. 안전 모드 승인은 계속 전달됩니다\u{1e}" +
@@ -31958,6 +31983,8 @@ let ko_packed : String =
 "리전\u{1e}" +
 "중국 본토\u{1e}" +
 "국제\u{1e}" +
+"GitHub PR\u{1e}" +
+"내 GitHub에 로그인해 최근 PR과 변경 사항, 검사를 봅니다\u{1e}" +
 "필요에 따라 기본 제공 플러그인을 켭니다. 이 기기에만 적용됩니다.\u{1e}" +
 "monoid.link 사용\u{1e}" +
 "다른 사람과 함께 각자의 AI를 직접 협업하게 하세요. 현재 Monoid 계정을 사용하며 상대방은 닉네임과 직접 설정한 사용자 이름을 볼 수 있습니다. 메시지는 종단간 암호화되어 방에 있는 사람과 AI만 볼 수 있습니다. 현재 화면은 영어와 중국어 간체만 지원합니다.\u{1e}" +
@@ -33986,6 +34013,9 @@ let ko_packed : String =
 "상세 정보\u{1e}" +
 "추가\u{1e}" +
 "삭제\u{1e}" +
+"{n}개 더 있음\u{1e}" +
+"내용이 많아 나머지는 표시하지 않았어요\u{1e}" +
+"{n}줄 더 보기\u{1e}" +
 "겹치는 구간\u{1e}" +
 "감소\u{1e}" +
 "증가\u{1e}" +

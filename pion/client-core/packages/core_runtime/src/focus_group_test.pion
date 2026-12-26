@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "sql"
 import "sqlite_shell"
 import "sync"
@@ -65,6 +66,36 @@ fn check_focus_group(mode : String) -> Unit {
   let before = value()
   visit(two)
   pf_must(physical_equal(before, value()) && fus_lines(202L).length() == 0, mode + " natural")
+  // Native Waiting->View Same must clear asked, restore last_view, and keep focus elision working.
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":202,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\",\"groupBy\":\"" + mode + "\"}}")
+  fsl_wakes(sess)
+  let _ = rtc_frames()
+  let nsub = sess.runtime_subs.named("chats")[0]
+  match nsub.last_view {
+    Some(v) => {
+      let tok = sess.core.router.kept.remember_view(nsub.topic, v, nsub.auth_gen, nsub.vault_gen)
+      pf_must(tok != "", "native focus kept token")
+      nsub.asked = Some((Some(tok), None))
+      nsub.last_view = None
+    }
+    None => panic("missing native focus last_view")
+  }
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  let (_, same_o) = rtc_typed(rtc_frames(), 202L)
+  pf_must(same_o == "s" && nsub.asked.is_none() && nsub.last_view is Some(core_bus::TypedView::Chats(_)), "native Same clears asked and sets last_view")
+  pion_rt_test_emitted_clear()
+  pf_send(one)
+  fsl_wakes(sess)
+  let (_, elided_o) = rtc_typed(rtc_frames(), 202L)
+  pf_must(elided_o == "", "native focus elided after Same: " + elided_o)
+  core_bus::disable()
+  pf_send("{\"id\":202,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\",\"groupBy\":\"" + mode + "\"}}")
+  fsl_wakes(sess)
+  let sub = sess.runtime_subs.named("chats")[0]
+  let value = fn() -> base_codec::Json { match sub.source { Some(v) => v; None => panic("group source") } }
   visit(one)
   let ready = value()
   visit(clear)

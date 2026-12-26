@@ -264,6 +264,16 @@ test "4H-16a client reports: the screen's present jank, true GPU, late vsyncs an
   ch_must(damage.contains("\"stillfail.dmg_whole_rebind\":6"), "dmg_whole_rebind: " + damage)
   ch_must(damage.contains("\"stillfail.dmg_whole_light\":7"), "dmg_whole_light: " + damage)
   ch_must(damage.contains("\"stillfail.dmg_whole_capture\":8"), "dmg_whole_capture: " + damage)
+  let digest = one(11, "\"present_jank\":3,\"pd_measured\":1,\"pd_estimated\":2,\"pd_replaced\":3,\"pd_busy\":4,\"pd_res_failed\":5,\"pd_dev_lost\":6,\"pd_late_legacy\":7,\"pd_late_classes\":8,\"pd_legacy_drop\":9")
+  ch_must(digest.contains("\"stillfail.pd_measured\":1"), "pd_measured: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_estimated\":2"), "pd_estimated: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_replaced\":3"), "pd_replaced: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_busy\":4"), "pd_busy: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_res_failed\":5"), "pd_res_failed: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_dev_lost\":6"), "pd_dev_lost: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_late_legacy\":7"), "pd_late_legacy: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_late_classes\":8"), "pd_late_classes: " + digest)
+  ch_must(digest.contains("\"stillfail.pd_legacy_drop\":9"), "pd_legacy_drop: " + digest)
 }
 
 test "4H-16a client reports: a sampled window a finger moved in sends ui.hang_summary whatever it holds; sampled with no frame moved, or not a flag, sends none" {

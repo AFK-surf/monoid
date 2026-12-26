@@ -8,7 +8,7 @@ import "wire"
 
 let HRO_KINDS : Array[String] = [
   "stillfail.overview.write_top", "stillfail.overview.write_builds", "stillfail.overview.profile_diff",
-  "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.chat.json_diff",
+  "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.entry.write_size", "stillfail.chat.json_diff",
   "stillfail.vault.write_fields",
 ]
 
@@ -37,6 +37,7 @@ fn hro_write(core : sync::ClientCore, events : sync::StationEvents, n : Int) -> 
   tell("chat-shared", chat("u" + n.to_string()))
   store::note_pref_write(core.db, "w1", "inboxState", "{}")
   store::note_session_summary_diff(core.db, "title", 120L)
+  store::note_entry_write(core.db, 1600, 1)
   core.station_memory_told("w1/st1", "vault-plain", rh_json("{\"id\":\"item-1\",\"name\":\"Item " + n.to_string() + "\",\"updatedAt\":" + n.to_string() + "}"))
   let kept = match store::get_workspace_pref(core.db, "w1", "vault") { sql::SqlResult::Ok(Some(x)) => x; _ => "" }
   // (signed out, nothing of a vault is written)

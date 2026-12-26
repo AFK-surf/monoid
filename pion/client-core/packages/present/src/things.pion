@@ -620,6 +620,32 @@ fn pl_prose(text : String) -> String {
   sb.to_string()
 }
 
+/// Typed variant of `placed_names` operating directly on `TypedChatAttachment`.
+pub fn placed_names_typed(text : String, files : Array[core_bus::TypedChatAttachment]) -> Array[String] {
+  let out : Array[String] = []
+  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
+    return out
+  }
+  for c in g_pl_link.captures_iter(pl_prose(text)) {
+    let url = match c.get(1) {
+      Some(m) => m.as_str()
+      None => continue
+    }
+    let name = placed_name_of(url)
+    let mut has = false
+    for f in files {
+      if f.name == name {
+        has = true
+        break
+      }
+    }
+    if has && !tg_in(out, name) {
+      out.push(name)
+    }
+  }
+  out
+}
+
 /// Which of a message's files its text places, by the names its links and images give, in the order named
 /// (`placeFiles`' `placed`).
 pub fn placed_names(text : String, files : Array[base_codec::Json]) -> Array[String] {

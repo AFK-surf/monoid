@@ -2,6 +2,7 @@
 // what was sent to it waits in its outbox until its station makes it.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// A refusal's code (`errorCode`, `failedCode`) in `lang`'s words as the cloud at `origin` says it; none where it is not a
@@ -13,6 +14,92 @@ pub fn code_words(code : base_codec::Json, lang : String, origin : String) -> Op
   match base_codec::json_get(code, "key") {
     Some(base_codec::Json::Str("station.refused.noRoute")) => None
     _ => Some(i18n::code_said(code, lang, origin))
+  }
+}
+
+fn empty_chat_view(
+  viewer_email : String,
+  title : String,
+  online : Bool,
+  pending : Bool,
+) -> core_bus::TypedChatView {
+  core_bus::TypedChatView::{
+    archived: false,
+    pinned: None,
+    muted: None,
+    me: core_bus::TypedChatMe::{ id: Some(viewer_email), email: Some(viewer_email) },
+    thread: None,
+    title,
+    place: None,
+    slack_url: None,
+    slack_app: None,
+    feishu_url: None,
+    comma_url: None,
+    comma_app: None,
+    cc: core_bus::Rows::of([]),
+    people: core_bus::Rows::of([]),
+    agents: core_bus::Rows::of([]),
+    messages: core_bus::Rows::of([]),
+    inline_previews: None,
+    elsewhere: core_bus::Rows::of([]),
+    more: false,
+    first_entry: None,
+    older: None,
+    older_failed: None,
+    last_entry: None,
+    letters: None,
+    newer: false,
+    at: None,
+    at_offset: None,
+    unread_line: None,
+    unread_above: Some(false),
+    outbox: core_bus::Rows::of([]),
+    joins_until: None,
+    link: core_bus::TypedLink::{ state: if online { "online" } else { "offline" }, message: None, retrying: None, old: None, cause: None },
+    offline: !online,
+    offline_note: None,
+    updating: None,
+    watch: None,
+    pending,
+    key: None,
+    failed: None,
+    connection: None,
+    station_update: None,
+    screens: core_bus::Rows::of([]),
+    can_browser: None,
+    can_terminal: None,
+    decision: None,
+    asks: core_bus::Rows::of([]),
+    state_text: None,
+    state_lead: None,
+    state_rest: None,
+    ask_clear: None,
+    state_ask: None,
+    moving: None,
+    move_failed: None,
+    switch_station: None,
+    handoff_stage: None,
+    cache_cold: None,
+    archivable: None,
+    xshare: None,
+    publish: None,
+    opener: None,
+    openers: core_bus::Rows::of([]),
+    opened: core_bus::Rows::of([]),
+    opened_text: None,
+    tabs: None,
+    project: None,
+    project_locked: None,
+    tags: None,
+    projects: None,
+    projects_writable: None,
+    thread_moved: None,
+    thread_station: None,
+    pin_folder: None,
+    pin_folder_at: None,
+    folders: None,
+    opened_summary: None,
+    refills_at: None,
   }
 }
 
@@ -33,78 +120,40 @@ pub fn project_pending_chat(
   title : Option[String] = None,
   project : Option[String] = None,
   pin_folder : Option[String] = None,
-) -> base_codec::Json {
-  let outbox : Array[base_codec::Json] = []
-  for i in 0..<queue.length() {
-    let item = queue[i]
+) -> core_bus::TypedChatView {
+  let outbox : Array[core_bus::TypedOutgoing] = []
+  for item in queue {
     let ck = match j_opt_str(item, "clientKey") {
       Some(k) => k
       None => j_str(item, "idem")
     }
     outbox.push(outgoing_shown(item, ck, now_ms, utc_offset_min, lang, origin=origin))
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("archived", base_codec::json_bool(false)),
-    ("me", chat_viewer(viewer_email)),
-    ("title", base_codec::json_str(chat_title_or_new(title, lang))),
-    ("cc", base_codec::json_arr([])),
-    ("people", base_codec::json_arr([])),
-    ("agents", base_codec::json_arr([])),
-    ("messages", base_codec::json_arr([])),
-    ("elsewhere", base_codec::json_arr([])),
-    ("outbox", base_codec::json_arr(outbox)),
-    ("screens", base_codec::json_arr([])),
-    ("asks", base_codec::json_arr([])),
-    ("openers", base_codec::json_arr([])),
-    ("opened", base_codec::json_arr([])),
-    ("more", base_codec::json_bool(false)),
-    ("newer", base_codec::json_bool(false)),
-    ("offline", base_codec::json_bool(!online)),
-    ("pending", base_codec::json_bool(made_key.is_none())),
-    ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
-  ]
-  if let Some(fid) = pin_folder { out.push(("pinFolder",base_codec::json_str(fid))); out.push(("pinned",base_codec::json_bool(false))) }
-  if project is Some(p) && p.length() > 0 {
-    out.push(("project", base_codec::json_str(p)))
-  }
-  match made_key {
-    Some(k) => out.push(("key", base_codec::json_str(k)))
-    None => ()
-  }
-  match failed {
+  let failed_text : Option[String] = match failed {
     // (said again in the language now where its station sent the refusal's code)
     Some(f) => {
       let words = match failed_code {
         Some(c) => match code_words(c, lang, origin) { Some(w) => w; None => f }
         None => outbox_why(f, lang)
       }
-      if words != "" {
-        out.push(("failed", base_codec::json_str(words)))
-      }
+      if words != "" { Some(words) } else { None }
     }
-    None => ()
+    None => None
   }
-  let built = base_codec::json_obj(out)
-  if compact {
-    compact_chat_json(built)
-  } else {
-    built
+  let built = core_bus::TypedChatView::{
+    ..empty_chat_view(viewer_email, chat_title_or_new(title, lang), online, made_key.is_none()),
+    outbox: core_bus::Rows::of(outbox),
+    unread_above: None,
+    pin_folder,
+    pinned: if pin_folder.is_some() { Some(false) } else { None },
+    project: match project { Some(p) if p.length() > 0 => Some(p); _ => None },
+    key: made_key,
+    failed: failed_text,
   }
+  if compact { compact_chat_view(built) } else { built }
 }
 
 /// A made chat's page under the key its station gave it (`key`), as the page opened under the core's key goes by it.
-pub fn chat_made_as(view : base_codec::Json, key : String) -> base_codec::Json {
-  match view {
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        if fs[i].0 != "key" {
-          out.push(fs[i])
-        }
-      }
-      out.push(("key", base_codec::json_str(key)))
-      base_codec::json_obj(out)
-    }
-    _ => view
-  }
+pub fn chat_made_as(view : core_bus::TypedChatView, key : String) -> core_bus::TypedChatView {
+  core_bus::TypedChatView::{ ..view, key: Some(key) }
 }

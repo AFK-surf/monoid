@@ -19,7 +19,7 @@
 // The script uses no backtick and no "${" (it is a template here): PowerShell's escapes are not needed in it.
 
 import { type Lang } from "./i18n.ts";
-import { installWords, SERVICE_TEMPLATE_REV } from "./install.ts";
+import { installWords } from "./install.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
 
 /** A message as a PowerShell expression: its words, its {arguments} the PowerShell variables named in `args`, the
@@ -74,14 +74,24 @@ function productCases(): string {
   }).join("\n");
 }
 
+// What the script leaves of a station's tasks, counted: a station updates itself without this script (pion/updater's
+// station-apply) until this changes. 2: the tasks take the name of the cloud's product (RenameTasks).
+export const WINDOWS_SERVICE_TEMPLATE_REV = "2";
+
 // __SAY(key, name=$variable; …) is a message (say above).
 const SCRIPT = `# The station's installer for Windows (cloud/src/install-windows.ts).
-# STILLFAIL_SERVICE_TEMPLATE_REV=${SERVICE_TEMPLATE_REV}
+# STILLFAIL_SERVICE_TEMPLATE_REV=${WINDOWS_SERVICE_TEMPLATE_REV}
 param([string]$Token = '', [string]$Lock = '', [string]$Rig = '', [switch]$Admin)
 if ($Lock -like 'rig:*') { $Rig = $Lock; $Lock = '' }
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $forceRestart = [bool]($env:STILLFAIL_FORCE_RESTART -and $env:STILLFAIL_FORCE_RESTART -ne '0')
+# The modules of the cmdlets below, by name and before the first of them: a cmdlet of a module not loaded yet is looked
+# for by Windows PowerShell through every module of the machine, 10 s to 40 s where it keeps no list of them. One that
+# is not here or does not load is left to that.
+'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'CimCmdlets', 'ScheduledTasks' | ForEach-Object { try { Import-Module $_ -ErrorAction SilentlyContinue } catch {} }
+# The first Get-Command finds by that name, nothing for none: a name it does not find, Get-Command looks for in every module.
+function FindProgram([string]$name) { foreach ($found in $ExecutionContext.InvokeCommand.GetCommands($name, 'Alias, Function, Application, ExternalScript', $false)) { return $found } }
 Remove-Item -LiteralPath 'Env:STILLFAIL_FORCE_RESTART' -ErrorAction SilentlyContinue
 $origin = '__ORIGIN__'
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a task
@@ -95,7 +105,7 @@ function Say([string]$text) { Write-Host $text }
 function Fail([string]$text) { [Console]::Error.WriteLine($text); exit 1 }
 function Test-GitBash {
   if ($env:CLAUDE_CODE_GIT_BASH_PATH -and (Test-Path -LiteralPath $env:CLAUDE_CODE_GIT_BASH_PATH -PathType Leaf)) { return $true }
-  $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+  $gitCmd = FindProgram git.exe
   if ($gitCmd) {
     $gitSh = Join-Path (Split-Path (Split-Path $gitCmd.Source -Parent) -Parent) 'bin\\sh.exe'
     if (Test-Path -LiteralPath $gitSh -PathType Leaf) { return $true }
@@ -528,7 +538,7 @@ function HasStation([string]$dir, [string]$name) {
   foreach ($at in 'mesh\\cloud.json', 'app', 'uninstalled', 'bundled') { if (Test-Path -LiteralPath (Join-Path $dir $at)) { return $true } }
   # (its logon task, by the name windows.json keeps, where it runs from this directory)
   $its = "$name station"
-  try { $kept = (Get-Content -Raw -LiteralPath (Join-Path $dir 'windows.json') -ErrorAction Stop | ConvertFrom-Json).task; if ($kept) { $its = [string]$kept } } catch {}
+  try { $kept = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $dir 'windows.json') -ErrorAction Stop | ConvertFrom-Json).task; if ($kept) { $its = [string]$kept } } catch {}
   $runs = @()
   try { $runs = @((Get-ScheduledTask -TaskPath '\\' -TaskName $its -ErrorAction Stop).Actions) } catch {}
   # (either slash is the other: a path may be written with both)
@@ -553,8 +563,8 @@ function StationHome([string]$userHome) {
   return $own
 }
 $data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { StationHome $env:USERPROFILE }
-# Each product's own home (~\\.stillfail, ~\\.monoid) keeps its own task, rescue task and CLI command
-# even when updated from another product's cloud (matching cloud/src/install.ts's svc_owner rule).
+# Each product's own home (~\\.stillfail, ~\\.monoid) keeps its own CLI command even when updated from another product's
+# cloud (matching cloud/src/install.ts's svc_owner rule). Its tasks take that product's name (RenameTasks).
 $fullData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/') } catch { '' }
 $fullHome = try { [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\\', '/') } catch { '' }
 if ($fullData -and $fullHome -and (Split-Path -Parent $fullData) -eq $fullHome) {
@@ -639,6 +649,16 @@ $arch = $null
 try { $arch = (Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' -Name PROCESSOR_ARCHITECTURE -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch {}
 if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE; if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 } }
 if ($env:STILLFAIL_ARCH) { $arch = $env:STILLFAIL_ARCH }
+# A directory just filled, renamed. Windows refuses while a program in it is open, as one just run or being scanned for
+# viruses is for a moment: tried again for 15 s. Never onto what is there (a copy to another drive cut off half way): it
+# would be put inside.
+function MoveNew([string]$from, [string]$to) {
+  $deadline = (Get-Date).AddSeconds(15)
+  while ($true) {
+    try { Move-Item -LiteralPath $from -Destination $to -ErrorAction Stop; return }
+    catch { if ((Get-Date) -ge $deadline -or -not (Test-Path -LiteralPath $from) -or (Test-Path -LiteralPath $to)) { throw }; Start-Sleep -Milliseconds 250 }
+  }
+}
 # A station updating itself (STILLFAIL_RELEASE_SHA256: the build it chose, by the architecture it runs as) keeps the
 # release it has: its launcher's machine (PE's IMAGE_FILE_MACHINE). An x64 station on ARM64 from before stays x64 until
 # installed again; a new install or one run by hand takes the machine's own.
@@ -665,11 +685,22 @@ $nodeArch = if ($arch -eq 'ARM64') { 'arm64' } else { 'x64' }
 # The machine every program of the release is for (PeMachine's): a node.exe, launcher or rescue of the other one is
 # not this release's, though Windows on ARM64 runs x64's (an x64 node.exe cannot load ARM64's mesh.node).
 $wantMachine = if ($arch -eq 'ARM64') { 0xAA64 } else { 0x8664 }
+# The station's task where nothing names one: its product's. Not that name where the station of ~\\.stillfail here
+# took it (RenameTasks): two stations of one name would take each other's task.
+function DefaultTask {
+  $name = "$productName station"
+  if ($product -ne 'stillfail') {
+    $its = $null
+    try { $its = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $env:USERPROFILE '.stillfail\\windows.json') -ErrorAction Stop | ConvertFrom-Json).task } catch {}
+    if ($its -eq $name) { return "$name 2" }
+  }
+  return $name
+}
 # STILLFAIL_TASK and STILLFAIL_BIN, as STILLFAIL_DATA, put a station apart (a test's): its task, where its command goes.
 # Kept in windows.json for its updates (the station's own update is not told them).
 $apart = $null
-try { $apart = Get-Content -Raw (Join-Path $data 'windows.json') | ConvertFrom-Json } catch {}
-if ($env:STILLFAIL_TASK) { $task = $env:STILLFAIL_TASK } elseif ($apart.task) { $task = $apart.task } else { $task = "$productName station" }
+try { $apart = Get-Content -Raw -Encoding UTF8 (Join-Path $data 'windows.json') | ConvertFrom-Json } catch {}
+if ($env:STILLFAIL_TASK) { $task = $env:STILLFAIL_TASK } elseif ($apart.task) { $task = $apart.task } else { $task = DefaultTask }
 if ($env:STILLFAIL_BIN) { $binApart = $env:STILLFAIL_BIN } elseif ($apart.bin) { $binApart = $apart.bin } else { $binApart = $null }
 # The station's logon task runs elevated (RunLevel Highest) when asked for with -Admin, kept in windows.json so its own
 # updates stay so (station/src/platform/windows.ts reads it for the update task too). Then agents it starts inherit
@@ -684,7 +715,7 @@ $channel = if ($env:STILLFAIL_CHANNEL) { $env:STILLFAIL_CHANNEL } else { '__CHAN
 # Remind before downloading when run by a person (not a silent self-update or handoff) so they can install Git in parallel.
 if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash)) {
   Say (__SAY(cloud.install.win.noGit))
-  if (Get-Command winget -ErrorAction SilentlyContinue) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
+  if (FindProgram winget) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
   Say ''
 }
 # (Said once: not again by the release's own installer, handed the download below.)
@@ -796,7 +827,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     if (Test-Path $part) { Remove-Item -Recurse -Force $part }
     New-Item -ItemType Directory -Force $part | Out-Null
     # The node.exe that node on PATH runs, when it is this version: what is on PATH can be a version manager's shim.
-    $own = Get-Command node.exe -ErrorAction SilentlyContinue
+    $own = FindProgram node.exe
     $ownExe = if ($own) { try { & $own.Source -e "if (process.version === 'v$nodeVersion' && process.arch === '$nodeArch') console.log(process.execPath)" 2>$null } catch { $null } }
     # With the signed hash of node.exe (STILLFAIL_NODE_SHA256), the machine's own only when it is that very one.
     $signedNode = $env:STILLFAIL_NODE_SHA256
@@ -820,7 +851,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     }
     if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
     if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
-    Move-Item $part $nodeDir
+    MoveNew $part $nodeDir
   }
   New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
   Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
@@ -829,8 +860,8 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
 # Refresh persisted task/bin/admin settings under the lock so a queued installer never overwrites a preceding
 # update's windows.json settings with a stale pre-lock snapshot.
 $apart = @{}
-try { $apart = Get-Content (Join-Path $data 'windows.json') -Raw | ConvertFrom-Json } catch {}
-$task = if ($env:STILLFAIL_TASK) { $env:STILLFAIL_TASK } elseif ($apart.task) { $apart.task } else { "$productName station" }
+try { $apart = Get-Content (Join-Path $data 'windows.json') -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+$task = if ($env:STILLFAIL_TASK) { $env:STILLFAIL_TASK } elseif ($apart.task) { $apart.task } else { DefaultTask }
 $binApart = if ($env:STILLFAIL_BIN) { $env:STILLFAIL_BIN } elseif ($apart.bin) { $apart.bin } else { '' }
 $adminRun = $Admin -or ($apart.admin -eq $true) -or ($env:STILLFAIL_ADMIN -eq '1')
 $runLevel = if ($adminRun) { 'Highest' } else { 'Limited' }
@@ -934,6 +965,75 @@ function EnsureRescue {
   }
 }
 
+# windows.json: what this station has of its own, for its updates and whoever stops or starts it. Its whole or none.
+function KeepApart([string]$named) {
+  $file = Join-Path $data 'windows.json'
+  $kept = @{}
+  if ($named -ne "$productName station") { $kept.task = $named }
+  if ($binApart) { $kept.bin = $binApart }
+  if ($adminRun) { $kept.admin = $true }
+  if ($kept.Count -gt 0) {
+    # (no byte order mark, which Windows PowerShell's cmdlets write: stations from before read nothing past one; and only
+    # ASCII, as those cmdlets read a file with no mark in the machine's code page)
+    $json = [regex]::Replace(($kept | ConvertTo-Json), '[^\\x00-\\x7f]', { param($c) '\\u{0:x4}' -f [int][char]$c.Value })
+    [IO.File]::WriteAllText("$file.new", $json + "\`n", (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath "$file.new" -Destination $file -Force -ErrorAction Stop
+  } else { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+}
+# Whether the task $name is there and runs that very program so, however its directories are written (C:/d, C:\\d\\).
+function TaskRuns([string]$name, [string]$execute, [string]$arguments) {
+  $its = $null
+  try { $its = @((Get-ScheduledTask -TaskName $name -ErrorAction Stop).Actions)[0] } catch {}
+  $plain = { param($said) ([string]$said).Replace('/', '\\') -replace '\\\\+(?=\\\\|"|$)', '' }
+  return [bool]($its -and (& $plain $its.Execute) -eq (& $plain $execute) -and (& $plain $its.Arguments) -eq (& $plain $arguments))
+}
+# A station of ~\\.stillfail on another product's cloud has its tasks (its own and rescue's) by that product's name, as
+# its owner reads them in Task Scheduler. Nothing is stopped for it: a task let go of leaves what it started running,
+# and the one by the new name starts it from the next sign-in on. Each is registered as it was (whose it is, its level,
+# its triggers, turned off or not) but for its name, then windows.json says the name, then the old ones go: cut off
+# between, both are there, one finds the station's lock held, and the next update goes on from there. Not where a
+# person named the task, nor where the name is another station's. Returns the task's name; $rename.left: some of it is
+# still to do, so the next update runs this script again (WriteServiceTemplateRev). Where Windows refuses it nothing is
+# left to do: a name is not worth every update after going by this script, which tries again whenever it runs.
+$rename = @{ left = $false }
+function RenameTasks {
+  $before = "$productName station"
+  $wanted = "$cloudName station"
+  if ($product -ne 'stillfail' -or $wanted -eq $before -or $env:STILLFAIL_TASK -or $task -notin $before, $wanted) { return $task }
+  $all = @(@{ suffix = ''; runs = $launch; with = $arguments }, @{ suffix = ' rescue'; runs = $rescueBin; with = 'run --data "' + $data + '"' })
+  $olds = @($all | Where-Object { TaskRuns ($before + $_.suffix) $_.runs $_.with })
+  if ($olds.Count -eq 0 -or ($task -eq $before -and $olds[0].suffix)) { return $task }
+  foreach ($one in $olds) {
+    $to = $wanted + $one.suffix
+    if ((Get-ScheduledTask -TaskName $to -ErrorAction SilentlyContinue) -and -not (TaskRuns $to $one.runs $one.with)) { return $task }
+  }
+  $rename.left = $true
+  # (administrator rights being turned on or off: that goes by the old name until it is done, station-host's elevation.pion)
+  $step = ''
+  try { $step = [string](Get-Content -Raw -LiteralPath (Join-Path $run 'elevation.json') -ErrorAction Stop | ConvertFrom-Json).step } catch {}
+  if ($step -or (Get-ScheduledTask -TaskName "$before elevation" -ErrorAction SilentlyContinue)) { return $task }
+  $made = @()
+  try {
+    foreach ($one in $olds) {
+      $to = $wanted + $one.suffix
+      $xml = Export-ScheduledTask -TaskName ($before + $one.suffix) -ErrorAction Stop
+      # (one made as administrator is not this script's to let go of without those rights: refused here, before there are two)
+      Register-ScheduledTask -TaskName ($before + $one.suffix) -Xml $xml -Force -ErrorAction Stop | Out-Null
+      if (Get-ScheduledTask -TaskName $to -ErrorAction SilentlyContinue) { continue }
+      Register-ScheduledTask -TaskName $to -Xml ([regex]::Replace($xml, '<URI>[^<]*</URI>', '<URI>\\' + $to + '</URI>')) -ErrorAction Stop | Out-Null
+      $made += $to
+    }
+    if ($task -ne $wanted) { KeepApart $wanted }
+  } catch {
+    foreach ($to in $made) { Unregister-ScheduledTask -TaskName $to -Confirm:$false -ErrorAction SilentlyContinue }
+    $rename.left = $false
+    return $task
+  }
+  foreach ($one in $olds) { Unregister-ScheduledTask -TaskName ($before + $one.suffix) -Confirm:$false -ErrorAction SilentlyContinue }
+  $rename.left = @($olds | Where-Object { Get-ScheduledTask -TaskName ($before + $_.suffix) -ErrorAction SilentlyContinue }).Count -gt 0
+  return $wanted
+}
+
 # Joins the workspace the token or the code is for, by the station's own command in the release at $release; its exit code.
 function JoinStation([string]$release) {
   Say (__SAY(cloud.install.join))
@@ -974,20 +1074,27 @@ if ($joining -and $station) {
 }
 
 function WriteServiceTemplateRev {
+  if ($rename.left) { return }
   try {
     if (-not (Test-Path -LiteralPath $run)) { New-Item -ItemType Directory -Force $run | Out-Null }
     $revTmp = Join-Path $run 'service-template-rev.tmp'
     $revDst = Join-Path $run 'service-template-rev'
-    [IO.File]::WriteAllText($revTmp, "${SERVICE_TEMPLATE_REV}\`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($revTmp, "${WINDOWS_SERVICE_TEMPLATE_REV}\`n", (New-Object Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $revTmp -Destination $revDst -Force
   } catch {}
 }
 
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
+# What the scheduled task runs (registered below): a task running it already is handed over to, not registered anew.
+$launch = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'
+$arguments = 'run --app "' + $app + '" --data "' + $data + '"'
+$sameTask = TaskRuns $task $launch $arguments
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 # (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
 if (-not $joining -and -not $forceRestart -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
+  $task = RenameTasks
+  $rescueTask = "$task rescue"
   EnsureRescue
   WriteServiceTemplateRev
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
@@ -996,14 +1103,6 @@ if (-not $joining -and -not $forceRestart -and $station -and (StartedReady $said
   exit 0
 }
 
-# What the scheduled task runs (registered below): a task running it already is handed over to, not registered anew.
-$launch = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'
-$arguments = 'run --app "' + $app + '" --data "' + $data + '"'
-$sameTask = $false
-if ($haveTask) {
-  $runs = @((Get-ScheduledTask -TaskName $task).Actions)[0]
-  $sameTask = [bool]($runs -and $runs.Execute -eq $launch -and $runs.Arguments -eq $arguments)
-}
 # The release before goes aside: its runners (agents', jobs') and the launcher go on running from there, which Windows
 # lets a directory be moved but not removed for; what nothing holds any more is removed, now or at a next update.
 $old = { Get-ChildItem $data -Directory -Filter 'app.old*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1013,7 +1112,7 @@ function Swap {
   & $old
   if (Test-Path $app) { $swap.aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss'); Move-Item $app $swap.aside }
   try {
-    Move-Item $new $app
+    MoveNew $new $app
   } catch {
     if ($swap.aside -and -not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $swap.aside)) {
       Move-Item $swap.aside $app
@@ -1058,6 +1157,58 @@ if ($haveTask) {
   }
 }
 
+# The runners of this station's agents: each one's process, what it runs, and whether it is held by the station that
+# started it. A release from before kept its runners as its own children, so they ended with it, however it was updated,
+# and the turns on them were cut off; since then each leaves the process that started it, which ends at once, and goes on
+# (where Windows lets it: elsewhere that process stays, and it is held as before).
+function OneWay([string]$path) { try { return [IO.Path]::GetFullPath($path.Replace('\\', '/')).TrimEnd('\\', '/') } catch { return '' } }
+function AgentRunners {
+  $dirs = @('runners', 'model-runners' | ForEach-Object { OneWay (Join-Path $run $_) })
+  $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+  $by = @{}
+  foreach ($p in $all) { $by[[string]$p.ProcessId] = $p }
+  foreach ($p in $all) {
+    if ($p.Name -notlike 'stillfail-runner*.exe') { continue }
+    # (its own --dir is the first: what it runs comes after)
+    $m = [regex]::Match([string]$p.CommandLine, '\\s--dir(?:\\s+|=)(?:"([^"]+)"|(\\S+))')
+    if (-not $m.Success -or $dirs -notcontains (OneWay ($m.Groups[1].Value + $m.Groups[2].Value))) { continue }
+    $parent = $by[[string]$p.ParentProcessId]
+    $agent = @($all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.CreationDate -ge $p.CreationDate -and $_.Name -ne 'conhost.exe' })
+    [pscustomobject]@{
+      held = [bool]($parent -and $parent.CreationDate -le $p.CreationDate)
+      runs = if ($agent.Count) { (@($p) + $agent | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.Ticks)" }) -join ' ' } else { '' }
+    }
+  }
+}
+# How many turns run on the station now, its store read by the release's own Node. -1: that cannot be told.
+function TurnsRun {
+  $ErrorActionPreference = 'Continue'
+  $db = Join-Path $data 'stillfail.db'
+  if (-not (Test-Path -LiteralPath $db)) { return 0 }
+  $count = "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 }).prepare('SELECT COUNT(*) AS n FROM sessions WHERE running = 1 AND archived_at IS NULL').get().n)"
+  foreach ($dir in $new, $app) {
+    $node = Join-Path (Join-Path $dir 'node') 'node.exe'
+    if (-not (Test-Path -LiteralPath $node)) { continue }
+    try { $n = (@(& $node --no-warnings -e $count $db 2>$null) -join '').Trim() } catch { $n = '' }
+    if ($LASTEXITCODE -eq 0 -and $n -match '^\\d+$') { return [int]$n }
+  }
+  return -1
+}
+# Whether a turn would be cut off by the station's end (one that cannot be told may be).
+function TurnsHeld { return (@(AgentRunners | Where-Object { $_.held }).Count -gt 0 -and (TurnsRun) -ne 0) }
+# Where turns run on runners that end with their station, the update waits for them, ten minutes at most: a station that
+# always works is updated too, its turns cut off this one time and gone on with by the new release, which first ends the
+# agents they were on. A newer update that comes meanwhile takes this one's place at once.
+if ($station -and -not $joining -and -not $env:STILLFAIL_NO_DRAIN -and (TurnsHeld)) {
+  Say (__SAY(cloud.install.win.busy))
+  $idleWaitSec = if ($env:STILLFAIL_IDLE_WAIT_SEC) { [int]$env:STILLFAIL_IDLE_WAIT_SEC } else { 600 }
+  $deadline = (Get-Date).AddSeconds($idleWaitSec)
+  do { Step 'drain'; Start-Sleep 3; StandDown } while ((Get-Date) -lt $deadline -and (Get-Process -Id $station.ProcessId -ErrorAction SilentlyContinue) -and (TurnsHeld))
+}
+# (the runners with an agent each, where a turn is known to run on one of them)
+$runnersBefore = @(AgentRunners | Where-Object { $_.runs } | ForEach-Object { $_.runs })
+if ($runnersBefore.Count -gt 0 -and (TurnsRun) -le 0) { $runnersBefore = @() }
+
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
 # station's ports stay the launcher's throughout. Said done when station.json says a new start of the same launcher.
@@ -1070,7 +1221,7 @@ if (-not $joining -and -not $forceRestart -and $station -and $sameTask -and $sai
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
   Step 'handoff'
-  Say (__SAY(cloud.install.handoff.start))
+  Say (__SAY(cloud.install.win.handoff))
   Swap
   if (Ask 'handover') {
     # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
@@ -1320,12 +1471,7 @@ try {
   } else {
     WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
   }
-  $kept = @{}
-  if ($task -ne "$productName station") { $kept.task = $task }
-  if ($binApart) { $kept.bin = $binApart }
-  if ($adminRun) { $kept.admin = $true }
-  if ($kept.Count -gt 0) { $kept | ConvertTo-Json | Set-Content -Path (Join-Path $data 'windows.json') -Encoding UTF8 }
-  else { Remove-Item (Join-Path $data 'windows.json') -ErrorAction SilentlyContinue }
+  KeepApart $task
   # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
   Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -1351,7 +1497,7 @@ if ($joining) {
 
 # At sign-in, with no window; started again a minute after it ends (the launcher itself starts its station again). A
 # station handed over runs on as its task started it.
-$taskSaid = __SAY(cloud.install.win.task, task=$task)
+$byTask = $true
 if (-not $handed) {
   $startedProc = $null
   $usedTask = $false
@@ -1373,7 +1519,7 @@ if (-not $handed) {
     } catch {
       RollbackRestart $_.Exception.Message
     }
-    $taskSaid = $null
+    $byTask = $false
   }
   if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
     $waitSec = if ($env:STILLFAIL_START_WAIT_SEC) { [int]$env:STILLFAIL_START_WAIT_SEC } else { 150 }
@@ -1396,24 +1542,29 @@ if (-not $handed) {
   }
 }
 CleanupOld
+$task = RenameTasks
+$rescueTask = "$task rescue"
 EnsureRescue
 WriteServiceTemplateRev
 
 Say ''
-if ($handed -eq 'yes') { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.installed)) }
+# (said only where a turn ran before, and every runner and agent there was is there still)
+$runnersNow = if ($handed -eq 'yes') { @(AgentRunners | ForEach-Object { $_.runs }) } else { @() }
+$runnersKept = $runnersBefore.Count -gt 0 -and @($runnersBefore | Where-Object { $runnersNow -notcontains $_ }).Count -eq 0
+if ($handed -eq 'yes') { if ($runnersKept) { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.win.updated)) } } else { Say (__SAY(cloud.install.installed)) }
 Say ('  ' + __SAY(cloud.install.win.where.app, app=$app))
 Say ('  ' + __SAY(cloud.install.where.data, data=$data))
 Say ('  ' + __SAY(cloud.install.where.status))
-if ($taskSaid) { Say ('  ' + $taskSaid) }
+if ($byTask) { Say ('  ' + (__SAY(cloud.install.win.task, task=$task))) }
 if (-not (Test-GitBash)) {
   Say ''
   Say (__SAY(cloud.install.win.noGit))
   # (winget there: the one line that installs it, said, never run unasked)
-  if (Get-Command winget -ErrorAction SilentlyContinue) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
+  if (FindProgram winget) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
 }
 $missing = @()
-if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $missing += 'Claude Code' }
-if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { $missing += 'Codex' }
+if (-not (FindProgram claude)) { $missing += 'Claude Code' }
+if (-not (FindProgram codex)) { $missing += 'Codex' }
 if ($missing.Count -gt 0) {
   $list = ' ' + ($missing -join ', ')
   Say ''

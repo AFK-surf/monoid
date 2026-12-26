@@ -11,57 +11,21 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
-import {
-  SCHEMA,
-  SCHEMA_VERSION,
-  addArchiveColumns,
-  addAutoTitleColumns,
-  addCardOutcomes,
-  addClientColumn,
-  addConvColumn,
-  addDefaultHidden,
-  addDeferredFileColumns,
-  addEditIndex,
-  addJobRanAtColumn,
-  addLedColumn,
-  addLeftColumn,
-  addLetterColumn,
-  addLetters,
-  addListState,
-  addOpenerTitle,
-  addPendingCards,
-  addPendingSystemCards,
-  addProjectColumns,
-  addQueueColumns,
-  addRuntimeSessionRuntime,
-  addSessionTurns,
-  addSessionWork,
-  addShareThreadColumn,
-  addSizeColumn,
-  addSmallJobColumn,
-  addTellIndexes,
-  addThreadIndexes,
-  addThreadLinksColumn,
-  addUsageColumns,
-  addUsageCompactions,
-  addUsageTotals,
-  addWaitWatchColumn,
-  addWatchColumn,
-  addWorkspaceColumns,
-} from "../../../../station/src/store/schema.ts";
-import { installSessionListIndex } from "../../../../station/src/store/session-list-index.ts";
-import { installSessionBindingsIndex } from "../../../../station/src/store/session-bindings-index.ts";
-import { installArchiveMarkIndex } from "../../../../station/src/store/archive-mark-index.ts";
-import { installCcIndex } from "../../../../station/src/store/cc-thread-index.ts";
-import { installSessionChatIndex } from "../../../../station/src/store/session-chat-index.ts";
-import { installLatestThreadIndex } from "../../../../station/src/store/latest-thread-index.ts";
-import { installSessionCounts } from "../../../../station/src/store/session-counts.ts";
-import { installSaidState } from "../../../../station/src/store/said-state.ts";
-import { installArchiveLast } from "../../../../station/src/store/archive-last.ts";
-import { installSessionUpJobs } from "../../../../station/src/store/session-up-jobs.ts";
-import { installPostBlocks } from "../../../../station/src/store/post-blocks.ts";
-import { installCardPosts } from "../../../../station/src/store/card-post-index.ts";
-import { installClosedCardsIndex } from "../../../../station/src/store/legacy-closed-cards.ts";
+import { installSessionListIndex } from "../../../../station/test/support/store/session-list-index.ts";
+import { installSessionBindingsIndex } from "../../../../station/test/support/store/session-bindings-index.ts";
+import { installArchiveMarkIndex } from "../../../../station/test/support/store/archive-mark-index.ts";
+import { installCcIndex } from "../../../../station/test/support/store/cc-thread-index.ts";
+import { installSessionChatIndex } from "../../../../station/test/support/store/session-chat-index.ts";
+import { installLatestThreadIndex } from "../../../../station/test/support/store/latest-thread-index.ts";
+import { installSessionCounts } from "../../../../station/test/support/store/session-counts.ts";
+import { installSaidState } from "../../../../station/test/support/store/said-state.ts";
+import { installArchiveLast } from "../../../../station/test/support/store/archive-last.ts";
+import { installSessionUpJobs } from "../../../../station/test/support/store/session-up-jobs.ts";
+import { installPostBlocks } from "../../../../station/test/support/store/post-blocks.ts";
+import { installCardPosts } from "../../../../station/test/support/store/card-post-index.ts";
+import { installClosedCardsIndex } from "../../../../station/test/support/store/legacy-closed-cards.ts";
+import { addSessionWork } from "../../../../station/test/support/store/session-work.ts";
+import { makeStore } from "./store-v13.ts";
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 export const GOLDEN_PATH = join(REPO, "station/test/fixtures/reader-serve/golden.json");
@@ -375,41 +339,8 @@ export function readFramedStream(sock: Socket, initial: Buffer = Buffer.alloc(0)
 export function initFullServeDb(dbPath: string): DatabaseSync {
   const db = new DatabaseSync(dbPath, { timeout: 5000 });
   db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
-  db.exec(SCHEMA);
-  addWorkspaceColumns(db);
-  addArchiveColumns(db);
-  addAutoTitleColumns(db);
-  addClientColumn(db);
-  addConvColumn(db);
-  addDefaultHidden(db);
-  addDeferredFileColumns(db);
-  addEditIndex(db);
-  addJobRanAtColumn(db);
-  addLedColumn(db);
-  addLeftColumn(db);
-  addLetterColumn(db);
-  addLetters(db);
-  addListState(db);
-  addOpenerTitle(db);
-  addPendingCards(db);
-  addPendingSystemCards(db);
-  addProjectColumns(db);
-  addQueueColumns(db);
-  addRuntimeSessionRuntime(db);
-  addSessionTurns(db);
+  makeStore(db);
   addSessionWork(db, 1750000000000);
-  addShareThreadColumn(db);
-  addSizeColumn(db);
-  addSmallJobColumn(db);
-  addTellIndexes(db);
-  addThreadIndexes(db);
-  addThreadLinksColumn(db);
-  addUsageColumns(db);
-  addUsageCompactions(db);
-  addUsageTotals(db);
-  addWaitWatchColumn(db);
-  addWatchColumn(db);
-  addCardOutcomes(db);
   installSessionListIndex(db);
   installSessionBindingsIndex(db);
   installArchiveMarkIndex(db);
@@ -423,6 +354,5 @@ export function initFullServeDb(dbPath: string): DatabaseSync {
   installPostBlocks(db);
   installCardPosts(db);
   installClosedCardsIndex(db);
-  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   return db;
 }

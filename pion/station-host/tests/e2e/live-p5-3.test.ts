@@ -11,6 +11,7 @@ import { createServer as createHttpServer, request } from "node:http";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { after, describe, test } from "node:test";
@@ -19,7 +20,7 @@ import { childProcesses } from "../../../../station/test/child-processes.ts";
 import { freePort } from "../../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 const mbHarnessBinary = (): string | null => null;
-import { Store, newMessage } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 
 const binary = mbStationBinary();
 const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
@@ -213,10 +214,10 @@ async function jobs() {
   const a = await launch(data, app);
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
-    store.insertSession({ key: "s2", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t2", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
+    store.insertSession({ key: "s2", workspace: work, token: "t2" });
 
     const names = (await mcp(door, "t1", "tools/list")).result.tools.map((t: any) => t.name);
     for (const n of ["job_start", "job_list", "job_log", "job_stop"]) assert.ok(names.includes(n), `${n} in ${names}`);
@@ -307,11 +308,11 @@ async function restart() {
   const a = await launch(data, app);
   await a.next("ready", (m) => m.ready === true);
   const doorA = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   let pgid = 0;
   let jobId = "";
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
     const job = JSON.parse((await tool(doorA, "t1", "job_start", { name: "keeper", command: "sleep 600" })).text);
     jobId = job.id;
     pgid = await within("its group recorded", 5_000, () => store.getJob(job.id)?.pgid ?? null);
@@ -403,9 +404,9 @@ async function resources() {
   const a = await launch(data, app, { STILLFAIL_PARTS_DOOR: "1", STILLFAIL_SEARCH_WALK: "1", HOME: home, STILLFAIL_ANTHROPIC_API: "http://127.0.0.1:9" });
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "sub", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", profile: "sub", workspace: work, token: "t1" });
 
     // ── Accounts: config.json's profiles read, the view of them, its every change checked ──
     const viewed = await within("the accounts made", 15_000, async () => {
@@ -706,9 +707,9 @@ async function refusedTask() {
   const a = await launch(dataA, app, meshEnv);
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(dataA, "stillfail.db"), join(dataA, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(dataA);
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
     const task = { station: idB, key: "k1", action: "prepare", name: "rt" };
     await within("beta prepared the task", 30_000, async () => {
       const r = await tool(door, "t1", "station_task", { ...task, command: "echo one" });
@@ -746,9 +747,9 @@ async function remoteTasks() {
   const a = await launch(dataA, app, meshEnv);
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(dataA, "stillfail.db"), join(dataA, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(dataA);
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
 
     // 1. station_list sees both alpha (here) and beta over live QUIC mesh; single-station describe reports tasks & chunk size.
     const listed = await within("station_list reaches beta", 30_000, async () => {
@@ -903,9 +904,9 @@ async function sandboxTask() {
   const a = await launch(data, app, { STILLFAIL_PARTS_DOOR: "1", STILLFAIL_TEST_LOAD_SAMPLE_MS: "200", PATH: `${fake}:${noNode().PATH}` });
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
     const names = (await mcp(door, "t1", "tools/list")).result.tools.map((t: any) => t.name);
     for (const n of ["skill_read", "workspace_limit"]) assert.ok(names.includes(n), `${n} in ${names}`);
 
@@ -1087,7 +1088,7 @@ async function search() {
   });
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   try {
     const now = Date.now();
     const hasSearchBuilder = () => {
@@ -1128,18 +1129,17 @@ async function search() {
 
     // 4. Insert active & archived chats (sessions + threads) in home workspace w1 and another workspace w2.
     const addChat = (key: string, title: string, ws: string | null, at: number, archived = false) => {
-      store.insertSession({ key, connect: "ember", runtime: "claude", profile: "sub", workspace: work, ws, token: `t-${key}`, title, createdAt: at, lastActiveAt: at });
-      const t = store.openThreadOf("ember", "ember", key, title, "a@x", key);
-      store.joinThread(t.id, key, "ember");
-      if (archived) store.setArchived(key, true, "a@x");
-      return t.id;
+      store.insertSession({ key, profile: "sub", workspace: work, ws, token: `t-${key}`, title, at });
+      const t = store.openThread("ember", key, { title, createdBy: "a@x", home: key });
+      store.joinThread(t, key);
+      if (archived) store.archiveSession(key, "a@x");
+      return t;
     };
     const actThread = addChat("s-act", "mbsearchreg active one", null, now - 4000, false);
     addChat("s-arch1", "mbsearchreg archived one", null, now - 3000, true);
     addChat("s-arch2", "mbsearchreg archived two", null, now - 2000, true);
     addChat("s-w2", "mbsearchreg other ws", "w2", now - 1000, false);
-    const db = (store as any).db;
-    store.insertMessage(newMessage(actThread, "1", "person", "a@x", "mbsearchreg msg body"));
+    store.insertMessage({ thread: actThread, ts: "1", authorKind: "person", author: "a@x", text: "mbsearchreg msg body" });
 
     // 5. GET /admin-api/search passes kinds, limit, offset, archived=1 through api_routes -> search.query without dropping options.
     const adminRes = await http(door, "/admin-api/search?q=mbsearchreg&kinds=chat&archived=1&limit=1&offset=1");
@@ -1173,11 +1173,14 @@ async function search() {
     const msgRes = await http(door, "/admin-api/search?q=mbsearchreg&kinds=message&limit=5");
     assert.equal(msgRes.status, 200, msgRes.body);
     await within("search_scope_meta prepared by --builder search-scope", 15_000, () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const row = db.prepare("SELECT threads_done, members_done FROM search_scope_meta WHERE id = 1").get() as { threads_done: number; members_done: number } | undefined;
         return row && row.threads_done === 1 && row.members_done === 1 ? row : null;
       } catch {
         return null;
+      } finally {
+        db.close();
       }
     });
   } finally {
@@ -1234,6 +1237,11 @@ async function profileModels() {
   const data = fresh("p53-found-models");
   const app = fresh("app");
   writeFileSync(join(app, "BUILD"), "9501\n");
+  // Its database, made by a run of it with no accounts (nothing to check).
+  const made = await launch(data, app);
+  await made.next("ready", (m) => m.ready === true);
+  made.tell({ op: "stop" });
+  assert.equal(await stopped(made, "the station making the database"), 0);
   mkdirSync(join(data, "mesh"), { recursive: true });
   writeFileSync(
     join(data, "mesh", "cloud.json"),
@@ -1273,7 +1281,7 @@ async function profileModels() {
     }),
   );
   // Seed kept check for `vertex` before the station starts; `late` starts with no check at all.
-  const seed = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const seed = new TestStore(data);
   seed.setProfileCheck("vertex", { state: "ok", models: ["gemini-4-neon"], checkedAt: Date.now() });
   seed.close();
 

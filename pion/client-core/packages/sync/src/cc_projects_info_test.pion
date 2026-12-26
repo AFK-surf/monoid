@@ -453,6 +453,83 @@ test "preset project preferences validate inputs and merge equal-version entries
   ch_must(merged.length() == PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST && pp_find(merged, "g-new").is_some() && pp_find(merged, "g-0").is_none() && pp_find(merged, "p-0").is_some(), "evict oldest null tombstone only")
 }
 
+test "preset project preferences count folder-only entries as active and preserve held records across 500 tombstones" {
+  // (a) 500 tombstones + 1 active project + 1 folder-only survives merge, parse, and ClientCore pp_held/pp_keep without wiping.
+  let seed : Array[(String, base_codec::Json)] = [
+    ("p-active", base_codec::json_obj([("project", base_codec::json_str("Alpha")), ("rev", base_codec::json_int(1)), ("at", base_codec::json_int(50))])),
+  ]
+  for i in 0..<GONE_PRESET_PROJECTS_MOST {
+    seed.push(("g-" + i.to_string(), base_codec::json_obj([("project", base_codec::Json::Null), ("rev", base_codec::json_int(1)), ("at", base_codec::json_int(100 + i))])))
+  }
+  let parsed_seed = match presets_projects_of(base_codec::json_obj(seed)) {
+    Ok(m) => m
+    Err(e) => panic("seed rejected: " + e)
+  }
+  let folder_entry = base_codec::json_obj([
+    ("project", base_codec::Json::Null),
+    ("rev", base_codec::json_int(1)),
+    ("at", base_codec::json_int(900)),
+    ("folder", base_codec::json_str("f_one")),
+  ])
+  let merged = match pp_merge(parsed_seed, [("p-folder", folder_entry)]) {
+    Ok(m) => m
+    Err(e) => panic("pp_merge failed: " + e)
+  }
+  ch_must(merged.length() == GONE_PRESET_PROJECTS_MOST + 2, "merged keeps all 502 entries")
+  let reparsed = match presets_projects_of(base_codec::json_obj(merged)) {
+    Ok(m) => m
+    Err(e) => panic("round-trip presets_projects_of failed: " + e)
+  }
+  ch_must(reparsed.length() == GONE_PRESET_PROJECTS_MOST + 2 && pp_find(reparsed, "p-active").is_some() && pp_find(reparsed, "p-folder").is_some(), "round-trip keeps active and folder-only")
+
+  // ClientCore pp_keep / pp_held round-trip: persisting folder-only beside 500 tombstones must not make pp_held return None and wipe active prefs on next write.
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  ch_must(core.pp_keep(CH_WS, parsed_seed), "keep seed")
+  ch_must(core.pp_keep(CH_WS, [("p-folder", folder_entry)]), "keep folder-only")
+  let held = match core.pp_held(CH_WS) {
+    Some(h) => h
+    None => panic("pp_held returned None after saving folder-only beside 500 tombstones")
+  }
+  ch_must(held.length() == GONE_PRESET_PROJECTS_MOST + 2 && pp_find(held, "p-active").is_some() && pp_find(held, "p-folder").is_some(), "pp_held preserves all entries")
+  let other = base_codec::json_obj([("project", base_codec::json_str("Beta")), ("rev", base_codec::json_int(1)), ("at", base_codec::json_int(950))])
+  ch_must(core.pp_keep(CH_WS, [("p-other", other)]), "keep next active")
+  let held2 = match core.pp_held(CH_WS) {
+    Some(h) => h
+    None => panic("pp_held returned None after second write")
+  }
+  ch_must(held2.length() == GONE_PRESET_PROJECTS_MOST + 3 && pp_find(held2, "p-active").is_some() && pp_find(held2, "p-folder").is_some() && pp_find(held2, "p-other").is_some(), "second pp_keep does not wipe existing entries")
+
+  // (b) 501 folder-only presets pass.
+  let many_folders : Array[(String, base_codec::Json)] = []
+  for i in 0..<(GONE_PRESET_PROJECTS_MOST + 1) {
+    many_folders.push((
+      "f-" + i.to_string(),
+      base_codec::json_obj([("project", base_codec::Json::Null), ("rev", base_codec::json_int(1)), ("at", base_codec::json_int(i)), ("folder", base_codec::json_str("f_1"))]),
+    ))
+  }
+  match presets_projects_of(base_codec::json_obj(many_folders)) {
+    Ok(m) => ch_must(m.length() == GONE_PRESET_PROJECTS_MOST + 1, "501 folder-only accepted")
+    Err(e) => panic("501 folder-only refused: " + e)
+  }
+
+  // (c) 2000 project + 1 folder-only is rejected as live > 2000.
+  let over_active : Array[(String, base_codec::Json)] = []
+  let alpha = base_codec::json_obj([("project", base_codec::json_str("Alpha")), ("rev", base_codec::json_int(1)), ("at", base_codec::json_int(1))])
+  for i in 0..<PRESET_PROJECTS_MOST {
+    over_active.push(("p-" + i.to_string(), alpha))
+  }
+  over_active.push((
+    "p-folder-over",
+    base_codec::json_obj([("project", base_codec::Json::Null), ("rev", base_codec::json_int(1)), ("at", base_codec::json_int(9999)), ("folder", base_codec::json_str("f_over"))]),
+  ))
+  match presets_projects_of(base_codec::json_obj(over_active)) {
+    Err(e) => ch_must(e == "presetProjects: " + PRESET_PROJECTS_MOST.to_string() + " presets at most", "unexpected refusal: " + e)
+    Ok(_) => panic("2000 project + 1 folder-only must be rejected")
+  }
+}
+
 test "two classification writes show independently and a refusal rolls back only its own row" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()

@@ -28,8 +28,8 @@ test "pass status: each write of an account's check in a pass is read by the nex
   station_sys::set_world(w)
   let (db, file) = pspc_store("pass-status", 20)
   let other = pspc_attach(file)
-  let pass = PassStatus::{ on: false, kept: None }
-  sched_must(!pst_same(pass.load(db), pass.load(db)) && pass.kept is None, "outside a pass nothing is kept")
+  let pass = PassStatus::new()
+  sched_must(!pst_same(pass.load(db), pass.load(db)) && pass.kept.kept is None, "outside a pass nothing is kept")
   let ok = pst_json("{\"state\":\"ok\",\"models\":[]}")
   let login = pst_json("{\"state\":\"login\",\"models\":[]}")
   let full = pst_json("{\"state\":\"blocked\",\"windows\":[]}")
@@ -70,7 +70,7 @@ test "pass status: each write of an account's check in a pass is read by the nex
     sched_must(pst_same(last, pass.load(db)), "and after it")
     Err("said")
   })
-  sched_must(done == Err("said") && !pass.on && pass.kept is None, "nothing is kept past the pass, one that failed too")
+  sched_must(done == Err("said") && !pass.on && pass.kept.kept is None, "nothing is kept past the pass, one that failed too")
   other.close()
   db.close()
 }
@@ -84,7 +84,7 @@ test "pass status: a failed read is not kept, and a Codex login changed in a pas
   let dir = scratch("pass-codex-login-home")
   let _ = keep_profile_check_at(db, "cx", pst_json("{\"state\":\"ok\",\"models\":[]}"), 1L)
   let prof = match parse_profile_config(cfg, dir, "cx", "codex") { Ok(p) => p; Err(e) => panic(e) }
-  let pass = PassStatus::{ on: false, kept: None }
+  let pass = PassStatus::new()
   let done = pass.within(fn() -> Result[Unit, String] {
     summary_codex_login(dir, "cx", "acct-codex-1")
     let first = pass.load(db)
@@ -94,7 +94,7 @@ test "pass status: a failed read is not kept, and a Codex login changed in a pas
     sched_must(next.resolve_account_key(prof) == "[\"acct-codex-2\",\"user-1\"]", "signed in to another: " + next.resolve_account_key(prof))
     sched_must(pst_same(first, next), "the checks are parsed once all the same")
     jno_must_run(db, "ALTER TABLE profile_status RENAME TO profile_status_away", [])
-    sched_must(pst_said(pass.load(db), "cx") == "-|-" && pass.kept is None, "the empty table of a failed read is not kept")
+    sched_must(pst_said(pass.load(db), "cx") == "-|-" && pass.kept.kept is None, "the empty table of a failed read is not kept")
     jno_must_run(db, "ALTER TABLE profile_status_away RENAME TO profile_status", [])
     sched_must(pst_said(pass.load(db), "cx").starts_with("ok|"), "read again once it can be")
     Ok(())

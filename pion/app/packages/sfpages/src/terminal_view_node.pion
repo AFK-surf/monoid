@@ -1250,6 +1250,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           |> ignore
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
+        // (its end on its way, or failed: before its keys, in room the folder's chip gives, so no key moves)
+        doing_mark_node(bar, ending, fn() { sfbase::core_failed(src, ["terminal.end"], [("station", at.station), ("terminal", cur_terminal_id())]) }, tips?=tips)
         bar.show(fn() { types() && !ended() }, fn(ks) {
           ks.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(if sf::comma_look_now() { sf::keys_apart() } else { 2.0 }), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::icon_button_node(ks, "keyboard", fn() { sf::t("web-pages.screen.keysPanel") }, fn() {
@@ -1274,7 +1276,6 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }
-        doing_mark_node(bar, ending, fn() { sfbase::core_failed(src, ["terminal.end"], [("station", at.station), ("terminal", cur_terminal_id())]) }, tips?=tips)
         let more_btn = signals::ref_new(bar)
         let mb = sf::icon_button_node(bar, "more", fn() { sf::t("web-pages.screen.panel") }, fn() { open_center_panel(.Node(more_btn.v)) }, tips?=tips, size=sf::bar_key_side(), linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
         more_btn.v = mb
