@@ -230,19 +230,38 @@ def keys(locks=LOCKS):
         print(f"{name}={digest}")
 
 
+def created(handle: int) -> int:
+    """When the process of `handle` was made, in Windows' own count."""
+    import ctypes
+    from ctypes import wintypes
+
+    get = ctypes.WinDLL("kernel32", use_last_error=True).GetProcessTimes
+    get.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not get(handle, *times):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+
+
+def note_pid(temp: Path, stem: str, proc: subprocess.Popen) -> None:
+    (temp / f"{stem}.pid").write_text(f"{proc.pid} {created(int(proc._handle))}", encoding="ascii")
+
+
 def wait_pid(temp: Path, stem: str, label: str) -> None:
     import _winapi
 
     started = time.monotonic()
-    pid = int((temp / f"{stem}.pid").read_text(encoding="ascii"))
+    pid, made = map(int, (temp / f"{stem}.pid").read_text(encoding="ascii").split())
     try:
-        handle = _winapi.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        handle = _winapi.OpenProcess(0x00101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
     except OSError as exc:
-        if exc.winerror != 87:  # Process already exited.
+        if exc.winerror not in (5, 87):  # Process already exited (5: its ID is a process of another user now).
             raise
     else:
         try:
-            _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
+            # Windows gives the ID of a process that exited to a new one: a wait for that one may never end.
+            if created(handle) == made:
+                _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
         finally:
             _winapi.CloseHandle(handle)
     print((temp / f"{stem}.log").read_text(encoding="utf-8", errors="replace"))
@@ -272,7 +291,7 @@ def start(temp, bash):
             touch "$RUNNER_TEMP/invar.ok"
             ''', "invar", INVAR, *LOCKS,
         ], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-    (temp / "invar.pid").write_text(str(proc.pid), encoding="ascii")
+    note_pid(temp, "invar", proc)
 
 
 def join(temp):
@@ -291,7 +310,7 @@ def unpack_start(temp: Path, name: str) -> None:
             stdout=log,
             stderr=subprocess.STDOUT,
         )
-    (temp / f"{stem}.pid").write_text(str(proc.pid), encoding="ascii")
+    note_pid(temp, stem, proc)
 
 
 def unpack_join(temp: Path, name: str) -> None:
