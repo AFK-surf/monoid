@@ -1,0 +1,25 @@
+import "base_codec"
+import "host_upkeep"
+
+// Codex's background compaction (`features.async_compaction`). Without it a turn stands still while Codex compacts its
+// conversation, at 90% of the model's window: a minute and more in which no message people send is read. With it the
+// summary is made beside the turn from 65% on and taken up between two steps, what came since kept word for word; one
+// that fails is made at 90% as before. Codex has it off by default, so each thread is opened asking for it.
+
+// The first version with all of its fixes: an older one could crash the thread after one that failed, and kept the
+// reasoning made for the conversation before.
+let CODEX_BACKGROUND_COMPACTION : String = "0.179.0"
+
+// Asks for it in `params` (of `thread/start` or `thread/resume`), given the app-server's version ("": not said).
+// Always the plain `true` any feature takes: a Codex without this one passes over it, but a table (a threshold of our
+// own) it cannot read fails every opening, and a thread that cannot be resumed goes on in a new conversation.
+fn codex_compact_in_background(params : Array[(String, base_codec::Json)], version : String) -> Unit {
+  if version == "" || host_upkeep::compare_versions(version, CODEX_BACKGROUND_COMPACTION) < 0 { return }
+  let config : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(base_codec::json_obj(params), "config") {
+    Some(Obj(fields)) => { for kv in fields { config.push(kv) } }
+    _ => ()
+  }
+  base_codec::json_obj_set(config, "features.async_compaction", base_codec::json_bool(true))
+  base_codec::json_obj_set(params, "config", base_codec::json_obj(config))
+}
