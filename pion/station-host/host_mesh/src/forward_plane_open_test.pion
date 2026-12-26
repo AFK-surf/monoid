@@ -261,13 +261,14 @@ test "peer-forward parity: endpoint rebind, detach, and timeout while probe wait
   }
   debug_assert(p2.forwards.pending.length() == 0 && p2.forwards.opening_by_key.length() == 0 && p2.forwards.pending_device.length() == 0, "device pending state cleaned on detach")
 
-  // 3. forwards_tick expires a probe stalled in WaitTunnel past PROBE_MS so pending/opening_by_key never leak.
+  // 3. forwards_tick + peer_relays_tick (as Plane::mesh_tick runs them) expire a probe stalled in WaitTunnel past PROBE_MS so pending/opening_by_key never leak.
   let (p3, _front3) = pr_make_plane()
   p3.client.store.reached = true
   let rq3 = ReplyQueue::new(16)
   p3.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8096}", Reply::{ queue: rq3, token: 221L, wake: 0L }, 4000L, WR_SECS)
   debug_assert(p3.ways_sync.peer_relays.waiters.contains("st-b") && p3.forwards.opening_by_key.length() == 1, "probe waiting in WaitTunnel")
   p3.forwards_tick(4000L + PROBE_MS)
+  p3.peer_relays_tick(4000L + PROBE_MS, secs=WR_SECS)
   let r221 = pdf_recv_reply(rq3)
   match r221.result {
     Err(e) => debug_assert(r221.token == 221L && e.contains("did not answer within"), "WaitTunnel probe timed out: " + e)
@@ -294,8 +295,9 @@ test "peer-forward parity: unanswered disabledRelays recovers without rebind, ig
   debug_assert(front.held.length() == 1 && front.held[0].contains("\"op\":\"disabledRelays\""), "single shared disabledRelays issued")
   debug_assert(p.forwards.calls.length() == 0, "no dial before policy answers")
 
-  // Never answer s1 and never rebind the endpoint: tick past PEER_RELAYS_MS.
+  // Never answer s1 and never rebind the endpoint: tick past PEER_RELAYS_MS (as Plane::mesh_tick does).
   p.forwards_tick(4000L + PEER_RELAYS_MS)
+  p.peer_relays_tick(4000L + PEER_RELAYS_MS, secs=WR_SECS)
   let r301 = pdf_recv_reply(rq)
   let r302 = pdf_recv_reply(rq)
   let r303 = pdf_recv_reply(rq)
@@ -308,6 +310,7 @@ test "peer-forward parity: unanswered disabledRelays recovers without rebind, ig
     _ => panic("unanswered disabledRelays must fail all queued port and RPC callers")
   }
   debug_assert(p.ways_sync.peer_relays.inflight.length() == 0 && p.ways_sync.peer_relays.by_serial.length() == 0 && p.ways_sync.peer_relays.waiters.length() == 0, "timed-out policy cleared inflight/by_serial/waiters")
+  debug_assert(p.ways_sync.peer_relays.unknown.contains("st-b") && front.asks.length() == 0, "timed-out policy marked unknown and dropped front ask")
   debug_assert(p.forwards.pending.length() == 0 && p.forwards.opening_by_key.length() == 0 && p.forwards.pending_waiters.length() == 0, "timed-out policy cleared pending forward state")
 
   // Retry WITHOUT endpoint rebind: must issue a fresh disabledRelays with a new serial s2.
@@ -388,4 +391,69 @@ test "peer-forward parity: archiving session cancels coalesced normal port probe
   debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s1, error: "", json: "{}", bytes: None }, WR_SECS, now=6100L), "delayed policy reply completed")
   debug_assert(front.held.length() == writes_before_archive, "no late iroh.connect emitted after archive")
   debug_assert(p.forwards.calls.length() == 0 && p.forwards.by_local.length() == 0, "no late probe or listener created after archive")
+}
+
+test "peer-forward parity: timed-out disable marks peer unknown so restoring allow resends disabledRelays before forward dial" {
+  // allow R1 -> disable R1 (applied on front, reply lost, timeout) -> allow R1 -> forward must resend disabledRelays=[] and wait for confirmation.
+  let (p, front) = pr_make_plane()
+  p.client.store.reached = true
+  let rq = ReplyQueue::new(32)
+
+  // 1) Initial allow-all forward to st-c in w2 takes the fast path and caches held["st-c"].
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w2\",\"station\":\"st-c\",\"port\":8101}", Reply::{ queue: rq, token: 501L, wake: 0L }, 1000L, WR_SECS)
+  debug_assert(front.held.length() == 1 && front.held[0].contains("\"op\":\"connect\""), "initial allow-all forward dialed via fast path")
+  debug_assert(p.ways_sync.peer_relays.held.contains("st-c") && !p.ways_sync.peer_relays.unknown.contains("st-c"), "st-c cached in held")
+  let probes_init = fpo_probe_ids_for_port(p, 8101)
+  debug_assert(probes_init.length() == 1, "initial forward probe started")
+  fpo_drive_probe_ok(p, probes_init[0], 740L, 840L, 1050L)
+  let l_8101 = fpo_find_listening(p, 8101, 0)
+  debug_assert(l_8101 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_8101, error: "", json: "{\"id\":440,\"port\":8101}", bytes: None }, 1100L, WR_SECS), "initial listener bound")
+  let r501 = pdf_recv_reply(rq)
+  debug_assert(r501.token == 501L && r501.result.is_ok(), "initial forward succeeded")
+
+  // 2) Disable WR_R1 in w2: forward issues disabledRelays([WR_R1]), front applies it, reply is lost past PEER_RELAYS_MS.
+  match p.ways.set_way("w2", WR_R1, false, 2000L) { Ok(_) => (); Err(e) => panic(e) }
+  let writes_before_dis = front.held.length()
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w2\",\"station\":\"st-c\",\"port\":8102}", Reply::{ queue: rq, token: 502L, wake: 0L }, 2000L, WR_SECS)
+  let s_dis = pr_find_serial(p, "st-c")
+  debug_assert(s_dis != 0L && front.held.length() == writes_before_dis + 1 && front.held[writes_before_dis].contains("\"op\":\"disabledRelays\"") && front.held[writes_before_dis].contains(WR_R1), "disable R1 issued before forward dial")
+  debug_assert(fpo_probe_ids_for_port(p, 8102).length() == 0, "no probe dial while disable R1 is in flight")
+  p.forwards_tick(2000L + PEER_RELAYS_MS)
+  p.peer_relays_tick(2000L + PEER_RELAYS_MS, secs=WR_SECS)
+  let r502 = pdf_recv_reply(rq)
+  debug_assert(r502.token == 502L && r502.result.is_err(), "timed-out forward settled")
+  debug_assert(p.ways_sync.peer_relays.unknown.contains("st-c") && !p.ways_sync.peer_relays.held.contains("st-c"), "timeout cleared stale held and marked st-c unknown")
+  let mut has_dis_ask = false
+  for k in front.asks.keys() {
+    if front.asks[k].serial == s_dis { has_dis_ask = true }
+  }
+  debug_assert(!has_dis_ask, "timed-out disable R1 ask dropped from front.asks")
+
+  // 3) Switch back to allowing WR_R1: new forward must resend disabledRelays=[] and wait for confirmation before dialing.
+  match p.ways.set_way("w2", WR_R1, true, 3000L) { Ok(_) => (); Err(e) => panic(e) }
+  let t_res = 2000L + PEER_RELAYS_MS + 100L
+  let writes_before = front.held.length()
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w2\",\"station\":\"st-c\",\"port\":8102}", Reply::{ queue: rq, token: 503L, wake: 0L }, t_res, WR_SECS)
+  let s_res = pr_find_serial(p, "st-c")
+  debug_assert(s_res != 0L && s_res != s_dis, "restored allow policy issued fresh disabledRelays serial for forward")
+  debug_assert(front.held.length() == writes_before + 1 && front.held[writes_before].contains("\"op\":\"disabledRelays\"") && front.held[writes_before].contains("\"peer\":\"st-c\"") && front.held[writes_before].contains("\"relays\":[]") && front.held[writes_before].contains("\"public\":false"), "forward resent disabledRelays=[] instead of skipping via empty fast path")
+  debug_assert(fpo_probe_ids_for_port(p, 8102).length() == 0 && p.ways_sync.peer_relays.waiters.contains("st-c"), "forward probe held in WaitTunnel until disabledRelays=[] confirms")
+
+  // Stale late reply for timed-out s_dis must NOT clear unknown or release the forward dial.
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s_dis, error: "", json: "{}", bytes: None }, WR_SECS, now=t_res + 10L), "stale s_dis absorbed")
+  debug_assert(p.ways_sync.peer_relays.unknown.contains("st-c") && fpo_probe_ids_for_port(p, 8102).length() == 0 && front.held.length() == writes_before + 1, "stale reply kept forward held")
+
+  // Non-stale confirmation clears unknown, dials probe, and completes the forward cleanly.
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s_res, error: "", json: "{}", bytes: None }, WR_SECS, now=t_res + 20L), "restore confirmed for forward")
+  debug_assert(!p.ways_sync.peer_relays.unknown.contains("st-c") && p.ways_sync.peer_relays.held.contains("st-c"), "unknown cleared after forward policy confirmation")
+  let probes_res = fpo_probe_ids_for_port(p, 8102)
+  debug_assert(probes_res.length() == 1 && front.held.length() == writes_before + 2 && front.held[writes_before + 1].contains("\"op\":\"connect\""), "forward dialed only after disabledRelays=[] confirmed")
+  fpo_drive_probe_ok(p, probes_res[0], 741L, 841L, t_res + 30L)
+  let l_8102 = fpo_find_listening(p, 8102, 0)
+  debug_assert(l_8102 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_8102, error: "", json: "{\"id\":441,\"port\":8102}", bytes: None }, t_res + 40L, WR_SECS), "restored forward listener bound")
+  let r503 = pdf_recv_reply(rq)
+  match r503.result {
+    Ok(ans) => debug_assert(r503.token == 503L && ans.result.contains("127.0.0.1:8102"), "restored forward succeeded: " + ans.result)
+    Err(e) => panic("restored forward failed: " + e)
+  }
 }

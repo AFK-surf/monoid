@@ -331,7 +331,6 @@ fn Plane::forwards_tick(self : Plane, now : Int64) -> Unit {
   for t in self.ways_sync.peer_relays.take_tunnels(fn(t : Tunnel) -> Bool { t.deadline <= now }) {
     self.end_tunnel(t, tunnel_timeout_why(t), timed_out=true, now=now)
   }
-  self.peer_relays_tick(now)
   for id in self.forwards.calls.keys() {
     match self.forwards.calls[id] {
       // A connect or an open still under way keeps its slot (peer_rpc.pion's way): what it gives late is closed.
