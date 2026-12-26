@@ -119,6 +119,7 @@ pub fn effective_manifest(m : Manifest, granted : Array[String]) -> Manifest {
       hook_events: if has("hooks.events") { c.hook_events } else { [] },
       provider: if has("provider") { c.provider } else { None },
       stt: if has("provider") { c.stt } else { None },
+      chat: if has("chat") { c.chat } else { None },
     },
     capabilities: Capabilities::{
       http,
@@ -157,7 +158,7 @@ fn known_grant_keys() -> Array[String] {
   [
     "sched.hooks", "ui.view", "ui.service", "ui.file", "tool", "hooks.events", "provider", "kv", "workspace.read",
     "sched.signal", "net.http", "net.ws", "net.private_ip", "secret.inject", "secret.signin", "secret.raw", "connect.identity_claim",
-    "connect",
+    "connect", "chat",
   ]
 }
 

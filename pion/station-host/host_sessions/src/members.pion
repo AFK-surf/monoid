@@ -193,6 +193,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match remoting.scheduling_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match plugin_identity_route(w,db,owner,jobs,ask,path) { Some(r) => return Some(r); None => () }
+  match plugin_chats_route(db,owner,ask,path) { Some(r) => return r; None => () }
   match remoting.stt_route(ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match remoting.plugins_route(ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }

@@ -56,7 +56,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     (0x0201, "ui", "views.sidebar_applet", "state,hostApi,capabilities,nowMs", "locale", ""),
     (0x0202, "ui", "views.sidebar_applet", "event,nowMs", "", ""),
     (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", "", ""),
-    (0x0301, "tool", "tools", "tool,args,nowMs,config,hostApi,capabilities", "", ""),
+    (0x0301, "tool", "tools", "tool,args,nowMs,config,hostApi,capabilities", "wsConns", ""),
     (0x0401, "connect", "connect", "nowMs,config,wsConns,hostApi,capabilities", "", ""),
     (0x0402, "connect", "connect", "nowMs,config,wsConns", "", ""),
     (0x0403, "connect", "connect", "message,nowMs,config,wsConns", "", ""),
@@ -70,6 +70,11 @@ test "wire contract: every operation's id, point and top-level request and answe
     (0x0703, "stt", "provider.stt", "sessionId,conn,frame,binary,state,wsConns,nowMs,config", "", "state"),
     (0x0704, "stt", "provider.stt", "sessionId,reason,state,wsConns,nowMs,config", "audioBase64,mimeType", "state"),
     (0x0705, "stt", "provider.stt", "sessionId,timer,state,wsConns,nowMs,config", "", "state"),
+    (0x0801, "chat", "chat", "input,locale,nowMs,config,wsConns,hostApi,capabilities", "", ""),
+    (0x0802, "chat", "chat", "locale,nowMs,config,wsConns,hostApi,capabilities", "", ""),
+    (0x0803, "chat", "chat", "reason,nowMs,config,wsConns", "", ""),
+    (0x0804, "chat", "chat", "conn,frame,binary,nowMs,config,wsConns", "", ""),
+    (0x0805, "chat", "chat", "timer,nowMs,config,wsConns", "", ""),
   ]
   let ws = op_wires()
   ck(ws.length() == frozen.length(), "every operation, none more: " + ws.length().to_string())
@@ -100,19 +105,24 @@ test "wire contract: every operation's id, point and top-level request and answe
     OP_STT_AUDIO == 0x0702 &&
     OP_STT_WS_FRAME == 0x0703 &&
     OP_STT_END == 0x0704 &&
-    OP_STT_TIMER == 0x0705,
+    OP_STT_TIMER == 0x0705 &&
+    OP_CHAT_BIND == 0x0801 &&
+    OP_CHAT_START == 0x0802 &&
+    OP_CHAT_STOP == 0x0803 &&
+    OP_CHAT_WS_FRAME == 0x0804 &&
+    OP_CHAT_TIMER == 0x0805,
     "ids",
   )
-  ck(op_wire(0x0104) is None && op_wire(0x0407) is None && op_wire(0x0706) is None, "no other operation")
+  ck(op_wire(0x0104) is None && op_wire(0x0407) is None && op_wire(0x0706) is None && op_wire(0x0806) is None && op_class(0x0800) == OpClass::Unknown, "no other operation")
   ck(op_class(0x0706) == OpClass::Unknown && op_class(0x0700) == OpClass::Unknown, "no other speech-to-text op")
-  // (all six extension points have their operations; a signal provider is started and timed as a connect is)
+  // (all seven extension points have their operations; a signal provider is started and timed as a connect is)
   let served : Array[String] = []
   for w in ws {
     if w.point != "" && !served.contains(w.point) {
       served.push(w.point)
     }
   }
-  ck(wc_join(served) == "sched,views.sidebar_applet,tools,connect,hooks,provider.credentials,provider.stt", "points: " + wc_join(served))
+  ck(wc_join(served) == "sched,views.sidebar_applet,tools,connect,hooks,provider.credentials,provider.stt,chat", "points: " + wc_join(served))
   let signal = match parse_manifest(
     "{\"schema\":1,\"id\":\"acme.sig\",\"version\":\"1.0.0\",\"name\":\"S\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
     rep0() +
@@ -167,6 +177,7 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::ChatKvGet(17L, "k"), "chat_kv_get", "id,kind,key", "id,kind,key"),
     (Effect::ChatKvPut(18L, "k", "v"), "chat_kv_put", "id,kind,key,value", "id,kind,key,value"),
     (Effect::ChatKvDel(19L, "k"), "chat_kv_del", "id,kind,key", "id,kind,key"),
+    (Effect::ChatWake(20L, "k"), "chat_wake", "id,kind,key", "id,kind,key"),
     (Effect::EmitConnectMessage(9L, "u", "t", "x"), "connect_message", "id,kind,externalUid,thread,text", "id,kind,externalUid,thread,text"),
     (Effect::EmitSchedSignal(10L, "st", "k", "v", 60L), "sched_signal", "id,kind,target,key,value,ttlMs", "id,kind,target,key,value,ttlMs"),
     (Effect::UiSetTree(obj([("type", js("col"))])), "ui_tree", "kind,tree", "kind"),
@@ -182,7 +193,7 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::WsSend(14L, 9L, "AAEC", true, ""), "ws_send", "id,kind,conn,payload,binary", "id,kind,conn,payload"),
     (Effect::WsSend(15L, 9L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "tok"), "ws_send", "id,kind,conn,payload,secretRef", "id,kind,conn,payload"),
   ]
-  ck(frozen.length() == 24, "every variant of Effect, and all optional keys")
+  ck(frozen.length() == 25, "every variant of Effect, and all optional keys")
   for f in frozen {
     let (e, kind, written, required) = f
     let j = effect_json(e)

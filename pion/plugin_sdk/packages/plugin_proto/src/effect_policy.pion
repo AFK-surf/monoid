@@ -132,9 +132,15 @@ fn secret_plan(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[Optio
   Ok(Some(plan_secret(m, secret_ref, u)?))
 }
 
-/// Whether `m` (its effective manifest) dials WebSockets of its own: a connect, or a speech-to-text provider.
-pub fn opens_sockets(m : Manifest) -> Bool {
-  m.contributes.connect.is_some() || m.contributes.provider == Some("stt")
+/// Whether operations of class `c` dial WebSockets for `m` (its effective manifest): a connect's, a chat's, or a
+/// speech-to-text provider's.
+pub fn opens_sockets(m : Manifest, c : OpClass) -> Bool {
+  match c {
+    OpClass::Connect => m.contributes.connect.is_some()
+    OpClass::Chat => m.contributes.chat.is_some()
+    OpClass::Stt => m.contributes.provider == Some("stt")
+    _ => false
+  }
 }
 
 /// Checks effect `e`, asked for while serving an operation of class `c`, against manifest `m`.
@@ -199,8 +205,8 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       Ok(())
     }
     Effect::WsConnect(_, url, secret_ref) => {
-      if !opens_sockets(m) {
-        return Err(policy_err("effect_forbidden", "only connect and speech-to-text plugins open WebSockets"))
+      if !opens_sockets(m, c) {
+        return Err(policy_err("effect_forbidden", "only connect, chat and speech-to-text plugins open WebSockets"))
       }
       let u = check_outbound_with(m, NetKind::Ws, url, opts)?
       let _ = secret_plan(m, secret_ref, u)?
@@ -251,6 +257,12 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     Effect::ChatKvGet(_, k) => check_chat_kv_op(m, 0L, k, 0)
     Effect::ChatKvPut(_, k, v) => check_chat_kv_op(m, 0L, k, v.length())
     Effect::ChatKvDel(_, k) => check_chat_kv_op(m, 0L, k, 0)
+    Effect::ChatWake(_, key) =>
+    if wake_text(m, key, "").is_none() {
+      Err(policy_err("wake_unknown", "`contributes.chat.wake` has no such sentence"))
+    } else {
+      Ok(())
+    }
     Effect::SetTimer(_, ms) =>
     if ms < 0L || ms > MAX_TIMER_MS {
       Err(policy_err("timer", "timers are 0.." + MAX_TIMER_MS.to_string() + " ms"))

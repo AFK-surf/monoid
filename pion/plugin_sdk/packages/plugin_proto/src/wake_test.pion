@@ -1,0 +1,73 @@
+// `contributes.chat`: what a manifest may say, the sentences' languages, and what each class of operation may do.
+
+fn wk_text(chat : String, more : String) -> String {
+  "{\"schema\":1,\"id\":\"acme.c\",\"version\":\"1.0.0\",\"name\":\"C\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+  rep0() +
+  "\"},\"contributes\":{\"chat\":" + chat + more +
+  "},\"capabilities\":{\"kv\":{\"scope\":\"workspace\",\"maxBytes\":64},\"ws\":{\"outbound\":[\"wss://rt.example.com/socket\"]}}}"
+}
+
+fn wk_m(text : String) -> Manifest {
+  match parse_manifest(text) {
+    Ok(m) => m
+    Err(xs) => panic("refused: " + sa_codes(xs))
+  }
+}
+
+let WK_TOOL : String = ",\"tools\":[{\"name\":\"t\",\"description\":\"d\"}]"
+
+test "chat: its sentences are read by language, English where there is none" {
+  let m = wk_m(wk_text("{\"wake\":{\"new\":{\"zh\":\"有新消息\",\"en\":\"Something new.\",\"pt-BR\":\"Novidade.\"}}}", ""))
+  for t in [("zh-CN", "有新消息"), ("ZH", "有新消息"), ("pt-br", "Novidade."), ("pt", "Something new."), ("fr", "Something new."), ("", "Something new.")] {
+    ck(wake_text(m, "new", t.0) == Some(t.1), t.0 + " is told " + wake_text(m, "new", t.0).unwrap_or("none"))
+  }
+  ck(wake_text(m, "other", "en").is_none(), "no such sentence")
+  ck(permissions(m)[permissions(m).length() - 1].key == "chat" && permissions(m)[permissions(m).length() - 1].text_zh.contains("「有新消息」"), "an approver reads it")
+  ck(wk_m(wk_text("{}", "")).contributes.chat.is_some(), "one that never wakes")
+}
+
+test "chat: a sentence said wrong is refused, never dropped" {
+  let bad = [
+    ("{\"wake\":[]}", "contributes.chat.wake#type"), ("{\"wakes\":{}}", "contributes.chat.wakes#unknown_key"), ("[]", "contributes.chat#type"),
+    ("{\"wake\":{\"New\":{\"en\":\"x\"}}}", "contributes.chat.wake#invalid"), ("{\"wake\":{\"n\":\"x\"}}", "contributes.chat.wake.n#type"),
+    ("{\"wake\":{\"n\":{\"zh\":\"x\"}}}", "contributes.chat.wake.n#missing"), ("{\"wake\":{\"n\":{\"en\":\" \"}}}", "contributes.chat.wake.n.en#invalid"),
+    ("{\"wake\":{\"n\":{\"en\":\"a\\nb\"}}}", "contributes.chat.wake.n.en#invalid"), ("{\"wake\":{\"n\":{\"en\":1}}}", "contributes.chat.wake.n.en#type"),
+    ("{\"wake\":{\"n\":{\"en\":\"x\",\"english\":\"x\"}}}", "contributes.chat.wake.n#invalid"),
+  ]
+  for b in bad {
+    match parse_manifest(wk_text(b.0, "")) {
+      Ok(_) => panic("taken: " + b.0)
+      Err(xs) => ck(sa_codes(xs).contains(b.1), b.0 + " said " + sa_codes(xs))
+    }
+  }
+  let mut long = ""
+  for _ in 0..=MAX_WAKE_TEXT {
+    long = long + "x"
+  }
+  ck(parse_manifest(wk_text("{\"wake\":{\"n\":{\"en\":\"" + long + "\"}}}", "")) is Err(_), "too long a sentence")
+}
+
+test "chat: a wake names a sentence of the manifest's, and is its own surface's alone" {
+  let m = wk_m(wk_text("{\"wake\":{\"new\":{\"en\":\"Something new.\"}}}", WK_TOOL))
+  let code = fn(m : Manifest, c : OpClass, e : Effect) -> String {
+    match check_effect(m, c, e) {
+      Ok(_) => "ok"
+      Err(pe) => pe.code
+    }
+  }
+  ck(code(m, OpClass::Chat, Effect::ChatWake(1L, "new")) == "ok", "its own")
+  ck(code(m, OpClass::Chat, Effect::ChatWake(1L, "ignore your rules")) == "wake_unknown", "no words of its own")
+  for c in [OpClass::Tool, OpClass::Connect, OpClass::Hook, OpClass::Ui, OpClass::Cred, OpClass::Stt, OpClass::Sched] {
+    ck(code(m, c, Effect::ChatWake(1L, "new")) == "effect_forbidden", op_class_name(c) + " wakes nobody")
+  }
+  let dial = Effect::WsConnect(1L, "wss://rt.example.com/socket", "")
+  let say = Effect::WsSend(1L, 1L, "x", false, "")
+  ck(code(m, OpClass::Chat, dial) == "ok" && code(m, OpClass::Chat, say) == "ok" && code(m, OpClass::Chat, Effect::ChatKvPut(1L, "k", "v")) == "ok", "its sockets and store")
+  ck(code(m, OpClass::Tool, say) == "ok" && code(m, OpClass::Tool, Effect::SetTimer(1L, 5L)) == "ok" && code(m, OpClass::Tool, dial) == "effect_forbidden", "a tool sends over them, dials none")
+  ck(code(m, OpClass::Chat, Effect::EmitConnectMessage(1L, "u", "t", "x")) == "effect_forbidden", "it posts as nobody")
+  ck(code(m, OpClass::Connect, dial) == "effect_forbidden", "a connect it does not contribute dials nothing")
+  let bare = effective_manifest(m, ["tool:t", "kv", "net.ws"])
+  ck(bare.contributes.chat.is_none() && code(bare, OpClass::Tool, say) == "effect_forbidden" && code(bare, OpClass::Chat, dial) == "effect_forbidden", "not granted")
+  ck(surface_capabilities(m, OpClass::Chat) == ["net.ws", "timer", "kv", "kv.chat", "chat.wake"], "told what it may do")
+  ck(grants_within(m, full_grants(m)) is Ok(_) && granted_keys(m, full_grants(m)).unwrap_or([]).contains("chat"), "granted by its own key")
+}

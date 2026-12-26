@@ -43,6 +43,11 @@ pub let OP_STT_AUDIO : Int = 0x0702
 pub let OP_STT_WS_FRAME : Int = 0x0703
 pub let OP_STT_END : Int = 0x0704
 pub let OP_STT_TIMER : Int = 0x0705
+pub let OP_CHAT_BIND : Int = 0x0801
+pub let OP_CHAT_START : Int = 0x0802
+pub let OP_CHAT_STOP : Int = 0x0803
+pub let OP_CHAT_WS_FRAME : Int = 0x0804
+pub let OP_CHAT_TIMER : Int = 0x0805
 
 pub let MAX_EFFECTS_PER_STEP : Int = 64
 pub let MAX_RESULT_BYTES : Int = 1048576
@@ -56,6 +61,7 @@ pub enum OpClass {
   Hook
   Cred
   Stt
+  Chat
   Unknown
 }
 
@@ -78,6 +84,8 @@ pub fn op_class(op : Int) -> OpClass {
     OpClass::Cred
   } else if hi == 7 && op >= OP_STT_START && op <= OP_STT_TIMER {
     OpClass::Stt
+  } else if hi == 8 && op >= OP_CHAT_BIND && op <= OP_CHAT_TIMER {
+    OpClass::Chat
   } else {
     OpClass::Unknown
   }
@@ -93,6 +101,7 @@ pub fn op_class_name(c : OpClass) -> String {
     OpClass::Hook => "hook"
     OpClass::Cred => "cred"
     OpClass::Stt => "stt"
+    OpClass::Chat => "chat"
     OpClass::Unknown => "unknown"
   }
 }
@@ -119,6 +128,7 @@ pub enum Effect {
   ChatKvGet(Int64, String) // the calling chat's own store: the host knows which chat, a plugin never names one
   ChatKvPut(Int64, String, String)
   ChatKvDel(Int64, String)
+  ChatWake(Int64, String) // id, key: which of the manifest's own sentences the chat's agent is woken with, never words of the plugin's
   EmitConnectMessage(Int64, String, String, String) // id, external_uid, thread, text
   EmitSchedSignal(Int64, String, String, String, Int64) // id, target, key, val, ttl_ms
   UiSetTree(Json)
@@ -159,6 +169,7 @@ pub fn effect_id(e : Effect) -> Int64 {
     Effect::ChatKvGet(id, _) => id
     Effect::ChatKvPut(id, _, _) => id
     Effect::ChatKvDel(id, _) => id
+    Effect::ChatWake(id, _) => id
     Effect::EmitConnectMessage(id, _, _, _) => id
     Effect::EmitSchedSignal(id, _, _, _, _) => id
     Effect::UiSetTree(_) => 0L
@@ -184,6 +195,7 @@ pub fn effect_kind(e : Effect) -> String {
     Effect::ChatKvGet(_, _) => "chat_kv_get"
     Effect::ChatKvPut(_, _, _) => "chat_kv_put"
     Effect::ChatKvDel(_, _) => "chat_kv_del"
+    Effect::ChatWake(_, _) => "chat_wake"
     Effect::EmitConnectMessage(_, _, _, _) => "connect_message"
     Effect::EmitSchedSignal(_, _, _, _, _) => "sched_signal"
     Effect::UiSetTree(_) => "ui_tree"
@@ -212,17 +224,30 @@ pub fn effect_awaits(e : Effect) -> Bool {
 /// Which effects an operation class may ask for. Schedule hooks are pure (none at all); views
 /// only touch their own UI and their station half; a speech-to-text session reaches out (HTTP, its
 /// own sockets, timers) and says what it heard, never touching KV, chats, schedules or UI; the
-/// rest may do I/O within the manifest. What a view's API adds beside this is `effect_allowed_for`'s. A transcript is a speech-to-text session's alone, and a
-/// chat's own store a tool's, which a chat calls.
+/// rest may do I/O within the manifest. What a view's API adds beside this is `effect_allowed_for`'s. A transcript is a speech-to-text session's alone, a
+/// chat's own store a tool's, which a chat calls, or a chat's own surface's, and a wake that surface's alone.
 pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
   match e {
     Effect::EmitTranscript(_, _, _, _) => return c == OpClass::Stt
-    Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) => return c == OpClass::Tool
+    Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) => return c == OpClass::Tool || c == OpClass::Chat
+    Effect::ChatWake(_, _) => return c == OpClass::Chat
     _ => ()
   }
   match c {
     OpClass::Sched => false
     OpClass::Unknown => false
+    OpClass::Chat =>
+    match e {
+      Effect::HttpRequest(_, _, _, _, _, _, _) => true
+      Effect::WsConnect(_, _, _) => true
+      Effect::WsSend(_, _, _, _, _) => true
+      Effect::WsClose(_, _) => true
+      Effect::SetTimer(_, _) => true
+      Effect::KvGet(_, _) => true
+      Effect::KvPut(_, _, _) => true
+      Effect::KvDel(_, _) => true
+      _ => false
+    }
     OpClass::Stt =>
     match e {
       Effect::HttpRequest(_, _, _, _, _, _, _) => true
@@ -330,7 +355,7 @@ pub fn effect_json(e : Effect) -> Json {
     }
     Effect::WsClose(_, conn) => obj([("id", ji(id)), ("kind", kind), ("conn", ji(conn))])
     Effect::SetTimer(_, ms) => obj([("id", ji(id)), ("kind", kind), ("delayMs", ji(ms))])
-    Effect::KvGet(_, k) | Effect::KvDel(_, k) | Effect::ChatKvGet(_, k) | Effect::ChatKvDel(_, k) =>
+    Effect::KvGet(_, k) | Effect::KvDel(_, k) | Effect::ChatKvGet(_, k) | Effect::ChatKvDel(_, k) | Effect::ChatWake(_, k) =>
     obj([("id", ji(id)), ("kind", kind), ("key", js(k))])
     Effect::KvPut(_, k, value) | Effect::ChatKvPut(_, k, value) =>
     obj([("id", ji(id)), ("kind", kind), ("key", js(k)), ("value", js(value))])
@@ -447,6 +472,9 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
   }
   if kind == "chat_kv_del" {
     return Ok(Effect::ChatKvDel(id, need_s(j, "key")?))
+  }
+  if kind == "chat_wake" {
+    return Ok(Effect::ChatWake(id, need_s(j, "key")?))
   }
   if kind == "connect_message" {
     return Ok(Effect::EmitConnectMessage(id, need_s(j, "externalUid")?, need_s(j, "thread")?, need_s(j, "text")?))

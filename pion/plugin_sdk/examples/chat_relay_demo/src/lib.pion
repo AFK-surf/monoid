@@ -1,0 +1,177 @@
+// A member's own chat joined to a room of an external relay (`contributes.chat`). The host runs this apart for every
+// chat bound to it: `bind` keeps which room is the chat's in the chat's own store, `start` dials, a frame from the relay
+// is kept as unread and the chat's agent woken with the manifest's fixed sentence, and the agent reads and answers with
+// the tools. What the relay's people wrote reaches the agent in `relay_read`'s answer alone.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+pub let SOCKET : String = "wss://relay.example.com/socket"
+pub let HEARTBEAT_MS : Int64 = 30000L
+/// Most unread messages kept, the oldest let go of first.
+pub let UNREAD_MOST : Int = 64
+
+fn nothing() -> proto::InvokeResult {
+  sdk::done(proto::Json::Null)
+}
+
+fn bind(ctx : sdk::Ctx, input : proto::Json, locale : String) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(locale)
+  let room = proto::jstr_or(input, "room", "")
+  if room == "" {
+    return sdk::fail("no_room", "name the relay's room")
+  }
+  let fx = sdk::effects()
+  let _ = fx.chat_kv_put("room", room)
+  fx.then("bound")
+}
+
+fn start(ctx : sdk::Ctx, locale : String) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(locale)
+  let fx = sdk::effects()
+  let _ = fx.ws_connect(SOCKET, "")
+  let _ = fx.chat_kv_get("room")
+  fx.then("open")
+}
+
+fn stop(ctx : sdk::Ctx, reason : String) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  for c in ctx.ws_conns() {
+    let _ = fx.ws_send(c, proto::json_text(proto::obj([("type", proto::js("leave")), ("reason", proto::js(reason))])))
+    let _ = fx.ws_close(c)
+  }
+  if ctx.ws_conns().length() == 0 { nothing() } else { fx.finish() }
+}
+
+fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(conn)
+  let j = match proto::parse_json(frame) {
+    Ok(j) if !binary => j
+    _ => return nothing()
+  }
+  if proto::jstr_or(j, "type", "") != "message" {
+    return nothing()
+  }
+  let said = proto::obj([("from", proto::js(proto::jstr_or(j, "from", ""))), ("text", proto::js(proto::jstr_or(j, "text", "")))])
+  let fx = sdk::effects()
+  let _ = fx.chat_kv_get("unread")
+  fx.then("keep:" + proto::json_text(said))
+}
+
+fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
+  ignore(id)
+  let conns = ctx.ws_conns()
+  if conns.length() == 0 {
+    return nothing()
+  }
+  let fx = sdk::effects()
+  let _ = fx.ws_send(conns[0], "{\"type\":\"ping\"}")
+  let _ = fx.timer(HEARTBEAT_MS)
+  fx.finish()
+}
+
+fn unread_of(kept : Option[Option[String]]) -> Array[proto::Json] {
+  let text = match kept {
+    Some(Some(t)) => t
+    _ => return []
+  }
+  match proto::parse_json(text) {
+    Ok(proto::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  if state == "bound" {
+    return match sdk::failure(results, 1L) {
+      Some((code, msg)) => sdk::fail(code, msg)
+      None => sdk::done(proto::obj([("joined", proto::Json::Bool(true))]))
+    }
+  }
+  let fx = sdk::effects()
+  if state == "open" {
+    match (sdk::ws_opened(results, 1L), sdk::kv_result(results, 2L)) {
+      (Some(conn), Some(Some(room))) => {
+        let _ = fx.ws_send(conn, proto::json_text(proto::obj([("type", proto::js("join")), ("room", proto::js(room))])))
+        let _ = fx.timer(HEARTBEAT_MS)
+        return fx.finish()
+      }
+      // (a relay that does not answer: the host starts the chat again after a while)
+      _ => return nothing()
+    }
+  }
+  if state.starts_with("keep:") {
+    let said = match proto::parse_json(state.slice(5, state.length())) {
+      Ok(j) => j
+      Err(e) => return sdk::fail("bad_state", e)
+    }
+    let all = unread_of(sdk::kv_result(results, 1L))
+    all.push(said)
+    let kept : Array[proto::Json] = []
+    let from = if all.length() > UNREAD_MOST { all.length() - UNREAD_MOST } else { 0 }
+    for i in from..<all.length() {
+      kept.push(all[i])
+    }
+    let _ = fx.chat_kv_put("unread", proto::json_text(proto::Json::Arr(kept)))
+    let _ = fx.chat_wake("unread")
+    return fx.finish()
+  }
+  sdk::fail("bad_state", state)
+}
+
+fn call(ctx : sdk::Ctx, tool : String, args : proto::Json) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  if tool == "relay_read" {
+    let _ = fx.chat_kv_get("unread")
+    return fx.then("read")
+  }
+  if tool != "relay_send" {
+    return sdk::fail("unknown_tool", "no tool `" + tool + "`")
+  }
+  let conns = ctx.ws_conns()
+  if conns.length() == 0 {
+    return sdk::fail("not_connected", "this chat is not in a relay room now")
+  }
+  let _ = fx.ws_send(conns[0], proto::json_text(proto::obj([("type", proto::js("say")), ("text", proto::js(proto::jstr_or(args, "text", "")))])))
+  fx.then("sent")
+}
+
+fn tool_resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  match sdk::failure(results, 1L) {
+    Some((code, msg)) => return sdk::fail(code, msg)
+    None => ()
+  }
+  if state == "read" {
+    let unread = unread_of(sdk::kv_result(results, 1L))
+    let fx = sdk::effects()
+    let _ = fx.chat_kv_del("unread")
+    return fx.then("taken:" + proto::json_text(proto::Json::Arr(unread)))
+  }
+  if state.starts_with("taken:") {
+    return sdk::done(proto::obj([("messages", proto::parse_json(state.slice(6, state.length())).unwrap_or(proto::Json::Null))]))
+  }
+  sdk::done(proto::obj([("ok", proto::Json::Bool(true))]))
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new()
+  .with_chat(sdk::ChatPlugin::{ bind, start, stop, ws_frame, timer, resume })
+  .with_tool(sdk::ToolPlugin::{ call, resume: tool_resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

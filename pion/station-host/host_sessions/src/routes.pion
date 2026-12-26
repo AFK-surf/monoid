@@ -174,6 +174,8 @@ pub enum Request {
   CallsBack
   // What the thread of a session's monoid.link room says (link_rooms.pion).
   LinkSaid(String, host_link::RoomWord)
+  // What the driver of a plugin bound to a chat says (plugin_chats_run.pion).
+  PluginChatSaid(PluginChatWord)
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
