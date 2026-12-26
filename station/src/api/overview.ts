@@ -86,24 +86,45 @@ async function processMemory(pgids: number[]): Promise<Map<number, number>> {
 /// processMemory, as measured within MEMORY_KEPT_MS for the same groups: every overview (each viewer's, at each change)
 /// asked it of `ps` anew. Overviews that miss it at once share the one measuring under way.
 const MEMORY_KEPT_MS = 5_000;
-const memoryKept = new WeakMap<object, { at: number; pgids: string; memory: Map<number, number> }>();
-const memoryPending = new WeakMap<object, { pgids: string; promise: Promise<Map<number, number>> }>();
+type MemoryState = {
+  nextToken: number;
+  kept: { token: number; at: number; pgids: string; memory: Map<number, number> } | null;
+  pending: Map<string, Promise<Map<number, number>>>;
+};
+const memoryState = new WeakMap<object, MemoryState>();
+function memoryStateOf(store: object): MemoryState {
+  let state = memoryState.get(store);
+  if (state === undefined) {
+    state = { nextToken: 1, kept: null, pending: new Map() };
+    memoryState.set(store, state);
+  }
+  return state;
+}
 async function keptMemory(d: OverviewDeps, pgids: number[]): Promise<Map<number, number>> {
+  if (pgids.length === 0) return new Map();
+  const state = memoryStateOf(d.store);
   const key = pgids.join(",");
-  const kept = memoryKept.get(d.store);
   const now = d.store.now();
-  if (kept !== undefined && kept.pgids === key && now - kept.at < MEMORY_KEPT_MS) return kept.memory;
-  const pending = memoryPending.get(d.store);
-  if (pending !== undefined && pending.pgids === key) return pending.promise;
+  if (state.kept !== null && state.kept.pgids === key && now >= state.kept.at && now - state.kept.at < MEMORY_KEPT_MS) {
+    return state.kept.memory;
+  }
+  const existing = state.pending.get(key);
+  if (existing !== undefined) return existing;
+  const token = state.nextToken++;
   const promise: Promise<Map<number, number>> = processMemory(pgids)
-    .then((memory) => {
-      memoryKept.set(d.store, { at: now, pgids: key, memory });
-      return memory;
-    })
+    .then(
+      (memory) => {
+        if (state.kept === null || token >= state.kept.token) {
+          state.kept = { token, at: now, pgids: key, memory };
+        }
+        return memory;
+      },
+      () => new Map<number, number>(),
+    )
     .finally(() => {
-      if (memoryPending.get(d.store)?.promise === promise) memoryPending.delete(d.store);
+      if (state.pending.get(key) === promise) state.pending.delete(key);
     });
-  memoryPending.set(d.store, { pgids: key, promise });
+  state.pending.set(key, promise);
   return promise;
 }
 
@@ -127,6 +148,11 @@ function roundCached<T>(round: OverviewRound | undefined, key: string, make: () 
   if (round.has(key)) return round.get(key) as T;
   const value = make();
   round.set(key, value);
+  if (value instanceof Promise) {
+    void value.then(undefined, () => {
+      if (round.get(key) === value) round.delete(key);
+    });
+  }
   return value;
 }
 
@@ -353,7 +379,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
 export function modelMakers(profiles: { models?: unknown }[]): Record<string, { maker: string; makerName?: string; family?: string }> {
   const out: Record<string, { maker: string; makerName?: string; family?: string }> = {};
   for (const m of profiles.flatMap((p) => (Array.isArray(p.models) ? p.models : []))) {
-    const f = typeof m === "string" && !(m in out) ? facts(m) : null;
+    const f = typeof m === "string" && !Object.hasOwn(out, m) ? facts(m) : null;
     if (f?.maker === undefined) continue;
     out[m] = { maker: f.maker, ...(f.makerName !== undefined ? { makerName: f.makerName } : {}), ...(f.family !== undefined ? { family: f.family } : {}) };
   }
@@ -364,7 +390,7 @@ export function modelMakers(profiles: { models?: unknown }[]): Record<string, { 
 export function modelWindows(profiles: { models?: unknown }[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const m of profiles.flatMap((p) => (Array.isArray(p.models) ? p.models : []))) {
-    const window = typeof m === "string" && !(m in out) ? windowOf(m) : undefined;
+    const window = typeof m === "string" && !Object.hasOwn(out, m) ? windowOf(m) : undefined;
     if (window !== undefined && window > 0) out[m as string] = window;
   }
   return out;
