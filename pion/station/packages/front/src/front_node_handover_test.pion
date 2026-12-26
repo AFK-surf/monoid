@@ -253,3 +253,38 @@ test "node handover: a connection come with no station there waits for the next,
   )
   assert(f.asked("conn.close").length() == 0)
 }
+
+test "node handover: a scope stays on the endpoint as the next station subscribes and configures it, and the first leaves" {
+  let f = NodeFront::open()
+  let wanted = "{\"scope\":\"5c0be\",\"transit\":true,\"peers\":[],\"relayUrls\":[]}"
+  let configured = "{\"scope\":\"5c0be\",\"transit\":true,\"peers\":[],\"relayUrls\":[],\"id\":501}"
+  f.binds(101, 1, "")
+  nh_eq(f.asked("iroh.meshSubscribe").join(" "), "{\"id\":501,\"socket\":101}", "the first is told of the scopes")
+  f.says(101, "{\"id\":2,\"op\":\"meshConfigure\",\"args\":" + wanted + "}")
+  nh_eq(f.answer(101, 2), "{\"id\":2,\"ok\":{}}", "configured")
+  nh_eq(f.asked("iroh.meshConfigure").join(" "), configured, "on the endpoint there")
+
+  // The next is told of them too, on the same endpoint, before its bind is answered; no scope is touched by it.
+  f.held = "iroh.meshSubscribe"
+  f.binds(102, 1, "")
+  nh_eq(f.asked("iroh.meshSubscribe")[1], "{\"id\":501,\"socket\":102}", "the second")
+  nh_eq(f.answer(102, 1), "", "not bound before it is subscribed")
+  f.env.push_done(expect_op(f.env, "iroh.meshSubscribe").id, "{}")
+  f.held = ""
+  drain_mesh(f.runner)
+  f.settle()
+  nh_eq(f.answer(102, 1), f.answer(101, 1), "the same endpoint")
+  assert(f.asked("iroh.meshConfigure").length() == 1 && f.asked("iroh.meshUnsubscribe").length() == 0)
+  f.says(102, "{\"id\":2,\"op\":\"meshConfigure\",\"args\":" + wanted + "}")
+  nh_eq(f.asked("iroh.meshConfigure").join(" "), configured + " " + configured, "reconciled as the first had it")
+
+  // The first leaves: it alone is told no more.
+  f.says(101, "{\"id\":3,\"op\":\"close\"}")
+  nh_eq(f.answer(101, 3), "{\"id\":3,\"ok\":null}", "its close answered")
+  nh_eq(f.asked("iroh.meshUnsubscribe").join(" "), "{\"id\":501,\"socket\":101}", "the first alone")
+  assert(f.asked("iroh.meshRemove").length() == 0 && f.asked("iroh.close").length() == 0)
+  assert(f.asked("iroh.bind").length() == 1 && f.runner.is_running())
+  // Only a station's own word takes a scope off.
+  f.says(102, "{\"id\":3,\"op\":\"meshRemove\",\"args\":{\"scope\":\"5c0be\"}}")
+  assert(f.asked("iroh.meshRemove").length() == 1 && f.asked("iroh.meshUnsubscribe").length() == 1)
+}

@@ -11,6 +11,8 @@ struct ScreenStore {
   jobs : Map[String, base_codec::Json]
   dead : Map[Int, Bool]
   kept : Array[String]
+  /// What the agents were told, `<session>: <words>`.
+  told : Array[String]
   mut now : Double
   mut idle : Double
 }
@@ -39,6 +41,10 @@ fn ScreenStore::answer(self : ScreenStore, f : String, args : Array[base_codec::
     }
     "node.pidAlive" => Ok(sessions_core::jbool(!self.dead.contains(sessions_core::int_of(Some(args[0])))))
     "node.inputIdle" => Ok(sessions_core::jnum(self.idle))
+    "node.notify" => {
+      self.told.push(first + ": " + sessions_core::str_of(Some(args[1])).unwrap_or(""))
+      Ok(base_codec::json_null())
+    }
     "node.pressure" => Ok(base_codec::json_null())
     "node.keepClaims" => { self.kept.push(base_codec::json_stringify(args[0])); Ok(base_codec::json_null()) }
     _ => Err("unexpected: " + f)
@@ -54,7 +60,7 @@ struct Screen {
 fn Screen::new() -> Screen {
   let n = FakeNode::new()
   n.gen.counters.now = 1000000.0
-  let store = ScreenStore::{ jobs: Map::new(), dead: Map::new(), kept: [], now: 1000000.0, idle: 3600000.0 }
+  let store = ScreenStore::{ jobs: Map::new(), dead: Map::new(), kept: [], told: [], now: 1000000.0, idle: 3600000.0 }
   Screen::{ node: n, ctx: JobsCtx::new(n.host, n.gen, JobsState::new(), n.dispatch()), store: store }
 }
 
@@ -160,4 +166,59 @@ test "screen: a task that has the screen whole, or a person at the machine, is s
   let _ = s.store.jobs.remove("sim")
   s.ctx.state.person = true
   sc_same(s.holder(base_codec::json_null()), "\"a person using this machine\"", "a person")
+}
+
+test "screen: the next process reads who holds it from what was kept, and gives it on once that command is gone" {
+  let s = Screen::new()
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  s.store.jobs.set("j2", sc_job("j2", "two", "chat:b", false, 0.0))
+  sc_same(s.command("j1", "take", 11), "{\"screen\":\"yours\"}", "held")
+  let kept = match base_codec::json_parse(s.store.kept[0]) { Ok(j) => j; Err(e) => panic(e) }
+
+  // Another process, knowing the jobs and what was kept alone.
+  let again = Screen::new()
+  for id in ["j1", "j2"] { again.store.jobs.set(id, s.store.jobs[id]) }
+  again.store.now = 1000000.0 + 120000.0
+  debug_assert(again.ctx.state.claims.length() == 0, "nothing of the first's")
+  sc_same(again.ask("claims", [kept]), "null", "read again")
+  sc_same(again.command("j2", "take", 22), "{\"screen\":\"waiting\",\"place\":1,\"who\":\"one (j1) of chat chat:a, for 2 min\"}", "still the first's, since when it was given")
+  again.store.dead.set(11, true)
+  sc_same(again.command("j2", "take", 22), "{\"screen\":\"yours\"}", "its command gone, the second's")
+}
+
+test "screen: a command waits while a person is at the machine, and has it once they left it a while" {
+  let s = Screen::new()
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  s.store.idle = 5000.0
+  // The machine's input is read as it is asked: what it says is known to the next ask.
+  let _ = s.command("j1", "take", 11)
+  sc_same(s.command("j1", "give", 11), "{\"screen\":\"given\"}", "given back")
+  let waits = "{\"screen\":\"waiting\",\"place\":1,\"who\":\"a person using this machine\"}"
+  sc_same(s.command("j1", "take", 11), waits, "a person is there")
+  s.store.idle = admit::PERSON_IDLE_MS - 1.0
+  let _ = s.command("j1", "take", 11)
+  sc_same(s.command("j1", "take", 11), waits, "not gone long enough")
+  s.store.idle = admit::PERSON_IDLE_MS
+  let _ = s.command("j1", "take", 11)
+  sc_same(s.command("j1", "take", 11), "{\"screen\":\"yours\"}", "gone")
+}
+
+test "screen: one that holds it long while another waits has its agent told, once" {
+  let s = Screen::new()
+  s.store.jobs.set("vm", sc_job("vm", "vm", "chat:a", false, 0.0))
+  s.store.jobs.set("pics", sc_job("pics", "pictures", "chat:b", false, 0.0))
+  sc_same(s.command("vm", "take", 11), "{\"screen\":\"yours\"}", "held")
+  let given = s.store.now
+  s.store.now = given + admit::HELD_LONG_MS - 1.0
+  let _ = s.command("pics", "take", 22)
+  sc_same(s.store.told.join("\n"), "", "not long yet")
+  s.store.now = given + admit::HELD_LONG_MS
+  let _ = s.command("pics", "take", 22)
+  debug_assert(s.store.told.length() == 1, "told: " + s.store.told.length().to_string())
+  let said = s.store.told[0]
+  debug_assert(said.starts_with("chat:a: Job \"vm\" (vm) has held this machine's screen 10 min") && said.contains("while 1 other command wait for it") && said.contains("stillfail-job show"), said)
+  let _ = s.command("pics", "take", 22)
+  s.store.now = given + admit::HELD_LONG_MS * 2.0
+  let _ = s.command("pics", "take", 22)
+  debug_assert(s.store.told.length() == 1, "once, however long it goes on")
 }

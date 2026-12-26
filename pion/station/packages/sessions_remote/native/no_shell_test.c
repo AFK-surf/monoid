@@ -4,7 +4,18 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-void *sf_shell_start(const char *data_dir, void *complete, void *ctx) {
+typedef void (*sf_complete)(
+    void *ctx,
+    uint64_t id,
+    const uint8_t *json,
+    size_t json_len,
+    const uint8_t *error,
+    size_t error_len,
+    const uint8_t *bytes,
+    size_t bytes_len,
+    uint8_t has_bytes);
+
+void *sf_shell_start(const char *data_dir, sf_complete complete, void *ctx) {
     (void)data_dir; (void)complete; (void)ctx;
     return NULL;
 }

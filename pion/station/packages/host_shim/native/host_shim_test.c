@@ -379,9 +379,10 @@ static void test_shell_lifecycle_and_foreign_thread_race(void) {
     sth_free(ev);
 
     // Stop and restart; late completion from old generation must be dropped.
+    int stops = atomic_load(&g_stop_count);
     sth_stop();
     assert(sth_shell_active() == 0);
-    assert(atomic_load(&g_stop_count) >= 1);
+    assert(atomic_load(&g_stop_count) == stops + 1);
 
     assert(sth_start("/tmp/fake-shell-2", 0) == 1);
     old_complete(old_ctx, 99, (const uint8_t *)"{}", 2, NULL, 0, NULL, 0, 0);
@@ -943,15 +944,21 @@ static void test_power(void) {
 // A write where nobody reads any more fails with EPIPE: once started, no SIGPIPE ends the process
 // (station/side/mb-mesh.test.ts: a front whose stdout, or a stream's socket, is gone lives on).
 static void test_start_ignores_sigpipe(void) {
-    signal(SIGPIPE, SIG_DFL);
-    assert(sth_start("/tmp/fake-shell-sigpipe", 0) == 1);
+    struct sigaction by_default, before;
+    memset(&by_default, 0, sizeof(by_default));
+    by_default.sa_handler = SIG_DFL;
+    assert(sigemptyset(&by_default.sa_mask) == 0);
+    assert(sigaction(SIGPIPE, &by_default, &before) == 0);
+    // No shell and no stdin: the start alone, with nothing to stop.
+    assert(sth_start(NULL, 0) == 1);
+    assert(sth_shell_active() == 0);
     int fds[2];
     assert(pipe(fds) == 0);
     assert(close(fds[0]) == 0);
     errno = 0;
     assert(write(fds[1], "x", 1) == -1 && errno == EPIPE);
-    close(fds[1]);
-    sth_stop();
+    assert(close(fds[1]) == 0);
+    assert(sigaction(SIGPIPE, &before, NULL) == 0);
 }
 #endif
 

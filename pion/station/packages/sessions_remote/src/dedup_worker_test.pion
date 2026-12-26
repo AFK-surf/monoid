@@ -27,6 +27,15 @@ fn dw_is(j : base_codec::Json, phase : String, reason : String) -> Unit {
   debug_assert(match j { base_codec::Json::Obj(f) => f.length() == 17; _ => false }, "a whole report: " + base_codec::json_stringify(j))
 }
 
+/// A round over no roots is done where files here can share blocks, and refused, with why, where they cannot.
+fn dw_empty(j : base_codec::Json) -> Unit {
+  match sth_dd_platform() {
+    0 => dw_is(j, "done", "")
+    1 => dw_is(j, "unsupported", "apfs-inplace-unsupported")
+    _ => dw_is(j, "unsupported", "unsupported-platform")
+  }
+}
+
 test "dedup worker: a queued round is cancelled before it looks, a third is refused, and each answer has its id" (w : World) {
   let worker = DedupWorker::new()
   let mem = sessions_core::MemHostTransport::new()
@@ -52,11 +61,10 @@ test "dedup worker: a queued round is cancelled before it looks, a third is refu
     let first = dw_of(1L)
     dw_is(first, "cancelled", "")
     debug_assert(sessions_core::field_of(first, "done") is base_codec::Json::Bool(false), "no round of its own")
-    let second = dw_of(2L)
-    dw_is(second, "done", "")
+    dw_empty(dw_of(2L))
     // Its key asked again, and both slots, are free.
     ask(7L, "fs.dedup", "{\"roots\":[],\"sessionKey\":\"a\"}")
-    dw_is(dw_of(7L), "done", "")
+    dw_empty(dw_of(7L))
     ask(8L, "fs.dedup_cancel", "{\"all\":true}")
     debug_assert(cancelled(8L) == "{\"cancelled\":0}", "none left")
     worker.stop()
