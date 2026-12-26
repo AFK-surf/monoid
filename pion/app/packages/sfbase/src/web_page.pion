@@ -91,10 +91,11 @@ fn web_base36(n : Int64) -> String {
 }
 
 ///|
-/// The account a link tapped now is of: the confirmed owner of the workspace in view (links_frame's), None where it is
-/// not known (still read, or revoked): such a link is never opened in the app's browser.
+/// The account a link tapped now is of: the confirmed owner of the workspace in view in the window it is tapped in
+/// (links_workspace_here), None where it is not known (still read, or revoked): such a link is never opened in the app's
+/// browser.
 pub fn web_owner_now() -> Option[String] {
-  workspace_explicit_owner_of(link_workspace.v)
+  workspace_explicit_owner_of(links_workspace_here())
 }
 
 ///|
@@ -1298,7 +1299,7 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
   match tap {
     Some(t) if in_app && link_src.v is Some(_) && web_browser_here() && web_link(href) is WebLink::Inside(_) => {
       if web_prefs_now() is Option::None || !web_partition_known(t.owner) {
-        web_links_waiting.push((href, tap, in_app))
+        web_links_waiting.push(shell_answer(fn(_) { open_web_link(href, tap, in_app=true) }))
         return
       }
     }
@@ -1326,9 +1327,10 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
 }
 
 ///|
-/// Built-in browser opens (`open_web_link` with `in_app=true`) requested before the device's prefs came, in order, opened as they come.
+/// Built-in browser opens (`open_web_link` with `in_app=true`) requested before the device's prefs came, in order, opened
+/// as they come: each in the window it was asked in (shell_answer), nowhere once that one closed.
 // kept across runs: put back by web_pages_reset
-let web_links_waiting : Array[(String, Option[WebTap], Bool)] = []
+let web_links_waiting : Array[(Unit) -> Unit] = []
 
 ///|
 /// The device's prefs came (`prefs`, as the app's tree reads them): the links tapped before opened, each as its sign-in
@@ -1355,9 +1357,8 @@ fn web_links_flush() -> Unit {
   let waiting = web_links_waiting.copy()
   web_links_waiting.clear()
   ui::after_frame(fn() {
-    for w in waiting {
-      let (href, tap, in_app) = w
-      open_web_link(href, tap, in_app=in_app)
+    for open in waiting {
+      open(())
     }
   })
 }

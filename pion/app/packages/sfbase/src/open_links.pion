@@ -709,6 +709,13 @@ fn current_shell_workspace() -> String {
 }
 
 ///|
+/// The workspace in view in the window that is the app whole for the one in place: as links_frame says it of the one the
+/// process's links open in, any other's its own.
+fn links_workspace_here() -> String {
+  if process_host.untracked() == current_shell() { link_workspace.v } else { current_shell_workspace() }
+}
+
+///|
 fn open_workspace_security_here(src : Source, ws : String, outside : Bool) -> Bool {
   if ws == "" {
     return false
