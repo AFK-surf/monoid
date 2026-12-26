@@ -180,23 +180,25 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
     }
   }
   let ask = fn() { ask_of(m()) }
-  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, ask_room_under, fn(r, open_m) {
     let ask = fn() { ask_of(open_m()) }
     let assignee = fn() { collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("") }
     let who = fn() { collections::opt_bind(open_m().card, fn(c) { c.assignee_text }) }
     let card = signals::computed(fn(_) -> settings::RigCard {
       let a = ask()
+      let status = a.status.unwrap_or("")
+      let device_name = a.device_name.unwrap_or("")
       settings::RigCard::{
         request: a.request,
         name: a.name,
         reason: a.reason,
-        timeout: (a.timeout_kind, a.timeout_seconds),
-        ask: codec::Json::Object(collections::ordered_map_from_array([("rig", codec::Json::String(a.rig)), ("name", codec::Json::String(a.name)), ("session", codec::Json::String(a.session)), ("chat", codec::Json::String(a.chat)), ("title", codec::Json::String(a.title)), ("by", codec::Json::String(a.by)), ("device", codec::Json::String(a.device)), ("deviceName", codec::Json::String(a.device_name)), ("station", codec::Json::String(a.station))])),
+        timeout: (a.timeout_kind, a.timeout_seconds.to_int()),
+        ask: codec::Json::Object(collections::ordered_map_from_array([("rig", codec::Json::String(a.rig)), ("name", codec::Json::String(a.name)), ("session", codec::Json::String(a.session)), ("chat", codec::Json::String(a.chat)), ("title", codec::Json::String(a.title)), ("by", codec::Json::String(a.by)), ("device", codec::Json::String(a.device.unwrap_or(""))), ("deviceName", codec::Json::String(device_name)), ("station", codec::Json::String(a.station.unwrap_or("")))])),
         mine: mine_to_node(here, assignee()),
         who: who(),
-        device: a.device_name,
-        ended: if a.status != "" {
-          Some((a.status == "granted", settings::rig_outcome_words(a.status, a.why, a.delivered, (a.granted_kind, a.granted_seconds))))
+        device: device_name,
+        ended: if status != "" {
+          Some((status == "granted", settings::rig_outcome_words(status, a.why.unwrap_or(""), a.delivered.unwrap_or(false), (a.granted_kind.unwrap_or(""), a.granted_seconds.unwrap_or(0L).to_int()))))
         } else {
           Option::None
         },
@@ -210,12 +212,20 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
       }
     })
   }, fn(p) {
-    settings::rig_outcome_node(p, fn() { ask().status }, fn() { ask().why }, fn() { ask().delivered }, fn() { (ask().granted_kind, ask().granted_seconds) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
-      card_history_node(from, fn(b) {
-        sf::ask_words_node(b, fn() { sf::t("web-pages.rigs.ask.title", args=[("name", ask().name)]) }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.pion@stillfail")
-        |> ignore
-      })
-    }))
+    settings::rig_outcome_node(
+      p,
+      fn() { ask().status.unwrap_or("") },
+      fn() { ask().why.unwrap_or("") },
+      fn() { ask().delivered.unwrap_or(false) },
+      fn() { (ask().granted_kind.unwrap_or(""), ask().granted_seconds.unwrap_or(0L).to_int()) },
+      fn() { message_inline(here) },
+      history=card_history_in(here, fn(from) {
+        card_history_node(from, fn(b) {
+          sf::ask_words_node(b, fn() { sf::t("web-pages.rigs.ask.title", args=[("name", ask().name)]) }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.pion@stillfail")
+          |> ignore
+        })
+      }),
+    )
   })
 }
 
@@ -240,19 +250,20 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   }
   let ask = fn() { ask_of(m()) }
   let assignee = fn() { collections::opt_map(m().card, fn(c) { c.assignee }).unwrap_or("") }
-  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, ask_room_under, fn(r, open_m) {
     let ask = fn() { ask_of(open_m()) }
     let assignee = fn() { collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("") }
     let who = fn() { collections::opt_bind(open_m().card, fn(c) { c.assignee_text }) }
     let card = signals::computed(fn(_) -> settings::PhoneCard {
       let a = ask()
+      let status = a.status.unwrap_or("")
       settings::PhoneCard::{
         request: a.request,
         reason: a.reason,
-        lasts: a.lasts,
+        lasts: a.lasts.unwrap_or(""),
         mine: mine_to_node(here, assignee()),
         who: who(),
-        ended: if a.status != "" { Some((a.status, a.scope_, a.why)) } else { Option::None },
+        ended: if status != "" { Some((status, a.grant_scope.unwrap_or(""), a.why.unwrap_or(""))) } else { Option::None },
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
@@ -265,18 +276,27 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   }, fn(p) {
     let th_st = fn() { match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station } }
     // (on the phone, granted to the viewer: what is left to do on it, as its host and the core say it now)
-    let mine_granted = fn() { core is Some(_) && ask().status == "granted" && mine_to_node(here, assignee()) }
+    let mine_granted = fn() { core is Some(_) && ask().status.unwrap_or("") == "granted" && mine_to_node(here, assignee()) }
     let step = fn() -> Option[settings::AdbStep] {
       match core {
         Some(core) if mine_granted() => settings::adb_step_of(core, th_st(), settings::adb_phone_now())
         _ => Option::None
       }
     }
-    settings::phone_outcome_node(p, fn() { ask().status }, fn() { ask().scope_ }, fn() { ask().why }, fn() { settings::phone_link(core, th_st(), ask().link) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
-      card_history_node(from, fn(b) {
-        sf::ask_words_node(b, fn() { sf::t("android-misc.adb.ask.chat.title") }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.pion@stillfail") |> ignore
-      })
-    }), step_here=fn() { step() is Some(_) })
+    settings::phone_outcome_node(
+      p,
+      fn() { ask().status.unwrap_or("") },
+      fn() { ask().grant_scope.unwrap_or("") },
+      fn() { ask().why.unwrap_or("") },
+      fn() { settings::phone_link(core, th_st(), ask().link.unwrap_or("")) },
+      fn() { message_inline(here) },
+      history=card_history_in(here, fn(from) {
+        card_history_node(from, fn(b) {
+          sf::ask_words_node(b, fn() { sf::t("android-misc.adb.ask.chat.title") }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.pion@stillfail") |> ignore
+        })
+      }),
+      step_here=fn() { step() is Some(_) },
+    )
     p.show(mine_granted, fn(s) {
       // (the phone asked of its host as this is made: read by the line above and the card here, as it is said)
       settings::adb_phone_node(s) |> ignore
@@ -479,7 +499,7 @@ fn plugin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
       Option::None => th_st
     }
     match a {
-      Some(a) => settings::PluginCard::{ request: a.request, ws: if a.ws != "" { a.ws } else { settings::workspace_of(th_st) }, station, kind: a.kind, plugin_id: a.plugin_id, version: a.version, name: a.name, wasm_size: a.wasm_size, status: a.status }
+      Some(a) => settings::PluginCard::{ request: a.request, ws: if a.ws != "" { a.ws } else { settings::workspace_of(th_st) }, station, kind: a.kind, plugin_id: a.plugin_id, version: a.version, name: a.name, wasm_size: a.wasm_size.to_int(), status: a.status.unwrap_or("") }
       Option::None => settings::PluginCard::{ request: "", ws: "", station, kind: "", plugin_id: "", version: "", name: "", wasm_size: 0, status: "" }
     }
   }
@@ -516,8 +536,8 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
         reason: a.reason,
         mine: mine_to_node(here, assignee),
         who,
-        status: a.status,
-        by: a.by,
+        status: a.status.unwrap_or(""),
+        by: a.by.unwrap_or(""),
         session: here.session,
       }
       Option::None => settings::EnrollCard::{
@@ -568,18 +588,18 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
         request: a.request,
         ws: if a.ws != "" { a.ws } else { settings::workspace_of(here.station) },
         reason: a.reason,
-        create_count: a.create_count,
-        update_count: a.update_count,
-        delete_count: a.delete_count,
-        move_count: a.move_count,
-        creates: a.creates,
-        updates: a.updates,
-        deletes: a.deletes,
-        moves: a.moves,
+        create_count: a.create_count.to_int(),
+        update_count: a.update_count.to_int(),
+        delete_count: a.delete_count.to_int(),
+        move_count: a.move_count.to_int(),
+        creates: a.creates.to_array(),
+        updates: a.updates.to_array(),
+        deletes: a.deletes.to_array(),
+        moves: a.moves.to_array(),
         mine: mine_to_node(here, assignee),
         who,
-        status: a.status,
-        by: a.by,
+        status: a.status.unwrap_or(""),
+        by: a.by.unwrap_or(""),
         session: here.session,
       }
       Option::None => settings::FolderOrganizeCard::{
