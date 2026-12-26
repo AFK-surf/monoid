@@ -25,8 +25,11 @@ const SCOPES = ["wake", "sandboxes", "images"];
 const MAX_RESPONSE_BYTES = 16 * 1024;
 /** The name of the station's image among the workspace's custom images (L4ES §27). */
 const STATION_IMAGE = "monoid-station";
-/** L4ES's macOS image without a screen (L4ES §37.5), which a macOS station runs. */
-const MACOS_IMAGE = "macos-27-tui";
+/**
+ * L4ES's macOS image with a display (L4ES §37.5), which a macOS station runs. Its desktop starts only as someone opens
+ * the station's screen (`SBX_XNU_DESKTOP`; `pion/station-host/host_connects/src/mac_desktop_start.pion`).
+ */
+const MACOS_IMAGE = "macos-27-gui";
 /**
  * Where a macOS station keeps its data: on its volume, which L4ES shares into macOS over NFS at `/workspace` and
  * mounts before the boot command starts. SQLite there runs in its rollback journal, not WAL, and each
@@ -375,7 +378,7 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
       // (the installer the station runs is this cloud's: a monoid workspace's station installs monoid)
       env: {
         STILLFAIL_ORIGIN: env.PUBLIC_ORIGIN,
-        ...(macos ? { SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" } : {}),
+        ...(macos ? { SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1", SBX_XNU_DESKTOP: "on-demand" } : {}),
       },
       secrets: { STILLFAIL_ENROLL_TOKEN: made.token },
       required_secrets: [],
