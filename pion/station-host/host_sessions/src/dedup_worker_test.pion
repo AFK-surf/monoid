@@ -1,19 +1,34 @@
 // The deduplication worker as the sessions program asks it (native-rust.test.ts "deduplication …"): each ask is
-// answered by its own id, off the program's thread, and no more rounds wait than its two slots.
+// answered by its own id, off the program's thread, and no more rounds wait than its two slots. It takes the answers off
+// the host's own queue, which no test of `sessions_*` may do (pion-static-guards.test.ts), so it is here.
 
 import "base_codec"
 import "host_shim"
 import "sessions_core"
+import "sessions_remote"
 
-/// The next answer, whichever round it is of.
+extern "C" fn sth_dd_platform() -> Int
+
+/// This test's own id `n`, apart from those of the calls other tests here leave behind.
+fn dw_id(n : Int64) -> Int64 {
+  990000000000L + n
+}
+
+/// The next answer to an ask of this test, whichever round it is of.
 fn dw_answer() -> (Int64, base_codec::Json) {
-  match host_shim::wait(60000L) {
-    Some(ShellDone(d)) => match base_codec::json_parse(d.json) {
-      Ok(j) => (d.id, j)
-      Err(e) => panic(e)
+  while true {
+    match host_shim::wait(60000L) {
+      Some(ShellDone(d)) => if d.id > dw_id(0L) && d.id < dw_id(9L) {
+        match base_codec::json_parse(d.json) {
+          Ok(j) => return (d.id - dw_id(0L), j)
+          Err(e) => panic(e)
+        }
+      }
+      Some(_) => ()
+      None => panic("no answer")
     }
-    _ => panic("no answer")
   }
+  panic("no answer")
 }
 
 fn dw_of(id : Int64) -> base_codec::Json {
@@ -37,10 +52,10 @@ fn dw_empty(j : base_codec::Json) -> Unit {
 }
 
 test "dedup worker: a queued round is cancelled before it looks, a third is refused, and each answer has its id" (w : World) {
-  let worker = DedupWorker::new()
+  let worker = sessions_remote::DedupWorker::new()
   let mem = sessions_core::MemHostTransport::new()
   let tr = worker.transport(mem.transport())
-  let ask = fn(id : Int64, op : String, json : String) -> Unit { (tr.shell_call)(id, op, json, None) }
+  let ask = fn(id : Int64, op : String, json : String) -> Unit { (tr.shell_call)(dw_id(id), op, json, None) }
   let cancelled = fn(id : Int64) -> String { base_codec::json_stringify(dw_of(id)) }
 
   // Nothing runs yet: two rounds wait, and the third is told so at once.
