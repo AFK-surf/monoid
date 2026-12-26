@@ -152,7 +152,10 @@ export class DirectoryLocks {
    */
   #lockRequestRows(workspace: string, sub: string, role: Role): Record<string, unknown>[] {
     const rows = this.#db.rows(
-      `SELECT r.base, r.sub, COALESCE(u.email, '') AS email, r.request, r.created_at FROM lock_requests r LEFT JOIN users u ON u.sub = r.sub
+      `SELECT r.base, r.sub, COALESCE(u.email, '') AS email, r.request, r.created_at
+        FROM lock_requests r
+        JOIN members m ON m.workspace = r.workspace AND m.sub = r.sub
+        LEFT JOIN users u ON u.sub = r.sub
         WHERE r.workspace = ? AND (? OR r.sub = ?) AND r.created_at > ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`,
       workspace, MANAGERS.includes(role) ? 1 : 0, sub, nowSeconds() - LOCK_REQUEST_TTL_SEC, LOCK_REQUESTS_MOST,
     );
@@ -742,7 +745,12 @@ export class DirectoryLocks {
   readyLockRequest(sub: string, workspace: string, base: string): { notify?: LockRequestNotify; cooled?: true; off?: true } {
     const role = this.#db.role(sub, workspace);
     if (!MANAGERS.includes(role)) fail(403, "forbidden");
-    const row = this.#db.one("SELECT sub FROM lock_requests WHERE workspace = ? AND base = ? AND created_at > ?", workspace, base, nowSeconds() - LOCK_REQUEST_TTL_SEC);
+    const row = this.#db.one(
+      `SELECT r.sub FROM lock_requests r
+        JOIN members m ON m.workspace = r.workspace AND m.sub = r.sub
+        WHERE r.workspace = ? AND r.base = ? AND r.created_at > ?`,
+      workspace, base, nowSeconds() - LOCK_REQUEST_TTL_SEC,
+    );
     if (!row) fail(404, "request_not_found");
     if (!this.#asksTold(workspace)) return { off: true };
     const who = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
