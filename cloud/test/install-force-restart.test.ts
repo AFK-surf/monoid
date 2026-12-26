@@ -76,7 +76,7 @@ test("install scripts declare their STILLFAIL_SERVICE_TEMPLATE_REV in the header
     bundledWindowsInstallScript("en"),
     bundledWindowsInstallScript("zh"),
   ]) {
-    assert.match(s, /^\ufeff?# .*\n# STILLFAIL_SERVICE_TEMPLATE_REV=3\n/);
+    assert.match(s, /^\ufeff?# .*\n# STILLFAIL_SERVICE_TEMPLATE_REV=4\n/);
   }
 });
 
@@ -211,7 +211,7 @@ test("Windows installer reads and clears STILLFAIL_FORCE_RESTART, forwards on ha
       /if \(-not \$anew -and -not \$forceRestart -and \$station -and \$sameTask -and \$said\.handoff -eq 1 -and \$said\.renew -eq 1\)/,
     );
     assert.match(script, /function WriteServiceTemplateRev/);
-    assert.match(script, /\$rev = '3'\n/);
+    assert.match(script, /\$rev = '4'\n/);
     assert.match(script, /WriteAllText\(\$revTmp, \$rev \+ "`n",/);
     assert.match(script, /\$existingOld = Get-ChildItem -LiteralPath \$data -Directory -Filter 'app\.old-\*' -ErrorAction SilentlyContinue \| Where-Object \{ \$_\.Name -match '\^app\\\.old-\\d\{10\}\(-\[0-9a-f\]\+\)\?\$' -and \(Test-Path -LiteralPath \(Join-Path \$_\.FullName 'VERSION'\)\) -and \(\(Get-Content \(Join-Path \$_\.FullName 'VERSION'\) -Raw\)\.Trim\(\) -ne \$newVer\) \} \| Sort-Object LastWriteTimeUtc -Descending \| Select-Object -First 1/);
     assert.match(script, /\$swap\.aside = \$existingOld\.FullName/);
