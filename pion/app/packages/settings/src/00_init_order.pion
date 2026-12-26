@@ -290,6 +290,11 @@ let fx_progress : signals::Ref[(Double, String, Bool)] = signals::ref_new((10.0,
 
 let fx_reply_suggest : signals::Ref[Bool] = signals::ref_new(true)
 
+// (whether the person chose in this run)
+let fx_reply_suggest_said : signals::Ref[Bool] = signals::ref_new(false)
+
+let fx_garden_files : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+
 // origin: fixture.mbt:583:1:44:63
 let fx_group_typed : collections::OrderedMap[String, String] = collections::ordered_map_new()
 

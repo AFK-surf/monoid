@@ -998,6 +998,12 @@ class Loopback {
         stations: [{ id: STATION_ID, name: "Contract Station", online: true }],
       });
     }
+    // `cloud/src/directory/garden.ts` `setFiles`: a boolean alone, answered with the binding's summary
+    if (method === "PUT" && p === `/v1/workspaces/${WS}/garden/files`) {
+      const files = raw ? this.#readJson(req, raw)?.files : undefined;
+      if (typeof files !== "boolean") return this.#json(res, 400, { error: "invalid_request" });
+      return this.#json(res, 200, { garden: { origin: "https://garden.example.com", tenant_slug: "acme", handle: "agent", updated_at: 1700000000, files } });
+    }
     const paired = p.includes("/pairings") && this.pairings?.(method, p, raw ? this.#readJson(req, raw) : null);
     if (paired) return this.#json(res, ...paired);
     return this.#json(res, 404, { error: "not_found" });
@@ -1468,6 +1474,12 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(telemetry.headers.traceparent, undefined);
     assert.equal(cloud.sessions.get(bearerOf(telemetry))?.kind, "access");
     await core.call(63, "client.reports", { on: false });
+    state.step = "attachments kept in Garden";
+    // `workspace.setGardenFiles`: a manager's answer, said as the boolean it is and nothing else
+    const gardenFiles = await core.call(64, "workspace.setGardenFiles", { account: "u-live", workspace: WS, files: false });
+    assert.ok(gardenFiles.ok !== undefined, JSON.stringify(gardenFiles));
+    const gardenAsk = await cloud.heard((e) => e.path === `/v1/workspaces/${WS}/garden/files`);
+    assert.deepEqual([gardenAsk.method, JSON.parse(gardenAsk.raw)], ["PUT", { files: false }]);
     state.step = "push key";
     // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
     const key = await core.call(17, "push.key", {});

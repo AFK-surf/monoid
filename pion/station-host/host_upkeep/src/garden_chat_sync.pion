@@ -27,8 +27,6 @@ struct GcTargetPause {
 }
 
 struct GcShared {
-  // The release's directory (`GardenChatSync::released_in`), "" until it is said.
-  mut app : String
   mut home_ws : String
   mut next_gen : Int64
   bindings : Map[String, GcBinding]
@@ -91,6 +89,7 @@ fn gc_norm_garden(g : station_cloud::CloudGarden) -> station_cloud::CloudGarden 
     tenant_slug: g.tenant_slug,
     handle: g.handle,
     token: g.token,
+    files: g.files,
   }
 }
 
@@ -114,7 +113,6 @@ pub fn GardenChatSync::start_with_debounce(
   let sync = GardenChatSync::{
     data: data,
     state: Mutex::new(GcShared::{
-      app: "",
       home_ws: "",
       next_gen: 0L,
       bindings: Map::new(),
@@ -182,9 +180,10 @@ pub fn GardenChatSync::sync_bindings(
               _ => ()
             }
           }
-          // A new generation reads every chat again: each names its page. Pages not known for now leave the ones named.
+          // A new generation reads every chat again: each names its page, and says its files once its workspace gives them.
+          // Pages not known for now leave the ones named.
           let base = if base == "" { prev.page_base } else { base }
-          let gen = if prev.page_base == base { prev.gen } else { st.next_gen = st.next_gen + 1L; st.next_gen }
+          let gen = if prev.page_base == base && (prev.garden.files || !g.files) { prev.gen } else { st.next_gen = st.next_gen + 1L; st.next_gen }
           next.set(tk, GcBinding::{ ws: ws, target_key: tk, garden: g, cancel: prev.cancel, gen: gen, page_base: base })
         }
         None => {

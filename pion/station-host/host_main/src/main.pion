@@ -749,7 +749,6 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     })
     let garden_chat = host_upkeep::GardenChatSync::start(w,loose,data,token,memory=Some(upkeep.memory))
     let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane),spawner=Some((main_spawner,main_slot_mcp)))
-    garden_chat.released_in(app)
     let disp_ui_ctx = UiAskCtx::{
       data: ui_ctx.data,
       station_id: ui_ctx.station_id,
