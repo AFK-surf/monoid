@@ -15,27 +15,54 @@ export function workerPage(
   const { signal } = events;
   let tab: string | undefined;
   let channel: BroadcastChannel | undefined;
-  let away = false, frozen = false;
+  let channelTab: string | undefined;
+  let away = false, frozen = false, terminated = false;
+
+  function closeChannel() {
+    const active = channel;
+    channel = undefined;
+    channelTab = undefined;
+    if (!active) return;
+    active.onmessage = null;
+    try {
+      active.close();
+    } catch {
+      // Closing a broken channel must not block teardown or tab replacement.
+    }
+  }
 
   function update() {
-    if (away || frozen || signal.aborted) {
-      channel?.close();
-      channel = undefined;
-    } else if (tab && !channel) {
-      try {
-        const active = channel = pageChannel(tab);
-        active.onmessage = ({ data }) => {
-          if (active === channel && typeof data?.ask === "string") active.postMessage({ reply: data.ask });
-        };
-      } catch {
-        // The waiting worker can still check the locks without a page reply.
+    if (away || frozen || signal.aborted || !tab) {
+      closeChannel();
+      return;
+    }
+    if (channel && channelTab === tab) return;
+    closeChannel();
+    let active: BroadcastChannel | undefined;
+    try {
+      const next = active = pageChannel(tab);
+      next.onmessage = ({ data }) => {
+        if (next !== channel || typeof data?.ask !== "string") return;
+        try {
+          next.postMessage({ reply: data.ask });
+        } catch {
+          // Ignore races where the channel closes while answering a probe.
+        }
+      };
+      channel = next;
+      channelTab = tab;
+    } catch {
+      if (active) {
+        active.onmessage = null;
+        try { active.close(); } catch {}
       }
+      // The waiting worker can still check the locks without a page reply.
     }
   }
 
   function stop() {
     events.abort();
-    update();
+    closeChannel();
     worker.onmessage = null;
     worker.onerror = null;
   }
@@ -52,19 +79,26 @@ export function workerPage(
       return;
     }
     if (typeof data?.bootProgress?.loaded === "number") {
-      onProgress?.(data.bootProgress.loaded, typeof data.bootProgress.total === "number" ? data.bootProgress.total : undefined);
+      const { loaded, total } = data.bootProgress;
+      if (Number.isFinite(loaded)) {
+        onProgress?.(loaded, typeof total === "number" && Number.isFinite(total) ? total : undefined);
+      }
       return;
     }
     if (data?.coreReady === true) {
       onReady?.();
       return;
     }
-    if (data?.rejoin === true) onReady?.();
+    if (data?.rejoin === true) {
+      onReady?.();
+      if (signal.aborted) return;
+    }
     if (data?.fatal !== undefined || data?.retired) stop();
     receive(data);
   };
   return {
     postMessage(message: unknown) {
+      if (terminated) return;
       if (typeof message !== "object" || message === null || "join" in message || "bye" in message) {
         return worker.postMessage(message);
       }
@@ -72,6 +106,11 @@ export function workerPage(
       const sentAt = Date.now();
       worker.postMessage("withBytes" in message ? { ...message, sentAt } : { withBytes: message, sentAt });
     },
-    terminate() { stop(); worker.terminate(); },
+    terminate() {
+      stop();
+      if (terminated) return;
+      terminated = true;
+      worker.terminate();
+    },
   };
 }
