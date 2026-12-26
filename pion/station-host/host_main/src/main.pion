@@ -822,6 +822,10 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let moves = host_sessions::MoveHandle::start(w,owners,loose,data,plane,sessions,share=Some(share),leaving=shutdown_started)
     // (the station's and its runtimes' updates, their changes told to the overview's readers)
     let updates = host_upkeep::UpdatesDoor::new()
+    match host_upkeep::settle_auto_update(w, data, env_get(w, "STILLFAIL_HUB_MODE").unwrap_or("")) {
+      Ok(_) => ()
+      Err(e) => host_upkeep::station_log_warn(w, "updates", "whether the station updates itself was not settled", [("error", base_codec::json_str(e))])
+    }
     let release_said = start_updates(w,owners,loose,data,app,updates,plane,token,moves.logins)
     control.updates = Some(updates)
     spawn(owners, fn() -> Unit { tracker.enter("updates_changes"); while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } }; tracker.leave("updates_changes") })
