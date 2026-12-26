@@ -399,7 +399,7 @@ test "chat_entries_same rebuilds when switch_station changes or offline toggles 
 ///|
 test "chat_entries_same rebuilds empty chat when chat_hides_empty flips under updating=true" {
   kept_reset()
-  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion:402@stillfail")
   let r = ChatRef::{ station: "ws1/st1", session: "s-empty", title: "空态测试", station_name: "Willow" }
   let online = head_chat(Option::None, false, [])
   let updating_offline = head_with_field(head_with_field(online, "offline", codec::Json::True), "updating", codec::Json::True)
@@ -441,7 +441,7 @@ test "chat_entries_same rebuilds empty chat when chat_hides_empty flips under up
 ///|
 test "chat_entries_same hides and restores switch_station while updating=true keeps chat_away false" {
   kept_reset()
-  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion:444@stillfail")
   let r = ChatRef::{ station: "ws1/st1", session: "s-upd-sw", title: "更新中切站", station_name: "Willow" }
   let sw = head_json("{\"session\":\"s-upd-sw\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"good\"}]}")
   let base = head_with_field(
@@ -488,7 +488,7 @@ test "chat_entries_same hides and restores switch_station while updating=true ke
 ///|
 test "chat_typed normalizes non-canonical switch_station and tabs for head and list reuse" {
   kept_reset()
-  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion:491@stillfail")
   let r = ChatRef::{ station: "ws1/st1", session: "s-norm", title: "规范化", station_name: "Willow" }
   let base = head_chat(Option::None, false, [head_json("{\"seq\":1,\"authorKind\":\"person\",\"text\":\"hi\"}")])
   let sw_a = head_json("{\"session\":\"s-norm\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"good\",\"left\":84}]}")
@@ -542,4 +542,81 @@ test "chat_typed normalizes non-canonical switch_station and tabs for head and l
     if !physical_equal(list0, r_cur.v.list) { panic("non-canonical switch_station did not reuse list") }
   }
   stop()
+}
+
+///|
+test "chat_typed reuses non-empty tabs identity across absent and false flags" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion:550@stillfail")
+  let base = head_chat(Option::None, false, [head_json("{\"seq\":1,\"authorKind\":\"person\",\"text\":\"hi\"}")])
+  let cases = [
+    ("open", "s-tabs-open", "{\"open\":[\"jobs\"]}", "{\"open\":[\"jobs\"],\"auto\":false}"),
+    ("shown", "s-tabs-shown", "{\"open\":[],\"shown\":\"jobs\"}", "{\"open\":[],\"shown\":\"jobs\",\"canReopen\":false}"),
+    ("both", "s-tabs-both", "{\"open\":[\"jobs\"],\"shown\":\"jobs\",\"auto\":true}", "{\"open\":[\"jobs\"],\"shown\":\"jobs\",\"auto\":true,\"canReopen\":false}"),
+  ]
+  for c in cases {
+    let (label, sid, t_absent, t_false) = c
+    let r = ChatRef::{ station: "ws1/st1", session: sid, title: label, station_name: "Willow" }
+    let topic = signals::ref_new(head_with_field(base, "tabs", head_json(t_absent)))
+    let changes = signals::signal(0)
+    let src = head_source(topic, changes)
+    let direct_n = signals::ref_new(0)
+    let comp_n = signals::ref_new(0)
+    let eff_n = signals::ref_new(0)
+    let latest_tabs = signals::ref_new(chat_tabs_empty)
+    let stop_direct = signals::effect(fn() {
+      direct_n.v += 1
+      match chat_head(src, r).0 {
+        Some(v) => latest_tabs.v = v.tabs
+        Option::None => panic("missing chat_head for " + label)
+      }
+    }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+    let tabs_comp = signals::computed(fn(_) {
+      comp_n.v += 1
+      match chat_head(src, r).0 {
+        Some(v) => v.tabs
+        Option::None => chat_tabs_empty
+      }
+    }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+    let stop_eff = signals::effect(fn() {
+      eff_n.v += 1
+      tabs_comp.get() |> ignore
+    }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+    let tabs0 = latest_tabs.v
+    if direct_n.v != 1 || comp_n.v != 1 || eff_n.v != 1 {
+      panic(label + ": expected initial evals 1/1/1, got " + direct_n.v.to_string() + "/" + comp_n.v.to_string() + "/" + eff_n.v.to_string())
+    }
+    for next_json in [t_false, t_absent] {
+      let next_n = changes.get() + 1
+      topic.v = head_with_field(base, "tabs", head_json(next_json))
+      changes.set(next_n)
+      if !physical_equal(tabs0, latest_tabs.v) {
+        panic(label + ": expected physical_equal tabs reuse on " + next_json)
+      }
+      if direct_n.v != 1 || comp_n.v != 1 || eff_n.v != 1 {
+        panic(label + ": expected evals 1/1/1 on " + next_json + ", got " + direct_n.v.to_string() + "/" + comp_n.v.to_string() + "/" + eff_n.v.to_string())
+      }
+    }
+    if label == "both" {
+      let updates = [
+        ("{\"open\":[\"jobs\"],\"shown\":\"files\",\"auto\":true}", 2),
+        ("{\"open\":[\"jobs\"],\"shown\":\"files\"}", 3),
+        ("{\"open\":[\"jobs\"],\"shown\":\"files\",\"canReopen\":true}", 4),
+        ("{\"open\":[\"jobs\",\"files\"],\"shown\":\"files\",\"canReopen\":true}", 5),
+      ]
+      for u in updates {
+        let next_n = changes.get() + 1
+        topic.v = head_with_field(base, "tabs", head_json(u.0))
+        changes.set(next_n)
+        if direct_n.v != u.1 || comp_n.v != u.1 || eff_n.v != u.1 {
+          panic("both real update expected " + u.1.to_string() + ", got " + direct_n.v.to_string() + "/" + comp_n.v.to_string() + "/" + eff_n.v.to_string())
+        }
+      }
+      if latest_tabs.v.shown != Some("files") || latest_tabs.v.auto is Some(true) || latest_tabs.v.can_reopen != Some(true) || latest_tabs.v.open.items.length() != 2 {
+        panic("both real updates did not land expected tabs state")
+      }
+    }
+    stop_eff()
+    stop_direct()
+  }
 }
