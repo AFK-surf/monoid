@@ -1243,7 +1243,24 @@ pub fn cache_misses() -> Int64 {
   n
 }
 
-/// `sql.turn`: the 3 fingerprints of the most steps among the statements that ended in the last `ms`, every
+/// Sort `(fp, text, calls, steps, us)` by duration descending, then steps descending, then fingerprint ascending.
+fn sort_turn_top(list : Array[(String, String, Int64, Int64, Int64)]) -> Unit {
+  for i in 1..<list.length() {
+    let cur = list[i]
+    let mut j = i
+    while j > 0 && (
+      list[j - 1].4 < cur.4 ||
+      (list[j - 1].4 == cur.4 && list[j - 1].3 < cur.3) ||
+      (list[j - 1].4 == cur.4 && list[j - 1].3 == cur.3 && list[j - 1].0 > cur.0)
+    ) {
+      list[j] = list[j - 1]
+      j -= 1
+    }
+    list[j] = cur
+  }
+}
+
+/// `sql.turn`: the 3 fingerprints of the longest duration (then most steps, then `fp`) among the statements that ended in the last `ms`, every
 /// connection's merged (a core's turn reads several), each with its calls, steps and µs summed.
 fn turn_top(ms : Int64) -> base_codec::Json {
   // (fp, text, calls, steps, µs)
@@ -1277,7 +1294,8 @@ fn turn_top(ms : Int64) -> base_codec::Json {
     }
     c.peak_commit_ended = 0L
     c.last_commit_ended = 0L
-    let parsed = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1000)) {
+    // Request STQ_RECENT (1024) so the C side's `by_steps` sort cannot evict a low-step slow query before sorting by `us`.
+    let parsed = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1024)) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
     }
@@ -1297,15 +1315,7 @@ fn turn_top(ms : Int64) -> base_codec::Json {
       }
     }
   }
-  for i in 1..<list.length() {
-    let cur = list[i]
-    let mut j = i
-    while j > 0 && (list[j - 1].3 < cur.3 || (list[j - 1].3 == cur.3 && list[j - 1].0 > cur.0)) {
-      list[j] = list[j - 1]
-      j -= 1
-    }
-    list[j] = cur
-  }
+  sort_turn_top(list)
   let top : Array[base_codec::Json] = []
   for i in 0..<(if list.length() < 3 { list.length() } else { 3 }) {
     let r = list[i]

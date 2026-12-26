@@ -366,7 +366,9 @@ fn emit_topic_refresh_sliced(
     let mark = turn_mark(sess)
     mark.sample_opening(sub.opening)
     // (a chat's page made again for what changed in it: how long, by part, `report_chat_update`)
-    let parts_from = if topic_name == "chat" && sub.opening.is_none() { Some(sess.core.chat_update_parts_now()) } else { None }
+    let is_chat = topic_name == "chat"
+    let parts_from = if is_chat && sub.opening.is_none() { Some(sess.core.chat_update_parts_now()) } else { None }
+    let make_from = if is_chat { unsafe { pion_core_mono_us() } } else { 0L }
     let make = fn() -> Option[protocol::CoreEvent] {
       evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work, opening=sub.opening)
     }
@@ -374,6 +376,7 @@ fn emit_topic_refresh_sliced(
       Some(waits) => {
         let turn = sess.core.chats_may_give_way(waits)
         let got = unsafe { shell_native::with_waiting(mb_core_open_waiting_word(), make) }
+        if is_chat { sess.telemetry.steps.note_part("chat", "make", make_from, unsafe { pion_core_mono_us() }) }
         if sess.core.chats_gave_way(turn) is Some(owed) {
           sub.unseen_change = unseen
           sess.core.finish_chat_list_work(chat_work)
@@ -381,7 +384,11 @@ fn emit_topic_refresh_sliced(
         }
         got
       }
-      None => make()
+      None => {
+        let got = make()
+        if is_chat { sess.telemetry.steps.note_part("chat", "make", make_from, unsafe { pion_core_mono_us() }) }
+        got
+      }
     }
     match parts_from {
       Some(from) => sess.core.report_chat_update(sess.sh.rt.now() - began, from)
@@ -473,7 +480,9 @@ fn emit_topic_refresh_sliced(
         let asked = if had_prev { None } else { let a = sub.asked; sub.asked = None; a }
         drop_chat_stamp(sess, sub.id)
         let emit_from = sess.core.spent_from()
+        let emit_step_from = unsafe { pion_core_mono_us() }
         let tracked_ok = emit_runtime_chat_view(sess, sub, now, changed=had_prev, asked=asked)
+        sess.telemetry.steps.note_part("chat", "emit", emit_step_from, unsafe { pion_core_mono_us() })
         sess.core.spent_to("chat.emit", emit_from)
         if tracked_ok && fresh_stamp is Some(e) && sub.last_view is Some(core_bus::TypedView::Chat(lv)) {
           put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..e, bound_sub: Some(sub), rendered: lv })
