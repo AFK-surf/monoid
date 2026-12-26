@@ -161,7 +161,7 @@ fn truncate_utf8(s : String, max_bytes : Int) -> String {
 }
 
 fn clip_str(s : String, max_len : Int) -> String {
-  if s.length() <= max_len { s } else { s.slice(0, max_len) }
+  group_cut_chars(s, max_len)
 }
 
 // Validates `start.memory`: `{ mode: "comma", content?: string }` (tasks.ts:24-31).
