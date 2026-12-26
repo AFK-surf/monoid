@@ -1517,10 +1517,11 @@ echo ${shellKey}
     assert.deepEqual(slotsFor(event, sources), [macosSlot, sessionsSlot, buildSlot], `${event} must schedule every missed slot`);
     assert.deepEqual(slotsFor(event, ["SESSIONS"]), [sessionsSlot], `${event} must schedule macos-sessions with no reach to refresh`);
   }
-  // A branch's compiler: every slot it misses, and none for the git checkouts and the compiler's archive it does not save.
+  // A branch's compiler: every slot it misses, and none for the git checkouts, the compiler's archive and the snapshot it
+  // does not save.
   const branchSha = "b".repeat(40);
-  assert.deepEqual(slotsFor("workflow_dispatch", ["GIT", "TC", "REACH_MACOS", ...sources], branchSha), [{ ...macosSlot, refresh_reach: true }, sessionsSlot, buildSlot]);
-  assert.deepEqual(slotsFor("workflow_dispatch", ["GIT", "TC"], branchSha), []);
+  assert.deepEqual(slotsFor("workflow_dispatch", ["GIT", "TC", "REACH_MACOS", ...sources], branchSha), [macosSlot, sessionsSlot, buildSlot]);
+  assert.deepEqual(slotsFor("workflow_dispatch", ["GIT", "TC", "REACH_MACOS"], branchSha), []);
 
   // `ref` runs with main's secrets and saves main's caches: a branch of this repository alone, by its commit.
   const stepOf = (id: string) => warmer.split("\n      - ").find((step) => step.includes(`\n        id: ${id}\n`) || step.startsWith(`id: ${id}\n`)) ?? "";
@@ -1649,29 +1650,19 @@ echo ${shellKey}
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
   // A run's snapshot, main's by hand among them, says what it was made with by one script.
   assert.match(macSessionsJob, /made_with=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
-  // The warmer only compiles host_sessions: the queue has tested it. It leaves the reach each queue job would make again.
-  const [warmerReachRun, warmerSessionsSlot] = warmerSessionsBlock.split("\n              else\n") as [string, string];
-  assert.match(warmerReachRun, /^ +if \[ "\$\{\{ matrix\.refresh_reach \}\}" = "true" \]; then$/m);
-  assert.match(warmerSessionsSlot, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion\/station-host --jobs 8 \\\n +--write-reach "\$RUNNER_TEMP\/host-sessions-built\.json" /m);
-  assert.equal([...warmerSessionsSlot.matchAll(/pionc test /g)].length, 1, "one compile, no test run");
-  assert.doesNotMatch(warmerSessionsSlot, /^ +warm_package |GITHUB_REF|reach_prefix|--affected-from/m, "main and release branches warm alike, and save no snapshot");
-  // But for a branch's compiler, of which the queue has none: then one job tests it as the queue does and saves the
-  // snapshot under the name the queue restores it by, only if every test passed the first time.
-  const reachJob = warmer.slice(warmer.indexOf("\n  sessions-reach:\n"));
-  assert.match(reachJob, /^    needs: \[check, warm\]\n    if: \$\{\{ !cancelled\(\) && needs\.check\.outputs\.sha != '' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.warm\.result\) \}\}$/m);
-  assert.match(reachJob, /^    steps: \*warm-steps$/m);
-  assert.ok(reachJob.includes(`- { name: ${sessionsSlot.name}, slot: ${sessionsSlot.slot}, seed: ${sessionsSlot.seed}, refresh_reach: true }`));
-  assert.equal([...warmer.matchAll(/refresh_reach: true/g)].length, 2, "station-host-macos' slot and sessions-reach alone");
-  const queueTest = /PION_NO_PROVENANCE=1 pionc test .*--package host_sessions .*--jobs 8/.exec(macSessionsJob)?.[0];
-  assert.ok(queueTest && warmerReachRun.includes(queueTest), "tests host_sessions as the queue does");
-  assert.match(warmerReachRun, /ci_core_reach\.py check "\$reach_dir\/reach\.json" "\$hs_out"\n +echo "sessions_reach_prefix=/);
-  const nameOf = (src: string) => /pion-station-reach-host-sessions-darwin-arm64-v[0-9]+-/.exec(src)?.[0];
-  assert.ok(nameOf(macSessionsJob) && nameOf(warmerReachRun) === nameOf(macSessionsJob));
-  const kept = /^ +path: (~\/\.cache\/pion-reach\/host-sessions-.+)$/m;
-  const saveSessionsReach = warmer.split("\n      - ").find((step) => step.startsWith("name: Save host_sessions reach cache"))!;
-  assert.equal(kept.exec(saveSessionsReach)?.[1], kept.exec(macSessionsJob)?.[1], "saved at the path the queue restores");
-  assert.match(saveSessionsReach, /if: steps\.warm\.outputs\.sessions_reach_prefix != ''/);
-  assert.equal([...warmer.matchAll(/pion-station-reach-host-sessions/g)].length, 1, "no other step probes, restores or saves a snapshot of host_sessions");
+  // The warmer only compiles host_sessions, and for a branch's compiler the other packages too: the queue tests them. It
+  // leaves the reach each queue job would make again.
+  const compileTests = /^ {10}compile_tests\(\) \{\n([\s\S]*?)^ {10}\}$/m.exec(warmer)?.[1];
+  assert.ok(compileTests, "compile_tests present in warm script");
+  assert.match(compileTests, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run "\$@" pion\/station-host --jobs 8 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built\.json" /m);
+  assert.equal([...compileTests.matchAll(/pionc test /g)].length, 1, "one compile, no test run");
+  assert.equal(warmerSessionsBlock, "            macos-sessions)\n              compile_tests --package host_sessions\n              ;;\n", "every ref warms it alike");
+  assert.match(warmerMacosBlock, /^ {14}if \[ -n "\$BRANCH_SHA" \]; then\n {16}compile_tests --exclude host_sessions\n {14}elif /m);
+  assert.match(warmer, /^ {6}BRANCH_SHA: \$\{\{ needs\.check\.outputs\.sha \}\}$/m);
+  // A branch's sources make none of main's snapshots, and no run here makes one of host_sessions.
+  for (const id of ["reach-key", "reach-budget"]) assert.match(stepOf(id), /^ {8}if: .+ && needs\.check\.outputs\.sha == ''$/m, id);
+  assert.equal([...warmer.matchAll(/refresh_reach: true/g)].length, 1, "station-host-macos' slot alone");
+  assert.doesNotMatch(warmer, /pion-station-reach-host-sessions|pion-reach\/host-sessions/);
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
   // The pipeline's jobs check out what their snapshots are taken and checked with. Each workflow keeps its checkout mode.
   const pipelinePathsMatch = /sparse-checkout-cone-mode: false\n {10}sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)/.exec(pipeline);
