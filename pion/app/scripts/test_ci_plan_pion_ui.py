@@ -2045,16 +2045,14 @@ class WorkflowTableTest(unittest.TestCase):
         block = self.blocks["pion-ui-check"]
         self.assertNotIn("PY_PLAN_DONE", block)
         self.assertNotIn("nice -n 3 python3", block)
-        maybe_m = re.search(r"maybe_start_py\(\) \{.*?\n            \}", block, re.DOTALL)
-        self.assertIsNotNone(maybe_m)
-        maybe_body = maybe_m.group(0)
-        order = [
-            maybe_body.index('PY_CUR="py_java"'),
-            maybe_body.index('PY_CUR="py_git_mq"'),
-            maybe_body.index('PY_CUR="py_git_co"'),
-            maybe_body.index('PY_CUR="py_git_sh"'),
-        ]
-        self.assertEqual(order, sorted(order))
+        queue = re.search(r"for name in (py_java [a-z_ ]+); do", block)
+        self.assertIsNotNone(queue)
+        self.assertEqual(queue[1].split(), [
+            "py_java", "py_plan", "py_git_mq_core", "py_git_mq_mac", "py_git_co",
+            "py_git_mq_reach", "py_git_sh", "py_git_mq_artifact",
+        ])
+        self.assertIn("${#running[@]} < 2", block)
+        self.assertIn('name="${queue[next++]}"', block)
         self.assertLess(block.index("id: start-early"), block.index("id: pin"))
         self.assertIn("PID_PY_SHARDED=$!", block.split("id: git-prune", 1)[1])
         self.assertLess(block.index("PIONC_READY=1"), block.index("PID_PY_SHARDED=$!"))
