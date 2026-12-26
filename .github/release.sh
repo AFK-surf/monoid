@@ -37,6 +37,22 @@ case "${1:?usage: release.sh station|android}" in
       exit 0
     fi
     (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+    case "$*" in
+      "station --station-other"|station)
+        # Windows Authenticode signing via Azure Artifact Signing (.github/sign-station-win.sh): opt-in until the
+        # production environment's Azure Artifact Signing vars/secrets are provisioned, fail-closed on partial config or
+        # once STILLFAIL_REQUIRE_WIN_SIGN=1 is set.
+        win_sign_any="${AZURE_TRUSTED_SIGNING_ENDPOINT:-}${AZURE_TRUSTED_SIGNING_ACCOUNT:-}${AZURE_TRUSTED_SIGNING_CERT_PROFILE:-}${AZURE_TENANT_ID:-}${AZURE_CLIENT_ID:-}${AZURE_CLIENT_SECRET:-}"
+        if [ -n "$win_sign_any" ] || [ -n "${STILLFAIL_REQUIRE_WIN_SIGN:-}" ]; then
+          for v in AZURE_TRUSTED_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_ACCOUNT AZURE_TRUSTED_SIGNING_CERT_PROFILE \
+                   AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
+            eval "val=\${$v:-}"
+            [ -n "$val" ] || { echo "incomplete Windows signing config: $v is unset" >&2; exit 1; }
+          done
+          export STILLFAIL_SIGN_WIN_STATION=1
+        fi
+        ;;
+    esac
     if [ "${2:-}" = --station-other ]; then
       sh scripts/release.sh ${beta:+$beta} --station-other
       exit 0

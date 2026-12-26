@@ -317,6 +317,13 @@ jobs:
         env:
           STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
           GH_TOKEN: ${{ github.token }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_CERT_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          STILLFAIL_REQUIRE_WIN_SIGN: ${{ vars.STILLFAIL_REQUIRE_WIN_SIGN }}
           RELEASE_DIR: ${{ runner.temp }}/release
           MISSING_OTHER_NATIVES: ${{ needs.plan.outputs.missing_other_natives }}
         run: |
