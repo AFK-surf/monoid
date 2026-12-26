@@ -1,0 +1,12 @@
+import "collections"
+
+///|
+test "phone worker model bindings show the complete Router label at large text sizes" {
+  for entry in [("settings-connect-comma", "Use Router model"), ("settings-connect-comma-auto", "Follow Router's choice")] {
+    let (mode, label) = entry
+    let t = screen_in(mode, ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+    let faults = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains(label) && f.contains("cut off") })
+    if !faults.is_empty() { panic(faults.join("\n")) }
+    if t.find(label) is Option::None { panic("The Router binding must be present") }
+  }
+}
