@@ -737,6 +737,7 @@ const PARTS: Record<string, Part> = {
       "pion/station/TOOLCHAIN",
       "pion/station/scripts/ensure-pionc.sh",
       "pion/station/packages/host_shim/native/job_memory_fence.h",
+      "pion/station/packages/host_shim/native/replace_file_win.h",
       "pion/station/packages/host_shim/native/runner_program_win.h",
       "pion/cli/scripts/pe-imports.py",
       ":(exclude,glob)pion/runner/packages/**/*_test.pion",

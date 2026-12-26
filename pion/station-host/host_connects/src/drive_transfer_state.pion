@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "station_common"
 
 // Files copied (or moved) into this station's drive (station/src/drive/transfers.ts): from a folder of its own, or from
@@ -322,7 +323,9 @@ pub fn DriveTransfers::get(self : DriveTransfers, id : String) -> Option[DriveTr
 
 // Every live write goes through here under records. A progress write never requeues a claimed transfer.
 fn TransferRecords::save(self : TransferRecords, dir : String, t : DriveTransfer, text : String, retry : Bool) -> Unit {
-  let _ = write_private_bytes(dir + "/" + t.id + ".json", text.to_bytes())
+  let written = write_private_bytes(dir + "/" + t.id + ".json", text.to_bytes())
+  if !written && !self.unwritten { host_runtime::log_out("drive: cannot write the record of transfer " + t.id + "\n") }
+  self.unwritten = !written
   match self.all.get(t.id) {
     Some(entry) => {
       entry.text = text

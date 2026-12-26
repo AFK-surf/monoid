@@ -52,6 +52,9 @@ test "$failed" = 0
   ["Private writes", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/share_files_win_test.exe" pion/station-host/host_upkeep/native/share_files_win_test.c -lws2_32
 "$RUNNER_TEMP/share_files_win_test.exe"`],
+  ["Connects' own files", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/drive_write_win_test.exe" pion/station-host/host_connects/native/drive_write_win_test.c -ladvapi32 -lbcrypt -lntdll
+"$RUNNER_TEMP/drive_write_win_test.exe"`],
   ["Reader", String.raw`out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
 echo "$out"
 echo "$out" | grep -q 'modes:'

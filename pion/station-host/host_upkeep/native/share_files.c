@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../host_native/native/net.h"
-#include "../../host_native/native/replace_file_win.h"
+#include "../../../station/packages/host_shim/native/replace_file_win.h"
 
 static wchar_t *sf_to_wide(const char *s) {
     if (!s) return NULL;
