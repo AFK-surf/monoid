@@ -41,6 +41,7 @@ export class WorkerSubMux {
   private readonly coreToClient = new Map<number, SubEntry>();
   private readonly orphanedComposer = new Map<number, number[]>();
   private readonly clientSubs = new Map<number, Map<number, number>>();
+  private readonly clientCalls = new Map<number, Map<number, number>>();
   private readonly recentSubs = new Map<number, Map<number, number>>();
 
   // A core ID no tab asked under (the worker's own calls).
@@ -50,6 +51,7 @@ export class WorkerSubMux {
 
   connect(client: number): void {
     if (!this.clientSubs.has(client)) this.clientSubs.set(client, new Map());
+    if (!this.clientCalls.has(client)) this.clientCalls.set(client, new Map());
   }
 
   // What to send the core for a tab's message with a numeric `id`, in order (an earlier subscription the same local
@@ -57,7 +59,8 @@ export class WorkerSubMux {
   inbound(client: number, msg: Record<string, unknown>, composerPickedIds?: number[]): Record<string, unknown>[] {
     const localId = msg.id;
     const subs = this.clientSubs.get(client);
-    if (typeof localId !== "number" || !subs) return [];
+    const calls = this.clientCalls.get(client);
+    if (typeof localId !== "number" || !Number.isSafeInteger(localId) || localId < 0 || !subs || !calls) return [];
     if ("unsubscribe" in msg) {
       const coreId = subs.get(localId);
       if (coreId === undefined) return [];
@@ -73,6 +76,13 @@ export class WorkerSubMux {
       const coreId = subs.get(localId);
       return coreId === undefined ? [] : [{ ...msg, id: coreId }];
     }
+    // (cancelling an in-flight call targets its existing core ID; keep coreToClient until the core replies)
+    if ("cancel" in msg) {
+      const coreId = calls.get(localId);
+      if (coreId === undefined) return [];
+      calls.delete(localId);
+      return [{ ...msg, id: coreId }];
+    }
     const out: Record<string, unknown>[] = [];
     const isSub = "subscribe" in msg;
     if (isSub) {
@@ -84,7 +94,8 @@ export class WorkerSubMux {
       }
     }
     const coreId = ++this.nextCoreId;
-    this.coreToClient.set(coreId, { client, localId, isSub, ...(composerPickedIds ? { composerPickedIds } : {}) });
+    const trackedPicked = composerPickedIds && composerPickedIds.length > 0 ? composerPickedIds.slice() : undefined;
+    this.coreToClient.set(coreId, { client, localId, isSub, ...(trackedPicked ? { composerPickedIds: trackedPicked } : {}) });
     let rewritten: Record<string, unknown> = { ...msg, id: coreId };
     if (msg.call === "client.metric") rewritten = this.rewriteChatOpen(client, subs, rewritten);
     if (isSub && "from" in msg) {
@@ -98,6 +109,8 @@ export class WorkerSubMux {
     if (isSub) {
       subs.set(localId, coreId);
       this.recentSubs.get(client)?.delete(localId);
+    } else {
+      calls.set(localId, coreId);
     }
     out.push(rewritten);
     return out;
@@ -138,6 +151,8 @@ export class WorkerSubMux {
     let release: number[] | undefined;
     if (!entry.isSub && ("ok" in msg || "error" in msg)) {
       this.coreToClient.delete(id);
+      const calls = this.clientCalls.get(entry.client);
+      if (calls?.get(entry.localId) === id) calls.delete(entry.localId);
       if ("error" in msg && entry.composerPickedIds) release = entry.composerPickedIds;
     } else if (entry.keeping && "v" in msg) {
       this.coreToClient.delete(id);
@@ -145,7 +160,11 @@ export class WorkerSubMux {
     let rewritten: Record<string, unknown> = { ...msg, id: entry.localId };
     if ("from" in msg) {
       const fromEntry = typeof msg.from === "number" ? this.coreToClient.get(msg.from) : undefined;
-      if (fromEntry && fromEntry.client === entry.client) rewritten.from = fromEntry.localId;
+      const fromValid = fromEntry !== undefined
+        && fromEntry.isSub
+        && fromEntry.client === entry.client
+        && (!fromEntry.keeping || !this.clientSubs.get(entry.client)?.has(fromEntry.localId));
+      if (fromValid) rewritten.from = fromEntry.localId;
       else {
         const { from: _, ...rest } = rewritten;
         rewritten = rest;
@@ -160,6 +179,7 @@ export class WorkerSubMux {
     const out: Record<string, unknown>[] = [];
     const subs = this.clientSubs.get(client);
     this.clientSubs.delete(client);
+    this.clientCalls.delete(client);
     this.recentSubs.delete(client);
     if (subs) for (const coreId of subs.values()) out.push({ id: coreId, unsubscribe: true });
     for (const [coreId, entry] of this.coreToClient) {
@@ -182,6 +202,7 @@ export class WorkerSubMux {
     this.coreToClient.clear();
     this.orphanedComposer.clear();
     this.clientSubs.clear();
+    this.clientCalls.clear();
     this.recentSubs.clear();
   }
 }
