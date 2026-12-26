@@ -12,7 +12,7 @@ const MAX_GRANT_TTL_SEC = 60 * 60;
 
 /** Strictly normalized Garden origin: `https://` or loopback `http://`, with no path, credentials, query, or hash. */
 export function gardenOrigin(env: Pick<Env, "GARDEN_ORIGIN">): string {
-  const raw = (env.GARDEN_ORIGIN ?? DEFAULT_GARDEN_ORIGIN).trim();
+  const raw = env.GARDEN_ORIGIN?.trim() || DEFAULT_GARDEN_ORIGIN;
   const url = new URL(raw);
   const host = url.hostname;
   const loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
@@ -49,12 +49,12 @@ async function gardenJsonPost(
       signal: AbortSignal.timeout(timeoutMs), // timer: bound outbound call to Garden
     });
     if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       return null;
     }
     const contentType = response.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
-    if (!/^application\/json$/i.test(contentType)) {
-      void response.body?.cancel();
+    if (!/^application\/(?:[a-z0-9.+-]+\+)?json$/i.test(contentType)) {
+      await response.body?.cancel().catch(() => {});
       return { status: response.status, data: {} };
     }
     const parsed: unknown = JSON.parse(await readText(response, MAX_RESPONSE_BYTES));
@@ -92,7 +92,7 @@ async function revokeGardenToken(revoke: { origin: string; token_id: string; tok
       signal: AbortSignal.timeout(5_000), // timer: bound best-effort token revoke at Garden
     });
     const ok = response.status >= 200 && response.status < 300;
-    void response.body?.cancel();
+    await response.body?.cancel().catch(() => {});
     return ok;
   } catch {
     return false;
@@ -203,7 +203,7 @@ export async function beginGardenConnect(
   }
   const now = nowSeconds();
   const expires_at =
-    typeof expires_in === "number" && Number.isFinite(expires_in) && expires_in > 0
+    typeof expires_in === "number" && Number.isFinite(expires_in) && expires_in >= 1
       ? now + Math.min(Math.floor(expires_in), MAX_GRANT_TTL_SEC)
       : typeof rawExpiresAt === "number" && Number.isSafeInteger(rawExpiresAt) && rawExpiresAt > now
         ? Math.min(rawExpiresAt, now + MAX_GRANT_TTL_SEC)
@@ -265,8 +265,11 @@ export async function finishGardenConnect(
   }
   const obtained = { origin: grant.origin, token_id, token: access_token };
   if (!hasRequiredGardenAccess(res.data.granted_access)) {
-    await dir.gardenDeleteGrant(workspace, sub, grant.sealed);
-    await revokeGardenToken(obtained);
+    try {
+      await dir.gardenDeleteGrant(workspace, sub, grant.sealed);
+    } finally {
+      await revokeGardenToken(obtained);
+    }
     return reply({ error: "garden_access_missing" }, 409);
   }
   const result = await dir.gardenConnect(sub, workspace, {
