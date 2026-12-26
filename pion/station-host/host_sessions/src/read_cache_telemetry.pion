@@ -1,0 +1,141 @@
+// Zero-PII periodic delta telemetry for `readops_chats` `SearchCorpus` and `readops_usage`
+// `OutflowThreads` caches, emitted with `store: sql steps` (`host_main/src/lifecycle.pion`).
+import "base_codec"
+import "readops_chats"
+import "readops_usage"
+
+/// Snapshot of process-wide read-cache monotonic counters for window delta calculation.
+struct ReadCacheSnapshot {
+  search_dv_checks : Int
+  search_fills : Int
+  search_hits : Int
+  search_rebuild : readops_chats::SearchCorpusRebuildCounts
+  outflow_hits : Int
+  outflow_misses : Int
+  outflow_bypass : Int
+  outflow_diag : readops_usage::OutflowThreadsCacheDiag
+}
+
+struct ReadCacheTelemetryState {
+  mut last : ReadCacheSnapshot
+}
+
+fn empty_read_cache_snapshot() -> ReadCacheSnapshot {
+  ReadCacheSnapshot::{
+    search_dv_checks: 0,
+    search_fills: 0,
+    search_hits: 0,
+    search_rebuild: readops_chats::SearchCorpusRebuildCounts::{
+      cold: 0,
+      ext_changed: 0,
+      outflow_all: 0,
+      proj_all: 0,
+      opened_all: 0,
+      dirty_cap: 0,
+      overflow: 0,
+      inflight_bypass: 0,
+    },
+    outflow_hits: 0,
+    outflow_misses: 0,
+    outflow_bypass: 0,
+    outflow_diag: readops_usage::OutflowThreadsCacheDiag::{
+      ext_invalidations: 0,
+      inflight_bypass: 0,
+      token_upgrades: 0,
+    },
+  }
+}
+
+let READ_CACHE_TELEMETRY : Mutex[ReadCacheTelemetryState] = Mutex::new(
+  ReadCacheTelemetryState::{ last: empty_read_cache_snapshot() },
+)
+
+fn non_neg_delta(cur : Int, prev : Int) -> Int {
+  if cur > prev { cur - prev } else { 0 }
+}
+
+/// Pure stateless delta formatter: appends `"searchCorpus"` / `"outflowCache"` only when at least
+/// one counter in that group increased since `prev` (all integers, zero PII).
+fn read_cache_telemetry_fields_between(
+  prev : ReadCacheSnapshot,
+  cur : ReadCacheSnapshot,
+) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  let s_hits = non_neg_delta(cur.search_hits, prev.search_hits)
+  let s_fills = non_neg_delta(cur.search_fills, prev.search_fills)
+  let s_dv = non_neg_delta(cur.search_dv_checks, prev.search_dv_checks)
+  let s_cold = non_neg_delta(cur.search_rebuild.cold, prev.search_rebuild.cold)
+  let s_ext = non_neg_delta(cur.search_rebuild.ext_changed, prev.search_rebuild.ext_changed)
+  let s_outflow_all = non_neg_delta(cur.search_rebuild.outflow_all, prev.search_rebuild.outflow_all)
+  let s_proj_all = non_neg_delta(cur.search_rebuild.proj_all, prev.search_rebuild.proj_all)
+  let s_opened_all = non_neg_delta(cur.search_rebuild.opened_all, prev.search_rebuild.opened_all)
+  let s_dirty_cap = non_neg_delta(cur.search_rebuild.dirty_cap, prev.search_rebuild.dirty_cap)
+  let s_overflow = non_neg_delta(cur.search_rebuild.overflow, prev.search_rebuild.overflow)
+  let s_inflight_bypass = non_neg_delta(cur.search_rebuild.inflight_bypass, prev.search_rebuild.inflight_bypass)
+  if s_hits > 0 || s_fills > 0 || s_dv > 0 || s_cold > 0 || s_ext > 0 || s_outflow_all > 0 || s_proj_all > 0 || s_opened_all > 0 || s_dirty_cap > 0 || s_overflow > 0 || s_inflight_bypass > 0 {
+    out.push((
+      "searchCorpus",
+      base_codec::json_obj([
+        ("hits", base_codec::json_int(s_hits)),
+        ("fills", base_codec::json_int(s_fills)),
+        ("dvChecks", base_codec::json_int(s_dv)),
+        ("cold", base_codec::json_int(s_cold)),
+        ("ext", base_codec::json_int(s_ext)),
+        ("outflowAll", base_codec::json_int(s_outflow_all)),
+        ("projAll", base_codec::json_int(s_proj_all)),
+        ("openedAll", base_codec::json_int(s_opened_all)),
+        ("dirtyCap", base_codec::json_int(s_dirty_cap)),
+        ("overflow", base_codec::json_int(s_overflow)),
+        ("inFlightBypass", base_codec::json_int(s_inflight_bypass)),
+      ]),
+    ))
+  }
+  let o_hits = non_neg_delta(cur.outflow_hits, prev.outflow_hits)
+  let o_misses = non_neg_delta(cur.outflow_misses, prev.outflow_misses)
+  let o_bypass = non_neg_delta(cur.outflow_bypass, prev.outflow_bypass)
+  let o_ext = non_neg_delta(cur.outflow_diag.ext_invalidations, prev.outflow_diag.ext_invalidations)
+  let o_inflight_bypass = non_neg_delta(cur.outflow_diag.inflight_bypass, prev.outflow_diag.inflight_bypass)
+  let o_upgrades = non_neg_delta(cur.outflow_diag.token_upgrades, prev.outflow_diag.token_upgrades)
+  if o_hits > 0 || o_misses > 0 || o_bypass > 0 || o_ext > 0 || o_inflight_bypass > 0 || o_upgrades > 0 {
+    out.push((
+      "outflowCache",
+      base_codec::json_obj([
+        ("hits", base_codec::json_int(o_hits)),
+        ("misses", base_codec::json_int(o_misses)),
+        ("bypass", base_codec::json_int(o_bypass)),
+        ("extInvalidations", base_codec::json_int(o_ext)),
+        ("inFlightBypass", base_codec::json_int(o_inflight_bypass)),
+        ("tokenUpgrades", base_codec::json_int(o_upgrades)),
+      ]),
+    ))
+  }
+  out
+}
+
+fn sample_read_cache_snapshot() -> ReadCacheSnapshot {
+  let (s_dv, s_fills, s_hits) = readops_chats::search_chats_cache_counts()
+  let (o_hits, o_misses, o_bypass) = readops_usage::outflow_threads_cache_counts()
+  ReadCacheSnapshot::{
+    search_dv_checks: s_dv,
+    search_fills: s_fills,
+    search_hits: s_hits,
+    search_rebuild: readops_chats::search_chats_rebuild_counts(),
+    outflow_hits: o_hits,
+    outflow_misses: o_misses,
+    outflow_bypass: o_bypass,
+    outflow_diag: readops_usage::outflow_threads_cache_diag(),
+  }
+}
+
+/// Captures the current monotonic read-cache counters under the telemetry lock, advances the
+/// process-wide baseline, and returns non-negative window delta fields (empty when all deltas are zero).
+pub fn take_read_cache_telemetry_fields() -> Array[(String, base_codec::Json)] {
+  let mut prev = empty_read_cache_snapshot()
+  let mut cur = empty_read_cache_snapshot()
+  READ_CACHE_TELEMETRY.with_lock(fn(st : ReadCacheTelemetryState) -> Unit {
+    cur = sample_read_cache_snapshot()
+    prev = st.last
+    st.last = cur
+  })
+  read_cache_telemetry_fields_between(prev, cur)
+}

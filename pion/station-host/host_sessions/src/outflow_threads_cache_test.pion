@@ -419,3 +419,259 @@ test "outflow-threads-cache: no trigger on a table its scoped writes name writes
   host_native::release_shell()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+/// Zero-sleep `file_stamp_commit_seq()` barrier: holds `st.in_flight == 1` deterministically.
+fn ot_with_in_flight_barrier(w : World, path : String, job_tag : String, body : () -> Unit) -> Unit {
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+    Ok(d) => d
+    Err(_) => panic(job_tag + " locker open")
+  }
+  ot_check(locker.exec("BEGIN IMMEDIATE").is_ok(), job_tag + " locker begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = bw.run("UPDATE jobs SET name = 'lk' WHERE id = ?1", [base_codec::json_str(job_tag)])
+      bw.close()
+    })
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+      ()
+    }
+    ot_check(sql_db::file_stamp_commit_seq() != seq0, job_tag + " blocked writer in flight")
+    body()
+    let _ = locker.exec("ROLLBACK")
+  })
+  let _ = locker.close()
+}
+
+fn ot_ask_thread2() -> base_codec::Json {
+  ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(2)]))], "Untitled", "https://still.fail")
+}
+
+fn ot_counted_turns(db : sql_db::Db, body : () -> Unit) -> (Int, Int, Int) {
+  let (h0, m0, _) = readops_usage::outflow_threads_cache_counts()
+  let mut turns_q = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("FROM json_each(?1) k CROSS JOIN turns t") {
+      turns_q += 1
+    }
+  }))
+  body()
+  db.set_query_observer(None)
+  let (h1, m1, _) = readops_usage::outflow_threads_cache_counts()
+  (h1 - h0, m1 - m0, turns_q)
+}
+
+fn ot_ask_threads23() -> base_codec::Json {
+  ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(2), base_codec::json_int(3)]))], "Untitled", "https://still.fail")
+}
+
+/// Deterministic zero-retry, zero-sleep overlapping in-process write wave (mirrors `patch_overlap`
+/// in `file_stamp_wave_and_profile_patch_test.pion`): holds the SQLite writer lock until every
+/// worker has entered `begin_file_commit`, then releases it unchanged so `ext_gen` stays intact.
+fn ot_overlap_inproc_wave(w : World, path : String, writes : Array[String]) -> Unit {
+  let raw = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) {
+    Ok(d) => d
+    Err(_) => panic("ot_overlap raw open")
+  }
+  ot_check(raw.exec("BEGIN IMMEDIATE").is_ok(), "ot_overlap begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    for sql in writes {
+      spawn(s, fn() -> Unit {
+        let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+        ot_check(bw.run(sql, []).is_ok(), "ot_overlap worker " + sql)
+        bw.close()
+      })
+    }
+    let dl = clock_monotonic_us() + 5000000L
+    while sql_db::file_stamp_commit_seq() < seq0 + writes.length() && clock_monotonic_us() < dl {
+      ()
+    }
+    ot_check(sql_db::file_stamp_commit_seq() == seq0 + writes.length(), "ot_overlap all writes in flight")
+    ot_check(raw.exec("COMMIT").is_ok(), "ot_overlap commit")
+  })
+  let _ = raw.close()
+}
+
+test "outflow-threads-cache: InFlight bypasses unconditionally without erasing cache or mixing deferred snapshots, and upgrades None token" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = ot_dir("inflight-diag")
+  let path = dir + "/stillfail.db"
+  let writer = ot_store(dir)
+  ot_ok(writer.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-wave','s1','w0','echo','/tmp','w-tok','done',1,'/tmp/w.log')", []), "seed j-wave")
+  ot_ok(writer.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-wave2','s1','w0','echo','/tmp','w-tok2','done',1,'/tmp/w2.log')", []), "seed j-wave2")
+  ot_ok(writer.run("UPDATE sessions SET model = 'orig-eg1' WHERE key = 's2'", []), "seed s2")
+  ot_ok(writer.run("UPDATE sessions SET model = 'orig-s3' WHERE key = 's3'", []), "seed s3")
+  ot_check(writer.set_journal_wal().is_ok(), "wal")
+  let conn_a = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let conn_b = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ask2 = ot_ask_thread2()
+  let ask23 = ot_ask_threads23()
+  let client = builders_core::ShellClient::new()
+
+  // 1) Deferred-snapshot anti-example regression: warm ask2 (s2='orig-eg1'), enter read_snapshot_err
+  //    WITHOUT reading data_version() or any SQL first, commit an external update to both s2 and s3,
+  //    then trigger InFlight (where read_snap_ext_token still equals Some((fk0, eg0))).
+  //    Unconditional bypass must read BOTH fresh rows with zero stale/torn mix and zero cache erasure.
+  let (fk0, eg0) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk0") }
+  let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW)
+  let d0 = readops_usage::outflow_threads_cache_diag()
+  let mut got_def = ""
+  let mut h_def = 0
+  let mut m_def = 0
+  let def_res = conn_a.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext1") }
+    ot_check(ext.exec("UPDATE sessions SET model = 'torn-new-2' WHERE key = 's2'; UPDATE sessions SET model = 'torn-new-3' WHERE key = 's3';").is_ok(), "ext1 write")
+    let _ = ext.close()
+    let mut inner : Result[String, readops_core::ReadError] = Ok("")
+    ot_with_in_flight_barrier(w, path, "no-such-ot-def", fn() -> Unit {
+      ot_check(conn_a.check_external_stamp(fk0, eg0) is sql_db::ExternalStampCheck::InFlight, "1 stamp InFlight")
+      ot_check(conn_a.external_write_token() == Some((fk0, eg0)), "1 snapshot token matches cached token")
+      let (hh, mm, _) = ot_counted_turns(conn_a, fn() {
+        inner = readops_usage::outflow_chats_json_cached(conn_a, client, dir, "/", ask23, "aux", OT_NOW + 20000L)
+      })
+      h_def = hh
+      m_def = mm
+    })
+    inner
+  })
+  match def_res { Ok(s) => got_def = s; Err(e) => panic(readops_core::read_error_message(e)) }
+  let d1 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_def == 0 && m_def == 0, "1 deferred-snapshot bypassed without hits/misses")
+  ot_check(got_def.contains("torn-new-2") && got_def.contains("torn-new-3"), "1 saw both fresh rows with zero stale/torn mix")
+  ot_check(d1.inflight_bypass == d0.inflight_bypass + 1 && d1.ext_invalidations == d0.ext_invalidations, "1 inflight_bypass bumped with 0 ext_invalidations")
+  // Same timestamp after in_flight ends catches Changed and cleanly rebuilds.
+  let mut got_after = ""
+  let (h_after, m_after, t_after) = ot_counted_turns(conn_a, fn() { got_after = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 20000L) })
+  let d2 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_after == 0 && m_after == 1 && t_after == 1, "1 post-inflight rebuilt at same ts")
+  ot_check(got_after.contains("torn-new-2") && d2.ext_invalidations == d1.ext_invalidations + 1, "1 post-inflight caught external write")
+
+  // 2) Pre-read_snapshot InFlight (token == None) with external writes across two threads:
+  //    bypasses to whole() immediately (sees fresh values), preserves the kept entry without extending
+  //    checked_at_ms (in-window probe still hits), then rebuilds on Changed once the barrier ends.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let (fk2, eg2) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk2") }
+  let _ = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 40000L)
+  let ext2a = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext2a") }
+  ot_check(ext2a.exec("UPDATE sessions SET model = 'ext-overlap-2' WHERE key = 's2'; UPDATE sessions SET model = 'ext-overlap-3' WHERE key = 's3';").is_ok(), "ext2a writes")
+  let _ = ext2a.close()
+  let d2a0 = readops_usage::outflow_threads_cache_diag()
+  let mut got_2a = ""
+  let mut h_2a = 0
+  let mut m_2a = 0
+  let mut h_kept = 0
+  let mut m_kept = 0
+  let mut t_kept = 0
+  ot_with_in_flight_barrier(w, path, "no-such-ot-2a-1", fn() -> Unit {
+    ot_check(conn_a.external_write_token() is None, "2 token None")
+    ot_check(conn_a.check_external_stamp(fk2, eg2) is sql_db::ExternalStampCheck::InFlight, "2 stamp InFlight")
+    let (hh, mm, _) = ot_counted_turns(conn_a, fn() { got_2a = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 60000L) })
+    h_2a = hh
+    m_2a = mm
+    // Within original 15s window (OT_NOW + 41000L), entry is still intact and hits warm.
+    let (hk, mk, tk) = ot_counted_turns(conn_a, fn() { let _ = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 41000L) })
+    h_kept = hk
+    m_kept = mk
+    t_kept = tk
+  })
+  let d2a1 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_2a == 0 && m_2a == 0, "2 bypassed without touching kept hits/misses")
+  ot_check(h_kept == 2 && m_kept == 0 && t_kept == 0, "2 kept entry remained intact inside original 15s window")
+  ot_check(got_2a.contains("ext-overlap-2") && got_2a.contains("ext-overlap-3"), "2 saw fresh external writes with zero tearing")
+  ot_check(d2a1.inflight_bypass == d2a0.inflight_bypass + 1 && d2a1.ext_invalidations == d2a0.ext_invalidations, "2 inflight_bypass bumped alone")
+  // Once barrier ends, same timestamp OT_NOW + 60000L catches Changed (checked_at_ms was not extended).
+  let mut got_2a_after = ""
+  let (h_2aa, m_2aa, t_2aa) = ot_counted_turns(conn_a, fn() { got_2a_after = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 60000L) })
+  let d2a2 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_2aa == 0 && m_2aa == 2 && t_2aa == 1 && got_2a_after.contains("ext-overlap-2"), "2 post-wave rebuilt cleanly")
+  ot_check(d2a2.ext_invalidations == d2a1.ext_invalidations + 1, "2 post-wave saw Changed")
+
+  // 3) Pure in-process overlapping write wave (zero retries, zero sleep): preserves ext_gen so
+  //    conn_b immediately hits warm cache past 15s with 0 miss / 0 turns_q / 0 ext_invalidations.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let (fk2b, eg2b) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk2b") }
+  let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 80000L)
+  let d2b0 = readops_usage::outflow_threads_cache_diag()
+  ot_overlap_inproc_wave(w, path, [
+    "UPDATE jobs SET name = 'w1' WHERE id = 'j-wave'",
+    "UPDATE jobs SET name = 'w2' WHERE id = 'j-wave2'",
+  ])
+  ot_check(conn_b.check_external_stamp(fk2b, eg2b) is sql_db::ExternalStampCheck::Unchanged, "3 wave preserved ext_gen")
+  let (h_2bb, m_2bb, t_2bb) = ot_counted_turns(conn_b, fn() { let _ = ot_cached(conn_b, dir, ask2, "aux", OT_NOW + 100000L) })
+  let d2b1 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_2bb == 1 && m_2bb == 0 && t_2bb == 0 && d2b1.ext_invalidations == d2b0.ext_invalidations, "3 conn_b reused warm cache past 15s after wave")
+
+  // 4) Real InFlight + mismatched Some(tok): conn_a snapshot pins eg1 -> ext write 1 -> conn_b fills eg2 ->
+  //    ext write 2 + in_flight barrier -> conn_a sees InFlight + Some(eg1) != Some(eg2), bypasses to eg1 snapshot
+  //    without incrementing ext_invalidations or destroying conn_b's entry.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  ot_ok(writer.run("UPDATE sessions SET model = 'mm-orig-eg1' WHERE key = 's2'", []), "reset s2 eg1")
+  let (fk_m, eg1) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk_m") }
+  let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 200000L)
+  let mut got_mm = ""
+  let mut h_mm = 0
+  let mut m_mm = 0
+  let d30 = readops_usage::outflow_threads_cache_diag()
+  let snap_res = conn_a.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    let _ = conn_a.data_version()
+    ot_check(conn_a.external_write_token() == Some((fk_m, eg1)), "conn_a pinned eg1")
+    let ext_w1 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext_w1") }
+    ot_check(ext_w1.exec("UPDATE sessions SET model = 'mm-ext-1' WHERE key = 's2'").is_ok(), "ext_w1")
+    let _ = ext_w1.close()
+    let got_b = ot_cached(conn_b, dir, ask2, "aux", OT_NOW + 220000L)
+    ot_check(got_b.contains("mm-ext-1"), "conn_b filled eg2 with mm-ext-1")
+    let (fk_b, eg2) = match conn_b.external_write_token() { Some(t) => t; None => panic("eg2") }
+    ot_check(fk_b == fk_m && eg2 != eg1, "eg2 != eg1")
+    let ext_w2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext_w2") }
+    ot_check(ext_w2.exec("UPDATE sessions SET model = 'mm-ext-2' WHERE key = 's2'").is_ok(), "ext_w2")
+    let _ = ext_w2.close()
+    let mut inner : Result[String, readops_core::ReadError] = Ok("")
+    let d_pre = readops_usage::outflow_threads_cache_diag()
+    ot_with_in_flight_barrier(w, path, "no-such-ot-mm", fn() -> Unit {
+      ot_check(conn_a.check_external_stamp(fk_m, eg2) is sql_db::ExternalStampCheck::InFlight, "4 stamp InFlight against eg2")
+      ot_check(conn_a.external_write_token() == Some((fk_m, eg1)), "4 conn_a still holds eg1")
+      let (hh, mm, _) = ot_counted_turns(conn_a, fn() {
+        inner = readops_usage::outflow_chats_json_cached(conn_a, client, dir, "/", ask2, "aux", OT_NOW + 240000L)
+      })
+      h_mm = hh
+      m_mm = mm
+    })
+    let d_post = readops_usage::outflow_threads_cache_diag()
+    ot_check(d_post.inflight_bypass == d_pre.inflight_bypass + 1 && d_post.ext_invalidations == d_pre.ext_invalidations, "4 mismatch bypassed alone")
+    inner
+  })
+  match snap_res { Ok(s) => got_mm = s; Err(e) => panic(readops_core::read_error_message(e)) }
+  ot_check(h_mm == 0 && m_mm == 0, "4 bypassed without touching hits/misses")
+  ot_check(got_mm.contains("mm-orig-eg1") && !got_mm.contains("mm-ext-1") && !got_mm.contains("mm-ext-2"), "4 conn_a read eg1 snapshot")
+  ot_check(readops_usage::outflow_threads_cache_diag().ext_invalidations == d30.ext_invalidations + 1, "only conn_b refill invalidated")
+
+  // 5) ext_token == None upgrades (capturing cand_tok before data_version) on same-conn same-dv past-15s,
+  //    then conn_b reuses with 0 miss.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = conn_a.external_write_token()
+  ot_with_in_flight_barrier(w, path, "no-such-ot-none", fn() -> Unit {
+    let (_, m_cold, _) = ot_counted_turns(conn_a, fn() { let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 300000L) })
+    ot_check(m_cold == 1, "cold fill with ext_token None")
+  })
+  let d40 = readops_usage::outflow_threads_cache_diag()
+  let (h_upg, m_upg, t_upg) = ot_counted_turns(conn_a, fn() { let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 320000L) })
+  let d41 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_upg == 1 && m_upg == 0 && t_upg == 0, "upgrade stayed warm")
+  ot_check(d41.token_upgrades == d40.token_upgrades + 1 && d41.ext_invalidations == d40.ext_invalidations, "token_upgrades bumped")
+  let (h_b, m_b, t_b) = ot_counted_turns(conn_b, fn() { let _ = ot_cached(conn_b, dir, ask2, "aux", OT_NOW + 340000L) })
+  let d42 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_b == 1 && m_b == 0 && t_b == 0 && d42.ext_invalidations == d41.ext_invalidations, "conn_b reused upgraded token")
+
+  conn_b.close()
+  conn_a.close()
+  writer.close()
+  ot_rm(dir)
+}
