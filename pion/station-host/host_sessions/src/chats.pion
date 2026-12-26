@@ -759,7 +759,7 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
   Ok("Archived "+key)
 }
 
-let ARCHIVE_LED_ONLY : String = "host-isolated sessions can only archive still.fail chats they lead"
+let ARCHIVE_LED_ONLY : String = "host-isolated sessions can only archive chats they lead"
 
 fn check_archive_leader(db : sql_db::Db, home : String, station : String, parent : String) -> Result[Unit,sql_db::SqlError] {
   if home == "" || parent == "" { return Err(reject(ARCHIVE_LED_ONLY)) }

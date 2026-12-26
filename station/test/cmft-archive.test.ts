@@ -7,7 +7,7 @@ import { Rig } from "./hub-fakes.ts";
 
 const web = { runtime: "claude" as const, createdBy: "ada@example.com", ws: "w" };
 const rig = (station: string) => new Rig({ link: true, place: { workspace: "w", station }, workspaces: ["w"] });
-const denied = /host-isolated sessions can only archive still.fail chats they lead/;
+const denied = /host-isolated sessions can only archive chats they lead/;
 
 test("isolated archive requires a home and a local leader", async () => {
   const r = rig("near");

@@ -9,7 +9,7 @@ import { elsewhere, fromBefore, linkedSession, named, peersOf, scopeOf, sessionT
 
 export const ARCHIVE = "session.archive";
 
-const LED_ONLY = "host-isolated sessions can only archive still.fail chats they lead";
+const LED_ONLY = "host-isolated sessions can only archive chats they lead";
 
 async function archiveHere(hub: Hub, chat: string, ws: string | null, caller: string | null, leader?: { station: string; session: string }): Promise<string> {
   // A page can show another session's execution history in its query. Archive the page's chat, not that session.
