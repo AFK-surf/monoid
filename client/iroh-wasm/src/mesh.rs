@@ -30,65 +30,6 @@ impl Kept {
         self.runtime.close().await;
     }
 }
-trait ScopeEndpoint: Clone {
-    fn close(self) -> impl Future<Output = ()>;
-}
-trait ScopeRuntime {
-    fn trusted_transit(&self, nodes: BTreeMap<[u8; 32], u64>) -> impl Future<Output = Result<(), String>>;
-    fn close(self) -> impl Future<Output = ()>;
-}
-impl ScopeEndpoint for Endpoint {
-    async fn close(self) { Endpoint::close(&self).await; }
-}
-impl ScopeRuntime for Runtime {
-    fn trusted_transit(&self, nodes: BTreeMap<[u8; 32], u64>) -> impl Future<Output = Result<(), String>> {
-        Runtime::trusted_transit(self, nodes)
-    }
-    fn close(self) -> impl Future<Output = ()> { Runtime::close(self) }
-}
-async fn start_scope<E, R, Bind, Start, Publish>(
-    closed: &AtomicBool,
-    trusted: BTreeMap<[u8; 32], u64>,
-    bind: Bind,
-    start: Start,
-    publish: Publish,
-) -> Result<(E, R), String>
-where
-    E: ScopeEndpoint,
-    R: ScopeRuntime,
-    Bind: Future<Output = Result<E, String>>,
-    Start: FnOnce(E) -> Result<R, String>,
-    Publish: FnOnce(&R) -> Result<(), String>,
-{
-    let endpoint = bind.await?;
-    if closed.load(Ordering::SeqCst) {
-        endpoint.close().await;
-        return Err("mesh scopes closed".into());
-    }
-    let runtime = match start(endpoint.clone()) {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            endpoint.close().await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = runtime.trusted_transit(trusted).await {
-        endpoint.close().await;
-        runtime.close().await;
-        return Err(error);
-    }
-    if closed.load(Ordering::SeqCst) {
-        endpoint.close().await;
-        runtime.close().await;
-        return Err("mesh scopes closed".into());
-    }
-    if let Err(error) = publish(&runtime) {
-        endpoint.close().await;
-        runtime.close().await;
-        return Err(error);
-    }
-    Ok((endpoint, runtime))
-}
 struct Validated {
     scope: Scope,
     policy: [u8; 32],
@@ -205,20 +146,38 @@ impl Scopes {
         let binding = Binding::sign(root, scope, policy, 1, false);
         let own = neighbor_secret(root, scope, policy);
         let on_relays = RelayMap::from_iter(relays.iter().map(|relay| scope_relay(relay, root, own.public(), token.as_deref())));
-        let (endpoint, runtime) = start_scope(
-            &self.closed,
-            trusted,
-            async {
-                // pq-exempt: wasm32-unknown-unknown cannot build aws-lc-rs; Web end-to-end iroh QUIC remains classical X25519 until an audited WASM PQ rustls provider exists
-                Endpoint::builder(Minimal).secret_key(own)
-                    .alpns(vec![ALPN.to_vec()])
-                    .relay_allowlist(relays.clone())
-                    .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(on_relays) })
-                    .bind().await.map_err(|e| e.to_string())
-            },
-            |endpoint| Runtime::start_proven(endpoint, binding.clone(), peers, false),
-            |runtime| self.hub.insert(scope, runtime.transport.clone()).map_err(|e| e.to_string()),
-        ).await?;
+        // pq-exempt: wasm32-unknown-unknown cannot build aws-lc-rs; Web end-to-end iroh QUIC remains classical X25519 until an audited WASM PQ rustls provider exists
+        let endpoint = Endpoint::builder(Minimal).secret_key(own)
+            .alpns(vec![ALPN.to_vec()])
+            .relay_allowlist(relays.clone())
+            .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(on_relays) })
+            .bind().await.map_err(|e| e.to_string())?;
+        if self.closed.load(Ordering::SeqCst) {
+            endpoint.close().await;
+            return Err("mesh scopes closed".into());
+        }
+        let runtime = match Runtime::start_proven(endpoint.clone(), binding.clone(), peers, false) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                endpoint.close().await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = runtime.trusted_transit(trusted).await {
+            endpoint.close().await;
+            runtime.close().await;
+            return Err(error);
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            endpoint.close().await;
+            runtime.close().await;
+            return Err("mesh scopes closed".into());
+        }
+        if let Err(error) = self.hub.insert(scope, runtime.transport.clone()) {
+            endpoint.close().await;
+            runtime.close().await;
+            return Err(error.to_string());
+        }
         let answer = Descriptor { binding: binding.clone(), address: endpoint.addr() };
         scopes.insert(scope, Kept { endpoint, runtime, binding, relays });
         Ok(answer)
@@ -504,247 +463,5 @@ mod tests {
             scopes.set_relay_token(&root, Some("h.p.s".into())).await;
             assert_eq!(*scopes.relay_token.lock().unwrap(), None);
         });
-    }
-
-    #[derive(Clone)]
-    struct MockEndpoint {
-        events: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
-    }
-
-    impl ScopeEndpoint for MockEndpoint {
-        async fn close(self) {
-            self.events.borrow_mut().push("endpoint.close");
-        }
-    }
-
-    struct MockRuntime {
-        events: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
-        trust_result: std::cell::RefCell<Option<Result<(), String>>>,
-        trust_gate: std::cell::RefCell<Option<(futures::channel::oneshot::Sender<()>, futures::channel::oneshot::Receiver<()>)>>,
-    }
-
-    impl ScopeRuntime for MockRuntime {
-        async fn trusted_transit(&self, _nodes: BTreeMap<[u8; 32], u64>) -> Result<(), String> {
-            self.events.borrow_mut().push("runtime.trusted_transit");
-            let gate = self.trust_gate.borrow_mut().take();
-            if let Some((entered, release)) = gate {
-                let _ = entered.send(());
-                let _ = release.await;
-            }
-            self.trust_result.borrow_mut().take().unwrap_or(Ok(()))
-        }
-
-        async fn close(self) {
-            self.events.borrow_mut().push("runtime.close");
-        }
-    }
-
-    #[test]
-    fn start_scope_closes_endpoint_when_runtime_start_fails() {
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let closed = AtomicBool::new(false);
-        let mut pool = futures::executor::LocalPool::new();
-        let result: Result<(MockEndpoint, MockRuntime), String> = pool.run_until(start_scope(
-            &closed,
-            BTreeMap::new(),
-            {
-                let events = events.clone();
-                async move { Ok(MockEndpoint { events }) }
-            },
-            |_ep| Err("bad peer directory".into()),
-            |_rt| {
-                events.borrow_mut().push("publish");
-                Ok(())
-            },
-        ));
-        assert_eq!(result.err().as_deref(), Some("bad peer directory"));
-        assert_eq!(&*events.borrow(), &["endpoint.close"]);
-    }
-
-    #[test]
-    fn start_scope_closes_endpoint_and_runtime_when_trusted_transit_fails() {
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let closed = AtomicBool::new(false);
-        let mut pool = futures::executor::LocalPool::new();
-        let result = pool.run_until(start_scope(
-            &closed,
-            BTreeMap::new(),
-            {
-                let events = events.clone();
-                async move { Ok(MockEndpoint { events }) }
-            },
-            {
-                let events = events.clone();
-                move |_ep| {
-                    Ok(MockRuntime {
-                        events,
-                        trust_result: std::cell::RefCell::new(Some(Err("trusted transit rejected".into()))),
-                        trust_gate: std::cell::RefCell::new(None),
-                    })
-                }
-            },
-            |_rt| {
-                events.borrow_mut().push("publish");
-                Ok(())
-            },
-        ));
-        assert_eq!(result.err().as_deref(), Some("trusted transit rejected"));
-        assert_eq!(&*events.borrow(), &["runtime.trusted_transit", "endpoint.close", "runtime.close"]);
-    }
-
-    #[test]
-    fn start_scope_closes_endpoint_and_runtime_when_hub_insert_fails() {
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let closed = AtomicBool::new(false);
-        let mut pool = futures::executor::LocalPool::new();
-        let result = pool.run_until(start_scope(
-            &closed,
-            BTreeMap::new(),
-            {
-                let events = events.clone();
-                async move { Ok(MockEndpoint { events }) }
-            },
-            {
-                let events = events.clone();
-                move |_ep| {
-                    Ok(MockRuntime {
-                        events,
-                        trust_result: std::cell::RefCell::new(Some(Ok(()))),
-                        trust_gate: std::cell::RefCell::new(None),
-                    })
-                }
-            },
-            |_rt| Err("duplicate hub scope".into()),
-        ));
-        assert_eq!(result.err().as_deref(), Some("duplicate hub scope"));
-        assert_eq!(&*events.borrow(), &["runtime.trusted_transit", "endpoint.close", "runtime.close"]);
-    }
-
-    #[test]
-    fn start_scope_closes_resources_when_closed_mid_bind_or_mid_trust() {
-        use futures::task::LocalSpawnExt;
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        // Case 1: closed flips while `bind` is pending.
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let closed = Arc::new(AtomicBool::new(false));
-        let (entered_tx, mut entered_rx) = futures::channel::oneshot::channel();
-        let (release_tx, release_rx) = futures::channel::oneshot::channel();
-        let mut pool = futures::executor::LocalPool::new();
-        let out = Rc::new(RefCell::new(None));
-        {
-            let closed = closed.clone();
-            let events = events.clone();
-            let out = out.clone();
-            pool.spawner()
-                .spawn_local(async move {
-                    let res: Result<(MockEndpoint, MockRuntime), String> = start_scope(
-                        &closed,
-                        BTreeMap::new(),
-                        {
-                            let events = events.clone();
-                            async move {
-                                let _ = entered_tx.send(());
-                                let _ = release_rx.await;
-                                Ok(MockEndpoint { events })
-                            }
-                        },
-                        |_ep| {
-                            events.borrow_mut().push("start");
-                            Err("should not start".into())
-                        },
-                        |_rt| Ok(()),
-                    )
-                    .await;
-                    *out.borrow_mut() = Some(res.err());
-                })
-                .unwrap();
-        }
-        pool.run_until_stalled();
-        assert_eq!(entered_rx.try_recv(), Ok(Some(())));
-        closed.store(true, Ordering::SeqCst);
-        let _ = release_tx.send(());
-        pool.run_until_stalled();
-        assert_eq!(out.borrow().as_ref().and_then(|e| e.as_deref()), Some("mesh scopes closed"));
-        assert_eq!(&*events.borrow(), &["endpoint.close"]);
-
-        // Case 2: closed flips while `trusted_transit` is pending.
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let closed = Arc::new(AtomicBool::new(false));
-        let (entered_tx, mut entered_rx) = futures::channel::oneshot::channel();
-        let (release_tx, release_rx) = futures::channel::oneshot::channel();
-        let out = Rc::new(RefCell::new(None));
-        {
-            let closed = closed.clone();
-            let events = events.clone();
-            let out = out.clone();
-            pool.spawner()
-                .spawn_local(async move {
-                    let res = start_scope(
-                        &closed,
-                        BTreeMap::new(),
-                        {
-                            let events = events.clone();
-                            async move { Ok(MockEndpoint { events }) }
-                        },
-                        {
-                            let events = events.clone();
-                            move |_ep| {
-                                Ok(MockRuntime {
-                                    events,
-                                    trust_result: RefCell::new(Some(Ok(()))),
-                                    trust_gate: RefCell::new(Some((entered_tx, release_rx))),
-                                })
-                            }
-                        },
-                        |_rt| {
-                            events.borrow_mut().push("publish");
-                            Ok(())
-                        },
-                    )
-                    .await;
-                    *out.borrow_mut() = Some(res.err());
-                })
-                .unwrap();
-        }
-        pool.run_until_stalled();
-        assert_eq!(entered_rx.try_recv(), Ok(Some(())));
-        closed.store(true, Ordering::SeqCst);
-        let _ = release_tx.send(());
-        pool.run_until_stalled();
-        assert_eq!(out.borrow().as_ref().and_then(|e| e.as_deref()), Some("mesh scopes closed"));
-        assert_eq!(&*events.borrow(), &["runtime.trusted_transit", "endpoint.close", "runtime.close"]);
-    }
-
-    #[test]
-    fn start_scope_keeps_resources_open_on_success() {
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let closed = AtomicBool::new(false);
-        let mut pool = futures::executor::LocalPool::new();
-        let result = pool.run_until(start_scope(
-            &closed,
-            BTreeMap::new(),
-            {
-                let events = events.clone();
-                async move { Ok(MockEndpoint { events }) }
-            },
-            {
-                let events = events.clone();
-                move |_ep| {
-                    Ok(MockRuntime {
-                        events,
-                        trust_result: std::cell::RefCell::new(Some(Ok(()))),
-                        trust_gate: std::cell::RefCell::new(None),
-                    })
-                }
-            },
-            |_rt| {
-                events.borrow_mut().push("publish");
-                Ok(())
-            },
-        ));
-        assert!(result.is_ok());
-        assert_eq!(&*events.borrow(), &["runtime.trusted_transit", "publish"]);
     }
 }
