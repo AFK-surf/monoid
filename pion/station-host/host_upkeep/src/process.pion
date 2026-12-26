@@ -210,3 +210,240 @@ pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[Strin
   }
   (false, said_all.to_string(), -1)
 }
+
+let NUL_STREAM_MAX_ENTRY_BYTES : Int = 65536
+let NUL_STREAM_READ_BYTES : Int = 16384
+let NUL_STREAM_STDERR_BYTES : Int = 4096
+let NUL_STREAM_POLL_MS : Int64 = 50L
+let NUL_STREAM_MAX_MS : Int64 = 86400000L
+
+struct TreeGate {
+  mut reaped : Bool
+}
+
+fn drain_child_stderr_nonblock(w : World, child : proc::Child) -> Bool {
+  for _ in 0..<16 {
+    match proc::child_read_stderr_timeout(w, child, NUL_STREAM_STDERR_BYTES, 0) {
+      Ok(Data(b)) => if b.length() == 0 { return false }
+      Ok(Timeout) => return false
+      Ok(Eof) | Err(_) => return true
+    }
+  }
+  false
+}
+
+fn push_nul_segment(
+  paths : Array[String],
+  lim : Int,
+  carry : Array[Byte],
+  carry_overflow : Bool,
+  chunk : Bytes,
+  start : Int,
+  end : Int,
+) -> Bool {
+  if carry_overflow {
+    carry.clear()
+    return false
+  }
+  if carry.length() == 0 {
+    if end > start {
+      if end - start > NUL_STREAM_MAX_ENTRY_BYTES { return false }
+      let s = host_shim::decode_utf8_lossy_range(chunk, start, end)
+      if s != "" {
+        paths.push(s)
+        return paths.length() >= lim
+      }
+    }
+    return false
+  }
+  for j in start..<end {
+    if carry.length() >= NUL_STREAM_MAX_ENTRY_BYTES {
+      carry.clear()
+      return false
+    }
+    carry.push(chunk[j])
+  }
+  let s = host_shim::decode_utf8_lossy_arr(carry)
+  carry.clear()
+  if s != "" {
+    paths.push(s)
+    return paths.length() >= lim
+  }
+  false
+}
+
+pub struct NulStreamResult {
+  pub paths : Array[String]
+  pub incomplete : Bool
+  pub timed_out : Bool
+}
+
+fn nul_stream_result(paths : Array[String], incomplete : Bool, timed_out : Bool) -> NulStreamResult {
+  NulStreamResult::{ paths, incomplete, timed_out }
+}
+
+/// Runs `argv` and streams NUL-separated stdout entries up to `lim` paths or `ms` milliseconds.
+/// Distinguishes `incomplete` (early stop at `lim`, deadline, read error, non-zero exit, spawn failure)
+/// from `timed_out` (true only when the deadline itself elapsed or `ms <= 0`).
+/// - Cancelled (`tok` already cancelled or cancelled during run): `([], false, false)`.
+/// - Reached `lim`: `(paths, true, false)` and terminates the child tree without waiting for natural exit.
+/// - Deadline elapsed: `(paths, true, true)`, keeping complete entries seen so far and dropping any unterminated tail.
+/// - Read error, spawn failure, or non-zero exit: `(paths, true, false)`.
+/// - Normal EOF with `Exited(0)`: flushes a trailing non-empty entry (if within the cap), returning `(paths, false, false)`.
+pub fn run_nul_lines_streaming(
+  w : World,
+  argv : Array[String],
+  lim : Int,
+  tok : host_runtime::CancelToken,
+  ms : Int64,
+) -> NulStreamResult {
+  if argv.length() == 0 || lim <= 0 { return nul_stream_result([], false, false) }
+  if ms <= 0L { return nul_stream_result([], true, true) }
+  if host_runtime::cancelled(tok) { return nul_stream_result([], false, false) }
+  for arg in argv {
+    if arg.contains("\x00") { return nul_stream_result([], true, false) }
+  }
+  let eff_ms = if ms > NUL_STREAM_MAX_MS { NUL_STREAM_MAX_MS } else { ms }
+  let deadline_us = clock_monotonic_us() + eff_ms * 1000L
+  let paths : Array[String] = []
+  let carry : Array[Byte] = []
+  let mut carry_overflow = false
+  let mut cancelled_hit = false
+  let mut reached_lim = false
+  let mut timed_out = false
+  let mut saw_eof = false
+  let mut read_err = false
+  let (child, held) = match host_runtime::spawn_held(w, argv, proc::spawn_options()) {
+    Ok(pair) => pair
+    Err(_) => return nul_stream_result([], !host_runtime::cancelled(tok), false)
+  }
+  let mut stderr_eof = false
+  let mut let_go_done = false
+  let mut exit_status : Option[proc::ExitStatus] = None
+  let tree = host_runtime::child_tree(child)
+  let gate = Mutex::new(TreeGate::{ reaped: false })
+  let child_done = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    // Wake immediately when `tok` is cancelled instead of blocking up to 50 ms in pipe reads.
+    // `gate` serializes watcher `tree.kill()` with post-EOF `held.try_wait()` to prevent PID-reuse races.
+    spawn(s, fn() -> Unit {
+      if !host_runtime::wait_for_done(w, child_done, tok) {
+        gate.with_lock(fn(g) {
+          if !g.reaped { tree.kill() }
+        })
+      }
+    })
+    proc::child_close_stdin(w, child)
+    while true {
+      if host_runtime::cancelled(tok) { cancelled_hit = true; break }
+      let rem_us = deadline_us - clock_monotonic_us()
+      if rem_us <= 0L { timed_out = true; break }
+      let rem_ms = (rem_us + 999L) / 1000L
+      let step_ms_i64 = if rem_ms < NUL_STREAM_POLL_MS { rem_ms } else { NUL_STREAM_POLL_MS }
+      let step_ms = if step_ms_i64 < 1L { 1 } else { step_ms_i64.to_int() }
+      let got = proc::child_read_stdout_timeout(w, child, NUL_STREAM_READ_BYTES, step_ms)
+      if !stderr_eof {
+        stderr_eof = drain_child_stderr_nonblock(w, child)
+      }
+      if host_runtime::cancelled(tok) { cancelled_hit = true; break }
+      match got {
+        Ok(Data(chunk)) => {
+          let mut start = 0
+          let n = chunk.length()
+          for i in 0..<n {
+            if chunk[i] == (0).to_byte() {
+              if push_nul_segment(paths, lim, carry, carry_overflow, chunk, start, i) {
+                reached_lim = true
+                break
+              }
+              carry_overflow = false
+              start = i + 1
+            }
+          }
+          if reached_lim { break }
+          if start < n && !carry_overflow {
+            let rem_len = n - start
+            if carry.length() + rem_len > NUL_STREAM_MAX_ENTRY_BYTES {
+              carry.clear()
+              carry_overflow = true
+            } else {
+              for j in start..<n { carry.push(chunk[j]) }
+            }
+          }
+        }
+        Ok(Eof) => { saw_eof = true; break }
+        Ok(Timeout) => ()
+        Err(_) => {
+          if host_runtime::cancelled(tok) { cancelled_hit = true } else { read_err = true }
+          break
+        }
+      }
+    }
+    // Wait for natural exit after stdout EOF (never SIGKILL a cleanly exiting child) until cancel or deadline.
+    if saw_eof && !cancelled_hit && !reached_lim && !timed_out && !read_err {
+      let mut eof_polls = 0
+      while true {
+        if host_runtime::cancelled(tok) { cancelled_hit = true; break }
+        let tw = gate.with_lock(fn(g) {
+          if g.reaped { return Err("already reaped") }
+          match held.try_wait(w, child) {
+            Ok(Some(st)) => { g.reaped = true; Ok(Some(st)) }
+            Ok(None) => Ok(None)
+            Err(e) => { g.reaped = true; Err(e) }
+          }
+        })
+        match tw {
+          Ok(Some(st)) => { let_go_done = true; exit_status = Some(st); break }
+          Err(_) => { let_go_done = true; read_err = true; break }
+          Ok(None) => ()
+        }
+        if host_runtime::cancelled(tok) { cancelled_hit = true; break }
+        let rem_us = deadline_us - clock_monotonic_us()
+        if rem_us <= 0L { timed_out = true; break }
+        let rem_ms = (rem_us + 999L) / 1000L
+        if !stderr_eof {
+          let step_ms_i64 = if rem_ms < NUL_STREAM_POLL_MS { rem_ms } else { NUL_STREAM_POLL_MS }
+          let step_ms = if step_ms_i64 < 1L { 1 } else { step_ms_i64.to_int() }
+          match proc::child_read_stderr_timeout(w, child, NUL_STREAM_STDERR_BYTES, step_ms) {
+            Ok(Eof) | Err(_) => stderr_eof = true
+            _ => ()
+          }
+        } else {
+          let backoff_ms = if eof_polls == 0 {
+            1L
+          } else if eof_polls == 1 {
+            2L
+          } else {
+            5L
+          }
+          eof_polls += 1
+          let nap_ms = if rem_ms < backoff_ms { rem_ms } else { backoff_ms }
+          sleep_ms(w, nap_ms.to_int()) // timer: poll child exit with 1/2/5 ms backoff after stdout/stderr EOF until cancel or deadline
+        }
+      }
+    }
+    host_runtime::cancel(child_done)
+  })
+  tree.close()
+  if !let_go_done {
+    let _ = proc::child_kill_tree(w, child)
+    held.reaping()
+    let _ = proc::child_wait(w, child)
+  }
+  proc::child_close(w, child)
+  if cancelled_hit || host_runtime::cancelled(tok) { return nul_stream_result([], false, false) }
+  if reached_lim { return nul_stream_result(paths, true, false) }
+  if timed_out { return nul_stream_result(paths, true, true) }
+  if read_err { return nul_stream_result(paths, true, false) }
+  if saw_eof {
+    if !carry_overflow && carry.length() > 0 && paths.length() < lim {
+      let tail = host_shim::decode_utf8_lossy_arr(carry)
+      if tail != "" { paths.push(tail) }
+    }
+    return match exit_status {
+      Some(Exited(0)) => nul_stream_result(paths, false, false)
+      _ => nul_stream_result(paths, true, false)
+    }
+  }
+  nul_stream_result([], true, false)
+}

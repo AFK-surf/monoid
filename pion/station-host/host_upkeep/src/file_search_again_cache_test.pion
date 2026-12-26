@@ -155,7 +155,7 @@ test "file search cache: empty and incomplete results cached for again=true only
     words: ImmArray::from_array(["nevermatch"]), limit: 10,
     raw_paths: ImmArray::from_array([]), left: true, cut: true,
     visited: 12, max_depth: 2, read_bytes: 48L, hit_visit_cap: false,
-    spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
+    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false,
   }
   let (g5_cut, _, _) = file_search_finish_preflight(pre5_cut, [], false, stop, 2200L, fn() -> Int64 { 2200L }, state=state5)
   debug_assert(g5_cut.is_none(), "0-hit cut preflight returns None")
@@ -248,7 +248,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     words: ImmArray::from_array(["plan"]), limit: 10,
     raw_paths: ImmArray::from_array([]), left: true, cut: true,
     visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
-    spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
+    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false,
   }
   let _ = file_search_finish_preflight(pre_inc1, [], false, stop, 26200L, fn() -> Int64 { 26200L }, state=state1)
   // Check cache still holds complete entry from t=2000L.
@@ -272,7 +272,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     words: ImmArray::from_array(["plan"]), limit: 10,
     raw_paths: ImmArray::from_array([]), left: true, cut: true,
     visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
-    spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
+    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false,
   }
   let _ = file_search_finish_preflight(pre_inc2, [], false, stop, 71200L, fn() -> Int64 { 71200L }, state=state1)
   let gate_chk2 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
@@ -389,7 +389,7 @@ test "file search cache: search summary emits zero-PII fileStats for file search
           match ask_ch.recv() {
             Some(ask) => {
               let _ = spot_calls.fetch_add(1)
-              let _ = ask.reply.send((ImmArray::from_array([note_path]), false))
+              let _ = ask.reply.send((ImmArray::from_array([note_path]), false, false))
             }
             None => break
           }
@@ -427,7 +427,7 @@ test "file search cache: search summary emits zero-PII fileStats for file search
       "fileStats must contain zero PII: " + cold_str,
     )
     match cold_fs {
-      Obj(kvs) => debug_assert(kvs.length() == 6, "fileStats must have exactly 6 keys: " + cold_str)
+      Obj(kvs) => debug_assert(kvs.length() == 8, "fileStats must have exactly 8 keys: " + cold_str)
       _ => panic("fileStats must be JSON object")
     }
     if is_macos {
@@ -435,11 +435,14 @@ test "file search cache: search summary emits zero-PII fileStats for file search
       debug_assert(num_of(cold_fs, "visited") == 0L, "macOS visited == 0: " + cold_str)
       debug_assert(num_of(cold_fs, "maxDepth") == 0L, "macOS maxDepth == 0: " + cold_str)
       debug_assert(num_of(cold_fs, "readBytes") == 0L, "macOS readBytes == 0: " + cold_str)
+      debug_assert(num_of(cold_fs, "spotMs") >= 0L, "macOS spotMs >= 0: " + cold_str)
     } else {
       debug_assert(num_of(cold_fs, "visited") >= 4L, "visited >= 4: " + cold_str)
       debug_assert(num_of(cold_fs, "maxDepth") >= 3L, "maxDepth >= 3: " + cold_str)
       debug_assert(num_of(cold_fs, "readBytes") > 0L, "readBytes > 0: " + cold_str)
+      debug_assert(num_of(cold_fs, "spotMs") == 0L, "Linux spotMs == 0: " + cold_str)
     }
+    debug_assert(base_codec::json_get(cold_fs, "spotDeadlineHit") is Some(Bool(false)), "spotDeadlineHit=false: " + cold_str)
     debug_assert(base_codec::json_get(cold_fs, "complete") is Some(Bool(true)), "complete=true: " + cold_str)
     debug_assert(base_codec::json_get(cold_fs, "fromCache") is Some(Bool(false)), "fromCache=false: " + cold_str)
     debug_assert(base_codec::json_get(cold_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + cold_str)
@@ -472,7 +475,13 @@ test "file search cache: search summary emits zero-PII fileStats for file search
     }
     let again_fs = match again_fs_opt { Some(v) => v; None => panic("missing fileStats in again search summary") }
     let again_str = base_codec::json_stringify(again_fs)
+    match again_fs {
+      Obj(kvs) => debug_assert(kvs.length() == 8, "cached fileStats must have exactly 8 keys: " + again_str)
+      _ => panic("cached fileStats must be JSON object")
+    }
     debug_assert(num_of(again_fs, "visited") == 0L && num_of(again_fs, "maxDepth") == 0L && num_of(again_fs, "readBytes") == 0L, "cached hit stats zeroed: " + again_str)
+    debug_assert(num_of(again_fs, "spotMs") == 0L, "cached spotMs == 0: " + again_str)
+    debug_assert(base_codec::json_get(again_fs, "spotDeadlineHit") is Some(Bool(false)), "cached spotDeadlineHit=false: " + again_str)
     debug_assert(base_codec::json_get(again_fs, "fromCache") is Some(Bool(true)), "fromCache=true: " + again_str)
     debug_assert(base_codec::json_get(again_fs, "complete") is Some(Bool(true)), "complete=true: " + again_str)
     debug_assert(base_codec::json_get(again_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + again_str)
