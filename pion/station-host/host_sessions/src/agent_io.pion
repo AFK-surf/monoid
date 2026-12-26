@@ -90,7 +90,10 @@ fn link_io(w : World, link : RunnerSocket) -> AgentIo {
   AgentIo::{
     write: fn(line : String) -> Result[Unit,String] {
       let write = RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json_value()
-      if link.mark != "" { match write { Obj(fields) => base_codec::json_obj_set(fields,"mark",base_codec::json_str(link.mark)); _ => () } }
+      if link.mark != "" {
+        match write { Obj(fields) => base_codec::json_obj_set(fields,"mark",base_codec::json_str(link.mark)); _ => () }
+        link.named(link.mark)
+      }
       link.mark = ""
       link.send(base_codec::json_stringify(write)+"\n")
     },

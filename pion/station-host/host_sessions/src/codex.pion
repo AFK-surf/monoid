@@ -407,6 +407,7 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
     Accepted(t, _, seq) => {
       let _ = state.pending.remove(first)
       let input = t.request.input
+      (state.waits.names.read)(input.turn, first.to_string())
       let _ = input.receipt(seq, BatchReceipt::Echo)
     }
     _ => ()
@@ -633,6 +634,7 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
         let input = turn.request.input
         if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
         if seen {
+          (state.waits.names.read)(input.turn, id.to_string())
           if !input.receipt(seq, BatchReceipt::Echo) { return Err("station stopped") }
         } else {
           state.pending.set(id, Accepted(turn, text, seq))

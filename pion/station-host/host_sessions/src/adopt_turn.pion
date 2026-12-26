@@ -599,7 +599,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
       Some(spec) => {
         warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, profile_id=profile)
       }
-      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said, expires~, marks=fn(m : String) -> Unit { link.mark = m }))
+      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said, expires~, names=link.names()))
     }
     match agent { Ok(a) => tell_background(a, input, turn); Err(_) => () }
     let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]

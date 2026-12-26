@@ -57,7 +57,7 @@ test "written marks others: written as the station went and not noted, a message
   for runtime in WO_RUNTIMES {
     let (dir, db, _, _, mark) = wo_written("others-read", runtime)
     let (next, run) = wo_next(dir, db, runtime)
-    let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), wm_log)
+    let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log)
     let taken = wo_told(run)
     debug_assert(taken.length() == 1 && taken[0].seq == 1 && taken[0].id == "41" && !taken[0].first, "under way by what the agent knows it")
     debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run) == "" && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, runtime + ": neither written again nor taken as read")
@@ -79,7 +79,7 @@ test "written marks others: a message its process took and never read, or refuse
     for refused in [false, true] {
       let (dir, db, _, _, mark) = wo_written("others-lost", runtime)
       let (next, run) = wo_next(dir, db, runtime)
-      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), wm_log)
+      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log)
       let _ = wo_told(run)
       if refused { debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Rejected, 2350L).is_ok() && !run.unread && run.queue.written.length() == 0, "no longer under way") }
       debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
@@ -96,7 +96,7 @@ test "written marks others: a runner that names nothing of the turn has it given
     for marks in ["", wm_marks(["{\"turn\":\"t0\",\"first\":false,\"refs\":[[0,1,100]],\"id\":\"41\"}"]), wm_marks(["{\"turn\":\"t\",\"first\":false,\"refs\":[[0,1,100]]}"])] {
       let (dir, db, _, _, _) = wo_written("others-none", runtime)
       let (next, run) = wo_next(dir, db, runtime)
-      debug_assert(written_marks_told(db, next, WS_KEY, "t", marks, wm_log), "it waits to be given")
+      debug_assert(written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log), "it waits to be given")
       debug_assert(wm_taken(run) == "" && pt_deliver(db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run).contains("unread words"), runtime + ": written to its process")
       ws_close(dir, db)
     }
@@ -109,14 +109,14 @@ test "written marks others: what was read before is not under way, and what was 
     let (dir, db, owner, _, mark) = wo_written("others-known", runtime)
     debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_ok() && batch_receipt(db, owner, WS_KEY, "t", 1, wo_read(runtime), 2150L).is_ok())
     let (next, run) = wo_next(dir, db, runtime)
-    let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), wm_log)
+    let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log)
     let taken = wo_told(run)
     debug_assert(taken.length() == 1 && taken[0].seq == 0 && run.queue.written.length() == 0 && !run.unread, runtime + ": settled")
     ws_close(dir, db)
 
     let (dir, db, _, _, mark) = wo_written("others-twice", runtime)
     let (next, run) = wo_next(dir, db, runtime)
-    let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark, mark_known(mark, "42")]), wm_log)
+    let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark, mark_known(mark, "42")]), 2350L, wm_log)
     let taken = wo_told(run)
     debug_assert(taken.length() == 2 && taken[0].seq == 0 && taken[1].seq == 1 && taken[1].id == "42" && run.queue.written.length() == 1, runtime + ": once under way")
     ws_close(dir, db)
@@ -163,7 +163,7 @@ test "written marks others: Codex's writes are named by the request and the word
   let input = RunnerInput::{ ..warm_input("thr"), mark: "{\"turn\":\"t\",\"first\":true,\"refs\":[[0,1,2]]}" }
   let state = arh_codex_state(input)
   let marks : Array[String] = []
-  state.waits.mark = fn(m : String) -> Unit { marks.push(m) }
+  state.waits.names = RunnerNames::{ ..RunnerNames::none(), write: fn(m : String) -> Unit { marks.push(m) } }
   codex_mark(state, "", "secret words")
   debug_assert(marks.length() == 0, "nothing in it to give again")
   let id = state.next_id
@@ -207,7 +207,7 @@ test "written marks others: Vibe says it read, or refused, what was written befo
   let input = warm_input("vibe-session")
   let p = AcpProcess::new(cl_noop_io(), acp_live_spec(station_drivers::RuntimeKind::Vibe, dir, None), input, AgyState::unwatched())
   let marks : Array[String] = []
-  p.warm.vibe_mark = fn(m : String) -> Unit { marks.push(m) }
+  p.warm.vibe_names = RunnerNames::{ ..RunnerNames::none(), write: fn(m : String) -> Unit { marks.push(m) } }
   debug_assert(vibe_marks_taken(p, input, wo_taken([(1, "prompt:x", ""), (0, "vibe:0", ""), (2, "vibe:1", ""), (3, "vibe:2", ""), (4, "vibe:3", "")])) && !vibe_marks_taken(p, input, "seq:3\nwords"), "no steer")
   debug_assert(wo_receipts(input) == "1 echo", "what a turn begins with is delivered as it is written")
   let pending : Map[String, VibePendingSteer] = Map::new()
@@ -254,7 +254,7 @@ test "written marks others: the thread that asked is told apart from its steers,
       let (next, run) = wo_next(dir, db, runtime)
       let noted : Channel[String] = Channel::new(1)
       if !waits { noted.close() }
-      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), wm_log, noted=Some(noted))
+      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log, noted=Some(noted))
       noted.close()
       let (told, steer) = (noted.recv().unwrap_or(""), wm_taken(run))
       debug_assert(taken_of(if waits { told } else { steer }) is Some(_) && (if waits { steer } else { told }) == "", runtime + ": told once: " + told + "|" + steer)

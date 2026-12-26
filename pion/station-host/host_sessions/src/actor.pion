@@ -2279,7 +2279,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(WrittenMarks(key,turn,marks,noted)) => {
-                if written_marks_told(db,owner,key,turn,marks,fn(why : String) -> Unit { io_eprintln(w,why) },noted=Some(noted)) { remoting.notified = true }
+                if written_marks_told(db,owner,key,turn,marks,clock_now_ms(w),fn(why : String) -> Unit { io_eprintln(w,why) },noted=Some(noted)) { remoting.notified = true }
                 noted.close()
               }
               Some(Written(key,turn)) => {

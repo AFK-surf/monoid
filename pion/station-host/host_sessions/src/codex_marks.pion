@@ -27,7 +27,7 @@ fn codex_echo_of(client : String) -> Option[Int] {
 
 // The next request (`state.next_id`) named to the runner by `mark`, "" for one with nothing to give again.
 fn codex_mark(state : CodexState, mark : String, text : String) -> Unit {
-  if mark != "" { (state.waits.mark)(mark_known(mark, state.next_id.to_string(), text=codex_text_name(text))) }
+  if mark != "" { (state.waits.names.write)(mark_known(mark, state.next_id.to_string(), text=codex_text_name(text))) }
 }
 
 // `raw` if it says what the station before wrote into `turn`: each waits for its echo, as one accepted here does. Where
@@ -50,7 +50,7 @@ fn codex_marks_taken(state : CodexState, turn : ThreadTurn, raw : String) -> Boo
 // station stopping) is followed all the same. Err: its runner makes no sense, and its turns end with that as they would
 // on any other such output, so nothing waits for an answer to an ask that never went.
 fn codex_marks_ask(w : World, account : AccountRunner, state : CodexState, run : CodexRun, link : RunnerSocket) -> Result[Unit, String] {
-  state.waits.mark = fn(m : String) -> Unit { link.mark = m }
+  state.waits.names = link.names()
   if run.followed.length() == 0 { return Ok(()) }
   let inputs : Array[RunnerInput] = []
   for f in run.followed { inputs.push(f.0.input) }

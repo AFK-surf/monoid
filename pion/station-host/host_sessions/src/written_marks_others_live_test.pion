@@ -16,7 +16,7 @@ fn wol_actor(w : World, s : Stuck, db : sql_db::Db, owner : TurnOwner, ended : (
     let req = match owner.box.recv_timeout(10000L) { Ok(Some(r)) => r; _ => return "nothing told" }
     match req {
       WrittenMarks(key, turn, marks, noted) => {
-        let _ = written_marks_told(db, owner, key, turn, marks, wm_log, noted=Some(noted))
+        let _ = written_marks_told(db, owner, key, turn, marks, 2350L, wm_log, noted=Some(noted))
         noted.close()
         if !pt_deliver(db, owner, WS_KEY, [], [], 2350L).is_ok() { return "not given" }
         wl_opens(w, s)
@@ -73,7 +73,7 @@ test "written marks others live: a Codex left with a message its station never n
       let input = warm_input("thr")
       let state = CodexState::{ ..arh_codex_state(input), next_id: 41 }
       codex_follow(state, CodexRun::none(), CodexTurn::{ input, options: "", prompt: "", stop: input.stop, service_tier: "" }, "remote")
-      state.waits.mark = fn(m : String) -> Unit { link.mark = m }
+      state.waits.names = link.names()
       codex_mark(state, mark, text)
       let params = base_codec::json_obj([("threadId", base_codec::json_str("thr")), ("input", base_codec::json_str(text))])
       debug_assert(codex_send(link_io(w, link).write, state, "turn/steer", params, Answer::Steer(state.turns[input.key], text, false, 1)).is_ok())
@@ -152,7 +152,7 @@ test "written marks others live: the same words said twice reach Codex once each
     let input = warm_input("thr")
     let state = CodexState::{ ..arh_codex_state(input), next_id: 41 }
     codex_follow(state, CodexRun::none(), CodexTurn::{ input, options: "", prompt: "", stop: input.stop, service_tier: "" }, "remote")
-    state.waits.mark = fn(m : String) -> Unit { link.mark = m }
+    state.waits.names = link.names()
     let writes = fn(line : String, seq : Int) -> Unit {
       codex_mark(state, steer_mark(line), "go on")
       let params = base_codec::json_obj([("threadId", base_codec::json_str("thr")), ("input", base_codec::json_str("go on"))])
@@ -167,7 +167,7 @@ test "written marks others live: the same words said twice reach Codex once each
         heard.write_string(bytes.to_string())
         (io.consumed)(bytes.length().to_int64())
       }
-      heard.to_string().contains("station:41\"")
+      heard.to_string().contains("station:41\"") && heard.to_string().ends_with("\n")
     })
     for line in heard.to_string().trim().split("\n") { wo_codex_says(state, line) }
     got = wo_receipts(input)

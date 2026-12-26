@@ -36,7 +36,7 @@ test "written marks order: one refused goes back alone, whether a later one is b
       if at == "read" && runtime == "mar" { continue } // (it says how far it read, and refuses nothing it took)
       let (dir, db, _, _, mark) = wo_written("order-refused", runtime)
       let (next, run) = wo_next(dir, db, runtime)
-      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), wm_log)
+      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log)
       let _ = wo_told(run)
       let _ = wmo_says(db, next, run, 101, "later words")
       if at == "being written" {
@@ -62,7 +62,7 @@ test "written marks order: one the agent never speaks of holds back none of thos
     for how in ["the turn ends", "its station goes"] {
       let (dir, db, _, _, mark) = wo_written("order-silent", runtime)
       let (next, run) = wo_next(dir, db, runtime)
-      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), wm_log)
+      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log)
       let _ = wo_told(run)
       let marks = [mark]
       for i in 2..=3 {
@@ -77,7 +77,7 @@ test "written marks order: one the agent never speaks of holds back none of thos
       let mut over = next
       if how == "its station goes" {
         let (after, taken_up) = wo_next(dir, db, runtime)
-        let _ = written_marks_told(db, after, WS_KEY, "t", wm_marks(marks), wm_log)
+        let _ = written_marks_told(db, after, WS_KEY, "t", wm_marks(marks), 2350L, wm_log)
         let taken = wo_told(taken_up)
         debug_assert(taken.length() == 3 && taken[0].seq == 1 && taken[1].seq == 0 && taken[2].seq == 0, runtime + ": the one alone is under way")
         debug_assert(pt_deliver(db, after, WS_KEY, [], [], 2450L).is_ok() && wm_taken(taken_up) == "", runtime + ": none is written again")

@@ -14,6 +14,7 @@ fn drain_vibe_pending_reads(p : AcpProcess, input : RunnerInput) -> Unit {
   let read : Array[Int] = []
   for r in p.warm.vibe_pending_reads {
     if !r.1 { rest.push(r); continue }
+    (p.warm.vibe_names.read)(input.turn, r.0)
     read.push(p.warm.vibe_sequences.get(r.0).unwrap_or(0))
     let _ = p.warm.vibe_sequences.remove(r.0)
   }
@@ -41,7 +42,7 @@ fn vibe_init_pending_steers(p : AcpProcess, prompt : String) -> Map[String, Vibe
 
 fn vibe_send_steer(p : AcpProcess, session : String, steer_text : String, pending : Map[String, VibePendingSteer], seq : Int = 0, mark~ : String = "") -> Result[Unit, String] {
   let sid = acp_new_id("vibe")
-  if mark != "" { (p.warm.vibe_mark)(mark_known(mark, sid)) }
+  if mark != "" { (p.warm.vibe_names.write)(mark_known(mark, sid)) }
   acp_call(
     p.io,
     sid,
