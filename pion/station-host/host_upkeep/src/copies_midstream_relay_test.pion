@@ -1,0 +1,254 @@
+// Mid-stream QUIC migration onto a relay during backup (copies_sent.pion):
+// bytes sent after migration charge the rolling 32 MiB relay budget, hitting quota pauses via the existing
+// RELAY_QUOTA backoff without marking in-flight chunks corrupted or looping, and resumes cleanly next window;
+// fast LAN/direct passes stay in-memory with zero relay-budget disk writes.
+
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "station_replica"
+import "station_sys"
+
+fn cmr_file(dir : String, name : String, seed : Int, size : Int) -> (String, String, Bytes) {
+  let buf = Bytes::new(size)
+  for i in 0..<size { buf[i] = ((i * 31 + seed) & 255).to_byte() }
+  let hash = crypto::sha256_hex(buf)
+  let path = dir + "/" + name
+  debug_assert(station_sys::write_file_mode(path, buf), "write " + path)
+  (hash, path, buf)
+}
+
+test "mid-stream LAN to relay migration charges post-migration bytes, pauses on quota without corrupting chunk, and resumes cleanly" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("midstream-relay-resume")
+  let src_dir = data + "/src"
+  let keeper_dir = data + "/keeper"
+  debug_assert(station_sys::mkdir_p(src_dir) && station_sys::mkdir_p(keeper_dir), "mkdirs")
+  let kroot = kept_root(keeper_dir)
+
+  let (h1, p1, b1) = cmr_file(src_dir, "f1.bin", 11, 16384)
+  let (h2, p2, b2) = cmr_file(src_dir, "f2.bin", 29, 16384)
+  let files_map : Map[String, Int64] = Map::new()
+  files_map.set(h1, b1.length().to_int64())
+  files_map.set(h2, b2.length().to_int64())
+  let srcs_map : Map[String, String] = Map::new()
+  srcs_map.set(h1, p1)
+  srcs_map.set(h2, p2)
+
+  let ws = RW3_HOME
+  let peer = rep("1", 64)
+  let peers = [RW3_ORIGIN, peer]
+  let c = rg_copies(data, ws, peers)
+  let head = station_replica::Head::{
+    v: 1,
+    gen: "100-01234567",
+    origin: RW3_ORIGIN,
+    workspace: ws,
+    name: "here",
+    data_dir: data,
+    to: 10L,
+    made: RG_T0,
+    chats: 1,
+    messages: 1,
+    bytes: (b1.length() + b2.length()).to_int64(),
+    batches: [],
+    runs: [],
+    files: files_map,
+    light_files: None,
+    transcript_files: None,
+    transcript_manifest: None,
+    partial: false,
+  }
+  c.heads.set(ws, head)
+  c.paths.set(peer, "lan")
+
+  // Pre-seed 32 MiB - 512 KiB used at RG_T0 so 512 KiB remains in the rolling daily budget.
+  let remaining_init = 524288L
+  debug_assert(relay_charge(data, [], RG_T0, RELAY_DAILY_BYTES - remaining_init), "seed budget")
+
+  let mut now = RG_T0 + 1000L
+  let mut first_hash = ""
+  let mut second_hash = ""
+  let put_counts : Map[String, Int] = Map::new()
+  let mut migrate_second_once = true
+
+  let ask = fn(w2 : String, p2_id : String, req : base_codec::Json, body : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    c.ask_counted_with(
+      "sync", w2, p2_id, req,
+      fn() -> Int64 { now },
+      fn(_line : Array[(String, base_codec::Json)]) -> Unit { () },
+      fn(m : host_mesh::AskMeter) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+        let method = jstr(req, "method")
+        if method == "replica.held" {
+          let raw = base_codec::json_stringify(held_json(kept_held(kroot, w2, RW3_ORIGIN))).to_bytes()
+          let _ = m.sent.fetch_add(64)
+          let _ = m.recv.fetch_add(raw.length())
+          return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(raw.length()))]), Some(raw)))
+        }
+        if method == "replica.put" {
+          let kind = jstr(req, "kind")
+          let name = jstr(req, "name")
+          if kind == "file" {
+            put_counts.set(name, put_counts.get(name).unwrap_or(0) + 1)
+            if first_hash == "" { first_hash = name }
+            else if second_hash == "" && name != first_hash { second_hash = name }
+          }
+          if kind == "file" && name == second_hash && migrate_second_once {
+            migrate_second_once = false
+            debug_assert(m.relay_limit() == remaining_init, "LAN stream inherits remaining relay budget: " + m.relay_limit().to_string())
+            // Simulate: 8 KiB went on LAN, then QUIC migrated to relay and hit the remaining 512 KiB cap.
+            let _ = m.sent.fetch_add(8192)
+            m.path.store(2)
+            let _ = m.sent.fetch_add(remaining_init.to_int())
+            let _ = m.relay_sent.fetch_add(remaining_init.to_int())
+            // Stream reset before finish: keeper stores nothing of the second file.
+            return Err((relay_error(RELAY_QUOTA), false))
+          }
+          let bytes = match body { Some(b) => b; None => Bytes::new(0) }
+          let _ = m.sent.fetch_add(bytes.length())
+          if m.path_limit == "any" {
+            m.path.store(2)
+            let _ = m.relay_sent.fetch_add(bytes.length())
+          } else {
+            m.path.store(1)
+          }
+          let res = if kind == "file" {
+            kept_put_file(kroot, w2, RW3_ORIGIN, name, bytes)
+          } else {
+            kept_put(kroot, w2, RW3_ORIGIN, jstr(req, "gen"), kind, name, bytes)
+          }
+          match res {
+            Ok(_) => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+            Err(e) => return Err((Failed::{ refused: true, why: e, unreached: false }, false))
+          }
+        }
+        Err((Failed::{ refused: true, why: "unexpected method " + method, unreached: false }, false))
+      },
+      fn(_ms : Int) -> Unit { () },
+    )
+  }
+
+  let run_level = fn(urgent : Bool) -> Unit {
+    c.level_on(
+      ws, peer, urgent, false, ask,
+      fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(srcs_map) },
+      fn() -> Int64 { now },
+      fn(_m : String) -> Unit { () },
+      fn(_w : String, _p : String) -> String { "peer" },
+      fn() -> Option[Array[String]] { None },
+      fn(_p : String, _w : String, _f : Failed, _a : Bool) -> (String, Bool) { ("error", true) },
+    )
+  }
+
+  // Pass 1: first file completes on LAN; second file migrates mid-stream to relay, charges 512 KiB, pauses with RELAY_QUOTA.
+  run_level(true)
+  let b_first = if first_hash == h1 { b1 } else { b2 }
+  let b_second = if second_hash == h1 { b1 } else { b2 }
+  let k = c.keeping_of(ws + "\n" + peer)
+  debug_assert(k.reason == "quota" && k.error == Some(RELAY_QUOTA), "paused on RELAY_QUOTA, got " + k.reason)
+  debug_assert(k.again_at == RG_T0 + RELAY_DAY, "retry scheduled when oldest budget entry expires")
+  debug_assert(k.missing == 0, "aborted chunk is never marked missing/corrupted")
+  debug_assert(c.paths.get(peer) == Some("relay"), "peer path switched to relay after mid-stream migration")
+  debug_assert(c.not_lan.contains(peer), "peer enters not_lan backoff for future LAN re-probe")
+  debug_assert(relay_window(data, now, RELAY_DAILY_BYTES) == Err(RELAY_QUOTA), "post-migration bytes persisted to relay-budget.json")
+  debug_assert(kept_read(kroot, ws, RW3_ORIGIN, "", first_hash) == Ok(Some(b_first)), "first file stored on keeper")
+  debug_assert(kept_read(kroot, ws, RW3_ORIGIN, "", second_hash) == Ok(None), "aborted second file not partially written on keeper")
+  debug_assert(put_counts.get(first_hash) == Some(1) && put_counts.get(second_hash) == Some(1), "each file attempted once")
+
+  // Before quota expiry: fire_due_keeping_on does not retransmit in a tight loop.
+  now = RG_T0 + 60000L
+  c.fire_due_keeping_on(
+    ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(srcs_map) },
+    fn() -> Int64 { now },
+    fn(_m : String) -> Unit { () },
+    fn(_w : String, _p : String) -> String { "peer" },
+    fn() -> Option[Array[String]] { None },
+    fn(_p : String, _w : String, _f : Failed, _a : Bool) -> (String, Bool) { ("error", true) },
+  )
+  debug_assert(put_counts.get(second_hash) == Some(1), "no retransmit before quota window expires")
+
+  // After quota window expires: resumes cleanly, skips already-stored first file, uploads second once and verifies SHA-256.
+  now = RG_T0 + RELAY_DAY + 2000L
+  c.fire_due_keeping_on(
+    ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(srcs_map) },
+    fn() -> Int64 { now },
+    fn(_m : String) -> Unit { () },
+    fn(_w : String, _p : String) -> String { "peer" },
+    fn() -> Option[Array[String]] { None },
+    fn(_p : String, _w : String, _f : Failed, _a : Bool) -> (String, Bool) { ("error", true) },
+  )
+  let k2 = c.keeping_of(ws + "\n" + peer)
+  debug_assert(k2.error is None && k2.missing == 0, "resumed pass succeeded cleanly: err=" + k2.error.unwrap_or("none") + " reason=" + k2.reason + " f1=" + put_counts.get(first_hash).unwrap_or(0).to_string() + " f2=" + put_counts.get(second_hash).unwrap_or(0).to_string())
+  debug_assert(put_counts.get(first_hash) == Some(1), "completed first file was never retransmitted")
+  debug_assert(put_counts.get(second_hash) == Some(2), "aborted second file uploaded once on resume")
+  debug_assert(kept_read(kroot, ws, RW3_ORIGIN, "", second_hash) == Ok(Some(b_second)), "second file verified on keeper")
+
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "mid-stream migration under budget charges only post-migration bytes, handover stays LAN-only, and LAN caches ledger" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("midstream-relay-under-budget")
+  let ws = RW3_HOME
+  let peer = rep("2", 64)
+  let c = rg_copies(data, ws, [RW3_ORIGIN, peer])
+  let put = req("replica.put", ws, RW3_ORIGIN, [("kind", base_codec::json_str("file")), ("name", base_codec::json_str(rep("a", 64)))])
+  let ok_ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
+
+  // 1. Fast LAN requests: no relay-budget.json created, ledger cached in memory, full daily limit available.
+  c.paths.set(peer, "lan")
+  for _ in 0..<3 {
+    let r = c.ask_counted_with(
+      "sync", ws, peer, put, fn() -> Int64 { RG_T0 }, fn(_) { () },
+      fn(m : host_mesh::AskMeter) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+        debug_assert(m.relay_limit() == RELAY_DAILY_BYTES, "cached full relay budget")
+        m.path.store(1)
+        let _ = m.sent.fetch_add(1048576)
+        Ok(ok_ans)
+      },
+      fn(_) { () },
+    )
+    debug_assert(r is Ok(_), "LAN send ok")
+  }
+  debug_assert(station_sys::lstat_raw(data + "/replica/relay-budget.json").is_none(), "LAN never creates relay-budget.json")
+  debug_assert(c.sent.relay_ledger.is_some(), "relay ledger cached in memory for subsequent LAN sends")
+
+  // 2. Mid-stream LAN -> relay under budget: only the 2 MiB after migration is charged (not the 8 MiB on LAN).
+  let r2 = c.ask_counted_with(
+    "sync", ws, peer, put, fn() -> Int64 { RG_T0 + 5000L }, fn(_) { () },
+    fn(m : host_mesh::AskMeter) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+      let _ = m.sent.fetch_add(8 * 1048576)
+      m.path.store(2)
+      let _ = m.sent.fetch_add(2 * 1048576)
+      let _ = m.relay_sent.fetch_add(2 * 1048576)
+      Ok(ok_ans)
+    },
+    fn(_) { () },
+  )
+  debug_assert(r2 is Ok(_), "under-budget migrated stream finishes cleanly")
+  debug_assert(c.paths.get(peer) == Some("relay") && c.not_lan.contains(peer), "peer transitioned to relay and scheduled LAN re-probe")
+  debug_assert(c.sent.relay_remaining(data, RG_T0 + 5000L, RELAY_DAILY_BYTES) == RELAY_DAILY_BYTES - 2L * 1048576L, "only 2 MiB post-migration bytes deducted")
+  match relay_window_remaining(data, RG_T0 + 5000L, RELAY_DAILY_BYTES) {
+    Ok((_, rem)) => debug_assert(rem == RELAY_DAILY_BYTES - 2L * 1048576L, "persisted budget matches 2 MiB deduction: " + rem.to_string())
+    Err(e) => panic("unexpected budget err: " + e)
+  }
+
+  // 3. Handover mid-stream migration gets 0 relay budget and reports NOT_LAN_WHY.
+  let r3 = c.ask_counted_with(
+    "handover", ws, peer, put, fn() -> Int64 { RG_T0 + 6000L }, fn(_) { () },
+    fn(m : host_mesh::AskMeter) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+      debug_assert(m.relay_limit() == 0L, "handover permits 0 relay bytes")
+      m.path.store(2)
+      Err((relay_error(RELAY_QUOTA), false))
+    },
+    fn(_) { () },
+  )
+  match r3 {
+    Err(f) => debug_assert(f.why == host_mesh::NOT_LAN_WHY && f.unreached, "handover migration fails as NOT_LAN_WHY: " + f.why)
+    Ok(_) => panic("handover must not succeed over relay")
+  }
+
+  let _ = remove_tree_under_root(parent, data)
+}

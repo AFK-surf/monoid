@@ -223,3 +223,149 @@ test "limits apply to the opening path" {
   debug_assert(!direct.allows("unknown") && !direct.allows("relay") && direct.allows("direct") && direct.allows("lan"), "no relay")
   debug_assert(AskMeter::new(path_limit="any").allows("relay"), "relay fallback")
 }
+
+test "mid-stream migration from LAN to relay charges only post-migration bytes and stops with stream reset at budget" (w : World) {
+  station_sys::set_world(w)
+  let peer = "1212121212121212121212121212121212121212121212121212121212121212"
+  let p = stream_test_plane(spool_scratch("ask-meter-midstream-quota"), peer, true)
+  let secs = 1800000000L
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, secs)
+  meter_done(p, p.net.binding, "{\"id\":11,\"sockets\":[]}", "", 1005L, secs)
+
+  let meter = AskMeter::new(lan_only=true)
+  meter.set_relay_limit(524288L)
+  let q1 = ReplyQueue::new(1)
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("file")), ("workspace", base_codec::json_str("w1"))])
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(4 * 1048576)), None, Reply::{ queue: q1, token: 1L, wake: 0L }, 1010L, secs, meter=Some(meter))
+  meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"paths\":[{\"selected\":true,\"ip\":\"192.168.1.2:7000\"}]}", "", 1040L, secs)
+  let head_call = meter_call_of(p, peer, Step::Write)
+  debug_assert(head_call != 0L, "head written on LAN")
+  meter_done(p, head_call, "{}", "", 1050L, secs)
+  let head_len = meter.sent()
+  debug_assert(head_len > 0L && meter.relay_sent() == 0L, "head on LAN does not count toward relay")
+
+  // Piece 1 (1 MiB) completes quickly on LAN (< 1000 ms): zero extra conn.paths probes.
+  let p1 = meter_call_of(p, peer, Step::WriteBody)
+  debug_assert(p1 != 0L, "piece 1 in flight")
+  meter_done(p, p1, "{}", "", 1090L, secs)
+  debug_assert(meter.sent() == head_len + 1048576L && meter.relay_sent() == 0L, "piece 1 on LAN excluded from relay")
+  let probes_fast = p.inbox.peer_rtts.meters.with_lock(fn(ms) { ms.keys() })
+  debug_assert(probes_fast.length() == 0, "no mid-stream probe while fast on LAN")
+
+  // Piece 2 (1 MiB) completes after >= 1000 ms: triggers async conn.paths probe while Piece 3 starts.
+  let p2 = meter_call_of(p, peer, Step::WriteBody)
+  debug_assert(p2 != 0L, "piece 2 in flight")
+  meter_done(p, p2, "{}", "", 2100L, secs)
+  let probes_mid = p.inbox.peer_rtts.meters.with_lock(fn(ms) { ms.keys() })
+  debug_assert(probes_mid.length() == 1, "one mid-stream conn.paths probe after 1 s")
+
+  // Connection migrated onto a relay before Piece 3 completes.
+  meter_done(p, probes_mid[0], "{\"paths\":[{\"selected\":true,\"relay\":\"https://r.example/\"}]}", "", 2105L, secs)
+  debug_assert(meter.tier() == "relay" && meter.path() == "relay", "meter reflects relay migration")
+
+  let p3 = meter_call_of(p, peer, Step::WriteBody)
+  debug_assert(p3 != 0L, "piece 3 in flight")
+  meter_done(p, p3, "{}", "", 2600L, secs)
+  debug_assert(meter.sent() == head_len + 3L * 1048576L, "total sent includes 3 pieces")
+  debug_assert(meter.relay_sent() == 1048576L, "only post-migration piece counted in relay_sent")
+  debug_assert(meter_call_of(p, peer, Step::WriteBody) == 0L, "piece 4 never issued after quota cut-off")
+  debug_assert(meter_call_of(p, peer, Step::Finish) == 0L, "stream never finished after quota cut-off")
+  match q1.recv_timeout(0L) {
+    Ok(Some(r)) => match r.result {
+      Err(why) => debug_assert(why == RELAY_QUOTA_WHY && !r.refused && !r.unreached, "stopped with RELAY_QUOTA_WHY: " + why)
+      Ok(_) => panic("expected quota stop")
+    }
+    _ => panic("missing quota reply")
+  }
+  match p.front {
+    Some(fl) => {
+      let mut saw_reset = false
+      let mut saw_finish = false
+      for h in fl.held {
+        if h.contains("\"op\":\"reset\"") { saw_reset = true }
+        if h.contains("\"op\":\"istream.finish\"") { saw_finish = true }
+      }
+      debug_assert(saw_reset && !saw_finish, "aborted stream resets instead of finishing")
+    }
+    None => panic("expected front")
+  }
+}
+
+test "fast LAN and direct backups do zero mid-stream path probes and keep full piece sizes" (w : World) {
+  station_sys::set_world(w)
+  let peer = "3434343434343434343434343434343434343434343434343434343434343434"
+  let p = stream_test_plane(spool_scratch("ask-meter-fast-lan"), peer, true)
+  let secs = 1800000000L
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, secs)
+  meter_done(p, p.net.binding, "{\"id\":11,\"sockets\":[]}", "", 1005L, secs)
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("file")), ("workspace", base_codec::json_str("w1"))])
+
+  // 1. 4 MiB on fast LAN (40 ms total): 4 x 1 MiB writes, 0 mid-stream conn.paths probes, 0 relay bytes.
+  let lan_m = AskMeter::new(lan_only=true)
+  lan_m.set_relay_limit(33554432L)
+  let q_lan = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(4 * 1048576)), None, Reply::{ queue: q_lan, token: 1L, wake: 0L }, 1010L, secs, meter=Some(lan_m))
+  meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"paths\":[{\"selected\":true,\"ip\":\"192.168.1.2:7000\"}]}", "", 1040L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Write), "{}", "", 1045L, secs)
+  let mut writes = 0
+  let mut t = 1050L
+  while meter_call_of(p, peer, Step::WriteBody) != 0L {
+    let cid = meter_call_of(p, peer, Step::WriteBody)
+    writes += 1
+    meter_done(p, cid, "{}", "", t, secs)
+    t += 10L
+  }
+  debug_assert(writes == 4, "4 MiB on LAN uses 4 x 1 MiB writes, got " + writes.to_string())
+  debug_assert(p.inbox.peer_rtts.meters.with_lock(fn(ms) { ms.length() }) == 0, "zero mid-stream probes on fast LAN")
+  debug_assert(lan_m.relay_bytes() == 0L && lan_m.tier() == "lan", "zero relay bytes on LAN")
+  meter_done(p, meter_call_of(p, peer, Step::Finish), "{}", "", t, secs)
+
+  // 2. 512 KiB on fast direct (<= 1 MiB): single WriteBody write, 0 slicing, 0 mid-stream probes.
+  let dir_m = AskMeter::new(path_limit="direct")
+  dir_m.set_relay_limit(33554432L)
+  let q_dir = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(524288)), None, Reply::{ queue: q_dir, token: 2L, wake: 0L }, 2000L, secs, meter=Some(dir_m))
+  let conn2 = meter_call_of(p, peer, Step::Connect)
+  if conn2 != 0L { meter_done(p, conn2, "{\"id\":22}", "", 2005L, secs) }
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":32}", "", 2010L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"paths\":[{\"selected\":true,\"ip\":\"198.51.100.2:7000\"}]}", "", 2015L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Write), "{}", "", 2020L, secs)
+  let mut dir_writes = 0
+  while meter_call_of(p, peer, Step::WriteBody) != 0L {
+    let cid = meter_call_of(p, peer, Step::WriteBody)
+    dir_writes += 1
+    meter_done(p, cid, "{}", "", 2025L, secs)
+  }
+  debug_assert(dir_writes == 1, "512 KiB on direct goes in a single write, got " + dir_writes.to_string())
+  debug_assert(p.inbox.peer_rtts.meters.with_lock(fn(ms) { ms.length() }) == 0, "zero mid-stream probes on fast direct")
+  debug_assert(dir_m.relay_bytes() == 0L && dir_m.tier() == "direct", "zero relay bytes on direct")
+}
+
+test "mid-stream reset on spooled replica.put discards partial file cleanly without corrupting keeper" (w : World) {
+  station_sys::set_world(w)
+  let root = spool_scratch("ask-meter-reset-spool")
+  let peer = "5656565656565656565656565656565656565656565656565656565656565656"
+  let p = stream_test_plane(root, peer, true)
+  let queue = PeerQueue::new()
+  let dir = "replicas/.spool"
+  p.serve(["replica."], base_codec::json_obj([]), queue, 0L, ["replica.put"], dir, None)
+
+  let body = Bytes::new(2 * 1048576)
+  for i in 0..<2 { body[i * 1048576] = (i + 7).to_byte() }
+  let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let incoming = exchange_for(peer, "", Bytes::new(0), None, None, None, 10L, Read, 90000L)
+  incoming.stream = 100L
+  incoming.call_id = -101L
+  p.net.active.set(-101L, incoming)
+  let head = ("{\"workspace\":\"w1\",\"request\":{\"method\":\"replica.put\",\"workspace\":\"w1\",\"origin\":\"" + peer + "\",\"kind\":\"file\",\"name\":\"" + hash + "\"},\"bytes\":true}\n").to_bytes()
+  debug_assert(p.peer_completed(host_shim::ShellDone::{ id: incoming.call_id, error: "", json: "{}", bytes: Some(head) }, 1000L, 1800000000L), "head read")
+  debug_assert(p.peer_completed(host_shim::ShellDone::{ id: incoming.call_id, error: "", json: "{}", bytes: Some(body.slice(0, 1048576)) }, 1010L, 1800000000L), "partial chunk 1")
+  // Sender aborts mid-stream with stream reset (quota stop): receiver must discard .part and never dispatch.
+  debug_assert(p.peer_completed(host_shim::ShellDone::{ id: incoming.call_id, error: "stream reset", json: "", bytes: None }, 1020L, 1800000000L), "stream reset handled")
+  debug_assert(queue.try_take().is_none(), "aborted partial transfer never dispatched to replica handler")
+  debug_assert(station_sys::read_dir(root + "/" + dir).unwrap_or(["?"]).length() == 0, "partial .part file cleaned up")
+}
